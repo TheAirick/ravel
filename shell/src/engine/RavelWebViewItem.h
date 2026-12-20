@@ -425,7 +425,11 @@ public:
     Q_INVOKABLE void clearFilePickerOverrideForTesting();
     Q_INVOKABLE void syncViewportToSize(qreal logicalWidth, qreal logicalHeight);
     Q_INVOKABLE void runJavaScript(QString const& script);
-    void evaluateJavaScript(QString const& script, std::function<void(QString const&)> callback);
+    static constexpr int kDefaultJsEvalTimeoutMs = 1500;
+    void evaluateJavaScript(
+        QString const& script,
+        std::function<void(QString const&)> callback,
+        int timeoutMs = kDefaultJsEvalTimeoutMs);
     void cancelPendingJsEvaluations();
     quint64 navigationGeneration() const { return m_navigationGeneration; }
     void enableConsoleCapture();
@@ -625,6 +629,7 @@ private:
     struct PendingJsEvaluation {
         quint64 requestId { 0 };
         quint64 generation { 0 };
+        int timeoutMs { kDefaultJsEvalTimeoutMs };
         QString script;
         std::function<void(QString const&)> callback;
     };

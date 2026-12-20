@@ -153,6 +153,21 @@ QJsonObject buildLeftForUserReadOnlyJson(QString const& spaceName)
         spaceName);
 }
 
+QJsonObject buildWakeFailedJson(QString const& spaceName, QString const& reason = QStringLiteral("load_failed"))
+{
+    return AuthReadPolicy::buildDeniedOrErrorJson(
+        QStringLiteral("error"),
+        reason,
+        QStringLiteral("That tab was asleep and didn't load again. Open the page fresh instead."),
+        spaceName);
+}
+
+bool isBlankLoadedUrl(QString const& url)
+{
+    QString const trimmed = url.trimmed();
+    return trimmed.isEmpty()
+        || trimmed.compare(QStringLiteral("about:blank"), Qt::CaseInsensitive) == 0;
+}
 bool parseOptionalTabId(QJsonObject const& cmdObj, bool& hasTabId, int& outTabId)
 {
     hasTabId = false;
@@ -1186,6 +1201,7 @@ struct AgentBridgeService::PendingOp {
     int maxWaitMs { 0 };
     bool pollInFlight { false };
     bool restoreAgentLiveOnFinish { false };
+    bool isWakeOp { false };
     bool startedPrivate { false };
     bool finished { false };
     QElapsedTimer elapsed;
@@ -2203,10 +2219,10 @@ bool AgentBridgeService::wakeTabForAgentOp(
     int tabId,
     QString const& spaceId,
     QString const& spaceName,
-    bool& outReloadTriggered,
+    WakeOutcome& outOutcome,
     QJsonObject& outErrorJson)
 {
-    outReloadTriggered = false;
+    outOutcome = WakeOutcome::None;
     if (!m_tabManager) {
         outErrorJson = AuthReadPolicy::buildDeniedOrErrorJson(
             QStringLiteral("error"),
@@ -2228,12 +2244,42 @@ bool AgentBridgeService::wakeTabForAgentOp(
         outErrorJson = buildEssentialTabDeniedJson();
         return false;
     }
-    if (m_tabManager->isTabAwake(tabId)) {
+
+    bool const isAgentOwnedTab = tab->agentOpened
+        || m_tabManager->isAutomationWorkspace(tab->workspaceId);
+    bool const wasFrozenOrDozing = tab->isLoaded
+        && (tab->lifecycleState == LifecycleState::Frozen
+            || tab->lifecycleState == LifecycleState::Dozing
+            || (m_lifecycleManager
+                && (m_lifecycleManager->freezer().isTabFrozen(tabId)
+                    || m_lifecycleManager->freezer().isTabPidFrozen(tabId)
+                    || m_lifecycleManager->freezer().tabScopeMode(tabId) != CgroupFreezer::ScopeMode::None)));
+    RavelWebViewItem* view = m_tabManager->webViewForTab(tabId);
+    bool const isLiveView = tab->isLoaded && view && view->hasLivePageView();
+    bool const needsCrashRecreate = isLiveView && view->crashed() && isAgentOwnedTab;
+
+    // Already awake, live, not frozen/dozing, and not crashed: no wake needed.
+    if (isLiveView && !wasFrozenOrDozing && !needsCrashRecreate) {
         touchAgentTabUsage(tabId);
+        outOutcome = WakeOutcome::None;
         return true;
     }
+
+    // Refuse to reload unloaded user tabs outside the Automation Space before touching awake caps.
+    if (!isLiveView && !isAgentOwnedTab) {
+        outErrorJson = AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("error"),
+            QStringLiteral("tab_not_loaded"),
+            QStringLiteral("Tab is unloaded."),
+            spaceName);
+        return false;
+    }
+
+    // Enforce awake caps (8 per Space, 12 total) by sleeping the agent's LRU idle awake tab
+    // before performing any thaw, reload, or crash recreate.
     if (!enforceAwakeCapsBeforeWake(tabId, spaceId, spaceName, outErrorJson))
         return false;
+
     tab = m_tabManager->tabById(tabId);
     if (!tab) {
         outErrorJson = AuthReadPolicy::buildDeniedOrErrorJson(
@@ -2243,22 +2289,79 @@ bool AgentBridgeService::wakeTabForAgentOp(
             spaceName);
         return false;
     }
-    if (tab->isLoaded && tab->lifecycleState == LifecycleState::Frozen) {
-        if (m_lifecycleManager)
-            m_lifecycleManager->thawTabNow(tabId);
+
+    // 1. Quietly thaw frozen/dozing/freezer-scoped tabs via wakeTabNow (restarting the idle timer).
+    if (wasFrozenOrDozing) {
+        bool const woke = m_lifecycleManager
+            ? m_lifecycleManager->wakeTabNow(tabId)
+            : m_tabManager->wakeTabInBackground(tabId);
+        if (!woke || (m_lifecycleManager && m_lifecycleManager->freezer().isTabPidFrozen(tabId))) {
+            outErrorJson = buildWakeFailedJson(spaceName);
+            return false;
+        }
+        tab = m_tabManager->tabById(tabId);
+        view = m_tabManager->webViewForTab(tabId);
+        if (!tab || !view || !tab->isLoaded || !view->hasLivePageView()) {
+            outErrorJson = buildWakeFailedJson(spaceName);
+            return false;
+        }
+        // If the renderer had also crashed while asleep, fall through to crash recovery below.
+        if (!(view->crashed() && isAgentOwnedTab)) {
+            touchAgentTabUsage(tabId);
+            outOutcome = WakeOutcome::Thawed;
+            return true;
+        }
+    }
+
+    view = m_tabManager->webViewForTab(tabId);
+    // 2. Crashed-while-asleep agent-owned tab: recreate its page view cleanly via plain GET
+    // (never re-sending a POST), keeping isTabSandboxedSession and restarting its idle timer.
+    if (tab->isLoaded && view && view->hasLivePageView() && view->crashed() && isAgentOwnedTab) {
+        bool const hasSavedAddress = !tab->url.isEmpty() || !tab->initialUrl.isEmpty();
+        if (!hasSavedAddress) {
+            outErrorJson = buildWakeFailedJson(spaceName);
+            return false;
+        }
+        bool const wantPrivate = m_tabManager->isTabSandboxedSession(*tab);
+        m_tabManager->restartTabIdleTimer(tabId, QDateTime::currentMSecsSinceEpoch());
+        if (view->privateSession() != wantPrivate)
+            view->setPrivateSession(wantPrivate);
+        else
+            view->recreatePageView();
+        view = m_tabManager->webViewForTab(tabId);
+        if (!view || !view->hasLivePageView()) {
+            outErrorJson = buildWakeFailedJson(spaceName);
+            return false;
+        }
         touchAgentTabUsage(tabId);
+        outOutcome = WakeOutcome::Recreated;
         return true;
     }
-    if (!tab->isLoaded && tab->agentOpened) {
-        m_tabManager->setTabLoaded(tabId, true);
+
+    // 3. Discarded/unloaded agent-owned tab (agentOpened or Automation Space): reload quietly in
+    // the background without switching Space or stealing focus, keeping sandboxed session,
+    // Smart Resume form protection, and plain GET (Erik's POST rule).
+    if ((!tab->isLoaded || !view || !view->hasLivePageView()) && isAgentOwnedTab) {
+        bool const hasSavedAddress = !tab->url.isEmpty() || !tab->initialUrl.isEmpty();
+        if (!hasSavedAddress) {
+            outErrorJson = buildWakeFailedJson(spaceName);
+            return false;
+        }
+        bool const started = m_tabManager->wakeTabInBackground(tabId);
+        view = m_tabManager->webViewForTab(tabId);
+        if (!started || !view || !view->hasLivePageView()) {
+            outErrorJson = buildWakeFailedJson(spaceName);
+            return false;
+        }
         touchAgentTabUsage(tabId);
-        outReloadTriggered = true;
+        outOutcome = WakeOutcome::Reloaded;
         return true;
     }
+
     outErrorJson = AuthReadPolicy::buildDeniedOrErrorJson(
         QStringLiteral("error"),
         QStringLiteral("tab_not_loaded"),
-        QStringLiteral("Tab is unloaded."),
+        QStringLiteral("Target tab does not have a live web view."),
         spaceName);
     return false;
 }
@@ -2282,6 +2385,7 @@ void AgentBridgeService::ensureTabReadyForOp(
     // RAV-49: work this command starts later (after a wake) keeps the command's deadline.
     QDeadlineTimer const commandDeadline = currentCommandDeadline();
     QPointer<AgentBridgeService> safeSelf(this);
+    int const wakeTimeoutMs = effectiveWakeTimeoutMs(commandDeadline);
 
     auto makeWrappedCallback = [safeSelf, tabId = target.tabId, cb = std::move(callback), userVisible = target.userVisibleTab](bool woke) -> CompletionCallback {
         return [safeSelf, tabId, cb = std::move(cb), userVisible, woke](QJsonObject res) {
@@ -2293,7 +2397,8 @@ void AgentBridgeService::ensureTabReadyForOp(
             }
             if (safeSelf && safeSelf->m_tabManager) {
                 if (auto const* cur = safeSelf->m_tabManager->tabById(tabId);
-                    cur && cur->leftForUser && !cur->isActive && !safeSelf->hasPendingOpForTab(tabId)) {
+                    cur && cur->leftForUser && !cur->isActive && safeSelf->m_tabManager->isTabAwake(tabId)
+                    && !safeSelf->hasPendingOpForTab(tabId)) {
                     // Defer unloading out of Ladybird's AK::Function callback stack (e.g.
                     // did_execute_js_console_input), while delivering the reply once it sleeps.
                     QTimer::singleShot(0, safeSelf.data(), [safeSelf, tabId, cb, res]() mutable {
@@ -2314,40 +2419,65 @@ void AgentBridgeService::ensureTabReadyForOp(
         };
     };
 
-    if (auto const* preTab = m_tabManager->tabById(target.tabId); preTab && isUserEssential(*preTab)) {
+    // RAV-151: Run every Access, Essentials, paused/taken-over, and login/auth check BEFORE
+    // waking (thawing, reloading, or evicting LRU tabs). Never wake a tab the agent cannot access.
+    RavelConfig* cfg = effectiveConfig();
+    if (!cfg || !cfg->automationEnabled()) {
+        makeWrappedCallback(false)(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("automation_disabled"),
+            QStringLiteral("Local automation is disabled (automation.enabled = false)."),
+            target.spaceName));
+        return;
+    }
+    if (!cfg->automationSpaceEnabled() && m_tabManager->isAutomationWorkspace(target.spaceId)) {
+        makeWrappedCallback(false)(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("automation_space_disabled"),
+            QStringLiteral("The dedicated Automation Space is turned off (automation.automation_space_enabled = false)."),
+            target.spaceName));
+        return;
+    }
+    if (cfg->spaceAutomationTrust(target.spaceId, target.spaceName) == QStringLiteral("off")) {
+        QString const display = target.spaceName.trimmed().isEmpty() ? target.spaceId : target.spaceName.trimmed();
+        makeWrappedCallback(false)(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("space_trust_off"),
+            QStringLiteral("Access is turned off for %1. To let agents use it, change %1 > Access from Off to Read-only or Full in Settings > Automation.").arg(display),
+            target.spaceName));
+        return;
+    }
+
+    auto const* preTab = m_tabManager->tabById(target.tabId);
+    if (!preTab) {
+        makeWrappedCallback(false)(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("error"),
+            QStringLiteral("tab_not_found"),
+            QStringLiteral("No open tab with id %1.").arg(target.tabId),
+            target.spaceName));
+        return;
+    }
+    if (isUserEssential(*preTab)) {
         makeWrappedCallback(false)(buildEssentialTabDeniedJson());
         return;
     }
-
-    bool reloadTriggered = false;
-    QJsonObject wakeErr;
-    if (!wakeTabForAgentOp(target.tabId, target.spaceId, target.spaceName, reloadTriggered, wakeErr)) {
-        makeWrappedCallback(false)(wakeErr);
+    if (preTab->agentPaused || preTab->agentTakenOver) {
+        QJsonObject err = AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("paused_by_user"),
+            QStringLiteral("Assistant control is paused or taken over by the user on this tab."),
+            target.spaceName);
+        if (preTab->agentTakenOver)
+            err.insert(QStringLiteral("taken_over"), true);
+        makeWrappedCallback(false)(err);
+        return;
+    }
+    if (!isTabAuthAllowed(target.tabId, target.spaceId, target.spaceName)) {
+        makeWrappedCallback(false)(buildAuthNotAllowedJson(target.spaceName));
         return;
     }
 
-    auto const* tab = m_tabManager->tabById(target.tabId);
-    RavelWebViewItem* view = m_tabManager->webViewForTab(target.tabId);
-    if (!reloadTriggered && tab && view && tab->isLoaded && view->hasLivePageView()) {
-        if (!isTabAuthAllowed(target.tabId, target.spaceId, target.spaceName)) {
-            makeWrappedCallback(false)(buildAuthNotAllowedJson(target.spaceName));
-            return;
-        }
-        onReady(view, makeWrappedCallback(false));
-        return;
-    }
-
-    // RAV-42 §1.5: Discarded agent-opened tabs auto-wake in the background without activation.
-    if (reloadTriggered && tab && tab->agentOpened) {
-        view = m_tabManager->webViewForTab(target.tabId);
-        if (!view || !view->hasLivePageView()) {
-            makeWrappedCallback(false)(AuthReadPolicy::buildDeniedOrErrorJson(
-                QStringLiteral("error"),
-                QStringLiteral("tab_not_loaded"),
-                QStringLiteral("Failed to wake discarded agent tab."),
-                target.spaceName));
-            return;
-        }
+    auto waitForWokenLoad = [&](RavelWebViewItem* view, bool markWoke) {
         auto op = std::make_unique<PendingOp>();
         quint64 const opId = m_nextOpId++;
         op->opId = opId;
@@ -2355,7 +2485,9 @@ void AgentBridgeService::ensureTabReadyForOp(
         op->spaceId = target.spaceId;
         op->spaceName = target.spaceName;
         op->expectedHost = target.expectedHost;
-        auto wrappedForWake = makeWrappedCallback(true);
+        op->isWakeOp = true;
+        op->deadline = commandDeadline;
+        auto wrappedForWake = makeWrappedCallback(markWoke);
         op->callback = wrappedForWake;
 
         QTimer* timer = new QTimer(this);
@@ -2366,13 +2498,16 @@ void AgentBridgeService::ensureTabReadyForOp(
         QPointer<RavelWebViewItem> safeView(view);
         auto onReadyShared = std::make_shared<std::function<void(RavelWebViewItem*, CompletionCallback)>>(std::move(onReady));
         auto wrappedShared = std::make_shared<CompletionCallback>(std::move(wrappedForWake));
+        bool const expectNonBlank = !isBlankLoadedUrl(target.tabUrl);
 
         QMetaObject::Connection loadConn = connect(
             view,
             &RavelWebViewItem::loadFinished,
             this,
-            [safeThis, safeView, opId, target, onReadyShared, wrappedShared, commandDeadline](QString const&) {
+            [safeThis, safeView, opId, target, onReadyShared, wrappedShared, commandDeadline, expectNonBlank, markWoke](QString const& loadedUrl) {
                 if (!safeThis)
+                    return;
+                if (expectNonBlank && isBlankLoadedUrl(loadedUrl))
                     return;
                 auto it = std::find_if(safeThis->m_pendingOps.begin(), safeThis->m_pendingOps.end(), [opId](auto const& ptr) {
                     return ptr && ptr->opId == opId;
@@ -2394,22 +2529,18 @@ void AgentBridgeService::ensureTabReadyForOp(
                 }
                 safeThis->syncTabBusyState(owned->tabId);
 
-                if (!safeView || !safeView->hasLivePageView()) {
+                if (!safeView || !safeView->hasLivePageView() || safeView->crashed()) {
                     if (*wrappedShared)
-                        (*wrappedShared)(AuthReadPolicy::buildDeniedOrErrorJson(
-                            QStringLiteral("error"),
-                            QStringLiteral("tab_not_loaded"),
-                            QStringLiteral("Tab unloaded while waking."),
-                            target.spaceName));
+                        (*wrappedShared)(buildWakeFailedJson(target.spaceName));
                     return;
                 }
                 // Re-verify allowlist on woke URL before handing off. RAV-49: a host that still
                 // needs a DNS answer is looked up off the GUI thread first (within the command's
                 // deadline); the URL is read again when the answer arrives.
-                LiveTabCheck wokeCheck = safeThis->liveTabCheckFor(target, QString(), /*requireFullControl=*/false, 0);
+                LiveTabCheck wokeCheck = safeThis->liveTabCheckFor(target, QString(), /*requireFullControl=*/false, 0, /*checkPaused=*/true);
                 wokeCheck.url = [safeView]() { return safeView ? safeView->url() : QString(); };
                 wokeCheck.deadline = commandDeadline;
-                safeThis->checkLiveTabPolicy(wokeCheck, [safeThis, safeView, target, onReadyShared, wrappedShared, commandDeadline](PolicyDecision const& recheck) {
+                safeThis->checkLiveTabPolicy(wokeCheck, [safeThis, safeView, target, onReadyShared, wrappedShared, commandDeadline, markWoke](PolicyDecision const& recheck) {
                     if (!safeThis)
                         return;
                     if (!recheck.allowed) {
@@ -2418,19 +2549,36 @@ void AgentBridgeService::ensureTabReadyForOp(
                                 recheck.status, recheck.reason, recheck.message, target.spaceName));
                         return;
                     }
-                    if (!safeView || !safeView->hasLivePageView()) {
+                    if (!safeView || !safeView->hasLivePageView() || safeView->crashed()) {
+                        if (*wrappedShared)
+                            (*wrappedShared)(buildWakeFailedJson(target.spaceName));
+                        return;
+                    }
+                    auto const* wokeTab = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(target.tabId) : nullptr;
+                    if (!wokeTab) {
                         if (*wrappedShared)
                             (*wrappedShared)(AuthReadPolicy::buildDeniedOrErrorJson(
                                 QStringLiteral("error"),
-                                QStringLiteral("tab_not_loaded"),
-                                QStringLiteral("Tab unloaded while waking."),
+                                QStringLiteral("tab_not_found"),
+                                QStringLiteral("Tab closed while waking."),
                                 target.spaceName));
                         return;
                     }
-                    if (auto const* wokeTab = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(target.tabId) : nullptr;
-                        wokeTab && isUserEssential(*wokeTab)) {
+                    if (isUserEssential(*wokeTab)) {
                         if (*wrappedShared)
                             (*wrappedShared)(buildEssentialTabDeniedJson());
+                        return;
+                    }
+                    if (wokeTab->agentPaused || wokeTab->agentTakenOver) {
+                        QJsonObject err = AuthReadPolicy::buildDeniedOrErrorJson(
+                            QStringLiteral("denied"),
+                            QStringLiteral("paused_by_user"),
+                            QStringLiteral("Assistant control is paused or taken over by the user on this tab."),
+                            target.spaceName);
+                        if (wokeTab->agentTakenOver)
+                            err.insert(QStringLiteral("taken_over"), true);
+                        if (*wrappedShared)
+                            (*wrappedShared)(err);
                         return;
                     }
                     if (!safeThis->isTabAuthAllowed(target.tabId, target.spaceId, target.spaceName)) {
@@ -2438,18 +2586,19 @@ void AgentBridgeService::ensureTabReadyForOp(
                             (*wrappedShared)(buildAuthNotAllowedJson(target.spaceName));
                         return;
                     }
+                    if (safeView->isPageViewPrivate() != safeThis->m_tabManager->isTabSandboxedSession(*wokeTab)) {
+                        if (*wrappedShared)
+                            (*wrappedShared)(buildAuthNotAllowedJson(target.spaceName));
+                        return;
+                    }
                     if (commandDeadline.hasExpired()) {
                         // Never start the command's action after its caller has given up.
                         if (*wrappedShared)
-                            (*wrappedShared)(AuthReadPolicy::buildDeniedOrErrorJson(
-                                QStringLiteral("error"),
-                                QStringLiteral("wake_timeout"),
-                                QStringLiteral("Timed out waking discarded agent tab."),
-                                target.spaceName));
+                            (*wrappedShared)(buildWakeFailedJson(target.spaceName, QStringLiteral("wake_timeout")));
                         return;
                     }
                     if (*onReadyShared) {
-                        safeThis->withCommandDeadline(commandDeadline, [&]() {
+                        safeThis->withWakeContext(markWoke, commandDeadline, [&]() {
                             (*onReadyShared)(safeView.data(), std::move(*wrappedShared));
                         });
                     }
@@ -2457,26 +2606,71 @@ void AgentBridgeService::ensureTabReadyForOp(
             });
         op->conns.append(loadConn);
 
+        op->conns.append(connect(view, &RavelWebViewItem::crashStateChanged, this, [safeThis, safeView, opId, target]() {
+            if (!safeThis || !safeThis->findOpById(opId))
+                return;
+            if (safeView && safeView->crashed())
+                safeThis->finishOpById(opId, buildWakeFailedJson(target.spaceName));
+        }));
+
+        op->conns.append(connect(view, &RavelWebViewItem::pageViewUnloaded, this, [safeThis, opId, target]() {
+            if (!safeThis || !safeThis->findOpById(opId))
+                return;
+            safeThis->finishOpById(opId, buildWakeFailedJson(target.spaceName));
+        }));
+
         connect(timer, &QTimer::timeout, this, [safeThis, opId, target]() {
             if (!safeThis || !safeThis->findOpById(opId))
                 return;
-            safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                QStringLiteral("error"),
-                QStringLiteral("wake_timeout"),
-                QStringLiteral("Timed out waking discarded agent tab."),
-                target.spaceName));
+            safeThis->finishOpById(opId, buildWakeFailedJson(target.spaceName, QStringLiteral("wake_timeout")));
         });
 
         registerPendingOp(std::move(op));
-        timer->start(kAutoWakeTimeoutMs);
+        timer->start(wakeTimeoutMs);
+    };
+
+    // Route every wake (thaw, discarded reload, crash recreate) through the single shared helper
+    // so awake-tab caps (8 per Space, 12 total) are enforced consistently after access checks.
+    WakeOutcome wakeOutcome = WakeOutcome::None;
+    QJsonObject wakeErr;
+    if (!wakeTabForAgentOp(target.tabId, target.spaceId, target.spaceName, wakeOutcome, wakeErr)) {
+        makeWrappedCallback(false)(wakeErr);
         return;
     }
 
-    makeWrappedCallback(false)(AuthReadPolicy::buildDeniedOrErrorJson(
-        QStringLiteral("error"),
-        QStringLiteral("tab_not_loaded"),
-        QStringLiteral("Target tab does not have a live web view."),
-        target.spaceName));
+    auto const* tab = m_tabManager->tabById(target.tabId);
+    RavelWebViewItem* view = m_tabManager->webViewForTab(target.tabId);
+    if (!tab || !view || !tab->isLoaded || !view->hasLivePageView()) {
+        makeWrappedCallback(false)(wakeOutcome == WakeOutcome::None
+            ? AuthReadPolicy::buildDeniedOrErrorJson(
+                QStringLiteral("error"),
+                QStringLiteral("tab_not_loaded"),
+                QStringLiteral("Target tab does not have a live web view."),
+                target.spaceName)
+            : buildWakeFailedJson(target.spaceName));
+        return;
+    }
+
+    if (wakeOutcome == WakeOutcome::Reloaded || wakeOutcome == WakeOutcome::Recreated) {
+        waitForWokenLoad(view, /*markWoke=*/true);
+        return;
+    }
+
+    if (!isTabAuthAllowed(target.tabId, target.spaceId, target.spaceName)) {
+        makeWrappedCallback(false)(buildAuthNotAllowedJson(target.spaceName));
+        return;
+    }
+
+    bool const wokeNow = (wakeOutcome == WakeOutcome::Thawed);
+    bool const wakeAlreadyInFlight = hasPendingWakeOpForTab(target.tabId);
+    if (wakeAlreadyInFlight || (wokeNow && view->isLoading())) {
+        waitForWokenLoad(view, /*markWoke=*/true);
+        return;
+    }
+
+    withWakeContext(wokeNow, commandDeadline, [&]() {
+        onReady(view, makeWrappedCallback(/*woke=*/wokeNow));
+    });
 }
 
 namespace {
@@ -2510,9 +2704,49 @@ void AgentBridgeService::withCommandDeadline(QDeadlineTimer deadline, std::funct
     m_inCommand = previousInCommand;
 }
 
+void AgentBridgeService::withWakeContext(bool woke, QDeadlineTimer deadline, std::function<void()> const& body)
+{
+    bool const previousWoke = m_currentOpWoke;
+    m_currentOpWoke = woke;
+    withCommandDeadline(deadline, body);
+    m_currentOpWoke = previousWoke;
+}
+
 QDeadlineTimer AgentBridgeService::currentCommandDeadline() const
 {
     return m_inCommand ? m_commandDeadline : QDeadlineTimer(kFallbackCommandBudgetMs);
+}
+
+int AgentBridgeService::effectiveWakeTimeoutMs(QDeadlineTimer deadline) const
+{
+    int desired = std::clamp(m_commandWakeTimeoutMs, kMinAutoWakeTimeoutMs, kMaxAutoWakeTimeoutMs);
+    if (!deadline.isForever()) {
+        qint64 const remaining = deadline.remainingTime();
+        if (remaining >= 0)
+            desired = static_cast<int>(std::min<qint64>(desired, std::max<qint64>(200, remaining)));
+    }
+    return desired;
+}
+
+int AgentBridgeService::effectiveJsEvalTimeoutMs(bool woke) const
+{
+    // RAV-151: Only extend the per-view JS evaluation timeout when the tab was just woken
+    // from sleep (thawed or reloaded), so normal awake tabs keep the fast 1.5 s timeout on
+    // the shared eval queue while woken tabs get the same timeout budget as a fresh open.
+    if (!woke)
+        return RavelWebViewItem::kDefaultJsEvalTimeoutMs;
+    return std::max(
+        RavelWebViewItem::kDefaultJsEvalTimeoutMs,
+        effectiveWakeTimeoutMs(currentCommandDeadline()));
+}
+
+bool AgentBridgeService::hasPendingWakeOpForTab(int tabId) const
+{
+    for (auto const& op : m_pendingOps) {
+        if (op && !op->finished && op->isWakeOp && op->tabId == tabId)
+            return true;
+    }
+    return false;
 }
 
 void AgentBridgeService::setMaxParkMsForTesting(int ms)
@@ -2721,9 +2955,16 @@ void AgentBridgeService::runCommand(QString const& cmdType, QJsonObject const& o
         callback(res);
     };
     AuthReadPolicy::takeHostsAwaitingLookup();
+    int const prevWakeTimeoutMs = m_commandWakeTimeoutMs;
+    int const rawTimeout = cmdObj.value(QStringLiteral("timeout_ms")).toInt(kAutoWakeTimeoutMs);
+    m_commandWakeTimeoutMs = std::clamp(
+        rawTimeout > 0 ? rawTimeout : kAutoWakeTimeoutMs,
+        kMinAutoWakeTimeoutMs,
+        kMaxAutoWakeTimeoutMs);
     withCommandDeadline(budget.respondBy, [&]() {
         dispatchCommand(cmdType, cmdObj, guarded);
     });
+    m_commandWakeTimeoutMs = prevWakeTimeoutMs;
     state->inSync = false;
     QStringList const hosts = AuthReadPolicy::takeHostsAwaitingLookup();
     if (!state->pending)
@@ -3587,9 +3828,10 @@ void AgentBridgeService::handleRead(QJsonObject const& cmdObj, CompletionCallbac
             safeThis->registerPendingOp(std::move(op));
 
             QString const script = AuthReadService::buildAuthReadExtractScript(includeEmbedded);
+            bool const opWoke = safeThis->currentOpWoke();
             view->evaluateJavaScript(
                 script,
-                [safeThis, opId, target, navGenBefore, includeEmbedded, effectiveLimit](
+                [safeThis, opId, target, navGenBefore, includeEmbedded, effectiveLimit, opWoke](
                     QString const& rawJson) {
                     if (!safeThis || !safeThis->findOpById(opId))
                         return;
@@ -3627,6 +3869,10 @@ void AgentBridgeService::handleRead(QJsonObject const& cmdObj, CompletionCallbac
                         return;
                     }
                     if (rawJson.isEmpty()) {
+                        if (opWoke) {
+                            safeThis->finishOpById(opId, buildWakeFailedJson(target.spaceName));
+                            return;
+                        }
                         bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                         safeThis->finishOpById(
                             opId,
@@ -3746,7 +3992,8 @@ void AgentBridgeService::handleRead(QJsonObject const& cmdObj, CompletionCallbac
                     }
                     safeThis->finishOpById(opId, res);
                         });
-                });
+                },
+                safeThis->effectiveJsEvalTimeoutMs());
         });
 }
 
@@ -3780,7 +4027,8 @@ void AgentBridgeService::handleSnapshot(QJsonObject const& cmdObj, CompletionCal
         safeThis->registerPendingOp(std::move(op));
 
         QString const script = buildSnapshotScript(maxElements, interactiveOnly, target.expectedHost);
-        view->evaluateJavaScript(script, [safeThis, opId, target, navGenBefore](QString const& rawJson) {
+        bool const opWoke = safeThis->currentOpWoke();
+        view->evaluateJavaScript(script, [safeThis, opId, target, navGenBefore, opWoke](QString const& rawJson) {
             if (!safeThis || !safeThis->findOpById(opId))
                 return;
             auto* curView = safeThis->m_tabManager ? safeThis->m_tabManager->webViewForTab(target.tabId) : nullptr;
@@ -3793,6 +4041,10 @@ void AgentBridgeService::handleSnapshot(QJsonObject const& cmdObj, CompletionCal
                 return;
             }
             if (rawJson.isEmpty()) {
+                if (opWoke) {
+                    safeThis->finishOpById(opId, buildWakeFailedJson(target.spaceName));
+                    return;
+                }
                 bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                 safeThis->finishOpById(opId, buildBlockedCaptchaJson(
                     target.spaceName, target.tabUrl, target.tabUrl, captchaInterstitialMessage(), attn));
@@ -3877,7 +4129,7 @@ void AgentBridgeService::handleSnapshot(QJsonObject const& cmdObj, CompletionCal
             }
             safeThis->finishOpById(opId, res);
                 });
-        });
+        }, safeThis->effectiveJsEvalTimeoutMs());
     });
 }
 
@@ -3947,9 +4199,11 @@ void AgentBridgeService::handleScreenshot(QJsonObject const& cmdObj, CompletionC
         // host still needs a DNS answer, wait for it off the GUI thread, then check the view's
         // URL as it is at that point.
         QPointer<RavelWebViewItem> checkedView(view);
+        bool const opWoke = safeThis->currentOpWoke();
+        int const evalTimeoutMs = safeThis->effectiveJsEvalTimeoutMs(opWoke);
         LiveTabCheck viewCheckArgs = safeThis->liveTabCheckFor(target, QString(), /*requireFullControl=*/false, 0);
         viewCheckArgs.url = [checkedView]() { return checkedView ? checkedView->url() : QString(); };
-        safeThis->checkLiveTabPolicy(viewCheckArgs, [safeThis, checkedView, target, encodeScreenshotJson, wrappedCb = std::move(wrappedCb)](PolicyDecision const& viewCheck) mutable {
+        safeThis->checkLiveTabPolicy(viewCheckArgs, [safeThis, checkedView, target, encodeScreenshotJson, opWoke, evalTimeoutMs, wrappedCb = std::move(wrappedCb)](PolicyDecision const& viewCheck) mutable {
         if (!safeThis)
             return;
         if (!viewCheck.allowed) {
@@ -3987,7 +4241,7 @@ void AgentBridgeService::handleScreenshot(QJsonObject const& cmdObj, CompletionC
 
         QString const viewCheckUrl = viewCheck.normalizedUrl;
         QString const probeScript = buildCaptchaProbeScript(viewCheck.host);
-        view->evaluateJavaScript(probeScript, [safeThis, checkedView, probeOpId, target, viewCheckUrl, encodeScreenshotJson](QString const& rawJson) {
+        view->evaluateJavaScript(probeScript, [safeThis, checkedView, probeOpId, target, viewCheckUrl, encodeScreenshotJson, opWoke](QString const& rawJson) {
             if (!safeThis)
                 return;
             auto it = std::find_if(safeThis->m_pendingOps.begin(), safeThis->m_pendingOps.end(), [probeOpId](auto const& ptr) {
@@ -4034,6 +4288,11 @@ void AgentBridgeService::handleScreenshot(QJsonObject const& cmdObj, CompletionC
             QString captchaState;
             QJsonParseError pe {};
             QJsonDocument const doc = QJsonDocument::fromJson(rawJson.toUtf8(), &pe);
+            if (rawJson.isEmpty() && opWoke) {
+                if (cb)
+                    cb(buildWakeFailedJson(target.spaceName));
+                return;
+            }
             if (rawJson.isEmpty() || pe.error != QJsonParseError::NoError || !doc.isObject()) {
                 bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                 if (cb) {
@@ -4216,7 +4475,7 @@ void AgentBridgeService::handleScreenshot(QJsonObject const& cmdObj, CompletionC
 
             safeThis->registerPendingOp(std::move(op));
             timer->start(kHiddenScreenshotWaitMs);
-        });
+        }, evalTimeoutMs);
         });
     });
 }
@@ -4433,7 +4692,7 @@ void AgentBridgeService::handleClick(QJsonObject const& cmdObj, CompletionCallba
             }
             safeThis->finishOpById(opId, res);
                 });
-        });
+        }, safeThis->effectiveJsEvalTimeoutMs());
     });
 }
 
@@ -4612,7 +4871,7 @@ void AgentBridgeService::handleFill(QJsonObject const& cmdObj, CompletionCallbac
             }
             safeThis->finishOpById(opId, res);
                 });
-        });
+        }, safeThis->effectiveJsEvalTimeoutMs());
     });
 }
 
@@ -4781,7 +5040,7 @@ void AgentBridgeService::handleType(QJsonObject const& cmdObj, CompletionCallbac
             }
             safeThis->finishOpById(opId, res);
                 });
-        });
+        }, safeThis->effectiveJsEvalTimeoutMs());
     });
 }
 
@@ -4943,7 +5202,8 @@ void AgentBridgeService::handleKey(QJsonObject const& cmdObj, CompletionCallback
                             }
                             safeThis->finishOpById(opId, res);
                         });
-                });
+                },
+                safeThis->effectiveJsEvalTimeoutMs());
             return;
         }
 
@@ -5043,7 +5303,8 @@ void AgentBridgeService::handleKey(QJsonObject const& cmdObj, CompletionCallback
                     AuthReadPolicy::attachVisibleCaptchaNotice(res, attn);
                 }
                 safeThis->finishOpById(opId, res);
-            });
+            },
+            safeThis->effectiveJsEvalTimeoutMs());
     });
 }
 

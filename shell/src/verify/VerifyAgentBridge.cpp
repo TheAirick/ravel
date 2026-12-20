@@ -5,6 +5,7 @@
 #include "credentials/CredentialManager.h"
 #include "engine/RavelWebApplication.h"
 #include "engine/RavelWebViewItem.h"
+#include "lifecycle/TabLifecycleManager.h"
 #include "model/DownloadGuard.h"
 #include "model/TabManager.h"
 #include "verify/LoopbackVerifyHttpServer.h"
@@ -4555,6 +4556,622 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             .arg(markerReady20 ? "true" : "false"));
                 }
 
+                // Check 22 (RAV-151): Agents can read/act on their own sleeping (frozen, discarded,
+                // or crashed-while-asleep) tabs quietly through wakeTabForAgentOp, including slow
+                // post-thaw pages that take longer than the old 1.5 s JS eval timeout (reproducing
+                // Rune's load_failed), while enforcing the 8-awake LRU cap, keeping logins/session
+                // rules, normal sleep rules, POST safety, Smart Resume form protection, and refusing
+                // sleeping Essentials / Access-Off / paused tabs without waking them.
+                {
+                    auto* lifecycle = Ravel::TabLifecycleManager::instance();
+                    QString const storeUrl = baseUrl + QStringLiteral("/rav151-store");
+                    QString const busyStoreUrl = baseUrl + QStringLiteral("/rav151-busy-store");
+                    QString const localhostStoreUrl = QStringLiteral("http://localhost:%1/rav151-store").arg(verifyPeekHttpServer.port());
+                    QString const postFormUrl = baseUrl + QStringLiteral("/rav151-post-form");
+                    QString const personalDataUrl = QStringLiteral("data:text/html;charset=utf-8,<title>Personal</title><body><p>Personal</p></body>");
+
+                    config->setSpaceAutomationTrust(autoId, QStringLiteral("full-control"));
+                    config->setSpaceLoginsMode(autoId, QStringLiteral("shared"));
+                    config->setSpaceAutomationAllowAuth(autoId, false);
+                    config->addSpaceAutomationDomain(autoId, QStringLiteral("127.0.0.1"));
+                    config->setSpaceAutomationTrust(personalId, QStringLiteral("off"));
+                    config->setSpaceAutomationAllowAuth(personalId, false);
+                    config->flushPendingWrites();
+                    tabMgr->switchWorkspace(personalId);
+                    tabMgr->activateTab(personalTabId);
+                    // Host personalTabId on a data: page (separate process from localhost and 127.0.0.1)
+                    // so shared-session localhost tabs in 22d can genuinely freeze in cgroup v2.
+                    tabMgr->navigateActive(personalDataUrl);
+                    waitTabReady(personalTabId, QStringLiteral("data:text/html"));
+                    if (auto* pv = tabMgr->webViewForTab(personalTabId))
+                        pv->forceActiveFocus(Qt::OtherFocusReason);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    auto* quickWin22 = qobject_cast<QQuickWindow*>(rootWindow);
+                    QQuickItem* focusBefore22 = quickWin22 ? quickWin22->activeFocusItem() : nullptr;
+
+                    // 22a — Frozen agent tab (including a heavy store page busy ~2.3 s after thaw):
+                    // On unmodified main (hardcoded 1.5 s eval timeout), reading the thawed busy page
+                    // fails with reason=load_failed. With RAV-151, waking extends the eval timeout to
+                    // the fresh-open budget, thaws quietly without reloading, keeps the sandboxed
+                    // session, and resets the idle timer so normal sleep rules apply afterwards.
+                    int const busyHitsBefore = verifyPeekHttpServer.rav151BusyStoreHits();
+                    QJsonObject const openBusy = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("space"), QStringLiteral("automation") },
+                        { QStringLiteral("url"), busyStoreUrl },
+                    });
+                    int const busyTabId = openBusy.value(QStringLiteral("tab_id")).toInt(-1);
+                    bool const busyLoaded = busyTabId >= 0 && waitTabReady(busyTabId, QStringLiteral("/rav151-busy-store"));
+                    int const busyHitsAfterOpen = verifyPeekHttpServer.rav151BusyStoreHits();
+                    // Let the page's 30 ms heartbeat tick cleanly before freezing.
+                    waitUntil([]() { return false; }, 100);
+                    tabMgr->setTabAgentActive(busyTabId, false);
+                    qint64 const oldIdleStamp = QDateTime::currentMSecsSinceEpoch() - 600000;
+                    tabMgr->setTabLastActivatedMsForTesting(busyTabId, oldIdleStamp);
+                    bool const busyFrozen = busyLoaded && lifecycle && lifecycle->freezeAvailable()
+                        && lifecycle->freezeTabNow(busyTabId)
+                        && waitUntil([&]() {
+                            return tabMgr->tabLifecycleState(busyTabId) == QStringLiteral("frozen")
+                                && lifecycle->freezer().isTabFrozen(busyTabId);
+                        }, 4000);
+                    // Keep the tab frozen for 450 ms so post-thaw gap > 220 ms triggers the 2.3 s busy work.
+                    waitUntil([]() { return false; }, 450);
+                    QJsonObject const busyFrozenRead = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("read") },
+                        { QStringLiteral("tab_id"), busyTabId },
+                    }, 12000);
+                    int const busyHitsAfterRead = verifyPeekHttpServer.rav151BusyStoreHits();
+                    auto const* busyAfterEntry = tabMgr->tabById(busyTabId);
+                    auto* busyAfterView = tabMgr->webViewForTab(busyTabId);
+                    QString const busyReadText = busyFrozenRead.value(QStringLiteral("text")).toString();
+                    bool const busyFrozenReadOk = busyFrozen
+                        && busyFrozenRead.value(QStringLiteral("ok")).toBool(false)
+                        && busyFrozenRead.value(QStringLiteral("woke")).toBool(false)
+                        && busyReadText.contains(QStringLiteral("RAV151-BUSY-BODY"))
+                        && busyReadText.contains(QStringLiteral("thaw-busy-done"))
+                        && busyHitsAfterRead == busyHitsAfterOpen
+                        && busyHitsAfterOpen == busyHitsBefore + 1
+                        && tabMgr->activeWorkspaceId() == personalId
+                        && tabMgr->activeTabId() == personalTabId
+                        && (!quickWin22 || quickWin22->activeFocusItem() == focusBefore22)
+                        && busyAfterEntry && tabMgr->isTabSandboxedSession(*busyAfterEntry)
+                        && busyAfterView && busyAfterView->isPageViewPrivate()
+                        && tabMgr->tabLifecycleState(busyTabId) == QStringLiteral("awake")
+                        && !busyAfterEntry->agentActive
+                        && !busyAfterEntry->agentBusy
+                        && busyAfterEntry->lastIdleSinceMs > oldIdleStamp;
+                    if (busyTabId >= 0)
+                        tabMgr->closeTab(busyTabId);
+
+                    // Also verify frozen snapshot wakes quietly without reloading.
+                    int const hitsBeforeFrozen = verifyPeekHttpServer.rav151StoreHits();
+                    QJsonObject const openFrozen = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("space"), QStringLiteral("automation") },
+                        { QStringLiteral("url"), storeUrl },
+                    });
+                    int const frozenTabId = openFrozen.value(QStringLiteral("tab_id")).toInt(-1);
+                    bool const frozenLoaded = frozenTabId >= 0 && waitTabReady(frozenTabId, QStringLiteral("/rav151-store"));
+                    int const hitsAfterOpenFrozen = verifyPeekHttpServer.rav151StoreHits();
+                    tabMgr->setTabAgentActive(frozenTabId, false);
+                    bool const refrozenForSnap = frozenLoaded && lifecycle && lifecycle->freezeAvailable()
+                        && lifecycle->freezeTabNow(frozenTabId)
+                        && waitUntil([&]() {
+                            return tabMgr->tabLifecycleState(frozenTabId) == QStringLiteral("frozen")
+                                && lifecycle->freezer().isTabFrozen(frozenTabId);
+                        }, 4000);
+                    QJsonObject const frozenSnap = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("snapshot") },
+                        { QStringLiteral("tab_id"), frozenTabId },
+                    });
+                    bool const frozenSnapOk = refrozenForSnap
+                        && frozenSnap.value(QStringLiteral("ok")).toBool(false)
+                        && frozenSnap.value(QStringLiteral("woke")).toBool(false)
+                        && !frozenSnap.value(QStringLiteral("elements")).toArray().isEmpty()
+                        && verifyPeekHttpServer.rav151StoreHits() == hitsAfterOpenFrozen
+                        && hitsAfterOpenFrozen == hitsBeforeFrozen + 1;
+                    reportStep(
+                        QStringLiteral("22a.rav151-frozen-agent-tab-read"),
+                        busyFrozenReadOk && frozenSnapOk,
+                        QStringLiteral("busyLoaded=%1 busyFrozen=%2 ok=%3 reason=%4 woke=%5 busyDone=%6 busyHits=%7->%8->%9 snapOk=%10 quiet=%11/%12 priv=%13 idleReset=%14")
+                            .arg(busyLoaded ? "true" : "false")
+                            .arg(busyFrozen ? "true" : "false")
+                            .arg(busyFrozenRead.value(QStringLiteral("ok")).toBool(false) ? "true" : "false")
+                            .arg(busyFrozenRead.value(QStringLiteral("reason")).toString())
+                            .arg(busyFrozenRead.value(QStringLiteral("woke")).toBool(false) ? "true" : "false")
+                            .arg(busyReadText.contains(QStringLiteral("thaw-busy-done")) ? "true" : "false")
+                            .arg(busyHitsBefore)
+                            .arg(busyHitsAfterOpen)
+                            .arg(busyHitsAfterRead)
+                            .arg(frozenSnapOk ? "true" : "false")
+                            .arg(tabMgr->activeWorkspaceId() == personalId ? "true" : "false")
+                            .arg(tabMgr->activeTabId() == personalTabId ? "true" : "false")
+                            .arg((busyAfterView && busyAfterView->isPageViewPrivate()) ? "true" : "false")
+                            .arg((busyAfterEntry && busyAfterEntry->lastIdleSinceMs > oldIdleStamp) ? "true" : "false"));
+                    if (frozenTabId >= 0)
+                        tabMgr->closeTab(frozenTabId);
+
+                    // 22b — Discarded & crashed-while-asleep agent tabs:
+                    // 1) Smart Resume discard preserves unsent #draft-note and reloads ONCE.
+                    // 2) Plain unloadTab reloads ONCE.
+                    // 3) Renderer killed while asleep (SIGKILL -> view->crashed() == true):
+                    //    fails on unmodified main with reason=load_failed; with RAV-151 recreates
+                    //    quietly via plain GET, keeps sandboxed session, and returns page text.
+                    // 4) Non-agentOpened discarded tab in Automation Space (when agent auth is allowed)
+                    //    also wakes quietly instead of failing with tab_not_loaded.
+                    int const hitsBeforeDiscard = verifyPeekHttpServer.rav151StoreHits();
+                    QJsonObject const openDisc = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("space"), QStringLiteral("automation") },
+                        { QStringLiteral("url"), storeUrl },
+                    });
+                    int const discTabId = openDisc.value(QStringLiteral("tab_id")).toInt(-1);
+                    bool const discLoaded = discTabId >= 0 && waitTabReady(discTabId, QStringLiteral("/rav151-store"));
+                    int const hitsAfterOpenDisc = verifyPeekHttpServer.rav151StoreHits();
+                    QJsonObject const fillDraft = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("fill") },
+                        { QStringLiteral("tab_id"), discTabId },
+                        { QStringLiteral("selector"), QStringLiteral("#draft-note") },
+                        { QStringLiteral("value"), QStringLiteral("unsent draft rav151") },
+                    });
+                    tabMgr->setTabAgentActive(discTabId, false);
+                    tabMgr->setTabLastActivatedMsForTesting(discTabId, oldIdleStamp);
+                    if (lifecycle)
+                        lifecycle->discardTabNow(discTabId);
+                    bool const discUnloaded = discLoaded && waitUntil([&]() {
+                        auto const* t = tabMgr->tabById(discTabId);
+                        auto* v = tabMgr->webViewForTab(discTabId);
+                        return t && !t->isLoaded && (!v || !v->hasLivePageView());
+                    }, 8000);
+                    QJsonObject const discRead = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("read") },
+                        { QStringLiteral("tab_id"), discTabId },
+                    });
+                    int const hitsAfterDiscRead = verifyPeekHttpServer.rav151StoreHits();
+                    QJsonObject const discSnap = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("snapshot") },
+                        { QStringLiteral("tab_id"), discTabId },
+                    });
+                    bool draftPreserved = false;
+                    for (QJsonValue const& v : discSnap.value(QStringLiteral("elements")).toArray()) {
+                        QJsonObject const el = v.toObject();
+                        if (el.value(QStringLiteral("tag")).toString() == QStringLiteral("textarea")
+                            && el.value(QStringLiteral("value")).toString() == QStringLiteral("unsent draft rav151")) {
+                            draftPreserved = true;
+                            break;
+                        }
+                    }
+                    auto const* discAfterEntry = tabMgr->tabById(discTabId);
+                    auto* discAfterView = tabMgr->webViewForTab(discTabId);
+
+                    // Plain unloadTab -> read reloads once.
+                    int const hitsBeforeUnload = verifyPeekHttpServer.rav151StoreHits();
+                    tabMgr->unloadTab(discTabId);
+                    bool const plainUnloaded = waitUntil([&]() {
+                        auto const* t = tabMgr->tabById(discTabId);
+                        return t && !t->isLoaded;
+                    }, 4000);
+                    QJsonObject const plainRead = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("read") },
+                        { QStringLiteral("tab_id"), discTabId },
+                    });
+                    int const hitsAfterPlainRead = verifyPeekHttpServer.rav151StoreHits();
+
+                    // Crashed-while-asleep renderer (SIGKILL): reproduces load_failed on main.
+                    auto* crashView = tabMgr->webViewForTab(discTabId);
+                    qint64 const crashPid = crashView ? crashView->webContentPid() : 0;
+                    int const hitsBeforeCrashWake = verifyPeekHttpServer.rav151StoreHits();
+                    bool crashedBeforeRead = false;
+                    if (crashPid > 1) {
+                        ::kill(static_cast<pid_t>(crashPid), SIGKILL);
+                        crashedBeforeRead = waitUntil([&]() {
+                            auto* v = tabMgr->webViewForTab(discTabId);
+                            return v && v->crashed();
+                        }, 6000);
+                    }
+                    QJsonObject const crashWakeRead = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("read") },
+                        { QStringLiteral("tab_id"), discTabId },
+                    }, 12000);
+                    int const hitsAfterCrashWake = verifyPeekHttpServer.rav151StoreHits();
+                    auto* crashAfterView = tabMgr->webViewForTab(discTabId);
+                    bool const crashWakeOk = crashedBeforeRead
+                        && crashWakeRead.value(QStringLiteral("ok")).toBool(false)
+                        && crashWakeRead.value(QStringLiteral("woke")).toBool(false)
+                        && crashWakeRead.value(QStringLiteral("text")).toString().contains(QStringLiteral("RAV151-STORE-BODY"))
+                        && hitsAfterCrashWake == hitsBeforeCrashWake + 1
+                        && crashAfterView && !crashAfterView->crashed() && crashAfterView->isPageViewPrivate()
+                        && tabMgr->activeWorkspaceId() == personalId
+                        && tabMgr->activeTabId() == personalTabId;
+
+                    // Non-agentOpened discarded tab in Automation Space (with allow_agent_auth=true)
+                    // wakes quietly via plain GET instead of returning tab_not_loaded.
+                    config->setSpaceAutomationAllowAuth(autoId, true);
+                    config->flushPendingWrites();
+                    int const autoNonAgentTabId = tabMgr->createTabInWorkspace(autoId, storeUrl, false);
+                    bool const autoNonAgentLoaded = waitTabReady(autoNonAgentTabId, QStringLiteral("/rav151-store"));
+                    int const hitsBeforeAutoNonAgent = verifyPeekHttpServer.rav151StoreHits();
+                    tabMgr->unloadTab(autoNonAgentTabId);
+                    bool const autoNonAgentUnloaded = autoNonAgentLoaded && waitUntil([&]() {
+                        auto const* t = tabMgr->tabById(autoNonAgentTabId);
+                        return t && !t->isLoaded;
+                    }, 4000);
+                    QJsonObject const autoNonAgentRead = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("read") },
+                        { QStringLiteral("tab_id"), autoNonAgentTabId },
+                    });
+                    int const hitsAfterAutoNonAgent = verifyPeekHttpServer.rav151StoreHits();
+                    bool const autoNonAgentOk = autoNonAgentUnloaded
+                        && autoNonAgentRead.value(QStringLiteral("ok")).toBool(false)
+                        && autoNonAgentRead.value(QStringLiteral("woke")).toBool(false)
+                        && autoNonAgentRead.value(QStringLiteral("text")).toString().contains(QStringLiteral("RAV151-STORE-BODY"))
+                        && hitsAfterAutoNonAgent == hitsBeforeAutoNonAgent + 1;
+                    tabMgr->closeTab(autoNonAgentTabId);
+                    config->setSpaceAutomationAllowAuth(autoId, false);
+                    config->flushPendingWrites();
+
+                    bool const discReadOk = discUnloaded
+                        && fillDraft.value(QStringLiteral("ok")).toBool(false)
+                        && discRead.value(QStringLiteral("ok")).toBool(false)
+                        && discRead.value(QStringLiteral("woke")).toBool(false)
+                        && discRead.value(QStringLiteral("text")).toString().contains(QStringLiteral("RAV151-STORE-BODY"))
+                        && hitsAfterOpenDisc == hitsBeforeDiscard + 1
+                        && hitsAfterDiscRead == hitsAfterOpenDisc + 1
+                        && draftPreserved
+                        && plainUnloaded
+                        && plainRead.value(QStringLiteral("ok")).toBool(false)
+                        && plainRead.value(QStringLiteral("woke")).toBool(false)
+                        && plainRead.value(QStringLiteral("text")).toString().contains(QStringLiteral("RAV151-STORE-BODY"))
+                        && hitsAfterPlainRead == hitsBeforeUnload + 1
+                        && crashWakeOk
+                        && autoNonAgentOk
+                        && tabMgr->activeWorkspaceId() == personalId
+                        && tabMgr->activeTabId() == personalTabId
+                        && (!quickWin22 || quickWin22->activeFocusItem() == focusBefore22)
+                        && discAfterEntry && tabMgr->isTabSandboxedSession(*discAfterEntry)
+                        && discAfterView && discAfterView->isPageViewPrivate()
+                        && !discAfterEntry->agentActive
+                        && !discAfterEntry->agentBusy
+                        && discAfterEntry->lastIdleSinceMs > oldIdleStamp;
+                    reportStep(
+                        QStringLiteral("22b.rav151-discarded-and-crashed-agent-tab"),
+                        discReadOk,
+                        QStringLiteral("unloaded=%1 ok=%2 woke=%3 hits=%4->%5->%6 draft=%7 plainOk=%8 plainHits=%9->%10 crashWake=%11(crashed=%12,reason=%13,hits=%14->%15) autoNonAgent=%16(reason=%17) quiet=%18 priv=%19")
+                            .arg(discUnloaded ? "true" : "false")
+                            .arg(discRead.value(QStringLiteral("ok")).toBool(false) ? "true" : "false")
+                            .arg(discRead.value(QStringLiteral("woke")).toBool(false) ? "true" : "false")
+                            .arg(hitsBeforeDiscard)
+                            .arg(hitsAfterOpenDisc)
+                            .arg(hitsAfterDiscRead)
+                            .arg(draftPreserved ? "true" : "false")
+                            .arg(plainRead.value(QStringLiteral("ok")).toBool(false) ? "true" : "false")
+                            .arg(hitsBeforeUnload)
+                            .arg(hitsAfterPlainRead)
+                            .arg(crashWakeOk ? "true" : "false")
+                            .arg(crashedBeforeRead ? "true" : "false")
+                            .arg(crashWakeRead.value(QStringLiteral("reason")).toString())
+                            .arg(hitsBeforeCrashWake)
+                            .arg(hitsAfterCrashWake)
+                            .arg(autoNonAgentOk ? "true" : "false")
+                            .arg(autoNonAgentRead.value(QStringLiteral("reason")).toString())
+                            .arg((tabMgr->activeWorkspaceId() == personalId && tabMgr->activeTabId() == personalTabId) ? "true" : "false")
+                            .arg((discAfterView && discAfterView->isPageViewPrivate()) ? "true" : "false"));
+
+                    // 22c — Erik's POST rule + wake failure plain message:
+                    // A discarded POST result reloads via plain GET (never re-POST), and a wake
+                    // that fails to load returns a plain-English message.
+                    int const postHitsBefore = verifyPeekHttpServer.rav151PostHits();
+                    int const getResultHitsBefore = verifyPeekHttpServer.rav151GetResultHits();
+                    QJsonObject const openPost = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("space"), QStringLiteral("automation") },
+                        { QStringLiteral("url"), postFormUrl },
+                    });
+                    int const postTabId = openPost.value(QStringLiteral("tab_id")).toInt(-1);
+                    bool const postFormLoaded = postTabId >= 0 && waitTabReady(postTabId, QStringLiteral("/rav151-post-form"));
+                    if (auto* pv = tabMgr->webViewForTab(postTabId))
+                        pv->runJavaScript(QStringLiteral("document.getElementById('order-form').submit();"));
+                    bool const postResultLoaded = postFormLoaded && waitTabReady(postTabId, QStringLiteral("/rav151-post-result"));
+                    int const postHitsAfterSubmit = verifyPeekHttpServer.rav151PostHits();
+                    tabMgr->setTabAgentActive(postTabId, false);
+                    if (lifecycle)
+                        lifecycle->discardTabNow(postTabId);
+                    bool const postDiscarded = postResultLoaded && waitUntil([&]() {
+                        auto const* t = tabMgr->tabById(postTabId);
+                        return t && !t->isLoaded;
+                    }, 8000);
+                    QJsonObject const postWakeRead = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("read") },
+                        { QStringLiteral("tab_id"), postTabId },
+                    });
+                    int const postHitsAfterWake = verifyPeekHttpServer.rav151PostHits();
+                    int const getResultHitsAfterWake = verifyPeekHttpServer.rav151GetResultHits();
+                    bool const postRuleOk = postDiscarded
+                        && postHitsAfterSubmit == postHitsBefore + 1
+                        && postHitsAfterWake == postHitsAfterSubmit
+                        && getResultHitsAfterWake == getResultHitsBefore + 1
+                        && postWakeRead.value(QStringLiteral("ok")).toBool(false)
+                        && postWakeRead.value(QStringLiteral("woke")).toBool(false)
+                        && postWakeRead.value(QStringLiteral("text")).toString().contains(QStringLiteral("RAV151-GET-RESULT"));
+                    if (postTabId >= 0)
+                        tabMgr->closeTab(postTabId);
+
+                    // Wake failure returns plain-English message.
+                    tabMgr->unloadTab(discTabId);
+                    waitUntil([&]() {
+                        auto const* t = tabMgr->tabById(discTabId);
+                        return t && !t->isLoaded;
+                    }, 4000);
+                    verifyPeekHttpServer.setRav151StoreShouldHang(true);
+                    QJsonObject const wakeFailRead = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("read") },
+                        { QStringLiteral("tab_id"), discTabId },
+                        { QStringLiteral("timeout_ms"), 2000 },
+                    }, 8000);
+                    verifyPeekHttpServer.setRav151StoreShouldHang(false);
+                    QString const wakeFailMsg = wakeFailRead.value(QStringLiteral("message")).toString();
+                    bool const wakeFailOk = !wakeFailRead.value(QStringLiteral("ok")).toBool(true)
+                        && wakeFailMsg.contains(QStringLiteral("asleep"), Qt::CaseInsensitive)
+                        && wakeFailMsg.contains(QStringLiteral("fresh"), Qt::CaseInsensitive);
+                    if (discTabId >= 0)
+                        tabMgr->closeTab(discTabId);
+                    reportStep(
+                        QStringLiteral("22c.rav151-post-rule-and-wake-failure-message"),
+                        postRuleOk && wakeFailOk,
+                        QStringLiteral("postRule=%1(posts=%2->%3->%4,gets=%5->%6) wakeFail=%7(reason=%8,msg='%9')")
+                            .arg(postRuleOk ? "true" : "false")
+                            .arg(postHitsBefore)
+                            .arg(postHitsAfterSubmit)
+                            .arg(postHitsAfterWake)
+                            .arg(getResultHitsBefore)
+                            .arg(getResultHitsAfterWake)
+                            .arg(wakeFailOk ? "true" : "false")
+                            .arg(wakeFailRead.value(QStringLiteral("reason")).toString())
+                            .arg(wakeFailMsg));
+
+                    // 22d — Sleeping Essential and Access-Off Space tab are refused WITHOUT being woken.
+                    // Unload any earlier localhost fixture tab (e.g. Check 2's foreignTabId) so
+                    // essSleepId and offSleepId each own their localhost WebContent process and
+                    // genuinely freeze in cgroup v2.
+                    for (TabEntry const& existing : tabMgr->tabs()) {
+                        if (existing.isLoaded && existing.id != personalTabId
+                            && existing.url.contains(QStringLiteral("://localhost:"))) {
+                            tabMgr->unloadTab(existing.id);
+                        }
+                    }
+                    config->addSpaceAutomationDomain(autoId, QStringLiteral("localhost"));
+                    config->flushPendingWrites();
+                    int const essSleepId = tabMgr->createTabInWorkspace(autoId, localhostStoreUrl, false);
+                    bool const essSleepLoaded = waitTabReady(essSleepId, QStringLiteral("/rav151-store"));
+                    tabMgr->setTabEssential(essSleepId, true);
+                    bool const essFrozen = essSleepLoaded && lifecycle && lifecycle->freezeAvailable()
+                        && lifecycle->freezeTabNow(essSleepId)
+                        && waitUntil([&]() {
+                            return tabMgr->tabLifecycleState(essSleepId) == QStringLiteral("frozen")
+                                && lifecycle->freezer().isTabFrozen(essSleepId);
+                        }, 4000);
+                    int const hitsBeforeDenied = verifyPeekHttpServer.rav151StoreHits();
+                    QJsonObject const essFrozenRead = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("read") },
+                        { QStringLiteral("tab_id"), essSleepId },
+                    });
+                    bool const essStayedFrozen = essFrozen
+                        && essFrozenRead.value(QStringLiteral("reason")).toString() == QStringLiteral("essential_tab")
+                        && tabMgr->tabLifecycleState(essSleepId) == QStringLiteral("frozen")
+                        && lifecycle->freezer().isTabFrozen(essSleepId);
+
+                    tabMgr->unloadTab(essSleepId);
+                    bool const essUnloaded = waitUntil([&]() {
+                        auto const* t = tabMgr->tabById(essSleepId);
+                        return t && !t->isLoaded;
+                    }, 4000);
+                    QJsonObject const essDiscRead = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("read") },
+                        { QStringLiteral("tab_id"), essSleepId },
+                    });
+                    bool const essStayedUnloaded = essUnloaded
+                        && essDiscRead.value(QStringLiteral("reason")).toString() == QStringLiteral("essential_tab")
+                        && tabMgr->tabById(essSleepId) && !tabMgr->tabById(essSleepId)->isLoaded;
+
+                    // Tab in a Space with Access Off (personalId has trust="off"): frozen & discarded.
+                    int const offSleepId = tabMgr->createTabInWorkspace(personalId, localhostStoreUrl, false);
+                    bool const offSleepLoaded = waitTabReady(offSleepId, QStringLiteral("/rav151-store"));
+                    bool const offFrozen = offSleepLoaded && lifecycle && lifecycle->freezeAvailable()
+                        && lifecycle->freezeTabNow(offSleepId)
+                        && waitUntil([&]() {
+                            return tabMgr->tabLifecycleState(offSleepId) == QStringLiteral("frozen")
+                                && lifecycle->freezer().isTabFrozen(offSleepId);
+                        }, 4000);
+                    int const hitsBeforeOffDenied = verifyPeekHttpServer.rav151StoreHits();
+                    QJsonObject const offFrozenRead = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("read") },
+                        { QStringLiteral("tab_id"), offSleepId },
+                    });
+                    bool const offStayedFrozen = offFrozen
+                        && offFrozenRead.value(QStringLiteral("reason")).toString() == QStringLiteral("space_trust_off")
+                        && tabMgr->tabLifecycleState(offSleepId) == QStringLiteral("frozen")
+                        && lifecycle->freezer().isTabFrozen(offSleepId);
+
+                    tabMgr->unloadTab(offSleepId);
+                    bool const offUnloaded = waitUntil([&]() {
+                        auto const* t = tabMgr->tabById(offSleepId);
+                        return t && !t->isLoaded;
+                    }, 4000);
+                    QJsonObject const offDiscRead = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("read") },
+                        { QStringLiteral("tab_id"), offSleepId },
+                    });
+                    bool const offStayedUnloaded = offUnloaded
+                        && offDiscRead.value(QStringLiteral("reason")).toString() == QStringLiteral("space_trust_off")
+                        && tabMgr->tabById(offSleepId) && !tabMgr->tabById(offSleepId)->isLoaded;
+                    int const hitsAfterDenied = verifyPeekHttpServer.rav151StoreHits();
+                    bool const zeroDeniedHits = (hitsAfterDenied == hitsBeforeOffDenied)
+                        && (hitsBeforeOffDenied == hitsBeforeDenied + 1); // only offSleepId's initial load
+
+                    config->removeSpaceAutomationDomain(autoId, QStringLiteral("localhost"));
+                    config->flushPendingWrites();
+
+                    // Paused sleeping agent tab: refused with paused_by_user without waking.
+                    QJsonObject const openPaused = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("space"), QStringLiteral("automation") },
+                        { QStringLiteral("url"), storeUrl },
+                    });
+                    int const pausedSleepId = openPaused.value(QStringLiteral("tab_id")).toInt(-1);
+                    bool const pausedLoaded = pausedSleepId >= 0 && waitTabReady(pausedSleepId, QStringLiteral("/rav151-store"));
+                    tabMgr->unloadTab(pausedSleepId);
+                    bool const pausedUnloaded = pausedLoaded && waitUntil([&]() {
+                        auto const* t = tabMgr->tabById(pausedSleepId);
+                        return t && !t->isLoaded;
+                    }, 4000);
+                    tabMgr->pauseAgentOnTab(pausedSleepId);
+                    int const hitsBeforePausedDenied = verifyPeekHttpServer.rav151StoreHits();
+                    QJsonObject const pausedDiscRead = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("read") },
+                        { QStringLiteral("tab_id"), pausedSleepId },
+                    });
+                    bool const pausedStayedUnloaded = pausedUnloaded
+                        && pausedDiscRead.value(QStringLiteral("reason")).toString() == QStringLiteral("paused_by_user")
+                        && tabMgr->tabById(pausedSleepId) && !tabMgr->tabById(pausedSleepId)->isLoaded
+                        && verifyPeekHttpServer.rav151StoreHits() == hitsBeforePausedDenied;
+                    if (pausedSleepId >= 0)
+                        tabMgr->closeTab(pausedSleepId);
+
+                    tabMgr->setTabEssential(essSleepId, false);
+                    tabMgr->closeTab(essSleepId);
+                    tabMgr->closeTab(offSleepId);
+
+                    bool const deniedNotWokenOk = essStayedFrozen && essStayedUnloaded
+                        && offStayedFrozen && offStayedUnloaded && pausedStayedUnloaded && zeroDeniedHits;
+                    reportStep(
+                        QStringLiteral("22d.rav151-denied-sleeping-tabs-never-woken"),
+                        deniedNotWokenOk,
+                        QStringLiteral("essFrozen=%1 essUnloaded=%2 offFrozen=%3 offUnloaded=%4 pausedUnloaded=%5 zeroExtraHits=%6")
+                            .arg(essStayedFrozen ? "true" : "false")
+                            .arg(essStayedUnloaded ? "true" : "false")
+                            .arg(offStayedFrozen ? "true" : "false")
+                            .arg(offStayedUnloaded ? "true" : "false")
+                            .arg(pausedStayedUnloaded ? "true" : "false")
+                            .arg(zeroDeniedHits ? "true" : "false"));
+
+                    // 22e — Waking a sleeping agent tab (frozen or discarded) when 8 agent tabs are
+                    // already awake in that Space puts the least-recently-used awake one to sleep
+                    // through wakeTabForAgentOp and the read still succeeds.
+                    auto countAwake22 = [&](QString const& wsId) {
+                        int n = 0;
+                        for (auto const& t : tabMgr->tabs()) {
+                            if (t.agentOpened && t.workspaceId == wsId && tabMgr->isTabAwake(t.id))
+                                ++n;
+                        }
+                        return n;
+                    };
+                    QJsonObject const openCapTarget = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("space"), QStringLiteral("automation") },
+                        { QStringLiteral("url"), storeUrl },
+                    });
+                    int const capTargetId = openCapTarget.value(QStringLiteral("tab_id")).toInt(-1);
+                    bool const capTargetLoaded = capTargetId >= 0 && waitTabReady(capTargetId, QStringLiteral("/rav151-store"));
+                    tabMgr->setTabAgentActive(capTargetId, false);
+                    bool const capTargetFrozen = capTargetLoaded && lifecycle && lifecycle->freezeAvailable()
+                        && lifecycle->freezeTabNow(capTargetId)
+                        && waitUntil([&]() {
+                            return tabMgr->tabLifecycleState(capTargetId) == QStringLiteral("frozen")
+                                && !tabMgr->isTabAwake(capTargetId);
+                        }, 4000);
+                    QVector<int> capAwakeIds;
+                    bool capEightOpened = true;
+                    for (int i = 0; i < 8; ++i) {
+                        QString const path = QStringLiteral("/rav151-cap-awake-%1").arg(i);
+                        QJsonObject const r = sendAutomationJson(QJsonObject {
+                            { QStringLiteral("type"), QStringLiteral("open_tab") },
+                            { QStringLiteral("space"), QStringLiteral("automation") },
+                            { QStringLiteral("url"), baseUrl + path },
+                        });
+                        int const tid = r.value(QStringLiteral("tab_id")).toInt(-1);
+                        if (!r.value(QStringLiteral("ok")).toBool(false) || tid <= 0) {
+                            capEightOpened = false;
+                            break;
+                        }
+                        capAwakeIds.append(tid);
+                        waitTabReady(tid, path);
+                    }
+                    bool const capPreStateOk = capTargetFrozen && capEightOpened
+                        && capAwakeIds.size() == 8
+                        && countAwake22(autoId) == 8
+                        && !tabMgr->isTabAwake(capTargetId)
+                        && tabMgr->isTabAwake(capAwakeIds.at(0));
+
+                    // Wake frozen capTargetId at 8 awake -> sleeps LRU capAwakeIds[0], read succeeds.
+                    QJsonObject const capFrozenRead = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("read") },
+                        { QStringLiteral("tab_id"), capTargetId },
+                    });
+                    int const awakeAfterFrozenCap = countAwake22(autoId);
+                    bool const capFrozenLruOk = capPreStateOk
+                        && capFrozenRead.value(QStringLiteral("ok")).toBool(false)
+                        && capFrozenRead.value(QStringLiteral("woke")).toBool(false)
+                        && capFrozenRead.value(QStringLiteral("text")).toString().contains(QStringLiteral("RAV151-STORE-BODY"))
+                        && tabMgr->isTabAwake(capTargetId)
+                        && !tabMgr->isTabAwake(capAwakeIds.at(0))
+                        && awakeAfterFrozenCap == 8;
+
+                    // Now unload capTargetId and re-wake capAwakeIds[0] so 8 are awake again with
+                    // capAwakeIds[1] as LRU -> reading discarded capTargetId sleeps capAwakeIds[1].
+                    tabMgr->unloadTab(capTargetId);
+                    bool const capTargetDiscarded = waitUntil([&]() {
+                        auto const* t = tabMgr->tabById(capTargetId);
+                        return t && !t->isLoaded;
+                    }, 4000);
+                    QJsonObject const rewakeFirst = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("read") },
+                        { QStringLiteral("tab_id"), capAwakeIds.at(0) },
+                    });
+                    bool const eightBeforeDiscCap = capTargetDiscarded
+                        && rewakeFirst.value(QStringLiteral("ok")).toBool(false)
+                        && countAwake22(autoId) == 8
+                        && tabMgr->isTabAwake(capAwakeIds.at(1));
+                    QJsonObject const capDiscRead = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("read") },
+                        { QStringLiteral("tab_id"), capTargetId },
+                    });
+                    int const awakeAfterDiscCap = countAwake22(autoId);
+                    bool const capDiscLruOk = eightBeforeDiscCap
+                        && capDiscRead.value(QStringLiteral("ok")).toBool(false)
+                        && capDiscRead.value(QStringLiteral("woke")).toBool(false)
+                        && capDiscRead.value(QStringLiteral("text")).toString().contains(QStringLiteral("RAV151-STORE-BODY"))
+                        && tabMgr->isTabAwake(capTargetId)
+                        && !tabMgr->isTabAwake(capAwakeIds.at(1))
+                        && awakeAfterDiscCap == 8;
+
+                    for (int tid : capAwakeIds)
+                        tabMgr->closeTab(tid);
+                    if (capTargetId >= 0)
+                        tabMgr->closeTab(capTargetId);
+
+                    tabMgr->switchWorkspace(personalId);
+                    tabMgr->activateTab(personalTabId);
+                    tabMgr->navigateActive(personalUrl);
+                    waitTabReady(personalTabId, QStringLiteral("/personal"));
+                    // Return to autoId so Check 21's left-for-you sidebar marker stays visible for Check 7.
+                    tabMgr->switchWorkspace(autoId);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                    reportStep(
+                        QStringLiteral("22e.rav151-wake-enforces-eight-awake-lru-cap"),
+                        capFrozenLruOk && capDiscLruOk,
+                        QStringLiteral("pre=%1 frozenLru=%2(ok=%3,woke=%4,awake=%5) discLru=%6(ok=%7,woke=%8,awake=%9)")
+                            .arg(capPreStateOk ? "true" : "false")
+                            .arg(capFrozenLruOk ? "true" : "false")
+                            .arg(capFrozenRead.value(QStringLiteral("ok")).toBool(false) ? "true" : "false")
+                            .arg(capFrozenRead.value(QStringLiteral("woke")).toBool(false) ? "true" : "false")
+                            .arg(awakeAfterFrozenCap)
+                            .arg(capDiscLruOk ? "true" : "false")
+                            .arg(capDiscRead.value(QStringLiteral("ok")).toBool(false) ? "true" : "false")
+                            .arg(capDiscRead.value(QStringLiteral("woke")).toBool(false) ? "true" : "false")
+                            .arg(awakeAfterDiscCap));
+                }
+
                 // Check 7: Disable automation -> socket unlinked, 0 QML warnings, 0 pending/busy ops, real XDG/runtime untouched
                 config->setAutomationEnabled(false);
                 config->flushPendingWrites();
@@ -4608,7 +5225,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     std::cerr << "ravel-shell: verify-agent-bridge FAILED (" << abFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-agent-bridge OK (21/21 checks passed, warnings=0)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-agent-bridge OK (26/26 checks passed, warnings=0)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
     });

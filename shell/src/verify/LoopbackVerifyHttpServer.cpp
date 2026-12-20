@@ -252,9 +252,117 @@ void LoopbackVerifyHttpServer::runLoop()
                 });
                 continue;
             }
+            if (req.contains("/rav151-store") && m_rav151StoreShouldHang.load(std::memory_order_acquire)) {
+                m_rav151StoreHits.fetch_add(1, std::memory_order_acq_rel);
+                hangingClients.push_back(HangingClient {
+                    clientFd,
+                    std::chrono::steady_clock::now() + std::chrono::seconds(30),
+                });
+                continue;
+            }
 
             QByteArray resp;
-            if (req.startsWith("GET /rav54-set ") || req.startsWith("GET /rav54-who ")) {
+            if (req.startsWith("GET /rav151-busy-store")) {
+                int const hit = m_rav151BusyStoreHits.fetch_add(1, std::memory_order_acq_rel) + 1;
+                // Simulates a heavy store page (like MS-A2) whose thawed renderer needs ~2.3 s
+                // to finish paging back in / running post-thaw work before answering DOM extraction.
+                // Hooked from both the 30 ms heartbeat and document.body getter so regardless of
+                // whether the overdue timer or the extraction IPC fires first after a >=350 ms
+                // cgroup freeze, the 2300 ms spin runs deterministically BEFORE DOM text extraction
+                // (past the old 1500 ms eval timeout) and never while awake.
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>MS-A2 Heavy Store Page</title></head>"
+                    "<body><main><h1>MS-A2 Heavy Store Page</h1>"
+                    "<p id=\"busy-copy\">RAV151-BUSY-BODY: Minisforum MS-A2 Workstation (hit ")
+                    + QByteArray::number(hit)
+                    + QByteArrayLiteral(
+                        ")</p>"
+                        "<p id=\"busy-status\">awake</p>"
+                        "<script>"
+                        "(function(){"
+                        "  var last = Date.now();"
+                        "  var armed = true;"
+                        "  function spinIfThawed(){"
+                        "    var now = Date.now();"
+                        "    var gap = now - last;"
+                        "    last = now;"
+                        "    if (armed && gap > 220) {"
+                        "      armed = false;"
+                        "      var end = Date.now() + 2300;"
+                        "      while (Date.now() < end) {}"
+                        "      var st = document.getElementById('busy-status');"
+                        "      if (st) st.textContent = 'thaw-busy-done';"
+                        "      last = Date.now();"
+                        "    }"
+                        "  }"
+                        "  window.addEventListener('load', function(){ last = Date.now(); });"
+                        "  setInterval(spinIfThawed, 30);"
+                        "  var origBodyDesc = Object.getOwnPropertyDescriptor(Document.prototype, 'body')"
+                        "    || (typeof HTMLDocument !== 'undefined' && Object.getOwnPropertyDescriptor(HTMLDocument.prototype, 'body'));"
+                        "  if (origBodyDesc && origBodyDesc.get) {"
+                        "    Object.defineProperty(document, 'body', {"
+                        "      configurable: true,"
+                        "      get: function() {"
+                        "        spinIfThawed();"
+                        "        return origBodyDesc.get.call(this);"
+                        "      }"
+                        "    });"
+                        "  }"
+                        "})();"
+                        "</script></main></body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
+            } else if (req.startsWith("GET /rav151-store")) {
+                int const hit = m_rav151StoreHits.fetch_add(1, std::memory_order_acq_rel) + 1;
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>MS-A2 Store Page</title></head>"
+                    "<body><main><h1>MS-A2 Store Page</h1>"
+                    "<p id=\"store-copy\">RAV151-STORE-BODY: Minisforum MS-A2 Workstation (hit ")
+                    + QByteArray::number(hit)
+                    + QByteArrayLiteral(
+                        ")</p>"
+                        "<textarea id=\"draft-note\" name=\"draft-note\"></textarea>"
+                        "<button id=\"rav151-btn\" type=\"button\" onclick=\"document.getElementById('store-copy').textContent='RAV151-CLICKED'\">Check Stock</button>"
+                        "</main></body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
+            } else if (req.startsWith("GET /rav151-post-form")) {
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>MS-A2 Checkout</title></head>"
+                    "<body><main><h1>MS-A2 Checkout</h1>"
+                    "<form id=\"order-form\" method=\"post\" action=\"/rav151-post-result\">"
+                    "<input name=\"item\" value=\"ms-a2\">"
+                    "<button id=\"order-btn\" type=\"submit\">Place Order</button>"
+                    "</form></main></body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
+            } else if (req.startsWith("POST /rav151-post-result")) {
+                m_rav151PostHits.fetch_add(1, std::memory_order_acq_rel);
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Order Submitted</title></head>"
+                    "<body><main><h1>RAV151-POST-RESULT: Order Placed</h1>"
+                    "<textarea id=\"after-note\" name=\"after-note\"></textarea></main></body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
+            } else if (req.startsWith("GET /rav151-post-result")) {
+                m_rav151GetResultHits.fetch_add(1, std::memory_order_acq_rel);
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Order Summary</title></head>"
+                    "<body><main><h1>RAV151-GET-RESULT: Order Page Reloaded Safely</h1>"
+                    "<textarea id=\"after-note\" name=\"after-note\"></textarea></main></body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
+            } else if (req.startsWith("GET /rav54-set ") || req.startsWith("GET /rav54-who ")) {
                 // RAV-54 --verify-private-session: /rav54-set stores an HttpOnly login cookie; /rav54-who
                 // says whether the request carried it (checked server-side, so JS can't fake it).
                 bool const setting = req.startsWith("GET /rav54-set ");

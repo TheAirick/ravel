@@ -34,8 +34,14 @@ void TabManager::setTabLoaded(int tabId, bool loaded)
         ? (m_tabs[row].isActive ? LifecycleState::Active : LifecycleState::Awake)
         : LifecycleState::Discarded;
     m_tabs[row].lifecycleState = nextState;
-    if (m_tabs[row].webView)
+    if (m_tabs[row].webView) {
+        if (loaded) {
+            bool const wantPrivate = isTabSandboxedSession(m_tabs[row]);
+            if (m_tabs[row].webView->privateSession() != wantPrivate)
+                m_tabs[row].webView->setPrivateSession(wantPrivate);
+        }
         m_tabs[row].webView->setDeferredLoad(!loaded);
+    }
     emitRowDataChanged(row, { IsLoadedRole, LifecycleStateRole });
     emit tabLifecycleStateChanged(tabId, lifecycleStateToString(nextState));
     if (m_activeTabId == tabId)

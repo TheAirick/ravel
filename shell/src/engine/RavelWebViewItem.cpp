@@ -5814,7 +5814,10 @@ void RavelWebViewItem::runJavaScript(QString const& script)
     m_pageView->run_javascript(akScript.release_value());
 }
 
-void RavelWebViewItem::evaluateJavaScript(QString const& script, std::function<void(QString const&)> callback)
+void RavelWebViewItem::evaluateJavaScript(
+    QString const& script,
+    std::function<void(QString const&)> callback,
+    int timeoutMs)
 {
     if (!m_pageView || script.isEmpty()) {
         if (callback)
@@ -5828,6 +5831,7 @@ void RavelWebViewItem::evaluateJavaScript(QString const& script, std::function<v
     }
     m_jsEvalQueue.push_back(PendingJsEvaluation {
         .generation = m_jsEvalGeneration,
+        .timeoutMs = std::clamp(timeoutMs, 200, 30000),
         .script = script,
         .callback = std::move(callback),
     });
@@ -5869,7 +5873,7 @@ void RavelWebViewItem::dispatchNextJsEvaluation()
     }
     m_jsEvalInFlight = true;
     m_jsEvalInFlightId = reqId;
-    m_jsEvalTimeoutTimer.start();
+    m_jsEvalTimeoutTimer.start(std::clamp(next.timeoutMs, 200, 30000));
     m_pageView->js_console_input(akScript.release_value());
 }
 
