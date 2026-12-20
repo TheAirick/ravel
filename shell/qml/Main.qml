@@ -228,6 +228,8 @@ Window {
         if (!PaletteProvider.builtinPaletteActive)
             return
         VimHintController.dismiss()
+        if (webCanvas.webContextMenuOpen && webCanvas.webContextMenuPopup)
+            webCanvas.webContextMenuPopup.closeInternally()
         if (webCanvas.autofillPopupOpen && webCanvas.autofillPopupItem)
             webCanvas.autofillPopupItem.closeInternally()
         if (chromeHost && chromeHost.sidebarItem && chromeHost.sidebarItem.closeTransientPopovers)
@@ -236,7 +238,18 @@ Window {
             tabManager.exitActiveHtmlFullscreen()
             root.exitHtmlFullscreenUi(true)
         }
+        var selView = (tabManager && tabManager.activeInternalPage === "" && !tabManager.activeReaderOn)
+            ? tabManager.activeWebView
+            : null
         commandPalette.openPalette()
+        if (selView && selView.requestSelectedText) {
+            var reqEpoch = commandPalette.openEpoch
+            selView.requestSelectedText(function(selectedText) {
+                var clean = RavelConfig.normalizeSearchQuery(selectedText, 500)
+                if (clean.length > 0)
+                    commandPalette.prefillSelectionQuery(clean, reqEpoch)
+            })
+        }
     }
 
     function openAddressSearchBox() {
@@ -1619,7 +1632,7 @@ Window {
             return Qt.rect(webCanvas.x + r.x, webCanvas.y + r.y, r.width, r.height)
         }
         onClosed: {
-            if (tabManager.activeTabId >= 0)
+            if (!peekWindow.visible && tabManager.activeTabId >= 0)
                 tabManager.focusActiveWebView()
         }
     }

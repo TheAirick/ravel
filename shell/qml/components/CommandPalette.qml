@@ -28,7 +28,10 @@ Popup {
     // Internal motion & diff state
     property bool _openingCascade: false
     property int _openEpoch: 0
+    readonly property int openEpoch: _openEpoch
     property bool _highlightGlideArmed: false
+    property bool _userEditedSinceOpen: false
+    property bool _applyingPrefill: false
     property var _resultMap: ({})
     property int _resultMapRev: 0
 
@@ -122,7 +125,9 @@ Popup {
             ) || []
         } else {
             var p = palettePopup.provider
-            list = ((p && p.search) ? p.search(palettePopup.query, palettePopup.activeScope, 40) : []) || []
+            list = ((p && p.searchCommandPalette)
+                ? p.searchCommandPalette(palettePopup.query, palettePopup.activeScope, 40)
+                : ((p && p.search) ? p.search(palettePopup.query, palettePopup.activeScope, 40) : [])) || []
         }
         palettePopup.results = list
         _syncResultsModel(list, Boolean(resetAll))
@@ -155,6 +160,7 @@ Popup {
         if (next === palettePopup.activeScope)
             return
         palettePopup._openingCascade = false
+        palettePopup._userEditedSinceOpen = true
         palettePopup.activeScope = next
         palettePopup.selectedIndex = 0
         refreshResults(false)
@@ -209,21 +215,58 @@ Popup {
         palettePopup.mode = "command"
         palettePopup.cancelDraftOnClose = false
         palettePopup.activeScope = "all"
+        palettePopup._userEditedSinceOpen = false
+        palettePopup._applyingPrefill = true
         palettePopup.query = ""
         searchInput.text = ""
+        palettePopup._applyingPrefill = false
         palettePopup.selectedIndex = 0
         _prepareOpenVisualState()
         refreshResults(false)
         palettePopup._openEpoch += 1
+        var thisEpoch = palettePopup._openEpoch
         palettePopup.activeOpen = true
         palettePopup.open()
         Qt.callLater(function() {
-            if (palettePopup.activeOpen) {
+            if (palettePopup.activeOpen && palettePopup._openEpoch === thisEpoch) {
                 palettePopup._highlightGlideArmed = true
+                searchInput.forceActiveFocus()
+                if (!palettePopup._userEditedSinceOpen)
+                    searchInput.selectAll()
+            }
+        })
+    }
+
+    function prefillSelectionQuery(rawText, expectedEpoch) {
+        if (!palettePopup.activeOpen || palettePopup.mode !== "command")
+            return false
+        if (expectedEpoch !== undefined && Number(expectedEpoch) !== palettePopup._openEpoch)
+            return false
+        if (palettePopup._userEditedSinceOpen || palettePopup.query.length > 0)
+            return false
+        var clean = RavelConfig.normalizeSearchQuery(String(rawText || ""), 500)
+        if (clean.length === 0)
+            return false
+        var thisEpoch = palettePopup._openEpoch
+        palettePopup._applyingPrefill = true
+        palettePopup._openingCascade = false
+        searchInput.text = clean
+        palettePopup.query = clean
+        palettePopup.selectedIndex = 0
+        palettePopup.refreshResults(false)
+        palettePopup._applyingPrefill = false
+        searchInput.forceActiveFocus()
+        searchInput.selectAll()
+        Qt.callLater(function() {
+            if (palettePopup.activeOpen
+                && palettePopup._openEpoch === thisEpoch
+                && !palettePopup._userEditedSinceOpen
+                && palettePopup.query === clean) {
                 searchInput.forceActiveFocus()
                 searchInput.selectAll()
             }
         })
+        return true
     }
 
     function openForAddress(tabMgr) {
@@ -269,6 +312,7 @@ Popup {
 
     function setQueryText(text) {
         var next = String(text || "")
+        palettePopup._userEditedSinceOpen = true
         if (searchInput.text !== next)
             searchInput.text = next
         if (palettePopup.query !== next) {
@@ -308,7 +352,7 @@ Popup {
         return true
     }
 
-    function executeIndex(idx) {
+    function executeIndexWithOptions(idx, openInNewTab) {
         var list = palettePopup.results || []
         if (idx < 0 || idx >= list.length) {
             if (palettePopup.mode === "address")
@@ -331,6 +375,39 @@ Popup {
             }
             return commitAddressTarget(item.commitTarget || item.subtitle || item.title)
         }
+        if (String(item.kind || "") === "search" || String(item.id || "") === "search:web") {
+            var q = RavelConfig.normalizeSearchQuery(String(item.searchQuery || palettePopup.query || ""))
+            var searchUrl = RavelConfig.searchUrlForQuery(q)
+            var tm = palettePopup.tabManager
+            if (!tm || searchUrl.length === 0)
+                return false
+            var wsId = String(tm.activeWorkspaceId || "")
+            var activeTabId = Number(tm.activeTabId)
+            var isPrivate = Boolean(tm.isActiveContextSandboxed
+                ? tm.isActiveContextSandboxed()
+                : (wsId.length > 0 && tm.isWorkspaceSandboxed(wsId)))
+            palettePopup.closePalette()
+            var wantNewTab = Boolean(openInNewTab)
+            if (wantNewTab) {
+                if (activeTabId >= 0)
+                    tm.openUrlFromSource(searchUrl, true, activeTabId, true)
+                else
+                    tm.createTabInWorkspace(wsId, searchUrl, true)
+            } else {
+                tm.requestOpenInPeekForSpace(searchUrl, false, wsId, isPrivate)
+            }
+            var searchRes = {
+                ok: true,
+                itemId: String(item.id || "search:web"),
+                action: wantNewTab ? "search_new_tab" : "search_peek",
+                url: searchUrl,
+                query: q,
+                workspaceId: wsId,
+                privateSession: isPrivate
+            }
+            palettePopup.executed(searchRes.itemId, searchRes)
+            return true
+        }
         if (!item.id)
             return false
         var p = palettePopup.provider
@@ -342,8 +419,16 @@ Popup {
         return Boolean(res && res.ok)
     }
 
+    function executeIndex(idx) {
+        return executeIndexWithOptions(idx, false)
+    }
+
     function executeSelected() {
-        return executeIndex(palettePopup.selectedIndex)
+        return executeIndexWithOptions(palettePopup.selectedIndex, false)
+    }
+
+    function executeSelectedInNewTab() {
+        return executeIndexWithOptions(palettePopup.selectedIndex, true)
     }
 
     popupType: Popup.Item
@@ -381,11 +466,11 @@ Popup {
     Connections {
         target: palettePopup.provider
         function onStateChanged() {
-            if (palettePopup.mode === "command"
-                && palettePopup.activeOpen
-                && palettePopup.provider
-                && palettePopup.provider.builtinPaletteActive === false) {
-                palettePopup.closePalette()
+            if (palettePopup.mode === "command" && palettePopup.activeOpen) {
+                if (palettePopup.provider && palettePopup.provider.builtinPaletteActive === false)
+                    palettePopup.closePalette()
+                else
+                    palettePopup.refreshResults(false)
             }
         }
     }
@@ -718,6 +803,8 @@ Popup {
                             focus: true
 
                             onTextChanged: {
+                                if (!palettePopup._applyingPrefill)
+                                    palettePopup._userEditedSinceOpen = true
                                 if (palettePopup.query !== text) {
                                     palettePopup._openingCascade = false
                                     palettePopup.query = text
@@ -747,11 +834,17 @@ Popup {
                                 event.accepted = true
                             }
                             Keys.onReturnPressed: function(event) {
-                                palettePopup.executeSelected()
+                                if (event.modifiers & Qt.ControlModifier)
+                                    palettePopup.executeSelectedInNewTab()
+                                else
+                                    palettePopup.executeSelected()
                                 event.accepted = true
                             }
                             Keys.onEnterPressed: function(event) {
-                                palettePopup.executeSelected()
+                                if (event.modifiers & Qt.ControlModifier)
+                                    palettePopup.executeSelectedInNewTab()
+                                else
+                                    palettePopup.executeSelected()
                                 event.accepted = true
                             }
                             Keys.onEscapePressed: function(event) {
