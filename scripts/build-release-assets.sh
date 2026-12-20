@@ -706,7 +706,7 @@ if [ "$ONLY" = "all" ] || [ "$ONLY" = "portable" ]; then
   build_portable_asset
 fi
 
-(cd "$OUT" && sha256sum *.pkg.tar.zst *.tar.zst 2>/dev/null > SHA256SUMS || true)
+(cd "$OUT" && sha256sum -- *.tar.zst 2>/dev/null > SHA256SUMS || true)
 log ""
 log "=== Finished assets ==="
 ls -lh "$OUT" | tee -a "$REPORT"
