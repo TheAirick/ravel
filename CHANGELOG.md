@@ -4,6 +4,25 @@ Every Ravel build, newest first, in plain words. Each build names the Ladybird
 engine it was built with, and a build with a newer engine starts with highlights
 from the Ladybird team's work on it.
 
+## 0.1.0-nightly.8 · December 19, 2026 · Ladybird engine of December 19, 2026
+
+### New
+
+- **Choose whether links to other websites open in Mini Ravel or normally.** Essentials and Pinned tabs now open links to other sites in Mini Ravel by default, while other tabs open normally. You can change either default in Settings under Mini Ravel, or override it for the current site in Site Controls.
+- **You can now search highlighted text from the right-click menu and from the command palette.** Right-clicking highlighted text offers web search in a new tab or in Mini Ravel, opens web addresses directly, and drops navigation items to keep the menu short. Opening the command palette with text highlighted fills it in ready to search in Mini Ravel with Enter or in a new tab with Ctrl+Enter.
+
+### Fixed
+
+- **Turning signed-in access off now keeps agents out of your logins everywhere.** With saved logins off, reading, screenshots, page inspections, and page actions are all blocked on tabs that carry your logins. Tabs agents open in the Automation Space automatically run signed out so agents can still browse the web.
+- **Paused videos now stay stacked behind new playback, and "Hide them" works after every pause.** Starting a new video keeps older paused videos you actually played stacked behind it so you can pick them back up. When "Paused videos you switch away from" is set to "Hide them", leaving a paused video now reliably hides its player card even when you switch tabs or Spaces right away.
+- **Right-click menus now grow smoothly from where you click and keep the hover highlight steady.** Opening a menu scales in cleanly over 200 ms and reverses when it closes, or fades gently with reduced motion. Moving the pointer across rows and dividers glides directly to the option under the cursor without jumping or flickering.
+- **History, the find bar, and onboarding now use the same frosted glass as other pop-ups.** Their dark grey overlay sheets are gone, and frosted pop-ups now gently deepen their tint over very bright or very dark pages so secondary text stays easy to read while keeping the blur and Space colour.
+- **Menus, the command palette, and bottom strip pop-ups now match the shared frosted glass.** The command palette drops its dark grey sheet and uses the same frosted glass, corners, and row highlight as sidebar pop-outs, and menus follow your window corner setting.
+- **Switching Spaces no longer hitches at the start of the slide, even with hundreds of tabs open.** The slide now starts straight away, whether you click a Space, use a shortcut, pick one from the command palette, or jump across several Spaces at once.
+- **Page zoom now stays in sync across mouse wheel, shortcuts, site controls, and tab previews.** Zooming shows a small glass indicator with a quick Reset button, updates every open tab for that site, and shows a Reset link in tab hover previews when a page is not at 100%.
+- **Opening a link in Mini Ravel from a Sandboxed Space now keeps its private session.** Right-clicking a link or opening Mini Ravel inside a Sandboxed Space no longer uses your normal logins. Opening it as a full tab, middle-clicking links, Ctrl+clicking links, or opening a site pop-up from it all stay in that same private Space.
+- **Agents can never see or read your Essentials, and new Automation Spaces start signed out.** Every agent read, snapshot, screenshot, console check, and tab list now blocks or hides Essentials whatever a Space allows. New Automation Spaces also start with signed-in pages off while keeping existing settings unchanged.
+
 ## 0.1.0-nightly.7 · December 19, 2026 · Ladybird engine of December 19, 2026
 
 ### Engine: Ladybird of December 19, 2026
