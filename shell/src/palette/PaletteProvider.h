@@ -105,6 +105,11 @@ public:
         QString const& query = QString(),
         QString const& kind = QStringLiteral("all"),
         int limit = kDefaultSearchLimit) const;
+    Q_INVOKABLE QVariantMap buildWebSearchItem(QString const& query) const;
+    Q_INVOKABLE QVariantList searchCommandPalette(
+        QString const& query = QString(),
+        QString const& kind = QStringLiteral("all"),
+        int limit = kDefaultSearchLimit) const;
     // palette.sock results (RAV-57 M5/L2): nothing from Sandboxed Spaces (nor anything at all with
     // the launcher switch off), and every text field cleaned of control and bidi-override
     // characters and capped, so a page title can't spoof a launcher. Titles and addresses only:

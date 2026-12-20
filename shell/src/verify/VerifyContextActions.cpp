@@ -472,7 +472,160 @@ bool runVerifyContextActions(VerifyContext& ctx)
                              QString::number(hostileEmbBytes),
                              progressiveTruncOk ? QStringLiteral("true") : QStringLiteral("false")));
 
-                // Step 6: Zero QML warnings & zero touches to live ~/.config/ravel or $XDG_RUNTIME_DIR/ravel
+                // Step 6 (RAV-123): Selection context menu order, truncation, web-address open, no-send-before-click,
+                // folder/Space placement, Mini Ravel, and Sandboxed Space privacy.
+                {
+                    QString const prevEngine = config->searchEngine();
+                    QString const prevCustomUrl = config->searchCustomUrl();
+                    bool const prevPeekEnabled = config->peekEnabled();
+                    config->setSearchEngine(QStringLiteral("kagi"));
+                    config->setPeekEnabled(true);
+
+                    QVariantMap selCtx;
+                    selCtx.insert(QStringLiteral("x"), 100.0);
+                    selCtx.insert(QStringLiteral("y"), 100.0);
+                    selCtx.insert(QStringLiteral("tabId"), srcTab);
+                    selCtx.insert(QStringLiteral("kind"), QStringLiteral("page"));
+                    selCtx.insert(QStringLiteral("scopes"), QStringList({ QStringLiteral("selection"), QStringLiteral("page") }));
+                    selCtx.insert(QStringLiteral("pageUrl"), pageUrl);
+                    selCtx.insert(QStringLiteral("pageTitle"), rawTitle);
+                    selCtx.insert(QStringLiteral("hasSelection"), true);
+                    selCtx.insert(QStringLiteral("selectedText"), QStringLiteral("Three Fingers Lookout"));
+                    selCtx.insert(QStringLiteral("canGoBack"), true);
+                    selCtx.insert(QStringLiteral("canGoForward"), true);
+
+                    int const reqsBeforeOpen = verifyPeekHttpServer.requestCount();
+                    QVariant builtSelVar;
+                    QMetaObject::invokeMethod(webCanvas, "buildWebContextMenuItems",
+                        Q_RETURN_ARG(QVariant, builtSelVar), Q_ARG(QVariant, selCtx));
+                    QStringList selIds;
+                    QStringList selLabels;
+                    for (QVariant const& v : builtSelVar.toList()) {
+                        QVariantMap const m = v.toMap();
+                        if (!m.value(QStringLiteral("separator")).toBool()) {
+                            selIds.append(m.value(QStringLiteral("id")).toString());
+                            selLabels.append(m.value(QStringLiteral("label")).toString());
+                        }
+                    }
+                    bool const orderOk = selIds.size() >= 5
+                        && selIds.at(0) == QStringLiteral("web:search-selection")
+                        && selLabels.at(0) == QStringLiteral("Search Kagi for \u201CThree Fingers Lookout\u201D")
+                        && selIds.at(1) == QStringLiteral("web:search-selection-peek")
+                        && selLabels.at(1) == QStringLiteral("Search in Mini Ravel")
+                        && selIds.contains(QStringLiteral("web:copy-selection"))
+                        && selIds.contains(QStringLiteral("action:builtin:copy-markdown-link"))
+                        && selIds.contains(QStringLiteral("action:builtin:copy-selection-markdown"))
+                        && !selIds.contains(QStringLiteral("web:back"))
+                        && !selIds.contains(QStringLiteral("web:forward"))
+                        && !selIds.contains(QStringLiteral("web:reload"))
+                        && !selIds.contains(QStringLiteral("web:open-fallback"));
+
+                    // Long selection truncated with ellipsis; web-address selection adds Open item.
+                    selCtx.insert(QStringLiteral("selectedText"), QStringLiteral("Three Fingers Lookout trailhead in the North Cascades"));
+                    QVariant longSelVar;
+                    QMetaObject::invokeMethod(webCanvas, "buildWebContextMenuItems",
+                        Q_RETURN_ARG(QVariant, longSelVar), Q_ARG(QVariant, selCtx));
+                    QString const longFirstLabel = longSelVar.toList().isEmpty()
+                        ? QString()
+                        : longSelVar.toList().first().toMap().value(QStringLiteral("label")).toString();
+                    bool const truncatedOk = longFirstLabel.startsWith(QStringLiteral("Search Kagi for \u201C"))
+                        && longFirstLabel.endsWith(QStringLiteral("\u2026\u201D"));
+
+                    selCtx.insert(QStringLiteral("selectedText"), QStringLiteral("example.com"));
+                    QVariant urlSelVar;
+                    QMetaObject::invokeMethod(webCanvas, "buildWebContextMenuItems",
+                        Q_RETURN_ARG(QVariant, urlSelVar), Q_ARG(QVariant, selCtx));
+                    QStringList urlSelIds;
+                    QString openUrlLabel;
+                    for (QVariant const& v : urlSelVar.toList()) {
+                        QVariantMap const m = v.toMap();
+                        if (!m.value(QStringLiteral("separator")).toBool()) {
+                            QString const id = m.value(QStringLiteral("id")).toString();
+                            urlSelIds.append(id);
+                            if (id == QStringLiteral("web:open-selection-url"))
+                                openUrlLabel = m.value(QStringLiteral("label")).toString();
+                        }
+                    }
+                    bool const urlItemOk = urlSelIds.size() >= 3
+                        && urlSelIds.at(2) == QStringLiteral("web:open-selection-url")
+                        && openUrlLabel == QStringLiteral("Open \u201Cexample.com\u201D");
+
+                    bool const noSendBeforeClick = (verifyPeekHttpServer.requestCount() == reqsBeforeOpen);
+
+                    // Route live clicks to loopback custom search URL (zero external traffic).
+                    config->setSearchEngine(QStringLiteral("custom"));
+                    config->setSearchCustomUrl(QStringLiteral("http://127.0.0.1:%1/context-actions?q=%s").arg(verifyPeekHttpServer.port()));
+                    QString const sbWs = tabMgr->createWorkspace(QStringLiteral("RAV123 Sandbox"));
+                    config->setSpaceLoginsMode(sbWs, QStringLiteral("sandboxed"));
+                    tabMgr->switchWorkspace(sbWs);
+                    QString const sbFolder = tabMgr->createGroup(QStringLiteral("Lookouts"));
+                    int const sbSrc = tabMgr->createTabInGroup(sbFolder, pageUrl, true);
+                    tabMgr->createTabInGroup(sbFolder, linkedUrl, false);
+                    int const sbSrcIdx = tabMgr->indexOfTab(sbSrc);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+
+                    QVariantMap liveSelCtx = selCtx;
+                    liveSelCtx.insert(QStringLiteral("tabId"), sbSrc);
+                    liveSelCtx.insert(QStringLiteral("selectedText"), QStringLiteral("Three Fingers Lookout"));
+                    QMetaObject::invokeMethod(webCanvas, "openWebContextMenu",
+                        Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(tabMgr->activeWebView()))),
+                        Q_ARG(QVariant, liveSelCtx));
+                    QMetaObject::invokeMethod(webCanvas, "handleWebContextMenuAction",
+                        Q_ARG(QVariant, QStringLiteral("web:search-selection")));
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+                    int const searchTabId = tabMgr->activeTabId();
+                    auto const* searchTab = tabMgr->tabById(searchTabId);
+                    bool const newTabPlacementOk = searchTab != nullptr
+                        && searchTabId != sbSrc
+                        && tabMgr->indexOfTab(searchTabId) == sbSrcIdx + 1
+                        && searchTab->groupId == sbFolder
+                        && searchTab->workspaceId == sbWs
+                        && tabMgr->isTabSandboxedSession(*searchTab)
+                        && searchTab->url.contains(QStringLiteral("q=Three%20Fingers%20Lookout"));
+
+                    // Search in Mini Ravel stays in Sandboxed Space & private session.
+                    auto* peekWinObj = rootObj->findChild<QObject*>(QStringLiteral("peekWindow"));
+                    QMetaObject::invokeMethod(webCanvas, "openWebContextMenu",
+                        Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(tabMgr->webViewForTab(sbSrc)))),
+                        Q_ARG(QVariant, liveSelCtx));
+                    QMetaObject::invokeMethod(webCanvas, "handleWebContextMenuAction",
+                        Q_ARG(QVariant, QStringLiteral("web:search-selection-peek")));
+                    bool const peekOpened = peekWinObj != nullptr
+                        && waitUntil([&]() {
+                            return peekWinObj->property("visible").toBool()
+                                && peekWinObj->property("peekPrivateSession").toBool()
+                                && peekWinObj->property("sourceWorkspaceId").toString() == sbWs;
+                        }, 3000);
+                    auto* peekView = peekWinObj ? peekWinObj->findChild<Ravel::RavelWebViewItem*>(QStringLiteral("peekWebView")) : nullptr;
+                    bool const peekPrivateOk = peekOpened
+                        && waitUntil([&]() { return peekView != nullptr && peekView->privateSession() && peekView->url().contains(QStringLiteral("q=Three%20Fingers%20Lookout")); }, 5000)
+                        && peekView != nullptr
+                        && peekView->isPageViewPrivate();
+                    if (peekWinObj)
+                        QMetaObject::invokeMethod(peekWinObj, "dismissPeek");
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                    config->setSpaceLoginsMode(sbWs, QStringLiteral("shared"));
+                    tabMgr->switchWorkspace(QStringLiteral("default"));
+                    config->setSearchEngine(prevEngine);
+                    config->setSearchCustomUrl(prevCustomUrl);
+                    config->setPeekEnabled(prevPeekEnabled);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+
+                    bool const step6SelOk = orderOk && truncatedOk && urlItemOk && noSendBeforeClick && newTabPlacementOk && peekPrivateOk;
+                    reportStep(
+                        QStringLiteral("6.selection-search-and-sandbox"),
+                        step6SelOk,
+                        QStringLiteral("order=%1 trunc=%2 urlOpen=%3 noSend=%4 newTabPlace=%5 peekPriv=%6")
+                            .arg(orderOk ? "true" : "false",
+                                 truncatedOk ? "true" : "false",
+                                 urlItemOk ? "true" : "false",
+                                 noSendBeforeClick ? "true" : "false",
+                                 newTabPlacementOk ? "true" : "false",
+                                 peekPrivateOk ? "true" : "false"));
+                }
+
+                // Step 7: Zero QML warnings & zero touches to live ~/.config/ravel or $XDG_RUNTIME_DIR/ravel
                 QMetaObject::invokeMethod(webContextMenu, "closeInternally");
                 QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
                 actionsMgr->clearTestingOverrides();
@@ -485,10 +638,10 @@ bool runVerifyContextActions(VerifyContext& ctx)
                     runtimeUntouched = (rtAfter.exists() == realRuntimeExistedBefore)
                         && ((!rtAfter.exists()) || rtAfter.lastModified().toMSecsSinceEpoch() == realRuntimeMtimeBefore);
                 }
-                bool const step6Ok = qmlWarnings.isEmpty() && cfgUntouched && runtimeUntouched;
+                bool const step7Ok = qmlWarnings.isEmpty() && cfgUntouched && runtimeUntouched;
                 reportStep(
-                    QStringLiteral("6.warnings-and-isolation"),
-                    step6Ok,
+                    QStringLiteral("7.warnings-and-isolation"),
+                    step7Ok,
                     QStringLiteral("qmlWarnings=%1 configUntouched=%2 runtimeUntouched=%3")
                         .arg(QString::number(qmlWarnings.size()),
                              cfgUntouched ? QStringLiteral("true") : QStringLiteral("false"),
@@ -498,7 +651,7 @@ bool runVerifyContextActions(VerifyContext& ctx)
                     std::cerr << "ravel-shell: verify-context-actions FAILED (" << ctxFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-context-actions OK (6/6 checks passed, warnings=0)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-context-actions OK (7/7 checks passed, warnings=0)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
     });

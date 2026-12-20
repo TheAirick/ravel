@@ -241,6 +241,16 @@ public:
     static bool isValidSearchCustomUrl(QString const& url, QString* outError = nullptr);
     static QString searchEngineDisplayNameFor(QString const& engine);
     static QString searchTemplateForEngine(QString const& engine, QString const& customUrl = QString());
+    static QString searchUrlForQuery(QString const& rawQuery, QString const& searchTemplate);
+    static QString searchActionLabelFor(
+        QString const& engine,
+        QString const& customUrl,
+        QString const& rawQuery,
+        int maxQueryChars = 24);
+    Q_INVOKABLE static QString normalizeSearchQuery(QString const& rawText, int maxChars = 2048);
+    Q_INVOKABLE static QString shortenForLabel(QString const& rawText, int maxChars);
+    Q_INVOKABLE static QString extractNavigableWebUrl(QString const& rawText);
+    Q_INVOKABLE static QString formatOpenAddressLabel(QString const& rawUrl, int maxChars = 28);
     static QString resolveAddressInput(QString const& rawInput, QString const& searchTemplate);
 
     struct PrivacySettings {
@@ -354,6 +364,8 @@ public:
     QString searchCustomUrlError() const;
     Q_INVOKABLE QString validateSearchCustomUrl(QString const& url) const;
     Q_INVOKABLE QVariantList searchEnginePresets() const;
+    Q_INVOKABLE QString searchUrlForQuery(QString const& rawQuery) const;
+    Q_INVOKABLE QString searchActionLabel(QString const& rawQuery, int maxQueryChars = 24) const;
     Q_INVOKABLE QString resolveAddressInput(QString const& rawInput) const;
     Q_INVOKABLE static QString displayHostForUrl(QString const& rawUrl);
     Q_INVOKABLE static QVariantMap urlDisplayParts(QString const& rawUrl);

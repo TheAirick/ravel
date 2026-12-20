@@ -355,6 +355,10 @@ public:
     Q_INVOKABLE double setZoomLevel(double zoom, QString const& source = QStringLiteral("api"));
     void applySavedZoomLevel(double zoom, QString const& targetUrl = {});
     Q_INVOKABLE void copySelection();
+    Q_INVOKABLE void requestSelectedText(QJSValue callback);
+    void requestSelectedText(std::function<void(QString)> callback, int timeoutMs = 200);
+    Q_INVOKABLE void setSelectedTextOverrideForTesting(QString const& text);
+    Q_INVOKABLE void clearSelectedTextOverrideForTesting();
     Q_INVOKABLE void cutSelection();
     Q_INVOKABLE void pasteFromClipboard(bool plainTextOnly = false);
     Q_INVOKABLE void selectAll();
@@ -698,6 +702,7 @@ private:
     QString m_title;
     QString m_hoveredUrl;
     QString m_lastContextSelectedText;
+    std::optional<QString> m_selectedTextOverrideForTesting;
     QString m_lastContextImageMimeType;
     QString m_faviconSource;
     QString m_faviconUrl;

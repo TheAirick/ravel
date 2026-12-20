@@ -1884,6 +1884,133 @@ void testPeekLinkRoutingConfig()
         QStringLiteral("RAV-113: empty [peek.sites] header is removed:\n%1").arg(clearedText));
 }
 
+void testSelectionSearchAndWebAddressHelpers()
+{
+    // normalizeSearchQuery: trims, collapses newlines/tabs/spaces, strips control/bidi/invisible, keeps ZWJ emoji.
+    QString messy = QStringLiteral("  Three\n\tFingers   ");
+    messy += QChar(0x202E);
+    messy += QChar(0x200B);
+    messy += QStringLiteral("Lookout");
+    messy += QChar(0x07);
+    messy += QStringLiteral("  ");
+    expect(RavelConfig::normalizeSearchQuery(messy) == QStringLiteral("Three Fingers Lookout"),
+        QStringLiteral("RAV-123: normalizeSearchQuery collapses whitespace and strips control/bidi/invisible chars"));
+
+    QString const zwjFamily = QString::fromUtf8("hi \xf0\x9f\x91\xa8\xe2\x80\x8d\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x91\xa7");
+    expect(RavelConfig::normalizeSearchQuery(zwjFamily) == zwjFamily,
+        QStringLiteral("RAV-123: normalizeSearchQuery preserves ZWJ emoji sequences"));
+
+    // shortenForLabel: exact length unchanged, long text truncated with ellipsis and no trailing space.
+    expect(RavelConfig::shortenForLabel(QStringLiteral("Three Fingers Lookout"), 24)
+            == QStringLiteral("Three Fingers Lookout"),
+        QStringLiteral("RAV-123: shortenForLabel leaves short text unchanged"));
+    QString const shortened = RavelConfig::shortenForLabel(
+        QStringLiteral("Three Fingers Lookout trailhead north cascades"), 24);
+    expect(shortened.endsWith(QChar(0x2026)) && shortened.size() <= 24 && !shortened.contains(QStringLiteral(" \u2026")),
+        QStringLiteral("RAV-123: shortenForLabel appends ellipsis without trailing space: '%1'").arg(shortened));
+
+    // searchActionLabelFor: all built-in engines, valid custom host, invalid custom fallback, truncation.
+    expect(RavelConfig::searchActionLabelFor(QStringLiteral("kagi"), QString(), QStringLiteral("Three Fingers Lookout"), 24)
+            == QStringLiteral("Search Kagi for \u201CThree Fingers Lookout\u201D"),
+        QStringLiteral("RAV-123: searchActionLabelFor formats Kagi label with typographic quotes"));
+    expect(RavelConfig::searchActionLabelFor(QStringLiteral("google"), QString(), QStringLiteral("rust"), 24)
+            == QStringLiteral("Search Google for \u201Crust\u201D"),
+        QStringLiteral("RAV-123: searchActionLabelFor formats Google label"));
+    expect(RavelConfig::searchActionLabelFor(QStringLiteral("brave"), QString(), QStringLiteral("rust"), 24)
+            == QStringLiteral("Search Brave Search for \u201Crust\u201D"),
+        QStringLiteral("RAV-123: searchActionLabelFor formats Brave Search label"));
+    expect(RavelConfig::searchActionLabelFor(QStringLiteral("startpage"), QString(), QStringLiteral("rust"), 24)
+            == QStringLiteral("Search Startpage for \u201Crust\u201D"),
+        QStringLiteral("RAV-123: searchActionLabelFor formats Startpage label"));
+    expect(RavelConfig::searchActionLabelFor(QStringLiteral("perplexity"), QString(), QStringLiteral("rust"), 24)
+            == QStringLiteral("Search Perplexity for \u201Crust\u201D"),
+        QStringLiteral("RAV-123: searchActionLabelFor formats Perplexity label"));
+    expect(RavelConfig::searchActionLabelFor(QStringLiteral("duckduckgo"), QString(), QStringLiteral("rust"), 24)
+            == QStringLiteral("Search DuckDuckGo for \u201Crust\u201D"),
+        QStringLiteral("RAV-123: searchActionLabelFor formats DuckDuckGo label"));
+    expect(RavelConfig::searchActionLabelFor(
+               QStringLiteral("custom"),
+               QStringLiteral("https://search.example.org/q?text=%s"),
+               QStringLiteral("linux"),
+               24)
+            == QStringLiteral("Search search.example.org for \u201Clinux\u201D"),
+        QStringLiteral("RAV-123: searchActionLabelFor uses valid custom host"));
+    expect(RavelConfig::searchActionLabelFor(
+               QStringLiteral("custom"),
+               QStringLiteral("javascript:alert(1)"),
+               QStringLiteral("linux"),
+               24)
+            == QStringLiteral("Search DuckDuckGo for \u201Clinux\u201D"),
+        QStringLiteral("RAV-123: searchActionLabelFor falls back to DuckDuckGo for invalid custom template"));
+
+    // searchUrlForQuery: ALWAYS returns search URL (never treats domains, URLs, ?, or unsafe strings as direct nav).
+    QString const kagiTpl = RavelConfig::searchTemplateForEngine(QStringLiteral("kagi"));
+    expect(RavelConfig::searchUrlForQuery(QStringLiteral("example.com"), kagiTpl)
+            == QStringLiteral("https://kagi.com/search?q=example.com"),
+        QStringLiteral("RAV-123: searchUrlForQuery searches domain names instead of navigating"));
+    expect(RavelConfig::searchUrlForQuery(QStringLiteral("?foo bar"), kagiTpl)
+            == QStringLiteral("https://kagi.com/search?q=%3Ffoo%20bar"),
+        QStringLiteral("RAV-123: searchUrlForQuery keeps leading question mark encoded"));
+    expect(RavelConfig::searchUrlForQuery(QStringLiteral("javascript:alert(1)"), kagiTpl)
+            == QStringLiteral("https://kagi.com/search?q=javascript%3Aalert%281%29"),
+        QStringLiteral("RAV-123: searchUrlForQuery safely encodes javascript: string as search"));
+    expect(RavelConfig::searchUrlForQuery(QStringLiteral("   \n\t  "), kagiTpl).isEmpty(),
+        QStringLiteral("RAV-123: searchUrlForQuery returns empty for whitespace-only text"));
+
+    // extractNavigableWebUrl: valid addresses vs rejected non-URLs/emails/unsafe schemes.
+    expect(RavelConfig::extractNavigableWebUrl(QStringLiteral("example.com"))
+            == QStringLiteral("https://example.com"),
+        QStringLiteral("RAV-123: bare domain accepted with https://"));
+    expect(RavelConfig::extractNavigableWebUrl(QStringLiteral("https://www.example.com/docs?a=1"))
+            == QStringLiteral("https://www.example.com/docs?a=1"),
+        QStringLiteral("RAV-123: explicit https URL accepted"));
+    expect(RavelConfig::extractNavigableWebUrl(QStringLiteral("http://127.0.0.1:8080/health"))
+            == QStringLiteral("http://127.0.0.1:8080/health"),
+        QStringLiteral("RAV-123: loopback IP with port accepted"));
+    expect(RavelConfig::extractNavigableWebUrl(QStringLiteral("localhost:3000/app"))
+            == QStringLiteral("http://localhost:3000/app"),
+        QStringLiteral("RAV-123: localhost with port accepted"));
+    expect(RavelConfig::extractNavigableWebUrl(QStringLiteral("[::1]:8080/status"))
+            == QStringLiteral("http://[::1]:8080/status"),
+        QStringLiteral("RAV-123: bracketed IPv6 loopback accepted"));
+    expect(RavelConfig::extractNavigableWebUrl(QStringLiteral("https://evil.com\\@bank.com/"))
+            .isEmpty(),
+        QStringLiteral("RAV-123: backslash userinfo spoofing rejected"));
+
+    for (QString const& rejected : {
+             QStringLiteral(""),
+             QStringLiteral("localhost"),
+             QStringLiteral("Three Fingers Lookout"),
+             QStringLiteral("friendsofthreefingers@gmail.com"),
+             QStringLiteral("https://user:pass@example.com/"),
+             QStringLiteral("javascript:alert(1)"),
+             QStringLiteral("file:///etc/passwd"),
+             QStringLiteral("data:text/html,hi"),
+             QStringLiteral("about:settings"),
+             QStringLiteral("ravel://settings"),
+             QStringLiteral("mailto:user@example.com"),
+             QStringLiteral("std::vector"),
+             QStringLiteral("foo:bar"),
+         }) {
+        expect(RavelConfig::extractNavigableWebUrl(rejected).isEmpty(),
+            QStringLiteral("RAV-123: extractNavigableWebUrl rejects '%1'").arg(rejected));
+    }
+
+    // formatOpenAddressLabel: strips www., hides default ports, truncates long paths with ellipsis.
+    expect(RavelConfig::formatOpenAddressLabel(QStringLiteral("https://www.example.com/"), 28)
+            == QStringLiteral("Open \u201Cexample.com\u201D"),
+        QStringLiteral("RAV-123: formatOpenAddressLabel strips www. and trailing slash"));
+    expect(RavelConfig::formatOpenAddressLabel(QStringLiteral("http://127.0.0.1:8080/status"), 28)
+            == QStringLiteral("Open \u201C127.0.0.1:8080/status\u201D"),
+        QStringLiteral("RAV-123: formatOpenAddressLabel keeps non-default port and path"));
+    QString const longOpen = RavelConfig::formatOpenAddressLabel(
+        QStringLiteral("https://example.com/very/long/path/that/exceeds/limit"), 24);
+    expect(longOpen.startsWith(QStringLiteral("Open \u201C")) && longOpen.endsWith(QStringLiteral("\u2026\u201D")),
+        QStringLiteral("RAV-123: formatOpenAddressLabel truncates long addresses with ellipsis: '%1'").arg(longOpen));
+    expect(RavelConfig::formatOpenAddressLabel(QStringLiteral("javascript:alert(1)")).isEmpty(),
+        QStringLiteral("RAV-123: formatOpenAddressLabel returns empty for unsafe URLs"));
+}
+
 int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
@@ -1910,6 +2037,7 @@ int main(int argc, char** argv)
     testLifecycleKindTablesAndMigration();
     testUseDefaultKeepsMigratedLegacyMeaning();
     testPeekLinkRoutingConfig();
+    testSelectionSearchAndWebAddressHelpers();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " config writer test(s) failed\n";

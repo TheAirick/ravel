@@ -1037,6 +1037,34 @@ void TabManager::requestOpenInPeekForSpace(
     emit openInPeekForSpaceRequested(url, focusUrl, workspaceId, isPrivate);
 }
 
+bool TabManager::isActiveContextSandboxed() const
+{
+    if (isWorkspaceSandboxed(m_currentWorkspaceId))
+        return true;
+    if (auto const* active = tabById(m_activeTabId))
+        return isTabSandboxedSession(*active);
+    return false;
+}
+
+void TabManager::openInPeekFromSource(QString const& url, bool focusUrl, int sourceTabId)
+{
+    QString const trimmed = url.trimmed();
+    if (trimmed.isEmpty() || isInternalUrl(trimmed) || is_blocked_about_webui_url(trimmed, /*hasCertificateWarning=*/false))
+        return;
+
+    QString spaceId = m_currentWorkspaceId;
+    bool isPrivate = isActiveContextSandboxed();
+    if (sourceTabId > 0) {
+        if (auto const* src = tabById(sourceTabId)) {
+            spaceId = src->isEssential ? m_currentWorkspaceId : src->workspaceId;
+            isPrivate = isWorkspaceSandboxed(spaceId)
+                || (!src->isEssential
+                    && ((src->webView && src->webView->isPageViewPrivate()) || isTabSandboxedSession(*src)));
+        }
+    }
+    requestOpenInPeekForSpace(trimmed, focusUrl, spaceId, isPrivate);
+}
+
 void TabManager::setPeekSupportsPrivate(bool supported)
 {
     if (m_peekSupportsPrivate == supported)

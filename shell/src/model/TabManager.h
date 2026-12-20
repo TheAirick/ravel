@@ -392,6 +392,7 @@ public:
     Q_INVOKABLE bool isWorkspaceSandboxed(QString const& workspaceId) const;
     Q_INVOKABLE bool isAutomationWorkspace(QString const& workspaceId) const;
     Q_INVOKABLE bool isTabInSandboxedSpace(int tabId) const;
+    Q_INVOKABLE bool isActiveContextSandboxed() const;
     bool isTabSandboxedSession(TabEntry const& tab) const;
     Q_INVOKABLE bool hasAnySandboxedSpace() const;
     Q_INVOKABLE void clearSandbox();
@@ -435,6 +436,10 @@ public:
         bool focusUrl,
         QString const& workspaceId,
         bool isPrivate);
+    Q_INVOKABLE void openInPeekFromSource(
+        QString const& url,
+        bool focusUrl = false,
+        int sourceTabId = -1);
     bool peekSupportsPrivate() const { return m_peekSupportsPrivate; }
     Q_INVOKABLE void setPeekSupportsPrivate(bool supported);
     bool isTabAgentDriven(int tabId) const;

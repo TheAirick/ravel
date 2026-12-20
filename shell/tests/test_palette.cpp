@@ -948,6 +948,79 @@ void testSpaceOrderInPaletteMatchesTabManager()
         QStringLiteral("RAV-87: active Space keeps its Active badge at its reordered position"));
 }
 
+void testCommandPaletteWebSearchRow()
+{
+    RavelConfig cfg(false);
+    cfg.setSearchEngine(QStringLiteral("kagi"));
+    cfg.setPeekEnabled(true);
+
+    TabManager mgr;
+    mgr.setConfigForTesting(&cfg);
+    mgr.createTab(QStringLiteral("https://alpha.example.com"), true, -1, true);
+
+    PaletteProvider provider(/*standaloneForTesting=*/true);
+    provider.bind(&mgr, &cfg);
+
+    // Empty / whitespace-only queries have no search row.
+    expect(provider.buildWebSearchItem(QString()).isEmpty()
+            && provider.buildWebSearchItem(QStringLiteral("   \n\t ")).isEmpty(),
+        QStringLiteral("RAV-123: empty or whitespace query produces no web search row"));
+    for (QVariant const& v : provider.searchCommandPalette(QString(), QStringLiteral("all"), 40)) {
+        expect(v.toMap().value(QStringLiteral("id")).toString() != QStringLiteral("search:web"),
+            QStringLiteral("RAV-123: empty query palette results omit search:web"));
+    }
+
+    // No matching tabs/Spaces/actions -> search row is row 0!
+    QVariantList const unmatched = provider.searchCommandPalette(QStringLiteral("Three Fingers Lookout"), QStringLiteral("all"), 40);
+    expect(unmatched.size() == 1,
+        QStringLiteral("RAV-123: unmatched query returns single search row (got %1)").arg(unmatched.size()));
+    if (!unmatched.isEmpty()) {
+        QVariantMap const row = unmatched.first().toMap();
+        expect(row.value(QStringLiteral("id")).toString() == QStringLiteral("search:web")
+                && row.value(QStringLiteral("kind")).toString() == QStringLiteral("search")
+                && row.value(QStringLiteral("title")).toString() == QStringLiteral("Search Kagi for \u201CThree Fingers Lookout\u201D")
+                && row.value(QStringLiteral("subtitle")).toString() == QStringLiteral("Open in Mini Ravel \u00B7 Ctrl+Enter for new tab")
+                && row.value(QStringLiteral("searchQuery")).toString() == QStringLiteral("Three Fingers Lookout"),
+            QStringLiteral("RAV-123: unmatched search row matches Kagi title and Mini Ravel hint"));
+    }
+
+    // Matching query still includes search row at the end, and respects limit=1.
+    QVariantList const matched = provider.searchCommandPalette(QStringLiteral("alpha"), QStringLiteral("all"), 40);
+    expect(matched.size() >= 2
+            && matched.first().toMap().value(QStringLiteral("kind")).toString() == QStringLiteral("tab")
+            && matched.last().toMap().value(QStringLiteral("id")).toString() == QStringLiteral("search:web"),
+        QStringLiteral("RAV-123: matching query keeps tab first and appends search:web"));
+    QVariantList const capped = provider.searchCommandPalette(QStringLiteral("alpha"), QStringLiteral("all"), 1);
+    expect(capped.size() == 1 && capped.first().toMap().value(QStringLiteral("id")).toString() == QStringLiteral("search:web"),
+        QStringLiteral("RAV-123: search:web is preserved even when limit=1"));
+
+    // No "find on this page" row is ever emitted (ignore the web search row echoing the query).
+    for (QVariant const& v : provider.searchCommandPalette(QStringLiteral("find on this page"), QStringLiteral("all"), 40)) {
+        QVariantMap const m = v.toMap();
+        if (m.value(QStringLiteral("id")).toString() == QStringLiteral("search:web"))
+            continue;
+        QString const title = m.value(QStringLiteral("title")).toString().toLower();
+        expect(!title.contains(QStringLiteral("find on this page")),
+            QStringLiteral("RAV-123: palette never adds a find-on-this-page row"));
+    }
+
+    // Engine & peekEnabled changes reflect immediately.
+    cfg.setSearchEngine(QStringLiteral("google"));
+    cfg.setPeekEnabled(false);
+    QVariantMap const googleRow = provider.buildWebSearchItem(QStringLiteral("linux"));
+    expect(googleRow.value(QStringLiteral("title")).toString() == QStringLiteral("Search Google for \u201Clinux\u201D")
+            && googleRow.value(QStringLiteral("subtitle")).toString() == QStringLiteral("Open in new tab"),
+        QStringLiteral("RAV-123: search row follows engine name and peekEnabled=false subtitle"));
+
+    // palette.sock never lists or executes search:web.
+    expect(provider.searchJson(QStringLiteral("Three Fingers Lookout"), QStringLiteral("all"), 40).isEmpty(),
+        QStringLiteral("RAV-123: searchJson never exposes search:web over palette.sock"));
+    expect(!provider.executeFromSocket(QStringLiteral("search:web")).value(QStringLiteral("ok")).toBool(),
+        QStringLiteral("RAV-123: executeFromSocket rejects search:web"));
+    expect(!provider.execute(QStringLiteral("search:web")).value(QStringLiteral("ok")).toBool(),
+        QStringLiteral("RAV-123: PaletteProvider::execute rejects search:web directly"));
+}
+
 }
 
 int main(int argc, char** argv)
@@ -963,6 +1036,7 @@ int main(int argc, char** argv)
     testOrganizeSpacesAndMoveTabActions();
     testPaletteSocketTrustAndTitles();
     testSpaceOrderInPaletteMatchesTabManager();
+    testCommandPaletteWebSearchRow();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " palette test(s) failed\n";

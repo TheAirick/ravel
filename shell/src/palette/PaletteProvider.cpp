@@ -685,6 +685,46 @@ QVariantList PaletteProvider::search(QString const& query, QString const& kind, 
     return out;
 }
 
+QVariantMap PaletteProvider::buildWebSearchItem(QString const& query) const
+{
+    QString const clean = RavelConfig::normalizeSearchQuery(query);
+    if (clean.isEmpty())
+        return {};
+    RavelConfig const* cfg = effectiveConfig();
+    QString const title = cfg
+        ? cfg->searchActionLabel(clean, 48)
+        : RavelConfig::searchActionLabelFor(QStringLiteral("duckduckgo"), QString(), clean, 48);
+    QString const subtitle = (!cfg || cfg->peekEnabled())
+        ? QStringLiteral("Open in Mini Ravel \u00B7 Ctrl+Enter for new tab")
+        : QStringLiteral("Open in new tab");
+    return {
+        { QStringLiteral("id"), QStringLiteral("search:web") },
+        { QStringLiteral("kind"), QStringLiteral("search") },
+        { QStringLiteral("title"), title },
+        { QStringLiteral("subtitle"), subtitle },
+        { QStringLiteral("searchQuery"), clean },
+        { QStringLiteral("workspace"), QString() },
+        { QStringLiteral("workspaceAccent"), QString() },
+        { QStringLiteral("favicon"), QString() },
+        { QStringLiteral("shortcut"), QString() },
+        { QStringLiteral("badges"), QStringList {} },
+        { QStringLiteral("score"), 0 },
+    };
+}
+
+QVariantList PaletteProvider::searchCommandPalette(QString const& query, QString const& kind, int limit) const
+{
+    int const clampedLimit = std::clamp(limit <= 0 ? kDefaultSearchLimit : limit, 1, kMaxSearchLimit);
+    QVariantList out = search(query, kind, clampedLimit);
+    QVariantMap const searchItem = buildWebSearchItem(query);
+    if (!searchItem.isEmpty()) {
+        if (out.size() >= clampedLimit)
+            out.resize(clampedLimit - 1);
+        out.append(searchItem);
+    }
+    return out;
+}
+
 QJsonArray PaletteProvider::searchJson(QString const& query, QString const& kind, int limit) const
 {
     QJsonArray out;

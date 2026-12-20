@@ -1784,16 +1784,46 @@ Window {
         if (!webView || !ctx)
             return
         var items = []
+        function pushSep() {
+            if (items.length > 0 && !items[items.length - 1].separator)
+                items.push({ separator: true })
+        }
+
         var linkUrl = String(ctx.linkUrl || "").trim()
         var imageUrl = String(ctx.imageUrl || "").trim()
         var mediaUrl = String(ctx.mediaUrl || "").trim()
         var pageUrl = String(ctx.pageUrl || "").trim()
+        var selectedText = String(ctx.selectedText || "")
+        var cleanSelection = RavelConfig.normalizeSearchQuery(selectedText)
+        var hasSelection = Boolean(ctx.hasSelection)
+        var hasSearchableSelection = (ctx.hasSelection === undefined ? selectedText.length > 0 : hasSelection) && cleanSelection.length > 0
+        var selectionWebUrl = hasSearchableSelection ? RavelConfig.extractNavigableWebUrl(cleanSelection) : ""
+
+        if (hasSearchableSelection) {
+            items.push({
+                id: "web:search-selection",
+                label: RavelConfig.searchActionLabel(cleanSelection, 24)
+            })
+            if (RavelConfig.peekEnabled) {
+                items.push({
+                    id: "web:search-selection-peek",
+                    label: qsTr("Search in Mini Ravel")
+                })
+            }
+            if (selectionWebUrl.length > 0) {
+                items.push({
+                    id: "web:open-selection-url",
+                    label: RavelConfig.formatOpenAddressLabel(selectionWebUrl, 28)
+                })
+            }
+            pushSep()
+        }
 
         if (linkUrl.length > 0) {
             if (_isHttpUrl(linkUrl))
                 items.push({ id: "web:open-link-new-tab", label: qsTr("Open Link in New Tab") })
             items.push({ id: "web:copy-link", label: qsTr("Copy Link Address") })
-            items.push({ separator: true })
+            pushSep()
         }
         if (imageUrl.length > 0) {
             if (_isHttpUrl(imageUrl))
@@ -1801,33 +1831,35 @@ Window {
             if (Boolean(ctx.imageCanBeCopied))
                 items.push({ id: "web:copy-image", label: qsTr("Copy Image") })
             items.push({ id: "web:copy-image-address", label: qsTr("Copy Image Address") })
-            items.push({ separator: true })
+            pushSep()
         }
         if (Boolean(ctx.isVideo) || mediaUrl.length > 0) {
             items.push({ id: "web:media-toggle-play", label: Boolean(ctx.mediaPlaying) ? qsTr("Pause") : qsTr("Play") })
             items.push({ id: "web:media-toggle-mute", label: Boolean(ctx.mediaMuted) ? qsTr("Unmute") : qsTr("Mute") })
-            items.push({ separator: true })
+            pushSep()
         }
         if (Boolean(ctx.isEditable)) {
-            items.push({ id: "web:cut-selection", label: qsTr("Cut"), shortcut: "Ctrl+X", enabled: Boolean(ctx.hasSelection) })
-            items.push({ id: "web:copy-selection", label: qsTr("Copy"), shortcut: "Ctrl+C", enabled: Boolean(ctx.hasSelection) })
+            items.push({ id: "web:cut-selection", label: qsTr("Cut"), shortcut: "Ctrl+X", enabled: hasSelection })
+            items.push({ id: "web:copy-selection", label: qsTr("Copy"), shortcut: "Ctrl+C", enabled: hasSelection })
             items.push({ id: "web:paste", label: qsTr("Paste"), shortcut: "Ctrl+V" })
             items.push({ id: "web:paste-plain-text", label: qsTr("Paste as Plain Text"), shortcut: "Ctrl+Shift+V" })
             items.push({ id: "web:select-all", label: qsTr("Select All"), shortcut: "Ctrl+A" })
-            items.push({ separator: true })
-        } else if (Boolean(ctx.hasSelection)) {
+            pushSep()
+        } else if (hasSelection) {
             items.push({ id: "web:copy-selection", label: qsTr("Copy"), shortcut: "Ctrl+C" })
-            items.push({ separator: true })
+            pushSep()
         }
-        items.push({ id: "web:back", label: qsTr("Back"), enabled: Boolean(ctx.canGoBack) })
-        items.push({ id: "web:forward", label: qsTr("Forward"), enabled: Boolean(ctx.canGoForward) })
-        items.push({ id: "web:reload", label: qsTr("Reload") })
-        if (_isHttpUrl(pageUrl)) {
-            items.push({ id: "web:open-fallback", label: qsTr("Open in Fallback Browser"), shortcut: "Ctrl+Shift+F" })
+        if (!hasSearchableSelection) {
+            items.push({ id: "web:back", label: qsTr("Back"), enabled: Boolean(ctx.canGoBack) })
+            items.push({ id: "web:forward", label: qsTr("Forward"), enabled: Boolean(ctx.canGoForward) })
+            items.push({ id: "web:reload", label: qsTr("Reload") })
+            if (_isHttpUrl(pageUrl)) {
+                items.push({ id: "web:open-fallback", label: qsTr("Open in Fallback Browser"), shortcut: "Ctrl+Shift+F" })
+            }
         }
         var matched = ContextActionsManager.matchingActions(ctx)
         if (matched && matched.length > 0) {
-            items.push({ separator: true })
+            pushSep()
             for (var i = 0; i < matched.length; ++i) {
                 var act = matched[i]
                 var actId = String(act.id || "")
@@ -1835,6 +1867,8 @@ Window {
                     items.push({ id: "action:" + actId, label: String(act.label || actId) })
             }
         }
+        while (items.length > 0 && items[items.length - 1].separator)
+            items.pop()
         _peekContextMenuView = webView
         _peekContextMenuData = ctx
         peekWebContextMenu.menuItems = items
@@ -1849,7 +1883,28 @@ Window {
         var linkUrl = String(ctx.linkUrl || "").trim()
         var imageUrl = String(ctx.imageUrl || "").trim()
         var pageUrl = String(ctx.pageUrl || "").trim()
-        if (actionId === "web:open-link-new-tab") {
+        var selectedText = String(ctx.selectedText || "")
+        if (actionId === "web:search-selection") {
+            var searchUrl = RavelConfig.searchUrlForQuery(selectedText)
+            if (searchUrl.length === 0)
+                return
+            if (peekWin.mainWindow && peekWin.mainWindow.openUrlFromPeekInMainWindow)
+                peekWin.mainWindow.openUrlFromPeekInMainWindow(searchUrl)
+            else if (peekWin.tabManager)
+                peekWin.tabManager.createTabInWorkspace(peekWin.activeSpaceId, searchUrl, true)
+        } else if (actionId === "web:search-selection-peek") {
+            var peekSearchUrl = RavelConfig.searchUrlForQuery(selectedText)
+            if (peekSearchUrl.length > 0)
+                peekWin.navigateTo(peekSearchUrl)
+        } else if (actionId === "web:open-selection-url") {
+            var navUrl = RavelConfig.extractNavigableWebUrl(selectedText)
+            if (navUrl.length === 0 || !peekWin._isHttpUrl(navUrl))
+                return
+            if (peekWin.mainWindow && peekWin.mainWindow.openUrlFromPeekInMainWindow)
+                peekWin.mainWindow.openUrlFromPeekInMainWindow(navUrl)
+            else if (peekWin.tabManager)
+                peekWin.tabManager.createTabInWorkspace(peekWin.activeSpaceId, navUrl, true)
+        } else if (actionId === "web:open-link-new-tab") {
             if (!peekWin._isHttpUrl(linkUrl))
                 return
             if (peekWin.mainWindow && peekWin.mainWindow.openUrlFromPeekInMainWindow)
