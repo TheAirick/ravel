@@ -365,9 +365,9 @@ Item {
                 width: tabRow.pillWidth + 4
                 height: parent.height + 4
                 radius: Theme.radiusRow + 2
-                color: Theme.withA(Theme.workspaceAccent, 0.14)
+                color: visible ? Theme.withA(Theme.workspaceAccent, 0.14) : "transparent"
                 border.width: 2
-                border.color: Theme.workspaceAccent
+                border.color: visible ? Theme.workspaceAccent : "transparent"
             }
 
             // 600 ms landing glow on background smart middle-click spawn (§4.2 & §5.2)
@@ -378,7 +378,7 @@ Item {
                 width: tabRow.pillWidth
                 height: parent.height
                 radius: Theme.radiusRow
-                color: Theme.withA(Theme.workspaceAccent, 0.12)
+                color: visible ? Theme.withA(Theme.workspaceAccent, 0.12) : "transparent"
                 opacity: 0.0
                 visible: opacity > 0.001
 
@@ -732,7 +732,7 @@ Item {
             anchors.top: parent.top
             anchors.rightMargin: -2
             anchors.topMargin: -2
-            color: Qt.tint(Theme.workspaceAccent, "#3838BDF8")
+            color: visible ? Qt.tint(Theme.workspaceAccent, "#3838BDF8") : "transparent"
             opacity: tabRow.agentPaused ? 0.50 : 0.95
         }
     }

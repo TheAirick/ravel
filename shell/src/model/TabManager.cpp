@@ -80,9 +80,15 @@ TabManager::TabManager(QObject* parent)
     connect(this, &TabManager::structureChanged, this, &TabManager::scheduleSessionSave);
     connect(this, &TabManager::activeTabChanged, this, &TabManager::scheduleSessionSave);
     connect(this, &TabManager::activeTabStateChanged, this, &TabManager::scheduleSessionSave);
-    connect(this, &TabManager::structureChanged, this, &TabManager::activeSplitPanesChanged);
+    connect(this, &TabManager::structureChanged, this, [this]() {
+        if (!m_structureChangeActiveTabOnly)
+            emit activeSplitPanesChanged();
+    });
     connect(this, &TabManager::activeTabChanged, this, &TabManager::activeSplitPanesChanged);
-    connect(this, &TabManager::activeTabStateChanged, this, &TabManager::activeSplitPanesChanged);
+    connect(this, &TabManager::activeTabStateChanged, this, [this]() {
+        if (activeTabIsSplit())
+            emit activeSplitPanesChanged();
+    });
     connect(this, &TabManager::splitRatiosChanged, this, &TabManager::activeSplitPanesChanged);
     connect(this, &TabManager::structureChanged, this, &TabManager::refreshActiveLayoutSignals);
     connect(this, &TabManager::activeTabChanged, this, &TabManager::refreshActiveLayoutSignals);
@@ -794,20 +800,31 @@ void TabManager::refreshActiveLayoutSignals()
             m_cachedActiveHtmlFullscreen = nextFs;
             emit activeHtmlFullscreenChanged();
         }
-        QHash<int, int> nextPaneMap;
-        nextPaneMap.reserve(m_tabs.size());
-        QVector<int> changedRows;
-        for (int i = 0; i < m_tabs.size(); ++i) {
-            int const tid = m_tabs.at(i).id;
-            int const nextPane = paneIndexForTab(tid);
-            nextPaneMap.insert(tid, nextPane);
-            if (m_cachedPaneIndices.value(tid, -2) != nextPane)
-                changedRows.append(i);
+        QHash<int, int> nextVisiblePanes;
+        if (nextFs || nextIds.size() < 2) {
+            if (m_activeTabId >= 0)
+                nextVisiblePanes.insert(m_activeTabId, 0);
+        } else {
+            nextVisiblePanes.reserve(nextIds.size());
+            for (int i = 0; i < nextIds.size(); ++i)
+                nextVisiblePanes.insert(nextIds.at(i).toInt(), i);
         }
-        m_cachedPaneIndices = std::move(nextPaneMap);
-        for (int row : changedRows) {
-            if (row >= 0 && row < m_tabs.size())
-                emitRowDataChanged(row, { PaneIndexRole });
+        if (nextVisiblePanes != m_cachedPaneIndices) {
+            QVector<int> changedTabIds;
+            for (auto it = m_cachedPaneIndices.cbegin(); it != m_cachedPaneIndices.cend(); ++it) {
+                if (nextVisiblePanes.value(it.key(), -1) != it.value())
+                    changedTabIds.append(it.key());
+            }
+            for (auto it = nextVisiblePanes.cbegin(); it != nextVisiblePanes.cend(); ++it) {
+                if (m_cachedPaneIndices.value(it.key(), -1) != it.value())
+                    changedTabIds.append(it.key());
+            }
+            m_cachedPaneIndices = std::move(nextVisiblePanes);
+            for (int tid : changedTabIds) {
+                int const row = findIndexById(tid);
+                if (row >= 0 && row < m_tabs.size())
+                    emitRowDataChanged(row, { PaneIndexRole });
+            }
         }
     } while (m_layoutRefreshPending);
     m_refreshingLayoutSignals = false;

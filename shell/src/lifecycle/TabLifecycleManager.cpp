@@ -241,7 +241,7 @@ void TabLifecycleManager::bind(TabManager* tabManager, MediaController* mediaCon
                 recomputeStats();
             }));
 
-        m_managerConns.append(connect(m_tabManager, &TabManager::activeSplitPanesChanged, this,
+        m_managerConns.append(connect(m_tabManager, &TabManager::activeSplitPaneIdsChanged, this,
             [this]() {
                 enforceExemptionsNow();
                 recomputeStats();
@@ -249,6 +249,8 @@ void TabLifecycleManager::bind(TabManager* tabManager, MediaController* mediaCon
 
         m_managerConns.append(connect(m_tabManager, &TabManager::structureChanged, this,
             [this]() {
+                if (m_tabManager && m_tabManager->isStructureChangeActiveTabOnly())
+                    return;
                 enforceExemptionsNow();
                 recomputeStats();
             }));

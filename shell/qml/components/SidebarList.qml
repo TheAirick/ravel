@@ -14,6 +14,7 @@ Item {
     property bool organizerMode: false
     property bool deferWorkspaceChanges: false
     property bool arrivingProxyActive: false
+    property color _frozenLeavingAccent: "transparent"
     property int _deferredArrivalSwapCount: 0
     property string modelObjectName: "sidebarListModel"
     property string newTabPosition: RavelConfig.newTabPosition
@@ -113,30 +114,36 @@ Item {
     function commitWorkspaceArrival() {
         sidebarList._resetScrollOnBulk = true
         sidebarList._beginBulk()
-        if (sidebarList.arrivingProxyActive)
+        if (sidebarList.arrivingProxyActive) {
             sidebarList.arrivingProxyActive = false
+            sidebarList._frozenLeavingAccent = "transparent"
+        }
         listModel.syncIfDirty()
         activePill.reset()
     }
-    function beginDeferredSpaceArrival() {
+    function beginDeferredSpaceArrival(leavingAccent) {
+        if (leavingAccent !== undefined)
+            sidebarList._frozenLeavingAccent = leavingAccent
         sidebarList.arrivingProxyActive = true
-        sidebarList._bulk = true
         sidebarList._resetScrollOnBulk = true
         sidebarList._footerArmed = false
         sidebarList.renamingGroupId = ""
         if (sidebarList.hoveredRowItem)
             sidebarList.rowHoverChanged(sidebarList.hoveredRowItem, false)
         sidebarList.clearRowHoverImmediate()
-        activePill.reset()
+        // Keep activePill frozen in place on the leaving Space so activePageSlot slides out
+        // pixel-identically without creating a duplicate SpacePagerPage; reset it on landing.
         // Cancel any held non-dragging press on visible rows immediately so releasing across a
         // Space switch clicks nothing (RAV-53 step 0 / checkReuseSpaceSwitch).
-        var children = listView.contentItem ? listView.contentItem.children : []
-        for (var i = 0; i < children.length; ++i) {
-            var ch = children[i]
-            if (ch && typeof ch.cancelHeldPress === "function")
-                ch.cancelHeldPress()
+        if (sidebarList._pressesHeld > 0) {
+            var children = listView.contentItem ? listView.contentItem.children : []
+            for (var i = 0; i < children.length; ++i) {
+                var ch = children[i]
+                if (ch && typeof ch.cancelHeldPress === "function")
+                    ch.cancelHeldPress()
+            }
+            sidebarList._pressesHeld = 0
         }
-        sidebarList._pressesHeld = 0
     }
     function finishDeferredSpaceArrival(doLayout) {
         if (!sidebarList.arrivingProxyActive)
@@ -146,6 +153,8 @@ Item {
         sidebarList._resetScrollOnBulk = true
         sidebarList._beginBulk()
         sidebarList.arrivingProxyActive = false
+        sidebarList._frozenLeavingAccent = "transparent"
+        activePill.reset()
         listModel.syncIfDirty()
         sidebarList._flushScrollReset()
         if (shouldLayout) {
@@ -1860,7 +1869,7 @@ Item {
     }
 
     function revealActiveRow() {
-        if (!sidebarList.tabManager || sidebarList._bulk || sidebarList.organizerMode
+        if (!sidebarList.tabManager || sidebarList._bulk || sidebarList.arrivingProxyActive || sidebarList.organizerMode
                 || sidebarList.draggingTabId >= 0 || sidebarList.draggingStackId.length > 0
                 || sidebarList.draggingSplitGroupId.length > 0 || sidebarList.draggingGroupId.length > 0
                 || !sidebarList.visible || listView.height <= 0)
@@ -2227,6 +2236,8 @@ Item {
                 z: -4
                 x: 0
                 width: listView.width
+                frozen: sidebarList.arrivingProxyActive
+                accentOverride: sidebarList._frozenLeavingAccent
                 activeRowFinder: (function() {
                     return sidebarList.tabManager ? sidebarList.activeRowItem() : null
                 })

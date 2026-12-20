@@ -63,7 +63,15 @@ Item {
     visible: opacity > 0.001
     enabled: false
 
+    property bool frozen: false
+    property color accentOverride: "transparent"
+    readonly property color effectiveAccent: (pill.frozen && pill.accentOverride.a > 0)
+        ? pill.accentOverride
+        : Theme.workspaceAccentAnimated
+
     function rowActive(item, key, fresh) {
+        if (pill.frozen)
+            return
         pill._pending = item
         pill._pendingKey = key
         if (fresh)
@@ -73,6 +81,8 @@ Item {
     }
 
     function rowInactive(item) {
+        if (pill.frozen)
+            return
         if (pill._pending === item)
             pill._pending = null
         if (pill.target === item) {
@@ -99,7 +109,7 @@ Item {
     }
 
     function _rescan() {
-        if (pill._alive !== true || pill.target || !pill.activeRowFinder)
+        if (pill._alive !== true || pill.frozen || pill.target || !pill.activeRowFinder)
             return
         var row = pill.activeRowFinder()
         if (row && row.isActive === true && row.activeRowChanged !== undefined)
@@ -132,7 +142,7 @@ Item {
     }
 
     function _settle() {
-        if (pill._alive !== true)
+        if (pill._alive !== true || pill.frozen)
             return
         var item = pill._pending
         var key = pill._pendingKey
@@ -237,7 +247,7 @@ Item {
                 spread: Math.min(10.0, Theme.sidebarPadX)
                 blurSigma: 0.7 * spread
                 offsetY: 0.0
-                shadowColor: Theme.withA(Theme.workspaceAccentAnimated, Theme.dark ? 0.20 : 0.16)
+                shadowColor: Theme.withA(pill.effectiveAccent, Theme.dark ? 0.20 : 0.16)
                 active: !pill.isSoftwareRenderer
             }
         }
@@ -250,7 +260,7 @@ Item {
             radius: Theme.radiusRow
             color: Theme.tabActiveFill
             border.width: Theme.borderWidth
-            border.color: Qt.tint(Theme.tabActiveBorder, Theme.withA(Theme.workspaceAccentAnimated, Theme.dark ? 0.22 : 0.18))
+            border.color: Qt.tint(Theme.tabActiveBorder, Theme.withA(pill.effectiveAccent, Theme.dark ? 0.22 : 0.18))
 
             // Restrained top-edge glass highlight.
             Rectangle {
