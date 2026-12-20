@@ -1725,10 +1725,11 @@ QJsonObject AuthReadService::handleOpenVisible(QString const& spaceQuery, QStrin
             rawUrl);
     }
 
-    // M4: Enforce global kill switch, Space trust != "off", allow_agent_auth == true,
-    // strict HTTPS-or-loopback URL, and Space allowed_domains before opening any visible tab!
-    PolicyDecision const decision = AuthReadPolicy::evaluateSpaceReadPolicy(
-        cfg, found, spaceId, spaceName, rawUrl);
+    // RAV-49: Allow public https:// links when "Let agents browse public websites" is on
+    // (opening as a normal user tab with agentOpened=false, never granting the agent access
+    // to that tab). Local/private addresses and allowed-only Spaces still require allowlisting.
+    PolicyDecision const decision = AuthReadPolicy::evaluateOpenVisiblePolicy(
+        cfg, found, spaceId, spaceName, rawUrl, AuthReadPolicy::LiveHostCheck::Resolve);
     if (!decision.allowed) {
         return AuthReadPolicy::buildDeniedOrErrorJson(
             decision.status,
@@ -1759,6 +1760,150 @@ QJsonObject AuthReadService::handleOpenVisible(QString const& spaceQuery, QStrin
     if (attentionRequested)
         obj.insert(QStringLiteral("attention_requested"), true);
     return obj;
+}
+
+void AuthReadService::handleOpenVisibleAsync(QString const& spaceQuery, QString const& rawUrl, CompletionCallback callback)
+{
+    if (!callback)
+        return;
+
+    QPointer<AuthReadService> safeForFinish(this);
+    auto finishWithDecision = [safeForFinish](bool found, QString const& spaceId, QString const& spaceName, QString const& query, QString const& url, PolicyDecision const& decision) -> QJsonObject {
+        if (!decision.allowed) {
+            return AuthReadPolicy::buildDeniedOrErrorJson(
+                decision.status,
+                decision.reason,
+                decision.message,
+                found ? spaceName : query,
+                url);
+        }
+        int tabId = -1;
+        bool attentionRequested = false;
+        if (!safeForFinish || !safeForFinish->surfaceUrlInSpace(spaceId, decision.normalizedUrl, &tabId, &attentionRequested)) {
+            return AuthReadPolicy::buildDeniedOrErrorJson(
+                QStringLiteral("error"),
+                QStringLiteral("load_failed"),
+                QStringLiteral("Unable to open visible tab in the requested Space."),
+                spaceName,
+                decision.normalizedUrl);
+        }
+        QJsonObject obj;
+        obj.insert(QStringLiteral("ok"), true);
+        obj.insert(QStringLiteral("status"), QStringLiteral("ok"));
+        obj.insert(QStringLiteral("space"), spaceName);
+        obj.insert(QStringLiteral("space_id"), spaceId);
+        obj.insert(QStringLiteral("tab_id"), tabId);
+        obj.insert(QStringLiteral("url"), decision.normalizedUrl);
+        if (attentionRequested)
+            obj.insert(QStringLiteral("attention_requested"), true);
+        return obj;
+    };
+
+    RavelConfig* cfg = m_config ? m_config.data() : RavelConfig::instance();
+    QString spaceId;
+    QString spaceName;
+    QString profileKey;
+    bool found = false;
+    if (spaceQuery.trimmed().isEmpty()) {
+        if (m_tabManager) {
+            spaceId = m_tabManager->activeWorkspaceId();
+            spaceName = m_tabManager->activeWorkspaceName();
+            profileKey = m_tabManager->profileKeyForWorkspace(spaceId);
+            found = !spaceId.isEmpty();
+        }
+    } else {
+        found = resolveSpace(spaceQuery, spaceId, spaceName, profileKey);
+    }
+
+    if (cfg && cfg->automationEnabled() && !cfg->automationSpaceEnabled()
+        && ((found && m_tabManager && m_tabManager->isAutomationWorkspace(spaceId))
+            || (!found && AuthReadPolicy::isAutomationSpaceIdentifier(spaceQuery)))) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("automation_space_disabled"),
+            QStringLiteral("The dedicated Automation Space is turned off. Turn it on in Settings > Automation."),
+            found ? spaceName : spaceQuery,
+            rawUrl));
+        return;
+    }
+
+    AuthReadPolicy::takeHostsAwaitingLookup();
+    PolicyDecision const decision = AuthReadPolicy::evaluateOpenVisiblePolicy(
+        cfg, found, spaceId, spaceName, rawUrl, AuthReadPolicy::LiveHostCheck::Resolve);
+    QStringList hosts = AuthReadPolicy::takeHostsAwaitingLookup();
+    if (decision.reason != QStringLiteral("address_check_pending")) {
+        callback(finishWithDecision(found, spaceId, spaceName, spaceQuery, rawUrl, decision));
+        return;
+    }
+
+    if (hosts.isEmpty() && !decision.host.isEmpty())
+        hosts.append(decision.host);
+
+    auto done = std::make_shared<bool>(false);
+    quint64 const gen = m_openVisibleGeneration;
+    auto* timer = new QTimer(this);
+    timer->setSingleShot(true);
+    QPointer<AuthReadService> safeThis(this);
+    QPointer<QTimer> safeTimer(timer);
+
+    connect(timer, &QTimer::timeout, this, [safeThis, safeTimer, done, gen, spaceQuery, rawUrl, callback]() {
+        if (*done)
+            return;
+        *done = true;
+        if (safeTimer)
+            safeTimer->deleteLater();
+        if (!safeThis || safeThis->m_openVisibleGeneration != gen)
+            return;
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("error"),
+            QStringLiteral("timeout"),
+            QStringLiteral("Ravel could not check where this website's address points in time (slow DNS). Nothing was opened."),
+            spaceQuery,
+            rawUrl));
+    });
+    timer->start(5000);
+
+    AuthReadPolicy::resolvePublicWebHostsInBackground(hosts, this, [safeThis, safeTimer, done, gen, spaceQuery, rawUrl, callback, finishWithDecision]() {
+        if (*done)
+            return;
+        *done = true;
+        if (safeTimer) {
+            safeTimer->stop();
+            safeTimer->deleteLater();
+        }
+        if (!safeThis || safeThis->m_openVisibleGeneration != gen)
+            return;
+
+        RavelConfig* cfgNow = safeThis->m_config ? safeThis->m_config.data() : RavelConfig::instance();
+        QString sid;
+        QString sname;
+        QString pkey;
+        bool fnd = false;
+        if (spaceQuery.trimmed().isEmpty()) {
+            if (safeThis->m_tabManager) {
+                sid = safeThis->m_tabManager->activeWorkspaceId();
+                sname = safeThis->m_tabManager->activeWorkspaceName();
+                pkey = safeThis->m_tabManager->profileKeyForWorkspace(sid);
+                fnd = !sid.isEmpty();
+            }
+        } else {
+            fnd = safeThis->resolveSpace(spaceQuery, sid, sname, pkey);
+        }
+        if (cfgNow && cfgNow->automationEnabled() && !cfgNow->automationSpaceEnabled()
+            && ((fnd && safeThis->m_tabManager && safeThis->m_tabManager->isAutomationWorkspace(sid))
+                || (!fnd && AuthReadPolicy::isAutomationSpaceIdentifier(spaceQuery)))) {
+            callback(AuthReadPolicy::buildDeniedOrErrorJson(
+                QStringLiteral("denied"),
+                QStringLiteral("automation_space_disabled"),
+                QStringLiteral("The dedicated Automation Space is turned off. Turn it on in Settings > Automation."),
+                fnd ? sname : spaceQuery,
+                rawUrl));
+            return;
+        }
+        PolicyDecision const recheck = AuthReadPolicy::evaluateOpenVisiblePolicy(
+            cfgNow, fnd, sid, sname, rawUrl, AuthReadPolicy::LiveHostCheck::Resolve);
+        callback(finishWithDecision(fnd, sid, sname, spaceQuery, rawUrl, recheck));
+    });
 }
 
 QJsonObject AuthReadService::handleSpaceAction(QString const& spaceQuery, QString const& action)
@@ -1800,6 +1945,7 @@ QJsonObject AuthReadService::handleSpaceAction(QString const& spaceQuery, QStrin
 
 void AuthReadService::cancelAll()
 {
+    ++m_openVisibleGeneration;
     struct CancelledReply {
         CompletionCallback cb;
         QJsonObject payload;

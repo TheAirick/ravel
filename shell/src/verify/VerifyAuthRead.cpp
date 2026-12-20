@@ -1,3 +1,4 @@
+#include "automation/AuthReadPolicy.h"
 #include "automation/AuthReadService.h"
 #include "automation/AutomationServer.h"
 #include "config/RavelConfig.h"
@@ -602,6 +603,79 @@ bool runVerifyAuthRead(VerifyContext& ctx)
                     config->flushPendingWrites();
                 }
 
+                // Step 6d: RAV-49 follow-up — open_visible allows public https links when
+                // "Let agents browse public websites" is on (async DNS path over automation.sock)
+                // without an Allowed websites entry, blocks private DNS rebinds, and names the switch
+                // when browse-public is off.
+                {
+                    Ravel::AuthReadPolicy::setHostResolverForTesting([](QString const& host) -> std::optional<std::vector<Ravel::AuthReadPolicy::ResolvedAddress>> {
+                        QThread::msleep(60);
+                        Ravel::AuthReadPolicy::ResolvedAddress a;
+                        a.v4 = (host == QStringLiteral("rebind.example")) ? 0x7f000001u : 0x5db8d822u;
+                        return std::vector<Ravel::AuthReadPolicy::ResolvedAddress> { a };
+                    });
+                    QString const prevWeb = config->spaceWebMode(autoSpaceId);
+                    QString const prevLogins = config->spaceLoginsMode(autoSpaceId);
+                    bool const prevAllowAuth = config->spaceAutomationAllowAuth(autoSpaceId);
+                    QStringList const prevDomains = config->spaceAutomationAllowedDomains(autoSpaceId);
+
+                    config->setSpaceWebMode(autoSpaceId, QStringLiteral("public"));
+                    config->setSpaceLoginsMode(autoSpaceId, QStringLiteral("shared"));
+                    config->setSpaceAutomationAllowAuth(autoSpaceId, false);
+                    config->setSpaceAutomationAllowedDomains(autoSpaceId, { QStringLiteral("netflix.com") });
+                    config->flushPendingWrites();
+                    tabMgr->switchWorkspace(QStringLiteral("default"));
+
+                    QJsonObject const ovPubResp = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_visible") },
+                        { QStringLiteral("space"), QStringLiteral("Automation") },
+                        { QStringLiteral("url"), QStringLiteral("https://store.minisforum.com/products/ms-a2") },
+                    });
+                    int const ovPubTabId = ovPubResp.value(QStringLiteral("tab_id")).toInt(-1);
+                    auto const* ovPubTab = tabMgr->tabById(ovPubTabId);
+                    bool const ovPubOk = ovPubResp.value(QStringLiteral("ok")).toBool(false)
+                        && ovPubResp.value(QStringLiteral("status")).toString() == QStringLiteral("ok")
+                        && ovPubTab && !ovPubTab->agentOpened
+                        && tabMgr->activeWorkspaceId() == QStringLiteral("default");
+                    if (ovPubTabId >= 0)
+                        tabMgr->closeTab(ovPubTabId);
+
+                    QJsonObject const ovRebindResp = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_visible") },
+                        { QStringLiteral("space"), QStringLiteral("Automation") },
+                        { QStringLiteral("url"), QStringLiteral("https://rebind.example/") },
+                    });
+                    bool const ovRebindBlocked = !ovRebindResp.value(QStringLiteral("ok")).toBool(true)
+                        && ovRebindResp.value(QStringLiteral("reason")).toString() == QStringLiteral("domain_not_allowed");
+
+                    config->setSpaceLoginsMode(autoSpaceId, QStringLiteral("sandboxed"));
+                    config->setSpaceWebMode(autoSpaceId, QStringLiteral("allowed-only"));
+                    config->flushPendingWrites();
+                    QJsonObject const ovOffResp = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_visible") },
+                        { QStringLiteral("space"), QStringLiteral("Automation") },
+                        { QStringLiteral("url"), QStringLiteral("https://store.minisforum.com/") },
+                    });
+                    bool const ovOffBlocked = !ovOffResp.value(QStringLiteral("ok")).toBool(true)
+                        && ovOffResp.value(QStringLiteral("reason")).toString() == QStringLiteral("domain_not_allowed")
+                        && ovOffResp.value(QStringLiteral("message")).toString().contains(QStringLiteral("Let agents browse public websites"));
+
+                    Ravel::AuthReadPolicy::setHostResolverForTesting({});
+                    config->setSpaceWebMode(autoSpaceId, prevWeb);
+                    config->setSpaceLoginsMode(autoSpaceId, prevLogins);
+                    config->setSpaceAutomationAllowAuth(autoSpaceId, prevAllowAuth);
+                    config->setSpaceAutomationAllowedDomains(autoSpaceId, prevDomains);
+                    config->flushPendingWrites();
+
+                    reportStep(
+                        QStringLiteral("6d.open-visible-public-web"),
+                        ovPubOk && ovRebindBlocked && ovOffBlocked,
+                        QStringLiteral("ovPub=%1 rebindBlocked=%2 webOffBlocked=%3")
+                            .arg(ovPubOk ? "true" : "false")
+                            .arg(ovRebindBlocked ? "true" : "false")
+                            .arg(ovOffBlocked ? "true" : "false"));
+                }
+
                 // Step 7: Disable automation -> socket unlinked, 0 active jobs, 0 QML warnings, real XDG/runtime untouched
                 if (seedTabId >= 0)
                     tabMgr->closeTab(seedTabId);
@@ -645,7 +719,7 @@ bool runVerifyAuthRead(VerifyContext& ctx)
                     std::cerr << "ravel-shell: verify-auth-read FAILED (" << authFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-auth-read OK (8/8 checks passed, warnings=0)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-auth-read OK (9/9 checks passed, warnings=0)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
     });

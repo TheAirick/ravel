@@ -5,20 +5,20 @@ mod public_read;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use ravel_ipc::{
-    discover_launchers, host_matches_automation_allowlist, is_allowed_automation_key,
-    launcher_adapter_snippet, launcher_command_snippet, launcher_display_name, read_bounded_line,
-    resolve_automation_socket_path, resolve_config_path, resolve_effective_palette_provider,
-    resolve_palette_socket_path, resolve_socket_path, rules, supported_launcher_ids,
-    validate_auth_http_url, validate_url, write_ndjson_frame, AgentResponse, AuthReadResponse,
-    AutomationLogins, AutomationTrust, AutomationWeb, ClickRequest, CloseTabRequest, Command,
-    ConfigError, ConsoleRequest, ErrorCode, FillRequest, FrameError, KeyRequest, LiveTabsRequest,
-    NavigateRequest, OpenRequest, OpenTabRequest, OpenVisibleRequest, OpenVisibleResponse,
-    PaletteExecRequest, PaletteItem, PaletteItemKind, PaletteListRequest, PathError,
-    ProtocolVersionError, RavelConfig, ReadFormat, ReadRequest, RequestEnvelope, ResponseEnvelope,
-    ResponsePayload, ResponseResult, ScreenshotRequest, SleepTabRequest, SnapshotElement,
-    SnapshotRequest, SplitRequest, SwitchSpaceRequest, TabMode, TypeRequest, UntrustedContent,
-    UrlValidationError, WaitRequest, AUTOMATION_SOCKET_FILE_NAME, MAX_FRAME_BYTES,
-    PALETTE_SOCKET_FILE_NAME, PROTOCOL_VERSION,
+    check_public_web_url, discover_launchers, host_matches_automation_allowlist,
+    is_allowed_automation_key, launcher_adapter_snippet, launcher_command_snippet,
+    launcher_display_name, read_bounded_line, resolve_automation_socket_path, resolve_config_path,
+    resolve_effective_palette_provider, resolve_palette_socket_path, resolve_socket_path, rules,
+    supported_launcher_ids, validate_auth_http_url, validate_url, write_ndjson_frame,
+    AgentResponse, AuthReadResponse, AutomationLogins, AutomationTrust, AutomationWeb,
+    ClickRequest, CloseTabRequest, Command, ConfigError, ConsoleRequest, ErrorCode, FillRequest,
+    FrameError, KeyRequest, LiveTabsRequest, NavigateRequest, OpenRequest, OpenTabRequest,
+    OpenVisibleRequest, OpenVisibleResponse, PaletteExecRequest, PaletteItem, PaletteItemKind,
+    PaletteListRequest, PathError, ProtocolVersionError, RavelConfig, ReadFormat, ReadRequest,
+    RequestEnvelope, ResponseEnvelope, ResponsePayload, ResponseResult, ScreenshotRequest,
+    SleepTabRequest, SnapshotElement, SnapshotRequest, SplitRequest, SwitchSpaceRequest, TabMode,
+    TypeRequest, UntrustedContent, UrlValidationError, WaitRequest, AUTOMATION_SOCKET_FILE_NAME,
+    MAX_FRAME_BYTES, PALETTE_SOCKET_FILE_NAME, PROTOCOL_VERSION,
 };
 use serde::Serialize;
 use std::fs;
@@ -816,20 +816,24 @@ pub fn build_request_envelope(command: &CliCommand) -> Result<RequestEnvelope, C
             })
         }
         CliCommand::OpenTab { url, space } => {
-            let (norm, _) = validate_auth_http_url(url).map_err(|reason| UrlValidationError {
-                url: url.clone(),
-                reason,
-            })?;
+            let (norm, _) = validate_auth_http_url(url)
+                .or_else(|_| check_public_web_url(url).map(|t| (t.url, t.host)))
+                .map_err(|reason| UrlValidationError {
+                    url: url.clone(),
+                    reason: reason.to_string(),
+                })?;
             Command::OpenTab(OpenTabRequest {
                 url: norm,
                 space: space.clone(),
             })
         }
         CliCommand::Navigate { tab, url, space } => {
-            let (norm, _) = validate_auth_http_url(url).map_err(|reason| UrlValidationError {
-                url: url.clone(),
-                reason,
-            })?;
+            let (norm, _) = validate_auth_http_url(url)
+                .or_else(|_| check_public_web_url(url).map(|t| (t.url, t.host)))
+                .map_err(|reason| UrlValidationError {
+                    url: url.clone(),
+                    reason: reason.to_string(),
+                })?;
             Command::Navigate(NavigateRequest {
                 tab_id: tab.clone(),
                 url: norm,
@@ -1461,10 +1465,22 @@ fn enforce_local_space_read_policy(
         return None;
     }
     let allow_auth = eff.logins == AutomationLogins::Sandboxed || eff.configured_allow_agent_auth;
-    if eff.trust == AutomationTrust::Off || !allow_auth {
+    if eff.trust == AutomationTrust::Off {
         return Some(AuthReadResponse::denied(
             "auth_not_allowed",
-            format!("signed-in reads are not allowed for Space '{space_name}'"),
+            format!(
+                "Access is turned off for {space_name}. To let agents use it, change {space_name} > Access from Off to Read-only or Full in Settings > Automation."
+            ),
+            Some(space_name.to_owned()),
+            Some(normalized_url.to_owned()),
+        ));
+    }
+    if !allow_auth {
+        return Some(AuthReadResponse::denied(
+            "auth_not_allowed",
+            format!(
+                "Signed-in reads are off for {space_name}. Set {space_name} > Logins to Share saved logins in Settings > Automation (or turn on \"Let agents browse public websites\" to read public sites signed-out)."
+            ),
             Some(space_name.to_owned()),
             Some(normalized_url.to_owned()),
         ));
@@ -1473,7 +1489,7 @@ fn enforce_local_space_read_policy(
         || !host_matches_automation_allowlist(host, &eff.allowed_domains)
     {
         let hint = if eff.public_web {
-            "signed-in reads need the site in allowed_domains; omit auth (or pass auth=false) to read this public site signed-out".to_owned()
+            "signed-in reads only work on Allowed websites in Settings > Automation; omit auth (or pass auth=false) to read this public site signed-out".to_owned()
         } else {
             public_read::PUBLIC_WEB_HINT.to_owned()
         };

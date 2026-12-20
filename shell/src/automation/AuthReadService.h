@@ -39,6 +39,7 @@ public:
 
     void startAuthRead(AuthReadRequestParams const& params, CompletionCallback callback) override;
     QJsonObject handleOpenVisible(QString const& spaceQuery, QString const& rawUrl) override;
+    void handleOpenVisibleAsync(QString const& spaceQuery, QString const& rawUrl, CompletionCallback callback) override;
     QJsonObject handleSpaceAction(QString const& spaceQuery, QString const& action) override;
 
     void cancelAll() override;
@@ -83,6 +84,7 @@ private:
     std::vector<PendingStartupRead> m_pendingStartupReads;
     uint64_t m_startupPolicyListenerId { 0 };
     quint64 m_nextTokenId { 1 };
+    quint64 m_openVisibleGeneration { 0 };
     bool m_downloadGuardInstalled { false };
 };
 

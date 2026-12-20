@@ -315,7 +315,9 @@ Column {
                     objectName: "settingsRow_space_trust_" + spaceCard.workspaceId
                     title: qsTr("Access")
                     subtitle: spaceCard.currentTrust === "read-only"
-                        ? qsTr("Can read pages in this Space. Clicking and typing are blocked.")
+                        ? (spaceCard.isAutomation
+                            ? qsTr("Can open, navigate, read, and close its own tabs here. Clicking and typing are blocked.")
+                            : qsTr("Can read pages in this Space. Clicking and typing are blocked."))
                         : (spaceCard.currentTrust === "full-control"
                             ? qsTr("Allows reading and interactive tasks in this Space.")
                             : qsTr("No scripts or assistants can access this Space."))

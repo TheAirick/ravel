@@ -1,10 +1,11 @@
 use crate::{send_request_raw, unwrap_response, CliError};
 use ravel_ipc::{
-    resolve_automation_socket_path, resolve_socket_path, validate_auth_http_url, validate_url,
-    AgentResponse, AuthReadResponse, ClickRequest, CloseTabRequest, Command, ConsoleRequest,
-    FillRequest, KeyRequest, LiveTabsRequest, NavigateRequest, OpenTabRequest, OpenVisibleRequest,
-    RavelConfig, ReadFormat, ReadRequest, RequestEnvelope, ResponsePayload, ScreenshotRequest,
-    SleepTabRequest, SnapshotRequest, TypeRequest, UntrustedContent, WaitRequest, MAX_FRAME_BYTES,
+    check_public_web_url, resolve_automation_socket_path, resolve_socket_path,
+    validate_auth_http_url, validate_url, AgentResponse, AuthReadResponse, ClickRequest,
+    CloseTabRequest, Command, ConsoleRequest, FillRequest, KeyRequest, LiveTabsRequest,
+    NavigateRequest, OpenTabRequest, OpenVisibleRequest, RavelConfig, ReadFormat, ReadRequest,
+    RequestEnvelope, ResponsePayload, ScreenshotRequest, SleepTabRequest, SnapshotRequest,
+    TypeRequest, UntrustedContent, WaitRequest, MAX_FRAME_BYTES,
 };
 use serde_json::{json, Value};
 use std::io::{self, BufRead, ErrorKind, Read, Write};
@@ -843,14 +844,16 @@ fn build_mcp_command(tool_name: &str, args: &Value) -> Result<Command, Box<Agent
                     None,
                 ))
             })?;
-            let (norm, _) = validate_auth_http_url(&raw_url).map_err(|msg| {
-                Box::new(AgentResponse::denied(
-                    "domain_not_allowed",
-                    msg,
-                    space.clone(),
-                    None,
-                ))
-            })?;
+            let (norm, _) = validate_auth_http_url(&raw_url)
+                .or_else(|_| check_public_web_url(&raw_url).map(|t| (t.url, t.host)))
+                .map_err(|msg| {
+                    Box::new(AgentResponse::denied(
+                        "domain_not_allowed",
+                        msg.to_string(),
+                        space.clone(),
+                        None,
+                    ))
+                })?;
             Ok(Command::OpenTab(OpenTabRequest { url: norm, space }))
         }
         "ravel_navigate" => {
@@ -871,14 +874,16 @@ fn build_mcp_command(tool_name: &str, args: &Value) -> Result<Command, Box<Agent
                     None,
                 ))
             })?;
-            let (norm, _) = validate_auth_http_url(&raw_url).map_err(|msg| {
-                Box::new(AgentResponse::denied(
-                    "domain_not_allowed",
-                    msg,
-                    space.clone(),
-                    None,
-                ))
-            })?;
+            let (norm, _) = validate_auth_http_url(&raw_url)
+                .or_else(|_| check_public_web_url(&raw_url).map(|t| (t.url, t.host)))
+                .map_err(|msg| {
+                    Box::new(AgentResponse::denied(
+                        "domain_not_allowed",
+                        msg.to_string(),
+                        space.clone(),
+                        None,
+                    ))
+                })?;
             Ok(Command::Navigate(NavigateRequest {
                 tab_id,
                 url: norm,
@@ -980,7 +985,7 @@ fn build_mcp_command(tool_name: &str, args: &Value) -> Result<Command, Box<Agent
             timeout_ms: args.get("timeout_ms").and_then(Value::as_u64),
         })),
         "ravel_open_visible" => {
-            let space = opt_str(args, "space");
+            let space = opt_str(args, "space").or_else(|| Some("automation".to_owned()));
             let raw_url = opt_str(args, "url").ok_or_else(|| {
                 Box::new(AgentResponse::error(
                     "invalid_request",
@@ -1187,7 +1192,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "ravel_wait",
-            "description": "Wait (bounded <= 15000ms) for a CSS selector, text, or delay in a full-control Space tab.",
+            "description": "Wait (bounded <= 15000ms) for a CSS selector, text, or delay. Allowed on the agent's own tabs in a Read-only Automation Space (or any allowed tab in a Full access Space).",
             "annotations": {
                 "readOnlyHint": true,
                 "destructiveHint": false,
@@ -1208,7 +1213,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "ravel_open_visible",
-            "description": "Open a visible tab in an allowlisted Space so the user can interact or sign in.",
+            "description": "Open a visible background tab in a Space for the user to read or sign in (defaults to Automation). Public https:// links work in any Space with Access on and \"Let agents browse public websites\" enabled, with no Allowed websites entry required; they open as a normal user tab and never grant the agent access to that tab. Never switches the user's Space.",
             "annotations": {
                 "readOnlyHint": false,
                 "destructiveHint": false,
@@ -1221,7 +1226,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
                     "url": { "type": "string" },
                     "space": { "type": "string" }
                 },
-                "required": ["url", "space"]
+                "required": ["url"]
             }
         }),
         json!({
@@ -1244,7 +1249,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "ravel_open_tab",
-            "description": "Open a new live https tab in an agent-allowed Space (defaults to Automation). Live tabs open sites in the Space's allowed_domains; in a Space with web = \"public\" AND logins = \"sandboxed\" (or logins off in the Automation Space) any public site is allowed (never local/private addresses, checked by name and by what the name resolves to). Live tabs run in the normal browser, so Ravel checks the address you open but does not filter what the page itself loads; to just read a public page, prefer ravel_read. Runs in the background; never switches the user's Space or takes their focus.",
+            "description": "Open a new live tab in an agent-allowed Space (defaults to Automation). In the Automation Space, Read-only access is enough to open, read, navigate, wait on, and close your own tabs; clicking and typing still require Full access. When \"Let agents browse public websites\" is on and Logins is Sandboxed (or Off in the Automation Space), any public http:// or https:// website opens with no Allowed websites entry needed (local/private addresses are always blocked, by name and DNS). Allowed websites only gates signed-in tabs (Share saved logins). Runs in the background; never switches the user's Space or takes their focus.",
             "annotations": {
                 "readOnlyHint": false,
                 "destructiveHint": false,
@@ -1262,7 +1267,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "ravel_navigate",
-            "description": "Navigate an existing tab in an agent-allowed Space to an allowlisted https URL (or any public site when the Space has web = \"public\" and logins = \"sandboxed\", or logins off in the Automation Space; local/private addresses are always refused, by name and by what the name resolves to). Live tabs run in the normal browser, so what the page itself loads is not filtered; to just read a public page, prefer ravel_read. Runs in the background; never switches the user's Space or takes their focus.",
+            "description": "Navigate an existing tab in an agent-allowed Space. In the Automation Space, Read-only access allows navigating tabs you opened yourself (clicking and typing still require Full access). When \"Let agents browse public websites\" is on and Logins is Sandboxed (or Off in the Automation Space), any public http:// or https:// website works with no Allowed websites entry needed (local/private addresses are always blocked, by name and DNS). Runs in the background; never switches the user's Space or takes their focus.",
             "annotations": {
                 "readOnlyHint": false,
                 "destructiveHint": false,
@@ -1281,7 +1286,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "ravel_close_tab",
-            "description": "Close an agent-opened or allowlisted background tab in a full-control Space (refuses to close the user's active tab). Runs in the background; never switches the user's Space or takes their focus.",
+            "description": "Close an agent-opened tab (allowed at Read-only in the Automation Space) or an allowlisted background tab in a Full access Space (refuses to close the user's active tab). Runs in the background; never switches the user's Space or takes their focus.",
             "annotations": {
                 "readOnlyHint": false,
                 "destructiveHint": true,
@@ -2150,5 +2155,49 @@ mod tests {
         assert!(read_desc.contains("Public sites are allowed"));
         assert!(read_desc.contains("allowed_domains"));
         assert!(read_desc.contains("localhost"));
+    }
+
+    #[test]
+    fn mcp_rav49_research_commands_and_open_visible_defaults() {
+        let cmd_ov = build_mcp_command(
+            "ravel_open_visible",
+            &json!({ "url": "https://store.minisforum.com/products/ms-a2" }),
+        )
+        .expect("ravel_open_visible with omitted space");
+        match cmd_ov {
+            Command::OpenVisible(ov) => {
+                assert_eq!(ov.space.as_deref(), Some("automation"));
+                assert_eq!(ov.url, "https://store.minisforum.com/products/ms-a2");
+            }
+            other => panic!("expected OpenVisible, got {other:?}"),
+        }
+
+        let cmd_open_http = build_mcp_command(
+            "ravel_open_tab",
+            &json!({ "url": "http://research-http.example/page", "space": "automation" }),
+        )
+        .expect("ravel_open_tab accepts public http");
+        assert!(matches!(cmd_open_http, Command::OpenTab(_)));
+
+        let cmd_nav_http = build_mcp_command(
+            "ravel_navigate",
+            &json!({ "tab_id": "4", "url": "http://research-http.example/next", "space": "automation" }),
+        )
+        .expect("ravel_navigate accepts public http");
+        assert!(matches!(cmd_nav_http, Command::Navigate(_)));
+
+        let tools = mcp_tool_definitions();
+        let desc = |name: &str| {
+            tools
+                .iter()
+                .find(|t| t["name"] == name)
+                .and_then(|t| t["description"].as_str())
+                .unwrap_or("")
+        };
+        assert!(desc("ravel_open_tab").contains("Read-only"));
+        assert!(desc("ravel_navigate").contains("Read-only"));
+        assert!(desc("ravel_wait").contains("Read-only"));
+        assert!(desc("ravel_close_tab").contains("Read-only"));
+        assert!(desc("ravel_open_visible").contains("Let agents browse public websites"));
     }
 }

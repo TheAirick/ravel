@@ -648,16 +648,33 @@ void AutomationServer::dispatchRequestLine(PendingClient* client, QByteArray con
     if (cmdType == QStringLiteral("open_visible")) {
         QString const space = cmdObj.value(QStringLiteral("space")).toString();
         QString const url = cmdObj.value(QStringLiteral("url")).toString();
-        QJsonObject res = m_authReadService
-            ? m_authReadService->handleOpenVisible(space, url)
-            : AuthReadPolicy::buildDeniedOrErrorJson(
-                  QStringLiteral("error"),
-                  QStringLiteral("shell_not_running"),
-                  QStringLiteral("AuthReadService is unavailable."),
-                  space,
-                  url);
-        res.insert(QStringLiteral("type"), QStringLiteral("opened_visible"));
-        writeResponseAndDestroy(client, encodeOkEnvelope(reqId, res));
+        if (!m_authReadService) {
+            QJsonObject res = AuthReadPolicy::buildDeniedOrErrorJson(
+                QStringLiteral("error"),
+                QStringLiteral("shell_not_running"),
+                QStringLiteral("AuthReadService is unavailable."),
+                space,
+                url);
+            res.insert(QStringLiteral("type"), QStringLiteral("opened_visible"));
+            writeResponseAndDestroy(client, encodeOkEnvelope(reqId, res));
+            return;
+        }
+        client->inFlight = true;
+        client->reqId = reqId;
+        if (client->notifier)
+            client->notifier->setEnabled(false);
+        if (client->timeoutTimer)
+            client->timeoutTimer->start(clientTimeoutMsFor(cmdType, cmdObj));
+
+        quint64 const targetClientId = client->clientId;
+        QPointer<AutomationServer> safeThis(this);
+        m_authReadService->handleOpenVisibleAsync(space, url, [safeThis, targetClientId, reqId](QJsonObject const& result) {
+            if (!safeThis)
+                return;
+            QJsonObject payload = result;
+            payload.insert(QStringLiteral("type"), QStringLiteral("opened_visible"));
+            safeThis->respondToClientId(targetClientId, encodeOkEnvelope(reqId, payload));
+        });
         return;
     }
 

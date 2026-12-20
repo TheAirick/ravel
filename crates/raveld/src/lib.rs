@@ -2227,4 +2227,290 @@ allowed_domains = ["github.com"]
         stop.store(true, Ordering::Release);
         mock_thread.join().expect("join mock");
     }
+
+    #[test]
+    fn rav49_readonly_automation_research_and_public_open_visible() {
+        use crate::server::{AutomationSocketTarget, PaletteSocketTarget};
+        use ravel_ipc::{
+            AgentResponse, ClickRequest, NavigateRequest, OpenTabRequest, OpenVisibleRequest,
+            OpenVisibleResponse, WaitRequest,
+        };
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let daemon_sock = dir.path().join("daemon.sock");
+        let mock_auto_sock = dir.path().join("automation.sock");
+        let listener = UnixListener::bind(&mock_auto_sock).expect("bind mock auto sock");
+        fs::set_permissions(&mock_auto_sock, fs::Permissions::from_mode(0o600))
+            .expect("chmod 0600");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_bg = Arc::clone(&hits);
+        let mock_thread = thread::spawn(move || {
+            while !stop_bg.load(Ordering::Acquire) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                        let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                        let mut writer = BufWriter::new(stream);
+                        if let Ok(Some(line)) = read_bounded_line(&mut reader, MAX_FRAME_BYTES) {
+                            let req: RequestEnvelope =
+                                serde_json::from_str(&line).expect("parse req");
+                            hits_bg.fetch_add(1, Ordering::SeqCst);
+                            let resp = match req.command {
+                                Command::OpenVisible(ov) => ResponseEnvelope::ok(
+                                    req.id,
+                                    ResponsePayload::OpenedVisible(OpenVisibleResponse {
+                                        ok: true,
+                                        status: "ok".to_owned(),
+                                        reason: None,
+                                        message: None,
+                                        space: ov.space,
+                                        space_id: Some("automation".to_owned()),
+                                        tab_id: Some(11),
+                                        url: Some(ov.url),
+                                        attention_requested: Some(true),
+                                    }),
+                                ),
+                                _ => ResponseEnvelope::ok(
+                                    req.id,
+                                    ResponsePayload::Agent(Box::new(AgentResponse {
+                                        ok: true,
+                                        status: "ok".to_owned(),
+                                        reason: None,
+                                        message: None,
+                                        space: Some("Automation".to_owned()),
+                                        space_id: Some("automation".to_owned()),
+                                        tab_id: Some(12),
+                                        ..Default::default()
+                                    })),
+                                ),
+                            };
+                            let _ = write_ndjson_frame(&mut writer, &resp, MAX_FRAME_BYTES);
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let cfg = RavelConfig::from_toml_str(
+            r#"
+            [automation]
+            enabled = true
+            default_trust = "off"
+
+            [automation.spaces.automation]
+            trust = "read-only"
+            logins = "sandboxed"
+            web = "public"
+            allowed_domains = ["netflix.com"]
+
+            [automation.spaces.restricted]
+            trust = "read-only"
+            logins = "sandboxed"
+            web = "allowed-only"
+            allowed_domains = ["netflix.com"]
+            "#,
+        )
+        .expect("parse cfg");
+
+        let server = DaemonServer::bind_with_socket_targets(
+            daemon_sock.clone(),
+            cfg,
+            None,
+            false,
+            PaletteSocketTarget::Disabled,
+            AutomationSocketTarget::Custom(mock_auto_sock),
+            Arc::new(FakeEngine),
+            false,
+        )
+        .expect("bind server");
+        let sd = server.shutdown_handle();
+        let handle = thread::spawn(move || server.run().expect("run server"));
+
+        // 1. Read-only + Sandboxed + web=public Automation Space forwards OpenTab (https & http),
+        // Navigate, Wait, CloseTab for non-allowlisted public sites, plus OpenVisible (https).
+        for (id, cmd) in [
+            (
+                1,
+                Command::OpenTab(OpenTabRequest {
+                    url: "https://research-public.example/article".to_owned(),
+                    space: Some("Automation".to_owned()),
+                }),
+            ),
+            (
+                2,
+                Command::OpenTab(OpenTabRequest {
+                    url: "http://research-http.example/article".to_owned(),
+                    space: Some("Automation".to_owned()),
+                }),
+            ),
+            (
+                3,
+                Command::Navigate(NavigateRequest {
+                    tab_id: "12".to_owned(),
+                    url: "https://research-next.example/page2".to_owned(),
+                    space: Some("Automation".to_owned()),
+                }),
+            ),
+            (
+                4,
+                Command::Wait(WaitRequest {
+                    tab_id: Some("12".to_owned()),
+                    space: Some("Automation".to_owned()),
+                    ms: Some(25),
+                    ..Default::default()
+                }),
+            ),
+            (
+                5,
+                Command::CloseTab(CloseTabRequest {
+                    tab_id: "12".to_owned(),
+                    space: Some("Automation".to_owned()),
+                }),
+            ),
+        ] {
+            let resp = send_ipc(&daemon_sock, &RequestEnvelope::new(id, cmd));
+            match resp.result {
+                ResponseResult::Ok {
+                    payload: ResponsePayload::Agent(ar),
+                } => assert!(ar.ok, "cmd {id} should forward ok, got {ar:?}"),
+                other => panic!("cmd {id} unexpected: {other:?}"),
+            }
+        }
+        let ov_resp = send_ipc(
+            &daemon_sock,
+            &RequestEnvelope::new(
+                6,
+                Command::OpenVisible(OpenVisibleRequest {
+                    url: "https://store.minisforum.com/products/ms-a2".to_owned(),
+                    space: Some("Automation".to_owned()),
+                }),
+            ),
+        );
+        match ov_resp.result {
+            ResponseResult::Ok {
+                payload: ResponsePayload::OpenedVisible(ov),
+            } => assert!(ov.ok, "open_visible public https should succeed: {ov:?}"),
+            other => panic!("open_visible unexpected: {other:?}"),
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 6);
+
+        // 2. Click stays refused with plain Full-control message naming Settings > Automation.
+        let click_resp = send_ipc(
+            &daemon_sock,
+            &RequestEnvelope::new(
+                7,
+                Command::Click(ClickRequest {
+                    tab_id: Some("12".to_owned()),
+                    space: Some("Automation".to_owned()),
+                    ref_id: None,
+                    selector: Some("#go".to_owned()),
+                }),
+            ),
+        );
+        match click_resp.result {
+            ResponseResult::Ok {
+                payload: ResponsePayload::Agent(ar),
+            } => {
+                assert_eq!(ar.reason.as_deref(), Some("read_only_violation"));
+                let msg = ar.message.as_deref().unwrap_or("");
+                assert!(
+                    msg.contains("Settings > Automation") && msg.contains("Full"),
+                    "{msg}"
+                );
+            }
+            other => panic!("expected read_only_violation, got {other:?}"),
+        }
+
+        // 3. web=allowed-only refuses non-allowlisted public site on open_visible (naming the switch),
+        // and non-Automation Read-only Space still refuses open_tab.
+        let web_off = send_ipc(
+            &daemon_sock,
+            &RequestEnvelope::new(
+                8,
+                Command::OpenTab(OpenTabRequest {
+                    url: "https://research-public.example/article".to_owned(),
+                    space: Some("restricted".to_owned()),
+                }),
+            ),
+        );
+        match web_off.result {
+            ResponseResult::Ok {
+                payload: ResponsePayload::Agent(ar),
+            } => {
+                assert_eq!(ar.reason.as_deref(), Some("read_only_violation"));
+            }
+            other => panic!("expected restricted read_only_violation, got {other:?}"),
+        }
+        let ov_web_off = send_ipc(
+            &daemon_sock,
+            &RequestEnvelope::new(
+                12,
+                Command::OpenVisible(OpenVisibleRequest {
+                    url: "https://store.minisforum.com/".to_owned(),
+                    space: Some("restricted".to_owned()),
+                }),
+            ),
+        );
+        match ov_web_off.result {
+            ResponseResult::Ok {
+                payload: ResponsePayload::OpenedVisible(ov),
+            } => {
+                assert_eq!(ov.reason.as_deref(), Some("domain_not_allowed"));
+                let msg = ov.message.as_deref().unwrap_or("");
+                assert!(
+                    msg.contains("Let agents browse public websites"),
+                    "expected switch name in open_visible refusal: {msg}"
+                );
+            }
+            other => panic!("expected restricted open_visible domain_not_allowed, got {other:?}"),
+        }
+
+        // 4. Local/private targets refused before touching automation.sock.
+        for (id, bad_url) in [
+            (9, "http://192.168.1.1/"),
+            (10, "http://localhost:8080/"),
+            (11, "file:///etc/passwd"),
+        ] {
+            let resp = send_ipc(
+                &daemon_sock,
+                &RequestEnvelope::new(
+                    id,
+                    Command::OpenTab(OpenTabRequest {
+                        url: bad_url.to_owned(),
+                        space: Some("Automation".to_owned()),
+                    }),
+                ),
+            );
+            match resp.result {
+                ResponseResult::Ok {
+                    payload: ResponsePayload::Agent(ar),
+                } => assert_eq!(
+                    ar.reason.as_deref(),
+                    Some("domain_not_allowed"),
+                    "{bad_url}"
+                ),
+                other => panic!("expected domain_not_allowed for {bad_url}, got {other:?}"),
+            }
+        }
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            6,
+            "refused calls must not hit mock socket"
+        );
+
+        sd.trigger();
+        handle.join().expect("join daemon");
+        stop.store(true, Ordering::Release);
+        mock_thread.join().expect("join mock");
+    }
 }

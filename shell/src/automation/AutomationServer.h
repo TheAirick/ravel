@@ -34,6 +34,11 @@ public:
 
     virtual void startAuthRead(AuthReadRequestParams const& params, CompletionCallback callback) = 0;
     virtual QJsonObject handleOpenVisible(QString const& spaceQuery, QString const& rawUrl) = 0;
+    virtual void handleOpenVisibleAsync(QString const& spaceQuery, QString const& rawUrl, CompletionCallback callback)
+    {
+        if (callback)
+            callback(handleOpenVisible(spaceQuery, rawUrl));
+    }
     virtual QJsonObject handleSpaceAction(QString const& spaceQuery, QString const& action) = 0;
     virtual void cancelAll() = 0;
 };
