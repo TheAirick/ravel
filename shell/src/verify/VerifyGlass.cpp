@@ -140,7 +140,7 @@ Rgb compositeGlass(Rgb const& backdrop, Rgb const& tint, double tintA, Rgb const
     return mixRgb(frosted, space, spaceA);
 }
 
-void collectSubtree(QObject* root, QList<QObject*>& out, QSet<QObject*>& visited, bool isRoot = true)
+void collectSubtree(QObject* root, QList<QObject*>& out, QSet<QObject*>& visited, bool isRoot = true, bool stopAtNestedPopup = false)
 {
     if (!root || visited.contains(root))
         return;
@@ -148,15 +148,17 @@ void collectSubtree(QObject* root, QList<QObject*>& out, QSet<QObject*>& visited
     char const* const cls = root->metaObject()->className();
     if (cls && std::strstr(cls, "Attached") != nullptr)
         return;
+    if (!isRoot && stopAtNestedPopup && root->inherits("QQuickPopup"))
+        return;
     visited.insert(root);
     out.append(root);
 
     for (QObject* child : root->children())
-        collectSubtree(child, out, visited, false);
+        collectSubtree(child, out, visited, false, stopAtNestedPopup);
 
     if (auto* item = qobject_cast<QQuickItem*>(root)) {
         for (QQuickItem* childItem : item->childItems())
-            collectSubtree(childItem, out, visited, false);
+            collectSubtree(childItem, out, visited, false, stopAtNestedPopup);
     }
 
     for (char const* propName : { "background", "contentItem", "highlightItem", "item" }) {
@@ -165,7 +167,7 @@ void collectSubtree(QObject* root, QList<QObject*>& out, QSet<QObject*>& visited
         QVariant const v = root->property(propName);
         if (v.isValid()) {
             if (auto* obj = v.value<QObject*>())
-                collectSubtree(obj, out, visited, false);
+                collectSubtree(obj, out, visited, false, stopAtNestedPopup);
         }
     }
 }
@@ -241,7 +243,7 @@ SurfaceReport inspectSurface(QObject* surface, SurfaceSpec const& spec, QObject*
 
     QList<QObject*> sub;
     QSet<QObject*> visited;
-    collectSubtree(surface, sub, visited);
+    collectSubtree(surface, sub, visited, true, /*stopAtNestedPopup=*/true);
 
     QList<QObject*> glassBgs;
     bool hasLegacyFrosted = false;
@@ -351,7 +353,8 @@ SurfaceReport inspectSurface(QObject* surface, SurfaceSpec const& spec, QObject*
             if (oname.startsWith(QLatin1String("selectRow_"))
                 || oname.startsWith(QLatin1String("autofillRow_"))
                 || oname.startsWith(QLatin1String("historyRow_"))
-                || oname.startsWith(QLatin1String("commandPaletteRow_"))) {
+                || oname.startsWith(QLatin1String("commandPaletteRow_"))
+                || oname.startsWith(QLatin1String("menuRow_"))) {
                 double const h = obj->property("height").toDouble();
                 r.detail += QStringLiteral(" | rowH=%1 (want %2)").arg(h).arg(spec.expectedRowH);
                 break;
@@ -1399,9 +1402,21 @@ Item {
                           << rep.detail.toStdString() << '\n';
             }
 
+            if (auto* subMenu = findByName(mainObjects, QStringLiteral("webContextMenu_submenu"), false)) {
+                SurfaceSpec const subSpec { 4, "PopoverCard submenu", "webContextMenu_submenu", false, "card", false, false, rowH, false };
+                SurfaceReport const subRep = inspectSurface(subMenu, subSpec, theme);
+                if (subRep.compliant && subRep.glassBg)
+                    compliantGlassBgs.append({ QStringLiteral("webContextMenu_submenu"), subRep.glassBg });
+                std::cout << "  #4b PopoverCard submenu [webContextMenu_submenu] "
+                          << (subRep.compliant ? "COMPLIANT" : "PENDING") << " — "
+                          << subRep.detail.toStdString() << '\n';
+            }
+
             if (auto* wsEd = findByName(mainObjects, QStringLiteral("workspaceEditorPopover"), false)) {
                 SurfaceSpec const wsSpec { 11, "Space editor", "workspaceEditorPopover", false, "card", false, false, 0, false };
                 SurfaceReport const wsRep = inspectSurface(wsEd, wsSpec, theme);
+                if (wsRep.compliant && wsRep.glassBg)
+                    compliantGlassBgs.append({ QStringLiteral("workspaceEditorPopover"), wsRep.glassBg });
                 std::cout << "  #11b Space editor [workspaceEditorPopover] "
                           << (wsRep.compliant ? "COMPLIANT" : "PENDING") << " — "
                           << wsRep.detail.toStdString() << '\n';
@@ -1415,7 +1430,7 @@ Item {
             // Hard contrast gate for every compliant surface over white and black pages in dark and light mode.
             {
                 bool const guardOn = theme->property("glassGuardEnabled").toBool();
-                bool contrastOk = guardOn && compliantGlassBgs.size() >= 12;
+                bool contrastOk = guardOn && compliantGlassBgs.size() >= 18;
                 double minDarkWhite = 99.0;
                 double minDarkBlack = 99.0;
                 double minLightWhite = 99.0;
