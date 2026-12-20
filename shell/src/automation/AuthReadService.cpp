@@ -24,6 +24,7 @@
 #include <QUrl>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 
 namespace Ravel {
@@ -395,7 +396,8 @@ bool AuthReadService::surfaceUrlInSpace(
     QString const& spaceId,
     QString const& url,
     int* outTabId,
-    bool* outAttentionRequested)
+    bool* outAttentionRequested,
+    bool activateInCurrentSpace)
 {
     if (outTabId)
         *outTabId = -1;
@@ -403,10 +405,11 @@ bool AuthReadService::surfaceUrlInSpace(
         *outAttentionRequested = false;
     if (!m_tabManager || spaceId.isEmpty() || url.isEmpty())
         return false;
-    // RAV-42 §1.4 G3: Never switch the user's active Space. Only activate the tab if
-    // the target Space is already active; otherwise open in background and request attention.
+    // RAV-42 §1.4 G3 & RAV-49: Never switch the user's active Space. Handed links
+    // (`open_visible`) pass activateInCurrentSpace=false so they always open quietly
+    // in the background even when targeting the Space the user is currently viewing.
     bool const isCurrentSpace = (m_tabManager->activeWorkspaceId() == spaceId);
-    int const tabId = m_tabManager->createTabInWorkspace(spaceId, url, /*activate=*/isCurrentSpace);
+    int const tabId = m_tabManager->createTabInWorkspace(spaceId, url, /*activate=*/activateInCurrentSpace && isCurrentSpace);
     if (outTabId)
         *outTabId = tabId;
     if (tabId >= 0 && !isCurrentSpace) {
@@ -416,6 +419,63 @@ bool AuthReadService::surfaceUrlInSpace(
             *outAttentionRequested = true;
     }
     return tabId >= 0;
+}
+
+void AuthReadService::setOpenVisibleClockForTesting(std::function<qint64()> clockMs)
+{
+    m_openVisibleClockForTesting = std::move(clockMs);
+}
+
+void AuthReadService::resetOpenVisibleRateLimitForTesting()
+{
+    m_openVisibleOpenedAtMs.clear();
+}
+
+qint64 AuthReadService::openVisibleNowMs() const
+{
+    if (m_openVisibleClockForTesting)
+        return m_openVisibleClockForTesting();
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+bool AuthReadService::isOpenVisibleRateLimited()
+{
+    qint64 const now = openVisibleNowMs();
+    m_openVisibleOpenedAtMs.erase(
+        std::remove_if(m_openVisibleOpenedAtMs.begin(), m_openVisibleOpenedAtMs.end(), [now](qint64 ts) {
+            return (now - ts) >= kOpenVisibleHourWindowMs;
+        }),
+        m_openVisibleOpenedAtMs.end());
+    int inLastMinute = 0;
+    for (qint64 ts : m_openVisibleOpenedAtMs) {
+        if ((now - ts) < kOpenVisibleMinuteWindowMs)
+            ++inLastMinute;
+    }
+    return inLastMinute >= kOpenVisibleLimitPerMinute
+        || m_openVisibleOpenedAtMs.size() >= kOpenVisibleLimitPerHour;
+}
+
+void AuthReadService::recordOpenVisibleSuccess()
+{
+    qint64 const now = openVisibleNowMs();
+    m_openVisibleOpenedAtMs.erase(
+        std::remove_if(m_openVisibleOpenedAtMs.begin(), m_openVisibleOpenedAtMs.end(), [now](qint64 ts) {
+            return (now - ts) >= kOpenVisibleHourWindowMs;
+        }),
+        m_openVisibleOpenedAtMs.end());
+    m_openVisibleOpenedAtMs.append(now);
+}
+
+QJsonObject AuthReadService::buildOpenVisibleRateLimitedJson(QString const& space, QString const& url)
+{
+    return AuthReadPolicy::buildDeniedOrErrorJson(
+        QStringLiteral("denied"),
+        QStringLiteral("rate_limited"),
+        QStringLiteral("I have opened several tabs for you already. Wait a moment before I open more."),
+        space,
+        url);
 }
 
 QString AuthReadService::buildAuthReadExtractScript(bool includeEmbedded)
@@ -1739,9 +1799,12 @@ QJsonObject AuthReadService::handleOpenVisible(QString const& spaceQuery, QStrin
             rawUrl);
     }
 
+    if (isOpenVisibleRateLimited())
+        return buildOpenVisibleRateLimitedJson(spaceName, decision.normalizedUrl);
+
     int tabId = -1;
     bool attentionRequested = false;
-    if (!surfaceUrlInSpace(spaceId, decision.normalizedUrl, &tabId, &attentionRequested)) {
+    if (!surfaceUrlInSpace(spaceId, decision.normalizedUrl, &tabId, &attentionRequested, /*activateInCurrentSpace=*/false)) {
         return AuthReadPolicy::buildDeniedOrErrorJson(
             QStringLiteral("error"),
             QStringLiteral("load_failed"),
@@ -1749,6 +1812,7 @@ QJsonObject AuthReadService::handleOpenVisible(QString const& spaceQuery, QStrin
             spaceName,
             decision.normalizedUrl);
     }
+    recordOpenVisibleSuccess();
 
     QJsonObject obj;
     obj.insert(QStringLiteral("ok"), true);
@@ -1777,9 +1841,7 @@ void AuthReadService::handleOpenVisibleAsync(QString const& spaceQuery, QString 
                 found ? spaceName : query,
                 url);
         }
-        int tabId = -1;
-        bool attentionRequested = false;
-        if (!safeForFinish || !safeForFinish->surfaceUrlInSpace(spaceId, decision.normalizedUrl, &tabId, &attentionRequested)) {
+        if (!safeForFinish) {
             return AuthReadPolicy::buildDeniedOrErrorJson(
                 QStringLiteral("error"),
                 QStringLiteral("load_failed"),
@@ -1787,6 +1849,19 @@ void AuthReadService::handleOpenVisibleAsync(QString const& spaceQuery, QString 
                 spaceName,
                 decision.normalizedUrl);
         }
+        if (safeForFinish->isOpenVisibleRateLimited())
+            return buildOpenVisibleRateLimitedJson(spaceName, decision.normalizedUrl);
+        int tabId = -1;
+        bool attentionRequested = false;
+        if (!safeForFinish->surfaceUrlInSpace(spaceId, decision.normalizedUrl, &tabId, &attentionRequested, /*activateInCurrentSpace=*/false)) {
+            return AuthReadPolicy::buildDeniedOrErrorJson(
+                QStringLiteral("error"),
+                QStringLiteral("load_failed"),
+                QStringLiteral("Unable to open visible tab in the requested Space."),
+                spaceName,
+                decision.normalizedUrl);
+        }
+        safeForFinish->recordOpenVisibleSuccess();
         QJsonObject obj;
         obj.insert(QStringLiteral("ok"), true);
         obj.insert(QStringLiteral("status"), QStringLiteral("ok"));
@@ -1833,6 +1908,11 @@ void AuthReadService::handleOpenVisibleAsync(QString const& spaceQuery, QString 
     QStringList hosts = AuthReadPolicy::takeHostsAwaitingLookup();
     if (decision.reason != QStringLiteral("address_check_pending")) {
         callback(finishWithDecision(found, spaceId, spaceName, spaceQuery, rawUrl, decision));
+        return;
+    }
+
+    if (isOpenVisibleRateLimited()) {
+        callback(buildOpenVisibleRateLimitedJson(found ? spaceName : spaceQuery, rawUrl));
         return;
     }
 

@@ -1966,28 +1966,58 @@ fn plain_live_domain_denied_msg(
     space_name: &str,
     host: &str,
 ) -> String {
-    let logged_out = eff.logins == AutomationLogins::Sandboxed
-        || (is_automation_space_key(space_name) && !eff.configured_allow_agent_auth);
-    if eff.public_web && !logged_out {
-        format!(
-            "This Space is set to Share saved logins, so live tabs only open websites in Allowed websites. To read any public website signed out, use ravel_read, or set {space_name} > Logins to Sandboxed or Off in Settings > Automation."
-        )
-    } else if eff.public_web {
-        format!(
-            "Public websites are allowed in {space_name}, but local, private, and internal addresses (such as localhost, LAN IPs, file:, and ravel:) are always blocked."
-        )
-    } else {
-        let public_looking = check_public_web_url(&format!("https://{host}/")).is_ok();
-        if public_looking && logged_out {
-            format!(
-                "Public web browsing is turned off for {space_name}. Turn on Settings > Automation > {space_name} > \"Let agents browse public websites\" to open public websites signed out without listing each one."
-            )
-        } else if public_looking {
-            format!(
-                "That website is not in {space_name}'s Allowed websites. Add it to Allowed websites in Settings > Automation for signed-in access, or turn on \"Let agents browse public websites\" and set Logins to Sandboxed or Off to browse public websites signed out."
-            )
-        } else {
-            "Local, private, and internal addresses are blocked unless explicitly added to Allowed websites in Settings > Automation.".to_owned()
+    let is_auto = is_automation_space_key(space_name);
+    let logins = eff.effective_logins_str();
+    let public_looking = check_public_web_url(&format!("https://{host}/")).is_ok();
+    match logins {
+        "shared" => {
+            if eff.public_web {
+                if is_auto {
+                    "Automation is set to Share saved logins, so live tabs only open websites in Allowed websites. To read any public website signed out, use ravel_read, or set Automation > Logins to Sandboxed or Off in Settings > Automation.".to_owned()
+                } else {
+                    format!(
+                        "{space_name} is set to Share saved logins, so live tabs only open websites in Allowed websites. To read any public website signed out, use ravel_read, or set {space_name} > Logins to Sandboxed (no logins) in Settings > Automation."
+                    )
+                }
+            } else if public_looking {
+                if is_auto {
+                    "That website is not in Automation's Allowed websites. Add it to Allowed websites in Settings > Automation for signed-in access, or turn on \"Let agents browse public websites\" and set Automation > Logins to Sandboxed or Off to browse public websites signed out.".to_owned()
+                } else {
+                    format!(
+                        "That website is not in {space_name}'s Allowed websites. Add it to Allowed websites in Settings > Automation for signed-in access, or turn on \"Let agents browse public websites\" and set {space_name} > Logins to Sandboxed (no logins) to browse public websites signed out."
+                    )
+                }
+            } else {
+                "Local, private, and internal addresses are blocked unless explicitly added to Allowed websites in Settings > Automation.".to_owned()
+            }
+        }
+        "off" if !is_auto => {
+            if eff.public_web {
+                format!(
+                    "Logins is set to Off for {space_name}, so agents cannot browse live tabs in your signed-in session there. To read any public website signed out, use ravel_read, or set {space_name} > Logins to Sandboxed (no logins) in Settings > Automation (or use the Automation Space)."
+                )
+            } else if public_looking {
+                format!(
+                    "Logins is set to Off and public web browsing is turned off for {space_name}. To let agents browse public websites signed out there, turn on Settings > Automation > {space_name} > \"Let agents browse public websites\" and set {space_name} > Logins to Sandboxed (no logins) (or use the Automation Space)."
+                )
+            } else {
+                format!(
+                    "Logins is set to Off for {space_name}, and local, private, and internal addresses are blocked unless explicitly added to Allowed websites in Settings > Automation."
+                )
+            }
+        }
+        _ => {
+            if eff.public_web {
+                format!(
+                    "Public websites are allowed in {space_name}, but local, private, and internal addresses (such as localhost, LAN IPs, file:, and ravel:) are always blocked."
+                )
+            } else if public_looking {
+                format!(
+                    "Public web browsing is turned off for {space_name}. Turn on Settings > Automation > {space_name} > \"Let agents browse public websites\" to open public websites signed out without listing each one."
+                )
+            } else {
+                "Local, private, and internal addresses are blocked unless explicitly added to Allowed websites in Settings > Automation.".to_owned()
+            }
         }
     }
 }

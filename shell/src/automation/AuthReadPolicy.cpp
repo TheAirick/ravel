@@ -990,13 +990,18 @@ PolicyDecision AuthReadPolicy::evaluateLiveTabPolicy(
     }
 
     if (!currentTabUrl.isEmpty()) {
+        QString const effectiveLogins = config->spaceEffectiveLoginsMode(spaceId, spaceName);
         if (!validateLiveTabUrl(config, spaceId, spaceName, currentTabUrl, dec.normalizedUrl, dec.host)) {
             dec.status = QStringLiteral("denied");
             dec.reason = QStringLiteral("domain_not_allowed");
             if (config->spacePublicWebEffective(spaceId, spaceName) && is_logged_out_agent_session(config, spaceId, spaceName)) {
                 dec.message = QStringLiteral("Public websites are allowed in %1, but local, private, and internal addresses (such as localhost, LAN IPs, file:, and ravel:) are always blocked.").arg(displaySpace);
+            } else if (effectiveLogins == QStringLiteral("off") && !isAutoSpace) {
+                dec.message = QStringLiteral("Logins is set to Off for %1, so live tab automation requires a valid https:// URL (or http:// for localhost/127.0.0.1) without userinfo. To browse public websites signed out there, turn on Settings > Automation > %1 > \"Let agents browse public websites\" and set %1 > Logins to Sandboxed (no logins) (or use the Automation Space).").arg(displaySpace);
+            } else if (!isAutoSpace) {
+                dec.message = QStringLiteral("Live tab automation requires a valid https:// URL (or http:// for localhost/127.0.0.1) without userinfo. To browse public websites signed out, turn on Settings > Automation > %1 > \"Let agents browse public websites\" and set %1 > Logins to Sandboxed (no logins).").arg(displaySpace);
             } else {
-                dec.message = QStringLiteral("Live tab automation requires a valid https:// URL (or http:// for localhost/127.0.0.1) without userinfo. To browse public websites signed out, turn on Settings > Automation > %1 > \"Let agents browse public websites\" and set Logins to Sandboxed or Off.").arg(displaySpace);
+                dec.message = QStringLiteral("Live tab automation requires a valid https:// URL (or http:// for localhost/127.0.0.1) without userinfo. To browse public websites signed out, turn on Settings > Automation > Automation > \"Let agents browse public websites\" and set Automation > Logins to Sandboxed or Off.");
             }
             return dec;
         }
@@ -1009,23 +1014,39 @@ PolicyDecision AuthReadPolicy::evaluateLiveTabPolicy(
                 dec.status = QStringLiteral("error");
                 dec.reason = QStringLiteral("address_check_pending");
                 dec.message = QStringLiteral("Ravel is still checking where this website's address points. Try again in a moment.");
-            } else if (config->spacePublicWebEffective(spaceId, spaceName)
-                && !is_logged_out_agent_session(config, spaceId, spaceName)) {
-                dec.message = QStringLiteral("This Space is set to Share saved logins, so live tabs only open websites in Allowed websites. To read any public website signed out, use ravel_read, or set Logins to Sandboxed or Off in Settings > Automation.");
-            } else if (config->spacePublicWebEffective(spaceId, spaceName)) {
-                dec.message = QStringLiteral("Public websites are allowed in this Space, but local, private, and internal addresses (such as localhost, LAN IPs, file:, and ravel:) are always blocked.");
-            } else {
-                QString tmpNorm;
-                QString tmpHost;
-                QString tmpMsg;
-                bool const publicLooking = checkPublicWebUrl(QStringLiteral("https://") + dec.host + QLatin1Char('/'), tmpNorm, tmpHost, tmpMsg) == PublicWebCheck::Ok;
-                if (publicLooking && is_logged_out_agent_session(config, spaceId, spaceName)) {
-                    dec.message = QStringLiteral("Public web browsing is turned off for %1. Turn on Settings > Automation > %1 > \"Let agents browse public websites\" to open public websites signed out without listing each one.").arg(displaySpace);
+                return dec;
+            }
+            bool const publicWeb = config->spacePublicWebEffective(spaceId, spaceName);
+            QString tmpNorm;
+            QString tmpHost;
+            QString tmpMsg;
+            bool const publicLooking = checkPublicWebUrl(QStringLiteral("https://") + dec.host + QLatin1Char('/'), tmpNorm, tmpHost, tmpMsg) == PublicWebCheck::Ok;
+            if (effectiveLogins == QStringLiteral("shared")) {
+                if (publicWeb) {
+                    dec.message = isAutoSpace
+                        ? QStringLiteral("Automation is set to Share saved logins, so live tabs only open websites in Allowed websites. To read any public website signed out, use ravel_read, or set Automation > Logins to Sandboxed or Off in Settings > Automation.")
+                        : QStringLiteral("%1 is set to Share saved logins, so live tabs only open websites in Allowed websites. To read any public website signed out, use ravel_read, or set %1 > Logins to Sandboxed (no logins) in Settings > Automation.").arg(displaySpace);
                 } else if (publicLooking) {
-                    dec.message = QStringLiteral("That website is not in %1's Allowed websites. Add it to Allowed websites in Settings > Automation for signed-in access, or turn on \"Let agents browse public websites\" and set Logins to Sandboxed or Off to browse public websites signed out.").arg(displaySpace);
+                    dec.message = isAutoSpace
+                        ? QStringLiteral("That website is not in Automation's Allowed websites. Add it to Allowed websites in Settings > Automation for signed-in access, or turn on \"Let agents browse public websites\" and set Automation > Logins to Sandboxed or Off to browse public websites signed out.")
+                        : QStringLiteral("That website is not in %1's Allowed websites. Add it to Allowed websites in Settings > Automation for signed-in access, or turn on \"Let agents browse public websites\" and set %1 > Logins to Sandboxed (no logins) to browse public websites signed out.").arg(displaySpace);
                 } else {
                     dec.message = QStringLiteral("Local, private, and internal addresses are blocked unless explicitly added to Allowed websites in Settings > Automation.");
                 }
+            } else if (effectiveLogins == QStringLiteral("off") && !isAutoSpace) {
+                if (publicWeb) {
+                    dec.message = QStringLiteral("Logins is set to Off for %1, so agents cannot browse live tabs in your signed-in session there. To read any public website signed out, use ravel_read, or set %1 > Logins to Sandboxed (no logins) in Settings > Automation (or use the Automation Space).").arg(displaySpace);
+                } else if (publicLooking) {
+                    dec.message = QStringLiteral("Logins is set to Off and public web browsing is turned off for %1. To let agents browse public websites signed out there, turn on Settings > Automation > %1 > \"Let agents browse public websites\" and set %1 > Logins to Sandboxed (no logins) (or use the Automation Space).").arg(displaySpace);
+                } else {
+                    dec.message = QStringLiteral("Logins is set to Off for %1, and local, private, and internal addresses are blocked unless explicitly added to Allowed websites in Settings > Automation.").arg(displaySpace);
+                }
+            } else if (publicWeb) {
+                dec.message = QStringLiteral("Public websites are allowed in %1, but local, private, and internal addresses (such as localhost, LAN IPs, file:, and ravel:) are always blocked.").arg(displaySpace);
+            } else if (publicLooking) {
+                dec.message = QStringLiteral("Public web browsing is turned off for %1. Turn on Settings > Automation > %1 > \"Let agents browse public websites\" to open public websites signed out without listing each one.").arg(displaySpace);
+            } else {
+                dec.message = QStringLiteral("Local, private, and internal addresses are blocked unless explicitly added to Allowed websites in Settings > Automation.");
             }
             return dec;
         }

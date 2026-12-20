@@ -3247,6 +3247,39 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
 
                     config->setSpaceLoginsMode(autoId, QStringLiteral("sandboxed"));
                     config->flushPendingWrites();
+
+                    // Round-2 Fixes #2 & #1: opening a link in the Space the user is viewing stays
+                    // in the background (#3 in this minute), and #4 in the same minute is rate-limited
+                    // while policy denials below still report their real policy reason.
+                    tabMgr->switchWorkspace(autoId);
+                    int const ovAnchorTab = tabMgr->createTabInWorkspace(autoId, agentAppUrl, true);
+                    int const ovCountBefore3 = tabMgr->workspaceTabCount(autoId);
+                    QJsonObject const ovAutoBg = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_visible") },
+                        { QStringLiteral("space"), QStringLiteral("Automation") },
+                        { QStringLiteral("url"), QStringLiteral("https://store.minisforum.com/stay-background") },
+                    });
+                    int const ovBgTab = ovAutoBg.value(QStringLiteral("tab_id")).toInt(-1);
+                    bool const ovStayedBgOk = ovAutoBg.value(QStringLiteral("ok")).toBool(false)
+                        && ovBgTab >= 0 && ovBgTab != ovAnchorTab
+                        && tabMgr->activeWorkspaceId() == autoId
+                        && tabMgr->activeTabId() == ovAnchorTab;
+                    QJsonObject const ovRateLimited = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_visible") },
+                        { QStringLiteral("space"), QStringLiteral("Automation") },
+                        { QStringLiteral("url"), QStringLiteral("https://store.minisforum.com/rate-limited") },
+                    });
+                    bool const ovRateLimitOk = !ovRateLimited.value(QStringLiteral("ok")).toBool(true)
+                        && ovRateLimited.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                        && ovRateLimited.value(QStringLiteral("reason")).toString() == QStringLiteral("rate_limited")
+                        && ovRateLimited.value(QStringLiteral("message")).toString() == QStringLiteral("I have opened several tabs for you already. Wait a moment before I open more.")
+                        && tabMgr->workspaceTabCount(autoId) == ovCountBefore3 + 1;
+                    if (ovBgTab >= 0)
+                        tabMgr->closeTab(ovBgTab);
+                    if (ovAnchorTab >= 0)
+                        tabMgr->closeTab(ovAnchorTab);
+                    tabMgr->switchWorkspace(personalId);
+
                     bool ovBadAllDenied = true;
                     for (QString const& badUrl : {
                              QStringLiteral("http://localhost:8080/"),
@@ -3283,11 +3316,11 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     config->setSpaceAutomationAllowedDomains(autoId, { QStringLiteral("127.0.0.1") });
                     config->flushPendingWrites();
 
-                    bool const step18cOk = ovSandboxOk && ovOffOk && ovBadAllDenied && ovWebOffOk;
+                    bool const step18cOk = ovSandboxOk && ovOffOk && ovStayedBgOk && ovRateLimitOk && ovBadAllDenied && ovWebOffOk;
                     reportStep(
                         QStringLiteral("18.rav49-automation-research-and-open-visible"),
                         step18aOk && step18bOk && step18cOk,
-                        QStringLiteral("dom18a=%1 public18b=%2(pub=%3/%4 nav=%5 wait=%6 priv=%7 webOff=%8 shared=%9 off=%10 pers=%11 ess=%12) ov18c=%13(sb=%14 off=%15 bad=%16 webOff=%17)")
+                        QStringLiteral("dom18a=%1 public18b=%2(pub=%3/%4 nav=%5 wait=%6 priv=%7 webOff=%8 shared=%9 off=%10 pers=%11 ess=%12) ov18c=%13(sb=%14 off=%15 bg=%16 rate=%17 bad=%18 webOff=%19)")
                             .arg(step18aOk ? "true" : "false")
                             .arg(step18bOk ? "true" : "false")
                             .arg(pubHttps.value(QStringLiteral("ok")).toBool(false) ? "true" : "false")
@@ -3303,6 +3336,8 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             .arg(step18cOk ? "true" : "false")
                             .arg(ovSandboxOk ? "true" : "false")
                             .arg(ovOffOk ? "true" : "false")
+                            .arg(ovStayedBgOk ? "true" : "false")
+                            .arg(ovRateLimitOk ? "true" : "false")
                             .arg(ovBadAllDenied ? "true" : "false")
                             .arg(ovWebOffOk ? "true" : "false"));
                 }

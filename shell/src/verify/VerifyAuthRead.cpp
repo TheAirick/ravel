@@ -31,6 +31,7 @@
 #include <QThread>
 #include <QTimer>
 
+#include <algorithm>
 #include <atomic>
 #include <csignal>
 #include <fcntl.h>
@@ -676,6 +677,125 @@ bool runVerifyAuthRead(VerifyContext& ctx)
                             .arg(ovOffBlocked ? "true" : "false"));
                 }
 
+                // Step 6e: RAV-49 round-2 fixes — open_visible never activates in the Space you're
+                // viewing and enforces 3/minute and 20/hour limits with a plain-English refusal.
+                {
+                    qint64 fakeNowMs = 1000000;
+                    authReadService.setOpenVisibleClockForTesting([&fakeNowMs]() { return fakeNowMs; });
+                    authReadService.resetOpenVisibleRateLimitForTesting();
+                    Ravel::AuthReadPolicy::setHostResolverForTesting([](QString const&) -> std::optional<std::vector<Ravel::AuthReadPolicy::ResolvedAddress>> {
+                        Ravel::AuthReadPolicy::ResolvedAddress a;
+                        a.v4 = 0x5db8d822u;
+                        return std::vector<Ravel::AuthReadPolicy::ResolvedAddress> { a };
+                    });
+                    QString const prevWeb = config->spaceWebMode(autoSpaceId);
+                    QString const prevLogins = config->spaceLoginsMode(autoSpaceId);
+                    bool const prevAllowAuth = config->spaceAutomationAllowAuth(autoSpaceId);
+                    QStringList const prevDomains = config->spaceAutomationAllowedDomains(autoSpaceId);
+
+                    config->setSpaceWebMode(autoSpaceId, QStringLiteral("public"));
+                    config->setSpaceLoginsMode(autoSpaceId, QStringLiteral("sandboxed"));
+                    config->setSpaceAutomationAllowedDomains(autoSpaceId, { QStringLiteral("netflix.com") });
+                    config->flushPendingWrites();
+
+                    tabMgr->switchWorkspace(autoSpaceId);
+                    int const anchorTabId = tabMgr->createTabInWorkspace(autoSpaceId, baseUrl + QStringLiteral("/auth-dashboard"), true);
+                    bool const anchorReady = (tabMgr->activeWorkspaceId() == autoSpaceId) && (tabMgr->activeTabId() == anchorTabId);
+                    int const countWithAnchor = tabMgr->workspaceTabCount(autoSpaceId);
+
+                    auto callOv = [&](QString const& url) {
+                        return sendAutomationJson(QJsonObject {
+                            { QStringLiteral("type"), QStringLiteral("open_visible") },
+                            { QStringLiteral("space"), QStringLiteral("Automation") },
+                            { QStringLiteral("url"), url },
+                        });
+                    };
+                    QString const expectedRateMsg = QStringLiteral("I have opened several tabs for you already. Wait a moment before I open more.");
+                    auto isRateLimited = [&](QJsonObject const& r) {
+                        return !r.value(QStringLiteral("ok")).toBool(true)
+                            && r.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                            && r.value(QStringLiteral("reason")).toString() == QStringLiteral("rate_limited")
+                            && r.value(QStringLiteral("message")).toString() == expectedRateMsg;
+                    };
+
+                    // Fix #2: opening a link in the Space the user is viewing stays in the background.
+                    QJsonObject const ov1 = callOv(QStringLiteral("https://stay-in-background.example/1"));
+                    int const ov1TabId = ov1.value(QStringLiteral("tab_id")).toInt(-1);
+                    bool const stayedInBackground = ov1.value(QStringLiteral("ok")).toBool(false)
+                        && ov1TabId >= 0 && ov1TabId != anchorTabId
+                        && tabMgr->activeWorkspaceId() == autoSpaceId
+                        && tabMgr->activeTabId() == anchorTabId;
+                    if (ov1TabId >= 0)
+                        tabMgr->closeTab(ov1TabId);
+
+                    // Fix #1: 3 per minute limit.
+                    QJsonObject const ov2 = callOv(QStringLiteral("https://stay-in-background.example/2"));
+                    int const ov2TabId = ov2.value(QStringLiteral("tab_id")).toInt(-1);
+                    if (ov2TabId >= 0)
+                        tabMgr->closeTab(ov2TabId);
+                    QJsonObject const ov3 = callOv(QStringLiteral("https://stay-in-background.example/3"));
+                    int const ov3TabId = ov3.value(QStringLiteral("tab_id")).toInt(-1);
+                    if (ov3TabId >= 0)
+                        tabMgr->closeTab(ov3TabId);
+                    QJsonObject const ov4MinBlocked = callOv(QStringLiteral("https://stay-in-background.example/4"));
+                    bool const perMinuteOk = ov2.value(QStringLiteral("ok")).toBool(false)
+                        && ov3.value(QStringLiteral("ok")).toBool(false)
+                        && isRateLimited(ov4MinBlocked)
+                        && tabMgr->workspaceTabCount(autoSpaceId) == countWithAnchor;
+
+                    // Fix #1: 20 per hour limit (advance past minute window between bursts of 3).
+                    bool hourlyBurstOk = true;
+                    int totalOpened = 3;
+                    while (totalOpened < 20) {
+                        fakeNowMs += 61 * 1000;
+                        int const burst = std::min(3, 20 - totalOpened);
+                        for (int i = 0; i < burst; ++i) {
+                            QJsonObject const r = callOv(QStringLiteral("https://stay-in-background.example/h%1").arg(totalOpened + 1));
+                            int const tid = r.value(QStringLiteral("tab_id")).toInt(-1);
+                            if (!r.value(QStringLiteral("ok")).toBool(false) || tid < 0)
+                                hourlyBurstOk = false;
+                            if (tid >= 0)
+                                tabMgr->closeTab(tid);
+                            ++totalOpened;
+                        }
+                    }
+                    // Clear the 1-minute window while keeping all 20 inside the 1-hour window.
+                    fakeNowMs += 61 * 1000;
+                    QJsonObject const ov21HourBlocked = callOv(QStringLiteral("https://stay-in-background.example/h21"));
+                    bool const perHourOk = hourlyBurstOk
+                        && isRateLimited(ov21HourBlocked)
+                        && tabMgr->workspaceTabCount(autoSpaceId) == countWithAnchor;
+
+                    // After 1 hour passes, open_visible works again.
+                    fakeNowMs += 60 * 60 * 1000;
+                    QJsonObject const ovAfterHour = callOv(QStringLiteral("https://stay-in-background.example/after-hour"));
+                    int const ovAfterHourTab = ovAfterHour.value(QStringLiteral("tab_id")).toInt(-1);
+                    bool const resetAfterHourOk = ovAfterHour.value(QStringLiteral("ok")).toBool(false) && ovAfterHourTab >= 0;
+                    if (ovAfterHourTab >= 0)
+                        tabMgr->closeTab(ovAfterHourTab);
+
+                    if (anchorTabId >= 0)
+                        tabMgr->closeTab(anchorTabId);
+                    authReadService.setOpenVisibleClockForTesting({});
+                    authReadService.resetOpenVisibleRateLimitForTesting();
+                    Ravel::AuthReadPolicy::setHostResolverForTesting({});
+                    config->setSpaceWebMode(autoSpaceId, prevWeb);
+                    config->setSpaceLoginsMode(autoSpaceId, prevLogins);
+                    config->setSpaceAutomationAllowAuth(autoSpaceId, prevAllowAuth);
+                    config->setSpaceAutomationAllowedDomains(autoSpaceId, prevDomains);
+                    config->flushPendingWrites();
+
+                    reportStep(
+                        QStringLiteral("6e.open-visible-no-activate-and-rate-limit"),
+                        anchorReady && stayedInBackground && perMinuteOk && perHourOk && resetAfterHourOk,
+                        QStringLiteral("anchor=%1 bg=%2 perMin=%3 perHour=%4 afterHour=%5")
+                            .arg(anchorReady ? "true" : "false")
+                            .arg(stayedInBackground ? "true" : "false")
+                            .arg(perMinuteOk ? "true" : "false")
+                            .arg(perHourOk ? "true" : "false")
+                            .arg(resetAfterHourOk ? "true" : "false"));
+                }
+
                 // Step 7: Disable automation -> socket unlinked, 0 active jobs, 0 QML warnings, real XDG/runtime untouched
                 if (seedTabId >= 0)
                     tabMgr->closeTab(seedTabId);
@@ -719,7 +839,7 @@ bool runVerifyAuthRead(VerifyContext& ctx)
                     std::cerr << "ravel-shell: verify-auth-read FAILED (" << authFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-auth-read OK (9/9 checks passed, warnings=0)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-auth-read OK (10/10 checks passed, warnings=0)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
     });

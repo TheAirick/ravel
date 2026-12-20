@@ -2318,6 +2318,18 @@ allowed_domains = ["github.com"]
             logins = "sandboxed"
             web = "allowed-only"
             allowed_domains = ["netflix.com"]
+
+            [automation.spaces.work_off]
+            trust = "full-control"
+            logins = "shared"
+            allow_agent_auth = false
+            web = "public"
+
+            [automation.spaces.work_off_restricted]
+            trust = "full-control"
+            logins = "shared"
+            allow_agent_auth = false
+            web = "allowed-only"
             "#,
         )
         .expect("parse cfg");
@@ -2501,6 +2513,59 @@ allowed_domains = ["github.com"]
                 ),
                 other => panic!("expected domain_not_allowed for {bad_url}, got {other:?}"),
             }
+        }
+        // 5. Logins=Off spaces never say "Share saved logins" in refusal text.
+        let work_off_pub = send_ipc(
+            &daemon_sock,
+            &RequestEnvelope::new(
+                13,
+                Command::OpenTab(OpenTabRequest {
+                    url: "https://en.wikipedia.org/".to_owned(),
+                    space: Some("work_off".to_owned()),
+                }),
+            ),
+        );
+        match work_off_pub.result {
+            ResponseResult::Ok {
+                payload: ResponsePayload::Agent(ar),
+            } => {
+                assert_eq!(ar.reason.as_deref(), Some("domain_not_allowed"));
+                let msg = ar.message.as_deref().unwrap_or("");
+                assert!(!msg.contains("Share saved logins"), "wrong label: {msg}");
+                assert!(
+                    msg.contains("Logins is set to Off")
+                        && msg.contains("Sandboxed")
+                        && msg.contains("Settings > Automation"),
+                    "unexpected work_off msg: {msg}"
+                );
+            }
+            other => panic!("expected work_off domain_not_allowed, got {other:?}"),
+        }
+        let work_off_restricted = send_ipc(
+            &daemon_sock,
+            &RequestEnvelope::new(
+                14,
+                Command::OpenTab(OpenTabRequest {
+                    url: "https://en.wikipedia.org/".to_owned(),
+                    space: Some("work_off_restricted".to_owned()),
+                }),
+            ),
+        );
+        match work_off_restricted.result {
+            ResponseResult::Ok {
+                payload: ResponsePayload::Agent(ar),
+            } => {
+                assert_eq!(ar.reason.as_deref(), Some("domain_not_allowed"));
+                let msg = ar.message.as_deref().unwrap_or("");
+                assert!(!msg.contains("Share saved logins"), "wrong label: {msg}");
+                assert!(
+                    msg.contains("Logins is set to Off")
+                        && msg.contains("Let agents browse public websites")
+                        && msg.contains("Sandboxed"),
+                    "unexpected work_off_restricted msg: {msg}"
+                );
+            }
+            other => panic!("expected work_off_restricted domain_not_allowed, got {other:?}"),
         }
         assert_eq!(
             hits.load(Ordering::SeqCst),

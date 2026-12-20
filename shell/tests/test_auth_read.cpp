@@ -1688,6 +1688,16 @@ void testRav49ResearchAndOpenVisiblePolicy()
                "allow_agent_auth = true\n"
                "web = \"public\"\n"
                "allowed_domains = [\"netflix.com\"]\n"
+               "[automation.spaces.work_off]\n"
+               "trust = \"full-control\"\n"
+               "logins = \"shared\"\n"
+               "allow_agent_auth = false\n"
+               "web = \"public\"\n"
+               "[automation.spaces.work_off_restricted]\n"
+               "trust = \"full-control\"\n"
+               "logins = \"shared\"\n"
+               "allow_agent_auth = false\n"
+               "web = \"allowed-only\"\n"
                "[automation.spaces.personal]\n"
                "trust = \"off\"\n")),
         QStringLiteral("RAV-49 research test config loads"));
@@ -1735,6 +1745,33 @@ void testRav49ResearchAndOpenVisiblePolicy()
     expect(!webOffDenial.allowed && webOffDenial.reason == QStringLiteral("domain_not_allowed")
             && webOffDenial.message.contains(QStringLiteral("Let agents browse public websites")),
         QStringLiteral("allowed-only public refusal names Let agents browse public websites: %1").arg(webOffDenial.message));
+
+    // RAV-49 round-2 Fix #3: Logins = Off must never say "Share saved logins".
+    PolicyDecision const workOffPub = AuthReadPolicy::evaluateLiveTabPolicy(
+        &cfg, true, QStringLiteral("work_off"), QStringLiteral("Work"), QStringLiteral("https://en.wikipedia.org/"), false);
+    expect(!workOffPub.allowed && workOffPub.reason == QStringLiteral("domain_not_allowed")
+            && !workOffPub.message.contains(QStringLiteral("Share saved logins"))
+            && workOffPub.message.contains(QStringLiteral("Logins is set to Off"))
+            && workOffPub.message.contains(QStringLiteral("Sandboxed"))
+            && workOffPub.message.contains(QStringLiteral("Settings > Automation"))
+            && workOffPub.message.contains(QStringLiteral("Work")),
+        QStringLiteral("Logins=Off web=public refusal names Off instead of Share saved logins: %1").arg(workOffPub.message));
+
+    PolicyDecision const workOffRestricted = AuthReadPolicy::evaluateLiveTabPolicy(
+        &cfg, true, QStringLiteral("work_off_restricted"), QStringLiteral("WorkRestricted"), QStringLiteral("https://en.wikipedia.org/"), false);
+    expect(!workOffRestricted.allowed && workOffRestricted.reason == QStringLiteral("domain_not_allowed")
+            && !workOffRestricted.message.contains(QStringLiteral("Share saved logins"))
+            && workOffRestricted.message.contains(QStringLiteral("Logins is set to Off"))
+            && workOffRestricted.message.contains(QStringLiteral("Let agents browse public websites"))
+            && workOffRestricted.message.contains(QStringLiteral("Sandboxed")),
+        QStringLiteral("Logins=Off web=allowed-only refusal names Off and browse-public switch: %1").arg(workOffRestricted.message));
+
+    PolicyDecision const sharedPubDenial = AuthReadPolicy::evaluateLiveTabPolicy(
+        &cfg, true, QStringLiteral("shared_pub"), QStringLiteral("SharedPub"), QStringLiteral("https://en.wikipedia.org/"), false);
+    expect(!sharedPubDenial.allowed && sharedPubDenial.reason == QStringLiteral("domain_not_allowed")
+            && sharedPubDenial.message.contains(QStringLiteral("Share saved logins"))
+            && sharedPubDenial.message.contains(QStringLiteral("ravel_read")),
+        QStringLiteral("Share saved logins refusal still says Share saved logins and ravel_read: %1").arg(sharedPubDenial.message));
 
     // open_visible policy (use syntactic or pre-warmed cache on app thread).
     QString warmMsg;
