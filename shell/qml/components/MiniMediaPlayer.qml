@@ -204,9 +204,18 @@ Item {
     // Above the front card: peek edges at rest, the fanned upper cards on hover.
     property real fanProgress: 0.0
     readonly property real upperRowsHeight: upperCount * (Theme.mediaRowH + 4) + (moreCount > 0 ? 18 : 0)
-    readonly property real peekHeight: peekEdges * Theme.mediaPeekH
+    readonly property real targetPeekHeight: peekEdges * Theme.mediaPeekH
+    property real peekHeight: targetPeekHeight
+    Behavior on peekHeight {
+        enabled: Motion.scale > 0.0 && !Motion.reducedMotion
+        NumberAnimation {
+            duration: Motion.rowGrow
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: Motion.snappyCurve
+        }
+    }
     readonly property real stackHeight: showing
-        ? Math.max(peekHeight * (1 - fanProgress), upperRowsHeight * fanProgress)
+        ? Math.max(peekHeight, upperRowsHeight * fanProgress)
         : 0
 
     visible: showing
@@ -425,24 +434,40 @@ Item {
         }
     }
 
-    // Peek edges: up to two 4 px card edges above the front card while two or more media wait.
+    // Peek cards: up to two full-size rounded cards behind the front card while two or more media
+    // wait. Each card keeps full card height (so Qt Quick never clamps the corner radius) and is
+    // clipped to its exposed top strip so it never bleeds through the translucent card in front.
     Repeater {
-        model: playerRoot.peekEdges
-        delegate: Rectangle {
+        model: 2
+        delegate: Item {
+            id: peekClip
             required property int index
             objectName: "miniPlayerPeekEdge_" + index
-            readonly property real inset: 8 * (index + 1)
+            readonly property real inset: Theme.mediaPeekInsetStep * (index + 1)
+            readonly property real belowHeight: Math.min(Theme.mediaPeekH * index, playerRoot.peekHeight)
+            readonly property real exposedHeight: Math.max(0, Math.min(Theme.mediaPeekH, playerRoot.peekHeight - belowHeight))
             x: inset
             width: Math.max(0, card.width - 2 * inset)
-            height: Theme.mediaPeekH
-            y: card.y - Theme.mediaPeekH * (index + 1)
+            y: card.y - belowHeight - exposedHeight
+            height: exposedHeight
+            clip: true
+            z: -index
             opacity: 1 - playerRoot.fanProgress
-            visible: playerRoot.showing && opacity > 0.01
-            topLeftRadius: Theme.radiusMediaCard - 4 * (index + 1)
-            topRightRadius: Theme.radiusMediaCard - 4 * (index + 1)
-            color: Theme.withA(Theme.mediaCardFill, Theme.mediaCardFill.a * (index === 0 ? 0.8 : 0.55))
-            border.width: Theme.borderWidth
-            border.color: Theme.withA(Theme.stroke, Theme.stroke.a * (index === 0 ? 0.8 : 0.55))
+            visible: playerRoot.showing && opacity > 0.01 && exposedHeight > 0.5
+
+            Rectangle {
+                id: peekCard
+                objectName: "miniPlayerPeekCard_" + index
+                x: 0
+                y: 0
+                width: parent.width
+                height: Math.max(playerRoot.compactHeight, card.height)
+                radius: Math.max(6, Theme.radiusMediaCard - Theme.mediaPeekRadiusStep * (index + 1))
+                color: Theme.withA(Theme.mediaCardFill, Theme.mediaCardFill.a * (index === 0 ? 0.8 : 0.55))
+                border.width: Theme.borderWidth
+                border.color: Theme.withA(Theme.stroke, Theme.stroke.a * (index === 0 ? 0.8 : 0.55))
+                antialiasing: true
+            }
         }
     }
 
