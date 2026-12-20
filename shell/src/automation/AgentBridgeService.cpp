@@ -70,6 +70,37 @@ QJsonObject buildEssentialTabDeniedJson()
         QStringLiteral("Essentials can't be used by agents."));
 }
 
+QJsonObject buildBlockedCaptchaJson(
+    QString const& spaceName,
+    QString const& tabUrl,
+    QString const& finalUrl,
+    QString const& message,
+    bool attentionRequested)
+{
+    QJsonObject res = AuthReadPolicy::buildNeedsAttentionJson(
+        QStringLiteral("captcha"),
+        spaceName,
+        sanitizePublicTabUrl(tabUrl),
+        sanitizePublicTabUrl(finalUrl),
+        false,
+        message);
+    if (attentionRequested)
+        res.insert(QStringLiteral("attention_requested"), true);
+    return res;
+}
+
+QString const& captchaInterstitialMessage()
+{
+    static QString const kMsg = QStringLiteral("This page shows a full-page CAPTCHA challenge that needs the user.");
+    return kMsg;
+}
+
+QString const& captchaTargetMessage()
+{
+    static QString const kMsg = QStringLiteral("Refused to interact with the CAPTCHA challenge. Ask the user to complete it.");
+    return kMsg;
+}
+
 bool parseOptionalTabId(QJsonObject const& cmdObj, bool& hasTabId, int& outTabId)
 {
     hasTabId = false;
@@ -104,7 +135,7 @@ QString sharedCaptchaAndHostCheckJs()
 {
     // S2: Strict host equality check without invoking overridable window.String or String.prototype.toLowerCase.
     // location.hostname is already ASCII-lowercased by the URL parser.
-    return AuthReadPolicy::sharedTextVisibilityJs() + QStringLiteral(R"RAVEL_JS(
+    return AuthReadPolicy::sharedTextVisibilityJs() + AuthReadPolicy::sharedCaptchaDetectJs() + QStringLiteral(R"RAVEL_JS(
     function hostMatchesExpected(expectedHost) {
         try {
             if (!expectedHost) return false;
@@ -116,39 +147,6 @@ QString sharedCaptchaAndHostCheckJs()
         } catch (_) {
             return false;
         }
-    }
-    function detectCaptcha() {
-        try {
-            const captchaSelectors = [
-                '.cf-turnstile',
-                '#cf-challenge-running',
-                '#challenge-running',
-                '#challenge-form',
-                '.g-recaptcha',
-                '.h-captcha',
-                'iframe[src*="challenges.cloudflare.com"]',
-                'iframe[src*="recaptcha"]',
-                'iframe[src*="hcaptcha"]',
-                '[data-sitekey]'
-            ];
-            for (const sel of captchaSelectors) {
-                if (document.querySelector(sel)) return true;
-            }
-            const titleLower = ('' + (document.title || '')).toLowerCase();
-            const bodyLower = ('' + ((document.body && (document.body.innerText || document.body.textContent)) || '')).slice(0, 4096).toLowerCase();
-            const markers = [
-                'just a moment...',
-                'verify you are human',
-                'checking your browser before accessing',
-                'attention required! | cloudflare',
-                'are you a robot',
-                'complete the security check'
-            ];
-            for (const m of markers) {
-                if (titleLower.indexOf(m) !== -1 || bodyLower.indexOf(m) !== -1) return true;
-            }
-        } catch (_) {}
-        return false;
     }
     function isSensitiveInput(el) {
         if (!el || el.nodeType !== 1) return false;
@@ -332,8 +330,9 @@ QString buildSnapshotScript(int maxElements, bool interactiveOnly, QString const
     if (!hostMatchesExpected(EXPECTED_HOST)) {
         return JSON.stringify({ ok: false, blocked: 'domain_mismatch' });
     }
-    if (detectCaptcha()) {
-        return JSON.stringify({ ok: false, blocked: 'captcha', href, title });
+    const captcha = ravelDetectCaptchaState();
+    if (captcha.state === 'interstitial') {
+        return JSON.stringify({ ok: false, blocked: 'captcha', captcha_state: 'interstitial', href, title });
     }
 
     function clean(str, maxLen) {
@@ -477,6 +476,7 @@ QString buildSnapshotScript(int maxElements, bool interactiveOnly, QString const
 
     for (const el of nodes) {
         if (!isVisible(el)) continue;
+        if (ravelIsCaptchaTarget(el, captcha.widgets)) continue;
         const tag = (el.tagName || '').toLowerCase();
         if (tag === 'iframe' || tag === 'frame' || tag === 'object' || tag === 'embed') continue;
         if (elements.length >= MAX_ELEMENTS) {
@@ -546,7 +546,8 @@ QString buildSnapshotScript(int maxElements, bool interactiveOnly, QString const
         title,
         elements,
         truncated,
-        hidden_text_filtered: __hiddenFiltered
+        hidden_text_filtered: __hiddenFiltered,
+        captcha_state: captcha.state
     });
 })()
 )RAVEL_JS")
@@ -568,8 +569,9 @@ QString buildClickScript(QString const& refId, QString const& selector, QString 
     if (!hostMatchesExpected(EXPECTED_HOST)) {
         return JSON.stringify({ ok: false, blocked: 'domain_mismatch' });
     }
-    if (detectCaptcha()) {
-        return JSON.stringify({ ok: false, blocked: 'captcha', href, title });
+    const captcha = ravelDetectCaptchaState();
+    if (captcha.state === 'interstitial') {
+        return JSON.stringify({ ok: false, blocked: 'captcha', captcha_state: 'interstitial', href, title });
     }
 
     let el = null;
@@ -589,6 +591,10 @@ QString buildClickScript(QString const& refId, QString const& selector, QString 
     }
     if (!el) {
         return JSON.stringify({ ok: false, error: 'element_not_found', message: 'Target element was not found.', href, title });
+    }
+
+    if (ravelIsCaptchaTarget(el, captcha.widgets)) {
+        return JSON.stringify({ ok: false, blocked: 'captcha_target', captcha_state: captcha.state, href, title });
     }
 
     const tag = (el.tagName || '').toLowerCase();
@@ -617,6 +623,9 @@ QString buildClickScript(QString const& refId, QString const& selector, QString 
     if (typeof document.elementFromPoint === 'function') {
         const topHit = document.elementFromPoint(cx, cy);
         if (topHit) {
+            if (ravelIsCaptchaTarget(topHit, captcha.widgets)) {
+                return JSON.stringify({ ok: false, blocked: 'captcha_target', captcha_state: captcha.state, href, title });
+            }
             const hitTag = (topHit.tagName || '').toLowerCase();
             if (hitTag === 'iframe' || hitTag === 'frame') {
                 return JSON.stringify({ ok: false, blocked: 'cross_origin_iframe', message: 'Target element is obscured by an iframe.', href, title });
@@ -639,7 +648,8 @@ QString buildClickScript(QString const& refId, QString const& selector, QString 
         ok: true,
         href: '' + (location.href || ''),
         title: ('' + (document.title || '')).replace(/[\r\n\t]+/g, ' ').trim(),
-        tag
+        tag,
+        captcha_state: captcha.state
     };
     if (!sensitive) {
         const label = ravelSafeActionLabel(el, 120);
@@ -667,8 +677,9 @@ QString buildFillScript(QString const& refId, QString const& selector, QString c
     if (!hostMatchesExpected(EXPECTED_HOST)) {
         return JSON.stringify({ ok: false, blocked: 'domain_mismatch' });
     }
-    if (detectCaptcha()) {
-        return JSON.stringify({ ok: false, blocked: 'captcha', href, title });
+    const captcha = ravelDetectCaptchaState();
+    if (captcha.state === 'interstitial') {
+        return JSON.stringify({ ok: false, blocked: 'captcha', captcha_state: 'interstitial', href, title });
     }
 
     let el = null;
@@ -688,6 +699,10 @@ QString buildFillScript(QString const& refId, QString const& selector, QString c
     }
     if (!el) {
         return JSON.stringify({ ok: false, error: 'element_not_found', message: 'Target input was not found.', href, title });
+    }
+
+    if (ravelIsCaptchaTarget(el, captcha.widgets)) {
+        return JSON.stringify({ ok: false, blocked: 'captcha_target', captcha_state: captcha.state, href, title });
     }
 
     const tag = (el.tagName || '').toLowerCase();
@@ -744,7 +759,8 @@ QString buildFillScript(QString const& refId, QString const& selector, QString c
         href: '' + (location.href || ''),
         title: ('' + (document.title || '')).replace(/[\r\n\t]+/g, ' ').trim(),
         tag,
-        filled: true
+        filled: true,
+        captcha_state: captcha.state
     });
 })()
 )RAVEL_JS")
@@ -764,13 +780,17 @@ QString buildTypeScript(QString const& text, QString const& expectedHost)
     if (!hostMatchesExpected(EXPECTED_HOST)) {
         return JSON.stringify({ ok: false, blocked: 'domain_mismatch' });
     }
-    if (detectCaptcha()) {
-        return JSON.stringify({ ok: false, blocked: 'captcha', href, title });
+    const captcha = ravelDetectCaptchaState();
+    if (captcha.state === 'interstitial') {
+        return JSON.stringify({ ok: false, blocked: 'captcha', captcha_state: 'interstitial', href, title });
     }
 
     const el = document.activeElement;
     if (!el || el === document.body || el === document.documentElement) {
         return JSON.stringify({ ok: false, error: 'no_focused_element', message: 'No editable element is currently focused.', href, title });
+    }
+    if (ravelIsCaptchaTarget(el, captcha.widgets)) {
+        return JSON.stringify({ ok: false, blocked: 'captcha_target', captcha_state: captcha.state, href, title });
     }
     if (isSensitiveInput(el)) {
         return JSON.stringify({ ok: false, blocked: 'sensitive_field_blocked', message: 'Refusing to type into sensitive credential or payment field.', href, title });
@@ -804,20 +824,44 @@ QString buildTypeScript(QString const& text, QString const& expectedHost)
         ok: true,
         href: '' + (location.href || ''),
         title: ('' + (document.title || '')).replace(/[\r\n\t]+/g, ' ').trim(),
-        typed_length: TEXT.length
+        typed_length: TEXT.length,
+        captcha_state: captcha.state
     });
 })()
 )RAVEL_JS")
         .arg(jsQuote(text), jsQuote(expectedHost), sharedCaptchaAndHostCheckJs());
 }
 
-QString buildGuardProbeScript(QString const& expectedHost, QString const& selector, QString const& text)
+QString buildCaptchaProbeScript(QString const& expectedHost)
+{
+    return QStringLiteral(R"RAVEL_JS(
+(() => {
+    const EXPECTED_HOST = %1;
+    %2
+
+    const href = '' + (location.href || '');
+    const title = ('' + (document.title || '')).replace(/[\r\n\t]+/g, ' ').trim();
+    if (!hostMatchesExpected(EXPECTED_HOST)) {
+        return JSON.stringify({ ok: false, blocked: 'domain_mismatch' });
+    }
+    const captcha = ravelDetectCaptchaState();
+    if (captcha.state === 'interstitial') {
+        return JSON.stringify({ ok: false, blocked: 'captcha', captcha_state: 'interstitial', href, title });
+    }
+    return JSON.stringify({ ok: true, captcha_state: captcha.state, href, title });
+})()
+)RAVEL_JS")
+        .arg(jsQuote(expectedHost), sharedCaptchaAndHostCheckJs());
+}
+
+QString buildGuardProbeScript(QString const& expectedHost, QString const& selector, QString const& text, bool checkActiveCaptcha = false)
 {
     return QStringLiteral(R"RAVEL_JS(
 (() => {
     const EXPECTED_HOST = %1;
     const SELECTOR = %2;
     const NEED_TEXT = %3;
+    const CHECK_ACTIVE_CAPTCHA = %5;
     %4
 
     const href = '' + (location.href || '');
@@ -825,8 +869,12 @@ QString buildGuardProbeScript(QString const& expectedHost, QString const& select
     if (!hostMatchesExpected(EXPECTED_HOST)) {
         return JSON.stringify({ ok: false, blocked: 'domain_mismatch' });
     }
-    if (detectCaptcha()) {
-        return JSON.stringify({ ok: false, blocked: 'captcha', href, title });
+    const captcha = ravelDetectCaptchaState();
+    if (captcha.state === 'interstitial') {
+        return JSON.stringify({ ok: false, blocked: 'captcha', captcha_state: 'interstitial', href, title });
+    }
+    if (CHECK_ACTIVE_CAPTCHA && document.activeElement && ravelIsCaptchaTarget(document.activeElement, captcha.widgets)) {
+        return JSON.stringify({ ok: false, blocked: 'captcha_target', captcha_state: captcha.state, href, title });
     }
     let matched = true;
     if (SELECTOR) {
@@ -840,10 +888,11 @@ QString buildGuardProbeScript(QString const& expectedHost, QString const& select
         const bodyText = '' + ((document.body && (document.body.innerText || document.body.textContent)) || '');
         matched = bodyText.indexOf(NEED_TEXT) !== -1;
     }
-    return JSON.stringify({ ok: true, matched, href, title });
+    return JSON.stringify({ ok: true, matched, href, title, captcha_state: captcha.state });
 })()
 )RAVEL_JS")
-        .arg(jsQuote(expectedHost), jsQuote(selector), jsQuote(text), sharedCaptchaAndHostCheckJs());
+        .arg(jsQuote(expectedHost), jsQuote(selector), jsQuote(text), sharedCaptchaAndHostCheckJs(),
+            checkActiveCaptcha ? QStringLiteral("true") : QStringLiteral("false"));
 }
 
 }
@@ -1255,6 +1304,16 @@ void AgentBridgeService::removeTabFromLiveOrder(int tabId)
     m_agentLiveOrder.removeAll(tabId);
     if (m_tabManager)
         m_tabManager->setTabAgentLive(tabId, false);
+}
+
+bool AgentBridgeService::requestCaptchaAttentionForSpace(QString const& spaceId, int tabId)
+{
+    if (!m_tabManager || spaceId.isEmpty() || m_tabManager->activeWorkspaceId() == spaceId)
+        return false;
+    if (tabId >= 0)
+        m_tabManager->setWorkspaceLastActiveTab(spaceId, tabId);
+    m_tabManager->setSpaceAttention(spaceId, QStringLiteral("captcha"));
+    return true;
 }
 
 void AgentBridgeService::clearTabAgentTimer(int tabId)
@@ -3021,24 +3080,18 @@ void AgentBridgeService::handleRead(QJsonObject const& cmdObj, CompletionCallbac
                     QString markdown = AuthReadPolicy::stripControlChars(obj.value(QStringLiteral("markdown")).toString(), true);
                     QString text = AuthReadPolicy::stripControlChars(obj.value(QStringLiteral("text")).toString(), true);
                     int const hiddenFiltered = std::max(0, obj.value(QStringLiteral("hidden_text_filtered")).toInt(0));
-                    bool const hasCaptcha = obj.value(QStringLiteral("has_captcha_markers")).toBool(false);
+                    QString const captchaState = obj.value(QStringLiteral("captcha_state")).toString();
 
-                    PageAttentionKind const attention = AuthReadPolicy::classifyPageAttention(
-                        recheck.normalizedUrl,
-                        0,
-                        title,
-                        text,
-                        /*hasPasswordWall=*/false,
-                        hasCaptcha);
-                    if (attention == PageAttentionKind::Captcha) {
+                    if (captchaState == QStringLiteral("interstitial")) {
+                        bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                         safeThis->finishOpById(
                             opId,
-                            AuthReadPolicy::buildNeedsAttentionJson(
-                                QStringLiteral("captcha"),
+                            buildBlockedCaptchaJson(
                                 target.spaceName,
-                                sanitizePublicTabUrl(target.tabUrl),
-                                sanitizePublicTabUrl(recheck.normalizedUrl),
-                                false));
+                                target.tabUrl,
+                                recheck.normalizedUrl,
+                                captchaInterstitialMessage(),
+                                attn));
                         return;
                     }
 
@@ -3071,6 +3124,10 @@ void AgentBridgeService::handleRead(QJsonObject const& cmdObj, CompletionCallbac
                     res.insert(QStringLiteral("source"), QStringLiteral("live_tab"));
                     res.insert(QStringLiteral("logins"), loginsNow);
                     res.insert(QStringLiteral("type"), QStringLiteral("auth_read"));
+                    if (captchaState == QStringLiteral("widget")) {
+                        bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
+                        AuthReadPolicy::attachVisibleCaptchaNotice(res, attn);
+                    }
                     safeThis->finishOpById(opId, res);
                         });
                 });
@@ -3167,8 +3224,9 @@ void AgentBridgeService::handleSnapshot(QJsonObject const& cmdObj, CompletionCal
                 return;
             }
             if (obj.value(QStringLiteral("blocked")).toString() == QStringLiteral("captcha")) {
-                safeThis->finishOpById(opId, AuthReadPolicy::buildNeedsAttentionJson(
-                    QStringLiteral("captcha"), target.spaceName, target.tabUrl, recheck.normalizedUrl, false));
+                bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
+                safeThis->finishOpById(opId, buildBlockedCaptchaJson(
+                    target.spaceName, target.tabUrl, recheck.normalizedUrl, captchaInterstitialMessage(), attn));
                 return;
             }
 
@@ -3198,6 +3256,10 @@ void AgentBridgeService::handleSnapshot(QJsonObject const& cmdObj, CompletionCal
                         QStringLiteral("elements[].href"),
                     },
                     hiddenFiltered));
+            if (obj.value(QStringLiteral("captcha_state")).toString() == QStringLiteral("widget")) {
+                bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
+                AuthReadPolicy::attachVisibleCaptchaNotice(res, attn);
+            }
             safeThis->finishOpById(opId, res);
                 });
         });
@@ -3296,145 +3358,240 @@ void AgentBridgeService::handleScreenshot(QJsonObject const& cmdObj, CompletionC
             return;
         }
 
-        auto const* activeTab = safeThis->m_tabManager
-            ? safeThis->m_tabManager->tabById(safeThis->m_tabManager->activeTabId())
-            : nullptr;
-        bool const activeIsEssential = activeTab && isUserEssential(*activeTab);
-        bool const targetShownInWindow = safeThis->m_tabManager
-            && !activeIsEssential
-            && liveTab->workspaceId == safeThis->m_tabManager->activeWorkspaceId()
-            && (target.tabId == safeThis->m_tabManager->activeTabId()
-                || safeThis->m_tabManager->isTabInActiveSplit(target.tabId));
+        // RAV-11: Probe CAPTCHA state BEFORE forcing agentLive=true so non-agent hidden tabs
+        // keep agentLive==false on completion and full-page interstitials are blocked.
+        auto probeOp = std::make_unique<PendingOp>();
+        quint64 const probeOpId = safeThis->m_nextOpId++;
+        probeOp->opId = probeOpId;
+        probeOp->tabId = target.tabId;
+        probeOp->spaceId = target.spaceId;
+        probeOp->spaceName = target.spaceName;
+        probeOp->expectedHost = viewCheck.host;
+        probeOp->callback = std::move(wrappedCb);
+        safeThis->registerPendingOp(std::move(probeOp));
 
-        QImage img = view->captureDisplayedFrameImage();
-        // NEVER grab the host window for a hidden tab, an overlaid/PiP view, or while an Essential is active.
-        if (img.isNull()
-            && targetShownInWindow
-            && !view->overlayCovered()
-            && !view->pipHosted()
-            && view->window()
-            && view->isVisible()
-            && view->width() >= 2.0
-            && view->height() >= 2.0) {
-            QImage const winImg = view->window()->grabWindow();
-            if (!winImg.isNull()) {
-                qreal const dpr = winImg.devicePixelRatio() > 0.0 ? winImg.devicePixelRatio() : 1.0;
-                QRectF const sceneRect = view->mapRectToScene(QRectF(0.0, 0.0, view->width(), view->height()));
-                QRect const pixelRect(
-                    static_cast<int>(std::floor(sceneRect.x() * dpr)),
-                    static_cast<int>(std::floor(sceneRect.y() * dpr)),
-                    static_cast<int>(std::ceil(sceneRect.width() * dpr)),
-                    static_cast<int>(std::ceil(sceneRect.height() * dpr)));
-                QRect const bounded = pixelRect.intersected(winImg.rect());
-                if (!bounded.isEmpty())
-                    img = winImg.copy(bounded);
-            }
-        }
-
-        if (!img.isNull()) {
-            wrappedCb(encodeScreenshotJson(img, target, viewCheck.normalizedUrl));
-            return;
-        }
-
-        if (view->isVisible()) {
-            wrappedCb(encodeScreenshotJson({}, target, viewCheck.normalizedUrl));
-            return;
-        }
-
-        // RAV-42 §1.3.5–1.3.6: Hidden background tab with no displayed frame yet.
-        // Force Visible visibility state (never active_view/focus), wait <= 1500 ms for a
-        // rendered backing store, and fall back to Ladybird's async document screenshot.
-        // Restore agentLive to false on completion if this tab is not tracked in m_agentLiveOrder.
-        bool const restoreAfterShot = !safeThis->m_agentLiveOrder.contains(target.tabId);
-        if (safeThis->m_tabManager)
-            safeThis->m_tabManager->setTabAgentLive(target.tabId, true);
-        view->setAgentLive(true);
-
-        auto op = std::make_unique<PendingOp>();
-        quint64 const opId = safeThis->m_nextOpId++;
-        op->opId = opId;
-        op->tabId = target.tabId;
-        op->spaceId = target.spaceId;
-        op->spaceName = target.spaceName;
-        op->expectedHost = target.expectedHost;
-        op->restoreAgentLiveOnFinish = restoreAfterShot;
-        op->callback = std::move(wrappedCb);
-        QTimer* timer = new QTimer(safeThis);
-        timer->setSingleShot(true);
-        op->timer = timer;
-
-        QPointer<RavelWebViewItem> safeView(view);
-        auto fallbackStarted = std::make_shared<bool>(false);
-
-        auto finishWithImage = [safeThis, safeView, opId, target, encodeScreenshotJson](QImage const& captured) {
-            if (!safeThis || !safeThis->findOpById(opId))
+        QString const viewCheckUrl = viewCheck.normalizedUrl;
+        QString const probeScript = buildCaptchaProbeScript(viewCheck.host);
+        view->evaluateJavaScript(probeScript, [safeThis, checkedView, probeOpId, target, viewCheckUrl, encodeScreenshotJson](QString const& rawJson) {
+            if (!safeThis)
                 return;
-            if (auto const* curTab = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(target.tabId) : nullptr;
-                curTab && isUserEssential(*curTab)) {
-                safeThis->finishOpById(opId, buildEssentialTabDeniedJson());
+            auto it = std::find_if(safeThis->m_pendingOps.begin(), safeThis->m_pendingOps.end(), [probeOpId](auto const& ptr) {
+                return ptr && ptr->opId == probeOpId;
+            });
+            if (it == safeThis->m_pendingOps.end())
+                return;
+            std::unique_ptr<PendingOp> owned = std::move(*it);
+            safeThis->m_pendingOps.erase(it);
+            if (!owned || owned->finished)
+                return;
+            owned->finished = true;
+            for (auto const& c : owned->conns)
+                QObject::disconnect(c);
+            owned->conns.clear();
+            if (owned->timer) {
+                owned->timer->stop();
+                owned->timer->deleteLater();
+                owned->timer = nullptr;
+            }
+            safeThis->syncTabBusyState(owned->tabId);
+            CompletionCallback cb = std::move(owned->callback);
+
+            auto const* liveTab = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(target.tabId) : nullptr;
+            if (liveTab && isUserEssential(*liveTab)) {
+                if (cb)
+                    cb(buildEssentialTabDeniedJson());
                 return;
             }
-            if (!safeView || !safeView->hasLivePageView()) {
-                safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                    QStringLiteral("error"), QStringLiteral("tab_not_loaded"), QStringLiteral("Tab unloaded during screenshot."), target.spaceName));
+            if (!safeThis->isTabAuthAllowed(target.tabId, target.spaceId, target.spaceName)) {
+                if (cb)
+                    cb(buildAuthNotAllowedJson(target.spaceName));
                 return;
             }
-            safeThis->checkLiveTabPolicy(
-                safeThis->liveTabCheckFor(target, safeView->url(), /*requireFullControl=*/false, opId),
-                [safeThis, opId, target, encodeScreenshotJson, captured](PolicyDecision const& recheck) {
-                    if (!safeThis || !safeThis->findOpById(opId))
-                        return;
-                    if (!recheck.allowed) {
-                        safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                            recheck.status, recheck.reason, recheck.message, target.spaceName));
-                        return;
+            RavelWebViewItem* view = checkedView.data();
+            if (!liveTab || !view || !view->hasLivePageView()) {
+                if (cb) {
+                    cb(AuthReadPolicy::buildDeniedOrErrorJson(
+                        QStringLiteral("error"), QStringLiteral("tab_not_loaded"), QStringLiteral("Tab unloaded during screenshot."), target.spaceName));
+                }
+                return;
+            }
+
+            QString captchaState;
+            QJsonParseError pe {};
+            QJsonDocument const doc = QJsonDocument::fromJson(rawJson.toUtf8(), &pe);
+            if (pe.error == QJsonParseError::NoError && doc.isObject()) {
+                QJsonObject const obj = doc.object();
+                QString const blocked = obj.value(QStringLiteral("blocked")).toString();
+                if (blocked == QStringLiteral("domain_mismatch")) {
+                    if (cb) {
+                        cb(AuthReadPolicy::buildDeniedOrErrorJson(
+                            QStringLiteral("denied"),
+                            QStringLiteral("domain_not_allowed"),
+                            QStringLiteral("Tab navigated outside this Space's allowed websites before screenshot."),
+                            target.spaceName));
                     }
-                    if (!safeThis->isTabAuthAllowed(target.tabId, target.spaceId, target.spaceName)) {
-                        safeThis->finishOpById(opId, buildAuthNotAllowedJson(target.spaceName));
-                        return;
+                    return;
+                }
+                if (blocked == QStringLiteral("captcha")) {
+                    bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
+                    if (cb) {
+                        cb(buildBlockedCaptchaJson(
+                            target.spaceName, target.tabUrl, viewCheckUrl, captchaInterstitialMessage(), attn));
                     }
-                    safeThis->finishOpById(opId, encodeScreenshotJson(captured, target, recheck.normalizedUrl));
-                });
-        };
+                    return;
+                }
+                captchaState = obj.value(QStringLiteral("captcha_state")).toString();
+            }
 
-        auto tryCaptureOrFallback = [safeThis, safeView, opId, fallbackStarted, finishWithImage](bool allowAsyncFallback) {
-            if (!safeThis || !safeThis->findOpById(opId))
-                return;
-            if (!safeView || !safeView->hasLivePageView()) {
-                finishWithImage({});
+            CompletionCallback finalCb = [safeThis, target, captchaState, cb = std::move(cb)](QJsonObject res) {
+                if (safeThis && res.value(QStringLiteral("ok")).toBool(false) && captchaState == QStringLiteral("widget")) {
+                    bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
+                    AuthReadPolicy::attachVisibleCaptchaNotice(res, attn);
+                }
+                if (cb)
+                    cb(res);
+            };
+
+            auto const* activeTab = safeThis->m_tabManager
+                ? safeThis->m_tabManager->tabById(safeThis->m_tabManager->activeTabId())
+                : nullptr;
+            bool const activeIsEssential = activeTab && isUserEssential(*activeTab);
+            bool const targetShownInWindow = safeThis->m_tabManager
+                && !activeIsEssential
+                && liveTab->workspaceId == safeThis->m_tabManager->activeWorkspaceId()
+                && (target.tabId == safeThis->m_tabManager->activeTabId()
+                    || safeThis->m_tabManager->isTabInActiveSplit(target.tabId));
+
+            QImage img = view->captureDisplayedFrameImage();
+            // NEVER grab the host window for a hidden tab, an overlaid/PiP view, or while an Essential is active.
+            if (img.isNull()
+                && targetShownInWindow
+                && !view->overlayCovered()
+                && !view->pipHosted()
+                && view->window()
+                && view->isVisible()
+                && view->width() >= 2.0
+                && view->height() >= 2.0) {
+                QImage const winImg = view->window()->grabWindow();
+                if (!winImg.isNull()) {
+                    qreal const dpr = winImg.devicePixelRatio() > 0.0 ? winImg.devicePixelRatio() : 1.0;
+                    QRectF const sceneRect = view->mapRectToScene(QRectF(0.0, 0.0, view->width(), view->height()));
+                    QRect const pixelRect(
+                        static_cast<int>(std::floor(sceneRect.x() * dpr)),
+                        static_cast<int>(std::floor(sceneRect.y() * dpr)),
+                        static_cast<int>(std::ceil(sceneRect.width() * dpr)),
+                        static_cast<int>(std::ceil(sceneRect.height() * dpr)));
+                    QRect const bounded = pixelRect.intersected(winImg.rect());
+                    if (!bounded.isEmpty())
+                        img = winImg.copy(bounded);
+                }
+            }
+
+            if (!img.isNull()) {
+                finalCb(encodeScreenshotJson(img, target, viewCheckUrl));
                 return;
             }
-            QImage fresh = safeView->captureDisplayedFrameImage();
-            if (!fresh.isNull()) {
-                finishWithImage(fresh);
+
+            if (view->isVisible()) {
+                finalCb(encodeScreenshotJson({}, target, viewCheckUrl));
                 return;
             }
-            if (allowAsyncFallback && !*fallbackStarted) {
-                *fallbackStarted = true;
-                if (PendingOp* curOp = safeThis->findOpById(opId); curOp && curOp->timer)
-                    curOp->timer->start(kHiddenScreenshotWaitMs);
-                safeView->captureScreenshotAsync([finishWithImage](QImage asyncImg) {
-                    finishWithImage(asyncImg);
-                });
-            }
-        };
 
-        op->conns.append(connect(view, &RavelWebViewItem::agentFrameReady, safeThis, [tryCaptureOrFallback]() {
-            tryCaptureOrFallback(false);
-        }));
-        op->conns.append(connect(view, &RavelWebViewItem::framePainted, safeThis, [tryCaptureOrFallback](int, int) {
-            tryCaptureOrFallback(false);
-        }));
+            // RAV-42 §1.3.5–1.3.6: Hidden background tab with no displayed frame yet.
+            // Force Visible visibility state (never active_view/focus), wait <= 1500 ms for a
+            // rendered backing store, and fall back to Ladybird's async document screenshot.
+            // Restore agentLive to false on completion if this tab is not tracked in m_agentLiveOrder.
+            bool const restoreAfterShot = !safeThis->m_agentLiveOrder.contains(target.tabId);
+            if (safeThis->m_tabManager)
+                safeThis->m_tabManager->setTabAgentLive(target.tabId, true);
+            view->setAgentLive(true);
 
-        connect(timer, &QTimer::timeout, safeThis, [tryCaptureOrFallback, fallbackStarted, finishWithImage]() {
-            if (!*fallbackStarted)
-                tryCaptureOrFallback(true);
-            else
-                finishWithImage({});
+            auto op = std::make_unique<PendingOp>();
+            quint64 const opId = safeThis->m_nextOpId++;
+            op->opId = opId;
+            op->tabId = target.tabId;
+            op->spaceId = target.spaceId;
+            op->spaceName = target.spaceName;
+            op->expectedHost = target.expectedHost;
+            op->restoreAgentLiveOnFinish = restoreAfterShot;
+            op->callback = std::move(finalCb);
+            QTimer* timer = new QTimer(safeThis);
+            timer->setSingleShot(true);
+            op->timer = timer;
+
+            QPointer<RavelWebViewItem> safeView(view);
+            auto fallbackStarted = std::make_shared<bool>(false);
+
+            auto finishWithImage = [safeThis, safeView, opId, target, encodeScreenshotJson](QImage const& captured) {
+                if (!safeThis || !safeThis->findOpById(opId))
+                    return;
+                if (auto const* curTab = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(target.tabId) : nullptr;
+                    curTab && isUserEssential(*curTab)) {
+                    safeThis->finishOpById(opId, buildEssentialTabDeniedJson());
+                    return;
+                }
+                if (!safeView || !safeView->hasLivePageView()) {
+                    safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                        QStringLiteral("error"), QStringLiteral("tab_not_loaded"), QStringLiteral("Tab unloaded during screenshot."), target.spaceName));
+                    return;
+                }
+                safeThis->checkLiveTabPolicy(
+                    safeThis->liveTabCheckFor(target, safeView->url(), /*requireFullControl=*/false, opId),
+                    [safeThis, opId, target, encodeScreenshotJson, captured](PolicyDecision const& recheck) {
+                        if (!safeThis || !safeThis->findOpById(opId))
+                            return;
+                        if (!recheck.allowed) {
+                            safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                                recheck.status, recheck.reason, recheck.message, target.spaceName));
+                            return;
+                        }
+                        if (!safeThis->isTabAuthAllowed(target.tabId, target.spaceId, target.spaceName)) {
+                            safeThis->finishOpById(opId, buildAuthNotAllowedJson(target.spaceName));
+                            return;
+                        }
+                        safeThis->finishOpById(opId, encodeScreenshotJson(captured, target, recheck.normalizedUrl));
+                    });
+            };
+
+            auto tryCaptureOrFallback = [safeThis, safeView, opId, fallbackStarted, finishWithImage](bool allowAsyncFallback) {
+                if (!safeThis || !safeThis->findOpById(opId))
+                    return;
+                if (!safeView || !safeView->hasLivePageView()) {
+                    finishWithImage({});
+                    return;
+                }
+                QImage fresh = safeView->captureDisplayedFrameImage();
+                if (!fresh.isNull()) {
+                    finishWithImage(fresh);
+                    return;
+                }
+                if (allowAsyncFallback && !*fallbackStarted) {
+                    *fallbackStarted = true;
+                    if (PendingOp* curOp = safeThis->findOpById(opId); curOp && curOp->timer)
+                        curOp->timer->start(kHiddenScreenshotWaitMs);
+                    safeView->captureScreenshotAsync([finishWithImage](QImage asyncImg) {
+                        finishWithImage(asyncImg);
+                    });
+                }
+            };
+
+            op->conns.append(connect(view, &RavelWebViewItem::agentFrameReady, safeThis, [tryCaptureOrFallback]() {
+                tryCaptureOrFallback(false);
+            }));
+            op->conns.append(connect(view, &RavelWebViewItem::framePainted, safeThis, [tryCaptureOrFallback](int, int) {
+                tryCaptureOrFallback(false);
+            }));
+
+            connect(timer, &QTimer::timeout, safeThis, [tryCaptureOrFallback, fallbackStarted, finishWithImage]() {
+                if (!*fallbackStarted)
+                    tryCaptureOrFallback(true);
+                else
+                    finishWithImage({});
+            });
+
+            safeThis->registerPendingOp(std::move(op));
+            timer->start(kHiddenScreenshotWaitMs);
         });
-
-        safeThis->registerPendingOp(std::move(op));
-        timer->start(kHiddenScreenshotWaitMs);
         });
     });
 }
@@ -3560,8 +3717,15 @@ void AgentBridgeService::handleClick(QJsonObject const& cmdObj, CompletionCallba
             QJsonObject const obj = doc.object();
             QString const blocked = obj.value(QStringLiteral("blocked")).toString();
             if (blocked == QStringLiteral("captcha")) {
-                safeThis->finishOpById(opId, AuthReadPolicy::buildNeedsAttentionJson(
-                    QStringLiteral("captcha"), target.spaceName, target.tabUrl, target.tabUrl, false));
+                bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
+                safeThis->finishOpById(opId, buildBlockedCaptchaJson(
+                    target.spaceName, target.tabUrl, target.tabUrl, captchaInterstitialMessage(), attn));
+                return;
+            }
+            if (blocked == QStringLiteral("captcha_target")) {
+                bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
+                safeThis->finishOpById(opId, buildBlockedCaptchaJson(
+                    target.spaceName, target.tabUrl, target.tabUrl, captchaTargetMessage(), attn));
                 return;
             }
             if (blocked == QStringLiteral("domain_mismatch")) {
@@ -3609,6 +3773,10 @@ void AgentBridgeService::handleClick(QJsonObject const& cmdObj, CompletionCallba
             res.insert(
                 QStringLiteral("untrusted"),
                 AuthReadPolicy::buildUntrustedMeta(pubUrl, { QStringLiteral("title") }));
+            if (obj.value(QStringLiteral("captcha_state")).toString() == QStringLiteral("widget")) {
+                bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
+                AuthReadPolicy::attachVisibleCaptchaNotice(res, attn);
+            }
             safeThis->finishOpById(opId, res);
                 });
         });
@@ -3697,8 +3865,15 @@ void AgentBridgeService::handleFill(QJsonObject const& cmdObj, CompletionCallbac
             QJsonObject const obj = doc.object();
             QString const blocked = obj.value(QStringLiteral("blocked")).toString();
             if (blocked == QStringLiteral("captcha")) {
-                safeThis->finishOpById(opId, AuthReadPolicy::buildNeedsAttentionJson(
-                    QStringLiteral("captcha"), target.spaceName, target.tabUrl, target.tabUrl, false));
+                bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
+                safeThis->finishOpById(opId, buildBlockedCaptchaJson(
+                    target.spaceName, target.tabUrl, target.tabUrl, captchaInterstitialMessage(), attn));
+                return;
+            }
+            if (blocked == QStringLiteral("captcha_target")) {
+                bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
+                safeThis->finishOpById(opId, buildBlockedCaptchaJson(
+                    target.spaceName, target.tabUrl, target.tabUrl, captchaTargetMessage(), attn));
                 return;
             }
             if (blocked == QStringLiteral("domain_mismatch")) {
@@ -3740,6 +3915,10 @@ void AgentBridgeService::handleFill(QJsonObject const& cmdObj, CompletionCallbac
             res.insert(
                 QStringLiteral("untrusted"),
                 AuthReadPolicy::buildUntrustedMeta(pubUrl, { QStringLiteral("title") }));
+            if (obj.value(QStringLiteral("captcha_state")).toString() == QStringLiteral("widget")) {
+                bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
+                AuthReadPolicy::attachVisibleCaptchaNotice(res, attn);
+            }
             safeThis->finishOpById(opId, res);
         });
     });
@@ -3816,8 +3995,15 @@ void AgentBridgeService::handleType(QJsonObject const& cmdObj, CompletionCallbac
             QJsonObject const obj = doc.object();
             QString const blocked = obj.value(QStringLiteral("blocked")).toString();
             if (blocked == QStringLiteral("captcha")) {
-                safeThis->finishOpById(opId, AuthReadPolicy::buildNeedsAttentionJson(
-                    QStringLiteral("captcha"), target.spaceName, target.tabUrl, target.tabUrl, false));
+                bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
+                safeThis->finishOpById(opId, buildBlockedCaptchaJson(
+                    target.spaceName, target.tabUrl, target.tabUrl, captchaInterstitialMessage(), attn));
+                return;
+            }
+            if (blocked == QStringLiteral("captcha_target")) {
+                bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
+                safeThis->finishOpById(opId, buildBlockedCaptchaJson(
+                    target.spaceName, target.tabUrl, target.tabUrl, captchaTargetMessage(), attn));
                 return;
             }
             if (blocked == QStringLiteral("domain_mismatch")) {
@@ -3859,6 +4045,10 @@ void AgentBridgeService::handleType(QJsonObject const& cmdObj, CompletionCallbac
             res.insert(
                 QStringLiteral("untrusted"),
                 AuthReadPolicy::buildUntrustedMeta(pubUrl, { QStringLiteral("title") }));
+            if (obj.value(QStringLiteral("captcha_state")).toString() == QStringLiteral("widget")) {
+                bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
+                AuthReadPolicy::attachVisibleCaptchaNotice(res, attn);
+            }
             safeThis->finishOpById(opId, res);
         });
     });
@@ -3902,7 +4092,7 @@ void AgentBridgeService::handleKey(QJsonObject const& cmdObj, CompletionCallback
 
         QPointer<RavelWebViewItem> safeView(view);
         view->evaluateJavaScript(
-            buildGuardProbeScript(target.expectedHost, QString(), QString()),
+            buildGuardProbeScript(target.expectedHost, QString(), QString(), /*checkActiveCaptcha=*/true),
             [safeThis, safeView, opId, target, keyName, navGenBefore](QString const& rawJson) {
                 if (!safeThis || !safeThis->findOpById(opId))
                     return;
@@ -3921,8 +4111,15 @@ void AgentBridgeService::handleKey(QJsonObject const& cmdObj, CompletionCallback
                 QJsonObject const obj = QJsonDocument::fromJson(rawJson.toUtf8()).object();
                 QString const blocked = obj.value(QStringLiteral("blocked")).toString();
                 if (blocked == QStringLiteral("captcha")) {
-                    safeThis->finishOpById(opId, AuthReadPolicy::buildNeedsAttentionJson(
-                        QStringLiteral("captcha"), target.spaceName, target.tabUrl, target.tabUrl, false));
+                    bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
+                    safeThis->finishOpById(opId, buildBlockedCaptchaJson(
+                        target.spaceName, target.tabUrl, target.tabUrl, captchaInterstitialMessage(), attn));
+                    return;
+                }
+                if (blocked == QStringLiteral("captcha_target")) {
+                    bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
+                    safeThis->finishOpById(opId, buildBlockedCaptchaJson(
+                        target.spaceName, target.tabUrl, target.tabUrl, captchaTargetMessage(), attn));
                     return;
                 }
                 if (blocked == QStringLiteral("domain_mismatch")) {
@@ -3956,6 +4153,10 @@ void AgentBridgeService::handleKey(QJsonObject const& cmdObj, CompletionCallback
                 res.insert(
                     QStringLiteral("untrusted"),
                     AuthReadPolicy::buildUntrustedMeta(pubUrl, { QStringLiteral("title") }));
+                if (obj.value(QStringLiteral("captcha_state")).toString() == QStringLiteral("widget")) {
+                    bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
+                    AuthReadPolicy::attachVisibleCaptchaNotice(res, attn);
+                }
                 safeThis->finishOpById(opId, res);
             });
     });
@@ -4274,8 +4475,9 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
                 QJsonObject const obj = QJsonDocument::fromJson(rawJson.toUtf8()).object();
                 QString const blocked = obj.value(QStringLiteral("blocked")).toString();
                 if (blocked == QStringLiteral("captcha")) {
-                    safeThis->finishOpById(opId, AuthReadPolicy::buildNeedsAttentionJson(
-                        QStringLiteral("captcha"), target.spaceName, target.tabUrl, target.tabUrl, false));
+                    bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
+                    safeThis->finishOpById(opId, buildBlockedCaptchaJson(
+                        target.spaceName, target.tabUrl, target.tabUrl, captchaInterstitialMessage(), attn));
                     return;
                 }
                 if (blocked == QStringLiteral("domain_mismatch")) {
@@ -4303,6 +4505,10 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
                     res.insert(
                         QStringLiteral("untrusted"),
                         AuthReadPolicy::buildUntrustedMeta(pubUrl, { QStringLiteral("title") }));
+                    if (obj.value(QStringLiteral("captcha_state")).toString() == QStringLiteral("widget")) {
+                        bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
+                        AuthReadPolicy::attachVisibleCaptchaNotice(res, attn);
+                    }
                     safeThis->finishOpById(opId, res);
                     return;
                 }

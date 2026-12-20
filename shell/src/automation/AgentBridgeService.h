@@ -142,6 +142,7 @@ private:
         CompletionCallback callback,
         std::function<void(RavelWebViewItem* view, CompletionCallback wrappedCallback)> onReady);
     void markTabAgentDriven(int tabId);
+    bool requestCaptchaAttentionForSpace(QString const& spaceId, int tabId);
     void removeTabFromLiveOrder(int tabId);
     void clearTabAgentTimer(int tabId);
     void clearAllAgentTimers();

@@ -119,6 +119,7 @@ struct AuthReadService::ActiveJob {
     QJsonObject extractedEmbedded;
     bool extractedTruncated { false };
     int extractedHiddenFiltered { 0 };
+    bool extractedVisibleCaptcha { false };
 
     QElapsedTimer elapsedTimer;
     OwnPtr<WebView::HeadlessWebView> view;
@@ -482,6 +483,7 @@ QString AuthReadService::buildAuthReadExtractScript(bool includeEmbedded)
 {
     QString const mdScript = qstring_from_utf8_view(kMarkdownExtractScript);
     QString const visHelper = AuthReadPolicy::sharedTextVisibilityJs();
+    QString const capHelper = AuthReadPolicy::sharedCaptchaDetectJs();
     QString const embeddedExpr = includeEmbedded
         ? EmbeddedMetadata::buildExtractExpression(/*includeCaptionTracks=*/true)
         : QStringLiteral("{}");
@@ -489,6 +491,7 @@ QString AuthReadService::buildAuthReadExtractScript(bool includeEmbedded)
 (() => {
     const INCLUDE_EMBEDDED = %1;
     %4
+    %5
     function isVisibleEl(el) {
         return ravelTextVisibility(el) === 'visible';
     }
@@ -520,27 +523,11 @@ QString AuthReadService::buildAuthReadExtractScript(bool includeEmbedded)
         }
     } catch (_) {}
 
-    let hasCaptchaMarkers = false;
+    let captchaState = 'none';
     try {
-        const captchaSelectors = [
-            '.cf-turnstile',
-            '#cf-challenge-running',
-            '#challenge-running',
-            '#challenge-form',
-            '.g-recaptcha',
-            '.h-captcha',
-            'iframe[src*="challenges.cloudflare.com"]',
-            'iframe[src*="recaptcha"]',
-            'iframe[src*="hcaptcha"]',
-            '[data-sitekey]'
-        ];
-        for (const sel of captchaSelectors) {
-            if (document.querySelector(sel)) {
-                hasCaptchaMarkers = true;
-                break;
-            }
-        }
+        captchaState = ravelDetectCaptchaState().state;
     } catch (_) {}
+    const hasCaptchaMarkers = (captchaState === 'interstitial');
 
     let hasPasswordWall = false;
     try {
@@ -575,13 +562,14 @@ QString AuthReadService::buildAuthReadExtractScript(bool includeEmbedded)
         text: plainText,
         hidden_text_filtered: hiddenFiltered,
         http_status: navStatus,
+        captcha_state: captchaState,
         has_captcha_markers: hasCaptchaMarkers,
         has_password_wall: hasPasswordWall,
         embedded,
     });
 })()
 )RAVEL_JS")
-                         .arg(includeEmbedded ? QStringLiteral("true") : QStringLiteral("false"), mdScript, embeddedExpr, visHelper);
+                         .arg(includeEmbedded ? QStringLiteral("true") : QStringLiteral("false"), mdScript, embeddedExpr, visHelper, capHelper);
     return script;
 }
 
@@ -589,6 +577,7 @@ QString AuthReadService::buildReadinessProbeScript()
 {
     return QStringLiteral(R"RAVEL_JS(
 (() => {
+    %1
     const href = String(location.href || '');
     const readyState = String(document.readyState || '');
     const title = String(document.title || '').replace(/[\r\n\t]+/g, ' ').replace(/[\u0000-\u001F\u007F-\u009F]/g, '').trim();
@@ -598,27 +587,11 @@ QString AuthReadService::buildReadinessProbeScript()
         : '';
     const trimmed = rawText.replace(/\s+/g, ' ').trim();
 
-    let hasCaptcha = false;
+    let captchaState = 'none';
     try {
-        const captchaSelectors = [
-            '.cf-turnstile',
-            '#cf-challenge-running',
-            '#challenge-running',
-            '#challenge-form',
-            '.g-recaptcha',
-            '.h-captcha',
-            'iframe[src*="challenges.cloudflare.com"]',
-            'iframe[src*="recaptcha"]',
-            'iframe[src*="hcaptcha"]',
-            '[data-sitekey]'
-        ];
-        for (const sel of captchaSelectors) {
-            if (document.querySelector(sel)) {
-                hasCaptcha = true;
-                break;
-            }
-        }
+        captchaState = ravelDetectCaptchaState().state;
     } catch (_) {}
+    const hasCaptcha = (captchaState === 'interstitial');
 
     let hasPasswordWall = false;
     try {
@@ -653,11 +626,12 @@ QString AuthReadService::buildReadinessProbeScript()
         textSample: trimmed.slice(0, 160),
         title,
         href,
+        captchaState,
         hasCaptcha,
         hasPasswordWall,
     });
 })()
-)RAVEL_JS");
+)RAVEL_JS").arg(AuthReadPolicy::sharedCaptchaDetectJs());
 }
 
 bool AuthReadService::looksLikeLoadingShell(QString const& text)
@@ -1218,16 +1192,28 @@ void AuthReadService::handleReadinessProbeResult(ActiveJob* job, QJsonObject con
 
     QString const title = AuthReadPolicy::stripControlChars(probeObj.value(QStringLiteral("title")).toString(), false);
     QString const textSample = AuthReadPolicy::stripControlChars(probeObj.value(QStringLiteral("textSample")).toString(), true);
-    bool const hasCaptcha = probeObj.value(QStringLiteral("hasCaptcha")).toBool(false);
+    QString const captchaState = probeObj.value(QStringLiteral("captchaState")).toString();
+    bool const hasCaptcha = (captchaState == QStringLiteral("interstitial"))
+        || probeObj.value(QStringLiteral("hasCaptcha")).toBool(false);
     bool const hasPasswordWall = probeObj.value(QStringLiteral("hasPasswordWall")).toBool(false);
 
-    PageAttentionKind const attention = AuthReadPolicy::classifyPageAttention(
-        job->finalUrl,
-        job->httpStatusCode,
-        title,
-        textSample,
-        hasPasswordWall,
-        hasCaptcha);
+    PageAttentionKind attention = PageAttentionKind::None;
+    if (captchaState == QStringLiteral("interstitial")) {
+        attention = PageAttentionKind::Captcha;
+    } else if (captchaState == QStringLiteral("widget")) {
+        if (job->httpStatusCode == 401 || job->httpStatusCode == 403
+            || AuthReadPolicy::isLoginOrSsoUrl(job->finalUrl) || hasPasswordWall) {
+            attention = PageAttentionKind::LoginRequired;
+        }
+    } else {
+        attention = AuthReadPolicy::classifyPageAttention(
+            job->finalUrl,
+            job->httpStatusCode,
+            title,
+            textSample,
+            hasPasswordWall,
+            hasCaptcha);
+    }
     if (attention != PageAttentionKind::None) {
         QString const reason = (attention == PageAttentionKind::Captcha)
             ? QStringLiteral("captcha")
@@ -1375,16 +1361,30 @@ void AuthReadService::handleInitialExtractionResult(ActiveJob* job, QString cons
     int const hiddenFiltered = std::max(0, obj.value(QStringLiteral("hidden_text_filtered")).toInt(0));
     int const jsHttpStatus = obj.value(QStringLiteral("http_status")).toInt(0);
     int const effectiveStatus = job->httpStatusCode > 0 ? job->httpStatusCode : jsHttpStatus;
-    bool const hasCaptcha = obj.value(QStringLiteral("has_captcha_markers")).toBool(false);
+    QString const captchaState = obj.value(QStringLiteral("captcha_state")).toString();
+    bool const hasCaptcha = (captchaState == QStringLiteral("interstitial"))
+        || obj.value(QStringLiteral("has_captcha_markers")).toBool(false);
     bool const hasPasswordWall = obj.value(QStringLiteral("has_password_wall")).toBool(false);
 
-    PageAttentionKind const attention = AuthReadPolicy::classifyPageAttention(
-        job->finalUrl,
-        effectiveStatus,
-        title,
-        text,
-        hasPasswordWall,
-        hasCaptcha);
+    PageAttentionKind attention = PageAttentionKind::None;
+    if (captchaState == QStringLiteral("interstitial")) {
+        attention = PageAttentionKind::Captcha;
+    } else if (captchaState == QStringLiteral("widget")) {
+        if (effectiveStatus == 401 || effectiveStatus == 403
+            || AuthReadPolicy::isLoginOrSsoUrl(job->finalUrl) || hasPasswordWall) {
+            attention = PageAttentionKind::LoginRequired;
+        } else {
+            job->extractedVisibleCaptcha = true;
+        }
+    } else {
+        attention = AuthReadPolicy::classifyPageAttention(
+            job->finalUrl,
+            effectiveStatus,
+            title,
+            text,
+            hasPasswordWall,
+            hasCaptcha);
+    }
     if (attention != PageAttentionKind::None) {
         QString const reason = (attention == PageAttentionKind::Captcha)
             ? QStringLiteral("captcha")
@@ -1720,6 +1720,7 @@ void AuthReadService::finishJob(ActiveJob* job, QJsonObject const& result)
 
     QString const loginsMode = job->loginsMode;
     bool const attentionRequested = job->attentionRequested;
+    bool const visibleCaptcha = job->extractedVisibleCaptcha;
     CompletionCallback cb = std::move(job->callback);
 
     auto it = std::find_if(m_jobs.begin(), m_jobs.end(), [job](std::unique_ptr<ActiveJob> const& ptr) {
@@ -1752,6 +1753,8 @@ void AuthReadService::finishJob(ActiveJob* job, QJsonObject const& result)
             finalResult.insert(QStringLiteral("logins"), loginsMode);
         if (attentionRequested && !finalResult.contains(QStringLiteral("attention_requested")))
             finalResult.insert(QStringLiteral("attention_requested"), true);
+        if (visibleCaptcha && finalResult.value(QStringLiteral("ok")).toBool(false))
+            AuthReadPolicy::attachVisibleCaptchaNotice(finalResult, attentionRequested);
         cb(finalResult);
     }
 }

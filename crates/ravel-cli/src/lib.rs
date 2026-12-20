@@ -2195,11 +2195,23 @@ fn format_payload_with_read_format(
                         .unwrap_or(""),
                 };
                 let body = sanitize_terminal_multiline(raw_body);
-                if body.is_empty() {
-                    Ok(banner)
+                let mut out = if body.is_empty() {
+                    banner
                 } else {
-                    Ok(format!("{banner}\n{body}"))
+                    format!("{banner}\n{body}")
+                };
+                if resp.status == "needs_attention" {
+                    let reason = sanitize_terminal_single_line(
+                        resp.reason.as_deref().unwrap_or("attention"),
+                    );
+                    let msg = sanitize_terminal_single_line(
+                        resp.message
+                            .as_deref()
+                            .unwrap_or("This page needs the user's attention."),
+                    );
+                    out = format!("Notice: needs_attention ({reason}) — {msg}\n{out}");
                 }
+                Ok(out)
             } else {
                 let reason =
                     sanitize_terminal_single_line(resp.reason.as_deref().unwrap_or("error"));
@@ -2740,98 +2752,104 @@ fn format_agent_response(resp: &AgentResponse) -> Result<String, CliError> {
         return Ok(format!("{}: {reason} ({msg})", resp.status));
     }
 
-    if let Some(ref tabs) = resp.tabs {
+    let body = if let Some(ref tabs) = resp.tabs {
         if tabs.is_empty() {
-            return Ok("(no open tabs)".to_owned());
+            "(no open tabs)".to_owned()
+        } else {
+            let lines: Vec<String> = tabs
+                .iter()
+                .map(|t| {
+                    let tid = t["tab_id"].as_i64().unwrap_or(-1);
+                    let space =
+                        sanitize_terminal_single_line(t["space_name"].as_str().unwrap_or(""));
+                    let title = sanitize_terminal_single_line(t["title"].as_str().unwrap_or(""));
+                    let url = sanitize_terminal_single_line(t["url"].as_str().unwrap_or(""));
+                    let active = if t["is_active"].as_bool().unwrap_or(false) {
+                        "*"
+                    } else {
+                        " "
+                    };
+                    format!("{active} {tid}  ({space})  {title} — {url}")
+                })
+                .collect();
+            lines.join("\n")
         }
-        let lines: Vec<String> = tabs
-            .iter()
-            .map(|t| {
-                let tid = t["tab_id"].as_i64().unwrap_or(-1);
-                let space = sanitize_terminal_single_line(t["space_name"].as_str().unwrap_or(""));
-                let title = sanitize_terminal_single_line(t["title"].as_str().unwrap_or(""));
-                let url = sanitize_terminal_single_line(t["url"].as_str().unwrap_or(""));
-                let active = if t["is_active"].as_bool().unwrap_or(false) {
-                    "*"
-                } else {
-                    " "
-                };
-                format!("{active} {tid}  ({space})  {title} — {url}")
-            })
-            .collect();
-        return Ok(lines.join("\n"));
-    }
-
-    if let Some(ref elements) = resp.elements {
+    } else if let Some(ref elements) = resp.elements {
         let banner = format_untrusted_banner(resp.untrusted.as_ref(), resp.url.as_deref());
         if elements.is_empty() {
-            return Ok(format!("{banner}\n(no snapshot elements)"));
+            format!("{banner}\n(no snapshot elements)")
+        } else {
+            let lines: Vec<String> = elements
+                .iter()
+                .map(|el| {
+                    let r = sanitize_terminal_single_line(el["ref"].as_str().unwrap_or(""));
+                    let role = sanitize_terminal_single_line(el["role"].as_str().unwrap_or(""));
+                    let name = sanitize_terminal_single_line(el["name"].as_str().unwrap_or(""));
+                    let mut line = format!("{r} [{role}] \"{name}\"");
+                    if let Some(href) = el["href"].as_str() {
+                        line.push_str(&format!(" ({})", sanitize_terminal_single_line(href)));
+                    }
+                    if el["redacted"].as_bool().unwrap_or(false) {
+                        line.push_str(" [redacted]");
+                    } else if let Some(val) = el["value"].as_str() {
+                        line.push_str(&format!(
+                            " value=\"{}\"",
+                            sanitize_terminal_single_line(val)
+                        ));
+                    }
+                    line
+                })
+                .collect();
+            format!("{banner}\n{}", lines.join("\n"))
         }
-        let lines: Vec<String> = elements
-            .iter()
-            .map(|el| {
-                let r = sanitize_terminal_single_line(el["ref"].as_str().unwrap_or(""));
-                let role = sanitize_terminal_single_line(el["role"].as_str().unwrap_or(""));
-                let name = sanitize_terminal_single_line(el["name"].as_str().unwrap_or(""));
-                let mut line = format!("{r} [{role}] \"{name}\"");
-                if let Some(href) = el["href"].as_str() {
-                    line.push_str(&format!(" ({})", sanitize_terminal_single_line(href)));
-                }
-                if el["redacted"].as_bool().unwrap_or(false) {
-                    line.push_str(" [redacted]");
-                } else if let Some(val) = el["value"].as_str() {
-                    line.push_str(&format!(
-                        " value=\"{}\"",
-                        sanitize_terminal_single_line(val)
-                    ));
-                }
-                line
-            })
-            .collect();
-        return Ok(format!("{banner}\n{}", lines.join("\n")));
-    }
-
-    if let Some(ref entries) = resp.entries {
+    } else if let Some(ref entries) = resp.entries {
         let banner = format_untrusted_banner(resp.untrusted.as_ref(), resp.url.as_deref());
         if entries.is_empty() {
-            return Ok(format!("{banner}\n(no console messages)"));
+            format!("{banner}\n(no console messages)")
+        } else {
+            let lines: Vec<String> = entries
+                .iter()
+                .map(|e| {
+                    let lvl = sanitize_terminal_single_line(e["level"].as_str().unwrap_or("log"));
+                    let txt = sanitize_terminal_single_line(e["text"].as_str().unwrap_or(""));
+                    format!("[{lvl}] {txt}")
+                })
+                .collect();
+            format!("{banner}\n{}", lines.join("\n"))
         }
-        let lines: Vec<String> = entries
-            .iter()
-            .map(|e| {
-                let lvl = sanitize_terminal_single_line(e["level"].as_str().unwrap_or("log"));
-                let txt = sanitize_terminal_single_line(e["text"].as_str().unwrap_or(""));
-                format!("[{lvl}] {txt}")
-            })
-            .collect();
-        return Ok(format!("{banner}\n{}", lines.join("\n")));
-    }
-
-    if let Some(ref b64) = resp.png_base64 {
-        return Ok(format!(
+    } else if let Some(ref b64) = resp.png_base64 {
+        format!(
             "screenshot captured ({}x{}, {} base64 chars; pass --out <file.png> to save)",
             resp.width.unwrap_or(0),
             resp.height.unwrap_or(0),
             b64.len()
+        )
+    } else if let Some(ref state) = resp.lifecycle_state {
+        format!("tab {} -> {state}", resp.tab_id.unwrap_or(-1))
+    } else if let Some(ref space) = resp.space {
+        let safe_space = sanitize_terminal_single_line(space);
+        if let Some(ref url) = resp.url {
+            format!("ok ({safe_space}) {}", sanitize_terminal_single_line(url))
+        } else {
+            format!("ok ({safe_space})")
+        }
+    } else {
+        "ok".to_owned()
+    };
+
+    if resp.status == "needs_attention" {
+        let reason = sanitize_terminal_single_line(resp.reason.as_deref().unwrap_or("attention"));
+        let msg = sanitize_terminal_single_line(
+            resp.message
+                .as_deref()
+                .unwrap_or("This page needs the user's attention."),
+        );
+        return Ok(format!(
+            "Notice: needs_attention ({reason}) — {msg}\n{body}"
         ));
     }
 
-    if let Some(ref state) = resp.lifecycle_state {
-        return Ok(format!("tab {} -> {state}", resp.tab_id.unwrap_or(-1)));
-    }
-
-    if let Some(ref space) = resp.space {
-        let safe_space = sanitize_terminal_single_line(space);
-        if let Some(ref url) = resp.url {
-            return Ok(format!(
-                "ok ({safe_space}) {}",
-                sanitize_terminal_single_line(url)
-            ));
-        }
-        return Ok(format!("ok ({safe_space})"));
-    }
-
-    Ok("ok".to_owned())
+    Ok(body)
 }
 
 /// Decodes standard RFC 4648 base64 (ignoring ASCII whitespace) without extra crate dependencies.
@@ -4378,5 +4396,61 @@ mod tests {
         assert_eq!(unavailable_json["ok"], false);
         assert_eq!(unavailable_json["status"], "error");
         assert_eq!(unavailable_json["reason"], "shell_not_running");
+    }
+
+    #[test]
+    fn rav11_formats_visible_captcha_notice_for_agent_and_auth_read() {
+        let agent_resp = AgentResponse {
+            ok: true,
+            status: "needs_attention".to_owned(),
+            reason: Some("captcha".to_owned()),
+            message: Some("Complete the CAPTCHA before submitting.".to_owned()),
+            space: Some("Personal".to_owned()),
+            url: Some("https://example.com/form".to_owned()),
+            filled: Some(true),
+            ..AgentResponse::default()
+        };
+        let agent_text =
+            format_payload(&ResponsePayload::Agent(Box::new(agent_resp.clone()))).expect("agent");
+        assert!(
+            agent_text.starts_with(
+                "Notice: needs_attention (captcha) — Complete the CAPTCHA before submitting.\n"
+            ),
+            "unexpected agent notice output: {agent_text}"
+        );
+        assert!(agent_text.contains("ok (Personal) https://example.com/form"));
+
+        let agent_json: serde_json::Value = serde_json::to_value(&agent_resp).expect("json");
+        assert_eq!(agent_json["ok"], true);
+        assert_eq!(agent_json["status"], "needs_attention");
+        assert_eq!(agent_json["reason"], "captcha");
+        assert_eq!(agent_json["filled"], true);
+
+        let read_resp = AuthReadResponse {
+            ok: true,
+            status: "needs_attention".to_owned(),
+            reason: Some("captcha".to_owned()),
+            message: Some("Complete the CAPTCHA before submitting.".to_owned()),
+            space: Some("Personal".to_owned()),
+            url: Some("https://example.com/form".to_owned()),
+            final_url: Some("https://example.com/form".to_owned()),
+            markdown: Some("# Form".to_owned()),
+            text: Some("Form".to_owned()),
+            ..AuthReadResponse::default()
+        };
+        let read_text =
+            format_payload(&ResponsePayload::AuthRead(Box::new(read_resp.clone()))).expect("read");
+        assert!(
+            read_text.starts_with(
+                "Notice: needs_attention (captcha) — Complete the CAPTCHA before submitting.\n"
+            ),
+            "unexpected auth read notice output: {read_text}"
+        );
+        assert!(read_text.contains("# Form"));
+
+        let read_json: serde_json::Value = serde_json::to_value(&read_resp).expect("json");
+        assert_eq!(read_json["ok"], true);
+        assert_eq!(read_json["status"], "needs_attention");
+        assert_eq!(read_json["reason"], "captcha");
     }
 }

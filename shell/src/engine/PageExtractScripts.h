@@ -338,6 +338,458 @@ namespace Ravel {
 
 #if RAVEL_HAS_AK_STRINGVIEW
 inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBILITY_HELPER_JS ""sv;
+#endif
+
+// Shared, side-effect-free, hostile-JS-safe CAPTCHA visibility & target classifier (RAV-11).
+// Never mutates __hiddenFiltered and never calls window.String() or String.prototype.toLowerCase().
+#define RAVEL_CAPTCHA_DETECT_HELPER_JS R"RAVEL_CAP_JS(
+    const __RAVEL_CAP_IFRAME_SRC_RE = /recaptcha|hcaptcha|challenges\.cloudflare\.com|turnstile|arkoselabs|funcaptcha/i;
+    const __RAVEL_CAP_IFRAME_TITLE_RE = /recaptcha|hcaptcha|turnstile|cloudflare.*challenge/i;
+    const __RAVEL_CAP_INVISIBLE_SRC_RE = /[?&#]size=invisible(?:[&#]|$)/i;
+    const __RAVEL_CAP_CLASS_RE = /(?:^|\s)(?:g-recaptcha|h-captcha|cf-turnstile)(?:\s|$)/i;
+    const __RAVEL_CAP_ID_RE = /recaptcha|hcaptcha|turnstile/i;
+    const __RAVEL_CAP_BADGE_CLASS_RE = /(?:^|\s)grecaptcha-badge(?:\s|$)/i;
+    const __RAVEL_CAP_RESP_FIELD_RE = /g-recaptcha-response|h-captcha-response|cf-turnstile-response/i;
+    const __RAVEL_CAP_INTERSTITIAL_RE = /just a moment\.\.\.|verify you are human|checking your browser before accessing|attention required!\s*\|\s*cloudflare|are you a robot|complete the security check|please stand by, while we are checking your browser/i;
+    const __RAVEL_CAP_SITEKEY_TEXT_RE = /not a robot|verify you are human|captcha|turnstile|cloudflare/i;
+    const __RAVEL_CAP_ORDINARY_FIELD_SEL = 'input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="image"]):not([type="checkbox"]):not([type="radio"]),textarea,select,[contenteditable="true"]';
+    const __RAVEL_CAP_SKIP_TAGS = /^(?:SCRIPT|STYLE|NOSCRIPT|TEMPLATE|HEAD|META|LINK)$/;
+    const __RAVEL_CAP_INVISIBLE_TAGS = /^(?:BUTTON|INPUT|A|FORM|BODY|HTML|MAIN|SECTION|ARTICLE|SCRIPT|STYLE|NOSCRIPT|LINK|META)$/;
+    const __RAVEL_CAP_WIDGET_CLASS_SEL = '.g-recaptcha,.h-captcha,.cf-turnstile';
+    const __RAVEL_CAP_CANDIDATE_SEL = '.g-recaptcha,.h-captcha,.cf-turnstile,[id*="recaptcha" i],[id*="hcaptcha" i],[id*="turnstile" i],[data-sitekey]';
+
+    function ravelCapStr(v) {
+        return '' + (v || '');
+    }
+
+    function ravelCapAttr(el, name) {
+        if (!el || typeof el.getAttribute !== 'function') return '';
+        return ravelCapStr(el.getAttribute(name));
+    }
+
+    function ravelCapTag(el) {
+        return el ? ravelCapStr(el.tagName) : '';
+    }
+
+    function ravelCapFilterOpacity(st) {
+        if (!st) return 1.0;
+        const filt = ravelCapStr(st.filter || (st.getPropertyValue ? st.getPropertyValue('filter') : ''));
+        if (!filt || /^none$/i.test(filt)) return 1.0;
+        const matches = filt.match(/opacity\(\s*([^)]+)\s*\)/gi);
+        if (!matches) return 1.0;
+        let prod = 1.0;
+        for (let i = 0; i < matches.length; ++i) {
+            const inner = matches[i].slice(8, -1).trim();
+            let v = parseFloat(inner);
+            if (!Number.isNaN(v)) {
+                if (inner.indexOf('%') !== -1) v /= 100;
+                prod *= v;
+            }
+        }
+        return prod;
+    }
+
+    function ravelCapIsClipped(el, st) {
+        if (!el || !st || el === document.body || el === document.documentElement) return false;
+        const clipNorm = ravelCapStr(st.clip).replace(/,/g, ' ').replace(/\s+/g, ' ').trim();
+        if (/^rect\(\s*0(?:px)?\s+0(?:px)?\s+0(?:px)?\s+0(?:px)?\s*\)$/i.test(clipNorm)) return true;
+        const clipPathRaw = ravelCapStr(st.clipPath || (st.getPropertyValue ? st.getPropertyValue('clip-path') : '')).replace(/\s+/g, '');
+        if (/inset\((?:50|100)%|circle\(0/i.test(clipPathRaw)) return true;
+        return false;
+    }
+
+    function ravelCapHasZeroTransform(el, st) {
+        if (!el || !st || el === document.body || el === document.documentElement) return false;
+        const tr = ravelCapStr(st.transform).trim();
+        if (!tr || /^none$/i.test(tr)) return false;
+        if (typeof el.getBoundingClientRect === 'function') {
+            const cr = el.getBoundingClientRect();
+            if (cr && (cr.width <= 0.5 || cr.height <= 0.5)) return true;
+        }
+        const m2 = /^matrix\(\s*([^,]+),\s*([^,]+),\s*([^,]+),\s*([^,]+),/i.exec(tr);
+        if (m2) {
+            const a = parseFloat(m2[1]);
+            const b = parseFloat(m2[2]);
+            const c = parseFloat(m2[3]);
+            const d = parseFloat(m2[4]);
+            if (!Number.isNaN(a) && !Number.isNaN(b) && !Number.isNaN(c) && !Number.isNaN(d)) {
+                if (Math.abs(a * d - b * c) <= 1e-6) return true;
+            }
+        }
+        return false;
+    }
+
+    function ravelCaptchaElVisible(el, minSize) {
+        const minPx = (typeof minSize === 'number') ? minSize : 16;
+        if (!el || el.nodeType !== 1 || el.isConnected === false) return false;
+        const tag = ravelCapTag(el);
+        if (__RAVEL_CAP_SKIP_TAGS.test(tag)) return false;
+        if (typeof el.getBoundingClientRect !== 'function') return false;
+        let rect;
+        try {
+            rect = el.getBoundingClientRect();
+        } catch (_) {
+            return false;
+        }
+        if (!rect || rect.width < minPx || rect.height < minPx) return false;
+
+        let visLeft = rect.left;
+        let visTop = rect.top;
+        let visRight = rect.right;
+        let visBottom = rect.bottom;
+        let isFixed = false;
+        let opacityProduct = 1.0;
+        let cur = el;
+        while (cur && cur.nodeType === 1) {
+            if (cur.hidden || (cur.hasAttribute && cur.hasAttribute('hidden'))) return false;
+            if (cur.inert || (cur.hasAttribute && cur.hasAttribute('inert'))) return false;
+            if (ravelCapAttr(cur, 'aria-hidden') === 'true') return false;
+            if (typeof getComputedStyle === 'function') {
+                try {
+                    const st = getComputedStyle(cur);
+                    if (st) {
+                        const disp = ravelCapStr(st.display);
+                        const vis = ravelCapStr(st.visibility);
+                        if (/^none$/i.test(disp) || /^(?:hidden|collapse)$/i.test(vis)) return false;
+                        const cv = ravelCapStr(st.contentVisibility || (st.getPropertyValue ? st.getPropertyValue('content-visibility') : ''));
+                        if (/^hidden$/i.test(cv)) return false;
+                        const op = parseFloat(st.opacity);
+                        if (!Number.isNaN(op)) {
+                            opacityProduct *= op;
+                            if (opacityProduct <= 0.05) return false;
+                        }
+                        opacityProduct *= ravelCapFilterOpacity(st);
+                        if (opacityProduct <= 0.05) return false;
+                        if (ravelCapIsClipped(cur, st) || ravelCapHasZeroTransform(cur, st)) return false;
+                        if (/^fixed$/i.test(ravelCapStr(st.position))) isFixed = true;
+                        if (cur !== el && cur !== document.body && cur !== document.documentElement) {
+                            const ov = ravelCapStr(st.overflow);
+                            const ovX = ravelCapStr(st.overflowX);
+                            const ovY = ravelCapStr(st.overflowY);
+                            const clipsX = /^(?:hidden|clip)$/i.test(ov) || /^(?:hidden|clip)$/i.test(ovX);
+                            const clipsY = /^(?:hidden|clip)$/i.test(ov) || /^(?:hidden|clip)$/i.test(ovY);
+                            if (clipsX || clipsY) {
+                                const cr = cur.getBoundingClientRect();
+                                if (cr) {
+                                    if (clipsX) {
+                                        if (cr.left > visLeft) visLeft = cr.left;
+                                        if (cr.right < visRight) visRight = cr.right;
+                                    }
+                                    if (clipsY) {
+                                        if (cr.top > visTop) visTop = cr.top;
+                                        if (cr.bottom < visBottom) visBottom = cr.bottom;
+                                    }
+                                    if ((visRight - visLeft) < minPx || (visBottom - visTop) < minPx) return false;
+                                }
+                            }
+                        }
+                    }
+                } catch (_) {}
+            }
+            if (cur === document.body) break;
+            cur = cur.parentElement;
+        }
+
+        const vw = window.innerWidth || 0;
+        const vh = window.innerHeight || 0;
+        if (isFixed && vw > 0 && vh > 0) {
+            const fl = Math.max(visLeft, 0);
+            const ft = Math.max(visTop, 0);
+            const fr = Math.min(visRight, vw);
+            const fb = Math.min(visBottom, vh);
+            if ((fr - fl) < minPx || (fb - ft) < minPx) return false;
+            return true;
+        }
+
+        const sx = window.scrollX || window.pageXOffset || 0;
+        const sy = window.scrollY || window.pageYOffset || 0;
+        const dl = visLeft + sx;
+        const dr = visRight + sx;
+        const dt = visTop + sy;
+        const db = visBottom + sy;
+        if (dr <= 0 || db <= 0) return false;
+        const de = document.documentElement;
+        const bd = document.body;
+        const maxW = Math.max(de ? de.scrollWidth : 0, bd ? bd.scrollWidth : 0, vw);
+        const maxH = Math.max(de ? de.scrollHeight : 0, bd ? bd.scrollHeight : 0, vh);
+        if (maxW > 0 && dl >= maxW) return false;
+        if (maxH > 0 && dt >= maxH) return false;
+        if (vw > 0 && dl >= Math.max(vw * 3, 4000)) return false;
+        return true;
+    }
+
+    function ravelIsInsideAny(el, roots) {
+        if (!el || !roots || !roots.length) return false;
+        for (let i = 0; i < roots.length; ++i) {
+            const root = roots[i];
+            if (root && (root === el || (typeof root.contains === 'function' && root.contains(el))))
+                return true;
+        }
+        return false;
+    }
+
+    function ravelCaptchaVisibleText(root, maxLen, skipRoots) {
+        if (!root) return '';
+        const limit = (typeof maxLen === 'number' && maxLen > 0) ? maxLen : 4096;
+        let out = '';
+        function nodeHiddenSelf(el) {
+            if (!el || el.nodeType !== 1) return false;
+            if (el.hidden || (el.hasAttribute && el.hasAttribute('hidden'))) return true;
+            if (el.inert || (el.hasAttribute && el.hasAttribute('inert'))) return true;
+            if (ravelCapAttr(el, 'aria-hidden') === 'true') return true;
+            if (typeof getComputedStyle === 'function') {
+                try {
+                    const st = getComputedStyle(el);
+                    if (st) {
+                        if (/^none$/i.test(ravelCapStr(st.display)) || /^(?:hidden|collapse)$/i.test(ravelCapStr(st.visibility)))
+                            return true;
+                        const op = parseFloat(st.opacity);
+                        if (!Number.isNaN(op) && op <= 0.05) return true;
+                    }
+                } catch (_) {}
+            }
+            return false;
+        }
+        function walk(node) {
+            if (!node || out.length >= limit) return;
+            if (node.nodeType === 3) {
+                const t = ravelCapStr(node.nodeValue).replace(/\s+/g, ' ').trim();
+                if (t) {
+                    if (out.length > 0) out += ' ';
+                    out += t;
+                }
+                return;
+            }
+            if (node.nodeType !== 1) return;
+            if (skipRoots && skipRoots.length && ravelIsInsideAny(node, skipRoots)) return;
+            const tag = ravelCapTag(node);
+            if (/^(?:SCRIPT|STYLE|NOSCRIPT|TEMPLATE|HEAD|SVG)$/i.test(tag)) return;
+            if (node !== document.body && node !== document.documentElement && nodeHiddenSelf(node)) return;
+            const children = node.childNodes || [];
+            for (let i = 0; i < children.length; ++i) {
+                walk(children[i]);
+                if (out.length >= limit) return;
+            }
+        }
+        walk(root);
+        return out.length > limit ? out.slice(0, limit) : out;
+    }
+
+    function ravelIsInvisibleChallengeEl(el) {
+        if (!el || el.nodeType !== 1) return false;
+        const tag = ravelCapTag(el);
+        if (__RAVEL_CAP_INVISIBLE_TAGS.test(tag)) return true;
+        if (/^IFRAME$/i.test(tag)) {
+            const src = ravelCapAttr(el, 'src');
+            if (__RAVEL_CAP_INVISIBLE_SRC_RE.test(src)) return true;
+        }
+        let cur = el;
+        let depth = 0;
+        while (cur && cur.nodeType === 1 && depth < 6) {
+            const ds = ravelCapAttr(cur, 'data-size');
+            if (/^invisible$/i.test(ds)) return true;
+            const cls = ravelCapAttr(cur, 'class');
+            if (__RAVEL_CAP_BADGE_CLASS_RE.test(cls)) return true;
+            if (cur === document.body) break;
+            cur = cur.parentElement;
+            ++depth;
+        }
+        return false;
+    }
+
+    function ravelIsCaptchaIframe(el) {
+        if (!el || el.nodeType !== 1 || !/^IFRAME$/i.test(ravelCapTag(el))) return false;
+        const src = ravelCapAttr(el, 'src');
+        const title = ravelCapAttr(el, 'title');
+        return __RAVEL_CAP_IFRAME_SRC_RE.test(src) || __RAVEL_CAP_IFRAME_TITLE_RE.test(title);
+    }
+
+    function ravelIsCaptchaResponseField(el) {
+        if (!el || el.nodeType !== 1) return false;
+        const name = ravelCapAttr(el, 'name');
+        const id = ravelCapAttr(el, 'id');
+        return __RAVEL_CAP_RESP_FIELD_RE.test(name) || __RAVEL_CAP_RESP_FIELD_RE.test(id);
+    }
+
+    function ravelContainsOrdinaryFormField(el) {
+        if (!el || typeof el.querySelectorAll !== 'function') return false;
+        let fields;
+        try {
+            fields = el.querySelectorAll(__RAVEL_CAP_ORDINARY_FIELD_SEL);
+        } catch (_) {
+            return false;
+        }
+        for (let i = 0; i < fields.length; ++i) {
+            const f = fields[i];
+            if (ravelIsCaptchaResponseField(f)) continue;
+            if (ravelCaptchaElVisible(f, 8)) return true;
+        }
+        return false;
+    }
+
+    function ravelContainerHasRenderedContent(el) {
+        if (!el || el.nodeType !== 1) return false;
+        if (/^IFRAME$/i.test(ravelCapTag(el)) || el.shadowRoot) return true;
+        if (typeof el.querySelectorAll === 'function') {
+            try {
+                const iframes = el.querySelectorAll('iframe');
+                for (let i = 0; i < iframes.length; ++i) {
+                    const f = iframes[i];
+                    if (!ravelIsInvisibleChallengeEl(f) && ravelCaptchaElVisible(f, 16))
+                        return true;
+                }
+                const controls = el.querySelectorAll('input:not([type="hidden"]),button,label,canvas,svg,img,[role="checkbox"],[role="button"]');
+                for (let i = 0; i < controls.length; ++i) {
+                    const d = controls[i];
+                    if (ravelIsCaptchaResponseField(d)) continue;
+                    if (ravelCaptchaElVisible(d, 10)) return true;
+                }
+            } catch (_) {}
+        }
+        return ravelCaptchaVisibleText(el, 256).length > 0;
+    }
+
+    function ravelFindVisibleCaptchaWidgets() {
+        const raw = [];
+        try {
+            const iframes = document.querySelectorAll('iframe');
+            for (let i = 0; i < iframes.length; ++i) {
+                const f = iframes[i];
+                if (!ravelIsCaptchaIframe(f)) continue;
+                if (ravelIsInvisibleChallengeEl(f)) continue;
+                if (!ravelCaptchaElVisible(f, 16)) continue;
+                raw.push(f);
+                if (typeof f.closest === 'function') {
+                    const wrap = f.closest(__RAVEL_CAP_WIDGET_CLASS_SEL);
+                    if (wrap && !ravelIsInvisibleChallengeEl(wrap) && !ravelContainsOrdinaryFormField(wrap) && ravelCaptchaElVisible(wrap, 16)) {
+                        raw.push(wrap);
+                    }
+                }
+            }
+        } catch (_) {}
+
+        try {
+            const cands = document.querySelectorAll(__RAVEL_CAP_CANDIDATE_SEL);
+            for (let i = 0; i < cands.length; ++i) {
+                const el = cands[i];
+                if (ravelIsInvisibleChallengeEl(el)) continue;
+                if (ravelContainsOrdinaryFormField(el)) continue;
+                const cls = ravelCapAttr(el, 'class');
+                const id = ravelCapAttr(el, 'id');
+                const hasCapClassOrId = __RAVEL_CAP_CLASS_RE.test(cls) || __RAVEL_CAP_ID_RE.test(id);
+                if (!hasCapClassOrId) {
+                    let okSitekey = !!el.shadowRoot;
+                    if (!okSitekey && typeof el.querySelectorAll === 'function') {
+                        const subIframes = el.querySelectorAll('iframe');
+                        for (let j = 0; j < subIframes.length; ++j) {
+                            if (ravelIsCaptchaIframe(subIframes[j]) && !ravelIsInvisibleChallengeEl(subIframes[j]) && ravelCaptchaElVisible(subIframes[j], 16)) {
+                                okSitekey = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!okSitekey && __RAVEL_CAP_SITEKEY_TEXT_RE.test(ravelCaptchaVisibleText(el, 256))) {
+                        okSitekey = true;
+                    }
+                    if (!okSitekey) continue;
+                }
+                if (!ravelCaptchaElVisible(el, 16)) continue;
+                if (!ravelContainerHasRenderedContent(el)) continue;
+                raw.push(el);
+            }
+        } catch (_) {}
+
+        const roots = [];
+        for (let i = 0; i < raw.length; ++i) {
+            const cand = raw[i];
+            let covered = false;
+            for (let j = 0; j < raw.length; ++j) {
+                if (i === j) continue;
+                const other = raw[j];
+                if (other !== cand && typeof other.contains === 'function' && other.contains(cand)) {
+                    covered = true;
+                    break;
+                }
+            }
+            if (!covered && roots.indexOf(cand) === -1) roots.push(cand);
+        }
+        return roots;
+    }
+
+    function ravelHasOrdinaryForm(widgets) {
+        let challengeForm = null;
+        try { challengeForm = document.getElementById('challenge-form'); } catch (_) {}
+        let fields;
+        try {
+            fields = document.querySelectorAll(__RAVEL_CAP_ORDINARY_FIELD_SEL);
+        } catch (_) {
+            return false;
+        }
+        for (let i = 0; i < fields.length; ++i) {
+            const f = fields[i];
+            if (ravelIsCaptchaResponseField(f)) continue;
+            if (ravelIsInsideAny(f, widgets)) continue;
+            if (challengeForm && (f === challengeForm || (typeof challengeForm.contains === 'function' && challengeForm.contains(f)))) continue;
+            if (ravelCaptchaElVisible(f, 8)) return true;
+        }
+        return false;
+    }
+
+    function ravelDetectCaptchaState() {
+        try {
+            const widgets = ravelFindVisibleCaptchaWidgets();
+            const hasForm = ravelHasOrdinaryForm(widgets);
+
+            const interstitialIds = ['cf-challenge-running', 'challenge-running', 'challenge-form'];
+            for (let i = 0; i < interstitialIds.length; ++i) {
+                const el = document.getElementById(interstitialIds[i]);
+                if (el && (ravelCaptchaElVisible(el, 1) || ravelCaptchaVisibleText(el, 256).length > 0)) {
+                    if (!hasForm) return { state: 'interstitial', widgets };
+                }
+            }
+
+            const titleText = ravelCapStr(document.title);
+            const bodyText = ravelCaptchaVisibleText(document.body, 4096);
+            if (!hasForm && ((__RAVEL_CAP_INTERSTITIAL_RE.test(titleText) && bodyText.length < 1500)
+                || (__RAVEL_CAP_INTERSTITIAL_RE.test(bodyText) && bodyText.length < 1200))) {
+                return { state: 'interstitial', widgets };
+            }
+
+            if (widgets.length > 0) {
+                if (!hasForm && ravelCaptchaVisibleText(document.body, 4096, widgets).length < 500) {
+                    return { state: 'interstitial', widgets };
+                }
+                return { state: 'widget', widgets };
+            }
+            return { state: 'none', widgets: [] };
+        } catch (_) {
+            return { state: 'none', widgets: [] };
+        }
+    }
+
+    function ravelIsCaptchaTarget(el, widgets) {
+        if (!el || el.nodeType !== 1) return false;
+        if (ravelIsInsideAny(el, widgets)) return true;
+        if (ravelIsCaptchaIframe(el) && !ravelIsInvisibleChallengeEl(el)) return true;
+        if (ravelIsCaptchaResponseField(el)) return true;
+        const tag = ravelCapTag(el);
+        if (/^LABEL$/i.test(tag)) {
+            const forId = ravelCapAttr(el, 'for').trim();
+            if (forId) {
+                try {
+                    const targetEl = document.getElementById(forId);
+                    if (targetEl && ravelIsInsideAny(targetEl, widgets)) return true;
+                } catch (_) {}
+            }
+        }
+        const cls = ravelCapAttr(el, 'class');
+        if (__RAVEL_CAP_CLASS_RE.test(cls) && !ravelIsInvisibleChallengeEl(el)) return true;
+        return false;
+    }
+)RAVEL_CAP_JS"
+
+#if RAVEL_HAS_AK_STRINGVIEW
+inline constexpr AK::StringView kRavelCaptchaDetectHelperJs = RAVEL_CAPTCHA_DETECT_HELPER_JS ""sv;
 
 // Shared read-only DOM-to-Markdown readability extractor used by both HeadlessRunner (RAV-10)
 // and live-shell AuthReadService (RAV-37) so Markdown output is identical across both paths.

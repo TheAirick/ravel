@@ -1816,6 +1816,74 @@ void testRav49ResearchAndOpenVisiblePolicy()
     AuthReadPolicy::setHostResolverForTesting({});
 }
 
+void testRav11VisibleCaptchaNoticeAndDomainHint()
+{
+    QJsonObject res;
+    res.insert(QStringLiteral("ok"), true);
+    res.insert(QStringLiteral("status"), QStringLiteral("ok"));
+    AuthReadPolicy::attachVisibleCaptchaNotice(res, true);
+    expect(res.value(QStringLiteral("ok")).toBool(false)
+            && res.value(QStringLiteral("status")).toString() == QStringLiteral("needs_attention")
+            && res.value(QStringLiteral("reason")).toString() == QStringLiteral("captcha")
+            && !res.value(QStringLiteral("message")).toString().isEmpty()
+            && res.value(QStringLiteral("attention_requested")).toBool(false),
+        QStringLiteral("attachVisibleCaptchaNotice keeps ok=true and sets notice + attention_requested"));
+
+    QJsonObject resNoAttn;
+    resNoAttn.insert(QStringLiteral("ok"), true);
+    resNoAttn.insert(QStringLiteral("status"), QStringLiteral("ok"));
+    AuthReadPolicy::attachVisibleCaptchaNotice(resNoAttn, false);
+    expect(!resNoAttn.contains(QStringLiteral("attention_requested")),
+        QStringLiteral("attachVisibleCaptchaNotice omits attention_requested when false"));
+
+    QJsonObject const defCap = AuthReadPolicy::buildNeedsAttentionJson(
+        QStringLiteral("captcha"), QStringLiteral("Personal"), QStringLiteral("https://example.com"), QStringLiteral("https://example.com"), false);
+    expect(!defCap.value(QStringLiteral("ok")).toBool(true)
+            && defCap.value(QStringLiteral("message")).toString().contains(QStringLiteral("CAPTCHA")),
+        QStringLiteral("buildNeedsAttentionJson supplies plain-English default message for captcha"));
+
+    QJsonObject const defLogin = AuthReadPolicy::buildNeedsAttentionJson(
+        QStringLiteral("login_required"), QStringLiteral("Personal"), QStringLiteral("https://example.com"), QStringLiteral("https://example.com"), false);
+    expect(defLogin.value(QStringLiteral("message")).toString().contains(QStringLiteral("sign in")),
+        QStringLiteral("buildNeedsAttentionJson supplies plain-English default message for login_required"));
+
+    QJsonObject const customMsg = AuthReadPolicy::buildNeedsAttentionJson(
+        QStringLiteral("captcha"), QStringLiteral("Personal"), QStringLiteral("https://example.com"), QStringLiteral("https://example.com"), false,
+        QStringLiteral("Refused to interact with the CAPTCHA challenge."));
+    expect(customMsg.value(QStringLiteral("message")).toString() == QStringLiteral("Refused to interact with the CAPTCHA challenge."),
+        QStringLiteral("buildNeedsAttentionJson honors custom message"));
+
+    RavelConfig cfg(false);
+    cfg.setAutomationEnabled(true);
+    cfg.setSpaceAutomationTrust(QStringLiteral("personal"), QStringLiteral("full-control"));
+    cfg.setSpaceLoginsMode(QStringLiteral("personal"), QStringLiteral("shared"));
+    cfg.setSpaceAutomationAllowAuth(QStringLiteral("personal"), true);
+    cfg.setSpaceWebMode(QStringLiteral("personal"), QStringLiteral("public"));
+    cfg.addSpaceAutomationDomain(QStringLiteral("personal"), QStringLiteral("example.com"));
+
+    PolicyDecision const sharedDenied = AuthReadPolicy::evaluateLiveTabPolicy(
+        &cfg, true, QStringLiteral("personal"), QStringLiteral("Personal"),
+        QStringLiteral("https://secret-host.example.org/?tok=NOLEAK"), false);
+    expect(!sharedDenied.allowed
+            && sharedDenied.reason == QStringLiteral("domain_not_allowed")
+            && sharedDenied.message.contains(QStringLiteral("Settings > Automation"))
+            && sharedDenied.message.contains(QStringLiteral("ravel_read"))
+            && !sharedDenied.message.contains(QStringLiteral("secret-host.example.org"))
+            && !sharedDenied.message.contains(QStringLiteral("NOLEAK")),
+        QStringLiteral("shared-logins domain_not_allowed hints Settings > Automation and ravel_read without leaking URL"));
+
+    cfg.setSpaceWebMode(QStringLiteral("personal"), QStringLiteral("allowed-only"));
+    PolicyDecision const allowlistDenied = AuthReadPolicy::evaluateLiveTabPolicy(
+        &cfg, true, QStringLiteral("personal"), QStringLiteral("Personal"),
+        QStringLiteral("https://secret-host.example.org/?tok=NOLEAK"), false);
+    expect(!allowlistDenied.allowed
+            && allowlistDenied.reason == QStringLiteral("domain_not_allowed")
+            && allowlistDenied.message.contains(QStringLiteral("Settings > Automation"))
+            && !allowlistDenied.message.contains(QStringLiteral("secret-host.example.org"))
+            && !allowlistDenied.message.contains(QStringLiteral("NOLEAK")),
+        QStringLiteral("allowlist domain_not_allowed hints Settings > Automation without leaking URL"));
+}
+
 int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
@@ -1836,6 +1904,7 @@ int main(int argc, char** argv)
     testRav49LookupDedupAndSyntacticChecks();
     testRav49ResearchAndOpenVisiblePolicy();
     testRav6UnknownConfigKeysNeverInvalidate();
+    testRav11VisibleCaptchaNoticeAndDomainHint();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " ravel-auth-read-tests failure(s)\n";

@@ -1228,6 +1228,13 @@ QString AuthReadPolicy::sharedTextVisibilityJs()
         static_cast<qsizetype>(kRavelTextVisibilityHelperJs.length()));
 }
 
+QString AuthReadPolicy::sharedCaptchaDetectJs()
+{
+    return QString::fromUtf8(
+        kRavelCaptchaDetectHelperJs.characters_without_null_termination(),
+        static_cast<qsizetype>(kRavelCaptchaDetectHelperJs.length()));
+}
+
 QJsonObject AuthReadPolicy::buildUntrustedMeta(
     QString const& urlOrOrigin,
     QStringList const& fields,
@@ -1279,18 +1286,39 @@ QJsonObject AuthReadPolicy::buildNeedsAttentionJson(
     QString const& space,
     QString const& url,
     QString const& finalUrl,
-    bool surfaced)
+    bool surfaced,
+    QString const& message)
 {
     QJsonObject obj;
     obj.insert(QStringLiteral("ok"), false);
     obj.insert(QStringLiteral("status"), QStringLiteral("needs_attention"));
     obj.insert(QStringLiteral("reason"), reason);
+    QString finalMsg = message;
+    if (finalMsg.isEmpty()) {
+        if (reason == QStringLiteral("captcha"))
+            finalMsg = QStringLiteral("This page shows a CAPTCHA challenge that needs the user.");
+        else if (reason == QStringLiteral("login_required"))
+            finalMsg = QStringLiteral("This page needs the user to sign in.");
+    }
+    if (!finalMsg.isEmpty())
+        obj.insert(QStringLiteral("message"), finalMsg);
     obj.insert(QStringLiteral("space"), space);
     obj.insert(QStringLiteral("url"), url);
     obj.insert(QStringLiteral("final_url"), finalUrl);
     obj.insert(QStringLiteral("fetched_at"), utcNowIso8601());
     obj.insert(QStringLiteral("surfaced"), surfaced);
     return obj;
+}
+
+void AuthReadPolicy::attachVisibleCaptchaNotice(QJsonObject& res, bool attentionRequested)
+{
+    res.insert(QStringLiteral("status"), QStringLiteral("needs_attention"));
+    res.insert(QStringLiteral("reason"), QStringLiteral("captcha"));
+    res.insert(
+        QStringLiteral("message"),
+        QStringLiteral("This page shows a CAPTCHA that needs the user. You can read and fill ordinary form fields, then ask the user to complete the CAPTCHA and submit."));
+    if (attentionRequested)
+        res.insert(QStringLiteral("attention_requested"), true);
 }
 
 QJsonObject AuthReadPolicy::buildSuccessJson(
