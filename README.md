@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="packaging/icons/hicolor/256x256/apps/ravel.png" alt="Ravel — Carbon Void Logo" width="128" />
+<img src="docs/screenshots/banner.webp" alt="Ravel, Composed for Linux: the Ravel app icon and name beside a Ravel window showing the Hyprland website" width="100%" />
 
 # Ravel
 
@@ -23,7 +23,7 @@
 
 <br />
 
-<img src="docs/screenshots/hero-workspace.png" alt="Ravel browser showing translucent Wayland glass sidebar with Stacked Essentials, Tile-Grid Folder, two-tone URL pill, Space dots, and a live Ladybird-rendered page" width="100%" />
+<img src="docs/screenshots/hero.webp" alt="Ravel in dark mode: a see-through sidebar with favourite sites, a folder of Linux pages and today's tabs, next to the Hyprland website" width="100%" />
 
 </div>
 
@@ -42,20 +42,50 @@ Ravel is a standalone, distro-agnostic open-source web browser built for Linux d
 
 ## Visual Tour
 
+### Start Page
+A new tab opens on a calm start page with your favourite sites and a search box, right where you were.
+
+<img src="docs/screenshots/start-page.webp" alt="Ravel start page with a search box and favourite site tiles, the sidebar on the left" width="100%" />
+
+### Command Palette (`Ctrl+K`)
+One box for open tabs, history and commands: type a few letters and press Enter.
+
+<img src="docs/screenshots/command-palette.webp" alt="Ravel command palette over the Hyprland website, listing matching tabs and history for the word lady" width="100%" />
+
+### Split View
+Two pages side by side in one window, with a divider you can drag.
+
+<img src="docs/screenshots/split-view.webp" alt="Ravel Split View with a Wikipedia article on the left and a GitHub page on the right" width="100%" />
+
+### Mini Ravel
+Links from other apps open in a small floating window; keep it as a tab with one click, or close it.
+
+<img src="docs/screenshots/mini-ravel.webp" alt="A small floating Mini Ravel window showing a Wikipedia article in front of the main Ravel window on the NixOS website" width="100%" />
+
+### Sidebar Player
+Whatever is playing gets a small player at the bottom of the sidebar, so you can pause or skip without finding the tab.
+
+<img src="docs/screenshots/media-player.webp" alt="Close-up of the Ravel sidebar with a small media player card playing Big Buck Bunny" width="100%" />
+
 ### Native Reader Mode (`Ctrl+Alt+R`)
 Distraction-free book typography rendered natively in Qt Quick without reloading or mutating the underlying page, complete with instant Dark / Light / Sepia / Match themes, font and measure controls, and an active book badge in the URL pill.
 
-<img src="docs/screenshots/reader-mode.png" alt="Ravel Native Reader Mode showing serif typography, floating reading toolbar, and active book badge in the URL pill" width="100%" />
+<img src="docs/screenshots/reader-mode.webp" alt="Ravel Reader Mode showing a Wikipedia article as clean book-style text with a reading toolbar" width="100%" />
 
 ### Side-by-Side Space Organizer (`Ctrl+Shift+O`)
 Open a second Space right beside your active sidebar to drag tabs and folders between Workspaces, complete with Shared ↔ Sandboxed session-boundary confirmation and one-click Undo.
 
-<img src="docs/screenshots/space-organizer.png" alt="Ravel Side-by-Side Dual-Sidebar Space Organizer showing Workspace and Research Spaces side by side" width="100%" />
+<img src="docs/screenshots/space-organizer.webp" alt="Ravel Space Organizer showing two Spaces side by side so tabs can be dragged between them" width="100%" />
 
 ### Native In-Tab Settings & Live App Icon Picker
 Fast, keyboard-friendly `ravel://settings` backed directly by `~/.config/ravel/config.toml` — switch themes, accents, glass opacity, Zero-Chrome layout, and app icons live with zero restarts.
 
-<img src="docs/screenshots/settings-appearance.png" alt="Ravel in-tab Settings Appearance panel showing theme swatches, glass controls, and 4-variant App Icon Picker" width="100%" />
+<img src="docs/screenshots/settings-appearance.webp" alt="Ravel Settings open on Appearance, with theme, accent colour, glass and app icon choices" width="100%" />
+
+### Light Mode
+Every part of Ravel has a light look too, and it can follow your desktop.
+
+<img src="docs/screenshots/hero-light.webp" alt="Ravel in light mode with the same sidebar and the Hyprland website" width="100%" />
 
 ---
 
