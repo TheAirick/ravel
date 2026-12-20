@@ -4668,8 +4668,9 @@ void test_rav33_internal_settings_tab_plumbing()
     bool defaultsReadyOnSignal = false;
     QObject::connect(&autoTm, &TabManager::workspacesChanged, [&]() {
         if (autoTm.hasAutomationSpace()) {
-            defaultsReadyOnSignal = (autoCfg.spaceAutomationTrust(QStringLiteral("automation")) == QStringLiteral("read-only")
-                && autoCfg.spaceAutomationAllowAuth(QStringLiteral("automation")));
+            defaultsReadyOnSignal = (autoCfg.rawSpaceAutomationPolicy(QStringLiteral("automation")).has_value()
+                && autoCfg.spaceAutomationTrust(QStringLiteral("automation")) == QStringLiteral("read-only")
+                && !autoCfg.spaceAutomationAllowAuth(QStringLiteral("automation")));
         }
     });
     QString const autoWsId = autoTm.ensureAutomationSpace();
@@ -4681,7 +4682,24 @@ void test_rav33_internal_settings_tab_plumbing()
     check(autoWsId == QStringLiteral("automation")
             && autoWsIcon.isEmpty()
             && defaultsReadyOnSignal,
-        "RAV-37: ensureAutomationSpace uses empty icon and configures defaults before workspacesChanged()");
+        "RAV-37/RAV-127: ensureAutomationSpace uses empty icon and configures read-only + signed-in off defaults before workspacesChanged()");
+
+    // RAV-127: Existing saved allow_agent_auth = true must NOT be overwritten by ensureAutomationSpace().
+    {
+        RavelConfig existingCfg(false);
+        existingCfg.setSpaceAutomationTrust(QStringLiteral("automation"), QStringLiteral("read-only"));
+        existingCfg.setSpaceAutomationAllowAuth(QStringLiteral("automation"), true);
+        TabManager existingTm;
+        existingTm.setConfigForTesting(&existingCfg);
+        QString const existingAutoId = existingTm.ensureAutomationSpace();
+        check(existingAutoId == QStringLiteral("automation")
+                && existingCfg.spaceAutomationAllowAuth(QStringLiteral("automation")),
+            "RAV-127: ensureAutomationSpace preserves existing allow_agent_auth=true");
+        // Calling again when the Space already exists also leaves it intact.
+        existingTm.ensureAutomationSpace();
+        check(existingCfg.spaceAutomationAllowAuth(QStringLiteral("automation")),
+            "RAV-127: repeated ensureAutomationSpace preserves existing allow_agent_auth=true");
+    }
 
     // Legacy session with automation icon == "sparkle" auto-heals to "" on restore; custom icons stay intact.
     QString const customWsId = autoTm.createWorkspace(QStringLiteral("Dev"), QStringLiteral("D"));
@@ -4726,6 +4744,8 @@ void test_rav42_background_agent_tabs_and_guards()
     QString const personalId = tm.activeWorkspaceId();
     int const personalTab = tm.createTab(QStringLiteral("https://personal.example.com"), true);
     QString const autoId = tm.ensureAutomationSpace();
+    check(!cfg.spaceAutomationAllowAuth(autoId),
+        "RAV-127: fresh Automation Space defaults to signed-in pages off");
     check(tm.activeWorkspaceId() == personalId && tm.activeTabId() == personalTab,
         "RAV-42: ensureAutomationSpace never switches away from Personal");
 
@@ -4775,10 +4795,14 @@ void test_rav42_background_agent_tabs_and_guards()
     check(tm.activeWorkspaceId() == personalId && tm.activeTabId() == personalTab,
         "RAV-42: closing background agent tab leaves active Space and tab untouched");
 
-    // 5. WorkspaceSandboxedRole tracks RavelConfig::setSpaceLoginsMode.
+    // 5. WorkspaceSandboxedRole starts true when signed-in pages default off (RAV-127/RAV-49),
+    // and tracks RavelConfig::setSpaceLoginsMode once signed-in pages are explicitly enabled.
     int const agentRow = tm.indexOfTab(agentTab);
+    check(agentRow >= 0 && tm.data(tm.index(agentRow, 0), TabManager::WorkspaceSandboxedRole).toBool(),
+        "RAV-127/RAV-49: agent tab starts sandboxed under default signed-in-off Automation Space");
+    cfg.setSpaceAutomationAllowAuth(autoId, true);
     check(agentRow >= 0 && !tm.data(tm.index(agentRow, 0), TabManager::WorkspaceSandboxedRole).toBool(),
-        "RAV-42: WorkspaceSandboxedRole defaults false for shared Space");
+        "RAV-42: WorkspaceSandboxedRole is false for shared Space with signed-in pages enabled");
     int roleChangedCount = 0;
     QObject::connect(&tm, &QAbstractItemModel::dataChanged, &tm, [&](QModelIndex const& tl, QModelIndex const& br, QList<int> const& roles) {
         if (roles.contains(TabManager::WorkspaceSandboxedRole) && agentRow >= tl.row() && agentRow <= br.row())
@@ -4846,6 +4870,22 @@ void test_rav42_background_agent_tabs_and_guards()
             "RAV-49 S2: flipping allow_agent_auth true->false switches Automation agent tab back to sandboxed");
 
         s2Tm.detachWebView(s2AgentTab, &fakeAgentView);
+    }
+
+    // 5c. RAV-127: Promoting an agent-flagged tab to Essential clears all agent flags.
+    {
+        int const promoTab = tm.createAgentTab(autoId, QStringLiteral("https://promo-essential.example.com"));
+        tm.setTabAgentActive(promoTab, true);
+        tm.pauseAgentOnTab(promoTab);
+        tm.setTabAgentLive(promoTab, true);
+        tm.setTabAgentBusy(promoTab, true);
+        tm.setTabEssential(promoTab, true);
+        auto const* pe = tm.tabById(promoTab);
+        check(pe && pe->isEssential
+                && !pe->agentActive && !pe->agentPaused && !pe->agentOpened && !pe->agentLive && !pe->agentBusy,
+            "RAV-127: setTabEssential(true) clears all agent flags");
+        tm.setTabEssential(promoTab, false);
+        tm.closeTab(promoTab);
     }
 
     // 6. Take Over clears agentOpened and unmutes the tab so it becomes a normal user tab.

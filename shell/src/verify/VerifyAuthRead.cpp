@@ -179,6 +179,23 @@ bool runVerifyAuthRead(VerifyContext& ctx)
                 config->flushPendingWrites();
                 QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
 
+                // RAV-127: A fresh Automation Space starts with signed-in pages off.
+                bool const freshAutoAuthOff = !config->spaceAutomationAllowAuth(autoSpaceId);
+                QJsonObject const freshAutoDenied = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("read") },
+                    { QStringLiteral("auth"), true },
+                    { QStringLiteral("space"), QStringLiteral("Automation") },
+                    { QStringLiteral("url"), baseUrl + QStringLiteral("/auth-dashboard") },
+                });
+                bool const freshAutoDeniedOk = freshAutoAuthOff
+                    && freshAutoDenied.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                    && freshAutoDenied.value(QStringLiteral("reason")).toString() == QStringLiteral("auth_not_allowed");
+
+                // Explicitly opt in for the signed-in read assertions in Steps 2–6b.
+                config->setSpaceAutomationAllowAuth(autoSpaceId, true);
+                config->flushPendingWrites();
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
                 struct stat sockSt {};
                 bool const sockExists0600 = automationServer.isListening()
                     && ::lstat(QFile::encodeName(activeAutomationSocketPath).constData(), &sockSt) == 0
@@ -272,13 +289,14 @@ bool runVerifyAuthRead(VerifyContext& ctx)
                     && alertResp.value(QStringLiteral("text")).toString().contains(QStringLiteral("After Alert"))
                     && alertTimer.elapsed() < 5000;
 
-                bool const step2Ok = !autoSpaceId.isEmpty() && sockExists0600 && authNotAllowedOk && readOnlyOk
+                bool const step2Ok = !autoSpaceId.isEmpty() && freshAutoDeniedOk && sockExists0600 && authNotAllowedOk && readOnlyOk
                     && hostDeniedOk && redirDeniedOk && foreignLoginOk && attachmentBlockedOk && alertDismissedOk;
                 reportStep(
                     QStringLiteral("2.policy-and-read-only-guard"),
                     step2Ok,
-                    QStringLiteral("spaceId=%1 sock0600=%2 authDenied=%3 roViolation=%4 hostDenied=%5 redirDenied=%6 foreignLogin=%7 attachBlocked=%8(%9ms,dlFiles=%10) alertOk=%11")
+                    QStringLiteral("spaceId=%1 freshAutoOff=%2 sock0600=%3 authDenied=%4 roViolation=%5 hostDenied=%6 redirDenied=%7 foreignLogin=%8 attachBlocked=%9(%10ms,dlFiles=%11) alertOk=%12")
                         .arg(autoSpaceId)
+                        .arg(freshAutoDeniedOk ? "true" : "false")
                         .arg(sockExists0600 ? "true" : "false")
                         .arg(authNotAllowedOk ? "true" : "false")
                         .arg(readOnlyOk ? "true" : "false")
