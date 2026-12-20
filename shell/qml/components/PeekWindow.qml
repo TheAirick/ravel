@@ -112,6 +112,14 @@ Window {
     readonly property string resolvedSpaceId: sourceWorkspaceId.length > 0
         ? sourceWorkspaceId
         : (tabManager ? tabManager.activeWorkspaceId : "default")
+    onResolvedSpaceIdChanged: {
+        if (peekWin.activeWebView && peekWin.tabManager && peekWin.tabManager.registerPeekWebView)
+            peekWin.tabManager.registerPeekWebView(peekWin.activeWebView, peekWin.resolvedSpaceId, peekWin.peekPrivateSession)
+    }
+    onPeekPrivateSessionChanged: {
+        if (peekWin.activeWebView && peekWin.tabManager && peekWin.tabManager.registerPeekWebView)
+            peekWin.tabManager.registerPeekWebView(peekWin.activeWebView, peekWin.resolvedSpaceId, peekWin.peekPrivateSession)
+    }
     readonly property string activeSpaceName: {
         if (!tabManager)
             return qsTr("Default")
@@ -458,6 +466,8 @@ Window {
     function teardownWebView() {
         cancelPendingPeekClose()
         if (webViewLoader.item) {
+            if (peekWin.tabManager && peekWin.tabManager.clearPeekWebView)
+                peekWin.tabManager.clearPeekWebView(webViewLoader.item)
             webViewLoader.item.unloadPageView()
         }
         peekWin.peekActive = false
@@ -1508,6 +1518,14 @@ Window {
                         ? peekWin.tabManager.profileKeyForWorkspace(peekWin.resolvedSpaceId)
                         : "space-default"
                     privateSession: peekWin.peekPrivateSession
+                    Component.onCompleted: {
+                        if (peekWin.tabManager && peekWin.tabManager.registerPeekWebView)
+                            peekWin.tabManager.registerPeekWebView(peekWebView, peekWin.resolvedSpaceId, peekWin.peekPrivateSession)
+                    }
+                    Component.onDestruction: {
+                        if (peekWin.tabManager && peekWin.tabManager.clearPeekWebView)
+                            peekWin.tabManager.clearPeekWebView(peekWebView)
+                    }
                     overlayCovered: (peekWin.spacePickerOpen || peekWebContextMenu.visible || peekWin.downloadPromptVisible || peekWin.downloadNoticeVisible || peekBeforeUnloadBar.visible || peekSelectPopup.visible) && usesWaylandSubsurface
                     onContextMenuRequested: function(ctx) {
                         peekWin.openPeekContextMenu(peekWebView, ctx)

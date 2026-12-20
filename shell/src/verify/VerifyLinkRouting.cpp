@@ -222,6 +222,16 @@ private:
                 "  document.title = (window.__w && !window.__w.closed) ? 'OPENED:ok' : 'OPENED:closed';"
                 "});"
                 "</script></body></html>");
+        } else if (path == "/window-open-cookie") {
+            sendResponse(clientFd,
+                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Window Open Cookie Source</title>"
+                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#1e293b;color:#fff}"
+                "button{position:fixed;inset:0;width:100%;height:100%;border:0;background:#7c3aed;color:#fff;font:600 24px sans-serif}</style>"
+                "</head><body><button id=\"openBtn\">Open Cookie Popup</button><script>"
+                "document.getElementById('openBtn').addEventListener('click', function(){"
+                "  window.__w = window.open(\"" + hostLocal + "/read-cookie\", \"rav120win\", \"width=600,height=400\");"
+                "});"
+                "</script></body></html>");
         } else if (path == "/same-blank") {
             sendResponse(clientFd,
                 "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Same Blank Source</title>"
@@ -1266,6 +1276,179 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
                     .arg(routeAFlagsOk).arg(routeALoaded).arg(routeAPriv).arg(routeATitle)
                     .arg(routeBLoaded).arg(routeBPriv).arg(routeBSpace, routeBTitle)
                     .arg(tabCtxMenu != nullptr).arg(routeCLoaded).arg(routeCPriv).arg(routeCSpace, routeCTitle));
+
+            // 27. RAV-120 review: Middle-click, Ctrl+click, and window.open pop-ups from a Sandboxed
+            // Mini Ravel after the main window switched to an ordinary Space must stay in Mini Ravel's
+            // Sandboxed Space with its private session (and never crash on a Ladybird privacy assertion).
+            {
+                QString const crossCookieUrl = ipBase + QStringLiteral("/cross-cookie");
+                QString const readCookieUrl = localBase + QStringLiteral("/read-cookie");
+                tabMgr->requestOpenInPeekForSpace(crossCookieUrl, false, sbWs, true);
+                bool const peekCrossReady = waitUntil([&]() {
+                    auto* pv = peekWebView();
+                    return peekActive()
+                        && pv
+                        && pv->url() == crossCookieUrl
+                        && !pv->isLoading()
+                        && pv->title() == QStringLiteral("Cookie Source")
+                        && pv->width() > 200
+                        && pv->height() > 200;
+                }, 6000);
+                pumpMs(250);
+                tabMgr->switchWorkspace(QStringLiteral("default"));
+                pumpMs(150);
+
+                auto runPeekClickCheck = [&](Qt::MouseButton btn, Qt::KeyboardModifiers mods, QString& detailOut) -> bool {
+                    if (!peekCrossReady || !peekWebView()) {
+                        detailOut = QStringLiteral("not-ready");
+                        return false;
+                    }
+                    QSet<int> const idsBefore = currentTabIds();
+                    clickViewport(peekWebView(), btn, mods);
+                    int newTabId = -1;
+                    bool const loaded = waitUntil([&]() {
+                        newTabId = findNewTabId(idsBefore);
+                        auto* nv = newTabId >= 0 ? tabMgr->webViewForTab(newTabId) : nullptr;
+                        return nv
+                            && nv->url().startsWith(readCookieUrl)
+                            && nv->title().startsWith(QStringLiteral("READ:"));
+                    }, 6000);
+                    auto const* newTab = newTabId >= 0 ? tabMgr->tabById(newTabId) : nullptr;
+                    auto* nv = newTabId >= 0 ? tabMgr->webViewForTab(newTabId) : nullptr;
+                    QString const ws = newTab ? newTab->workspaceId : QString();
+                    QString const activeWs = tabMgr->activeWorkspaceId();
+                    bool const isPriv = nv && nv->privateSession() && nv->isPageViewPrivate();
+                    QString const title = nv ? nv->title() : QString();
+                    bool const ok = loaded
+                        && ws == sbWs
+                        && activeWs == QStringLiteral("default")
+                        && isPriv
+                        && title.contains(QStringLiteral("rav120=sandbox_only"))
+                        && !title.contains(QStringLiteral("rav113=normal_secret"));
+                    detailOut = QStringLiteral("loaded=%1 ws=%2 active=%3 priv=%4 title=%5")
+                        .arg(loaded).arg(ws, activeWs).arg(isPriv).arg(title);
+                    if (newTabId >= 0)
+                        tabMgr->closeTab(newTabId);
+                    return ok;
+                };
+
+                QString midDetail;
+                QString ctrlDetail;
+                bool const midOk = runPeekClickCheck(Qt::MiddleButton, Qt::NoModifier, midDetail);
+                bool const ctrlOk = runPeekClickCheck(Qt::LeftButton, Qt::ControlModifier, ctrlDetail);
+                dismissPeek();
+
+                QString const popupSrcUrl = ipBase + QStringLiteral("/window-open-cookie");
+                tabMgr->requestOpenInPeekForSpace(popupSrcUrl, false, sbWs, true);
+                bool const peekPopReady = waitUntil([&]() {
+                    auto* pv = peekWebView();
+                    return peekActive()
+                        && pv
+                        && pv->url() == popupSrcUrl
+                        && !pv->isLoading()
+                        && pv->title() == QStringLiteral("Window Open Cookie Source")
+                        && pv->width() > 200
+                        && pv->height() > 200;
+                }, 6000);
+                pumpMs(250);
+                tabMgr->switchWorkspace(QStringLiteral("default"));
+                pumpMs(150);
+
+                bool popLoaded = false;
+                QString popWs;
+                bool popPriv = false;
+                QString popTitle;
+                if (peekPopReady && peekWebView()) {
+                    QSet<int> const idsBefore = currentTabIds();
+                    clickViewport(peekWebView(), Qt::LeftButton, Qt::NoModifier);
+                    int popTabId = -1;
+                    popLoaded = waitUntil([&]() {
+                        popTabId = findNewTabId(idsBefore);
+                        auto* nv = popTabId >= 0 ? tabMgr->webViewForTab(popTabId) : nullptr;
+                        return nv
+                            && nv->url().startsWith(readCookieUrl)
+                            && nv->title().startsWith(QStringLiteral("READ:"));
+                    }, 6000);
+                    auto const* popTab = popTabId >= 0 ? tabMgr->tabById(popTabId) : nullptr;
+                    auto* nv = popTabId >= 0 ? tabMgr->webViewForTab(popTabId) : nullptr;
+                    popWs = popTab ? popTab->workspaceId : QString();
+                    popPriv = nv && nv->privateSession() && nv->isPageViewPrivate();
+                    popTitle = nv ? nv->title() : QString();
+                    if (popTabId >= 0)
+                        tabMgr->closeTab(popTabId);
+                }
+                bool const popOk = peekPopReady && popLoaded
+                    && popWs == sbWs
+                    && popPriv
+                    && popTitle.contains(QStringLiteral("rav120=sandbox_only"))
+                    && !popTitle.contains(QStringLiteral("rav113=normal_secret"));
+                dismissPeek();
+
+                check(peekCrossReady && midOk && ctrlOk && popOk,
+                    QStringLiteral("27.sandboxed-peek-middle-ctrl-and-popup-after-switch-away"),
+                    QStringLiteral("crossReady=%1 mid(%2) ctrl(%3) popReady=%4 pop(loaded=%5 ws=%6 priv=%7 title=%8)")
+                        .arg(peekCrossReady).arg(midDetail, ctrlDetail).arg(peekPopReady)
+                        .arg(popLoaded).arg(popWs).arg(popPriv).arg(popTitle));
+            }
+
+            // 28. RAV-120 review note: Right-clicking a link in an Essential tab while a Sandboxed
+            // Space is active opens a normal non-private Mini Ravel labelled with the default shared
+            // Space (not the Sandboxed Space).
+            {
+                tabMgr->switchWorkspace(sbWs);
+                pumpMs(120);
+                bool essLoaded = false;
+                bool essPeekOpened = false;
+                bool essPeekPriv = true;
+                QString essSrcSpace;
+                QString essActSpace;
+                QString essTitle;
+                if (webCanvas && webContextMenu) {
+                    if (auto* ev = loadAndReady(essTab, ipBase + QStringLiteral("/cross-cookie"))) {
+                        essLoaded = true;
+                        QVariantMap ctx;
+                        ctx.insert(QStringLiteral("x"), 60.0);
+                        ctx.insert(QStringLiteral("y"), 60.0);
+                        ctx.insert(QStringLiteral("tabId"), essTab);
+                        ctx.insert(QStringLiteral("kind"), QStringLiteral("link"));
+                        ctx.insert(QStringLiteral("scopes"), QStringList({ QStringLiteral("link"), QStringLiteral("page") }));
+                        ctx.insert(QStringLiteral("pageUrl"), ev->url());
+                        ctx.insert(QStringLiteral("linkUrl"), localBase + QStringLiteral("/read-cookie"));
+                        ctx.insert(QStringLiteral("canGoBack"), false);
+                        ctx.insert(QStringLiteral("canGoForward"), false);
+                        ev->triggerContextMenuForTesting(ctx);
+                        pumpMs(80);
+                        QMetaObject::invokeMethod(
+                            webCanvas,
+                            "handleWebContextMenuAction",
+                            Q_ARG(QVariant, QStringLiteral("web:open-link-peek")));
+                        QMetaObject::invokeMethod(webContextMenu, "closeInternally");
+                        essPeekOpened = waitUntil([&]() {
+                            auto* pv = peekWebView();
+                            return peekActive()
+                                && pv
+                                && pv->url().startsWith(localBase + QStringLiteral("/read-cookie"))
+                                && pv->title().startsWith(QStringLiteral("READ:"));
+                        }, 6000);
+                        auto* pv = peekWebView();
+                        essPeekPriv = pv && pv->isPageViewPrivate();
+                        essSrcSpace = peekWin->property("sourceWorkspaceId").toString();
+                        essActSpace = peekWin->property("activeSpaceId").toString();
+                        essTitle = pv ? pv->title() : QString();
+                    }
+                }
+                check(essLoaded && essPeekOpened
+                        && !essPeekPriv
+                        && essSrcSpace == QStringLiteral("default")
+                        && essActSpace == QStringLiteral("default")
+                        && essTitle.contains(QStringLiteral("rav113=normal_secret"))
+                        && !essTitle.contains(QStringLiteral("rav120=sandbox_only")),
+                    QStringLiteral("28.essential-context-menu-peek-in-sandboxed-space"),
+                    QStringLiteral("loaded=%1 opened=%2 priv=%3 src=%4 act=%5 title=%6")
+                        .arg(essLoaded).arg(essPeekOpened).arg(essPeekPriv)
+                        .arg(essSrcSpace, essActSpace, essTitle));
+                dismissPeek();
+            }
 
             tabMgr->closeTab(sbCookieTab);
             QObject::disconnect(promoteConn2);

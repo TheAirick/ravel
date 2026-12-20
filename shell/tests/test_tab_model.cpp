@@ -3937,6 +3937,25 @@ void test_rav120_workspace_id_for_tab()
         "RAV-120: workspaceIdForTab resolves Essential tab to active Space");
     check(mgr.workspaceIdForTab(-1) == workWs,
         "RAV-120: workspaceIdForTab falls back to active Space for invalid tab ID");
+
+    // When a Sandboxed Space is active, Essentials resolve to the shared default Space (not Sandboxed).
+    mgr.switchWorkspace(sbWs);
+    check(mgr.workspaceIdForTab(essTab) == defaultWs && !mgr.isTabInSandboxedSpace(essTab),
+        "RAV-120: workspaceIdForTab keeps Essential tab on shared default Space when Sandboxed Space is active");
+
+    // openUrlFromPeek keeps links in Mini Ravel's Sandboxed Space while another Space is active,
+    // and fails closed if a private Mini Ravel targets a non-sandboxed Space.
+    mgr.switchWorkspace(defaultWs);
+    int const peekSpawn = mgr.openUrlFromPeek(QStringLiteral("https://example.com/a"), false, sbWs, true);
+    check(peekSpawn >= 0
+            && mgr.tabById(peekSpawn) != nullptr
+            && mgr.tabById(peekSpawn)->workspaceId == sbWs
+            && mgr.activeWorkspaceId() == defaultWs,
+        "RAV-120: openUrlFromPeek opens Sandboxed Mini Ravel link in Sandboxed Space without switching active Space");
+    int const countBeforeLeak = mgr.rowCount();
+    int const refusedLeak = mgr.openUrlFromPeek(QStringLiteral("https://example.com/leak"), false, defaultWs, true);
+    check(refusedLeak == -1 && mgr.rowCount() == countBeforeLeak,
+        "RAV-120: openUrlFromPeek fails closed when private Mini Ravel targets a non-sandboxed Space");
 }
 
 void test_rav113_cross_site_link_routing()

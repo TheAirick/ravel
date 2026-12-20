@@ -191,10 +191,29 @@ bool TabManager::isTabInSandboxedSpace(int tabId) const
     return isTabSandboxedSession(*tab);
 }
 
+QString TabManager::defaultSharedWorkspaceId() const
+{
+    if (!m_currentWorkspaceId.isEmpty()
+        && !isWorkspaceSandboxed(m_currentWorkspaceId)
+        && !isAutomationWorkspace(m_currentWorkspaceId)) {
+        return m_currentWorkspaceId;
+    }
+    if (workspaceById(QStringLiteral("default")) && !isWorkspaceSandboxed(QStringLiteral("default")))
+        return QStringLiteral("default");
+    for (auto const& ws : m_workspaces) {
+        if (!isAutomationWorkspace(ws.id) && !isWorkspaceSandboxed(ws.id))
+            return ws.id;
+    }
+    return {};
+}
+
 QString TabManager::workspaceIdForTab(int tabId) const
 {
-    if (auto const* tab = tabById(tabId))
-        return tab->isEssential ? m_currentWorkspaceId : tab->workspaceId;
+    if (auto const* tab = tabById(tabId)) {
+        if (tab->isEssential)
+            return defaultSharedWorkspaceId();
+        return tab->workspaceId;
+    }
     return m_currentWorkspaceId;
 }
 

@@ -273,7 +273,7 @@ public:
     static void setPendingParentTraversable(
         WebView::CanonicalTraversable* traversable,
         std::optional<bool> parentIsPrivate = std::nullopt);
-    static void setNewWebViewCallback(Function<String(int sourceTabId, bool activate, WebView::CanonicalTraversable&)> callback);
+    static void setNewWebViewCallback(Function<String(RavelWebViewItem* sourceView, int sourceTabId, bool activate, WebView::CanonicalTraversable&)> callback);
     static String createStagingPageViewForNewTab(
         WebView::CanonicalTraversable& traversable,
         QString const& sourceUrl,

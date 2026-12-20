@@ -1111,7 +1111,7 @@ bool TabManager::maybeRouteCrossSiteLinkToPeek(int sourceTabId, QString const& t
     if (cfg->effectiveCrossSiteLinkBehavior(sourceUrl, isPinnedOrEssential) != QStringLiteral("peek"))
         return false;
 
-    QString const spaceId = sourceTab->isEssential ? m_currentWorkspaceId : sourceTab->workspaceId;
+    QString const spaceId = workspaceIdForTab(sourceTab->id);
     bool const isPrivate = sourceTab->webView
         ? sourceTab->webView->isPageViewPrivate()
         : (!sourceTab->isEssential && isWorkspaceSandboxed(sourceTab->workspaceId));
