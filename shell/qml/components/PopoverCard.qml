@@ -14,6 +14,10 @@ GlassPopup {
     property bool closedByAction: false
     property bool closedByEscape: false
     property bool closedInternally: false
+    property bool _closedByHost: false
+    property Item _triggerItem: null
+    property bool _toggleOnTriggerClick: false
+    property bool _pendingKeyboardSeed: false
     property string activeSubmenuId: ""
     property var _pendingSubmenuData: null
     property Item _pendingSubmenuRow: null
@@ -125,6 +129,7 @@ GlassPopup {
         closedByAction = false
         closedByEscape = false
         closedInternally = false
+        _closedByHost = false
         pendingCheckGroup = ""
         pendingCheckId = ""
         pendingChipId = ""
@@ -137,6 +142,11 @@ GlassPopup {
         menuHighlight.resetGlide()
     }
 
+    onPopupOpened: {
+        if (card.hostPopup && card._openIntent && card.contentItem === menuScroll && !menuScroll.activeFocus)
+            menuScroll.forceActiveFocus()
+    }
+
     onAboutToHide: {
         _openIntent = false
         submenuOpenTimer.stop()
@@ -146,9 +156,20 @@ GlassPopup {
             submenuPopup.closedBySelection = true
             submenuPopup.close()
         }
+        if (card.hostPopup) {
+            if (card.hostPopup._hostedFlyoutStateChanged)
+                card.hostPopup._hostedFlyoutStateChanged(card)
+            var dismissedOutsideHost = !card.closedByAction && !card.closedByEscape
+                && !card.closedInternally && !card._closedByHost
+            if (dismissedOutsideHost && card.hostPopup.visible && card.hostPopup._openIntent)
+                card.hostPopup.close()
+        }
     }
 
     onClosed: {
+        var returnTrigger = card._triggerItem
+        var wasAction = card.closedByAction
+        var wasEscape = card.closedByEscape
         _openIntent = false
         submenuOpenTimer.stop()
         submenuCloseTimer.stop()
@@ -162,6 +183,11 @@ GlassPopup {
         _overlayParent = null
         _hasAnchor = false
         _anchorIsButton = false
+        _triggerItem = null
+        _toggleOnTriggerClick = false
+        _closedByHost = false
+        _pendingKeyboardSeed = false
+        closedInternally = false
         activeSubmenuId = ""
         _hoveredRowItem = null
         _submenuOpenRowItem = null
@@ -180,6 +206,11 @@ GlassPopup {
         syncCardTransitions()
         card.opacity = 1.0
         card.scale = 1.0
+        if (card.hostPopup && card.hostPopup.visible && card.hostPopup._openIntent && !card.hostPopup.hasOpenHostedFlyout) {
+            var hostContent = card.hostPopup.contentItem
+            if (hostContent && !hostContent.activeFocus)
+                card._restoreHostFocus(wasEscape || wasAction, returnTrigger)
+        }
     }
 
     function _isRowEnabledAction(rowItem) {
@@ -601,8 +632,73 @@ GlassPopup {
         closeImmediately()
     }
 
+    function _restoreHostFocus(preferTrigger, savedTrigger) {
+        if (!card.hostPopup || !card.hostPopup.visible || !card.hostPopup._openIntent || card.hostPopup.hasOpenHostedFlyout)
+            return
+        var trig = savedTrigger !== undefined ? savedTrigger : card._triggerItem
+        var target = (preferTrigger && trig && trig.visible && trig.enabled && trig.activeFocusOnTab)
+            ? trig
+            : card.hostPopup.contentItem
+        if (target && target.forceActiveFocus)
+            target.forceActiveFocus()
+    }
+
+    function isPointInToggleTrigger(sourceItem, localX, localY) {
+        if (!card._toggleOnTriggerClick || !card._triggerItem || !card._triggerItem.visible || !sourceItem)
+            return false
+        var hitItem = (card._triggerItem.hitArea !== undefined && card._triggerItem.hitArea)
+            ? card._triggerItem.hitArea
+            : card._triggerItem
+        var pt = sourceItem.mapToItem(hitItem, localX, localY)
+        return pt.x >= 0 && pt.x <= hitItem.width && pt.y >= 0 && pt.y <= hitItem.height
+    }
+
+    function closeFromHost(immediate) {
+        var wasOpen = card._openIntent
+        card._closedByHost = true
+        if (immediate) {
+            card.closeImmediately()
+        } else if (card.visible || card._openIntent) {
+            card.close()
+        }
+        if (wasOpen && !immediate)
+            card._restoreHostFocus(false)
+    }
+
+    function dismissByKeyboard() {
+        var returnTrigger = card._triggerItem
+        card.closedByEscape = true
+        if (card.visible || card._openIntent)
+            card.close()
+        card._restoreHostFocus(true, returnTrigger)
+    }
+
+    function dismissOnEscape() {
+        if (submenuPopup._openIntent || submenuPopup.visible) {
+            var parentIdx = card._indexForRowItem(card._submenuOpenRowItem, false)
+            submenuPopup.closedBySelection = true
+            submenuPopup.close()
+            if (card._keyboardActive && parentIdx >= 0)
+                card._keyboardRowIndex = parentIdx
+            return true
+        }
+        if (card.visible || card._openIntent) {
+            if (card.hostPopup) {
+                card.dismissByKeyboard()
+            } else {
+                card.closedByEscape = true
+                card.close()
+            }
+            return true
+        }
+        return false
+    }
+
     function openAt(anchorItem, localX, localY) {
         var isButton = Boolean(anchorItem && localX === 0 && anchorItem.width > 0 && anchorItem.height > 0 && localY >= anchorItem.height)
+        card._triggerItem = anchorItem
+        card._toggleOnTriggerClick = false
+        card._pendingKeyboardSeed = false
         _openAnchored(anchorItem, localX, localY, isButton)
     }
 
@@ -610,12 +706,64 @@ GlassPopup {
         if (!buttonItem)
             return
         var offset = (gap === undefined) ? 4 : Number(gap)
+        card._triggerItem = buttonItem
+        card._toggleOnTriggerClick = false
+        card._pendingKeyboardSeed = false
         _openAnchored(buttonItem, 0, buttonItem.height + offset, true)
+    }
+
+    function toggleAt(anchorItem, localX, localY, triggerItem, fromKeyboard) {
+        if (!anchorItem)
+            return false
+        var trig = triggerItem || anchorItem
+        if (card._openIntent && (!trig || card._triggerItem === trig)) {
+            if (fromKeyboard)
+                card.dismissByKeyboard()
+            else
+                card.closeFromHost(false)
+            return false
+        }
+        var isButton = Boolean(anchorItem && localX === 0 && anchorItem.width > 0 && anchorItem.height > 0 && localY >= anchorItem.height)
+        card._triggerItem = trig
+        card._toggleOnTriggerClick = true
+        card._pendingKeyboardSeed = Boolean(fromKeyboard)
+        _openAnchored(anchorItem, localX, localY, isButton)
+        return true
+    }
+
+    function toggleBelow(buttonItem, gap, triggerItem, fromKeyboard) {
+        if (!buttonItem)
+            return false
+        var trig = triggerItem || buttonItem
+        if (card._openIntent && (!trig || card._triggerItem === trig)) {
+            if (fromKeyboard)
+                card.dismissByKeyboard()
+            else
+                card.closeFromHost(false)
+            return false
+        }
+        var offset = (gap === undefined) ? 4 : Number(gap)
+        card._triggerItem = trig
+        card._toggleOnTriggerClick = true
+        card._pendingKeyboardSeed = Boolean(fromKeyboard)
+        _openAnchored(buttonItem, 0, buttonItem.height + offset, true)
+        return true
     }
 
     function _openAnchored(anchorItem, localX, localY, isButtonAnchor) {
         if (!anchorItem)
             return
+        if (card.hostPopup && card.hostPopup._prepareHostedFlyoutOpen)
+            card.hostPopup._prepareHostedFlyoutOpen(card)
+        if (card.visible && !card._openIntent) {
+            var savedTrigger = card._triggerItem
+            var savedToggle = card._toggleOnTriggerClick
+            var savedKbSeed = card._pendingKeyboardSeed
+            card.closeImmediately()
+            card._triggerItem = savedTrigger
+            card._toggleOnTriggerClick = savedToggle
+            card._pendingKeyboardSeed = savedKbSeed
+        }
         if (submenuPopup.visible) {
             submenuPopup.closedBySelection = true
             submenuPopup.close()
@@ -624,6 +772,7 @@ GlassPopup {
         card.closedByAction = false
         card.closedByEscape = false
         card.closedInternally = false
+        card._closedByHost = false
 
         card.resolveBackdropFrom(anchorItem)
 
@@ -658,6 +807,19 @@ GlassPopup {
             card.syncCardTransitions()
         card.open()
         menuColumn.forceLayout()
+        if (card.hostPopup && card.contentItem === menuScroll)
+            menuScroll.forceActiveFocus()
+        if (card._pendingKeyboardSeed) {
+            card._pendingKeyboardSeed = false
+            var firstIdx = card._firstEnabledActionIndexInModel(card.menuItems)
+            if (firstIdx >= 0) {
+                card._captureKeyboardPointerOrigin()
+                card._keyboardActive = true
+                card._hoveredRowItem = null
+                card._submenuHoveredRowItem = null
+                card._keyboardRowIndex = firstIdx
+            }
+        }
     }
 
     function openSubmenuForRow(rowData, rowItem) {
@@ -758,6 +920,8 @@ GlassPopup {
     }
 
     function closeAfterSelection() {
+        var returnTrigger = card._triggerItem
+        var wasKb = card._keyboardActive
         if (submenuPopup.visible) {
             submenuPopup.closedBySelection = true
             submenuPopup.close()
@@ -765,6 +929,8 @@ GlassPopup {
         card.closedByAction = true
         if (card.visible)
             card.close()
+        if (card.hostPopup)
+            card._restoreHostFocus(wasKb, returnTrigger)
     }
 
     // A click on an action row (menu or submenu).
@@ -983,18 +1149,8 @@ GlassPopup {
         boundsBehavior: Flickable.StopAtBounds
 
         Keys.onEscapePressed: function(event) {
-            if (submenuPopup.visible) {
-                var parentIdx = card._indexForRowItem(card._submenuOpenRowItem, false)
-                submenuPopup.closedBySelection = true
-                submenuPopup.close()
-                if (card._keyboardActive && parentIdx >= 0)
-                    card._keyboardRowIndex = parentIdx
+            if (card.dismissOnEscape())
                 event.accepted = true
-                return
-            }
-            card.closedByEscape = true
-            card.close()
-            event.accepted = true
         }
 
         Keys.onDownPressed: function(event) {
@@ -1037,6 +1193,11 @@ GlassPopup {
                 submenuPopup.close()
                 if (card._keyboardActive && parentIdx >= 0)
                     card._keyboardRowIndex = parentIdx
+                event.accepted = true
+                return
+            }
+            if (card.hostPopup && card._openIntent) {
+                card.dismissByKeyboard()
                 event.accepted = true
             }
         }

@@ -22,8 +22,8 @@ GlassPopup {
     property Item sidebarContentRef: null
     property Item lastAnchorItem: null
 
-    readonly property bool pointerHovered: cardHover.hovered || headerMenu.visible || rowContextMenu.visible
-    readonly property bool hasSubmenuOpen: headerMenu.visible || rowContextMenu.visible
+    readonly property bool pointerHovered: cardHover.hovered || stackPopover.hasVisibleHostedFlyout
+    readonly property bool hasSubmenuOpen: stackPopover.hasOpenHostedFlyout
 
     signal memberActivated(int tabId)
     signal memberDragOutStarted(int tabId, string stackId, string title, string faviconSource, real globalX, real globalY)
@@ -35,7 +35,7 @@ GlassPopup {
     padding: 0
     margins: 6
     z: zPopover
-    closePolicy: (dragOutActive || hasSubmenuOpen) ? Popup.NoAutoClose : (Popup.CloseOnEscape | Popup.CloseOnPressOutside)
+    closePolicy: (dragOutActive || hasOpenHostedFlyout) ? Popup.NoAutoClose : (Popup.CloseOnEscape | Popup.CloseOnPressOutside)
     glassActive: !dragOutActive
     glassBackgroundOpacity: dragOutActive ? 0.0 : 1.0
 
@@ -112,7 +112,7 @@ GlassPopup {
     function openForStack(sid, sname, anchorItem, startInRename) {
         if (!tabManager || sid.length === 0 || !anchorItem)
             return
-        closeSubmenusInternally()
+        stackPopover.closeHostedFlyouts(true)
         stackId = sid
         stackName = (sname && sname.length > 0) ? sname : qsTr("Stack")
         lastAnchorItem = anchorItem
@@ -215,15 +215,7 @@ GlassPopup {
         keyScope.forceActiveFocus()
     }
 
-    function closeSubmenusInternally() {
-        if (headerMenu.visible)
-            headerMenu.closeInternally()
-        if (rowContextMenu.visible)
-            rowContextMenu.closeInternally()
-    }
-
     onClosed: {
-        closeSubmenusInternally()
         lastCloseTimestamp = Date.now()
         lastClosedStackId = stackId
         renaming = false
@@ -285,7 +277,7 @@ GlassPopup {
                 }
                 event.accepted = true
             } else if (event.key === Qt.Key_Escape) {
-                stackPopover.close()
+                stackPopover.dismissOnEscape()
                 event.accepted = true
             } else if (event.key === Qt.Key_F2) {
                 stackPopover.startRename()
@@ -387,18 +379,13 @@ GlassPopup {
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     onClicked: {
-                        if (headerMenu.visible) {
-                            stackPopover.closeSubmenusInternally()
-                            return
-                        }
-                        stackPopover.closeSubmenusInternally()
                         headerMenu.menuItems = [
                             { id: "rename", label: qsTr("Rename"), shortcut: "F2" },
                             { id: "unstack-all", label: qsTr("Unstack all") },
                             { separator: true },
                             { id: "close-all", label: qsTr("Close all"), destructive: true }
                         ]
-                        headerMenu.openBelow(moreBtn, 4)
+                        headerMenu.toggleBelow(moreBtn, 4)
                     }
                 }
             }
@@ -471,8 +458,6 @@ GlassPopup {
                     property bool draggingOut: false
 
                     onPressed: function(mouse) {
-                        if (stackPopover.hasSubmenuOpen)
-                            stackPopover.closeSubmenusInternally()
                         pressX = mouse.x
                         pressY = mouse.y
                         draggingOut = false
@@ -653,15 +638,7 @@ GlassPopup {
         id: headerMenu
         objectName: "stackHeaderMenu"
         z: 130
-        hostPopupItem: keyScope
-        onClosed: {
-            var dismissedOutside = !closedByAction && !closedByEscape && !closedInternally
-            closedInternally = false
-            if (dismissedOutside && stackPopover.visible)
-                stackPopover.close()
-            else if (stackPopover.visible && !stackPopover.renaming && !stackPopover.hasSubmenuOpen)
-                keyScope.forceActiveFocus()
-        }
+        hostPopup: stackPopover
         onMenuItemTriggered: function(actionId) {
             if (!stackPopover.tabManager || stackPopover.stackId.length === 0)
                 return
@@ -683,17 +660,9 @@ GlassPopup {
         id: rowContextMenu
         objectName: "stackRowContextMenu"
         z: 130
-        hostPopupItem: keyScope
+        hostPopup: stackPopover
         property int targetTabId: -1
         property Item targetAnchor: null
-        onClosed: {
-            var dismissedOutside = !closedByAction && !closedByEscape && !closedInternally
-            closedInternally = false
-            if (dismissedOutside && stackPopover.visible)
-                stackPopover.close()
-            else if (stackPopover.visible && !stackPopover.renaming && !stackPopover.hasSubmenuOpen)
-                keyScope.forceActiveFocus()
-        }
         onMenuItemTriggered: function(actionId) {
             if (!stackPopover.tabManager || targetTabId < 0)
                 return

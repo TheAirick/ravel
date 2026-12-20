@@ -13,17 +13,56 @@ Item {
     property string subtitle: ""
     property bool clickableRow: false
     property bool rowEnabled: true
+    property bool hasSubmenu: false
     property string tooltipText: ""
     property string infoTip: ""
     property string infoTipObjectName: ""
 
+    readonly property Item hitArea: rowMouse
+
     default property alias trailing: trailingSlot.data
 
     signal rowClicked()
+    signal submenuKeyboardRequested()
 
     implicitHeight: Theme.popoutRowH
     height: Theme.popoutRowH
     width: parent ? parent.width : 268
+    activeFocusOnTab: row.visible && row.clickableRow && row.rowEnabled
+
+    Keys.onReturnPressed: function(event) {
+        if (!row.clickableRow || !row.rowEnabled)
+            return
+        if (row.hasSubmenu)
+            row.submenuKeyboardRequested()
+        else
+            row.rowClicked()
+        event.accepted = true
+    }
+    Keys.onEnterPressed: function(event) {
+        if (!row.clickableRow || !row.rowEnabled)
+            return
+        if (row.hasSubmenu)
+            row.submenuKeyboardRequested()
+        else
+            row.rowClicked()
+        event.accepted = true
+    }
+    Keys.onSpacePressed: function(event) {
+        if (!row.clickableRow || !row.rowEnabled)
+            return
+        if (row.hasSubmenu)
+            row.submenuKeyboardRequested()
+        else
+            row.rowClicked()
+        event.accepted = true
+    }
+    Keys.onRightPressed: function(event) {
+        if (!row.hasSubmenu || !row.clickableRow || !row.rowEnabled)
+            return
+        row.submenuKeyboardRequested()
+        event.accepted = true
+    }
 
     HoverHandler {
         id: rowHover
@@ -40,9 +79,11 @@ Item {
         width: parent.width + 12
         height: parent.height
         radius: Theme.popoutTileRadius
-        color: (row.clickableRow && row.rowEnabled && rowMouse.containsMouse)
+        color: (row.clickableRow && row.rowEnabled && (rowMouse.containsMouse || row.activeFocus))
             ? Theme.fillRowHover
             : "transparent"
+        border.width: row.activeFocus ? 2 : 0
+        border.color: Theme.focusRing
 
         Behavior on color {
             enabled: !Motion.reducedMotion

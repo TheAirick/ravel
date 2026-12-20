@@ -2,6 +2,7 @@
 #include "boosts/BoostsManager.h"
 #include "config/RavelConfig.h"
 #include "engine/RavelWebViewItem.h"
+#include "model/DownloadGuard.h"
 #include "model/TabManager.h"
 #include "verify/LoopbackVerifyHttpServer.h"
 #include "verify/VerifyContext.h"
@@ -890,14 +891,356 @@ bool runVerifyPopouts(VerifyContext& ctx)
                     waitMs(60);
                 }
 
-                // Step 23: Hygiene (0 QML warnings + sandboxed config only + styled tooltip host active)
+                // Steps 23-28 (RAV-133): Hosted flyout coordination inside Site Controls
+                // (one open at a time, toggle on own row/arrow, outside click, Esc order,
+                // keyboard open/close + focus return, and picking an option).
+                {
+                    auto clickScenePt = [&](QPointF const& scenePt) {
+                        QPointF const globalPt = quickWin->mapToGlobal(scenePt);
+                        QMouseEvent press(QEvent::MouseButtonPress, scenePt, globalPt, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                        QMouseEvent release(QEvent::MouseButtonRelease, scenePt, globalPt, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                        QCoreApplication::sendEvent(quickWin, &press);
+                        QCoreApplication::sendEvent(quickWin, &release);
+                    };
+                    auto clickVisual = [&](QQuickItem* item, qreal rx = 0.5, qreal ry = 0.5) {
+                        if (!item)
+                            return;
+                        clickScenePt(item->mapToScene(QPointF(item->width() * rx, item->height() * ry)));
+                    };
+                    auto sendKey = [&](Qt::Key key) {
+                        QKeyEvent press(QEvent::KeyPress, key, Qt::NoModifier);
+                        QKeyEvent release(QEvent::KeyRelease, key, Qt::NoModifier);
+                        QCoreApplication::sendEvent(quickWin, &press);
+                        QCoreApplication::sendEvent(quickWin, &release);
+                    };
+                    auto isPopupOpen = [](QObject* p) -> bool {
+                        return p && p->property("visible").toBool() && p->property("isOpen").toBool();
+                    };
+                    auto isPopupClosed = [](QObject* p) -> bool {
+                        return p && !p->property("visible").toBool() && !p->property("isOpen").toBool();
+                    };
+                    auto findFlyout = [&](QQuickItem* scContent, QString const& name) -> QObject* {
+                        QObject* f = siteControls->findChild<QObject*>(name);
+                        if (!f && scContent)
+                            f = scContent->findChild<QObject*>(name);
+                        if (!f)
+                            f = rootWindow->findChild<QObject*>(name);
+                        return f;
+                    };
+                    auto openScAtBottom = [&]() -> bool {
+                        waitUntil([&]() { return !siteControls->property("visible").toBool(); }, 1000);
+                        waitMs(260);
+                        QMetaObject::invokeMethod(siteControls, "openNear",
+                            Q_ARG(QQuickItem*, urlPill), Q_ARG(bool, true));
+                        bool const ok = waitUntil([&]() {
+                            return siteControls->property("opened").toBool()
+                                && siteControls->property("opacity").toDouble() > 0.95;
+                        }, 1200);
+                        waitMs(120);
+                        return ok;
+                    };
+
+                    bool const prevPeekEnabled = config->peekEnabled();
+                    config->setPeekEnabled(true);
+                    tabMgr->activateTab(pageTabId);
+                    waitUntil([&]() { return tabMgr->activeTabId() == pageTabId; }, 1500);
+                    auto* dlGuard = Ravel::DownloadGuard::instance();
+                    QString const dlSiteKey = dlGuard ? Ravel::DownloadGuard::siteKeyForUrl(pageUrl) : QString();
+                    if (dlGuard && !dlSiteKey.isEmpty())
+                        dlGuard->resetSitePermissions(dlSiteKey, false);
+                    config->setPeekSiteOverrideForUrl(pageUrl, QStringLiteral("default"));
+
+                    bool const scSubReady = openScAtBottom();
+                    QQuickItem* scSubContent = popupItem(siteControls);
+                    auto* downloadsRow = findVisual(scSubContent, QStringLiteral("siteControlRow_automaticDownloads"));
+                    auto* downloadsBtn = findVisual(scSubContent, QStringLiteral("siteControlsDownloadsMenuButton"));
+                    auto* peekLinksRow = findVisual(scSubContent, QStringLiteral("siteControlPeekLinksRow"));
+                    auto* peekLinksBtn = findVisual(scSubContent, QStringLiteral("siteControlsPeekLinksMenuButton"));
+                    auto* moreBtn = findVisual(scSubContent, QStringLiteral("siteControlsMoreButton"));
+                    auto* statusPill = findVisual(scSubContent, QStringLiteral("siteControlsStatusPill"));
+                    auto* downloadsFlyout = findFlyout(scSubContent, QStringLiteral("siteControlsDownloadsFlyout"));
+                    auto* peekLinksFlyout = findFlyout(scSubContent, QStringLiteral("siteControlPeekLinksFlyout"));
+                    auto* moreFlyout = findFlyout(scSubContent, QStringLiteral("siteControlsMoreFlyout"));
+                    auto* sendToFlyoutSub = findFlyout(scSubContent, QStringLiteral("siteControlsSendToFlyout"));
+
+                    // Step 23: One side menu open at a time
+                    bool dlOnly = false, peekOnly = false, moreOnly = false;
+                    if (scSubReady && downloadsBtn && peekLinksBtn && moreBtn
+                        && downloadsFlyout && peekLinksFlyout && moreFlyout && sendToFlyoutSub) {
+                        clickVisual(downloadsBtn);
+                        dlOnly = waitUntil([&]() { return downloadsFlyout->property("opened").toBool(); }, 1000)
+                            && isPopupOpen(downloadsFlyout)
+                            && !peekLinksFlyout->property("visible").toBool()
+                            && !moreFlyout->property("visible").toBool()
+                            && !sendToFlyoutSub->property("visible").toBool();
+
+                        clickVisual(peekLinksBtn);
+                        peekOnly = waitUntil([&]() {
+                                return peekLinksFlyout->property("opened").toBool()
+                                    && !downloadsFlyout->property("visible").toBool();
+                            }, 1000)
+                            && isPopupOpen(peekLinksFlyout)
+                            && isPopupClosed(downloadsFlyout)
+                            && !moreFlyout->property("visible").toBool()
+                            && siteControls->property("visible").toBool();
+
+                        clickVisual(moreBtn);
+                        moreOnly = waitUntil([&]() {
+                                return moreFlyout->property("opened").toBool()
+                                    && !peekLinksFlyout->property("visible").toBool();
+                            }, 1000)
+                            && isPopupOpen(moreFlyout)
+                            && isPopupClosed(peekLinksFlyout)
+                            && isPopupClosed(downloadsFlyout)
+                            && siteControls->property("visible").toBool();
+                    }
+                    reportStep(QStringLiteral("23.submenu-one-at-a-time"),
+                        dlOnly && peekOnly && moreOnly,
+                        QStringLiteral("ready=%1 dl=%2 peek=%3 more=%4 dlVis=%5 peekVis=%6 moreVis=%7")
+                            .arg(scSubReady).arg(dlOnly).arg(peekOnly).arg(moreOnly)
+                            .arg(downloadsFlyout ? downloadsFlyout->property("visible").toBool() : false)
+                            .arg(peekLinksFlyout ? peekLinksFlyout->property("visible").toBool() : false)
+                            .arg(moreFlyout ? moreFlyout->property("visible").toBool() : false));
+
+                    // Close any stacked menus before step 24 so a failing step 23 doesn't hide step 24.
+                    auto forceCloseAllFlyouts = [&]() {
+                        for (QObject* f : { downloadsFlyout, peekLinksFlyout, moreFlyout, sendToFlyoutSub }) {
+                            if (f && f->property("visible").toBool())
+                                QMetaObject::invokeMethod(f, "closeInternally");
+                        }
+                        waitMs(40);
+                    };
+
+                    // Step 24: Toggle on own arrow and own row body
+                    bool tMore = false, tDlBtn = false, tDlRow = false, tPeekBtn = false;
+                    if (scSubReady && downloadsRow && downloadsBtn && peekLinksBtn && moreBtn
+                        && downloadsFlyout && peekLinksFlyout && moreFlyout) {
+                        if (!moreFlyout->property("visible").toBool()) {
+                            forceCloseAllFlyouts();
+                            clickVisual(moreBtn);
+                            waitUntil([&]() { return moreFlyout->property("opened").toBool(); }, 1000);
+                        }
+                        clickVisual(moreBtn);
+                        tMore = waitUntil([&]() { return !moreFlyout->property("visible").toBool(); }, 1000);
+                        waitMs(180);
+                        tMore = tMore && isPopupClosed(moreFlyout) && siteControls->property("visible").toBool();
+
+                        forceCloseAllFlyouts();
+                        clickVisual(downloadsBtn);
+                        waitUntil([&]() { return downloadsFlyout->property("opened").toBool(); }, 1000);
+                        clickVisual(downloadsBtn);
+                        tDlBtn = waitUntil([&]() { return !downloadsFlyout->property("visible").toBool(); }, 1000);
+                        waitMs(180);
+                        tDlBtn = tDlBtn && isPopupClosed(downloadsFlyout) && siteControls->property("visible").toBool();
+
+                        forceCloseAllFlyouts();
+                        clickVisual(downloadsRow, 0.25, 0.5);
+                        waitUntil([&]() { return downloadsFlyout->property("opened").toBool(); }, 1000);
+                        clickVisual(downloadsRow, 0.25, 0.5);
+                        tDlRow = waitUntil([&]() { return !downloadsFlyout->property("visible").toBool(); }, 1000);
+                        waitMs(180);
+                        tDlRow = tDlRow && isPopupClosed(downloadsFlyout) && siteControls->property("visible").toBool();
+
+                        forceCloseAllFlyouts();
+                        clickVisual(peekLinksBtn);
+                        waitUntil([&]() { return peekLinksFlyout->property("opened").toBool(); }, 1000);
+                        clickVisual(peekLinksBtn);
+                        tPeekBtn = waitUntil([&]() { return !peekLinksFlyout->property("visible").toBool(); }, 1000);
+                        waitMs(180);
+                        tPeekBtn = tPeekBtn && isPopupClosed(peekLinksFlyout) && siteControls->property("visible").toBool();
+                    }
+                    reportStep(QStringLiteral("24.submenu-toggle-own-arrow"),
+                        tMore && tDlBtn && tDlRow && tPeekBtn,
+                        QStringLiteral("more=%1 dlBtn=%2 dlRow=%3 peekBtn=%4")
+                            .arg(tMore).arg(tDlBtn).arg(tDlRow).arg(tPeekBtn));
+
+                    // Step 25: Outside click (inside card keeps card, page/sidebar closes both)
+                    bool outInCard = false, outPage = false, outSidebar = false;
+                    if (downloadsBtn && peekLinksBtn && statusPill && downloadsFlyout && peekLinksFlyout) {
+                        forceCloseAllFlyouts();
+                        if (!siteControls->property("visible").toBool())
+                            openScAtBottom();
+                        clickVisual(downloadsBtn);
+                        waitUntil([&]() { return downloadsFlyout->property("opened").toBool(); }, 1000);
+                        clickVisual(statusPill);
+                        outInCard = waitUntil([&]() { return !downloadsFlyout->property("visible").toBool(); }, 1000)
+                            && siteControls->property("visible").toBool();
+
+                        forceCloseAllFlyouts();
+                        clickVisual(downloadsBtn);
+                        waitUntil([&]() { return downloadsFlyout->property("opened").toBool(); }, 1000);
+                        QPointF const pagePt = webCanvas->mapToScene(QPointF(webCanvas->width() - 32.0, webCanvas->height() * 0.5));
+                        clickScenePt(pagePt);
+                        outPage = waitUntil([&]() {
+                            return !downloadsFlyout->property("visible").toBool()
+                                && !siteControls->property("visible").toBool();
+                        }, 1000);
+
+                        forceCloseAllFlyouts();
+                        if (openScAtBottom()) {
+                            clickVisual(peekLinksBtn);
+                            waitUntil([&]() { return peekLinksFlyout->property("opened").toBool(); }, 1000);
+                            QPointF const sbPt = sidebar->mapToScene(QPointF(16.0, sidebar->height() - 80.0));
+                            clickScenePt(sbPt);
+                            outSidebar = waitUntil([&]() {
+                                return !peekLinksFlyout->property("visible").toBool()
+                                    && !siteControls->property("visible").toBool();
+                            }, 1000);
+                        }
+                    }
+                    reportStep(QStringLiteral("25.submenu-outside-click"),
+                        outInCard && outPage && outSidebar,
+                        QStringLiteral("inCard=%1 page=%2 sidebar=%3")
+                            .arg(outInCard).arg(outPage).arg(outSidebar));
+
+                    // Step 26: Esc order (both handleEscapeAction shortcut path and direct Key_Escape)
+                    bool escShortcut1 = false, escShortcut2 = false, escShortcutFocus = false;
+                    bool escDirect1 = false, escDirect2 = false, escDirectFocus = false;
+                    if (downloadsRow && downloadsBtn && peekLinksRow && peekLinksBtn && downloadsFlyout && peekLinksFlyout) {
+                        forceCloseAllFlyouts();
+                        if (openScAtBottom()) {
+                            clickVisual(downloadsBtn);
+                            waitUntil([&]() { return downloadsFlyout->property("opened").toBool(); }, 1000);
+                            QMetaObject::invokeMethod(rootWindow, "handleEscapeAction");
+                            escShortcut1 = waitUntil([&]() {
+                                return isPopupClosed(downloadsFlyout) && siteControls->property("visible").toBool();
+                            }, 1000);
+                            escShortcutFocus = downloadsRow->hasActiveFocus();
+                            QMetaObject::invokeMethod(rootWindow, "handleEscapeAction");
+                            escShortcut2 = waitUntil([&]() { return !siteControls->property("visible").toBool(); }, 1000);
+                        }
+
+                        forceCloseAllFlyouts();
+                        if (openScAtBottom()) {
+                            clickVisual(peekLinksBtn);
+                            waitUntil([&]() { return peekLinksFlyout->property("opened").toBool(); }, 1000);
+                            sendKey(Qt::Key_Escape);
+                            escDirect1 = waitUntil([&]() {
+                                return isPopupClosed(peekLinksFlyout) && siteControls->property("visible").toBool();
+                            }, 1000);
+                            escDirectFocus = peekLinksRow->hasActiveFocus();
+                            sendKey(Qt::Key_Escape);
+                            escDirect2 = waitUntil([&]() { return !siteControls->property("visible").toBool(); }, 1000);
+                        }
+                    }
+                    reportStep(QStringLiteral("26.submenu-esc-order"),
+                        escShortcut1 && escShortcutFocus && escShortcut2
+                            && escDirect1 && escDirectFocus && escDirect2,
+                        QStringLiteral("shortcut=%1/focus=%2/card=%3 direct=%4/focus=%5/card=%6")
+                            .arg(escShortcut1).arg(escShortcutFocus).arg(escShortcut2)
+                            .arg(escDirect1).arg(escDirectFocus).arg(escDirect2));
+
+                    // Step 27: Keyboard open (Right / Enter) and close (Left / Esc) with focus return
+                    bool kbDlFocus0 = false, kbDlRight = false, kbDlLeft = false, kbDlLeftFocus = false;
+                    bool kbDlEnter = false, kbDlEsc = false, kbDlEscFocus = false;
+                    bool kbPeekRight = false, kbPeekLeft = false, kbPeekLeftFocus = false;
+                    if (downloadsRow && peekLinksRow && downloadsFlyout && peekLinksFlyout) {
+                        forceCloseAllFlyouts();
+                        if (openScAtBottom()) {
+                            downloadsRow->forceActiveFocus();
+                            waitMs(30);
+                            kbDlFocus0 = downloadsRow->hasActiveFocus();
+                            sendKey(Qt::Key_Right);
+                            kbDlRight = waitUntil([&]() {
+                                return downloadsFlyout->property("opened").toBool()
+                                    && downloadsFlyout->property("isOpen").toBool();
+                            }, 1000) && !downloadsRow->hasActiveFocus();
+                            sendKey(Qt::Key_Left);
+                            kbDlLeft = waitUntil([&]() { return !downloadsFlyout->property("visible").toBool(); }, 1000)
+                                && siteControls->property("visible").toBool();
+                            kbDlLeftFocus = downloadsRow->hasActiveFocus();
+
+                            sendKey(Qt::Key_Return);
+                            kbDlEnter = waitUntil([&]() {
+                                return downloadsFlyout->property("opened").toBool()
+                                    && downloadsFlyout->property("isOpen").toBool();
+                            }, 1000);
+                            sendKey(Qt::Key_Escape);
+                            kbDlEsc = waitUntil([&]() { return !downloadsFlyout->property("visible").toBool(); }, 1000)
+                                && siteControls->property("visible").toBool();
+                            kbDlEscFocus = downloadsRow->hasActiveFocus();
+
+                            peekLinksRow->forceActiveFocus();
+                            waitMs(30);
+                            sendKey(Qt::Key_Right);
+                            kbPeekRight = waitUntil([&]() {
+                                return peekLinksFlyout->property("opened").toBool()
+                                    && peekLinksFlyout->property("isOpen").toBool();
+                            }, 1000);
+                            sendKey(Qt::Key_Left);
+                            kbPeekLeft = waitUntil([&]() { return !peekLinksFlyout->property("visible").toBool(); }, 1000)
+                                && siteControls->property("visible").toBool();
+                            kbPeekLeftFocus = peekLinksRow->hasActiveFocus();
+                        }
+                    }
+                    reportStep(QStringLiteral("27.submenu-keyboard-nav"),
+                        kbDlFocus0 && kbDlRight && kbDlLeft && kbDlLeftFocus
+                            && kbDlEnter && kbDlEsc && kbDlEscFocus
+                            && kbPeekRight && kbPeekLeft && kbPeekLeftFocus,
+                        QStringLiteral("dlF0=%1 dlR=%2 dlL=%3/f=%4 dlEnt=%5 dlEsc=%6/f=%7 pkR=%8 pkL=%9/f=%10")
+                            .arg(kbDlFocus0).arg(kbDlRight).arg(kbDlLeft).arg(kbDlLeftFocus)
+                            .arg(kbDlEnter).arg(kbDlEsc).arg(kbDlEscFocus)
+                            .arg(kbPeekRight).arg(kbPeekLeft).arg(kbPeekLeftFocus));
+
+                    // Step 28: Picking an option applies it and closes the side menu (card stays open)
+                    bool pickDl = false, pickPeek = false;
+                    if (downloadsRow && downloadsBtn && peekLinksRow && peekLinksBtn && downloadsFlyout && peekLinksFlyout) {
+                        forceCloseAllFlyouts();
+                        if (!siteControls->property("visible").toBool())
+                            openScAtBottom();
+                        clickVisual(downloadsBtn);
+                        waitUntil([&]() { return downloadsFlyout->property("opened").toBool(); }, 1000);
+                        QVariant allowVar;
+                        QMetaObject::invokeMethod(downloadsFlyout, "findRowById",
+                            Q_RETURN_ARG(QVariant, allowVar), Q_ARG(QVariant, QStringLiteral("allow")));
+                        if (auto* allowRow = qobject_cast<QQuickItem*>(allowVar.value<QObject*>())) {
+                            clickVisual(allowRow);
+                            pickDl = waitUntil([&]() {
+                                return !downloadsFlyout->property("visible").toBool()
+                                    && downloadsRow->property("subtitle").toString() == QStringLiteral("Allowed");
+                            }, 1000)
+                                && siteControls->property("visible").toBool()
+                                && dlGuard && dlGuard->sitePermission(dlSiteKey, false) == QStringLiteral("allow");
+                        }
+
+                        forceCloseAllFlyouts();
+                        clickVisual(peekLinksBtn);
+                        waitUntil([&]() { return peekLinksFlyout->property("opened").toBool(); }, 1000);
+                        QVariant peekVar;
+                        QMetaObject::invokeMethod(peekLinksFlyout, "findRowById",
+                            Q_RETURN_ARG(QVariant, peekVar), Q_ARG(QVariant, QStringLiteral("peek")));
+                        if (auto* peekRow = qobject_cast<QQuickItem*>(peekVar.value<QObject*>())) {
+                            clickVisual(peekRow);
+                            pickPeek = waitUntil([&]() {
+                                return !peekLinksFlyout->property("visible").toBool()
+                                    && peekLinksRow->property("subtitle").toString() == QStringLiteral("Mini Ravel");
+                            }, 1000)
+                                && siteControls->property("visible").toBool()
+                                && config->peekSiteOverrideForUrl(pageUrl) == QStringLiteral("peek");
+                        }
+                    }
+                    reportStep(QStringLiteral("28.submenu-pick-option"),
+                        pickDl && pickPeek,
+                        QStringLiteral("dl=%1 peek=%2").arg(pickDl).arg(pickPeek));
+
+                    // Clean up state
+                    if (dlGuard && !dlSiteKey.isEmpty())
+                        dlGuard->resetSitePermissions(dlSiteKey, false);
+                    config->setPeekSiteOverrideForUrl(pageUrl, QStringLiteral("default"));
+                    config->setPeekEnabled(prevPeekEnabled);
+                    forceCloseAllFlyouts();
+                    QMetaObject::invokeMethod(siteControls, "close");
+                    waitUntil([&]() { return !siteControls->property("visible").toBool(); }, 1000);
+                }
+
+                // Step 29: Hygiene (0 QML warnings + sandboxed config only + styled tooltip host active)
                 boostsMgr->clearTestingOverrides();
                 actionsMgr->clearTestingOverrides();
                 bool const tooltipHostActive = rootWindow->findChild<QObject*>(QStringLiteral("ravelToolTipHost")) != nullptr;
-                bool const step23Ok = qmlWarnings.isEmpty()
+                bool const step29Ok = qmlWarnings.isEmpty()
                     && config->configFilePath().startsWith(sandboxRoot)
                     && tooltipHostActive;
-                reportStep(QStringLiteral("23.hygiene-warnings-sandbox"), step23Ok,
+                reportStep(QStringLiteral("29.hygiene-warnings-sandbox"), step29Ok,
                     QStringLiteral("warnings=%1 tooltipHost=%2 cfg='%3'")
                         .arg(qmlWarnings.size())
                         .arg(tooltipHostActive)
@@ -907,7 +1250,7 @@ bool runVerifyPopouts(VerifyContext& ctx)
                     std::cerr << "ravel-shell: verify-popouts FAILED (" << popFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-popouts OK (23/23 checks passed, warnings=0)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-popouts OK (29/29 checks passed, warnings=0)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
     });
