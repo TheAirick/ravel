@@ -377,6 +377,34 @@ private:
                                     "Content-Length: 0\r\n"
                                     "Connection: close\r\n\r\n");
             (void)::send(clientFd, redirResp.constData(), static_cast<size_t>(redirResp.size()), MSG_NOSIGNAL);
+        } else if (path == "/oauth2-source") {
+            m_ssoSourceHits.fetch_add(1, std::memory_order_acq_rel);
+            QByteArray const encIdp = QUrl::toPercentEncoding(QString::fromLatin1(hostLocal + "/idp?return=oauth2"));
+            sendResponse(clientFd,
+                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>OAuth2 Source</title>"
+                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#0f172a;color:#fff}"
+                "a{position:fixed;inset:0;display:block;width:100%;height:100%;color:#fff;font:600 24px sans-serif;padding:24px}</style>"
+                "</head><body><a href=\"" + hostIp + "/oauth2/redirect?url=" + encIdp + "\">Continue with OAuth2</a></body></html>");
+        } else if (path == "/oauth2/redirect") {
+            QByteArray const redirResp = QByteArrayLiteral("HTTP/1.1 302 Found\r\n"
+                                                           "Location: ")
+                + hostLocal
+                + QByteArrayLiteral("/idp?return=oauth2\r\n"
+                                    "Cache-Control: no-store\r\n"
+                                    "Content-Length: 0\r\n"
+                                    "Connection: close\r\n\r\n");
+            (void)::send(clientFd, redirResp.constData(), static_cast<size_t>(redirResp.size()), MSG_NOSIGNAL);
+        } else if (path == "/userinfo-wrapper-source") {
+            QByteArray const encUserInfo = QUrl::toPercentEncoding(QString::fromLatin1("http://user:pass@localhost:" + portStr + "/idp"));
+            sendResponse(clientFd,
+                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Userinfo Wrapper Source</title>"
+                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#0f172a;color:#fff}"
+                "a{position:fixed;inset:0;display:block;width:100%;height:100%;color:#fff;font:600 24px sans-serif;padding:24px}</style>"
+                "</head><body><a href=\"" + hostIp + "/url-redirect-warn?q=" + encUserInfo + "\">Userinfo Link</a></body></html>");
+        } else if (path == "/url-redirect-warn") {
+            sendResponse(clientFd,
+                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Wrapper Warning</title></head>"
+                "<body><h1>Redirect Warning</h1></body></html>");
         } else if (path == "/idp") {
             sendResponse(clientFd,
                 "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>IdP Sign In</title></head>"
@@ -2178,6 +2206,57 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
                 QStringLiteral("34.wrapped-links-load-destination-once-no-source-reload"),
                 QStringLiteral("blank302(%1) blankMeta(%2) inTab302(%3) inTabMeta(%4)")
                     .arg(dBlank302, dBlankMeta, dInTab302, dInTabMeta));
+        }
+
+        // 35. RAV-120 review Round 4: /oauth2/redirect?url=... stays in the tab (never unwrapped
+        // into Mini Ravel), and a wrapper targeting a user:pass@ URL is refused and stays in tab.
+        {
+            config->setPeekEnabled(true);
+            config->setPeekPinnedLinks(QStringLiteral("peek"));
+            config->setPeekTabLinks(QStringLiteral("normal"));
+            config->flushPendingWrites();
+            tabMgr->switchWorkspace(QStringLiteral("default"));
+            pumpMs(100);
+
+            dismissPeek();
+            server.resetHitCounters();
+            bool okOauth = false;
+            QString dOauth;
+            if (auto* v = loadAndReady(pinTab, ipBase + QStringLiteral("/oauth2-source"))) {
+                int const srcHitsBefore = server.ssoSourceHits();
+                clickViewport(v);
+                bool const landed = waitUntil([&]() {
+                    return v->url().startsWith(localBase + QStringLiteral("/idp?return=oauth2")) && !v->isLoading();
+                }, 6000);
+                pumpMs(250);
+                int const srcReloads = server.ssoSourceHits() - srcHitsBefore;
+                okOauth = landed && !peekActive() && srcReloads == 0;
+                dOauth = QStringLiteral("landed=%1 peek=%2 reloads=%3 url=%4")
+                    .arg(landed).arg(peekActive()).arg(srcReloads).arg(v->url());
+                dismissPeek();
+            } else {
+                dOauth = QStringLiteral("not-ready");
+            }
+
+            bool okUserinfo = false;
+            QString dUserinfo;
+            if (auto* v = loadAndReady(essTab, ipBase + QStringLiteral("/userinfo-wrapper-source"))) {
+                clickViewport(v);
+                bool const stayed = waitUntil([&]() {
+                    return v->url().startsWith(ipBase + QStringLiteral("/url-redirect-warn")) && !v->isLoading();
+                }, 6000);
+                pumpMs(250);
+                okUserinfo = stayed && !peekActive();
+                dUserinfo = QStringLiteral("stayed=%1 peek=%2 url=%3")
+                    .arg(stayed).arg(peekActive()).arg(v->url());
+                dismissPeek();
+            } else {
+                dUserinfo = QStringLiteral("not-ready");
+            }
+
+            check(okOauth && okUserinfo,
+                QStringLiteral("35.oauth2-and-userinfo-wrappers-refused"),
+                QStringLiteral("oauth2(%1) userinfo(%2)").arg(dOauth, dUserinfo));
         }
 
         server.stop();

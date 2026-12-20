@@ -2,6 +2,7 @@
 #include "config/HostEnvironment.h"
 #include "model/UrlDisplayParts.h"
 
+#include "config/PublicWebUrl.h"
 #include "config/SafeFileRead.h"
 #include "config/TomlLite.h"
 #include "config/TomlReader.h"
@@ -1046,18 +1047,27 @@ QString RavelConfig::unwrapCrossSiteRedirectWrapper(QString const& sourceUrl, QS
             QStringLiteral("sso"),
             QStringLiteral("saml"),
             QStringLiteral("oidc"),
+            QStringLiteral("openid"),
             QStringLiteral("idp"),
             QStringLiteral("consent"),
             QStringLiteral("search"),
             QStringLiteral("find"),
             QStringLiteral("account"),
+            QStringLiteral("accounts"),
             QStringLiteral("callback"),
             QStringLiteral("session"),
             QStringLiteral("servicelogin"),
         };
         for (QString const& denied : kDeniedPrefixes) {
-            if (seg == denied || seg.startsWith(denied + QLatin1Char('-')) || seg.startsWith(denied + QLatin1Char('_')))
+            if (seg == denied)
                 return true;
+            if (seg.startsWith(denied) && seg.size() > denied.size()) {
+                QChar const next = seg.at(denied.size());
+                if (next == QLatin1Char('-') || next == QLatin1Char('_')
+                    || (next.unicode() >= '0' && next.unicode() <= '9')) {
+                    return true;
+                }
+            }
         }
         return false;
     };
@@ -1074,7 +1084,7 @@ QString RavelConfig::unwrapCrossSiteRedirectWrapper(QString const& sourceUrl, QS
         || host.startsWith(QStringLiteral("redir."))
         || host.contains(QStringLiteral(".safelinks."));
 
-    auto isWrapperSegment = [](QString const& seg) -> bool {
+    auto isStrongWrapperSegment = [](QString const& seg) -> bool {
         static QStringList const kWrapperSegments = {
             QStringLiteral("url"),
             QStringLiteral("redirect"),
@@ -1086,10 +1096,7 @@ QString RavelConfig::unwrapCrossSiteRedirectWrapper(QString const& sourceUrl, QS
             QStringLiteral("jump"),
             QStringLiteral("bounce"),
             QStringLiteral("deref"),
-            QStringLiteral("l"),
             QStringLiteral("l.php"),
-            QStringLiteral("link"),
-            QStringLiteral("go"),
             QStringLiteral("safelink"),
         };
         if (kWrapperSegments.contains(seg))
@@ -1099,18 +1106,41 @@ QString RavelConfig::unwrapCrossSiteRedirectWrapper(QString const& sourceUrl, QS
             || seg.startsWith(QStringLiteral("link-redirect"))
             || seg.startsWith(QStringLiteral("link_redirect"));
     };
+    auto isSingleSegmentWrapper = [](QString const& seg) -> bool {
+        return seg == QStringLiteral("l")
+            || seg == QStringLiteral("go")
+            || seg == QStringLiteral("link");
+    };
     bool isWrapperPath = false;
-    if (!segments.isEmpty())
-        isWrapperPath = isWrapperSegment(segments.last()) || isWrapperSegment(segments.first());
+    if (!segments.isEmpty()) {
+        isWrapperPath = isStrongWrapperSegment(segments.last())
+            || (segments.size() == 1 && isSingleSegmentWrapper(segments.first()));
+    }
     if (!isWrapperHost && !isWrapperPath)
         return {};
+
+    // Reuse the shared public-web URL guard so public pages never unwrap into private/local
+    // addresses (loopback, RFC1918, link-local, ULA, .local/.internal, single-label names)
+    // and no page ever unwraps targets with userinfo (user:pass@).
+    QUrl const parsedSource(sourceUrl.trimmed(), QUrl::StrictMode);
+    QString const encodedSource = parsedSource.isValid()
+        ? parsedSource.toString(QUrl::FullyEncoded)
+        : sourceUrl.trimmed();
+    QString srcNorm, srcHost, srcMsg;
+    bool const sourceIsLocal = (PublicWebUrl::checkPublicWebUrl(encodedSource, srcNorm, srcHost, srcMsg) == PublicWebCheck::NotPublic);
 
     QUrlQuery const query(url);
     auto const items = query.queryItems(QUrl::FullyEncoded);
     for (auto const& item : items) {
         QString const key = item.first.trimmed().toLower();
-        if (key != QStringLiteral("q") && key != QStringLiteral("url") && key != QStringLiteral("u"))
+        if (key != QStringLiteral("q")
+            && key != QStringLiteral("url")
+            && key != QStringLiteral("u")
+            && key != QStringLiteral("target")
+            && key != QStringLiteral("dest")
+            && key != QStringLiteral("redirect")) {
             continue;
+        }
         QString const decoded = QUrl::fromPercentEncoding(item.second.toUtf8()).trimmed();
         if (decoded.isEmpty())
             continue;
@@ -1120,8 +1150,19 @@ QString RavelConfig::unwrapCrossSiteRedirectWrapper(QString const& sourceUrl, QS
         QString const candScheme = candidate.scheme().toLower();
         if (candScheme != QStringLiteral("http") && candScheme != QStringLiteral("https"))
             continue;
+        if (!candidate.userInfo().isEmpty())
+            continue;
         if (registrableDomainForUrl(decoded).isEmpty())
             continue;
+
+        QString const encodedCandidate = candidate.toString(QUrl::FullyEncoded);
+        QString candNorm, candHost, candMsg;
+        PublicWebCheck const candCheck = PublicWebUrl::checkPublicWebUrl(encodedCandidate, candNorm, candHost, candMsg);
+        if (candCheck == PublicWebCheck::InvalidUrl)
+            continue;
+        if (candCheck == PublicWebCheck::NotPublic && !sourceIsLocal)
+            continue;
+
         if (isCrossSiteWebNavigation(sourceUrl, decoded))
             return decoded;
     }
