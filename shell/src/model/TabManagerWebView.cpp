@@ -434,6 +434,81 @@ int TabManager::tabIdForPageView(WebView::ViewImplementation const* pageView) co
     return -1;
 }
 
+void TabManager::registerPeekWebView(
+    Ravel::RavelWebViewItem* view,
+    QString const& workspaceId,
+    bool isPrivate)
+{
+    m_peekWebView = view;
+    m_peekWorkspaceId = workspaceId.trimmed();
+    m_peekPrivateSession = isPrivate;
+}
+
+void TabManager::clearPeekWebView(Ravel::RavelWebViewItem* view)
+{
+    if (!view || m_peekWebView == view) {
+        m_peekWebView = nullptr;
+        m_peekWorkspaceId.clear();
+        m_peekPrivateSession = false;
+    }
+}
+
+bool TabManager::isPeekWebView(RavelWebViewItem const* view) const
+{
+    return view != nullptr && m_peekWebView == view;
+}
+
+bool TabManager::isPeekPageView(WebView::ViewImplementation const* pageView) const
+{
+    return pageView != nullptr && m_peekWebView && m_peekWebView->pageViewPtr() == pageView;
+}
+
+QString TabManager::resolvedPeekWorkspaceId() const
+{
+    return !m_peekWorkspaceId.isEmpty() ? m_peekWorkspaceId : m_currentWorkspaceId;
+}
+
+bool TabManager::isPeekViewPrivate() const
+{
+    return m_peekWebView ? m_peekWebView->isPageViewPrivate() : m_peekPrivateSession;
+}
+
+int TabManager::openUrlFromPeek(
+    QString const& url,
+    bool activate,
+    QString const& peekSpaceId,
+    bool peekIsPrivate)
+{
+    if (isInternalUrl(url) || is_blocked_about_webui_url(url, /*hasCertificateWarning=*/false))
+        return -1;
+    QString targetWorkspaceId;
+    if (!peekSpaceId.isEmpty() && findWorkspaceIndexById(peekSpaceId) >= 0)
+        targetWorkspaceId = peekSpaceId;
+    if (peekIsPrivate) {
+        // Fail closed: never open a link from a private Mini Ravel in a non-sandboxed Space.
+        if (targetWorkspaceId.isEmpty() || !isWorkspaceSandboxed(targetWorkspaceId))
+            return -1;
+    } else if (targetWorkspaceId.isEmpty()) {
+        targetWorkspaceId = m_currentWorkspaceId;
+    }
+    return createTabInWorkspace(targetWorkspaceId, url, activate);
+}
+
+int TabManager::createPopupTabInWorkspace(QString const& workspaceId, bool activate)
+{
+    QString targetWorkspaceId = m_currentWorkspaceId;
+    if (!workspaceId.isEmpty() && findWorkspaceIndexById(workspaceId) >= 0)
+        targetWorkspaceId = workspaceId;
+
+    bool const needsSwitch = (targetWorkspaceId != m_currentWorkspaceId);
+    CreateTabOptions opts;
+    opts.url = QString();
+    opts.activate = activate && !needsSwitch;
+    opts.skipStartPage = true;
+    opts.workspaceId = targetWorkspaceId;
+    return createTabInternal(opts);
+}
+
 void TabManager::bindToWebApplication()
 {
     if (m_boundToWebApp)
@@ -466,24 +541,30 @@ void TabManager::bindToWebApplication()
 
     QPointer<TabManager> selfForPeek(this);
     RavelWebViewItem::setNewWebViewCallback(
-        [this, selfForPeek](int sourceTabId, bool activate, WebView::CanonicalTraversable& traversable) -> String {
+        [this, selfForPeek](RavelWebViewItem* sourceView, int sourceTabId, bool activate, WebView::CanonicalTraversable& traversable) -> String {
             std::optional<bool> parentIsPrivate;
             QString sourceUrl;
             bool sourceIsPinnedOrEssential = false;
             QString sourceSpaceId;
             bool sourceHadCtrlOrMiddle = false;
+            bool fromPeek = false;
             if (auto const* sourceTab = tabById(sourceTabId)) {
                 sourceUrl = (sourceTab->webView && !sourceTab->webView->url().isEmpty())
                     ? sourceTab->webView->url()
                     : sourceTab->url;
                 sourceIsPinnedOrEssential = sourceTab->isEssential || sourceTab->isPinned;
-                sourceSpaceId = sourceTab->isEssential ? m_currentWorkspaceId : sourceTab->workspaceId;
+                sourceSpaceId = workspaceIdForTab(sourceTab->id);
                 if (sourceTab->webView) {
                     parentIsPrivate = sourceTab->webView->isPageViewPrivate();
                     sourceHadCtrlOrMiddle = sourceTab->webView->recentClickHadCtrlOrMiddleModifier();
                 } else {
-                    parentIsPrivate = !sourceTab->isEssential && isWorkspaceSandboxed(sourceTab->workspaceId);
+                    parentIsPrivate = isTabSandboxedSession(*sourceTab);
                 }
+            } else if (sourceView) {
+                parentIsPrivate = sourceView->isPageViewPrivate();
+                fromPeek = (sourceTabId < 0) && isPeekWebView(sourceView);
+                if (fromPeek)
+                    sourceSpaceId = resolvedPeekWorkspaceId();
             }
             bool const hasOpener = (traversable.active_browsing_context().opener_browsing_context() != nullptr)
                 || traversable.active_browsing_context().is_auxiliary();
@@ -527,12 +608,26 @@ void TabManager::bindToWebApplication()
                         selfForPeek->openUrlFromSource(QString(), activate, sourceTabId, /*skipStartPage=*/true);
                     });
             }
+            if (fromPeek && parentIsPrivate.value_or(false)
+                && (sourceSpaceId.isEmpty() || !isWorkspaceSandboxed(sourceSpaceId))) {
+                return {};
+            }
             RavelWebViewItem::setPendingParentTraversable(&traversable, parentIsPrivate);
-            int const newTabId = openUrlFromSource(QString(), activate, sourceTabId, /*skipStartPage=*/true);
+            int const newTabId = fromPeek
+                ? createPopupTabInWorkspace(sourceSpaceId, activate)
+                : openUrlFromSource(QString(), activate, sourceTabId, /*skipStartPage=*/true);
             RavelWebViewItem::setPendingParentTraversable(nullptr, std::nullopt);
             auto const* entry = tabById(newTabId);
-            if (entry && entry->webView)
-                return entry->webView->pageViewHandle();
+            if (entry && entry->webView && entry->webView->hasLivePageView()) {
+                String const handle = entry->webView->pageViewHandle();
+                QString const createdSpaceId = entry->workspaceId;
+                if (fromPeek && activate && !createdSpaceId.isEmpty() && createdSpaceId != m_currentWorkspaceId) {
+                    if (auto* targetWs = mutableWorkspaceById(createdSpaceId))
+                        targetWs->lastActiveTabId = newTabId;
+                    switchWorkspace(createdSpaceId);
+                }
+                return handle;
+            }
             return {};
         });
 
@@ -548,11 +643,18 @@ void TabManager::bindToWebApplication()
             QString const serialized = qstring_from_ak_string(url.serialize());
             bool const activate = (activate_tab == Web::HTML::ActivateTab::Yes);
             int const sourceId = tabIdForPageView(source_view);
+            bool const fromPeek = (sourceId < 0) && isPeekPageView(source_view);
+            QString const peekSpaceId = fromPeek ? resolvedPeekWorkspaceId() : QString();
+            bool const peekIsPrivate = fromPeek && isPeekViewPrivate();
             QMetaObject::invokeMethod(
                 this,
-                [this, serialized, activate, sourceId]() {
+                [this, serialized, activate, sourceId, fromPeek, peekSpaceId, peekIsPrivate]() {
                     if (isInternalUrl(serialized) || is_blocked_about_webui_url(serialized, /*hasCertificateWarning=*/false))
                         return;
+                    if (fromPeek) {
+                        openUrlFromPeek(serialized, activate, peekSpaceId, peekIsPrivate);
+                        return;
+                    }
                     openUrlFromSource(serialized, activate, sourceId, /*skipStartPage=*/false);
                 },
                 Qt::QueuedConnection);
@@ -568,6 +670,9 @@ void TabManager::bindToWebApplication()
             QString const serialized = qstring_from_ak_string(navigation.url.serialize());
             bool const activate = (activate_tab == Web::HTML::ActivateTab::Yes);
             int const sourceId = selfForPeek->tabIdForPageView(source_view);
+            bool const fromPeek = (sourceId < 0) && selfForPeek->isPeekPageView(source_view);
+            QString const peekSpaceId = fromPeek ? selfForPeek->resolvedPeekWorkspaceId() : QString();
+            bool const peekIsPrivate = fromPeek && selfForPeek->isPeekViewPrivate();
             bool const isUserActivation = (navigation.user_involvement == Web::HTML::UserNavigationInvolvement::Activation);
             bool const isFormSubmission = (navigation.csp_navigation_type == Web::ContentSecurityPolicy::Directives::NavigationType::FormSubmission);
             bool const hasDocumentResource = !navigation.document_resource.has<Empty>();
@@ -576,11 +681,15 @@ void TabManager::bindToWebApplication()
             bool const hadAgentInput = sourceViewItem && sourceViewItem->recentAutomationInput();
             QMetaObject::invokeMethod(
                 selfForPeek.data(),
-                [selfForPeek, serialized, activate, sourceId, isUserActivation, isFormSubmission, hasDocumentResource, hadCtrlOrMiddle, hadAgentInput]() {
+                [selfForPeek, serialized, activate, sourceId, fromPeek, peekSpaceId, peekIsPrivate, isUserActivation, isFormSubmission, hasDocumentResource, hadCtrlOrMiddle, hadAgentInput]() {
                     if (!selfForPeek)
                         return;
                     if (isInternalUrl(serialized) || is_blocked_about_webui_url(serialized, /*hasCertificateWarning=*/false))
                         return;
+                    if (fromPeek) {
+                        selfForPeek->openUrlFromPeek(serialized, activate, peekSpaceId, peekIsPrivate);
+                        return;
+                    }
                     if (sourceId >= 0 && activate && !hadCtrlOrMiddle && !hadAgentInput
                         && !selfForPeek->isTabAgentDriven(sourceId)
                         && isUserActivation && !isFormSubmission && !hasDocumentResource

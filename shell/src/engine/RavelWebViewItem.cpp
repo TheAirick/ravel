@@ -876,7 +876,7 @@ WebView::CanonicalTraversable* s_pendingParentTraversable = nullptr;
 std::optional<bool> s_pendingParentIsPrivate;
 OwnPtr<RavelPageView> s_pendingAdoptedPageView;
 std::optional<bool> s_pendingAdoptedIsPrivate;
-Function<String(int, bool, WebView::CanonicalTraversable&)> s_newWebViewCallback;
+Function<String(RavelWebViewItem*, int, bool, WebView::CanonicalTraversable&)> s_newWebViewCallback;
 RavelWebViewItem::CrossSiteLinkInterceptCallback s_crossSiteLinkInterceptCallback;
 
 struct InspectedNavigation {
@@ -1191,7 +1191,7 @@ void RavelWebViewItem::setPendingParentTraversable(
     s_pendingParentIsPrivate = traversable ? parentIsPrivate : std::nullopt;
 }
 
-void RavelWebViewItem::setNewWebViewCallback(Function<String(int sourceTabId, bool activate, WebView::CanonicalTraversable&)> callback)
+void RavelWebViewItem::setNewWebViewCallback(Function<String(RavelWebViewItem* sourceView, int sourceTabId, bool activate, WebView::CanonicalTraversable&)> callback)
 {
     s_newWebViewCallback = move(callback);
 }
@@ -2698,7 +2698,7 @@ void RavelWebViewItem::ensurePageView()
 
     m_pageView->on_new_web_view = [this](Web::HTML::ActivateTab activate_tab, Web::HTML::WebViewHints, WebView::CanonicalTraversable& traversable) -> String {
         if (s_newWebViewCallback)
-            return s_newWebViewCallback(m_tabId, activate_tab == Web::HTML::ActivateTab::Yes, traversable);
+            return s_newWebViewCallback(this, m_tabId, activate_tab == Web::HTML::ActivateTab::Yes, traversable);
         return {};
     };
 

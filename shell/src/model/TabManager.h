@@ -393,6 +393,8 @@ public:
     Q_INVOKABLE bool isAutomationWorkspace(QString const& workspaceId) const;
     Q_INVOKABLE bool isTabInSandboxedSpace(int tabId) const;
     Q_INVOKABLE bool isActiveContextSandboxed() const;
+    Q_INVOKABLE QString workspaceIdForTab(int tabId) const;
+    QString defaultSharedWorkspaceId() const;
     bool isTabSandboxedSession(TabEntry const& tab) const;
     Q_INVOKABLE bool hasAnySandboxedSpace() const;
     Q_INVOKABLE void clearSandbox();
@@ -440,10 +442,20 @@ public:
         QString const& url,
         bool focusUrl = false,
         int sourceTabId = -1);
+    Q_INVOKABLE void registerPeekWebView(
+        Ravel::RavelWebViewItem* view,
+        QString const& workspaceId,
+        bool isPrivate);
+    Q_INVOKABLE void clearPeekWebView(Ravel::RavelWebViewItem* view = nullptr);
     bool peekSupportsPrivate() const { return m_peekSupportsPrivate; }
     Q_INVOKABLE void setPeekSupportsPrivate(bool supported);
     bool isTabAgentDriven(int tabId) const;
     bool maybeRouteCrossSiteLinkToPeek(int sourceTabId, QString const& targetUrl);
+    int openUrlFromPeek(
+        QString const& url,
+        bool activate,
+        QString const& peekSpaceId,
+        bool peekIsPrivate);
     Q_INVOKABLE int openUrlFromSource(
         QString const& url,
         bool activate,
@@ -848,6 +860,12 @@ public:
     static constexpr int kSettingsHistoryCap = 50;
 
     int tabIdForPageView(WebView::ViewImplementation const* pageView) const;
+    bool isPeekWebView(RavelWebViewItem const* view) const;
+    bool isPeekPageView(WebView::ViewImplementation const* pageView) const;
+    QString resolvedPeekWorkspaceId() const;
+    bool isPeekViewPrivate() const;
+    void resolvePeekTargetForTab(int sourceTabId, QString& spaceIdOut, bool& isPrivateOut) const;
+    int createPopupTabInWorkspace(QString const& workspaceId, bool activate);
     TabEntry const* tabAt(int index) const;
     TabEntry const* tabById(int tabId) const;
     QVector<TabEntry> const& tabs() const { return m_tabs; }
@@ -1306,6 +1324,9 @@ private:
     int m_closeTimeoutMs { kDefaultCloseTimeoutMs };
     CloseHooksForTesting m_closeHooksForTesting;
     bool m_structureChangeActiveTabOnly { false };
+    QPointer<RavelWebViewItem> m_peekWebView;
+    QString m_peekWorkspaceId;
+    bool m_peekPrivateSession { false };
 };
 
 }

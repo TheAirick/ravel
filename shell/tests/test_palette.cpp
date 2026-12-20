@@ -1021,6 +1021,54 @@ void testCommandPaletteWebSearchRow()
         QStringLiteral("RAV-123: PaletteProvider::execute rejects search:web directly"));
 }
 
+void testOpenPeekPreservesSandboxedSpace()
+{
+    RavelConfig cfg(false);
+    TabManager mgr;
+    mgr.setConfigForTesting(&cfg);
+
+    QString const sharedWs = mgr.activeWorkspaceId();
+    QString const sbWs = mgr.createWorkspace(QStringLiteral("Sandbox"), QString(), QColor(QStringLiteral("#F7768E")));
+    cfg.setSpaceLoginsMode(sbWs, QStringLiteral("sandboxed"));
+
+    PaletteProvider provider(/*standaloneForTesting=*/true);
+    provider.bind(&mgr, &cfg);
+
+    int hits = 0;
+    QString gotUrl;
+    bool gotFocus = false;
+    QString gotSpace;
+    bool gotPrivate = false;
+    QObject::connect(&mgr, &TabManager::openInPeekForSpaceRequested, &mgr,
+        [&](QString const& url, bool focusUrl, QString const& wsId, bool isPrivate) {
+            ++hits;
+            gotUrl = url;
+            gotFocus = focusUrl;
+            gotSpace = wsId;
+            gotPrivate = isPrivate;
+        });
+
+    mgr.switchWorkspace(sharedWs);
+    QVariantMap const sharedRes = provider.execute(QStringLiteral("action:open-peek"));
+    expect(sharedRes.value(QStringLiteral("ok")).toBool()
+            && hits == 1
+            && gotUrl.isEmpty()
+            && gotFocus
+            && gotSpace == sharedWs
+            && !gotPrivate,
+        QStringLiteral("RAV-120: action:open-peek fallback emits shared Space with isPrivate=false"));
+
+    mgr.switchWorkspace(sbWs);
+    QVariantMap const sbRes = provider.execute(QStringLiteral("action:open-peek"));
+    expect(sbRes.value(QStringLiteral("ok")).toBool()
+            && hits == 2
+            && gotUrl.isEmpty()
+            && gotFocus
+            && gotSpace == sbWs
+            && gotPrivate,
+        QStringLiteral("RAV-120: action:open-peek fallback emits Sandboxed Space with isPrivate=true"));
+}
+
 }
 
 int main(int argc, char** argv)
@@ -1037,6 +1085,7 @@ int main(int argc, char** argv)
     testPaletteSocketTrustAndTitles();
     testSpaceOrderInPaletteMatchesTabManager();
     testCommandPaletteWebSearchRow();
+    testOpenPeekPreservesSandboxedSpace();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " palette test(s) failed\n";

@@ -216,7 +216,7 @@ public:
     bool agentFrameDirty() const { return m_agentFrameDirty; }
     bool privateSession() const { return m_privateSession; }
     void setPrivateSession(bool isPrivate);
-    bool isPageViewPrivate() const;
+    Q_INVOKABLE bool isPageViewPrivate() const;
     Q_INVOKABLE void recreatePageView();
     qint64 webContentPid() const { return m_webContentPid; }
     bool hasLivePageView() const { return m_pageView != nullptr; }
@@ -273,7 +273,7 @@ public:
     static void setPendingParentTraversable(
         WebView::CanonicalTraversable* traversable,
         std::optional<bool> parentIsPrivate = std::nullopt);
-    static void setNewWebViewCallback(Function<String(int sourceTabId, bool activate, WebView::CanonicalTraversable&)> callback);
+    static void setNewWebViewCallback(Function<String(RavelWebViewItem* sourceView, int sourceTabId, bool activate, WebView::CanonicalTraversable&)> callback);
     static String createStagingPageViewForNewTab(
         WebView::CanonicalTraversable& traversable,
         QString const& sourceUrl,

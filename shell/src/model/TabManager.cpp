@@ -1046,22 +1046,31 @@ bool TabManager::isActiveContextSandboxed() const
     return false;
 }
 
+void TabManager::resolvePeekTargetForTab(int sourceTabId, QString& spaceIdOut, bool& isPrivateOut) const
+{
+    if (sourceTabId >= 0) {
+        if (auto const* src = tabById(sourceTabId)) {
+            spaceIdOut = workspaceIdForTab(src->id);
+            isPrivateOut = (src->webView && src->webView->isPageViewPrivate())
+                || isTabSandboxedSession(*src);
+            return;
+        }
+    }
+    spaceIdOut = m_currentWorkspaceId;
+    isPrivateOut = isActiveContextSandboxed();
+}
+
 void TabManager::openInPeekFromSource(QString const& url, bool focusUrl, int sourceTabId)
 {
     QString const trimmed = url.trimmed();
-    if (trimmed.isEmpty() || isInternalUrl(trimmed) || is_blocked_about_webui_url(trimmed, /*hasCertificateWarning=*/false))
+    if ((trimmed.isEmpty() && !focusUrl)
+        || (!trimmed.isEmpty() && (isInternalUrl(trimmed) || is_blocked_about_webui_url(trimmed, /*hasCertificateWarning=*/false)))) {
         return;
-
-    QString spaceId = m_currentWorkspaceId;
-    bool isPrivate = isActiveContextSandboxed();
-    if (sourceTabId > 0) {
-        if (auto const* src = tabById(sourceTabId)) {
-            spaceId = src->isEssential ? m_currentWorkspaceId : src->workspaceId;
-            isPrivate = isWorkspaceSandboxed(spaceId)
-                || (!src->isEssential
-                    && ((src->webView && src->webView->isPageViewPrivate()) || isTabSandboxedSession(*src)));
-        }
     }
+
+    QString spaceId;
+    bool isPrivate = false;
+    resolvePeekTargetForTab(sourceTabId, spaceId, isPrivate);
     requestOpenInPeekForSpace(trimmed, focusUrl, spaceId, isPrivate);
 }
 
@@ -1111,10 +1120,9 @@ bool TabManager::maybeRouteCrossSiteLinkToPeek(int sourceTabId, QString const& t
     if (cfg->effectiveCrossSiteLinkBehavior(sourceUrl, isPinnedOrEssential) != QStringLiteral("peek"))
         return false;
 
-    QString const spaceId = sourceTab->isEssential ? m_currentWorkspaceId : sourceTab->workspaceId;
-    bool const isPrivate = sourceTab->webView
-        ? sourceTab->webView->isPageViewPrivate()
-        : (!sourceTab->isEssential && isWorkspaceSandboxed(sourceTab->workspaceId));
+    QString spaceId;
+    bool isPrivate = false;
+    resolvePeekTargetForTab(sourceTab->id, spaceId, isPrivate);
     if (isPrivate && !m_peekSupportsPrivate)
         return false;
 

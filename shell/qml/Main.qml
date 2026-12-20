@@ -108,7 +108,12 @@ Window {
     readonly property bool peekWindowFocused: peekWindow.visible && tabManager.focusWindow === peekWindow
 
     function openPeekWindow(url, focusUrl) {
-        root.openPeekWindowForSpace(url, focusUrl, "", false)
+        var isInternal = Boolean(tabManager && url && tabManager.internalPageForUrl
+            && tabManager.internalPageForUrl(url).length > 0)
+        var spaceId = (!isInternal && tabManager) ? tabManager.activeWorkspaceId : ""
+        var isPrivate = Boolean(!isInternal && tabManager && spaceId.length > 0
+            && tabManager.isWorkspaceSandboxed(spaceId))
+        root.openPeekWindowForSpace(url, focusUrl, spaceId, isPrivate)
     }
 
     function openPeekWindowForSpace(url, focusUrl, sourceWorkspaceId, isPrivate) {
@@ -117,10 +122,16 @@ Window {
         var canPrivate = peekWindow.supportsPrivateSession && (!tabManager || tabManager.peekSupportsPrivate)
         if (!RavelConfig.peekEnabled || (wantPrivate && !canPrivate)) {
             if (url && url.length > 0) {
-                if (spaceId.length > 0 && tabManager)
+                if (spaceId.length > 0 && tabManager) {
+                    peekWindow.standaloneMode = false
+                    if (!root.visible)
+                        root.visible = true
                     tabManager.createTabInWorkspace(spaceId, url.trim(), true)
-                else
+                    root.raise()
+                    root.requestActivate()
+                } else {
                     openExternalUrlInMainWindow(url)
+                }
             }
             return
         }
@@ -1126,7 +1137,12 @@ Window {
         }
         if (startPeek) {
             peekWindow.standaloneMode = true
-            peekWindow.openPeek(root.initialPeekUrl, root.initialPeekUrl.length === 0)
+            var startIsInternal = Boolean(tabManager && root.initialPeekUrl
+                && tabManager.internalPageForUrl && tabManager.internalPageForUrl(root.initialPeekUrl).length > 0)
+            var startSpaceId = (!startIsInternal && tabManager) ? tabManager.activeWorkspaceId : ""
+            var startPrivate = Boolean(!startIsInternal && tabManager && startSpaceId.length > 0
+                && tabManager.isWorkspaceSandboxed(startSpaceId))
+            peekWindow.openPeekForSpace(root.initialPeekUrl, root.initialPeekUrl.length === 0, startSpaceId, startPrivate)
         }
         if (Chrome.lastError.length > 0)
             chromeToast.showMessage(Chrome.lastError)

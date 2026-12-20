@@ -356,7 +356,7 @@ Item {
         }
         if (actionId === "web:open-link-peek") {
             if (canvasFrame.tabManager && isHttpUrl(linkUrl))
-                canvasFrame.tabManager.requestOpenInPeek(linkUrl, false)
+                canvasFrame.tabManager.openInPeekFromSource(linkUrl, false, effectiveTabId)
             return
         }
         if (actionId === "web:copy-link") {

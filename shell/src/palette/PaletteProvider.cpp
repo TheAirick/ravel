@@ -1012,7 +1012,9 @@ QVariantMap PaletteProvider::execute(QString const& itemId)
             if (receivers(SIGNAL(openPeekRequested())) > 0) {
                 emit openPeekRequested();
             } else if (m_tabManager) {
-                m_tabManager->requestOpenInPeek(QString(), true);
+                QString const wsId = m_tabManager->activeWorkspaceId();
+                bool const isPrivate = m_tabManager->isWorkspaceSandboxed(wsId);
+                m_tabManager->requestOpenInPeekForSpace(QString(), true, wsId, isPrivate);
             }
             return makeExecResult(true, trimmed, target, QStringLiteral("Opened Mini Ravel"));
         }

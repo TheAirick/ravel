@@ -2992,7 +2992,7 @@ Item {
             } else if (actionId === "open-in-mini-ravel") {
                 sidebarList.moveSettingsToPeekRequested(targetTabId)
             } else if (actionId === "open-in-peek") {
-                sidebarList.tabManager.requestOpenInPeek(targetUrl, targetUrl.length === 0)
+                sidebarList.tabManager.openInPeekFromSource(targetUrl, targetUrl.length === 0, targetTabId)
             } else if (actionId === "open-in-fallback") {
                 FallbackLauncher.openInFallback(targetUrl)
             } else if (actionId === "toggle-fallback-domain") {

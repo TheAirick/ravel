@@ -112,6 +112,14 @@ Window {
     readonly property string resolvedSpaceId: sourceWorkspaceId.length > 0
         ? sourceWorkspaceId
         : (tabManager ? tabManager.activeWorkspaceId : "default")
+    onResolvedSpaceIdChanged: {
+        if (peekWin.activeWebView && peekWin.tabManager && peekWin.tabManager.registerPeekWebView)
+            peekWin.tabManager.registerPeekWebView(peekWin.activeWebView, peekWin.resolvedSpaceId, peekWin.peekPrivateSession)
+    }
+    onPeekPrivateSessionChanged: {
+        if (peekWin.activeWebView && peekWin.tabManager && peekWin.tabManager.registerPeekWebView)
+            peekWin.tabManager.registerPeekWebView(peekWin.activeWebView, peekWin.resolvedSpaceId, peekWin.peekPrivateSession)
+    }
     readonly property string activeSpaceName: {
         if (!tabManager)
             return qsTr("Default")
@@ -262,7 +270,26 @@ Window {
         var resolved = RavelConfig.resolveAddressInput(trimmed)
         if (!resolved || resolved.length === 0)
             return
-        var wasInternalOrStart = peekWin.internalPage.length > 0 || peekWin._launchInitialUrl.length === 0
+        var wasInternal = peekWin.internalPage.length > 0
+        var wasInternalOrStart = wasInternal || peekWin._launchInitialUrl.length === 0
+        if (wasInternal && peekWin.sourceWorkspaceId.length === 0 && peekWin.tabManager) {
+            var navSpaceId = peekWin.tabManager.activeWorkspaceId
+            var navPrivate = Boolean(navSpaceId.length > 0 && peekWin.tabManager.isWorkspaceSandboxed(navSpaceId))
+            var canPrivate = peekWin.supportsPrivateSession && peekWin.tabManager.peekSupportsPrivate
+            if (navPrivate && !canPrivate) {
+                peekWin.tabManager.createTabInWorkspace(navSpaceId, resolved, true)
+                if (peekWin.mainWindow) {
+                    if (!peekWin.mainWindow.visible)
+                        peekWin.mainWindow.visible = true
+                    peekWin.mainWindow.raise()
+                    peekWin.mainWindow.requestActivate()
+                }
+                peekWin.dismissPeek()
+                return
+            }
+            peekWin.sourceWorkspaceId = navSpaceId
+            peekWin.peekPrivateSession = navPrivate
+        }
         peekWin.internalPage = ""
         peekWin.internalSection = ""
         peekWin.targetUrl = resolved
@@ -306,7 +333,11 @@ Window {
     }
 
     function openPeek(url, focusUrl) {
-        peekWin.openPeekForSpace(url, focusUrl, "", false)
+        var isInternal = isInternalSettingsUrl(url)
+        var spaceId = (!isInternal && peekWin.tabManager) ? peekWin.tabManager.activeWorkspaceId : ""
+        var isPrivate = Boolean(!isInternal && peekWin.tabManager && spaceId.length > 0
+            && peekWin.tabManager.isWorkspaceSandboxed(spaceId))
+        peekWin.openPeekForSpace(url, focusUrl, spaceId, isPrivate)
     }
 
     function openPeekForSpace(url, focusUrl, sourceWorkspaceId, isPrivate) {
@@ -435,6 +466,8 @@ Window {
     function teardownWebView() {
         cancelPendingPeekClose()
         if (webViewLoader.item) {
+            if (peekWin.tabManager && peekWin.tabManager.clearPeekWebView)
+                peekWin.tabManager.clearPeekWebView(webViewLoader.item)
             webViewLoader.item.unloadPageView()
         }
         peekWin.peekActive = false
@@ -1485,6 +1518,14 @@ Window {
                         ? peekWin.tabManager.profileKeyForWorkspace(peekWin.resolvedSpaceId)
                         : "space-default"
                     privateSession: peekWin.peekPrivateSession
+                    Component.onCompleted: {
+                        if (peekWin.tabManager && peekWin.tabManager.registerPeekWebView)
+                            peekWin.tabManager.registerPeekWebView(peekWebView, peekWin.resolvedSpaceId, peekWin.peekPrivateSession)
+                    }
+                    Component.onDestruction: {
+                        if (peekWin.tabManager && peekWin.tabManager.clearPeekWebView)
+                            peekWin.tabManager.clearPeekWebView(peekWebView)
+                    }
                     overlayCovered: (peekWin.spacePickerOpen || peekWebContextMenu.visible || peekWin.downloadPromptVisible || peekWin.downloadNoticeVisible || peekBeforeUnloadBar.visible || peekSelectPopup.visible) && usesWaylandSubsurface
                     onContextMenuRequested: function(ctx) {
                         peekWin.openPeekContextMenu(peekWebView, ctx)
