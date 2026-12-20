@@ -5,6 +5,8 @@
 #include <optional>
 #include <vector>
 
+#include "config/PublicWebUrl.h"
+
 #include <QJsonObject>
 #include <QObject>
 #include <QString>
@@ -29,14 +31,6 @@ struct PolicyDecision {
     QString host;
     QString trust;
     QStringList allowedDomains;
-};
-
-// RAV-49: outcome of the public-web URL guard (mirrors `ravel_ipc::public_web`).
-enum class PublicWebCheck {
-    Ok,
-    InvalidUrl,
-    NotPublic,
-    Unresolvable,
 };
 
 // Pure Qt policy, URL/domain allowlist, redirect/login/CAPTCHA classification, and

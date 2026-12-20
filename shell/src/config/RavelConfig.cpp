@@ -2,6 +2,7 @@
 #include "config/HostEnvironment.h"
 #include "model/UrlDisplayParts.h"
 
+#include "config/PublicWebUrl.h"
 #include "config/SafeFileRead.h"
 #include "config/TomlLite.h"
 #include "config/TomlReader.h"
@@ -22,6 +23,7 @@
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QUrl>
+#include <QUrlQuery>
 
 #include <algorithm>
 #include <cerrno>
@@ -1010,6 +1012,161 @@ bool RavelConfig::isCrossSiteWebNavigation(QString const& sourceUrl, QString con
     if (sourceSite.isEmpty() || targetSite.isEmpty())
         return false;
     return sourceSite != targetSite;
+}
+
+QString RavelConfig::unwrapCrossSiteRedirectWrapper(QString const& sourceUrl, QString const& targetUrl)
+{
+    if (registrableDomainForUrl(sourceUrl).isEmpty() || registrableDomainForUrl(targetUrl).isEmpty())
+        return {};
+    if (isCrossSiteWebNavigation(sourceUrl, targetUrl))
+        return {};
+
+    QUrl const url(targetUrl.trimmed(), QUrl::StrictMode);
+    if (!url.isValid() || url.isRelative() || !url.hasQuery())
+        return {};
+    QString const scheme = url.scheme().toLower();
+    if (scheme != QStringLiteral("http") && scheme != QStringLiteral("https"))
+        return {};
+
+    QString const host = url.host(QUrl::FullyEncoded).trimmed().toLower();
+    QStringList const segments = url.path().toLower().split(QLatin1Char('/'), Qt::SkipEmptyParts);
+
+    auto isDeniedSegment = [](QString const& seg) -> bool {
+        static QStringList const kDeniedPrefixes = {
+            QStringLiteral("login"),
+            QStringLiteral("signin"),
+            QStringLiteral("sign-in"),
+            QStringLiteral("sign_in"),
+            QStringLiteral("logout"),
+            QStringLiteral("signout"),
+            QStringLiteral("sign-out"),
+            QStringLiteral("sign_out"),
+            QStringLiteral("oauth"),
+            QStringLiteral("auth"),
+            QStringLiteral("authorize"),
+            QStringLiteral("sso"),
+            QStringLiteral("saml"),
+            QStringLiteral("oidc"),
+            QStringLiteral("openid"),
+            QStringLiteral("idp"),
+            QStringLiteral("consent"),
+            QStringLiteral("search"),
+            QStringLiteral("find"),
+            QStringLiteral("account"),
+            QStringLiteral("accounts"),
+            QStringLiteral("callback"),
+            QStringLiteral("session"),
+            QStringLiteral("servicelogin"),
+        };
+        for (QString const& denied : kDeniedPrefixes) {
+            if (seg == denied)
+                return true;
+            if (seg.startsWith(denied) && seg.size() > denied.size()) {
+                QChar const next = seg.at(denied.size());
+                if (next == QLatin1Char('-') || next == QLatin1Char('_')
+                    || (next.unicode() >= '0' && next.unicode() <= '9')) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    for (QString const& seg : segments) {
+        if (isDeniedSegment(seg))
+            return {};
+    }
+
+    bool const isWrapperHost = host.startsWith(QStringLiteral("l."))
+        || host.startsWith(QStringLiteral("lm."))
+        || host.startsWith(QStringLiteral("out."))
+        || host.startsWith(QStringLiteral("away."))
+        || host.startsWith(QStringLiteral("redirect."))
+        || host.startsWith(QStringLiteral("redir."))
+        || host.contains(QStringLiteral(".safelinks."));
+
+    auto isStrongWrapperSegment = [](QString const& seg) -> bool {
+        static QStringList const kWrapperSegments = {
+            QStringLiteral("url"),
+            QStringLiteral("redirect"),
+            QStringLiteral("redir"),
+            QStringLiteral("out"),
+            QStringLiteral("away"),
+            QStringLiteral("exit"),
+            QStringLiteral("leave"),
+            QStringLiteral("jump"),
+            QStringLiteral("bounce"),
+            QStringLiteral("deref"),
+            QStringLiteral("l.php"),
+            QStringLiteral("safelink"),
+        };
+        if (kWrapperSegments.contains(seg))
+            return true;
+        return seg.startsWith(QStringLiteral("url-redirect"))
+            || seg.startsWith(QStringLiteral("url_redirect"))
+            || seg.startsWith(QStringLiteral("link-redirect"))
+            || seg.startsWith(QStringLiteral("link_redirect"));
+    };
+    auto isSingleSegmentWrapper = [](QString const& seg) -> bool {
+        return seg == QStringLiteral("l")
+            || seg == QStringLiteral("go")
+            || seg == QStringLiteral("link");
+    };
+    bool isWrapperPath = false;
+    if (!segments.isEmpty()) {
+        isWrapperPath = isStrongWrapperSegment(segments.last())
+            || (segments.size() == 1 && isSingleSegmentWrapper(segments.first()));
+    }
+    if (!isWrapperHost && !isWrapperPath)
+        return {};
+
+    // Reuse the shared public-web URL guard so public pages never unwrap into private/local
+    // addresses (loopback, RFC1918, link-local, ULA, .local/.internal, single-label names)
+    // and no page ever unwraps targets with userinfo (user:pass@).
+    QUrl const parsedSource(sourceUrl.trimmed(), QUrl::StrictMode);
+    QString const encodedSource = parsedSource.isValid()
+        ? parsedSource.toString(QUrl::FullyEncoded)
+        : sourceUrl.trimmed();
+    QString srcNorm, srcHost, srcMsg;
+    bool const sourceIsLocal = (PublicWebUrl::checkPublicWebUrl(encodedSource, srcNorm, srcHost, srcMsg) == PublicWebCheck::NotPublic);
+
+    QUrlQuery const query(url);
+    auto const items = query.queryItems(QUrl::FullyEncoded);
+    for (auto const& item : items) {
+        QString const key = item.first.trimmed().toLower();
+        if (key != QStringLiteral("q")
+            && key != QStringLiteral("url")
+            && key != QStringLiteral("u")
+            && key != QStringLiteral("target")
+            && key != QStringLiteral("dest")
+            && key != QStringLiteral("redirect")) {
+            continue;
+        }
+        QString const decoded = QUrl::fromPercentEncoding(item.second.toUtf8()).trimmed();
+        if (decoded.isEmpty())
+            continue;
+        QUrl const candidate(decoded, QUrl::StrictMode);
+        if (!candidate.isValid() || candidate.isRelative())
+            continue;
+        QString const candScheme = candidate.scheme().toLower();
+        if (candScheme != QStringLiteral("http") && candScheme != QStringLiteral("https"))
+            continue;
+        if (!candidate.userInfo().isEmpty())
+            continue;
+        if (registrableDomainForUrl(decoded).isEmpty())
+            continue;
+
+        QString const encodedCandidate = candidate.toString(QUrl::FullyEncoded);
+        QString candNorm, candHost, candMsg;
+        PublicWebCheck const candCheck = PublicWebUrl::checkPublicWebUrl(encodedCandidate, candNorm, candHost, candMsg);
+        if (candCheck == PublicWebCheck::InvalidUrl)
+            continue;
+        if (candCheck == PublicWebCheck::NotPublic && !sourceIsLocal)
+            continue;
+
+        if (isCrossSiteWebNavigation(sourceUrl, decoded))
+            return decoded;
+    }
+    return {};
 }
 
 QString RavelConfig::normalizeVimHintChars(QString const& raw, bool* ok)

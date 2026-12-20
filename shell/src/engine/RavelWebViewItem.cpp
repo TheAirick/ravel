@@ -939,6 +939,7 @@ struct StagingNewTabView {
     QPointer<QTimer> fallbackTimer;
     QString sourceUrl;
     bool isPrivate { false };
+    bool routeAllNavigationsToPeek { false };
     bool decided { false };
     std::function<void(QString const& targetUrl)> onRouteToPeek;
     std::function<void()> onPromoteToTab;
@@ -1050,19 +1051,29 @@ void decideStagingNewTabView(quint64 id)
     if (!inspected.has_value())
         return;
 
+    // Decide on the wrapper hop itself so link wrappers (e.g. google.com/url?q=...) never load
+    // the destination twice, and ordinary same-site links (e.g. sign-in/SSO 302s) promote cleanly.
+    QString const unwrapped = RavelConfig::unwrapCrossSiteRedirectWrapper(entry.sourceUrl, inspected->targetUrl);
+    QString const effectiveUrl = unwrapped.isEmpty() ? inspected->targetUrl : unwrapped;
+    if (RavelConfig::registrableDomainForUrl(effectiveUrl).isEmpty())
+        return;
+
     entry.decided = true;
     if (entry.fallbackTimer)
         entry.fallbackTimer->stop();
 
-    bool const shouldRoute = inspected->userActivation
-        && !inspected->isFormSubmission
-        && !inspected->hasDocumentResource
-        && !RavelConfig::registrableDomainForUrl(inspected->targetUrl).isEmpty()
-        && RavelConfig::isCrossSiteWebNavigation(entry.sourceUrl, inspected->targetUrl);
+    if (inspected->isFormSubmission || inspected->hasDocumentResource) {
+        schedulePromoteStagingView(id);
+        return;
+    }
+
+    bool const isCrossSite = RavelConfig::isCrossSiteWebNavigation(entry.sourceUrl, effectiveUrl);
+    bool const shouldRoute = (inspected->userActivation || entry.routeAllNavigationsToPeek)
+        && (isCrossSite || entry.routeAllNavigationsToPeek);
 
     if (shouldRoute) {
         entry.view->traversable().did_cancel_navigation(inspected->navigationId);
-        scheduleRouteStagingView(id, inspected->targetUrl);
+        scheduleRouteStagingView(id, effectiveUrl);
     } else {
         schedulePromoteStagingView(id);
     }
@@ -1200,6 +1211,7 @@ String RavelWebViewItem::createStagingPageViewForNewTab(
     WebView::CanonicalTraversable& traversable,
     QString const& sourceUrl,
     bool isPrivate,
+    bool routeAllNavigationsToPeek,
     std::function<void(QString const& targetUrl)> onRouteToPeek,
     std::function<void()> onPromoteToTab)
 {
@@ -1229,6 +1241,7 @@ String RavelWebViewItem::createStagingPageViewForNewTab(
     entry->view = view_or_error.release_value();
     entry->sourceUrl = sourceUrl;
     entry->isPrivate = isPrivate;
+    entry->routeAllNavigationsToPeek = routeAllNavigationsToPeek;
     entry->onRouteToPeek = std::move(onRouteToPeek);
     entry->onPromoteToTab = std::move(onPromoteToTab);
     String const handle = entry->view->handle();
@@ -1331,10 +1344,15 @@ bool RavelWebViewItem::maybeInterceptUncommittedNavigationForPeek(PeekInterceptS
     if (recentClickHadCtrlOrMiddleModifier())
         return false;
 
-    if (RavelConfig::registrableDomainForUrl(inspected->targetUrl).isEmpty())
+    // Decide on the wrapper hop itself so link wrappers (e.g. google.com/url?q=...) open the
+    // destination once without fetching the wrapper or reloading the source tab, while plain
+    // same-site links (e.g. sign-in/SSO 302s) stay in the tab.
+    QString const unwrapped = RavelConfig::unwrapCrossSiteRedirectWrapper(m_url, inspected->targetUrl);
+    QString const effectiveUrl = unwrapped.isEmpty() ? inspected->targetUrl : unwrapped;
+    if (RavelConfig::registrableDomainForUrl(effectiveUrl).isEmpty())
         return false;
 
-    if (!s_crossSiteLinkInterceptCallback(m_tabId, inspected->targetUrl))
+    if (!s_crossSiteLinkInterceptCallback(m_tabId, effectiveUrl))
         return false;
 
     auto const navigationId = inspected->navigationId;

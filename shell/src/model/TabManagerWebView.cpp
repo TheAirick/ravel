@@ -544,6 +544,7 @@ void TabManager::bindToWebApplication()
         [this, selfForPeek](RavelWebViewItem* sourceView, int sourceTabId, bool activate, WebView::CanonicalTraversable& traversable) -> String {
             std::optional<bool> parentIsPrivate;
             QString sourceUrl;
+            bool sourceIsEssential = false;
             bool sourceIsPinnedOrEssential = false;
             QString sourceSpaceId;
             bool sourceHadCtrlOrMiddle = false;
@@ -552,6 +553,7 @@ void TabManager::bindToWebApplication()
                 sourceUrl = (sourceTab->webView && !sourceTab->webView->url().isEmpty())
                     ? sourceTab->webView->url()
                     : sourceTab->url;
+                sourceIsEssential = sourceTab->isEssential;
                 sourceIsPinnedOrEssential = sourceTab->isEssential || sourceTab->isPinned;
                 sourceSpaceId = workspaceIdForTab(sourceTab->id);
                 if (sourceTab->webView) {
@@ -570,31 +572,46 @@ void TabManager::bindToWebApplication()
                 || traversable.active_browsing_context().is_auxiliary();
             auto const* cfg = effectiveConfig();
             bool const isPrivate = parentIsPrivate.value_or(false);
+            bool const essentialInSandboxedSpace = sourceIsEssential && isWorkspaceSandboxed(m_currentWorkspaceId);
+            bool const essentialHasNoSharedSpace = sourceIsEssential
+                && (sourceSpaceId.isEmpty() || isWorkspaceSandboxed(sourceSpaceId));
+            bool const peekLinksEnabled = cfg
+                && cfg->peekEnabled()
+                && cfg->effectiveCrossSiteLinkBehavior(sourceUrl, sourceIsPinnedOrEssential) == QStringLiteral("peek");
             bool const shouldStage = !hasOpener
                 && activate
                 && sourceTabId >= 0
                 && !sourceUrl.isEmpty()
                 && !sourceHadCtrlOrMiddle
                 && !isTabAgentDriven(sourceTabId)
-                && cfg
-                && cfg->peekEnabled()
-                && cfg->effectiveCrossSiteLinkBehavior(sourceUrl, sourceIsPinnedOrEssential) == QStringLiteral("peek")
+                && peekLinksEnabled
                 && !(isPrivate && !m_peekSupportsPrivate);
-            if (shouldStage) {
+            bool const stageOpenerBoundaryFallback = hasOpener
+                && essentialHasNoSharedSpace
+                && sourceTabId >= 0
+                && !isTabAgentDriven(sourceTabId)
+                && cfg
+                && cfg->peekEnabled();
+            if (shouldStage || stageOpenerBoundaryFallback) {
+                bool const routeAllToPeek = stageOpenerBoundaryFallback
+                    || (essentialInSandboxedSpace && peekLinksEnabled)
+                    || essentialHasNoSharedSpace;
                 return RavelWebViewItem::createStagingPageViewForNewTab(
                     traversable,
                     sourceUrl,
                     isPrivate,
-                    [selfForPeek, sourceTabId, sourceUrl, sourceIsPinnedOrEssential, sourceSpaceId, isPrivate](QString const& targetUrl) {
+                    routeAllToPeek,
+                    [selfForPeek, sourceTabId, sourceUrl, sourceIsPinnedOrEssential, sourceSpaceId, isPrivate, stageOpenerBoundaryFallback](QString const& targetUrl) {
                         if (!selfForPeek)
                             return;
                         if (is_blocked_about_webui_url(targetUrl, /*hasCertificateWarning=*/false))
                             return;
                         auto const* liveCfg = selfForPeek->effectiveConfig();
+                        bool const livePeekAllowed = liveCfg && liveCfg->peekEnabled()
+                            && (stageOpenerBoundaryFallback
+                                || liveCfg->effectiveCrossSiteLinkBehavior(sourceUrl, sourceIsPinnedOrEssential) == QStringLiteral("peek"));
                         if (isInternalUrl(targetUrl)
-                            || !liveCfg
-                            || !liveCfg->peekEnabled()
-                            || liveCfg->effectiveCrossSiteLinkBehavior(sourceUrl, sourceIsPinnedOrEssential) != QStringLiteral("peek")
+                            || !livePeekAllowed
                             || selfForPeek->isTabAgentDriven(sourceTabId)
                             || (isPrivate && !selfForPeek->m_peekSupportsPrivate)) {
                             selfForPeek->openUrlFromSource(targetUrl, true, sourceTabId, /*skipStartPage=*/false);
@@ -692,9 +709,23 @@ void TabManager::bindToWebApplication()
                     }
                     if (sourceId >= 0 && activate && !hadCtrlOrMiddle && !hadAgentInput
                         && !selfForPeek->isTabAgentDriven(sourceId)
-                        && isUserActivation && !isFormSubmission && !hasDocumentResource
-                        && selfForPeek->maybeRouteCrossSiteLinkToPeek(sourceId, serialized)) {
-                        return;
+                        && isUserActivation && !isFormSubmission && !hasDocumentResource) {
+                        if (selfForPeek->maybeRouteCrossSiteLinkToPeek(sourceId, serialized))
+                            return;
+                        if (auto const* srcTab = selfForPeek->tabById(sourceId);
+                            srcTab && srcTab->isEssential
+                            && selfForPeek->isWorkspaceSandboxed(selfForPeek->m_currentWorkspaceId)) {
+                            auto const* liveCfg = selfForPeek->effectiveConfig();
+                            QString const srcUrl = (srcTab->webView && !srcTab->webView->url().isEmpty())
+                                ? srcTab->webView->url()
+                                : srcTab->url;
+                            if (liveCfg && liveCfg->peekEnabled()
+                                && liveCfg->effectiveCrossSiteLinkBehavior(srcUrl, true) == QStringLiteral("peek")) {
+                                selfForPeek->requestOpenInPeekForSpace(
+                                    serialized, false, selfForPeek->workspaceIdForTab(sourceId), false);
+                                return;
+                            }
+                        }
                     }
                     selfForPeek->openUrlFromSource(serialized, activate, sourceId, /*skipStartPage=*/false);
                 },

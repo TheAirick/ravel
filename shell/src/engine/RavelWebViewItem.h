@@ -278,6 +278,7 @@ public:
         WebView::CanonicalTraversable& traversable,
         QString const& sourceUrl,
         bool isPrivate,
+        bool routeAllNavigationsToPeek,
         std::function<void(QString const& targetUrl)> onRouteToPeek,
         std::function<void()> onPromoteToTab);
     static void clearStagingNewTabViews();

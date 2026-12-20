@@ -232,6 +232,7 @@ public:
     static QString normalizePeekSiteKey(QString const& raw, bool* ok = nullptr);
     static QString registrableDomainForUrl(QString const& urlStr);
     static bool isCrossSiteWebNavigation(QString const& sourceUrl, QString const& targetUrl);
+    static QString unwrapCrossSiteRedirectWrapper(QString const& sourceUrl, QString const& targetUrl);
     static QString normalizeVimHintChars(QString const& raw, bool* ok = nullptr);
     static bool isValidAutomationTrust(QString const& trust);
     static bool isValidLoginsMode(QString const& mode);
