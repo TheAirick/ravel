@@ -65,6 +65,8 @@ Item {
     property var _warmQueue: []       // workspaceIds queued for incremental idle warming
     property bool _usingArrivingProxy: false
     property var _arrivingProxyItem: null
+    property int _liveLeavingIndex: -1
+    property string _liveLeavingWsId: ""
     property bool _destroyed: false
 
     // Swipe tint blending exposed to Sidebar -> ChromeHost -> Main -> Theme.
@@ -226,6 +228,8 @@ Item {
         if (commitLiveList && strip.activeListItem && strip.activeListItem.finishDeferredSpaceArrival)
             strip.activeListItem.finishDeferredSpaceArrival()
         strip._usingArrivingProxy = false
+        strip._liveLeavingIndex = -1
+        strip._liveLeavingWsId = ""
         if (strip._arrivingProxyItem) {
             strip._arrivingProxyItem.isArrivingProxy = false
             if (strip._arrivingProxyItem.parkIdle)
@@ -234,7 +238,7 @@ Item {
         }
     }
 
-    function _activateArrivingProxy(wsId, pageIdx, activeTabId, accent, spaceName, spaceIcon, tabCount, allowColdStandIn) {
+    function _activateArrivingProxy(wsId, pageIdx, activeTabId, accent, spaceName, spaceIcon, tabCount, allowColdStandIn, leavingAccent) {
         var hit = _findCachedEntry(wsId)
         var pageItem = null
         var alreadyActive = false
@@ -271,6 +275,7 @@ Item {
         if (_arrivingProxyItem && _arrivingProxyItem !== pageItem) {
             var prevProxy = _arrivingProxyItem
             prevProxy.isArrivingProxy = false
+            prevProxy.objectName = ""
             // Hand the previous arriving page to _activeAuxItems without parking it so a mid-slide
             // retarget keeps it seamlessly on screen when it becomes an aux page; _setAuxPages
             // will park it if it is no longer in the visible span (RAV-108 / 01a28fb4).
@@ -281,10 +286,10 @@ Item {
         _arrivingProxyItem = pageItem
         if (strip.activeListItem && !strip.activeListItem.arrivingProxyActive
                 && strip.activeListItem.beginDeferredSpaceArrival) {
-            strip.activeListItem.beginDeferredSpaceArrival()
+            strip.activeListItem.beginDeferredSpaceArrival(leavingAccent)
         }
         pageItem.isArrivingProxy = true
-        pageItem.objectName = "spacePagerArrivingProxy"
+        pageItem.objectName = "spacePagerActivePage"
         if (alreadyActive) {
             pageItem.pageIndex = pageIdx
             if (!pageItem.isStandIn && pageItem.activeTabId !== activeTabId)
@@ -428,7 +433,7 @@ Item {
             return existing.item
         }
         if (_pageCache.length < _maxCachedPages) {
-            var created = pagerPageComponent.createObject(viewport, {
+            var created = pagerPageComponent.createObject(parkedPagesHost, {
                 tabManager: strip.tabManager,
                 workspaceId: wsId
             })
@@ -454,7 +459,7 @@ Item {
             }
         }
         if (victimIdx < 0) {
-            var extra = pagerPageComponent.createObject(viewport, {
+            var extra = pagerPageComponent.createObject(parkedPagesHost, {
                 tabManager: strip.tabManager,
                 workspaceId: wsId
             })
@@ -479,7 +484,7 @@ Item {
             if (st && !st.cacheActive)
                 return st
         }
-        var created = standInPageComponent.createObject(viewport, {})
+        var created = standInPageComponent.createObject(parkedPagesHost, {})
         if (created)
             _standInPool.push(created)
         return created
@@ -670,13 +675,15 @@ Item {
         }
     }
 
-    function _buildAuxPages(fromIdx, toIdx, leavingContentY, snapshot) {
+    function _buildAuxPages(fromIdx, toIdx, leavingContentY, snapshot, skipIdx) {
         var pages = []
         var lo = Math.min(fromIdx, toIdx)
         var hi = Math.max(fromIdx, toIdx)
         var isJump = Math.abs(toIdx - fromIdx) >= 2
         for (var i = lo; i <= hi; ++i) {
             if (i === toIdx)
+                continue
+            if (skipIdx !== undefined && skipIdx >= 0 && i === skipIdx)
                 continue
             var info = spaceInfoAt(i)
             if (!info || info.workspaceId.length === 0)
@@ -905,7 +912,7 @@ Item {
                 var toInfo = spaceInfoAt(nextTarget)
                 swipeProxyOk = _activateArrivingProxy(committedWsId, nextTarget, swipeTab, _lastWsAccent,
                     toInfo ? toInfo.name : "", toInfo ? toInfo.icon : "",
-                    toInfo ? toInfo.tabCount : 0, true)
+                    toInfo ? toInfo.tabCount : 0, true, fromInfo ? fromInfo.accent : _swipeAnchorAccent)
             }
             if (!swipeProxyOk) {
                 _clearArrivingProxy(false)
@@ -913,19 +920,22 @@ Item {
                     activeListItem.commitWorkspaceArrival()
                 else if (activeListItem && activeListItem.prepareForSpaceArrival)
                     activeListItem.prepareForSpaceArrival()
-            }
-
-            if (fromInfo) {
-                var fromTab = tabManager.workspaceLastActiveTabId(fromInfo.workspaceId)
-                _setAuxPages([{
-                    pageIndex: anchor,
-                    workspaceId: fromInfo.workspaceId,
-                    accent: fromInfo.accent,
-                    activeTabId: fromTab,
-                    initialContentY: leavingY,
-                    snapshotMode: true,
-                    allowStandIn: false
-                }])
+                if (fromInfo) {
+                    var fromTab = tabManager.workspaceLastActiveTabId(fromInfo.workspaceId)
+                    _setAuxPages([{
+                        pageIndex: anchor,
+                        workspaceId: fromInfo.workspaceId,
+                        accent: fromInfo.accent,
+                        activeTabId: fromTab,
+                        initialContentY: leavingY,
+                        snapshotMode: true,
+                        allowStandIn: false
+                    }])
+                }
+            } else {
+                _liveLeavingIndex = anchor
+                _liveLeavingWsId = fromInfo ? fromInfo.workspaceId : ""
+                _parkActiveAuxPages()
             }
             _startVelocitySettle(nextTarget, vel)
         } else {
@@ -951,6 +961,7 @@ Item {
             var nextIdx = strip.spaceIndexForId(nextWsId)
             var prevWsId = strip._lastWsId
             var prevIdx = strip._lastWsIndex
+            var prevAccent = strip._lastWsAccent
             var leavingY = (strip.activeListItem && strip.activeListItem.currentScrollY)
                 ? strip.activeListItem.currentScrollY() : 0
 
@@ -1021,22 +1032,37 @@ Item {
             strip.swiping = false
             strip.reducedCrossFading = false
             strip.reducedProgress = 1.0
+
+            // RAV-108 / RAV-131: Set _liveLeavingIndex BEFORE flipping activeIndex / moving /
+            // _layerHold so activePageSlot never jumps x (0 -> ±pagePitch -> 0) or toggles
+            // visible (true -> false -> true) on Frame 0.
+            var canProxy = strip._canUseArrivingProxy()
+            if (canProxy) {
+                if (!wasMoving) {
+                    strip._liveLeavingIndex = prevIdx
+                    strip._liveLeavingWsId = prevWsId
+                } else if (strip._liveLeavingIndex === nextIdx) {
+                    strip._liveLeavingIndex = -1
+                    strip._liveLeavingWsId = ""
+                }
+            }
             strip.activeIndex = nextIdx
             strip.targetIndex = nextIdx
             strip.position = startPos
             strip.moving = true
             strip._layerHold = true
 
-            // RAV-108: Slide the arriving Space via its cached SpacePagerPage when warm, or a
-            // clean tinted Space header stand-in when uncached, deferring the live SidebarList
-            // rebuild until the final slide lands so warm, cold, and rapid switches stay <= 8 ms.
             var usedProxy = false
-            if (strip._canUseArrivingProxy()) {
+            if (canProxy) {
                 var nextActiveTab = strip.tabManager.workspaceLastActiveTabId(nextWsId)
                 var nextInfo = strip.spaceInfoAt(nextIdx)
+                var prevInfoForSwitch = strip.spaceInfoAt(prevIdx)
+                var allowColdStandIn = wasMoving
+                    || (nextInfo && nextInfo.tabCount > 0
+                        && prevInfoForSwitch && prevInfoForSwitch.tabCount >= 20)
                 usedProxy = strip._activateArrivingProxy(nextWsId, nextIdx, nextActiveTab, strip._lastWsAccent,
                     nextInfo ? nextInfo.name : "", nextInfo ? nextInfo.icon : "",
-                    nextInfo ? nextInfo.tabCount : 0, wasMoving)
+                    nextInfo ? nextInfo.tabCount : 0, allowColdStandIn, prevAccent)
             }
             if (!usedProxy) {
                 strip._clearArrivingProxy(false)
@@ -1046,7 +1072,8 @@ Item {
                     strip.activeListItem.prepareForSpaceArrival()
             }
 
-            strip._setAuxPages(strip._buildAuxPages(spanFrom, nextIdx, wasMoving ? 0 : leavingY, true))
+            var skipAuxIdx = (usedProxy && strip._liveLeavingIndex >= 0) ? strip._liveLeavingIndex : -1
+            strip._setAuxPages(strip._buildAuxPages(spanFrom, nextIdx, wasMoving ? 0 : leavingY, true, skipAuxIdx))
             if (wasMoving) {
                 // Mid-slide retarget: continue the same critically damped spring synchronously
                 // from its current (position, velocity) on exact Motion.springPager duration with
@@ -1196,6 +1223,18 @@ Item {
             visible: activeSrc.visible,
             isActive: true
         })
+        if (strip._usingArrivingProxy && strip._liveLeavingIndex >= 0
+                && strip._liveLeavingIndex !== strip.activeIndex
+                && (strip.moving || strip._layerHold)) {
+            pages.push({
+                index: strip._liveLeavingIndex,
+                workspaceId: strip._liveLeavingWsId,
+                x: activePageSlot.x,
+                opacity: activePageSlot.opacity,
+                visible: activePageSlot.visible,
+                isActive: false
+            })
+        }
         for (var i = 0; i < strip._activeAuxItems.length; ++i) {
             var it = strip._activeAuxItems[i]
             if (!it || it === strip._arrivingProxyItem)
@@ -1276,6 +1315,9 @@ Item {
             // Stage distant multi-Space jump destination pages onto the scene graph ~60 px before
             // they enter the viewport (so Frame 0 syncs at most 2 full pages), then latch visible
             // until parkIdle() so Qt Quick never destroys and rebuilds subtrees mid-slide.
+            // Keep parked/off-screen cached pages under parkedPagesHost so toggling
+            // viewport.layer.enabled never walks idle cached SpacePagerPage subtrees.
+            parent: (cacheActive && _shownInTransition) ? viewport : parkedPagesHost
             visible: cacheActive && _shownInTransition
             enabled: false
         }
@@ -1329,6 +1371,7 @@ Item {
                     : (!strip.moving
                         ? 0.0
                         : (strip.reducedCrossFading ? (1.0 - strip.reducedProgress) : strip.sliverOpacity(x))))
+            parent: (cacheActive && (strip.reducedCrossFading || opacity > 0.001)) ? viewport : parkedPagesHost
             visible: cacheActive && (strip.reducedCrossFading || opacity > 0.001)
             enabled: false
 
@@ -1419,6 +1462,15 @@ Item {
         }
     }
 
+    // Off-viewport host for idle/parked cached SpacePagerPages and stand-ins so enabling
+    // viewport.layer on a Space switch only walks active visible pages, not the entire cache.
+    Item {
+        id: parkedPagesHost
+        anchors.fill: parent
+        visible: false
+        enabled: false
+    }
+
     // Fixed viewport at the content column. Never moves.
     // At rest: clip = false and layer = false so ActiveRowPill's glow stays unclipped.
     // While moving: clip = true and layer is enabled. On GPU it runs shaders/spaceviewport.frag
@@ -1435,23 +1487,30 @@ Item {
         layer.smooth: true
         layer.effect: strip.useSoftwareScrims ? null : spaceViewportShaderEffect
 
-        // Live arriving / resting SidebarList page (z: 2 sits above cached aux pages at z: 1).
+        // Live arriving / resting SidebarList page (z: 2 sits above aux pages at z: 1; while
+        // _usingArrivingProxy is active, stays frozen on the leaving Space and slides out at z: 1
+        // so we never create or sync a duplicate leaving SpacePagerPage).
         Item {
             id: activePageSlot
-            objectName: "spacePagerActivePage"
-            z: 2
+            objectName: strip._usingArrivingProxy ? "spacePagerLeavingLivePage" : "spacePagerActivePage"
+            z: strip._usingArrivingProxy ? 1 : 2
             width: viewport.width
             height: viewport.height
             y: 0
+            readonly property int _slotPageIndex: (strip._liveLeavingIndex >= 0)
+                ? strip._liveLeavingIndex
+                : strip.activeIndex
             x: (strip.moving && !strip.reducedCrossFading)
-                ? strip.snapPx((strip.activeIndex - strip.position) * strip.pagePitch)
+                ? strip.snapPx((_slotPageIndex - strip.position) * strip.pagePitch)
                 : 0
             opacity: strip.reducedCrossFading
                 ? strip.reducedProgress
-                : (strip.moving ? strip.sliverOpacity(x) : 1.0)
-            // Keep visible=true when live so the arriving SidebarList polishes & creates its
-            // delegates on the first frame; hidden while the cached arriving proxy slides in.
-            visible: !strip._usingArrivingProxy
+                : (strip.moving
+                    ? ((strip._usingArrivingProxy && strip._liveLeavingIndex < 0) ? 0.0 : strip.sliverOpacity(x))
+                    : (strip._usingArrivingProxy ? 0.0 : 1.0))
+            // Keep visible=true when live (resting or sliding in without a proxy), AND when
+            // frozen as the leaving page during a proxy slide.
+            visible: !strip._usingArrivingProxy || strip._liveLeavingIndex >= 0
         }
     }
 

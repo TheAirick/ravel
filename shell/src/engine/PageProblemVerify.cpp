@@ -373,10 +373,16 @@ void runPageProblemVerify(QQmlApplicationEngine& engine, PageProblemFixtureServe
         card = shownCard(window, tab);
         return view->crashed() && card != nullptr;
     }, 10000);
+    // Match step 8: SIGKILL closes the IPC socket and shows the card before SIGCHLD/waitpid
+    // necessarily reaps the zombie out of /proc on a slower host, so wait briefly for reaping.
+    bool const pidGone = Harness::pumpUntil([&]() { return processGone(pid1); }, 3000);
+    QString const cardKind = card ? card->property("kind").toString() : QString();
     h.step(QStringLiteral("2.kill-renderer-shows-crash-card"),
-        noCardBefore && cardShown && !view->crashedForMemory() && card && card->property("kind").toString() == QStringLiteral("crash")
-            && processGone(pid1),
-        QStringLiteral("pid %1 killed, crashed=%2 card=%3 url=%4").arg(pid1).arg(view->crashed()).arg(card != nullptr).arg(view->crashedUrl()));
+        noCardBefore && cardShown && !view->crashedForMemory() && card && cardKind == QStringLiteral("crash")
+            && pidGone,
+        QStringLiteral("pid %1 killed, before=%2 crashed=%3 mem=%4 card=%5 kind=%6 gone=%7 url=%8")
+            .arg(pid1).arg(noCardBefore).arg(view->crashed()).arg(view->crashedForMemory())
+            .arg(card != nullptr).arg(cardKind).arg(pidGone).arg(view->crashedUrl()));
     Harness::pumpMs(300);
     shoot(QStringLiteral("crash-card"));
 

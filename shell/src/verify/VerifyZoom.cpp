@@ -666,7 +666,9 @@ bool runVerifyZoom(VerifyContext& ctx)
             waitMs(80);
 
             // Check SettingsShortcutCatalog.js contains plain "Reset zoom" -> "Ctrl+0".
-            QFile catFile(QStringLiteral(RAVEL_SHELL_SOURCE_DIR "/qml/components/SettingsShortcutCatalog.js"));
+            // Read from the embedded Qt resource (matching VerifySettings) so packaged Nix builds
+            // pass where RAVEL_SHELL_SOURCE_DIR (/build/source/shell) does not exist at runtime.
+            QFile catFile(QStringLiteral(":/qt/qml/Ravel/Shell/components/SettingsShortcutCatalog.js"));
             bool catalogOk = false;
             if (catFile.open(QIODevice::ReadOnly)) {
                 QString const catText = QString::fromUtf8(catFile.readAll());
