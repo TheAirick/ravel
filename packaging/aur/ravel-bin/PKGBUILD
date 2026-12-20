@@ -1,0 +1,58 @@
+# Maintainer: Ravel Contributors <https://ravelbrowser.com>
+#
+# Prebuilt Arch Linux package for Ravel (no Ladybird compile). Installs the ready-made
+# Arch release archive published on GitHub Releases directly into /usr.
+#
+# Local test against a built .pkg.tar.zst:
+#   RAVEL_BIN_URL="file:///abs/path/to/ravel-0.1.0-nightly.8-x86_64.pkg.tar.zst" \
+#     RAVEL_BIN_SHA256="SKIP" makepkg -si
+
+pkgname=ravel-bin
+_release_ver=0.1.0-nightly.8
+pkgver=0.1.0.nightly.8
+pkgrel=1
+pkgdesc="Standalone Linux web browser on the upstream Ladybird engine — prebuilt binary"
+arch=('x86_64')
+url="https://ravelbrowser.com"
+license=('BSD-2-Clause')
+provides=('ravel')
+conflicts=('ravel')
+depends=(
+  'fontconfig'
+  'hicolor-icon-theme'
+  'libdrm'
+  'libgl'
+  'libpipewire'
+  'libpulse'
+  'libva'
+  'libxkbcommon'
+  'qt6-base'
+  'qt6-declarative'
+  'qt6-svg'
+  'qt6-wayland'
+  'ttf-liberation'
+  'vulkan-icd-loader'
+  'wayland'
+  'xcb-util-wm'
+)
+optdepends=(
+  '1password-cli: 1Password password autofill'
+  'libsecret: Secret Service password autofill'
+  'pass: pass password autofill'
+  'mpv: "Play in mpv" page action'
+)
+options=('!strip' '!debug')
+_asset="ravel-${_release_ver}-x86_64.pkg.tar.zst"
+source_x86_64=(
+  "${_asset}::${RAVEL_BIN_URL:-https://github.com/TheAirick/ravel/releases/download/v${_release_ver}/${_asset}}"
+)
+noextract=("${_asset}")
+# Updated for each published GitHub Release (set RAVEL_BIN_SHA256=SKIP only for local tests).
+sha256sums_x86_64=("${RAVEL_BIN_SHA256:-SKIP}")
+
+package() {
+  bsdtar -xf "${srcdir}/${_asset}" -C "${pkgdir}" usr
+  if [ -d "${pkgdir}/usr/share/licenses/ravel" ] && [ ! -e "${pkgdir}/usr/share/licenses/${pkgname}" ]; then
+    mv "${pkgdir}/usr/share/licenses/ravel" "${pkgdir}/usr/share/licenses/${pkgname}"
+  fi
+}

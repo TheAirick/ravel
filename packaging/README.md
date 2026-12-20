@@ -8,11 +8,13 @@ manifest, and AppStream metadata.
 
 | Method | Command | Builds Ladybird? | Status |
 |---|---|---|---|
+| Arch Linux (ready-made package) | `sudo pacman -U ravel-<ver>-x86_64.pkg.tar.zst` (or `packaging/aur/ravel-bin/PKGBUILD`) | no (prebuilt binary) | supported |
+| Portable Linux download | `tar --zstd -xf ravel-<ver>-linux-x86_64.tar.zst && ./ravel` (ships Mesa; CPU fallback on NVIDIA) | no (prebuilt bundle) | supported |
 | NixOS flake | `nix run github:TheAirick/ravel` / `environment.systemPackages = [ ravel.packages.${system}.ravel ];` | yes, or from a binary cache | supported |
 | Nix on other distros | `nix profile install github:TheAirick/ravel#ravel-portable` (ships Mesa; plain `ravel` only finds drivers on NixOS) | yes, or from a binary cache | supported |
 | Home-Manager | `imports = [ ravel.homeModules.default ]; programs.ravel.enable = true;` | same | supported |
-| Arch / Omarchy | `packaging/omarchy/install.sh` or `cd packaging/aur && makepkg -si` | yes (needs network for upstream vcpkg) | preview |
-| Flatpak | `flatpak-builder --user --install --force-clean build-flatpak packaging/flatpak/com.ravelbrowser.ravel.yml` | yes (offline, pinned) | preview, not on Flathub |
+| Arch / Omarchy (from source) | `packaging/omarchy/install.sh` or `cd packaging/aur && makepkg -si` | yes (needs network for upstream vcpkg) | supported |
+| Flatpak | `flatpak-builder --user --install --force-clean build-flatpak packaging/flatpak/com.ravelbrowser.ravel.yml` | yes (offline, pinned) | needs update (RAV-145) |
 
 ---
 
@@ -83,8 +85,10 @@ Ravel exports its Home-Manager module under both `homeModules.{default,ravel}` (
 
 ## Arch Linux / AUR & Omarchy
 
-- `packaging/aur/PKGBUILD` builds Ravel alongside its pinned upstream Ladybird engine (installed privately under `/usr/lib/ravel/ladybird` so it does not conflict with a system `ladybird` package).
-- **Network access during `build()`:** Upstream Ladybird's Linux build flow (`Meta/ladybird.py` + `vcpkg`) downloads pinned third-party sources during `build()`. This is expected for AUR builds and not intended for Arch official repositories.
+- `packaging/aur/ravel-bin/PKGBUILD` installs the prebuilt Arch release package (`ravel-<ver>-x86_64.pkg.tar.zst`) without compiling Ladybird.
+- `packaging/aur/PKGBUILD` builds Ravel alongside its pinned upstream Ladybird engine (applying `pins/ladybird-patches/*.patch`, installing privately under `/usr/lib/ravel/ladybird` so it does not conflict with a system `ladybird` package, and assembling the pinned offline content-blocking lists).
+- **Network access during `build()`:** Upstream Ladybird's Linux build flow (`Meta/ladybird.py` + `vcpkg`) downloads pinned third-party sources during `build()`. This is expected for AUR source builds and not intended for Arch official repositories.
+- **Building release assets in the cloud:** `scripts/build-release-assets.sh --rev <sha> --out <dir>` builds and verifies both the native Arch `.pkg.tar.zst` (plus `ravel-bin.PKGBUILD`) and the cross-distro portable `.tar.zst` bundle from one command.
 - **Source pinning:** `sha256sums=('SKIP' 'SKIP')` is used because both sources are pinned via Git ref (in-tree builds default to `#branch=main`; remote release builds with `RAVEL_GIT_URL` default to `#tag=v${pkgver}`) and commit (`_ladybird_rev`), and `prepare()` fails if `_ladybird_rev` differs from `pins/ladybird.json`.
 - **Before publishing to AUR:** Set `_ravel_git`'s default to `https://github.com/TheAirick/ravel.git` (or pass `RAVEL_GIT_URL=https://github.com/TheAirick/ravel.git`), validate on an Arch system with `namcap PKGBUILD`, and generate `.SRCINFO` via `makepkg --printsrcinfo > .SRCINFO`.
 - **Omarchy helper:** `packaging/omarchy/install.sh` is an optional convenience wrapper around `makepkg --syncdeps --install --needed` (and `xdg-settings` when `--default-browser` is passed). Ravel itself never depends on Omarchy and the script never edits Hyprland or Omarchy config files.

@@ -119,8 +119,9 @@ link_service_header() {
 for h in ControlClient ControlServer PresentationClient PresentationServer WebContentClient WebContentServer; do
   link_service_header Compositor "Libraries/LibCompositing/Compositor${h}Endpoint.h"
 done
-link_service_header MediaServer Libraries/LibMediaClient/MediaClientEndpoint.h
-link_service_header MediaServer Libraries/LibMediaClient/MediaServerEndpoint.h
+for h in MediaClient MediaServer MediaServerControlClient MediaServerControl; do
+  link_service_header MediaServer "Libraries/LibMediaClient/${h}Endpoint.h"
+done
 for h in RequestServerControlClient RequestServerControl RequestClient RequestServer; do
   link_service_header RequestServer "Libraries/LibRequests/${h}Endpoint.h"
 done
@@ -135,6 +136,10 @@ for h in ImageDecoderClient ImageDecoderServer ImageDecoderControlClient ImageDe
 done
 for h in VideoDecoderClient VideoDecoderServer VideoDecoderServerControlClient VideoDecoderServerControl; do
   link_service_header VideoDecoderServer "Libraries/LibMediaCodecs/${h}Endpoint.h"
+done
+# From Ladybird 2026-12-16 the VideoDecoderServer control endpoints are generated in LibWebView.
+for h in VideoDecoderServerControlClient VideoDecoderServerControl; do
+  link_service_header VideoDecoderServer "Libraries/LibWebView/${h}Endpoint.h"
 done
 for h in WebContentClient WebContentServer WebContentTestClient WebContentTestServer WebUIClient WebUIServer; do
   link_service_header WebContent "Libraries/LibWebCommon/${h}Endpoint.h"

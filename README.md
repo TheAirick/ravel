@@ -115,9 +115,43 @@ Ravel ships four folded-ribbon **"R"** icon variants — switchable live in **Se
 
 ## Install
 
+The fastest way to try Ravel without waiting for a 30–90 minute engine build is a ready-made download from the [GitHub Releases](https://github.com/TheAirick/ravel/releases) page.
+
+### Arch Linux (recommended — ready-made package)
+
+Download `ravel-<version>-x86_64.pkg.tar.zst` from the latest release and install it with `pacman`:
+
+```sh
+sudo pacman -U ravel-<version>-x86_64.pkg.tar.zst
+```
+
+Then launch **Ravel** from your app menu or run `ravel-shell`. It uses your system's own Qt 6 and graphics drivers (full hardware drawing on Intel, AMD, and NVIDIA GPUs), installs the `ravel` CLI into `/usr/bin`, and uninstalls cleanly with `sudo pacman -R ravel`. A matching `ravel-bin` PKGBUILD is in `packaging/aur/ravel-bin/PKGBUILD`.
+
+### Other Linux distros (Fedora, openSUSE, Ubuntu, Debian — portable download)
+
+Download `ravel-<version>-linux-x86_64.tar.zst` from the latest release, unpack it, and run it — no compiling and no Nix required:
+
+```sh
+tar --zstd -xf ravel-<version>-linux-x86_64.tar.zst
+cd ravel-<version>-linux-x86_64
+./ravel                 # launch Ravel
+./install.sh            # optional: add Ravel to ~/.local/bin and your app menu (no sudo)
+```
+
+- **Graphics:** Intel and AMD GPUs get hardware drawing automatically through the bundled Mesa drivers. On **NVIDIA proprietary drivers**, the portable download cannot load the host driver, so Ravel tells you and falls back to software (CPU) drawing.
+- **Ubuntu 24.04 and newer:** Ubuntu restricts unprivileged user namespaces by default, which the portable download uses to run. If `./ravel` reports that user namespaces are blocked, allow them until reboot:
+  ```sh
+  sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+  ```
+  To keep that setting across reboots:
+  ```sh
+  echo 'kernel.apparmor_restrict_unprivileged_userns=0' | sudo tee /etc/sysctl.d/60-ravel-userns.conf
+  sudo sysctl --system
+  ```
+
 ### NixOS (Flake)
 
-Try Ravel directly without installing:
+Try Ravel directly without installing (compiles Ladybird from source on first run until a binary cache is set up):
 
 ```sh
 nix run github:TheAirick/ravel
@@ -167,9 +201,9 @@ programs.ravel = {
 };
 ```
 
-### Arch Linux / AUR & Omarchy *(preview)*
+### Arch Linux / AUR & Omarchy (build from source)
 
-Builds Ravel and its pinned upstream Ladybird engine privately under `/usr/lib/ravel/ladybird` (requires network access during `build()` for upstream's `vcpkg` step):
+Builds Ravel and its pinned upstream Ladybird engine privately under `/usr/lib/ravel/ladybird` (requires network access during `build()` for upstream's `vcpkg` step and takes 30–60 minutes):
 
 ```sh
 git clone https://github.com/TheAirick/ravel.git
@@ -179,9 +213,9 @@ cd ravel
 cd packaging/aur && makepkg -si
 ```
 
-### Flatpak *(preview)*
+### Flatpak *(preview — currently out of date)*
 
-Offline, pinned build using vendored Ladybird and Rust crate sources:
+Offline, pinned build using vendored Ladybird and Rust crate sources (currently needs an upstream runtime update before it builds cleanly):
 
 ```sh
 flatpak-builder --user --install --force-clean build-flatpak \

@@ -1,0 +1,742 @@
+#!/usr/bin/env bash
+# Build and verify Ravel's ready-made Linux release assets from a tested commit on the cloud builder:
+#   1. Native Arch Linux package:    ravel-<ver>-x86_64.pkg.tar.zst  (+ ravel-bin.PKGBUILD)
+#   2. Cross-distro portable bundle: ravel-<ver>-linux-x86_64.tar.zst (from .#ravel-portable)
+# Plus SHA256SUMS and build-report.txt. Never pushes or publishes anything.
+#
+# Usage:
+#   scripts/build-release-assets.sh --out DIR [--rev REV | --worktree]
+#                                   [--only all|arch|portable] [--skip-verify]
+#                                   [--host USER@HOST] [--key FILE] [--no-lock]
+#
+#   --out DIR      Local directory to receive the finished release assets (required).
+#   --rev REV      Git commit to build (default: HEAD). Only committed files are sent.
+#   --worktree     Send the working tree as it is (tracked and untracked, not ignored).
+#   --only TARGET  Build all (default), arch, or portable.
+#   --skip-verify  Skip clean-container install and offscreen smoke/render checks.
+#   --host U@H     Build on another SSH machine with Nix (and sudo for containers) instead of
+#                  the shared cloud builder; no VM start/stop.
+#   --key FILE     SSH key for --host.
+#   --no-lock      With --host and --key (not the shared builder's key): skip cloud-build.lock.
+#
+# Cloud VM configuration, lock and ref-count: see scripts/lib/cloud-vm.sh.
+set -uo pipefail
+
+main() {
+  local ROOT REV=HEAD WORKTREE=0 OUT="" ONLY=all SKIP_VERIFY=0 HOST="" HOST_KEY="" NO_LOCK=0
+  ROOT=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --rev) REV=$2; shift 2 ;;
+      --worktree) WORKTREE=1; shift ;;
+      --out) OUT=$2; shift 2 ;;
+      --only) ONLY=$2; shift 2 ;;
+      --skip-verify) SKIP_VERIFY=1; shift ;;
+      --host) HOST=$2; shift 2 ;;
+      --key) HOST_KEY=$2; shift 2 ;;
+      --no-lock) NO_LOCK=1; shift ;;
+      -h|--help) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; return 0 ;;
+      *) echo "build-release-assets: unknown argument: $1" >&2; return 2 ;;
+    esac
+  done
+
+  if [ -z "$OUT" ]; then
+    echo "build-release-assets: --out DIR is required" >&2
+    return 2
+  fi
+  case "$ONLY" in
+    all|arch|portable) ;;
+    *) echo "build-release-assets: --only must be all, arch, or portable (got $ONLY)" >&2; return 2 ;;
+  esac
+  if [ "$NO_LOCK" = 1 ]; then
+    [ -n "$HOST" ] || { echo "build-release-assets: --no-lock requires --host" >&2; return 2; }
+    [ -n "$HOST_KEY" ] || { echo "build-release-assets: --no-lock requires --key" >&2; return 2; }
+  fi
+
+  cd "$ROOT" || return 2
+  local SHA SHORT_SHA COMMIT_EPOCH LABEL REL_VER ARCH_PKGVER
+  if [ "$WORKTREE" = 1 ]; then
+    SHA=$(git rev-parse HEAD)
+    SHORT_SHA=$(git rev-parse --short HEAD)
+    COMMIT_EPOCH=$(date -u +%s)
+    LABEL="worktree-$SHORT_SHA"
+  else
+    SHA=$(git rev-parse --verify "$REV^{commit}") || { echo "build-release-assets: unknown revision $REV" >&2; return 2; }
+    SHORT_SHA=$(git rev-parse --short "$SHA")
+    COMMIT_EPOCH=$(git show -s --format=%ct "$SHA")
+    LABEL="$SHORT_SHA"
+  fi
+
+  # Compute release version matching flake.nix / changes/nightly.json.
+  REL_VER=$(python3 - "$ROOT" "$SHA" "$WORKTREE" <<'PY'
+import json, re, subprocess, sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+sha = sys.argv[2]
+worktree = sys.argv[3] == "1"
+
+def read_file(rel: str) -> str:
+    if worktree:
+        return (root / rel).read_text(encoding="utf-8")
+    return subprocess.check_output(["git", "-C", str(root), "show", f"{sha}:{rel}"], text=True)
+
+cargo = read_file("Cargo.toml")
+m = re.search(r'(?m)^version\s*=\s*"([^"]+)"', cargo)
+base = m.group(1) if m else "0.1.0"
+nightly = json.loads(read_file("changes/nightly.json"))
+num = int(nightly.get("number", 0))
+print(f"{base}-nightly.{num}" if num > 0 else base)
+PY
+  ) || return 2
+  ARCH_PKGVER=${REL_VER//-/.}
+
+  mkdir -p "$OUT"
+  OUT=$(cd "$OUT" && pwd)
+
+  # shellcheck source=scripts/lib/cloud-vm.sh
+  . "$ROOT/scripts/lib/cloud-vm.sh"
+  cloud_vm_config
+  local KEY=${HOST_KEY:-$CLOUD_KEY}
+  RUNNER=""
+  cleanup() {
+    rm -f "${RUNNER:-}"
+    cloud_vm_release
+  }
+  trap cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
+
+  local SSH_OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -o ServerAliveInterval=30)
+  [ -f "$KEY" ] && SSH_OPTS+=(-i "$KEY")
+  [ -n "$HOST_KEY" ] && SSH_OPTS+=(-o UserKnownHostsFile="$(dirname "$HOST_KEY")/known_hosts")
+
+  if [ -z "$HOST" ]; then
+    cloud_vm_configured || { echo "build-release-assets: no cloud VM configured (see scripts/lib/cloud-vm.sh)" >&2; return 69; }
+    cloud_vm_register "ravel-release-assets $LABEL"
+    cloud_vm_lock
+    cloud_vm_start || { echo "build-release-assets: VM $CLOUD_VM could not start" >&2; return 69; }
+    HOST=$CLOUD_HOST
+  elif [ "$NO_LOCK" = 0 ]; then
+    cloud_vm_lock
+  elif [ "$(readlink -f "$HOST_KEY")" = "$(readlink -f "$CLOUD_KEY")" ]; then
+    echo "build-release-assets: --no-lock refused with the shared builder's key" >&2
+    return 2
+  fi
+
+  local SSH=(cloud_nolock ssh "${SSH_OPTS[@]}" "$HOST")
+  local ok=0
+  for _ in $(seq 1 30); do
+    if "${SSH[@]}" true 2>/dev/null; then ok=1; break; fi
+    sleep 5
+  done
+  [ "$ok" = 1 ] || { echo "build-release-assets: $HOST not reachable over SSH" >&2; return 69; }
+
+  echo "build-release-assets: building $REL_VER ($LABEL, only=$ONLY) on $HOST" >&2
+
+  local REMOTE_BASE="ravel-release-build"
+  local ts RUN_DIR
+  ts=$(date +%Y%m%d-%H%M%S)
+  RUN_DIR="$REMOTE_BASE/runs/$LABEL-$ts-$$"
+  "${SSH[@]}" "mkdir -p \"\$HOME/$RUN_DIR/src\" \"\$HOME/$RUN_DIR/out\" \"\$HOME/$REMOTE_BASE/cache\"" \
+    || { echo "build-release-assets: remote directory setup failed" >&2; return 70; }
+
+  if [ "$WORKTREE" = 1 ]; then
+    git -C "$ROOT" ls-files -z -co --exclude-standard | tar -C "$ROOT" --null -T - -cf - \
+      | "${SSH[@]}" "tar -m -C \"\$HOME/$RUN_DIR/src\" -xf -"
+    local st=("${PIPESTATUS[@]}")
+    [ "${st[0]}" = 0 ] && [ "${st[1]}" = 0 ] && [ "${st[2]}" = 0 ] || { echo "build-release-assets: sending worktree failed" >&2; return 70; }
+  else
+    git -C "$ROOT" archive --format=tar "$SHA" \
+      | "${SSH[@]}" "tar -m -C \"\$HOME/$RUN_DIR/src\" -xf -"
+    local st=("${PIPESTATUS[@]}")
+    [ "${st[0]}" = 0 ] && [ "${st[1]}" = 0 ] || { echo "build-release-assets: sending commit archive failed" >&2; return 70; }
+  fi
+
+  RUNNER=$(mktemp)
+  cat > "$RUNNER" <<'REMOTE'
+#!/usr/bin/env bash
+set -euo pipefail
+
+export NIX_CONFIG="experimental-features = nix-command flakes"
+BASE="$HOME/ravel-release-build"
+CACHE="$BASE/cache"
+RUN="$HOME/$RUN_DIR"
+SRC="$RUN/src"
+OUT="$RUN/out"
+REPORT="$OUT/build-report.txt"
+mkdir -p "$CACHE" "$OUT"
+
+exec 8>"$BASE/run.lock"
+flock 8
+
+# Sweep any old incomplete run directories left by previous interrupted runs (unmounting first).
+for old in "$BASE"/runs/*; do
+  [ -e "$old" ] || continue
+  [ "$old" = "$RUN" ] && continue
+  awk -v pfx="$old/" 'index($2, pfx) == 1 || $2 == substr(pfx, 1, length(pfx)-1) {print $2}' /proc/mounts \
+    | sort -r | while IFS= read -r m; do
+      sudo umount -l "$m" 2>/dev/null || true
+    done
+  sudo chmod -R u+w "$old" 2>/dev/null || true
+  sudo rm -rf "$old" 2>/dev/null || true
+done
+
+# Track every active mount or temp rootfs so EXIT cleans everything even on failure.
+CLEANUP_MOUNTS=()
+CLEANUP_DIRS=()
+cleanup() {
+  set +e
+  local i
+  for (( i=${#CLEANUP_MOUNTS[@]}-1; i>=0; i-- )); do
+    local m="${CLEANUP_MOUNTS[$i]}"
+    mountpoint -q "$m" && sudo umount -l "$m" 2>/dev/null
+  done
+  for (( i=${#CLEANUP_DIRS[@]}-1; i>=0; i-- )); do
+    local d="${CLEANUP_DIRS[$i]}"
+    [ -e "$d" ] && sudo chmod -R u+w "$d" 2>/dev/null
+    [ -e "$d" ] && sudo rm -rf "$d" 2>/dev/null
+  done
+}
+trap cleanup EXIT
+
+log() { echo "[release-assets] $*" | tee -a "$REPORT"; }
+: > "$REPORT"
+log "Ravel release assets build"
+log "Version: $REL_VER (Arch pkgver: $ARCH_PKGVER, commit: $SHORT_SHA, only: $ONLY)"
+log "Host: $(hostname) ($(uname -m), $(nproc) vCPU, $(awk '/MemTotal:/ {printf "%.1f GiB RAM", $2/1048576}' /proc/meminfo))"
+
+fetch_cached() {
+  local url=$1 dest=$2
+  if [ -s "$dest" ]; then
+    return 0
+  fi
+  local tmp="${dest}.part.$$"
+  curl -fsSL "$url" -o "$tmp"
+  mv -f "$tmp" "$dest"
+}
+
+ensure_arch_bootstrap() {
+  fetch_cached \
+    "https://geo.mirror.pkgbuild.com/iso/latest/archlinux-bootstrap-x86_64.tar.zst" \
+    "$CACHE/archlinux-bootstrap-x86_64.tar.zst"
+}
+
+mount_arch_rootfs() {
+  local rootfs=$1 work_host=$2
+  sudo mount --bind "$rootfs" "$rootfs"
+  CLEANUP_MOUNTS+=("$rootfs")
+  sudo mkdir -p "$rootfs/work"
+  sudo mount --bind /proc "$rootfs/proc"; CLEANUP_MOUNTS+=("$rootfs/proc")
+  sudo mount --bind /sys "$rootfs/sys"; CLEANUP_MOUNTS+=("$rootfs/sys")
+  sudo mount --bind /dev "$rootfs/dev"; CLEANUP_MOUNTS+=("$rootfs/dev")
+  sudo mount --bind /dev/pts "$rootfs/dev/pts"; CLEANUP_MOUNTS+=("$rootfs/dev/pts")
+  sudo mount --bind "$work_host" "$rootfs/work"; CLEANUP_MOUNTS+=("$rootfs/work")
+  sudo cp -L /etc/resolv.conf "$rootfs/etc/resolv.conf"
+}
+
+init_arch_pacman() {
+  local rootfs=$1
+  sudo chroot "$rootfs" /bin/bash -euo pipefail -c '
+    echo "Server = https://geo.mirror.pkgbuild.com/\$repo/os/\$arch" > /etc/pacman.d/mirrorlist
+    sed -i "s/^#DisableSandbox/DisableSandbox/" /etc/pacman.conf || true
+    grep -q "^DisableSandbox" /etc/pacman.conf || sed -i "/^\[options\]/a DisableSandbox" /etc/pacman.conf
+    sed -i "s/^CheckSpace/#CheckSpace/" /etc/pacman.conf
+    pacman-key --init >/dev/null 2>&1
+    pacman-key --populate archlinux >/dev/null 2>&1
+  '
+}
+
+build_arch_asset() {
+  log ""
+  log "=== 1. Arch Linux native package (.pkg.tar.zst + ravel-bin.PKGBUILD) ==="
+  ensure_arch_bootstrap
+
+  local arch_tmp="$RUN/arch-build"
+  mkdir -p "$arch_tmp"
+  CLEANUP_DIRS+=("$arch_tmp")
+
+  # Use tmpfs for the heavy Arch build workspace if root disk has < 35 GiB free and host has >= 24 GiB RAM.
+  local free_gb ram_gb
+  free_gb=$(df -BG --output=avail "$RUN" | tail -n1 | tr -dc '0-9')
+  ram_gb=$(awk '/MemTotal:/ {print int($2/1048576)}' /proc/meminfo)
+  local build_jobs
+  build_jobs=$(nproc)
+  if [ "$free_gb" -lt 35 ] && [ "$ram_gb" -ge 24 ]; then
+    log "Arch build workspace: mounting 20G tmpfs (root disk free=${free_gb}G, RAM=${ram_gb}G)"
+    sudo mount -t tmpfs -o "size=20G,mode=0755,uid=$(id -u),gid=$(id -g)" tmpfs "$arch_tmp"
+    CLEANUP_MOUNTS+=("$arch_tmp")
+    # Cap parallel C++/vcpkg jobs so compiler RSS + tmpfs never fight over 31 GiB RAM.
+    [ "$build_jobs" -gt 8 ] && build_jobs=8
+  else
+    log "Arch build workspace: on disk (root disk free=${free_gb}G, jobs=$build_jobs)"
+  fi
+
+  local rootfs="$arch_tmp/rootfs/root.x86_64"
+  local work_host="$arch_tmp/work"
+  mkdir -p "$arch_tmp/rootfs" "$work_host/ravel"
+  sudo tar --zstd -xf "$CACHE/archlinux-bootstrap-x86_64.tar.zst" -C "$arch_tmp/rootfs" --numeric-owner
+  cp -a "$SRC/." "$work_host/ravel/"
+
+  mount_arch_rootfs "$rootfs" "$work_host"
+  init_arch_pacman "$rootfs"
+
+  local t0 t1
+  t0=$(date +%s)
+  log "Installing base-devel, git, sudo, python inside clean Arch build container..."
+  sudo chroot "$rootfs" /bin/bash -euo pipefail -c "
+    pacman -Syu --noconfirm base-devel git sudo python >/dev/null
+    useradd -m -G wheel aurbuilder
+    echo 'aurbuilder ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/aurbuilder
+    chown -R aurbuilder:aurbuilder /work
+    su - aurbuilder -c '
+      cd /work/ravel
+      git init -q -b main
+      git config user.email build@ravel.local
+      git config user.name RavelRelease
+      git add -A
+      git commit -q -m \"release snapshot $SHORT_SHA\"
+    '
+  "
+
+  log "Running makepkg --syncdeps --noconfirm on packaging/aur/PKGBUILD (jobs=$build_jobs)..."
+  sudo chroot "$rootfs" su - aurbuilder -c "
+    set -euo pipefail
+    cd /work/ravel/packaging/aur
+    # Stamp exact pkgver matching REL_VER for this release asset.
+    sed -i 's/^pkgver=.*/pkgver=${ARCH_PKGVER}/' PKGBUILD
+    export MAKEFLAGS='-j${build_jobs}'
+    export CMAKE_BUILD_PARALLEL_LEVEL='${build_jobs}'
+    export VCPKG_MAX_CONCURRENCY='${build_jobs}'
+    export RAVEL_BUILT_WITH='Arch'
+    export RAVEL_CHANNEL='Nightly'
+    export RAVEL_BUILD_VERSION='${REL_VER}'
+    export RAVEL_BUILD_REV='${SHORT_SHA}'
+    export RAVEL_BUILD_TIMESTAMP='${COMMIT_EPOCH}'
+    makepkg --syncdeps --noconfirm
+  "
+  t1=$(date +%s)
+
+  local built_pkg
+  built_pkg=$(find "$work_host/ravel/packaging/aur" -maxdepth 1 -name "ravel-${ARCH_PKGVER}-*-x86_64.pkg.tar.zst" | head -n1)
+  [ -n "$built_pkg" ] && [ -f "$built_pkg" ] || { log "ERROR: built .pkg.tar.zst not found"; return 1; }
+
+  local pkg_name="ravel-${REL_VER}-x86_64.pkg.tar.zst"
+  cp -f "$built_pkg" "$OUT/$pkg_name"
+  local pkg_sha pkg_size
+  pkg_sha=$(sha256sum "$OUT/$pkg_name" | awk '{print $1}')
+  pkg_size=$(du -h "$OUT/$pkg_name" | cut -f1)
+  echo "$pkg_sha  $pkg_name" > "$OUT/${pkg_name}.sha256"
+  log "Built $pkg_name: $pkg_size ($(stat -c%s "$OUT/$pkg_name") bytes) in $((t1 - t0))s, sha256=$pkg_sha"
+
+  # Emit matching ravel-bin.PKGBUILD with exact version and SHA-256 populated.
+  sed \
+    -e "s/^_release_ver=.*/_release_ver=${REL_VER}/" \
+    -e "s/^pkgver=.*/pkgver=${ARCH_PKGVER}/" \
+    -e "s/^sha256sums_x86_64=.*/sha256sums_x86_64=(\"${pkg_sha}\")/" \
+    "$SRC/packaging/aur/ravel-bin/PKGBUILD" > "$OUT/ravel-bin.PKGBUILD"
+
+  # Free the build container before verification containers run.
+  for m in "$rootfs/work" "$rootfs/dev/pts" "$rootfs/dev" "$rootfs/sys" "$rootfs/proc" "$rootfs"; do
+    mountpoint -q "$m" && sudo umount -l "$m" 2>/dev/null || true
+  done
+  mountpoint -q "$arch_tmp" && sudo umount -l "$arch_tmp" 2>/dev/null || true
+  sudo rm -rf "$arch_tmp"
+
+  if [ "$SKIP_VERIFY" = 0 ]; then
+    verify_arch_asset "$OUT/$pkg_name" "$OUT/ravel-bin.PKGBUILD" "$pkg_sha"
+  fi
+}
+
+verify_arch_asset() {
+  local pkg_path=$1 ravel_bin_pkgbuild=$2 pkg_sha=$3
+  log "--- Verifying Arch .pkg.tar.zst in a fresh clean Arch container (no compilers) ---"
+  local vdir="$RUN/verify-arch"
+  local rootfs="$vdir/rootfs/root.x86_64"
+  local work_host="$vdir/work"
+  mkdir -p "$vdir/rootfs" "$work_host"
+  CLEANUP_DIRS+=("$vdir")
+
+  sudo tar --zstd -xf "$CACHE/archlinux-bootstrap-x86_64.tar.zst" -C "$vdir/rootfs" --numeric-owner
+  cp -f "$pkg_path" "$work_host/$(basename "$pkg_path")"
+  cp -f "$ravel_bin_pkgbuild" "$work_host/PKGBUILD"
+
+  mount_arch_rootfs "$rootfs" "$work_host"
+  init_arch_pacman "$rootfs"
+
+  local pkg_base
+  pkg_base=$(basename "$pkg_path")
+  sudo chroot "$rootfs" /bin/bash -euo pipefail -c "
+    pacman -Sy --noconfirm >/dev/null
+    pacman -U --noconfirm '/work/${pkg_base}' >/dev/null
+    useradd -m tester
+    su - tester -c '
+      set -euo pipefail
+      H=\$(mktemp -d)
+      trap \"rm -rf \$H\" EXIT
+      mkdir -p \"\$H/config\" \"\$H/data\" \"\$H/state\" \"\$H/cache\" \"\$H/run\"
+      chmod 700 \"\$H/run\"
+      env -i HOME=\"\$H\" XDG_CONFIG_HOME=\"\$H/config\" XDG_DATA_HOME=\"\$H/data\" \
+        XDG_STATE_HOME=\"\$H/state\" XDG_CACHE_HOME=\"\$H/cache\" XDG_RUNTIME_DIR=\"\$H/run\" \
+        PATH=/usr/bin:/bin QT_QPA_PLATFORM=offscreen RAVEL_NO_SESSION=1 \
+        ravel --version
+      env -i HOME=\"\$H\" XDG_CONFIG_HOME=\"\$H/config\" XDG_DATA_HOME=\"\$H/data\" \
+        XDG_STATE_HOME=\"\$H/state\" XDG_CACHE_HOME=\"\$H/cache\" XDG_RUNTIME_DIR=\"\$H/run\" \
+        PATH=/usr/bin:/bin QT_QPA_PLATFORM=offscreen RAVEL_NO_SESSION=1 \
+        ravel-shell --smoke-test
+      env -i HOME=\"\$H\" XDG_CONFIG_HOME=\"\$H/config\" XDG_DATA_HOME=\"\$H/data\" \
+        XDG_STATE_HOME=\"\$H/state\" XDG_CACHE_HOME=\"\$H/cache\" XDG_RUNTIME_DIR=\"\$H/run\" \
+        PATH=/usr/bin:/bin QT_QPA_PLATFORM=offscreen RAVEL_NO_SESSION=1 \
+        ravel-shell --render-check=\"data:text/html,<h1>Ravel Arch</h1>\"
+      env -i HOME=\"\$H\" XDG_CONFIG_HOME=\"\$H/config\" XDG_DATA_HOME=\"\$H/data\" \
+        XDG_STATE_HOME=\"\$H/state\" XDG_CACHE_HOME=\"\$H/cache\" XDG_RUNTIME_DIR=\"\$H/run\" \
+        PATH=/usr/bin:/bin QT_QPA_PLATFORM=offscreen RAVEL_NO_SESSION=1 \
+        ravel-shell --print-graphics-info | head -n 12
+    '
+  " | tee -a "$REPORT"
+  log "Clean Arch container install (pacman -U ravel): PASS (smoke-test + render-check)"
+
+  log "--- Verifying ravel-bin PKGBUILD in clean Arch container ---"
+  sudo chroot "$rootfs" /bin/bash -euo pipefail -c "
+    pacman -S --noconfirm --needed base-devel sudo >/dev/null
+    echo 'tester ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/tester
+    mkdir -p /work/ravel-bin
+    cp /work/PKGBUILD /work/ravel-bin/PKGBUILD
+    chown -R tester:tester /work/ravel-bin
+    su - tester -c '
+      set -euo pipefail
+      cd /work/ravel-bin
+      # Verify real sha256sums_x86_64 check against local file URL!
+      sed -i \"s|https://github.com/TheAirick/ravel/releases/download/v\\\${_release_ver}/\\\${_asset}|file:///work/${pkg_base}|\" PKGBUILD
+      makepkg --noconfirm
+    '
+    # Replace ravel with ravel-bin and smoke-test it.
+    pacman -Rdd --noconfirm ravel >/dev/null
+    pacman -U --noconfirm /work/ravel-bin/ravel-bin-*-x86_64.pkg.tar.zst >/dev/null
+    su - tester -c '
+      set -euo pipefail
+      H=\$(mktemp -d)
+      trap \"rm -rf \$H\" EXIT
+      mkdir -p \"\$H/config\" \"\$H/data\" \"\$H/state\" \"\$H/cache\" \"\$H/run\"
+      chmod 700 \"\$H/run\"
+      env -i HOME=\"\$H\" XDG_CONFIG_HOME=\"\$H/config\" XDG_DATA_HOME=\"\$H/data\" \
+        XDG_STATE_HOME=\"\$H/state\" XDG_CACHE_HOME=\"\$H/cache\" XDG_RUNTIME_DIR=\"\$H/run\" \
+        PATH=/usr/bin:/bin QT_QPA_PLATFORM=offscreen RAVEL_NO_SESSION=1 \
+        ravel-shell --smoke-test
+      env -i HOME=\"\$H\" XDG_CONFIG_HOME=\"\$H/config\" XDG_DATA_HOME=\"\$H/data\" \
+        XDG_STATE_HOME=\"\$H/state\" XDG_CACHE_HOME=\"\$H/cache\" XDG_RUNTIME_DIR=\"\$H/run\" \
+        PATH=/usr/bin:/bin QT_QPA_PLATFORM=offscreen RAVEL_NO_SESSION=1 \
+        ravel-shell --render-check=\"data:text/html,<h1>Ravel Bin</h1>\"
+    '
+  " | tee -a "$REPORT"
+  log "Clean Arch container ravel-bin PKGBUILD install: PASS (sha256 verified + smoke-test + render-check)"
+
+  for m in "$rootfs/work" "$rootfs/dev/pts" "$rootfs/dev" "$rootfs/sys" "$rootfs/proc" "$rootfs"; do
+    mountpoint -q "$m" && sudo umount -l "$m" 2>/dev/null || true
+  done
+  sudo rm -rf "$vdir"
+}
+
+build_portable_asset() {
+  log ""
+  log "=== 2. Cross-distro portable bundle (.tar.zst from .#ravel-portable) ==="
+  local t0 t1
+  t0=$(date +%s)
+  cd "$SRC"
+  local portable_path nuc_pkg nuc_bin
+  portable_path=$(nix build --no-link --print-out-paths .#ravel-portable)
+  nuc_pkg=$(nix build --no-link --print-out-paths --inputs-from . nixpkgs#pkgsStatic.nix-user-chroot)
+  nuc_bin="$nuc_pkg/bin/nix-user-chroot"
+  [ -x "$nuc_bin" ] || { log "ERROR: static nix-user-chroot missing"; return 1; }
+  if ldd "$nuc_bin" 2>&1 | grep -q '=> /'; then
+    log "ERROR: nix-user-chroot is not statically linked!"
+    ldd "$nuc_bin" >&2 || true
+    return 1
+  fi
+  log "Built ravel-portable=$portable_path and static nix-user-chroot=$(stat -c%s "$nuc_bin") bytes"
+
+  local bundle_dir_name="ravel-${REL_VER}-linux-x86_64"
+  local stage="$RUN/portable-stage"
+  local root="$stage/$bundle_dir_name"
+  mkdir -p "$root/libexec" "$root/nix/store"
+  CLEANUP_DIRS+=("$stage")
+
+  cp -f "$nuc_bin" "$root/libexec/nix-user-chroot"
+  chmod 0755 "$root/libexec/nix-user-chroot"
+
+  # Copy closure store paths preserving permissions and symlinks.
+  local rel_list="$stage/closure-rel.txt"
+  nix-store -qR "$portable_path" | sed 's|^/||' > "$rel_list"
+  tar -C / -cf - -T "$rel_list" | tar -C "$root" -xf -
+
+  # Shared launcher helper (detects Ubuntu 24.04 AppArmor userns block and prints plain-English fix).
+  cat > "$root/libexec/run-in-bundle.sh" <<EOF
+#!/usr/bin/env sh
+set -eu
+HERE=\$(CDPATH= cd -- "\$(dirname -- "\$0")/.." && pwd)
+BIN_NAME=\$1
+shift
+NUC="\$HERE/libexec/nix-user-chroot"
+TARGET="${portable_path}/bin/\$BIN_NAME"
+
+# Fast path: only probe userns restriction when Ubuntu/AppArmor explicitly enables it.
+if [ -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns ] \
+   && [ "\$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" = "1" ]; then
+  if ! "\$NUC" "\$HERE/nix" "${portable_path}/bin/ravel" --version >/dev/null 2>&1; then
+    err=\$("\$NUC" "\$HERE/nix" "${portable_path}/bin/ravel" --version 2>&1 || true)
+    case "\$err" in
+      *"Operation not permitted"*|*"Permission denied"*|*"EPERM"*|*"unshare"*|*"userns"*)
+        cat >&2 <<'MSG'
+Ravel portable could not start because this system restricts unprivileged user namespaces
+(this is the default on Ubuntu 24.04 and newer).
+
+To allow it until reboot:
+  sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+Or permanently:
+  echo 'kernel.apparmor_restrict_unprivileged_userns=0' | sudo tee /etc/sysctl.d/60-ravel-userns.conf
+  sudo sysctl --system
+
+Then run Ravel again.
+MSG
+        exit 1
+        ;;
+    esac
+  fi
+fi
+
+exec "\$NUC" "\$HERE/nix" "\$TARGET" "\$@"
+EOF
+  chmod 0755 "$root/libexec/run-in-bundle.sh"
+
+  cat > "$root/ravel" <<'EOF'
+#!/usr/bin/env sh
+HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec "$HERE/libexec/run-in-bundle.sh" ravel-shell "$@"
+EOF
+  cat > "$root/ravel-cli" <<'EOF'
+#!/usr/bin/env sh
+HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec "$HERE/libexec/run-in-bundle.sh" ravel "$@"
+EOF
+  cat > "$root/raveld" <<'EOF'
+#!/usr/bin/env sh
+HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec "$HERE/libexec/run-in-bundle.sh" raveld "$@"
+EOF
+  chmod 0755 "$root/ravel" "$root/ravel-cli" "$root/raveld"
+
+  cat > "$root/install.sh" <<EOF
+#!/usr/bin/env sh
+# Optional user-local desktop & CLI integration for the portable Ravel bundle (no sudo).
+set -eu
+HERE=\$(CDPATH= cd -- "\$(dirname -- "\$0")" && pwd)
+BIN_DIR="\${XDG_BIN_HOME:-\$HOME/.local/bin}"
+DATA_DIR="\${XDG_DATA_HOME:-\$HOME/.local/share}"
+
+mkdir -p "\$BIN_DIR" "\$DATA_DIR/applications"
+ln -sf "\$HERE/ravel" "\$BIN_DIR/ravel-shell"
+ln -sf "\$HERE/ravel-cli" "\$BIN_DIR/ravel"
+ln -sf "\$HERE/raveld" "\$BIN_DIR/raveld"
+
+sed "s|^Exec=ravel-shell|Exec=\$BIN_DIR/ravel-shell|" \
+  "\$HERE${portable_path}/share/applications/com.ravelbrowser.ravel.desktop" \
+  > "\$DATA_DIR/applications/com.ravelbrowser.ravel.desktop"
+
+for sz in 64 128 256 512; do
+  mkdir -p "\$DATA_DIR/icons/hicolor/\${sz}x\${sz}/apps"
+  cp -f "\$HERE${portable_path}/share/icons/hicolor/\${sz}x\${sz}/apps/ravel.png" \
+    "\$DATA_DIR/icons/hicolor/\${sz}x\${sz}/apps/ravel.png"
+done
+mkdir -p "\$DATA_DIR/icons/hicolor/scalable/apps"
+cp -f "\$HERE${portable_path}/share/icons/hicolor/scalable/apps/ravel.svg" \
+  "\$DATA_DIR/icons/hicolor/scalable/apps/ravel.svg"
+
+echo "Installed Ravel into \$BIN_DIR and \$DATA_DIR/applications."
+echo "Make sure \$BIN_DIR is in your PATH, or launch Ravel from your app menu."
+echo "Keep this folder (\$HERE) in place; to uninstall, delete this folder and the links in \$BIN_DIR."
+EOF
+  chmod 0755 "$root/install.sh"
+
+  cat > "$root/README.txt" <<EOF
+Ravel ${REL_VER} — Portable Linux Bundle (x86_64)
+
+Quick start:
+  ./ravel                 Launch Ravel browser
+  ./ravel-cli status      Run the Ravel CLI (automation is off by default)
+  ./install.sh            Optional: add Ravel to ~/.local/bin and your app menu (no sudo)
+
+Graphics notes:
+  - Intel and AMD GPUs use hardware drawing automatically via the bundled Mesa drivers.
+  - NVIDIA proprietary drivers cannot be loaded from this portable bundle; Ravel will tell
+    you and fall back to CPU (software) drawing. On Arch Linux, use the native .pkg.tar.zst
+    package instead for native NVIDIA GPU acceleration.
+
+Ubuntu 24.04+ note:
+  Ubuntu 24.04 restricts unprivileged user namespaces by default. If ./ravel says user
+  namespaces are blocked, allow them with:
+    sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+EOF
+
+  local tar_name="${bundle_dir_name}.tar.zst"
+  tar -C "$stage" -cf - "$bundle_dir_name" | zstd -T0 -15 -o "$OUT/$tar_name"
+  t1=$(date +%s)
+  local tar_sha tar_size
+  tar_sha=$(sha256sum "$OUT/$tar_name" | awk '{print $1}')
+  tar_size=$(du -h "$OUT/$tar_name" | cut -f1)
+  echo "$tar_sha  $tar_name" > "$OUT/${tar_name}.sha256"
+  log "Built $tar_name: $tar_size ($(stat -c%s "$OUT/$tar_name") bytes) in $((t1 - t0))s, sha256=$tar_sha"
+
+  chmod -R u+w "$stage" 2>/dev/null || true
+  rm -rf "$stage"
+
+  if [ "$SKIP_VERIFY" = 0 ]; then
+    verify_portable_asset "$OUT/$tar_name" "$bundle_dir_name"
+  fi
+}
+
+verify_portable_in_rootfs() {
+  local label=$1 rootfs=$2 tar_path=$3 bundle_dir_name=$4 bwrap_bin=$5
+  log "--- Verifying portable .tar.zst in clean $label container (no /nix on container fs) ---"
+  local test_work="$RUN/verify-portable-${label}-work"
+  mkdir -p "$test_work"
+  CLEANUP_DIRS+=("$test_work")
+  zstd -dc "$tar_path" | tar -C "$test_work" -xf -
+
+  # bwrap uses pivot_root (NOT chroot), so nested nix-user-chroot unshare(CLONE_NEWUSER) works
+  # while /nix does NOT exist in the container rootfs at all!
+  mkdir -p "$rootfs/work" "$rootfs/etc"
+  rm -f "$rootfs/etc/resolv.conf"
+  : > "$rootfs/etc/resolv.conf"
+  "$bwrap_bin" \
+    --ro-bind "$rootfs" / \
+    --dev /dev \
+    --proc /proc \
+    --tmpfs /tmp \
+    --tmpfs /run \
+    --bind "$test_work" /work \
+    --ro-bind /etc/resolv.conf /etc/resolv.conf \
+    --setenv PATH /usr/bin:/bin \
+    --chdir /work/"$bundle_dir_name" \
+    /bin/sh -eu -c '
+      test ! -e /nix || { echo "ERROR: /nix unexpectedly exists in container"; exit 1; }
+      echo "Distro: $(grep ^PRETTY_NAME= /etc/os-release | cut -d= -f2- | tr -d \")"
+      H=/tmp/ravel-home
+      mkdir -p "$H/config" "$H/data" "$H/state" "$H/cache" "$H/run"
+      chmod 700 "$H/run"
+      env -i HOME="$H" XDG_CONFIG_HOME="$H/config" XDG_DATA_HOME="$H/data" \
+        XDG_STATE_HOME="$H/state" XDG_CACHE_HOME="$H/cache" XDG_RUNTIME_DIR="$H/run" \
+        PATH=/usr/bin:/bin QT_QPA_PLATFORM=offscreen RAVEL_NO_SESSION=1 \
+        ./ravel-cli --version
+      env -i HOME="$H" XDG_CONFIG_HOME="$H/config" XDG_DATA_HOME="$H/data" \
+        XDG_STATE_HOME="$H/state" XDG_CACHE_HOME="$H/cache" XDG_RUNTIME_DIR="$H/run" \
+        PATH=/usr/bin:/bin QT_QPA_PLATFORM=offscreen RAVEL_NO_SESSION=1 \
+        ./ravel --smoke-test
+      env -i HOME="$H" XDG_CONFIG_HOME="$H/config" XDG_DATA_HOME="$H/data" \
+        XDG_STATE_HOME="$H/state" XDG_CACHE_HOME="$H/cache" XDG_RUNTIME_DIR="$H/run" \
+        PATH=/usr/bin:/bin QT_QPA_PLATFORM=offscreen RAVEL_NO_SESSION=1 \
+        ./ravel --render-check="data:text/html,<h1>Ravel Portable</h1>"
+    ' | tee -a "$REPORT"
+  log "Clean $label container portable bundle: PASS (no host /nix, smoke-test + render-check)"
+
+  chmod -R u+w "$test_work" 2>/dev/null || true
+  rm -rf "$test_work"
+}
+
+verify_portable_asset() {
+  local tar_path=$1 bundle_dir_name=$2
+  local bwrap_bin
+  bwrap_bin="$(nix build --no-link --print-out-paths --inputs-from "$SRC" nixpkgs#bubblewrap)/bin/bwrap"
+
+  # 1. Clean Ubuntu 24.04 LTS base rootfs
+  local ub_file
+  ub_file=$(curl -fsSL "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/" \
+    | grep -oE 'ubuntu-base-24\.04(\.[0-9]+)?-base-amd64\.tar\.gz' | sort -u | tail -n1)
+  [ -n "$ub_file" ] || ub_file="ubuntu-base-24.04.5-base-amd64.tar.gz"
+  fetch_cached "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/$ub_file" "$CACHE/$ub_file"
+  local ub_root="$RUN/rootfs-ubuntu2404"
+  mkdir -p "$ub_root"
+  CLEANUP_DIRS+=("$ub_root")
+  tar -xzf "$CACHE/$ub_file" -C "$ub_root"
+  verify_portable_in_rootfs "ubuntu2404" "$ub_root" "$tar_path" "$bundle_dir_name" "$bwrap_bin"
+  chmod -R u+w "$ub_root" 2>/dev/null || true
+  rm -rf "$ub_root"
+
+  # 2. Clean Fedora Container Base rootfs
+  local fed_ver fed_file
+  fed_ver=$(curl -fsSL "https://dl.fedoraproject.org/pub/fedora/linux/releases/" \
+    | grep -oE 'href="[0-9]+/"' | tr -dc '0-9\n' | sort -n | tail -n1)
+  fed_file=$(curl -fsSL "https://dl.fedoraproject.org/pub/fedora/linux/releases/${fed_ver}/Container/x86_64/images/" \
+    | grep -oE 'Fedora-Container-Base-Generic-[^"<>]+\.oci\.tar\.xz' | head -n1)
+  fetch_cached "https://dl.fedoraproject.org/pub/fedora/linux/releases/${fed_ver}/Container/x86_64/images/$fed_file" "$CACHE/$fed_file"
+  local fed_oci="$RUN/oci-fedora"
+  local fed_root="$RUN/rootfs-fedora"
+  mkdir -p "$fed_oci" "$fed_root"
+  CLEANUP_DIRS+=("$fed_oci" "$fed_root")
+  tar -xJf "$CACHE/$fed_file" -C "$fed_oci"
+  # Extract the OCI layer tarball from blobs/sha256/*
+  local layer
+  layer=$(python3 - "$fed_oci" <<'PY'
+import json, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+idx = json.loads((root / "index.json").read_text())
+m_dig = idx["manifests"][0]["digest"].split(":", 1)[1]
+m = json.loads((root / "blobs" / "sha256" / m_dig).read_text())
+# Handle OCI image index vs manifest
+if "manifests" in m:
+    m_dig = m["manifests"][0]["digest"].split(":", 1)[1]
+    m = json.loads((root / "blobs" / "sha256" / m_dig).read_text())
+l_dig = m["layers"][0]["digest"].split(":", 1)[1]
+print(root / "blobs" / "sha256" / l_dig)
+PY
+  )
+  tar -xf "$layer" -C "$fed_root"
+  verify_portable_in_rootfs "fedora${fed_ver}" "$fed_root" "$tar_path" "$bundle_dir_name" "$bwrap_bin"
+  chmod -R u+w "$fed_root" "$fed_oci" 2>/dev/null || true
+  rm -rf "$fed_oci" "$fed_root"
+}
+
+if [ "$ONLY" = "all" ] || [ "$ONLY" = "arch" ]; then
+  build_arch_asset
+fi
+if [ "$ONLY" = "all" ] || [ "$ONLY" = "portable" ]; then
+  build_portable_asset
+fi
+
+(cd "$OUT" && sha256sum *.pkg.tar.zst *.tar.zst 2>/dev/null > SHA256SUMS || true)
+log ""
+log "=== Finished assets ==="
+ls -lh "$OUT" | tee -a "$REPORT"
+REMOTE
+
+  "${SSH[@]}" "cat > \"\$HOME/$RUN_DIR/runner.sh\" && chmod +x \"\$HOME/$RUN_DIR/runner.sh\"" < "$RUNNER" \
+    || { echo "build-release-assets: uploading runner failed" >&2; return 70; }
+
+  "${SSH[@]}" "RUN_DIR='$RUN_DIR' REL_VER='$REL_VER' ARCH_PKGVER='$ARCH_PKGVER' SHORT_SHA='$SHORT_SHA' COMMIT_EPOCH='$COMMIT_EPOCH' ONLY='$ONLY' SKIP_VERIFY='$SKIP_VERIFY' bash \"\$HOME/$RUN_DIR/runner.sh\""
+  local rc=$?
+  if [ "$rc" != 0 ]; then
+    echo "build-release-assets: remote build failed (exit $rc)" >&2
+    return "$rc"
+  fi
+
+  echo "build-release-assets: copying finished assets to $OUT ..." >&2
+  "${SSH[@]}" "tar -C \"\$HOME/$RUN_DIR/out\" -cf - ." | tar -C "$OUT" -xf -
+  local cp_st=("${PIPESTATUS[@]}")
+  if [ "${cp_st[0]}" != 0 ] || [ "${cp_st[1]}" != 0 ]; then
+    echo "build-release-assets: copying assets back failed" >&2
+    return 70
+  fi
+
+  # Clean remote run directory after copying back (keep cache dir for future runs).
+  "${SSH[@]}" "rm -rf \"\$HOME/$RUN_DIR\"" >/dev/null 2>&1 || true
+
+  echo ""
+  echo "build-release-assets: SUCCESS -> $OUT"
+  ls -lh "$OUT"
+  return 0
+}
+
+main "$@"; exit $?
