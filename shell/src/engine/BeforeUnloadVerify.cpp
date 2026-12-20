@@ -761,8 +761,11 @@ void runBeforeUnloadVerify(
                 .arg(server.hasBeacon(QStringLiteral("hiddenuser"))));
 
         // 5d. Real AgentBridgeService `navigate` on a hidden dirty user tab denies with unsaved_changes.
+        // RAV-49: enable signed-in pages on personalWs for this check so resolveTargetTab authorizes
+        // the shared-logins user tab and handleNavigate actually exercises its unsaved_changes guard.
         config->setSpaceAutomationTrust(personalWs, QStringLiteral("full-control"));
         config->addSpaceAutomationDomain(personalWs, QStringLiteral("127.0.0.1"));
+        config->setSpaceAutomationAllowAuth(personalWs, true);
         tabs->switchWorkspace(autoWs);
         VerifyHarness::pumpMs(100);
         AgentBridgeService bridge;
@@ -794,6 +797,7 @@ void runBeforeUnloadVerify(
             QStringLiteral("answered=%1 status=%2 reason=%3 probe=%4 beacon=%5")
                 .arg(bridgeAnswered).arg(bridgeStatus, bridgeReason, bridgeProbe)
                 .arg(server.hasBeacon(QStringLiteral("hiddenuser"))));
+        config->setSpaceAutomationAllowAuth(personalWs, false);
         config->setSpaceAutomationTrust(personalWs, QStringLiteral("off"));
         config->setSpaceAutomationAllowedDomains(personalWs, {});
         tabs->switchWorkspace(personalWs);
