@@ -119,7 +119,7 @@ Rectangle {
             id: chip
             objectName: "mediaStackCardChip"
             anchors.verticalCenter: parent.verticalCenter
-            visible: !stackCard.isEssential && stackCard.spaceName.length > 0
+            visible: stackCard.spaceName.length > 0
             spaceName: stackCard.spaceName
             accent: stackCard.spaceAccent
             compact: stackCard.compactChip
@@ -134,7 +134,7 @@ Rectangle {
             width: Theme.mediaChipH
             height: Theme.mediaChipH
             radius: Theme.radiusClose
-            readonly property color pipAccent: (!stackCard.isEssential && stackCard.spaceName.length > 0)
+            readonly property color pipAccent: stackCard.spaceName.length > 0
                 ? stackCard.spaceAccent
                 : Theme.workspaceAccent
             color: pipMouse.pressed

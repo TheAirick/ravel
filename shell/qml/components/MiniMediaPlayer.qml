@@ -48,7 +48,7 @@ Item {
     readonly property color frontSpaceAccent: hasController ? mediaController.frontSpaceAccent : Theme.workspaceAccent
     readonly property bool frontAsleep: resumeState === "asleep"
     readonly property bool frontIsInPip: hasController && mediaController.frontIsInPip
-    readonly property bool frontHasSpace: frontFromOtherSpace && !frontIsEssential && frontWorkspaceId.length > 0
+    readonly property bool frontHasSpace: frontFromOtherSpace && frontWorkspaceId.length > 0
     // The tray sits Theme.mediaFunnelLift higher while the front card is from another Space, playing
     // or not, so pausing never moves the tab list above.
     readonly property bool lifted: showing && frontHasSpace
@@ -510,8 +510,8 @@ Item {
 
                 onPointedChanged: {
                     if (pointed && shown)
-                        playerRoot.pointedUpperWorkspaceId = isEssential ? "" : workspaceId
-                    else if (!pointed && playerRoot.pointedUpperWorkspaceId === (isEssential ? "" : workspaceId))
+                        playerRoot.pointedUpperWorkspaceId = workspaceId
+                    else if (!pointed && playerRoot.pointedUpperWorkspaceId === workspaceId)
                         playerRoot.pointedUpperWorkspaceId = ""
                 }
                 onActivated: function(id) { playerRoot.bringToFront(id) }

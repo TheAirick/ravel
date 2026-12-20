@@ -7739,15 +7739,17 @@ void test_media_controller_rav62_spaces()
         f.media.exitPip(false);
     }
 
-    // 4. Essentials everywhere; 5. Sandboxed and Automation exclusions (and playingWorkspaceIds).
+    // 4. Essentials everywhere (funneling to origin Space); 5. Sandboxed and Automation exclusions (and playingWorkspaceIds).
     {
         Rav62Fixture f;
         f.cfg.setMediaPausedElsewhere(QStringLiteral("follow"));
+        QString const work = f.tabs.createWorkspace(QStringLiteral("Work"), QString(), QColor(QStringLiteral("#7AA2F7")));
+        f.homes.insert(work, f.tabs.createTabInWorkspace(work, QStringLiteral("https://work-home.example/"), false));
         int const ess = f.tabs.createTab(QStringLiteral("https://radio.example/"), false);
         f.tabs.setTabEssential(ess, true);
         int const sand = f.tabIn(f.sandboxed, QStringLiteral("https://secret.example/v"));
         int const autoTab = f.tabIn(f.automation, QStringLiteral("https://bot.example/v"));
-        int const agent = f.tabIn(f.personal, QStringLiteral("https://agent.example/v"));
+        int const agent = f.tabIn(work, QStringLiteral("https://agent.example/v"));
         f.tabs.setTabAgentActive(agent, true);
         f.play(ess, QStringLiteral("Radio"));
         f.play(sand, QStringLiteral("Secret"));
@@ -7759,13 +7761,20 @@ void test_media_controller_rav62_spaces()
                     return r;
             return Ravel::MediaItemRow {};
         };
-        bool const inPersonal = f.shows(ess) && !essRow().fromOtherSpace && essRow().workspaceId.isEmpty() && essRow().isEssential;
+        bool const inPersonal = f.shows(ess) && !essRow().fromOtherSpace
+            && essRow().workspaceId == f.personal && essRow().isEssential;
         f.goTo(f.test);
-        bool const inTest = f.shows(ess) && !essRow().fromOtherSpace;
-        check(inPersonal && inTest, "RAV-62: an Essential shows in every Space, with no Space (no chip, no funnel)");
-        check(!f.media.playingWorkspaceIds().contains(f.sandboxed) && !f.media.playingWorkspaceIds().contains(f.automation)
-                && !f.media.playingWorkspaceIds().contains(f.personal) && !f.media.playingWorkspaceIds().contains(QString()),
-            "RAV-62: playingWorkspaceIds leaves out Sandboxed and Automation Spaces, assistant tabs and Essentials");
+        bool const inTest = f.shows(ess) && essRow().fromOtherSpace
+            && essRow().workspaceId == f.personal && essRow().spaceName == QStringLiteral("Personal")
+            && essRow().isEssential;
+        check(inPersonal && inTest,
+            "RAV-62: an Essential shows in every Space and funnels to the Space it started playing from");
+        check(f.media.playingWorkspaceIds().contains(f.personal)
+                && !f.media.playingWorkspaceIds().contains(f.sandboxed)
+                && !f.media.playingWorkspaceIds().contains(f.automation)
+                && !f.media.playingWorkspaceIds().contains(work)
+                && !f.media.playingWorkspaceIds().contains(QString()),
+            "RAV-62: playingWorkspaceIds includes Essential origin Space and leaves out Sandboxed, Automation and assistant tabs");
         check(!f.shows(sand) && !f.shows(autoTab) && !f.shows(agent),
             "RAV-62: Sandboxed, Automation and assistant media never show in another Space, even with Follows me");
         f.pauseInPage(sand, QStringLiteral("Secret"));
@@ -7775,6 +7784,27 @@ void test_media_controller_rav62_spaces()
         check(f.shows(sand), "RAV-62: Sandboxed media shows inside its own Space");
         f.goTo(f.automation);
         check(!f.shows(autoTab), "RAV-62: Automation Space media is never listed, even there");
+
+        // Unknown origin and Sandboxed origin on an Essential produce no funnel/chip/dot tint.
+        f.media.clearMediaStateForTesting();
+        f.goTo(f.test);
+        f.media.setMediaStateForTesting(ess, {
+            { QStringLiteral("title"), QStringLiteral("Unknown radio") },
+            { QStringLiteral("isPlaying"), true },
+            { QStringLiteral("hasVideo"), true },
+            { QStringLiteral("playedMs"), Ravel::MediaController::kMinPlayedMs },
+            { QStringLiteral("startedWorkspaceId"), QString() },
+        });
+        bool const unknownOk = f.shows(ess) && essRow().isEssential && !essRow().fromOtherSpace
+            && essRow().workspaceId.isEmpty() && f.media.playingWorkspaceIds().isEmpty();
+        f.goTo(f.sandboxed);
+        f.tabs.activateTab(ess);
+        f.play(ess, QStringLiteral("Private radio"));
+        f.goTo(f.test);
+        bool const sandEssOk = f.shows(ess) && essRow().isEssential && !essRow().fromOtherSpace
+            && essRow().workspaceId.isEmpty() && !f.media.playingWorkspaceIds().contains(f.sandboxed);
+        check(unknownOk && sandEssOk,
+            "RAV-62: an Essential with unknown or Sandboxed origin shows in every Space with no funnel or dot tint");
     }
 
     // 6. Hide while you're watching it, with Split View focus.
@@ -8661,6 +8691,111 @@ void test_media_controller_rav62_played_only_and_pip()
                 .arg(hiddenPausedBeforePip).arg(enteredOtherPip).arg(shownOtherPip)
                 .arg(pipPlayedFromCard).arg(pipSeekedFromCard).arg(pipMutedFromCard).arg(pipUnmutedFromCard)
                 .arg(returnedToTab).arg(normalAfterReturn).arg(sandboxBlockedInPersonal).arg(sandboxShownInOwnSpace)
+                .toUtf8().constData());
+    }
+
+    // (h) Essential origin Space tracking (PiP, async audio after leave, deleted/Sandboxed Space,
+    //     normal-tab promotion), plus normal/Pinned/folder PiP Space reporting.
+    {
+        Rav62Fixture f;
+        f.cfg.setMediaAutoPip(false);
+        QString const work = f.tabs.createWorkspace(QStringLiteral("Work"), QString(), QColor(QStringLiteral("#7AA2F7")));
+        f.homes.insert(work, f.tabs.createTabInWorkspace(work, QStringLiteral("https://work-home.example/"), false));
+
+        // 1. Essential started in Personal -> switch to Test + PiP -> pause/resume keeps Personal;
+        //    activating on Test and playing moves origin to Test (funnels to Test from Work).
+        int const ess = f.tabs.createTab(QStringLiteral("https://www.youtube.com/watch?v=esspip00001"), false);
+        f.tabs.setTabEssential(ess, true);
+        f.tabs.setTabLoaded(ess, true);
+        f.goTo(f.personal);
+        f.tabs.activateTab(ess);
+        f.play(ess, QStringLiteral("Essential PiP"));
+        f.goTo(f.test);
+        bool const essPipEntered = f.media.enterPip(ess);
+        bool const essPipPersonal = essPipEntered && f.media.frontIsEssential() && f.media.frontIsInPip()
+            && f.media.frontFromOtherSpace() && f.media.frontWorkspaceId() == f.personal;
+        f.media.togglePlayPause();
+        f.afterHold();
+        bool const essPausedPipKeepsPersonal = f.media.frontIsInPip()
+            && f.media.frontFromOtherSpace() && f.media.frontWorkspaceId() == f.personal;
+        f.media.togglePlayPause();
+        bool const essResumedKeepsPersonal = f.media.frontFromOtherSpace()
+            && f.media.frontWorkspaceId() == f.personal;
+        f.media.exitPip(false);
+        f.tabs.activateTab(ess);
+        f.goTo(work);
+        bool const essMovedToTest = f.media.frontIsEssential() && f.media.frontFromOtherSpace()
+            && f.media.frontWorkspaceId() == f.test;
+
+        // 2. Async audio start right after leaving an active Essential credits the Space left.
+        f.media.clearMediaStateForTesting();
+        f.goTo(f.personal);
+        f.tabs.activateTab(ess);
+        f.tabs.switchWorkspace(f.test);
+        f.tabs.activateTab(f.homes.value(f.test));
+        f.media.simulateAudioPlayStateForTesting(ess, true);
+        f.media.advanceClockForTesting(Ravel::MediaController::kMinPlayedMs);
+        f.media.runHoldTickForTesting();
+        bool const asyncOriginOk = f.shows(ess) && f.media.frontIsEssential()
+            && f.media.frontFromOtherSpace() && f.media.frontWorkspaceId() == f.personal;
+
+        // 3. Essential started in Work loses its funnel cleanly when Work is turned Sandboxed or deleted.
+        f.media.clearMediaStateForTesting();
+        f.goTo(work);
+        f.tabs.activateTab(ess);
+        f.play(ess, QStringLiteral("Work Essential"));
+        f.goTo(f.personal);
+        bool const beforeSandbox = f.media.frontFromOtherSpace() && f.media.frontWorkspaceId() == work;
+        f.cfg.setSpaceLoginsMode(work, QStringLiteral("sandboxed"));
+        bool const afterSandbox = !f.media.frontFromOtherSpace() && f.media.frontWorkspaceId().isEmpty();
+        f.cfg.setSpaceLoginsMode(work, QStringLiteral("shared"));
+        bool const afterUnSandbox = f.media.frontFromOtherSpace() && f.media.frontWorkspaceId() == work;
+        f.tabs.deleteWorkspace(work);
+        bool const afterDelete = !f.media.frontFromOtherSpace() && f.media.frontWorkspaceId().isEmpty();
+
+        // 4. Playing normal tab promoted to Essential keeps its origin Space.
+        f.media.clearMediaStateForTesting();
+        f.goTo(f.personal);
+        int const promo = f.tabIn(f.personal, QStringLiteral("https://www.youtube.com/watch?v=promo000001"));
+        f.tabs.activateTab(promo);
+        f.play(promo, QStringLiteral("Promoted"));
+        f.tabs.setTabEssential(promo, true);
+        f.goTo(f.test);
+        bool const promoKeepsPersonal = f.shows(promo) && f.media.frontIsEssential()
+            && f.media.frontFromOtherSpace() && f.media.frontWorkspaceId() == f.personal;
+
+        // 5. Normal, Pinned, and folder tabs from Test viewed from Personal (playing & PiP) keep Test.
+        auto checkKind = [&](int tabId) {
+            f.media.clearMediaStateForTesting();
+            f.tabs.setTabLoaded(tabId, true);
+            f.goTo(f.test);
+            f.tabs.activateTab(tabId);
+            f.play(tabId, QStringLiteral("Kind"));
+            f.goTo(f.personal);
+            bool const okPlay = f.media.frontFromOtherSpace() && f.media.frontWorkspaceId() == f.test;
+            bool const ent = f.media.enterPip(tabId);
+            bool const okPip = ent && f.media.frontIsInPip() && f.media.frontFromOtherSpace()
+                && f.media.frontWorkspaceId() == f.test;
+            f.media.exitPip(false);
+            return okPlay && okPip;
+        };
+        int const normalT = f.tabIn(f.test, QStringLiteral("https://www.youtube.com/watch?v=norm0000001"));
+        int const pinnedT = f.tabIn(f.test, QStringLiteral("https://www.youtube.com/watch?v=pin00000001"));
+        f.tabs.setTabPinned(pinnedT, true);
+        f.goTo(f.test);
+        QString const folderId = f.tabs.createGroup(QStringLiteral("Watch"), false, QColor(QStringLiteral("#9ECE6A")));
+        int const folderT = f.tabIn(f.test, QStringLiteral("https://www.youtube.com/watch?v=fold0000001"));
+        f.tabs.setTabGroup(folderT, folderId);
+        bool const kindsOk = checkKind(normalT) && checkKind(pinnedT) && checkKind(folderT);
+
+        check(essPipPersonal && essPausedPipKeepsPersonal && essResumedKeepsPersonal && essMovedToTest
+                && asyncOriginOk && beforeSandbox && afterSandbox && afterUnSandbox && afterDelete
+                && promoKeepsPersonal && kindsOk,
+            QStringLiteral("RAV-62 (h): Essential origin Space (PiP/pause/resume/move/async/sandbox/delete/promote) & tab kinds "
+                           "(pip=%1 pPip=%2 res=%3 move=%4 async=%5 sb=%6/%7/%8 del=%9 promo=%10 kinds=%11)")
+                .arg(essPipPersonal).arg(essPausedPipKeepsPersonal).arg(essResumedKeepsPersonal).arg(essMovedToTest)
+                .arg(asyncOriginOk).arg(beforeSandbox).arg(afterSandbox).arg(afterUnSandbox).arg(afterDelete)
+                .arg(promoKeepsPersonal).arg(kindsOk)
                 .toUtf8().constData());
     }
 }

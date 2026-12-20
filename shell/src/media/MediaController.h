@@ -42,7 +42,7 @@ struct MediaItemRow {
     bool isLiveStream { false };
     bool hasVideo { false };
     bool isInPip { false };
-    QString workspaceId; // "" for an Essential (no Space)
+    QString workspaceId; // "" for an Essential whose origin Space is unknown or private
     bool isEssential { false };
     bool fromOtherSpace { false };
     QString spaceName;
@@ -156,7 +156,8 @@ class MediaController : public QObject {
     Q_PROPERTY(int frontState READ frontState NOTIFY frontChanged)
     Q_PROPERTY(bool frontIsInPip READ frontIsInPip NOTIFY frontChanged)
     // Space ids with something playing in this window, from every item (whatever the Playing media
-    // setting), never Sandboxed or Automation Spaces, assistant tabs, private sessions or Essentials.
+    // setting), never Sandboxed or Automation Spaces, assistant tabs or private sessions. Essentials
+    // tint the Space they were started (or last played) from, if known and public.
     // A pause shorter than kPauseHoldMs doesn't change it.
     Q_PROPERTY(QStringList playingWorkspaceIds READ playingWorkspaceIds NOTIFY playingWorkspaceIdsChanged)
     Q_PROPERTY(int mprisTabId READ mprisTabId NOTIFY mprisChanged)
@@ -522,6 +523,8 @@ private:
         bool ended { false }; // Rule 7: HTMLMediaElement.ended
         qint64 endedAtMs { -1 };
         qint64 pausedOrderStamp { 0 }; // Rule 8: latest pause in front among paused cards
+        // RAV-62: Space the user was on when an Essential's media started (or was last played from).
+        QString startedWorkspaceId;
     };
 
     enum class TabSleep {
@@ -601,6 +604,9 @@ private:
     MediaItemRow rowFor(TabMediaState const& st, qint64 now) const;
     ItemState itemStateFor(TabMediaState const& st) const;
     QString currentWorkspaceId() const;
+    bool isValidEssentialFunnelSpace(QString const& workspaceId) const;
+    QString resolvedMediaWorkspaceId(TabMediaState const& st) const;
+    void recordEssentialPlaySpace(TabMediaState& st, bool wasPlaying);
     void trackPlayEdges(qint64 now);
     void scheduleHoldTimer(qint64 now);
     void handleWorkspaceSwitched();
@@ -658,6 +664,9 @@ private:
     int m_mprisTabId { -1 };
     ItemView m_mprisView;
     QString m_lastWorkspaceId;
+    // RAV-62: last Space where each Essential tab was active on screen, so an async audio/probe
+    // start right after leaving the Essential still credits the Space the user left.
+    QHash<int, QString> m_lastEssentialActiveSpace;
     QTimer m_holdTimer;
 
     // Picture-in-Picture state

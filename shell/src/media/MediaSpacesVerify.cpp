@@ -1657,6 +1657,245 @@ void runMediaSpacesVerify(QQmlApplicationEngine& engine)
                     .arg(visUpper).arg(upperTab));
         }
 
+        // 11o: RAV-62 PiP and playing funnel across normal, Pinned, folder, and Essential tabs.
+        {
+            media->clearMediaStateForTesting();
+            config->setMediaAutoPip(false);
+            config->setMediaHideWhenWatching(true);
+            config->setMediaPlayingElsewhere(QStringLiteral("follow"));
+            config->setMediaPausedElsewhere(QStringLiteral("stay"));
+            config->setMediaLeftPaused(QStringLiteral("show"));
+            config->setMediaKeepPaused(QStringLiteral("dismissed"));
+            config->flushPendingWrites();
+
+            tabs->switchWorkspace(personal);
+            tabs->activateTab(personalHome);
+            int const pinnedTab = tabs->createTabInWorkspace(personal, dataUrl(QStringLiteral("Pinned video")), false);
+            tabs->setTabPinned(pinnedTab, true);
+            QString const folderId = tabs->createGroup(QStringLiteral("Watch"), false, QColor(QStringLiteral("#7AA2F7")));
+            int const folderTab = tabs->createTabInWorkspace(personal, dataUrl(QStringLiteral("Folder video")), false);
+            tabs->setTabGroup(folderTab, folderId);
+
+            QSet<int> const extraTabs { pinnedTab, folderTab };
+            QSet<int> extraLoaded;
+            QList<QMetaObject::Connection> extraConns;
+            auto trackExtra = [&](int tabId, RavelWebViewItem* view) {
+                if (!view || !extraTabs.contains(tabId) || extraLoaded.contains(tabId))
+                    return;
+                if (!view->isLoading() && !view->title().isEmpty()) {
+                    extraLoaded.insert(tabId);
+                    return;
+                }
+                extraConns.append(QObject::connect(view, &RavelWebViewItem::loadFinished, tabs, [&, tabId](QString const&) {
+                    extraLoaded.insert(tabId);
+                }));
+            };
+            extraConns.append(QObject::connect(tabs, &TabManager::tabWebViewAttached, tabs, [&](int tabId, RavelWebViewItem* view) {
+                trackExtra(tabId, view);
+            }));
+            for (int id : extraTabs) {
+                tabs->setTabLoaded(id, true);
+                if (auto const* t = tabs->tabById(id); t && t->webView)
+                    trackExtra(id, t->webView);
+            }
+            pumpUntil([&]() { return extraLoaded.size() == extraTabs.size(); }, 8000);
+            for (auto const& conn : extraConns)
+                QObject::disconnect(conn);
+            pumpMs(150);
+
+            auto checkTabKind = [&](QString const& label, int tabId, QString const& title, bool collapseFolder) {
+                media->clearMediaStateForTesting();
+                tabs->switchWorkspace(personal);
+                if (collapseFolder)
+                    tabs->setGroupExpanded(folderId, true);
+                tabs->activateTab(tabId);
+                play(tabId, title, QStringLiteral("Channel"), 60.0, 600.0);
+                if (collapseFolder)
+                    tabs->setGroupExpanded(folderId, false);
+                tabs->switchWorkspace(test);
+                tabs->activateTab(testHome);
+                bool const playingOk = pumpUntil([&]() {
+                    QQuickItem* p = player();
+                    return p && funnelSettled(true)
+                        && p->property("funnelWorkspaceId").toString() == personal;
+                }, 2500);
+                pumpMs(200);
+                checkFunnelGeometry(QStringLiteral("11o.%1-playing-geometry").arg(label), personal);
+
+                bool const entered = media->enterPip(tabId);
+                bool const pipOk = entered && pumpUntil([&]() {
+                    QQuickItem* p = player();
+                    return p && flag(p, "frontIsInPip") && funnelSettled(true)
+                        && p->property("funnelWorkspaceId").toString() == personal;
+                }, 2500);
+                pumpMs(200);
+                checkFunnelGeometry(QStringLiteral("11o.%1-pip-geometry").arg(label), personal);
+
+                QMetaObject::invokeMethod(media, "togglePlayPause");
+                media->advanceClockForTesting(MediaController::kPauseHoldMs + 50);
+                media->runHoldTickForTesting();
+                bool const pipPausedOk = pumpUntil([&]() {
+                    QQuickItem* p = player();
+                    return p && flag(p, "frontIsInPip") && funnelSettled(true)
+                        && p->property("funnelWorkspaceId").toString() == personal;
+                }, 2000);
+                media->exitPip(false);
+                media->clearMediaStateForTesting();
+                if (collapseFolder)
+                    tabs->setGroupExpanded(folderId, true);
+                return playingOk && pipOk && pipPausedOk;
+            };
+
+            bool const normalOk = checkTabKind(QStringLiteral("normal"), personalTab, personalTitle, false);
+            bool const pinnedOk = checkTabKind(QStringLiteral("pinned"), pinnedTab, QStringLiteral("Pinned clip"), false);
+            bool const folderOk = checkTabKind(QStringLiteral("folder"), folderTab, QStringLiteral("Folder clip"), true);
+            c.step(QStringLiteral("11o.tab-kinds-pip-funnel"),
+                normalOk && pinnedOk && folderOk,
+                QStringLiteral("normal=%1 pinned=%2 folder=%3").arg(normalOk).arg(pinnedOk).arg(folderOk));
+
+            // Case D: Erik's exact scenario — YouTube Essential started while on Personal, viewed from Test.
+            media->clearMediaStateForTesting();
+            tabs->switchWorkspace(personal);
+            tabs->activateTab(essentialTab);
+            play(essentialTab, QStringLiteral("Ghillie Suit Hide & Seek"), QStringLiteral("YouTube"), 120.0, 1707.0);
+            tabs->activateTab(personalHome);
+            pumpMs(250);
+            QQuickItem* pHome = player();
+            bool const noFunnelAtOrigin = pHome && flag(pHome, "frontIsEssential")
+                && !flag(pHome, "frontFromOtherSpace") && !flag(pHome, "funnelVisible")
+                && !flag(pHome, "frontChipShown") && !flag(pHome, "lifted");
+
+            tabs->activateTab(essentialTab);
+            tabs->switchWorkspace(test);
+            tabs->activateTab(testHome);
+            bool const essPlayingOk = pumpUntil([&]() {
+                QQuickItem* p = player();
+                return p && flag(p, "frontIsEssential") && flag(p, "frontFromOtherSpace")
+                    && flag(p, "frontHasSpace") && funnelSettled(true)
+                    && p->property("funnelWorkspaceId").toString() == personal
+                    && media->playingWorkspaceIds().contains(personal)
+                    && !media->playingWorkspaceIds().contains(test);
+            }, 2500);
+            pumpMs(250);
+            if (essPlayingOk)
+                checkFunnelGeometry(QStringLiteral("11o.essential-playing-geometry"), personal);
+
+            bool const essEnteredPip = media->enterPip(essentialTab);
+            bool const essPipOk = essEnteredPip && pumpUntil([&]() {
+                QQuickItem* p = player();
+                return p && flag(p, "frontIsInPip") && flag(p, "frontIsEssential")
+                    && funnelSettled(true)
+                    && p->property("funnelWorkspaceId").toString() == personal
+                    && near(trayGap(), stackGap + lift, 0.5);
+            }, 2500);
+            pumpMs(300);
+            if (essPipOk) {
+                checkFunnelGeometry(QStringLiteral("11o.essential-pip-geometry"), personal);
+                shooter.shot(QStringLiteral("essential-pip-funnel-dark"), { player(), strip() });
+            }
+
+            // Pausing while in PiP keeps the funnel; resuming from the card on Test keeps Personal as origin.
+            QMetaObject::invokeMethod(media, "togglePlayPause");
+            media->advanceClockForTesting(MediaController::kPauseHoldMs + 50);
+            media->runHoldTickForTesting();
+            bool const essPipPausedOk = pumpUntil([&]() {
+                QQuickItem* p = player();
+                return p && flag(p, "frontIsInPip") && funnelSettled(true)
+                    && p->property("funnelWorkspaceId").toString() == personal;
+            }, 2000);
+            QMetaObject::invokeMethod(media, "togglePlayPause");
+            pumpMs(200);
+            bool const essResumeKeepsOrigin = player()
+                && player()->property("funnelWorkspaceId").toString() == personal
+                && funnelSettled(true);
+
+            // Pause + close PiP on Test: funnel retracts and Space chip shows "Personal".
+            QMetaObject::invokeMethod(media, "togglePlayPause");
+            media->dismissPipManually();
+            media->advanceClockForTesting(MediaController::kPauseHoldMs + 50);
+            media->runHoldTickForTesting();
+            bool const essRetracted = pumpUntil([&]() { return funnelSettled(false); }, 2000);
+            bool const essChipShown = pumpUntil([&]() {
+                QQuickItem* fc = findVisible(content, QStringLiteral("miniPlayerFrontChip"));
+                return fc && near(fc->opacity(), 1.0, 0.01);
+            }, 2000);
+            QQuickItem* pAfterClose = player();
+            bool const essCloseChipOk = essRetracted && essChipShown && pAfterClose
+                && flag(pAfterClose, "frontChipShown")
+                && pAfterClose->property("frontSpaceName").toString() == QStringLiteral("Personal");
+
+            // Re-enter PiP + play + Back to tab keeps existing Essential click behavior (stays on Test),
+            // and now that the user played it on Test, switching to Work funnels to Test.
+            media->enterPip(essentialTab);
+            QMetaObject::invokeMethod(media, "togglePlayPause");
+            pumpMs(150);
+            media->returnToPipTab();
+            bool const essReturnStaysTest = !media->pipActive()
+                && tabs->activeTabId() == essentialTab
+                && tabs->currentWorkspaceId() == test;
+            tabs->switchWorkspace(work);
+            tabs->activateTab(workHome);
+            bool const essMovedOriginToTest = pumpUntil([&]() {
+                QQuickItem* p = player();
+                return p && flag(p, "frontIsEssential") && flag(p, "frontFromOtherSpace")
+                    && funnelSettled(true)
+                    && p->property("funnelWorkspaceId").toString() == test;
+            }, 2500);
+            QQuickItem* pEss = player();
+            c.step(QStringLiteral("11o.essential-pip-funnel"),
+                noFunnelAtOrigin && essPlayingOk && essPipOk && essPipPausedOk
+                    && essResumeKeepsOrigin && essCloseChipOk && essReturnStaysTest && essMovedOriginToTest,
+                QStringLiteral("origin=%1 play=%2 pip=%3 pipPaused=%4 resume=%5 closeChip=%6 ret=%7 moved=%8 ws=%9 ess=%10 other=%11")
+                    .arg(noFunnelAtOrigin).arg(essPlayingOk).arg(essPipOk).arg(essPipPausedOk)
+                    .arg(essResumeKeepsOrigin).arg(essCloseChipOk).arg(essReturnStaysTest).arg(essMovedOriginToTest)
+                    .arg(pEss ? pEss->property("funnelWorkspaceId").toString() : QString())
+                    .arg(flag(pEss, "frontIsEssential")).arg(flag(pEss, "frontFromOtherSpace")));
+
+            // Case E: Essential with unknown Space or started in Sandboxed Space shows no funnel or chip.
+            media->clearMediaStateForTesting();
+            tabs->switchWorkspace(test);
+            tabs->activateTab(testHome);
+            media->setMediaStateForTesting(essentialTab, {
+                { QStringLiteral("title"), QStringLiteral("Unknown origin") },
+                { QStringLiteral("artist"), QStringLiteral("Radio") },
+                { QStringLiteral("isPlaying"), true },
+                { QStringLiteral("hasVideo"), true },
+                { QStringLiteral("positionSec"), 20.0 },
+                { QStringLiteral("durationSec"), 300.0 },
+                { QStringLiteral("playedMs"), MediaController::kMinPlayedMs },
+                { QStringLiteral("startedWorkspaceId"), QString() },
+            });
+            pumpMs(250);
+            QQuickItem* pUnknown = player();
+            bool const unknownNoFunnel = pUnknown && flag(pUnknown, "frontIsEssential")
+                && !flag(pUnknown, "frontFromOtherSpace") && !flag(pUnknown, "funnelVisible")
+                && !flag(pUnknown, "frontChipShown") && !flag(pUnknown, "lifted");
+
+            media->clearMediaStateForTesting();
+            tabs->switchWorkspace(sandboxed);
+            tabs->activateTab(essentialTab);
+            play(essentialTab, QStringLiteral("Sandboxed Essential"), QStringLiteral("Radio"), 20.0, 300.0);
+            tabs->switchWorkspace(test);
+            tabs->activateTab(testHome);
+            pumpMs(250);
+            QQuickItem* pSand = player();
+            bool const sandboxedNoFunnel = pSand && flag(pSand, "frontIsEssential")
+                && !flag(pSand, "frontFromOtherSpace") && !flag(pSand, "funnelVisible")
+                && !flag(pSand, "frontChipShown") && !flag(pSand, "lifted")
+                && !media->playingWorkspaceIds().contains(sandboxed);
+            c.step(QStringLiteral("11o.essential-unknown-and-sandboxed-no-funnel"),
+                unknownNoFunnel && sandboxedNoFunnel,
+                QStringLiteral("unknown=%1 sandboxed=%2").arg(unknownNoFunnel).arg(sandboxedNoFunnel));
+
+            media->clearMediaStateForTesting();
+            tabs->closeTab(pinnedTab);
+            tabs->closeTab(folderTab);
+            tabs->switchWorkspace(personal);
+            tabs->activateTab(personalHome);
+            config->setMediaAutoPip(true);
+            config->flushPendingWrites();
+        }
+
         media->clearMediaStateForTesting();
         tabs->switchWorkspace(personal);
         tabs->activateTab(personalHome);
