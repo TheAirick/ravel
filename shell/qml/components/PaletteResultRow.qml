@@ -16,6 +16,7 @@ Item {
     property real rowShiftY: 0.0
 
     signal hovered(int rowIndex)
+    signal hoverMoved(int rowIndex)
     signal triggered(int rowIndex)
 
     readonly property string itemKind: String(modelData && modelData.kind || "tab")
@@ -227,6 +228,7 @@ Item {
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
             onEntered: rowItem.hovered(rowItem.index)
+            onPositionChanged: rowItem.hoverMoved(rowItem.index)
             onClicked: rowItem.triggered(rowItem.index)
         }
     }

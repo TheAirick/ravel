@@ -30,6 +30,12 @@ Popup {
     property int _openEpoch: 0
     readonly property int openEpoch: _openEpoch
     property bool _highlightGlideArmed: false
+    // Ignore synthetic hover events when the palette opens, animates, or scrolls under a still
+    // pointer; hover only takes over selection after real window pointer motion (>= 2 px).
+    property bool _hoverArmed: false
+    property bool _hasHoverOrigin: false
+    property real _hoverOriginX: -1
+    property real _hoverOriginY: -1
     property bool _syncingModel: false
     property bool _userEditedSinceOpen: false
     property bool _applyingPrefill: false
@@ -59,6 +65,28 @@ Popup {
         if (item.id && String(item.id).length > 0)
             return String(item.id)
         return String(item.kind || "item") + ":" + String(item.title || "") + ":" + String(item.subtitle || "")
+    }
+
+    function _disarmHover() {
+        palettePopup._hoverArmed = false
+        if (pointerTracker.hovered && pointerTracker.pointerX >= 0 && pointerTracker.pointerY >= 0) {
+            palettePopup._hoverOriginX = pointerTracker.pointerX
+            palettePopup._hoverOriginY = pointerTracker.pointerY
+            palettePopup._hasHoverOrigin = true
+        } else {
+            palettePopup._hasHoverOrigin = false
+        }
+    }
+
+    function _handleRowHover(rowIdx) {
+        if (!palettePopup.activeOpen || !palettePopup._hoverArmed)
+            return
+        if (rowIdx < 0 || rowIdx >= palettePopup.results.length)
+            return
+        if (palettePopup.selectedIndex === rowIdx)
+            return
+        palettePopup._highlightGlideArmed = true
+        palettePopup.selectedIndex = rowIdx
     }
 
     function _syncListCurrentIndex() {
@@ -194,6 +222,7 @@ Popup {
         palettePopup._userEditedSinceOpen = true
         palettePopup.activeScope = next
         palettePopup.selectedIndex = 0
+        _disarmHover()
         refreshResults(false)
         resultsList.positionViewAtBeginning()
         if (next !== "all") {
@@ -233,6 +262,7 @@ Popup {
     function _prepareOpenVisualState() {
         palettePopup._highlightGlideArmed = false
         palettePopup._openingCascade = true
+        _disarmHover()
         if (resultsList.highlightItem && resultsList.highlightItem.resetGlide)
             resultsList.highlightItem.resetGlide()
         paletteCard.scopeDipScaleVal = 1.0
@@ -304,6 +334,7 @@ Popup {
         searchInput.text = clean
         palettePopup.query = clean
         palettePopup.selectedIndex = 0
+        _disarmHover()
         palettePopup.refreshResults(false)
         palettePopup._applyingPrefill = false
         searchInput.forceActiveFocus()
@@ -351,6 +382,8 @@ Popup {
         palettePopup.cancelDraftOnClose = false
         palettePopup.activeOpen = false
         palettePopup._openingCascade = false
+        palettePopup._hoverArmed = false
+        palettePopup._hasHoverOrigin = false
         if (palettePopup.visible)
             palettePopup.close()
         if (shouldCancelDraft && palettePopup.tabManager && palettePopup.tabManager.startPageState === "draft")
@@ -373,6 +406,7 @@ Popup {
             palettePopup._openingCascade = false
             palettePopup.query = next
             palettePopup.selectedIndex = 0
+            _disarmHover()
             refreshResults(false)
         }
     }
@@ -381,6 +415,7 @@ Popup {
         var count = palettePopup.results ? palettePopup.results.length : 0
         if (count <= 0)
             return
+        _disarmHover()
         palettePopup._highlightGlideArmed = true
         var next = palettePopup.selectedIndex + delta
         if (next < 0)
@@ -515,6 +550,8 @@ Popup {
         palettePopup.cancelDraftOnClose = false
         palettePopup.activeOpen = false
         palettePopup._openingCascade = false
+        palettePopup._hoverArmed = false
+        palettePopup._hasHoverOrigin = false
         palettePopup.activeScope = "all"
         if (resultsList.highlightItem && resultsList.highlightItem.resetGlide)
             resultsList.highlightItem.resetGlide()
@@ -648,6 +685,28 @@ Popup {
                 && palettePopup.mode === "command"
                 && (!palettePopup.provider || palettePopup.provider.builtinPaletteActive !== false)
             onActivated: palettePopup.closePalette()
+        }
+
+        WindowPointerTracker {
+            id: pointerTracker
+            targetWindow: (palettePopup.parent && palettePopup.parent.Window && palettePopup.parent.Window.window)
+                ? palettePopup.parent.Window.window
+                : ((paletteCard.Window && paletteCard.Window.window) ? paletteCard.Window.window : null)
+            enabled: targetWindow !== null
+            onPointerMoved: function(px, py) {
+                if (!palettePopup.activeOpen)
+                    return
+                if (!palettePopup._hasHoverOrigin) {
+                    palettePopup._hoverOriginX = px
+                    palettePopup._hoverOriginY = py
+                    palettePopup._hasHoverOrigin = true
+                    return
+                }
+                var dx = px - palettePopup._hoverOriginX
+                var dy = py - palettePopup._hoverOriginY
+                if (dx * dx + dy * dy >= 4.0)
+                    palettePopup._hoverArmed = true
+            }
         }
 
         transformOrigin: Item.Top
@@ -858,6 +917,7 @@ Popup {
                                     palettePopup._openingCascade = false
                                     palettePopup.query = text
                                     palettePopup.selectedIndex = 0
+                                    palettePopup._disarmHover()
                                     palettePopup.refreshResults(false)
                                 }
                             }
@@ -1039,10 +1099,8 @@ Popup {
                             : ({})
                         isSelected: index === palettePopup.selectedIndex
                         externalHighlight: true
-                        onHovered: function(rowIdx) {
-                            palettePopup._highlightGlideArmed = true
-                            palettePopup.selectedIndex = rowIdx
-                        }
+                        onHovered: function(rowIdx) { palettePopup._handleRowHover(rowIdx) }
+                        onHoverMoved: function(rowIdx) { palettePopup._handleRowHover(rowIdx) }
                         onTriggered: function(rowIdx) { palettePopup.executeIndex(rowIdx) }
 
                         // RAV-76 / item 7: On open only, first 6 rows fade in and rise 4 px, 12 ms apart.

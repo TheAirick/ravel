@@ -607,7 +607,6 @@ public:
     Q_INVOKABLE void setTabFaviconForTesting(int tabId, QString const& faviconSource, QColor const& themeColor = QColor());
     Q_INVOKABLE void setTabLastActiveMsForTesting(int tabId, qint64 lastActiveMs);
     Q_INVOKABLE void setTabLastActivatedMsForTesting(int tabId, qint64 lastActivatedMs);
-    Q_INVOKABLE void setTabLastUsedMsForTesting(int tabId, qint64 lastUsedMs);
     void setDiscardBlockersHookForTesting(std::function<quint32(int tabId)> hook);
     struct CloseHooksForTesting {
         std::function<bool(int tabId)> isLiveWebTab;
