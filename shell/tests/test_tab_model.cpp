@@ -3956,6 +3956,52 @@ void test_rav120_workspace_id_for_tab()
     int const refusedLeak = mgr.openUrlFromPeek(QStringLiteral("https://example.com/leak"), false, defaultWs, true);
     check(refusedLeak == -1 && mgr.rowCount() == countBeforeLeak,
         "RAV-120: openUrlFromPeek fails closed when private Mini Ravel targets a non-sandboxed Space");
+
+    // openInPeekFromSource agrees on Essentials (shared default Space, non-private when Sandbox is active)
+    // and Sandboxed source tabs (keeps Sandboxed Space + private even while default is active).
+    int peekHits = 0;
+    QString peekUrl;
+    bool peekFocus = false;
+    QString peekSpace;
+    bool peekPrivate = false;
+    QObject::connect(&mgr, &Ravel::TabManager::openInPeekForSpaceRequested, &mgr,
+        [&](QString const& url, bool focusUrl, QString const& wsId, bool isPrivate) {
+            ++peekHits;
+            peekUrl = url;
+            peekFocus = focusUrl;
+            peekSpace = wsId;
+            peekPrivate = isPrivate;
+        });
+
+    mgr.switchWorkspace(sbWs);
+    mgr.openInPeekFromSource(QStringLiteral("https://example.com/from-ess"), false, essTab);
+    check(peekHits == 1
+            && peekUrl == QStringLiteral("https://example.com/from-ess")
+            && !peekFocus
+            && peekSpace == defaultWs
+            && !peekPrivate,
+        "RAV-120/RAV-123: openInPeekFromSource keeps Essential on shared default Space with isPrivate=false");
+
+    mgr.switchWorkspace(defaultWs);
+    mgr.openInPeekFromSource(QStringLiteral("https://example.com/from-sb"), false, sbTab);
+    check(peekHits == 2
+            && peekUrl == QStringLiteral("https://example.com/from-sb")
+            && !peekFocus
+            && peekSpace == sbWs
+            && peekPrivate,
+        "RAV-120/RAV-123: openInPeekFromSource keeps Sandboxed source tab on Sandboxed Space with isPrivate=true");
+
+    mgr.openInPeekFromSource(QString(), true, sbTab);
+    check(peekHits == 3
+            && peekUrl.isEmpty()
+            && peekFocus
+            && peekSpace == sbWs
+            && peekPrivate,
+        "RAV-120/RAV-123: openInPeekFromSource allows empty URL when focusUrl=true");
+
+    mgr.openInPeekFromSource(QString(), false, sbTab);
+    check(peekHits == 3,
+        "RAV-120/RAV-123: openInPeekFromSource rejects empty URL when focusUrl=false");
 }
 
 void test_rav113_cross_site_link_routing()

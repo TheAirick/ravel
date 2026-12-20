@@ -864,6 +864,7 @@ public:
     bool isPeekPageView(WebView::ViewImplementation const* pageView) const;
     QString resolvedPeekWorkspaceId() const;
     bool isPeekViewPrivate() const;
+    void resolvePeekTargetForTab(int sourceTabId, QString& spaceIdOut, bool& isPrivateOut) const;
     int createPopupTabInWorkspace(QString const& workspaceId, bool activate);
     TabEntry const* tabAt(int index) const;
     TabEntry const* tabById(int tabId) const;
