@@ -47,6 +47,27 @@ function tabHoverRect(canvas, sidebarEdgeX, side, w, h, g, rowCenterY, titleCent
     }
 }
 
+function zoomIndicatorRect(canvas, sidebarEdgeX, side, sidebarVisible, w, h, g) {
+    var onRight = Boolean(sidebarVisible) && side === "right"
+    var x
+    if (!sidebarVisible) {
+        x = canvas.x + g
+    } else if (onRight) {
+        x = Math.min(canvas.x + canvas.width - g - w, sidebarEdgeX - g - w)
+    } else {
+        x = Math.max(canvas.x + g, sidebarEdgeX + g)
+    }
+    var maxX = Math.max(canvas.x + g, canvas.x + canvas.width - g - w)
+    x = Math.max(canvas.x + g, Math.min(x, maxX))
+    return {
+        x: Math.round(x),
+        y: Math.round(canvas.y + g),
+        width: w,
+        height: h,
+        origin: onRight ? "topRight" : "topLeft"
+    }
+}
+
 // Point-in-triangle safe-area bridge test for moving diagonally from a sidebar tab row
 // across gap g into the floating TabHoverPopover without premature dismissal.
 function pointInTriangle(px, py, ax, ay, bx, by, cx, cy) {

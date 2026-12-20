@@ -23,6 +23,7 @@
 #include <AK/ByteString.h>
 #include <AK/NeverDestroyed.h>
 #include <AK/NonnullOwnPtr.h>
+#include <AK/ScopeGuard.h>
 #include <AK/kmalloc.h>
 #include <LibGfx/Bitmap.h>
 #include <LibGfx/Cursor.h>
@@ -51,6 +52,7 @@
 #include <LibWebView/NavigationLoader.h>
 #include <LibWebView/Process.h>
 #include <LibWebView/ProcessManager.h>
+#include <LibWebView/Settings.h>
 #include <LibWebView/Utilities.h>
 #include <LibWebView/ViewImplementation.h>
 #include <LibWebView/WebContentPage.h>
@@ -636,6 +638,13 @@ private:
             return;
         m_owner->setCanGoBack(can_navigate_back());
         m_owner->setCanGoForward(can_navigate_forward());
+    }
+
+    void update_zoom() override
+    {
+        WebView::ViewImplementation::update_zoom();
+        if (m_owner)
+            m_owner->handleEngineZoomChanged();
     }
 
     void did_request_context_menu(WebView::ContextMenuRequest request) override
@@ -2735,6 +2744,7 @@ void RavelWebViewItem::ensurePageView()
                 m_lastConsoleOrigin = nextOrigin;
             }
             ++m_navigationGeneration;
+            m_hasRecentCtrlWheel = false;
             m_url = serialized;
             clearFaviconIfCrossSite(prevUrl, serialized);
             emit urlChanged();
@@ -2842,6 +2852,7 @@ void RavelWebViewItem::ensurePageView()
                 m_lastConsoleOrigin = nextOrigin;
             }
             ++m_navigationGeneration;
+            m_hasRecentCtrlWheel = false;
             m_url = serialized;
             clearFaviconIfCrossSite(prevUrl, serialized);
             emit urlChanged();
@@ -2880,12 +2891,16 @@ void RavelWebViewItem::ensurePageView()
     m_pageView->on_top_level_navigation_commit = [safeCommitThis]() {
         if (!safeCommitThis || !safeCommitThis->m_pageView)
             return;
-        if (safeCommitThis->m_pageView->has_traversable()
-            && safeCommitThis->blockIfDisallowedAboutWebUi(
-                qstring_from_ak_string(safeCommitThis->m_pageView->url().serialize()))) {
-            return;
+        QString committed;
+        if (safeCommitThis->m_pageView->has_traversable()) {
+            committed = qstring_from_ak_string(safeCommitThis->m_pageView->url().serialize());
+            if (safeCommitThis->blockIfDisallowedAboutWebUi(committed))
+                return;
         }
+        safeCommitThis->m_hasRecentCtrlWheel = false;
         safeCommitThis->m_pageView->has_committed_document = true;
+        if (!committed.isEmpty())
+            emit safeCommitThis->navigationCommitted(committed);
     };
 
     m_pageView->on_content_blocking_change = [this](WebView::ContentBlockingSnapshot const& snapshot) {
@@ -3353,8 +3368,16 @@ void RavelWebViewItem::ensurePageView()
 
     if (m_isMuted)
         m_pageView->set_page_mute_state(Web::HTML::MuteState::Muted);
-    if (std::abs(m_zoomLevel - kDefaultZoomLevel) >= 0.005)
+    if (std::abs(m_zoomLevel - kDefaultZoomLevel) >= 0.005) {
+        m_syncingEngineZoom = true;
         m_pageView->set_zoom(m_zoomLevel);
+        m_syncingEngineZoom = false;
+        double const synced = std::round(std::clamp(m_pageView->zoom_level(), kMinZoomLevel, kMaxZoomLevel) * 100.0) / 100.0;
+        if (std::abs(m_zoomLevel - synced) >= 0.001) {
+            m_zoomLevel = synced;
+            emit zoomLevelChanged();
+        }
+    }
 
     setCanGoBack(m_pageView->can_navigate_back());
     setCanGoForward(m_pageView->can_navigate_forward());
@@ -3975,84 +3998,177 @@ void RavelWebViewItem::endFindInPage()
     resetFindState();
 }
 
-void RavelWebViewItem::setZoomLevelInternal(double zoom, bool notifyUser)
+namespace {
+
+double normalize_zoom_level(double zoom)
 {
-    double const clamped = std::clamp(zoom, kMinZoomLevel, kMaxZoomLevel);
-    double const rounded = std::round(clamped * 100.0) / 100.0;
+    if (!std::isfinite(zoom))
+        return RavelWebViewItem::kDefaultZoomLevel;
+    double const clamped = std::clamp(zoom, RavelWebViewItem::kMinZoomLevel, RavelWebViewItem::kMaxZoomLevel);
+    return std::round(clamped * 100.0) / 100.0;
+}
+
+QString normalize_host_for_compare(QString host)
+{
+    host = host.trimmed().toLower();
+    if (host.startsWith(QLatin1Char('[')) && host.endsWith(QLatin1Char(']')) && host.size() > 2)
+        host = host.mid(1, host.size() - 2);
+    return host;
+}
+
+} // namespace
+
+double RavelWebViewItem::zoomLevel() const
+{
+    if (m_pageView)
+        return normalize_zoom_level(m_pageView->zoom_level());
+    return m_zoomLevel;
+}
+
+QString RavelWebViewItem::committedUrl() const
+{
+    if (m_pageView && m_pageView->has_traversable()) {
+        QString const live = qstring_from_ak_string(m_pageView->url().serialize());
+        if (!live.isEmpty())
+            return live;
+    }
+    return m_url;
+}
+
+bool RavelWebViewItem::isCommittedHostMatching(QString const& targetUrl) const
+{
+    if (!m_pageView)
+        return true;
+    QString const committedHost = normalize_host_for_compare(
+        qstring_from_ak_string(m_pageView->current_host_for_settings()));
+    QString const targetHost = normalize_host_for_compare(
+        QUrl(targetUrl.trimmed()).host());
+    return committedHost == targetHost;
+}
+
+void RavelWebViewItem::syncEngineHostZoomSetting(double zoom)
+{
+    if (!m_pageView || !WebView::Application::is_initialized())
+        return;
+    auto const host = m_pageView->current_host_for_settings();
+    if (host.is_empty())
+        return;
+    auto const isPriv = m_pageView->is_private();
+    auto& settings = WebView::Application::the().settings();
+    if (std::abs(settings.zoom_for_host(host, isPriv) - zoom) < 0.005)
+        return;
+    bool const prevSync = m_syncingEngineZoom;
+    m_syncingEngineZoom = true;
+    ScopeGuard restoreSync = [this, prevSync] { m_syncingEngineZoom = prevSync; };
+    settings.set_zoom_for_host(host, zoom, isPriv);
+}
+
+void RavelWebViewItem::handleEngineZoomChanged()
+{
+    if (!m_pageView || m_syncingEngineZoom)
+        return;
+    double const raw = m_pageView->zoom_level();
+    double const clamped = normalize_zoom_level(raw);
+    if (std::abs(raw - clamped) >= 0.005) {
+        m_syncingEngineZoom = true;
+        m_pageView->set_zoom(clamped);
+        m_syncingEngineZoom = false;
+    }
+    double const actual = normalize_zoom_level(m_pageView->zoom_level());
+    bool const changed = std::abs(m_zoomLevel - actual) >= 0.001;
+    if (changed) {
+        m_zoomLevel = actual;
+        emit zoomLevelChanged();
+    }
+    if (!m_inShellZoomCall && !m_applyingSavedZoom && changed) {
+        // In Ladybird's zoom_in()/zoom_out(), update_zoom() runs before set_zoom_for_host(),
+        // so this view's own Ctrl+wheel step sees the old value in WebView::Settings.
+        // Engine broadcasts (content_settings_changed -> apply_zoom_for_current_host) already
+        // wrote the new value into WebView::Settings before calling update_zoom().
+        bool matchesEngineHostSetting = false;
+        if (WebView::Application::is_initialized()) {
+            auto const host = m_pageView->current_host_for_settings();
+            if (!host.is_empty()) {
+                auto const isPriv = m_pageView->is_private();
+                double const stored = normalize_zoom_level(
+                    WebView::Application::the().settings().zoom_for_host(host, isPriv));
+                matchesEngineHostSetting = std::abs(stored - actual) < 0.005;
+            }
+        }
+        bool const fromWheel = m_hasRecentCtrlWheel
+            && m_lastCtrlWheelTimer.elapsed() < 1500
+            && !matchesEngineHostSetting;
+        if (fromWheel) {
+            emit zoomChangedByUser(m_zoomLevel);
+            emit zoomActionCompleted(m_zoomLevel, QStringLiteral("wheel"));
+        }
+    }
+}
+
+void RavelWebViewItem::setZoomLevelInternal(double zoom, bool notifyUser, QString const& source, QString const& targetUrl)
+{
+    bool const prevShell = m_inShellZoomCall;
+    bool const prevSaved = m_applyingSavedZoom;
+    if (notifyUser)
+        m_inShellZoomCall = true;
+    else
+        m_applyingSavedZoom = true;
+    ScopeGuard restoreFlags = [this, prevShell, prevSaved] {
+        m_inShellZoomCall = prevShell;
+        m_applyingSavedZoom = prevSaved;
+    };
+
+    double const rounded = normalize_zoom_level(zoom);
     if (m_pageView) {
-        if (std::abs(rounded - kDefaultZoomLevel) < 0.005)
+        if (notifyUser && std::abs(rounded - kDefaultZoomLevel) < 0.005) {
             m_pageView->reset_zoom();
-        else
+        } else {
             m_pageView->set_zoom(rounded);
+            QString const effectiveUrl = !targetUrl.isEmpty() ? targetUrl : m_url;
+            if (notifyUser || isCommittedHostMatching(effectiveUrl))
+                syncEngineHostZoomSetting(rounded);
+        }
     }
     double const applied = m_pageView
-        ? std::round(std::clamp(m_pageView->zoom_level(), kMinZoomLevel, kMaxZoomLevel) * 100.0) / 100.0
+        ? normalize_zoom_level(m_pageView->zoom_level())
         : rounded;
     if (std::abs(m_zoomLevel - applied) >= 0.001) {
         m_zoomLevel = applied;
         emit zoomLevelChanged();
     }
-    if (notifyUser)
+    if (notifyUser) {
         emit zoomChangedByUser(m_zoomLevel);
-}
-
-double RavelWebViewItem::zoomIn()
-{
-    if (m_pageView) {
-        m_pageView->zoom_in();
-        double raw = m_pageView->zoom_level();
-        if (raw > kMaxZoomLevel) {
-            m_pageView->set_zoom(kMaxZoomLevel);
-            raw = m_pageView->zoom_level();
-        }
-        double const rounded = std::round(std::clamp(raw, kMinZoomLevel, kMaxZoomLevel) * 100.0) / 100.0;
-        if (std::abs(m_zoomLevel - rounded) >= 0.001) {
-            m_zoomLevel = rounded;
-            emit zoomLevelChanged();
-        }
-        emit zoomChangedByUser(m_zoomLevel);
-        return m_zoomLevel;
+        emit zoomActionCompleted(m_zoomLevel, source);
     }
-    setZoomLevelInternal(m_zoomLevel + 0.10, /*notifyUser=*/true);
-    return m_zoomLevel;
 }
 
-double RavelWebViewItem::zoomOut()
+double RavelWebViewItem::zoomIn(QString const& source)
 {
-    if (m_pageView) {
-        m_pageView->zoom_out();
-        double raw = m_pageView->zoom_level();
-        if (raw < kMinZoomLevel) {
-            m_pageView->set_zoom(kMinZoomLevel);
-            raw = m_pageView->zoom_level();
-        }
-        double const rounded = std::round(std::clamp(raw, kMinZoomLevel, kMaxZoomLevel) * 100.0) / 100.0;
-        if (std::abs(m_zoomLevel - rounded) >= 0.001) {
-            m_zoomLevel = rounded;
-            emit zoomLevelChanged();
-        }
-        emit zoomChangedByUser(m_zoomLevel);
-        return m_zoomLevel;
-    }
-    setZoomLevelInternal(m_zoomLevel - 0.10, /*notifyUser=*/true);
-    return m_zoomLevel;
+    setZoomLevelInternal(zoomLevel() + 0.10, /*notifyUser=*/true, source);
+    return zoomLevel();
 }
 
-double RavelWebViewItem::resetZoom()
+double RavelWebViewItem::zoomOut(QString const& source)
 {
-    setZoomLevelInternal(kDefaultZoomLevel, /*notifyUser=*/true);
-    return m_zoomLevel;
+    setZoomLevelInternal(zoomLevel() - 0.10, /*notifyUser=*/true, source);
+    return zoomLevel();
 }
 
-double RavelWebViewItem::setZoomLevel(double zoom)
+double RavelWebViewItem::resetZoom(QString const& source)
 {
-    setZoomLevelInternal(zoom, /*notifyUser=*/true);
-    return m_zoomLevel;
+    setZoomLevelInternal(kDefaultZoomLevel, /*notifyUser=*/true, source);
+    return zoomLevel();
 }
 
-void RavelWebViewItem::applySavedZoomLevel(double zoom)
+double RavelWebViewItem::setZoomLevel(double zoom, QString const& source)
 {
-    setZoomLevelInternal(zoom, /*notifyUser=*/false);
+    setZoomLevelInternal(zoom, /*notifyUser=*/true, source);
+    return zoomLevel();
+}
+
+void RavelWebViewItem::applySavedZoomLevel(double zoom, QString const& targetUrl)
+{
+    setZoomLevelInternal(zoom, /*notifyUser=*/false, QStringLiteral("saved"), targetUrl);
 }
 
 QPointF RavelWebViewItem::mapDevicePointToLogicalItem(
@@ -7397,13 +7513,18 @@ void RavelWebViewItem::wheelEvent(QWheelEvent* event)
               << " prec=" << (input.precision == Web::WheelDeltaPrecision::Discrete ? "D" : "P")
               << " phase=" << static_cast<int>(input.phase) << '\n';
 #endif
+    auto const webModifiers = to_web_modifiers(event->modifiers());
+    if (Web::wheel_step_zooms_the_browser(webModifiers, input.precision) && input.delta.y() != 0.0) {
+        m_hasRecentCtrlWheel = true;
+        m_lastCtrlWheelTimer.restart();
+    }
     m_pageView->enqueue_input_event(Web::MouseEvent {
         Web::MouseEvent::Type::MouseWheel,
         pos,
         screen_pos,
         Web::UIEvents::MouseButton::None,
         to_web_mouse_buttons(event->buttons()),
-        to_web_modifiers(event->modifiers()),
+        webModifiers,
         input.delta.x(),
         input.delta.y(),
         input.tick_120ths.x(),
@@ -7583,6 +7704,18 @@ void RavelWebViewItem::keyPressEvent(QKeyEvent* event)
         event->ignore();
         return;
     }
+    // Never swallow browser zoom shortcuts (Ctrl+= / Ctrl++ / Ctrl+- / Ctrl+0) into WebContent (RAV-116).
+    bool const isZoomShortcut = (cleanMods == Qt::ControlModifier
+                                    && (event->key() == Qt::Key_0
+                                        || event->key() == Qt::Key_Equal
+                                        || event->key() == Qt::Key_Plus
+                                        || event->key() == Qt::Key_Minus))
+        || (cleanMods == (Qt::ControlModifier | Qt::ShiftModifier)
+            && (event->key() == Qt::Key_Plus || event->key() == Qt::Key_Equal));
+    if (isZoomShortcut) {
+        event->ignore();
+        return;
+    }
     if (RavelConfig::instance() && RavelConfig::instance()->credentialsEnabled()) {
         bool const isAutofillShortcut = ((event->key() == Qt::Key_Backslash || event->key() == Qt::Key_Bar)
                                             && cleanMods == (Qt::ControlModifier | Qt::ShiftModifier))
@@ -7733,6 +7866,18 @@ void RavelWebViewItem::keyReleaseEvent(QKeyEvent* event)
         emit userInteracted();
     }
     if (event->key() == Qt::Key_Comma && cleanMods == Qt::ControlModifier) {
+        event->ignore();
+        return;
+    }
+    // Never swallow browser zoom shortcuts (Ctrl+= / Ctrl++ / Ctrl+- / Ctrl+0) into WebContent (RAV-116).
+    bool const isZoomShortcut = (cleanMods == Qt::ControlModifier
+                                    && (event->key() == Qt::Key_0
+                                        || event->key() == Qt::Key_Equal
+                                        || event->key() == Qt::Key_Plus
+                                        || event->key() == Qt::Key_Minus))
+        || (cleanMods == (Qt::ControlModifier | Qt::ShiftModifier)
+            && (event->key() == Qt::Key_Plus || event->key() == Qt::Key_Equal));
+    if (isZoomShortcut) {
         event->ignore();
         return;
     }

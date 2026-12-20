@@ -814,6 +814,118 @@ void test_site_prefs_zoom()
             "SitePrefsStore zoom: resets zoom to 1.0 when navigating from zoomed host to hostless file:// URL");
         tm.detachWebView(tid, &view);
     }
+
+    // RAV-116: Private zoom stays in memory (never written to site-prefs.json) and resets on privateSessionReset.
+    {
+        QTemporaryDir privDir;
+        QString const privPath = privDir.filePath(QStringLiteral("ravel/site-prefs.json"));
+        Ravel::TabManager tm;
+        Ravel::SitePrefsStore zoomPrefs;
+        zoomPrefs.setPrefsPathForTesting(privPath);
+        zoomPrefs.setPersistenceEnabled(true);
+        zoomPrefs.setTabManager(&tm);
+
+        zoomPrefs.setZoomForUrlInSession(QStringLiteral("https://priv.example/page"), 1.35, /*isPrivate=*/true);
+        check(std::abs(zoomPrefs.zoomForUrl(QStringLiteral("https://priv.example/page")) - 1.0) < 0.001
+                && std::abs(zoomPrefs.zoomForUrlInSession(QStringLiteral("https://priv.example/page"), true) - 1.35) < 0.001,
+            "RAV-116: private zoom stays isolated from normal site prefs");
+        check(zoomPrefs.saveNow(), "RAV-116: saveNow writes normal site prefs");
+        Ravel::SitePrefsStore reloader;
+        reloader.setPrefsPathForTesting(privPath);
+        reloader.setPersistenceEnabled(true);
+        reloader.load();
+        check(std::abs(reloader.zoomForUrl(QStringLiteral("https://priv.example/page")) - 1.0) < 0.001,
+            "RAV-116: private zoom is never written to site-prefs.json");
+        emit tm.privateSessionReset();
+        check(std::abs(zoomPrefs.zoomForUrlInSession(QStringLiteral("https://priv.example/page"), true) - 1.0) < 0.001,
+            "RAV-116: privateSessionReset clears in-memory private zoom");
+    }
+
+    // RAV-116: Two tabs on the same site (www. + bare host) stay in sync; another site is unaffected.
+    {
+        Ravel::TabManager tm;
+        Ravel::SitePrefsStore zoomPrefs;
+        zoomPrefs.setTabManager(&tm);
+
+        int const t1 = tm.createTab(QStringLiteral("https://www.sync.example/a"), true);
+        int const t2 = tm.createTab(QStringLiteral("https://sync.example/b"), false);
+        int const t3 = tm.createTab(QStringLiteral("https://other.example/c"), false);
+        Ravel::RavelWebViewItem v1, v2, v3;
+        tm.attachWebView(t1, &v1);
+        tm.attachWebView(t2, &v2);
+        tm.attachWebView(t3, &v3);
+        tm.setTabUrlForTesting(t1, QStringLiteral("https://www.sync.example/a"));
+        tm.setTabUrlForTesting(t2, QStringLiteral("https://sync.example/b"));
+        tm.setTabUrlForTesting(t3, QStringLiteral("https://other.example/c"));
+        v1.setPendingUrlForNavigationRaceTesting(QStringLiteral("https://www.sync.example/a"));
+        v2.setPendingUrlForNavigationRaceTesting(QStringLiteral("https://sync.example/b"));
+        v3.setPendingUrlForNavigationRaceTesting(QStringLiteral("https://other.example/c"));
+
+        v1.setZoomLevel(1.25, QStringLiteral("shortcut"));
+        check(std::abs(v1.zoomLevel() - 1.25) < 0.01
+                && std::abs(v2.zoomLevel() - 1.25) < 0.01
+                && std::abs(tm.tabZoomLevel(t2) - 1.25) < 0.01
+                && std::abs(v3.zoomLevel() - 1.0) < 0.01,
+            "RAV-116: zooming one tab syncs sibling tabs of the same site and leaves other sites alone");
+
+        tm.detachWebView(t1, &v1);
+        tm.detachWebView(t2, &v2);
+        tm.detachWebView(t3, &v3);
+    }
+
+    // RAV-116 (S3): Unloaded tabs created or restored on a zoomed site immediately expose saved zoom in TabManager.
+    {
+        Ravel::TabManager tm;
+        Ravel::SitePrefsStore zoomPrefs;
+        zoomPrefs.setZoomForUrl(QStringLiteral("https://unloaded.example/"), 1.35);
+        zoomPrefs.setTabManager(&tm);
+
+        int const createdId = tm.createTab(QStringLiteral("https://unloaded.example/article"), false);
+        double createdRoleZoom = 0.0;
+        for (int r = 0; r < tm.rowCount(); ++r) {
+            QModelIndex const idx = tm.index(r, 0);
+            if (tm.data(idx, Ravel::TabManager::TabIdRole).toInt() == createdId) {
+                createdRoleZoom = tm.data(idx, Ravel::TabManager::ZoomLevelRole).toDouble();
+                break;
+            }
+        }
+        check(std::abs(tm.tabZoomLevel(createdId) - 1.35) < 0.01
+                && std::abs(createdRoleZoom - 1.35) < 0.01,
+            "RAV-116 (S3): newly created unloaded tab gets saved site zoom immediately");
+
+        QJsonObject ws;
+        ws.insert(QStringLiteral("id"), QStringLiteral("ws-zoom-restore"));
+        ws.insert(QStringLiteral("name"), QStringLiteral("Main"));
+        QJsonArray workspaces;
+        workspaces.append(ws);
+        QJsonObject tabObj;
+        tabObj.insert(QStringLiteral("id"), 42);
+        tabObj.insert(QStringLiteral("url"), QStringLiteral("https://www.unloaded.example/restored"));
+        tabObj.insert(QStringLiteral("title"), QStringLiteral("Restored Zoomed"));
+        tabObj.insert(QStringLiteral("workspaceId"), QStringLiteral("ws-zoom-restore"));
+        QJsonArray tabsArr;
+        tabsArr.append(tabObj);
+        QJsonObject root;
+        root.insert(QStringLiteral("version"), 1);
+        root.insert(QStringLiteral("activeWorkspaceId"), QStringLiteral("ws-zoom-restore"));
+        root.insert(QStringLiteral("activeTabId"), 42);
+        root.insert(QStringLiteral("workspaces"), workspaces);
+        root.insert(QStringLiteral("tabs"), tabsArr);
+
+        check(tm.restoreSessionFromJson(root, /*deferAllTabs=*/true),
+            "RAV-116 (S3): restoreSessionFromJson succeeds for unloaded zoomed tab");
+        double restoredRoleZoom = 0.0;
+        for (int r = 0; r < tm.rowCount(); ++r) {
+            QModelIndex const idx = tm.index(r, 0);
+            if (tm.data(idx, Ravel::TabManager::TabIdRole).toInt() == 42) {
+                restoredRoleZoom = tm.data(idx, Ravel::TabManager::ZoomLevelRole).toDouble();
+                break;
+            }
+        }
+        check(std::abs(tm.tabZoomLevel(42) - 1.35) < 0.01
+                && std::abs(restoredRoleZoom - 1.35) < 0.01,
+            "RAV-116 (S3): restored unloaded tab immediately exposes saved site zoom");
+    }
 }
 
 void test_file_picker_filters()

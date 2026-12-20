@@ -62,6 +62,8 @@ public:
     Q_INVOKABLE QStringList sitePrefKeys(QString const& siteKey) const;
     Q_INVOKABLE double zoomForUrl(QString const& rawUrl) const;
     Q_INVOKABLE void setZoomForUrl(QString const& rawUrl, double zoomLevel);
+    Q_INVOKABLE double zoomForUrlInSession(QString const& rawUrl, bool isPrivate) const;
+    Q_INVOKABLE void setZoomForUrlInSession(QString const& rawUrl, double zoomLevel, bool isPrivate);
     Q_INVOKABLE void syncActiveTabNow();
 
 signals:
@@ -75,6 +77,10 @@ private:
     void handleTabClosed(int tabId);
     void handleActiveTabChanged();
     void applyHostZoomToView(int tabId, RavelWebViewItem* view, QString const& url, bool force);
+    void propagateZoomToMatchingTabs(QString const& hostKey, bool isPrivate, double zoom, RavelWebViewItem* sourceView);
+    void syncUnloadedTabZoom(int tabId);
+    void syncAllUnloadedTabZooms();
+    void handlePrivateSessionReset();
     void applyYouTubePrefsToView(int tabId, RavelWebViewItem* view, QString const& url);
     void pollYouTubeTab(int tabId);
     void applyYouTubePollResult(int tabId, QString const& jsonStr);
@@ -83,7 +89,9 @@ private:
     QString m_pathOverride;
     bool m_persistenceEnabled { false };
     bool m_dirty { false };
+    bool m_propagatingZoom { false };
     QHash<QString, QVariantMap> m_sitePrefs;
+    QHash<QString, double> m_privateZoom;
 
     QPointer<TabManager> m_tabManager;
     QVector<QMetaObject::Connection> m_tabManagerConns;

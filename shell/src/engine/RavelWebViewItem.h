@@ -346,12 +346,14 @@ public:
     static constexpr double kMinZoomLevel = 0.50;
     static constexpr double kMaxZoomLevel = 3.00;
     static constexpr double kDefaultZoomLevel = 1.00;
-    double zoomLevel() const { return m_zoomLevel; }
-    Q_INVOKABLE double zoomIn();
-    Q_INVOKABLE double zoomOut();
-    Q_INVOKABLE double resetZoom();
-    Q_INVOKABLE double setZoomLevel(double zoom);
-    void applySavedZoomLevel(double zoom);
+    double zoomLevel() const;
+    QString committedUrl() const;
+    bool isCommittedHostMatching(QString const& targetUrl) const;
+    Q_INVOKABLE double zoomIn(QString const& source = QStringLiteral("shortcut"));
+    Q_INVOKABLE double zoomOut(QString const& source = QStringLiteral("shortcut"));
+    Q_INVOKABLE double resetZoom(QString const& source = QStringLiteral("shortcut"));
+    Q_INVOKABLE double setZoomLevel(double zoom, QString const& source = QStringLiteral("api"));
+    void applySavedZoomLevel(double zoom, QString const& targetUrl = {});
     Q_INVOKABLE void copySelection();
     Q_INVOKABLE void cutSelection();
     Q_INVOKABLE void pasteFromClipboard(bool plainTextOnly = false);
@@ -495,10 +497,12 @@ signals:
     void aboutToNavigate();
     void zoomLevelChanged();
     void zoomChangedByUser(double zoomLevel);
+    void zoomActionCompleted(double zoomLevel, QString const& source);
     void findInPageChanged();
     void activateRequested();
     void closeRequested();
     void navigationStarted();
+    void navigationCommitted(QString const& url);
     void userInteracted();
     void pointerPressed();
     // RAV-57 M6: the user left-clicked, or pressed Enter or Space outside a text field, in this view
@@ -592,7 +596,9 @@ private:
     void updateWebContentPid();
     bool refreshHostingPids();
     void resetFindState();
-    void setZoomLevelInternal(double zoom, bool notifyUser);
+    void setZoomLevelInternal(double zoom, bool notifyUser, QString const& source, QString const& targetUrl = {});
+    void handleEngineZoomChanged();
+    void syncEngineHostZoomSetting(double zoom);
     void cancelPendingPasteConfirmation(bool answerDeny = false);
     void loadUrlInternal(QString const& url, bool fromAgent);
     void shutdownInternal(bool detachForCleanClose, int detachedCloseTimeoutMs);
@@ -847,6 +853,11 @@ private:
     bool m_hasAppliedColorScheme { false };
     QPointer<QQuickWindow> m_lastWindow;
     double m_zoomLevel { kDefaultZoomLevel };
+    bool m_syncingEngineZoom { false };
+    bool m_inShellZoomCall { false };
+    bool m_applyingSavedZoom { false };
+    bool m_hasRecentCtrlWheel { false };
+    QElapsedTimer m_lastCtrlWheelTimer;
     int m_findMatchIndex { -1 };
     int m_findMatchCount { 0 };
     QString m_findQuery;

@@ -37,5 +37,8 @@ bool runVerifyImport(VerifyContext& ctx);
 bool runVerifyReader(VerifyContext& ctx);
 bool runVerifySpaceOrganizer(VerifyContext& ctx);
 bool runVerifySessionCookies(VerifyContext& ctx);
+bool zoomRestartSandboxOk(QString* why = nullptr);
+void runVerifyZoomPhase(QQmlApplicationEngine& engine, QString const& phase, QString const& fixtureBase);
+bool runVerifyZoom(VerifyContext& ctx);
 
 } // namespace Ravel
