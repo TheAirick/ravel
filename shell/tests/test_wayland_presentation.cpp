@@ -9301,6 +9301,42 @@ void test_hover_overlay_and_qml_policy()
                             }
                             check(!emailOfferedOpen, "RAV-123: email selection does not offer Open address item");
 
+                            // 2b. Schemeless filenames, >2048 URLs, and control-char addresses do not offer Open; www.example.museum does.
+                            auto menuHasOpenItem = [&](QString const& text, QString* outLabel = nullptr) {
+                                QVariantMap c = selCtx;
+                                c.insert(QStringLiteral("selectedText"), text);
+                                activeView->triggerContextMenuForTesting(c);
+                                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                                for (QVariant const& entry : webContextMenu->property("menuItems").toList()) {
+                                    QVariantMap const m = entry.toMap();
+                                    if (m.value(QStringLiteral("id")).toString() == QStringLiteral("web:open-selection-url")) {
+                                        if (outLabel)
+                                            *outLabel = m.value(QStringLiteral("label")).toString();
+                                        return true;
+                                    }
+                                }
+                                return false;
+                            };
+                            QString museumOpenLabel;
+                            check(!menuHasOpenItem(QStringLiteral("README.md"))
+                                    && !menuHasOpenItem(QStringLiteral("node.js"))
+                                    && !menuHasOpenItem(QStringLiteral("https://example.com/") + QString(3000, QLatin1Char('a')))
+                                    && !menuHasOpenItem(QStringLiteral("exam\x07ple.com"))
+                                    && menuHasOpenItem(QStringLiteral("www.example.museum"), &museumOpenLabel)
+                                    && museumOpenLabel == QStringLiteral("Open \u201Cexample.museum\u201D"),
+                                "RAV-123: context menu skips filenames, over-long URLs, and control-char addresses while keeping www.example.museum");
+                            int const countBeforeCtrlOpen = tabMgr->rowCount();
+                            QVariantMap ctrlCtx = selCtx;
+                            ctrlCtx.insert(QStringLiteral("selectedText"), QStringLiteral("exam\x07ple.com"));
+                            QMetaObject::invokeMethod(webCanvas, "openWebContextMenu",
+                                Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(activeView))),
+                                Q_ARG(QVariant, ctrlCtx));
+                            QMetaObject::invokeMethod(webCanvas, "handleWebContextMenuAction",
+                                Q_ARG(QVariant, QStringLiteral("web:open-selection-url")));
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                            check(tabMgr->rowCount() == countBeforeCtrlOpen,
+                                "RAV-123: control-char address does not open a tab on action invoke");
+
                             // 3. Clicking web:search-selection opens tab right below source tab in the same folder and Space.
                             // Use loopback custom search URL so no external network request is made.
                             cfg->setSearchEngine(QStringLiteral("custom"));
@@ -9359,6 +9395,30 @@ void test_hover_overlay_and_qml_policy()
                                         && !peekSelIds.contains(QStringLiteral("web:back"))
                                         && !peekSelIds.contains(QStringLiteral("web:reload")),
                                     "RAV-123: PeekWindow selection menu includes search/open items, keeps Copy/Markdown, drops Back/Reload");
+
+                                // Mirror rejection of filenames, over-long URLs, and control-char addresses in PeekWindow menu.
+                                auto peekMenuHasOpen = [&](QString const& text) {
+                                    QVariantMap pc = selCtx;
+                                    pc.insert(QStringLiteral("selectedText"), text);
+                                    QMetaObject::invokeMethod(peekWinObj, "openPeekContextMenu",
+                                        Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(activeView))),
+                                        Q_ARG(QVariant, pc));
+                                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                                    bool found = false;
+                                    if (peekMenu) {
+                                        for (QVariant const& entry : peekMenu->property("menuItems").toList()) {
+                                            if (entry.toMap().value(QStringLiteral("id")).toString() == QStringLiteral("web:open-selection-url"))
+                                                found = true;
+                                        }
+                                        QMetaObject::invokeMethod(peekMenu, "closeInternally");
+                                    }
+                                    return found;
+                                };
+                                check(!peekMenuHasOpen(QStringLiteral("README.md"))
+                                        && !peekMenuHasOpen(QStringLiteral("node.js"))
+                                        && !peekMenuHasOpen(QStringLiteral("https://example.com/") + QString(3000, QLatin1Char('a')))
+                                        && !peekMenuHasOpen(QStringLiteral("exam\x07ple.com")),
+                                    "RAV-123: PeekWindow menu skips filenames, over-long URLs, and control-char addresses");
                             }
 
                             // 5. CommandPalette selection pre-fill, typing replaces selected text, Enter -> Mini Ravel, Ctrl+Enter -> new tab, Sandboxed stays private.
@@ -9428,6 +9488,33 @@ void test_hover_overlay_and_qml_policy()
                                             && tabMgr->isTabSandboxedSession(*sbNewTab)
                                             && !peekWinObj->property("visible").toBool(),
                                         "RAV-123: Ctrl+Enter on palette search row opens a new Sandboxed tab without opening Mini Ravel");
+
+                                    // With Mini Ravel already visible, closing the palette after a non-peek action leaves openedPeekThisRun false and returns focus.
+                                    QMetaObject::invokeMethod(root, "openPeekWindow",
+                                        Q_ARG(QVariant, QStringLiteral("http://127.0.0.1:1/peek-open")),
+                                        Q_ARG(QVariant, false));
+                                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                                    auto* palWin = qobject_cast<QQuickWindow*>(root);
+                                    if (palWin)
+                                        palWin->requestActivate();
+                                    tabMgr->activateTab(sbSrcTab);
+                                    QMetaObject::invokeMethod(root, "openCommandPalette");
+                                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                                    QMetaObject::invokeMethod(palObj, "closePalette");
+                                    QElapsedTimer palCloseWait;
+                                    palCloseWait.start();
+                                    while (palCloseWait.elapsed() < 1500 && palObj->property("visible").toBool()) {
+                                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                                        QThread::msleep(10);
+                                    }
+                                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                                    check(peekWinObj->property("visible").toBool()
+                                            && !palObj->property("openedPeekThisRun").toBool()
+                                            && tabMgr->activeWebView() != nullptr
+                                            && tabMgr->activeWebView()->hasActiveFocus(),
+                                        "RAV-123: closing palette without opening Mini Ravel restores active web view focus while Mini Ravel stays visible");
+                                    QMetaObject::invokeMethod(peekWinObj, "dismissPeek");
+                                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
                                 }
                                 cfg->setSpaceLoginsMode(sbWs, QStringLiteral("shared"));
                             }
