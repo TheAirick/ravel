@@ -179,6 +179,9 @@ struct TabEntry {
     bool recentlySpawned { false };
     // Monotonic activation stamp for strict recent-sort ordering.
     qint64 lastActivatedMs { 0 };
+    // RAV-135: monotonic timestamp updated only when the user actually activates/uses the tab
+    // (0 = never used, e.g. imported or background tabs). Persisted in session.json for palette MRU.
+    qint64 lastUsedMs { 0 };
     // RAV-67: tracks explicit user visits separately from background tab creation (Decision #1 & #2).
     bool userVisited { false };
     qint64 lastVisitedMs { 0 };
@@ -604,6 +607,7 @@ public:
     Q_INVOKABLE void setTabFaviconForTesting(int tabId, QString const& faviconSource, QColor const& themeColor = QColor());
     Q_INVOKABLE void setTabLastActiveMsForTesting(int tabId, qint64 lastActiveMs);
     Q_INVOKABLE void setTabLastActivatedMsForTesting(int tabId, qint64 lastActivatedMs);
+    Q_INVOKABLE void setTabLastUsedMsForTesting(int tabId, qint64 lastUsedMs);
     void setDiscardBlockersHookForTesting(std::function<quint32(int tabId)> hook);
     struct CloseHooksForTesting {
         std::function<bool(int tabId)> isLiveWebTab;

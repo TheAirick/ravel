@@ -44,6 +44,7 @@ GlassPopup {
         clearConfirmResetTimer.stop()
         historyPopup.selectedIndex = 0
         refreshEntries()
+        historyList.positionViewAtBeginning()
         if (historyList.highlightItem && historyList.highlightItem.resetGlide)
             historyList.highlightItem.resetGlide()
         historyPopup.open()
@@ -159,6 +160,14 @@ GlassPopup {
         id: contentCol
         width: historyPopup.width
         spacing: 0
+
+        // Qt's QQuickOverlay shortcut matcher blocks window-level shortcuts outside an open Popup,
+        // so mirror Ctrl+H inside HistoryPopover while it is open.
+        Shortcut {
+            sequence: "Ctrl+H"
+            enabled: historyPopup.isOpen
+            onActivated: historyPopup.closeHistory()
+        }
 
         // Header bar: title + two-click Clear History + Close button
         Item {

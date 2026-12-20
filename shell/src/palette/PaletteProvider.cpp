@@ -383,11 +383,14 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
 
     struct SortEntry {
         PaletteItemResult item;
+        int tieGroup { 1 }; // 0 = tab, 1 = history/action/archive, 2 = space
         int spaceOrder { -1 };
+        qint64 tabLastUsedMs { 0 };
+        int tabOrder { -1 };
     };
     QVector<SortEntry> entries;
-    auto pushResult = [&](PaletteItemResult&& item, int spaceOrder = -1) {
-        entries.append(SortEntry { std::move(item), spaceOrder });
+    auto pushResult = [&](PaletteItemResult&& item, int tieGroup = 1, int spaceOrder = -1, qint64 tabLastUsedMs = 0, int tabOrder = -1) {
+        entries.append(SortEntry { std::move(item), tieGroup, spaceOrder, tabLastUsedMs, tabOrder });
     };
     RavelConfig const* cfg = effectiveConfig();
 
@@ -413,14 +416,20 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
         QString const activeWsId = m_tabManager->activeWorkspaceId();
         int const activeTabId = m_tabManager->activeTabId();
 
-        // Build MRU ranking map for open tabs (higher activation stamp -> higher boost).
+        // Build MRU ranking map for non-empty fuzzy tie-boost using only tabs actually used.
         QVector<qint64> stamps;
-        stamps.reserve(tabs.size());
-        for (TabEntry const& t : tabs)
-            stamps.append(t.lastActivatedMs);
-        std::sort(stamps.begin(), stamps.end());
+        if (!emptyQuery) {
+            stamps.reserve(tabs.size());
+            for (TabEntry const& t : tabs) {
+                if (t.lastUsedMs > 0)
+                    stamps.append(t.lastUsedMs);
+            }
+            std::sort(stamps.begin(), stamps.end());
+        }
 
+        int tabOrder = 0;
         for (TabEntry const& tab : tabs) {
+            int const order = tabOrder++;
             if (forSocket && isWorkspaceHiddenFromSocket(tab.workspaceId))
                 continue;
             WorkspaceEntry const* ws = m_tabManager->workspaceById(tab.workspaceId);
@@ -453,18 +462,20 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
             if (!tab.isLoaded || tab.lifecycleState == LifecycleState::Discarded)
                 badges.append(QStringLiteral("Unloaded"));
 
-            int mruBoost = 0;
-            if (!stamps.isEmpty()) {
-                auto it = std::lower_bound(stamps.begin(), stamps.end(), tab.lastActivatedMs);
-                int const rank = static_cast<int>(it - stamps.begin());
-                mruBoost = (stamps.size() > 1) ? ((rank * 40) / static_cast<int>(stamps.size() - 1)) : 40;
+            int score = 0;
+            if (emptyQuery) {
+                // RAV-135: strictly newest-used first across all Spaces (no active-Space bonus,
+                // no bucket quantization); never-used tabs sit below used tabs in sidebar order.
+                score = (tab.lastUsedMs > 0) ? 720 : 700;
+            } else {
+                int mruBoost = 0;
+                if (tab.lastUsedMs > 0 && !stamps.isEmpty()) {
+                    auto it = std::lower_bound(stamps.begin(), stamps.end(), tab.lastUsedMs);
+                    int const rank = static_cast<int>(it - stamps.begin());
+                    mruBoost = (stamps.size() > 1) ? ((rank * 40) / static_cast<int>(stamps.size() - 1)) : 40;
+                }
+                score = scoreItem(title, cleanSubtitle, wsName, 700, mruBoost);
             }
-            if (isActiveTab)
-                mruBoost += 20;
-            else if (tab.workspaceId == activeWsId)
-                mruBoost += 8;
-
-            int const score = scoreItem(title, cleanSubtitle, wsName, 700, mruBoost);
             if (score <= 0)
                 continue;
 
@@ -481,7 +492,7 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
                 .score = score,
                 .keptLoaded = m_lifecycleManager ? m_lifecycleManager->keptLoadedReason(tab.id) : QString(),
                 .unloadedReason = m_lifecycleManager ? m_lifecycleManager->unloadedReason(tab.id) : QString(),
-            });
+            }, /*tieGroup=*/0, /*spaceOrder=*/-1, tab.lastUsedMs, order);
         }
     }
 
@@ -577,7 +588,7 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
                 .shortcut = QString(),
                 .badges = badges,
                 .score = score,
-            }, order);
+            }, /*tieGroup=*/2, order);
         }
     }
 
@@ -657,11 +668,14 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
     std::stable_sort(entries.begin(), entries.end(), [](SortEntry const& a, SortEntry const& b) {
         if (a.item.score != b.item.score)
             return a.item.score > b.item.score;
-        bool const aIsSpace = a.spaceOrder >= 0;
-        bool const bIsSpace = b.spaceOrder >= 0;
-        if (aIsSpace != bIsSpace)
-            return !aIsSpace;
-        if (aIsSpace)
+        if (a.tieGroup != b.tieGroup)
+            return a.tieGroup < b.tieGroup;
+        if (a.tieGroup == 0) {
+            if (a.tabLastUsedMs != b.tabLastUsedMs)
+                return a.tabLastUsedMs > b.tabLastUsedMs;
+            return a.tabOrder < b.tabOrder;
+        }
+        if (a.tieGroup == 2)
             return a.spaceOrder < b.spaceOrder;
         return a.item.title.compare(b.item.title, Qt::CaseInsensitive) < 0;
     });

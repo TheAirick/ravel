@@ -106,6 +106,7 @@ struct SessionSnapshot {
         QString splitGroupId;
         QString workspaceId;
         qint64 lastActiveMs { 0 };
+        qint64 lastUsedMs { 0 };
         bool unloaded { false };
         QJsonObject resume;
         QString sleepLevel;
@@ -173,6 +174,7 @@ std::shared_ptr<SessionSnapshot> TabManager::captureSessionSnapshot() const
         t.splitGroupId = tab.splitGroupId;
         t.workspaceId = tab.workspaceId;
         t.lastActiveMs = tab.lastActiveMs;
+        t.lastUsedMs = tab.lastUsedMs;
         t.unloaded = tab.explicitlyUnloaded;
         // Smart resume across a restart (Erik's Q4 answer b): only the scroll and media position
         // of a tab Ravel unloaded, never form text or media URLs, and never for a sandboxed Space.
@@ -324,6 +326,8 @@ QJsonObject TabManager::sessionSnapshotToJson(SessionSnapshot const& snap)
         obj.insert(QStringLiteral("splitGroupId"), tab.splitGroupId);
         obj.insert(QStringLiteral("workspaceId"), tab.workspaceId);
         obj.insert(QStringLiteral("lastActiveMs"), tab.lastActiveMs);
+        if (tab.lastUsedMs > 0)
+            obj.insert(QStringLiteral("lastUsedMs"), tab.lastUsedMs);
         obj.insert(QStringLiteral("unloaded"), tab.unloaded);
         if (!tab.resume.isEmpty())
             obj.insert(QStringLiteral("resume"), tab.resume);
@@ -551,6 +555,8 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
         qint64 const savedLastActive = static_cast<qint64>(obj.value(QStringLiteral("lastActiveMs")).toDouble(0.0));
         tab.lastActiveMs = savedLastActive > 0 ? savedLastActive : nowMs;
         tab.lastActivatedMs = tab.lastActiveMs;
+        qint64 const savedLastUsed = static_cast<qint64>(obj.value(QStringLiteral("lastUsedMs")).toDouble(0.0));
+        tab.lastUsedMs = savedLastUsed > 0 ? savedLastUsed : 0;
         tab.isActive = false;
         tab.isLoaded = false;
         tab.explicitlyUnloaded = obj.value(QStringLiteral("unloaded")).toBool(false);
@@ -772,10 +778,17 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
     if (int const activeIdx = findNextTabIdx(nextActiveTabId); activeIdx >= 0)
         activeSplitId = nextTabs.at(activeIdx).splitGroupId;
 
+    qint64 maxLoadedStamp = m_lastActivationStamp;
+    for (auto const& tab : nextTabs)
+        maxLoadedStamp = std::max({ maxLoadedStamp, tab.lastUsedMs, tab.lastActivatedMs });
+    m_lastActivationStamp = maxLoadedStamp;
+
     for (auto& tab : nextTabs) {
         bool const active = (tab.id == nextActiveTabId);
         bool const inActiveSplit = !activeSplitId.isEmpty() && tab.splitGroupId == activeSplitId;
         tab.isActive = active;
+        if (active && tab.lastUsedMs <= 0)
+            tab.lastUsedMs = nextActivationTimestamp();
         tab.userVisited = active;
         tab.lastVisitedMs = active ? tab.lastActivatedMs : 0;
         // Active tab (and all non-unloaded panes of an active split group!) load immediately

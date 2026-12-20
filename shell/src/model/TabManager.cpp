@@ -919,6 +919,7 @@ int TabManager::createTabInternal(CreateTabOptions const& opts)
     // while userVisited/lastVisitedMs govern MRU close fallback.
     qint64 const stamp = nextActivationTimestamp();
     entry.lastActivatedMs = stamp;
+    entry.lastUsedMs = (shouldActivate && !opts.isDraftTab) ? stamp : 0;
     entry.userVisited = shouldActivate && !opts.isDraftTab;
     entry.lastVisitedMs = entry.userVisited ? stamp : 0;
     entry.lastActiveMs = QDateTime::currentMSecsSinceEpoch();
@@ -1448,6 +1449,7 @@ bool TabManager::activateTab(int tabId)
         qint64 const stamp = nextActivationTimestamp();
         m_tabs[updatedTargetRow].lastActivatedMs = stamp;
         if (!m_tabs[updatedTargetRow].isDraftTab) {
+            m_tabs[updatedTargetRow].lastUsedMs = stamp;
             m_tabs[updatedTargetRow].userVisited = true;
             m_tabs[updatedTargetRow].lastVisitedMs = stamp;
         }
@@ -1507,6 +1509,7 @@ bool TabManager::activateTab(int tabId)
     qint64 const stamp = nextActivationTimestamp();
     m_tabs[resolvedTargetRow].lastActivatedMs = stamp;
     if (!m_tabs[resolvedTargetRow].isDraftTab) {
+        m_tabs[resolvedTargetRow].lastUsedMs = stamp;
         m_tabs[resolvedTargetRow].userVisited = true;
         m_tabs[resolvedTargetRow].lastVisitedMs = stamp;
         m_previousVisitedTabId = literalPrev;
@@ -2083,6 +2086,7 @@ void TabManager::navigateActive(QString const& rawUrl)
                 tab.isDraftTab = false;
                 qint64 const stamp = nextActivationTimestamp();
                 tab.lastActivatedMs = stamp;
+                tab.lastUsedMs = stamp;
                 tab.userVisited = true;
                 tab.lastVisitedMs = stamp;
                 if (!tab.isEssential) {

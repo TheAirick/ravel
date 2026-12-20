@@ -459,6 +459,16 @@ void TabManager::setTabLastActivatedMsForTesting(int tabId, qint64 lastActivated
     m_tabs[row].lastIdleSinceMs = lastActivatedMs;
 }
 
+void TabManager::setTabLastUsedMsForTesting(int tabId, qint64 lastUsedMs)
+{
+    int const row = findIndexById(tabId);
+    if (row < 0)
+        return;
+    qint64 const clamped = std::max<qint64>(0, lastUsedMs);
+    m_tabs[row].lastUsedMs = clamped;
+    m_lastActivationStamp = std::max(m_lastActivationStamp, clamped);
+}
+
 void TabManager::restartTabIdleTimer(int tabId, qint64 nowMs)
 {
     int const row = findIndexById(tabId);
