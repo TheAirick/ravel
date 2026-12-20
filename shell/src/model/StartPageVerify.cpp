@@ -1003,7 +1003,8 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
                 Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(spRoot))),
                 Q_ARG(QVariant, 40.0), Q_ARG(QVariant, 40.0));
             pumpMs(40);
-            auto* ctxFrost = findInPopup(ctxMenu, QStringLiteral("popoverFrostedBackdrop"));
+            auto* ctxBg = ctxMenu ? ctxMenu->property("glassBackground").value<QQuickItem*>() : nullptr;
+            auto* ctxFrost = ctxBg ? findItem(ctxBg, QStringLiteral("glassBackgroundFrosted")) : nullptr;
             auto* ctxSrc = ctxFrost ? ctxFrost->property("sourceItem").value<QQuickItem*>() : nullptr;
             ctxOk = ctxFrost && ctxSrc && !isAncestorOrSelf(ctxSrc, ctxFrost);
             QMetaObject::invokeMethod(ctxMenu, "close");

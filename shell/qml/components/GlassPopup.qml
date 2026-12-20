@@ -35,6 +35,7 @@ Popup {
     property color glassRimColor: glassVariant === "media" ? Theme.glassMediaRim : Theme.glassRim
     property bool includeToolTipHost: true
     property bool useGlassTransitions: true
+    property real glassTranslateX: 0.0
 
     property Item backdropSourceItem: null
     property Item hostPopupItem: null
@@ -303,6 +304,7 @@ Popup {
 
     background: Item {
         opacity: glassPopup.glassBackgroundOpacity
+        transform: Translate { x: glassPopup.glassTranslateX }
         Loader {
             active: glassPopup.includeToolTipHost
             sourceComponent: Component {

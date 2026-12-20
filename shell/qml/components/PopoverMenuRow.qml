@@ -46,7 +46,7 @@ Item {
     property bool editing: false
 
     width: parent ? parent.width : 0
-    height: menuCard ? menuCard.rowHeightFor(modelData) : 28
+    height: menuCard ? menuCard.rowHeightFor(modelData) : Theme.glassRowH
 
     // ---- Separator ----
     Rectangle {
@@ -54,10 +54,10 @@ Item {
         anchors.verticalCenter: parent.verticalCenter
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.leftMargin: 8
-        anchors.rightMargin: 8
+        anchors.leftMargin: 10
+        anchors.rightMargin: 10
         height: 1
-        color: Theme.inkA(0.10)
+        color: Theme.glassDivider
     }
 
     // ---- Header / caption ----
@@ -326,7 +326,7 @@ Item {
         objectName: row.rowId.length > 0 ? ((row.inSubmenu ? "submenuRow_" : "menuRow_") + row.rowId) : ""
         visible: row.isAction
         anchors.fill: parent
-        radius: Theme.radiusRow - 2
+        radius: Theme.glassRowRadius
         // RAV-76 / item 16: PopoverCard draws one gliding highlight Rectangle under the rows.
         color: "transparent"
 
