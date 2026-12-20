@@ -28,7 +28,9 @@ Window {
     property bool focusUrlOnOpen: false
     property bool copiedFeedback: false
     property bool spacePickerOpen: false
+    property bool _spacePickerClosedOnTogglePress: false
     property bool _geometryInitialized: false
+    readonly property Item popoverBackdropSource: peekFrame
     property int _compactToggleRestoreWidth: 960
     property int closeTimeoutMs: 3000
     property string _pendingCloseAction: ""
@@ -145,8 +147,8 @@ Window {
     signal restartCheckCancelled()
 
     title: isSettingsMode
-        ? qsTr("Settings \u2014 Peek")
-        : (currentTitle.length > 0 ? (currentTitle + " \u2014 Peek") : qsTr("Peek"))
+        ? qsTr("Settings \u2014 Mini Ravel")
+        : (currentTitle.length > 0 ? (currentTitle + " \u2014 Mini Ravel") : qsTr("Mini Ravel"))
     flags: Qt.Window | Qt.FramelessWindowHint
     transientParent: peekWin.standaloneMode ? null : peekWin.mainWindow
     color: "transparent"
@@ -165,6 +167,68 @@ Window {
         id: peekWorkspacesModel
         objectName: "peekWorkspacesModel"
         tabManager: peekWin.tabManager
+    }
+
+    Connections {
+        target: peekWorkspacesModel
+        function onCountChanged() {
+            if (spacePickerPopover.visible)
+                spacePickerPopover.menuItems = peekWin.buildSpacePickerItems()
+        }
+        function onModelReset() {
+            if (spacePickerPopover.visible)
+                spacePickerPopover.menuItems = peekWin.buildSpacePickerItems()
+        }
+    }
+
+    onSpacePickerOpenChanged: {
+        if (spacePickerOpen) {
+            if (!spacePickerPopover._openIntent)
+                peekWin.openSpacePicker()
+        } else {
+            if (spacePickerPopover._openIntent)
+                spacePickerPopover.closeFromHost(false)
+        }
+    }
+
+    function buildSpacePickerItems() {
+        var items = [{ header: qsTr("Open in Space") }]
+        for (var i = 0; i < peekWorkspacesModel.count; ++i) {
+            var mi = peekWorkspacesModel.index(i, 0)
+            var wid = String(peekWorkspacesModel.data(mi, WorkspacesModel.WorkspaceIdRole) || "")
+            if (wid.length === 0)
+                continue
+            var wname = String(peekWorkspacesModel.data(mi, WorkspacesModel.NameRole) || wid)
+            var waccent = peekWorkspacesModel.data(mi, WorkspacesModel.AccentRole)
+            var isCur = (wid === peekWin.activeSpaceId)
+            items.push({
+                id: "peek-space:" + wid,
+                label: wname,
+                dotColor: waccent,
+                checked: isCur,
+                checkColor: waccent,
+                boldChecked: true
+            })
+        }
+        return items
+    }
+
+    function openSpacePicker() {
+        if (peekWorkspacesModel.count <= 1) {
+            peekWin.spacePickerOpen = false
+            return
+        }
+        peekWin._spacePickerClosedOnTogglePress = false
+        spacePickerPopover.menuItems = peekWin.buildSpacePickerItems()
+        spacePickerPopover.openBelow(spacePickerBtn, 4)
+    }
+
+    function closeSpacePicker(immediate) {
+        if (immediate)
+            spacePickerPopover.closeInternally()
+        else if (spacePickerPopover._openIntent)
+            spacePickerPopover.closeFromHost(false)
+        peekWin.spacePickerOpen = false
     }
 
     function isInternalSettingsUrl(raw) {
@@ -465,6 +529,9 @@ Window {
 
     function teardownWebView() {
         cancelPendingPeekClose()
+        peekWin.closeSpacePicker(true)
+        if (peekWebContextMenu.visible || peekWebContextMenu._openIntent)
+            peekWebContextMenu.closeInternally()
         if (webViewLoader.item) {
             if (peekWin.tabManager && peekWin.tabManager.clearPeekWebView)
                 peekWin.tabManager.clearPeekWebView(webViewLoader.item)
@@ -487,7 +554,9 @@ Window {
         }
         copiedResetTimer.stop()
         peekWin.copiedFeedback = false
-        peekWin.spacePickerOpen = false
+        peekWin.closeSpacePicker(true)
+        if (peekWebContextMenu.visible || peekWebContextMenu._openIntent)
+            peekWebContextMenu.closeInternally()
         var wasStandalone = peekWin.standaloneMode
         if (detachClean && webViewLoader.item && webViewLoader.item.hasLivePage())
             webViewLoader.item.detachForCleanClose(peekWin.closeTimeoutMs)
@@ -644,9 +713,11 @@ Window {
             return false
         if (peekSelectPopup.visible)
             return true
+        if (peekWebContextMenu.visible)
+            return true
         if (peekWin.activeWebView && peekWin.activeWebView.beforeUnloadPending)
             return true
-        if (peekWin.spacePickerOpen)
+        if (spacePickerPopover.visible || peekWin.spacePickerOpen)
             return true
         if (peekWin.urlBarFocused)
             return true
@@ -667,11 +738,16 @@ Window {
             peekSelectPopup.dismissByKeyboard()
             return
         }
+        if (peekWebContextMenu.visible) {
+            peekWebContextMenu.dismissOnEscape()
+            return
+        }
         if (peekWin.activeWebView && peekWin.activeWebView.beforeUnloadPending) {
             peekWin.activeWebView.answerBeforeUnload(false)
             return
         }
-        if (peekWin.spacePickerOpen) {
+        if (spacePickerPopover.visible || peekWin.spacePickerOpen) {
+            spacePickerPopover.dismissOnEscape()
             peekWin.spacePickerOpen = false
             return
         }
@@ -719,7 +795,9 @@ Window {
                 persistCurrentGeometry(true)
                 _geometryInitialized = false
             }
-            peekWin.spacePickerOpen = false
+            peekWin.closeSpacePicker(true)
+            if (peekWebContextMenu.visible || peekWebContextMenu._openIntent)
+                peekWebContextMenu.closeInternally()
             if (peekWin.peekActive)
                 teardownWebView()
         }
@@ -1317,7 +1395,14 @@ Window {
                                     anchors.fill: parent
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
-                                    onClicked: peekWin.spacePickerOpen = !peekWin.spacePickerOpen
+                                    onExited: peekWin._spacePickerClosedOnTogglePress = false
+                                    onClicked: {
+                                        if (peekWin._spacePickerClosedOnTogglePress) {
+                                            peekWin._spacePickerClosedOnTogglePress = false
+                                            return
+                                        }
+                                        peekWin.spacePickerOpen = !peekWin.spacePickerOpen
+                                    }
                                 }
                             }
                         }
@@ -1526,7 +1611,7 @@ Window {
                         if (peekWin.tabManager && peekWin.tabManager.clearPeekWebView)
                             peekWin.tabManager.clearPeekWebView(peekWebView)
                     }
-                    overlayCovered: (peekWin.spacePickerOpen || peekWebContextMenu.visible || peekWin.downloadPromptVisible || peekWin.downloadNoticeVisible || peekBeforeUnloadBar.visible || peekSelectPopup.visible) && usesWaylandSubsurface
+                    overlayCovered: (peekWin.spacePickerOpen || spacePickerPopover.visible || peekWebContextMenu.visible || peekWin.downloadPromptVisible || peekWin.downloadNoticeVisible || peekBeforeUnloadBar.visible || peekSelectPopup.visible) && usesWaylandSubsurface
                     onContextMenuRequested: function(ctx) {
                         peekWin.openPeekContextMenu(peekWebView, ctx)
                     }
@@ -1627,124 +1712,6 @@ Window {
                 border.width: Theme.borderWidth
                 border.color: Theme.canvasRim
                 enabled: false
-            }
-        }
-
-        // ---- In-Window Space Picker Popover (shown when > 1 Space and chevron clicked) ----
-        MouseArea {
-            visible: peekWin.spacePickerOpen
-            anchors.fill: parent
-            z: 135
-            onClicked: peekWin.spacePickerOpen = false
-        }
-
-        Rectangle {
-            id: spacePickerPopover
-            objectName: "peekSpacePickerPopover"
-            visible: peekWin.spacePickerOpen
-            z: 140
-            anchors.top: topBar.bottom
-            anchors.right: parent.right
-            anchors.topMargin: 2
-            anchors.rightMargin: 40
-            width: 210
-            height: spacePickerCol.implicitHeight + 12
-            radius: 10
-            color: Theme.popover
-            border.width: Theme.borderWidth
-            border.color: Theme.popoverStroke
-
-            Column {
-                id: spacePickerCol
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.top: parent.top
-                anchors.margins: 6
-                spacing: 2
-
-                Text {
-                    width: parent.width
-                    leftPadding: 8
-                    topPadding: 2
-                    bottomPadding: 4
-                    text: qsTr("Open in Space")
-                    color: Theme.textTertiary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: 10
-                    font.weight: Theme.fontWeightSemiBold
-                    font.hintingPreference: Font.PreferNoHinting
-                }
-
-                Repeater {
-                    model: peekWorkspacesModel
-
-                    delegate: Rectangle {
-                        id: spaceChoiceRow
-                        objectName: "peekSpaceChoice_" + workspaceId
-                        required property string workspaceId
-                        required property string name
-                        required property color accent
-                        required property bool isActive
-
-                        width: spacePickerCol.width
-                        height: 28
-                        radius: 6
-                        color: choiceMouse.containsMouse ? Theme.fillHover : "transparent"
-
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 8
-                            anchors.rightMargin: 8
-                            spacing: 8
-
-                            Rectangle {
-                                width: 8
-                                height: 8
-                                radius: 4
-                                color: spaceChoiceRow.accent
-                            }
-
-                            Text {
-                                Layout.fillWidth: true
-                                text: spaceChoiceRow.name
-                                color: Theme.textPrimary
-                                font.family: Theme.fontFamily
-                                font.pixelSize: 12
-                                font.weight: spaceChoiceRow.isActive ? Theme.fontWeightSemiBold : Theme.fontWeightRegular
-                                font.hintingPreference: Font.PreferNoHinting
-                                elide: Text.ElideRight
-                            }
-
-                            WonderIcon {
-                                visible: spaceChoiceRow.isActive
-                                name: "check"
-                                opticalSize: 16
-                                color: spaceChoiceRow.accent
-                                scale: visible ? 1.0 : 0.8
-
-                                Behavior on scale {
-                                    enabled: !Motion.reducedMotion
-                                    ScaleAnimator {
-                                        duration: Motion.iconPop
-                                        easing.type: Easing.BezierSpline
-                                        easing.bezierCurve: Motion.popCurve
-                                    }
-                                }
-                            }
-                        }
-
-                        MouseArea {
-                            id: choiceMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                peekWin.spacePickerOpen = false
-                                peekWin.promoteToSpace(spaceChoiceRow.workspaceId)
-                            }
-                        }
-                    }
-                }
             }
         }
 
@@ -2031,6 +1998,29 @@ Window {
     SelectPopup {
         id: peekSelectPopup
         objectName: "peekSelectPopup"
+    }
+
+    PopoverCard {
+        id: spacePickerPopover
+        objectName: "peekSpacePickerPopover"
+        cardMinWidth: 210
+        cardMaxWidth: 280
+        onPopupAboutToShow: peekWin.spacePickerOpen = true
+        onAboutToHide: {
+            var dismissedOutside = !spacePickerPopover.closedByEscape
+                && !spacePickerPopover.closedByAction
+                && !spacePickerPopover.closedInternally
+                && !spacePickerPopover._closedByHost
+            peekWin._spacePickerClosedOnTogglePress = dismissedOutside && pickerBtnMouse.containsMouse
+            peekWin.spacePickerOpen = false
+        }
+        onClosed: peekWin.spacePickerOpen = false
+        onMenuItemTriggered: function(actionId) {
+            if (actionId.indexOf("peek-space:") === 0) {
+                peekWin.spacePickerOpen = false
+                peekWin.promoteToSpace(actionId.slice("peek-space:".length))
+            }
+        }
     }
 
     PopoverCard {

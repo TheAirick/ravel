@@ -240,7 +240,9 @@ GlassPopup {
     }
 
     function place(viewItem, request) {
-        var overlayParent = Overlay.overlay
+        var overlayParent = (viewItem && viewItem.Overlay && viewItem.Overlay.overlay)
+            ? viewItem.Overlay.overlay
+            : Overlay.overlay
         if (!overlayParent) {
             var cur = viewItem
             while (cur && cur.parent)

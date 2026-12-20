@@ -7168,7 +7168,10 @@ void test_hover_overlay_and_qml_policy()
                                                     "RAV-31: Space picker chevron becomes visible when > 1 Space exists");
                                                 peekWin->setProperty("spacePickerOpen", true);
                                                 QCoreApplication::processEvents();
-                                                auto* pickerPopover = peekWin->findChild<QQuickItem*>(QStringLiteral("peekSpacePickerPopover"));
+                                                auto* pickerPopover = peekWin->findChild<QObject*>(QStringLiteral("peekSpacePickerPopover"));
+                                                auto* pickerContent = pickerPopover
+                                                    ? qobject_cast<QQuickItem*>(pickerPopover->property("contentItem").value<QObject*>())
+                                                    : nullptr;
                                                 std::function<QQuickItem*(QQuickItem*, QString const&)> findVisualByName =
                                                     [&](QQuickItem* item, QString const& targetName) -> QQuickItem* {
                                                     if (!item)
@@ -7181,8 +7184,8 @@ void test_hover_overlay_and_qml_policy()
                                                     }
                                                     return nullptr;
                                                 };
-                                                auto* secondChoice = findVisualByName(pickerPopover, QStringLiteral("peekSpaceChoice_") + peekSpaceId);
-                                                check(pickerPopover != nullptr && pickerPopover->isVisible()
+                                                auto* secondChoice = findVisualByName(pickerContent, QStringLiteral("menuRow_peek-space:") + peekSpaceId);
+                                                check(pickerPopover != nullptr && pickerPopover->property("visible").toBool()
                                                         && secondChoice != nullptr && secondChoice->isVisible(),
                                                     "RAV-31: Space picker popover opens and displays non-active chosen Space item");
                                                 if (secondChoice) {
@@ -8131,9 +8134,10 @@ void test_hover_overlay_and_qml_policy()
                             && sPeek->property("standaloneMode").toBool()
                             && sPeek->property("peekActive").toBool()
                             && sPeek->transientParent() == nullptr
-                            && !sPeek->title().contains(QStringLiteral("Ravel"))
+                            && sPeek->title().contains(QStringLiteral("Mini Ravel"))
+                            && !sPeek->title().contains(QStringLiteral("Peek"), Qt::CaseInsensitive)
                             && sPeekView != nullptr,
-                        "RAV-31 standalone: hidden Main.qml starts PeekWindow visibly with transientParent == null and single non-Ravel title");
+                        "RAV-31 standalone: hidden Main.qml starts PeekWindow visibly with transientParent == null and Mini Ravel title");
 
                     // Promote from standalone Peek -> reveals Main.qml with the promoted tab and tears down Peek!
                     QVariant promotedVar;

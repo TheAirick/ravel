@@ -396,7 +396,7 @@ int main(int argc, char* argv[])
         QStringLiteral("Verify live end-to-end MediaController, session D-Bus MPRIS two-way sync, floating Auto-PiP rendering, and isolated pip-geometry.json 0700/0600 round-trip."));
     const QCommandLineOption verifyPeekOption(
         QStringLiteral("verify-peek"),
-        QStringLiteral("Verify Little Arc floating Peek window rendering, isolated Unix IPC handoff (including unsafe scheme rejection), Promote to Space, and clean main-window close."));
+        QStringLiteral("Verify floating Mini Ravel window rendering, isolated Unix IPC handoff (including unsafe scheme rejection), Promote to Space, and clean main-window close."));
     const QCommandLineOption verifyLinkRoutingOption(
         QStringLiteral("verify-link-routing"),
         QStringLiteral("Verify RAV-113 cross-site link routing to Mini Ravel or tab, Settings and Site Controls overrides, privacy isolation, and Promote to source Space."));
@@ -405,7 +405,7 @@ int main(int argc, char* argv[])
         QStringLiteral("Verify live prefers-color-scheme dark/light sync in real Ladybird WebContent and middle-click folder-inheriting tab creation."));
     const QCommandLineOption verifySettingsOption(
         QStringLiteral("verify-settings"),
-        QStringLiteral("Verify native ravel://settings UI, atomic sandboxed persistence, zero WebContent spawn, dark/light/split/narrow/Peek/Zero-Chrome modes, fallback discovery, and shortcut catalog parity."));
+        QStringLiteral("Verify native ravel://settings UI, atomic sandboxed persistence, zero WebContent spawn, dark/light/split/narrow/Mini Ravel/Zero-Chrome modes, fallback discovery, and shortcut catalog parity."));
     const QCommandLineOption verifyLifecycleOption(
         QStringLiteral("verify-lifecycle"),
         QStringLiteral("Verify two-stage Linux kernel cgroup v2 tab freezing (0.0% CPU, <50ms thaw), exemptions, and Stage-2 PSI 0-RAM discard with safe in-memory snapshot restore."));
@@ -539,7 +539,7 @@ int main(int argc, char* argv[])
         QStringLiteral("Open the First-Run Onboarding Wizard on launch."));
     const QCommandLineOption peekOption(
         QStringLiteral("peek"),
-        QStringLiteral("Open optional [url] (or focused empty URL bar) in a Little Arc floating Peek window (forwarding to an existing running instance if available)."));
+        QStringLiteral("Open optional [url] (or focused empty URL bar) in a floating Mini Ravel window (forwarding to an existing running instance if available)."));
     const QCommandLineOption rulesFileOption(
         QStringLiteral("rules"),
         QStringLiteral("Read site rules only from this file (instead of ~/.config/ravel/rules.toml and rules.d)."),

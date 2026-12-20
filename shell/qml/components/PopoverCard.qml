@@ -776,7 +776,9 @@ GlassPopup {
 
         card.resolveBackdropFrom(anchorItem)
 
-        var overlayParent = Overlay.overlay
+        var overlayParent = (anchorItem && anchorItem.Overlay && anchorItem.Overlay.overlay)
+            ? anchorItem.Overlay.overlay
+            : Overlay.overlay
         if (!overlayParent) {
             var cur = anchorItem
             while (cur && cur.parent)
