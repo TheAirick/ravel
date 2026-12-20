@@ -9155,8 +9155,7 @@ void test_hover_overlay_and_qml_policy()
                         ctx.insert(QStringLiteral("linkText"), QStringLiteral("Ravel Docs"));
                         ctx.insert(QStringLiteral("imageUrl"), QStringLiteral("https://ravelbrowser.com/hero.png"));
                         ctx.insert(QStringLiteral("imageCanBeCopied"), true);
-                        ctx.insert(QStringLiteral("hasSelection"), true);
-                        ctx.insert(QStringLiteral("selectedText"), QStringLiteral("Composed for Linux"));
+                        ctx.insert(QStringLiteral("hasSelection"), false);
                         ctx.insert(QStringLiteral("canGoBack"), true);
                         ctx.insert(QStringLiteral("canGoForward"), false);
 
@@ -9185,14 +9184,12 @@ void test_hover_overlay_and_qml_policy()
                                 && itemIds.contains(QStringLiteral("web:copy-link"))
                                 && itemIds.contains(QStringLiteral("web:open-image-new-tab"))
                                 && itemIds.contains(QStringLiteral("web:copy-image"))
-                                && itemIds.contains(QStringLiteral("web:copy-selection"))
                                 && itemIds.contains(QStringLiteral("web:back"))
                                 && itemIds.contains(QStringLiteral("web:reload"))
                                 && itemIds.contains(QStringLiteral("web:open-fallback"))
                                 && itemIds.contains(QStringLiteral("action:builtin:copy-markdown-link"))
-                                && itemIds.contains(QStringLiteral("action:builtin:copy-selection-markdown"))
                                 && itemIds.contains(QStringLiteral("action:pres-notes")),
-                            "RAV-10: webContextMenu populates link, image, selection, page, built-in, and custom Send-To-Anything items");
+                            "RAV-10: non-selection webContextMenu populates link, image, page, built-in, and custom Send-To-Anything items");
 
                         // Trigger Open Link in New Tab -> creates background tab cleanly
                         int const countBeforeOpen = tabMgr->rowCount();
@@ -9214,6 +9211,232 @@ void test_hover_overlay_and_qml_policy()
                             "RAV-10: Copy Markdown Link formats [Title](URL) cleanly");
                         check(actionToast->property("message").toString() == QStringLiteral("Copied Markdown link"),
                             "RAV-10: actionToastBanner displays Copy Markdown Link confirmation");
+
+                        // RAV-123: selection context menu order, short menu, web address open, truncation, folder/Space placement, PeekWindow, CommandPalette
+                        {
+                            QString const prevEngine = cfg->searchEngine();
+                            QString const prevCustomUrl = cfg->searchCustomUrl();
+                            bool const prevPeekEnabled = cfg->peekEnabled();
+                            cfg->setSearchEngine(QStringLiteral("kagi"));
+                            cfg->setPeekEnabled(true);
+
+                            // 1. Plain highlighted text menu: Search Kagi first, Mini Ravel second, Copy + Markdown copies kept, NO nav items.
+                            QVariantMap selCtx;
+                            selCtx.insert(QStringLiteral("x"), 100.0);
+                            selCtx.insert(QStringLiteral("y"), 100.0);
+                            selCtx.insert(QStringLiteral("tabId"), ctxTab);
+                            selCtx.insert(QStringLiteral("kind"), QStringLiteral("page"));
+                            selCtx.insert(QStringLiteral("scopes"), QStringList({ QStringLiteral("selection"), QStringLiteral("page") }));
+                            selCtx.insert(QStringLiteral("pageUrl"), QStringLiteral("https://ravelbrowser.com/guide"));
+                            selCtx.insert(QStringLiteral("pageTitle"), QStringLiteral("Ravel Guide"));
+                            selCtx.insert(QStringLiteral("hasSelection"), true);
+                            selCtx.insert(QStringLiteral("selectedText"), QStringLiteral("Three Fingers Lookout"));
+                            selCtx.insert(QStringLiteral("canGoBack"), true);
+                            selCtx.insert(QStringLiteral("canGoForward"), true);
+
+                            activeView->triggerContextMenuForTesting(selCtx);
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                            QVariantList const selItems = webContextMenu->property("menuItems").toList();
+                            QStringList selIds;
+                            QStringList selLabels;
+                            bool noConsecOrTrailingSep = true;
+                            for (int i = 0; i < selItems.size(); ++i) {
+                                QVariantMap const m = selItems.at(i).toMap();
+                                if (m.value(QStringLiteral("separator")).toBool()) {
+                                    if (i == 0 || i == selItems.size() - 1 || selItems.at(i - 1).toMap().value(QStringLiteral("separator")).toBool())
+                                        noConsecOrTrailingSep = false;
+                                } else {
+                                    selIds.append(m.value(QStringLiteral("id")).toString());
+                                    selLabels.append(m.value(QStringLiteral("label")).toString());
+                                }
+                            }
+                            check(selIds.size() >= 5
+                                    && selIds.at(0) == QStringLiteral("web:search-selection")
+                                    && selLabels.at(0) == QStringLiteral("Search Kagi for \u201CThree Fingers Lookout\u201D")
+                                    && selIds.at(1) == QStringLiteral("web:search-selection-peek")
+                                    && selLabels.at(1) == QStringLiteral("Search in Mini Ravel")
+                                    && selIds.contains(QStringLiteral("web:copy-selection"))
+                                    && selIds.contains(QStringLiteral("action:builtin:copy-markdown-link"))
+                                    && selIds.contains(QStringLiteral("action:builtin:copy-selection-markdown"))
+                                    && !selIds.contains(QStringLiteral("web:open-selection-url"))
+                                    && !selIds.contains(QStringLiteral("web:back"))
+                                    && !selIds.contains(QStringLiteral("web:forward"))
+                                    && !selIds.contains(QStringLiteral("web:reload"))
+                                    && !selIds.contains(QStringLiteral("web:open-fallback"))
+                                    && noConsecOrTrailingSep,
+                                "RAV-123: selection menu starts with Search Kagi + Search in Mini Ravel, keeps Copy + Markdown copies, and drops Back/Forward/Reload/Fallback");
+
+                            // 2. Web address selection adds Open "example.com" right below Search in Mini Ravel; email does not.
+                            selCtx.insert(QStringLiteral("selectedText"), QStringLiteral("www.example.com"));
+                            activeView->triggerContextMenuForTesting(selCtx);
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                            QVariantList const urlSelItems = webContextMenu->property("menuItems").toList();
+                            QStringList urlSelIds;
+                            QString openLabel;
+                            for (QVariant const& entry : urlSelItems) {
+                                QVariantMap const m = entry.toMap();
+                                if (!m.value(QStringLiteral("separator")).toBool()) {
+                                    QString const id = m.value(QStringLiteral("id")).toString();
+                                    urlSelIds.append(id);
+                                    if (id == QStringLiteral("web:open-selection-url"))
+                                        openLabel = m.value(QStringLiteral("label")).toString();
+                                }
+                            }
+                            check(urlSelIds.size() >= 3
+                                    && urlSelIds.at(0) == QStringLiteral("web:search-selection")
+                                    && urlSelIds.at(1) == QStringLiteral("web:search-selection-peek")
+                                    && urlSelIds.at(2) == QStringLiteral("web:open-selection-url")
+                                    && openLabel == QStringLiteral("Open \u201Cexample.com\u201D"),
+                                "RAV-123: web-address selection adds Open \"example.com\" right after Search in Mini Ravel");
+
+                            selCtx.insert(QStringLiteral("selectedText"), QStringLiteral("friendsofthreefingers@gmail.com"));
+                            activeView->triggerContextMenuForTesting(selCtx);
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                            bool emailOfferedOpen = false;
+                            for (QVariant const& entry : webContextMenu->property("menuItems").toList()) {
+                                if (entry.toMap().value(QStringLiteral("id")).toString() == QStringLiteral("web:open-selection-url"))
+                                    emailOfferedOpen = true;
+                            }
+                            check(!emailOfferedOpen, "RAV-123: email selection does not offer Open address item");
+
+                            // 3. Clicking web:search-selection opens tab right below source tab in the same folder and Space.
+                            // Use loopback custom search URL so no external network request is made.
+                            cfg->setSearchEngine(QStringLiteral("custom"));
+                            cfg->setSearchCustomUrl(QStringLiteral("http://127.0.0.1:1/search?q=%s"));
+                            QString const folderWs = tabMgr->createWorkspace(QStringLiteral("Trail Research"));
+                            tabMgr->switchWorkspace(folderWs);
+                            QString const folderId = tabMgr->createGroup(QStringLiteral("Hikes"));
+                            int const srcInFolder = tabMgr->createTabInGroup(folderId, QStringLiteral("http://127.0.0.1:1/source"), true);
+                            tabMgr->createTabInGroup(folderId, QStringLiteral("http://127.0.0.1:1/after"), false);
+                            int const srcIdx = tabMgr->indexOfTab(srcInFolder);
+
+                            QVariantMap folderSelCtx = selCtx;
+                            folderSelCtx.insert(QStringLiteral("tabId"), srcInFolder);
+                            folderSelCtx.insert(QStringLiteral("selectedText"), QStringLiteral("Three Fingers Lookout"));
+                            QMetaObject::invokeMethod(webCanvas, "openWebContextMenu",
+                                Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(activeView))),
+                                Q_ARG(QVariant, folderSelCtx));
+                            QMetaObject::invokeMethod(webCanvas, "handleWebContextMenuAction",
+                                Q_ARG(QVariant, QStringLiteral("web:search-selection")));
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                            int const createdSearchTabId = tabMgr->activeTabId();
+                            auto const* createdSearchTab = tabMgr->tabById(createdSearchTabId);
+                            check(createdSearchTab != nullptr
+                                    && createdSearchTabId != srcInFolder
+                                    && tabMgr->indexOfTab(createdSearchTabId) == srcIdx + 1
+                                    && createdSearchTab->groupId == folderId
+                                    && createdSearchTab->workspaceId == folderWs
+                                    && createdSearchTab->url == QStringLiteral("http://127.0.0.1:1/search?q=Three%20Fingers%20Lookout"),
+                                "RAV-123: Search selection opens right below current tab in the same folder and Space");
+
+                            // 4. PeekWindow selection menu mirrors short menu and search items.
+                            if (auto* peekWinObj = root->findChild<QObject*>(QStringLiteral("peekWindow"))) {
+                                cfg->setSearchEngine(QStringLiteral("kagi"));
+                                QVariantMap peekSelCtx = selCtx;
+                                peekSelCtx.insert(QStringLiteral("selectedText"), QStringLiteral("example.com"));
+                                QMetaObject::invokeMethod(peekWinObj, "openPeekContextMenu",
+                                    Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(activeView))),
+                                    Q_ARG(QVariant, peekSelCtx));
+                                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                                auto* peekMenu = peekWinObj->findChild<QObject*>(QStringLiteral("peekWebContextMenu"));
+                                QStringList peekSelIds;
+                                if (peekMenu) {
+                                    for (QVariant const& entry : peekMenu->property("menuItems").toList()) {
+                                        QVariantMap const m = entry.toMap();
+                                        if (!m.value(QStringLiteral("separator")).toBool())
+                                            peekSelIds.append(m.value(QStringLiteral("id")).toString());
+                                    }
+                                    QMetaObject::invokeMethod(peekMenu, "closeInternally");
+                                }
+                                check(peekSelIds.size() >= 4
+                                        && peekSelIds.at(0) == QStringLiteral("web:search-selection")
+                                        && peekSelIds.at(1) == QStringLiteral("web:search-selection-peek")
+                                        && peekSelIds.at(2) == QStringLiteral("web:open-selection-url")
+                                        && peekSelIds.contains(QStringLiteral("web:copy-selection"))
+                                        && peekSelIds.contains(QStringLiteral("action:builtin:copy-selection-markdown"))
+                                        && !peekSelIds.contains(QStringLiteral("web:back"))
+                                        && !peekSelIds.contains(QStringLiteral("web:reload")),
+                                    "RAV-123: PeekWindow selection menu includes search/open items, keeps Copy/Markdown, drops Back/Reload");
+                            }
+
+                            // 5. CommandPalette selection pre-fill, typing replaces selected text, Enter -> Mini Ravel, Ctrl+Enter -> new tab, Sandboxed stays private.
+                            auto* palObj = root->findChild<QObject*>(QStringLiteral("commandPalette"));
+                            auto* peekWinObj = root->findChild<QObject*>(QStringLiteral("peekWindow"));
+                            if (palObj && peekWinObj) {
+                                cfg->setSearchEngine(QStringLiteral("custom"));
+                                cfg->setSearchCustomUrl(QStringLiteral("http://127.0.0.1:1/search?q=%s"));
+                                QString const sbWs = tabMgr->createWorkspace(QStringLiteral("Private Research"));
+                                cfg->setSpaceLoginsMode(sbWs, QStringLiteral("sandboxed"));
+                                tabMgr->switchWorkspace(sbWs);
+                                int const sbSrcTab = tabMgr->createTabInWorkspace(sbWs, QStringLiteral("http://127.0.0.1:1/sb"), true);
+                                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                                auto* sbView = tabMgr->activeWebView();
+                                if (sbView) {
+                                    sbView->setSelectedTextOverrideForTesting(QStringLiteral("Three Fingers Lookout"));
+                                    QMetaObject::invokeMethod(root, "openCommandPalette");
+                                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                                    auto* palInput = palObj->findChild<QQuickItem*>(QStringLiteral("commandPaletteInput"));
+                                    bool const prefilledAndSelected = palInput != nullptr
+                                        && palObj->property("query").toString() == QStringLiteral("Three Fingers Lookout")
+                                        && palInput->property("selectedText").toString() == QStringLiteral("Three Fingers Lookout");
+                                    check(prefilledAndSelected,
+                                        "RAV-123: CommandPalette pre-fills highlighted selection already selected");
+
+                                    // Simulate typing a replacement character -> replaces entire selection.
+                                    if (palInput) {
+                                        QKeyEvent keyEvt(QEvent::KeyPress, Qt::Key_X, Qt::NoModifier, QStringLiteral("x"));
+                                        QCoreApplication::sendEvent(palInput, &keyEvt);
+                                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                                    }
+                                    check(palObj->property("query").toString() == QStringLiteral("x"),
+                                        "RAV-123: typing in pre-filled palette replaces the selected text");
+
+                                    // Enter on search row opens Mini Ravel in Sandboxed Space (privateSession == true).
+                                    QMetaObject::invokeMethod(palObj, "setQueryText", Q_ARG(QVariant, QStringLiteral("qqqqqq-nomatch")));
+                                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                                    int const tabsBeforeEnter = tabMgr->rowCount();
+                                    QVariantList const palRows = palObj->property("results").toList();
+                                    check(palRows.size() == 1
+                                            && palRows.first().toMap().value(QStringLiteral("id")).toString() == QStringLiteral("search:web"),
+                                        "RAV-123: unmatched CommandPalette query puts search:web at top row");
+                                    QMetaObject::invokeMethod(palObj, "executeSelected");
+                                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                                    check(peekWinObj->property("visible").toBool()
+                                            && peekWinObj->property("peekPrivateSession").toBool()
+                                            && peekWinObj->property("sourceWorkspaceId").toString() == sbWs
+                                            && tabMgr->rowCount() == tabsBeforeEnter,
+                                        "RAV-123: Enter on palette search row opens Mini Ravel in Sandboxed private session without creating a tab");
+                                    QMetaObject::invokeMethod(peekWinObj, "dismissPeek");
+                                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+
+                                    // Ctrl+Enter opens search in a new tab in the Sandboxed Space.
+                                    sbView->clearSelectedTextOverrideForTesting();
+                                    QMetaObject::invokeMethod(root, "openCommandPalette");
+                                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                                    QMetaObject::invokeMethod(palObj, "setQueryText", Q_ARG(QVariant, QStringLiteral("zzzzzz-newtab")));
+                                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                                    int const tabsBeforeCtrlEnter = tabMgr->rowCount();
+                                    QMetaObject::invokeMethod(palObj, "executeSelectedInNewTab");
+                                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                                    auto const* sbNewTab = tabMgr->tabById(tabMgr->activeTabId());
+                                    check(tabMgr->rowCount() == tabsBeforeCtrlEnter + 1
+                                            && sbNewTab != nullptr
+                                            && sbNewTab->id != sbSrcTab
+                                            && sbNewTab->workspaceId == sbWs
+                                            && tabMgr->isTabSandboxedSession(*sbNewTab)
+                                            && !peekWinObj->property("visible").toBool(),
+                                        "RAV-123: Ctrl+Enter on palette search row opens a new Sandboxed tab without opening Mini Ravel");
+                                }
+                                cfg->setSpaceLoginsMode(sbWs, QStringLiteral("shared"));
+                            }
+
+                            tabMgr->switchWorkspace(QStringLiteral("default"));
+                            tabMgr->activateTab(ctxTab);
+                            cfg->setSearchEngine(prevEngine);
+                            cfg->setSearchCustomUrl(prevCustomUrl);
+                            cfg->setPeekEnabled(prevPeekEnabled);
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                        }
 
                         // Dismiss context menu via Escape -> overlayCovered clears back to false
                         QMetaObject::invokeMethod(root, "handleEscapeAction");

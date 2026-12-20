@@ -1,9 +1,11 @@
 #include "verify/VerifyGates.h"
 
 #include "config/RavelConfig.h"
+#include "engine/RavelWebViewItem.h"
 #include "model/TabManager.h"
 #include "palette/PaletteProvider.h"
 #include "palette/PaletteServer.h"
+#include "verify/LoopbackVerifyHttpServer.h"
 #include "verify/VerifyContext.h"
 
 #include <QApplication>
@@ -13,12 +15,14 @@
 #include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QEvent>
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QIODevice>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QKeyEvent>
 #include <QList>
 #include <QMetaObject>
 #include <QObject>
@@ -26,6 +30,7 @@
 #include <QProcessEnvironment>
 #include <QQmlApplicationEngine>
 #include <QQmlError>
+#include <QQuickItem>
 #include <QString>
 #include <QStringList>
 #include <QStringLiteral>
@@ -412,7 +417,181 @@ bool runVerifyPalette(VerifyContext& ctx)
                         cliDetail + QStringLiteral(" liveTabSwitched=%1").arg(switchedByCli ? "true" : "false"));
                 }
 
-                // ---- Step 5: Zero QML warnings & zero touches to live ~/.config/ravel or $XDG_RUNTIME_DIR/ravel ----
+                // ---- Step 5 (RAV-123): Palette web search row, Enter -> Mini Ravel, Ctrl+Enter -> new tab, live DOM selection pre-fill, Sandboxed privacy ----
+                {
+                    auto waitUntil = [](auto&& pred, int timeoutMs) -> bool {
+                        QElapsedTimer t;
+                        t.start();
+                        while (t.elapsed() < timeoutMs) {
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                            if (pred())
+                                return true;
+                            QThread::msleep(5);
+                        }
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                        return pred();
+                    };
+
+                    QString const prevEngine = config->searchEngine();
+                    QString const prevCustomUrl = config->searchCustomUrl();
+                    bool const prevPeekEnabled = config->peekEnabled();
+                    config->setSearchEngine(QStringLiteral("kagi"));
+                    config->setPeekEnabled(true);
+                    config->flushPendingWrites();
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+
+                    auto& httpServer = *ctx.verifyPeekHttpServer;
+                    httpServer.setContextActionsHtml(QByteArrayLiteral(
+                        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Selection Prefill Fixture</title></head>"
+                        "<body><p id=\"target\">Three Fingers Lookout</p>"
+                        "<script>"
+                        "window.__selectTarget = function() {"
+                        "  var el = document.getElementById('target');"
+                        "  var range = document.createRange();"
+                        "  range.selectNodeContents(el);"
+                        "  var sel = window.getSelection();"
+                        "  sel.removeAllRanges();"
+                        "  sel.addRange(range);"
+                        "  return sel.toString();"
+                        "};"
+                        "</script></body></html>"));
+                    bool const serverStarted = httpServer.start();
+                    QString const fixtureUrl = QStringLiteral("http://127.0.0.1:%1/context-actions").arg(httpServer.port());
+
+                    // 5a. Unmatched query shows Search Kagi row at index 0, no find-on-page row, zero HTTP requests before Enter.
+                    int const reqsBefore = httpServer.requestCount();
+                    QMetaObject::invokeMethod(rootObj, "openCommandPalette");
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                    QMetaObject::invokeMethod(paletteObj, "setQueryText", Q_ARG(QVariant, QStringLiteral("Three Fingers Lookout")));
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                    QVariantList const kagiRows = paletteObj->property("results").toList();
+                    bool const row0IsKagi = kagiRows.size() == 1
+                        && kagiRows.first().toMap().value(QStringLiteral("id")).toString() == QStringLiteral("search:web")
+                        && kagiRows.first().toMap().value(QStringLiteral("title")).toString() == QStringLiteral("Search Kagi for \u201CThree Fingers Lookout\u201D");
+                    bool hasFindOnPage = false;
+                    for (QVariant const& v : provider->searchCommandPalette(QStringLiteral("find on this page"), QStringLiteral("all"), 40)) {
+                        QVariantMap const m = v.toMap();
+                        if (m.value(QStringLiteral("id")).toString() == QStringLiteral("search:web"))
+                            continue;
+                        if (m.value(QStringLiteral("title")).toString().toLower().contains(QStringLiteral("find on this page")))
+                            hasFindOnPage = true;
+                    }
+                    bool const nothingSentYet = (httpServer.requestCount() == reqsBefore);
+                    QMetaObject::invokeMethod(paletteObj, "closePalette");
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+
+                    // 5b. Switch to Sandboxed Space and load real DOM page with highlighted selection.
+                    QString const sbWs = tabMgr->createWorkspace(QStringLiteral("RAV123 Private"));
+                    config->setSpaceLoginsMode(sbWs, QStringLiteral("sandboxed"));
+                    config->setSearchEngine(QStringLiteral("custom"));
+                    config->setSearchCustomUrl(QStringLiteral("http://127.0.0.1:%1/context-actions?q=%s").arg(httpServer.port()));
+                    config->flushPendingWrites();
+                    tabMgr->switchWorkspace(sbWs);
+                    int const sbSrcTab = tabMgr->createTabInWorkspace(sbWs, fixtureUrl, true);
+                    auto* sbView = tabMgr->webViewForTab(sbSrcTab);
+                    bool loadedFixture = false;
+                    QObject connGuard;
+                    if (serverStarted && sbView) {
+                        QObject::connect(sbView, &Ravel::RavelWebViewItem::loadFinished, &connGuard, [&](QString const& u) {
+                            if (u.contains(QStringLiteral("/context-actions")))
+                                loadedFixture = true;
+                        });
+                        waitUntil([&]() { return loadedFixture && sbView->title() == QStringLiteral("Selection Prefill Fixture"); }, 8000);
+                    }
+                    if (loadedFixture && sbView) {
+                        sbView->runJavaScript(QStringLiteral("window.__selectTarget();"));
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 60);
+                        QThread::msleep(60);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    }
+
+                    // 5c. Open Command Palette with real highlighted DOM text -> pre-filled and selected; typing replaces it.
+                    QMetaObject::invokeMethod(rootObj, "openCommandPalette");
+                    bool const prefilledOk = waitUntil([&]() {
+                        auto* palInput = paletteObj->findChild<QQuickItem*>(QStringLiteral("commandPaletteInput"));
+                        return palInput != nullptr
+                            && paletteObj->property("query").toString() == QStringLiteral("Three Fingers Lookout")
+                            && palInput->property("selectedText").toString() == QStringLiteral("Three Fingers Lookout");
+                    }, 2000);
+
+                    auto* palInput = paletteObj->findChild<QQuickItem*>(QStringLiteral("commandPaletteInput"));
+                    if (palInput) {
+                        QKeyEvent typeKey(QEvent::KeyPress, Qt::Key_Q, Qt::NoModifier, QStringLiteral("q"));
+                        QCoreApplication::sendEvent(palInput, &typeKey);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    }
+                    bool const replacedOnType = (paletteObj->property("query").toString() == QStringLiteral("q"));
+
+                    // 5d. Real QKeyEvent Enter opens search in Mini Ravel (stays in Sandboxed private session, no new tab).
+                    QMetaObject::invokeMethod(paletteObj, "setQueryText", Q_ARG(QVariant, QStringLiteral("qqqq-peek")));
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    int const tabsBeforeEnter = tabMgr->rowCount();
+                    if (palInput) {
+                        QKeyEvent enterEvt(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier, QStringLiteral("\r"));
+                        QCoreApplication::sendEvent(palInput, &enterEvt);
+                    }
+                    auto* peekWinObj = rootObj->findChild<QObject*>(QStringLiteral("peekWindow"));
+                    bool const peekOpened = peekWinObj != nullptr
+                        && waitUntil([&]() {
+                            return peekWinObj->property("visible").toBool()
+                                && peekWinObj->property("peekPrivateSession").toBool()
+                                && peekWinObj->property("sourceWorkspaceId").toString() == sbWs;
+                        }, 3000);
+                    auto* peekView = peekWinObj ? peekWinObj->findChild<Ravel::RavelWebViewItem*>(QStringLiteral("peekWebView")) : nullptr;
+                    bool const enterOk = peekOpened
+                        && tabMgr->rowCount() == tabsBeforeEnter
+                        && waitUntil([&]() { return peekView != nullptr && peekView->privateSession() && peekView->url().contains(QStringLiteral("q=qqqq-peek")); }, 5000)
+                        && peekView != nullptr
+                        && peekView->isPageViewPrivate();
+                    if (peekWinObj)
+                        QMetaObject::invokeMethod(peekWinObj, "dismissPeek");
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                    // 5e. Real QKeyEvent Ctrl+Enter opens search in a new Sandboxed tab (Mini Ravel stays closed).
+                    QMetaObject::invokeMethod(rootObj, "openCommandPalette");
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                    QMetaObject::invokeMethod(paletteObj, "setQueryText", Q_ARG(QVariant, QStringLiteral("zzzz-newtab")));
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    int const tabsBeforeCtrlEnter = tabMgr->rowCount();
+                    if (palInput) {
+                        QKeyEvent ctrlEnterEvt(QEvent::KeyPress, Qt::Key_Return, Qt::ControlModifier, QStringLiteral("\r"));
+                        QCoreApplication::sendEvent(palInput, &ctrlEnterEvt);
+                    }
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+                    auto const* createdTab = tabMgr->tabById(tabMgr->activeTabId());
+                    bool const ctrlEnterOk = tabMgr->rowCount() == tabsBeforeCtrlEnter + 1
+                        && createdTab != nullptr
+                        && createdTab->id != sbSrcTab
+                        && createdTab->workspaceId == sbWs
+                        && tabMgr->isTabSandboxedSession(*createdTab)
+                        && createdTab->url.contains(QStringLiteral("q=zzzz-newtab"))
+                        && (peekWinObj == nullptr || !peekWinObj->property("visible").toBool());
+
+                    // Restore config/workspace cleanly before step 6.
+                    config->setSpaceLoginsMode(sbWs, QStringLiteral("shared"));
+                    tabMgr->switchWorkspace(QStringLiteral("default"));
+                    config->setSearchEngine(prevEngine);
+                    config->setSearchCustomUrl(prevCustomUrl);
+                    config->setPeekEnabled(prevPeekEnabled);
+                    config->flushPendingWrites();
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+
+                    reportStep(
+                        QStringLiteral("5.selection-search-and-sandbox"),
+                        serverStarted && loadedFixture && row0IsKagi && !hasFindOnPage && nothingSentYet
+                            && prefilledOk && replacedOnType && enterOk && ctrlEnterOk,
+                        QStringLiteral("loaded=%1 row0Kagi=%2 noFind=%3 noSend=%4 prefill=%5 replace=%6 enterPeekPriv=%7 ctrlEnterTabPriv=%8")
+                            .arg(loadedFixture ? "true" : "false",
+                                 row0IsKagi ? "true" : "false",
+                                 !hasFindOnPage ? "true" : "false",
+                                 nothingSentYet ? "true" : "false",
+                                 prefilledOk ? "true" : "false",
+                                 replacedOnType ? "true" : "false",
+                                 enterOk ? "true" : "false",
+                                 ctrlEnterOk ? "true" : "false"));
+                }
+
+                // ---- Step 6: Zero QML warnings & zero touches to live ~/.config/ravel or $XDG_RUNTIME_DIR/ravel ----
                 {
                     provider->clearTestingOverrides();
                     QFileInfo const cfgAfter(realUserRavelConfigDir);
@@ -425,10 +604,10 @@ bool runVerifyPalette(VerifyContext& ctx)
                         runtimeUntouched = (rtAfter.exists() == realRuntimeExistedBefore)
                             && ((!rtAfter.exists()) || rtAfter.lastModified().toMSecsSinceEpoch() == realRuntimeMtimeBefore);
                     }
-                    bool const step5Ok = qmlWarnings.isEmpty() && cfgUntouched && runtimeUntouched;
+                    bool const step6Ok = qmlWarnings.isEmpty() && cfgUntouched && runtimeUntouched;
                     reportStep(
-                        QStringLiteral("5.warnings-and-isolation"),
-                        step5Ok,
+                        QStringLiteral("6.warnings-and-isolation"),
+                        step6Ok,
                         QStringLiteral("qmlWarnings=%1 configUntouched=%2 runtimeUntouched=%3")
                             .arg(qmlWarnings.size())
                             .arg(cfgUntouched ? "true" : "false")
@@ -439,7 +618,7 @@ bool runVerifyPalette(VerifyContext& ctx)
                     std::cerr << "ravel-shell: verify-palette FAILED (" << palFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-palette OK (6/6 checks passed, median="
+                    std::cout << "ravel-shell: verify-palette OK (7/7 checks passed, median="
                               << QString::number(medianMs, 'f', 3).toStdString()
                               << "ms, max="
                               << QString::number(maxMs, 'f', 3).toStdString()
