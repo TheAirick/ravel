@@ -1,6 +1,7 @@
 #include "RavelWebViewItem.h"
 
 #include "ContentBlockerBridge.h"
+#include "CrashDiagnostics.h"
 #include "EmbeddedMetadata.h"
 #include "HoverOverlayRenderer.h"
 #include "RavelWebApplication.h"
@@ -3136,9 +3137,22 @@ void RavelWebViewItem::ensurePageView()
         }
     };
 
-    m_pageView->on_web_content_crashed = [safeThis](WebView::ViewImplementation::WebContentCrashReason) {
+    m_pageView->on_web_content_crashed = [safeThis](WebView::ViewImplementation::WebContentCrashReason reason) {
         if (!safeThis)
             return;
+        safeThis->m_lastCrashedPid = safeThis->m_webContentPid;
+        safeThis->m_lastCrashTimestampMs = CrashDiagnostics::nowMonotonicMs();
+        switch (reason) {
+        case WebView::ViewImplementation::WebContentCrashReason::ProcessCrash:
+            safeThis->m_lastCrashReason = QStringLiteral("ProcessCrash");
+            break;
+        case WebView::ViewImplementation::WebContentCrashReason::RejectedIPC:
+            safeThis->m_lastCrashReason = QStringLiteral("RejectedIPC");
+            break;
+        case WebView::ViewImplementation::WebContentCrashReason::ExceededMemoryLimit:
+            safeThis->m_lastCrashReason = QStringLiteral("ExceededMemoryLimit");
+            break;
+        }
         safeThis->setStartupNavigationHeld(false);
         if (safeThis->m_pageView)
             safeThis->m_pageView->has_committed_document = false;
@@ -3154,6 +3168,8 @@ void RavelWebViewItem::ensurePageView()
         safeThis->resetHangProbe();
         safeThis->updateWebContentPid();
         safeThis->syncHangProbeTimer();
+        if (safeThis->m_crashed)
+            safeThis->refreshCrashDetails();
     };
 
     // RAV-56: upstream replaced the crashed renderer and keeps a crash state until the page is
@@ -3705,12 +3721,71 @@ void RavelWebViewItem::syncCrashStateFromPageView(bool active)
     m_crashedForMemory = nextForMemory;
     m_crashedUrl = nextUrl;
     if (active) {
+        if (m_lastCrashTimestampMs < 0)
+            m_lastCrashTimestampMs = CrashDiagnostics::nowMonotonicMs();
+        if (m_lastCrashReason.isEmpty())
+            m_lastCrashReason = nextForMemory ? QStringLiteral("ExceededMemoryLimit") : QStringLiteral("ProcessCrash");
+        QString const reportUrl = !nextUrl.isEmpty() ? nextUrl : m_url;
+        m_crashDetails = CrashDiagnostics::formatCrashDetails(
+            m_lastCrashReason,
+            reportUrl,
+            m_lastCrashedPid,
+            m_lastCrashTimestampMs,
+            m_privateSession);
         std::cerr << "ravel-shell: tab " << m_tabId << ": page "
                   << (nextForMemory ? "ended for its memory use" : "crashed")
                   << "; showing the crash card\n";
+        // Refresh shortly after crash so any stderr lines still flushing from the dying
+        // renderer or hub are included in crashDetails even before the user clicks Copy.
+        quint64 const serial = ++m_crashDetailsSerial;
+        QPointer<RavelWebViewItem> safeThis(this);
+        QTimer::singleShot(150, this, [safeThis, serial]() {
+            if (safeThis && safeThis->m_crashDetailsSerial == serial && safeThis->m_crashed)
+                safeThis->refreshCrashDetails();
+        });
+    } else {
+        ++m_crashDetailsSerial;
+        m_crashDetails.clear();
+        m_lastCrashReason.clear();
+        m_lastCrashedPid = 0;
+        m_lastCrashTimestampMs = -1;
     }
     emit crashStateChanged();
     syncHangProbeTimer();
+}
+
+void RavelWebViewItem::refreshCrashDetails()
+{
+    if (!m_crashed)
+        return;
+    QString const reason = m_lastCrashReason.isEmpty()
+        ? (m_crashedForMemory ? QStringLiteral("ExceededMemoryLimit") : QStringLiteral("ProcessCrash"))
+        : m_lastCrashReason;
+    QString const reportUrl = !m_crashedUrl.isEmpty() ? m_crashedUrl : m_url;
+    QString const updated = CrashDiagnostics::formatCrashDetails(
+        reason,
+        reportUrl,
+        m_lastCrashedPid,
+        m_lastCrashTimestampMs >= 0 ? m_lastCrashTimestampMs : CrashDiagnostics::nowMonotonicMs(),
+        m_privateSession);
+    if (updated != m_crashDetails) {
+        m_crashDetails = updated;
+        emit crashStateChanged();
+    }
+}
+
+bool RavelWebViewItem::copyCrashDetails()
+{
+    if (!m_crashed)
+        return false;
+    refreshCrashDetails();
+    if (m_crashDetails.isEmpty())
+        return false;
+    if (auto* clipboard = QGuiApplication::clipboard()) {
+        clipboard->setText(m_crashDetails, QClipboard::Clipboard);
+        return true;
+    }
+    return false;
 }
 
 void RavelWebViewItem::scheduleCrashRecoveryRepresent()
@@ -3741,11 +3816,16 @@ void RavelWebViewItem::scheduleCrashRecoveryRepresent()
 void RavelWebViewItem::clearCrashAndHangState()
 {
     m_reloadWhenCrashStateShows = false;
+    ++m_crashDetailsSerial;
     resetHangProbe();
-    if (m_crashed || m_crashedForMemory || !m_crashedUrl.isEmpty()) {
+    if (m_crashed || m_crashedForMemory || !m_crashedUrl.isEmpty() || !m_crashDetails.isEmpty()) {
         m_crashed = false;
         m_crashedForMemory = false;
         m_crashedUrl.clear();
+        m_crashDetails.clear();
+        m_lastCrashReason.clear();
+        m_lastCrashedPid = 0;
+        m_lastCrashTimestampMs = -1;
         emit crashStateChanged();
     }
     syncHangProbeTimer();
@@ -3930,6 +4010,23 @@ void RavelWebViewItem::setCrashStateForTesting(bool crashed, bool forMemory)
 {
     m_crashed = crashed;
     m_crashedForMemory = crashed && forMemory;
+    if (crashed) {
+        m_lastCrashReason = forMemory ? QStringLiteral("ExceededMemoryLimit") : QStringLiteral("ProcessCrash");
+        if (m_lastCrashTimestampMs < 0)
+            m_lastCrashTimestampMs = CrashDiagnostics::nowMonotonicMs();
+        QString const reportUrl = !m_crashedUrl.isEmpty() ? m_crashedUrl : m_url;
+        m_crashDetails = CrashDiagnostics::formatCrashDetails(
+            m_lastCrashReason,
+            reportUrl,
+            m_lastCrashedPid,
+            m_lastCrashTimestampMs,
+            m_privateSession);
+    } else {
+        m_crashDetails.clear();
+        m_lastCrashReason.clear();
+        m_lastCrashedPid = 0;
+        m_lastCrashTimestampMs = -1;
+    }
     emit crashStateChanged();
 }
 

@@ -590,6 +590,8 @@ qt_add_qml_module(ravel-shell
         src/credentials/CredentialTypes.h
         src/credentials/SecretServiceClient.h
         src/credentials/SecretServiceClient.cpp
+        src/engine/CrashDiagnostics.h
+        src/engine/CrashDiagnostics.cpp
         src/engine/RavelWebViewItem.h
         src/engine/RavelWebViewItem.cpp
         src/model/DownloadGate.h
@@ -1162,6 +1164,8 @@ add_executable(ravel-presentation-tests
     src/engine/HoverOverlayRenderer.cpp
     src/engine/RavelWebApplication.h
     src/engine/RavelWebApplication.cpp
+    src/engine/CrashDiagnostics.h
+    src/engine/CrashDiagnostics.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
     src/model/DownloadGate.h
@@ -1415,6 +1419,8 @@ add_executable(ravel-tabmodel-tests
     src/engine/HoverOverlayRenderer.cpp
     src/engine/RavelWebApplication.h
     src/engine/RavelWebApplication.cpp
+    src/engine/CrashDiagnostics.h
+    src/engine/CrashDiagnostics.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
     src/model/DownloadGate.h
@@ -1806,6 +1812,8 @@ add_executable(ravel-lifecycle-tests
     src/engine/HoverOverlayRenderer.cpp
     src/engine/RavelWebApplication.h
     src/engine/RavelWebApplication.cpp
+    src/engine/CrashDiagnostics.h
+    src/engine/CrashDiagnostics.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
     src/model/DownloadGate.h
@@ -2015,6 +2023,8 @@ add_executable(ravel-palette-tests
     src/engine/HoverOverlayRenderer.cpp
     src/engine/RavelWebApplication.h
     src/engine/RavelWebApplication.cpp
+    src/engine/CrashDiagnostics.h
+    src/engine/CrashDiagnostics.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
     src/model/DownloadGate.h
@@ -2335,6 +2345,8 @@ add_executable(ravel-essentials-tests
     src/engine/HoverOverlayRenderer.cpp
     src/engine/RavelWebApplication.h
     src/engine/RavelWebApplication.cpp
+    src/engine/CrashDiagnostics.h
+    src/engine/CrashDiagnostics.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
     src/model/DownloadGate.h
@@ -2572,6 +2584,8 @@ add_executable(ravel-boosts-vim-tests
     src/engine/HoverOverlayRenderer.cpp
     src/engine/RavelWebApplication.h
     src/engine/RavelWebApplication.cpp
+    src/engine/CrashDiagnostics.h
+    src/engine/CrashDiagnostics.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
     src/model/DownloadGate.h
@@ -2992,6 +3006,29 @@ target_link_libraries(ravel-settings-search-tests PRIVATE
 )
 
 add_test(NAME ravel-settings-search-tests COMMAND ravel-settings-search-tests)
+
+# RAV-144: in-memory renderer crash diagnostics, URL redaction, and PID isolation.
+add_executable(ravel-crash-diagnostics-tests
+    tests/test_crash_diagnostics.cpp
+    src/engine/CrashDiagnostics.h
+    src/engine/CrashDiagnostics.cpp
+)
+
+target_include_directories(ravel-crash-diagnostics-tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+)
+
+target_compile_options(ravel-crash-diagnostics-tests PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(ravel-crash-diagnostics-tests PRIVATE
+    Qt6::Core
+    Qt6::Gui
+)
+
+add_test(NAME ravel-crash-diagnostics-tests COMMAND ravel-crash-diagnostics-tests)
 
 # RAV-69: per-screen display metadata (refresh rate, display_id, scale, PiP/Peek, sleeping tab safety).
 get_target_property(_ravel_display_metadata_sources ravel-presentation-tests SOURCES)

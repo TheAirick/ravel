@@ -237,10 +237,30 @@ inline void restoreCoreLimitOf(pid_t pid)
     ::prlimit(pid, RLIMIT_CORE, &lim, nullptr);
 }
 
+inline int& originalStderrFdSlot() noexcept
+{
+    static int fd = -1;
+    return fd;
+}
+
+inline void rememberOriginalStderrFd(int fd) noexcept
+{
+    originalStderrFdSlot() = fd;
+}
+
+// In a child between fork and exec (QProcess's child process modifier): async-signal-safe syscalls only.
+inline void restoreStderrInChild() noexcept
+{
+    int const fd = originalStderrFdSlot();
+    if (fd >= 0 && fd != STDERR_FILENO)
+        ::dup2(fd, STDERR_FILENO);
+}
+
 inline void restoreHostLimitsInChild() noexcept
 {
     restoreFileLimitInChild();
     restoreCoreLimitInChild();
+    restoreStderrInChild();
 }
 
 inline void restoreHostLimitsOf(pid_t pid)

@@ -6,10 +6,12 @@
 #include "media/MediaController.h"
 #include "model/TabManager.h"
 
+#include <QClipboard>
 #include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QImage>
 #include <QMetaObject>
 #include <QQmlApplicationEngine>
@@ -421,6 +423,30 @@ void runPageProblemVerify(QQmlApplicationEngine& engine, PageProblemFixtureServe
             QStringLiteral("source=%1, %2").arg(source ? source->objectName() + QStringLiteral(" ") + QString::fromLatin1(source->metaObject()->className()) : QStringLiteral("none"), gpuDetail));
     }
 
+    // RAV-144: "Copy details" on the crash card copies the build, reason, sanitized URL, PID,
+    // and any captured renderer crash lines to the clipboard, and toggles brief feedback.
+    {
+        if (auto* cb = QGuiApplication::clipboard())
+            cb->setText(QString(), QClipboard::Clipboard);
+        bool const copiedPressed = card && pressButton(card, QStringLiteral("pageProblemCopyDetailsButton"));
+        Harness::pumpMs(50);
+        QString const copiedText = QGuiApplication::clipboard()
+            ? QGuiApplication::clipboard()->text(QClipboard::Clipboard)
+            : QString();
+        bool const feedbackOn = card && card->property("copiedFeedback").toBool();
+        bool const hasBuild = copiedText.contains(QStringLiteral("Ravel:"))
+            && copiedText.contains(QStringLiteral("Engine: Ladybird"));
+        bool const hasReason = copiedText.contains(QStringLiteral("Reason: ProcessCrash"));
+        bool const hasUrl = copiedText.contains(QStringLiteral("URL: http://127.0.0.1:"));
+        bool const hasPid = copiedText.contains(QStringLiteral("Renderer PID: %1").arg(pid1));
+        bool const hasEngineOutput = copiedText.contains(QStringLiteral("Engine output:"));
+        h.step(QStringLiteral("2c.copy-crash-details"),
+            copiedPressed && feedbackOn && hasBuild && hasReason && hasUrl && hasPid && hasEngineOutput,
+            QStringLiteral("pressed=%1 feedback=%2 build=%3 reason=%4 url=%5 pid=%6 output=%7 len=%8")
+                .arg(copiedPressed).arg(feedbackOn).arg(hasBuild).arg(hasReason).arg(hasUrl)
+                .arg(hasPid).arg(hasEngineOutput).arg(copiedText.size()));
+    }
+
     // The memory-limit card (upstream's ExceededMemoryLimit; can't be triggered on demand).
     view->setCrashStateForTesting(true, true);
     Harness::pumpMs(250);
@@ -719,6 +745,92 @@ void runPageProblemVerify(QQmlApplicationEngine& engine, PageProblemFixtureServe
         if (QQuickItem* pipCard = shownCard(window, pipTab))
             pressButton(pipCard, QStringLiteral("pageProblemReloadButton"));
         waitForPage(tabs, pipTab, QStringLiteral("pip-page"), 15000);
+    }
+
+    // RAV-144: Mini Ravel (PeekWindow) shows the shared PageProblemCard when its renderer
+    // crashes, copies sanitized crash details, and recovers in a new renderer on Reload.
+    {
+        auto* peekWin = root->findChild<QQuickWindow*>(QStringLiteral("peekWindow"));
+        QString const peekUrl = base + QStringLiteral("/crash-page?secret=redact-me#frag");
+        bool const opened = peekWin && QMetaObject::invokeMethod(
+            root,
+            "openPeekWindow",
+            Q_ARG(QVariant, peekUrl),
+            Q_ARG(QVariant, false));
+        RavelWebViewItem* peekView = nullptr;
+        bool const peekLoaded = opened && Harness::pumpUntil([&]() {
+            peekView = peekWin->property("activeWebView").value<RavelWebViewItem*>();
+            return peekWin->isVisible()
+                && peekWin->property("peekActive").toBool()
+                && peekView && peekView->webContentPid() > 1
+                && !peekView->isLoading() && !peekView->crashed()
+                && Harness::evalJs(peekView, QStringLiteral("window.__probe || ''"), 800) == QStringLiteral("crash-page");
+        }, 15000);
+
+        auto shownPeekCard = [&]() -> QQuickItem* {
+            if (!peekWin || !peekWin->contentItem())
+                return nullptr;
+            QQuickItem* c = findItem(peekWin->contentItem(), QStringLiteral("peekPageProblemCard"));
+            return (c && c->isVisible() && c->property("showing").toBool()) ? c : nullptr;
+        };
+
+        bool const noPeekCardBefore = peekLoaded && !shownPeekCard();
+        pid_t const peekPid1 = peekLoaded ? static_cast<pid_t>(peekView->webContentPid()) : 0;
+        if (peekPid1 > 1)
+            ::kill(peekPid1, SIGKILL);
+
+        QQuickItem* peekCard = nullptr;
+        bool const peekCardShown = peekPid1 > 1 && Harness::pumpUntil([&]() {
+            peekCard = shownPeekCard();
+            return peekView && peekView->crashed() && peekCard != nullptr;
+        }, 10000);
+        bool const peekKindOk = peekCard
+            && peekCard->property("kind").toString() == QStringLiteral("crash")
+            && peekCard->property("titleText").toString() == QStringLiteral("This page crashed");
+
+        bool peekFrostSafe = false;
+        if (peekCard) {
+            QQuickItem* bg = peekCard->property("glassBackground").value<QQuickItem*>();
+            QQuickItem* frost = bg ? findItem(bg, QStringLiteral("glassBackgroundFrosted")) : nullptr;
+            auto* source = frost ? frost->property("sourceItem").value<QQuickItem*>() : nullptr;
+            bool sourceIsAncestor = false;
+            for (QQuickItem* up = frost; up && source; up = up->parentItem())
+                sourceIsAncestor = sourceIsAncestor || up == source;
+            peekFrostSafe = frost && source && !sourceIsAncestor;
+        }
+
+        if (auto* cb = QGuiApplication::clipboard())
+            cb->setText(QString(), QClipboard::Clipboard);
+        bool const peekCopied = peekCard && pressButton(peekCard, QStringLiteral("pageProblemCopyDetailsButton"));
+        Harness::pumpMs(50);
+        QString const peekClip = QGuiApplication::clipboard()
+            ? QGuiApplication::clipboard()->text(QClipboard::Clipboard)
+            : QString();
+        bool const peekDetailsOk = peekCopied
+            && peekClip.contains(QStringLiteral("Reason: ProcessCrash"))
+            && peekClip.contains(QStringLiteral("/crash-page"))
+            && !peekClip.contains(QStringLiteral("redact-me"))
+            && !peekClip.contains(QStringLiteral("#frag"));
+
+        bool const peekReloadPressed = peekCard && pressButton(peekCard, QStringLiteral("pageProblemReloadButton"));
+        bool const peekRecovered = peekReloadPressed && Harness::pumpUntil([&]() {
+            return peekView && peekView->webContentPid() > 1
+                && peekView->webContentPid() != peekPid1
+                && !peekView->isLoading() && !peekView->crashed()
+                && !shownPeekCard()
+                && Harness::evalJs(peekView, QStringLiteral("window.__probe || ''"), 800) == QStringLiteral("crash-page");
+        }, 15000);
+
+        if (peekWin && peekWin->property("peekActive").toBool())
+            QMetaObject::invokeMethod(peekWin, "dismissPeek");
+        Harness::pumpMs(200);
+
+        h.step(QStringLiteral("11b.peek-crash-card-and-reload"),
+            peekLoaded && noPeekCardBefore && peekCardShown && peekKindOk && peekFrostSafe
+                && peekDetailsOk && peekRecovered,
+            QStringLiteral("loaded=%1 before=%2 shown=%3 kind=%4 frost=%5 copy=%6 recovered=%7")
+                .arg(peekLoaded).arg(noPeekCardBefore).arg(peekCardShown).arg(peekKindOk)
+                .arg(peekFrostSafe).arg(peekDetailsOk).arg(peekRecovered));
     }
 
     // Review screenshots for RAV-56 bug 8 (dark-mode popover opacity): the command palette, find

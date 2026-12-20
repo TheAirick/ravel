@@ -15,6 +15,7 @@
 #include "importer/ImportSafety.h"
 #include "engine/ContentBlockerBridge.h"
 #include "engine/ContentBlockerVerify.h"
+#include "engine/CrashDiagnostics.h"
 #include "engine/DmaBufTextureImporter.h"
 #include "engine/GlassBridge.h"
 #include "engine/HeadlessRunner.h"
@@ -299,6 +300,10 @@ int main(int argc, char* argv[])
     apply_standalone_qt_env_fallbacks();
     // RAV-72: read wrapper-injected build stamp once and unset so helpers/restarts never inherit it.
     Ravel::BuildInfo::initFromEnvironment();
+    Ravel::CrashDiagnostics::setBuildInfo(
+        Ravel::BuildInfo::versionLine(),
+        Ravel::BuildInfo::engineDate(),
+        Ravel::BuildInfo::engineRev());
     QString const launchWrapperBinary = Ravel::UpdateWatcher::validatedLaunchWrapperPath(
         QString::fromLocal8Bit(Ravel::HostEnvironment::takeForRavel("RAVEL_LAUNCH_WRAPPER")));
     // RAV-103: the Nix wrapper sets RAVEL_QML_SKIP_AOT_VALIDATION=1 (same Qt closure as
@@ -323,6 +328,11 @@ int main(int argc, char* argv[])
     case HeadlessCliMode::None:
         break;
     }
+
+    // RAV-144: capture renderer crash/abort/panic lines from stderr in memory (passing all bytes
+    // straight through to the original stderr) so "Copy details" on the crash card includes the
+    // engine's VERIFY / panic message without touching disk or enabling telemetry.
+    Ravel::CrashDiagnostics::installStderrCapture();
 
     // RAV-53 §5.2/§5.3: the motion harness drives the animation clock itself, which needs the
     // basic (GUI-thread) render loop. Must be set before the application starts.
