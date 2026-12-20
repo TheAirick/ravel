@@ -593,6 +593,7 @@ private:
     void handleEnterHtmlFullscreen();
     void handleExitHtmlFullscreenFromWeb();
     void handleContextMenuRequest(WebView::ContextMenuRequest const& request);
+    void emitContextMenuWithSelection(QVariantMap ctx, QString const& rawSelectedText, QString const& imageMimeType);
     void scheduleAutofillFocusProbe();
     void runSensitiveJavaScript(QString& script);
     void closeActiveFileDialog();
@@ -702,6 +703,7 @@ private:
     QString m_title;
     QString m_hoveredUrl;
     QString m_lastContextSelectedText;
+    quint64 m_contextMenuRequestGeneration { 0 };
     std::optional<QString> m_selectedTextOverrideForTesting;
     QString m_lastContextImageMimeType;
     QString m_faviconSource;

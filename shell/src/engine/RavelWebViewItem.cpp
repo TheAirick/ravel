@@ -4699,8 +4699,42 @@ void RavelWebViewItem::setPendingUrlForNavigationRaceTesting(QString const& pend
     m_url = pendingUrl;
 }
 
+void RavelWebViewItem::emitContextMenuWithSelection(
+    QVariantMap ctx,
+    QString const& rawSelectedText,
+    QString const& imageMimeType)
+{
+    // Match upstream Page context menu behavior by treating whitespace-only selections as empty.
+    QString const selectedText = rawSelectedText.trimmed().isEmpty() ? QString() : rawSelectedText;
+    bool const hasSelection = !selectedText.isEmpty();
+
+    m_lastContextSelectedText = selectedText;
+    m_lastContextImageMimeType = imageMimeType;
+
+    QStringList scopes;
+    if (!ctx.value(QStringLiteral("linkUrl")).toString().isEmpty())
+        scopes.append(QStringLiteral("link"));
+    if (!ctx.value(QStringLiteral("imageUrl")).toString().isEmpty())
+        scopes.append(QStringLiteral("image"));
+    bool const isVideo = ctx.value(QStringLiteral("isVideo")).toBool();
+    QString const kind = ctx.value(QStringLiteral("kind")).toString();
+    QString const mediaUrl = ctx.value(QStringLiteral("mediaUrl")).toString();
+    if (isVideo || (kind == QStringLiteral("media") && !mediaUrl.isEmpty()))
+        scopes.append(QStringLiteral("video"));
+    if (hasSelection)
+        scopes.append(QStringLiteral("selection"));
+    scopes.append(QStringLiteral("page"));
+
+    ctx.insert(QStringLiteral("scopes"), scopes);
+    ctx.insert(QStringLiteral("hasSelection"), hasSelection);
+    ctx.insert(QStringLiteral("selectedText"), selectedText);
+
+    emit contextMenuRequested(ctx);
+}
+
 void RavelWebViewItem::handleContextMenuRequest(WebView::ContextMenuRequest const& request)
 {
+    quint64 const menuGen = ++m_contextMenuRequestGeneration;
     double const dpr = m_pageView ? m_pageView->device_pixel_ratio() : 1.0;
     QPointF const logical = mapDevicePointToLogicalItem(
         QPointF(static_cast<qreal>(request.widget_position.x()), static_cast<qreal>(request.widget_position.y())),
@@ -4753,34 +4787,15 @@ void RavelWebViewItem::handleContextMenuRequest(WebView::ContextMenuRequest cons
     if (linkUrl.isEmpty() && request.link_navigation.has_value())
         linkUrl = qstring_from_ak_string(request.link_navigation->url.serialize());
 
-    QString const selectedText = request.selected_text.has_value()
-        ? qstring_from_ak_string(*request.selected_text)
-        : QString();
-    bool const hasSelection = !selectedText.isEmpty();
     QString const imageMimeType = request.image_mime_type.has_value()
         ? qstring_from_ak_string(*request.image_mime_type)
         : QString();
-
-    m_lastContextSelectedText = selectedText;
-    m_lastContextImageMimeType = imageMimeType;
-
-    QStringList scopes;
-    if (!linkUrl.isEmpty())
-        scopes.append(QStringLiteral("link"));
-    if (!imageUrl.isEmpty())
-        scopes.append(QStringLiteral("image"));
-    if (isVideo || (request.kind == WebView::ContextMenuKind::Media && !mediaUrl.isEmpty()))
-        scopes.append(QStringLiteral("video"));
-    if (hasSelection)
-        scopes.append(QStringLiteral("selection"));
-    scopes.append(QStringLiteral("page"));
 
     QVariantMap ctx;
     ctx.insert(QStringLiteral("x"), localX);
     ctx.insert(QStringLiteral("y"), localY);
     ctx.insert(QStringLiteral("tabId"), m_tabId);
     ctx.insert(QStringLiteral("kind"), kind);
-    ctx.insert(QStringLiteral("scopes"), scopes);
     ctx.insert(QStringLiteral("pageUrl"), m_url);
     ctx.insert(QStringLiteral("pageTitle"), m_title);
     ctx.insert(QStringLiteral("linkUrl"), linkUrl);
@@ -4792,13 +4807,67 @@ void RavelWebViewItem::handleContextMenuRequest(WebView::ContextMenuRequest cons
     ctx.insert(QStringLiteral("isVideo"), isVideo);
     ctx.insert(QStringLiteral("mediaPlaying"), mediaPlaying);
     ctx.insert(QStringLiteral("mediaMuted"), mediaMuted);
-    ctx.insert(QStringLiteral("hasSelection"), hasSelection);
-    ctx.insert(QStringLiteral("selectedText"), selectedText);
     ctx.insert(QStringLiteral("isEditable"), request.is_editable);
     ctx.insert(QStringLiteral("canGoBack"), m_canGoBack);
     ctx.insert(QStringLiteral("canGoForward"), m_canGoForward);
 
-    emit contextMenuRequested(ctx);
+    if (request.selected_text.has_value()) {
+        emitContextMenuWithSelection(std::move(ctx), qstring_from_ak_string(*request.selected_text), imageMimeType);
+        return;
+    }
+    if (request.kind == WebView::ContextMenuKind::Page) {
+        emitContextMenuWithSelection(std::move(ctx), QString(), imageMimeType);
+        return;
+    }
+
+    // Upstream Ladybird only populates ContextMenuRequest::selected_text for Page requests;
+    // fetch the active selection asynchronously for Link, Image, and Media menus.
+    if (m_selectedTextOverrideForTesting.has_value()) {
+        emitContextMenuWithSelection(std::move(ctx), *m_selectedTextOverrideForTesting, imageMimeType);
+        return;
+    }
+    if (!m_pageView || !m_pageView->has_traversable() || m_crashed || m_deferredLoad) {
+        emitContextMenuWithSelection(std::move(ctx), QString(), imageMimeType);
+        return;
+    }
+
+    auto completed = std::make_shared<bool>(false);
+    auto* timeoutTimer = new QTimer(this);
+    timeoutTimer->setSingleShot(true);
+    QPointer<RavelWebViewItem> self(this);
+    QPointer<QTimer> safeTimer(timeoutTimer);
+    quint64 const navGen = m_navigationGeneration;
+
+    auto finish = [self, completed, safeTimer, menuGen, navGen, ctx = std::move(ctx), imageMimeType](QString const& text) mutable {
+        if (*completed)
+            return;
+        *completed = true;
+        if (safeTimer) {
+            safeTimer->stop();
+            safeTimer->deleteLater();
+        }
+        if (!self
+            || self->m_contextMenuRequestGeneration != menuGen
+            || self->m_navigationGeneration != navGen
+            || self->m_crashed
+            || self->m_deferredLoad) {
+            return;
+        }
+        self->emitContextMenuWithSelection(std::move(ctx), text, imageMimeType);
+    };
+
+    connect(timeoutTimer, &QTimer::timeout, this, [finish]() mutable {
+        finish(QString());
+    });
+    timeoutTimer->start(150);
+
+    auto promise = m_pageView->selected_text();
+    promise->when_resolved([finish](ByteString const& text) mutable {
+        finish(QString::fromUtf8(text.characters(), static_cast<qsizetype>(text.length())));
+    });
+    promise->when_rejected([finish](AK::Error const&) mutable {
+        finish(QString());
+    });
 }
 
 void RavelWebViewItem::copySelection()
@@ -5146,6 +5215,7 @@ void RavelWebViewItem::toggleContextMediaMute()
 
 void RavelWebViewItem::triggerContextMenuForTesting(QVariantMap const& context)
 {
+    ++m_contextMenuRequestGeneration;
     QVariantMap normalized = context;
     if (!normalized.contains(QStringLiteral("tabId")))
         normalized.insert(QStringLiteral("tabId"), m_tabId);
@@ -7215,6 +7285,8 @@ void RavelWebViewItem::itemChange(ItemChange change, ItemChangeData const& value
         }
     } else if (change == ItemVisibleHasChanged) {
         syncHangProbeTimer();
+        if (!value.boolValue)
+            ++m_contextMenuRequestGeneration;
         // A hidden tab can't show its select's box; answering keeps the page's other selects working.
         if (!value.boolValue && !m_pipHosted && selectDropdownOpen())
             dismissSelectDropdown();
