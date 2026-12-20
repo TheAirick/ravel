@@ -469,6 +469,8 @@ set(RAVEL_VERIFY_SOURCES
     src/verify/VerifyThemeSync.cpp
     src/verify/VerifyTileFolders.cpp
     src/verify/VerifyZoom.cpp
+    src/verify/ReadmeShots.h
+    src/verify/ReadmeShots.cpp
 )
 
 # RAV-77: TabManager partial implementation files (shared by ravel-shell and test targets).
