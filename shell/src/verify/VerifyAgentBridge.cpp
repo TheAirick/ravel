@@ -2502,6 +2502,72 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         tabMgr->closeTab(autoOffTab);
                     if (userAutoTab >= 0)
                         tabMgr->closeTab(userAutoTab);
+
+                    // 16e. Status reports "off" / "shared" / "sandboxed", and switching Personal Space
+                    // from Share saved logins to Off immediately cancels an in-flight op and refuses reads.
+                    config->setSpaceAutomationAllowAuth(autoId, false);
+                    config->flushPendingWrites();
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    QJsonObject const statusOff = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("status") } });
+                    bool const statusOffOk = statusOff.value(QStringLiteral("spaces")).toObject()
+                        .value(autoId).toObject().value(QStringLiteral("logins")).toString() == QStringLiteral("off");
+                    config->setSpaceLoginsMode(autoId, QStringLiteral("sandboxed"));
+                    config->flushPendingWrites();
+                    QJsonObject const statusSandbox = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("status") } });
+                    bool const statusSandboxOk = statusSandbox.value(QStringLiteral("spaces")).toObject()
+                        .value(autoId).toObject().value(QStringLiteral("logins")).toString() == QStringLiteral("sandboxed");
+                    config->setSpaceLoginsMode(autoId, QStringLiteral("shared"));
+                    config->setSpaceAutomationAllowAuth(autoId, true);
+                    config->flushPendingWrites();
+                    QJsonObject const statusShared = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("status") } });
+                    bool const statusSharedOk = statusShared.value(QStringLiteral("spaces")).toObject()
+                        .value(autoId).toObject().value(QStringLiteral("logins")).toString() == QStringLiteral("shared");
+
+                    config->setSpaceAutomationTrust(personalId, QStringLiteral("full-control"));
+                    config->setSpaceLoginsMode(personalId, QStringLiteral("shared"));
+                    config->setSpaceAutomationAllowAuth(personalId, true);
+                    config->addSpaceAutomationDomain(personalId, QStringLiteral("127.0.0.1"));
+                    config->flushPendingWrites();
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    QJsonObject const personalReadAllowed = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("read") },
+                        { QStringLiteral("tab_id"), personalTabId },
+                    });
+                    bool const personalSharedReadOk = personalReadAllowed.value(QStringLiteral("ok")).toBool(false)
+                        && personalReadAllowed.value(QStringLiteral("logins")).toString() == QStringLiteral("shared")
+                        && QJsonDocument(personalReadAllowed).toJson(QJsonDocument::Compact).contains("ravel42=shared");
+                    QJsonObject personalFlipWaitCancelled;
+                    bool personalFlipWaitDone = false;
+                    agentBridgeService.handleCommand(
+                        QStringLiteral("wait"),
+                        QJsonObject {
+                            { QStringLiteral("type"), QStringLiteral("wait") },
+                            { QStringLiteral("tab_id"), personalTabId },
+                            { QStringLiteral("selector"), QStringLiteral("#never-appears-personal-off") },
+                            { QStringLiteral("timeout_ms"), 5000 },
+                        },
+                        [&](QJsonObject const& r) {
+                            personalFlipWaitCancelled = r;
+                            personalFlipWaitDone = true;
+                        });
+                    waitUntil([]() { return false; }, 60);
+                    config->setSpaceAutomationAllowAuth(personalId, false);
+                    config->flushPendingWrites();
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    waitUntil([&]() { return personalFlipWaitDone; }, 1500);
+                    QJsonObject const personalReadAfterOff = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("read") },
+                        { QStringLiteral("tab_id"), personalTabId },
+                    });
+                    QJsonObject const personalStatusAfterOff = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("status") } });
+                    bool const personalOffImmediateOk = personalSharedReadOk
+                        && personalFlipWaitDone
+                        && isAuthDenied(personalFlipWaitCancelled)
+                        && isAuthDenied(personalReadAfterOff)
+                        && noSecretLeak(personalReadAfterOff)
+                        && personalStatusAfterOff.value(QStringLiteral("spaces")).toObject()
+                            .value(personalId).toObject().value(QStringLiteral("logins")).toString() == QStringLiteral("off");
+                    config->setSpaceAutomationTrust(personalId, QStringLiteral("off"));
                     config->setSpaceWebMode(autoId, QStringLiteral("allowed-only"));
                     config->setSpaceAutomationAllowAuth(autoId, true);
                     config->flushPendingWrites();
@@ -2510,11 +2576,12 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         && roPersonalBlocked && fcSharedAllRefused
                         && userAutoTabRefused && autoOffLoaded && autoOffIsPrivate
                         && autoOffListedOnlyAgent && autoOffPublicWorks && autoOffSplitOk
-                        && autoOffPublicHostOk && flippedToShared && flippedBackToPrivate;
+                        && autoOffPublicHostOk && flippedToShared && flippedBackToPrivate
+                        && statusOffOk && statusSandboxOk && statusSharedOk && personalOffImmediateOk;
                     reportStep(
                         QStringLiteral("16.rav49-signed-in-off-automation-and-p2"),
                         step16Ok,
-                        QStringLiteral("inbox=%1/%2 roPersonal=%3 fcShared=%4 userAuto=%5 autoOffPriv=%6 list=%7 pubWork=%8 split=%9 pubHost=%10 flipOn=%11 flipOff=%12")
+                        QStringLiteral("inbox=%1/%2 roPersonal=%3 fcShared=%4 userAuto=%5 autoOffPriv=%6 list=%7 pubWork=%8 split=%9 pubHost=%10 flipOn=%11 flipOff=%12 status=%13/%14/%15 persOff=%16")
                             .arg(inboxLoaded ? "true" : "false")
                             .arg(personalInboxHasCookie ? "true" : "false")
                             .arg(roPersonalBlocked ? "true" : "false")
@@ -2526,7 +2593,11 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             .arg(autoOffSplitOk ? "true" : "false")
                             .arg(autoOffPublicHostOk ? "true" : "false")
                             .arg(flippedToShared ? "true" : "false")
-                            .arg(flippedBackToPrivate ? "true" : "false"));
+                            .arg(flippedBackToPrivate ? "true" : "false")
+                            .arg(statusOffOk ? "true" : "false")
+                            .arg(statusSandboxOk ? "true" : "false")
+                            .arg(statusSharedOk ? "true" : "false")
+                            .arg(personalOffImmediateOk ? "true" : "false"));
                 }
 
                 // Check 17 (RAV-127): Essentials are hard-denied for every agent command (read or
@@ -2834,6 +2905,443 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             .arg(promoOk ? "true" : "false"));
                 }
 
+                // Check 18 (RAV-49 follow-up): Plain web research in Read-only Automation Space
+                // without per-site allowlist, plain-English refusals naming the exact Settings switch,
+                // and public open_visible links that open as normal user tabs without agent access.
+                {
+                    // 18a: Real rendered DOM in Read-only + Sandboxed + web=public Automation Space.
+                    tabMgr->switchWorkspace(personalId);
+                    config->setSpaceAutomationTrust(autoId, QStringLiteral("read-only"));
+                    config->setSpaceLoginsMode(autoId, QStringLiteral("sandboxed"));
+                    config->setSpaceWebMode(autoId, QStringLiteral("public"));
+                    config->setSpaceAutomationAllowedDomains(autoId, { QStringLiteral("127.0.0.1") });
+                    config->setSpaceAutomationTrust(personalId, QStringLiteral("off"));
+                    config->flushPendingWrites();
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                    QJsonObject const rOpen = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("space"), QStringLiteral("Automation") },
+                        { QStringLiteral("url"), agentAppUrl },
+                    });
+                    int const rTabId = rOpen.value(QStringLiteral("tab_id")).toInt(-1);
+                    bool const rOpenedOk = rOpen.value(QStringLiteral("ok")).toBool(false)
+                        && rTabId >= 0
+                        && waitTabReady(rTabId, QStringLiteral("/agent-app"))
+                        && tabMgr->webViewForTab(rTabId)
+                        && tabMgr->webViewForTab(rTabId)->isPageViewPrivate();
+                    QJsonObject const rWaitSel = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("wait") },
+                        { QStringLiteral("tab_id"), rTabId },
+                        { QStringLiteral("selector"), QStringLiteral("#submit-btn") },
+                        { QStringLiteral("timeout_ms"), 3000 },
+                    });
+                    QJsonObject const rRead = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("read") },
+                        { QStringLiteral("tab_id"), rTabId },
+                    });
+                    QJsonObject const rSnap = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("snapshot") },
+                        { QStringLiteral("tab_id"), rTabId },
+                    });
+                    auto isAutoRoMsg = [](QJsonObject const& r) {
+                        QString const msg = r.value(QStringLiteral("message")).toString();
+                        return !r.value(QStringLiteral("ok")).toBool(true)
+                            && r.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                            && r.value(QStringLiteral("reason")).toString() == QStringLiteral("read_only_violation")
+                            && msg.contains(QStringLiteral("Settings > Automation"))
+                            && msg.contains(QStringLiteral("Full"));
+                    };
+                    QJsonObject const rClick = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("click") },
+                        { QStringLiteral("tab_id"), rTabId },
+                        { QStringLiteral("selector"), QStringLiteral("#submit-btn") },
+                    });
+                    QJsonObject const rFill = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("fill") },
+                        { QStringLiteral("tab_id"), rTabId },
+                        { QStringLiteral("selector"), QStringLiteral("#username") },
+                        { QStringLiteral("value"), QStringLiteral("x") },
+                    });
+                    QJsonObject const rType = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("type") },
+                        { QStringLiteral("tab_id"), rTabId },
+                        { QStringLiteral("text"), QStringLiteral("x") },
+                    });
+                    QJsonObject const rNav = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("navigate") },
+                        { QStringLiteral("tab_id"), rTabId },
+                        { QStringLiteral("url"), splitUrl },
+                    });
+                    bool const rNavOk = rNav.value(QStringLiteral("ok")).toBool(false)
+                        && waitTabReady(rTabId, QStringLiteral("/agent-split"));
+                    QJsonObject const rReadAfterNav = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("read") },
+                        { QStringLiteral("tab_id"), rTabId },
+                    });
+
+                    // User-opened tab in Automation Space at Read-only stays protected.
+                    int const rUserAutoTab = tabMgr->createTabInWorkspace(autoId, agentAppUrl, false);
+                    waitTabReady(rUserAutoTab, QStringLiteral("/agent-app"));
+                    QJsonObject const rUserNav = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("navigate") },
+                        { QStringLiteral("tab_id"), rUserAutoTab },
+                        { QStringLiteral("url"), splitUrl },
+                    });
+                    QJsonObject const rUserWait = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("wait") },
+                        { QStringLiteral("tab_id"), rUserAutoTab },
+                        { QStringLiteral("ms"), 20 },
+                    });
+                    QJsonObject const rUserClose = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("close_tab") },
+                        { QStringLiteral("tab_id"), rUserAutoTab },
+                    });
+
+                    // Full access lets click succeed on the agent tab; Read-only still lets agent close its own tab.
+                    config->setSpaceAutomationTrust(autoId, QStringLiteral("full-control"));
+                    config->flushPendingWrites();
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    QJsonObject const fClick = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("click") },
+                        { QStringLiteral("tab_id"), rTabId },
+                        { QStringLiteral("selector"), QStringLiteral("body") },
+                    });
+                    config->setSpaceAutomationTrust(autoId, QStringLiteral("read-only"));
+                    config->flushPendingWrites();
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    QJsonObject const rClose = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("close_tab") },
+                        { QStringLiteral("tab_id"), rTabId },
+                    });
+                    tabMgr->closeTab(rUserAutoTab);
+
+                    bool const step18aOk = rOpenedOk
+                        && rWaitSel.value(QStringLiteral("ok")).toBool(false)
+                        && rRead.value(QStringLiteral("ok")).toBool(false)
+                        && rSnap.value(QStringLiteral("ok")).toBool(false)
+                        && isAutoRoMsg(rClick) && isAutoRoMsg(rFill) && isAutoRoMsg(rType)
+                        && rNavOk && rReadAfterNav.value(QStringLiteral("ok")).toBool(false)
+                        && rReadAfterNav.value(QStringLiteral("url")).toString().contains(QStringLiteral("/agent-split"))
+                        && isAutoRoMsg(rUserNav) && isAutoRoMsg(rUserWait) && isAutoRoMsg(rUserClose)
+                        && fClick.value(QStringLiteral("ok")).toBool(false)
+                        && rClose.value(QStringLiteral("ok")).toBool(false)
+                        && tabMgr->tabById(rTabId) == nullptr;
+
+                    // 18b: Non-allowlisted public sites (allowed_domains = ["netflix.com"], NO 127.0.0.1).
+                    Ravel::AuthReadPolicy::setHostResolverForTesting([](QString const& host) -> std::optional<std::vector<Ravel::AuthReadPolicy::ResolvedAddress>> {
+                        Ravel::AuthReadPolicy::ResolvedAddress a;
+                        a.v4 = (host == QStringLiteral("rebind.example")) ? 0x7f000001u : 0x5db8d822u;
+                        return std::vector<Ravel::AuthReadPolicy::ResolvedAddress> { a };
+                    });
+                    config->setSpaceAutomationAllowedDomains(autoId, { QStringLiteral("netflix.com") });
+                    config->flushPendingWrites();
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                    QJsonObject const pubHttps = callDirect(QStringLiteral("open_tab"), QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("space"), QStringLiteral("Automation") },
+                        { QStringLiteral("url"), QStringLiteral("https://research-public.example/article") },
+                    }, 3000);
+                    int const pubHttpsTab = pubHttps.value(QStringLiteral("tab_id")).toInt(-1);
+                    QJsonObject const pubHttp = callDirect(QStringLiteral("open_tab"), QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("space"), QStringLiteral("Automation") },
+                        { QStringLiteral("url"), QStringLiteral("http://research-http.example/article") },
+                    }, 3000);
+                    int const pubHttpTab = pubHttp.value(QStringLiteral("tab_id")).toInt(-1);
+                    QJsonObject const pubNav = callDirect(QStringLiteral("navigate"), QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("navigate") },
+                        { QStringLiteral("tab_id"), pubHttpsTab },
+                        { QStringLiteral("url"), QStringLiteral("https://research-next.example/page2") },
+                    }, 3000);
+                    QJsonObject const pubWait = callDirect(QStringLiteral("wait"), QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("wait") },
+                        { QStringLiteral("tab_id"), pubHttpsTab },
+                        { QStringLiteral("ms"), 40 },
+                    }, 3000);
+                    QJsonObject const pubClick = callDirect(QStringLiteral("click"), QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("click") },
+                        { QStringLiteral("tab_id"), pubHttpsTab },
+                        { QStringLiteral("selector"), QStringLiteral("body") },
+                    }, 3000);
+                    QJsonObject const pubFill = callDirect(QStringLiteral("fill"), QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("fill") },
+                        { QStringLiteral("tab_id"), pubHttpsTab },
+                        { QStringLiteral("selector"), QStringLiteral("input") },
+                        { QStringLiteral("value"), QStringLiteral("x") },
+                    }, 3000);
+                    QJsonObject const pubType = callDirect(QStringLiteral("type"), QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("type") },
+                        { QStringLiteral("tab_id"), pubHttpsTab },
+                        { QStringLiteral("text"), QStringLiteral("x") },
+                    }, 3000);
+                    QJsonObject const pubClose1 = callDirect(QStringLiteral("close_tab"), QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("close_tab") },
+                        { QStringLiteral("tab_id"), pubHttpsTab },
+                    }, 3000);
+                    QJsonObject const pubClose2 = callDirect(QStringLiteral("close_tab"), QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("close_tab") },
+                        { QStringLiteral("tab_id"), pubHttpTab },
+                    }, 3000);
+
+                    bool privateAllDenied = true;
+                    for (QString const& badUrl : {
+                             QStringLiteral("http://localhost:8080/"),
+                             QStringLiteral("http://127.0.0.1:8080/"),
+                             QStringLiteral("http://192.168.1.1/"),
+                             QStringLiteral("https://rebind.example/"),
+                             QStringLiteral("file:///etc/passwd"),
+                             QStringLiteral("ravel://settings"),
+                         }) {
+                        QJsonObject const dr = callDirect(QStringLiteral("open_tab"), QJsonObject {
+                            { QStringLiteral("type"), QStringLiteral("open_tab") },
+                            { QStringLiteral("space"), QStringLiteral("Automation") },
+                            { QStringLiteral("url"), badUrl },
+                        }, 3000);
+                        if (dr.value(QStringLiteral("ok")).toBool(true)
+                            || dr.value(QStringLiteral("reason")).toString() != QStringLiteral("domain_not_allowed")) {
+                            privateAllDenied = false;
+                        }
+                    }
+
+                    // web=allowed-only refuses non-allowlisted public site and names the switch.
+                    config->setSpaceWebMode(autoId, QStringLiteral("allowed-only"));
+                    config->flushPendingWrites();
+                    QJsonObject const webOffOpen = callDirect(QStringLiteral("open_tab"), QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("space"), QStringLiteral("Automation") },
+                        { QStringLiteral("url"), QStringLiteral("https://research-public.example/article") },
+                    }, 3000);
+                    bool const webOffRefused = !webOffOpen.value(QStringLiteral("ok")).toBool(true)
+                        && webOffOpen.value(QStringLiteral("reason")).toString() == QStringLiteral("domain_not_allowed")
+                        && webOffOpen.value(QStringLiteral("message")).toString().contains(QStringLiteral("Let agents browse public websites"));
+
+                    // Share saved logins + web=public still refuses non-allowlisted open_tab and signed-in read.
+                    config->setSpaceWebMode(autoId, QStringLiteral("public"));
+                    config->setSpaceLoginsMode(autoId, QStringLiteral("shared"));
+                    config->setSpaceAutomationAllowAuth(autoId, true);
+                    config->flushPendingWrites();
+                    QJsonObject const sharedPubOpen = callDirect(QStringLiteral("open_tab"), QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("space"), QStringLiteral("Automation") },
+                        { QStringLiteral("url"), QStringLiteral("https://research-public.example/article") },
+                    }, 3000);
+                    QJsonObject const sharedPubRead = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("read") },
+                        { QStringLiteral("auth"), true },
+                        { QStringLiteral("space"), QStringLiteral("Automation") },
+                        { QStringLiteral("url"), QStringLiteral("https://research-public.example/article") },
+                    });
+                    bool const sharedStillGated = sharedPubOpen.value(QStringLiteral("reason")).toString() == QStringLiteral("domain_not_allowed")
+                        && sharedPubRead.value(QStringLiteral("reason")).toString() == QStringLiteral("domain_not_allowed");
+
+                    // Logins=Off + web=public in Automation Space still lets agent open/close signed-out public tabs.
+                    config->setSpaceAutomationAllowAuth(autoId, false);
+                    config->flushPendingWrites();
+                    QJsonObject const offPubOpen = callDirect(QStringLiteral("open_tab"), QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("space"), QStringLiteral("Automation") },
+                        { QStringLiteral("url"), QStringLiteral("https://research-public.example/off") },
+                    }, 3000);
+                    int const offPubTab = offPubOpen.value(QStringLiteral("tab_id")).toInt(-1);
+                    QJsonObject const offPubClose = callDirect(QStringLiteral("close_tab"), QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("close_tab") },
+                        { QStringLiteral("tab_id"), offPubTab },
+                    }, 3000);
+                    bool const offPubOk = offPubOpen.value(QStringLiteral("ok")).toBool(false)
+                        && offPubOpen.value(QStringLiteral("logins")).toString() == QStringLiteral("sandboxed")
+                        && offPubClose.value(QStringLiteral("ok")).toBool(false);
+
+                    // Personal (Access Off) refuses open_tab, read, and open_visible.
+                    QJsonObject const persOpen = callDirect(QStringLiteral("open_tab"), QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("space"), QStringLiteral("default") },
+                        { QStringLiteral("url"), QStringLiteral("https://research-public.example/") },
+                    }, 3000);
+                    QJsonObject const persRead = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("read") },
+                        { QStringLiteral("tab_id"), personalTabId },
+                    });
+                    QJsonObject const persOv = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_visible") },
+                        { QStringLiteral("space"), QStringLiteral("default") },
+                        { QStringLiteral("url"), QStringLiteral("https://store.minisforum.com/") },
+                    });
+                    bool const personalRefused = persOpen.value(QStringLiteral("reason")).toString() == QStringLiteral("space_trust_off")
+                        && persRead.value(QStringLiteral("reason")).toString() == QStringLiteral("space_trust_off")
+                        && persOv.value(QStringLiteral("reason")).toString() == QStringLiteral("auth_not_allowed");
+
+                    // Essential in Automation Space at Read-only + web=public stays hard-denied.
+                    int const essAutoResearch = tabMgr->createTabInWorkspace(autoId, agentAppUrl, false);
+                    tabMgr->setTabEssential(essAutoResearch, true);
+                    QJsonObject const essR = callDirect(QStringLiteral("read"), QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("read") },
+                        { QStringLiteral("tab_id"), essAutoResearch },
+                    }, 3000);
+                    QJsonObject const essN = callDirect(QStringLiteral("navigate"), QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("navigate") },
+                        { QStringLiteral("tab_id"), essAutoResearch },
+                        { QStringLiteral("url"), QStringLiteral("https://research-public.example/") },
+                    }, 3000);
+                    QJsonObject const essC = callDirect(QStringLiteral("close_tab"), QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("close_tab") },
+                        { QStringLiteral("tab_id"), essAutoResearch },
+                    }, 3000);
+                    tabMgr->setTabEssential(essAutoResearch, false);
+                    tabMgr->closeTab(essAutoResearch);
+                    bool const essDenied = essR.value(QStringLiteral("reason")).toString() == QStringLiteral("essential_tab")
+                        && essN.value(QStringLiteral("reason")).toString() == QStringLiteral("essential_tab")
+                        && essC.value(QStringLiteral("reason")).toString() == QStringLiteral("essential_tab");
+
+                    bool const step18bOk = pubHttps.value(QStringLiteral("ok")).toBool(false)
+                        && pubHttp.value(QStringLiteral("ok")).toBool(false)
+                        && pubNav.value(QStringLiteral("ok")).toBool(false)
+                        && pubWait.value(QStringLiteral("ok")).toBool(false)
+                        && isAutoRoMsg(pubClick) && isAutoRoMsg(pubFill) && isAutoRoMsg(pubType)
+                        && pubClose1.value(QStringLiteral("ok")).toBool(false)
+                        && pubClose2.value(QStringLiteral("ok")).toBool(false)
+                        && privateAllDenied && webOffRefused && sharedStillGated
+                        && offPubOk && personalRefused && essDenied;
+
+                    // 18c: open_visible ("Opening a tab for you") works for public https links without allowlist.
+                    tabMgr->switchWorkspace(personalId);
+                    config->setSpaceAutomationTrust(autoId, QStringLiteral("read-only"));
+                    config->setSpaceLoginsMode(autoId, QStringLiteral("sandboxed"));
+                    config->setSpaceWebMode(autoId, QStringLiteral("public"));
+                    config->flushPendingWrites();
+                    QJsonObject const ovAutoSandbox = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_visible") },
+                        { QStringLiteral("space"), QStringLiteral("Automation") },
+                        { QStringLiteral("url"), QStringLiteral("https://store.minisforum.com/products/ms-a2") },
+                    });
+                    int const ovSandboxTab = ovAutoSandbox.value(QStringLiteral("tab_id")).toInt(-1);
+                    auto const* ovSandboxEntry = tabMgr->tabById(ovSandboxTab);
+                    bool const ovSandboxOk = ovAutoSandbox.value(QStringLiteral("ok")).toBool(false)
+                        && ovAutoSandbox.value(QStringLiteral("attention_requested")).toBool(false)
+                        && tabMgr->activeWorkspaceId() == personalId
+                        && ovSandboxEntry && !ovSandboxEntry->agentOpened;
+                    if (ovSandboxTab >= 0)
+                        tabMgr->closeTab(ovSandboxTab);
+
+                    config->setSpaceLoginsMode(autoId, QStringLiteral("shared"));
+                    config->setSpaceAutomationAllowAuth(autoId, false);
+                    config->flushPendingWrites();
+                    QJsonObject const ovAutoOff = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_visible") },
+                        { QStringLiteral("space"), QStringLiteral("Automation") },
+                        { QStringLiteral("url"), QStringLiteral("https://store.minisforum.com/products/ms-a2") },
+                    });
+                    int const ovOffTab = ovAutoOff.value(QStringLiteral("tab_id")).toInt(-1);
+                    auto const* ovOffEntry = tabMgr->tabById(ovOffTab);
+                    QJsonObject const ovOffAgentRead = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("read") },
+                        { QStringLiteral("tab_id"), ovOffTab },
+                    });
+                    bool const ovOffOk = ovAutoOff.value(QStringLiteral("ok")).toBool(false)
+                        && ovOffEntry && !ovOffEntry->agentOpened
+                        && !tabMgr->isTabInSandboxedSpace(ovOffTab)
+                        && ovOffAgentRead.value(QStringLiteral("reason")).toString() == QStringLiteral("auth_not_allowed");
+                    if (ovOffTab >= 0)
+                        tabMgr->closeTab(ovOffTab);
+
+                    config->setSpaceLoginsMode(autoId, QStringLiteral("sandboxed"));
+                    config->flushPendingWrites();
+
+                    // Round-2 Fixes #2 & #1: opening a link in the Space the user is viewing stays
+                    // in the background (#3 in this minute), and #4 in the same minute is rate-limited
+                    // while policy denials below still report their real policy reason.
+                    tabMgr->switchWorkspace(autoId);
+                    int const ovAnchorTab = tabMgr->createTabInWorkspace(autoId, agentAppUrl, true);
+                    int const ovCountBefore3 = tabMgr->workspaceTabCount(autoId);
+                    QJsonObject const ovAutoBg = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_visible") },
+                        { QStringLiteral("space"), QStringLiteral("Automation") },
+                        { QStringLiteral("url"), QStringLiteral("https://store.minisforum.com/stay-background") },
+                    });
+                    int const ovBgTab = ovAutoBg.value(QStringLiteral("tab_id")).toInt(-1);
+                    bool const ovStayedBgOk = ovAutoBg.value(QStringLiteral("ok")).toBool(false)
+                        && ovBgTab >= 0 && ovBgTab != ovAnchorTab
+                        && tabMgr->activeWorkspaceId() == autoId
+                        && tabMgr->activeTabId() == ovAnchorTab;
+                    QJsonObject const ovRateLimited = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_visible") },
+                        { QStringLiteral("space"), QStringLiteral("Automation") },
+                        { QStringLiteral("url"), QStringLiteral("https://store.minisforum.com/rate-limited") },
+                    });
+                    bool const ovRateLimitOk = !ovRateLimited.value(QStringLiteral("ok")).toBool(true)
+                        && ovRateLimited.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                        && ovRateLimited.value(QStringLiteral("reason")).toString() == QStringLiteral("rate_limited")
+                        && ovRateLimited.value(QStringLiteral("message")).toString() == QStringLiteral("I have opened several tabs for you already. Wait a moment before I open more.")
+                        && tabMgr->workspaceTabCount(autoId) == ovCountBefore3 + 1;
+                    if (ovBgTab >= 0)
+                        tabMgr->closeTab(ovBgTab);
+                    if (ovAnchorTab >= 0)
+                        tabMgr->closeTab(ovAnchorTab);
+                    tabMgr->switchWorkspace(personalId);
+
+                    bool ovBadAllDenied = true;
+                    for (QString const& badUrl : {
+                             QStringLiteral("http://localhost:8080/"),
+                             QStringLiteral("http://192.168.1.1/"),
+                             QStringLiteral("https://rebind.example/"),
+                             QStringLiteral("file:///etc/passwd"),
+                             QStringLiteral("ravel://settings"),
+                         }) {
+                        QJsonObject const br = sendAutomationJson(QJsonObject {
+                            { QStringLiteral("type"), QStringLiteral("open_visible") },
+                            { QStringLiteral("space"), QStringLiteral("Automation") },
+                            { QStringLiteral("url"), badUrl },
+                        });
+                        if (br.value(QStringLiteral("ok")).toBool(true)
+                            || br.value(QStringLiteral("reason")).toString() != QStringLiteral("domain_not_allowed")) {
+                            ovBadAllDenied = false;
+                        }
+                    }
+
+                    config->setSpaceWebMode(autoId, QStringLiteral("allowed-only"));
+                    config->flushPendingWrites();
+                    QJsonObject const ovWebOff = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_visible") },
+                        { QStringLiteral("space"), QStringLiteral("Automation") },
+                        { QStringLiteral("url"), QStringLiteral("https://store.minisforum.com/") },
+                    });
+                    bool const ovWebOffOk = !ovWebOff.value(QStringLiteral("ok")).toBool(true)
+                        && ovWebOff.value(QStringLiteral("reason")).toString() == QStringLiteral("domain_not_allowed")
+                        && ovWebOff.value(QStringLiteral("message")).toString().contains(QStringLiteral("Let agents browse public websites"));
+
+                    Ravel::AuthReadPolicy::setHostResolverForTesting({});
+                    config->setSpaceWebMode(autoId, QStringLiteral("allowed-only"));
+                    config->setSpaceAutomationAllowAuth(autoId, true);
+                    config->setSpaceAutomationAllowedDomains(autoId, { QStringLiteral("127.0.0.1") });
+                    config->flushPendingWrites();
+
+                    bool const step18cOk = ovSandboxOk && ovOffOk && ovStayedBgOk && ovRateLimitOk && ovBadAllDenied && ovWebOffOk;
+                    reportStep(
+                        QStringLiteral("18.rav49-automation-research-and-open-visible"),
+                        step18aOk && step18bOk && step18cOk,
+                        QStringLiteral("dom18a=%1 public18b=%2(pub=%3/%4 nav=%5 wait=%6 priv=%7 webOff=%8 shared=%9 off=%10 pers=%11 ess=%12) ov18c=%13(sb=%14 off=%15 bg=%16 rate=%17 bad=%18 webOff=%19)")
+                            .arg(step18aOk ? "true" : "false")
+                            .arg(step18bOk ? "true" : "false")
+                            .arg(pubHttps.value(QStringLiteral("ok")).toBool(false) ? "true" : "false")
+                            .arg(pubHttp.value(QStringLiteral("ok")).toBool(false) ? "true" : "false")
+                            .arg(pubNav.value(QStringLiteral("ok")).toBool(false) ? "true" : "false")
+                            .arg(pubWait.value(QStringLiteral("ok")).toBool(false) ? "true" : "false")
+                            .arg(privateAllDenied ? "true" : "false")
+                            .arg(webOffRefused ? "true" : "false")
+                            .arg(sharedStillGated ? "true" : "false")
+                            .arg(offPubOk ? "true" : "false")
+                            .arg(personalRefused ? "true" : "false")
+                            .arg(essDenied ? "true" : "false")
+                            .arg(step18cOk ? "true" : "false")
+                            .arg(ovSandboxOk ? "true" : "false")
+                            .arg(ovOffOk ? "true" : "false")
+                            .arg(ovStayedBgOk ? "true" : "false")
+                            .arg(ovRateLimitOk ? "true" : "false")
+                            .arg(ovBadAllDenied ? "true" : "false")
+                            .arg(ovWebOffOk ? "true" : "false"));
+                }
+
                 // Check 7: Disable automation -> socket unlinked, 0 QML warnings, 0 pending/busy ops, real XDG/runtime untouched
                 config->setAutomationEnabled(false);
                 config->flushPendingWrites();
@@ -2873,7 +3381,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     std::cerr << "ravel-shell: verify-agent-bridge FAILED (" << abFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-agent-bridge OK (17/17 checks passed, warnings=0)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-agent-bridge OK (18/18 checks passed, warnings=0)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
     });

@@ -2886,8 +2886,17 @@ void testSandboxedSpaceSavesNoResumePoint()
         QStringLiteral("a tab in a sandboxed Space saves no resume point in session.json")
             + (leaks.isEmpty() ? QString() : QStringLiteral(" (found ") + leaks.join(QStringLiteral(", ")) + QLatin1Char(')')));
 
-    // Control: the same tab in a shared Space does save its resume point, and the walk finds it.
+    // Switching across the sandboxed -> shared boundary clears the private snapshot.
     cfg.setSpaceLoginsMode(ws, QStringLiteral("shared"));
+    leaks.clear();
+    walk(QJsonValue(tabs.serializeSessionToJson()), QStringLiteral("session"));
+    expect(!tabs.isWorkspaceSandboxed(ws) && leaks.isEmpty(),
+        QStringLiteral("switching a Space from sandboxed to shared clears the private resume snapshot")
+            + (leaks.isEmpty() ? QString() : QStringLiteral(" (found ") + leaks.join(QStringLiteral(", ")) + QLatin1Char(')')));
+
+    // Control: reloading and re-discarding the same tab in a shared Space does save its resume point, and the walk finds it.
+    tabs.setTabLoaded(tab, true);
+    expect(tabs.discardTabWithSnapshot(tab, snap), QStringLiteral("control: re-discard in shared Space saves snapshot"));
     leaks.clear();
     walk(QJsonValue(tabs.serializeSessionToJson()), QStringLiteral("session"));
     bool const foundResume = std::any_of(leaks.cbegin(), leaks.cend(), [](QString const& l) { return l.endsWith(QStringLiteral(".resume")); });

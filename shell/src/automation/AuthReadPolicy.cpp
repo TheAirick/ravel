@@ -463,21 +463,49 @@ PublicWebCheck AuthReadPolicy::checkResolvedAnswers(QString const& host, std::op
 }
 
 namespace {
+bool is_logged_out_agent_session(RavelConfig const* config, QString const& spaceId, QString const& spaceName)
+{
+    if (!config)
+        return false;
+    return config->spaceLoginsMode(spaceId, spaceName) == QStringLiteral("sandboxed")
+        || (AuthReadPolicy::isAutomationSpaceIdentifier(spaceId, spaceName)
+            && !config->spaceAutomationAllowAuth(spaceId, spaceName));
+}
+
 bool public_live_host(RavelConfig const* config, QString const& spaceId, QString const& spaceName, QString const& host, QString& outCleanHost)
 {
     if (!config->spacePublicWebEffective(spaceId, spaceName))
         return false;
     // RAV-49 S2: Live agent tabs in the Automation Space run in a logged-out, sandboxed
     // session whenever signed-in reads are off, even if logins = "shared".
-    bool const loggedOutAgentSession = config->spaceLoginsMode(spaceId, spaceName) == QStringLiteral("sandboxed")
-        || (AuthReadPolicy::isAutomationSpaceIdentifier(spaceId, spaceName)
-            && !config->spaceAutomationAllowAuth(spaceId, spaceName));
-    if (!loggedOutAgentSession)
+    if (!is_logged_out_agent_session(config, spaceId, spaceName))
         return false;
     QString norm;
     QString msg;
     return AuthReadPolicy::checkPublicWebUrl(QStringLiteral("https://") + host + QLatin1Char('/'), norm, outCleanHost, msg) == PublicWebCheck::Ok;
 }
+
+QString plain_space_label(QString const& spaceId, QString const& spaceName)
+{
+    QString const trimmed = spaceName.trimmed();
+    if (!trimmed.isEmpty())
+        return trimmed;
+    if (AuthReadPolicy::isAutomationSpaceIdentifier(spaceId, spaceName))
+        return QStringLiteral("Automation");
+    return spaceId.trimmed().isEmpty() ? QStringLiteral("this Space") : spaceId.trimmed();
+}
+}
+
+bool AuthReadPolicy::validateLiveTabUrl(RavelConfig const* config, QString const& spaceId, QString const& spaceName, QString const& rawUrl, QString& outNormalizedUrl, QString& outHost)
+{
+    if (validateAuthHttpUrl(rawUrl, outNormalizedUrl, outHost))
+        return true;
+    if (config && config->spacePublicWebEffective(spaceId, spaceName)
+        && is_logged_out_agent_session(config, spaceId, spaceName)) {
+        QString msg;
+        return checkPublicWebUrl(rawUrl, outNormalizedUrl, outHost, msg) == PublicWebCheck::Ok;
+    }
+    return false;
 }
 
 bool AuthReadPolicy::liveHostNeedsLookup(RavelConfig const* config, QString const& spaceId, QString const& spaceName, QString const& host)
@@ -700,17 +728,21 @@ PolicyDecision AuthReadPolicy::evaluateLiveTabPolicy(
     }
 
     dec.trust = config->spaceAutomationTrust(spaceId, spaceName);
+    QString const displaySpace = plain_space_label(spaceId, spaceName);
+    bool const isAutoSpace = isAutomationSpaceIdentifier(spaceId, spaceName);
     if (dec.trust == QStringLiteral("off")) {
         dec.status = QStringLiteral("denied");
         dec.reason = QStringLiteral("space_trust_off");
-        dec.message = QStringLiteral("Automation access is turned off for this Space.");
+        dec.message = QStringLiteral("Access is turned off for %1. To let agents use it, change %1 > Access from Off to Read-only or Full in Settings > Automation.").arg(displaySpace);
         return dec;
     }
 
     if (requireFullControl && dec.trust != QStringLiteral("full-control")) {
         dec.status = QStringLiteral("denied");
         dec.reason = QStringLiteral("read_only_violation");
-        dec.message = QStringLiteral("Interactive commands require Full Control trust on this Space.");
+        dec.message = isAutoSpace
+            ? QStringLiteral("The Automation Space is set to Read-only, so I can open and read pages there but not click, type, or fill forms. To let me click or type, set Automation > Access to Full in Settings > Automation.")
+            : QStringLiteral("%1 is set to Read-only, so I can read pages there but not click, type, or change tabs. To let me interact there, set %1 > Access to Full in Settings > Automation.").arg(displaySpace);
         return dec;
     }
 
@@ -722,10 +754,19 @@ PolicyDecision AuthReadPolicy::evaluateLiveTabPolicy(
     }
 
     if (!currentTabUrl.isEmpty()) {
-        if (!validateAuthHttpUrl(currentTabUrl, dec.normalizedUrl, dec.host)) {
+        QString const effectiveLogins = config->spaceEffectiveLoginsMode(spaceId, spaceName);
+        if (!validateLiveTabUrl(config, spaceId, spaceName, currentTabUrl, dec.normalizedUrl, dec.host)) {
             dec.status = QStringLiteral("denied");
             dec.reason = QStringLiteral("domain_not_allowed");
-            dec.message = QStringLiteral("Live tab automation requires a valid https:// URL (or http:// for localhost/127.0.0.1) without userinfo.");
+            if (config->spacePublicWebEffective(spaceId, spaceName) && is_logged_out_agent_session(config, spaceId, spaceName)) {
+                dec.message = QStringLiteral("Public websites are allowed in %1, but local, private, and internal addresses (such as localhost, LAN IPs, file:, and ravel:) are always blocked.").arg(displaySpace);
+            } else if (effectiveLogins == QStringLiteral("off") && !isAutoSpace) {
+                dec.message = QStringLiteral("Logins is set to Off for %1, so live tab automation requires a valid https:// URL (or http:// for localhost/127.0.0.1) without userinfo. To browse public websites signed out there, turn on Settings > Automation > %1 > \"Let agents browse public websites\" and set %1 > Logins to Sandboxed (no logins) (or use the Automation Space).").arg(displaySpace);
+            } else if (!isAutoSpace) {
+                dec.message = QStringLiteral("Live tab automation requires a valid https:// URL (or http:// for localhost/127.0.0.1) without userinfo. To browse public websites signed out, turn on Settings > Automation > %1 > \"Let agents browse public websites\" and set %1 > Logins to Sandboxed (no logins).").arg(displaySpace);
+            } else {
+                dec.message = QStringLiteral("Live tab automation requires a valid https:// URL (or http:// for localhost/127.0.0.1) without userinfo. To browse public websites signed out, turn on Settings > Automation > Automation > \"Let agents browse public websites\" and set Automation > Logins to Sandboxed or Off.");
+            }
             return dec;
         }
         dec.allowedDomains = config->spaceAutomationAllowedDomains(spaceId, spaceName);
@@ -737,17 +778,154 @@ PolicyDecision AuthReadPolicy::evaluateLiveTabPolicy(
                 dec.status = QStringLiteral("error");
                 dec.reason = QStringLiteral("address_check_pending");
                 dec.message = QStringLiteral("Ravel is still checking where this website's address points. Try again in a moment.");
-            } else if (config->spacePublicWebEffective(spaceId, spaceName)
-                && config->spaceLoginsMode(spaceId, spaceName) != QStringLiteral("sandboxed")
-                && !(isAutomationSpaceIdentifier(spaceId, spaceName) && !config->spaceAutomationAllowAuth(spaceId, spaceName))) {
-                dec.message = QStringLiteral("This Space shares your saved logins, so live tabs only open its allowed websites. Public sites can still be read with ravel_read (fresh, signed-out session), or set this Space's logins to Sandboxed.");
-            } else if (config->spacePublicWebEffective(spaceId, spaceName)) {
-                dec.message = QStringLiteral("Public sites are allowed in this Space, but local, private and internal addresses are always blocked.");
+                return dec;
+            }
+            bool const publicWeb = config->spacePublicWebEffective(spaceId, spaceName);
+            QString tmpNorm;
+            QString tmpHost;
+            QString tmpMsg;
+            bool const publicLooking = checkPublicWebUrl(QStringLiteral("https://") + dec.host + QLatin1Char('/'), tmpNorm, tmpHost, tmpMsg) == PublicWebCheck::Ok;
+            if (effectiveLogins == QStringLiteral("shared")) {
+                if (publicWeb) {
+                    dec.message = isAutoSpace
+                        ? QStringLiteral("Automation is set to Share saved logins, so live tabs only open websites in Allowed websites. To read any public website signed out, use ravel_read, or set Automation > Logins to Sandboxed or Off in Settings > Automation.")
+                        : QStringLiteral("%1 is set to Share saved logins, so live tabs only open websites in Allowed websites. To read any public website signed out, use ravel_read, or set %1 > Logins to Sandboxed (no logins) in Settings > Automation.").arg(displaySpace);
+                } else if (publicLooking) {
+                    dec.message = isAutoSpace
+                        ? QStringLiteral("That website is not in Automation's Allowed websites. Add it to Allowed websites in Settings > Automation for signed-in access, or turn on \"Let agents browse public websites\" and set Automation > Logins to Sandboxed or Off to browse public websites signed out.")
+                        : QStringLiteral("That website is not in %1's Allowed websites. Add it to Allowed websites in Settings > Automation for signed-in access, or turn on \"Let agents browse public websites\" and set %1 > Logins to Sandboxed (no logins) to browse public websites signed out.").arg(displaySpace);
+                } else {
+                    dec.message = QStringLiteral("Local, private, and internal addresses are blocked unless explicitly added to Allowed websites in Settings > Automation.");
+                }
+            } else if (effectiveLogins == QStringLiteral("off") && !isAutoSpace) {
+                if (publicWeb) {
+                    dec.message = QStringLiteral("Logins is set to Off for %1, so agents cannot browse live tabs in your signed-in session there. To read any public website signed out, use ravel_read, or set %1 > Logins to Sandboxed (no logins) in Settings > Automation (or use the Automation Space).").arg(displaySpace);
+                } else if (publicLooking) {
+                    dec.message = QStringLiteral("Logins is set to Off and public web browsing is turned off for %1. To let agents browse public websites signed out there, turn on Settings > Automation > %1 > \"Let agents browse public websites\" and set %1 > Logins to Sandboxed (no logins) (or use the Automation Space).").arg(displaySpace);
+                } else {
+                    dec.message = QStringLiteral("Logins is set to Off for %1, and local, private, and internal addresses are blocked unless explicitly added to Allowed websites in Settings > Automation.").arg(displaySpace);
+                }
+            } else if (publicWeb) {
+                dec.message = QStringLiteral("Public websites are allowed in %1, but local, private, and internal addresses (such as localhost, LAN IPs, file:, and ravel:) are always blocked.").arg(displaySpace);
+            } else if (publicLooking) {
+                dec.message = QStringLiteral("Public web browsing is turned off for %1. Turn on Settings > Automation > %1 > \"Let agents browse public websites\" to open public websites signed out without listing each one.").arg(displaySpace);
             } else {
-                dec.message = QStringLiteral("The target website is not in this Space's allowed websites list.");
+                dec.message = QStringLiteral("Local, private, and internal addresses are blocked unless explicitly added to Allowed websites in Settings > Automation.");
             }
             return dec;
         }
+    }
+
+    dec.allowed = true;
+    dec.status = QStringLiteral("ok");
+    return dec;
+}
+
+PolicyDecision AuthReadPolicy::evaluateOpenVisiblePolicy(
+    RavelConfig const* config,
+    bool spaceFound,
+    QString const& spaceId,
+    QString const& spaceName,
+    QString const& rawUrl,
+    LiveHostCheck hostCheck)
+{
+    PolicyDecision dec;
+    if (!config || !config->automationEnabled()) {
+        dec.status = QStringLiteral("denied");
+        dec.reason = QStringLiteral("automation_disabled");
+        dec.message = QStringLiteral("Local automation is disabled. Turn on \"Allow local scripts & assistants\" in Settings > Automation.");
+        return dec;
+    }
+
+    if (!config->automationSpaceEnabled() && isAutomationSpaceIdentifier(spaceId, spaceName)) {
+        dec.status = QStringLiteral("denied");
+        dec.reason = QStringLiteral("automation_space_disabled");
+        dec.message = QStringLiteral("The dedicated Automation Space is turned off. Turn it on in Settings > Automation.");
+        return dec;
+    }
+
+    if (!spaceFound) {
+        dec.status = QStringLiteral("error");
+        dec.reason = QStringLiteral("space_not_found");
+        dec.message = QStringLiteral("The requested Space was not found.");
+        return dec;
+    }
+
+    QString const displaySpace = plain_space_label(spaceId, spaceName);
+    dec.trust = config->spaceAutomationTrust(spaceId, spaceName);
+    if (dec.trust == QStringLiteral("off")) {
+        dec.status = QStringLiteral("denied");
+        dec.reason = QStringLiteral("auth_not_allowed");
+        dec.message = QStringLiteral("Access is turned off for %1. To let me open tabs there, change %1 > Access from Off to Read-only or Full in Settings > Automation.").arg(displaySpace);
+        return dec;
+    }
+
+    if (!validateAuthHttpUrl(rawUrl, dec.normalizedUrl, dec.host)) {
+        dec.status = QStringLiteral("denied");
+        dec.reason = QStringLiteral("domain_not_allowed");
+        dec.message = QStringLiteral("Opening a tab for you requires a valid https:// URL (or http:// for localhost/127.0.0.1 when allowed) without userinfo.");
+        return dec;
+    }
+
+    dec.allowedDomains = config->spaceAutomationAllowedDomains(spaceId, spaceName);
+    bool const allowlisted = hostMatchesAllowlist(dec.host, dec.allowedDomains);
+    QString tmpNorm;
+    QString cleanHost;
+    QString tmpMsg;
+    bool const isPublicHttps = dec.normalizedUrl.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive)
+        && checkPublicWebUrl(dec.normalizedUrl, tmpNorm, cleanHost, tmpMsg) == PublicWebCheck::Ok;
+
+    if (config->spacePublicWebEffective(spaceId, spaceName) && isPublicHttps) {
+        if (allowlisted || hostCheck == LiveHostCheck::Syntactic) {
+            dec.allowed = true;
+            dec.status = QStringLiteral("ok");
+            return dec;
+        }
+        QString msg;
+        if (on_application_thread()) {
+            std::optional<PublicWebCheck> const cached = cachedPublicWebHost(cleanHost, msg);
+            if (!cached.has_value()) {
+                record_host_awaiting_lookup(cleanHost);
+                start_host_lookup(cleanHost, {});
+                dec.status = QStringLiteral("error");
+                dec.reason = QStringLiteral("address_check_pending");
+                dec.message = QStringLiteral("Ravel is still checking where this website's address points. Try again in a moment.");
+                return dec;
+            }
+            if (*cached == PublicWebCheck::Ok) {
+                dec.allowed = true;
+                dec.status = QStringLiteral("ok");
+                return dec;
+            }
+        } else if (resolvePublicWebHost(cleanHost, msg) == PublicWebCheck::Ok) {
+            dec.allowed = true;
+            dec.status = QStringLiteral("ok");
+            return dec;
+        }
+        dec.status = QStringLiteral("denied");
+        dec.reason = QStringLiteral("domain_not_allowed");
+        dec.message = QStringLiteral("Public websites are allowed in %1, but local, private, and internal addresses (such as localhost, LAN IPs, file:, and ravel:) are always blocked unless explicitly added to Allowed websites.").arg(displaySpace);
+        return dec;
+    }
+
+    bool const sandboxed = config->spaceLoginsMode(spaceId, spaceName) == QStringLiteral("sandboxed");
+    bool const allowAuth = sandboxed || config->spaceAutomationAllowAuth(spaceId, spaceName);
+    if (!allowAuth) {
+        dec.status = QStringLiteral("denied");
+        dec.reason = QStringLiteral("auth_not_allowed");
+        dec.message = isPublicHttps
+            ? QStringLiteral("To let me open public links for you in %1 without adding each site, turn on Settings > Automation > %1 > \"Let agents browse public websites\".").arg(displaySpace)
+            : QStringLiteral("Opening this link in %1 is not allowed while Logins is Off. To allow it, set %1 > Logins to Share saved logins in Settings > Automation and add the site to Allowed websites.").arg(displaySpace);
+        return dec;
+    }
+
+    if (!allowlisted) {
+        dec.status = QStringLiteral("denied");
+        dec.reason = QStringLiteral("domain_not_allowed");
+        dec.message = isPublicHttps
+            ? QStringLiteral("That public website is not in %1's Allowed websites. Turn on Settings > Automation > %1 > \"Let agents browse public websites\" to let me open public links for you without listing each one.").arg(displaySpace)
+            : QStringLiteral("Local, private, and internal addresses are blocked unless explicitly added to Allowed websites in Settings > Automation.");
+        return dec;
     }
 
     dec.allowed = true;
@@ -826,12 +1004,19 @@ PolicyDecision AuthReadPolicy::evaluateSpaceReadPolicy(
     }
 
     dec.trust = config->spaceAutomationTrust(spaceId, spaceName);
+    QString const displaySpace = plain_space_label(spaceId, spaceName);
     bool const sandboxed = config->spaceLoginsMode(spaceId, spaceName) == QStringLiteral("sandboxed");
     bool const allowAuth = sandboxed || config->spaceAutomationAllowAuth(spaceId, spaceName);
-    if (dec.trust == QStringLiteral("off") || !allowAuth) {
+    if (dec.trust == QStringLiteral("off")) {
         dec.status = QStringLiteral("denied");
         dec.reason = QStringLiteral("auth_not_allowed");
-        dec.message = QStringLiteral("Signed-in reads are not allowed for this Space.");
+        dec.message = QStringLiteral("Access is turned off for %1. To let agents use it, change %1 > Access from Off to Read-only or Full in Settings > Automation.").arg(displaySpace);
+        return dec;
+    }
+    if (!allowAuth) {
+        dec.status = QStringLiteral("denied");
+        dec.reason = QStringLiteral("auth_not_allowed");
+        dec.message = QStringLiteral("Signed-in reads are off for %1. To allow them, set %1 > Logins to Share saved logins in Settings > Automation (or turn on \"Let agents browse public websites\" to read public sites signed-out).").arg(displaySpace);
         return dec;
     }
 
@@ -846,7 +1031,11 @@ PolicyDecision AuthReadPolicy::evaluateSpaceReadPolicy(
     if (dec.allowedDomains.isEmpty() || !hostMatchesAllowlist(dec.host, dec.allowedDomains)) {
         dec.status = QStringLiteral("denied");
         dec.reason = QStringLiteral("domain_not_allowed");
-        dec.message = QStringLiteral("Host '%1' is not in this Space's allowed_domains list.").arg(dec.host);
+        if (config->spacePublicWebEffective(spaceId, spaceName)) {
+            dec.message = QStringLiteral("Host '%1' is not in %2's allowed_domains list. Signed-in reads only work on Allowed websites in Settings > Automation; omit auth (or pass auth=false) to read public sites signed-out.").arg(dec.host, displaySpace);
+        } else {
+            dec.message = QStringLiteral("Host '%1' is not in %2's allowed_domains list. Add it to Allowed websites in Settings > Automation for signed-in reads, or turn on \"Let agents browse public websites\" to read public sites signed-out.").arg(dec.host, displaySpace);
+        }
         return dec;
     }
 
@@ -885,17 +1074,20 @@ PolicyDecision AuthReadPolicy::evaluateSpaceMutationPolicy(
     }
 
     dec.trust = config->spaceAutomationTrust(spaceId, spaceName);
+    QString const displaySpace = plain_space_label(spaceId, spaceName);
     if (dec.trust == QStringLiteral("off")) {
         dec.status = QStringLiteral("denied");
         dec.reason = QStringLiteral("auth_not_allowed");
-        dec.message = QStringLiteral("Automation access is turned off for this Space.");
+        dec.message = QStringLiteral("Access is turned off for %1. To let agents use it, change %1 > Access from Off to Read-only or Full in Settings > Automation.").arg(displaySpace);
         return dec;
     }
 
     if (dec.trust == QStringLiteral("read-only") && isMutatingCommand(commandType)) {
         dec.status = QStringLiteral("denied");
         dec.reason = QStringLiteral("read_only_violation");
-        dec.message = QStringLiteral("Command '%1' is blocked because this Space is set to read-only.").arg(commandType);
+        dec.message = isAutomationSpaceIdentifier(spaceId, spaceName)
+            ? QStringLiteral("The Automation Space is set to Read-only, so I can open and read pages there but not run '%1'. To let me interact there, set Automation > Access to Full in Settings > Automation.").arg(commandType)
+            : QStringLiteral("%1 is set to Read-only, so command '%2' is blocked. To let me interact there, set %1 > Access to Full in Settings > Automation.").arg(displaySpace, commandType);
         return dec;
     }
 

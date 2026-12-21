@@ -235,14 +235,21 @@ void TabManager::clearSandbox()
         RavelWebApplication::the().reset_private_browsing_session();
     // RAV-54: let PrivateSessionKeeper drop the wiped jar before the views below are recreated.
     emit privateSessionReset();
+    QList<int> unloadedBoundaryIds;
     for (auto const& tab : m_tabs) {
         if (tab.isEssential || !tab.internalPage.isEmpty())
             continue;
         if (!isTabSandboxedSession(tab))
             continue;
+        if (!tab.isLoaded && tab.discardSnapshot.has_value()) {
+            unloadedBoundaryIds.append(tab.id);
+            continue;
+        }
         if (tab.webView && tab.webView->hasLivePageView())
             tab.webView->recreatePageView();
     }
+    for (int tid : unloadedBoundaryIds)
+        unloadForSessionBoundary(tid);
 }
 
 QString TabManager::sessionJarForWorkspace(QString const& workspaceId) const

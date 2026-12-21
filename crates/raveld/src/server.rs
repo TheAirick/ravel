@@ -1,15 +1,15 @@
 use crate::engine::{EngineBridge, EngineError, VisibleProcess};
 use ravel_ipc::{
-    discover_launchers, ensure_socket_dir, host_matches_automation_allowlist,
-    is_allowed_automation_key, is_mutating_automation_action, read_bounded_line,
-    resolve_automation_socket_path, resolve_effective_palette_provider,
-    resolve_palette_socket_path, validate_auth_http_url, validate_url, verify_socket_file,
-    write_ndjson_frame, AgentResponse, AuthReadResponse, AutomationLogins, AutomationTrust,
-    Command, ErrorCode, OpenRequest, OpenVisibleRequest, OpenVisibleResponse, PaletteExecRequest,
-    PaletteItem, PaletteItemKind, PaletteListRequest, PathError, RavelConfig, ReadFormat,
-    ReadRequest, RequestEnvelope, ResponseEnvelope, ResponsePayload, ResponseResult,
-    SnapshotRequest, SpaceActionRequest, TabInfo, TabMode, MAX_FRAME_BYTES, PROTOCOL_VERSION,
-    SOCKET_FILE_MODE,
+    check_public_web_url, discover_launchers, ensure_socket_dir, host_matches_automation_allowlist,
+    is_allowed_automation_key, is_mutating_automation_action, normalize_space_automation_key,
+    read_bounded_line, resolve_automation_socket_path, resolve_effective_palette_provider,
+    resolve_palette_socket_path, slugify_space_name, validate_auth_http_url, validate_url,
+    verify_socket_file, write_ndjson_frame, AgentResponse, AuthReadResponse, AutomationLogins,
+    AutomationTrust, Command, EffectiveSpaceAutomation, ErrorCode, OpenRequest, OpenVisibleRequest,
+    OpenVisibleResponse, PaletteExecRequest, PaletteItem, PaletteItemKind, PaletteListRequest,
+    PathError, RavelConfig, ReadFormat, ReadRequest, RequestEnvelope, ResponseEnvelope,
+    ResponsePayload, ResponseResult, SnapshotRequest, SpaceActionRequest, TabInfo, TabMode,
+    MAX_FRAME_BYTES, PROTOCOL_VERSION, SOCKET_FILE_MODE,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -646,12 +646,15 @@ impl DaemonState {
                     );
                 }
                 let space = wait_req.space.clone();
+                let require_full = space
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty() && !is_automation_space_key(s));
                 self.handle_live_agent_command(
                     req.id,
                     Command::Wait(wait_req),
                     space.as_deref(),
                     None,
-                    true,
+                    require_full,
                     &cfg,
                 )
             }
@@ -711,11 +714,13 @@ impl DaemonState {
                     None
                 };
                 let space = split_req.space.clone();
+                let url_norm = split_req.url.clone();
+                let url_pair = url_norm.as_deref().zip(url_host.as_deref());
                 self.handle_live_agent_command(
                     req.id,
                     Command::Split(split_req),
                     space.as_deref(),
-                    url_host.as_deref(),
+                    url_pair,
                     true,
                     &cfg,
                 )
@@ -776,7 +781,7 @@ impl DaemonState {
                         ))),
                     );
                 }
-                let (norm, host) = match validate_auth_http_url(&open_req.url) {
+                let (norm, host) = match validate_live_tab_url(&open_req.url) {
                     Ok(pair) => pair,
                     Err(msg) => {
                         return ResponseEnvelope::ok(
@@ -790,7 +795,7 @@ impl DaemonState {
                         );
                     }
                 };
-                open_req.url = norm;
+                open_req.url = norm.clone();
                 let space = open_req
                     .space
                     .as_deref()
@@ -798,12 +803,13 @@ impl DaemonState {
                     .filter(|s| !s.is_empty())
                     .unwrap_or("automation")
                     .to_owned();
+                let require_full = !is_automation_space_key(&space);
                 self.handle_live_agent_command(
                     req.id,
                     Command::OpenTab(open_req),
                     Some(&space),
-                    Some(&host),
-                    true,
+                    Some((&norm, &host)),
+                    require_full,
                     &cfg,
                 )
             }
@@ -819,7 +825,7 @@ impl DaemonState {
                         ))),
                     );
                 }
-                let (norm, host) = match validate_auth_http_url(&nav_req.url) {
+                let (norm, host) = match validate_live_tab_url(&nav_req.url) {
                     Ok(pair) => pair,
                     Err(msg) => {
                         return ResponseEnvelope::ok(
@@ -833,14 +839,17 @@ impl DaemonState {
                         );
                     }
                 };
-                nav_req.url = norm;
+                nav_req.url = norm.clone();
                 let space = nav_req.space.clone();
+                let require_full = space
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty() && !is_automation_space_key(s));
                 self.handle_live_agent_command(
                     req.id,
                     Command::Navigate(nav_req),
                     space.as_deref(),
-                    Some(&host),
-                    true,
+                    Some((&norm, &host)),
+                    require_full,
                     &cfg,
                 )
             }
@@ -877,12 +886,15 @@ impl DaemonState {
                 }
                 if is_live_tab_id {
                     let space = close.space.clone();
+                    let require_full = space
+                        .as_deref()
+                        .is_some_and(|s| !s.trim().is_empty() && !is_automation_space_key(s));
                     return self.handle_live_agent_command(
                         req.id,
                         Command::CloseTab(close),
                         space.as_deref(),
                         None,
-                        true,
+                        require_full,
                         &cfg,
                     );
                 }
@@ -1297,12 +1309,25 @@ impl DaemonState {
         if eff.has_explicit_policy {
             let allow_auth =
                 eff.logins == AutomationLogins::Sandboxed || eff.configured_allow_agent_auth;
-            if eff.trust == AutomationTrust::Off || !allow_auth {
+            if eff.trust == AutomationTrust::Off {
                 return ResponseEnvelope::ok(
                     id,
                     ResponsePayload::AuthRead(Box::new(AuthReadResponse::denied(
                         "auth_not_allowed",
-                        format!("signed-in reads are not allowed for Space '{space_name}'"),
+                        plain_space_off_msg(&space_name),
+                        Some(space_name),
+                        Some(normalized_url),
+                    ))),
+                );
+            }
+            if !allow_auth {
+                return ResponseEnvelope::ok(
+                    id,
+                    ResponsePayload::AuthRead(Box::new(AuthReadResponse::denied(
+                        "auth_not_allowed",
+                        format!(
+                            "Signed-in reads are off for {space_name}. Set {space_name} > Logins to Share saved logins in Settings > Automation, or turn on \"Let agents browse public websites\" to read public sites signed-out."
+                        ),
                         Some(space_name),
                         Some(normalized_url),
                     ))),
@@ -1311,11 +1336,20 @@ impl DaemonState {
             if eff.allowed_domains.is_empty()
                 || !host_matches_automation_allowlist(&host, &eff.allowed_domains)
             {
+                let msg = if eff.public_web {
+                    format!(
+                        "host '{host}' is not in Space '{space_name}' allowed_domains; signed-in reads only work on Allowed websites in Settings > Automation — omit auth (or pass auth=false) to read public sites signed-out"
+                    )
+                } else {
+                    format!(
+                        "host '{host}' is not in Space '{space_name}' allowed_domains; add it to Allowed websites in Settings > Automation for signed-in reads, or turn on \"Let agents browse public websites\" to read public sites signed-out"
+                    )
+                };
                 return ResponseEnvelope::ok(
                     id,
                     ResponsePayload::AuthRead(Box::new(AuthReadResponse::denied(
                         "domain_not_allowed",
-                        format!("host '{host}' is not in Space '{space_name}' allowed_domains"),
+                        msg,
                         Some(space_name),
                         Some(normalized_url),
                     ))),
@@ -1399,35 +1433,70 @@ impl DaemonState {
             }
         };
 
-        // Enforce Space trust, allow_agent_auth, and allowed_domains fail-closed (M4).
+        // RAV-49: Allow public https:// links when "Let agents browse public websites" is on
+        // (opened as a normal user tab, never granting the agent access to it). Local/private
+        // addresses and allowed-only Spaces still require allowlisting.
         let eff = cfg.effective_space_automation(&space_name);
         let must_enforce_locally = eff.has_explicit_policy
             || cfg.automation.spaces.is_empty()
             || space_name.eq_ignore_ascii_case("default");
         if must_enforce_locally {
-            if eff.trust == AutomationTrust::Off || !eff.configured_allow_agent_auth {
+            if eff.trust == AutomationTrust::Off {
                 return ResponseEnvelope::ok(
                     id,
                     ResponsePayload::OpenedVisible(OpenVisibleResponse::denied(
                         "auth_not_allowed",
-                        format!("visible automation tabs are not allowed for Space '{space_name}'"),
+                        plain_space_off_msg(&space_name),
                         Some(space_name),
                         Some(normalized_url),
                     )),
                 );
             }
-            if eff.allowed_domains.is_empty()
-                || !host_matches_automation_allowlist(&host, &eff.allowed_domains)
-            {
-                return ResponseEnvelope::ok(
-                    id,
-                    ResponsePayload::OpenedVisible(OpenVisibleResponse::denied(
-                        "domain_not_allowed",
-                        format!("host '{host}' is not in Space '{space_name}' allowed_domains"),
-                        Some(space_name),
-                        Some(normalized_url),
-                    )),
-                );
+            let is_public_https = normalized_url.to_ascii_lowercase().starts_with("https://")
+                && check_public_web_url(&normalized_url).is_ok();
+            if !(eff.public_web && is_public_https) {
+                let allow_auth =
+                    eff.logins == AutomationLogins::Sandboxed || eff.configured_allow_agent_auth;
+                if !allow_auth {
+                    let msg = if is_public_https {
+                        format!(
+                            "To let me open public links for you in {space_name} without adding each site, turn on Settings > Automation > {space_name} > \"Let agents browse public websites\"."
+                        )
+                    } else {
+                        format!(
+                            "Opening this link in {space_name} is not allowed while Logins is Off. To allow it, set {space_name} > Logins to Share saved logins in Settings > Automation and add the site to Allowed websites."
+                        )
+                    };
+                    return ResponseEnvelope::ok(
+                        id,
+                        ResponsePayload::OpenedVisible(OpenVisibleResponse::denied(
+                            "auth_not_allowed",
+                            msg,
+                            Some(space_name),
+                            Some(normalized_url),
+                        )),
+                    );
+                }
+                if eff.allowed_domains.is_empty()
+                    || !host_matches_automation_allowlist(&host, &eff.allowed_domains)
+                {
+                    let msg = if is_public_https {
+                        format!(
+                            "That public website is not in {space_name}'s Allowed websites. Turn on Settings > Automation > {space_name} > \"Let agents browse public websites\" to let me open public links for you without listing each one."
+                        )
+                    } else {
+                        "Local, private, and internal addresses are blocked unless explicitly added to Allowed websites in Settings > Automation.".to_owned()
+                    };
+                    return ResponseEnvelope::ok(
+                        id,
+                        ResponsePayload::OpenedVisible(OpenVisibleResponse::denied(
+                            "domain_not_allowed",
+                            msg,
+                            Some(space_name),
+                            Some(normalized_url),
+                        )),
+                    );
+                }
             }
         }
 
@@ -1464,7 +1533,7 @@ impl DaemonState {
                 id,
                 ResponsePayload::AuthRead(Box::new(AuthReadResponse::denied(
                     "auth_not_allowed",
-                    format!("automation is turned off for Space '{}'", req.space),
+                    plain_space_off_msg(&req.space),
                     Some(req.space),
                     None,
                 ))),
@@ -1475,10 +1544,7 @@ impl DaemonState {
                 id,
                 ResponsePayload::AuthRead(Box::new(AuthReadResponse::denied(
                     "read_only_violation",
-                    format!(
-                        "action '{}' is blocked because Space '{}' is read-only",
-                        req.action, req.space
-                    ),
+                    plain_read_only_msg(&req.space),
                     Some(req.space),
                     None,
                 ))),
@@ -1505,7 +1571,7 @@ impl DaemonState {
         id: u64,
         command: Command,
         space: Option<&str>,
-        url_host: Option<&str>,
+        url_info: Option<(&str, &str)>,
         require_full_control: bool,
         cfg: &RavelConfig,
     ) -> ResponseEnvelope {
@@ -1520,7 +1586,7 @@ impl DaemonState {
                         id,
                         ResponsePayload::Agent(Box::new(AgentResponse::denied(
                             "space_trust_off",
-                            format!("automation is turned off for Space '{space_name}'"),
+                            plain_space_off_msg(space_name),
                             Some(space_name.to_owned()),
                             None,
                         ))),
@@ -1531,25 +1597,23 @@ impl DaemonState {
                         id,
                         ResponsePayload::Agent(Box::new(AgentResponse::denied(
                             "read_only_violation",
-                            format!(
-                                "interactive automation is blocked because Space '{space_name}' is read-only"
-                            ),
+                            plain_read_only_msg(space_name),
                             Some(space_name.to_owned()),
                             None,
                         ))),
                     );
                 }
-                if let Some(host) = url_host {
-                    if eff.allowed_domains.is_empty()
-                        || !host_matches_automation_allowlist(host, &eff.allowed_domains)
-                    {
+                if let Some((norm_url, host)) = url_info {
+                    let allowlisted = validate_auth_http_url(norm_url).is_ok()
+                        && !eff.allowed_domains.is_empty()
+                        && host_matches_automation_allowlist(host, &eff.allowed_domains);
+                    let public_allowed = space_allows_public_live_url(&eff, space_name, norm_url);
+                    if !allowlisted && !public_allowed {
                         return ResponseEnvelope::ok(
                             id,
                             ResponsePayload::Agent(Box::new(AgentResponse::denied(
                                 "domain_not_allowed",
-                                format!(
-                                    "host '{host}' is not in Space '{space_name}' allowed_domains"
-                                ),
+                                plain_live_domain_denied_msg(&eff, space_name, host),
                                 Some(space_name.to_owned()),
                                 None,
                             ))),
@@ -1858,6 +1922,105 @@ impl DaemonState {
 
 /// Agent-facing rule for anonymous (no Space) reads.
 const ANONYMOUS_READ_RULE: &str = "reads without a Space only reach public websites, signed-out; localhost, private/internal network addresses, redirects or page requests to them, and file:, data: and ravel: URLs are always blocked";
+
+fn is_automation_space_key(space: &str) -> bool {
+    normalize_space_automation_key(space).is_ok_and(|k| k == "automation")
+        || slugify_space_name(space) == "automation"
+}
+
+fn validate_live_tab_url(raw: &str) -> Result<(String, String), String> {
+    validate_auth_http_url(raw)
+        .or_else(|_| check_public_web_url(raw).map(|t| (t.url, t.host)))
+        .map_err(|e| e.to_string())
+}
+
+fn space_allows_public_live_url(
+    eff: &EffectiveSpaceAutomation,
+    space_name: &str,
+    norm_url: &str,
+) -> bool {
+    eff.public_web
+        && (eff.logins == AutomationLogins::Sandboxed
+            || (is_automation_space_key(space_name) && !eff.configured_allow_agent_auth))
+        && check_public_web_url(norm_url).is_ok()
+}
+
+fn plain_space_off_msg(space_name: &str) -> String {
+    format!(
+        "Access is turned off for {space_name}. To let agents use it, change {space_name} > Access from Off to Read-only or Full in Settings > Automation."
+    )
+}
+
+fn plain_read_only_msg(space_name: &str) -> String {
+    if is_automation_space_key(space_name) {
+        "The Automation Space is set to Read-only, so I can open and read pages there but not click, type, or fill forms. To let me click or type, set Automation > Access to Full in Settings > Automation.".to_owned()
+    } else {
+        format!(
+            "{space_name} is set to Read-only, so I can read pages there but not click, type, or change tabs. To let me interact there, set {space_name} > Access to Full in Settings > Automation."
+        )
+    }
+}
+
+fn plain_live_domain_denied_msg(
+    eff: &EffectiveSpaceAutomation,
+    space_name: &str,
+    host: &str,
+) -> String {
+    let is_auto = is_automation_space_key(space_name);
+    let logins = eff.effective_logins_str();
+    let public_looking = check_public_web_url(&format!("https://{host}/")).is_ok();
+    match logins {
+        "shared" => {
+            if eff.public_web {
+                if is_auto {
+                    "Automation is set to Share saved logins, so live tabs only open websites in Allowed websites. To read any public website signed out, use ravel_read, or set Automation > Logins to Sandboxed or Off in Settings > Automation.".to_owned()
+                } else {
+                    format!(
+                        "{space_name} is set to Share saved logins, so live tabs only open websites in Allowed websites. To read any public website signed out, use ravel_read, or set {space_name} > Logins to Sandboxed (no logins) in Settings > Automation."
+                    )
+                }
+            } else if public_looking {
+                if is_auto {
+                    "That website is not in Automation's Allowed websites. Add it to Allowed websites in Settings > Automation for signed-in access, or turn on \"Let agents browse public websites\" and set Automation > Logins to Sandboxed or Off to browse public websites signed out.".to_owned()
+                } else {
+                    format!(
+                        "That website is not in {space_name}'s Allowed websites. Add it to Allowed websites in Settings > Automation for signed-in access, or turn on \"Let agents browse public websites\" and set {space_name} > Logins to Sandboxed (no logins) to browse public websites signed out."
+                    )
+                }
+            } else {
+                "Local, private, and internal addresses are blocked unless explicitly added to Allowed websites in Settings > Automation.".to_owned()
+            }
+        }
+        "off" if !is_auto => {
+            if eff.public_web {
+                format!(
+                    "Logins is set to Off for {space_name}, so agents cannot browse live tabs in your signed-in session there. To read any public website signed out, use ravel_read, or set {space_name} > Logins to Sandboxed (no logins) in Settings > Automation (or use the Automation Space)."
+                )
+            } else if public_looking {
+                format!(
+                    "Logins is set to Off and public web browsing is turned off for {space_name}. To let agents browse public websites signed out there, turn on Settings > Automation > {space_name} > \"Let agents browse public websites\" and set {space_name} > Logins to Sandboxed (no logins) (or use the Automation Space)."
+                )
+            } else {
+                format!(
+                    "Logins is set to Off for {space_name}, and local, private, and internal addresses are blocked unless explicitly added to Allowed websites in Settings > Automation."
+                )
+            }
+        }
+        _ => {
+            if eff.public_web {
+                format!(
+                    "Public websites are allowed in {space_name}, but local, private, and internal addresses (such as localhost, LAN IPs, file:, and ravel:) are always blocked."
+                )
+            } else if public_looking {
+                format!(
+                    "Public web browsing is turned off for {space_name}. Turn on Settings > Automation > {space_name} > \"Let agents browse public websites\" to open public websites signed out without listing each one."
+                )
+            } else {
+                "Local, private, and internal addresses are blocked unless explicitly added to Allowed websites in Settings > Automation.".to_owned()
+            }
+        }
+    }
+}
 
 fn engine_error_response(id: u64, err: EngineError) -> ResponseEnvelope {
     match err {

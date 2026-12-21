@@ -48,10 +48,11 @@ QString sanitizePublicTabUrl(QString const& rawUrl)
 
 QJsonObject buildAuthNotAllowedJson(QString const& spaceName)
 {
+    QString const display = spaceName.trimmed().isEmpty() ? QStringLiteral("this Space") : spaceName.trimmed();
     return AuthReadPolicy::buildDeniedOrErrorJson(
         QStringLiteral("denied"),
         QStringLiteral("auth_not_allowed"),
-        QStringLiteral("Signed-in pages are off for this Space. Agents can only access signed-out tabs here."),
+        QStringLiteral("Signed-in pages are off for %1. Agents can only access signed-out tabs here. To allow signed-in access, set %1 > Logins to Share saved logins in Settings > Automation.").arg(display),
         spaceName);
 }
 
@@ -1110,7 +1111,7 @@ QString AgentBridgeService::effectiveTabLoginsMode(int tabId, QString const& spa
             return QStringLiteral("sandboxed");
     }
     RavelConfig* cfg = effectiveConfig();
-    return cfg ? cfg->spaceLoginsMode(spaceId, spaceName) : QStringLiteral("shared");
+    return cfg ? cfg->spaceEffectiveLoginsMode(spaceId, spaceName) : QStringLiteral("off");
 }
 
 void AgentBridgeService::syncConsoleCaptureForTab(int tabId)
@@ -1154,7 +1155,7 @@ void AgentBridgeService::syncConsoleCaptureForTab(int tabId)
             return false;
         QString norm;
         QString host;
-        if (!AuthReadPolicy::validateAuthHttpUrl(url, norm, host))
+        if (!AuthReadPolicy::validateLiveTabUrl(c, spaceId, wsName, url, norm, host))
             return false;
         // Console capture filter runs per message: syntactic only (no DNS on this hot path).
         return AuthReadPolicy::spaceAllowsLiveHost(c, spaceId, wsName, host, AuthReadPolicy::LiveHostCheck::Syntactic);
@@ -2285,10 +2286,11 @@ void AgentBridgeService::handleTabs(QJsonObject const& cmdObj, CompletionCallbac
             return;
         }
         if (cfg->spaceAutomationTrust(filterSpaceId, filterSpaceName) == QStringLiteral("off")) {
+            QString const display = filterSpaceName.trimmed().isEmpty() ? filterSpaceId : filterSpaceName.trimmed();
             callback(AuthReadPolicy::buildDeniedOrErrorJson(
                 QStringLiteral("denied"),
                 QStringLiteral("space_trust_off"),
-                QStringLiteral("Automation access is turned off for this Space."),
+                QStringLiteral("Access is turned off for %1. To let agents use it, change %1 > Access from Off to Read-only or Full in Settings > Automation.").arg(display),
                 filterSpaceName));
             return;
         }
@@ -2317,7 +2319,7 @@ void AgentBridgeService::handleTabs(QJsonObject const& cmdObj, CompletionCallbac
         // URLs (e.g. ?session_token=...) and titles (e.g. "Bank statement") NEVER leak!
         QString normUrl;
         QString host;
-        if (!AuthReadPolicy::validateAuthHttpUrl(tab.url, normUrl, host))
+        if (!AuthReadPolicy::validateLiveTabUrl(cfg, tab.workspaceId, wsName, tab.url, normUrl, host))
             continue;
         // Listing only filters what is shown: syntactic (no DNS per tab on the UI thread).
         // Every command on a tab (read / navigate / interact) re-checks with DNS.
@@ -2426,8 +2428,10 @@ void AgentBridgeService::handleOpenTab(QJsonObject const& cmdObj, CompletionCall
     }
 
     // Policy & allowlist check strictly BEFORE creating any tab (S1: never echo non-allowlisted URLs).
+    // RAV-49: In the Automation Space, Read-only allows opening signed-out research tabs.
+    bool const isAutoSpace = m_tabManager->isAutomationWorkspace(spaceId);
     PolicyDecision const dec = AuthReadPolicy::evaluateLiveTabPolicy(
-        cfg, true, spaceId, spaceName, rawUrl, /*requireFullControl=*/true);
+        cfg, true, spaceId, spaceName, rawUrl, /*requireFullControl=*/!isAutoSpace);
     if (!dec.allowed) {
         callback(AuthReadPolicy::buildDeniedOrErrorJson(dec.status, dec.reason, dec.message, spaceName));
         return;
@@ -2500,7 +2504,15 @@ void AgentBridgeService::handleNavigate(QJsonObject const& cmdObj, CompletionCal
         return;
     }
 
-    ResolvedTarget const target = resolveTargetTab(cmdObj, /*requireFullControl=*/true, /*requireWebUrl=*/true);
+    // RAV-49: In the Automation Space, Read-only allows navigating the agent's own tabs
+    // (never user tabs, Essentials, or paused/taken-over tabs).
+    TabEntry const* preTab = m_tabManager ? m_tabManager->tabById(requestedTabId) : nullptr;
+    bool const allowReadOnlyAuto = preTab
+        && m_tabManager->isAutomationWorkspace(preTab->workspaceId)
+        && preTab->agentOpened;
+    bool const requireFullControl = !allowReadOnlyAuto;
+
+    ResolvedTarget const target = resolveTargetTab(cmdObj, requireFullControl, /*requireWebUrl=*/true);
     if (!target.ok) {
         callback(target.errorJson);
         return;
@@ -2508,7 +2520,7 @@ void AgentBridgeService::handleNavigate(QJsonObject const& cmdObj, CompletionCal
 
     RavelConfig* cfg = effectiveConfig();
     PolicyDecision const targetDec = AuthReadPolicy::evaluateLiveTabPolicy(
-        cfg, true, target.spaceId, target.spaceName, rawUrl, /*requireFullControl=*/true);
+        cfg, true, target.spaceId, target.spaceName, rawUrl, requireFullControl);
     if (!targetDec.allowed) {
         // S1: Never echo non-allowlisted target URLs on denial.
         callback(AuthReadPolicy::buildDeniedOrErrorJson(
@@ -2527,6 +2539,26 @@ void AgentBridgeService::handleNavigate(QJsonObject const& cmdObj, CompletionCal
     }
     if (isUserEssential(*tab)) {
         callback(buildEssentialTabDeniedJson());
+        return;
+    }
+    if (tab->agentPaused || tab->agentTakenOver) {
+        QJsonObject err = AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("paused_by_user"),
+            QStringLiteral("Assistant control is paused or taken over by the user on this tab."),
+            target.spaceName);
+        if (tab->agentTakenOver)
+            err.insert(QStringLiteral("taken_over"), true);
+        callback(err);
+        return;
+    }
+    if (cfg && cfg->spaceAutomationTrust(target.spaceId, target.spaceName) != QStringLiteral("full-control")
+        && !(m_tabManager->isAutomationWorkspace(target.spaceId) && tab->agentOpened)) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("read_only_violation"),
+            QStringLiteral("The Automation Space is set to Read-only, so I can only navigate tabs I opened myself. To control other tabs there, set Automation > Access to Full in Settings > Automation."),
+            target.spaceName));
         return;
     }
     // RAV-42 §3.2: Tab must be agentOpened OR in a non-active Space; refuse to hijack user's visible tab.
@@ -2561,7 +2593,28 @@ void AgentBridgeService::handleNavigate(QJsonObject const& cmdObj, CompletionCal
             wrappedCb(buildEssentialTabDeniedJson());
             return;
         }
+        if (liveTab && (liveTab->agentPaused || liveTab->agentTakenOver)) {
+            QJsonObject err = AuthReadPolicy::buildDeniedOrErrorJson(
+                QStringLiteral("denied"),
+                QStringLiteral("paused_by_user"),
+                QStringLiteral("Assistant control is paused or taken over by the user on this tab."),
+                target.spaceName);
+            if (liveTab->agentTakenOver)
+                err.insert(QStringLiteral("taken_over"), true);
+            wrappedCb(err);
+            return;
+        }
         bool const liveAgentOpened = liveTab && liveTab->agentOpened;
+        RavelConfig* liveCfg = safeThis->effectiveConfig();
+        if (liveCfg && liveCfg->spaceAutomationTrust(target.spaceId, target.spaceName) != QStringLiteral("full-control")
+            && !(safeThis->m_tabManager && safeThis->m_tabManager->isAutomationWorkspace(target.spaceId) && liveAgentOpened)) {
+            wrappedCb(AuthReadPolicy::buildDeniedOrErrorJson(
+                QStringLiteral("denied"),
+                QStringLiteral("read_only_violation"),
+                QStringLiteral("The Automation Space is set to Read-only, so I can only navigate tabs I opened myself. To control other tabs there, set Automation > Access to Full in Settings > Automation."),
+                target.spaceName));
+            return;
+        }
         if (!liveAgentOpened && view->needsBeforeUnloadCheck()) {
             wrappedCb(AuthReadPolicy::buildDeniedOrErrorJson(
                 QStringLiteral("denied"),
@@ -2702,18 +2755,24 @@ void AgentBridgeService::handleCloseTab(QJsonObject const& cmdObj, CompletionCal
         return;
     }
     if (trust == QStringLiteral("off")) {
+        QString const display = spaceName.trimmed().isEmpty() ? spaceId : spaceName.trimmed();
         callback(AuthReadPolicy::buildDeniedOrErrorJson(
             QStringLiteral("denied"),
             QStringLiteral("space_trust_off"),
-            QStringLiteral("Automation access is turned off for this Space."),
+            QStringLiteral("Access is turned off for %1. To let agents use it, change %1 > Access from Off to Read-only or Full in Settings > Automation.").arg(display),
             spaceName));
         return;
     }
-    if (trust != QStringLiteral("full-control")) {
+    bool const isAutoSpace = m_tabManager->isAutomationWorkspace(spaceId);
+    bool const allowReadOnlyClose = isAutoSpace && tab->agentOpened;
+    if (trust != QStringLiteral("full-control") && !allowReadOnlyClose) {
+        QString const display = spaceName.trimmed().isEmpty() ? spaceId : spaceName.trimmed();
         callback(AuthReadPolicy::buildDeniedOrErrorJson(
             QStringLiteral("denied"),
             QStringLiteral("read_only_violation"),
-            QStringLiteral("Closing tabs requires Full Control trust on this Space."),
+            isAutoSpace
+                ? QStringLiteral("The Automation Space is set to Read-only, so I can only close tabs I opened myself. To close other tabs there, set Automation > Access to Full in Settings > Automation.")
+                : QStringLiteral("%1 is set to Read-only, so I cannot close tabs there. To let me close tabs there, set %1 > Access to Full in Settings > Automation.").arg(display),
             spaceName));
         return;
     }
@@ -3904,10 +3963,80 @@ void AgentBridgeService::handleKey(QJsonObject const& cmdObj, CompletionCallback
 
 void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallback callback)
 {
-    ResolvedTarget const target = resolveTargetTab(cmdObj, /*requireFullControl=*/true, /*requireWebUrl=*/true);
+    bool hasTabId = false;
+    int requestedTabId = -1;
+    bool const tabIdOk = parseOptionalTabId(cmdObj, hasTabId, requestedTabId);
+    QJsonObject effectiveCmd = cmdObj;
+    bool requireFullControl = true;
+    if (tabIdOk && m_tabManager) {
+        if (hasTabId) {
+            if (auto const* preTab = m_tabManager->tabById(requestedTabId);
+                preTab && m_tabManager->isAutomationWorkspace(preTab->workspaceId) && preTab->agentOpened) {
+                requireFullControl = false;
+            }
+        } else {
+            QString spaceIdParam = cmdObj.value(QStringLiteral("space_id")).toString().trimmed();
+            QString spaceQuery = cmdObj.value(QStringLiteral("space")).toString().trimmed();
+            if (spaceIdParam.isEmpty() && spaceQuery.isEmpty()) {
+                spaceQuery = QStringLiteral("automation");
+                effectiveCmd.insert(QStringLiteral("space"), spaceQuery);
+            }
+            QString resolvedSpaceId;
+            QString resolvedSpaceName;
+            if (!spaceIdParam.isEmpty()) {
+                if (auto const* ws = m_tabManager->workspaceById(spaceIdParam)) {
+                    resolvedSpaceId = ws->id;
+                    resolvedSpaceName = ws->name;
+                }
+            } else if (!spaceQuery.isEmpty()) {
+                resolveSpace(spaceQuery, resolvedSpaceId, resolvedSpaceName);
+            }
+            if (!resolvedSpaceId.isEmpty() && m_tabManager->isAutomationWorkspace(resolvedSpaceId)) {
+                auto const& allTabs = m_tabManager->tabs();
+                for (int i = static_cast<int>(allTabs.size()) - 1; i >= 0; --i) {
+                    TabEntry const& candidate = allTabs.at(i);
+                    if (!isUserEssential(candidate)
+                        && candidate.workspaceId == resolvedSpaceId
+                        && candidate.agentOpened
+                        && candidate.internalPage.isEmpty()) {
+                        effectiveCmd.insert(QStringLiteral("tab_id"), candidate.id);
+                        requireFullControl = false;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    ResolvedTarget const target = resolveTargetTab(effectiveCmd, requireFullControl, /*requireWebUrl=*/true);
     if (!target.ok) {
         callback(target.errorJson);
         return;
+    }
+
+    if (m_tabManager) {
+        auto const* tab = m_tabManager->tabById(target.tabId);
+        if (tab && (tab->agentPaused || tab->agentTakenOver)) {
+            QJsonObject err = AuthReadPolicy::buildDeniedOrErrorJson(
+                QStringLiteral("denied"),
+                QStringLiteral("paused_by_user"),
+                QStringLiteral("Assistant control is paused or taken over by the user on this tab."),
+                target.spaceName);
+            if (tab->agentTakenOver)
+                err.insert(QStringLiteral("taken_over"), true);
+            callback(err);
+            return;
+        }
+        RavelConfig* cfg = effectiveConfig();
+        if (tab && cfg && cfg->spaceAutomationTrust(target.spaceId, target.spaceName) != QStringLiteral("full-control")
+            && !(m_tabManager->isAutomationWorkspace(target.spaceId) && tab->agentOpened)) {
+            callback(AuthReadPolicy::buildDeniedOrErrorJson(
+                QStringLiteral("denied"),
+                QStringLiteral("read_only_violation"),
+                QStringLiteral("The Automation Space is set to Read-only, so I can only wait on tabs I opened myself. To control other tabs there, set Automation > Access to Full in Settings > Automation."),
+                target.spaceName));
+            return;
+        }
     }
 
     QString const selector = cmdObj.value(QStringLiteral("selector")).toString().trimmed();
@@ -3929,7 +4058,7 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
     }
 
     QPointer<AgentBridgeService> safeThis(this);
-    ensureTabReadyForOp(target, std::move(callback), [safeThis, target, selector, text, ms, timeoutMs](RavelWebViewItem* view, CompletionCallback wrappedCb) {
+    ensureTabReadyForOp(target, std::move(callback), [safeThis, target, selector, text, ms, timeoutMs, requireFullControl](RavelWebViewItem* view, CompletionCallback wrappedCb) {
         if (!safeThis || !view)
             return;
         quint64 const navGenBefore = view->navigationGeneration();
@@ -3955,7 +4084,7 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
         // Simple bounded delay wait (--ms only)
         if (selector.isEmpty() && text.isEmpty()) {
             timer->setSingleShot(true);
-            connect(timer, &QTimer::timeout, safeThis, [safeThis, opId, target]() {
+            connect(timer, &QTimer::timeout, safeThis, [safeThis, opId, target, requireFullControl]() {
                 if (!safeThis)
                     return;
                 PendingOp* curOp = safeThis->findOpById(opId);
@@ -3984,10 +4113,20 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
                     safeThis->finishOpById(opId, err);
                     return;
                 }
+                RavelConfig* cfgNow = safeThis->effectiveConfig();
+                if (cfgNow && cfgNow->spaceAutomationTrust(target.spaceId, target.spaceName) != QStringLiteral("full-control")
+                    && !(safeThis->m_tabManager->isAutomationWorkspace(target.spaceId) && tab->agentOpened)) {
+                    safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                        QStringLiteral("denied"),
+                        QStringLiteral("read_only_violation"),
+                        QStringLiteral("The Automation Space is set to Read-only, so I can only wait on tabs I opened myself. To control other tabs there, set Automation > Access to Full in Settings > Automation."),
+                        target.spaceName));
+                    return;
+                }
                 // RAV-49: a tab that moved to a host Ravel has not looked up yet (a redirect, or an
                 // expired answer) waits for the answer off the GUI thread instead of failing.
                 QPointer<TabManager> tabs(safeThis->m_tabManager);
-                LiveTabCheck check = safeThis->liveTabCheckFor(target, QString(), /*requireFullControl=*/true, opId);
+                LiveTabCheck check = safeThis->liveTabCheckFor(target, QString(), requireFullControl, opId);
                 check.url = [tabs, tabId = target.tabId]() {
                     auto const* t = tabs ? tabs->tabById(tabId) : nullptr;
                     return t ? t->url : QString();
@@ -4040,7 +4179,7 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
 
         // Condition polling (--selector / --text) with M1 single-poll-in-flight guard and ID lookup (zero raw PendingOp*).
         timer->setInterval(120);
-        auto pollOnce = [safeThis, opId, target]() {
+        auto pollOnce = [safeThis, opId, target, requireFullControl]() {
             if (!safeThis)
                 return;
             PendingOp* curOp = safeThis->findOpById(opId);
@@ -4070,8 +4209,17 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
                 return;
             }
             RavelConfig* cfg = safeThis->effectiveConfig();
+            if (cfg && cfg->spaceAutomationTrust(target.spaceId, target.spaceName) != QStringLiteral("full-control")
+                && !(safeThis->m_tabManager->isAutomationWorkspace(target.spaceId) && tab->agentOpened)) {
+                safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                    QStringLiteral("denied"),
+                    QStringLiteral("read_only_violation"),
+                    QStringLiteral("The Automation Space is set to Read-only, so I can only wait on tabs I opened myself. To control other tabs there, set Automation > Access to Full in Settings > Automation."),
+                    target.spaceName));
+                return;
+            }
             PolicyDecision const recheck = AuthReadPolicy::evaluateLiveTabPolicy(
-                cfg, true, target.spaceId, target.spaceName, tab->url, /*requireFullControl=*/true);
+                cfg, true, target.spaceId, target.spaceName, tab->url, requireFullControl);
             if (recheck.reason == QLatin1String(kAddressCheckPending)) {
                 // RAV-49: the tab moved to a host whose address is still being looked up (a
                 // redirect, or an expired answer); the lookup is already running off the GUI

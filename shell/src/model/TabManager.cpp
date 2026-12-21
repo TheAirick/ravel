@@ -128,14 +128,16 @@ void TabManager::connectConfigSignals()
         auto currentAutomationAllowAuth = [this](RavelConfig const* c) -> bool {
             if (!c)
                 return false;
+            QString autoId = QStringLiteral("automation");
             QString autoName = QStringLiteral("Automation");
             for (auto const& ws : m_workspaces) {
                 if (isAutomationWorkspace(ws.id)) {
+                    autoId = ws.id;
                     autoName = ws.name;
                     break;
                 }
             }
-            return c->spaceAutomationAllowAuth(QStringLiteral("automation"), autoName);
+            return c->spaceAutomationAllowAuth(autoId, autoName);
         };
         m_lastAutomationSpaceConfigEnabled = cfg->automationSpaceEnabled();
         m_lastAutomationSpaceEffective = isAutomationSpaceEffectivelyEnabled();
@@ -150,28 +152,61 @@ void TabManager::connectConfigSignals()
             // Sync privateSession synchronously on attached views so no request or read can observe
             // the stale session jar while waiting for QML bindings.
             QSet<QString> changedSpaces;
+            QSet<QString> authRevokedSpaces;
             for (auto const& ws : m_workspaces) {
                 bool const nowSandboxed = isWorkspaceSandboxed(ws.id);
                 bool const prevSandboxed = m_lastWorkspaceSandboxed.value(ws.id, false);
                 m_lastWorkspaceSandboxed.insert(ws.id, nowSandboxed);
                 if (prevSandboxed != nowSandboxed)
                     changedSpaces.insert(ws.id);
+
+                bool const nowAllowAuth = curCfg && curCfg->spaceAutomationAllowAuth(ws.id, ws.name);
+                bool const prevAllowAuth = m_lastWorkspaceAllowAuth.value(ws.id, false);
+                m_lastWorkspaceAllowAuth.insert(ws.id, nowAllowAuth);
+                if (prevAllowAuth && !nowAllowAuth)
+                    authRevokedSpaces.insert(ws.id);
             }
             bool const nowAutoAllowAuth = currentAutomationAllowAuth(curCfg);
             bool const autoAllowAuthChanged = (nowAutoAllowAuth != m_lastAutomationAllowAuth);
             m_lastAutomationAllowAuth = nowAutoAllowAuth;
+            QList<int> agentStateClearIds;
             for (int i = 0; i < m_tabs.size(); ++i) {
-                TabEntry const& tab = m_tabs.at(i);
-                bool const affectedBySpaceLogins = !tab.isEssential && changedSpaces.contains(tab.workspaceId);
-                bool const affectedByAutoAuth = autoAllowAuthChanged && !tab.isEssential
-                    && tab.agentOpened && isAutomationWorkspace(tab.workspaceId);
-                bool const wantSandboxed = isTabSandboxedSession(tab);
-                bool const viewMismatched = tab.webView && tab.webView->privateSession() != wantSandboxed;
+                int const tabId = m_tabs.at(i).id;
+                QString const wsId = m_tabs.at(i).workspaceId;
+                bool const isEssential = m_tabs.at(i).isEssential;
+                bool const isAgentOpened = m_tabs.at(i).agentOpened;
+                bool const isLoaded = m_tabs.at(i).isLoaded;
+                bool const affectedBySpaceLogins = !isEssential && changedSpaces.contains(wsId);
+                bool const affectedByAutoAuth = autoAllowAuthChanged && !isEssential
+                    && isAgentOpened && isAutomationWorkspace(wsId);
+                bool const wantSandboxed = isTabSandboxedSession(m_tabs.at(i));
+                bool const viewMismatched = m_tabs.at(i).webView && m_tabs.at(i).webView->privateSession() != wantSandboxed;
                 if (affectedBySpaceLogins || affectedByAutoAuth || viewMismatched) {
-                    if (tab.webView && tab.webView->privateSession() != wantSandboxed)
-                        tab.webView->setPrivateSession(wantSandboxed);
-                    emitRowDataChanged(i, { WorkspaceSandboxedRole });
+                    if (!isLoaded) {
+                        unloadForSessionBoundary(tabId);
+                        if (auto const* refreshed = tabById(tabId); refreshed && refreshed->webView && refreshed->webView->privateSession() != wantSandboxed)
+                            refreshed->webView->setPrivateSession(wantSandboxed);
+                    } else {
+                        m_tabs[i].discardSnapshot.reset();
+                        if (m_tabs[i].webView) {
+                            m_tabs[i].webView->setPendingDiscardRestore(nullptr, {}, {});
+                            if (m_tabs[i].webView->privateSession() != wantSandboxed)
+                                m_tabs[i].webView->setPrivateSession(wantSandboxed);
+                        }
+                    }
+                    int const rowNow = findIndexById(tabId);
+                    if (rowNow >= 0)
+                        emitRowDataChanged(rowNow, { WorkspaceSandboxedRole });
                 }
+                if (!isEssential && authRevokedSpaces.contains(wsId)
+                    && !isAutomationWorkspace(wsId) && !isWorkspaceSandboxed(wsId)) {
+                    agentStateClearIds.append(tabId);
+                }
+            }
+            for (int tid : agentStateClearIds) {
+                setTabAgentActive(tid, false);
+                setTabAgentBusy(tid, false);
+                setTabAgentLive(tid, false);
             }
             if (auto const* ws = workspaceById(m_currentWorkspaceId);
                 !ws || !ws->accent.isValid() || ws->accent.alpha() == 0) {
@@ -180,8 +215,11 @@ void TabManager::connectConfigSignals()
             emit workspacesChanged();
         });
         m_lastWorkspaceSandboxed.clear();
-        for (auto const& ws : m_workspaces)
+        m_lastWorkspaceAllowAuth.clear();
+        for (auto const& ws : m_workspaces) {
             m_lastWorkspaceSandboxed.insert(ws.id, isWorkspaceSandboxed(ws.id));
+            m_lastWorkspaceAllowAuth.insert(ws.id, cfg->spaceAutomationAllowAuth(ws.id, ws.name));
+        }
         m_configSidebarWidthConn = QObject::connect(cfg, &RavelConfig::sidebarWidthChanged, this, &TabManager::scheduleSessionSave);
         m_configSidebarCollapsedConn = QObject::connect(cfg, &RavelConfig::sidebarCollapsedChanged, this, &TabManager::scheduleSessionSave);
     }

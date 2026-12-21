@@ -13,11 +13,9 @@ Column {
     property var tabManager: null
     property bool confirmReset: false
     property bool confirmClearSandbox: false
-    property bool hasSandboxedSpace: false
 
-    function refreshSandboxFooter() {
-        hasSandboxedSpace = tabManager ? Boolean(tabManager.hasAnySandboxedSpace()) : false
-        if (!hasSandboxedSpace)
+    function refreshSandboxState() {
+        if (!tabManager || !tabManager.hasAnySandboxedSpace())
             confirmClearSandbox = false
     }
 
@@ -48,20 +46,20 @@ Column {
         }
     }
 
-    Component.onCompleted: refreshSandboxFooter()
-    onTabManagerChanged: refreshSandboxFooter()
+    Component.onCompleted: refreshSandboxState()
+    onTabManagerChanged: refreshSandboxState()
 
     Connections {
         target: RavelConfig
         function onConfigChanged() {
-            automationRoot.refreshSandboxFooter()
+            automationRoot.refreshSandboxState()
         }
     }
 
     WorkspacesModel {
         id: spacesModel
         tabManager: automationRoot.tabManager
-        onCountChanged: automationRoot.refreshSandboxFooter()
+        onCountChanged: automationRoot.refreshSandboxState()
     }
 
     Timer {
@@ -193,11 +191,11 @@ Column {
                 readonly property bool spaceInteractive: automationRoot.controlsEnabled && RavelConfig.automationEnabled
                 readonly property bool spaceAccessActive: currentTrust !== "off"
                 readonly property bool hasIcon: icon.length > 0
-                // Truthful display for legacy/default (shared, allow_agent_auth=false) Spaces:
-                // NEVER display "Share saved logins" unless allow_agent_auth is actually true!
+                // Truthful 3-way mapping: sandboxed -> "sandboxed", shared + allow_agent_auth -> "shared",
+                // otherwise "off". Never show "Share saved logins" unless allow_agent_auth is true.
                 readonly property string effectiveLoginsValue: currentLogins === "sandboxed"
                     ? "sandboxed"
-                    : (currentAllowAuth ? "shared" : "")
+                    : (currentAllowAuth ? "shared" : "off")
 
                 function refreshPolicy() {
                     currentTrust = RavelConfig.spaceAutomationTrust(workspaceId)
@@ -205,24 +203,32 @@ Column {
                     currentLogins = RavelConfig.spaceLoginsMode(workspaceId)
                     currentPublicWeb = RavelConfig.spaceWebMode(workspaceId) === "public"
                     currentDomains = RavelConfig.spaceAutomationAllowedDomains(workspaceId)
-                    if (pendingLogins === currentLogins)
+                    if (pendingLogins === effectiveLoginsValue)
                         pendingLogins = ""
                 }
 
                 function applyLoginsChoice(nextMode) {
-                    RavelConfig.setSpaceLoginsMode(workspaceId, nextMode)
-                    RavelConfig.setSpaceAutomationAllowAuth(workspaceId, nextMode === "shared")
+                    var targetConfigLogins = (nextMode === "sandboxed") ? "sandboxed" : "shared"
+                    var targetAllowAuth = (nextMode === "shared")
+                    if (!targetAllowAuth) {
+                        RavelConfig.setSpaceAutomationAllowAuth(workspaceId, false)
+                        if (currentLogins !== targetConfigLogins)
+                            RavelConfig.setSpaceLoginsMode(workspaceId, targetConfigLogins)
+                    } else {
+                        if (currentLogins !== targetConfigLogins)
+                            RavelConfig.setSpaceLoginsMode(workspaceId, targetConfigLogins)
+                        RavelConfig.setSpaceAutomationAllowAuth(workspaceId, true)
+                    }
                 }
 
                 function requestLoginsChange(nextMode) {
-                    if (nextMode === currentLogins) {
+                    if (nextMode === effectiveLoginsValue) {
                         pendingLogins = ""
-                        var expectedAuth = (nextMode === "shared")
-                        if (currentAllowAuth !== expectedAuth)
-                            RavelConfig.setSpaceAutomationAllowAuth(workspaceId, expectedAuth)
                         return
                     }
-                    if (tabCount > 0) {
+                    var targetConfigLogins = (nextMode === "sandboxed") ? "sandboxed" : "shared"
+                    var changesSpaceJar = (targetConfigLogins !== currentLogins)
+                    if (changesSpaceJar && tabCount > 0) {
                         pendingLogins = nextMode
                     } else {
                         pendingLogins = ""
@@ -309,7 +315,9 @@ Column {
                     objectName: "settingsRow_space_trust_" + spaceCard.workspaceId
                     title: qsTr("Access")
                     subtitle: spaceCard.currentTrust === "read-only"
-                        ? qsTr("Can read pages in this Space. Clicking and typing are blocked.")
+                        ? (spaceCard.isAutomation
+                            ? qsTr("Can open, navigate, read, and close its own tabs here. Clicking and typing are blocked.")
+                            : qsTr("Can read pages in this Space. Clicking and typing are blocked."))
                         : (spaceCard.currentTrust === "full-control"
                             ? qsTr("Allows reading and interactive tasks in this Space.")
                             : qsTr("No scripts or assistants can access this Space."))
@@ -338,7 +346,9 @@ Column {
                     title: qsTr("Let agents browse public websites")
                     subtitle: spaceCard.currentPublicWeb
                         ? qsTr("Agents can read any public website signed out, in a fresh private session, and nothing the page loads can reach your computer or home network. Live agent tabs open public sites whenever logins are Sandboxed or off in the Automation Space. Signed-in reads still need Allowed websites.")
-                        : qsTr("Off: agents can only open the Allowed websites below.")
+                        : (spaceCard.effectiveLoginsValue === "shared"
+                            ? qsTr("Off: agents can only open the Allowed websites below.")
+                            : qsTr("Off: turn this on to let agents browse public websites signed out."))
                     stacked: automationRoot.stacked
                     clickableRow: true
                     rowEnabled: spaceCard.spaceInteractive && spaceCard.spaceAccessActive
@@ -364,23 +374,24 @@ Column {
                             : (spaceCard.isAutomation
                                 ? qsTr("Off: agents can browse the web, but never see pages where you're signed in.")
                                 : qsTr("Off: agents never see pages where you're signed in. Pick Sandboxed to let agents browse signed out here.")))
-                    infoTip: qsTr("When off, agents cannot read, screenshot, or interact with tabs that have your logins. In the Automation Space, tabs agents open run signed out so they can still browse the web. Sandboxed keeps every tab in this Space signed out; Share saved logins allows your logins only on Allowed websites. Your Essentials are never accessible to agents.")
+                    infoTip: qsTr("Off: agents cannot read, screenshot, or interact with tabs that have your logins (in the Automation Space, tabs agents open run signed out so they can still browse the web). Sandboxed keeps every tab in this Space signed out. Share saved logins allows your logins only on Allowed websites. Your Essentials are never accessible to agents.")
                     captionActionLabel: (spaceCard.currentLogins === "sandboxed" && automationRoot.tabManager !== null)
                         ? (automationRoot.confirmClearSandbox
                             ? qsTr("Click again to clear sandbox & reload tabs")
                             : qsTr("Clear Sandbox"))
                         : ""
                     onCaptionActionClicked: automationRoot.triggerClearSandbox()
-                    stacked: automationRoot.stacked || automationRoot.width < 520
-                    maxControlWidth: 360
+                    stacked: automationRoot.stacked || automationRoot.width < 600
+                    maxControlWidth: 420
                     rowEnabled: spaceCard.spaceInteractive && spaceCard.spaceAccessActive
 
                     SettingsSegmented {
                         objectName: "settingsControl_space_logins_" + spaceCard.workspaceId
                         clampContainer: automationRoot.clampContainer
                         currentValue: spaceCard.effectiveLoginsValue
-                        placeholderText: qsTr("Off (no saved logins)")
+                        placeholderText: qsTr("Off")
                         model: [
+                            { value: "off", label: qsTr("Off") },
                             { value: "sandboxed", label: qsTr("Sandboxed (no logins)") },
                             { value: "shared", label: qsTr("Share saved logins") }
                         ]
@@ -425,13 +436,13 @@ Column {
 
                 SettingsRow {
                     objectName: "settingsRow_space_domains_" + spaceCard.workspaceId
-                    visible: spaceCard.spaceAccessActive
+                    visible: spaceCard.spaceAccessActive && spaceCard.effectiveLoginsValue === "shared"
                     title: qsTr("Allowed websites")
                     subtitle: spaceCard.currentPublicWeb
                         ? qsTr("Signed-in reads only work on websites listed here.")
                         : qsTr("Only websites listed here can be read in the background. Everything else is blocked.")
                     stacked: true
-                    rowEnabled: spaceCard.spaceInteractive && spaceCard.spaceAccessActive
+                    rowEnabled: spaceCard.spaceInteractive && spaceCard.spaceAccessActive && spaceCard.effectiveLoginsValue === "shared"
 
                     SettingsDomainChips {
                         objectName: "settingsControl_space_domains_" + spaceCard.workspaceId
@@ -452,42 +463,10 @@ Column {
         }
     }
 
-    // Two-click footer buttons: Clear sandbox (when any Space is sandboxed) + Reset Automation
+    // Two-click footer button: Reset Automation
     Item {
         width: parent.width
         height: 28
-
-        Text {
-            id: clearSandboxBtn
-            objectName: "settingsButton_clear_sandbox"
-            visible: RavelConfig.automationEnabled && automationRoot.hasSandboxedSpace && automationRoot.tabManager !== null
-            anchors.left: parent.left
-            anchors.right: resetAutoLabel.left
-            anchors.rightMargin: 12
-            anchors.verticalCenter: parent.verticalCenter
-            elide: Text.ElideRight
-            text: automationRoot.confirmClearSandbox
-                ? qsTr("Click again \u2014 signs out of Sandboxed Spaces & reloads tabs")
-                : qsTr("Clear Sandbox")
-            textFormat: Text.PlainText
-            color: automationRoot.confirmClearSandbox
-                ? Theme.danger
-                : (clearSandboxMouse.containsMouse ? Theme.textPrimary : Theme.textTertiary)
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontSmall + 1
-            font.weight: Theme.fontWeightMedium
-            font.hintingPreference: Font.PreferNoHinting
-            opacity: automationRoot.controlsEnabled ? 1.0 : 0.45
-
-            MouseArea {
-                id: clearSandboxMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                enabled: automationRoot.controlsEnabled && clearSandboxBtn.visible
-                cursorShape: Qt.PointingHandCursor
-                onClicked: automationRoot.triggerClearSandbox()
-            }
-        }
 
         Text {
             id: resetAutoLabel

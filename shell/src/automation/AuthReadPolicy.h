@@ -92,6 +92,7 @@ public:
     // True when `host` in this Space is only allowed through public web, so opening it
     // needs a DNS check (not allowlisted; web = "public"; logins = "sandboxed"; public-looking).
     static bool liveHostNeedsLookup(RavelConfig const* config, QString const& spaceId, QString const& spaceName, QString const& host);
+    static bool validateLiveTabUrl(RavelConfig const* config, QString const& spaceId, QString const& spaceName, QString const& rawUrl, QString& outNormalizedUrl, QString& outHost);
     static bool validateAuthHttpUrl(QString const& rawUrl, QString& outNormalizedUrl, QString& outHost);
     static bool hostMatchesAllowlist(QString const& host, QStringList const& allowedDomains);
     static bool isTrustedFederatedSsoUrl(QString const& rawUrl);
@@ -99,6 +100,14 @@ public:
     static bool isMutatingCommand(QString const& commandType);
     static bool isAllowedAutomationKey(QString const& keyName);
     static bool isAutomationSpaceIdentifier(QString const& spaceId, QString const& spaceName = QString());
+
+    static PolicyDecision evaluateOpenVisiblePolicy(
+        RavelConfig const* config,
+        bool spaceFound,
+        QString const& spaceId,
+        QString const& spaceName,
+        QString const& rawUrl,
+        LiveHostCheck hostCheck = LiveHostCheck::Resolve);
 
     static PolicyDecision evaluateLiveTabPolicy(
         RavelConfig const* config,

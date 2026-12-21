@@ -7,6 +7,7 @@
 #include <QPointer>
 #include <QString>
 #include <QStringList>
+#include <QVector>
 
 #include <functional>
 #include <memory>
@@ -30,6 +31,10 @@ public:
     static constexpr int kMinTimeoutMs = 2000;
     static constexpr int kMaxTimeoutMs = 30000;
     static constexpr int kMaxConcurrentJobs = 4;
+    static constexpr int kOpenVisibleLimitPerMinute = 3;
+    static constexpr int kOpenVisibleLimitPerHour = 20;
+    static constexpr qint64 kOpenVisibleMinuteWindowMs = 60 * 1000;
+    static constexpr qint64 kOpenVisibleHourWindowMs = 60 * 60 * 1000;
 
     explicit AuthReadService(QObject* parent = nullptr);
     ~AuthReadService() override;
@@ -39,11 +44,14 @@ public:
 
     void startAuthRead(AuthReadRequestParams const& params, CompletionCallback callback) override;
     QJsonObject handleOpenVisible(QString const& spaceQuery, QString const& rawUrl) override;
+    void handleOpenVisibleAsync(QString const& spaceQuery, QString const& rawUrl, CompletionCallback callback) override;
     QJsonObject handleSpaceAction(QString const& spaceQuery, QString const& action) override;
 
     void cancelAll() override;
     void flushPendingStartupReads();
     int activeJobCount() const { return static_cast<int>(m_jobs.size() + m_pendingStartupReads.size()); }
+    void setOpenVisibleClockForTesting(std::function<qint64()> clockMs);
+    void resetOpenVisibleRateLimitForTesting();
 
     static QString buildAuthReadExtractScript(bool includeEmbedded);
     static QString buildReadinessProbeScript();
@@ -63,7 +71,12 @@ private:
         QString const& spaceId,
         QString const& url,
         int* outTabId = nullptr,
-        bool* outAttentionRequested = nullptr);
+        bool* outAttentionRequested = nullptr,
+        bool activateInCurrentSpace = true);
+    qint64 openVisibleNowMs() const;
+    bool isOpenVisibleRateLimited();
+    void recordOpenVisibleSuccess();
+    static QJsonObject buildOpenVisibleRateLimitedJson(QString const& space, QString const& url);
     bool evaluateNavigationTarget(ActiveJob* job, QString const& targetUrl);
     void ensureDownloadGuardInstalled();
     void handleBlockedDownloadAttempt();
@@ -78,10 +91,14 @@ private:
 
     QPointer<RavelConfig> m_config;
     QPointer<TabManager> m_tabManager;
+    QMetaObject::Connection m_configConn;
     std::vector<std::unique_ptr<ActiveJob>> m_jobs;
     std::vector<PendingStartupRead> m_pendingStartupReads;
     uint64_t m_startupPolicyListenerId { 0 };
     quint64 m_nextTokenId { 1 };
+    quint64 m_openVisibleGeneration { 0 };
+    QVector<qint64> m_openVisibleOpenedAtMs;
+    std::function<qint64()> m_openVisibleClockForTesting;
     bool m_downloadGuardInstalled { false };
 };
 

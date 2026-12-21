@@ -5,20 +5,20 @@ mod public_read;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use ravel_ipc::{
-    discover_launchers, host_matches_automation_allowlist, is_allowed_automation_key,
-    launcher_adapter_snippet, launcher_command_snippet, launcher_display_name, read_bounded_line,
-    resolve_automation_socket_path, resolve_config_path, resolve_effective_palette_provider,
-    resolve_palette_socket_path, resolve_socket_path, rules, supported_launcher_ids,
-    validate_auth_http_url, validate_url, write_ndjson_frame, AgentResponse, AuthReadResponse,
-    AutomationLogins, AutomationTrust, ClickRequest, CloseTabRequest, Command, ConfigError,
-    ConsoleRequest, ErrorCode, FillRequest, FrameError, KeyRequest, LiveTabsRequest,
-    NavigateRequest, OpenRequest, OpenTabRequest, OpenVisibleRequest, OpenVisibleResponse,
-    PaletteExecRequest, PaletteItem, PaletteItemKind, PaletteListRequest, PathError,
-    ProtocolVersionError, RavelConfig, ReadFormat, ReadRequest, RequestEnvelope, ResponseEnvelope,
-    ResponsePayload, ResponseResult, ScreenshotRequest, SleepTabRequest, SnapshotElement,
-    SnapshotRequest, SplitRequest, SwitchSpaceRequest, TabMode, TypeRequest, UntrustedContent,
-    UrlValidationError, WaitRequest, AUTOMATION_SOCKET_FILE_NAME, MAX_FRAME_BYTES,
-    PALETTE_SOCKET_FILE_NAME, PROTOCOL_VERSION,
+    check_public_web_url, discover_launchers, host_matches_automation_allowlist,
+    is_allowed_automation_key, launcher_adapter_snippet, launcher_command_snippet,
+    launcher_display_name, read_bounded_line, resolve_automation_socket_path, resolve_config_path,
+    resolve_effective_palette_provider, resolve_palette_socket_path, resolve_socket_path, rules,
+    supported_launcher_ids, validate_auth_http_url, validate_url, write_ndjson_frame,
+    AgentResponse, AuthReadResponse, AutomationLogins, AutomationTrust, AutomationWeb,
+    ClickRequest, CloseTabRequest, Command, ConfigError, ConsoleRequest, ErrorCode, FillRequest,
+    FrameError, KeyRequest, LiveTabsRequest, NavigateRequest, OpenRequest, OpenTabRequest,
+    OpenVisibleRequest, OpenVisibleResponse, PaletteExecRequest, PaletteItem, PaletteItemKind,
+    PaletteListRequest, PathError, ProtocolVersionError, RavelConfig, ReadFormat, ReadRequest,
+    RequestEnvelope, ResponseEnvelope, ResponsePayload, ResponseResult, ScreenshotRequest,
+    SleepTabRequest, SnapshotElement, SnapshotRequest, SplitRequest, SwitchSpaceRequest, TabMode,
+    TypeRequest, UntrustedContent, UrlValidationError, WaitRequest, AUTOMATION_SOCKET_FILE_NAME,
+    MAX_FRAME_BYTES, PALETTE_SOCKET_FILE_NAME, PROTOCOL_VERSION,
 };
 use serde::Serialize;
 use std::fs;
@@ -532,6 +532,18 @@ pub struct StatusReport {
     /// memory, which reopens by its address), and why.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub unloaded: Vec<KeptLoadedTab>,
+    /// Per-Space automation access and effective logins mode from `config.toml`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub automation_spaces: Vec<SpaceAutomationStatus>,
+}
+
+/// Configured per-Space automation summary reported by `ravel status`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SpaceAutomationStatus {
+    pub space: String,
+    pub trust: String,
+    pub logins: String,
+    pub web: String,
 }
 
 /// A tab kept loaded past its unload time, and why ("still loading", "unsaved text", ...).
@@ -804,20 +816,24 @@ pub fn build_request_envelope(command: &CliCommand) -> Result<RequestEnvelope, C
             })
         }
         CliCommand::OpenTab { url, space } => {
-            let (norm, _) = validate_auth_http_url(url).map_err(|reason| UrlValidationError {
-                url: url.clone(),
-                reason,
-            })?;
+            let (norm, _) = validate_auth_http_url(url)
+                .or_else(|_| check_public_web_url(url).map(|t| (t.url, t.host)))
+                .map_err(|reason| UrlValidationError {
+                    url: url.clone(),
+                    reason: reason.to_string(),
+                })?;
             Command::OpenTab(OpenTabRequest {
                 url: norm,
                 space: space.clone(),
             })
         }
         CliCommand::Navigate { tab, url, space } => {
-            let (norm, _) = validate_auth_http_url(url).map_err(|reason| UrlValidationError {
-                url: url.clone(),
-                reason,
-            })?;
+            let (norm, _) = validate_auth_http_url(url)
+                .or_else(|_| check_public_web_url(url).map(|t| (t.url, t.host)))
+                .map_err(|reason| UrlValidationError {
+                    url: url.clone(),
+                    reason: reason.to_string(),
+                })?;
             Command::Navigate(NavigateRequest {
                 tab_id: tab.clone(),
                 url: norm,
@@ -1449,10 +1465,22 @@ fn enforce_local_space_read_policy(
         return None;
     }
     let allow_auth = eff.logins == AutomationLogins::Sandboxed || eff.configured_allow_agent_auth;
-    if eff.trust == AutomationTrust::Off || !allow_auth {
+    if eff.trust == AutomationTrust::Off {
         return Some(AuthReadResponse::denied(
             "auth_not_allowed",
-            format!("signed-in reads are not allowed for Space '{space_name}'"),
+            format!(
+                "Access is turned off for {space_name}. To let agents use it, change {space_name} > Access from Off to Read-only or Full in Settings > Automation."
+            ),
+            Some(space_name.to_owned()),
+            Some(normalized_url.to_owned()),
+        ));
+    }
+    if !allow_auth {
+        return Some(AuthReadResponse::denied(
+            "auth_not_allowed",
+            format!(
+                "Signed-in reads are off for {space_name}. Set {space_name} > Logins to Share saved logins in Settings > Automation (or turn on \"Let agents browse public websites\" to read public sites signed-out)."
+            ),
             Some(space_name.to_owned()),
             Some(normalized_url.to_owned()),
         ));
@@ -1461,7 +1489,7 @@ fn enforce_local_space_read_policy(
         || !host_matches_automation_allowlist(host, &eff.allowed_domains)
     {
         let hint = if eff.public_web {
-            "signed-in reads need the site in allowed_domains; omit auth (or pass auth=false) to read this public site signed-out".to_owned()
+            "signed-in reads only work on Allowed websites in Settings > Automation; omit auth (or pass auth=false) to read this public site signed-out".to_owned()
         } else {
             public_read::PUBLIC_WEB_HINT.to_owned()
         };
@@ -1907,6 +1935,24 @@ fn run_status(
         }
     });
 
+    let automation_spaces: Vec<SpaceAutomationStatus> = config
+        .automation
+        .spaces
+        .iter()
+        .map(|(space_id, space_cfg)| {
+            let eff = config.effective_space_automation(space_id);
+            SpaceAutomationStatus {
+                space: space_id.clone(),
+                trust: eff.trust.as_str().to_owned(),
+                logins: eff.effective_logins_str().to_owned(),
+                web: space_cfg
+                    .web
+                    .unwrap_or(AutomationWeb::AllowedOnly)
+                    .as_str()
+                    .to_owned(),
+            }
+        })
+        .collect();
     let report = match live_status {
         Some((version, daemon_pid, active_tabs, shell_connected)) => StatusReport {
             ok: true,
@@ -1926,6 +1972,7 @@ fn run_status(
             memory: Some(memory_report.clone()),
             kept_loaded: kept_loaded.clone(),
             unloaded: unloaded.clone(),
+            automation_spaces: automation_spaces.clone(),
         },
         None => StatusReport {
             ok: false,
@@ -1945,6 +1992,7 @@ fn run_status(
             memory: Some(memory_report.clone()),
             kept_loaded: kept_loaded.clone(),
             unloaded: unloaded.clone(),
+            automation_spaces: automation_spaces.clone(),
         },
     };
 
@@ -1987,8 +2035,23 @@ fn run_status(
             sanitize_terminal_single_line(socket_display),
         )
     };
+    let spaces_text = if report.automation_spaces.is_empty() {
+        String::new()
+    } else {
+        let mut s = String::from("\nspaces:");
+        for sp in &report.automation_spaces {
+            s.push_str(&format!(
+                "\n  {}: access={}, logins={}, web={}",
+                sanitize_terminal_single_line(&sp.space),
+                sanitize_terminal_single_line(&sp.trust),
+                sanitize_terminal_single_line(&sp.logins),
+                sanitize_terminal_single_line(&sp.web),
+            ));
+        }
+        s
+    };
     Ok(format!(
-        "{base}\n{}{}{}",
+        "{base}{spaces_text}\n{}{}{}",
         memory::render(&memory_report, verbose),
         render_kept_loaded(&kept_loaded),
         render_unloaded(&unloaded)
@@ -3041,6 +3104,75 @@ mod tests {
 
         assert!(out.contains("automation.enabled: false"));
         assert!(out.contains("off by default"));
+    }
+
+    #[test]
+    fn status_command_reports_space_effective_logins_modes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cfg_path = dir.path().join("config.toml");
+        let missing_sock = dir.path().join("ravel").join("socket");
+        fs::write(
+            &cfg_path,
+            r#"
+            [automation]
+            enabled = true
+
+            [automation.spaces.automation]
+            trust = "read-only"
+            allow_agent_auth = false
+            web = "public"
+
+            [automation.spaces.research]
+            trust = "full-control"
+            logins = "sandboxed"
+
+            [automation.spaces.personal]
+            trust = "full-control"
+            allow_agent_auth = true
+            "#,
+        )
+        .expect("write config");
+
+        let json_out = run(CliArgs {
+            config: Some(cfg_path.clone()),
+            socket: Some(missing_sock.clone()),
+            json: true,
+            command: CliCommand::Status { verbose: false },
+        })
+        .expect("status --json should succeed");
+        let parsed: serde_json::Value = serde_json::from_str(&json_out).expect("valid json");
+        let spaces = parsed["automation_spaces"]
+            .as_array()
+            .expect("automation_spaces array");
+        assert_eq!(spaces.len(), 3);
+        assert_eq!(spaces[0]["space"], "automation");
+        assert_eq!(spaces[0]["trust"], "read-only");
+        assert_eq!(spaces[0]["logins"], "off");
+        assert_eq!(spaces[0]["web"], "public");
+        assert_eq!(spaces[1]["space"], "personal");
+        assert_eq!(spaces[1]["logins"], "shared");
+        assert_eq!(spaces[2]["space"], "research");
+        assert_eq!(spaces[2]["logins"], "sandboxed");
+
+        let text_out = run(CliArgs {
+            config: Some(cfg_path),
+            socket: Some(missing_sock),
+            json: false,
+            command: CliCommand::Status { verbose: false },
+        })
+        .expect("status text should succeed");
+        assert!(
+            text_out.contains("automation: access=read-only, logins=off, web=public"),
+            "{text_out}"
+        );
+        assert!(
+            text_out.contains("personal: access=full-control, logins=shared, web=allowed-only"),
+            "{text_out}"
+        );
+        assert!(
+            text_out.contains("research: access=full-control, logins=sandboxed, web=allowed-only"),
+            "{text_out}"
+        );
     }
 
     #[test]

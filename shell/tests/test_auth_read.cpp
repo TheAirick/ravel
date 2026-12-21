@@ -1660,6 +1660,162 @@ void testRav6UnknownConfigKeysNeverInvalidate()
         QStringLiteral("out-of-range known key still invalid"));
 }
 
+void testRav49ResearchAndOpenVisiblePolicy()
+{
+    RavelConfig cfg(false);
+    expect(cfg.loadFromTomlStrings(QStringLiteral(
+               "[automation]\n"
+               "enabled = true\n"
+               "automation_space_enabled = true\n"
+               "[automation.spaces.automation]\n"
+               "trust = \"read-only\"\n"
+               "logins = \"sandboxed\"\n"
+               "web = \"public\"\n"
+               "allowed_domains = [\"netflix.com\"]\n"
+               "[automation.spaces.auto_off]\n"
+               "trust = \"read-only\"\n"
+               "logins = \"shared\"\n"
+               "allow_agent_auth = false\n"
+               "web = \"public\"\n"
+               "[automation.spaces.restricted]\n"
+               "trust = \"read-only\"\n"
+               "logins = \"sandboxed\"\n"
+               "web = \"allowed-only\"\n"
+               "allowed_domains = [\"netflix.com\"]\n"
+               "[automation.spaces.shared_pub]\n"
+               "trust = \"full-control\"\n"
+               "logins = \"shared\"\n"
+               "allow_agent_auth = true\n"
+               "web = \"public\"\n"
+               "allowed_domains = [\"netflix.com\"]\n"
+               "[automation.spaces.work_off]\n"
+               "trust = \"full-control\"\n"
+               "logins = \"shared\"\n"
+               "allow_agent_auth = false\n"
+               "web = \"public\"\n"
+               "[automation.spaces.work_off_restricted]\n"
+               "trust = \"full-control\"\n"
+               "logins = \"shared\"\n"
+               "allow_agent_auth = false\n"
+               "web = \"allowed-only\"\n"
+               "[automation.spaces.personal]\n"
+               "trust = \"off\"\n")),
+        QStringLiteral("RAV-49 research test config loads"));
+
+    AuthReadPolicy::setHostResolverForTesting([](QString const& host) -> std::optional<std::vector<AuthReadPolicy::ResolvedAddress>> {
+        AuthReadPolicy::ResolvedAddress a;
+        if (host == QStringLiteral("rebind.example"))
+            a.v4 = 0x7f000001u;
+        else
+            a.v4 = 0x5db8d822u; // 93.184.216.34
+        return std::vector<AuthReadPolicy::ResolvedAddress> { a };
+    });
+
+    QString norm;
+    QString host;
+    expect(AuthReadPolicy::validateLiveTabUrl(&cfg, QStringLiteral("automation"), QStringLiteral("Automation"), QStringLiteral("http://public-research.example/page"), norm, host)
+            && host == QStringLiteral("public-research.example"),
+        QStringLiteral("validateLiveTabUrl accepts public http:// in sandboxed web=public Space"));
+    expect(!AuthReadPolicy::validateLiveTabUrl(&cfg, QStringLiteral("shared_pub"), QStringLiteral("SharedPub"), QStringLiteral("http://public-research.example/page"), norm, host),
+        QStringLiteral("validateLiveTabUrl refuses public http:// in Share saved logins Space"));
+    expect(!AuthReadPolicy::validateLiveTabUrl(&cfg, QStringLiteral("restricted"), QStringLiteral("Restricted"), QStringLiteral("http://public-research.example/page"), norm, host),
+        QStringLiteral("validateLiveTabUrl refuses public http:// when web=allowed-only"));
+    expect(!AuthReadPolicy::validateLiveTabUrl(&cfg, QStringLiteral("automation"), QStringLiteral("Automation"), QStringLiteral("file:///etc/passwd"), norm, host)
+            && !AuthReadPolicy::validateLiveTabUrl(&cfg, QStringLiteral("automation"), QStringLiteral("Automation"), QStringLiteral("ravel://settings"), norm, host)
+            && !AuthReadPolicy::validateLiveTabUrl(&cfg, QStringLiteral("automation"), QStringLiteral("Automation"), QStringLiteral("http://192.168.1.1/"), norm, host),
+        QStringLiteral("validateLiveTabUrl refuses file:, ravel:, and LAN IPv4"));
+
+    // Plain-English read-only messages name Settings > Automation and Full.
+    PolicyDecision const autoRo = AuthReadPolicy::evaluateLiveTabPolicy(
+        &cfg, true, QStringLiteral("automation"), QStringLiteral("Automation"), QStringLiteral("https://store.minisforum.com/"), true);
+    expect(!autoRo.allowed && autoRo.reason == QStringLiteral("read_only_violation")
+            && autoRo.message.contains(QStringLiteral("Settings > Automation"))
+            && autoRo.message.contains(QStringLiteral("Full")),
+        QStringLiteral("Automation Read-only message names Settings > Automation and Full: %1").arg(autoRo.message));
+
+    PolicyDecision const otherRo = AuthReadPolicy::evaluateLiveTabPolicy(
+        &cfg, true, QStringLiteral("restricted"), QStringLiteral("Restricted"), QStringLiteral("https://www.netflix.com/"), true);
+    expect(!otherRo.allowed && otherRo.reason == QStringLiteral("read_only_violation")
+            && otherRo.message.contains(QStringLiteral("Restricted"))
+            && otherRo.message.contains(QStringLiteral("Full")),
+        QStringLiteral("non-Automation Read-only message names the Space and Full: %1").arg(otherRo.message));
+
+    PolicyDecision const webOffDenial = AuthReadPolicy::evaluateLiveTabPolicy(
+        &cfg, true, QStringLiteral("restricted"), QStringLiteral("Restricted"), QStringLiteral("https://store.minisforum.com/"), false);
+    expect(!webOffDenial.allowed && webOffDenial.reason == QStringLiteral("domain_not_allowed")
+            && webOffDenial.message.contains(QStringLiteral("Let agents browse public websites")),
+        QStringLiteral("allowed-only public refusal names Let agents browse public websites: %1").arg(webOffDenial.message));
+
+    // RAV-49 round-2 Fix #3: Logins = Off must never say "Share saved logins".
+    PolicyDecision const workOffPub = AuthReadPolicy::evaluateLiveTabPolicy(
+        &cfg, true, QStringLiteral("work_off"), QStringLiteral("Work"), QStringLiteral("https://en.wikipedia.org/"), false);
+    expect(!workOffPub.allowed && workOffPub.reason == QStringLiteral("domain_not_allowed")
+            && !workOffPub.message.contains(QStringLiteral("Share saved logins"))
+            && workOffPub.message.contains(QStringLiteral("Logins is set to Off"))
+            && workOffPub.message.contains(QStringLiteral("Sandboxed"))
+            && workOffPub.message.contains(QStringLiteral("Settings > Automation"))
+            && workOffPub.message.contains(QStringLiteral("Work")),
+        QStringLiteral("Logins=Off web=public refusal names Off instead of Share saved logins: %1").arg(workOffPub.message));
+
+    PolicyDecision const workOffRestricted = AuthReadPolicy::evaluateLiveTabPolicy(
+        &cfg, true, QStringLiteral("work_off_restricted"), QStringLiteral("WorkRestricted"), QStringLiteral("https://en.wikipedia.org/"), false);
+    expect(!workOffRestricted.allowed && workOffRestricted.reason == QStringLiteral("domain_not_allowed")
+            && !workOffRestricted.message.contains(QStringLiteral("Share saved logins"))
+            && workOffRestricted.message.contains(QStringLiteral("Logins is set to Off"))
+            && workOffRestricted.message.contains(QStringLiteral("Let agents browse public websites"))
+            && workOffRestricted.message.contains(QStringLiteral("Sandboxed")),
+        QStringLiteral("Logins=Off web=allowed-only refusal names Off and browse-public switch: %1").arg(workOffRestricted.message));
+
+    PolicyDecision const sharedPubDenial = AuthReadPolicy::evaluateLiveTabPolicy(
+        &cfg, true, QStringLiteral("shared_pub"), QStringLiteral("SharedPub"), QStringLiteral("https://en.wikipedia.org/"), false);
+    expect(!sharedPubDenial.allowed && sharedPubDenial.reason == QStringLiteral("domain_not_allowed")
+            && sharedPubDenial.message.contains(QStringLiteral("Share saved logins"))
+            && sharedPubDenial.message.contains(QStringLiteral("ravel_read")),
+        QStringLiteral("Share saved logins refusal still says Share saved logins and ravel_read: %1").arg(sharedPubDenial.message));
+
+    // open_visible policy (use syntactic or pre-warmed cache on app thread).
+    QString warmMsg;
+    AuthReadPolicy::resolvePublicWebHost(QStringLiteral("store.minisforum.com"), warmMsg);
+    AuthReadPolicy::resolvePublicWebHost(QStringLiteral("rebind.example"), warmMsg);
+
+    PolicyDecision const ovPub = AuthReadPolicy::evaluateOpenVisiblePolicy(
+        &cfg, true, QStringLiteral("automation"), QStringLiteral("Automation"), QStringLiteral("https://store.minisforum.com/products/ms-a2"));
+    expect(ovPub.allowed, QStringLiteral("open_visible allows public https link on web=public Automation Space without allowlist"));
+
+    PolicyDecision const ovSharedPub = AuthReadPolicy::evaluateOpenVisiblePolicy(
+        &cfg, true, QStringLiteral("shared_pub"), QStringLiteral("SharedPub"), QStringLiteral("https://store.minisforum.com/"));
+    expect(ovSharedPub.allowed, QStringLiteral("open_visible allows public https link on web=public shared Space without allowlist"));
+
+    PolicyDecision const ovRebind = AuthReadPolicy::evaluateOpenVisiblePolicy(
+        &cfg, true, QStringLiteral("automation"), QStringLiteral("Automation"), QStringLiteral("https://rebind.example/"));
+    expect(!ovRebind.allowed && ovRebind.reason == QStringLiteral("domain_not_allowed"),
+        QStringLiteral("open_visible refuses DNS-rebind private target"));
+
+    PolicyDecision const ovLocal = AuthReadPolicy::evaluateOpenVisiblePolicy(
+        &cfg, true, QStringLiteral("automation"), QStringLiteral("Automation"), QStringLiteral("http://localhost:8080/"));
+    expect(!ovLocal.allowed && ovLocal.reason == QStringLiteral("domain_not_allowed"),
+        QStringLiteral("open_visible refuses localhost when not allowlisted"));
+
+    PolicyDecision const ovHttp = AuthReadPolicy::evaluateOpenVisiblePolicy(
+        &cfg, true, QStringLiteral("automation"), QStringLiteral("Automation"), QStringLiteral("http://store.minisforum.com/"));
+    expect(!ovHttp.allowed && ovHttp.reason == QStringLiteral("domain_not_allowed"),
+        QStringLiteral("open_visible refuses plain http:// public URL"));
+
+    PolicyDecision const ovOffSpace = AuthReadPolicy::evaluateOpenVisiblePolicy(
+        &cfg, true, QStringLiteral("personal"), QStringLiteral("Personal"), QStringLiteral("https://store.minisforum.com/"));
+    expect(!ovOffSpace.allowed && ovOffSpace.reason == QStringLiteral("auth_not_allowed")
+            && ovOffSpace.message.contains(QStringLiteral("Settings > Automation")),
+        QStringLiteral("open_visible refuses Space with Access Off"));
+
+    PolicyDecision const ovWebOff = AuthReadPolicy::evaluateOpenVisiblePolicy(
+        &cfg, true, QStringLiteral("restricted"), QStringLiteral("Restricted"), QStringLiteral("https://store.minisforum.com/"));
+    expect(!ovWebOff.allowed && ovWebOff.reason == QStringLiteral("domain_not_allowed")
+            && ovWebOff.message.contains(QStringLiteral("Let agents browse public websites")),
+        QStringLiteral("open_visible refusal on allowed-only Space names Let agents browse public websites: %1").arg(ovWebOff.message));
+
+    AuthReadPolicy::setHostResolverForTesting({});
+}
+
 int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
@@ -1678,6 +1834,7 @@ int main(int argc, char** argv)
     testDisabledAutomationSpacePolicyRefusal();
     testRav49PublicWebPolicyAndConfig();
     testRav49LookupDedupAndSyntacticChecks();
+    testRav49ResearchAndOpenVisiblePolicy();
     testRav6UnknownConfigKeysNeverInvalidate();
 
     if (g_failures > 0) {
