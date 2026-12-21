@@ -58,7 +58,9 @@ public:
     // - Hard ceilings (40 per Space, 60 total) count every non-left agent-opened tab regardless
     //   of sleep state (Awake, Dozing, Frozen, Discarded), bounding resident frozen tabs per Space
     //   and globally. Left-for-you tabs stay outside the 40/60 ceilings under kMaxLeftForUserTabs.
-    static constexpr int kAutoWakeTimeoutMs = 10000;
+    static constexpr int kAutoWakeTimeoutMs = 15000;
+    static constexpr int kMinAutoWakeTimeoutMs = 2000;
+    static constexpr int kMaxAutoWakeTimeoutMs = 30000;
     static constexpr int kHiddenScreenshotWaitMs = 1500;
     // RAV-49 live-tab DNS: a command waiting on a lookup answers this long before the client
     // gives up, and a command parked before it acted starts no later than kParkMarginMs before
@@ -128,7 +130,13 @@ private:
     void checkLiveTabPolicy(LiveTabCheck check, std::function<void(PolicyDecision const&)> then);
     LiveTabCheck liveTabCheckFor(ResolvedTarget const& target, QString const& url, bool requireFullControl, quint64 opId, bool checkPaused = false);
     void withCommandDeadline(QDeadlineTimer deadline, std::function<void()> const& body);
+    void withWakeContext(bool woke, QDeadlineTimer deadline, std::function<void()> const& body);
     QDeadlineTimer currentCommandDeadline() const;
+    bool currentOpWoke() const { return m_currentOpWoke; }
+    int effectiveWakeTimeoutMs(QDeadlineTimer deadline) const;
+    int effectiveJsEvalTimeoutMs(bool woke) const;
+    int effectiveJsEvalTimeoutMs() const { return effectiveJsEvalTimeoutMs(m_currentOpWoke); }
+    bool hasPendingWakeOpForTab(int tabId) const;
 
     struct ResolvedTarget {
         bool ok { false };
@@ -150,9 +158,17 @@ private:
     // `requireAuthAllowed` = true for every command that reads, inspects, or interacts with page content.
     // `allowLeftForUser` = true ONLY for read/snapshot/screenshot; acting verbs leave it false (RAV-146).
     ResolvedTarget resolveTargetTab(QJsonObject const& cmdObj, bool requireFullControl, bool requireWebUrl, bool syntacticHostCheck = false, bool requireAuthAllowed = true, bool allowLeftForUser = false) const;
-    // Single shared wake entry point for all agent wakes (RAV-146; also used by RAV-151 quiet wakes).
+    enum class WakeOutcome {
+        None,      // Already awake and live; no wake performed.
+        Thawed,    // Frozen or dozing tab thawed quietly via wakeTabNow.
+        Reloaded,  // Discarded agent-owned tab reloaded quietly via wakeTabInBackground.
+        Recreated, // Crashed agent-owned tab recreated quietly via plain GET.
+    };
+
+    // Single shared wake entry point for all agent wakes (RAV-146 + RAV-151).
+    // Caller must run all Access, Essentials, paused/taken-over, and auth checks BEFORE calling.
     // Enforces awake caps (8 per Space, 12 total) by sleeping the agent's LRU idle awake tab first.
-    bool wakeTabForAgentOp(int tabId, QString const& spaceId, QString const& spaceName, bool& outReloadTriggered, QJsonObject& outErrorJson);
+    bool wakeTabForAgentOp(int tabId, QString const& spaceId, QString const& spaceName, WakeOutcome& outOutcome, QJsonObject& outErrorJson);
     bool enforceAwakeCapsBeforeWake(int wakingTabId, QString const& wakingSpaceId, QString const& wakingSpaceName, QJsonObject& outErrorJson);
     std::optional<QJsonObject> checkAgentOpenCaps(QString const& spaceId, QString const& spaceName) const;
     void touchAgentTabUsage(int tabId);
@@ -209,7 +225,9 @@ private:
     QHash<quint64, HostWait> m_hostWaits;
     quint64 m_nextHostWaitId { 0 };
     QDeadlineTimer m_commandDeadline;
+    int m_commandWakeTimeoutMs { kAutoWakeTimeoutMs };
     bool m_inCommand { false };
+    bool m_currentOpWoke { false };
     int m_maxParkMsForTesting { -1 };
 };
 
