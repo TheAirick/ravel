@@ -111,6 +111,8 @@ struct SessionSnapshot {
         QJsonObject resume;
         QString sleepLevel;
         QString sleepUnloadAfter;
+        bool leftForUser { false };
+        QString leftByAgent;
     };
 
     int sidebarWidth { 308 };
@@ -156,8 +158,9 @@ std::shared_ptr<SessionSnapshot> TabManager::captureSessionSnapshot() const
 
     snap->tabs.reserve(m_tabs.size());
     for (auto const& tab : m_tabs) {
-        // RAV-42 §1.2 & RAV-67: Agent-opened and untouched draft tabs are ephemeral and excluded from session.json.
-        if (tab.agentOpened || tab.isDraftTab) {
+        // RAV-42 §1.2, RAV-67 & RAV-146: Agent-opened (unless left for the user) and untouched draft
+        // tabs are ephemeral and excluded from session.json.
+        if ((tab.agentOpened && !tab.leftForUser) || tab.isDraftTab) {
             snap->agentOpenedTabIds.insert(tab.id);
             continue;
         }
@@ -179,10 +182,12 @@ std::shared_ptr<SessionSnapshot> TabManager::captureSessionSnapshot() const
         // Smart resume across a restart (Erik's Q4 answer b): only the scroll and media position
         // of a tab Ravel unloaded, never form text or media URLs, and never for a sandboxed Space.
         // Taken here (a few small numbers) so the in-memory snapshot never leaves the GUI thread.
-        if (!tab.isLoaded && tab.discardSnapshot.has_value() && (tab.isEssential || !isWorkspaceSandboxed(tab.workspaceId)))
+        if (!tab.isLoaded && tab.discardSnapshot.has_value() && (tab.isEssential || !isTabSandboxedSession(tab)))
             t.resume = tab.discardSnapshot->toResumeJson();
         t.sleepLevel = tab.sleepLevel;
         t.sleepUnloadAfter = tab.sleepUnloadAfter;
+        t.leftForUser = tab.leftForUser;
+        t.leftByAgent = tab.leftByAgent;
         snap->tabs.append(std::move(t));
     }
     int savedActiveTabId = m_activeTabId;
@@ -335,6 +340,11 @@ QJsonObject TabManager::sessionSnapshotToJson(SessionSnapshot const& snap)
             obj.insert(QStringLiteral("sleep"), tab.sleepLevel);
             if (!tab.sleepUnloadAfter.isEmpty())
                 obj.insert(QStringLiteral("unloadAfter"), tab.sleepUnloadAfter);
+        }
+        if (tab.leftForUser) {
+            obj.insert(QStringLiteral("leftForUser"), true);
+            if (!tab.leftByAgent.isEmpty())
+                obj.insert(QStringLiteral("leftByAgent"), tab.leftByAgent);
         }
         tabsArr.append(obj);
     }
@@ -566,6 +576,18 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
             tab.sleepUnloadAfter.clear();
         }
         applyInternalPageDefaults(tab);
+        if (obj.value(QStringLiteral("leftForUser")).toBool(false)
+            && !tab.isEssential
+            && tab.internalPage.isEmpty()
+            && isAutomationWorkspace(tab.workspaceId)) {
+            tab.leftForUser = true;
+            tab.agentOpened = true;
+            tab.isMuted = true;
+            tab.leftByAgent = sanitizeAgentName(obj.value(QStringLiteral("leftByAgent")).toString());
+        } else {
+            tab.leftForUser = false;
+            tab.leftByAgent.clear();
+        }
         // Smart resume across a restart (Q4 b): where the user was in a tab Ravel had unloaded.
         // The tab reloads with the site's time parameter, then the restore script puts the scroll
         // and media positions back once it has loaded.
@@ -755,18 +777,18 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
     for (auto& ws : nextWorkspaces) {
         if (ws.lastActiveTabId >= 0) {
             int const idx = findNextTabIdx(ws.lastActiveTabId);
-            if (idx < 0 || nextTabs.at(idx).isEssential || nextTabs.at(idx).workspaceId != ws.id)
+            if (idx < 0 || nextTabs.at(idx).isEssential || nextTabs.at(idx).leftForUser || nextTabs.at(idx).workspaceId != ws.id)
                 ws.lastActiveTabId = -1;
         }
     }
 
     bool const hasExplicitActiveTabId = root.contains(QStringLiteral("activeTabId"));
     int nextActiveTabId = hasExplicitActiveTabId ? root.value(QStringLiteral("activeTabId")).toInt(-1) : -1;
-    if (findNextTabIdx(nextActiveTabId) < 0) {
+    if (int const checkIdx = findNextTabIdx(nextActiveTabId); checkIdx < 0 || nextTabs.at(checkIdx).leftForUser) {
         nextActiveTabId = -1;
         if (!hasExplicitActiveTabId) {
             for (auto const& tab : nextTabs) {
-                if (!tab.isEssential && !tab.explicitlyUnloaded && tab.workspaceId == nextActiveWsId) {
+                if (!tab.isEssential && !tab.explicitlyUnloaded && !tab.leftForUser && tab.workspaceId == nextActiveWsId) {
                     nextActiveTabId = tab.id;
                     break;
                 }
@@ -794,7 +816,7 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
         // Active tab (and all non-unloaded panes of an active split group!) load immediately
         // (unless caller defers all because a CLI URL will be activated next, or the tab was
         // explicitly unloaded before saving); all other restored tabs start lazily deferred.
-        tab.isLoaded = (active || inActiveSplit) && !deferAllTabs && !tab.explicitlyUnloaded;
+        tab.isLoaded = (active || inActiveSplit) && !deferAllTabs && !tab.explicitlyUnloaded && !tab.leftForUser;
         if (!tab.internalPage.isEmpty()) {
             tab.isLoaded = true;
             tab.explicitlyUnloaded = false;

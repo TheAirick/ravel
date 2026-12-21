@@ -201,7 +201,7 @@ int main(int argc, char** argv)
         diskNames.append(name);
     std::sort(diskNames.begin(), diskNames.end());
 
-    check(diskNames.size() == 71, QStringLiteral("Expected 71 Lucide SVGs, found %1").arg(diskNames.size()));
+    check(diskNames.size() == 72, QStringLiteral("Expected 72 Lucide SVGs, found %1").arg(diskNames.size()));
     check(jsNames == diskNames,
         QStringLiteral("WonderPaths.names (%1) matches on-disk SVG set (%2)")
             .arg(jsNames.size())
@@ -361,6 +361,7 @@ int main(int argc, char** argv)
                 QStringLiteral("send-to"),
                 QStringLiteral("assistant"),
                 QStringLiteral("zoom"),
+                QStringLiteral("LeftForYou"),
             };
             for (QString const& meaning : requiredMeanings) {
                 check(map.contains(meaning),
@@ -371,6 +372,12 @@ int main(int argc, char** argv)
                 QJSValue const entry14 = lookupFn.call({ glyph, 14, QString() });
                 check(entry14.isObject(),
                     QStringLiteral("IconSet.map['%1'] = '%2' resolves cleanly at 14px").arg(meaning, glyph));
+            }
+            QString const leftGlyph = map.value(QStringLiteral("LeftForYou")).toString();
+            for (int sz : { 12, 16 }) {
+                QJSValue const entry = lookupFn.call({ leftGlyph, sz, QString() });
+                check(entry.isObject(),
+                    QStringLiteral("IconSet.map['LeftForYou'] = '%1' resolves cleanly at %2px").arg(leftGlyph).arg(sz));
             }
             for (auto it = map.begin(); it != map.end(); ++it) {
                 QString const glyph = it.value().toString();
@@ -393,6 +400,10 @@ int main(int argc, char** argv)
                 QStringLiteral("IconSet.resolve('archived') == 'archive'"));
             check(resolveViaIconSet(QStringLiteral("asleep")) == QStringLiteral("moon"),
                 QStringLiteral("IconSet.resolve('asleep') == 'moon'"));
+            check(resolveViaIconSet(QStringLiteral("LeftForYou")) == QStringLiteral("inbox"),
+                QStringLiteral("IconSet.resolve('LeftForYou') == 'inbox'"));
+            check(iconSet->property("leftForYou").toString() == QStringLiteral("inbox"),
+                QStringLiteral("IconSet.leftForYou == 'inbox'"));
 
             QMetaObject::invokeMethod(iconSet, "setOverrideForTesting",
                 Q_ARG(QVariant, QStringLiteral("essential")),
@@ -406,7 +417,8 @@ int main(int argc, char** argv)
                 QStringLiteral("IconSet.essential restores to 'star' after clearOverridesForTesting"));
         }
 
-        // Source-level check: PaletteResultRow and TabHoverPopover both route Pinned/Essential through IconSet.
+        // Source-level check: PaletteResultRow and TabHoverPopover both route Pinned/Essential through IconSet,
+        // and TabRow / PagerTabRow route the left-for-you marker through IconSet.leftForYou (RAV-146).
         auto readQml = [&](QString const& relPath) -> QString {
             QFile f(shellDir + QLatin1Char('/') + relPath);
             if (!f.open(QIODevice::ReadOnly))
@@ -415,6 +427,8 @@ int main(int argc, char** argv)
         };
         QString const paletteRowQml = readQml(QStringLiteral("qml/components/PaletteResultRow.qml"));
         QString const hoverCardQml = readQml(QStringLiteral("qml/components/TabHoverPopover.qml"));
+        QString const tabRowQml = readQml(QStringLiteral("qml/components/TabRow.qml"));
+        QString const pagerTabRowQml = readQml(QStringLiteral("qml/components/PagerTabRow.qml"));
         check(paletteRowQml.contains(QStringLiteral("IconSet.pinned"))
                 && paletteRowQml.contains(QStringLiteral("IconSet.essential"))
                 && paletteRowQml.contains(QStringLiteral("IconSet.history"))
@@ -424,8 +438,12 @@ int main(int argc, char** argv)
                 && hoverCardQml.contains(QStringLiteral("IconSet.unpinned"))
                 && hoverCardQml.contains(QStringLiteral("IconSet.essential")),
             QStringLiteral("TabHoverPopover.qml routes pinned/unpinned/essential through IconSet"));
+        check(tabRowQml.contains(QStringLiteral("IconSet.leftForYou")),
+            QStringLiteral("TabRow.qml routes left-for-you marker through IconSet.leftForYou"));
+        check(pagerTabRowQml.contains(QStringLiteral("IconSet.leftForYou")),
+            QStringLiteral("PagerTabRow.qml routes left-for-you marker through IconSet.leftForYou"));
         static QRegularExpression const rawIconPropRe(
-            QStringLiteral("\\b(?:name|iconName)\\s*:\\s*[^\n]*\"(?:pin|pin-off|star|archive|history)\""));
+            QStringLiteral("\\b(?:name|iconName)\\s*:\\s*[^\n]*\"(?:pin|pin-off|star|archive|history|inbox)\""));
         QDirIterator compIt(shellDir + QStringLiteral("/qml/components"), { QStringLiteral("*.qml") }, QDir::Files);
         int scannedComponents = 0;
         while (compIt.hasNext()) {
@@ -440,7 +458,7 @@ int main(int argc, char** argv)
             QString const content = QString::fromUtf8(f.readAll());
             auto const m = rawIconPropRe.match(content);
             check(!m.hasMatch(),
-                QStringLiteral("%1 has no raw pin/star/archive/history icon literals (matched: %2)")
+                QStringLiteral("%1 has no raw pin/star/archive/history/inbox icon literals (matched: %2)")
                     .arg(fileName, m.captured(0)));
         }
         check(scannedComponents > 0, QStringLiteral("Scanned QML components for raw icon literals"));

@@ -115,6 +115,10 @@ QVariant SidebarListModel::data(QModelIndex const& index, int role) const
         return row.agentPaused;
     case AgentTakenOverRole:
         return row.agentTakenOver;
+    case LeftForUserRole:
+        return row.leftForUser;
+    case LeftByAgentRole:
+        return row.leftByAgent;
     case ViewModeRole:
         return row.viewMode;
     case TileCountRole:
@@ -165,6 +169,8 @@ QHash<int, QByteArray> SidebarListModel::roleNames() const
         { AgentActiveRole, QByteArrayLiteral("agentActive") },
         { AgentPausedRole, QByteArrayLiteral("agentPaused") },
         { AgentTakenOverRole, QByteArrayLiteral("agentTakenOver") },
+        { LeftForUserRole, QByteArrayLiteral("leftForUser") },
+        { LeftByAgentRole, QByteArrayLiteral("leftByAgent") },
         { ViewModeRole, QByteArrayLiteral("viewMode") },
         { TileCountRole, QByteArrayLiteral("tileCount") },
         { CanUnloadRole, QByteArrayLiteral("canUnload") },
@@ -506,6 +512,8 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
         row.agentActive = tab.agentActive;
         row.agentPaused = tab.agentPaused;
         row.agentTakenOver = tab.agentTakenOver;
+        row.leftForUser = tab.leftForUser;
+        row.leftByAgent = tab.leftByAgent;
         row.isAudible = tab.isAudible;
         row.isMuted = tab.isMuted;
         row.isInPip = tab.isInPip;
@@ -531,6 +539,8 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
         bool anyInPip = false;
         bool anyAgentActive = false;
         bool anyAgentPaused = false;
+        bool anyLeftForUser = false;
+        QString leftByAgent;
         bool allMuted = true;
         QStringList favicons;
         int validCount = 0;
@@ -562,6 +572,11 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
                 anyAgentActive = true;
             if (m->agentPaused)
                 anyAgentPaused = true;
+            if (m->leftForUser) {
+                anyLeftForUser = true;
+                if (leftByAgent.isEmpty() && !m->leftByAgent.isEmpty())
+                    leftByAgent = m->leftByAgent;
+            }
             if (!m->isMuted)
                 allMuted = false;
         }
@@ -589,6 +604,8 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
         row.isInPip = anyInPip;
         row.agentActive = anyAgentActive;
         row.agentPaused = anyAgentPaused;
+        row.leftForUser = anyLeftForUser;
+        row.leftByAgent = leftByAgent;
         row.isPinned = true;
         row.isPeek = isPeek;
         row.isStack = true;
@@ -609,6 +626,8 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
         bool anyInPip = false;
         bool anyAgentActive = false;
         bool anyAgentPaused = false;
+        bool anyLeftForUser = false;
+        QString leftByAgent;
         bool allMuted = true;
         QVariantList panes;
 
@@ -634,6 +653,11 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
                 anyAgentActive = true;
             if (p->agentPaused)
                 anyAgentPaused = true;
+            if (p->leftForUser) {
+                anyLeftForUser = true;
+                if (leftByAgent.isEmpty() && !p->leftByAgent.isEmpty())
+                    leftByAgent = p->leftByAgent;
+            }
             if (!p->isMuted)
                 allMuted = false;
 
@@ -678,6 +702,8 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
         row.isInPip = anyInPip;
         row.agentActive = anyAgentActive;
         row.agentPaused = anyAgentPaused;
+        row.leftForUser = anyLeftForUser;
+        row.leftByAgent = leftByAgent;
         row.isPinned = sg.isPinned;
         row.isPeek = isPeek;
         row.splitGroupId = sg.id;
@@ -1078,6 +1104,10 @@ QList<int> SidebarListModel::changedRolesBetween(SidebarRow const& a, SidebarRow
         roles.append(AgentPausedRole);
     if (a.agentTakenOver != b.agentTakenOver)
         roles.append(AgentTakenOverRole);
+    if (a.leftForUser != b.leftForUser)
+        roles.append(LeftForUserRole);
+    if (a.leftByAgent != b.leftByAgent)
+        roles.append(LeftByAgentRole);
     if (a.viewMode != b.viewMode)
         roles.append(ViewModeRole);
     if (a.tileCount != b.tileCount || a.tileTabIds != b.tileTabIds)

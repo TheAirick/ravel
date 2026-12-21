@@ -247,7 +247,7 @@ QString structure_fingerprint(Ravel::TabManager const& m)
     }
     lines << QStringLiteral("slots %1").arg(m.essentialSlots().join(QLatin1Char(',')));
     for (auto const& t : m.tabs()) {
-        if (t.agentOpened || t.isDraftTab)
+        if ((t.agentOpened && !t.leftForUser) || t.isDraftTab)
             continue;
         lines << QStringLiteral("tab %1 %2 ws=%3 folder=%4 stack=%5 split=%6 pinned=%7 ess=%8")
                      .arg(t.id)

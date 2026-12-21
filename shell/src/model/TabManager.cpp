@@ -344,6 +344,10 @@ QVariant TabManager::data(QModelIndex const& index, int role) const
         return tab.agentOpened;
     case AgentLiveRole:
         return tab.agentLive;
+    case LeftForUserRole:
+        return tab.leftForUser;
+    case LeftByAgentRole:
+        return tab.leftByAgent;
     case WorkspaceSandboxedRole:
         return isTabSandboxedSession(tab);
     case PaneIndexRole:
@@ -395,6 +399,8 @@ QHash<int, QByteArray> TabManager::roleNames() const
         { AgentPausedRole, QByteArrayLiteral("agentPaused") },
         { AgentOpenedRole, QByteArrayLiteral("agentOpened") },
         { AgentLiveRole, QByteArrayLiteral("agentLive") },
+        { LeftForUserRole, QByteArrayLiteral("leftForUser") },
+        { LeftByAgentRole, QByteArrayLiteral("leftByAgent") },
         { WorkspaceSandboxedRole, QByteArrayLiteral("workspaceSandboxed") },
         { PaneIndexRole, QByteArrayLiteral("paneIndex") },
         { ReaderStateRole, QByteArrayLiteral("readerState") },
@@ -910,7 +916,7 @@ int TabManager::todayCount() const
 
 int TabManager::createTabInternal(CreateTabOptions const& opts)
 {
-    bool const shouldActivate = opts.activate;
+    bool const shouldActivate = opts.activate && !opts.startUnloaded;
     int insertIdx = opts.insertIndex;
     if (shouldActivate && !opts.isDraftTab)
         removeUntouchedDraftTabs(insertIdx >= 0 ? &insertIdx : nullptr);
@@ -942,11 +948,16 @@ int TabManager::createTabInternal(CreateTabOptions const& opts)
         entry.faviconSource = opts.faviconOverride;
     entry.skipStartPage = opts.skipStartPage;
     entry.isActive = shouldActivate;
-    entry.isLoaded = true;
-    entry.lifecycleState = shouldActivate ? LifecycleState::Active : LifecycleState::Awake;
+    entry.isLoaded = !opts.startUnloaded;
+    entry.explicitlyUnloaded = opts.startUnloaded;
+    entry.lifecycleState = opts.startUnloaded
+        ? LifecycleState::Discarded
+        : (shouldActivate ? LifecycleState::Active : LifecycleState::Awake);
     entry.isEssential = opts.isEssential;
     entry.isDraftTab = opts.isDraftTab;
     entry.agentOpened = opts.agentOpened;
+    entry.leftForUser = opts.leftForUser;
+    entry.leftByAgent = opts.leftByAgent;
     entry.isMuted = opts.isMuted;
     entry.isPinned = opts.isEssential ? false : opts.isPinned;
     entry.groupId = opts.isEssential ? QString() : opts.groupId;
@@ -1483,7 +1494,14 @@ bool TabManager::activateTab(int tabId)
             removeUntouchedDraftTabs();
     }
 
-    int const updatedTargetRow = findIndexById(tabId);
+    int updatedTargetRow = findIndexById(tabId);
+    if (updatedTargetRow < 0)
+        return false;
+
+    // RAV-146: When the user selects a "left for you" tab, it becomes an ordinary saved tab
+    // owned by the user (marker clears, agentOpened clears, logins follow the Space's rule).
+    bool const claimedLeft = claimLeftForUserTabIfNeeded(tabId);
+    updatedTargetRow = findIndexById(tabId);
     if (updatedTargetRow < 0)
         return false;
 
@@ -1528,9 +1546,10 @@ bool TabManager::activateTab(int tabId)
         if (m_tabs[updatedTargetRow].webView && m_tabs[updatedTargetRow].webView->deferredLoad())
             m_tabs[updatedTargetRow].webView->setDeferredLoad(false);
         bool const keptChanged = recordActiveTabInCollapsedAncestors(tabId);
-        if (wasDeferred || stateChanged || keptChanged) {
-            if (wasDeferred || stateChanged) {
-                emitRowDataChanged(updatedTargetRow, { IsLoadedRole, LifecycleStateRole });
+        if (wasDeferred || stateChanged || keptChanged || claimedLeft) {
+            if (wasDeferred || stateChanged || claimedLeft) {
+                if (wasDeferred || stateChanged)
+                    emitRowDataChanged(updatedTargetRow, { IsLoadedRole, LifecycleStateRole });
                 if (stateChanged)
                     emit tabLifecycleStateChanged(tabId, lifecycleStateToString(LifecycleState::Active));
                 emit activeTabStateChanged();
@@ -1624,7 +1643,7 @@ bool TabManager::activateTab(int tabId)
         && m_tabs[wakeRow].stackId.isEmpty()
         && m_tabs[wakeRow].splitGroupId.isEmpty()
         && !m_tabs[wakeRow].isDraftTab;
-    bool const activeTabOnlyStructure = !wasDeferred && !startPageChanged
+    bool const activeTabOnlyStructure = !wasDeferred && !startPageChanged && !claimedLeft
         && (m_tabs.size() == initialTabCount) && prevSimple && targetSimple;
 
     emit activeTabStateChanged();

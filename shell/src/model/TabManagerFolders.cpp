@@ -57,9 +57,45 @@ void TabManager::setTabPinned(int tabId, bool pinned)
     if (!pinned && !m_tabs[row].stackId.isEmpty())
         removeTabFromStackInternal(tabId, /*insertBesideInEssentials=*/false);
 
+    bool const wasLeftForUser = m_tabs[row].leftForUser;
+    bool const wasAgentOpened = m_tabs[row].agentOpened;
+    bool const wasAgentActive = m_tabs[row].agentActive;
+    bool const wasAgentPaused = m_tabs[row].agentPaused;
+    bool const wasAgentLive = m_tabs[row].agentLive;
+    bool const hadLeftByAgent = !m_tabs[row].leftByAgent.isEmpty();
+    bool unmuted = false;
+
     m_tabs[row].isPinned = pinned;
 
     QList<int> changedRoles { IsPinnedRole };
+    if (pinned && wasLeftForUser) {
+        m_tabs[row].leftForUser = false;
+        m_tabs[row].leftByAgent.clear();
+        m_tabs[row].agentOpened = false;
+        m_tabs[row].agentActive = false;
+        m_tabs[row].agentPaused = false;
+        m_tabs[row].agentLive = false;
+        m_tabs[row].agentBusy = false;
+        m_tabs[row].agentTakenOver = true;
+        changedRoles.append(LeftForUserRole);
+        if (hadLeftByAgent)
+            changedRoles.append(LeftByAgentRole);
+        if (wasAgentOpened)
+            changedRoles.append(AgentOpenedRole);
+        if (wasAgentActive)
+            changedRoles.append(AgentActiveRole);
+        if (wasAgentPaused)
+            changedRoles.append(AgentPausedRole);
+        if (wasAgentLive)
+            changedRoles.append(AgentLiveRole);
+        if (wasAgentOpened && m_tabs[row].isMuted) {
+            m_tabs[row].isMuted = false;
+            if (m_tabs[row].webView)
+                m_tabs[row].webView->setMuted(false);
+            changedRoles.append(IsMutedRole);
+            unmuted = true;
+        }
+    }
     if (!m_tabs[row].groupId.isEmpty()) {
         if (auto const* grp = groupById(m_tabs[row].groupId); grp && grp->isPinned != pinned) {
             m_tabs[row].groupId.clear();
@@ -67,6 +103,16 @@ void TabManager::setTabPinned(int tabId, bool pinned)
         }
     }
     emitRowDataChanged(row, changedRoles);
+    if (pinned && wasLeftForUser) {
+        Q_UNUSED(unmuted);
+        if (wasAgentActive)
+            emit tabAgentActiveChanged(tabId, false);
+        if (wasAgentPaused)
+            emit tabAgentPausedChanged(tabId, false);
+        emit tabLeftForUserChanged(tabId, false);
+        emit tabAgentTakenOver(tabId);
+        scheduleSessionSave();
+    }
     emit structureChanged();
 }
 

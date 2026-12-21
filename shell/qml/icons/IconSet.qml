@@ -2,7 +2,7 @@ pragma Singleton
 import QtQuick
 
 // Shared semantic icon map: defines one Lucide glyph per meaning so swapping an icon here
-// updates the palette, menus, hover cards, sidebar, and popovers together (RAV-136).
+// updates the palette, menus, hover cards, sidebar, and popovers together (RAV-136, RAV-146).
 QtObject {
     id: iconSet
 
@@ -41,6 +41,7 @@ QtObject {
     readonly property string sendTo: _pick("send-to", "send")
     readonly property string assistant: _pick("assistant", "sparkle")
     readonly property string zoom: _pick("zoom", "zoom-in")
+    readonly property string leftForYou: _pick("LeftForYou", "inbox")
 
     readonly property var map: ({
         "pinned": pinned,
@@ -69,7 +70,8 @@ QtObject {
         "background-reads": backgroundReads,
         "send-to": sendTo,
         "assistant": assistant,
-        "zoom": zoom
+        "zoom": zoom,
+        "LeftForYou": leftForYou
     })
 
     function resolve(meaningOrGlyph) {

@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <optional>
 
@@ -141,6 +142,15 @@ QJsonObject buildNavigatedSuccessJson(
         QStringLiteral("untrusted"),
         AuthReadPolicy::buildUntrustedMeta(pubUrl, { QStringLiteral("title") }));
     return res;
+}
+
+QJsonObject buildLeftForUserReadOnlyJson(QString const& spaceName)
+{
+    return AuthReadPolicy::buildDeniedOrErrorJson(
+        QStringLiteral("denied"),
+        QStringLiteral("left_for_user"),
+        QStringLiteral("You left this tab for them, so you can only read it now."),
+        spaceName);
 }
 
 bool parseOptionalTabId(QJsonObject const& cmdObj, bool& hasTabId, int& outTabId)
@@ -1269,6 +1279,7 @@ void AgentBridgeService::setTabManager(TabManager* tabManager)
     m_tabManager = tabManager;
     if (m_tabManager) {
         connect(m_tabManager, &TabManager::tabClosed, this, [this](int tabId) {
+            m_agentTabLastUseSeq.remove(tabId);
             clearTabAgentTimer(tabId);
             cancelOpsForTab(tabId, QStringLiteral("tab_not_found"), QStringLiteral("Tab was closed."), false);
         });
@@ -1306,6 +1317,10 @@ void AgentBridgeService::setTabManager(TabManager* tabManager)
                 if (auto* view = m_tabManager->webViewForTab(tabId))
                     view->cancelPendingJsEvaluations();
             }
+        });
+        connect(m_tabManager, &TabManager::tabLeftForUserChanged, this, [this](int tabId, bool leftForUser) {
+            if (!leftForUser)
+                clearTabAgentTimer(tabId);
         });
         connect(m_tabManager, &TabManager::tabWebViewAttached, this, [this](int tabId, RavelWebViewItem*) {
             syncConsoleCaptureForTab(tabId);
@@ -1377,6 +1392,7 @@ bool AgentBridgeService::isSupportedCommand(QString const& cmdType)
         QStringLiteral("split"),
         QStringLiteral("switch_space"),
         QStringLiteral("sleep_tab"),
+        QStringLiteral("leave_for_user"),
     };
     return kCommands.contains(cmdType.trimmed().toLower());
 }
@@ -1533,12 +1549,13 @@ void AgentBridgeService::markTabAgentDriven(int tabId)
         return;
     if (auto const* tab = m_tabManager->tabById(tabId); !tab || isUserEssential(*tab))
         return;
+    touchAgentTabUsage(tabId);
     m_tabManager->setTabAgentActive(tabId, true);
 
     // RAV-42 §1.2: Update background Space's lastActiveTabId so clicking the Space dot
     // lands directly on the tab the agent is driving (zero-reload Live Peek).
     if (auto const* tab = m_tabManager->tabById(tabId);
-        tab && !isUserEssential(*tab) && tab->workspaceId != m_tabManager->activeWorkspaceId()) {
+        tab && !isUserEssential(*tab) && !tab->leftForUser && tab->workspaceId != m_tabManager->activeWorkspaceId()) {
         m_tabManager->setWorkspaceLastActiveTab(tab->workspaceId, tabId);
     }
 
@@ -1718,7 +1735,8 @@ AgentBridgeService::ResolvedTarget AgentBridgeService::resolveTargetTab(
     bool requireFullControl,
     bool requireWebUrl,
     bool syntacticHostCheck,
-    bool requireAuthAllowed) const
+    bool requireAuthAllowed,
+    bool allowLeftForUser) const
 {
     ResolvedTarget out;
     RavelConfig* cfg = effectiveConfig();
@@ -1864,8 +1882,11 @@ AgentBridgeService::ResolvedTarget AgentBridgeService::resolveTargetTab(
                 resolvedSpaceName = m_tabManager->activeWorkspaceName();
             }
         }
+        bool skippedEssential = false;
+        bool skippedLeftForUser = false;
         if (requireFullControl) {
-            // Prefer the most recently added agent-opened tab in resolvedSpaceId, then lastActiveTabId.
+            // Prefer the most recently added non-left agent-opened tab in resolvedSpaceId;
+            // never pick a left-for-you tab as the default target for acting verbs (RAV-146).
             auto const& allTabs = m_tabManager->tabs();
             for (int i = static_cast<int>(allTabs.size()) - 1; i >= 0; --i) {
                 TabEntry const& candidate = allTabs.at(i);
@@ -1873,19 +1894,40 @@ AgentBridgeService::ResolvedTarget AgentBridgeService::resolveTargetTab(
                     && candidate.workspaceId == resolvedSpaceId
                     && candidate.agentOpened
                     && candidate.internalPage.isEmpty()) {
+                    if (candidate.leftForUser) {
+                        if (allowLeftForUser)
+                            continue;
+                        skippedLeftForUser = true;
+                        continue;
+                    }
                     tab = &candidate;
                     break;
                 }
             }
+            if (!tab && allowLeftForUser) {
+                for (int i = static_cast<int>(allTabs.size()) - 1; i >= 0; --i) {
+                    TabEntry const& candidate = allTabs.at(i);
+                    if (!isUserEssential(candidate)
+                        && candidate.workspaceId == resolvedSpaceId
+                        && candidate.agentOpened
+                        && candidate.internalPage.isEmpty()) {
+                        tab = &candidate;
+                        break;
+                    }
+                }
+            }
         }
-        bool skippedEssential = false;
         if (!tab && !requireFullControl) {
             if (auto const* active = m_tabManager->tabById(m_tabManager->activeTabId());
                 active && (active->workspaceId == resolvedSpaceId || resolvedSpaceId == m_tabManager->activeWorkspaceId())) {
                 if (isUserEssential(*active))
                     skippedEssential = true;
-                else if (active->workspaceId == resolvedSpaceId)
-                    tab = active;
+                else if (active->workspaceId == resolvedSpaceId) {
+                    if (!allowLeftForUser && active->leftForUser)
+                        skippedLeftForUser = true;
+                    else
+                        tab = active;
+                }
             }
         }
         if (!tab) {
@@ -1895,6 +1937,8 @@ AgentBridgeService::ResolvedTarget AgentBridgeService::resolveTargetTab(
                 if (last && last->workspaceId == resolvedSpaceId) {
                     if (isUserEssential(*last))
                         skippedEssential = true;
+                    else if (!allowLeftForUser && last->leftForUser)
+                        skippedLeftForUser = true;
                     else
                         tab = last;
                 }
@@ -1905,8 +1949,12 @@ AgentBridgeService::ResolvedTarget AgentBridgeService::resolveTargetTab(
                 active && (active->workspaceId == resolvedSpaceId || resolvedSpaceId == m_tabManager->activeWorkspaceId())) {
                 if (isUserEssential(*active))
                     skippedEssential = true;
-                else if (active->workspaceId == resolvedSpaceId)
-                    tab = active;
+                else if (active->workspaceId == resolvedSpaceId) {
+                    if (!allowLeftForUser && active->leftForUser)
+                        skippedLeftForUser = true;
+                    else
+                        tab = active;
+                }
             }
         }
         if (!tab) {
@@ -1914,6 +1962,10 @@ AgentBridgeService::ResolvedTarget AgentBridgeService::resolveTargetTab(
                 if (candidate.workspaceId == resolvedSpaceId && candidate.internalPage.isEmpty()) {
                     if (isUserEssential(candidate)) {
                         skippedEssential = true;
+                        continue;
+                    }
+                    if (!allowLeftForUser && candidate.leftForUser) {
+                        skippedLeftForUser = true;
                         continue;
                     }
                     tab = &candidate;
@@ -1928,13 +1980,19 @@ AgentBridgeService::ResolvedTarget AgentBridgeService::resolveTargetTab(
                         skippedEssential = true;
                         continue;
                     }
+                    if (!allowLeftForUser && candidate.leftForUser) {
+                        skippedLeftForUser = true;
+                        continue;
+                    }
                     tab = &candidate;
                     break;
                 }
             }
         }
         if (!tab) {
-            if (skippedEssential) {
+            if (skippedLeftForUser) {
+                out.errorJson = buildLeftForUserReadOnlyJson(resolvedSpaceName);
+            } else if (skippedEssential) {
                 out.errorJson = buildEssentialTabDeniedJson();
             } else {
                 out.errorJson = AuthReadPolicy::buildDeniedOrErrorJson(
@@ -1949,6 +2007,11 @@ AgentBridgeService::ResolvedTarget AgentBridgeService::resolveTargetTab(
 
     if (isUserEssential(*tab)) {
         out.errorJson = buildEssentialTabDeniedJson();
+        return out;
+    }
+
+    if (!allowLeftForUser && tab->leftForUser) {
+        out.errorJson = buildLeftForUserReadOnlyJson(resolvedSpaceName);
         return out;
     }
 
@@ -1995,6 +2058,211 @@ AgentBridgeService::ResolvedTarget AgentBridgeService::resolveTargetTab(
     return out;
 }
 
+void AgentBridgeService::touchAgentTabUsage(int tabId)
+{
+    if (tabId >= 0)
+        m_agentTabLastUseSeq.insert(tabId, ++m_agentTabUseSeq);
+}
+
+bool AgentBridgeService::hasPendingOpForTab(int tabId) const
+{
+    for (auto const& op : m_pendingOps) {
+        if (op && !op->finished && op->tabId == tabId)
+            return true;
+    }
+    return false;
+}
+
+std::optional<QJsonObject> AgentBridgeService::checkAgentOpenCaps(QString const& spaceId, QString const& spaceName) const
+{
+    if (!m_tabManager)
+        return std::nullopt;
+    // See AgentBridgeService.h for how Frozen tabs are counted against awake caps vs hard ceilings.
+    int spaceTotalAgentCount = 0;
+    int totalAgentCount = 0;
+    int spaceAwakeAgentCount = 0;
+    int totalAwakeAgentCount = 0;
+    for (TabEntry const& t : m_tabManager->tabs()) {
+        if (!t.agentOpened)
+            continue;
+        bool const awake = m_tabManager->isTabAwake(t.id);
+        if (awake)
+            ++totalAwakeAgentCount;
+        if (t.workspaceId == spaceId && awake)
+            ++spaceAwakeAgentCount;
+        if (!t.leftForUser) {
+            ++totalAgentCount;
+            if (t.workspaceId == spaceId)
+                ++spaceTotalAgentCount;
+        }
+    }
+    if (spaceTotalAgentCount >= kMaxAgentTabsHardPerSpace) {
+        return AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("agent_tab_limit"),
+            QStringLiteral("I have 40 pages open in this Space already. Close one first."),
+            spaceName);
+    }
+    if (totalAgentCount >= kMaxAgentTabsHardTotal) {
+        return AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("agent_tab_limit"),
+            QStringLiteral("I have 60 pages open across Spaces already. Close one first."),
+            spaceName);
+    }
+    if (spaceAwakeAgentCount >= kMaxAgentTabsPerSpace) {
+        return AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("agent_tab_limit"),
+            QStringLiteral("I have 8 pages open and awake already. Close one or let one go to sleep first."),
+            spaceName);
+    }
+    if (totalAwakeAgentCount >= kMaxAgentTabsTotal) {
+        return AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("agent_tab_limit"),
+            QStringLiteral("I have 12 pages open and awake already. Close one or let one go to sleep first."),
+            spaceName);
+    }
+    return std::nullopt;
+}
+
+bool AgentBridgeService::enforceAwakeCapsBeforeWake(
+    int wakingTabId,
+    QString const& wakingSpaceId,
+    QString const& wakingSpaceName,
+    QJsonObject& outErrorJson)
+{
+    if (!m_tabManager)
+        return false;
+
+    QSet<int> tried;
+    auto countAwake = [&](int& outInSpace, int& outTotal) {
+        outInSpace = 0;
+        outTotal = 0;
+        for (TabEntry const& t : m_tabManager->tabs()) {
+            if (!t.agentOpened || t.id == wakingTabId)
+                continue;
+            if (!m_tabManager->isTabAwake(t.id))
+                continue;
+            ++outTotal;
+            if (t.workspaceId == wakingSpaceId)
+                ++outInSpace;
+        }
+    };
+
+    for (;;) {
+        int awakeInSpace = 0;
+        int awakeTotal = 0;
+        countAwake(awakeInSpace, awakeTotal);
+        bool const needSpace = awakeInSpace >= kMaxAgentTabsPerSpace;
+        bool const needTotal = awakeTotal >= kMaxAgentTabsTotal;
+        if (!needSpace && !needTotal)
+            return true;
+
+        auto pickVictim = [&](bool allowLeft) -> int {
+            int bestId = -1;
+            quint64 bestSeq = std::numeric_limits<quint64>::max();
+            for (TabEntry const& t : m_tabManager->tabs()) {
+                if (!t.agentOpened || t.id == wakingTabId || tried.contains(t.id))
+                    continue;
+                if (t.leftForUser && !allowLeft)
+                    continue;
+                if (needSpace && t.workspaceId != wakingSpaceId)
+                    continue;
+                if (t.isActive || !m_tabManager->isTabAwake(t.id) || hasPendingOpForTab(t.id))
+                    continue;
+                quint64 const seq = m_agentTabLastUseSeq.value(t.id, 0);
+                if (seq < bestSeq) {
+                    bestSeq = seq;
+                    bestId = t.id;
+                }
+            }
+            return bestId;
+        };
+
+        int victimId = pickVictim(/*allowLeft=*/false);
+        if (victimId < 0)
+            victimId = pickVictim(/*allowLeft=*/true);
+        if (victimId < 0) {
+            outErrorJson = AuthReadPolicy::buildDeniedOrErrorJson(
+                QStringLiteral("denied"),
+                QStringLiteral("agent_tab_limit"),
+                needSpace
+                    ? QStringLiteral("I have 8 pages open and awake already. Close one or let one go to sleep first.")
+                    : QStringLiteral("I have 12 pages open and awake already. Close one or let one go to sleep first."),
+                wakingSpaceName);
+            return false;
+        }
+        tried.insert(victimId);
+        sleepTabNow(victimId);
+    }
+}
+
+bool AgentBridgeService::wakeTabForAgentOp(
+    int tabId,
+    QString const& spaceId,
+    QString const& spaceName,
+    bool& outReloadTriggered,
+    QJsonObject& outErrorJson)
+{
+    outReloadTriggered = false;
+    if (!m_tabManager) {
+        outErrorJson = AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("error"),
+            QStringLiteral("shell_not_running"),
+            QStringLiteral("TabManager is unavailable."),
+            spaceName);
+        return false;
+    }
+    auto const* tab = m_tabManager->tabById(tabId);
+    if (!tab) {
+        outErrorJson = AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("error"),
+            QStringLiteral("tab_not_found"),
+            QStringLiteral("No open tab with id %1.").arg(tabId),
+            spaceName);
+        return false;
+    }
+    if (isUserEssential(*tab)) {
+        outErrorJson = buildEssentialTabDeniedJson();
+        return false;
+    }
+    if (m_tabManager->isTabAwake(tabId)) {
+        touchAgentTabUsage(tabId);
+        return true;
+    }
+    if (!enforceAwakeCapsBeforeWake(tabId, spaceId, spaceName, outErrorJson))
+        return false;
+    tab = m_tabManager->tabById(tabId);
+    if (!tab) {
+        outErrorJson = AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("error"),
+            QStringLiteral("tab_not_found"),
+            QStringLiteral("Tab closed before waking."),
+            spaceName);
+        return false;
+    }
+    if (tab->isLoaded && tab->lifecycleState == LifecycleState::Frozen) {
+        if (m_lifecycleManager)
+            m_lifecycleManager->thawTabNow(tabId);
+        touchAgentTabUsage(tabId);
+        return true;
+    }
+    if (!tab->isLoaded && tab->agentOpened) {
+        m_tabManager->setTabLoaded(tabId, true);
+        touchAgentTabUsage(tabId);
+        outReloadTriggered = true;
+        return true;
+    }
+    outErrorJson = AuthReadPolicy::buildDeniedOrErrorJson(
+        QStringLiteral("error"),
+        QStringLiteral("tab_not_loaded"),
+        QStringLiteral("Tab is unloaded."),
+        spaceName);
+    return false;
+}
+
 void AgentBridgeService::ensureTabReadyForOp(
     ResolvedTarget const& target,
     CompletionCallback callback,
@@ -2013,14 +2281,33 @@ void AgentBridgeService::ensureTabReadyForOp(
 
     // RAV-49: work this command starts later (after a wake) keeps the command's deadline.
     QDeadlineTimer const commandDeadline = currentCommandDeadline();
+    QPointer<AgentBridgeService> safeSelf(this);
 
-    auto makeWrappedCallback = [cb = std::move(callback), userVisible = target.userVisibleTab](bool woke) -> CompletionCallback {
-        return [cb = std::move(cb), userVisible, woke](QJsonObject res) {
+    auto makeWrappedCallback = [safeSelf, tabId = target.tabId, cb = std::move(callback), userVisible = target.userVisibleTab](bool woke) -> CompletionCallback {
+        return [safeSelf, tabId, cb = std::move(cb), userVisible, woke](QJsonObject res) {
             if (res.value(QStringLiteral("ok")).toBool(false)) {
                 if (userVisible && !res.contains(QStringLiteral("user_visible_tab")))
                     res.insert(QStringLiteral("user_visible_tab"), true);
                 if (woke && !res.contains(QStringLiteral("woke")))
                     res.insert(QStringLiteral("woke"), true);
+            }
+            if (safeSelf && safeSelf->m_tabManager) {
+                if (auto const* cur = safeSelf->m_tabManager->tabById(tabId);
+                    cur && cur->leftForUser && !cur->isActive && !safeSelf->hasPendingOpForTab(tabId)) {
+                    // Defer unloading out of Ladybird's AK::Function callback stack (e.g.
+                    // did_execute_js_console_input), while delivering the reply once it sleeps.
+                    QTimer::singleShot(0, safeSelf.data(), [safeSelf, tabId, cb, res]() mutable {
+                        if (safeSelf && safeSelf->m_tabManager) {
+                            if (auto const* live = safeSelf->m_tabManager->tabById(tabId);
+                                live && live->leftForUser && !live->isActive && !safeSelf->hasPendingOpForTab(tabId)) {
+                                safeSelf->sleepTabNow(tabId);
+                            }
+                        }
+                        if (cb)
+                            cb(res);
+                    });
+                    return;
+                }
             }
             if (cb)
                 cb(res);
@@ -2032,12 +2319,16 @@ void AgentBridgeService::ensureTabReadyForOp(
         return;
     }
 
-    if (m_lifecycleManager)
-        m_lifecycleManager->thawTabNow(target.tabId);
+    bool reloadTriggered = false;
+    QJsonObject wakeErr;
+    if (!wakeTabForAgentOp(target.tabId, target.spaceId, target.spaceName, reloadTriggered, wakeErr)) {
+        makeWrappedCallback(false)(wakeErr);
+        return;
+    }
 
     auto const* tab = m_tabManager->tabById(target.tabId);
     RavelWebViewItem* view = m_tabManager->webViewForTab(target.tabId);
-    if (tab && view && tab->isLoaded && view->hasLivePageView()) {
+    if (!reloadTriggered && tab && view && tab->isLoaded && view->hasLivePageView()) {
         if (!isTabAuthAllowed(target.tabId, target.spaceId, target.spaceName)) {
             makeWrappedCallback(false)(buildAuthNotAllowedJson(target.spaceName));
             return;
@@ -2047,8 +2338,7 @@ void AgentBridgeService::ensureTabReadyForOp(
     }
 
     // RAV-42 §1.5: Discarded agent-opened tabs auto-wake in the background without activation.
-    if (tab && !tab->isLoaded && tab->agentOpened) {
-        m_tabManager->setTabLoaded(target.tabId, true);
+    if (reloadTriggered && tab && tab->agentOpened) {
         view = m_tabManager->webViewForTab(target.tabId);
         if (!view || !view->hasLivePageView()) {
             makeWrappedCallback(false)(AuthReadPolicy::buildDeniedOrErrorJson(
@@ -2515,6 +2805,8 @@ void AgentBridgeService::dispatchCommand(QString const& cmdType, QJsonObject con
         handleSwitchSpace(cmdObj, std::move(callback));
     } else if (lower == QStringLiteral("sleep_tab")) {
         handleSleepTab(cmdObj, std::move(callback));
+    } else if (lower == QStringLiteral("leave_for_user")) {
+        handleLeaveForUser(cmdObj, std::move(callback));
     } else {
         callback(AuthReadPolicy::buildDeniedOrErrorJson(
             QStringLiteral("denied"),
@@ -2670,6 +2962,9 @@ void AgentBridgeService::handleTabs(QJsonObject const& cmdObj, CompletionCallbac
             && (tab.isActive || m_tabManager->isTabInActiveSplit(tab.id));
         item.insert(QStringLiteral("is_visible"), isVisibleToUser);
         item.insert(QStringLiteral("is_agent_opened"), tab.agentOpened);
+        item.insert(QStringLiteral("left_for_user"), tab.leftForUser);
+        if (!tab.leftByAgent.isEmpty())
+            item.insert(QStringLiteral("left_by"), tab.leftByAgent);
         item.insert(QStringLiteral("is_agent_controlled"), tab.agentActive);
         item.insert(QStringLiteral("agent_paused"), tab.agentPaused || tab.agentTakenOver);
         item.insert(QStringLiteral("lifecycle_state"), lifecycleStateToString(tab.lifecycleState));
@@ -2767,22 +3062,55 @@ void AgentBridgeService::handleOpenTab(QJsonObject const& cmdObj, CompletionCall
         return;
     }
 
-    // RAV-42 §1.5: Enforce per-Space (8) and total (12) agent-opened tab caps without silent eviction.
-    int spaceAgentCount = 0;
-    int totalAgentCount = 0;
-    for (TabEntry const& t : m_tabManager->tabs()) {
-        if (!t.agentOpened)
-            continue;
-        ++totalAgentCount;
-        if (t.workspaceId == spaceId)
-            ++spaceAgentCount;
+    bool const leaveForUser = cmdObj.value(QStringLiteral("leave_for_user")).toBool(false);
+    QString const agentName = TabManager::sanitizeAgentName(cmdObj.value(QStringLiteral("agent_name")).toString());
+
+    if (leaveForUser) {
+        if (!m_tabManager->isAutomationWorkspace(spaceId)) {
+            callback(AuthReadPolicy::buildDeniedOrErrorJson(
+                QStringLiteral("denied"),
+                QStringLiteral("not_automation_space"),
+                QStringLiteral("You can only leave tabs that are in the Automation Space."),
+                spaceName));
+            return;
+        }
+        if (countLeftForUserTabs() >= kMaxLeftForUserTabs) {
+            callback(AuthReadPolicy::buildDeniedOrErrorJson(
+                QStringLiteral("denied"),
+                QStringLiteral("left_tab_limit"),
+                QStringLiteral("You've left 20 tabs for them already. Ask them to look at those first."),
+                spaceName));
+            return;
+        }
+        int const tabId = m_tabManager->createAgentTab(spaceId, dec.normalizedUrl, /*leftForUser=*/true, agentName);
+        if (tabId < 0) {
+            callback(AuthReadPolicy::buildDeniedOrErrorJson(
+                QStringLiteral("error"),
+                QStringLiteral("open_tab_failed"),
+                QStringLiteral("Failed to create background tab in Space."),
+                spaceName));
+            return;
+        }
+        auto const* createdTab = m_tabManager->tabById(tabId);
+        QJsonObject res;
+        res.insert(QStringLiteral("ok"), true);
+        res.insert(QStringLiteral("status"), QStringLiteral("ok"));
+        res.insert(QStringLiteral("tab_id"), tabId);
+        res.insert(QStringLiteral("space"), spaceName);
+        res.insert(QStringLiteral("space_id"), spaceId);
+        res.insert(QStringLiteral("url"), sanitizePublicTabUrl(dec.normalizedUrl));
+        res.insert(QStringLiteral("logins"), effectiveTabLoginsMode(tabId, spaceId, spaceName));
+        res.insert(QStringLiteral("left_for_user"), true);
+        if (createdTab && !createdTab->leftByAgent.isEmpty())
+            res.insert(QStringLiteral("left_by"), createdTab->leftByAgent);
+        res.insert(QStringLiteral("lifecycle_state"), m_tabManager->tabLifecycleState(tabId));
+        res.insert(QStringLiteral("is_loaded"), createdTab ? createdTab->isLoaded : false);
+        callback(res);
+        return;
     }
-    if (spaceAgentCount >= kMaxAgentTabsPerSpace || totalAgentCount >= kMaxAgentTabsTotal) {
-        callback(AuthReadPolicy::buildDeniedOrErrorJson(
-            QStringLiteral("denied"),
-            QStringLiteral("agent_tab_limit"),
-            QStringLiteral("Close a tab in this Space first."),
-            spaceName));
+
+    if (auto const capErr = checkAgentOpenCaps(spaceId, spaceName)) {
+        callback(*capErr);
         return;
     }
 
@@ -2917,6 +3245,10 @@ void AgentBridgeService::handleNavigate(QJsonObject const& cmdObj, CompletionCal
         auto const* liveTab = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(target.tabId) : nullptr;
         if (liveTab && isUserEssential(*liveTab)) {
             wrappedCb(buildEssentialTabDeniedJson());
+            return;
+        }
+        if (liveTab && liveTab->leftForUser) {
+            wrappedCb(buildLeftForUserReadOnlyJson(target.spaceName));
             return;
         }
         if (liveTab && (liveTab->agentPaused || liveTab->agentTakenOver)) {
@@ -3065,6 +3397,15 @@ void AgentBridgeService::handleCloseTab(QJsonObject const& cmdObj, CompletionCal
         return;
     }
 
+    if (tab->leftForUser) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("left_for_user"),
+            QStringLiteral("This tab was left for the person to look at, so only they can close it."),
+            spaceName));
+        return;
+    }
+
     // RAV-42 §3.2 & S3: Refuse closing the user's active tab OR any visible split pane in the
     // user's active Space, enforce Space trust, and honor user Pause / Take Over (S3).
     bool const isUserActiveTab = (tab->isActive || m_tabManager->activeTabId() == tab->id)
@@ -3159,7 +3500,7 @@ void AgentBridgeService::handleRead(QJsonObject const& cmdObj, CompletionCallbac
         return;
     }
 
-    ResolvedTarget const target = resolveTargetTab(cmdObj, /*requireFullControl=*/false, /*requireWebUrl=*/true);
+    ResolvedTarget const target = resolveTargetTab(cmdObj, /*requireFullControl=*/false, /*requireWebUrl=*/true, /*syntacticHostCheck=*/false, /*requireAuthAllowed=*/true, /*allowLeftForUser=*/true);
     if (!target.ok) {
         QJsonObject err = target.errorJson;
         err.insert(QStringLiteral("type"), QStringLiteral("auth_read"));
@@ -3411,7 +3752,7 @@ void AgentBridgeService::handleRead(QJsonObject const& cmdObj, CompletionCallbac
 
 void AgentBridgeService::handleSnapshot(QJsonObject const& cmdObj, CompletionCallback callback)
 {
-    ResolvedTarget const target = resolveTargetTab(cmdObj, /*requireFullControl=*/false, /*requireWebUrl=*/true);
+    ResolvedTarget const target = resolveTargetTab(cmdObj, /*requireFullControl=*/false, /*requireWebUrl=*/true, /*syntacticHostCheck=*/false, /*requireAuthAllowed=*/true, /*allowLeftForUser=*/true);
     if (!target.ok) {
         callback(target.errorJson);
         return;
@@ -3542,7 +3883,7 @@ void AgentBridgeService::handleSnapshot(QJsonObject const& cmdObj, CompletionCal
 
 void AgentBridgeService::handleScreenshot(QJsonObject const& cmdObj, CompletionCallback callback)
 {
-    ResolvedTarget const target = resolveTargetTab(cmdObj, /*requireFullControl=*/false, /*requireWebUrl=*/true);
+    ResolvedTarget const target = resolveTargetTab(cmdObj, /*requireFullControl=*/false, /*requireWebUrl=*/true, /*syntacticHostCheck=*/false, /*requireAuthAllowed=*/true, /*allowLeftForUser=*/true);
     if (!target.ok) {
         callback(target.errorJson);
         return;
@@ -3946,6 +4287,10 @@ void AgentBridgeService::handleClick(QJsonObject const& cmdObj, CompletionCallba
     ensureTabReadyForOp(target, std::move(callback), [safeThis, target, refId, selector](RavelWebViewItem* view, CompletionCallback wrappedCb) {
         if (!safeThis || !view)
             return;
+        if (auto const* liveTab = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(target.tabId) : nullptr; liveTab && liveTab->leftForUser) {
+            wrappedCb(buildLeftForUserReadOnlyJson(target.spaceName));
+            return;
+        }
         quint64 const navGenBefore = view->navigationGeneration();
         safeThis->markTabAgentDriven(target.tabId);
 
@@ -4130,6 +4475,10 @@ void AgentBridgeService::handleFill(QJsonObject const& cmdObj, CompletionCallbac
     ensureTabReadyForOp(target, std::move(callback), [safeThis, target, refId, selector, value](RavelWebViewItem* view, CompletionCallback wrappedCb) {
         if (!safeThis || !view)
             return;
+        if (auto const* liveTab = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(target.tabId) : nullptr; liveTab && liveTab->leftForUser) {
+            wrappedCb(buildLeftForUserReadOnlyJson(target.spaceName));
+            return;
+        }
         quint64 const navGenBefore = view->navigationGeneration();
         safeThis->markTabAgentDriven(target.tabId);
 
@@ -4294,6 +4643,10 @@ void AgentBridgeService::handleType(QJsonObject const& cmdObj, CompletionCallbac
     ensureTabReadyForOp(target, std::move(callback), [safeThis, target, text](RavelWebViewItem* view, CompletionCallback wrappedCb) {
         if (!safeThis || !view)
             return;
+        if (auto const* liveTab = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(target.tabId) : nullptr; liveTab && liveTab->leftForUser) {
+            wrappedCb(buildLeftForUserReadOnlyJson(target.spaceName));
+            return;
+        }
         quint64 const navGenBefore = view->navigationGeneration();
         safeThis->markTabAgentDriven(target.tabId);
 
@@ -4454,6 +4807,10 @@ void AgentBridgeService::handleKey(QJsonObject const& cmdObj, CompletionCallback
     ensureTabReadyForOp(target, std::move(callback), [safeThis, target, keyName](RavelWebViewItem* view, CompletionCallback wrappedCb) {
         if (!safeThis || !view)
             return;
+        if (auto const* liveTab = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(target.tabId) : nullptr; liveTab && liveTab->leftForUser) {
+            wrappedCb(buildLeftForUserReadOnlyJson(target.spaceName));
+            return;
+        }
         quint64 const navGenBefore = view->navigationGeneration();
         safeThis->markTabAgentDriven(target.tabId);
 
@@ -4725,6 +5082,7 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
                 for (int i = static_cast<int>(allTabs.size()) - 1; i >= 0; --i) {
                     TabEntry const& candidate = allTabs.at(i);
                     if (!isUserEssential(candidate)
+                        && !candidate.leftForUser
                         && candidate.workspaceId == resolvedSpaceId
                         && candidate.agentOpened
                         && candidate.internalPage.isEmpty()) {
@@ -4790,6 +5148,10 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
     ensureTabReadyForOp(target, std::move(callback), [safeThis, target, selector, text, ms, timeoutMs, requireFullControl](RavelWebViewItem* view, CompletionCallback wrappedCb) {
         if (!safeThis || !view)
             return;
+        if (auto const* liveTab = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(target.tabId) : nullptr; liveTab && liveTab->leftForUser) {
+            wrappedCb(buildLeftForUserReadOnlyJson(target.spaceName));
+            return;
+        }
         quint64 const navGenBefore = view->navigationGeneration();
         safeThis->markTabAgentDriven(target.tabId);
 
@@ -5184,6 +5546,10 @@ void AgentBridgeService::handleSplit(QJsonObject const& cmdObj, CompletionCallba
             callback(buildEssentialTabDeniedJson());
             return;
         }
+        if (tab->leftForUser) {
+            callback(buildLeftForUserReadOnlyJson(spaceName));
+            return;
+        }
         if (tab->agentPaused || tab->agentTakenOver) {
             QJsonObject err = AuthReadPolicy::buildDeniedOrErrorJson(
                 QStringLiteral("denied"), QStringLiteral("paused_by_user"), QStringLiteral("Assistant control is paused on this tab."), spaceName);
@@ -5195,13 +5561,16 @@ void AgentBridgeService::handleSplit(QJsonObject const& cmdObj, CompletionCallba
         sourceTabId = tab->id;
     } else {
         bool skippedEssential = false;
-        // Prefer an agent-opened tab or the Space's last active non-essential tab; never pick paused/taken-over tabs.
+        bool skippedLeftForUser = false;
+        // Prefer an agent-opened tab or the Space's last active non-essential tab; never pick paused/taken-over/left tabs.
         if (auto const* ws = m_tabManager->workspaceById(spaceId); ws && ws->lastActiveTabId >= 0) {
             if (auto const* last = m_tabManager->tabById(ws->lastActiveTabId);
                 last && last->workspaceId == spaceId && last->internalPage.isEmpty()
                 && !last->agentPaused && !last->agentTakenOver) {
                 if (isUserEssential(*last))
                     skippedEssential = true;
+                else if (last->leftForUser)
+                    skippedLeftForUser = true;
                 else
                     sourceTabId = last->id;
             }
@@ -5220,10 +5589,18 @@ void AgentBridgeService::handleSplit(QJsonObject const& cmdObj, CompletionCallba
                         skippedEssential = true;
                         continue;
                     }
+                    if (t.leftForUser) {
+                        skippedLeftForUser = true;
+                        continue;
+                    }
                     sourceTabId = t.id;
                     break;
                 }
             }
+        }
+        if (sourceTabId < 0 && skippedLeftForUser) {
+            callback(buildLeftForUserReadOnlyJson(spaceName));
+            return;
         }
         if (sourceTabId < 0 && skippedEssential) {
             callback(buildEssentialTabDeniedJson());
@@ -5234,6 +5611,11 @@ void AgentBridgeService::handleSplit(QJsonObject const& cmdObj, CompletionCallba
     if (sourceTabId < 0) {
         callback(AuthReadPolicy::buildDeniedOrErrorJson(
             QStringLiteral("error"), QStringLiteral("tab_not_found"), QStringLiteral("No source tab available in Space to split."), spaceName));
+        return;
+    }
+
+    if (auto const capErr = checkAgentOpenCaps(spaceId, spaceName)) {
+        callback(*capErr);
         return;
     }
 
@@ -5346,14 +5728,7 @@ void AgentBridgeService::handleSleepTab(QJsonObject const& cmdObj, CompletionCal
     clearTabAgentTimer(target.tabId);
     m_tabManager->setTabAgentActive(target.tabId, false);
 
-    bool slept = !tabBefore->isLoaded || tabBefore->lifecycleState == LifecycleState::Frozen;
-    if (!slept && m_lifecycleManager && m_lifecycleManager->canFreezeTab(target.tabId)) {
-        m_lifecycleManager->freezeTabNow(target.tabId);
-        auto const* afterFreeze = m_tabManager->tabById(target.tabId);
-        slept = afterFreeze && afterFreeze->lifecycleState == LifecycleState::Frozen;
-    }
-    if (!slept)
-        slept = m_tabManager->unloadTab(target.tabId);
+    bool const slept = sleepTabNow(target.tabId);
 
     auto const* tab = m_tabManager->tabById(target.tabId);
     QJsonObject res;
@@ -5367,6 +5742,242 @@ void AgentBridgeService::handleSleepTab(QJsonObject const& cmdObj, CompletionCal
     res.insert(QStringLiteral("space"), target.spaceName);
     res.insert(QStringLiteral("lifecycle_state"), m_tabManager->tabLifecycleState(target.tabId));
     res.insert(QStringLiteral("is_loaded"), tab ? tab->isLoaded : false);
+    callback(res);
+}
+
+int AgentBridgeService::countLeftForUserTabs() const
+{
+    return m_tabManager ? m_tabManager->leftForUserTabCount() : 0;
+}
+
+bool AgentBridgeService::sleepTabNow(int tabId)
+{
+    if (!m_tabManager)
+        return false;
+    auto const* tabBefore = m_tabManager->tabById(tabId);
+    if (!tabBefore)
+        return false;
+    clearTabAgentTimer(tabId);
+    m_tabManager->setTabAgentActive(tabId, false);
+    removeTabFromLiveOrder(tabId);
+    bool slept = !tabBefore->isLoaded || tabBefore->lifecycleState == LifecycleState::Frozen;
+    if (!slept && m_lifecycleManager && m_lifecycleManager->canFreezeTab(tabId)) {
+        m_lifecycleManager->freezeTabNow(tabId);
+        auto const* afterFreeze = m_tabManager->tabById(tabId);
+        slept = afterFreeze && afterFreeze->lifecycleState == LifecycleState::Frozen;
+    }
+    if (!slept)
+        slept = m_tabManager->unloadTab(tabId);
+    return slept;
+}
+
+void AgentBridgeService::handleLeaveForUser(QJsonObject const& cmdObj, CompletionCallback callback)
+{
+    RavelConfig* cfg = effectiveConfig();
+    if (!m_tabManager || !cfg) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("error"),
+            QStringLiteral("shell_not_running"),
+            QStringLiteral("TabManager is unavailable.")));
+        return;
+    }
+
+    bool hasTabId = false;
+    int tabId = -1;
+    if (!parseOptionalTabId(cmdObj, hasTabId, tabId) || !hasTabId) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("error"),
+            QStringLiteral("invalid_request"),
+            QStringLiteral("leave_for_user requires a 'tab_id'.")));
+        return;
+    }
+
+    auto const* tab = m_tabManager->tabById(tabId);
+    if (!tab) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("error"),
+            QStringLiteral("tab_not_found"),
+            QStringLiteral("No open tab with id %1.").arg(tabId)));
+        return;
+    }
+    if (isUserEssential(*tab)) {
+        callback(buildEssentialTabDeniedJson());
+        return;
+    }
+    if (!tab->internalPage.isEmpty()) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("domain_not_allowed"),
+            QStringLiteral("Internal Ravel pages cannot be left by automation.")));
+        return;
+    }
+
+    QString const spaceIdParam = cmdObj.value(QStringLiteral("space_id")).toString().trimmed();
+    QString const spaceQuery = !spaceIdParam.isEmpty()
+        ? spaceIdParam
+        : cmdObj.value(QStringLiteral("space")).toString().trimmed();
+    if (!spaceQuery.isEmpty()) {
+        QString filterSpaceId;
+        QString filterSpaceName;
+        bool const resolved = !spaceIdParam.isEmpty()
+            ? (m_tabManager->workspaceById(spaceIdParam) != nullptr
+                && ((filterSpaceId = m_tabManager->workspaceById(spaceIdParam)->id),
+                    (filterSpaceName = m_tabManager->workspaceById(spaceIdParam)->name),
+                    true))
+            : resolveSpace(spaceQuery, filterSpaceId, filterSpaceName);
+        if (!resolved) {
+            if (!cfg->automationSpaceEnabled() && AuthReadPolicy::isAutomationSpaceIdentifier(spaceQuery)) {
+                callback(AuthReadPolicy::buildDeniedOrErrorJson(
+                    QStringLiteral("denied"),
+                    QStringLiteral("automation_space_disabled"),
+                    QStringLiteral("The dedicated Automation Space is turned off (automation.automation_space_enabled = false)."),
+                    spaceQuery));
+                return;
+            }
+            callback(AuthReadPolicy::buildDeniedOrErrorJson(
+                QStringLiteral("error"),
+                QStringLiteral("space_not_found"),
+                QStringLiteral("The requested Space was not found."),
+                spaceQuery));
+            return;
+        }
+        if (tab->workspaceId != filterSpaceId) {
+            callback(AuthReadPolicy::buildDeniedOrErrorJson(
+                QStringLiteral("denied"),
+                QStringLiteral("tab_space_mismatch"),
+                QStringLiteral("Tab %1 does not belong to Space '%2'.").arg(tabId).arg(filterSpaceName),
+                filterSpaceName));
+            return;
+        }
+    }
+
+    QString const spaceId = tab->workspaceId;
+    auto const* ws = m_tabManager->workspaceById(spaceId);
+    QString const spaceName = ws ? ws->name : spaceId;
+
+    if (!cfg->automationSpaceEnabled() && m_tabManager->isAutomationWorkspace(spaceId)) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("automation_space_disabled"),
+            QStringLiteral("The dedicated Automation Space is turned off (automation.automation_space_enabled = false)."),
+            spaceName));
+        return;
+    }
+    if (!m_tabManager->isAutomationWorkspace(spaceId)) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("not_automation_space"),
+            QStringLiteral("You can only leave tabs that are in the Automation Space."),
+            spaceName));
+        return;
+    }
+
+    // RAV-49 parity: in the Automation Space, Read-only matches open_tab(leave_for_user: true).
+    QString const trust = cfg->spaceAutomationTrust(spaceId, spaceName);
+    if (trust == QStringLiteral("off")) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("space_trust_off"),
+            QStringLiteral("Automation access is turned off for this Space."),
+            spaceName));
+        return;
+    }
+    if (trust != QStringLiteral("read-only") && trust != QStringLiteral("full-control")) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("read_only_violation"),
+            QStringLiteral("Leaving tabs is turned off for this Space."),
+            spaceName));
+        return;
+    }
+    if (tab->isPinned) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("not_agent_tab"),
+            QStringLiteral("This tab is pinned, so it already belongs to them."),
+            spaceName));
+        return;
+    }
+    if (!tab->groupId.isEmpty() || !tab->stackId.isEmpty()) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("not_agent_tab"),
+            QStringLiteral("This tab is in a folder, so it already belongs to them."),
+            spaceName));
+        return;
+    }
+    if (!tab->agentOpened) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("not_agent_tab"),
+            QStringLiteral("You can only leave tabs that you opened."),
+            spaceName));
+        return;
+    }
+    if (tab->agentPaused || tab->agentTakenOver) {
+        QJsonObject err = AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("paused_by_user"),
+            QStringLiteral("Assistant control is paused or taken over by the user on this tab."),
+            spaceName);
+        if (tab->agentTakenOver)
+            err.insert(QStringLiteral("taken_over"), true);
+        callback(err);
+        return;
+    }
+    bool const isUserActiveTab = (tab->isActive || m_tabManager->activeTabId() == tab->id)
+        && tab->workspaceId == m_tabManager->activeWorkspaceId();
+    bool const isUserVisibleSplitPane = (tab->workspaceId == m_tabManager->activeWorkspaceId())
+        && m_tabManager->isTabInActiveSplit(tab->id);
+    if (isUserActiveTab || isUserVisibleSplitPane) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("user_active_tab"),
+            QStringLiteral("That tab is already open in front of them."),
+            spaceName));
+        return;
+    }
+    if (!isTabAuthAllowed(tabId, spaceId, spaceName)) {
+        callback(buildAuthNotAllowedJson(spaceName));
+        return;
+    }
+    if (!tab->leftForUser && countLeftForUserTabs() >= kMaxLeftForUserTabs) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("left_tab_limit"),
+            QStringLiteral("You've left 20 tabs for them already. Ask them to look at those first."),
+            spaceName));
+        return;
+    }
+
+    QString const agentName = TabManager::sanitizeAgentName(cmdObj.value(QStringLiteral("agent_name")).toString());
+    cancelOpsForTab(tabId, QStringLiteral("tab_left_for_user"), QStringLiteral("Tab was left for the person to look at."), false);
+    clearTabAgentTimer(tabId);
+    m_tabManager->setTabAgentBusy(tabId, false);
+    if (!m_tabManager->leaveTabForUser(tabId, agentName)) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("error"),
+            QStringLiteral("leave_failed"),
+            QStringLiteral("Could not keep this tab for the person."),
+            spaceName));
+        return;
+    }
+
+    sleepTabNow(tabId);
+
+    auto const* updated = m_tabManager->tabById(tabId);
+    QJsonObject res;
+    res.insert(QStringLiteral("ok"), true);
+    res.insert(QStringLiteral("status"), QStringLiteral("ok"));
+    res.insert(QStringLiteral("tab_id"), tabId);
+    res.insert(QStringLiteral("space"), spaceName);
+    res.insert(QStringLiteral("space_id"), spaceId);
+    res.insert(QStringLiteral("url"), updated ? sanitizePublicTabUrl(updated->url) : QString());
+    res.insert(QStringLiteral("left_for_user"), true);
+    if (updated && !updated->leftByAgent.isEmpty())
+        res.insert(QStringLiteral("left_by"), updated->leftByAgent);
+    res.insert(QStringLiteral("lifecycle_state"), m_tabManager->tabLifecycleState(tabId));
+    res.insert(QStringLiteral("is_loaded"), updated ? updated->isLoaded : false);
     callback(res);
 }
 

@@ -20,6 +20,8 @@ Item {
     property bool isLoading: false
     property bool agentActive: false
     property bool agentPaused: false
+    property bool leftForUser: false
+    property string leftByAgent: ""
     property bool isAudible: false
     property bool isMuted: false
     property bool isPinned: false
@@ -43,6 +45,7 @@ Item {
         && RavelConfig.closeButtonBehavior === "unload-then-close"
     readonly property bool showStackChip: row.isStack && row.stackCount > 1
     readonly property bool showAudio: !row.isStack && (row.isAudible || row.isMuted)
+    readonly property bool showLeftForYou: RavelConfig.automationEnabled && !row.isStack && row.leftForUser
     readonly property bool archiveSoon: !row.isPinned && !row.effectiveActive && row.archiveSoonFraction > 0.0
     readonly property int faviconX: depth > 0
         ? Math.round(pillLeftInset + Theme.rowPadL)
@@ -58,6 +61,8 @@ Item {
         if (showClose || showStackChip)
             reserve += Theme.closeBtnSize + 4
         if (showAudio)
+            reserve += Theme.closeBtnSize + 4
+        if (showLeftForYou)
             reserve += Theme.closeBtnSize + 4
         return reserve
     }
@@ -279,6 +284,32 @@ Item {
             font.pixelSize: Theme.fontSmall
             font.weight: Theme.fontWeightSemiBold
             font.hintingPreference: Font.PreferNoHinting
+        }
+    }
+
+    // "Left for you" marker (RAV-146): read-only mirror of TabRow marker, hidden when automation is off.
+    Loader {
+        active: row.showLeftForYou
+        width: Theme.closeBtnSize - 2
+        height: Theme.closeBtnSize - 2
+        anchors.right: parent.right
+        anchors.rightMargin: row.pillRightInset + Theme.closeBtnInset
+            + (row.showClose ? (Theme.closeBtnSize + 2) : 0)
+            + (row.showAudio ? (Theme.closeBtnSize + 2) : 0)
+        anchors.verticalCenter: parent.verticalCenter
+        sourceComponent: Rectangle {
+            radius: Theme.menuChipRadius
+            color: Theme.popoutTileFill
+            border.width: Theme.borderWidth
+            border.color: Theme.popoutTileStroke
+
+            WonderIcon {
+                anchors.centerIn: parent
+                name: IconSet.leftForYou
+                opticalSize: 12
+                animateColor: false
+                color: Theme.iconSecondary
+            }
         }
     }
 

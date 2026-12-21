@@ -2377,6 +2377,8 @@ Item {
                         required lifecycleState
                         required agentActive
                         required agentPaused
+                        required leftForUser
+                        required leftByAgent
                         required isAudible
                         required isMuted
                         required isPinned

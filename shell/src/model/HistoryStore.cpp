@@ -688,7 +688,7 @@ void HistoryStore::attachToWebView(int tabId, RavelWebViewItem* view)
         if (m_tabManager) {
             if (auto const* tab = m_tabManager->tabById(tabId)) {
                 wsId = tab->workspaceId;
-                if (!tab->isEssential && m_tabManager->isWorkspaceSandboxed(wsId))
+                if (m_tabManager->isTabSandboxedSession(*tab))
                     return;
             }
         }

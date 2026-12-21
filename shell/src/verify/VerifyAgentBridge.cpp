@@ -11,6 +11,8 @@
 #include "verify/VerifyContext.h"
 #include "verify/VerifyGates.h"
 
+#include <QAccessible>
+#include <QAccessibleInterface>
 #include <QApplication>
 #include <QBuffer>
 #include <QByteArray>
@@ -27,7 +29,9 @@
 #include <QJsonObject>
 #include <QList>
 #include <QQmlApplicationEngine>
+#include <QQmlContext>
 #include <QQmlError>
+#include <QQmlExpression>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QString>
@@ -1035,7 +1039,9 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                 });
                 bool const ninthCapHit = capFillOk
                     && !ninthOpen.value(QStringLiteral("ok")).toBool(true)
-                    && ninthOpen.value(QStringLiteral("reason")).toString() == QStringLiteral("agent_tab_limit");
+                    && ninthOpen.value(QStringLiteral("reason")).toString() == QStringLiteral("agent_tab_limit")
+                    && ninthOpen.value(QStringLiteral("message")).toString()
+                        == QStringLiteral("I have 8 pages open and awake already. Close one or let one go to sleep first.");
                 for (int tid : capTabs) {
                     sendAutomationJson(QJsonObject {
                         { QStringLiteral("type"), QStringLiteral("close_tab") },
@@ -3780,6 +3786,775 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             .arg(ncapSnap.value(QStringLiteral("status")).toString()));
                 }
 
+                // Check 20 (RAV-146): Agent tabs "left for you" stay asleep across restarts with
+                // markers/tooltips/Accessible.name until Erik opens, moves, or closes them; 20-tab cap;
+                // closed non-private agent tabs go to Recently closed; ownership & Space guards.
+                {
+                    config->setAutomationEnabled(true);
+                    config->setAutomationSpaceEnabled(true);
+                    config->setSpaceAutomationTrust(autoId, QStringLiteral("full-control"));
+                    config->setSpaceLoginsMode(autoId, QStringLiteral("shared"));
+                    config->setSpaceAutomationAllowAuth(autoId, true);
+                    config->addSpaceAutomationDomain(autoId, QStringLiteral("127.0.0.1"));
+                    config->setSpaceAutomationTrust(personalId, QStringLiteral("read-only"));
+                    config->flushPendingWrites();
+                    tabMgr->switchWorkspace(personalId);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                    // Clean up any leftover agent tabs from earlier checks.
+                    QVector<int> preClean;
+                    for (auto const& t : tabMgr->tabs()) {
+                        if (t.agentOpened || t.leftForUser)
+                            preClean.append(t.id);
+                    }
+                    for (int tid : preClean)
+                        tabMgr->closeTab(tid);
+                    tabMgr->clearClosedTabsForTesting();
+
+                    // 18a. Agent opens tab, leaves it with name "Rune"; opens second with leave_for_user: true;
+                    // opens third normal ephemeral agent tab. Verify asleep state, tabs listing, QML marker
+                    // (IconSet.leftForYou, tooltip, Accessible.name), session save/load, and read access.
+                    QJsonObject const openLeft1 = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/left-1") },
+                    });
+                    int const left1Id = openLeft1.value(QStringLiteral("tab_id")).toInt(-1);
+                    waitTabReady(left1Id, QStringLiteral("/left-1"));
+                    QJsonObject const leaveRes1 = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("leave_for_user") },
+                        { QStringLiteral("tab_id"), left1Id },
+                        { QStringLiteral("agent_name"), QStringLiteral("Rune") },
+                    });
+                    QJsonObject const openLeft2 = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/left-2") },
+                        { QStringLiteral("leave_for_user"), true },
+                    });
+                    int const left2Id = openLeft2.value(QStringLiteral("tab_id")).toInt(-1);
+                    QJsonObject const openEph3 = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/ephemeral-3") },
+                    });
+                    int const eph3Id = openEph3.value(QStringLiteral("tab_id")).toInt(-1);
+
+                    auto const* l1 = tabMgr->tabById(left1Id);
+                    auto const* l2 = tabMgr->tabById(left2Id);
+                    bool const asleepOk = l1 && l1->leftForUser && l1->leftByAgent == QStringLiteral("Rune")
+                        && (!l1->isLoaded || l1->lifecycleState == Ravel::LifecycleState::Frozen)
+                        && l2 && l2->leftForUser && l2->leftByAgent.isEmpty()
+                        && !l2->isLoaded && l2->lifecycleState == Ravel::LifecycleState::Discarded
+                        && leaveRes1.value(QStringLiteral("ok")).toBool(false)
+                        && leaveRes1.value(QStringLiteral("left_for_user")).toBool(false)
+                        && leaveRes1.value(QStringLiteral("left_by")).toString() == QStringLiteral("Rune")
+                        && openLeft2.value(QStringLiteral("ok")).toBool(false)
+                        && openLeft2.value(QStringLiteral("left_for_user")).toBool(false)
+                        && eph3Id > 0;
+
+                    QJsonObject const tabsRes = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("tabs") },
+                        { QStringLiteral("space"), autoId },
+                    });
+                    bool tabsFlagOk = false;
+                    for (auto const& v : tabsRes.value(QStringLiteral("tabs")).toArray()) {
+                        QJsonObject const obj = v.toObject();
+                        if (obj.value(QStringLiteral("tab_id")).toInt(-1) == left1Id
+                            && obj.value(QStringLiteral("left_for_user")).toBool(false)
+                            && obj.value(QStringLiteral("left_by")).toString() == QStringLiteral("Rune")) {
+                            tabsFlagOk = true;
+                        }
+                    }
+
+                    // Switch to Automation Space: left tabs stay unclaimed and show QML markers.
+                    tabMgr->switchWorkspace(autoId);
+                    auto readToolTipText = [](QQuickItem* item) -> QString {
+                        if (!item)
+                            return {};
+                        QQmlExpression expr(qmlContext(item), item, QStringLiteral("ToolTip.text"));
+                        return expr.evaluate().toString();
+                    };
+                    auto readAccessibleName = [](QQuickItem* item) -> QString {
+                        if (!item)
+                            return {};
+                        if (auto* iface = QAccessible::queryAccessibleInterface(item))
+                            return iface->text(QAccessible::Name);
+                        return {};
+                    };
+                    QQuickItem* marker1 = nullptr;
+                    QQuickItem* marker2 = nullptr;
+                    QQuickItem* icon1 = nullptr;
+                    waitUntil([&]() {
+                        marker1 = rootContentItem ? findVisualItem(rootContentItem, QStringLiteral("tabLeftForYouMarker_%1").arg(left1Id)) : nullptr;
+                        marker2 = rootContentItem ? findVisualItem(rootContentItem, QStringLiteral("tabLeftForYouMarker_%1").arg(left2Id)) : nullptr;
+                        icon1 = rootContentItem ? findVisualItem(rootContentItem, QStringLiteral("tabLeftForYouIcon_%1").arg(left1Id)) : nullptr;
+                        return marker1 && marker1->isVisible() && marker2 && marker2->isVisible() && icon1;
+                    }, 3000);
+                    QObject* iconSetObj = engine.singletonInstance<QObject*>(QStringLiteral("Ravel.Shell"), QStringLiteral("IconSet"));
+                    QString const expectedGlyph = iconSetObj ? iconSetObj->property("leftForYou").toString() : QString();
+                    bool const markerOk = marker1 && marker1->isVisible()
+                        && marker1->width() > 0 && marker1->width() <= 24
+                        && marker1->height() > 0 && marker1->height() <= 24
+                        && marker2 && marker2->isVisible()
+                        && icon1 && icon1->property("valid").toBool()
+                        && !expectedGlyph.isEmpty()
+                        && icon1->property("name").toString() == expectedGlyph
+                        && readToolTipText(marker1) == QStringLiteral("Left for you by Rune")
+                        && readAccessibleName(marker1) == QStringLiteral("Left for you by Rune")
+                        && readToolTipText(marker2) == QStringLiteral("Left for you by your agent")
+                        && readAccessibleName(marker2) == QStringLiteral("Left for you by your agent")
+                        && tabMgr->isTabLeftForUser(left1Id)
+                        && tabMgr->isTabLeftForUser(left2Id);
+
+                    // Save session and load into fresh TabManager: left tabs survive asleep, ephemeral tab dropped.
+                    QJsonObject const savedSession = tabMgr->serializeSessionToJson();
+                    Ravel::TabManager restored;
+                    restored.setConfigForTesting(config);
+                    bool const restoreCallOk = restored.restoreSessionFromJson(savedSession, false);
+                    auto const* rl1 = restored.tabById(left1Id);
+                    auto const* rl2 = restored.tabById(left2Id);
+                    bool const sessionOk = restoreCallOk
+                        && rl1 && rl1->leftForUser && rl1->agentOpened
+                        && rl1->leftByAgent == QStringLiteral("Rune")
+                        && !rl1->isLoaded && rl1->lifecycleState == Ravel::LifecycleState::Discarded && !rl1->isActive
+                        && rl2 && rl2->leftForUser && rl2->agentOpened
+                        && rl2->leftByAgent.isEmpty()
+                        && !rl2->isLoaded && rl2->lifecycleState == Ravel::LifecycleState::Discarded && !rl2->isActive
+                        && restored.tabById(eph3Id) == nullptr;
+
+                    // Agent can still read/snapshot/screenshot its own left tabs, and each returns to sleep afterward.
+                    // Acting verbs on left tabs (explicit tab_id OR default no-tab_id fallback) are refused.
+                    QString const expectedReadOnlyMsg = QStringLiteral("You left this tab for them, so you can only read it now.");
+                    auto isLeftReadOnly = [&](QJsonObject const& r) {
+                        return !r.value(QStringLiteral("ok")).toBool(true)
+                            && r.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                            && r.value(QStringLiteral("reason")).toString() == QStringLiteral("left_for_user")
+                            && r.value(QStringLiteral("message")).toString() == expectedReadOnlyMsg;
+                    };
+
+                    QJsonObject const readLeft1 = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("read") },
+                        { QStringLiteral("tab_id"), left1Id },
+                    });
+                    bool const left1SleptAfterRead = !tabMgr->isTabAwake(left1Id);
+                    QJsonObject const snapLeft1 = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("snapshot") },
+                        { QStringLiteral("tab_id"), left1Id },
+                    });
+                    bool const left1SleptAfterSnap = !tabMgr->isTabAwake(left1Id);
+                    QJsonObject const shotLeft1 = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("screenshot") },
+                        { QStringLiteral("tab_id"), left1Id },
+                    });
+                    bool const left1SleptAfterShot = !tabMgr->isTabAwake(left1Id);
+                    QJsonObject const readLeft2 = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("read") },
+                        { QStringLiteral("tab_id"), left2Id },
+                    });
+                    bool const left2SleptAfterRead = !tabMgr->isTabAwake(left2Id);
+                    bool const readOk = readLeft1.value(QStringLiteral("ok")).toBool(false)
+                        && left1SleptAfterRead
+                        && tabMgr->isTabLeftForUser(left1Id)
+                        && snapLeft1.value(QStringLiteral("ok")).toBool(false)
+                        && left1SleptAfterSnap
+                        && shotLeft1.value(QStringLiteral("reason")).toString() != QStringLiteral("left_for_user")
+                        && left1SleptAfterShot
+                        && readLeft2.value(QStringLiteral("ok")).toBool(false)
+                        && left2SleptAfterRead
+                        && tabMgr->isTabLeftForUser(left2Id);
+
+                    QJsonObject const navLeft = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("navigate") },
+                        { QStringLiteral("tab_id"), left1Id },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/left-nav-denied") },
+                    });
+                    QJsonObject const clickLeft = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("click") },
+                        { QStringLiteral("tab_id"), left1Id },
+                        { QStringLiteral("selector"), QStringLiteral("body") },
+                    });
+                    QJsonObject const fillLeft = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("fill") },
+                        { QStringLiteral("tab_id"), left1Id },
+                        { QStringLiteral("selector"), QStringLiteral("input") },
+                        { QStringLiteral("value"), QStringLiteral("nope") },
+                    });
+                    QJsonObject const typeLeft = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("type") },
+                        { QStringLiteral("tab_id"), left1Id },
+                        { QStringLiteral("text"), QStringLiteral("nope") },
+                    });
+                    QJsonObject const keyLeft = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("key") },
+                        { QStringLiteral("tab_id"), left1Id },
+                        { QStringLiteral("key"), QStringLiteral("Enter") },
+                    });
+                    QJsonObject const waitLeft = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("wait") },
+                        { QStringLiteral("tab_id"), left1Id },
+                        { QStringLiteral("ms"), 10 },
+                    });
+                    QJsonObject const splitLeft = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("split") },
+                        { QStringLiteral("tab_id"), left1Id },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/left-split-denied") },
+                    });
+                    QJsonObject const sleepLeft = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("sleep_tab") },
+                        { QStringLiteral("tab_id"), left1Id },
+                    });
+                    QJsonObject const consoleLeft = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("console") },
+                        { QStringLiteral("tab_id"), left1Id },
+                    });
+                    // With only left tabs in Automation Space, default no-tab_id click must refuse too.
+                    tabMgr->closeTab(eph3Id);
+                    QJsonObject const clickDefaultLeft = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("click") },
+                        { QStringLiteral("selector"), QStringLiteral("body") },
+                    });
+                    bool const actRefusedOk = isLeftReadOnly(navLeft)
+                        && isLeftReadOnly(clickLeft)
+                        && isLeftReadOnly(fillLeft)
+                        && isLeftReadOnly(typeLeft)
+                        && isLeftReadOnly(keyLeft)
+                        && isLeftReadOnly(waitLeft)
+                        && isLeftReadOnly(splitLeft)
+                        && isLeftReadOnly(sleepLeft)
+                        && isLeftReadOnly(consoleLeft)
+                        && isLeftReadOnly(clickDefaultLeft);
+
+                    // 18b. Agent close on a left tab is refused.
+                    QJsonObject const closeLeft1 = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("close_tab") },
+                        { QStringLiteral("tab_id"), left1Id },
+                    });
+                    bool const closeRefusedOk = !closeLeft1.value(QStringLiteral("ok")).toBool(true)
+                        && closeLeft1.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                        && closeLeft1.value(QStringLiteral("reason")).toString() == QStringLiteral("left_for_user")
+                        && tabMgr->tabById(left1Id) != nullptr;
+
+                    // 19c. Erik selecting left1 clears marker, locks the agent out (agentTakenOver), and saves it as a normal tab;
+                    // moving left2 to Personal clears marker and follows Personal Space logins rule.
+                    tabMgr->activateTab(left1Id);
+                    bool const markerCleared = waitUntil([&]() {
+                        auto* m = rootContentItem ? findVisualItem(rootContentItem, QStringLiteral("tabLeftForYouMarker_%1").arg(left1Id)) : nullptr;
+                        return !m || !m->isVisible();
+                    }, 2000);
+                    auto const* claimed1 = tabMgr->tabById(left1Id);
+                    tabMgr->switchWorkspace(personalId);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    QJsonObject const navAfterClaim = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("navigate") },
+                        { QStringLiteral("tab_id"), left1Id },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/after-claim-denied") },
+                    });
+                    QJsonObject const closeAfterClaim = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("close_tab") },
+                        { QStringLiteral("tab_id"), left1Id },
+                    });
+                    bool const claimLocksAgentOut = claimed1 && claimed1->agentTakenOver
+                        && !navAfterClaim.value(QStringLiteral("ok")).toBool(true)
+                        && navAfterClaim.value(QStringLiteral("reason")).toString() == QStringLiteral("paused_by_user")
+                        && navAfterClaim.value(QStringLiteral("taken_over")).toBool(false)
+                        && !closeAfterClaim.value(QStringLiteral("ok")).toBool(true)
+                        && closeAfterClaim.value(QStringLiteral("reason")).toString() == QStringLiteral("paused_by_user")
+                        && closeAfterClaim.value(QStringLiteral("taken_over")).toBool(false)
+                        && tabMgr->tabById(left1Id) != nullptr;
+                    QJsonObject const savedAfterClaim = tabMgr->serializeSessionToJson();
+                    bool claimedSavedNormal = false;
+                    for (auto const& v : savedAfterClaim.value(QStringLiteral("tabs")).toArray()) {
+                        QJsonObject const obj = v.toObject();
+                        if (obj.value(QStringLiteral("id")).toInt(-1) == left1Id)
+                            claimedSavedNormal = !obj.value(QStringLiteral("leftForUser")).toBool(false);
+                    }
+                    QVariantMap const moveLeft2 = tabMgr->moveTabToWorkspace(
+                        left2Id, personalId, QVariantMap { { QStringLiteral("confirmBoundary"), true } });
+                    auto const* moved2 = tabMgr->tabById(left2Id);
+                    bool const claimAndMoveOk = claimed1 && !claimed1->leftForUser && claimed1->leftByAgent.isEmpty()
+                        && !claimed1->agentOpened && markerCleared && claimedSavedNormal && claimLocksAgentOut
+                        && moveLeft2.value(QStringLiteral("ok")).toBool()
+                        && moved2 && moved2->workspaceId == personalId && !moved2->leftForUser && !moved2->agentOpened
+                        && moved2->agentTakenOver && !tabMgr->isTabSandboxedSession(*moved2);
+
+                    tabMgr->closeTab(left1Id);
+                    tabMgr->closeTab(left2Id);
+                    tabMgr->switchWorkspace(personalId);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                    // 18d. 20-tab cap refuses 21st with exact plain message; left tabs don't count against 8/12 caps.
+                    QVector<int> leftCapIds;
+                    bool twentyOk = true;
+                    for (int i = 0; i < 20; ++i) {
+                        QJsonObject const r = sendAutomationJson(QJsonObject {
+                            { QStringLiteral("type"), QStringLiteral("open_tab") },
+                            { QStringLiteral("url"), baseUrl + QStringLiteral("/left-cap-%1").arg(i) },
+                            { QStringLiteral("leave_for_user"), true },
+                        });
+                        if (!r.value(QStringLiteral("ok")).toBool(false))
+                            twentyOk = false;
+                        else
+                            leftCapIds.append(r.value(QStringLiteral("tab_id")).toInt(-1));
+                    }
+                    QJsonObject const normalWhileFull = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/normal-with-20-left") },
+                    });
+                    int const normalCapId = normalWhileFull.value(QStringLiteral("tab_id")).toInt(-1);
+                    QString const expectedCapMsg = QStringLiteral("You've left 20 tabs for them already. Ask them to look at those first.");
+                    QJsonObject const capOpen21 = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/left-cap-21") },
+                        { QStringLiteral("leave_for_user"), true },
+                    });
+                    QJsonObject const capLeave21 = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("leave_for_user") },
+                        { QStringLiteral("tab_id"), normalCapId },
+                    });
+                    bool const capOk = twentyOk && leftCapIds.size() == 20
+                        && normalWhileFull.value(QStringLiteral("ok")).toBool(false) && normalCapId > 0
+                        && !capOpen21.value(QStringLiteral("ok")).toBool(true)
+                        && capOpen21.value(QStringLiteral("reason")).toString() == QStringLiteral("left_tab_limit")
+                        && capOpen21.value(QStringLiteral("message")).toString() == expectedCapMsg
+                        && !capLeave21.value(QStringLiteral("ok")).toBool(true)
+                        && capLeave21.value(QStringLiteral("reason")).toString() == QStringLiteral("left_tab_limit")
+                        && capLeave21.value(QStringLiteral("message")).toString() == expectedCapMsg;
+                    for (int tid : leftCapIds)
+                        tabMgr->closeTab(tid);
+                    if (normalCapId > 0)
+                        tabMgr->closeTab(normalCapId);
+
+                    // 18e. Closed agent tab appears in Recently closed (non-private), never leaks when private.
+                    tabMgr->clearClosedTabsForTesting();
+                    QString const sharedCloseUrl = baseUrl + QStringLiteral("/rav146-closed-shared");
+                    int const scId = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("url"), sharedCloseUrl },
+                    }).value(QStringLiteral("tab_id")).toInt(-1);
+                    QJsonObject const scClose = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("close_tab") },
+                        { QStringLiteral("tab_id"), scId },
+                    });
+                    QVariantList const sharedRecent = tabMgr->closedTabsForWorkspace(autoId, 10);
+                    bool sharedInClosed = false;
+                    for (QVariant const& item : sharedRecent) {
+                        if (item.toMap().value(QStringLiteral("url")).toString() == sharedCloseUrl)
+                            sharedInClosed = true;
+                    }
+
+                    config->setSpaceAutomationAllowAuth(autoId, false);
+                    config->flushPendingWrites();
+                    tabMgr->clearClosedTabsForTesting();
+                    int const privOffId = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/rav146-closed-private-off") },
+                    }).value(QStringLiteral("tab_id")).toInt(-1);
+                    QJsonObject const privOffClose = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("close_tab") },
+                        { QStringLiteral("tab_id"), privOffId },
+                    });
+                    bool const privOffNotClosed = privOffClose.value(QStringLiteral("ok")).toBool(false)
+                        && tabMgr->closedTabsForWorkspace(autoId, 10).isEmpty()
+                        && tabMgr->closedTabCount() == 0;
+
+                    config->setSpaceLoginsMode(autoId, QStringLiteral("sandboxed"));
+                    config->flushPendingWrites();
+                    tabMgr->clearClosedTabsForTesting();
+                    int const sbId = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/rav146-closed-sandboxed") },
+                    }).value(QStringLiteral("tab_id")).toInt(-1);
+                    QJsonObject const sbClose = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("close_tab") },
+                        { QStringLiteral("tab_id"), sbId },
+                    });
+                    bool const sbNotClosed = sbClose.value(QStringLiteral("ok")).toBool(false)
+                        && tabMgr->closedTabsForWorkspace(autoId, 10).isEmpty();
+
+                    config->setSpaceLoginsMode(autoId, QStringLiteral("shared"));
+                    config->setSpaceAutomationAllowAuth(autoId, true);
+                    config->flushPendingWrites();
+                    bool const closedOk = scClose.value(QStringLiteral("ok")).toBool(false)
+                        && sharedInClosed && privOffNotClosed && sbNotClosed;
+
+                    // 19f. Cannot leave non-agent, pinned, foldered, Essential, or non-Automation tabs;
+                    // Read-only Automation Space matches open_tab(leave_for_user: true) trust parity.
+                    int const userAutoTab = tabMgr->createTabInWorkspace(autoId, baseUrl + QStringLiteral("/user-auto-rav146"), false);
+                    QJsonObject const leaveUserAuto = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("leave_for_user") },
+                        { QStringLiteral("tab_id"), userAutoTab },
+                    });
+                    QJsonObject const leavePersonal = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("leave_for_user") },
+                        { QStringLiteral("tab_id"), personalTabId },
+                    });
+                    int const pinnedAgentId = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/pinned-agent-rav146") },
+                    }).value(QStringLiteral("tab_id")).toInt(-1);
+                    tabMgr->setTabPinned(pinnedAgentId, true);
+                    QJsonObject const leavePinned = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("leave_for_user") },
+                        { QStringLiteral("tab_id"), pinnedAgentId },
+                    });
+                    tabMgr->switchWorkspace(autoId);
+                    QString const folderGroupId = tabMgr->createGroup(QStringLiteral("ErikFolder146"), false, QColor(QStringLiteral("#9ECE6A")));
+                    tabMgr->switchWorkspace(personalId);
+                    int const folderAgentId = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/folder-agent-rav146") },
+                    }).value(QStringLiteral("tab_id")).toInt(-1);
+                    tabMgr->setTabGroup(folderAgentId, folderGroupId);
+                    QJsonObject const leaveFoldered = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("leave_for_user") },
+                        { QStringLiteral("tab_id"), folderAgentId },
+                    });
+                    int const essAgentId = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/ess-agent-rav146") },
+                    }).value(QStringLiteral("tab_id")).toInt(-1);
+                    tabMgr->setTabEssential(essAgentId, true);
+                    QJsonObject const leaveEss = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("leave_for_user") },
+                        { QStringLiteral("tab_id"), essAgentId },
+                    });
+                    tabMgr->setTabEssential(essAgentId, false);
+                    tabMgr->closeTab(essAgentId);
+                    tabMgr->closeTab(pinnedAgentId);
+                    tabMgr->closeTab(folderAgentId);
+                    tabMgr->closeGroup(folderGroupId);
+
+                    config->setSpaceAutomationTrust(personalId, QStringLiteral("full-control"));
+                    config->setSpaceAutomationAllowAuth(personalId, true);
+                    config->flushPendingWrites();
+                    QJsonObject const openPersonalLeave = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/personal-leave-denied") },
+                        { QStringLiteral("space"), personalId },
+                        { QStringLiteral("leave_for_user"), true },
+                    });
+                    config->setSpaceAutomationTrust(personalId, QStringLiteral("off"));
+                    config->setSpaceAutomationAllowAuth(personalId, false);
+
+                    // RAV-49 parity: Read-only Automation Space allows both open_tab(leave_for_user) and leave_for_user; Off refuses both.
+                    config->setSpaceAutomationTrust(autoId, QStringLiteral("read-only"));
+                    config->flushPendingWrites();
+                    QJsonObject const roOpenLeave = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/ro-open-leave") },
+                        { QStringLiteral("leave_for_user"), true },
+                    });
+                    int const roOpenLeaveId = roOpenLeave.value(QStringLiteral("tab_id")).toInt(-1);
+                    int const roNormalId = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/ro-normal-then-leave") },
+                    }).value(QStringLiteral("tab_id")).toInt(-1);
+                    QJsonObject const roLeave = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("leave_for_user") },
+                        { QStringLiteral("tab_id"), roNormalId },
+                    });
+                    config->setSpaceAutomationTrust(autoId, QStringLiteral("off"));
+                    config->flushPendingWrites();
+                    QJsonObject const offOpenLeave = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/off-open-leave") },
+                        { QStringLiteral("leave_for_user"), true },
+                    });
+                    QJsonObject const offLeave = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("leave_for_user") },
+                        { QStringLiteral("tab_id"), roNormalId },
+                    });
+                    config->setSpaceAutomationTrust(autoId, QStringLiteral("full-control"));
+                    config->flushPendingWrites();
+                    if (roOpenLeaveId > 0)
+                        tabMgr->closeTab(roOpenLeaveId);
+                    if (roNormalId > 0)
+                        tabMgr->closeTab(roNormalId);
+                    bool const trustParityOk = roOpenLeave.value(QStringLiteral("ok")).toBool(false)
+                        && roLeave.value(QStringLiteral("ok")).toBool(false)
+                        && !offOpenLeave.value(QStringLiteral("ok")).toBool(true)
+                        && offOpenLeave.value(QStringLiteral("reason")).toString() == QStringLiteral("space_trust_off")
+                        && !offLeave.value(QStringLiteral("ok")).toBool(true)
+                        && offLeave.value(QStringLiteral("reason")).toString() == QStringLiteral("space_trust_off");
+
+                    tabMgr->closeTab(userAutoTab);
+                    bool const guardsOk = !leaveUserAuto.value(QStringLiteral("ok")).toBool(true)
+                        && leaveUserAuto.value(QStringLiteral("reason")).toString() == QStringLiteral("not_agent_tab")
+                        && !leavePersonal.value(QStringLiteral("ok")).toBool(true)
+                        && leavePersonal.value(QStringLiteral("reason")).toString() == QStringLiteral("not_automation_space")
+                        && !leavePinned.value(QStringLiteral("ok")).toBool(true)
+                        && leavePinned.value(QStringLiteral("reason")).toString() == QStringLiteral("not_agent_tab")
+                        && !leaveFoldered.value(QStringLiteral("ok")).toBool(true)
+                        && leaveFoldered.value(QStringLiteral("reason")).toString() == QStringLiteral("not_agent_tab")
+                        && !leaveEss.value(QStringLiteral("ok")).toBool(true)
+                        && leaveEss.value(QStringLiteral("reason")).toString() == QStringLiteral("essential_tab")
+                        && !openPersonalLeave.value(QStringLiteral("ok")).toBool(true)
+                        && openPersonalLeave.value(QStringLiteral("reason")).toString() == QStringLiteral("not_automation_space")
+                        && trustParityOk;
+
+                    // Leave one tab in Automation Space so Check 7 also verifies automation=false hides its marker.
+                    int const leftForOffCheck = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/left-off-check") },
+                        { QStringLiteral("leave_for_user"), true },
+                    }).value(QStringLiteral("tab_id")).toInt(-1);
+                    tabMgr->switchWorkspace(autoId);
+                    bool const leftMarkerBeforeOff = waitUntil([&]() {
+                        auto* m = rootContentItem ? findVisualItem(rootContentItem, QStringLiteral("tabLeftForYouMarker_%1").arg(leftForOffCheck)) : nullptr;
+                        return m && m->isVisible();
+                    }, 2000);
+
+                    bool const step19Ok = asleepOk && tabsFlagOk && markerOk && sessionOk && readOk
+                        && actRefusedOk && closeRefusedOk && claimAndMoveOk && capOk && closedOk && guardsOk && leftMarkerBeforeOff;
+                    reportStep(
+                        QStringLiteral("20.rav146-left-for-user-tabs"),
+                        step19Ok,
+                        QStringLiteral("asleep=%1 tabs=%2 marker=%3 session=%4 read=%5 actRefused=%6 closeRefused=%7 claimMove=%8 cap=%9 closed=%10 guards=%11(%13,%14,%15,pin=%16,fld=%17,ess=%18,parity=%19) offPrep=%12")
+                            .arg(asleepOk ? "true" : "false")
+                            .arg(tabsFlagOk ? "true" : "false")
+                            .arg(markerOk ? "true" : "false")
+                            .arg(sessionOk ? "true" : "false")
+                            .arg(readOk ? "true" : "false")
+                            .arg(actRefusedOk ? "true" : "false")
+                            .arg(closeRefusedOk ? "true" : "false")
+                            .arg(claimAndMoveOk ? "true" : "false")
+                            .arg(capOk ? "true" : "false")
+                            .arg(closedOk ? "true" : "false")
+                            .arg(guardsOk ? "true" : "false")
+                            .arg(leftMarkerBeforeOff ? "true" : "false")
+                            .arg(leaveUserAuto.value(QStringLiteral("reason")).toString())
+                            .arg(leavePersonal.value(QStringLiteral("reason")).toString())
+                            .arg(openPersonalLeave.value(QStringLiteral("reason")).toString())
+                            .arg(leavePinned.value(QStringLiteral("reason")).toString())
+                            .arg(leaveFoldered.value(QStringLiteral("reason")).toString())
+                            .arg(leaveEss.value(QStringLiteral("reason")).toString())
+                            .arg(trustParityOk ? "true" : "false"));
+                }
+
+                // Check 21 (RAV-146 add-on + review): Only awake agent tabs count toward 8/12 caps (LRU sleep on wake);
+                // hard ceilings of 40 per Space and 60 total across Spaces; left-for-you tabs stay outside 40/60.
+                {
+                    tabMgr->switchWorkspace(personalId);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    QVector<int> clean20;
+                    for (auto const& t : tabMgr->tabs()) {
+                        if (t.agentOpened || t.leftForUser)
+                            clean20.append(t.id);
+                    }
+                    for (int tid : clean20)
+                        tabMgr->closeTab(tid);
+
+                    QString const expectedAwakeMsg = QStringLiteral("I have 8 pages open and awake already. Close one or let one go to sleep first.");
+                    QString const expectedHardSpaceMsg = QStringLiteral("I have 40 pages open in this Space already. Close one first.");
+                    QString const expectedHardTotalMsg = QStringLiteral("I have 60 pages open across Spaces already. Close one first.");
+
+                    auto countAwakeInSpace = [&](QString const& wsId) {
+                        int n = 0;
+                        for (auto const& t : tabMgr->tabs()) {
+                            if (t.agentOpened && t.workspaceId == wsId && tabMgr->isTabAwake(t.id))
+                                ++n;
+                        }
+                        return n;
+                    };
+
+                    QVector<int> agent20Ids;
+                    bool eightAwakeOk = true;
+                    for (int i = 0; i < 8; ++i) {
+                        QString const path = QStringLiteral("/cap20-awake-%1").arg(i);
+                        QJsonObject const r = sendAutomationJson(QJsonObject {
+                            { QStringLiteral("type"), QStringLiteral("open_tab") },
+                            { QStringLiteral("url"), baseUrl + path },
+                        });
+                        int const tid = r.value(QStringLiteral("tab_id")).toInt(-1);
+                        if (!r.value(QStringLiteral("ok")).toBool(false) || tid <= 0) {
+                            eightAwakeOk = false;
+                        } else {
+                            agent20Ids.append(tid);
+                            waitTabReady(tid, path);
+                        }
+                    }
+
+                    QJsonObject const ninthRefused = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/cap20-ninth-refused") },
+                    });
+                    bool const ninthMsgOk = !ninthRefused.value(QStringLiteral("ok")).toBool(true)
+                        && ninthRefused.value(QStringLiteral("reason")).toString() == QStringLiteral("agent_tab_limit")
+                        && ninthRefused.value(QStringLiteral("message")).toString() == expectedAwakeMsg;
+
+                    // Sleep first awake tab deterministically: wait on state change before opening 9th.
+                    int const firstId = agent20Ids.isEmpty() ? -1 : agent20Ids.first();
+                    QJsonObject const sleepFirst = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("sleep_tab") },
+                        { QStringLiteral("tab_id"), firstId },
+                    });
+                    bool const firstAsleep = firstId > 0 && waitUntil([&]() { return !tabMgr->isTabAwake(firstId); }, 3000);
+                    QJsonObject const ninthAfterSleep = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/cap20-after-sleep") },
+                    });
+                    int const ninthAfterSleepId = ninthAfterSleep.value(QStringLiteral("tab_id")).toInt(-1);
+                    if (ninthAfterSleepId > 0) {
+                        agent20Ids.append(ninthAfterSleepId);
+                        waitTabReady(ninthAfterSleepId, QStringLiteral("/cap20-after-sleep"));
+                    }
+                    bool const sleepFreesSlotOk = sleepFirst.value(QStringLiteral("ok")).toBool(false)
+                        && firstAsleep
+                        && ninthAfterSleep.value(QStringLiteral("ok")).toBool(false)
+                        && ninthAfterSleepId > 0;
+
+                    // Reading the sleeping tab wakes it and puts the LRU awake non-left tab (agent20Ids[1]) to sleep,
+                    // keeping total awake in autoId <= 8.
+                    int const lruVictimId = agent20Ids.size() > 1 ? agent20Ids.at(1) : -1;
+                    QJsonObject const readWakesFirst = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("read") },
+                        { QStringLiteral("tab_id"), firstId },
+                    });
+                    bool const wakeLruOk = readWakesFirst.value(QStringLiteral("ok")).toBool(false)
+                        && lruVictimId > 0 && !tabMgr->isTabAwake(lruVictimId)
+                        && countAwakeInSpace(autoId) <= 8;
+
+                    // Leave 2 left-for-you tabs; reading each while 8 are awake keeps awake <= 8 and sleeps them after.
+                    int const leftKeep20 = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/cap20-left-keep") },
+                        { QStringLiteral("leave_for_user"), true },
+                    }).value(QStringLiteral("tab_id")).toInt(-1);
+                    int const leftRead20 = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/cap20-left-read-2") },
+                        { QStringLiteral("leave_for_user"), true },
+                    }).value(QStringLiteral("tab_id")).toInt(-1);
+                    QJsonObject const rLeft1 = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("read") },
+                        { QStringLiteral("tab_id"), leftKeep20 },
+                    });
+                    int const awakeAfterLeft1 = countAwakeInSpace(autoId);
+                    QJsonObject const rLeft2 = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("read") },
+                        { QStringLiteral("tab_id"), leftRead20 },
+                    });
+                    int const awakeAfterLeft2 = countAwakeInSpace(autoId);
+                    bool const leftWakeCapOk = leftKeep20 > 0 && leftRead20 > 0
+                        && rLeft1.value(QStringLiteral("ok")).toBool(false)
+                        && rLeft2.value(QStringLiteral("ok")).toBool(false)
+                        && awakeAfterLeft1 <= 8 && awakeAfterLeft2 <= 8
+                        && !tabMgr->isTabAwake(leftKeep20)
+                        && !tabMgr->isTabAwake(leftRead20);
+                    if (leftRead20 > 0)
+                        tabMgr->closeTab(leftRead20);
+
+                    // Unload all 9 non-left agent tabs so RAM stays low.
+                    bool allAsleepOk = true;
+                    for (int tid : agent20Ids) {
+                        if (tabMgr->isTabAwake(tid))
+                            tabMgr->unloadTab(tid);
+                        if (tabMgr->isTabAwake(tid))
+                            allAsleepOk = false;
+                    }
+
+                    // Fill autoId from 9 up to 40 non-left agent tabs, unloading each immediately.
+                    bool fillTo40Ok = (leftKeep20 > 0);
+                    while (agent20Ids.size() < 40 && fillTo40Ok) {
+                        QJsonObject const r = sendAutomationJson(QJsonObject {
+                            { QStringLiteral("type"), QStringLiteral("open_tab") },
+                            { QStringLiteral("url"), baseUrl + QStringLiteral("/cap20-fill-%1").arg(agent20Ids.size()) },
+                        });
+                        int const tid = r.value(QStringLiteral("tab_id")).toInt(-1);
+                        if (!r.value(QStringLiteral("ok")).toBool(false) || tid <= 0) {
+                            fillTo40Ok = false;
+                            break;
+                        }
+                        agent20Ids.append(tid);
+                        tabMgr->unloadTab(tid);
+                        if (tabMgr->isTabAwake(tid))
+                            allAsleepOk = false;
+                    }
+
+                    // 41st non-left agent tab in autoId is denied by the 40 hard ceiling even when all 40 are asleep.
+                    QJsonObject const fortyFirst = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/cap20-41-denied") },
+                    });
+                    bool const hardCeilingOk = !fortyFirst.value(QStringLiteral("ok")).toBool(true)
+                        && fortyFirst.value(QStringLiteral("reason")).toString() == QStringLiteral("agent_tab_limit")
+                        && fortyFirst.value(QStringLiteral("message")).toString() == expectedHardSpaceMsg;
+
+                    // Left-for-you tabs stay outside the 40 ceiling too.
+                    QJsonObject const leftAt40 = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/cap20-left-at-40") },
+                        { QStringLiteral("leave_for_user"), true },
+                    });
+                    int const leftAt40Id = leftAt40.value(QStringLiteral("tab_id")).toInt(-1);
+                    bool const leftOutsideHardOk = leftAt40.value(QStringLiteral("ok")).toBool(false) && leftAt40Id > 0;
+
+                    // Fill fullSpaceId with 20 asleep non-left agent tabs -> 60 total across Spaces -> 61st denied.
+                    config->setSpaceAutomationTrust(fullSpaceId, QStringLiteral("full-control"));
+                    config->setSpaceLoginsMode(fullSpaceId, QStringLiteral("shared"));
+                    config->setSpaceAutomationAllowAuth(fullSpaceId, true);
+                    config->addSpaceAutomationDomain(fullSpaceId, QStringLiteral("127.0.0.1"));
+                    config->flushPendingWrites();
+                    QVector<int> fullSpaceAgentIds;
+                    bool fillTo60Ok = true;
+                    for (int i = 0; i < 20; ++i) {
+                        QJsonObject const r = sendAutomationJson(QJsonObject {
+                            { QStringLiteral("type"), QStringLiteral("open_tab") },
+                            { QStringLiteral("space"), fullSpaceId },
+                            { QStringLiteral("url"), baseUrl + QStringLiteral("/cap20-full-%1").arg(i) },
+                        });
+                        int const tid = r.value(QStringLiteral("tab_id")).toInt(-1);
+                        if (!r.value(QStringLiteral("ok")).toBool(false) || tid <= 0) {
+                            fillTo60Ok = false;
+                            break;
+                        }
+                        fullSpaceAgentIds.append(tid);
+                        tabMgr->unloadTab(tid);
+                    }
+                    QJsonObject const sixtyFirst = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("space"), fullSpaceId },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/cap20-61-denied") },
+                    });
+                    bool const hardTotal60Ok = fillTo60Ok
+                        && !sixtyFirst.value(QStringLiteral("ok")).toBool(true)
+                        && sixtyFirst.value(QStringLiteral("reason")).toString() == QStringLiteral("agent_tab_limit")
+                        && sixtyFirst.value(QStringLiteral("message")).toString() == expectedHardTotalMsg;
+
+                    for (int tid : fullSpaceAgentIds)
+                        tabMgr->closeTab(tid);
+                    for (int tid : agent20Ids)
+                        tabMgr->closeTab(tid);
+                    if (leftAt40Id > 0)
+                        tabMgr->closeTab(leftAt40Id);
+
+                    tabMgr->switchWorkspace(autoId);
+                    bool const markerReady20 = waitUntil([&]() {
+                        auto* m = rootContentItem ? findVisualItem(rootContentItem, QStringLiteral("tabLeftForYouMarker_%1").arg(leftKeep20)) : nullptr;
+                        return m && m->isVisible();
+                    }, 2000);
+
+                    bool const step20Ok = eightAwakeOk && ninthMsgOk && sleepFreesSlotOk
+                        && wakeLruOk && leftWakeCapOk && allAsleepOk && fillTo40Ok
+                        && hardCeilingOk && leftOutsideHardOk && hardTotal60Ok && markerReady20;
+                    reportStep(
+                        QStringLiteral("21.rav146-asleep-agent-tab-caps"),
+                        step20Ok,
+                        QStringLiteral("eight=%1 msg=%2 sleepFrees=%3(ok=%9,state=%10,after=%11) wakeLru=%4 leftWake=%5 asleep=%6 fill40=%7 hard40=%8 hard60=%12 leftOutside=%13 marker=%14")
+                            .arg(eightAwakeOk ? "true" : "false")
+                            .arg(ninthMsgOk ? "true" : "false")
+                            .arg(sleepFreesSlotOk ? "true" : "false")
+                            .arg(wakeLruOk ? "true" : "false")
+                            .arg(leftWakeCapOk ? "true" : "false")
+                            .arg(allAsleepOk ? "true" : "false")
+                            .arg(fillTo40Ok ? "true" : "false")
+                            .arg(hardCeilingOk ? "true" : "false")
+                            .arg(sleepFirst.value(QStringLiteral("ok")).toBool(false) ? "true" : "false")
+                            .arg(firstId > 0 ? tabMgr->tabLifecycleState(firstId) : QStringLiteral("none"))
+                            .arg(ninthAfterSleep.value(QStringLiteral("reason")).toString())
+                            .arg(hardTotal60Ok ? "true" : "false")
+                            .arg(leftOutsideHardOk ? "true" : "false")
+                            .arg(markerReady20 ? "true" : "false"));
+                }
+
                 // Check 7: Disable automation -> socket unlinked, 0 QML warnings, 0 pending/busy ops, real XDG/runtime untouched
                 config->setAutomationEnabled(false);
                 config->flushPendingWrites();
@@ -3787,6 +4562,18 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                 bool const socketCleanedUp = !automationServer.isListening() && !QFileInfo::exists(activeAutomationSocketPath);
                 bool const zeroPendingAndBusy = (agentBridgeService.pendingOpCount() == 0) && (agentBridgeService.busyTabCount() == 0);
                 bool const haloHiddenAfterDisable = !autoHalo || !autoHalo->isVisible();
+                std::function<bool(QQuickItem*)> anyVisibleLeftMarker = [&](QQuickItem* item) -> bool {
+                    if (!item)
+                        return false;
+                    if (item->objectName().startsWith(QStringLiteral("tabLeftForYouMarker_")) && item->isVisible())
+                        return true;
+                    for (QQuickItem* child : item->childItems()) {
+                        if (anyVisibleLeftMarker(child))
+                            return true;
+                    }
+                    return false;
+                };
+                bool const leftMarkersHiddenAfterDisable = !rootContentItem || !anyVisibleLeftMarker(rootContentItem);
 
                 QFileInfo const cfgAfter(realUserRavelConfigDir);
                 bool const cfgUntouched = (cfgAfter.exists() == realUserRavelExistedBefore)
@@ -3801,15 +4588,17 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         && ((!rtAfter.exists()) || rtAfter.lastModified().toMSecsSinceEpoch() == realRuntimeMtimeBefore);
                 }
                 bool const check7Ok = socketCleanedUp && zeroPendingAndBusy && haloHiddenAfterDisable
+                    && leftMarkersHiddenAfterDisable
                     && qmlWarnings.isEmpty() && cfgUntouched && stateUntouched && runtimeUntouched;
                 reportStep(
                     QStringLiteral("7.warnings-isolation-and-cleanup"),
                     check7Ok,
-                    QStringLiteral("sockUnlinked=%1 pending=%2 busy=%3 haloHidden=%4 qmlWarnings=%5 cfgUntouched=%6 stateUntouched=%7 rtUntouched=%8")
+                    QStringLiteral("sockUnlinked=%1 pending=%2 busy=%3 haloHidden=%4 leftHidden=%5 qmlWarnings=%6 cfgUntouched=%7 stateUntouched=%8 rtUntouched=%9")
                         .arg(socketCleanedUp ? "true" : "false")
                         .arg(agentBridgeService.pendingOpCount())
                         .arg(agentBridgeService.busyTabCount())
                         .arg(haloHiddenAfterDisable ? "true" : "false")
+                        .arg(leftMarkersHiddenAfterDisable ? "true" : "false")
                         .arg(qmlWarnings.size())
                         .arg(cfgUntouched ? "true" : "false")
                         .arg(stateUntouched ? "true" : "false")
@@ -3819,7 +4608,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     std::cerr << "ravel-shell: verify-agent-bridge FAILED (" << abFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-agent-bridge OK (19/19 checks passed, warnings=0)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-agent-bridge OK (21/21 checks passed, warnings=0)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
     });

@@ -107,6 +107,8 @@ void TabManager::setTabEssential(int tabId, bool essential)
     bool wasAgentPaused = false;
     bool wasAgentOpened = false;
     bool wasAgentLive = false;
+    bool wasLeftForUser = false;
+    bool hadLeftByAgent = false;
 
     if (essential) {
         if (!m_tabs.at(row).splitGroupId.isEmpty()) {
@@ -119,11 +121,15 @@ void TabManager::setTabEssential(int tabId, bool essential)
         wasAgentPaused = m_tabs.at(row).agentPaused;
         wasAgentOpened = m_tabs.at(row).agentOpened;
         wasAgentLive = m_tabs.at(row).agentLive;
+        wasLeftForUser = m_tabs.at(row).leftForUser;
+        hadLeftByAgent = !m_tabs.at(row).leftByAgent.isEmpty();
         m_tabs[row].agentActive = false;
         m_tabs[row].agentPaused = false;
         m_tabs[row].agentOpened = false;
         m_tabs[row].agentLive = false;
         m_tabs[row].agentBusy = false;
+        m_tabs[row].leftForUser = false;
+        m_tabs[row].leftByAgent.clear();
         m_tabs[row].isEssential = true;
         m_tabs[row].isPinned = false;
         m_tabs[row].groupId.clear();
@@ -153,11 +159,17 @@ void TabManager::setTabEssential(int tabId, bool essential)
         changedRoles.append(AgentOpenedRole);
     if (wasAgentLive)
         changedRoles.append(AgentLiveRole);
+    if (wasLeftForUser)
+        changedRoles.append(LeftForUserRole);
+    if (hadLeftByAgent)
+        changedRoles.append(LeftByAgentRole);
     emitRowDataChanged(row, changedRoles);
     if (wasAgentActive)
         emit tabAgentActiveChanged(tabId, false);
     if (wasAgentPaused)
         emit tabAgentPausedChanged(tabId, false);
+    if (wasLeftForUser)
+        emit tabLeftForUserChanged(tabId, false);
     if (crossedJar)
         emit sessionBoundaryUnloaded(tabId, beforeJar == SessionJar::Sandbox);
     if (affectedActiveSplit || activeSplitGroupId() != activeSplitBefore)

@@ -23,6 +23,8 @@ Item {
     property string lifecycleState: "awake"
     property bool agentActive: false
     property bool agentPaused: false
+    property bool leftForUser: false
+    property string leftByAgent: ""
     property bool isAudible: false
     property bool isMuted: false
     property bool isPinned: false
@@ -121,12 +123,16 @@ Item {
 
     readonly property bool isSoftwareRenderer:
         GraphicsInfo.api === GraphicsInfo.Software || GraphicsInfo.api === GraphicsInfo.Unknown
-    readonly property bool rowHovered: forceHoverForTesting || rowHover.hovered || closeMouse.containsMouse || (audioBtnLoader.item ? audioBtnLoader.item.audioHovered : false)
+    readonly property bool rowHovered: forceHoverForTesting || rowHover.hovered || closeMouse.containsMouse || (audioBtnLoader.item ? audioBtnLoader.item.audioHovered : false) || (leftForYouLoader.item ? leftForYouLoader.item.markerHovered : false)
     readonly property bool showClose: tabRow.rowHovered || (RavelConfig.showCloseOnActive && tabRow.isActive)
     readonly property bool unloadActionActive: !tabRow.isStack && tabRow.isLoaded && tabRow.canUnload
         && RavelConfig.closeButtonBehavior === "unload-then-close"
     readonly property bool showStackChip: tabRow.isStack && tabRow.stackCount > 1 && !tabRow.rowHovered
     readonly property bool showAudio: !tabRow.isStack && (tabRow.isAudible || tabRow.isMuted)
+    readonly property bool showLeftForYou: RavelConfig.automationEnabled && !tabRow.isStack && tabRow.leftForUser
+    readonly property string leftForYouLabel: tabRow.leftByAgent.length > 0
+        ? qsTr("Left for you by %1").arg(tabRow.leftByAgent)
+        : qsTr("Left for you by your agent")
     readonly property bool isFrozen: !tabRow.isStack && tabRow.isLoaded && tabRow.lifecycleState === "frozen"
     readonly property bool archiveSoon: !tabRow.isPinned && !tabRow.isActive && tabRow.archiveSoonFraction > 0.0
     readonly property int faviconX: depth > 0
@@ -143,6 +149,8 @@ Item {
         if (showClose || showStackChip)
             reserve += Theme.closeBtnSize + 4
         if (showAudio)
+            reserve += Theme.closeBtnSize + 4
+        if (showLeftForYou)
             reserve += Theme.closeBtnSize + 4
         return reserve
     }
@@ -854,6 +862,59 @@ Item {
         font.pixelSize: Theme.fontSmall
         font.weight: Theme.fontWeightSemiBold
         font.hintingPreference: Font.PreferNoHinting
+    }
+
+    // "Left for you" marker (RAV-146): lazy-loaded, styled like tab hover pop-out tiles,
+    // hidden when automation is off. HoverHandler never steals row clicks.
+    Loader {
+        id: leftForYouLoader
+        active: tabRow.showLeftForYou
+        width: Theme.closeBtnSize - 2
+        height: Theme.closeBtnSize - 2
+        anchors.right: parent.right
+        anchors.rightMargin: tabRow.pillRightInset + Theme.closeBtnInset
+            + (tabRow.showClose ? (Theme.closeBtnSize + 2) : 0)
+            + (tabRow.showAudio ? (Theme.closeBtnSize + 2) : 0)
+        anchors.verticalCenter: parent.verticalCenter
+
+        Behavior on anchors.rightMargin {
+            enabled: tabRow.showLeftForYou && Motion.scale > 0.0 && !tabRow.pooled
+            NumberAnimation {
+                duration: Motion.fast
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Motion.easeOutCurve
+            }
+        }
+
+        sourceComponent: Rectangle {
+            id: leftMarker
+            objectName: "tabLeftForYouMarker_" + tabRow.tabId
+            readonly property bool markerHovered: leftHover.hovered
+            radius: Theme.menuChipRadius
+            color: leftHover.hovered ? Theme.popoutTileFillHover : Theme.popoutTileFill
+            border.width: Theme.borderWidth
+            border.color: Theme.popoutTileStroke
+
+            Accessible.role: Accessible.Indicator
+            Accessible.name: tabRow.leftForYouLabel
+
+            HoverHandler {
+                id: leftHover
+            }
+
+            ToolTip.visible: leftHover.hovered
+            ToolTip.delay: 450
+            ToolTip.text: tabRow.leftForYouLabel
+
+            WonderIcon {
+                objectName: "tabLeftForYouIcon_" + tabRow.tabId
+                anchors.centerIn: parent
+                name: IconSet.leftForYou
+                opticalSize: 12
+                color: leftHover.hovered ? Theme.iconPrimary : Theme.iconSecondary
+                animateColor: !tabRow.pooled
+            }
+        }
     }
 
     // Audio / mute indicator button (12px speaker glyph, §2.7).

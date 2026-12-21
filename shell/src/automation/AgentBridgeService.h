@@ -15,6 +15,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 class QTimer;
@@ -44,8 +45,19 @@ public:
     static constexpr int kDefaultSnapshotElements = 200;
     static constexpr int kMaxScreenshotPngBytes = 2 * 1024 * 1024;
     static constexpr int kMaxAgentTabsPerSpace = 8;
+    static constexpr int kMaxAgentTabsHardPerSpace = 40;
     static constexpr int kMaxAgentTabsTotal = 12;
+    static constexpr int kMaxAgentTabsHardTotal = 60;
     static constexpr int kMaxAgentLiveViews = 4;
+    static constexpr int kMaxLeftForUserTabs = 20;
+    // How Frozen tabs are counted (RAV-146):
+    // - Awake caps (8 per Space, 12 total) count TabManager::isTabAwake(id) (Active/Awake/Dozing
+    //   loaded agent tabs, including any left-for-you tab temporarily woken for a read). Frozen
+    //   and Discarded tabs are asleep and do not count toward the awake caps because frozen pages
+    //   use 0% CPU and discard under normal lifecycle rules.
+    // - Hard ceilings (40 per Space, 60 total) count every non-left agent-opened tab regardless
+    //   of sleep state (Awake, Dozing, Frozen, Discarded), bounding resident frozen tabs per Space
+    //   and globally. Left-for-you tabs stay outside the 40/60 ceilings under kMaxLeftForUserTabs.
     static constexpr int kAutoWakeTimeoutMs = 10000;
     static constexpr int kHiddenScreenshotWaitMs = 1500;
     // RAV-49 live-tab DNS: a command waiting on a lookup answers this long before the client
@@ -136,7 +148,15 @@ private:
     bool resolveSpace(QString const& spaceQuery, QString& outId, QString& outName) const;
     // `hostCheck` = Syntactic for commands that never load or read the page (sleep_tab).
     // `requireAuthAllowed` = true for every command that reads, inspects, or interacts with page content.
-    ResolvedTarget resolveTargetTab(QJsonObject const& cmdObj, bool requireFullControl, bool requireWebUrl, bool syntacticHostCheck = false, bool requireAuthAllowed = true) const;
+    // `allowLeftForUser` = true ONLY for read/snapshot/screenshot; acting verbs leave it false (RAV-146).
+    ResolvedTarget resolveTargetTab(QJsonObject const& cmdObj, bool requireFullControl, bool requireWebUrl, bool syntacticHostCheck = false, bool requireAuthAllowed = true, bool allowLeftForUser = false) const;
+    // Single shared wake entry point for all agent wakes (RAV-146; also used by RAV-151 quiet wakes).
+    // Enforces awake caps (8 per Space, 12 total) by sleeping the agent's LRU idle awake tab first.
+    bool wakeTabForAgentOp(int tabId, QString const& spaceId, QString const& spaceName, bool& outReloadTriggered, QJsonObject& outErrorJson);
+    bool enforceAwakeCapsBeforeWake(int wakingTabId, QString const& wakingSpaceId, QString const& wakingSpaceName, QJsonObject& outErrorJson);
+    std::optional<QJsonObject> checkAgentOpenCaps(QString const& spaceId, QString const& spaceName) const;
+    void touchAgentTabUsage(int tabId);
+    bool hasPendingOpForTab(int tabId) const;
     void ensureTabReadyForOp(
         ResolvedTarget const& target,
         CompletionCallback callback,
@@ -171,11 +191,16 @@ private:
     void handleSplit(QJsonObject const& cmdObj, CompletionCallback callback);
     void handleSwitchSpace(QJsonObject const& cmdObj, CompletionCallback callback);
     void handleSleepTab(QJsonObject const& cmdObj, CompletionCallback callback);
+    void handleLeaveForUser(QJsonObject const& cmdObj, CompletionCallback callback);
+    int countLeftForUserTabs() const;
+    bool sleepTabNow(int tabId);
 
     QPointer<RavelConfig> m_config;
     QPointer<TabManager> m_tabManager;
     QPointer<TabLifecycleManager> m_lifecycleManager;
     QHash<int, QTimer*> m_agentIdleTimers;
+    QHash<int, quint64> m_agentTabLastUseSeq;
+    quint64 m_agentTabUseSeq { 0 };
     QVector<int> m_agentLiveOrder;
     QSet<int> m_busyTabs;
     int m_agentIdleTimeoutMs { kDefaultAgentIdleMs };
