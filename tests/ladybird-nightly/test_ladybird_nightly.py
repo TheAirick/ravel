@@ -9,6 +9,7 @@ run assembly. No network, no Nix, no cloud.
 import contextlib
 import io
 import json
+import shutil
 import sys
 import tempfile
 import unittest
@@ -509,6 +510,52 @@ endif()
     def test_unresolved_or_conditional_are_left_out(self):
         text = 'download_file("${SOMEWHERE}/x" "${LADYBIRD_CACHE_DIR}/x" SHA256 "%s")\n' % ("1b" * 32)
         self.assertEqual(ln.cache_files({"a.cmake": text, "b.cmake": self.HSTS}), [])
+
+
+class CurlPin(unittest.TestCase):
+    def make_source(self, version="8.24.0", flatpak_ver="8.24.0", with_patch=True):
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: shutil.rmtree(d, ignore_errors=True))
+        overlay = d / "Meta" / "CMake" / "vcpkg" / "overlay-ports" / "curl"
+        overlay.mkdir(parents=True)
+        if version is not None:
+            (overlay / "vcpkg.json").write_text(json.dumps({"name": "curl", "version": version}))
+        if with_patch:
+            (overlay / "wake-all-pending-transfers.patch").write_text("--- a/x\n+++ b/x\n")
+        if flatpak_ver is not None:
+            fp = d / "Meta" / "CMake" / "flatpak"
+            fp.mkdir(parents=True)
+            (fp / "org.ladybird.Ladybird.json").write_text(json.dumps({
+                "modules": [{
+                    "name": "curl",
+                    "sources": [{
+                        "type": "archive",
+                        "url": f"https://curl.se/download/curl-{flatpak_ver}.tar.xz",
+                        "sha256": "ab" * 32,
+                    }],
+                }]
+            }))
+        return d
+
+    def test_matches_flatpak_sha(self):
+        src = self.make_source("8.24.0", "8.24.0")
+        self.assertEqual(ln.curl_pin(src), {
+            "version": "8.24.0",
+            "url": "https://curl.se/download/curl-8.24.0.tar.xz",
+            "sha256": "ab" * 32,
+        })
+
+    def test_mismatched_flatpak_returns_empty_sha_for_prefetch(self):
+        src = self.make_source("8.25.0", "8.24.0")
+        self.assertEqual(ln.curl_pin(src), {
+            "version": "8.25.0",
+            "url": "https://curl.se/download/curl-8.25.0.tar.xz",
+            "sha256": "",
+        })
+
+    def test_no_overlay_patches_returns_none(self):
+        src = self.make_source("8.24.0", "8.24.0", with_patch=False)
+        self.assertIsNone(ln.curl_pin(src))
 
 
 class Areas(unittest.TestCase):

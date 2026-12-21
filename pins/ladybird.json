@@ -8,6 +8,11 @@
   "src_hash": "sha256-Vl6ZVyvQg4DLMxgzOoXungsnZzWpuLA8TK0f3p4OFxY=",
   "cargo_deps_hash": "sha256-q8WBopcLOirGfY6jWXtttf9e4js+oxm8LXgdQPjWi8U=",
   "nixpkgs_rev": "aa994752b26810444f71141fd14eb427c0748824",
+  "curl": {
+    "version": "8.24.0",
+    "url": "https://curl.se/download/curl-8.24.0.tar.xz",
+    "sha256": "fc2186817a3966cc99567da5d7284bcd5ed0538d654a634f666ebeeeebe4b174"
+  },
   "cache_files": [
     {
       "path": "NotoEmoji/8998f5dd683424a73e2314a8c1f1e359c19e8742/Noto-COLRv1.ttf",
