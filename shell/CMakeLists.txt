@@ -506,6 +506,8 @@ qt_add_executable(ravel-shell
     src/automation/AgentBridgeService.cpp
     src/automation/AuthReadPolicy.h
     src/automation/AuthReadPolicy.cpp
+    src/automation/UploadPolicy.h
+    src/automation/UploadPolicy.cpp
     src/automation/AuthReadService.h
     src/automation/AuthReadService.cpp
     src/automation/AutomationServer.h
@@ -2561,6 +2563,28 @@ if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
 endif()
 
 add_test(NAME ravel-auth-read-tests COMMAND ravel-auth-read-tests)
+
+add_executable(ravel-upload-policy-tests
+    tests/test_upload_policy.cpp
+    src/automation/UploadPolicy.h
+    src/automation/UploadPolicy.cpp
+)
+
+target_include_directories(ravel-upload-policy-tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/automation"
+)
+
+target_compile_options(ravel-upload-policy-tests PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(ravel-upload-policy-tests PRIVATE
+    Qt6::Core
+)
+
+add_test(NAME ravel-upload-policy-tests COMMAND ravel-upload-policy-tests)
 
 add_executable(ravel-boosts-vim-tests
     tests/test_boosts_vim.cpp
