@@ -578,8 +578,9 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
         applyInternalPageDefaults(tab);
         if (obj.value(QStringLiteral("leftForUser")).toBool(false)
             && !tab.isEssential
-            && tab.internalPage.isEmpty()
-            && isAutomationWorkspace(tab.workspaceId)) {
+            && !tab.isPinned
+            && tab.groupId.isEmpty()
+            && tab.internalPage.isEmpty()) {
             tab.leftForUser = true;
             tab.agentOpened = true;
             tab.isMuted = true;

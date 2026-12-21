@@ -39,8 +39,6 @@ int TabManager::createAgentTab(QString const& workspaceId, QString const& url, b
         return -1;
     if (isInternalUrl(url))
         return -1;
-    if (leftForUser && !isAutomationWorkspace(targetWorkspaceId))
-        return -1;
 
     CreateTabOptions opts;
     opts.url = url;
@@ -66,7 +64,7 @@ bool TabManager::leaveTabForUser(int tabId, QString const& agentName)
     if (row < 0)
         return false;
     TabEntry& tab = m_tabs[row];
-    if (!tab.agentOpened || !isAutomationWorkspace(tab.workspaceId) || tab.isEssential
+    if (!tab.agentOpened || tab.isEssential
         || tab.isPinned || !tab.groupId.isEmpty() || !tab.stackId.isEmpty()
         || !tab.internalPage.isEmpty()) {
         return false;
@@ -201,7 +199,7 @@ int TabManager::leftForUserTabCount() const
 {
     int count = 0;
     for (auto const& tab : m_tabs) {
-        if (tab.leftForUser && isAutomationWorkspace(tab.workspaceId))
+        if (tab.leftForUser)
             ++count;
     }
     return count;

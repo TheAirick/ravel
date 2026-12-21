@@ -1348,7 +1348,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "ravel_leave_for_user",
-            "description": "Keep this tab for the person to look at later. It stays, asleep, until they open or close it. Read-only access in the Automation Space is enough.",
+            "description": "Keep one of your tabs for the person to look at later in any Space where agents are allowed. It stays, asleep, until they open, move, or close it. Requires Full access in other Spaces; Read-only access is enough in the Automation Space.",
             "annotations": {
                 "readOnlyHint": false,
                 "destructiveHint": false,
@@ -1360,13 +1360,16 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
                 "properties": {
                     "tab_id": {
                         "type": "string",
-                        "description": "The ID of your tab in the Automation Space to keep for the person."
+                        "description": "The ID of your tab to keep for the person."
                     },
                     "agent_name": {
                         "type": "string",
                         "description": "Optional name to show when the person hovers the left-for-you marker."
                     },
-                    "space": { "type": "string" }
+                    "space": {
+                        "type": "string",
+                        "description": "Optional Space name or ID to check the tab belongs to."
+                    }
                 },
                 "required": ["tab_id"]
             }

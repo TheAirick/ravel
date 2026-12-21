@@ -5230,14 +5230,12 @@ void test_rav146_left_for_user_tabs()
     QString const sandboxId = tm.createWorkspace(QStringLiteral("Sandbox"));
     cfg.setSpaceLoginsMode(sandboxId, QStringLiteral("sandboxed"));
 
-    // 1. Refuse leaving non-agent tabs and tabs outside Automation Space.
+    // 1. Refuse leaving non-agent tabs in Automation and Personal Spaces.
     int const userAutoTab = tm.createTabInWorkspace(autoId, QStringLiteral("https://user-auto.example/"), false);
     check(!tm.leaveTabForUser(userAutoTab, QStringLiteral("Rune")),
         "RAV-146: leaveTabForUser refuses non-agent tab in Automation Space");
     check(!tm.leaveTabForUser(personalTab, QStringLiteral("Rune")),
-        "RAV-146: leaveTabForUser refuses tab outside Automation Space");
-    check(tm.createAgentTab(personalId, QStringLiteral("https://personal-agent.example/"), true, QStringLiteral("Rune")) < 0,
-        "RAV-146: createAgentTab(leftForUser=true) refuses non-Automation Space");
+        "RAV-176: leaveTabForUser refuses non-agent tab in Personal Space");
 
     int const pinnedAgent = tm.createAgentTab(autoId, QStringLiteral("https://pinned-agent.example/"));
     tm.setTabPinned(pinnedAgent, true);
@@ -5382,6 +5380,203 @@ void test_rav146_left_for_user_tabs()
     check(tm.closedTabsForWorkspace(sandboxId, 10).isEmpty(),
         "RAV-146: closed sandboxed-Space agent tab never leaks to closedTabsForWorkspace");
     Q_UNUSED(boundaryUnloads);
+}
+
+void test_rav176_left_for_user_any_space()
+{
+    using namespace Ravel;
+
+    RavelConfig cfg(false);
+    cfg.setAutomationEnabled(true);
+    cfg.setAutomationSpaceEnabled(true);
+    TabManager tm;
+    tm.setConfigForTesting(&cfg);
+
+    QString const personalId = tm.activeWorkspaceId();
+    int const personalTab = tm.createTab(QStringLiteral("https://personal-home.example/"), true);
+    QString const autoId = tm.ensureAutomationSpace();
+    cfg.setSpaceLoginsMode(autoId, QStringLiteral("shared"));
+    cfg.setSpaceAutomationAllowAuth(autoId, true);
+    QString const sandboxId = tm.createWorkspace(QStringLiteral("Sandbox176"));
+    cfg.setSpaceLoginsMode(sandboxId, QStringLiteral("sandboxed"));
+
+    // 1. createAgentTab(leftForUser=true) and leaveTabForUser succeed in Personal Space and sum globally.
+    int const pLeft1 = tm.createAgentTab(personalId, QStringLiteral("https://personal-left-1.example/"), true, QStringLiteral("Rune"));
+    auto const* lp1 = tm.tabById(pLeft1);
+    check(pLeft1 > 0 && lp1 && lp1->workspaceId == personalId
+            && lp1->leftForUser && lp1->agentOpened && lp1->isMuted
+            && lp1->leftByAgent == QStringLiteral("Rune")
+            && !lp1->isLoaded && lp1->lifecycleState == LifecycleState::Discarded,
+        "RAV-176: createAgentTab(leftForUser=true) starts asleep in Personal Space");
+
+    int const pLeft2 = tm.createAgentTab(personalId, QStringLiteral("https://personal-left-2.example/"));
+    tm.setWorkspaceLastActiveTab(personalId, pLeft2);
+    check(pLeft2 > 0 && tm.leaveTabForUser(pLeft2, QStringLiteral("Bird")),
+        "RAV-176: leaveTabForUser succeeds on agent tab in Personal Space");
+    auto const* pWs = tm.workspaceById(personalId);
+    check(pWs && pWs->lastActiveTabId != pLeft2,
+        "RAV-176: leaveTabForUser clears workspace lastActiveTabId when it matched");
+
+    int const aLeft = tm.createAgentTab(autoId, QStringLiteral("https://auto-left.example/"), true, QStringLiteral("Rune"));
+    check(aLeft > 0 && tm.leftForUserTabCount() == 3,
+        "RAV-176: leftForUserTabCount sums left tabs across all Spaces");
+
+    // 2. Refusals in Personal Space: non-agent, pinned, foldered, Essential.
+    check(!tm.leaveTabForUser(personalTab, QStringLiteral("Rune")),
+        "RAV-176: leaveTabForUser refuses user tab in Personal Space");
+    int const pinnedAgent = tm.createAgentTab(personalId, QStringLiteral("https://personal-pinned.example/"));
+    tm.setTabPinned(pinnedAgent, true);
+    check(!tm.leaveTabForUser(pinnedAgent, QStringLiteral("Rune")),
+        "RAV-176: leaveTabForUser refuses pinned agent tab in Personal Space");
+    QString const folderId = tm.createGroup(QStringLiteral("PersonalFolder176"), false, QColor(QStringLiteral("#7AA2F7")));
+    int const folderAgent = tm.createAgentTab(personalId, QStringLiteral("https://personal-folder.example/"));
+    tm.setTabGroup(folderAgent, folderId);
+    check(!tm.leaveTabForUser(folderAgent, QStringLiteral("Rune")),
+        "RAV-176: leaveTabForUser refuses foldered agent tab in Personal Space");
+    int const essAgent = tm.createAgentTab(personalId, QStringLiteral("https://personal-ess.example/"));
+    tm.setTabEssential(essAgent, true);
+    check(!tm.leaveTabForUser(essAgent, QStringLiteral("Rune")),
+        "RAV-176: leaveTabForUser refuses Essential tab in Personal Space");
+    tm.setTabEssential(essAgent, false);
+    tm.closeTab(essAgent);
+    tm.closeTab(pinnedAgent);
+    tm.closeTab(folderAgent);
+    tm.closeGroup(folderId);
+
+    // 3. Switching into Personal Space does not auto-activate left tabs.
+    tm.switchWorkspace(autoId);
+    tm.switchWorkspace(personalId);
+    check(tm.activeTabId() != pLeft1 && tm.activeTabId() != pLeft2
+            && tm.tabById(pLeft1)->leftForUser && tm.tabById(pLeft2)->leftForUser,
+        "RAV-176: switching into Personal Space does not auto-activate left tabs");
+
+    // 4. Auto-archive protects left tabs in Personal Space and drops ephemeral agent tab.
+    int const pEph = tm.createAgentTab(personalId, QStringLiteral("https://personal-eph.example/"));
+    qint64 const farFuture = QDateTime::currentMSecsSinceEpoch() + 7LL * 24 * 3600 * 1000;
+    qreal warnFrac = 0.0;
+    int warnMins = -1;
+    tm.computeArchiveWarning(*tm.tabById(pLeft1), farFuture, warnFrac, warnMins);
+    tm.runAutoArchivePass(farFuture);
+    check(warnMins == -1 && warnFrac == 0.0
+            && tm.tabById(pLeft1) != nullptr && tm.tabById(pLeft2) != nullptr
+            && tm.tabById(pEph) == nullptr,
+        "RAV-176: left tabs in Personal Space never auto-archive while ephemeral agent tab does");
+
+    // 5. tidyTodayTabs never moves an unread left-for-you tab into a folder or pins it.
+    int const tidySib1 = tm.createTabInWorkspace(personalId, QStringLiteral("https://github.com/ravel/a"), false);
+    int const tidyLeft = tm.createAgentTab(personalId, QStringLiteral("https://github.com/ravel/b"), true, QStringLiteral("Rune"));
+    tm.tidyTodayTabs();
+    auto const* tidyLeftEntry = tm.tabById(tidyLeft);
+    check(tidyLeftEntry && tidyLeftEntry->leftForUser && !tidyLeftEntry->isPinned && tidyLeftEntry->groupId.isEmpty(),
+        "RAV-176: tidyTodayTabs leaves unread left-for-you tab untouched");
+    tm.closeTab(tidySib1);
+    tm.closeTab(tidyLeft);
+
+    // 6. Save/restore round trip keeps Personal left tabs asleep and drops non-left agent tabs.
+    int const pEph2 = tm.createAgentTab(personalId, QStringLiteral("https://personal-eph-2.example/"));
+    QJsonObject const saved = tm.serializeSessionToJson();
+    TabManager restored;
+    restored.setConfigForTesting(&cfg);
+    check(restored.restoreSessionFromJson(saved, false), "RAV-176: restoreSessionFromJson succeeds");
+    auto const* rl1 = restored.tabById(pLeft1);
+    auto const* rl2 = restored.tabById(pLeft2);
+    check(rl1 && rl1->workspaceId == personalId && rl1->leftForUser && rl1->agentOpened && rl1->isMuted
+            && rl1->leftByAgent == QStringLiteral("Rune")
+            && !rl1->isLoaded && rl1->lifecycleState == LifecycleState::Discarded && !rl1->isActive
+            && rl2 && rl2->workspaceId == personalId && rl2->leftForUser && rl2->agentOpened && rl2->isMuted
+            && rl2->leftByAgent == QStringLiteral("Bird")
+            && !rl2->isLoaded && rl2->lifecycleState == LifecycleState::Discarded && !rl2->isActive
+            && restored.tabById(pEph2) == nullptr,
+        "RAV-176: Personal left tabs persist asleep across restart while ephemeral agent tabs drop");
+    tm.closeTab(pEph2);
+
+    // 7. Sandboxed Space left tab saves no resume snapshot and leaks nothing to Recently closed.
+    int const sbLeft = tm.createAgentTab(sandboxId, QStringLiteral("https://sandbox-left.example/"), true, QStringLiteral("Rune"));
+    DiscardSnapshot snap;
+    snap.url = QStringLiteral("https://sandbox-left.example/");
+    snap.scrollY = 420.0;
+    snap.valid = true;
+    // Attach snapshot via public discard path after loading.
+    tm.setTabLoaded(sbLeft, true);
+    tm.discardTabWithSnapshot(sbLeft, snap);
+    auto const* sbTab = tm.tabById(sbLeft);
+    check(sbLeft > 0 && sbTab && tm.isTabSandboxedSession(*sbTab),
+        "RAV-176: Sandboxed Space left tab uses sandboxed session");
+    QJsonObject const savedSb = tm.serializeSessionToJson();
+    bool sbHasResume = false;
+    for (auto const& v : savedSb.value(QStringLiteral("tabs")).toArray()) {
+        QJsonObject const o = v.toObject();
+        if (o.value(QStringLiteral("id")).toInt(-1) == sbLeft)
+            sbHasResume = o.contains(QStringLiteral("resume"));
+    }
+    check(!sbHasResume, "RAV-176: Sandboxed Space left tab writes no resume snapshot to session.json");
+    tm.clearClosedTabsForTesting();
+    tm.closeTabFromAgent(sbLeft);
+    check(tm.closedTabsForWorkspace(sandboxId, 10).isEmpty(),
+        "RAV-176: closing Sandboxed Space left tab leaks nothing to Recently closed");
+
+    // 8. Claiming left tabs in Personal via activate, setTabPinned, moveTabToPinned,
+    //    setTabGroup, moveTabToWorkspace, and setTabEssential clears marker and sets agentTakenOver.
+    tm.activateTab(pLeft1);
+    auto const* claimedAct = tm.tabById(pLeft1);
+    bool savedNormal = false;
+    for (auto const& v : tm.serializeSessionToJson().value(QStringLiteral("tabs")).toArray()) {
+        QJsonObject const o = v.toObject();
+        if (o.value(QStringLiteral("id")).toInt(-1) == pLeft1)
+            savedNormal = !o.contains(QStringLiteral("leftForUser"));
+    }
+    check(claimedAct && !claimedAct->leftForUser && claimedAct->leftByAgent.isEmpty()
+            && !claimedAct->agentOpened && !claimedAct->isMuted && claimedAct->agentTakenOver && savedNormal,
+        "RAV-176: activating Personal left tab claims it and saves as normal tab");
+
+    int const pinClaim = tm.createAgentTab(personalId, QStringLiteral("https://p-pin-claim.example/"), true, QStringLiteral("Rune"));
+    tm.setTabPinned(pinClaim, true);
+    auto const* pc = tm.tabById(pinClaim);
+    check(pc && pc->isPinned && !pc->leftForUser && pc->leftByAgent.isEmpty() && !pc->agentOpened && pc->agentTakenOver,
+        "RAV-176: setTabPinned claims Personal left tab and locks agent out");
+    tm.closeTab(pinClaim);
+
+    int const dragPinClaim = tm.createAgentTab(personalId, QStringLiteral("https://p-dragpin-claim.example/"), true, QStringLiteral("Rune"));
+    tm.moveTabToPinned(dragPinClaim, 0, personalId);
+    auto const* dpc = tm.tabById(dragPinClaim);
+    check(dpc && dpc->isPinned && !dpc->leftForUser && dpc->leftByAgent.isEmpty() && !dpc->agentOpened && dpc->agentTakenOver,
+        "RAV-176: moveTabToPinned claims Personal left tab and locks agent out");
+    tm.closeTab(dragPinClaim);
+
+    QString const claimFolder = tm.createGroup(QStringLiteral("ClaimFolder176"), false, QColor(QStringLiteral("#9ECE6A")));
+    int const grpClaim = tm.createAgentTab(personalId, QStringLiteral("https://p-grp-claim.example/"), true, QStringLiteral("Rune"));
+    tm.setTabGroup(grpClaim, claimFolder);
+    auto const* gc = tm.tabById(grpClaim);
+    check(gc && gc->groupId == claimFolder && !gc->leftForUser && gc->leftByAgent.isEmpty() && !gc->agentOpened && gc->agentTakenOver,
+        "RAV-176: setTabGroup claims Personal left tab and locks agent out");
+    tm.closeTab(grpClaim);
+    tm.closeGroup(claimFolder);
+
+    int const moveClaim = tm.createAgentTab(personalId, QStringLiteral("https://p-move-claim.example/"), true, QStringLiteral("Rune"));
+    QVariantMap const moveRes = tm.moveTabToWorkspace(moveClaim, sandboxId, QVariantMap { { QStringLiteral("confirmBoundary"), true } });
+    auto const* mc = tm.tabById(moveClaim);
+    check(moveRes.value(QStringLiteral("ok")).toBool() && mc && mc->workspaceId == sandboxId
+            && !mc->leftForUser && mc->leftByAgent.isEmpty() && !mc->agentOpened && mc->agentTakenOver,
+        "RAV-176: moveTabToWorkspace claims Personal left tab and locks agent out");
+    tm.closeTab(moveClaim);
+
+    int const essClaim = tm.createAgentTab(personalId, QStringLiteral("https://p-ess-claim.example/"), true, QStringLiteral("Rune"));
+    int takenOverSignals = 0;
+    QObject::connect(&tm, &TabManager::tabAgentTakenOver, &tm, [&](int tid) {
+        if (tid == essClaim)
+            ++takenOverSignals;
+    });
+    tm.setTabEssential(essClaim, true);
+    auto const* ec = tm.tabById(essClaim);
+    check(ec && ec->isEssential && !ec->leftForUser && ec->leftByAgent.isEmpty() && !ec->agentOpened
+            && ec->agentTakenOver && takenOverSignals == 1,
+        "RAV-176: setTabEssential claims Personal left tab and locks agent out");
+    tm.setTabEssential(essClaim, false);
+    tm.closeTab(essClaim);
+
+    tm.closeTab(pLeft1);
+    tm.closeTab(pLeft2);
+    tm.closeTab(aLeft);
 }
 
 void test_rav43_folder_view_mode()
@@ -13284,6 +13479,7 @@ int main(int argc, char* argv[])
     test_rav33_internal_settings_tab_plumbing();
     test_rav42_background_agent_tabs_and_guards();
     test_rav146_left_for_user_tabs();
+    test_rav176_left_for_user_any_space();
     test_rav43_folder_view_mode();
     test_rav43_sidebar_tile_rows();
     test_rav44_deferred_batch_import();

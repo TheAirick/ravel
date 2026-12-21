@@ -204,6 +204,13 @@ void TabManager::setTabGroup(int tabId, QString const& groupId)
         return;
     }
 
+    if (grp && m_tabs[row].leftForUser) {
+        claimLeftForUserTabIfNeeded(tabId);
+        row = findIndexById(tabId);
+        if (row < 0)
+            return;
+    }
+
     m_tabs[row].groupId = groupId;
     m_tabs[row].isPinned = nextPinned;
     m_tabs[row].workspaceId = nextWorkspace;
@@ -252,6 +259,13 @@ bool TabManager::moveTabToPinned(int tabId, int targetIndex, QString const& work
             removeEssentialSlotKey(essential_tab_slot_key(tabId));
         m_tabs[row].isEssential = false;
         m_tabs[row].workspaceId = targetWs;
+    }
+
+    if (m_tabs[row].leftForUser) {
+        claimLeftForUserTabIfNeeded(tabId);
+        row = findIndexById(tabId);
+        if (row < 0)
+            return false;
     }
 
     m_tabs[row].isPinned = true;
