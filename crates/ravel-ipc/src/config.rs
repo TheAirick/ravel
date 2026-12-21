@@ -470,6 +470,78 @@ pub fn normalize_automation_domain(raw: &str) -> Result<String, ConfigError> {
     normalize_host_domain_entry(raw, "automation allowed_domains", false)
 }
 
+/// Default folders agents are allowed to upload files from (`[automation] upload_folders`).
+pub const DEFAULT_AUTOMATION_UPLOAD_FOLDERS: &[&str] = &["~/Pictures", "~/Downloads"];
+
+const SYSTEM_UPLOAD_ROOTS: &[&str] = &[
+    "etc", "proc", "sys", "dev", "boot", "root", "usr", "bin", "sbin", "lib", "lib64", "var",
+    "run", "snap", "nix",
+];
+
+/// Validates and normalizes an `[automation] upload_folders` entry (`"~/Pictures"`,
+/// `"~/Downloads"`, or an absolute folder path like `"/home/you/uploads"`).
+///
+/// Rejects empty strings, relative paths, bare `"~"` or `"/"`, control characters, backslashes,
+/// `"."`/`".."` hops, hidden folder segments (starting with `.`), and system roots.
+pub fn normalize_automation_upload_folder(raw: &str) -> Result<String, ConfigError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 1024 {
+        return Err(ConfigError::Validation(format!(
+            "invalid automation.upload_folders entry '{raw}' (expected a folder path like '~/Pictures')"
+        )));
+    }
+    if trimmed.bytes().any(|b| b < 0x20 || b == 0x7f || b == b'\\') {
+        return Err(ConfigError::Validation(format!(
+            "invalid automation.upload_folders entry '{raw}' (must not contain control characters or backslashes)"
+        )));
+    }
+    let (home_prefix, rest) = if let Some(after) = trimmed.strip_prefix("~/") {
+        (true, after)
+    } else if let Some(after) = trimmed.strip_prefix('/') {
+        (false, after)
+    } else {
+        return Err(ConfigError::Validation(format!(
+            "invalid automation.upload_folders entry '{raw}' (must start with '~/' or '/')"
+        )));
+    };
+
+    let mut segments: Vec<&str> = Vec::new();
+    for seg in rest.split('/') {
+        if seg.is_empty() {
+            continue;
+        }
+        if seg == "." || seg == ".." || seg.starts_with('.') {
+            return Err(ConfigError::Validation(format!(
+                "invalid automation.upload_folders entry '{raw}' (hidden folders and relative hops are not allowed)"
+            )));
+        }
+        segments.push(seg);
+    }
+    if segments.is_empty() {
+        return Err(ConfigError::Validation(format!(
+            "invalid automation.upload_folders entry '{raw}' (choose a specific subfolder, not '/' or '~')"
+        )));
+    }
+    if !home_prefix && SYSTEM_UPLOAD_ROOTS.contains(&segments[0]) {
+        return Err(ConfigError::Validation(format!(
+            "invalid automation.upload_folders entry '{raw}' (system folders are not allowed)"
+        )));
+    }
+    let joined = segments.join("/");
+    if home_prefix {
+        Ok(format!("~/{joined}"))
+    } else {
+        Ok(format!("/{joined}"))
+    }
+}
+
+fn default_automation_upload_folders() -> Vec<String> {
+    DEFAULT_AUTOMATION_UPLOAD_FOLDERS
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect()
+}
+
 /// Validates and lowercases a `[boosts]` domain (`"example.com"`, `"sub.example.com"`,
 /// `"localhost"`, or `"127.0.0.1"`).
 ///
@@ -770,6 +842,7 @@ const KNOWN_SECTION_FIELDS: &[(&str, &[&str])] = &[
             "automation_space_enabled",
             "default_trust",
             "allow_agent_auth",
+            "upload_folders",
             "spaces",
         ],
     ),
@@ -1330,6 +1403,9 @@ impl RavelConfig {
                 )));
             }
         }
+        for folder in &self.automation.upload_folders {
+            let _ = normalize_automation_upload_folder(folder)?;
+        }
         for (space_key, policy) in &self.automation.spaces {
             let normalized_key = normalize_space_automation_key(space_key)?;
             if normalized_key != *space_key {
@@ -1382,6 +1458,15 @@ impl RavelConfig {
             }
         }
         self.privacy.allowed_sites = normalized_allowed_sites;
+        let mut normalized_upload_folders =
+            Vec::with_capacity(self.automation.upload_folders.len());
+        for raw in &self.automation.upload_folders {
+            let clean = normalize_automation_upload_folder(raw)?;
+            if !normalized_upload_folders.contains(&clean) {
+                normalized_upload_folders.push(clean);
+            }
+        }
+        self.automation.upload_folders = normalized_upload_folders;
         for policy in self.automation.spaces.values_mut() {
             let mut normalized_domains = Vec::with_capacity(policy.allowed_domains.len());
             for raw in &policy.allowed_domains {
@@ -2435,6 +2520,8 @@ pub struct AutomationConfig {
     pub automation_space_enabled: bool,
     pub default_trust: AutomationTrust,
     pub allow_agent_auth: bool,
+    #[serde(default = "default_automation_upload_folders")]
+    pub upload_folders: Vec<String>,
     #[serde(default)]
     pub spaces: BTreeMap<String, SpaceAutomationConfig>,
 }
@@ -2446,6 +2533,7 @@ impl Default for AutomationConfig {
             automation_space_enabled: true,
             default_trust: AutomationTrust::Off,
             allow_agent_auth: false,
+            upload_folders: default_automation_upload_folders(),
             spaces: BTreeMap::new(),
         }
     }
@@ -4977,6 +5065,74 @@ mod tests {
             assert!(
                 RavelConfig::from_toml_str(bad).is_err(),
                 "{name} must be rejected strictly"
+            );
+        }
+    }
+
+    #[test]
+    fn rav178_automation_upload_folders_defaults_normalization_and_validation() {
+        let def = RavelConfig::default();
+        assert_eq!(
+            def.automation.upload_folders,
+            vec!["~/Pictures".to_owned(), "~/Downloads".to_owned()]
+        );
+
+        let custom = RavelConfig::from_toml_str(
+            r#"
+[automation]
+enabled = true
+upload_folders = ["~/Pictures/", " ~/Work//Assets/ ", "/home/chi/uploads/", "~/Pictures"]
+"#,
+        )
+        .expect("custom upload_folders");
+        assert_eq!(
+            custom.automation.upload_folders,
+            vec![
+                "~/Pictures".to_owned(),
+                "~/Work/Assets".to_owned(),
+                "/home/chi/uploads".to_owned(),
+            ]
+        );
+
+        let empty = RavelConfig::from_toml_str("[automation]\nupload_folders = []\n")
+            .expect("empty upload_folders");
+        assert!(empty.automation.upload_folders.is_empty());
+
+        for (label, bad) in [
+            ("bare root", "[automation]\nupload_folders = [\"/\"]\n"),
+            ("bare tilde", "[automation]\nupload_folders = [\"~\"]\n"),
+            (
+                "relative path",
+                "[automation]\nupload_folders = [\"Pictures\"]\n",
+            ),
+            (
+                "dotdot escape",
+                "[automation]\nupload_folders = [\"~/Pictures/../Secrets\"]\n",
+            ),
+            (
+                "hidden folder",
+                "[automation]\nupload_folders = [\"~/.ssh\"]\n",
+            ),
+            (
+                "nested hidden folder",
+                "[automation]\nupload_folders = [\"~/Pictures/.private\"]\n",
+            ),
+            (
+                "system path etc",
+                "[automation]\nupload_folders = [\"/etc\"]\n",
+            ),
+            (
+                "system path proc",
+                "[automation]\nupload_folders = [\"/proc/self\"]\n",
+            ),
+            (
+                "non-array type",
+                "[automation]\nupload_folders = \"~/Pictures\"\n",
+            ),
+        ] {
+            assert!(
+                RavelConfig::from_toml_str(bad).is_err(),
+                "{label} must be rejected"
             );
         }
     }

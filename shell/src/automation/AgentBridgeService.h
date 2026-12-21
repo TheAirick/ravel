@@ -40,6 +40,7 @@ class AgentBridgeService final : public QObject, public AgentBridgeBackend {
 
 public:
     static constexpr int kDefaultAgentIdleMs = 30000;
+    static constexpr int kDefaultUploadArmTimeoutMs = 3500;
     static constexpr int kMaxWaitMs = 15000;
     static constexpr int kDefaultWaitMs = 5000;
     static constexpr int kMaxSnapshotElements = 500;
@@ -91,6 +92,7 @@ public:
     int hostWaitCount() const { return static_cast<int>(m_hostWaits.size()); }
     // Caps how long a command may stay parked on a lookup (tests use a short cap).
     void setMaxParkMsForTesting(int ms);
+    void setUploadArmTimeoutMsForTesting(int ms) { m_uploadArmTimeoutMsForTesting = ms; }
 
 private:
     struct PendingOp;
@@ -204,6 +206,7 @@ private:
     bool isCrashVisibleToAgent(CrashLogEntry const& entry) const;
     void handleClick(QJsonObject const& cmdObj, CompletionCallback callback);
     void handleFill(QJsonObject const& cmdObj, CompletionCallback callback);
+    void handleUpload(QJsonObject const& cmdObj, CompletionCallback callback);
     void handleType(QJsonObject const& cmdObj, CompletionCallback callback);
     void handleKey(QJsonObject const& cmdObj, CompletionCallback callback);
     void handleWait(QJsonObject const& cmdObj, CompletionCallback callback);
@@ -232,6 +235,7 @@ private:
     bool m_inCommand { false };
     bool m_currentOpWoke { false };
     int m_maxParkMsForTesting { -1 };
+    int m_uploadArmTimeoutMsForTesting { -1 };
 };
 
 }

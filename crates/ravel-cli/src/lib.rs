@@ -17,8 +17,9 @@ use ravel_ipc::{
     PaletteItem, PaletteItemKind, PaletteListRequest, PathError, ProtocolVersionError, RavelConfig,
     ReadFormat, ReadRequest, RequestEnvelope, ResponseEnvelope, ResponsePayload, ResponseResult,
     ScreenshotRequest, SleepTabRequest, SnapshotElement, SnapshotRequest, SplitRequest,
-    SwitchSpaceRequest, TabMode, TypeRequest, UntrustedContent, UrlValidationError, WaitRequest,
-    AUTOMATION_SOCKET_FILE_NAME, MAX_FRAME_BYTES, PALETTE_SOCKET_FILE_NAME, PROTOCOL_VERSION,
+    SwitchSpaceRequest, TabMode, TypeRequest, UntrustedContent, UploadRequest, UrlValidationError,
+    WaitRequest, AUTOMATION_SOCKET_FILE_NAME, MAX_FRAME_BYTES, PALETTE_SOCKET_FILE_NAME,
+    PROTOCOL_VERSION,
 };
 use serde::Serialize;
 use std::fs;
@@ -241,6 +242,32 @@ pub enum CliCommand {
         /// Target tab ID.
         #[arg(long, value_name = "TAB_ID")]
         tab: Option<String>,
+    },
+
+    /// Upload one or more local files into a file input or upload button without opening a file dialog.
+    ///
+    /// Only files inside folders allowed in Settings > Automation (default: ~/Pictures, ~/Downloads)
+    /// are permitted. Hidden files, keys/credentials, browser profiles, and system files are always blocked.
+    Upload {
+        /// Snapshot ref returned by `ravel snapshot` (e.g. `@e1`).
+        #[arg(long = "ref", value_name = "REF", conflicts_with = "selector")]
+        ref_id: Option<String>,
+
+        /// CSS selector for the file input, button, or drop zone (pierces open shadow DOM).
+        #[arg(long, value_name = "CSS", conflicts_with = "ref_id")]
+        selector: Option<String>,
+
+        /// Target Space name or ID.
+        #[arg(long, value_name = "SPACE")]
+        space: Option<String>,
+
+        /// Target tab ID.
+        #[arg(long, value_name = "TAB_ID")]
+        tab: Option<String>,
+
+        /// One or more local file paths to upload.
+        #[arg(required = true, num_args = 1.., value_name = "PATH")]
+        paths: Vec<String>,
     },
 
     /// Type text into the currently focused editable element in a full-control Space tab.
@@ -923,6 +950,45 @@ pub fn build_request_envelope(command: &CliCommand) -> Result<RequestEnvelope, C
                 value: value.clone(),
             })
         }
+        CliCommand::Upload {
+            ref_id,
+            selector,
+            space,
+            tab,
+            paths,
+        } => {
+            if ref_id.is_none() && selector.is_none() {
+                return Err(CliError::InvalidArgument(
+                    "upload requires either --ref <@eN> or --selector <css>".to_owned(),
+                ));
+            }
+            if paths.is_empty() {
+                return Err(CliError::InvalidArgument(
+                    "upload requires at least one file path".to_owned(),
+                ));
+            }
+            let cwd = std::env::current_dir().ok();
+            let resolved_paths: Vec<String> = paths
+                .iter()
+                .map(|raw| {
+                    let trimmed = raw.trim();
+                    if trimmed.starts_with('/') || trimmed.starts_with("~/") || trimmed == "~" {
+                        trimmed.to_owned()
+                    } else if let Some(ref base) = cwd {
+                        base.join(trimmed).to_string_lossy().into_owned()
+                    } else {
+                        trimmed.to_owned()
+                    }
+                })
+                .collect();
+            Command::Upload(UploadRequest {
+                tab_id: tab.clone(),
+                space: space.clone(),
+                ref_id: ref_id.clone(),
+                selector: selector.clone(),
+                paths: resolved_paths,
+            })
+        }
         CliCommand::Type { text, space, tab } => Command::Type(TypeRequest {
             tab_id: tab.clone(),
             space: space.clone(),
@@ -1196,6 +1262,7 @@ pub(crate) fn run_with_socket_overrides(
         | CliCommand::Tabs { .. }
         | CliCommand::Click { .. }
         | CliCommand::Fill { .. }
+        | CliCommand::Upload { .. }
         | CliCommand::Type { .. }
         | CliCommand::Key { .. }
         | CliCommand::Screenshot { .. }
@@ -2829,6 +2896,30 @@ fn format_agent_response(resp: &AgentResponse) -> Result<String, CliError> {
                 .collect();
             lines.join("\n")
         }
+    } else if let Some(ref files) = resp.files {
+        let host = sanitize_terminal_single_line(resp.host.as_deref().unwrap_or("page"));
+        let summary: Vec<String> = files
+            .iter()
+            .map(|f| {
+                let name = sanitize_terminal_single_line(f["name"].as_str().unwrap_or("file"));
+                let size = f["size"].as_u64().unwrap_or(0);
+                format!("{name} ({size} bytes)")
+            })
+            .collect();
+        let mut line = format!(
+            "uploaded {} file(s) to {host}: {}",
+            files.len(),
+            summary.join(", ")
+        );
+        if let Some(ref warnings) = resp.warnings {
+            for w in warnings {
+                let clean = sanitize_terminal_single_line(w);
+                if !clean.is_empty() {
+                    line.push_str(&format!("\nWarning: {clean}"));
+                }
+            }
+        }
+        line
     } else if let Some(ref crashes) = resp.crashes {
         if crashes.is_empty() {
             "No crashes so far.".to_owned()
@@ -4747,5 +4838,57 @@ mod tests {
         .expect("crashes empty");
         assert_eq!(empty, "No crashes so far.");
         handle.join().expect("join");
+    }
+
+    #[test]
+    fn rav178_upload_cli_parses_and_formats_response() {
+        let parsed = CliArgs::try_parse_from([
+            "ravel",
+            "upload",
+            "--space",
+            "Automation",
+            "--tab",
+            "7",
+            "--ref",
+            "@e4",
+            "~/Pictures/logo.png",
+            "/tmp/icon.png",
+        ])
+        .expect("parse upload");
+        let env = build_request_envelope(&parsed.command).expect("envelope");
+        assert_eq!(
+            env.command,
+            Command::Upload(UploadRequest {
+                tab_id: Some("7".to_owned()),
+                space: Some("Automation".to_owned()),
+                ref_id: Some("@e4".to_owned()),
+                selector: None,
+                paths: vec!["~/Pictures/logo.png".to_owned(), "/tmp/icon.png".to_owned()],
+            })
+        );
+
+        let missing_target =
+            CliArgs::try_parse_from(["ravel", "upload", "~/Pictures/logo.png"]).expect("parse");
+        assert!(matches!(
+            build_request_envelope(&missing_target.command),
+            Err(CliError::InvalidArgument(_))
+        ));
+
+        let resp = AgentResponse {
+            ok: true,
+            status: "ok".to_owned(),
+            host: Some("example.com".to_owned()),
+            files: Some(vec![serde_json::json!({
+                "name": "logo.png",
+                "size": 4201
+            })]),
+            warnings: Some(vec![
+                "'logo.png' may not match the file types this page accepts.".to_owned(),
+            ]),
+            ..AgentResponse::default()
+        };
+        let formatted = format_payload(&ResponsePayload::Agent(Box::new(resp))).expect("format");
+        assert!(formatted.contains("uploaded 1 file(s) to example.com: logo.png (4201 bytes)"));
+        assert!(formatted.contains("Warning:"));
     }
 }

@@ -352,6 +352,50 @@ void testPeekLinksParity(QTemporaryDir const& dir)
     }
 }
 
+void testUploadFoldersParity(QTemporaryDir const& dir)
+{
+    auto loadToml = [&](QByteArray const& bytes, RavelConfig& cfg) {
+        QString const path = dir.filePath(QStringLiteral("upload-folders.toml"));
+        QFile f(path);
+        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate) || f.write(bytes) != bytes.size()) {
+            expect(false, QStringLiteral("write temp upload-folders config"));
+            return;
+        }
+        f.close();
+        cfg.loadFromPaths(path, QString(), /*watchFiles=*/false);
+    };
+
+    RavelConfig defCfg(false);
+    loadToml("[automation]\nenabled = false\n", defCfg);
+    expect(defCfg.lastConfigValid()
+            && defCfg.automationUploadFolders() == QStringList({ QStringLiteral("~/Pictures"), QStringLiteral("~/Downloads") }),
+        QStringLiteral("default upload_folders are ~/Pictures and ~/Downloads"));
+
+    RavelConfig customCfg(false);
+    loadToml("[automation]\nupload_folders = [\"~/Pictures/\", \"/home/chi/shared//assets\", \"~/Pictures\"]\n", customCfg);
+    expect(customCfg.lastConfigValid()
+            && customCfg.automationUploadFolders() == QStringList({ QStringLiteral("~/Pictures"), QStringLiteral("/home/chi/shared/assets") }),
+        QStringLiteral("custom upload_folders normalize and deduplicate identically to Rust"));
+
+    RavelConfig emptyCfg(false);
+    loadToml("[automation]\nupload_folders = []\n", emptyCfg);
+    expect(emptyCfg.lastConfigValid() && emptyCfg.automationUploadFolders().isEmpty(),
+        QStringLiteral("explicit empty upload_folders is accepted"));
+
+    for (QByteArray const& bad : {
+             QByteArrayLiteral("[automation]\nupload_folders = [\"/\"]\n"),
+             QByteArrayLiteral("[automation]\nupload_folders = [\"~\"]\n"),
+             QByteArrayLiteral("[automation]\nupload_folders = [\"~/.ssh\"]\n"),
+             QByteArrayLiteral("[automation]\nupload_folders = [\"~/Pictures/../Secrets\"]\n"),
+             QByteArrayLiteral("[automation]\nupload_folders = [\"/etc\"]\n"),
+             QByteArrayLiteral("[automation]\nupload_folders = \"~/Pictures\"\n"),
+         }) {
+        RavelConfig badCfg(false);
+        loadToml(bad, badCfg);
+        expect(!badCfg.lastConfigValid(), QStringLiteral("invalid upload_folders rejected: %1").arg(QString::fromUtf8(bad).trimmed()));
+    }
+}
+
 }
 
 int main(int argc, char** argv)
@@ -367,6 +411,7 @@ int main(int argc, char** argv)
     testWriterKeepsFixturesValid();
     testMediaLeftPausedParity(dir);
     testPeekLinksParity(dir);
+    testUploadFoldersParity(dir);
 
     if (g_failures > 0) {
         std::cerr << g_failures << " of " << g_checks << " checks failed\n";

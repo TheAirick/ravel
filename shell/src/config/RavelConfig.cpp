@@ -1854,6 +1854,7 @@ void RavelConfig::reloadInternal(bool preservePreviousOnError, bool allowDigestS
                 m_state.automationSpaceEnabled = candidate.automationSpaceEnabled;
                 m_state.automationDefaultTrust = candidate.automationDefaultTrust;
                 m_state.automationAllowAgentAuth = candidate.automationAllowAgentAuth;
+                m_state.automationUploadFolders = candidate.automationUploadFolders;
                 m_state.automationSpaces = candidate.automationSpaces;
             }
             ++m_automationRevision;
@@ -4658,6 +4659,135 @@ void RavelConfig::setAutomationDefaultTrust(QString const& trust)
         [trust](ConfigState& s) { s.automationDefaultTrust = trust; });
 }
 
+QStringList RavelConfig::defaultAutomationUploadFolders()
+{
+    return {
+        QStringLiteral("~/Pictures"),
+        QStringLiteral("~/Downloads"),
+    };
+}
+
+QString RavelConfig::normalizeAutomationUploadFolderPattern(QString const& raw, bool* ok)
+{
+    if (ok)
+        *ok = false;
+    QString const trimmed = raw.trimmed();
+    if (trimmed.isEmpty() || trimmed.size() > 1024)
+        return {};
+    for (QChar const ch : trimmed) {
+        ushort const u = ch.unicode();
+        if (u < 0x20 || u == 0x7f || u == '\\')
+            return {};
+    }
+
+    bool homePrefix = false;
+    QString rest;
+    if (trimmed.startsWith(QStringLiteral("~/"))) {
+        homePrefix = true;
+        rest = trimmed.mid(2);
+    } else if (trimmed.startsWith(QLatin1Char('/'))) {
+        homePrefix = false;
+        rest = trimmed.mid(1);
+    } else {
+        return {};
+    }
+
+    QStringList const rawSegments = rest.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    if (rawSegments.isEmpty())
+        return {};
+
+    for (QString const& seg : rawSegments) {
+        if (seg == QStringLiteral(".") || seg == QStringLiteral("..") || seg.startsWith(QLatin1Char('.')))
+            return {};
+    }
+
+    if (!homePrefix) {
+        static QSet<QString> const kSystemRoots = {
+            QStringLiteral("etc"),
+            QStringLiteral("proc"),
+            QStringLiteral("sys"),
+            QStringLiteral("dev"),
+            QStringLiteral("boot"),
+            QStringLiteral("root"),
+            QStringLiteral("usr"),
+            QStringLiteral("bin"),
+            QStringLiteral("sbin"),
+            QStringLiteral("lib"),
+            QStringLiteral("lib64"),
+            QStringLiteral("var"),
+            QStringLiteral("run"),
+            QStringLiteral("snap"),
+            QStringLiteral("nix"),
+        };
+        if (kSystemRoots.contains(rawSegments.first()))
+            return {};
+    }
+
+    if (ok)
+        *ok = true;
+    QString const joined = rawSegments.join(QLatin1Char('/'));
+    return homePrefix ? (QStringLiteral("~/") + joined) : (QStringLiteral("/") + joined);
+}
+
+QString RavelConfig::normalizeAutomationUploadFolder(QString const& raw) const
+{
+    bool ok = false;
+    QString const norm = normalizeAutomationUploadFolderPattern(raw, &ok);
+    return ok ? norm : QString();
+}
+
+bool RavelConfig::addAutomationUploadFolder(QString const& folder)
+{
+    bool ok = false;
+    QString const norm = normalizeAutomationUploadFolderPattern(folder, &ok);
+    if (!ok || norm.isEmpty())
+        return false;
+    if (m_state.automationUploadFolders.contains(norm))
+        return false;
+    QStringList next = m_state.automationUploadFolders;
+    next.append(norm);
+    setAutomationUploadFolders(next);
+    return true;
+}
+
+bool RavelConfig::removeAutomationUploadFolder(QString const& folder)
+{
+    QString const trimmed = folder.trimmed();
+    QStringList next = m_state.automationUploadFolders;
+    qsizetype const removed = next.removeAll(trimmed);
+    if (removed == 0) {
+        bool ok = false;
+        QString const norm = normalizeAutomationUploadFolderPattern(trimmed, &ok);
+        if (ok && !norm.isEmpty())
+            next.removeAll(norm);
+    }
+    if (next == m_state.automationUploadFolders)
+        return false;
+    setAutomationUploadFolders(next);
+    return true;
+}
+
+void RavelConfig::setAutomationUploadFolders(QStringList const& folders)
+{
+    QStringList normalized;
+    normalized.reserve(folders.size());
+    for (QString const& raw : folders) {
+        bool ok = false;
+        QString const norm = normalizeAutomationUploadFolderPattern(raw, &ok);
+        if (!ok || norm.isEmpty())
+            continue;
+        if (!normalized.contains(norm))
+            normalized.append(norm);
+    }
+    if (normalized == m_state.automationUploadFolders)
+        return;
+    commitSetting(
+        QStringLiteral("automation"),
+        QStringLiteral("upload_folders"),
+        ConfigTomlValue::fromStringArray(normalized),
+        [normalized](ConfigState& s) { s.automationUploadFolders = normalized; });
+}
+
 std::optional<RavelConfig::SpaceAutomationPolicy> RavelConfig::rawSpaceAutomationPolicy(
     QString const& spaceKey,
     QString const& spaceName) const
@@ -5556,6 +5686,10 @@ bool RavelConfig::resetKeyInState(ConfigState& s, QString const& section, QStrin
             s.automationAllowAgentAuth = false;
             return true;
         }
+        if (key == QStringLiteral("upload_folders")) {
+            s.automationUploadFolders = defaultAutomationUploadFolders();
+            return true;
+        }
         return false;
     }
     if (section.startsWith(QStringLiteral("automation.spaces."))) {
@@ -5805,6 +5939,7 @@ void RavelConfig::resetCategory(QString const& category)
             { QStringLiteral("automation"), QStringLiteral("automation_space_enabled") },
             { QStringLiteral("automation"), QStringLiteral("default_trust") },
             { QStringLiteral("automation"), QStringLiteral("allow_agent_auth") },
+            { QStringLiteral("automation"), QStringLiteral("upload_folders") },
         };
         for (QString const& spaceKey : m_state.automationSpaces.keys()) {
             QString const sec = QStringLiteral("automation.spaces.") + spaceKey;
@@ -6882,6 +7017,25 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                         fail(QStringLiteral("invalid automation.default_trust '%1'").arg(unquote_toml_string(rawValue)));
                     else
                         target.automationDefaultTrust = v;
+                } else if (key == QStringLiteral("upload_folders")) {
+                    QStringList rawFolders;
+                    if (!parse_toml_string_array(rawValue, rawFolders)) {
+                        fail(QStringLiteral("automation.upload_folders must be a string array"));
+                    } else {
+                        QStringList normalized;
+                        normalized.reserve(rawFolders.size());
+                        for (QString const& item : rawFolders) {
+                            bool folderOk = false;
+                            QString const cleanFolder = normalizeAutomationUploadFolderPattern(item, &folderOk);
+                            if (!folderOk) {
+                                fail(QStringLiteral("invalid automation.upload_folders entry '%1'").arg(item));
+                                return;
+                            }
+                            if (!normalized.contains(cleanFolder))
+                                normalized.append(cleanFolder);
+                        }
+                        target.automationUploadFolders = normalized;
+                    }
                 } else if (key == QStringLiteral("spaces")) {
                     if (!rawValue.isTable())
                         fail(QStringLiteral("automation.spaces must be a table"));

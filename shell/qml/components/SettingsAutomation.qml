@@ -118,6 +118,30 @@ Column {
                 onActivated: function(v) { automationRoot.setDedicatedAutomationSpace(Boolean(v)) }
             }
         }
+
+        SettingsRow {
+            objectName: "settingsRow_automation_upload_folders"
+            title: qsTr("Folders agents may upload from")
+            subtitle: qsTr("Agents can only upload regular files inside these folders. Hidden files, keys, browser profiles, and system folders are always blocked.")
+            stacked: true
+            showDivider: true
+            rowEnabled: automationRoot.controlsEnabled && RavelConfig.automationEnabled
+
+            SettingsDomainChips {
+                objectName: "settingsControl_automation_upload_folders"
+                uploadFolderMode: true
+                domains: RavelConfig.automationUploadFolders
+                placeholderText: qsTr("~/Pictures, ~/Downloads, or /home/you/uploads")
+                emptyText: qsTr("No folders allowed. Agents cannot upload any files until you add a folder.")
+                invalidErrorText: qsTr("Enter a folder like ~/Pictures or /home/you/uploads (no hidden or system folders)")
+                onDomainAdded: function(folder) {
+                    RavelConfig.addAutomationUploadFolder(folder)
+                }
+                onDomainRemoved: function(folder) {
+                    RavelConfig.removeAutomationUploadFolder(folder)
+                }
+            }
+        }
     }
 
     // ---- Per-Space Controls section header ----

@@ -556,6 +556,28 @@ impl DaemonState {
                     &cfg,
                 )
             }
+            Command::Upload(upload_req) => {
+                if !automation_enabled {
+                    return ResponseEnvelope::ok(
+                        req.id,
+                        ResponsePayload::Agent(Box::new(AgentResponse::denied(
+                            "automation_disabled",
+                            "local automation is disabled in config.toml",
+                            upload_req.space,
+                            None,
+                        ))),
+                    );
+                }
+                let space = upload_req.space.clone();
+                self.handle_live_agent_command(
+                    req.id,
+                    Command::Upload(upload_req),
+                    space.as_deref(),
+                    None,
+                    true,
+                    &cfg,
+                )
+            }
             Command::Type(type_req) => {
                 if !automation_enabled {
                     return ResponseEnvelope::ok(

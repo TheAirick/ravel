@@ -185,6 +185,7 @@ class RavelConfig : public QObject {
     Q_PROPERTY(bool automationSpaceEffectiveEnabled READ automationSpaceEffectiveEnabled NOTIFY configChanged)
     Q_PROPERTY(QString automationDefaultTrust READ automationDefaultTrust WRITE setAutomationDefaultTrust NOTIFY configChanged)
     Q_PROPERTY(bool automationAllowAgentAuth READ automationAllowAgentAuth NOTIFY configChanged)
+    Q_PROPERTY(QStringList automationUploadFolders READ automationUploadFolders NOTIFY configChanged)
     Q_PROPERTY(int automationRevision READ automationRevision NOTIFY configChanged)
 
     // Persistence & theme-file transparency properties (RAV-33)
@@ -224,6 +225,8 @@ public:
     static QString slugifySpaceName(QString const& raw);
     static QString normalizeAutomationDomainPattern(QString const& raw, bool* ok = nullptr);
     static QString extractAutomationDomainFromUserInput(QString const& raw, bool* ok = nullptr);
+    static QStringList defaultAutomationUploadFolders();
+    static QString normalizeAutomationUploadFolderPattern(QString const& raw, bool* ok = nullptr);
     static QString normalizeBoostDomain(QString const& raw, bool* ok = nullptr);
     static QString extractBoostDomainFromUserInput(QString const& raw, bool* ok = nullptr);
     static QString normalizePrivacySitePattern(QString const& raw, bool* ok = nullptr);
@@ -608,6 +611,11 @@ public:
     QString automationDefaultTrust() const { return m_state.automationDefaultTrust; }
     Q_INVOKABLE void setAutomationDefaultTrust(QString const& trust);
     bool automationAllowAgentAuth() const { return m_state.automationAllowAgentAuth; }
+    QStringList automationUploadFolders() const { return m_state.automationUploadFolders; }
+    Q_INVOKABLE QString normalizeAutomationUploadFolder(QString const& raw) const;
+    Q_INVOKABLE bool addAutomationUploadFolder(QString const& folder);
+    Q_INVOKABLE bool removeAutomationUploadFolder(QString const& folder);
+    Q_INVOKABLE void setAutomationUploadFolders(QStringList const& folders);
     int automationRevision() const { return m_automationRevision; }
     Q_INVOKABLE QString normalizeAutomationDomain(QString const& raw) const;
     Q_INVOKABLE QString spaceAutomationTrust(QString const& spaceKey, QString const& spaceName = QString()) const;
@@ -842,6 +850,7 @@ private:
         bool automationSpaceEnabled { true };
         QString automationDefaultTrust { QStringLiteral("off") };
         bool automationAllowAgentAuth { false };
+        QStringList automationUploadFolders { defaultAutomationUploadFolders() };
         QMap<QString, SpaceAutomationPolicy> automationSpaces;
     };
 

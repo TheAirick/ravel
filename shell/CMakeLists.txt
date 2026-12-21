@@ -506,6 +506,8 @@ qt_add_executable(ravel-shell
     src/automation/AgentBridgeService.cpp
     src/automation/AuthReadPolicy.h
     src/automation/AuthReadPolicy.cpp
+    src/automation/UploadPolicy.h
+    src/automation/UploadPolicy.cpp
     src/automation/AuthReadService.h
     src/automation/AuthReadService.cpp
     src/automation/AutomationServer.h
@@ -1186,6 +1188,8 @@ add_executable(ravel-presentation-tests
     src/engine/CrashDiagnostics.cpp
     src/engine/CrashLogStore.h
     src/engine/CrashLogStore.cpp
+    src/automation/UploadPolicy.h
+    src/automation/UploadPolicy.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
     src/model/DownloadGate.h
@@ -1443,6 +1447,8 @@ add_executable(ravel-tabmodel-tests
     src/engine/CrashDiagnostics.cpp
     src/engine/CrashLogStore.h
     src/engine/CrashLogStore.cpp
+    src/automation/UploadPolicy.h
+    src/automation/UploadPolicy.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
     src/model/DownloadGate.h
@@ -1838,6 +1844,8 @@ add_executable(ravel-lifecycle-tests
     src/engine/CrashDiagnostics.cpp
     src/engine/CrashLogStore.h
     src/engine/CrashLogStore.cpp
+    src/automation/UploadPolicy.h
+    src/automation/UploadPolicy.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
     src/model/DownloadGate.h
@@ -2051,6 +2059,8 @@ add_executable(ravel-palette-tests
     src/engine/CrashDiagnostics.cpp
     src/engine/CrashLogStore.h
     src/engine/CrashLogStore.cpp
+    src/automation/UploadPolicy.h
+    src/automation/UploadPolicy.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
     src/model/DownloadGate.h
@@ -2375,6 +2385,8 @@ add_executable(ravel-essentials-tests
     src/engine/CrashDiagnostics.cpp
     src/engine/CrashLogStore.h
     src/engine/CrashLogStore.cpp
+    src/automation/UploadPolicy.h
+    src/automation/UploadPolicy.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
     src/model/DownloadGate.h
@@ -2562,6 +2574,28 @@ endif()
 
 add_test(NAME ravel-auth-read-tests COMMAND ravel-auth-read-tests)
 
+add_executable(ravel-upload-policy-tests
+    tests/test_upload_policy.cpp
+    src/automation/UploadPolicy.h
+    src/automation/UploadPolicy.cpp
+)
+
+target_include_directories(ravel-upload-policy-tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/automation"
+)
+
+target_compile_options(ravel-upload-policy-tests PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(ravel-upload-policy-tests PRIVATE
+    Qt6::Core
+)
+
+add_test(NAME ravel-upload-policy-tests COMMAND ravel-upload-policy-tests)
+
 add_executable(ravel-boosts-vim-tests
     tests/test_boosts_vim.cpp
     src/boosts/BoostsManager.h
@@ -2616,6 +2650,8 @@ add_executable(ravel-boosts-vim-tests
     src/engine/CrashDiagnostics.cpp
     src/engine/CrashLogStore.h
     src/engine/CrashLogStore.cpp
+    src/automation/UploadPolicy.h
+    src/automation/UploadPolicy.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
     src/model/DownloadGate.h

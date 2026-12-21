@@ -364,3 +364,42 @@ fn config_parity_peek_links() {
         assert!(load(bad).is_err(), "{bad} must be rejected");
     }
 }
+
+#[test]
+fn config_parity_upload_folders() {
+    let parse = |toml: &str| RavelConfig::from_toml_bytes_compat(toml.as_bytes());
+
+    let (def_cfg, def_warn) = parse("[automation]\nenabled = false\n").expect("defaults");
+    assert!(def_warn.is_empty());
+    assert_eq!(
+        def_cfg.automation.upload_folders,
+        vec!["~/Pictures".to_owned(), "~/Downloads".to_owned()]
+    );
+
+    let (custom_cfg, custom_warn) = parse(
+        "[automation]\nupload_folders = [\"~/Pictures/\", \"/home/chi/shared//assets\", \"~/Pictures\"]\n",
+    )
+    .expect("custom");
+    assert!(custom_warn.is_empty());
+    assert_eq!(
+        custom_cfg.automation.upload_folders,
+        vec![
+            "~/Pictures".to_owned(),
+            "/home/chi/shared/assets".to_owned()
+        ]
+    );
+
+    let (empty_cfg, _) = parse("[automation]\nupload_folders = []\n").expect("empty");
+    assert!(empty_cfg.automation.upload_folders.is_empty());
+
+    for bad in [
+        "[automation]\nupload_folders = [\"/\"]\n",
+        "[automation]\nupload_folders = [\"~\"]\n",
+        "[automation]\nupload_folders = [\"~/.ssh\"]\n",
+        "[automation]\nupload_folders = [\"~/Pictures/../Secrets\"]\n",
+        "[automation]\nupload_folders = [\"/etc\"]\n",
+        "[automation]\nupload_folders = \"~/Pictures\"\n",
+    ] {
+        assert!(parse(bad).is_err(), "must reject {bad:?}");
+    }
+}
