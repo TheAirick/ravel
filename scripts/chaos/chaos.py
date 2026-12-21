@@ -1314,28 +1314,69 @@ HOSTILE = ["/loop", "/loop-later", "/alerts", "/popups", "/bigdom", "/deepdom", 
            "/title-huge", "/title-control"]
 
 
+# The engine's own per-process memory limit (LibWebView's ProcessManager) ends a page that grows
+# past it. That is the outcome a memory-bomb page should get, not a crash. It shows as these two
+# lines, and the view logs "WebContent process crashed!" instead of the second for a real crash.
+# Ravel's headless runner then reports any renderer death the same way (HEADLESS_DIED below).
+MEMORY_LIMIT_END = re.compile(r"^Ending \S+ process \d+: it uses .+ of memory, and the limit is .+$")
+MEMORY_LIMIT_VIEW = "WebContent process was ended for its memory use!"
+HEADLESS_DIED = {"ok": False, "error": "WebContent process crashed during headless load"}
+# Only these pages are expected to hit the memory limit; anywhere else it still scores CRASH.
+MEMORY_LIMIT_PAGES = {"/membomb"}
+
+
+def _json_line(line):
+    line = line.strip()
+    if line.startswith("{"):
+        with contextlib.suppress(ValueError):
+            return json.loads(line)
+    return None
+
+
+def memory_limit_stop(out):
+    """The limit line seen if the engine's memory limit, and nothing else, ended the page; else None.
+
+    Needs the ProcessManager's "Ending <helper> process <pid>: ..." line, the view's "was ended for
+    its memory use" line, and no crash marker other than the headless runner's own error result:
+    an assertion, a signal, a sanitizer report or the view's "WebContent process crashed!" line
+    alongside them means a real crash."""
+    lines = [re.sub(r"\x1b\[[0-9;]*m", "", l).strip() for l in out.splitlines()]
+    ended = [l for l in lines if MEMORY_LIMIT_END.match(l)]
+    if not ended or not any(MEMORY_LIMIT_VIEW in l for l in lines):
+        return None
+    if any(CRASH_MARKERS.search(l) and _json_line(l) != HEADLESS_DIED for l in lines):
+        return None
+    return ended[-1]
+
+
+def score_headless(path, mode, rc, out, secs):
+    """(result, detail) for a one-shot --headless-read/--headless-snapshot of a hostile page."""
+    markers = [l for l in out.splitlines() if CRASH_MARKERS.search(l)]
+    if rc == "TIMEOUT":
+        return HANG, "--%s %s still running after 90 s (no internal timeout)" % (mode, path)
+    if isinstance(rc, int) and rc < 0:
+        return CRASH, "--%s %s killed by %s; %s" % (mode, path, signal.Signals(-rc).name, " / ".join(markers[:2]))
+    js = None
+    for line in out.splitlines():
+        js = _json_line(line) or js
+    if markers and path in MEMORY_LIMIT_PAGES and js == HEADLESS_DIED:
+        limit = memory_limit_stop(out)
+        if limit:
+            return PASS, "rc %s in %.0fs, ended by the engine's memory limit (%s)" % (rc, secs, limit[:120])
+    if markers:
+        return CRASH, "--%s %s rc %s with crash output: %s" % (mode, path, rc, re.sub(r"\x1b\[[0-9;]*m", "", markers[0])[:160])
+    st = (js or {}).get("status") or (js or {}).get("ok")
+    if js is None:
+        return FAIL, "--%s %s rc %s in %.0fs, no JSON result: %s" % (mode, path, rc, secs, out.strip()[-160:])
+    return PASS, "rc %s in %.0fs, status %s" % (rc, secs, st)
+
+
 def _headless_case(path, mode):
     def fn(ctx):
         sb = ctx.sandbox()
         srv = ctx.probe()
         rc, out, secs = ctx.run(sb, [bin_path("ravel-shell"), "--%s" % mode, srv.url(path)], timeout=90)
-        markers = [l for l in out.splitlines() if CRASH_MARKERS.search(l)]
-        if rc == "TIMEOUT":
-            return HANG, "--%s %s still running after 90 s (no internal timeout)" % (mode, path)
-        if isinstance(rc, int) and rc < 0:
-            return CRASH, "--%s %s killed by %s; %s" % (mode, path, signal.Signals(-rc).name, " / ".join(markers[:2]))
-        if markers:
-            return CRASH, "--%s %s rc %s with crash output: %s" % (mode, path, rc, re.sub(r"\x1b\[[0-9;]*m", "", markers[0])[:160])
-        js = None
-        for line in out.splitlines():
-            line = line.strip()
-            if line.startswith("{"):
-                with contextlib.suppress(ValueError):
-                    js = json.loads(line)
-        st = (js or {}).get("status") or (js or {}).get("ok")
-        if js is None:
-            return FAIL, "--%s %s rc %s in %.0fs, no JSON result: %s" % (mode, path, rc, secs, out.strip()[-160:])
-        return PASS, "rc %s in %.0fs, status %s" % (rc, secs, st)
+        return score_headless(path, mode, rc, out, secs)
     return fn
 
 
