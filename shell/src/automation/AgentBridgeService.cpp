@@ -3311,14 +3311,6 @@ void AgentBridgeService::handleOpenTab(QJsonObject const& cmdObj, CompletionCall
     QString const agentName = TabManager::sanitizeAgentName(cmdObj.value(QStringLiteral("agent_name")).toString());
 
     if (leaveForUser) {
-        if (!m_tabManager->isAutomationWorkspace(spaceId)) {
-            callback(AuthReadPolicy::buildDeniedOrErrorJson(
-                QStringLiteral("denied"),
-                QStringLiteral("not_automation_space"),
-                QStringLiteral("You can only leave tabs that are in the Automation Space."),
-                spaceName));
-            return;
-        }
         if (countLeftForUserTabs() >= kMaxLeftForUserTabs) {
             callback(AuthReadPolicy::buildDeniedOrErrorJson(
                 QStringLiteral("denied"),
@@ -6197,30 +6189,28 @@ void AgentBridgeService::handleLeaveForUser(QJsonObject const& cmdObj, Completio
             spaceName));
         return;
     }
-    if (!m_tabManager->isAutomationWorkspace(spaceId)) {
-        callback(AuthReadPolicy::buildDeniedOrErrorJson(
-            QStringLiteral("denied"),
-            QStringLiteral("not_automation_space"),
-            QStringLiteral("You can only leave tabs that are in the Automation Space."),
-            spaceName));
-        return;
-    }
-
     // RAV-49 parity: in the Automation Space, Read-only matches open_tab(leave_for_user: true).
+    // RAV-176: other Spaces require Full access to leave tabs, matching open_tab there.
+    bool const isAutoSpace = m_tabManager->isAutomationWorkspace(spaceId);
     QString const trust = cfg->spaceAutomationTrust(spaceId, spaceName);
+    QString const displaySpace = spaceName.trimmed().isEmpty() ? spaceId : spaceName.trimmed();
     if (trust == QStringLiteral("off")) {
         callback(AuthReadPolicy::buildDeniedOrErrorJson(
             QStringLiteral("denied"),
             QStringLiteral("space_trust_off"),
-            QStringLiteral("Automation access is turned off for this Space."),
+            QStringLiteral("Access is turned off for %1. To let agents use it, change %1 > Access from Off to Read-only or Full in Settings > Automation.").arg(displaySpace),
             spaceName));
         return;
     }
-    if (trust != QStringLiteral("read-only") && trust != QStringLiteral("full-control")) {
+    bool const trustAllowsLeave = (trust == QStringLiteral("full-control"))
+        || (isAutoSpace && trust == QStringLiteral("read-only"));
+    if (!trustAllowsLeave) {
         callback(AuthReadPolicy::buildDeniedOrErrorJson(
             QStringLiteral("denied"),
             QStringLiteral("read_only_violation"),
-            QStringLiteral("Leaving tabs is turned off for this Space."),
+            isAutoSpace
+                ? QStringLiteral("Leaving tabs is turned off for this Space.")
+                : QStringLiteral("%1 is set to Read-only, so I cannot leave tabs there. To let me leave tabs there, set %1 > Access to Full in Settings > Automation.").arg(displaySpace),
             spaceName));
         return;
     }
@@ -6237,6 +6227,14 @@ void AgentBridgeService::handleLeaveForUser(QJsonObject const& cmdObj, Completio
             QStringLiteral("denied"),
             QStringLiteral("not_agent_tab"),
             QStringLiteral("This tab is in a folder, so it already belongs to them."),
+            spaceName));
+        return;
+    }
+    if (!tab->splitGroupId.isEmpty()) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("not_agent_tab"),
+            QStringLiteral("This tab is in Split View with another tab, so it can't be left for them."),
             spaceName));
         return;
     }

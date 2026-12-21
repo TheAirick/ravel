@@ -649,7 +649,7 @@ int TabManager::tidyTodayTabs()
             continue;
         snapshot.tabBackups.append(TidyTabBackup { tab.id, tab.isPinned, tab.groupId, i });
         bool const hasValidGroup = !tab.groupId.isEmpty() && groupById(tab.groupId) != nullptr;
-        if (!hasValidGroup && tab.splitGroupId.isEmpty())
+        if (!hasValidGroup && tab.splitGroupId.isEmpty() && !tab.leftForUser)
             ungroupedIds.append(tab.id);
     }
 

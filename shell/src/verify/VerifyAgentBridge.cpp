@@ -4224,17 +4224,39 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     tabMgr->closeTab(folderAgentId);
                     tabMgr->closeGroup(folderGroupId);
 
+                    // Read-only Personal Space refuses open_tab(leave_for_user: true) too (non-Automation requires Full access).
+                    QJsonObject const roPersonalOpenLeave = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/personal-ro-leave-denied") },
+                        { QStringLiteral("space"), personalId },
+                        { QStringLiteral("leave_for_user"), true },
+                    });
+                    // Full-control Personal Space allows open_tab(leave_for_user: true) (RAV-176).
                     config->setSpaceAutomationTrust(personalId, QStringLiteral("full-control"));
                     config->setSpaceAutomationAllowAuth(personalId, true);
                     config->flushPendingWrites();
                     QJsonObject const openPersonalLeave = sendAutomationJson(QJsonObject {
                         { QStringLiteral("type"), QStringLiteral("open_tab") },
-                        { QStringLiteral("url"), baseUrl + QStringLiteral("/personal-leave-denied") },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/personal-leave-allowed") },
                         { QStringLiteral("space"), personalId },
                         { QStringLiteral("leave_for_user"), true },
                     });
+                    int const openPersonalLeaveId = openPersonalLeave.value(QStringLiteral("tab_id")).toInt(-1);
+                    if (openPersonalLeaveId > 0)
+                        tabMgr->closeTab(openPersonalLeaveId);
                     config->setSpaceAutomationTrust(personalId, QStringLiteral("off"));
                     config->setSpaceAutomationAllowAuth(personalId, false);
+                    config->flushPendingWrites();
+                    QJsonObject const offPersonalOpenLeave = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/personal-off-leave-denied") },
+                        { QStringLiteral("space"), personalId },
+                        { QStringLiteral("leave_for_user"), true },
+                    });
+                    QJsonObject const offPersonalLeave = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("leave_for_user") },
+                        { QStringLiteral("tab_id"), personalTabId },
+                    });
 
                     // RAV-49 parity: Read-only Automation Space allows both open_tab(leave_for_user) and leave_for_user; Off refuses both.
                     config->setSpaceAutomationTrust(autoId, QStringLiteral("read-only"));
@@ -4281,15 +4303,23 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     bool const guardsOk = !leaveUserAuto.value(QStringLiteral("ok")).toBool(true)
                         && leaveUserAuto.value(QStringLiteral("reason")).toString() == QStringLiteral("not_agent_tab")
                         && !leavePersonal.value(QStringLiteral("ok")).toBool(true)
-                        && leavePersonal.value(QStringLiteral("reason")).toString() == QStringLiteral("not_automation_space")
+                        && leavePersonal.value(QStringLiteral("reason")).toString() == QStringLiteral("read_only_violation")
+                        && !roPersonalOpenLeave.value(QStringLiteral("ok")).toBool(true)
+                        && roPersonalOpenLeave.value(QStringLiteral("reason")).toString() == QStringLiteral("read_only_violation")
+                        && !offPersonalOpenLeave.value(QStringLiteral("ok")).toBool(true)
+                        && offPersonalOpenLeave.value(QStringLiteral("reason")).toString() == QStringLiteral("space_trust_off")
+                        && !offPersonalLeave.value(QStringLiteral("ok")).toBool(true)
+                        && offPersonalLeave.value(QStringLiteral("reason")).toString() == QStringLiteral("space_trust_off")
                         && !leavePinned.value(QStringLiteral("ok")).toBool(true)
                         && leavePinned.value(QStringLiteral("reason")).toString() == QStringLiteral("not_agent_tab")
                         && !leaveFoldered.value(QStringLiteral("ok")).toBool(true)
                         && leaveFoldered.value(QStringLiteral("reason")).toString() == QStringLiteral("not_agent_tab")
                         && !leaveEss.value(QStringLiteral("ok")).toBool(true)
                         && leaveEss.value(QStringLiteral("reason")).toString() == QStringLiteral("essential_tab")
-                        && !openPersonalLeave.value(QStringLiteral("ok")).toBool(true)
-                        && openPersonalLeave.value(QStringLiteral("reason")).toString() == QStringLiteral("not_automation_space")
+                        && openPersonalLeave.value(QStringLiteral("ok")).toBool(false)
+                        && openPersonalLeave.value(QStringLiteral("left_for_user")).toBool(false)
+                        && openPersonalLeave.value(QStringLiteral("space_id")).toString() == personalId
+                        && openPersonalLeaveId > 0
                         && trustParityOk;
 
                     // Leave one tab in Automation Space so Check 7 also verifies automation=false hides its marker.
@@ -5173,6 +5203,484 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             .arg(awakeAfterDiscCap));
                 }
 
+                // Check 24 (RAV-176): Agents can leave tabs for you in any Space they may use
+                // (e.g. Full-control Personal Space), with the same sleep, save, marker, global
+                // 20-tab cap, and safety/refusal rules as in the Automation Space.
+                {
+                    auto* lifecycle176 = Ravel::TabLifecycleManager::instance();
+                    config->setSpaceAutomationTrust(personalId, QStringLiteral("full-control"));
+                    config->setSpaceLoginsMode(personalId, QStringLiteral("shared"));
+                    config->setSpaceAutomationAllowAuth(personalId, true);
+                    config->addSpaceAutomationDomain(personalId, QStringLiteral("127.0.0.1"));
+                    config->setSpaceAutomationTrust(autoId, QStringLiteral("full-control"));
+                    config->setSpaceLoginsMode(autoId, QStringLiteral("shared"));
+                    config->setSpaceAutomationAllowAuth(autoId, true);
+                    config->addSpaceAutomationDomain(autoId, QStringLiteral("127.0.0.1"));
+                    config->flushPendingWrites();
+                    tabMgr->switchWorkspace(personalId);
+                    tabMgr->activateTab(personalTabId);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                    // 1. Both paths succeed in Full-control Personal Space.
+                    QJsonObject const openP1 = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("space"), personalId },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/rav176-p1") },
+                    });
+                    int const pLeft1 = openP1.value(QStringLiteral("tab_id")).toInt(-1);
+                    waitTabReady(pLeft1, QStringLiteral("/rav176-p1"));
+                    QJsonObject const leaveP1 = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("leave_for_user") },
+                        { QStringLiteral("tab_id"), pLeft1 },
+                        { QStringLiteral("agent_name"), QStringLiteral("Rune") },
+                    });
+                    QJsonObject const openP2 = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("space"), personalId },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/rav176-p2") },
+                        { QStringLiteral("leave_for_user"), true },
+                        { QStringLiteral("agent_name"), QStringLiteral("Bird") },
+                    });
+                    int const pLeft2 = openP2.value(QStringLiteral("tab_id")).toInt(-1);
+                    int const pEph = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("space"), personalId },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/rav176-peph") },
+                    }).value(QStringLiteral("tab_id")).toInt(-1);
+
+                    auto const* lp1 = tabMgr->tabById(pLeft1);
+                    auto const* lp2 = tabMgr->tabById(pLeft2);
+                    bool const openLeaveOk = lp1 && lp1->workspaceId == personalId
+                        && lp1->leftForUser && lp1->leftByAgent == QStringLiteral("Rune")
+                        && (!lp1->isLoaded || lp1->lifecycleState == Ravel::LifecycleState::Frozen)
+                        && leaveP1.value(QStringLiteral("ok")).toBool(false)
+                        && leaveP1.value(QStringLiteral("left_for_user")).toBool(false)
+                        && leaveP1.value(QStringLiteral("left_by")).toString() == QStringLiteral("Rune")
+                        && leaveP1.value(QStringLiteral("space_id")).toString() == personalId
+                        && lp2 && lp2->workspaceId == personalId
+                        && lp2->leftForUser && lp2->leftByAgent == QStringLiteral("Bird")
+                        && !lp2->isLoaded && lp2->lifecycleState == Ravel::LifecycleState::Discarded
+                        && openP2.value(QStringLiteral("ok")).toBool(false)
+                        && openP2.value(QStringLiteral("left_for_user")).toBool(false)
+                        && openP2.value(QStringLiteral("left_by")).toString() == QStringLiteral("Bird")
+                        && openP2.value(QStringLiteral("space_id")).toString() == personalId
+                        && pEph > 0;
+
+                    // 2. Sidebar marker appears in Personal Space without claiming either left tab.
+                    auto readToolTip176 = [](QQuickItem* item) -> QString {
+                        if (!item)
+                            return {};
+                        QQmlExpression expr(qmlContext(item), item, QStringLiteral("ToolTip.text"));
+                        return expr.evaluate().toString();
+                    };
+                    auto readAccName176 = [](QQuickItem* item) -> QString {
+                        if (!item)
+                            return {};
+                        if (auto* iface = QAccessible::queryAccessibleInterface(item))
+                            return iface->text(QAccessible::Name);
+                        return {};
+                    };
+                    QQuickItem* pm1 = nullptr;
+                    QQuickItem* pm2 = nullptr;
+                    QQuickItem* pi1 = nullptr;
+                    waitUntil([&]() {
+                        pm1 = rootContentItem ? findVisualItem(rootContentItem, QStringLiteral("tabLeftForYouMarker_%1").arg(pLeft1)) : nullptr;
+                        pm2 = rootContentItem ? findVisualItem(rootContentItem, QStringLiteral("tabLeftForYouMarker_%1").arg(pLeft2)) : nullptr;
+                        pi1 = rootContentItem ? findVisualItem(rootContentItem, QStringLiteral("tabLeftForYouIcon_%1").arg(pLeft1)) : nullptr;
+                        return pm1 && pm1->isVisible() && pm2 && pm2->isVisible() && pi1;
+                    }, 3000);
+                    QObject* iconSet176 = engine.singletonInstance<QObject*>(QStringLiteral("Ravel.Shell"), QStringLiteral("IconSet"));
+                    QString const expectedGlyph176 = iconSet176 ? iconSet176->property("leftForYou").toString() : QString();
+                    bool const markerOk = pm1 && pm1->isVisible() && pm2 && pm2->isVisible()
+                        && pi1 && pi1->property("valid").toBool()
+                        && !expectedGlyph176.isEmpty()
+                        && pi1->property("name").toString() == expectedGlyph176
+                        && readToolTip176(pm1) == QStringLiteral("Left for you by Rune")
+                        && readAccName176(pm1) == QStringLiteral("Left for you by Rune")
+                        && readToolTip176(pm2) == QStringLiteral("Left for you by Bird")
+                        && readAccName176(pm2) == QStringLiteral("Left for you by Bird")
+                        && tabMgr->activeTabId() == personalTabId
+                        && tabMgr->isTabLeftForUser(pLeft1)
+                        && tabMgr->isTabLeftForUser(pLeft2);
+
+                    // 3. Sleeps (freezes and later unloads) and is never auto-archived.
+                    qint64 const now176 = QDateTime::currentMSecsSinceEpoch();
+                    qint64 const past48h = now176 - 48LL * 3600LL * 1000LL;
+                    if (auto const* beforeSweep = tabMgr->tabById(pLeft1); beforeSweep && beforeSweep->isLoaded) {
+                        tabMgr->setTabLastActivatedMsForTesting(pLeft1, past48h);
+                        if (lifecycle176)
+                            lifecycle176->runLifecycleSweepNow(now176 + 48LL * 3600LL * 1000LL);
+                        waitUntil([&]() {
+                            auto const* cur = tabMgr->tabById(pLeft1);
+                            return cur && !cur->isLoaded;
+                        }, 5000);
+                    }
+                    auto const* afterSleepP1 = tabMgr->tabById(pLeft1);
+                    bool const sleptUnloadedOk = afterSleepP1 && !afterSleepP1->isLoaded
+                        && afterSleepP1->lifecycleState == Ravel::LifecycleState::Discarded;
+                    // Clear active-driven state on pEph (simulating idle timer expiry) so auto-archive tests
+                    // leftForUser protection rather than active-agent protection.
+                    tabMgr->setTabAgentActive(pEph, false);
+                    tabMgr->setTabAgentBusy(pEph, false);
+                    qint64 const farFuture176 = now176 + 7LL * 24LL * 3600LL * 1000LL;
+                    qreal warnFrac176 = 0.0;
+                    int warnMins176 = -1;
+                    if (afterSleepP1)
+                        tabMgr->computeArchiveWarning(*afterSleepP1, farFuture176, warnFrac176, warnMins176);
+                    tabMgr->runAutoArchivePass(farFuture176);
+                    bool const neverArchivedOk = warnMins176 == -1 && warnFrac176 == 0.0
+                        && tabMgr->tabById(pLeft1) != nullptr
+                        && tabMgr->tabById(pLeft2) != nullptr
+                        && tabMgr->tabById(pEph) == nullptr;
+
+                    // 4. Save/restore round trip keeps left tabs asleep in Personal; non-left agent tab drops.
+                    int const pEph2 = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("space"), personalId },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/rav176-peph2") },
+                    }).value(QStringLiteral("tab_id")).toInt(-1);
+                    QJsonObject const saved176 = tabMgr->serializeSessionToJson();
+                    Ravel::TabManager restored176;
+                    restored176.setConfigForTesting(config);
+                    bool const restoredOk176 = restored176.restoreSessionFromJson(saved176, false);
+                    auto const* rl1 = restored176.tabById(pLeft1);
+                    auto const* rl2 = restored176.tabById(pLeft2);
+                    bool const sessionOk = restoredOk176
+                        && rl1 && rl1->workspaceId == personalId && rl1->leftForUser && rl1->agentOpened && rl1->isMuted
+                        && rl1->leftByAgent == QStringLiteral("Rune")
+                        && !rl1->isLoaded && rl1->lifecycleState == Ravel::LifecycleState::Discarded && !rl1->isActive
+                        && rl2 && rl2->workspaceId == personalId && rl2->leftForUser && rl2->agentOpened && rl2->isMuted
+                        && rl2->leftByAgent == QStringLiteral("Bird")
+                        && !rl2->isLoaded && rl2->lifecycleState == Ravel::LifecycleState::Discarded && !rl2->isActive
+                        && pEph2 > 0 && restored176.tabById(pEph2) == nullptr;
+                    if (pEph2 > 0)
+                        tabMgr->closeTab(pEph2);
+
+                    // 5. Safety rules in Personal Space: read-only while left, claim/pin locks agent out.
+                    QJsonObject const readP1 = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("read") },
+                        { QStringLiteral("tab_id"), pLeft1 },
+                    });
+                    bool const p1Reslept = !tabMgr->isTabAwake(pLeft1);
+                    bool const p1StillLeftAfterRead = tabMgr->isTabLeftForUser(pLeft1);
+                    auto isLeftDenied = [](QJsonObject const& r) {
+                        return !r.value(QStringLiteral("ok")).toBool(true)
+                            && r.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                            && r.value(QStringLiteral("reason")).toString() == QStringLiteral("left_for_user");
+                    };
+                    QJsonObject const clickP1 = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("click") },
+                        { QStringLiteral("tab_id"), pLeft1 },
+                        { QStringLiteral("selector"), QStringLiteral("body") },
+                    });
+                    QJsonObject const fillP1 = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("fill") },
+                        { QStringLiteral("tab_id"), pLeft1 },
+                        { QStringLiteral("selector"), QStringLiteral("input") },
+                        { QStringLiteral("value"), QStringLiteral("nope") },
+                    });
+                    QJsonObject const typeP1 = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("type") },
+                        { QStringLiteral("tab_id"), pLeft1 },
+                        { QStringLiteral("text"), QStringLiteral("nope") },
+                    });
+                    QJsonObject const navP1 = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("navigate") },
+                        { QStringLiteral("tab_id"), pLeft1 },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/rav176-nav-denied") },
+                    });
+                    QJsonObject const closeP1 = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("close_tab") },
+                        { QStringLiteral("tab_id"), pLeft1 },
+                    });
+                    tabMgr->activateTab(pLeft1);
+                    bool const p1MarkerCleared = waitUntil([&]() {
+                        auto* m = rootContentItem ? findVisualItem(rootContentItem, QStringLiteral("tabLeftForYouMarker_%1").arg(pLeft1)) : nullptr;
+                        return !m || !m->isVisible();
+                    }, 2000);
+                    auto const* claimedP1 = tabMgr->tabById(pLeft1);
+                    tabMgr->activateTab(personalTabId);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    QJsonObject const readAfterClaimP1 = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("read") },
+                        { QStringLiteral("tab_id"), pLeft1 },
+                    });
+                    QJsonObject const clickAfterClaimP1 = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("click") },
+                        { QStringLiteral("tab_id"), pLeft1 },
+                        { QStringLiteral("selector"), QStringLiteral("body") },
+                    });
+                    QJsonObject const closeAfterClaimP1 = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("close_tab") },
+                        { QStringLiteral("tab_id"), pLeft1 },
+                    });
+                    tabMgr->setTabPinned(pLeft2, true);
+                    auto const* pinnedP2 = tabMgr->tabById(pLeft2);
+                    QJsonObject const clickAfterPinP2 = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("click") },
+                        { QStringLiteral("tab_id"), pLeft2 },
+                        { QStringLiteral("selector"), QStringLiteral("body") },
+                    });
+                    auto isTakenOver = [](QJsonObject const& r) {
+                        return !r.value(QStringLiteral("ok")).toBool(true)
+                            && r.value(QStringLiteral("reason")).toString() == QStringLiteral("paused_by_user")
+                            && r.value(QStringLiteral("taken_over")).toBool(false);
+                    };
+                    bool const safetyOk = readP1.value(QStringLiteral("ok")).toBool(false)
+                        && p1Reslept && p1StillLeftAfterRead
+                        && isLeftDenied(clickP1) && isLeftDenied(fillP1) && isLeftDenied(typeP1)
+                        && isLeftDenied(navP1) && isLeftDenied(closeP1)
+                        && p1MarkerCleared && claimedP1 && !claimedP1->leftForUser
+                        && !claimedP1->agentOpened && claimedP1->agentTakenOver
+                        && isTakenOver(readAfterClaimP1) && isTakenOver(clickAfterClaimP1)
+                        && isTakenOver(closeAfterClaimP1)
+                        && pinnedP2 && pinnedP2->isPinned && !pinnedP2->leftForUser && pinnedP2->agentTakenOver
+                        && isTakenOver(clickAfterPinP2);
+                    tabMgr->closeTab(pLeft1);
+                    tabMgr->closeTab(pLeft2);
+
+                    // 6. Global 20-left-tabs cap across Automation + Personal Spaces.
+                    int const preExistingLeft = tabMgr->leftForUserTabCount();
+                    int const needToFill = std::max(0, 20 - preExistingLeft);
+                    QVector<int> capIds176;
+                    bool capFillOk = true;
+                    for (int i = 0; i < needToFill; ++i) {
+                        QString const targetWs = (i % 2 == 0) ? autoId : personalId;
+                        QJsonObject const r = sendAutomationJson(QJsonObject {
+                            { QStringLiteral("type"), QStringLiteral("open_tab") },
+                            { QStringLiteral("space"), targetWs },
+                            { QStringLiteral("url"), baseUrl + QStringLiteral("/rav176-cap-%1").arg(i) },
+                            { QStringLiteral("leave_for_user"), true },
+                        });
+                        if (!r.value(QStringLiteral("ok")).toBool(false))
+                            capFillOk = false;
+                        else
+                            capIds176.append(r.value(QStringLiteral("tab_id")).toInt(-1));
+                    }
+                    int const extraAgentP = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("space"), personalId },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/rav176-cap-extra") },
+                    }).value(QStringLiteral("tab_id")).toInt(-1);
+                    QJsonObject const cap21Open = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("space"), personalId },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/rav176-cap-21") },
+                        { QStringLiteral("leave_for_user"), true },
+                    });
+                    QJsonObject const cap21Leave = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("leave_for_user") },
+                        { QStringLiteral("tab_id"), extraAgentP },
+                    });
+                    QString const expectedCapMsg176 = QStringLiteral("You've left 20 tabs for them already. Ask them to look at those first.");
+                    bool const globalCapOk = capFillOk && tabMgr->leftForUserTabCount() == 20
+                        && extraAgentP > 0
+                        && !cap21Open.value(QStringLiteral("ok")).toBool(true)
+                        && cap21Open.value(QStringLiteral("reason")).toString() == QStringLiteral("left_tab_limit")
+                        && cap21Open.value(QStringLiteral("message")).toString() == expectedCapMsg176
+                        && !cap21Leave.value(QStringLiteral("ok")).toBool(true)
+                        && cap21Leave.value(QStringLiteral("reason")).toString() == QStringLiteral("left_tab_limit")
+                        && cap21Leave.value(QStringLiteral("message")).toString() == expectedCapMsg176;
+                    for (int tid : capIds176)
+                        tabMgr->closeTab(tid);
+                    if (extraAgentP > 0)
+                        tabMgr->closeTab(extraAgentP);
+
+                    // 7. Refusals in Personal Space: non-agent, pinned, foldered, Essential, Read-only, Off.
+                    QJsonObject const leaveUserP = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("leave_for_user") },
+                        { QStringLiteral("tab_id"), personalTabId },
+                    });
+                    int const pinnedAgentP = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("space"), personalId },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/rav176-pinned-agent") },
+                    }).value(QStringLiteral("tab_id")).toInt(-1);
+                    tabMgr->setTabPinned(pinnedAgentP, true);
+                    QJsonObject const leavePinnedP = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("leave_for_user") },
+                        { QStringLiteral("tab_id"), pinnedAgentP },
+                    });
+                    QString const pFolderId = tabMgr->createGroup(QStringLiteral("ErikPersonal176"), false, QColor(QStringLiteral("#7AA2F7")));
+                    int const folderAgentP = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("space"), personalId },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/rav176-folder-agent") },
+                    }).value(QStringLiteral("tab_id")).toInt(-1);
+                    tabMgr->setTabGroup(folderAgentP, pFolderId);
+                    QJsonObject const leaveFolderP = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("leave_for_user") },
+                        { QStringLiteral("tab_id"), folderAgentP },
+                    });
+                    int const essAgentP = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("space"), personalId },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/rav176-ess-agent") },
+                    }).value(QStringLiteral("tab_id")).toInt(-1);
+                    tabMgr->setTabEssential(essAgentP, true);
+                    QJsonObject const leaveEssP = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("leave_for_user") },
+                        { QStringLiteral("tab_id"), essAgentP },
+                    });
+                    tabMgr->setTabEssential(essAgentP, false);
+                    tabMgr->closeTab(essAgentP);
+                    tabMgr->closeTab(pinnedAgentP);
+                    tabMgr->closeTab(folderAgentP);
+                    tabMgr->closeGroup(pFolderId);
+
+                    // RAV-176 review: agent split pane next to Erik's background tab cannot be left,
+                    // and joining a left tab into a split claims it and locks the agent out.
+                    int const bgErikTab = tabMgr->createTabInWorkspace(personalId, baseUrl + QStringLiteral("/rav176-erik-bg"), false);
+                    QJsonObject const splitErikRes = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("split") },
+                        { QStringLiteral("space"), personalId },
+                        { QStringLiteral("tab_id"), bgErikTab },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/rav176-split-pane") },
+                    });
+                    int const splitPaneId = splitErikRes.value(QStringLiteral("tab_id")).toInt(-1);
+                    QJsonObject const leaveSplitP = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("leave_for_user") },
+                        { QStringLiteral("tab_id"), splitPaneId },
+                    });
+                    bool const splitRefusedOk = splitErikRes.value(QStringLiteral("ok")).toBool(false)
+                        && splitPaneId > 0
+                        && !splitErikRes.value(QStringLiteral("split_group_id")).toString().isEmpty()
+                        && !leaveSplitP.value(QStringLiteral("ok")).toBool(true)
+                        && leaveSplitP.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                        && leaveSplitP.value(QStringLiteral("reason")).toString() == QStringLiteral("not_agent_tab")
+                        && leaveSplitP.value(QStringLiteral("message")).toString().contains(QStringLiteral("Split View"))
+                        && !tabMgr->isTabLeftForUser(splitPaneId);
+                    if (splitPaneId > 0)
+                        tabMgr->closeTab(splitPaneId);
+
+                    int const splitClaimLeft = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("space"), personalId },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/rav176-split-claim") },
+                        { QStringLiteral("leave_for_user"), true },
+                    }).value(QStringLiteral("tab_id")).toInt(-1);
+                    QString const joinedSplitId = tabMgr->splitTabs(bgErikTab, splitClaimLeft, false, false);
+                    auto const* claimedSplit = tabMgr->tabById(splitClaimLeft);
+                    QJsonObject const clickAfterSplitClaim = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("click") },
+                        { QStringLiteral("tab_id"), splitClaimLeft },
+                        { QStringLiteral("selector"), QStringLiteral("body") },
+                    });
+                    bool const splitClaimOk = splitClaimLeft > 0 && !joinedSplitId.isEmpty()
+                        && !tabMgr->isTabLeftForUser(splitClaimLeft)
+                        && claimedSplit && claimedSplit->agentTakenOver && claimedSplit->isLoaded
+                        && isTakenOver(clickAfterSplitClaim);
+                    if (splitClaimLeft > 0)
+                        tabMgr->closeTab(splitClaimLeft);
+                    tabMgr->closeTab(bgErikTab);
+
+                    int const trustTestTab = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("space"), personalId },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/rav176-trust-test") },
+                    }).value(QStringLiteral("tab_id")).toInt(-1);
+                    config->setSpaceAutomationTrust(personalId, QStringLiteral("read-only"));
+                    config->flushPendingWrites();
+                    QJsonObject const roOpenP = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("space"), personalId },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/rav176-ro-open") },
+                        { QStringLiteral("leave_for_user"), true },
+                    });
+                    QJsonObject const roLeaveP = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("leave_for_user") },
+                        { QStringLiteral("tab_id"), trustTestTab },
+                    });
+                    config->setSpaceAutomationTrust(personalId, QStringLiteral("off"));
+                    config->flushPendingWrites();
+                    QJsonObject const offOpenP = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("space"), personalId },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/rav176-off-open") },
+                        { QStringLiteral("leave_for_user"), true },
+                    });
+                    QJsonObject const offLeaveP = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("leave_for_user") },
+                        { QStringLiteral("tab_id"), trustTestTab },
+                    });
+                    tabMgr->closeTab(trustTestTab);
+
+                    bool const refusalsOk = !leaveUserP.value(QStringLiteral("ok")).toBool(true)
+                        && leaveUserP.value(QStringLiteral("reason")).toString() == QStringLiteral("not_agent_tab")
+                        && !leavePinnedP.value(QStringLiteral("ok")).toBool(true)
+                        && leavePinnedP.value(QStringLiteral("reason")).toString() == QStringLiteral("not_agent_tab")
+                        && !leaveFolderP.value(QStringLiteral("ok")).toBool(true)
+                        && leaveFolderP.value(QStringLiteral("reason")).toString() == QStringLiteral("not_agent_tab")
+                        && !leaveEssP.value(QStringLiteral("ok")).toBool(true)
+                        && leaveEssP.value(QStringLiteral("reason")).toString() == QStringLiteral("essential_tab")
+                        && splitRefusedOk && splitClaimOk
+                        && !roOpenP.value(QStringLiteral("ok")).toBool(true)
+                        && roOpenP.value(QStringLiteral("reason")).toString() == QStringLiteral("read_only_violation")
+                        && !roOpenP.value(QStringLiteral("message")).toString().contains(QStringLiteral("Automation Space"))
+                        && !roLeaveP.value(QStringLiteral("ok")).toBool(true)
+                        && roLeaveP.value(QStringLiteral("reason")).toString() == QStringLiteral("read_only_violation")
+                        && !roLeaveP.value(QStringLiteral("message")).toString().contains(QStringLiteral("Automation Space"))
+                        && !offOpenP.value(QStringLiteral("ok")).toBool(true)
+                        && offOpenP.value(QStringLiteral("reason")).toString() == QStringLiteral("space_trust_off")
+                        && !offLeaveP.value(QStringLiteral("ok")).toBool(true)
+                        && offLeaveP.value(QStringLiteral("reason")).toString() == QStringLiteral("space_trust_off");
+
+                    // 8. Sandboxed Space left tab uses sandboxed session and starts asleep.
+                    QString const wsSb176 = tabMgr->createWorkspace(QStringLiteral("Sandbox 176"));
+                    config->setSpaceLoginsMode(wsSb176, QStringLiteral("sandboxed"));
+                    config->setSpaceAutomationTrust(wsSb176, QStringLiteral("full-control"));
+                    config->addSpaceAutomationDomain(wsSb176, QStringLiteral("127.0.0.1"));
+                    config->flushPendingWrites();
+                    QJsonObject const openSb176 = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("space"), wsSb176 },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/rav176-sb") },
+                        { QStringLiteral("leave_for_user"), true },
+                        { QStringLiteral("agent_name"), QStringLiteral("Rune") },
+                    });
+                    int const sbTab176 = openSb176.value(QStringLiteral("tab_id")).toInt(-1);
+                    auto const* sbEntry176 = tabMgr->tabById(sbTab176);
+                    bool const sandboxOk = openSb176.value(QStringLiteral("ok")).toBool(false)
+                        && openSb176.value(QStringLiteral("left_for_user")).toBool(false)
+                        && sbEntry176 && tabMgr->isTabSandboxedSession(*sbEntry176)
+                        && !sbEntry176->isLoaded && sbEntry176->lifecycleState == Ravel::LifecycleState::Discarded;
+                    tabMgr->clearSandbox();
+                    tabMgr->deleteWorkspace(wsSb176);
+
+                    config->setSpaceAutomationTrust(personalId, QStringLiteral("off"));
+                    config->setSpaceAutomationAllowAuth(personalId, false);
+                    config->flushPendingWrites();
+                    tabMgr->switchWorkspace(personalId);
+                    tabMgr->activateTab(personalTabId);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                    bool const step24Ok = openLeaveOk && markerOk && sleptUnloadedOk && neverArchivedOk
+                        && sessionOk && safetyOk && globalCapOk && refusalsOk && sandboxOk;
+                    reportStep(
+                        QStringLiteral("24.rav176-leave-any-space"),
+                        step24Ok,
+                        QStringLiteral("openLeave=%1 marker=%2 slept=%3 noArchive=%4(warn=%10,pEph=%11) session=%5 safety=%6(r=%12,resl=%13,rA=%14,cA=%15,clA=%16,pinC=%17) cap=%7 refusals=%8(splitRef=%18,splitClaim=%19) sandbox=%9")
+                            .arg(openLeaveOk ? "true" : "false")
+                            .arg(markerOk ? "true" : "false")
+                            .arg(sleptUnloadedOk ? "true" : "false")
+                            .arg(neverArchivedOk ? "true" : "false")
+                            .arg(sessionOk ? "true" : "false")
+                            .arg(safetyOk ? "true" : "false")
+                            .arg(globalCapOk ? "true" : "false")
+                            .arg(refusalsOk ? "true" : "false")
+                            .arg(sandboxOk ? "true" : "false")
+                            .arg(warnMins176)
+                            .arg(tabMgr->tabById(pEph) ? "alive" : "archived")
+                            .arg(readP1.value(QStringLiteral("ok")).toBool(false) ? "ok" : readP1.value(QStringLiteral("reason")).toString())
+                            .arg(p1Reslept ? "true" : "false")
+                            .arg(readAfterClaimP1.value(QStringLiteral("reason")).toString())
+                            .arg(clickAfterClaimP1.value(QStringLiteral("reason")).toString())
+                            .arg(closeAfterClaimP1.value(QStringLiteral("reason")).toString())
+                            .arg(clickAfterPinP2.value(QStringLiteral("reason")).toString())
+                            .arg(splitRefusedOk ? "true" : "false")
+                            .arg(splitClaimOk ? "true" : "false"));
+                }
+
                 // Check 23 (RAV-148): read-only `crashes` command applies exact per-Space
                 // visibility rules matching handleTabs, hides site and engine_output for
                 // restricted Spaces/Essentials/unknown Spaces, honors limit, refuses mutations,
@@ -5406,7 +5914,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     std::cerr << "ravel-shell: verify-agent-bridge FAILED (" << abFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-agent-bridge OK (27/27 checks passed, warnings=0)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-agent-bridge OK (29/29 checks passed, warnings=0)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
     });

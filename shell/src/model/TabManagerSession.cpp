@@ -578,8 +578,9 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
         applyInternalPageDefaults(tab);
         if (obj.value(QStringLiteral("leftForUser")).toBool(false)
             && !tab.isEssential
-            && tab.internalPage.isEmpty()
-            && isAutomationWorkspace(tab.workspaceId)) {
+            && !tab.isPinned
+            && tab.groupId.isEmpty()
+            && tab.internalPage.isEmpty()) {
             tab.leftForUser = true;
             tab.agentOpened = true;
             tab.isMuted = true;
@@ -733,6 +734,14 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
                 nextTabs[tabIdx].splitGroupId = sg.id;
                 nextTabs[tabIdx].isPinned = sg.isPinned;
                 nextTabs[tabIdx].groupId = sg.groupId;
+                if (nextTabs[tabIdx].leftForUser) {
+                    nextTabs[tabIdx].leftForUser = false;
+                    nextTabs[tabIdx].leftByAgent.clear();
+                    nextTabs[tabIdx].agentOpened = false;
+                    nextTabs[tabIdx].isMuted = false;
+                    nextTabs[tabIdx].agentTakenOver = true;
+                    nextTabs[tabIdx].explicitlyUnloaded = false;
+                }
             }
         }
         nextSplitGroups.append(sg);

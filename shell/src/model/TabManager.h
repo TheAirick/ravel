@@ -170,8 +170,8 @@ struct TabEntry {
     bool agentOpened { false };
     bool agentLive { false };
     bool agentBusy { false };
-    // RAV-146: Agent tab marked "left for you" stays saved and asleep in the Automation Space
-    // until the user selects, moves, or closes it.
+    // RAV-146 / RAV-176: Agent tab marked "left for you" stays saved and asleep in its Space
+    // until the user selects, pins, moves, or closes it.
     bool leftForUser { false };
     QString leftByAgent;
     // Strictly in-memory Stage-2 discard snapshot (NEVER written to session.json or disk).
