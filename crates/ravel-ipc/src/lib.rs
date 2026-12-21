@@ -16,14 +16,15 @@ pub use build_info::{
 
 pub use config::{
     format_config_warnings, host_matches_automation_allowlist, normalize_automation_domain,
-    normalize_boost_domain, normalize_fallback_domain_pattern, normalize_space_automation_key,
-    normalize_vim_hint_chars, sanitize_vim_hint_chars, slugify_space_name, validate_auth_http_url,
-    AppIconVariant, AppearanceConfig, AutomationConfig, AutomationLogins, AutomationTrust,
-    AutomationWeb, BoostsConfig, ChromeConfig, ChromeMode, ConfigError, ConfigSource,
-    EffectiveSpaceAutomation, EssentialGlowMode, FallbackConfig, LinkOpenPosition, LoadedConfig,
-    PaletteConfig, PaletteProviderMode, RavelConfig, ReaderConfig, ReaderFont, ReaderTheme,
-    RulesConfig, SidebarPosition, SpaceAutomationConfig, ThemeConfig, ThemeMode, VimConfig,
-    WorkspacesConfig, DEFAULT_VIM_HINT_CHARS,
+    normalize_automation_upload_folder, normalize_boost_domain, normalize_fallback_domain_pattern,
+    normalize_space_automation_key, normalize_vim_hint_chars, sanitize_vim_hint_chars,
+    slugify_space_name, validate_auth_http_url, AppIconVariant, AppearanceConfig, AutomationConfig,
+    AutomationLogins, AutomationTrust, AutomationWeb, BoostsConfig, ChromeConfig, ChromeMode,
+    ConfigError, ConfigSource, EffectiveSpaceAutomation, EssentialGlowMode, FallbackConfig,
+    LinkOpenPosition, LoadedConfig, PaletteConfig, PaletteProviderMode, RavelConfig, ReaderConfig,
+    ReaderFont, ReaderTheme, RulesConfig, SidebarPosition, SpaceAutomationConfig, ThemeConfig,
+    ThemeMode, VimConfig, WorkspacesConfig, DEFAULT_AUTOMATION_UPLOAD_FOLDERS,
+    DEFAULT_VIM_HINT_CHARS,
 };
 pub use launchers::{
     discover_launchers, discover_launchers_in_dirs, launcher_adapter_snippet,
@@ -49,7 +50,8 @@ pub use protocol::{
     ReadRequest, RequestEnvelope, ResponseEnvelope, ResponsePayload, ResponseResult,
     ScreenshotRequest, SleepTabRequest, SnapshotElement, SnapshotNode, SnapshotRequest,
     SpaceActionRequest, SplitRequest, SwitchSpaceRequest, TabInfo, TabMode, TypeRequest,
-    UntrustedContent, UrlValidationError, WaitRequest, MAX_FRAME_BYTES, PROTOCOL_VERSION,
+    UntrustedContent, UploadRequest, UrlValidationError, WaitRequest, MAX_FRAME_BYTES,
+    PROTOCOL_VERSION,
 };
 pub use public_web::{
     check_public_web_url, check_resolved_addresses, is_public_ip, is_public_ipv4, is_public_ipv6,

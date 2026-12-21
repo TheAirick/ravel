@@ -5,7 +5,8 @@ use ravel_ipc::{
     CloseTabRequest, Command, ConsoleRequest, CrashesRequest, FillRequest, KeyRequest,
     LeaveForUserRequest, LiveTabsRequest, NavigateRequest, OpenTabRequest, OpenVisibleRequest,
     RavelConfig, ReadFormat, ReadRequest, RequestEnvelope, ResponsePayload, ScreenshotRequest,
-    SleepTabRequest, SnapshotRequest, TypeRequest, UntrustedContent, WaitRequest, MAX_FRAME_BYTES,
+    SleepTabRequest, SnapshotRequest, TypeRequest, UntrustedContent, UploadRequest, WaitRequest,
+    MAX_FRAME_BYTES,
 };
 use serde_json::{json, Value};
 use std::io::{self, BufRead, ErrorKind, Read, Write};
@@ -1015,6 +1016,63 @@ fn build_mcp_command(tool_name: &str, args: &Value) -> Result<Command, Box<Agent
                 value,
             }))
         }
+        "ravel_upload" => {
+            let space = opt_str(args, "space");
+            let ref_id = opt_str(args, "ref");
+            let selector = opt_str(args, "selector");
+            if ref_id.is_none() && selector.is_none() {
+                return Err(Box::new(AgentResponse::error(
+                    "invalid_request",
+                    "ravel_upload requires either 'ref' (@eN) or 'selector'",
+                    space,
+                    None,
+                )));
+            }
+            let Some(arr) = args.get("paths").and_then(Value::as_array) else {
+                return Err(Box::new(AgentResponse::error(
+                    "invalid_request",
+                    "ravel_upload requires a non-empty 'paths' array of local file paths",
+                    space,
+                    None,
+                )));
+            };
+            let mut paths = Vec::with_capacity(arr.len());
+            for item in arr {
+                let Some(s) = item.as_str() else {
+                    return Err(Box::new(AgentResponse::error(
+                        "invalid_request",
+                        "each entry in 'paths' must be a string",
+                        space,
+                        None,
+                    )));
+                };
+                let trimmed = s.trim();
+                if trimmed.is_empty() {
+                    return Err(Box::new(AgentResponse::error(
+                        "invalid_request",
+                        "each entry in 'paths' must be a non-empty file path",
+                        space,
+                        None,
+                    )));
+                }
+                paths.push(trimmed.to_owned());
+            }
+            if paths.is_empty() {
+                return Err(Box::new(AgentResponse::error(
+                    "invalid_request",
+                    "ravel_upload requires at least one file path in 'paths'",
+                    space,
+                    None,
+                )));
+            }
+            Ok(Command::Upload(UploadRequest {
+                tab_id: opt_str(args, "tab_id"),
+                space,
+                ref_id,
+                selector,
+                paths,
+            }))
+        }
         "ravel_type" => {
             let text = opt_raw_string(args, "text").ok_or_else(|| {
                 Box::new(AgentResponse::error(
@@ -1206,6 +1264,32 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
                     "value": { "type": "string" }
                 },
                 "required": ["value"]
+            }
+        }),
+        json!({
+            "name": "ravel_upload",
+            "description": "Upload one or more local files into a page's file input, upload button, or drop zone in a full-control Space tab without opening a file dialog. Pass a snapshot ref (@eN) or CSS selector (pierces open shadow roots) and the local file paths. Only regular files inside the folders allowed in Settings > Automation (default: ~/Pictures and ~/Downloads) are permitted; hidden files, keys/credentials, browser profiles, system paths, and files over 100 MB are always refused. Returns the uploaded file names, sizes, and site host.",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": true,
+                "idempotentHint": false,
+                "openWorldHint": true
+            },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tab_id": { "type": "string" },
+                    "space": { "type": "string" },
+                    "ref": { "type": "string" },
+                    "selector": { "type": "string" },
+                    "paths": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "minItems": 1,
+                        "description": "Local file paths inside allowed upload folders (e.g. ~/Pictures/logo.png)."
+                    }
+                },
+                "required": ["paths"]
             }
         }),
         json!({
@@ -1494,6 +1578,7 @@ mod tests {
             "ravel_snapshot",
             "ravel_click",
             "ravel_fill",
+            "ravel_upload",
             "ravel_type",
             "ravel_key",
             "ravel_screenshot",
@@ -1668,7 +1753,7 @@ mod tests {
     #[test]
     fn mcp_tools_list_includes_annotations_on_every_tool() {
         let tools = mcp_tool_definitions();
-        assert_eq!(tools.len(), 17);
+        assert_eq!(tools.len(), 18);
         for tool in &tools {
             let name = tool["name"].as_str().expect("name");
             let ann = tool
@@ -2627,6 +2712,77 @@ mod tests {
             assert!(txt.contains("ProcessCrash"));
             assert!(!txt.contains("\"site\""));
         }
+        handle.join().expect("join");
+    }
+
+    #[test]
+    fn mcp_rav178_upload_tool_validates_and_forwards() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cfg_path = dir.path().join("config.toml");
+        fs::write(&cfg_path, "[automation]\nenabled = true\n").expect("cfg");
+        let sock = dir.path().join("auto.sock");
+        let listener = UnixListener::bind(&sock).expect("bind");
+
+        let handle = thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            let mut r = BufReader::new(stream.try_clone().expect("clone"));
+            let mut w = BufWriter::new(stream);
+            let line = read_bounded_line(&mut r, MAX_FRAME_BYTES)
+                .expect("read")
+                .expect("line");
+            let req: RequestEnvelope = serde_json::from_str(&line).expect("req");
+            assert_eq!(
+                req.command,
+                Command::Upload(UploadRequest {
+                    tab_id: Some("3".to_owned()),
+                    space: Some("Automation".to_owned()),
+                    ref_id: None,
+                    selector: Some("#shadow-drop-zone".to_owned()),
+                    paths: vec!["~/Pictures/logo.png".to_owned()],
+                })
+            );
+            let resp = ResponseEnvelope::ok(
+                req.id,
+                ResponsePayload::Agent(Box::new(AgentResponse {
+                    ok: true,
+                    status: "ok".to_owned(),
+                    tab_id: Some(3),
+                    space: Some("Automation".to_owned()),
+                    host: Some("example.com".to_owned()),
+                    files: Some(vec![json!({ "name": "logo.png", "size": 1234 })]),
+                    ..AgentResponse::default()
+                })),
+            );
+            write_ndjson_frame(&mut w, &resp, MAX_FRAME_BYTES).expect("write");
+        });
+
+        let input = concat!(
+            r##"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ravel_upload","arguments":{"paths":["~/Pictures/logo.png"]}}}"##,
+            "\n",
+            r##"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ravel_upload","arguments":{"tab_id":"3","space":"Automation","selector":"#shadow-drop-zone","paths":["~/Pictures/logo.png"]}}}"##,
+            "\n",
+        );
+        let mut out = Vec::new();
+        serve_mcp(
+            &mut Cursor::new(input.as_bytes()),
+            &mut out,
+            &cfg_path,
+            Some(&sock),
+        )
+        .expect("serve");
+        let lines: Vec<Value> = String::from_utf8(out)
+            .expect("utf8")
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("json"))
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["result"]["isError"], true);
+        assert_eq!(lines[1]["result"]["isError"], false);
+        let txt = lines[1]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text");
+        assert!(txt.contains("logo.png"));
+        assert!(txt.contains("example.com"));
         handle.join().expect("join");
     }
 }

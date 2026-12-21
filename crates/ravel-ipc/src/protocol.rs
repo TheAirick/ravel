@@ -121,6 +121,7 @@ pub enum Command {
     Tabs(LiveTabsRequest),
     Click(ClickRequest),
     Fill(FillRequest),
+    Upload(UploadRequest),
     Type(TypeRequest),
     Key(KeyRequest),
     Screenshot(ScreenshotRequest),
@@ -269,6 +270,20 @@ pub struct FillRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selector: Option<String>,
     pub value: String,
+}
+
+/// Parameters for uploading one or more local files into a page's file chooser (`ravel upload`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UploadRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
+    #[serde(rename = "ref", default, skip_serializing_if = "Option::is_none")]
+    pub ref_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selector: Option<String>,
+    pub paths: Vec<String>,
 }
 
 /// Parameters for typing text into the currently focused element.
@@ -723,6 +738,12 @@ pub struct AgentResponse {
     pub entries: Option<Vec<serde_json::Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crashes: Option<Vec<serde_json::Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<Vec<serde_json::Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warnings: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

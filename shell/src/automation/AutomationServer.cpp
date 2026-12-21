@@ -690,6 +690,7 @@ void AutomationServer::dispatchRequestLine(PendingClient* client, QByteArray con
             || l == QStringLiteral("crashes")
             || l == QStringLiteral("click")
             || l == QStringLiteral("fill")
+            || l == QStringLiteral("upload")
             || l == QStringLiteral("type")
             || l == QStringLiteral("key")
             || l == QStringLiteral("wait")
