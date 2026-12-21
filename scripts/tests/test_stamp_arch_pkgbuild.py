@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""Offline unit tests for scripts/lib/stamp_arch_pkgbuild.py."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent.parent
+STAMPER = ROOT / "scripts" / "lib" / "stamp_arch_pkgbuild.py"
+SRC_PKGBUILD = ROOT / "packaging" / "aur" / "ravel-browser" / "PKGBUILD"
+
+
+def copy_fixture(tmpdir: Path) -> tuple[Path, Path]:
+    pins = tmpdir / "pins"
+    pins.mkdir(parents=True)
+    shutil.copy2(ROOT / "pins" / "ladybird.json", pins / "ladybird.json")
+    shutil.copy2(ROOT / "pins" / "content-blocker-lists.json", pins / "content-blocker-lists.json")
+    pkgbuild = tmpdir / "PKGBUILD"
+    shutil.copy2(SRC_PKGBUILD, pkgbuild)
+    return tmpdir, pkgbuild
+
+
+def check_prepare_pin_match(repo_dir: Path, pkgbuild: Path) -> None:
+    subprocess.run(["bash", "-n", str(pkgbuild)], check=True)
+    script = (
+        f'source "{pkgbuild}"\n'
+        f'cd "{repo_dir}"\n'
+        'pinned="$(python3 -c \'import json; print(json.load(open("pins/ladybird.json"))["rev"])\')"\n'
+        'test "$pinned" = "$_ladybird_rev"\n'
+        'pinned_lists="$(python3 -c \'import json; print(json.load(open("pins/content-blocker-lists.json"))["rev"])\')"\n'
+        'test "$pinned_lists" = "$_easylist_rev"\n'
+    )
+    subprocess.run(["bash", "-euo", "pipefail", "-c", script], check=True)
+
+
+class TestStampArchPkgbuild(unittest.TestCase):
+    def test_ladybird_pin_bump_stamps_rev_and_keeps_easylist_sha(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_dir, pkgbuild = copy_fixture(Path(tmp))
+            orig_el_rev = json.loads((repo_dir / "pins" / "content-blocker-lists.json").read_text())["rev"]
+            orig_text = pkgbuild.read_text(encoding="utf-8")
+            lb_path = repo_dir / "pins" / "ladybird.json"
+            lb_data = json.loads(lb_path.read_text(encoding="utf-8"))
+            fake_lb_rev = "a" * 40
+            lb_data["rev"] = fake_lb_rev
+            lb_path.write_text(json.dumps(lb_data, indent=2), encoding="utf-8")
+
+            res = subprocess.run(
+                [
+                    "python3",
+                    str(STAMPER),
+                    "--root",
+                    str(repo_dir),
+                    "--pkgbuild",
+                    str(pkgbuild),
+                    "--rel-ver",
+                    "0.1.0-nightly.10",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn("(unchanged)", res.stdout)
+            updated = pkgbuild.read_text(encoding="utf-8")
+            self.assertIn("\n_release_ver=0.1.0-nightly.10\n", updated)
+            self.assertIn("\npkgver=0.1.0nightly.10\n", updated)
+            self.assertIn(f"\n_ladybird_rev={fake_lb_rev}\n", updated)
+            self.assertIn(f"\n_easylist_rev={orig_el_rev}\n", updated)
+            for line in orig_text.splitlines():
+                if line.startswith("sha256sums="):
+                    self.assertIn(f"\n{line}\n", updated)
+                    break
+            check_prepare_pin_match(repo_dir, pkgbuild)
+
+    def test_easylist_pin_bump_refreshes_sha256(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_dir, pkgbuild = copy_fixture(Path(tmp))
+            el_path = repo_dir / "pins" / "content-blocker-lists.json"
+            el_data = json.loads(el_path.read_text(encoding="utf-8"))
+            fake_el_rev = "b" * 40
+            el_data["rev"] = fake_el_rev
+            el_path.write_text(json.dumps(el_data, indent=2), encoding="utf-8")
+
+            fake_tar = Path(tmp) / "fake-easylist.tar.gz"
+            payload = b"fake easylist tarball contents for RAV-173 test"
+            fake_tar.write_bytes(payload)
+            want_sha = hashlib.sha256(payload).hexdigest()
+
+            res = subprocess.run(
+                [
+                    "python3",
+                    str(STAMPER),
+                    "--root",
+                    str(repo_dir),
+                    "--pkgbuild",
+                    str(pkgbuild),
+                    "--rel-ver",
+                    "0.1.0-nightly.10",
+                    "--easylist-url",
+                    fake_tar.as_uri(),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn("(refreshed)", res.stdout)
+            updated = pkgbuild.read_text(encoding="utf-8")
+            self.assertIn(f"\n_easylist_rev={fake_el_rev}\n", updated)
+            self.assertIn(f"\nsha256sums=('SKIP' 'SKIP' '{want_sha}')\n", updated)
+            check_prepare_pin_match(repo_dir, pkgbuild)
+
+    def test_current_repo_pins_unchanged(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_dir, pkgbuild = copy_fixture(Path(tmp))
+            res = subprocess.run(
+                [
+                    "python3",
+                    str(STAMPER),
+                    "--root",
+                    str(repo_dir),
+                    "--pkgbuild",
+                    str(pkgbuild),
+                    "--rel-ver",
+                    "0.1.0-nightly.8",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertIn("(unchanged)", res.stdout)
+            check_prepare_pin_match(repo_dir, pkgbuild)
+
+
+if __name__ == "__main__":
+    unittest.main()

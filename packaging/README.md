@@ -91,7 +91,7 @@ Ravel exports its Home-Manager module under both `homeModules.{default,ravel}` (
 - **Network access during `build()`:** Upstream Ladybird's Linux build flow (`Meta/ladybird.py` + `vcpkg`) downloads pinned third-party sources during `build()`. This is expected for AUR source builds and not intended for Arch official repositories.
 - **Building release assets in the cloud:** `scripts/build-release-assets.sh --rev <sha> --out <dir>` builds and verifies both the native Arch `ravel-browser-bin-<ver>-x86_64.pkg.tar.zst` (plus `ravel-browser-bin.PKGBUILD` and `ravel-browser-bin.SRCINFO`) and the cross-distro portable `.tar.zst` bundle from one command.
 - **Source pinning:** In `ravel-browser`, `sha256sums=('SKIP' 'SKIP' '<easylist sha256>')` is used because both Git sources are pinned via tag (`#tag=v${_release_ver}` by default) and commit (`_ladybird_rev`), and `prepare()` fails if `_ladybird_rev` or `_easylist_rev` differs from `pins/ladybird.json` or `pins/content-blocker-lists.json`.
-- **Omarchy helper:** `packaging/omarchy/install.sh` is an optional convenience wrapper around `makepkg --syncdeps --install --needed` (and `xdg-settings` when `--default-browser` is passed). Ravel itself never depends on Omarchy and the script never edits Hyprland or Omarchy config files.
+- **Omarchy helper:** `packaging/omarchy/install.sh` is an optional convenience wrapper around `makepkg --syncdeps --install --needed` (and `xdg-settings` when `--default-browser` is passed). It builds the latest tagged release recorded in `packaging/aur/ravel-browser/PKGBUILD` (`v<_release_ver>`), not the working copy. Ravel itself never depends on Omarchy and the script never edits Hyprland or Omarchy config files.
 
 ### Publishing to the AUR
 

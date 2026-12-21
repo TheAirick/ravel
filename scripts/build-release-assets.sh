@@ -306,9 +306,11 @@ build_arch_asset() {
   sudo chroot "$rootfs" su - aurbuilder -c "
     set -euo pipefail
     cd /work/ravel/packaging/aur/ravel-browser
-    # Stamp exact _release_ver and pkgver matching REL_VER for this release asset.
-    sed -i 's/^_release_ver=.*/_release_ver=${REL_VER}/' PKGBUILD
-    sed -i 's/^pkgver=.*/pkgver=${ARCH_PKGVER}/' PKGBUILD
+    # Stamp exact _release_ver, pkgver, and commit pins (refreshing EasyList sha256 if changed).
+    python /work/ravel/scripts/lib/stamp_arch_pkgbuild.py \
+      --root /work/ravel \
+      --pkgbuild /work/ravel/packaging/aur/ravel-browser/PKGBUILD \
+      --rel-ver '${REL_VER}'
     export RAVEL_GIT_URL='file:///work/ravel'
     export RAVEL_GIT_REF='branch=main'
     export MAKEFLAGS='-j${build_jobs}'

@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Install Ravel on Omarchy (or any Arch Linux system) from the bundled PKGBUILD.
+# Builds the latest tagged release recorded in packaging/aur/ravel-browser/PKGBUILD
+# (v<_release_ver>), not uncommitted working-copy changes.
 #
 #   packaging/omarchy/install.sh                     # build and install
 #   packaging/omarchy/install.sh --default-browser   # ...and make Ravel the default browser
@@ -13,7 +15,7 @@ for arg in "$@"; do
   case "$arg" in
     --default-browser) make_default=1 ;;
     -h | --help)
-      sed -n '2,8p' "$0"
+      sed -n '2,10p' "$0"
       exit 0
       ;;
     *)
