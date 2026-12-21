@@ -26,6 +26,128 @@ REQUIRED_LICENSE_FILES = (
     "LICENSE-CC-BY-SA-3.0.txt",
 )
 
+# RAV-163: Lossless list-build-time rewrites that move generic cosmetic rules out of
+# adblock-rust's unindexed per-page `hide_selectors` list into its O(1) class/id index
+# (`hidden_class_id_selectors`) while staying 100% in Ladybird's native user-origin CSS path.
+# Bump this suffix whenever the rewrite pass changes so existing profiles refresh bundled lists.
+OPTIMIZER_REV_SUFFIX = "rew1"
+
+TAG_CLASS_RE = re.compile(r"^([a-zA-Z][a-zA-Z0-9-]*)(\.[A-Za-z_-][A-Za-z0-9_-]*)(.*)$")
+TAG_ID_RE = re.compile(r"^([a-zA-Z][a-zA-Z0-9-]*)(#[A-Za-z_-][A-Za-z0-9_-]*)(.*)$")
+NOT_COMMA_RE = re.compile(r"^([.#][A-Za-z_-][A-Za-z0-9_-]*):not\(([^()]+)\)$")
+HEX_UNDERSCORE_LEAD_RE = re.compile(r"^([.#])\\5f ([A-Za-z0-9_-]+)(.*)$")
+INVALID_IDENT_START_RE = re.compile(r"^[.#]-?[0-9]")
+
+
+def is_adblock_indexed_generic_selector(sel: str) -> bool:
+    """Return True iff Ladybird's adblock-rust engine indexes `sel` in O(1) via
+    `hidden_class_id_selectors` instead of dumping it into `hide_selectors` on every page."""
+    if len(sel) < 2 or sel[0] not in (".", "#") or "," in sel:
+        return False
+    for i in range(1, len(sel)):
+        ch = sel[i]
+        if ch == "\\":
+            return False
+        if not (ch.isalnum() or ch in ("_", "-")):
+            return i > 1
+    return True
+
+
+def rewrite_cosmetic_selector_lossless(sel: str) -> tuple[str | None, str | None]:
+    """Rewrite an unindexed generic cosmetic CSS selector into a semantically identical
+    CSS Selectors Level 4 form that starts with a plain `.class` or `#id` token (and has
+    no top-level or `:not()` comma), so adblock-rust indexes it in O(1) without changing
+    which elements match.
+
+    Returns `(rewritten_selector, rule_kind)` or `(None, None)` if no lossless rewrite applies.
+    """
+    if is_adblock_indexed_generic_selector(sel):
+        return None, None
+
+    # 1. Leading CSS hex escape `\5f ` is literally ASCII `_`, a valid CSS identifier start.
+    m = HEX_UNDERSCORE_LEAD_RE.match(sel)
+    if m and "," not in m.group(3):
+        rew = f"{m.group(1)}_{m.group(2)}{m.group(3)}"
+        if is_adblock_indexed_generic_selector(rew):
+            return rew, "hex_underscore"
+
+    # 2. `.foo:not(a, b, ...)` -> `.foo:not(a):not(b)...` removes commas that defeat indexing.
+    m = NOT_COMMA_RE.match(sel)
+    if m and "," in m.group(2):
+        parts = [p.strip() for p in m.group(2).split(",") if p.strip()]
+        if parts:
+            rew = m.group(1) + "".join(f":not({p})" for p in parts)
+            if is_adblock_indexed_generic_selector(rew):
+                return rew, "not_comma"
+
+    # 3. `tag.class<rest>` -> `.class:is(tag)<rest>` (exact same element match in CSS4).
+    m = TAG_CLASS_RE.match(sel)
+    if m and "," not in m.group(3) and not INVALID_IDENT_START_RE.match(m.group(2)):
+        rew = f"{m.group(2)}:is({m.group(1)}){m.group(3)}"
+        if is_adblock_indexed_generic_selector(rew):
+            return rew, "tag_class_to_is"
+
+    # 4. `tag#id<rest>` -> `#id:is(tag)<rest>` (exact same element match in CSS4).
+    m = TAG_ID_RE.match(sel)
+    if m and "," not in m.group(3) and not INVALID_IDENT_START_RE.match(m.group(2)):
+        rew = f"{m.group(2)}:is({m.group(1)}){m.group(3)}"
+        if is_adblock_indexed_generic_selector(rew):
+            return rew, "tag_id_to_is"
+
+    return None, None
+
+
+def optimize_list_lines(lines: list[str]) -> tuple[list[str], dict[str, int]]:
+    """Strip comments/blanks/duplicates and apply lossless cosmetic selector rewrites.
+
+    Any `#@#` cosmetic exception targeting a rewritten selector also emits the rewritten
+    exception form so domain exceptions continue to suppress the rewritten rule identically.
+    """
+    out: list[str] = []
+    seen: set[str] = set()
+    stats: dict[str, int] = {
+        "comments_or_blanks_stripped": 0,
+        "duplicates_stripped": 0,
+        "hex_underscore": 0,
+        "not_comma": 0,
+        "tag_class_to_is": 0,
+        "tag_id_to_is": 0,
+        "exceptions_mirrored": 0,
+    }
+
+    def emit(rule: str) -> None:
+        if rule in seen:
+            stats["duplicates_stripped"] += 1
+            return
+        seen.add(rule)
+        out.append(rule)
+
+    for raw in lines:
+        s = raw.strip()
+        if not s or s.startswith("!") or s.startswith("["):
+            stats["comments_or_blanks_stripped"] += 1
+            continue
+
+        if s.startswith("##") and not s.startswith("##+js("):
+            rew, kind = rewrite_cosmetic_selector_lossless(s[2:])
+            if rew is not None and kind is not None:
+                stats[kind] += 1
+                emit("##" + rew)
+                continue
+
+        if "#@#" in s and "#@#?" not in s:
+            dom, exc_sel = s.split("#@#", 1)
+            rew, _ = rewrite_cosmetic_selector_lossless(exc_sel)
+            emit(s)
+            if rew is not None:
+                stats["exceptions_mirrored"] += 1
+                emit(f"{dom}#@#{rew}")
+            continue
+
+        emit(s)
+
+    return out, stats
+
 
 def parse_commit_timestamp(commit_date: str) -> str:
     raw = commit_date.strip()
@@ -136,8 +258,6 @@ def build_lists(src_dir: Path, pin_path: Path, licenses_dir: Path, out_dir: Path
             )
         rendered = "\n".join(lines) + "\n"
         payload = rendered.encode("utf-8")
-        dest = out_dir / item["filename"]
-        dest.write_bytes(payload)
         digest = hashlib.sha256(payload).hexdigest()
         expected_sha256 = item.get("sha256")
         if expected_sha256 and digest != expected_sha256:
@@ -149,6 +269,17 @@ def build_lists(src_dir: Path, pin_path: Path, licenses_dir: Path, out_dir: Path
             raise ValueError(
                 f"size mismatch for {item['filename']}: expected {expected_bytes}, got {len(payload)}"
             )
+
+        opt_lines, opt_stats = optimize_list_lines(lines)
+        opt_payload = ("\n".join(opt_lines) + "\n").encode("utf-8")
+        dest = out_dir / item["filename"]
+        dest.write_bytes(opt_payload)
+        rewritten_total = (
+            opt_stats["hex_underscore"]
+            + opt_stats["not_comma"]
+            + opt_stats["tag_class_to_is"]
+            + opt_stats["tag_id_to_is"]
+        )
         manifest_lists.append(
             {
                 "id": item["id"],
@@ -159,6 +290,10 @@ def build_lists(src_dir: Path, pin_path: Path, licenses_dir: Path, out_dir: Path
                 "sha256": digest,
                 "bytes": len(payload),
                 "lines": len(lines),
+                "optimized_bytes": len(opt_payload),
+                "optimized_lines": len(opt_lines),
+                "rewritten_generic_rules": rewritten_total,
+                "optimization_stats": opt_stats,
             }
         )
 
@@ -167,7 +302,7 @@ def build_lists(src_dir: Path, pin_path: Path, licenses_dir: Path, out_dir: Path
 
     manifest = {
         "repo": pin["repo"],
-        "rev": pin["rev"],
+        "rev": f"{pin['rev']}:{OPTIMIZER_REV_SUFFIX}",
         "commit_date": pin["commit_date"],
         "lists": manifest_lists,
     }
