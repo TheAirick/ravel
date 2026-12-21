@@ -338,6 +338,7 @@ fn config_parity_peek_links() {
     };
     let (cfg, warn) = load("peek-links-valid.toml").expect("valid peek links parses");
     assert!(warn.is_empty());
+    assert!(!cfg.peek.new_tab_links);
     assert_eq!(cfg.peek.pinned_links, PeekLinkTarget::Normal);
     assert_eq!(cfg.peek.tab_links, PeekLinkTarget::Peek);
     assert_eq!(

@@ -4231,6 +4231,32 @@ void test_rav113_cross_site_link_routing()
               QStringLiteral("https://app.example.com/out?redirect=https%3A%2F%2Fexample.org%2Fnews"))
             == QStringLiteral("https://example.org/news"),
         "RAV-120 R4: unwraps known redirect path with redirect= parameter");
+    // RAV-113 Gmail new-window follow-up: single-encoded %20 in Gmail q= and auth/OAuth URL detection
+    check(RavelConfig::unwrapCrossSiteRedirectWrapper(
+              QStringLiteral("https://mail.google.com/mail/u/0/#inbox/abc"),
+              QStringLiteral("https://www.google.com/url?q=https://example.org/hello%20world&source=gmail&usg=xyz"))
+            == QStringLiteral("https://example.org/hello%20world"),
+        "RAV-113: unwraps Gmail wrapper when q= contains single-encoded spaces");
+    check(RavelConfig::unwrapCrossSiteRedirectWrapper(
+              QStringLiteral("https://mail.google.com/mail/u/0/#inbox/abc"),
+              QStringLiteral("https://www.google.com/url?q=https://evil.example%5C@good.example/path&source=gmail"))
+            .isEmpty(),
+        "RAV-113: refuses wrapped target containing backslash");
+    check(RavelConfig::unwrapCrossSiteRedirectWrapper(
+              QStringLiteral("https://mail.google.com/mail/u/0/#inbox/abc"),
+              QStringLiteral("https://www.google.com/url?q=https://example.org/a%0d%0ab&source=gmail"))
+            .isEmpty(),
+        "RAV-113: refuses wrapped target containing control characters");
+    check(RavelConfig::isLikelyAuthOrOAuthUrl(QStringLiteral("https://accounts.google.com/o/oauth2/v2/auth?client_id=123")),
+        "RAV-113: detects Google OAuth URL");
+    check(RavelConfig::isLikelyAuthOrOAuthUrl(QStringLiteral("https://idp.example.org/authorize?redirect_uri=https://app.example.com/cb")),
+        "RAV-113: detects IdP authorize URL with redirect_uri");
+    check(RavelConfig::isLikelyAuthOrOAuthUrl(QStringLiteral("http://localhost:8080/oauth-popup")),
+        "RAV-113: detects /oauth-popup path");
+    check(!RavelConfig::isLikelyAuthOrOAuthUrl(QStringLiteral("https://github.com/org/repo/pull/42")),
+        "RAV-113: does not classify normal article/PR URL as auth/OAuth");
+    check(!RavelConfig::isLikelyAuthOrOAuthUrl(QStringLiteral("https://docs.example.org/guides/getting-started")),
+        "RAV-113: does not classify normal docs URL as auth/OAuth");
     check(!RavelConfig::isCrossSiteWebNavigation(
               QStringLiteral("http://127.0.0.1:8080/a"),
               QStringLiteral("http://127.0.0.1:9090/b")),
@@ -4241,6 +4267,17 @@ void test_rav113_cross_site_link_routing()
         "RAV-113: internal source URL is not cross-site");
 
     RavelConfig cfg(false);
+    check(cfg.peekNewTabLinks(), "RAV-113: default peekNewTabLinks is true");
+    check(cfg.effectiveNewTabLinkBehavior(QStringLiteral("https://example.com/a")) == QStringLiteral("peek"),
+        "RAV-113: default new-tab link behavior is peek");
+    cfg.setPeekNewTabLinks(false);
+    check(cfg.effectiveNewTabLinkBehavior(QStringLiteral("https://example.com/a")) == QStringLiteral("normal"),
+        "RAV-113: turning off peekNewTabLinks sets new-tab link behavior to normal");
+    cfg.setPeekNewTabLinks(true);
+    cfg.setPeekSiteOverrideForUrl(QStringLiteral("https://example.com/"), QStringLiteral("normal"));
+    check(cfg.effectiveNewTabLinkBehavior(QStringLiteral("https://sub.example.com/a")) == QStringLiteral("normal"),
+        "RAV-113: per-site normal override wins over peekNewTabLinks");
+    cfg.setPeekSiteOverrideForUrl(QStringLiteral("https://example.com/"), QStringLiteral("default"));
     check(cfg.peekPinnedLinks() == QStringLiteral("peek") && cfg.peekTabLinks() == QStringLiteral("normal"),
         "RAV-113: default link routing is peek for pinned/essentials and normal for other tabs");
     check(cfg.effectiveCrossSiteLinkBehavior(QStringLiteral("https://example.com/a"), true) == QStringLiteral("peek")

@@ -1,6 +1,7 @@
 #include "verify/VerifyGates.h"
 
 #include "config/RavelConfig.h"
+#include "engine/RavelWebApplication.h"
 #include "engine/RavelWebViewItem.h"
 #include "media/MediaController.h"
 #include "model/TabManager.h"
@@ -446,6 +447,113 @@ private:
                 "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#0f172a;color:#fff}"
                 "a{position:fixed;inset:0;display:block;width:100%;height:100%;color:#fff;font:600 24px sans-serif;padding:24px}</style>"
                 "</head><body><a href=\"" + hostIp + "/url-redirect-meta?q=" + encOnce + "\">Once InTab Meta</a></body></html>");
+        } else if (path == "/gmail-window-open-click") {
+            QByteArray const encOnce = QUrl::toPercentEncoding(QString::fromLatin1(hostLocal + "/once-dest?case=winopen"));
+            sendResponse(clientFd,
+                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Gmail Window Open Click</title>"
+                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#1e293b;color:#fff}"
+                "button{position:fixed;inset:0;width:100%;height:100%;border:0;background:#2563eb;color:#fff;font:600 24px sans-serif}</style>"
+                "</head><body><button id=\"openBtn\">Open Window</button><script>"
+                "document.getElementById('openBtn').addEventListener('click', function(){"
+                "  window.open(\"" + hostLocal + "/once-dest?case=winopen\", \"_blank\");"
+                "});"
+                "</script></body></html>");
+        } else if (path == "/gmail-window-open-wrapped") {
+            QByteArray const encOnce = QUrl::toPercentEncoding(QString::fromLatin1(hostLocal + "/once-dest?case=winopenwrap"));
+            sendResponse(clientFd,
+                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Gmail Window Open Wrapped</title>"
+                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#1e293b;color:#fff}"
+                "button{position:fixed;inset:0;width:100%;height:100%;border:0;background:#1d4ed8;color:#fff;font:600 24px sans-serif}</style>"
+                "</head><body><button id=\"openBtn\">Open Wrapped</button><script>"
+                "document.getElementById('openBtn').addEventListener('click', function(){"
+                "  window.open(\"" + hostIp + "/url-redirect-302?q=" + encOnce + "\", \"_blank\");"
+                "});"
+                "</script></body></html>");
+        } else if (path == "/gmail-window-open-cookie") {
+            sendResponse(clientFd,
+                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Gmail Window Open Cookie</title>"
+                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#1e293b;color:#fff}"
+                "button{position:fixed;inset:0;width:100%;height:100%;border:0;background:#0284c7;color:#fff;font:600 24px sans-serif}</style>"
+                "</head><body><button id=\"openBtn\">Open Cookie</button><script>"
+                "document.getElementById('openBtn').addEventListener('click', function(){"
+                "  window.open(\"" + hostLocal + "/read-cookie\", \"_blank\");"
+                "});"
+                "</script></body></html>");
+        } else if (path == "/cross-blank-opener") {
+            sendResponse(clientFd,
+                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Cross Blank Opener</title>"
+                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#1e293b;color:#fff}"
+                "a{position:fixed;inset:0;display:block;width:100%;height:100%;color:#fff;font:600 24px sans-serif;padding:24px}</style>"
+                "</head><body><a href=\"" + hostLocal + "/once-dest?case=relopener\" target=\"_blank\" rel=\"opener\">Open Rel Opener</a></body></html>");
+        } else if (path == "/blank-then-nav-sync") {
+            sendResponse(clientFd,
+                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Blank Then Nav Sync</title>"
+                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#1e293b;color:#fff}"
+                "button{position:fixed;inset:0;width:100%;height:100%;border:0;background:#0f766e;color:#fff;font:600 24px sans-serif}</style>"
+                "</head><body><button id=\"openBtn\">Open Blank Sync</button><script>"
+                "document.getElementById('openBtn').addEventListener('click', function(){"
+                "  var w = window.open(\"\", \"_blank\");"
+                "  if (w) { w.location.href = \"" + hostLocal + "/once-dest?case=blanksync\"; }"
+                "});"
+                "</script></body></html>");
+        } else if (path == "/blank-then-nav-delayed-wrapped") {
+            QByteArray const encOnce = QUrl::toPercentEncoding(QString::fromLatin1(hostLocal + "/once-dest?case=blankwrap"));
+            sendResponse(clientFd,
+                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Blank Then Nav Delayed Wrapped</title>"
+                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#1e293b;color:#fff}"
+                "button{position:fixed;inset:0;width:100%;height:100%;border:0;background:#0e7490;color:#fff;font:600 24px sans-serif}</style>"
+                "</head><body><button id=\"openBtn\">Open Blank Delayed</button><script>"
+                "document.getElementById('openBtn').addEventListener('click', function(){"
+                "  var w = window.open(\"about:blank\", \"_blank\");"
+                "  setTimeout(function(){ if (w) { w.opener = null; w.location.href = \"" + hostIp + "/url-redirect-302?q=" + encOnce + "\"; } }, 40);"
+                "});"
+                "</script></body></html>");
+        } else if (path == "/blank-then-nav-same-site") {
+            sendResponse(clientFd,
+                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Blank Then Nav Same Site</title>"
+                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#14532d;color:#fff}"
+                "button{position:fixed;inset:0;width:100%;height:100%;border:0;background:#15803d;color:#fff;font:600 24px sans-serif}</style>"
+                "</head><body><button id=\"openBtn\">Open Blank Same</button><script>"
+                "document.getElementById('openBtn').addEventListener('click', function(){"
+                "  var w = window.open(\"\", \"_blank\");"
+                "  setTimeout(function(){ if (w) { w.location.href = \"" + hostIp + "/same-dest\"; } }, 40);"
+                "});"
+                "</script></body></html>");
+        } else if (path == "/oauth-popup-features-src") {
+            sendResponse(clientFd,
+                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>OAuth Features Src</title>"
+                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#1e293b;color:#fff}"
+                "button{position:fixed;inset:0;width:100%;height:100%;border:0;background:#7c3aed;color:#fff;font:600 24px sans-serif}</style>"
+                "</head><body><button id=\"openBtn\">Sign in Popup</button><script>"
+                "window.addEventListener('message', function(ev){ document.title = 'OAUTH:' + ev.data; });"
+                "document.getElementById('openBtn').addEventListener('click', function(){"
+                "  window.__oauthWin = window.open(\"" + hostLocal + "/oauth-reply\", \"oauth_win\", \"width=500,height=600\");"
+                "});"
+                "</script></body></html>");
+        } else if (path == "/oauth-popup-blank-src") {
+            sendResponse(clientFd,
+                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>OAuth Blank Src</title>"
+                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#1e293b;color:#fff}"
+                "button{position:fixed;inset:0;width:100%;height:100%;border:0;background:#6d28d9;color:#fff;font:600 24px sans-serif}</style>"
+                "</head><body><button id=\"openBtn\">Sign in Blank</button><script>"
+                "window.addEventListener('message', function(ev){ document.title = 'OAUTH:' + ev.data; });"
+                "document.getElementById('openBtn').addEventListener('click', function(){"
+                "  window.__oauthWin = window.open(\"" + hostLocal + "/oauth/authorize?client_id=rav113\", \"_blank\");"
+                "});"
+                "</script></body></html>");
+        } else if (path == "/oauth-reply" || path == "/oauth/authorize") {
+            sendResponse(clientFd,
+                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>OAuth Reply</title></head>"
+                "<body><script>"
+                "if (window.opener) { window.opener.postMessage('DONE', '*'); document.title = 'OPENER:OK'; }"
+                "else { document.title = 'OPENER:MISSING'; }"
+                "</script></body></html>");
+        } else if (path == "/no-gesture-popup") {
+            sendResponse(clientFd,
+                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>No Gesture Popup</title></head>"
+                "<body><script>"
+                "setTimeout(function(){ window.open(\"" + hostLocal + "/dest\", \"_blank\"); }, 80);"
+                "</script></body></html>");
         } else {
             sendResponse(clientFd,
                 "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Idle</title></head><body>OK</body></html>");
@@ -1117,9 +1225,19 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
             check(false, QStringLiteral("21.target-blank-zero-flash-load-ready"));
         }
 
-        // 22. Same-site target="_blank" promotes cleanly from staging into a live tab when tab_links = peek.
-        config->setPeekTabLinks(QStringLiteral("peek"));
+        // 22. Same-site target="_blank" in an ordinary tab: opens in Mini Ravel by default
+        // (peek.new_tab_links = true), and promotes cleanly into a normal tab when peek.new_tab_links = false.
+        config->setPeekNewTabLinks(true);
+        config->setPeekTabLinks(QStringLiteral("normal"));
         if (auto* v = loadAndReady(ordTab, ipBase + QStringLiteral("/same-blank"))) {
+            int const rowsBefore = tabMgr->rowCount();
+            clickViewport(v);
+            bool const openedPeek = waitUntil([&]() { return peekActive() && peekUrl().startsWith(ipBase + QStringLiteral("/same-dest")); }, 5000);
+            pumpMs(200);
+            bool const noExtraRows = tabMgr->rowCount() == rowsBefore;
+            dismissPeek();
+
+            config->setPeekNewTabLinks(false);
             QSet<int> const idsBefore = currentTabIds();
             clickViewport(v);
             int promotedTabId = -1;
@@ -1132,19 +1250,21 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
                 return pv && promotedUrl.startsWith(ipBase + QStringLiteral("/same-dest")) && !pv->isLoading();
             }, 6000);
             pumpMs(200);
-            check(promoted && !peekActive() && promotedTabId >= 0 && promotedTabId != ordTab
+            check(openedPeek && noExtraRows && promoted && !peekActive() && promotedTabId >= 0 && promotedTabId != ordTab
                     && tabMgr->activeTabId() == promotedTabId,
                 QStringLiteral("22.target-blank-same-site-promotes"),
-                QStringLiteral("promoted=%1 peek=%2 newId=%3 active=%4 url=%5")
-                    .arg(promoted).arg(peekActive()).arg(promotedTabId).arg(tabMgr->activeTabId()).arg(promotedUrl));
+                QStringLiteral("openedPeek=%1 noExtra=%2 promoted=%3 peek=%4 newId=%5 active=%6 url=%7")
+                    .arg(openedPeek).arg(noExtraRows).arg(promoted).arg(peekActive()).arg(promotedTabId).arg(tabMgr->activeTabId()).arg(promotedUrl));
             if (promotedTabId >= 0)
                 tabMgr->closeTab(promotedTabId);
             tabMgr->activateTab(ordTab);
+            config->setPeekNewTabLinks(true);
         } else {
             check(false, QStringLiteral("22.target-blank-same-site-load-ready"));
         }
 
-        // 23. Noopener and delayed-script popups: clicking a cross-site link inside them immediately never closes them.
+        // 23. Noopener and delayed-script popups (when opened as normal tabs): clicking a cross-site link inside them immediately never closes them.
+        config->setPeekNewTabLinks(false);
         config->setPeekPinnedLinks(QStringLiteral("peek"));
         config->setPeekTabLinks(QStringLiteral("normal"));
         {
@@ -1196,6 +1316,7 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
             check(noopenerOk && delayedOk,
                 QStringLiteral("23.script-noopener-popup-subsequent-click-safe"),
                 noopenerDetail + QStringLiteral(" ") + delayedDetail);
+            config->setPeekNewTabLinks(true);
         }
 
         // 24. Agent Enter press and agent-active tabs never route to Mini Ravel.
@@ -1954,6 +2075,8 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
             bool const okNoopDirect = runEssentialMiniRavelInNormal(QStringLiteral("/gmail-window-open-noopener-direct"), dNoopDirect);
 
             bool okSameNormal = false;
+            config->setPeekNewTabLinks(false);
+            config->flushPendingWrites();
             if (auto* ev = loadAndReady(essTab, ipBase + QStringLiteral("/same-blank"))) {
                 QSet<int> const idsBefore = currentTabIds();
                 clickViewport(ev);
@@ -1976,6 +2099,8 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
             } else {
                 dSameNormal = QStringLiteral("not-ready");
             }
+            config->setPeekNewTabLinks(true);
+            config->flushPendingWrites();
 
             check(ok302 && okMeta && okNoopRedir && okNoopDirect && okSameNormal,
                 QStringLiteral("30.essential-gmail-redirect-and-noopener-in-normal-space"),
@@ -1983,7 +2108,7 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
                     .arg(d302, dMeta, dNoopRedir, dNoopDirect, dSameNormal));
         }
 
-        // 31. RAV-120: With setting off (peekPinnedLinks = "normal"), an Essential target=_blank
+        // 31. RAV-120: With new-tab Mini Ravel switch off, an Essential target=_blank
         // link while in a Sandboxed Space opens a normal tab in the shared Space (never sandboxed,
         // never jumping to sbTab). With setting on, middle-click opens a background tab in the
         // shared Space without leaving the Essential or jumping to sbTab.
@@ -1992,6 +2117,7 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
             tabMgr->switchWorkspace(sbWs);
             tabMgr->activateTab(sbTab);
             pumpMs(100);
+            config->setPeekNewTabLinks(false);
             config->setPeekPinnedLinks(QStringLiteral("normal"));
             config->flushPendingWrites();
 
@@ -2034,6 +2160,7 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
                 dSettingOff = QStringLiteral("not-ready");
             }
 
+            config->setPeekNewTabLinks(true);
             config->setPeekPinnedLinks(QStringLiteral("peek"));
             config->flushPendingWrites();
             tabMgr->switchWorkspace(sbWs);
@@ -2144,7 +2271,9 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
             bool const okSbRedir = runPinnedPeekCheck(sbPinTab, sbWs, true, QStringLiteral("/gmail-blank-redirect"), dSbRedir);
             bool const okSbNoop = runPinnedPeekCheck(sbPinTab, sbWs, true, QStringLiteral("/gmail-window-open-noopener"), dSbNoop);
 
-            // Same-site target=_blank from Sandboxed pinned tab stays in Sandboxed Space (normal tab, private).
+            // Same-site target=_blank from Sandboxed pinned tab stays in Sandboxed Space (normal tab when switch off).
+            config->setPeekNewTabLinks(false);
+            config->flushPendingWrites();
             bool okSbSame = false;
             if (auto* pvSrc = loadAndReady(sbPinTab, ipBase + QStringLiteral("/same-blank"))) {
                 QSet<int> const idsBefore = currentTabIds();
@@ -2197,6 +2326,7 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
                 dSbOff = QStringLiteral("not-ready");
             }
             tabMgr->closeTab(sbPinTab);
+            config->setPeekNewTabLinks(true);
             config->setPeekPinnedLinks(QStringLiteral("peek"));
             config->flushPendingWrites();
 
@@ -2378,6 +2508,435 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
             check(okOauth && okUserinfo,
                 QStringLiteral("35.oauth2-and-userinfo-wrappers-refused"),
                 QStringLiteral("oauth2(%1) userinfo(%2)").arg(dOauth, dUserinfo));
+        }
+
+        // 36. RAV-113 Gmail Essential bug: window.open(url, "_blank") (without noopener),
+        // wrapped window.open, and target="_blank" rel="opener" from Essential & Pinned tabs
+        // open in Mini Ravel with zero tab flash, single destination load, and proper login isolation.
+        {
+            config->setPeekEnabled(true);
+            config->setPeekPinnedLinks(QStringLiteral("peek"));
+            config->setPeekTabLinks(QStringLiteral("normal"));
+            config->flushPendingWrites();
+            tabMgr->switchWorkspace(QStringLiteral("default"));
+            pumpMs(100);
+
+            auto runZeroFlashOnceCheck = [&](int targetTab, QString const& route, QString const& expectedCase, QString& detailOut) -> bool {
+                dismissPeek();
+                server.resetHitCounters();
+                auto* v = loadAndReady(targetTab, ipBase + route);
+                if (!v) {
+                    detailOut = QStringLiteral("not-ready");
+                    return false;
+                }
+                int const rowsBefore = tabMgr->rowCount();
+                int rowsInserted = 0;
+                int activeChanged = 0;
+                auto const rowConn = QObject::connect(tabMgr, &QAbstractItemModel::rowsInserted, tabMgr, [&](QModelIndex const&, int, int) {
+                    ++rowsInserted;
+                });
+                auto const activeConn = QObject::connect(tabMgr, &TabManager::activeTabChanged, tabMgr, [&]() {
+                    ++activeChanged;
+                });
+                clickViewport(v);
+                bool const opened = waitUntil([&]() {
+                    auto* pv = peekWebView();
+                    return peekActive() && pv
+                        && pv->url().startsWith(localBase + QStringLiteral("/once-dest?case=") + expectedCase)
+                        && pv->title().startsWith(QStringLiteral("ONCE:"))
+                        && !pv->isLoading();
+                }, 6000);
+                pumpMs(250);
+                QObject::disconnect(rowConn);
+                QObject::disconnect(activeConn);
+                int const hits = server.onceDestHits();
+                bool const ok = opened && hits == 1 && rowsInserted == 0 && activeChanged == 0 && tabMgr->rowCount() == rowsBefore;
+                detailOut = QStringLiteral("opened=%1 hits=%2 rowsIns=%3 actChg=%4 rows=%5/%6")
+                    .arg(opened).arg(hits).arg(rowsInserted).arg(activeChanged).arg(tabMgr->rowCount()).arg(rowsBefore);
+                dismissPeek();
+                return ok;
+            };
+
+            QString dEssOpen, dEssWrap, dEssRelOpener, dPinOpen, dEssCookie, dSbPinCookie;
+            bool const okEssOpen = runZeroFlashOnceCheck(essTab, QStringLiteral("/gmail-window-open-click"), QStringLiteral("winopen"), dEssOpen);
+            bool const okEssWrap = runZeroFlashOnceCheck(essTab, QStringLiteral("/gmail-window-open-wrapped"), QStringLiteral("winopenwrap"), dEssWrap);
+            bool const okEssRelOpener = runZeroFlashOnceCheck(essTab, QStringLiteral("/cross-blank-opener"), QStringLiteral("relopener"), dEssRelOpener);
+            bool const okPinOpen = runZeroFlashOnceCheck(pinTab, QStringLiteral("/gmail-window-open-click"), QStringLiteral("winopen"), dPinOpen);
+
+            // Verify Essential window.open keeps shared logins and Sandboxed Pinned stays signed out.
+            bool okEssCookie = false;
+            if (auto* ev = loadAndReady(essTab, ipBase + QStringLiteral("/gmail-window-open-cookie"))) {
+                clickViewport(ev);
+                bool const opened = waitUntil([&]() {
+                    auto* pv = peekWebView();
+                    return peekActive() && pv && pv->url().startsWith(localBase + QStringLiteral("/read-cookie"))
+                        && pv->title().startsWith(QStringLiteral("READ:"));
+                }, 6000);
+                auto* pv = peekWebView();
+                bool const isPriv = pv && pv->isPageViewPrivate();
+                QString const title = pv ? pv->title() : QString();
+                okEssCookie = opened && !isPriv && title.contains(QStringLiteral("rav113=normal_secret"));
+                dEssCookie = QStringLiteral("opened=%1 priv=%2 title=%3").arg(opened).arg(isPriv).arg(title);
+                dismissPeek();
+            } else {
+                dEssCookie = QStringLiteral("not-ready");
+            }
+
+            bool okSbPinCookie = false;
+            tabMgr->switchWorkspace(sbWs);
+            pumpMs(100);
+            int const sbPin36 = tabMgr->createTabInWorkspace(sbWs, ipBase + QStringLiteral("/gmail-window-open-cookie"), true);
+            tabMgr->setTabPinned(sbPin36, true);
+            pumpMs(100);
+            if (auto* sv = loadAndReady(sbPin36, ipBase + QStringLiteral("/gmail-window-open-cookie"))) {
+                clickViewport(sv);
+                bool const opened = waitUntil([&]() {
+                    auto* pv = peekWebView();
+                    return peekActive() && pv && pv->url().startsWith(localBase + QStringLiteral("/read-cookie"))
+                        && pv->title().startsWith(QStringLiteral("READ:"));
+                }, 6000);
+                auto* pv = peekWebView();
+                bool const isPriv = pv && pv->isPageViewPrivate();
+                QString const title = pv ? pv->title() : QString();
+                okSbPinCookie = opened && isPriv && !title.contains(QStringLiteral("rav113=normal_secret"));
+                dSbPinCookie = QStringLiteral("opened=%1 priv=%2 title=%3").arg(opened).arg(isPriv).arg(title);
+                dismissPeek();
+            } else {
+                dSbPinCookie = QStringLiteral("not-ready");
+            }
+            tabMgr->closeTab(sbPin36);
+            tabMgr->switchWorkspace(QStringLiteral("default"));
+            pumpMs(100);
+
+            check(okEssOpen && okEssWrap && okEssRelOpener && okPinOpen && okEssCookie && okSbPinCookie,
+                QStringLiteral("36.window-open-and-rel-opener-mini-ravel-zero-flash"),
+                QStringLiteral("essOpen(%1) essWrap(%2) relOpener(%3) pinOpen(%4) essCookie(%5) sbPinCookie(%6)")
+                    .arg(dEssOpen, dEssWrap, dEssRelOpener, dPinOpen, dEssCookie, dSbPinCookie));
+        }
+
+        // 37. RAV-113: window.open about:blank then location set (sync direct, delayed wrapped,
+        // and delayed same-site) decides on the first real navigation without double-load or tab flash.
+        {
+            config->setPeekEnabled(true);
+            config->setPeekPinnedLinks(QStringLiteral("peek"));
+            config->setPeekTabLinks(QStringLiteral("normal"));
+            config->flushPendingWrites();
+            tabMgr->switchWorkspace(QStringLiteral("default"));
+            pumpMs(100);
+
+            auto runBlankNavPeek = [&](QString const& route, QString const& expectedCase, QString& detailOut) -> bool {
+                dismissPeek();
+                server.resetHitCounters();
+                auto* ev = loadAndReady(essTab, ipBase + route);
+                if (!ev) {
+                    detailOut = QStringLiteral("not-ready");
+                    return false;
+                }
+                int const rowsBefore = tabMgr->rowCount();
+                int rowsInserted = 0;
+                int activeChanged = 0;
+                auto const rowConn = QObject::connect(tabMgr, &QAbstractItemModel::rowsInserted, tabMgr, [&](QModelIndex const&, int, int) {
+                    ++rowsInserted;
+                });
+                auto const activeConn = QObject::connect(tabMgr, &TabManager::activeTabChanged, tabMgr, [&]() {
+                    ++activeChanged;
+                });
+                clickViewport(ev);
+                bool const opened = waitUntil([&]() {
+                    auto* pv = peekWebView();
+                    return peekActive() && pv
+                        && pv->url().startsWith(localBase + QStringLiteral("/once-dest?case=") + expectedCase)
+                        && pv->title().startsWith(QStringLiteral("ONCE:"))
+                        && !pv->isLoading();
+                }, 6000);
+                pumpMs(250);
+                QObject::disconnect(rowConn);
+                QObject::disconnect(activeConn);
+                int const hits = server.onceDestHits();
+                bool const ok = opened && hits == 1 && rowsInserted == 0 && activeChanged == 0 && tabMgr->rowCount() == rowsBefore;
+                detailOut = QStringLiteral("opened=%1 hits=%2 rowsIns=%3 actChg=%4 rows=%5/%6")
+                    .arg(opened).arg(hits).arg(rowsInserted).arg(activeChanged).arg(tabMgr->rowCount()).arg(rowsBefore);
+                dismissPeek();
+                return ok;
+            };
+
+            QString dSync, dDelayedWrap, dSameSite;
+            bool const okSync = runBlankNavPeek(QStringLiteral("/blank-then-nav-sync"), QStringLiteral("blanksync"), dSync);
+            bool const okDelayedWrap = runBlankNavPeek(QStringLiteral("/blank-then-nav-delayed-wrapped"), QStringLiteral("blankwrap"), dDelayedWrap);
+
+            bool okSameSite = false;
+            if (auto* ev = loadAndReady(essTab, ipBase + QStringLiteral("/blank-then-nav-same-site"))) {
+                // With peek.new_tab_links = true (default), same-site blank-then-nav opens Mini Ravel.
+                int const rowsBefore = tabMgr->rowCount();
+                clickViewport(ev);
+                bool const samePeek = waitUntil([&]() {
+                    auto* pv = peekWebView();
+                    return peekActive() && pv && pv->url().startsWith(ipBase + QStringLiteral("/same-dest")) && !pv->isLoading();
+                }, 6000);
+                pumpMs(200);
+                bool const noFlash = tabMgr->rowCount() == rowsBefore;
+                dismissPeek();
+
+                // With peek.new_tab_links = false, same-site blank-then-nav opens a normal tab.
+                config->setPeekNewTabLinks(false);
+                config->flushPendingWrites();
+                QSet<int> const idsBefore = currentTabIds();
+                clickViewport(ev);
+                int newId = -1;
+                bool const promoted = waitUntil([&]() {
+                    newId = findNewTabId(idsBefore);
+                    auto* nv = newId >= 0 ? tabMgr->webViewForTab(newId) : nullptr;
+                    return nv && nv->url().startsWith(ipBase + QStringLiteral("/same-dest")) && !nv->isLoading();
+                }, 6000);
+                pumpMs(200);
+                okSameSite = samePeek && noFlash && promoted && !peekActive() && newId >= 0;
+                dSameSite = QStringLiteral("samePeek=%1 noFlash=%2 promoted=%3 peek=%4 newId=%5")
+                    .arg(samePeek).arg(noFlash).arg(promoted).arg(peekActive()).arg(newId);
+                if (newId >= 0)
+                    tabMgr->closeTab(newId);
+                config->setPeekNewTabLinks(true);
+                config->flushPendingWrites();
+            } else {
+                dSameSite = QStringLiteral("not-ready");
+            }
+
+            check(okSync && okDelayedWrap && okSameSite,
+                QStringLiteral("37.about-blank-then-navigate-routes-once-no-flash"),
+                QStringLiteral("sync(%1) delayedWrap(%2) sameSite(%3)").arg(dSync, dDelayedWrap, dSameSite));
+        }
+
+        // 38. RAV-113: OAuth-style pop-ups (both popup-featured and unnamed _blank to /oauth/authorize)
+        // stay normal tabs and keep window.opener.postMessage working so sign-in completes.
+        {
+            config->setPeekEnabled(true);
+            config->setPeekPinnedLinks(QStringLiteral("peek"));
+            config->flushPendingWrites();
+            tabMgr->switchWorkspace(QStringLiteral("default"));
+            pumpMs(100);
+
+            auto runOauthOpenerCheck = [&](QString const& route, QString& detailOut) -> bool {
+                dismissPeek();
+                auto* ev = loadAndReady(essTab, ipBase + route);
+                if (!ev) {
+                    detailOut = QStringLiteral("not-ready");
+                    return false;
+                }
+                QSet<int> const idsBefore = currentTabIds();
+                clickViewport(ev);
+                int popId = -1;
+                bool const completed = waitUntil([&]() {
+                    popId = findNewTabId(idsBefore);
+                    return ev->title() == QStringLiteral("OAUTH:DONE");
+                }, 6000);
+                pumpMs(200);
+                auto* pv = popId >= 0 ? tabMgr->webViewForTab(popId) : nullptr;
+                QString const popTitle = pv ? pv->title() : QString();
+                bool const ok = completed && !peekActive() && popId >= 0 && popTitle == QStringLiteral("OPENER:OK");
+                detailOut = QStringLiteral("completed=%1 peek=%2 popId=%3 srcTitle=%4 popTitle=%5")
+                    .arg(completed).arg(peekActive()).arg(popId).arg(ev->title(), popTitle);
+                if (popId >= 0)
+                    tabMgr->closeTab(popId);
+                dismissPeek();
+                return ok;
+            };
+
+            QString dFeatures, dBlankAuth;
+            bool const okFeatures = runOauthOpenerCheck(QStringLiteral("/oauth-popup-features-src"), dFeatures);
+            bool const okBlankAuth = runOauthOpenerCheck(QStringLiteral("/oauth-popup-blank-src"), dBlankAuth);
+            check(okFeatures && okBlankAuth,
+                QStringLiteral("38.oauth-popups-keep-window-opener"),
+                QStringLiteral("features(%1) blankAuth(%2)").arg(dFeatures, dBlankAuth));
+        }
+
+        // 39. RAV-113: Pop-up without a user gesture stays a normal tab (never Mini Ravel).
+        {
+            config->setPeekEnabled(true);
+            config->setPeekPinnedLinks(QStringLiteral("peek"));
+            config->flushPendingWrites();
+            tabMgr->switchWorkspace(QStringLiteral("default"));
+            pumpMs(100);
+            dismissPeek();
+
+            bool const prevBlockPopups = RavelWebApplication::the().blocks_pop_ups();
+            RavelWebApplication::the().set_blocks_pop_ups(false);
+            QSet<int> const idsBefore = currentTabIds();
+            int popId = -1;
+            bool openedTab = false;
+            if (auto* ev = loadAndReady(essTab, ipBase + QStringLiteral("/no-gesture-popup"))) {
+                openedTab = waitUntil([&]() {
+                    popId = findNewTabId(idsBefore);
+                    auto* nv = popId >= 0 ? tabMgr->webViewForTab(popId) : nullptr;
+                    return nv && nv->url().startsWith(localBase + QStringLiteral("/dest"));
+                }, 6000);
+                pumpMs(200);
+            }
+            RavelWebApplication::the().set_blocks_pop_ups(prevBlockPopups);
+            check(openedTab && !peekActive() && popId >= 0,
+                QStringLiteral("39.no-gesture-popup-not-routed-to-mini-ravel"),
+                QStringLiteral("openedTab=%1 peek=%2 popId=%3").arg(openedTab).arg(peekActive()).arg(popId));
+            if (popId >= 0)
+                tabMgr->closeTab(popId);
+            dismissPeek();
+        }
+
+        // 40. RAV-113: Shift+click, new-tab switch off, per-site override "normal", and ordinary tab
+        // defaults (target=_blank & window.open -> Mini Ravel by default; same-tab link -> stays in tab;
+        // switch off -> normal tab; middle-click -> normal tab; per-site "normal" -> wins).
+        {
+            config->setPeekEnabled(true);
+            config->setPeekNewTabLinks(true);
+            config->setPeekPinnedLinks(QStringLiteral("peek"));
+            config->setPeekTabLinks(QStringLiteral("normal"));
+            config->flushPendingWrites();
+            tabMgr->switchWorkspace(QStringLiteral("default"));
+            pumpMs(100);
+
+            // (a) Shift+click on target=_blank opens a normal tab.
+            bool okShiftBlank = false;
+            QString dShiftBlank;
+            if (auto* ev = loadAndReady(essTab, ipBase + QStringLiteral("/cross-blank"))) {
+                QSet<int> const idsBefore = currentTabIds();
+                clickViewport(ev, Qt::LeftButton, Qt::ShiftModifier);
+                int newId = -1;
+                bool const opened = waitUntil([&]() {
+                    newId = findNewTabId(idsBefore);
+                    auto* nv = newId >= 0 ? tabMgr->webViewForTab(newId) : nullptr;
+                    return nv && nv->url().startsWith(localBase + QStringLiteral("/dest"));
+                }, 6000);
+                pumpMs(200);
+                okShiftBlank = opened && !peekActive() && newId >= 0;
+                dShiftBlank = QStringLiteral("opened=%1 peek=%2 newId=%3").arg(opened).arg(peekActive()).arg(newId);
+                if (newId >= 0)
+                    tabMgr->closeTab(newId);
+            } else {
+                dShiftBlank = QStringLiteral("not-ready");
+            }
+
+            // (b) Switch off (peekNewTabLinks = false) keeps window.open and target=_blank in a normal tab.
+            config->setPeekNewTabLinks(false);
+            config->flushPendingWrites();
+            bool okWinOpenOff = false;
+            QString dWinOpenOff;
+            if (auto* ev = loadAndReady(essTab, ipBase + QStringLiteral("/gmail-window-open-click"))) {
+                QSet<int> const idsBefore = currentTabIds();
+                clickViewport(ev);
+                int newId = -1;
+                bool const opened = waitUntil([&]() {
+                    newId = findNewTabId(idsBefore);
+                    auto* nv = newId >= 0 ? tabMgr->webViewForTab(newId) : nullptr;
+                    return nv && nv->url().startsWith(localBase + QStringLiteral("/once-dest"));
+                }, 6000);
+                pumpMs(200);
+                okWinOpenOff = opened && !peekActive() && newId >= 0;
+                dWinOpenOff = QStringLiteral("opened=%1 peek=%2 newId=%3").arg(opened).arg(peekActive()).arg(newId);
+                if (newId >= 0)
+                    tabMgr->closeTab(newId);
+            } else {
+                dWinOpenOff = QStringLiteral("not-ready");
+            }
+
+            bool okOrdBlankOff = false;
+            QString dOrdBlankOff;
+            if (auto* ov = loadAndReady(ordTab, ipBase + QStringLiteral("/cross-blank"))) {
+                QSet<int> const idsBefore = currentTabIds();
+                clickViewport(ov);
+                int newId = -1;
+                bool const opened = waitUntil([&]() {
+                    newId = findNewTabId(idsBefore);
+                    auto* nv = newId >= 0 ? tabMgr->webViewForTab(newId) : nullptr;
+                    return nv && nv->url().startsWith(localBase + QStringLiteral("/dest"));
+                }, 6000);
+                pumpMs(200);
+                okOrdBlankOff = opened && !peekActive() && newId >= 0;
+                dOrdBlankOff = QStringLiteral("opened=%1 peek=%2 newId=%3").arg(opened).arg(peekActive()).arg(newId);
+                if (newId >= 0)
+                    tabMgr->closeTab(newId);
+            } else {
+                dOrdBlankOff = QStringLiteral("not-ready");
+            }
+            config->setPeekNewTabLinks(true);
+
+            // (c) Per-site override "normal" wins over peekNewTabLinks = true (gives normal tab).
+            config->setPeekSiteOverrideForUrl(ipBase + QStringLiteral("/cross-blank"), QStringLiteral("normal"));
+            config->flushPendingWrites();
+            bool okSiteOverride = false;
+            QString dSiteOverride;
+            if (auto* ov = loadAndReady(ordTab, ipBase + QStringLiteral("/cross-blank"))) {
+                QSet<int> const idsBefore = currentTabIds();
+                clickViewport(ov);
+                int newId = -1;
+                bool const opened = waitUntil([&]() {
+                    newId = findNewTabId(idsBefore);
+                    auto* nv = newId >= 0 ? tabMgr->webViewForTab(newId) : nullptr;
+                    return nv && nv->url().startsWith(localBase + QStringLiteral("/dest"));
+                }, 6000);
+                pumpMs(200);
+                okSiteOverride = opened && !peekActive() && newId >= 0;
+                dSiteOverride = QStringLiteral("opened=%1 peek=%2 newId=%3").arg(opened).arg(peekActive()).arg(newId);
+                if (newId >= 0)
+                    tabMgr->closeTab(newId);
+            } else {
+                dSiteOverride = QStringLiteral("not-ready");
+            }
+            config->setPeekSiteOverrideForUrl(ipBase + QStringLiteral("/cross-blank"), QStringLiteral("default"));
+            config->flushPendingWrites();
+
+            // (d) Ordinary tab default (peekNewTabLinks = true, peekTabLinks = "normal"):
+            // target=_blank (cross-site AND same-site) and window.open open in Mini Ravel,
+            // while normal same-tab links still stay in the tab.
+            bool okOrdBlankDefault = false;
+            QString dOrdBlankDefault;
+            if (auto* ov = loadAndReady(ordTab, ipBase + QStringLiteral("/cross-blank"))) {
+                int const rowsBefore = tabMgr->rowCount();
+                clickViewport(ov);
+                bool const opened = waitUntil([&]() {
+                    auto* pv = peekWebView();
+                    return peekActive() && pv && pv->url().startsWith(localBase + QStringLiteral("/dest"));
+                }, 6000);
+                pumpMs(200);
+                okOrdBlankDefault = opened && tabMgr->rowCount() == rowsBefore;
+                dOrdBlankDefault = QStringLiteral("opened=%1 rows=%2/%3 peekUrl=%4")
+                    .arg(opened).arg(tabMgr->rowCount()).arg(rowsBefore).arg(peekUrl());
+                dismissPeek();
+            } else {
+                dOrdBlankDefault = QStringLiteral("not-ready");
+            }
+
+            bool okOrdWinOpenDefault = false;
+            QString dOrdWinOpenDefault;
+            if (auto* ov = loadAndReady(ordTab, ipBase + QStringLiteral("/gmail-window-open-click"))) {
+                int const rowsBefore = tabMgr->rowCount();
+                clickViewport(ov);
+                bool const opened = waitUntil([&]() {
+                    auto* pv = peekWebView();
+                    return peekActive() && pv && pv->url().startsWith(localBase + QStringLiteral("/once-dest"));
+                }, 6000);
+                pumpMs(200);
+                okOrdWinOpenDefault = opened && tabMgr->rowCount() == rowsBefore;
+                dOrdWinOpenDefault = QStringLiteral("opened=%1 rows=%2/%3 peekUrl=%4")
+                    .arg(opened).arg(tabMgr->rowCount()).arg(rowsBefore).arg(peekUrl());
+                dismissPeek();
+            } else {
+                dOrdWinOpenDefault = QStringLiteral("not-ready");
+            }
+
+            bool okOrdSameTabStays = false;
+            QString dOrdSameTabStays;
+            if (auto* ov = loadAndReady(ordTab, ipBase + QStringLiteral("/cross"))) {
+                clickViewport(ov);
+                bool const stayed = waitUntil([&]() { return ov->url().startsWith(localBase + QStringLiteral("/dest")); }, 5000);
+                pumpMs(150);
+                okOrdSameTabStays = stayed && !peekActive();
+                dOrdSameTabStays = QStringLiteral("stayed=%1 peek=%2 url=%3").arg(stayed).arg(peekActive()).arg(ov->url());
+            } else {
+                dOrdSameTabStays = QStringLiteral("not-ready");
+            }
+
+            check(okShiftBlank && okWinOpenOff && okOrdBlankOff && okSiteOverride
+                    && okOrdBlankDefault && okOrdWinOpenDefault && okOrdSameTabStays,
+                QStringLiteral("40.shift-click-switch-off-site-override-and-ordinary-tab-defaults"),
+                QStringLiteral("shift(%1) winOff(%2) ordOff(%3) site(%4) ordBlank(%5) ordWinOpen(%6) ordSameTab(%7)")
+                    .arg(dShiftBlank, dWinOpenOff, dOrdBlankOff, dSiteOverride, dOrdBlankDefault, dOrdWinOpenDefault, dOrdSameTabStays));
         }
 
         server.stop();

@@ -747,7 +747,7 @@ bool runVerifyLifecycle(VerifyContext& ctx)
                     if (openerView) {
                         evalJsSync(openerView, QStringLiteral(
                             "(document.body.innerHTML = '<div id=\"pop\" style=\"position:fixed;inset:0;background:#cde\" "
-                            "onclick=\"window.open(\\'%1?popup\\', \\'_blank\\')\">open</div>', 'ok')").arg(heavyUrlF));
+                            "onclick=\"window.open(\\'%1?popup\\', \\'lifecycle_popup\\', \\'width=600,height=400\\')\">open</div>', 'ok')").arg(heavyUrlF));
                         pumpMs(200);
                         QPointF const c = openerView->mapToScene(QPointF(openerView->width() * 0.5, openerView->height() * 0.5));
                         QMouseEvent press(QEvent::MouseButtonPress, c, c, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);

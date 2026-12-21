@@ -331,6 +331,7 @@ void testPeekLinksParity(QTemporaryDir const& dir)
     RavelConfig validCfg(false);
     load(QStringLiteral("peek-links-valid.toml"), validCfg);
     expect(validCfg.lastConfigValid()
+            && !validCfg.peekNewTabLinks()
             && validCfg.peekPinnedLinks() == QStringLiteral("normal")
             && validCfg.peekTabLinks() == QStringLiteral("peek")
             && validCfg.peekSiteOverrideForUrl(QStringLiteral("https://example.com/page")) == QStringLiteral("normal")

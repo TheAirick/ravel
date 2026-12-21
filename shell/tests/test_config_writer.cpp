@@ -617,6 +617,10 @@ void testEscapingAndTableDrivenSetters()
             [](RavelConfig&) {},
             [](RavelConfig& c) { c.setPeekOpenExternalLinks(false); },
             QStringLiteral("[peek]"), QStringLiteral("open_external_links_in_peek = false") },
+        { QStringLiteral("peek.new_tab_links"),
+            [](RavelConfig&) {},
+            [](RavelConfig& c) { c.setPeekNewTabLinks(false); },
+            QStringLiteral("[peek]"), QStringLiteral("new_tab_links = false") },
         { QStringLiteral("peek.pinned_links"),
             [](RavelConfig& c) { c.setPeekPinnedLinks(QStringLiteral("bogus")); },
             [](RavelConfig& c) { c.setPeekPinnedLinks(QStringLiteral("normal")); },
@@ -2010,6 +2014,7 @@ void testPeekLinkRoutingConfig()
     writer.loadFromPaths(cfgPath, themePath, false);
     writer.setPersistenceEnabled(true);
 
+    writer.setPeekNewTabLinks(false);
     writer.setPeekPinnedLinks(QStringLiteral("normal"));
     writer.setPeekTabLinks(QStringLiteral("peek"));
     expect(writer.setPeekSiteOverrideForUrl(QStringLiteral("https://www.example.com/feed"), QStringLiteral("normal")),
@@ -2022,6 +2027,7 @@ void testPeekLinkRoutingConfig()
 
     QString const text = QString::fromUtf8(readRawFile(cfgPath));
     expect(text.contains(QStringLiteral("[peek]"))
+            && text.contains(QStringLiteral("new_tab_links = false"))
             && text.contains(QStringLiteral("pinned_links = \"normal\""))
             && text.contains(QStringLiteral("tab_links = \"peek\""))
             && text.contains(QStringLiteral("[peek.sites]"))
@@ -2032,6 +2038,7 @@ void testPeekLinkRoutingConfig()
     RavelConfig reader(false);
     reader.loadFromPaths(cfgPath, themePath, false);
     expect(reader.lastConfigValid()
+            && !reader.peekNewTabLinks()
             && reader.peekPinnedLinks() == QStringLiteral("normal")
             && reader.peekTabLinks() == QStringLiteral("peek")
             && reader.peekSiteOverrideForUrl(QStringLiteral("https://news.example.com/a")) == QStringLiteral("normal")
