@@ -322,16 +322,12 @@ int main(int argc, char* argv[])
             { "double-pct-proto-rel", "redirect=%252F%252Fcdn-dbl.example%252Fa%253Fb%253Dsecret", "cdn-dbl.example", "redirect=//cdn-dbl.example", "secret", "secret", "%252Fa" },
             { "host-pct-encoded-path", "pct-c.example%2Fp%3Fq%3D1", "pct-c.example", "pct-c.example", "%2Fp", "%3Fq", "%3Fq" },
             { "ipv4-hex-url", "http://0x7f000001/p?q=secret-hex", "0x7f000001", "http://127.0.0.1", "secret-hex", "127.0.0.1", "/p?" },
-            { "ipv4-hex-tail", "0x7f000001/p?q=secret-hex2", "0x7f000001", "127.0.0.1", "secret-hex2", "127.0.0.1", "/p?" },
-            { "ipv4-decimal-tail", "3232235777/p?q=secret-dec", "3232235777", "192.168.1.1", "secret-dec", "192.168.1.1", "/p?" },
-            { "ipv4-short-tail", "127.1/p?q=secret-short", "127.1", "127.0.0.1", "secret-short", "127.0.0.1", "/p?" },
-            { "ipv4-octal-tail", "0177.0.0.1/p?q=secret-oct", "0177.0.0.1", "127.0.0.1", "secret-oct", "127.0.0.1", "/p?" },
-            { "ipv4-octal-bare", "0177.0.0.1", "0177.0.0.1", "127.0.0.1", nullptr, "127.0.0.1", nullptr },
-            { "ipv4-hex-quad-bare", "0x7f.0.0.1", "0x7f.0.0.1", "127.0.0.1", nullptr, "127.0.0.1", nullptr },
-            { "ipv4-proto-rel-hex", "//0x7f000001/p?q=secret-prhex", "0x7f000001", "//127.0.0.1", "secret-prhex", "127.0.0.1", "/p?" },
-            { "ipv4-hex-labeled", "host:0x7f000001", "0x7f000001", "host:127.0.0.1", nullptr, "127.0.0.1", nullptr },
-            { "ipv4-decimal-keyed", "ip=3232235777", "3232235777", "ip=192.168.1.1", nullptr, "192.168.1.1", nullptr },
-            { "ipv4-short-labeled", "addr:127.1", "127.1", "addr:127.0.0.1", nullptr, "127.0.0.1", nullptr },
+            { "ipv4-hex-port-tail", "0x7f000001:8080/p?q=secret-hex2", "0x7f000001", "0x7f000001:8080", "secret-hex2", nullptr, "/p?" },
+            { "ipv4-octal-tail", "0177.0.0.1/p?q=secret-oct", "0177.0.0.1", "0177.0.0.1", "secret-oct", nullptr, "/p?" },
+            { "ipv4-octal-bare", "0177.0.0.1", "0177.0.0.1", "0177.0.0.1", nullptr, nullptr, nullptr },
+            { "ipv4-hex-quad-bare", "0x7f.0.0.1", "0x7f.0.0.1", "0x7f.0.0.1", nullptr, nullptr, nullptr },
+            { "ipv4-proto-rel-hex", "//0x7f000001/p?q=secret-prhex", "0x7f000001", "//0x7f000001", "secret-prhex", nullptr, "/p?" },
+            { "ipv4-hex-labeled", "host:0x7f000001", "0x7f000001", "host:0x7f000001", nullptr, nullptr, nullptr },
         };
 
         for (auto const& tc : kCases) {
@@ -403,6 +399,14 @@ int main(int argc, char* argv[])
             "1766270000",
             "http:",
             R"(a\/b)",
+            "0.5/1.0",
+            "1.25/2.0",
+            "59.9/60",
+            "0.75/1",
+            "1.5:30",
+            "1.2.3/4",
+            "255.255/16",
+            "0x7f000000/0x1000",
         };
         for (char const* token : kPreserve) {
             QString const s = QString::fromUtf8(token);
@@ -421,6 +425,13 @@ int main(int argc, char* argv[])
         QString const manyColons = colonParts.join(QLatin1Char(':'));
         check("preserve-1024-colons",
             sanitizeUrlsInLine(manyColons) == manyColons && redactUrlsInLine(manyColons) == manyColons);
+
+        // Long chained label:rhs line (1000+ chars) is peeled linearly and still redacted.
+        QString const labelChain = QStringLiteral("a:").repeated(500);
+        QString const chainLine = labelChain + QStringLiteral("x.example/p?q=1");
+        check("redact-long-label-chain",
+            sanitizeUrlsInLine(chainLine) == (labelChain + QStringLiteral("x.example"))
+                && redactUrlsInLine(chainLine) == (labelChain + QStringLiteral("[private]")));
 
         // Also check protocol-relative sanitizeUrlForReport helper.
         check("origin-proto-relative-drops-path-query",
