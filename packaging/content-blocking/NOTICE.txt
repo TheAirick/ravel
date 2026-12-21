@@ -23,7 +23,15 @@ Licensing:
   Attribution required by those licenses:
     "The EasyList authors (https://easylist.to/)"
 
-Separate Work Notice:
-  Ravel ships these filter lists as separate, unmodified data files under their own
-  original license terms above. They are not relicensed under Ravel's BSD 2-Clause
-  license.
+Separate & Modified Work Notice:
+  Ravel ships modified versions of these filter lists as separate data files under
+  their own original license terms above (GPL-3.0-or-later OR CC-BY-SA-3.0+). They
+  are not relicensed under Ravel's BSD 2-Clause license.
+
+  Modifications made by Ravel at build time (scripts/build-block-lists.py):
+    - Each list's original upstream header (title, homepage, and licence lines) is
+      preserved and followed by a "! Modified by Ravel (...)" notice line.
+    - Non-header comment lines, blank lines, and duplicate lines are removed.
+    - Select generic cosmetic hiding rules are rewritten into semantically equivalent
+      CSS selectors for faster matching inside the browser engine, with matching
+      domain cosmetic exceptions (#@#) mirrored alongside the originals.

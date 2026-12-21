@@ -2,8 +2,11 @@ EasyList, EasyPrivacy, and EasyList Cookie List
 Copyright (c) The EasyList authors (https://easylist.to/)
 Source: https://github.com/easylist/easylist
 
-Ravel bundles easyList.txt, easyPrivacy.txt, and easyListCookie.txt as separate
-unmodified data files under their own dual license:
+Ravel bundles easyList.txt, easyPrivacy.txt, and easyListCookie.txt as separate,
+modified data files (non-header comments and duplicates removed, and select generic
+hiding rules rewritten into semantically equivalent selectors for faster matching,
+with each file keeping its upstream header and noting Ravel's modifications) under
+their own dual license:
   - GNU General Public License v3.0 or later (GPL-3.0-or-later), OR
   - Creative Commons Attribution-ShareAlike 3.0 Unported or later (CC-BY-SA-3.0+)
 
