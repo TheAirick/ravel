@@ -411,6 +411,8 @@ public:
         bool manualTrigger,
         std::function<void(QVariantMap)> callback,
         int timeoutMs = 600);
+    int autofillProbeCountForTesting() const { return m_autofillProbeCountForTesting; }
+    int vimProbeCountForTesting() const { return m_vimProbeCountForTesting; }
     bool fillCredentials(
         QString const& expectedOrigin,
         QString const& username,
@@ -770,8 +772,15 @@ private:
     ViewportResizeCoalescer m_resizeCoalescer;
     QTimer m_resizeWatchdogTimer;
     QTimer m_dragResizeThrottleTimer;
+    void clearPendingLateAutofillProbe();
     QTimer m_autofillFocusProbeTimer;
+    bool m_pendingLateAutofillProbe { false };
+    QElapsedTimer m_pendingLateAutofillProbeTimer;
+    quint64 m_pendingLateAutofillProbeGen { 0 };
+    quint64 m_pendingLateAutofillProbeNavGen { 0 };
     quint64 m_inlineAutofillGeneration { 0 };
+    int m_autofillProbeCountForTesting { 0 };
+    int m_vimProbeCountForTesting { 0 };
     QTimer m_jsEvalTimeoutTimer;
     void syncCrashStateFromPageView(bool active);
     void refreshCrashDetails();

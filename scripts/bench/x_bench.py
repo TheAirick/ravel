@@ -15,8 +15,9 @@ Two modes:
          proxy (no TLS interception).
      Supports `--ravel-preset` to toggle Ravel-only features one at a time (Step 2 isolation).
 
-  2. `interactive`: drives signed-out X pages via DevTools (Firefox RDP for Ladybird/Ravel, CDP
-     for Helium) to measure:
+  2. `interactive`: drives signed-out X pages via DevTools (Firefox RDP for plain Ladybird, CDP
+     for Helium; `ravel-shell` does not expose a DevTools port, so `interactive` refuses `ravel`)
+     to measure:
        - PerformanceNavigationTiming, first-paint, first-contentful-paint, DOM settle;
        - PerformanceResourceTiming network waits (per-host count, duration, stalled/queue wait,
          slowest requests);
@@ -612,10 +613,7 @@ def build_cmd_and_env(
             (sb / "config" / "ravel" / "config.toml").write_text(preset["toml"])
         if preset["no_session"]:
             env["RAVEL_NO_SESSION"] = "1"
-        cmd = [exe]
-        if devtools_port:
-            env["RAVEL_DEVTOOLS_PORT"] = str(devtools_port)
-        cmd.append(url)
+        cmd = [exe, url]
         return cmd, env
     if browser == "ladybird":
         prof = sb / "ladybird-profile"
@@ -1510,6 +1508,11 @@ def main() -> int:
     args = ap.parse_args()
 
     args.browsers = [b.strip() for b in args.browsers.split(",") if b.strip()]
+    if args.mode == "interactive" and "ravel" in args.browsers:
+        raise SystemExit(
+            "interactive mode uses DevTools (RDP/CDP), which ravel-shell does not expose; "
+            "pass --browsers ladybird,helium (or use 'load' mode for ravel)"
+        )
     presets = [p.strip() for p in args.ravel_presets.split(",") if p.strip()]
     for p in presets:
         if p not in RAVEL_PRESETS:

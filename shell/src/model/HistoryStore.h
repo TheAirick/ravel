@@ -12,6 +12,7 @@
 #include <QVariantMap>
 #include <QVector>
 
+#include <atomic>
 #include <condition_variable>
 #include <mutex>
 #include <optional>
@@ -110,6 +111,8 @@ public:
     QVector<HistoryEntry> const& entries() const { return m_entries; }
 
     void clearForTesting();
+    void setWriteDelayMsForTesting(int delayMs) { m_writeDelayMsForTesting.store(delayMs, std::memory_order_relaxed); }
+    bool isDirtyForTesting() const { return m_dirty; }
 
 signals:
     void historyChanged();
@@ -163,6 +166,7 @@ private:
     quint64 m_lastCommittedSeq { 0 };
     bool m_inFlight { false };
     bool m_stop { false };
+    std::atomic<int> m_writeDelayMsForTesting { 0 };
 };
 
 }

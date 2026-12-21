@@ -999,6 +999,79 @@ void test_rav160_history_background_save()
     check(reloaded.load() && reloaded.count() == Ravel::HistoryStore::kMaxEntries
             && reloaded.hostFaviconCount() == 256,
         "RAV-160: background-saved history.json reloads all 2,000 entries and 256 host favicons");
+
+    // Ordering: an older in-flight background snapshot must NOT overwrite a newer saveNow()
+    {
+        QTemporaryDir raceDir;
+        QString const racePath = raceDir.filePath(QStringLiteral("race/history.json"));
+        Ravel::HistoryStore raceStore(/*standaloneForTesting=*/true);
+        raceStore.setHistoryPathForTesting(racePath);
+        raceStore.setPersistenceEnabled(true);
+        raceStore.setWriteDelayMsForTesting(140);
+
+        raceStore.recordVisit(QStringLiteral("https://old.example/1"), QStringLiteral("Old"), {}, QStringLiteral("default"), 1700020000000LL);
+        raceStore.saveInBackground();
+        // Give worker a moment to dequeue seq=1 and enter the simulated slow write window.
+        QThread::msleep(25);
+        raceStore.recordVisit(QStringLiteral("https://new.example/2"), QStringLiteral("New"), {}, QStringLiteral("default"), 1700020005000LL);
+        check(raceStore.saveNow(), "RAV-160: newer saveNow() succeeds while older background write is in flight");
+        check(raceStore.waitForIdle(5000), "RAV-160: older in-flight background write finishes cleanly");
+
+        Ravel::HistoryStore checkNewer(/*standaloneForTesting=*/true);
+        checkNewer.setHistoryPathForTesting(racePath);
+        checkNewer.setPersistenceEnabled(true);
+        check(checkNewer.load() && checkNewer.count() == 2
+                && checkNewer.urlAt(0) == QStringLiteral("https://new.example/2"),
+            "RAV-160: older in-flight background snapshot does not clobber newer saveNow()");
+
+        // clearHistory() racing an older in-flight background snapshot must stay cleared on disk
+        raceStore.recordVisit(QStringLiteral("https://stale.example/3"), QStringLiteral("Stale"), {}, QStringLiteral("default"), 1700020010000LL);
+        raceStore.saveInBackground();
+        QThread::msleep(25);
+        raceStore.clearHistory();
+        check(raceStore.saveNow(), "RAV-160: clearHistory() + saveNow() succeeds during in-flight write");
+        check(raceStore.waitForIdle(5000), "RAV-160: stale write drains after clearHistory()");
+
+        Ravel::HistoryStore checkCleared(/*standaloneForTesting=*/true);
+        checkCleared.setHistoryPathForTesting(racePath);
+        checkCleared.setPersistenceEnabled(true);
+        check(checkCleared.load() && checkCleared.count() == 0,
+            "RAV-160: clearHistory() stays empty on disk when racing an older background snapshot");
+
+        // Failed background write re-marks m_dirty on the GUI thread so a retry can succeed
+        raceStore.setWriteDelayMsForTesting(0);
+        QString const blockerFile = raceDir.filePath(QStringLiteral("not-a-dir"));
+        {
+            QFile f(blockerFile);
+            check(f.open(QIODevice::WriteOnly), "RAV-160: created regular file to simulate unwriteable parent dir");
+            f.write("block");
+        }
+        raceStore.setHistoryPathForTesting(blockerFile + QStringLiteral("/history.json"));
+        raceStore.recordVisit(QStringLiteral("https://retry.example/4"), QStringLiteral("Retry"), {}, QStringLiteral("default"), 1700020020000LL);
+        raceStore.saveInBackground();
+        check(raceStore.waitForIdle(5000), "RAV-160: failed background write settles cleanly");
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+        check(raceStore.isDirtyForTesting(), "RAV-160: failed background write re-marks HistoryStore dirty for retry");
+    }
+
+    // shutdown() drains a queued background snapshot without dropping it
+    {
+        QTemporaryDir shutDir;
+        QString const shutPath = shutDir.filePath(QStringLiteral("shut/history.json"));
+        Ravel::HistoryStore shutStore(/*standaloneForTesting=*/true);
+        shutStore.setHistoryPathForTesting(shutPath);
+        shutStore.setPersistenceEnabled(true);
+        shutStore.recordVisit(QStringLiteral("https://shut.example/1"), QStringLiteral("Shut"), {}, QStringLiteral("default"), 1700020030000LL);
+        shutStore.saveInBackground();
+        shutStore.shutdown();
+
+        Ravel::HistoryStore checkShut(/*standaloneForTesting=*/true);
+        checkShut.setHistoryPathForTesting(shutPath);
+        checkShut.setPersistenceEnabled(true);
+        check(checkShut.load() && checkShut.count() == 1
+                && checkShut.urlAt(0) == QStringLiteral("https://shut.example/1"),
+            "RAV-160: HistoryStore::shutdown() drains pending background snapshot before exiting");
+    }
 }
 
 }

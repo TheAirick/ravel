@@ -1520,6 +1520,7 @@ void RavelWebViewItem::unloadPageView()
     m_resizeWatchdogTimer.stop();
     m_dragResizeThrottleTimer.stop();
     m_autofillFocusProbeTimer.stop();
+    clearPendingLateAutofillProbe();
     m_agentNavBeforeUnloadTimer.stop();
     m_autoAcceptAgentNavigationBeforeUnload = false;
     m_closeBeforeUnloadInFlight = false;
@@ -1791,19 +1792,32 @@ RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
     m_autofillFocusProbeTimer.setSingleShot(true);
     m_autofillFocusProbeTimer.setInterval(65);
     QObject::connect(&m_autofillFocusProbeTimer, &QTimer::timeout, this, [this]() {
-        if (!m_pageView || !isVisible())
+        if (!m_pageView || !isVisible()) {
+            clearPendingLateAutofillProbe();
             return;
+        }
         auto* cfg = RavelConfig::instance();
-        if (!cfg || !cfg->credentialsEnabled() || !cfg->credentialsInlinePopup())
+        if (!cfg || !cfg->credentialsEnabled() || !cfg->credentialsInlinePopup()) {
+            clearPendingLateAutofillProbe();
             return;
-        if (!CredentialMatcher::isOriginEligible(m_url))
+        }
+        if (m_privateSession || !CredentialMatcher::isOriginEligible(m_url)) {
+            clearPendingLateAutofillProbe();
             return;
+        }
         // RAV-160: skip JS IPC + DOM scan when no editable element is focused (e.g. clicking links,
-        // buttons, or posts on X); still dismiss any previously visible inline autofill popup.
+        // buttons, or posts on X). If the page is still busy running a slow mousedown/Tab handler
+        // and focuses an input shortly afterwards, arm a short late-probe window so
+        // on_input_method_state_change still triggers the inline popup with zero cost on non-input clicks.
         if (!m_editableFieldFocused) {
+            m_pendingLateAutofillProbe = true;
+            m_pendingLateAutofillProbeGen = m_inlineAutofillGeneration;
+            m_pendingLateAutofillProbeNavGen = m_navigationGeneration;
+            m_pendingLateAutofillProbeTimer.restart();
             emit inlineAutofillDismissRequested();
             return;
         }
+        clearPendingLateAutofillProbe();
         probeAutofillField(false);
     });
 
@@ -1842,6 +1856,7 @@ RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
 
     QObject::connect(this, &QQuickItem::activeFocusChanged, this, [this](bool focused) {
         if (!focused) {
+            clearPendingLateAutofillProbe();
             cancelPendingVimProbe(/*replayKeys=*/false);
             if (VimHintController::instance()->isActiveForView(this))
                 VimHintController::instance()->dismiss();
@@ -1852,6 +1867,7 @@ RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
     QObject::connect(this, &QQuickItem::visibleChanged, this, [this]() {
         bool const nowVisible = isVisible();
         if (!nowVisible) {
+            clearPendingLateAutofillProbe();
             cancelPendingVimProbe(/*replayKeys=*/false);
             if (VimHintController::instance()->isActiveForView(this))
                 VimHintController::instance()->dismiss();
@@ -1956,6 +1972,7 @@ void RavelWebViewItem::shutdownInternal(bool detachForCleanClose, int detachedCl
         declineDiscard();
     setPendingDiscardRestore(nullptr, QString(), QString());
     cancelPendingVimProbe(/*replayKeys=*/false);
+    clearPendingLateAutofillProbe();
     if (VimHintController::instance()->isActiveForView(this))
         VimHintController::instance()->dismiss();
     cancelPendingJsEvaluations();
@@ -1964,6 +1981,7 @@ void RavelWebViewItem::shutdownInternal(bool detachForCleanClose, int detachedCl
     m_resizeWatchdogTimer.stop();
     m_dragResizeThrottleTimer.stop();
     m_autofillFocusProbeTimer.stop();
+    clearPendingLateAutofillProbe();
     m_agentNavBeforeUnloadTimer.stop();
     m_autoAcceptAgentNavigationBeforeUnload = false;
     m_closeBeforeUnloadInFlight = false;
@@ -2811,6 +2829,7 @@ void RavelWebViewItem::ensurePageView()
             m_selectDropdownJustDismissed = false;
         }
         m_autofillFocusProbeTimer.stop();
+        clearPendingLateAutofillProbe();
         m_autoAcceptAgentNavigationBeforeUnload = false;
         m_agentNavBeforeUnloadTimer.stop();
         cancelPendingBeforeUnload(false);
@@ -3193,6 +3212,8 @@ void RavelWebViewItem::ensurePageView()
         safeThis->m_autoAcceptAgentNavigationBeforeUnload = false;
         safeThis->m_agentNavBeforeUnloadTimer.stop();
         safeThis->cancelPendingBeforeUnload(false);
+        safeThis->m_autofillFocusProbeTimer.stop();
+        safeThis->clearPendingLateAutofillProbe();
         if (safeThis->m_editableFieldFocused) {
             safeThis->m_editableFieldFocused = false;
             emit safeThis->editableFieldFocusedChanged();
@@ -3280,9 +3301,30 @@ void RavelWebViewItem::ensurePageView()
         if (!safeThis || !safeThis->m_pageView)
             return;
         bool const editableNow = safeThis->m_pageView->input_method_state().is_enabled;
+        bool const becameEditable = !safeThis->m_editableFieldFocused && editableNow;
         if (safeThis->m_editableFieldFocused != editableNow) {
             safeThis->m_editableFieldFocused = editableNow;
             emit safeThis->editableFieldFocusedChanged();
+        }
+        if (becameEditable && safeThis->m_pendingLateAutofillProbe) {
+            constexpr qint64 kLateAutofillProbeWindowMs = 1500;
+            bool const withinWindow = safeThis->m_pendingLateAutofillProbeTimer.isValid()
+                && safeThis->m_pendingLateAutofillProbeTimer.elapsed() <= kLateAutofillProbeWindowMs;
+            bool const sameGeneration = safeThis->m_pendingLateAutofillProbeGen == safeThis->m_inlineAutofillGeneration
+                && safeThis->m_pendingLateAutofillProbeNavGen == safeThis->m_navigationGeneration;
+            safeThis->clearPendingLateAutofillProbe();
+            auto* cfg = RavelConfig::instance();
+            if (withinWindow
+                && sameGeneration
+                && safeThis->isVisible()
+                && safeThis->hasActiveFocus()
+                && cfg
+                && cfg->credentialsEnabled()
+                && cfg->credentialsInlinePopup()
+                && !safeThis->m_privateSession
+                && CredentialMatcher::isOriginEligible(safeThis->m_url)) {
+                safeThis->probeAutofillField(false);
+            }
         }
     };
 
@@ -4371,8 +4413,14 @@ QRectF RavelWebViewItem::mapCssRectToLogicalItem(
     return QRectF(lx, ly, lw, lh);
 }
 
+void RavelWebViewItem::clearPendingLateAutofillProbe()
+{
+    m_pendingLateAutofillProbe = false;
+}
+
 void RavelWebViewItem::scheduleAutofillFocusProbe()
 {
+    clearPendingLateAutofillProbe();
     if (!m_pageView || m_url.isEmpty())
         return;
     auto* cfg = RavelConfig::instance();
@@ -4427,6 +4475,8 @@ void RavelWebViewItem::probeAutofillField(
         callback(fallback);
         return;
     }
+
+    ++m_autofillProbeCountForTesting;
 
     auto completed = std::make_shared<bool>(false);
     auto cb = std::make_shared<std::function<void(QVariantMap)>>(std::move(callback));
@@ -7477,6 +7527,7 @@ void RavelWebViewItem::mousePressEvent(QMouseEvent* event)
         return;
     }
     cancelPendingVimProbe(/*replayKeys=*/false);
+    clearPendingLateAutofillProbe();
     if (VimHintController::instance()->isActiveForView(this))
         VimHintController::instance()->dismiss();
     forceActiveFocus(Qt::MouseFocusReason);
@@ -7977,6 +8028,7 @@ void RavelWebViewItem::replayBufferedVimKeys()
     }
     if (replayedTyping) {
         m_autofillFocusProbeTimer.stop();
+        clearPendingLateAutofillProbe();
         ++m_inlineAutofillGeneration;
         emit inlineAutofillDismissRequested();
     }
@@ -8110,6 +8162,7 @@ void RavelWebViewItem::keyPressEvent(QKeyEvent* event)
             .autoRepeat = false,
         });
         m_vimProbeInFlight = true;
+        ++m_vimProbeCountForTesting;
         quint64 const probeGen = ++m_vimProbeGeneration;
         bool const bgMode = isVimUpperF;
         m_vimProbeTimeoutTimer.start();
@@ -8166,6 +8219,7 @@ void RavelWebViewItem::keyPressEvent(QKeyEvent* event)
     if (isAutofillTypingDismissKey) {
         if (!isTabKey) {
             m_autofillFocusProbeTimer.stop();
+            clearPendingLateAutofillProbe();
             ++m_inlineAutofillGeneration;
         }
         emit inlineAutofillDismissRequested();
@@ -8311,6 +8365,7 @@ void RavelWebViewItem::inputMethodEvent(QInputMethodEvent* event)
     m_pageView->set_marked_text_from_input_method(utf16_string_from_qstring(event->preeditString()));
     if (hasTextInput) {
         m_autofillFocusProbeTimer.stop();
+        clearPendingLateAutofillProbe();
         ++m_inlineAutofillGeneration;
         emit inlineAutofillDismissRequested();
     }

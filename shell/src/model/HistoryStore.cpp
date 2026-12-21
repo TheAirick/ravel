@@ -719,13 +719,44 @@ void HistoryStore::workerRun()
             m_inFlight = true;
         }
 
+        int const testDelayMs = m_writeDelayMsForTesting.load(std::memory_order_relaxed);
+        if (testDelayMs > 0)
+            std::this_thread::sleep_for(std::chrono::milliseconds(testDelayMs));
+
+        bool writeOk = false;
+        bool stillRelevantAfterFail = false;
         {
             std::lock_guard writeLock(m_writeMutex);
-            writeSnapshotLocked(snap);
+            writeOk = writeSnapshotLocked(snap);
+            if (!writeOk)
+                stillRelevantAfterFail = (snap.seq >= m_lastCommittedSeq);
         }
+        bool const snapExplicitlyCleared = snap.explicitlyCleared;
+        quint64 const snapSeq = snap.seq;
         snap.entries.clear();
         snap.hostFavicons.clear();
         snap.hostFaviconOrder.clear();
+
+        if (!writeOk && stillRelevantAfterFail) {
+            QPointer<HistoryStore> self(this);
+            QMetaObject::invokeMethod(
+                this,
+                [self, snapSeq, snapExplicitlyCleared]() {
+                    if (!self || self->m_shutdown)
+                        return;
+                    bool hasNewer = false;
+                    {
+                        std::lock_guard lock(self->m_mutex);
+                        hasNewer = self->m_nextSeq > snapSeq + 1;
+                    }
+                    if (!hasNewer) {
+                        self->m_dirty = true;
+                        if (snapExplicitlyCleared && self->m_entries.isEmpty())
+                            self->m_explicitlyCleared = true;
+                    }
+                },
+                Qt::QueuedConnection);
+        }
 
         {
             std::lock_guard lock(m_mutex);
@@ -745,8 +776,12 @@ bool HistoryStore::waitForIdle(int timeoutMs)
 
 void HistoryStore::shutdown()
 {
-    m_shutdown = true;
     m_saveTimer.stop();
+    // Flush any unsaved dirty state before stopping the worker so standalone callers (not just
+    // main.cpp's aboutToQuit which already calls saveNow()) never lose pending entries.
+    if (m_dirty)
+        saveNow();
+    m_shutdown = true;
     for (auto const& c : m_tabManagerConns)
         disconnect(c);
     m_tabManagerConns.clear();
@@ -758,7 +793,6 @@ void HistoryStore::shutdown()
     {
         std::lock_guard lock(m_mutex);
         m_stop = true;
-        m_pending.reset();
     }
     m_wake.notify_all();
     if (m_thread.joinable())
