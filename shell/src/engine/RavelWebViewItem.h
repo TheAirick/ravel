@@ -21,6 +21,7 @@ struct ContextMenuRequest;
 
 namespace Web::HTML {
 struct FileFilter;
+struct WebViewHints;
 }
 
 #include <QColor>
@@ -277,16 +278,21 @@ public:
     qlonglong engineViewId() const;
     String pageViewHandle() const;
     bool recentClickHadCtrlOrMiddleModifier() const;
+    bool recentUserGestureForLinkRouting() const;
+    void consumeRecentUserGestureForLinkRouting();
     bool recentAutomationInput() const;
     static void setPendingParentTraversable(
         WebView::CanonicalTraversable* traversable,
         std::optional<bool> parentIsPrivate = std::nullopt);
-    static void setNewWebViewCallback(Function<String(RavelWebViewItem* sourceView, int sourceTabId, bool activate, WebView::CanonicalTraversable&)> callback);
+    static void setNewWebViewCallback(Function<String(RavelWebViewItem* sourceView, int sourceTabId, bool activate, Web::HTML::WebViewHints const& hints, WebView::CanonicalTraversable&)> callback);
     static String createStagingPageViewForNewTab(
         WebView::CanonicalTraversable& traversable,
         QString const& sourceUrl,
         bool isPrivate,
-        bool routeAllNavigationsToPeek,
+        bool routeSameSiteToPeek,
+        bool forceBoundaryFallbackToPeek,
+        bool hasOpener,
+        bool createdFromUserGesture,
         std::function<void(QString const& targetUrl)> onRouteToPeek,
         std::function<void()> onPromoteToTab);
     static void clearStagingNewTabViews();
@@ -865,6 +871,7 @@ private:
     Qt::KeyboardModifiers m_lastMouseModifiers { Qt::NoModifier };
     Qt::MouseButton m_lastMouseButton { Qt::NoButton };
     QElapsedTimer m_lastMouseEventTimer;
+    QElapsedTimer m_lastLinkGestureTimer;
     QElapsedTimer m_lastAutomationKeyTimer;
     int m_clickCount { 0 };
     bool m_pointerHovered { false };

@@ -450,6 +450,7 @@ void test_every_entry_value_plain()
             paletteDisableBuiltinWhenExternal: false,
             peekEnabled: true,
             peekOpenExternalLinks: false,
+            peekNewTabLinks: true,
             themeMode: "dark",
             themeAccent: "#7AA2F7",
             appIcon: "carbon",
@@ -567,12 +568,17 @@ void test_peek_link_routing_search()
         const byMiniRavel = search("Mini Ravel", emptyCtx).flat.map(e => e.id);
         const byKeyPinned = search("peek.pinned_links", emptyCtx).flat.map(e => e.id);
         const byKeyTab = search("peek.tab_links", emptyCtx).flat.map(e => e.id);
+        const byNewTab = search("new-tab links", emptyCtx).flat.map(e => e.id);
+        const byKeyNewTab = search("peek.new_tab_links", emptyCtx).flat.map(e => e.id);
         return {
             byPinned: byPinned.includes("peek_pinned_links"),
             byOther: byOther.includes("peek_tab_links"),
-            byMiniRavel: byMiniRavel.includes("peek_pinned_links") && byMiniRavel.includes("peek_tab_links"),
+            byNewTab: byNewTab.includes("peek_new_tab_links"),
+            byMiniRavel: byMiniRavel.includes("peek_new_tab_links") && byMiniRavel.includes("peek_pinned_links") && byMiniRavel.includes("peek_tab_links"),
             byKeyPinned: byKeyPinned.includes("peek_pinned_links"),
             byKeyTab: byKeyTab.includes("peek_tab_links"),
+            byKeyNewTab: byKeyNewTab.includes("peek_new_tab_links"),
+            newTabVal: valueText(entries.find(e => e.id === "peek_new_tab_links"), { peekNewTabLinks: true }),
             pinnedVal: valueText(entries.find(e => e.id === "peek_pinned_links"), { peekPinnedLinks: "peek" }),
             tabVal: valueText(entries.find(e => e.id === "peek_tab_links"), { peekTabLinks: "normal" })
         };
@@ -583,9 +589,12 @@ void test_peek_link_routing_search()
     }
     bool const ok = res.property(QStringLiteral("byPinned")).toBool()
         && res.property(QStringLiteral("byOther")).toBool()
+        && res.property(QStringLiteral("byNewTab")).toBool()
         && res.property(QStringLiteral("byMiniRavel")).toBool()
         && res.property(QStringLiteral("byKeyPinned")).toBool()
         && res.property(QStringLiteral("byKeyTab")).toBool()
+        && res.property(QStringLiteral("byKeyNewTab")).toBool()
+        && res.property(QStringLiteral("newTabVal")).toString() == QStringLiteral("On")
         && res.property(QStringLiteral("pinnedVal")).toString() == QStringLiteral("Open in Mini Ravel")
         && res.property(QStringLiteral("tabVal")).toString() == QStringLiteral("Open normally");
     check(ok, "peek-link-routing-search", res.toVariant().toString());

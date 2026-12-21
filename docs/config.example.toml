@@ -97,11 +97,13 @@ keep_paused = "dismissed"
 [peek]
 enabled = true
 open_external_links_in_peek = true
+# Open plain-clicked links that ask for a new tab or window (target=_blank, window.open) in Mini Ravel.
+new_tab_links = true
 # Where user-clicked links to another site open: "peek" (Mini Ravel) or "normal".
 pinned_links = "peek"
 tab_links = "normal"
 
-# Per-site overrides for links to other sites ("peek" or "normal").
+# Per-site overrides for Mini Ravel link routing ("peek" or "normal"; "normal" always opens normally).
 # [peek.sites]
 # "example.com" = "normal"
 

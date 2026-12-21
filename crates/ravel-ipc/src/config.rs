@@ -730,6 +730,7 @@ const KNOWN_SECTION_FIELDS: &[(&str, &[&str])] = &[
         &[
             "enabled",
             "open_external_links_in_peek",
+            "new_tab_links",
             "pinned_links",
             "tab_links",
             "sites",
@@ -2212,6 +2213,7 @@ impl PeekLinkTarget {
 pub struct PeekConfig {
     pub enabled: bool,
     pub open_external_links_in_peek: bool,
+    pub new_tab_links: bool,
     pub pinned_links: PeekLinkTarget,
     pub tab_links: PeekLinkTarget,
     pub sites: BTreeMap<String, PeekLinkTarget>,
@@ -2222,6 +2224,7 @@ impl Default for PeekConfig {
         Self {
             enabled: true,
             open_external_links_in_peek: true,
+            new_tab_links: true,
             pinned_links: PeekLinkTarget::Peek,
             tab_links: PeekLinkTarget::Normal,
             sites: BTreeMap::new(),
@@ -2636,6 +2639,7 @@ mod tests {
         assert!(cfg.media.mpris);
         assert!(cfg.peek.enabled);
         assert!(cfg.peek.open_external_links_in_peek);
+        assert!(cfg.peek.new_tab_links);
         assert_eq!(cfg.theme.mode, ThemeMode::System);
         assert_eq!(cfg.theme.accent, "system");
         assert!(cfg.theme.glass_opacity.is_none());
@@ -3036,11 +3040,13 @@ mod tests {
             [peek]
             enabled = false
             open_external_links_in_peek = false
+            new_tab_links = false
             "#,
         )
         .expect("parse [peek] config");
         assert!(!peek_cfg.peek.enabled);
         assert!(!peek_cfg.peek.open_external_links_in_peek);
+        assert!(!peek_cfg.peek.new_tab_links);
         assert_eq!(peek_cfg.peek.pinned_links, PeekLinkTarget::Peek);
         assert_eq!(peek_cfg.peek.tab_links, PeekLinkTarget::Normal);
         assert!(peek_cfg.peek.sites.is_empty());

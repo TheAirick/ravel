@@ -504,6 +504,22 @@ Column {
         }
 
         SettingsRow {
+            objectName: "settingsRow_peek_new_tab_links"
+            title: qsTr("Open new-tab links in Mini Ravel")
+            subtitle: qsTr("Links that ask for a new tab or window open in Mini Ravel instead.")
+            stacked: generalRoot.stacked
+            clickableRow: true
+            rowEnabled: generalRoot.controlsEnabled && RavelConfig.peekEnabled
+            onRowClicked: RavelConfig.setPeekNewTabLinks(!RavelConfig.peekNewTabLinks)
+
+            SettingsToggle {
+                objectName: "settingsControl_peek_new_tab_links"
+                currentValue: RavelConfig.peekNewTabLinks
+                onActivated: function(v) { RavelConfig.setPeekNewTabLinks(Boolean(v)) }
+            }
+        }
+
+        SettingsRow {
             objectName: "settingsRow_peek_pinned_links"
             title: qsTr("Links to other sites from Essentials and Pinned tabs")
             infoTip: qsTr("Open links to another website in Mini Ravel instead of leaving your Essential or pinned tab.")
