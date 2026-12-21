@@ -32,6 +32,7 @@ REQUIRED_LICENSE_FILES = (
 # Bump this suffix whenever the rewrite pass changes so existing profiles refresh bundled lists.
 OPTIMIZER_REV_SUFFIX = "rew1"
 
+SECTION_BANNER_RE = re.compile(r"^!-{3,}.*-{3,}!$")
 TAG_CLASS_RE = re.compile(r"^([a-zA-Z][a-zA-Z0-9-]*)(\.[A-Za-z_-][A-Za-z0-9_-]*)(.*)$")
 TAG_ID_RE = re.compile(r"^([a-zA-Z][a-zA-Z0-9-]*)(#[A-Za-z_-][A-Za-z0-9_-]*)(.*)$")
 NOT_COMMA_RE = re.compile(r"^([.#][A-Za-z_-][A-Za-z0-9_-]*):not\(([^()]+)\)$")
@@ -40,8 +41,15 @@ INVALID_IDENT_START_RE = re.compile(r"^[.#]-?[0-9]")
 
 
 def is_adblock_indexed_generic_selector(sel: str) -> bool:
-    """Return True iff Ladybird's adblock-rust engine indexes `sel` in O(1) via
-    `hidden_class_id_selectors` instead of dumping it into `hide_selectors` on every page."""
+    """Return True iff `sel` starts with a plain unescaped `.class` or `#id` token and has
+    no commas.
+
+    Note: adblock-rust 0.13.5's `key_from_selector` already indexes leading `.class`/`#id`
+    selectors even when they contain CSS hex escapes (such as `#\\5f ...`) or commas inside
+    `:not(...)`. This narrower predicate identifies selectors that do not need canonicalization
+    or tag-prefix rewriting; the `tag.class` / `tag#id` rewrites are the ones that actually
+    move rules out of `misc_generic_selectors` (`hide_selectors`) into `hidden_class_id_selectors`.
+    """
     if len(sel) < 2 or sel[0] not in (".", "#") or "," in sel:
         return False
     for i in range(1, len(sel)):
@@ -54,24 +62,29 @@ def is_adblock_indexed_generic_selector(sel: str) -> bool:
 
 
 def rewrite_cosmetic_selector_lossless(sel: str) -> tuple[str | None, str | None]:
-    """Rewrite an unindexed generic cosmetic CSS selector into a semantically identical
-    CSS Selectors Level 4 form that starts with a plain `.class` or `#id` token (and has
-    no top-level or `:not()` comma), so adblock-rust indexes it in O(1) without changing
-    which elements match.
+    """Rewrite a generic cosmetic CSS selector into a semantically identical CSS Selectors
+    Level 4 form starting with a plain `.class` or `#id` token.
+
+    - `tag.class<rest>` -> `.class:is(tag)<rest>` and `tag#id<rest>` -> `#id:is(tag)<rest>`
+      move 283 rules out of adblock-rust's unindexed `misc_generic_selectors` (`hide_selectors`)
+      into its O(1) `hidden_class_id_selectors` index.
+    - Leading `\\5f ` hex escapes and `:not(a, b)` comma lists are already indexed by
+      adblock-rust 0.13.5 (`key_from_selector` unescapes and ignores commas), so those 8
+      rewrites are lossless canonicalizations with no runtime speed change.
 
     Returns `(rewritten_selector, rule_kind)` or `(None, None)` if no lossless rewrite applies.
     """
     if is_adblock_indexed_generic_selector(sel):
         return None, None
 
-    # 1. Leading CSS hex escape `\5f ` is literally ASCII `_`, a valid CSS identifier start.
+    # 1. Canonicalize leading CSS hex escape `\5f ` (ASCII `_`, valid unescaped ident start).
     m = HEX_UNDERSCORE_LEAD_RE.match(sel)
     if m and "," not in m.group(3):
         rew = f"{m.group(1)}_{m.group(2)}{m.group(3)}"
         if is_adblock_indexed_generic_selector(rew):
             return rew, "hex_underscore"
 
-    # 2. `.foo:not(a, b, ...)` -> `.foo:not(a):not(b)...` removes commas that defeat indexing.
+    # 2. Canonicalize `.foo:not(a, b, ...)` -> `.foo:not(a):not(b)...`.
     m = NOT_COMMA_RE.match(sel)
     if m and "," in m.group(2):
         parts = [p.strip() for p in m.group(2).split(",") if p.strip()]
@@ -80,14 +93,16 @@ def rewrite_cosmetic_selector_lossless(sel: str) -> tuple[str | None, str | None
             if is_adblock_indexed_generic_selector(rew):
                 return rew, "not_comma"
 
-    # 3. `tag.class<rest>` -> `.class:is(tag)<rest>` (exact same element match in CSS4).
+    # 3. `tag.class<rest>` -> `.class:is(tag)<rest>` (exact same element match in CSS4; moves
+    #    the rule out of `misc_generic_selectors` into O(1) `hidden_class_id_selectors`).
     m = TAG_CLASS_RE.match(sel)
     if m and "," not in m.group(3) and not INVALID_IDENT_START_RE.match(m.group(2)):
         rew = f"{m.group(2)}:is({m.group(1)}){m.group(3)}"
         if is_adblock_indexed_generic_selector(rew):
             return rew, "tag_class_to_is"
 
-    # 4. `tag#id<rest>` -> `#id:is(tag)<rest>` (exact same element match in CSS4).
+    # 4. `tag#id<rest>` -> `#id:is(tag)<rest>` (exact same element match in CSS4; moves
+    #    the rule out of `misc_generic_selectors` into O(1) `hidden_class_id_selectors`).
     m = TAG_ID_RE.match(sel)
     if m and "," not in m.group(3) and not INVALID_IDENT_START_RE.match(m.group(2)):
         rew = f"{m.group(2)}:is({m.group(1)}){m.group(3)}"
@@ -97,15 +112,37 @@ def rewrite_cosmetic_selector_lossless(sel: str) -> tuple[str | None, str | None
     return None, None
 
 
-def optimize_list_lines(lines: list[str]) -> tuple[list[str], dict[str, int]]:
-    """Strip comments/blanks/duplicates and apply lossless cosmetic selector rewrites.
+def optimize_list_lines(
+    lines: list[str],
+    *,
+    upstream_url: str = "",
+    rev: str = "",
+    optimizer_rev: str = OPTIMIZER_REV_SUFFIX,
+) -> tuple[list[str], dict[str, int]]:
+    """Preserve the leading upstream header block, append a Ravel modification notice (required
+    by GPLv3 s5(a) and CC-BY-SA 3.0 s4(b)), strip non-header comments/blanks/duplicates, and
+    apply lossless cosmetic selector rewrites.
 
     Any `#@#` cosmetic exception targeting a rewritten selector also emits the rewritten
     exception form so domain exceptions continue to suppress the rewritten rule identically.
     """
-    out: list[str] = []
+    header_lines: list[str] = []
+    idx = 0
+    while idx < len(lines):
+        s = lines[idx].strip()
+        if not s:
+            idx += 1
+            continue
+        if (s.startswith("[") or s.startswith("!")) and not SECTION_BANNER_RE.match(s):
+            header_lines.append(s)
+            idx += 1
+            continue
+        break
+
+    rules_out: list[str] = []
     seen: set[str] = set()
     stats: dict[str, int] = {
+        "header_lines_preserved": len(header_lines),
         "comments_or_blanks_stripped": 0,
         "duplicates_stripped": 0,
         "hex_underscore": 0,
@@ -120,9 +157,9 @@ def optimize_list_lines(lines: list[str]) -> tuple[list[str], dict[str, int]]:
             stats["duplicates_stripped"] += 1
             return
         seen.add(rule)
-        out.append(rule)
+        rules_out.append(rule)
 
-    for raw in lines:
+    for raw in lines[idx:]:
         s = raw.strip()
         if not s or s.startswith("!") or s.startswith("["):
             stats["comments_or_blanks_stripped"] += 1
@@ -146,6 +183,25 @@ def optimize_list_lines(lines: list[str]) -> tuple[list[str], dict[str, int]]:
 
         emit(s)
 
+    rewritten_total = (
+        stats["hex_underscore"]
+        + stats["not_comma"]
+        + stats["tag_class_to_is"]
+        + stats["tag_id_to_is"]
+    )
+    changes_parts = ["non-header comments/duplicates removed"]
+    if rewritten_total > 0:
+        changes_parts.append(f"{rewritten_total} generic hide rules rewritten to equivalent selectors")
+    orig_ref = ""
+    if upstream_url and rev:
+        orig_ref = f"; original: {upstream_url}@{rev}"
+    elif upstream_url:
+        orig_ref = f"; original: {upstream_url}"
+    elif rev:
+        orig_ref = f"; original: {rev}"
+    mod_notice = f"! Modified by Ravel ({optimizer_rev}): {', '.join(changes_parts)}{orig_ref}"
+
+    out = [*header_lines, mod_notice, *rules_out]
     return out, stats
 
 
@@ -270,8 +326,14 @@ def build_lists(src_dir: Path, pin_path: Path, licenses_dir: Path, out_dir: Path
                 f"size mismatch for {item['filename']}: expected {expected_bytes}, got {len(payload)}"
             )
 
-        opt_lines, opt_stats = optimize_list_lines(lines)
+        opt_lines, opt_stats = optimize_list_lines(
+            lines,
+            upstream_url=item["upstream_url"],
+            rev=pin["rev"],
+            optimizer_rev=OPTIMIZER_REV_SUFFIX,
+        )
         opt_payload = ("\n".join(opt_lines) + "\n").encode("utf-8")
+        opt_digest = hashlib.sha256(opt_payload).hexdigest()
         dest = out_dir / item["filename"]
         dest.write_bytes(opt_payload)
         rewritten_total = (
@@ -287,9 +349,12 @@ def build_lists(src_dir: Path, pin_path: Path, licenses_dir: Path, out_dir: Path
                 "filename": item["filename"],
                 "upstream_url": item["upstream_url"],
                 "license": item["license"],
+                # Raw upstream expansion checksum/size (matched against pins/content-blocker-lists.json).
                 "sha256": digest,
                 "bytes": len(payload),
                 "lines": len(lines),
+                # Actual shipped file checksum/size after Ravel's build-time optimization pass.
+                "optimized_sha256": opt_digest,
                 "optimized_bytes": len(opt_payload),
                 "optimized_lines": len(opt_lines),
                 "rewritten_generic_rules": rewritten_total,
