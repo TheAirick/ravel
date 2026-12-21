@@ -5574,6 +5574,64 @@ void test_rav176_left_for_user_any_space()
     tm.setTabEssential(essClaim, false);
     tm.closeTab(essClaim);
 
+    // 9. RAV-176 review: Split View panes cannot be left, joining a left tab into a split claims it
+    //    (both dragged and target), and restore clears stale leftForUser on split members.
+    int const splitPane = tm.createSplitWithNewTab(personalTab, QStringLiteral("https://personal-split-agent.example/"), false, /*agentOpened=*/true);
+    check(splitPane > 0 && tm.tabById(splitPane) && !tm.tabById(splitPane)->splitGroupId.isEmpty()
+            && !tm.leaveTabForUser(splitPane, QStringLiteral("Rune"))
+            && !tm.tabById(splitPane)->leftForUser,
+        "RAV-176: leaveTabForUser refuses a Split View pane");
+    tm.closeTab(splitPane);
+
+    int const splitDragLeft = tm.createAgentTab(personalId, QStringLiteral("https://p-split-drag-claim.example/"), true, QStringLiteral("Rune"));
+    int dragSplitTakenOver = 0;
+    QObject::connect(&tm, &TabManager::tabAgentTakenOver, &tm, [&](int tid) {
+        if (tid == splitDragLeft)
+            ++dragSplitTakenOver;
+    });
+    QString const dragSplitId = tm.splitTabs(personalTab, splitDragLeft, false, false);
+    auto const* sdl = tm.tabById(splitDragLeft);
+    check(!dragSplitId.isEmpty() && sdl && !sdl->leftForUser && sdl->leftByAgent.isEmpty()
+            && !sdl->agentOpened && !sdl->isMuted && sdl->agentTakenOver
+            && !sdl->explicitlyUnloaded && sdl->isLoaded && dragSplitTakenOver == 1,
+        "RAV-176: joining a left tab (dragged) into a split claims and wakes it");
+    tm.closeTab(splitDragLeft);
+
+    int const splitTargetLeft = tm.createAgentTab(personalId, QStringLiteral("https://p-split-target-claim.example/"), true, QStringLiteral("Rune"));
+    int const splitPeer = tm.createTabInWorkspace(personalId, QStringLiteral("https://p-split-peer.example/"), false);
+    QString const targetSplitId = tm.splitTabs(splitTargetLeft, splitPeer, false, false);
+    auto const* stl = tm.tabById(splitTargetLeft);
+    check(!targetSplitId.isEmpty() && stl && !stl->leftForUser && stl->leftByAgent.isEmpty()
+            && !stl->agentOpened && !stl->isMuted && stl->agentTakenOver
+            && !stl->explicitlyUnloaded && stl->isLoaded,
+        "RAV-176: joining a peer into a left tab (target) claims and wakes it");
+    tm.closeTab(splitTargetLeft);
+    tm.closeTab(splitPeer);
+
+    int const restorePeer = tm.createSplitWithNewTab(personalTab, QStringLiteral("https://p-split-restore.example/"), false, /*agentOpened=*/false);
+    QJsonObject mutatedSplitSession = tm.serializeSessionToJson();
+    mutatedSplitSession.insert(QStringLiteral("activeTabId"), personalTab);
+    QJsonArray mutatedTabs = mutatedSplitSession.value(QStringLiteral("tabs")).toArray();
+    for (int i = 0; i < mutatedTabs.size(); ++i) {
+        QJsonObject obj = mutatedTabs.at(i).toObject();
+        if (obj.value(QStringLiteral("id")).toInt(-1) == restorePeer) {
+            obj.insert(QStringLiteral("leftForUser"), true);
+            obj.insert(QStringLiteral("leftByAgent"), QStringLiteral("Rune"));
+            obj.insert(QStringLiteral("unloaded"), true);
+            mutatedTabs[i] = obj;
+        }
+    }
+    mutatedSplitSession.insert(QStringLiteral("tabs"), mutatedTabs);
+    TabManager restoredSplit;
+    restoredSplit.setConfigForTesting(&cfg);
+    bool const restoredSplitOk = restoredSplit.restoreSessionFromJson(mutatedSplitSession, false);
+    auto const* rp = restoredSplit.tabById(restorePeer);
+    check(restoredSplitOk && rp && !rp->splitGroupId.isEmpty()
+            && !rp->leftForUser && rp->leftByAgent.isEmpty() && !rp->agentOpened
+            && !rp->isMuted && rp->agentTakenOver && !rp->explicitlyUnloaded && rp->isLoaded,
+        "RAV-176: restoreSessionFromJson clears stale leftForUser on split members and loads active split");
+    tm.closeTab(restorePeer);
+
     tm.closeTab(pLeft1);
     tm.closeTab(pLeft2);
     tm.closeTab(aLeft);

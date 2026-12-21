@@ -734,6 +734,14 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
                 nextTabs[tabIdx].splitGroupId = sg.id;
                 nextTabs[tabIdx].isPinned = sg.isPinned;
                 nextTabs[tabIdx].groupId = sg.groupId;
+                if (nextTabs[tabIdx].leftForUser) {
+                    nextTabs[tabIdx].leftForUser = false;
+                    nextTabs[tabIdx].leftByAgent.clear();
+                    nextTabs[tabIdx].agentOpened = false;
+                    nextTabs[tabIdx].isMuted = false;
+                    nextTabs[tabIdx].agentTakenOver = true;
+                    nextTabs[tabIdx].explicitlyUnloaded = false;
+                }
             }
         }
         nextSplitGroups.append(sg);

@@ -6230,6 +6230,14 @@ void AgentBridgeService::handleLeaveForUser(QJsonObject const& cmdObj, Completio
             spaceName));
         return;
     }
+    if (!tab->splitGroupId.isEmpty()) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("not_agent_tab"),
+            QStringLiteral("This tab is in Split View with another tab, so it can't be left for them."),
+            spaceName));
+        return;
+    }
     if (!tab->agentOpened) {
         callback(AuthReadPolicy::buildDeniedOrErrorJson(
             QStringLiteral("denied"),

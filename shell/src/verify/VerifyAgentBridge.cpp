@@ -5528,6 +5528,52 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     tabMgr->closeTab(folderAgentP);
                     tabMgr->closeGroup(pFolderId);
 
+                    // RAV-176 review: agent split pane next to Erik's background tab cannot be left,
+                    // and joining a left tab into a split claims it and locks the agent out.
+                    int const bgErikTab = tabMgr->createTabInWorkspace(personalId, baseUrl + QStringLiteral("/rav176-erik-bg"), false);
+                    QJsonObject const splitErikRes = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("split") },
+                        { QStringLiteral("space"), personalId },
+                        { QStringLiteral("tab_id"), bgErikTab },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/rav176-split-pane") },
+                    });
+                    int const splitPaneId = splitErikRes.value(QStringLiteral("tab_id")).toInt(-1);
+                    QJsonObject const leaveSplitP = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("leave_for_user") },
+                        { QStringLiteral("tab_id"), splitPaneId },
+                    });
+                    bool const splitRefusedOk = splitErikRes.value(QStringLiteral("ok")).toBool(false)
+                        && splitPaneId > 0
+                        && !splitErikRes.value(QStringLiteral("split_group_id")).toString().isEmpty()
+                        && !leaveSplitP.value(QStringLiteral("ok")).toBool(true)
+                        && leaveSplitP.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                        && leaveSplitP.value(QStringLiteral("reason")).toString() == QStringLiteral("not_agent_tab")
+                        && leaveSplitP.value(QStringLiteral("message")).toString().contains(QStringLiteral("Split View"))
+                        && !tabMgr->isTabLeftForUser(splitPaneId);
+                    if (splitPaneId > 0)
+                        tabMgr->closeTab(splitPaneId);
+
+                    int const splitClaimLeft = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("open_tab") },
+                        { QStringLiteral("space"), personalId },
+                        { QStringLiteral("url"), baseUrl + QStringLiteral("/rav176-split-claim") },
+                        { QStringLiteral("leave_for_user"), true },
+                    }).value(QStringLiteral("tab_id")).toInt(-1);
+                    QString const joinedSplitId = tabMgr->splitTabs(bgErikTab, splitClaimLeft, false, false);
+                    auto const* claimedSplit = tabMgr->tabById(splitClaimLeft);
+                    QJsonObject const clickAfterSplitClaim = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("click") },
+                        { QStringLiteral("tab_id"), splitClaimLeft },
+                        { QStringLiteral("selector"), QStringLiteral("body") },
+                    });
+                    bool const splitClaimOk = splitClaimLeft > 0 && !joinedSplitId.isEmpty()
+                        && !tabMgr->isTabLeftForUser(splitClaimLeft)
+                        && claimedSplit && claimedSplit->agentTakenOver && claimedSplit->isLoaded
+                        && isTakenOver(clickAfterSplitClaim);
+                    if (splitClaimLeft > 0)
+                        tabMgr->closeTab(splitClaimLeft);
+                    tabMgr->closeTab(bgErikTab);
+
                     int const trustTestTab = sendAutomationJson(QJsonObject {
                         { QStringLiteral("type"), QStringLiteral("open_tab") },
                         { QStringLiteral("space"), personalId },
@@ -5567,6 +5613,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         && leaveFolderP.value(QStringLiteral("reason")).toString() == QStringLiteral("not_agent_tab")
                         && !leaveEssP.value(QStringLiteral("ok")).toBool(true)
                         && leaveEssP.value(QStringLiteral("reason")).toString() == QStringLiteral("essential_tab")
+                        && splitRefusedOk && splitClaimOk
                         && !roOpenP.value(QStringLiteral("ok")).toBool(true)
                         && roOpenP.value(QStringLiteral("reason")).toString() == QStringLiteral("read_only_violation")
                         && !roOpenP.value(QStringLiteral("message")).toString().contains(QStringLiteral("Automation Space"))
@@ -5612,7 +5659,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     reportStep(
                         QStringLiteral("24.rav176-leave-any-space"),
                         step24Ok,
-                        QStringLiteral("openLeave=%1 marker=%2 slept=%3 noArchive=%4(warn=%10,pEph=%11) session=%5 safety=%6(r=%12,resl=%13,rA=%14,cA=%15,clA=%16,pinC=%17) cap=%7 refusals=%8 sandbox=%9")
+                        QStringLiteral("openLeave=%1 marker=%2 slept=%3 noArchive=%4(warn=%10,pEph=%11) session=%5 safety=%6(r=%12,resl=%13,rA=%14,cA=%15,clA=%16,pinC=%17) cap=%7 refusals=%8(splitRef=%18,splitClaim=%19) sandbox=%9")
                             .arg(openLeaveOk ? "true" : "false")
                             .arg(markerOk ? "true" : "false")
                             .arg(sleptUnloadedOk ? "true" : "false")
@@ -5629,7 +5676,9 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             .arg(readAfterClaimP1.value(QStringLiteral("reason")).toString())
                             .arg(clickAfterClaimP1.value(QStringLiteral("reason")).toString())
                             .arg(closeAfterClaimP1.value(QStringLiteral("reason")).toString())
-                            .arg(clickAfterPinP2.value(QStringLiteral("reason")).toString()));
+                            .arg(clickAfterPinP2.value(QStringLiteral("reason")).toString())
+                            .arg(splitRefusedOk ? "true" : "false")
+                            .arg(splitClaimOk ? "true" : "false"));
                 }
 
                 // Check 23 (RAV-148): read-only `crashes` command applies exact per-Space

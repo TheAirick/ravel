@@ -66,7 +66,7 @@ bool TabManager::leaveTabForUser(int tabId, QString const& agentName)
     TabEntry& tab = m_tabs[row];
     if (!tab.agentOpened || tab.isEssential
         || tab.isPinned || !tab.groupId.isEmpty() || !tab.stackId.isEmpty()
-        || !tab.internalPage.isEmpty()) {
+        || !tab.splitGroupId.isEmpty() || !tab.internalPage.isEmpty()) {
         return false;
     }
 
