@@ -493,12 +493,20 @@ QString DiscardSnapshot::buildEarlyMediaGuardScript(DiscardSnapshot const& snaps
 
     // Only allow playback before loadFinished when RAV-30 Play woke the tab or when the user
     // brought a playing tab on screen themselves (background/agent wakes stay paused).
+    CapturedMedia const& primary = snapshot.media.at(primaryIdx);
     bool const primaryWantPlay = snapshot.resumePlayback
-        || (allowAutoResumePlaying && !snapshot.fromDisk && !snapshot.media.at(primaryIdx).paused);
-    bool const savedMuted = snapshot.media.at(primaryIdx).muted;
+        || (allowAutoResumePlaying && !snapshot.fromDisk && !primary.paused);
+
+    QJsonObject cfg;
+    cfg.insert(QStringLiteral("blockAutoplay"), !primaryWantPlay);
+    cfg.insert(QStringLiteral("tag"), primary.tag);
+    cfg.insert(QStringLiteral("index"), primary.index);
+    cfg.insert(QStringLiteral("src"), primary.src);
+    cfg.insert(QStringLiteral("muted"), primary.muted);
+    QString const cfgLiteral = QString::fromUtf8(QJsonDocument(cfg).toJson(QJsonDocument::Compact));
 
     return QStringLiteral(
-               "((blockAutoplay, savedMuted) => {"
+               "((cfg) => {"
                "  try {"
                "    if (window.__ravelEarlyMediaGuardInstalled) return;"
                "    window.__ravelEarlyMediaGuardInstalled = true;"
@@ -508,9 +516,34 @@ QString DiscardSnapshot::buildEarlyMediaGuardScript(DiscardSnapshot const& snaps
                "    };"
                "    for (const t of ['pointerdown', 'keydown', 'touchstart'])"
                "      window.addEventListener(t, markActed, { capture: true, once: true, passive: true });"
-               "    if (!blockAutoplay) return;"
+               "    if (!cfg.blockAutoplay) return;"
                "    const until = performance.now() + 20000;"
                "    let released = false;"
+               "    const isBlobLike = (s) => !s || /^(blob|mediastream|data):/i.test(s);"
+               "    const srcOf = (el) => {"
+               "      if (!el) return '';"
+               "      if (el.currentSrc || el.src) return String(el.currentSrc || el.src);"
+               "      const s = el.querySelector ? el.querySelector('source[src]') : null;"
+               "      return s ? String(s.src) : '';"
+               "    };"
+               "    const findPrimary = () => {"
+               "      const els = Array.from(document.querySelectorAll('video, audio'));"
+               "      if (cfg.src && !isBlobLike(cfg.src)) {"
+               "        const bySrc = els.find((e) => srcOf(e) === cfg.src);"
+               "        if (bySrc) return bySrc;"
+               "      }"
+               "      const cand = els[cfg.index];"
+               "      if (!cand || String(cand.tagName || '').toLowerCase() !== cfg.tag) return null;"
+               "      const s = srcOf(cand);"
+               "      return (!cfg.src || isBlobLike(cfg.src) || isBlobLike(s) || s === cfg.src) ? cand : null;"
+               "    };"
+               "    const isPrimary = (el) => {"
+               "      if (!el) return false;"
+               "      if (window.__ravelPrimaryMedia && window.__ravelPrimaryMedia.isConnected)"
+               "        return el === window.__ravelPrimaryMedia;"
+               "      const p = findPrimary();"
+               "      return p !== null && p === el;"
+               "    };"
                "    const proto = typeof HTMLMediaElement !== 'undefined' ? HTMLMediaElement.prototype : null;"
                "    const origPlay = proto ? proto.play : null;"
                "    const stripAutoplay = (root) => {"
@@ -557,7 +590,7 @@ QString DiscardSnapshot::buildEarlyMediaGuardScript(DiscardSnapshot const& snaps
                "          try {"
                "            this.autoplay = false;"
                "            this.removeAttribute('autoplay');"
-               "            if (!savedMuted && this.muted) this.muted = false;"
+               "            if (isPrimary(this) && this.muted !== Boolean(cfg.muted)) this.muted = Boolean(cfg.muted);"
                "          } catch (_) {}"
                "          return Promise.reject(new DOMException('Playback paused on tab restore', 'NotAllowedError'));"
                "        }"
@@ -568,9 +601,8 @@ QString DiscardSnapshot::buildEarlyMediaGuardScript(DiscardSnapshot const& snaps
                "    }"
                "    setTimeout(release, 20500);"
                "  } catch (_) {}"
-               "})(%1, %2)")
-        .arg(primaryWantPlay ? QStringLiteral("false") : QStringLiteral("true"),
-            savedMuted ? QStringLiteral("true") : QStringLiteral("false"));
+               "})(")
+        + cfgLiteral + QStringLiteral(")");
 }
 
 QString DiscardSnapshot::buildRestoreScript(
@@ -605,7 +637,8 @@ QString DiscardSnapshot::buildRestoreScript(
     payload.insert(QStringLiteral("fields"), arr);
 
     QJsonArray mediaArr;
-    int const playIndex = snapshot.resumePlayback ? snapshot.primaryMediaIndex() : -1;
+    int const primaryIdx = snapshot.primaryMediaIndex();
+    int const playIndex = snapshot.resumePlayback ? primaryIdx : -1;
     int playSlot = -1;
     for (int i = 0; i < snapshot.media.size(); ++i) {
         auto const& m = snapshot.media[i];
@@ -621,6 +654,8 @@ QString DiscardSnapshot::buildRestoreScript(
         mo.insert(QStringLiteral("rate"), m.playbackRate);
         mo.insert(QStringLiteral("volume"), m.volume);
         mo.insert(QStringLiteral("muted"), m.muted);
+        if (i == primaryIdx)
+            mo.insert(QStringLiteral("isPrimary"), true);
         if (allowAutoResumePlaying && !snapshot.fromDisk && !m.paused)
             mo.insert(QStringLiteral("wasPlaying"), true);
         mediaArr.append(mo);
@@ -824,6 +859,7 @@ QString DiscardSnapshot::buildRestoreScript(
                "          if (!el) continue;"
                "          used.add(el);"
                "          done.add(i);"
+               "          if (media[i].isPrimary) { try { Object.defineProperty(window, '__ravelPrimaryMedia', { value: el, writable: true, configurable: true, enumerable: false }); } catch (_) {} }"
                "          const wantPlay = (i === playSlot) || (Boolean(media[i].wasPlaying) && !mediaUserActed);"
                "          apply(el, media[i], wantPlay, i === playSlot);"
                "        }"

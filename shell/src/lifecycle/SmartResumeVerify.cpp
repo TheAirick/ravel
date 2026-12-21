@@ -2210,6 +2210,90 @@ void runMediaWakeVerify(QQmlApplicationEngine& engine, ResumeFixtureServer const
             tabs->closeTab(tab);
     }
 
+    // ---- Case 3d: Late-added muted preview video stays muted after wake and after a click ----
+    {
+        QString const fallbackUrl = baseA + QStringLiteral("/watch?v=demo&unmuted=1&fallback=muted");
+        int const tab = openAndPositionUrl(fallbackUrl, 83.7, /*keepPlaying=*/false);
+        RavelWebViewItem* view = tab >= 0 ? tabs->webViewForTab(tab) : nullptr;
+        if (view) {
+            view->runJavaScript(QStringLiteral("document.getElementById('v').muted = false;"));
+            Harness::pumpMs(60);
+        }
+        double const savedT = view ? Harness::evalJson(view, readYtJs, 1000).value(QStringLiteral("t")).toDouble(-1.0) : -1.0;
+        tabs->activateTab(otherTab);
+        Harness::pumpMs(150);
+        if (tab >= 0)
+            lifecycle->discardTabNow(tab);
+        bool const unloaded = tab >= 0 && Harness::pumpUntil([&]() { return tabs->isTabUnloaded(tab); }, 10000);
+        tabs->activateTab(tab);
+        RavelWebViewItem* woken = waitForPage(tabs, tab, QStringLiteral("/watch"), 15000);
+        Harness::pumpMs(300);
+        // Add two muted preview videos after load (one appended after primary, one prepended before it)
+        // and attempt to autoplay both while the 20s guard is active.
+        if (woken) {
+            woken->runJavaScript(QStringLiteral(
+                "(() => {"
+                "  const addPreview = (id, prepend) => {"
+                "    const p = document.createElement('video');"
+                "    p.id = id;"
+                "    p.src = '/resume-video.webm';"
+                "    p.preload = 'auto';"
+                "    p.muted = true;"
+                "    p.setAttribute('muted', '');"
+                "    p.playsInline = true;"
+                "    if (prepend) document.body.prepend(p); else document.body.appendChild(p);"
+                "    try { const pr = p.play(); if (pr && typeof pr.catch === 'function') pr.catch(() => {}); } catch (_) {}"
+                "  };"
+                "  addPreview('preview', false);"
+                "  addPreview('previewTop', true);"
+                "})()"));
+            Harness::pumpMs(400);
+        }
+        QString const readPreviewJs = QStringLiteral(
+            "(() => {"
+            "  const v = document.getElementById('v');"
+            "  const p = document.getElementById('preview');"
+            "  const pt = document.getElementById('previewTop');"
+            "  return JSON.stringify({"
+            "    vPaused: v ? Boolean(v.paused) : null, vMuted: v ? Boolean(v.muted) : null, vT: v ? Number(v.currentTime) : -1,"
+            "    pMuted: p ? Boolean(p.muted) : null, pPaused: p ? Boolean(p.paused) : null,"
+            "    ptMuted: pt ? Boolean(pt.muted) : null, ptPaused: pt ? Boolean(pt.paused) : null"
+            "  });"
+            "})()");
+        QJsonObject const beforeClick = woken ? Harness::evalJson(woken, readPreviewJs, 1000) : QJsonObject {};
+        bool const clicked = woken && sendQtClick(woken, 40, 20);
+        if (clicked) {
+            Harness::pumpMs(80);
+            woken->runJavaScript(QStringLiteral(
+                "(() => {"
+                "  for (const id of ['preview', 'previewTop']) {"
+                "    const p = document.getElementById(id);"
+                "    if (p) { try { const pr = p.play(); if (pr && typeof pr.catch === 'function') pr.catch(() => {}); } catch (_) {} }"
+                "  }"
+                "})()"));
+            Harness::pumpUntil([&]() {
+                QJsonObject const s = Harness::evalJson(woken, readPreviewJs, 800);
+                return !s.value(QStringLiteral("pPaused")).toBool(true)
+                    && !s.value(QStringLiteral("ptPaused")).toBool(true);
+            }, 3000);
+        }
+        QJsonObject const afterClick = woken ? Harness::evalJson(woken, readPreviewJs, 1000) : QJsonObject {};
+        bool const primaryOk = beforeClick.value(QStringLiteral("vPaused")).toBool(false)
+            && !beforeClick.value(QStringLiteral("vMuted")).toBool(true)
+            && savedT > 0 && std::abs(beforeClick.value(QStringLiteral("vT")).toDouble(-1.0) - savedT) <= 2.0;
+        bool const mutedBefore = beforeClick.value(QStringLiteral("pMuted")).toBool(false)
+            && beforeClick.value(QStringLiteral("ptMuted")).toBool(false);
+        bool const mutedAfter = afterClick.value(QStringLiteral("pMuted")).toBool(false)
+            && afterClick.value(QStringLiteral("ptMuted")).toBool(false);
+        bool const playedMutedAfter = !afterClick.value(QStringLiteral("pPaused")).toBool(true)
+            && !afterClick.value(QStringLiteral("ptPaused")).toBool(true);
+        h.step(QStringLiteral("3d.late-added-muted-preview-stays-muted-after-wake-and-click"),
+            unloaded && woken && clicked && primaryOk && mutedBefore && mutedAfter && playedMutedAfter,
+            QStringLiteral("before=%1 after=%2").arg(describe(beforeClick), describe(afterClick)));
+        if (tab >= 0)
+            tabs->closeTab(tab);
+    }
+
     // ---- Case 4a: Background wake of a discarded-PLAYING tab restores position PAUSED ----
     {
         int const tab = openAndPosition(83.7, /*keepPlaying=*/true);

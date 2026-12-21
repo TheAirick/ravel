@@ -4768,14 +4768,19 @@ void testRav161MediaWakeRestoreScript()
     }
 
     // Discarded while PAUSED on YouTube: early guard blocks autoplay before loadFinished,
-    // restore script has timeInUrl=true and no wasPlaying.
+    // restores muted state only for the primary media element, and restore script has timeInUrl=true and no wasPlaying.
     {
         DiscardSnapshot const snap = makeSnap(ytUrl, 83.7, /*paused=*/true, /*fromDisk=*/false, /*resumePlayback=*/false);
         QString const guard = DiscardSnapshot::buildEarlyMediaGuardScript(snap, /*allowAutoResumePlaying=*/true);
         QString const restore = DiscardSnapshot::buildRestoreScript(snap, /*userAlreadyActed=*/false, /*allowAutoResumePlaying=*/true);
-        expect(guard.endsWith(QStringLiteral(")(true, false)")) && guard.contains(QStringLiteral("__ravelReleaseMediaGuard")),
-            QStringLiteral("RAV-161: paused YouTube snapshot arms early autoplay guard"));
-        expect(restore.contains(QStringLiteral("\"timeInUrl\":true")) && !restore.contains(QStringLiteral("\"wasPlaying\":true")),
+        expect(guard.contains(QStringLiteral("\"blockAutoplay\":true"))
+                && guard.contains(QStringLiteral("\"muted\":false"))
+                && guard.contains(QStringLiteral("isPrimary(this)"))
+                && guard.contains(QStringLiteral("__ravelReleaseMediaGuard")),
+            QStringLiteral("RAV-161: paused YouTube snapshot arms early autoplay guard scoped to primary media element"));
+        expect(restore.contains(QStringLiteral("\"timeInUrl\":true"))
+                && restore.contains(QStringLiteral("\"isPrimary\":true"))
+                && !restore.contains(QStringLiteral("\"wasPlaying\":true")),
             QStringLiteral("RAV-161: paused YouTube restore marks timeInUrl and does not auto-resume playback"));
     }
 
@@ -4786,7 +4791,7 @@ void testRav161MediaWakeRestoreScript()
         QString const guard = DiscardSnapshot::buildEarlyMediaGuardScript(snap, /*allowAutoResumePlaying=*/true);
         QString const restore = DiscardSnapshot::buildRestoreScript(snap, /*userAlreadyActed=*/false, /*allowAutoResumePlaying=*/true);
         QByteArray const diskJson = QJsonDocument(snap.toResumeJson()).toJson(QJsonDocument::Compact);
-        expect(guard.endsWith(QStringLiteral(")(false, false)")),
+        expect(guard.contains(QStringLiteral("\"blockAutoplay\":false")),
             QStringLiteral("RAV-161: playing YouTube snapshot woken on screen does not block autoplay in early guard"));
         expect(restore.contains(QStringLiteral("\"timeInUrl\":true")) && restore.contains(QStringLiteral("\"wasPlaying\":true"))
                 && !restore.contains(QStringLiteral("\"play\":{")),
@@ -4801,7 +4806,7 @@ void testRav161MediaWakeRestoreScript()
         DiscardSnapshot const snap = makeSnap(ytUrl, 83.7, /*paused=*/false, /*fromDisk=*/false, /*resumePlayback=*/false);
         QString const guard = DiscardSnapshot::buildEarlyMediaGuardScript(snap, /*allowAutoResumePlaying=*/false);
         QString const restore = DiscardSnapshot::buildRestoreScript(snap, /*userAlreadyActed=*/false, /*allowAutoResumePlaying=*/false);
-        expect(guard.endsWith(QStringLiteral(")(true, false)")),
+        expect(guard.contains(QStringLiteral("\"blockAutoplay\":true")),
             QStringLiteral("RAV-161: playing tab woken in background/by agent arms early autoplay guard"));
         expect(!restore.contains(QStringLiteral("\"wasPlaying\":true")),
             QStringLiteral("RAV-161: playing tab woken in background/by agent stays paused"));
@@ -4812,7 +4817,7 @@ void testRav161MediaWakeRestoreScript()
         DiscardSnapshot const snap = makeSnap(ytUrl, 83.7, /*paused=*/true, /*fromDisk=*/false, /*resumePlayback=*/true);
         QString const guard = DiscardSnapshot::buildEarlyMediaGuardScript(snap, /*allowAutoResumePlaying=*/false);
         QString const restore = DiscardSnapshot::buildRestoreScript(snap, /*userAlreadyActed=*/false, /*allowAutoResumePlaying=*/false);
-        expect(guard.endsWith(QStringLiteral(")(false, false)")) && restore.contains(QStringLiteral("\"play\":{")),
+        expect(guard.contains(QStringLiteral("\"blockAutoplay\":false")) && restore.contains(QStringLiteral("\"play\":{")),
             QStringLiteral("RAV-161: RAV-30 explicit Play wake still allows playback"));
     }
 
@@ -4821,7 +4826,7 @@ void testRav161MediaWakeRestoreScript()
         DiscardSnapshot const snap = makeSnap(ytUrl, 83.7, /*paused=*/false, /*fromDisk=*/true, /*resumePlayback=*/false);
         QString const guard = DiscardSnapshot::buildEarlyMediaGuardScript(snap, /*allowAutoResumePlaying=*/true);
         QString const restore = DiscardSnapshot::buildRestoreScript(snap, /*userAlreadyActed=*/false, /*allowAutoResumePlaying=*/true);
-        expect(guard.endsWith(QStringLiteral(")(true, false)")),
+        expect(guard.contains(QStringLiteral("\"blockAutoplay\":true")),
             QStringLiteral("RAV-161: session-restored snapshot keeps early autoplay guard armed"));
         expect(!restore.contains(QStringLiteral("\"wasPlaying\":true")),
             QStringLiteral("RAV-161: session-restored snapshot stays paused"));
