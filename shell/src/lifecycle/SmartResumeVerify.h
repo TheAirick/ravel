@@ -30,6 +30,7 @@ public:
     uint16_t port() const { return m_port; }
     QString baseUrl() const;
     int postCount() const { return m_posts.load(); }
+    int watchHitCount() const { return m_watchHits.load(); }
     static bool fixtureAvailable();
 
 private:
@@ -43,12 +44,17 @@ private:
     uint16_t m_port { 0 };
     std::atomic<bool> m_stop { false };
     std::atomic<int> m_posts { 0 };
+    std::atomic<int> m_watchHits { 0 };
     std::thread m_thread;
 };
 
 // --verify-resume: smart resume end to end on local fixture pages. `baseA`, `baseB` and `baseC`
 // are three loopback sites (their own renderers). Runs the restart check in two child shells.
 void runSmartResumeVerify(QQmlApplicationEngine& engine, ResumeFixtureServer const& serverA, QString const& baseB, QString const& baseC);
+
+// --verify-media-wake (RAV-161): YouTube-like fixture (autoplays, reads ?t=, pauses if seeked
+// during its first second) across frozen, discarded-playing, and discarded-paused tab wakes.
+void runMediaWakeVerify(QQmlApplicationEngine& engine, ResumeFixtureServer const& serverA, QString const& baseB);
 
 // --verify-resume-restart=save|load: the two child shells of --verify-resume. They run with
 // session persistence on, so they refuse to start unless every XDG directory is inside the

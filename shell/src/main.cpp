@@ -449,6 +449,9 @@ int main(int argc, char* argv[])
     const QCommandLineOption verifyResumeOption(
         QStringLiteral("verify-resume"),
         QStringLiteral("Verify RAV-48 smart resume: an unloaded tab comes back with its video position (paused), scroll, form text and choices and sessionStorage; passwords never kept; POST pages and dropped files block automatic unload; video and scroll survive a sandboxed restart, form text doesn't."));
+    const QCommandLineOption verifyMediaWakeOption(
+        QStringLiteral("verify-media-wake"),
+        QStringLiteral("Verify RAV-161 YouTube-like media wake: frozen, discarded-playing, and discarded-paused tabs resume once at the saved position without a second load or play/pause flip."));
     const QCommandLineOption verifyMediaSpacesOption(
         QStringLiteral("verify-media-spaces"),
         QStringLiteral("RAV-62: the sidebar media player across Spaces (funnel on its dot at every density, the pause hold, chips, the stack, the strip's media colour); screenshots to $RAVEL_MEDIA_SPACES_SHOT_DIR."));
@@ -622,6 +625,7 @@ int main(int argc, char* argv[])
     parser.addOption(verifySettingsOption);
     parser.addOption(verifyLifecycleOption);
     parser.addOption(verifyResumeOption);
+    parser.addOption(verifyMediaWakeOption);
     parser.addOption(verifySleepUiOption);
     parser.addOption(verifyMediaSpacesOption);
     parser.addOption(verifyResumeRestartOption);
@@ -700,6 +704,7 @@ int main(int argc, char* argv[])
     const bool verifySettings = parser.isSet(verifySettingsOption);
     const bool verifyLifecycle = parser.isSet(verifyLifecycleOption);
     const bool verifyResume = parser.isSet(verifyResumeOption);
+    const bool verifyMediaWake = parser.isSet(verifyMediaWakeOption);
     const bool verifySleepUi = parser.isSet(verifySleepUiOption);
     const bool verifyMediaSpaces = parser.isSet(verifyMediaSpacesOption);
     const QString verifyResumeRestartPhase = parser.value(verifyResumeRestartOption).trimmed();
@@ -800,7 +805,7 @@ int main(int argc, char* argv[])
     const bool resetSession = parser.isSet(resetSessionOption);
     const bool anyVerifyFlag = exerciseHoverOverlay || verifyRoundedCorners || verifyFrostedPeek
         || verifyHtmlFullscreen || verifyUnload || verifyMediaMpris || verifyPeek || verifyThemeSync
-        || verifySettings || verifyLifecycle || verifyResume || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions
+        || verifySettings || verifyLifecycle || verifyResume || verifyMediaWake || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions
         || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload
         || readmeShots || motionHarness;
     const bool headlessAny = parser.isSet(headlessCheckOption)
@@ -846,7 +851,7 @@ int main(int argc, char* argv[])
     QString verifySandboxThemePath;
     QString verifySandboxSessionPath;
     QString verifySandboxDownloadsDir;
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || readmeShots || motionHarness) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifyMediaWake || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || readmeShots || motionHarness) {
         verifyConfigSandboxDir.emplace(QDir::tempPath() + QStringLiteral("/rav-vs-XXXXXX"));
         if (!verifyConfigSandboxDir->isValid()) {
             std::cerr << "ravel-shell: failed to create temporary sandbox dir for verification\n";
@@ -888,7 +893,7 @@ int main(int argc, char* argv[])
     }
 
     auto* config = Ravel::RavelConfig::instance();
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || readmeShots || motionHarness) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifyMediaWake || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || readmeShots || motionHarness) {
         config->loadFromPaths(verifySandboxConfigPath, verifySandboxThemePath, /*watchFiles=*/true);
         config->setPersistenceEnabled(true);
     } else {
@@ -1077,7 +1082,7 @@ int main(int argc, char* argv[])
     }
 
     const bool startInPeekMode = !smokeTest && !renderCheck && !printGraphicsInfo
-        && !verifySettings && !verifyLifecycle && !verifyResume && !verifySleepUi && !verifyMediaSpaces && !verifyResumeLive && !verifyPalette && !verifyIcons && !verifyPopouts && !verifyZoom && !verifyGlass && !verifyTileFolders && !verifyImport && !verifyReader && !verifySpaceOrganizer && !verifyLinkRouting && !verifyStartPage && !verifyCrash && !verifySelect && !verifyDownloadFlood && !verifyContentBlocker && !verifyBeforeUnload && !verifySessionCookies && !readmeShots && !motionHarness
+        && !verifySettings && !verifyLifecycle && !verifyResume && !verifyMediaWake && !verifySleepUi && !verifyMediaSpaces && !verifyResumeLive && !verifyPalette && !verifyIcons && !verifyPopouts && !verifyZoom && !verifyGlass && !verifyTileFolders && !verifyImport && !verifyReader && !verifySpaceOrganizer && !verifyLinkRouting && !verifyStartPage && !verifyCrash && !verifySelect && !verifyDownloadFlood && !verifyContentBlocker && !verifyBeforeUnload && !verifySessionCookies && !readmeShots && !motionHarness
         && ((peekFlag && config->peekEnabled()) || verifyPeek);
     Ravel::GlassBridge::configureAlphaBuffer(config->glassMode());
     config->setStartupAlphaBuffer(config->glassMode().compare(QStringLiteral("off"), Qt::CaseInsensitive) != 0);
@@ -1531,12 +1536,15 @@ int main(int argc, char* argv[])
         Ravel::ResumeFixtureServer resumeServerA;
         Ravel::ResumeFixtureServer resumeServerB;
         Ravel::ResumeFixtureServer resumeServerC;
-        if (verifyResume) {
+        if (verifyResume || verifyMediaWake) {
             if (!Ravel::ResumeFixtureServer::fixtureAvailable()) {
-                std::cerr << "ravel-shell: --verify-resume needs a build with tests on (RAVEL_BUILD_TESTS=ON); this build has no fixture video\n";
+                std::cerr << "ravel-shell: --verify-resume/--verify-media-wake needs a build with tests on (RAVEL_BUILD_TESTS=ON); this build has no fixture video\n";
                 return 2;
             }
-            if (!resumeServerA.start(0x7f000001u) || !resumeServerB.start(0x7f000002u) || !resumeServerC.start(0x7f000003u)) {
+            bool const serversOk = verifyResume
+                ? (resumeServerA.start(0x7f000001u) && resumeServerB.start(0x7f000002u) && resumeServerC.start(0x7f000003u))
+                : (resumeServerA.start(0x7f000001u) && resumeServerB.start(0x7f000002u));
+            if (!serversOk) {
                 std::cerr << "ravel-shell: verify-resume fixture servers failed to start (is the fixture video built in?)\n";
                 return 1;
             }
@@ -2070,6 +2078,12 @@ int main(int argc, char* argv[])
             { verifyResume, false, [&](Ravel::VerifyContext&) {
                 QTimer::singleShot(0, &app, [&]() {
                     Ravel::runSmartResumeVerify(engine, resumeServerA, resumeServerB.baseUrl(), resumeServerC.baseUrl());
+                });
+                return true;
+            } },
+            { !verifyResume && verifyMediaWake, false, [&](Ravel::VerifyContext&) {
+                QTimer::singleShot(0, &app, [&]() {
+                    Ravel::runMediaWakeVerify(engine, resumeServerA, resumeServerB.baseUrl());
                 });
                 return true;
             } },

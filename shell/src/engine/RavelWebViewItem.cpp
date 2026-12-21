@@ -1553,6 +1553,7 @@ void RavelWebViewItem::unloadPageView()
     m_appliedHdrHeadroom = {};
     m_screenRectsDirty = false;
     m_hasDispatchedInitialNavigation = false;
+    m_userInteractedSinceLoadStart = false;
     m_pendingStartupReload = false;
     m_pointerHovered = false;
     m_hasLastHoverPosition = false;
@@ -2834,6 +2835,7 @@ void RavelWebViewItem::ensurePageView()
         if (VimHintController::instance()->isActiveForView(this))
             VimHintController::instance()->dismiss();
         ++m_navigationGeneration;
+        m_userInteractedSinceLoadStart = false;
         m_consoleEntries.clear();
         cancelPendingJsEvaluations();
         if (m_blockedResourceCount != 0 || m_blockedSiteCount != 0 || m_blockedSitesCapped) {
@@ -3566,7 +3568,7 @@ void RavelWebViewItem::setInitialUrl(QString const& url)
         return;
     m_initialUrl = url;
     emit initialUrlChanged();
-    if (m_pageView && !m_initialUrl.isEmpty())
+    if (m_pageView && !m_initialUrl.isEmpty() && !m_hasDispatchedInitialNavigation)
         loadUrl(m_initialUrl);
 }
 
@@ -6199,11 +6201,20 @@ void RavelWebViewItem::captureDiscardSnapshot(std::function<void(DiscardSnapshot
     });
 }
 
-void RavelWebViewItem::applyDiscardSnapshot(DiscardSnapshot const& snapshot)
+void RavelWebViewItem::applyDiscardMediaGuard(DiscardSnapshot const& snapshot, bool allowAutoResumePlaying)
 {
     if (!m_pageView || !snapshot.valid)
         return;
-    runJavaScript(DiscardSnapshot::buildRestoreScript(snapshot));
+    QString const script = DiscardSnapshot::buildEarlyMediaGuardScript(snapshot, allowAutoResumePlaying);
+    if (!script.isEmpty())
+        runJavaScript(script);
+}
+
+void RavelWebViewItem::applyDiscardSnapshot(DiscardSnapshot const& snapshot, bool allowAutoResumePlaying)
+{
+    if (!m_pageView || !snapshot.valid)
+        return;
+    runJavaScript(DiscardSnapshot::buildRestoreScript(snapshot, m_userInteractedSinceLoadStart, allowAutoResumePlaying));
 }
 
 void RavelWebViewItem::beginDiscard(
@@ -7519,6 +7530,7 @@ void RavelWebViewItem::mousePressEvent(QMouseEvent* event)
         VimHintController::instance()->dismiss();
     forceActiveFocus(Qt::MouseFocusReason);
     if (event->button() != Qt::NoButton) {
+        m_userInteractedSinceLoadStart = true;
         emit pointerPressed();
         emit userInteracted();
         emit activateRequested();
@@ -8063,6 +8075,7 @@ void RavelWebViewItem::keyPressEvent(QKeyEvent* event)
             || event->key() == Qt::Key_Delete
             || event->key() == Qt::Key_Tab
             || (event->key() >= Qt::Key_Left && event->key() <= Qt::Key_Down))) {
+        m_userInteractedSinceLoadStart = true;
         emit userInteracted();
     }
     if (event->key() == Qt::Key_Comma && cleanMods == Qt::ControlModifier) {
@@ -8228,6 +8241,7 @@ void RavelWebViewItem::keyReleaseEvent(QKeyEvent* event)
             || event->key() == Qt::Key_Delete
             || event->key() == Qt::Key_Tab
             || (event->key() >= Qt::Key_Left && event->key() <= Qt::Key_Down))) {
+        m_userInteractedSinceLoadStart = true;
         emit userInteracted();
     }
     if (event->key() == Qt::Key_Comma && cleanMods == Qt::ControlModifier) {

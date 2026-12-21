@@ -3221,11 +3221,13 @@ void MediaController::sendPlayCommand(int tabId, double resumeAtSec)
         tabId,
         QStringLiteral(
             "const seq = %1;"
-            " try { if (window.__ravelPlayCancelled) window.__ravelPlayCancelled = false; } catch (_) {}"
+            " try { if (window.__ravelPlayCancelled) window.__ravelPlayCancelled = false;"
+            "  window.__ravelPlayAllowed = true;"
+            "  if (typeof window.__ravelReleaseMediaGuard === 'function') window.__ravelReleaseMediaGuard(); } catch (_) {}"
             " const report = (s, t) => { try { Object.defineProperty(window, '__ravelPlayResult', { value: { seq: seq, state: s, at: typeof t === 'number' ? t : null }, writable: true, configurable: true, enumerable: false }); } catch (_) {} };"
             " const el = __ravelPickMedia(); if (!el) { report('no-media'); return; }"
             " const at = %2;"
-            " if (at >= 1 && Math.abs((Number(el.currentTime) || 0) - at) > 1) { try { el.currentTime = at; } catch (_) {} }"
+            " if (at >= 1 && Math.abs((Number(el.currentTime) || 0) - at) > 2) { try { el.currentTime = at; } catch (_) {} }"
             " report('pending');"
             " let p = null; try { p = el.play(); } catch (e) { report('error'); return; }"
             " if (p && typeof p.then === 'function')"

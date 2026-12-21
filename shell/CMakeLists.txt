@@ -1062,6 +1062,13 @@ set_source_files_properties(
     PROPERTIES COMPILE_DEFINITIONS RAVEL_TIMING_FAULT_INJECTION=1
 )
 
+# RAV-161: test-only loopback YouTube host hook for --verify-media-wake (omitted in release .#ravel).
+set_source_files_properties(
+    src/lifecycle/DiscardSnapshot.cpp
+    src/lifecycle/SmartResumeVerify.cpp
+    PROPERTIES COMPILE_DEFINITIONS RAVEL_MEDIA_WAKE_TEST_HOOK=1
+)
+
 # RAV-48 step 3: the --verify-resume fixture video (100 s, 64x36 VP8, ~59 KB).
 # RAV-30: resume-wake.webm (100 s, 640x360 flat colour VP8, ~40 KB) for the media-wake steps.
 qt_add_resources(ravel-shell "ravel_verify_fixtures"

@@ -245,7 +245,8 @@ public:
     bool discardingEndsAProcess() const;
     Q_INVOKABLE void unloadPageView();
     void captureDiscardSnapshot(std::function<void(DiscardSnapshot)> callback, int timeoutMs = 250);
-    void applyDiscardSnapshot(DiscardSnapshot const& snapshot);
+    void applyDiscardMediaGuard(DiscardSnapshot const& snapshot, bool allowAutoResumePlaying = false);
+    void applyDiscardSnapshot(DiscardSnapshot const& snapshot, bool allowAutoResumePlaying = false);
 
     // RAV-48 step 3 (smart resume): upstream's unload flow, through DiscardBridge (design §5.1).
     // The pages save where the user was into the tab's session history, then Ravel's capture
@@ -732,6 +733,7 @@ private:
     bool m_pendingUrlFromAgent { false };
     bool m_pendingStartupReload { false };
     bool m_hasDispatchedInitialNavigation { false };
+    bool m_userInteractedSinceLoadStart { false };
     bool m_startupNavigationHeld { false };
     QString m_presentationMode { QStringLiteral("none") };
     int m_tabId { -1 };
