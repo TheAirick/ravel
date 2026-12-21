@@ -1798,6 +1798,12 @@ RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
             return;
         if (!CredentialMatcher::isOriginEligible(m_url))
             return;
+        // RAV-160: skip JS IPC + DOM scan when no editable element is focused (e.g. clicking links,
+        // buttons, or posts on X); still dismiss any previously visible inline autofill popup.
+        if (!m_editableFieldFocused) {
+            emit inlineAutofillDismissRequested();
+            return;
+        }
         probeAutofillField(false);
     });
 
@@ -4549,6 +4555,10 @@ void RavelWebViewItem::probeAutofillField(
         "      return { kind: '', strong: false };"
         "    };"
         "    const active = deepActiveElement();"
+        "    const docOrigin = (typeof location === 'object' && location && typeof location.origin === 'string') ? location.origin : '';"
+        "    if (!manual && (!active || (active.tagName || '').toUpperCase() !== 'INPUT')) {"
+        "      return JSON.stringify({ eligible: false, docOrigin, fieldKind: '', x: 0, y: 0, width: 0, height: 0, hasUsernameField: false, hasPasswordField: false, hasOtpField: false });"
+        "    }"
         "    const activeRoot = (active && active.getRootNode) ? active.getRootNode() : document;"
         "    const scope = (active && active.form) ? active.form : (activeRoot || document);"
         "    const scopeHasPw = hasVisiblePassword(scope) || hasVisiblePassword(activeRoot) || hasVisiblePassword(document);"
@@ -4556,6 +4566,9 @@ void RavelWebViewItem::probeAutofillField(
         "    let fieldKind = '';"
         "    const activeClass = classify(active, scopeHasPw);"
         "    if (activeClass.kind) { target = active; fieldKind = activeClass.kind; }"
+        "    if (!target && !manual) {"
+        "      return JSON.stringify({ eligible: false, docOrigin, fieldKind: '', x: 0, y: 0, width: 0, height: 0, hasUsernameField: false, hasPasswordField: false, hasOtpField: false });"
+        "    }"
         "    let hasU = false, hasP = false, hasO = false;"
         "    let firstStrongU = null, firstWeakU = null, firstP = null, firstO = null;"
         "    const scanRoot = (target && target.form) ? target.form : document;"
@@ -4572,7 +4585,6 @@ void RavelWebViewItem::probeAutofillField(
         "      else if (firstP) { target = firstP; fieldKind = 'password'; }"
         "      else if (firstO) { target = firstO; fieldKind = 'otp'; }"
         "    }"
-        "    const docOrigin = (typeof location === 'object' && location && typeof location.origin === 'string') ? location.origin : '';"
         "    if (!target) {"
         "      return JSON.stringify({ eligible: false, docOrigin, fieldKind: '', x: 0, y: 0, width: 0, height: 0, hasUsernameField: hasU, hasPasswordField: hasP, hasOtpField: hasO });"
         "    }"
@@ -8086,6 +8098,7 @@ void RavelWebViewItem::keyPressEvent(QKeyEvent* event)
     if ((isVimLowerF || isVimUpperF)
         && !event->isAutoRepeat()
         && !m_vimInputBlocked
+        && !m_editableFieldFocused
         && RavelConfig::instance()->vimEnabled()
         && !m_url.isEmpty()
         && !TabManager::isInternalUrl(m_url)) {

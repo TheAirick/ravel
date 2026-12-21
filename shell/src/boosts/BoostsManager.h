@@ -6,6 +6,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QQmlEngine>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QTimer>
@@ -117,6 +118,7 @@ private:
     QMetaObject::Connection m_configConn;
     QHash<RavelWebViewItem*, QMetaObject::Connection> m_viewLoadConnections;
     QHash<RavelWebViewItem*, quint64> m_jsAppliedGeneration;
+    QSet<RavelWebViewItem*> m_viewsWithBoostCss;
 
     bool m_lastBoostsEnabled { true };
     bool m_lastBoostsAllowJs { false };

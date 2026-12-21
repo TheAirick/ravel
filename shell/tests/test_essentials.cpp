@@ -11,6 +11,7 @@
 #include <QCoreApplication>
 #include <QDate>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
@@ -958,6 +959,48 @@ void test_file_picker_filters()
         "FilePicker: empty accept produces All files (*)");
 }
 
+void test_rav160_history_background_save()
+{
+    QTemporaryDir tempDir;
+    QString const histPath = tempDir.filePath(QStringLiteral("ravel-bg/history.json"));
+    QString const lastGoodPath = histPath + QStringLiteral(".last-good");
+
+    Ravel::HistoryStore store(/*standaloneForTesting=*/true);
+    store.setHistoryPathForTesting(histPath);
+    store.setPersistenceEnabled(true);
+
+    QString const fav = QStringLiteral("data:image/png;base64,") + QString(2048, QLatin1Char('A'));
+    for (int i = 0; i < Ravel::HistoryStore::kMaxEntries; ++i) {
+        store.recordVisit(
+            QStringLiteral("https://h%1.example/post/%2").arg(i % 256).arg(i),
+            QStringLiteral("Post %1").arg(i),
+            fav,
+            QStringLiteral("default"),
+            1700010000000LL + i * 1000LL);
+    }
+
+    QElapsedTimer guiTimer;
+    guiTimer.start();
+    store.saveInBackground();
+    qint64 const guiMs = guiTimer.elapsed();
+
+    check(guiMs < 50,
+        QStringLiteral("RAV-160: HistoryStore::saveInBackground() returns on GUI thread without blocking (took %1 ms)")
+            .arg(guiMs)
+            .toUtf8()
+            .constData());
+    check(store.waitForIdle(10000), "RAV-160: HistoryStore background write finishes cleanly");
+    check(QFileInfo::exists(histPath) && QFileInfo::exists(lastGoodPath),
+        "RAV-160: HistoryStore background write persists history.json and .last-good");
+
+    Ravel::HistoryStore reloaded(/*standaloneForTesting=*/true);
+    reloaded.setHistoryPathForTesting(histPath);
+    reloaded.setPersistenceEnabled(true);
+    check(reloaded.load() && reloaded.count() == Ravel::HistoryStore::kMaxEntries
+            && reloaded.hostFaviconCount() == 256,
+        "RAV-160: background-saved history.json reloads all 2,000 entries and 256 host favicons");
+}
+
 }
 
 int main(int argc, char** argv)
@@ -967,6 +1010,7 @@ int main(int argc, char** argv)
     QGuiApplication app(argc, argv);
 
     test_history_store();
+    test_rav160_history_background_save();
     test_downloads_manager();
     test_reopen_closed_tab();
     test_site_prefs_zoom();
