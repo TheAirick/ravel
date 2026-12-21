@@ -38,8 +38,15 @@ if ! command -v makepkg >/dev/null 2>&1; then
 fi
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-cd "$here/../aur"
-makepkg --syncdeps --install --needed
+repo_root="$(cd "$here/../.." && pwd)"
+cd "$here/../aur/ravel-browser"
+if git -C "$repo_root" rev-parse --verify HEAD >/dev/null 2>&1; then
+  head_rev="$(git -C "$repo_root" rev-parse HEAD)"
+  RAVEL_GIT_URL="file://${repo_root}" RAVEL_GIT_REF="commit=${head_rev}" \
+    makepkg --syncdeps --install --needed
+else
+  makepkg --syncdeps --install --needed
+fi
 
 if [ "$make_default" -eq 1 ]; then
   xdg-settings set default-web-browser com.ravelbrowser.ravel.desktop
