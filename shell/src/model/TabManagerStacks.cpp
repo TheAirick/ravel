@@ -150,6 +150,11 @@ void TabManager::setTabEssential(int tabId, bool essential)
         m_tabs[row].workspaceId = m_currentWorkspaceId;
     }
 
+    if (m_tabs.at(row).webView) {
+        m_tabs.at(row).webView->setEssentialTab(essential);
+        m_tabs.at(row).webView->setWorkspaceId(m_tabs.at(row).workspaceId);
+    }
+
     QList<int> changedRoles { IsEssentialRole, IsPinnedRole, GroupIdRole, StackIdRole, WorkspaceIdRole, WorkspaceProfileKeyRole, WorkspaceSandboxedRole };
     if (wasAgentActive)
         changedRoles.append(AgentActiveRole);

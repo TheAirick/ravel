@@ -475,6 +475,10 @@ var entries = [
     { id: "about_licenses", page: "about", card: "More", title: "Open-source licenses",
       desc: "", keywords: ["license", "credits", "legal"],
       key: "", kind: "page" },
+    { id: "about_crash_log", page: "about", card: "Crash log", title: "Crash log",
+      desc: "Recent page crashes kept on this computer only.",
+      keywords: ["crash", "crashes", "diagnostics", "log", "error", "copy", "clear"],
+      key: "", kind: "block" },
     // About → Open-source licenses sub-page (rows expand to the full licence text).
     { id: "license_ladybird", page: "about", sub: "licenses", card: "Open-source licenses", title: "Ladybird",
       desc: "Web engine · BSD 2-Clause", keywords: ["license", "credits", "engine"],

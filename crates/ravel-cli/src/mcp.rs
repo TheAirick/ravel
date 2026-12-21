@@ -2,10 +2,10 @@ use crate::{send_request_raw, unwrap_response, CliError};
 use ravel_ipc::{
     check_public_web_url, resolve_automation_socket_path, resolve_socket_path,
     validate_auth_http_url, validate_url, AgentResponse, AuthReadResponse, ClickRequest,
-    CloseTabRequest, Command, ConsoleRequest, FillRequest, KeyRequest, LeaveForUserRequest,
-    LiveTabsRequest, NavigateRequest, OpenTabRequest, OpenVisibleRequest, RavelConfig, ReadFormat,
-    ReadRequest, RequestEnvelope, ResponsePayload, ScreenshotRequest, SleepTabRequest,
-    SnapshotRequest, TypeRequest, UntrustedContent, WaitRequest, MAX_FRAME_BYTES,
+    CloseTabRequest, Command, ConsoleRequest, CrashesRequest, FillRequest, KeyRequest,
+    LeaveForUserRequest, LiveTabsRequest, NavigateRequest, OpenTabRequest, OpenVisibleRequest,
+    RavelConfig, ReadFormat, ReadRequest, RequestEnvelope, ResponsePayload, ScreenshotRequest,
+    SleepTabRequest, SnapshotRequest, TypeRequest, UntrustedContent, WaitRequest, MAX_FRAME_BYTES,
 };
 use serde_json::{json, Value};
 use std::io::{self, BufRead, ErrorKind, Read, Write};
@@ -954,6 +954,31 @@ fn build_mcp_command(tool_name: &str, args: &Value) -> Result<Command, Box<Agent
             tab_id: opt_str(args, "tab_id"),
             space: opt_str(args, "space"),
         })),
+        "ravel_list_crashes" | "list_crashes" => {
+            let limit = match args.get("limit") {
+                None | Some(Value::Null) => None,
+                Some(Value::Number(n)) => match n.as_u64() {
+                    Some(v) if v >= 1 => Some(usize::try_from(v).unwrap_or(50).min(50)),
+                    _ => {
+                        return Err(Box::new(AgentResponse::error(
+                            "invalid_request",
+                            "limit must be a positive integer",
+                            None,
+                            None,
+                        )));
+                    }
+                },
+                Some(_) => {
+                    return Err(Box::new(AgentResponse::error(
+                        "invalid_request",
+                        "limit must be a positive integer",
+                        None,
+                        None,
+                    )));
+                }
+            };
+            Ok(Command::Crashes(CrashesRequest { limit }))
+        }
         "ravel_snapshot" => Ok(Command::Snapshot(SnapshotRequest {
             tab_id: opt_str(args, "tab_id"),
             space: opt_str(args, "space"),
@@ -1400,6 +1425,22 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "name": "ravel_list_crashes",
+            "description": "See recent tab crashes saved on this computer, to help work out why a page crashed. Read-only; sites from Essentials and Sandboxed Spaces are left out.",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 50 }
+                }
+            }
+        }),
     ]
 }
 
@@ -1464,6 +1505,7 @@ mod tests {
             "ravel_navigate",
             "ravel_close_tab",
             "ravel_console",
+            "ravel_list_crashes",
         ] {
             assert!(names.contains(&expected), "missing MCP tool {expected}");
         }
@@ -1626,7 +1668,7 @@ mod tests {
     #[test]
     fn mcp_tools_list_includes_annotations_on_every_tool() {
         let tools = mcp_tool_definitions();
-        assert_eq!(tools.len(), 16);
+        assert_eq!(tools.len(), 17);
         for tool in &tools {
             let name = tool["name"].as_str().expect("name");
             let ann = tool
@@ -2487,5 +2529,104 @@ mod tests {
         assert_eq!(click_json["ok"], false);
         assert_eq!(click_json["status"], "needs_attention");
         assert_eq!(click_json["reason"], "captcha");
+    }
+
+    #[test]
+    fn mcp_rav148_list_crashes_tool_read_only_and_gated() {
+        let tools = mcp_tool_definitions();
+        let tool = tools
+            .iter()
+            .find(|t| t["name"] == "ravel_list_crashes")
+            .expect("ravel_list_crashes tool");
+        assert_eq!(tool["annotations"]["readOnlyHint"], true);
+        assert_eq!(tool["annotations"]["destructiveHint"], false);
+        assert!(tool["description"]
+            .as_str()
+            .is_some_and(|d| d.contains("recent tab crashes")));
+
+        // Automation off -> refused with zero socket touch.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cfg_path = dir.path().join("config.toml");
+        fs::write(&cfg_path, "[automation]\nenabled = false\n").expect("cfg");
+        let missing_sock = dir.path().join("never-touched.sock");
+        let input_off = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ravel_list_crashes","arguments":{"limit":5}}}"#;
+        let mut out_off = Vec::new();
+        serve_mcp(
+            &mut Cursor::new(format!("{input_off}\n").into_bytes()),
+            &mut out_off,
+            &cfg_path,
+            Some(&missing_sock),
+        )
+        .expect("serve off");
+        let frame_off: Value = serde_json::from_slice(&out_off).expect("json");
+        assert_eq!(frame_off["result"]["isError"], true);
+        assert!(frame_off["result"]["content"][0]["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("automation_disabled")));
+
+        // Automation on -> forwards Command::Crashes for both ravel_list_crashes and list_crashes.
+        fs::write(&cfg_path, "[automation]\nenabled = true\n").expect("cfg on");
+        let sock = dir.path().join("auto.sock");
+        let listener = UnixListener::bind(&sock).expect("bind");
+        let handle = thread::spawn(move || {
+            for _ in 0..2 {
+                let (stream, _) = listener.accept().expect("accept");
+                let wstream = stream.try_clone().expect("clone");
+                let mut r = BufReader::new(stream);
+                let mut w = BufWriter::new(wstream);
+                let line = read_bounded_line(&mut r, MAX_FRAME_BYTES)
+                    .expect("read")
+                    .expect("line");
+                let req: RequestEnvelope = serde_json::from_str(&line).expect("req");
+                assert_eq!(
+                    req.command,
+                    Command::Crashes(CrashesRequest { limit: Some(3) })
+                );
+                let resp = ResponseEnvelope::ok(
+                    req.id,
+                    ResponsePayload::Agent(Box::new(AgentResponse {
+                        ok: true,
+                        status: "ok".to_owned(),
+                        crashes: Some(vec![serde_json::json!({
+                            "time": "2026-12-20T16:45:00Z",
+                            "reason": "ProcessCrash",
+                            "ravel_version": "0.1.0-nightly.8",
+                            "engine_version": "Ladybird 2026-12-20 (ab7e603)",
+                            "engine_output": []
+                        })]),
+                        ..AgentResponse::default()
+                    })),
+                );
+                write_ndjson_frame(&mut w, &resp, MAX_FRAME_BYTES).expect("write");
+            }
+        });
+
+        let input_on = concat!(
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ravel_list_crashes","arguments":{"limit":3}}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_crashes","arguments":{"limit":3}}}"#,
+            "\n",
+        );
+        let mut out_on = Vec::new();
+        serve_mcp(
+            &mut Cursor::new(input_on.as_bytes()),
+            &mut out_on,
+            &cfg_path,
+            Some(&sock),
+        )
+        .expect("serve on");
+        let lines: Vec<Value> = String::from_utf8(out_on)
+            .expect("utf8")
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("json"))
+            .collect();
+        assert_eq!(lines.len(), 2);
+        for line in lines {
+            assert_eq!(line["result"]["isError"], false);
+            let txt = line["result"]["content"][0]["text"].as_str().expect("text");
+            assert!(txt.contains("ProcessCrash"));
+            assert!(!txt.contains("\"site\""));
+        }
+        handle.join().expect("join");
     }
 }

@@ -453,7 +453,9 @@ public:
         QString const& url,
         bool focusUrl,
         QString const& workspaceId,
-        bool isPrivate);
+        bool isPrivate,
+        bool fromEssential = false);
+    Q_INVOKABLE bool takePendingPeekFromEssential();
     Q_INVOKABLE void openInPeekFromSource(
         QString const& url,
         bool focusUrl = false,
@@ -1275,6 +1277,7 @@ private:
     QString m_todaySortMode { QStringLiteral("manual") };
     bool m_boundToWebApp { false };
     bool m_peekSupportsPrivate { true };
+    bool m_pendingPeekFromEssential { false };
     QPointer<RavelConfig> m_configOverride;
     QMetaObject::Connection m_configChangedConn;
     QMetaObject::Connection m_configSidebarWidthConn;

@@ -126,6 +126,7 @@ pub enum Command {
     Screenshot(ScreenshotRequest),
     Wait(WaitRequest),
     Console(ConsoleRequest),
+    Crashes(CrashesRequest),
     Split(SplitRequest),
     SwitchSpace(SwitchSpaceRequest),
     SleepTab(SleepTabRequest),
@@ -323,6 +324,13 @@ pub struct ConsoleRequest {
     pub tab_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space: Option<String>,
+}
+
+/// Parameters for reading saved local crash records (`ravel crashes [--limit N]`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrashesRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
 }
 
 /// Parameters for opening a Split View pane inside a `full-control` Space.
@@ -713,6 +721,8 @@ pub struct AgentResponse {
     pub elements: Option<Vec<serde_json::Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entries: Option<Vec<serde_json::Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crashes: Option<Vec<serde_json::Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1548,5 +1558,31 @@ mod tests {
             read_resp.untrusted.as_ref().map(|u| u.hidden_text_filtered),
             Some(4)
         );
+    }
+
+    #[test]
+    fn crashes_command_and_agent_response_roundtrip() {
+        let env = RequestEnvelope::new(9, Command::Crashes(CrashesRequest { limit: Some(5) }));
+        let raw = serde_json::to_string(&env).expect("serialize");
+        assert!(raw.contains("\"type\":\"crashes\""));
+        assert!(raw.contains("\"limit\":5"));
+        let back: RequestEnvelope = serde_json::from_str(&raw).expect("deserialize");
+        assert_eq!(back, env);
+
+        let resp = AgentResponse {
+            ok: true,
+            status: "ok".to_owned(),
+            crashes: Some(vec![serde_json::json!({
+                "time": "2026-12-20T16:45:00Z",
+                "reason": "ProcessCrash",
+                "ravel_version": "0.1.0-nightly.8",
+                "engine_version": "Ladybird 2026-12-20 (ab7e603)",
+                "engine_output": []
+            })]),
+            ..AgentResponse::default()
+        };
+        let resp_raw = serde_json::to_string(&resp).expect("serialize resp");
+        let resp_back: AgentResponse = serde_json::from_str(&resp_raw).expect("deserialize resp");
+        assert_eq!(resp_back.crashes.as_ref().map(Vec::len), Some(1));
     }
 }

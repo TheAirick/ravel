@@ -6,6 +6,7 @@
 #include <QUrl>
 
 #include <algorithm>
+#include <arpa/inet.h>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -155,22 +156,1386 @@ QString stripAnsi(QString const& s)
     return out;
 }
 
-QString sanitizeUrlsInLine(QString const& line)
+bool isKnownUriScheme(QString const& lowerScheme)
 {
-    static QRegularExpression const urlRe(
-        QStringLiteral("\\b(?:https?|wss?|ftp|file|data|blob):[^\\s\\)\\]\\\"'<>]+"),
+    static QStringList const kSchemes {
+        QStringLiteral("http"),
+        QStringLiteral("https"),
+        QStringLiteral("ws"),
+        QStringLiteral("wss"),
+        QStringLiteral("ftp"),
+        QStringLiteral("file"),
+        QStringLiteral("data"),
+        QStringLiteral("blob"),
+        QStringLiteral("about"),
+        QStringLiteral("javascript"),
+        QStringLiteral("vbscript"),
+        QStringLiteral("mailto"),
+        QStringLiteral("tel"),
+        QStringLiteral("urn"),
+        QStringLiteral("view-source"),
+        QStringLiteral("chrome"),
+        QStringLiteral("ravel"),
+        QStringLiteral("magnet"),
+        QStringLiteral("geo"),
+        QStringLiteral("sms"),
+        QStringLiteral("irc"),
+        QStringLiteral("ssh"),
+        QStringLiteral("sftp"),
+    };
+    return kSchemes.contains(lowerScheme);
+}
+
+bool isExcludedFileExtension(QString const& lowerExt)
+{
+    static QStringList const kExts {
+        QStringLiteral("cpp"), QStringLiteral("hpp"), QStringLiteral("hxx"),
+        QStringLiteral("cxx"), QStringLiteral("hh"), QStringLiteral("cc"),
+        QStringLiteral("rs"), QStringLiteral("py"), QStringLiteral("go"),
+        QStringLiteral("rb"), QStringLiteral("sh"), QStringLiteral("so"),
+        QStringLiteral("qml"), QStringLiteral("idl"), QStringLiteral("ipc"),
+        QStringLiteral("wasm"), QStringLiteral("json"), QStringLiteral("toml"),
+        QStringLiteral("yaml"), QStringLiteral("yml"), QStringLiteral("txt"),
+        QStringLiteral("log"), QStringLiteral("md"), QStringLiteral("html"),
+        QStringLiteral("htm"), QStringLiteral("xml"), QStringLiteral("css"),
+        QStringLiteral("scss"), QStringLiteral("js"), QStringLiteral("mjs"),
+        QStringLiteral("cjs"), QStringLiteral("ts"), QStringLiteral("tsx"),
+        QStringLiteral("jsx"), QStringLiteral("svg"), QStringLiteral("png"),
+        QStringLiteral("jpg"), QStringLiteral("jpeg"), QStringLiteral("webp"),
+        QStringLiteral("gif"), QStringLiteral("pdf"), QStringLiteral("cmake"),
+        QStringLiteral("nix"), QStringLiteral("inc"), QStringLiteral("inl"),
+        QStringLiteral("def"), QStringLiteral("ttf"), QStringLiteral("otf"),
+        QStringLiteral("woff"), QStringLiteral("woff2"), QStringLiteral("dll"),
+        QStringLiteral("exe"), QStringLiteral("dylib"),
+    };
+    return kExts.contains(lowerExt);
+}
+
+bool isValidPortDigits(QString const& portStr)
+{
+    if (portStr.isEmpty() || portStr.size() > 5)
+        return false;
+    bool ok = false;
+    int const port = portStr.toInt(&ok);
+    return ok && port >= 1 && port <= 65535;
+}
+
+bool parseIpv4Component(QString const& part, quint64& outVal, bool& outIsHex)
+{
+    outVal = 0;
+    outIsHex = false;
+    if (part.isEmpty())
+        return false;
+
+    if (part.size() >= 3 && part.at(0) == QLatin1Char('0')
+        && (part.at(1) == QLatin1Char('x') || part.at(1) == QLatin1Char('X'))) {
+        QString const hex = part.mid(2);
+        if (hex.isEmpty() || hex.size() > 8)
+            return false;
+        for (QChar ch : hex) {
+            bool const ok = (ch >= QLatin1Char('0') && ch <= QLatin1Char('9'))
+                || (ch >= QLatin1Char('a') && ch <= QLatin1Char('f'))
+                || (ch >= QLatin1Char('A') && ch <= QLatin1Char('F'));
+            if (!ok)
+                return false;
+        }
+        bool ok = false;
+        outVal = hex.toULongLong(&ok, 16);
+        outIsHex = true;
+        return ok;
+    }
+
+    if (part.size() >= 2 && part.at(0) == QLatin1Char('0')) {
+        if (part.size() > 12)
+            return false;
+        for (QChar ch : part) {
+            if (ch < QLatin1Char('0') || ch > QLatin1Char('7'))
+                return false;
+        }
+        bool ok = false;
+        outVal = part.toULongLong(&ok, 8);
+        return ok;
+    }
+
+    if (part.size() > 10)
+        return false;
+    for (QChar ch : part) {
+        if (ch < QLatin1Char('0') || ch > QLatin1Char('9'))
+            return false;
+    }
+    bool ok = false;
+    outVal = part.toULongLong(&ok, 10);
+    return ok;
+}
+
+bool isValidNumericIpv4(QString const& host, bool allowHex32)
+{
+    if (host.isEmpty() || host.size() > 32)
+        return false;
+
+    if (!host.contains(QLatin1Char('.'))) {
+        if (!allowHex32)
+            return false;
+        quint64 val = 0;
+        bool isHex = false;
+        return parseIpv4Component(host, val, isHex)
+            && isHex
+            && val >= 0x01000000ULL
+            && val <= 0xFFFFFFFFULL;
+    }
+
+    if (host.count(QLatin1Char('.')) != 3)
+        return false;
+
+    QStringList const parts = host.split(QLatin1Char('.'));
+    if (parts.size() != 4)
+        return false;
+    for (int i = 0; i < 4; ++i) {
+        quint64 val = 0;
+        bool isHex = false;
+        if (!parseIpv4Component(parts.at(i), val, isHex) || val > 255)
+            return false;
+    }
+    return true;
+}
+
+bool isNetworkKeyName(QString const& lowerKey)
+{
+    static QStringList const kKeys {
+        QStringLiteral("host"), QStringLiteral("addr"), QStringLiteral("address"),
+        QStringLiteral("ip"), QStringLiteral("url"), QStringLiteral("uri"),
+        QStringLiteral("src"), QStringLiteral("href"), QStringLiteral("origin"),
+        QStringLiteral("peer"), QStringLiteral("server"), QStringLiteral("endpoint"),
+        QStringLiteral("target"), QStringLiteral("remote"), QStringLiteral("connect"),
+    };
+    return kKeys.contains(lowerKey);
+}
+
+bool isLabelIdentChar(QChar c, bool first)
+{
+    bool const isAlpha = (c >= QLatin1Char('a') && c <= QLatin1Char('z'))
+        || (c >= QLatin1Char('A') && c <= QLatin1Char('Z'))
+        || c == QLatin1Char('_');
+    if (first)
+        return isAlpha;
+    return isAlpha || (c >= QLatin1Char('0') && c <= QLatin1Char('9')) || c == QLatin1Char('-');
+}
+
+bool isValidIpv6AddressCore(QString const& addrWithOptionalZone, bool allowBareShort)
+{
+    if (addrWithOptionalZone.isEmpty() || addrWithOptionalZone.size() > 64)
+        return false;
+    QString addr = addrWithOptionalZone;
+    qsizetype const pct = addr.indexOf(QLatin1Char('%'));
+    if (pct >= 0) {
+        if (pct + 1 >= addr.size())
+            return false;
+        addr = addr.left(pct);
+    }
+    if (addr.isEmpty() || addr.size() > 45)
+        return false;
+    int const colons = addr.count(QLatin1Char(':'));
+    if (colons < 2)
+        return false;
+    if (!allowBareShort) {
+        bool hasDigit = false;
+        for (QChar ch : addr) {
+            if (ch.isDigit()) {
+                hasDigit = true;
+                break;
+            }
+        }
+        if (!hasDigit && colons < 3)
+            return false;
+    }
+    QByteArray const utf8 = addr.toLatin1();
+    if (utf8.isEmpty())
+        return false;
+    struct in6_addr addr6 {};
+    return ::inet_pton(AF_INET6, utf8.constData(), &addr6) == 1;
+}
+
+bool isValidHostname(
+    QString const& hostPart,
+    bool hasTail = false,
+    int* outLabelCount = nullptr,
+    QString* outLowerTld = nullptr)
+{
+    if (outLabelCount)
+        *outLabelCount = 0;
+    if (outLowerTld)
+        outLowerTld->clear();
+
+    if (hostPart.compare(QStringLiteral("localhost"), Qt::CaseInsensitive) == 0) {
+        if (outLabelCount)
+            *outLabelCount = 1;
+        return true;
+    }
+    if (hostPart.isEmpty() || hostPart.size() > 253)
+        return false;
+
+    QStringList const labels = hostPart.split(QLatin1Char('.'));
+    if (labels.size() < 2)
+        return false;
+    bool hasNonAscii = false;
+    for (QString const& label : labels) {
+        if (label.isEmpty() || label.size() > 63)
+            return false;
+        if (label.front() == QLatin1Char('-') || label.back() == QLatin1Char('-'))
+            return false;
+        bool hasLetterOrNumber = false;
+        for (QChar ch : label) {
+            bool const isAlnum = ch.isLetterOrNumber();
+            bool const ok = isAlnum || ch.isMark() || ch == QLatin1Char('-');
+            if (!ok)
+                return false;
+            if (isAlnum)
+                hasLetterOrNumber = true;
+            if (ch.unicode() >= 128)
+                hasNonAscii = true;
+        }
+        if (!hasLetterOrNumber)
+            return false;
+    }
+
+    QString const& tld = labels.last();
+    QString const lowerTld = tld.toLower();
+    bool isPunycode = lowerTld.startsWith(QStringLiteral("xn--")) && lowerTld.size() >= 6;
+    if (isPunycode) {
+        for (QChar ch : lowerTld) {
+            bool const ok = (ch >= QLatin1Char('a') && ch <= QLatin1Char('z'))
+                || (ch >= QLatin1Char('0') && ch <= QLatin1Char('9'))
+                || ch == QLatin1Char('-');
+            if (!ok) {
+                isPunycode = false;
+                break;
+            }
+        }
+    }
+    if (!isPunycode) {
+        if (tld.size() < 2 || tld.size() > 24)
+            return false;
+        int letterCount = 0;
+        for (QChar ch : tld) {
+            if (ch.isLetter()) {
+                ++letterCount;
+            } else if (!ch.isMark()) {
+                return false;
+            }
+        }
+        if (letterCount < 2)
+            return false;
+        if (!hasTail && labels.size() == 2 && tld != lowerTld && tld != tld.toUpper() && !hasNonAscii)
+            return false;
+    }
+
+    if (outLabelCount)
+        *outLabelCount = static_cast<int>(labels.size());
+    if (outLowerTld)
+        *outLowerTld = lowerTld;
+    return true;
+}
+
+bool splitAuthorityAndTail(QString const& core, QString& outAuthority, QString& outTail)
+{
+    qsizetype cut = core.size();
+    for (QChar sep : { QLatin1Char('/'), QLatin1Char('?'), QLatin1Char('#') }) {
+        qsizetype const idx = core.indexOf(sep);
+        if (idx >= 0 && idx < cut)
+            cut = idx;
+    }
+    for (QChar sep : { QLatin1Char('\\') }) {
+        qsizetype const idx = core.indexOf(sep);
+        if (idx >= 0 && idx < cut)
+            cut = idx;
+    }
+    static QStringList const kPctSeps {
+        QStringLiteral("%2F"), QStringLiteral("%3F"), QStringLiteral("%23"),
+        QStringLiteral("%252F"), QStringLiteral("%253F"),
+    };
+    for (QString const& sep : kPctSeps) {
+        qsizetype const idx = core.indexOf(sep, 0, Qt::CaseInsensitive);
+        if (idx >= 0 && idx < cut)
+            cut = idx;
+    }
+    outAuthority = core.left(cut);
+    outTail = core.mid(cut);
+    return !outAuthority.isEmpty();
+}
+
+bool splitHostAndOptionalPort(QString const& authority, QString& outHost, QString& outPort, bool& outHasPort)
+{
+    outHost.clear();
+    outPort.clear();
+    outHasPort = false;
+    int const colons = authority.count(QLatin1Char(':'));
+    if (colons > 1)
+        return false;
+    if (colons == 1) {
+        qsizetype const idx = authority.indexOf(QLatin1Char(':'));
+        QString const h = authority.left(idx);
+        QString const p = authority.mid(idx + 1);
+        if (h.isEmpty() || !isValidPortDigits(p))
+            return false;
+        outHost = h;
+        outPort = p;
+        outHasPort = true;
+        return true;
+    }
+    outHost = authority;
+    return !outHost.isEmpty();
+}
+
+bool startsWithBracketedIpv6(QString const& s)
+{
+    static QRegularExpression const re(QStringLiteral("^\\[[0-9A-Fa-f:.]+(?:%[^\\]]+)?\\]"));
+    return re.match(s).hasMatch();
+}
+
+bool isValidProtoRelativeCandidate(QString const& candidate)
+{
+    static QRegularExpression const protoRelHostRe(
+        QStringLiteral("^//(?:[^/@\\s]+@)?(\\[[0-9A-Fa-f:.]+(?:%[^\\]]+)?\\]|[^/?#\\s:]+)(?::(\\d{1,5}))?([/?#].*)?$"));
+    if (!candidate.startsWith(QStringLiteral("//")) || candidate.startsWith(QStringLiteral("///")))
+        return false;
+    auto const m = protoRelHostRe.match(candidate);
+    if (!m.hasMatch())
+        return false;
+    QString const host = m.captured(1);
+    QString const port = m.captured(2);
+    QString const tail = m.captured(3);
+    if (!port.isEmpty() && !isValidPortDigits(port))
+        return false;
+    if (host.startsWith(QLatin1Char('[')) && host.endsWith(QLatin1Char(']')))
+        return isValidIpv6AddressCore(host.mid(1, host.size() - 2), /*allowBareShort=*/true);
+    if (isValidNumericIpv4(host, /*allowHex32=*/true))
+        return true;
+    int labelCount = 0;
+    QString lowerTld;
+    if (!isValidHostname(host, /*hasTail=*/!tail.isEmpty(), &labelCount, &lowerTld))
+        return false;
+    if (port.isEmpty() && tail.isEmpty() && labelCount == 2 && isExcludedFileExtension(lowerTld))
+        return false;
+    return true;
+}
+
+bool isKnownBareSchemeAt(QString const& tok, qsizetype colonPos, QString const& lowerScheme)
+{
+    qsizetype const nextPos = colonPos + 1;
+    if (nextPos < tok.size() && tok.at(nextPos) == QLatin1Char(':'))
+        return false;
+    auto isEndOrDelim = [&]() {
+        if (nextPos >= tok.size())
+            return true;
+        QChar const c = tok.at(nextPos);
+        return c == QLatin1Char('"') || c == QLatin1Char('\'') || c == QLatin1Char('`')
+            || c == QLatin1Char(')') || c == QLatin1Char(']') || c == QLatin1Char('}')
+            || c == QLatin1Char('>') || c == QLatin1Char(',') || c == QLatin1Char(';')
+            || c == QLatin1Char('.');
+    };
+    if (lowerScheme == QStringLiteral("file"))
+        return isEndOrDelim() || tok.at(nextPos) == QLatin1Char('/') || tok.at(nextPos) == QLatin1Char('\\');
+    if (lowerScheme == QStringLiteral("data")) {
+        if (isEndOrDelim() || tok.at(nextPos) == QLatin1Char(',') || tok.at(nextPos) == QLatin1Char(';'))
+            return true;
+        static QRegularExpression const mimeRe(QStringLiteral("^[A-Za-z0-9.+_-]+/[A-Za-z0-9.+_-]+"));
+        return mimeRe.match(tok.mid(nextPos)).hasMatch();
+    }
+    return true;
+}
+
+qsizetype findEmbeddedUrlEnd(QString const& tok, qsizetype matchStart, bool isDataUrl, bool isPercentEncoded)
+{
+    static QRegularExpression const nextFieldRe(
+        QStringLiteral("^(?:[\"']|[A-Za-z_][A-Za-z0-9_-]*=|[A-Za-z][A-Za-z0-9+.-]*://|//)"));
+    qsizetype const n = tok.size();
+    int parenDepth = 0;
+    int bracketDepth = 0;
+    int braceDepth = 0;
+    int angleDepth = 0;
+    qsizetype end = matchStart;
+
+    for (qsizetype i = matchStart; i < n; ++i) {
+        QChar const c = tok.at(i);
+        if (c.isSpace() || c == QLatin1Char('"') || c == QLatin1Char('\'') || c == QLatin1Char('`'))
+            break;
+        if (isDataUrl) {
+            if (c == QLatin1Char('{')) {
+                ++braceDepth;
+            } else if (c == QLatin1Char('}')) {
+                if (braceDepth == 0)
+                    break;
+                --braceDepth;
+            } else if (c == QLatin1Char('<')) {
+                ++angleDepth;
+            } else if (c == QLatin1Char('>')) {
+                if (angleDepth == 0)
+                    break;
+                --angleDepth;
+            }
+        } else if (c == QLatin1Char('{') || c == QLatin1Char('}')
+            || c == QLatin1Char('<') || c == QLatin1Char('>')) {
+            break;
+        }
+        if (isPercentEncoded
+            && (c == QLatin1Char(',') || c == QLatin1Char(';') || c == QLatin1Char('|') || c == QLatin1Char('&'))) {
+            break;
+        }
+        if (!isDataUrl && !isPercentEncoded && c == QLatin1Char(',')) {
+            if (nextFieldRe.match(tok.mid(i + 1)).hasMatch())
+                break;
+        }
+        if (c == QLatin1Char('(')) {
+            ++parenDepth;
+        } else if (c == QLatin1Char(')')) {
+            if (parenDepth > 0) {
+                --parenDepth;
+            } else {
+                bool const urlContinues = (i + 1 < n)
+                    && (tok.at(i + 1) == QLatin1Char('?') || tok.at(i + 1) == QLatin1Char('#')
+                        || tok.at(i + 1) == QLatin1Char('&') || tok.at(i + 1) == QLatin1Char('/')
+                        || tok.at(i + 1) == QLatin1Char('%') || tok.at(i + 1) == QLatin1Char('='));
+                if (!urlContinues)
+                    break;
+            }
+        } else if (c == QLatin1Char('[')) {
+            ++bracketDepth;
+        } else if (c == QLatin1Char(']')) {
+            if (bracketDepth > 0) {
+                --bracketDepth;
+            } else {
+                bool const urlContinues = (i + 1 < n)
+                    && (tok.at(i + 1) == QLatin1Char('?') || tok.at(i + 1) == QLatin1Char('#')
+                        || tok.at(i + 1) == QLatin1Char('&') || tok.at(i + 1) == QLatin1Char('/')
+                        || tok.at(i + 1) == QLatin1Char('%') || tok.at(i + 1) == QLatin1Char('='));
+                if (!urlContinues)
+                    break;
+            }
+        }
+        end = i + 1;
+    }
+
+    while (end > matchStart) {
+        QChar const c = tok.at(end - 1);
+        if (c == QLatin1Char(',') || c == QLatin1Char(';') || c == QLatin1Char('.')) {
+            --end;
+            continue;
+        }
+        if (c == QLatin1Char(':')) {
+            QString const withoutColon = tok.mid(matchStart, end - 1 - matchStart).toLower();
+            if (!isKnownUriScheme(withoutColon)) {
+                --end;
+                continue;
+            }
+        }
+        break;
+    }
+    return end;
+}
+
+bool unescapeJsonUrlDelims(QString const& tok, QString& out)
+{
+    if (!tok.contains(QLatin1Char('\\')))
+        return false;
+
+    qsizetype const n = tok.size();
+    bool changed = false;
+    out.clear();
+    out.reserve(n);
+
+    for (qsizetype i = 0; i < n; ++i) {
+        QChar const c = tok.at(i);
+        if (c == QLatin1Char('\\') && i + 1 < n) {
+            QChar const next = tok.at(i + 1);
+            if (next == QLatin1Char('/')) {
+                out.append(QLatin1Char('/'));
+                ++i;
+                changed = true;
+                continue;
+            }
+            if ((next == QLatin1Char('u') || next == QLatin1Char('U')) && i + 5 < n) {
+                QString const code = tok.mid(i + 2, 4).toLower();
+                QChar repl;
+                if (code == QStringLiteral("002f"))
+                    repl = QLatin1Char('/');
+                else if (code == QStringLiteral("003a"))
+                    repl = QLatin1Char(':');
+                else if (code == QStringLiteral("003f"))
+                    repl = QLatin1Char('?');
+                else if (code == QStringLiteral("0023"))
+                    repl = QLatin1Char('#');
+                else if (code == QStringLiteral("0040"))
+                    repl = QLatin1Char('@');
+                else if (code == QStringLiteral("0025"))
+                    repl = QLatin1Char('%');
+                if (!repl.isNull()) {
+                    out.append(repl);
+                    i += 5;
+                    changed = true;
+                    continue;
+                }
+            }
+        }
+        out.append(c);
+    }
+    return changed;
+}
+
+QString sanitizeAtomicLeaf(QString const& leaf, bool redactCompletely, bool networkKeyHint)
+{
+    if (leaf.isEmpty())
+        return leaf;
+
+    static QRegularExpression const bracketIpv6Re(
+        QStringLiteral("^(\\[([0-9A-Fa-f:.]+)(?:%[^\\]]+)?\\])(?::(\\d{1,5}))?([/?#\\\\].*)?$"));
+    static QRegularExpression const userAtHostRe(
+        QStringLiteral("^([^/?#\\s@\"'`(){}<>]+)@(\\[[0-9A-Fa-f:.]+(?:%[^\\]]+)?\\]|[^/?#\\s:@\"'`(){}<>]+)(?::(\\d{1,5}))?([/?#\\\\].*)?$"));
+
+    // Peel chained unquoted label: prefixes flatly in O(N).
+    QString labelPrefix;
+    QString core = leaf;
+    bool netHint = networkKeyHint;
+    QString initialAuth;
+    QString initialTail;
+    qsizetype const authorityEnd = splitAuthorityAndTail(core, initialAuth, initialTail) ? initialAuth.size() : core.size();
+    qsizetype const doubleColonIdx = core.indexOf(QStringLiteral("::"));
+    qsizetype const atIdx = core.indexOf(QLatin1Char('@'));
+    qsizetype const lastColonBeforeAt = (atIdx > 0) ? core.lastIndexOf(QLatin1Char(':'), atIdx - 1) : -1;
+    qsizetype const prevColonBeforeAt = (lastColonBeforeAt > 0) ? core.lastIndexOf(QLatin1Char(':'), lastColonBeforeAt - 1) : -1;
+    qsizetype scan = 0;
+    while (scan < core.size() && isLabelIdentChar(core.at(scan), /*first=*/true)) {
+        // Stop before a valid bare IPv6 address (skip synthetic repeated-alpha chains like a:a:a:...).
+        qsizetype const authLen = authorityEnd - scan;
+        if (authLen > 0 && authLen <= 64
+            && (scan == 0 || netHint || (doubleColonIdx >= scan && doubleColonIdx < authorityEnd))) {
+            QString const cand = core.mid(scan, authLen);
+            if (cand.count(QLatin1Char(':')) >= 2 && isValidIpv6AddressCore(cand, /*allowBareShort=*/false))
+                break;
+        }
+        qsizetype j = scan + 1;
+        while (j < core.size() && isLabelIdentChar(core.at(j), /*first=*/false))
+            ++j;
+        if (j >= core.size() || core.at(j) != QLatin1Char(':'))
+            break;
+        if (j + 1 < core.size() && core.at(j + 1) == QLatin1Char(':'))
+            break;
+        if (j + 1 >= core.size())
+            break;
+        // Do not peel user:pw@host credentials before userAtHostRe runs.
+        if (atIdx > scan && (scan == 0 || scan == prevColonBeforeAt + 1)
+            && userAtHostRe.match(core.mid(scan)).hasMatch()) {
+            break;
+        }
+        qsizetype const lblLen = j - scan;
+        if (lblLen >= 2 && lblLen <= 8 && isNetworkKeyName(core.mid(scan, lblLen).toLower()))
+            netHint = true;
+        scan = j + 1;
+    }
+    if (scan > 0) {
+        labelPrefix = core.left(scan);
+        core = core.mid(scan);
+    }
+
+    QString trailingPunct;
+    while (!core.isEmpty() && (core.back() == QLatin1Char('.') || core.back() == QLatin1Char(':'))) {
+        trailingPunct.prepend(core.back());
+        core.chop(1);
+    }
+    if (core.isEmpty())
+        return labelPrefix + trailingPunct;
+
+    auto finish = [&](QString const& r) {
+        return labelPrefix + r + trailingPunct;
+    };
+
+    if (auto const m = userAtHostRe.match(core); m.hasMatch()) {
+        QString const userPart = m.captured(1);
+        QString const host = m.captured(2);
+        QString const port = m.captured(3);
+        QString const tail = m.captured(4);
+        bool const isIpv6 = host.startsWith(QLatin1Char('[')) && host.endsWith(QLatin1Char(']'));
+        bool const hostOk = isIpv6
+            ? isValidIpv6AddressCore(host.mid(1, host.size() - 2), /*allowBareShort=*/true)
+            : (isValidNumericIpv4(host, /*allowHex32=*/true) || isValidHostname(host, /*hasTail=*/true));
+        if (hostOk && (port.isEmpty() || isValidPortDigits(port))) {
+            if (redactCompletely)
+                return finish(QStringLiteral("[private]"));
+            if (userPart.contains(QLatin1Char(':')))
+                return finish(port.isEmpty() ? host : (host + QLatin1Char(':') + port));
+            if (!tail.isEmpty())
+                return finish(core.left(core.size() - tail.size()));
+            return finish(core);
+        }
+    }
+
+    if (auto const m = bracketIpv6Re.match(core); m.hasMatch()) {
+        QString const bracketed = m.captured(1);
+        QString const addrCore = m.captured(2);
+        QString const port = m.captured(3);
+        QString const tail = m.captured(4);
+        if (isValidIpv6AddressCore(addrCore, /*allowBareShort=*/true)
+            && (port.isEmpty() || isValidPortDigits(port))) {
+            if (redactCompletely)
+                return finish(QStringLiteral("[private]"));
+            if (!tail.isEmpty())
+                return finish(port.isEmpty() ? bracketed : (bracketed + QLatin1Char(':') + port));
+            return finish(core);
+        }
+    }
+
+    QString authority;
+    QString tail;
+    if (splitAuthorityAndTail(core, authority, tail)) {
+        if (authority.count(QLatin1Char(':')) >= 2
+            && isValidIpv6AddressCore(authority, /*allowBareShort=*/false)) {
+            if (redactCompletely)
+                return finish(QStringLiteral("[private]"));
+            return finish(authority);
+        }
+
+        QString hostPart;
+        QString portPart;
+        bool hasPort = false;
+        if (splitHostAndOptionalPort(authority, hostPart, portPart, hasPort)) {
+            if (isValidNumericIpv4(hostPart, /*allowHex32=*/(hasPort || netHint))) {
+                if (redactCompletely)
+                    return finish(QStringLiteral("[private]"));
+                return finish(authority);
+            }
+
+            int labelCount = 0;
+            QString lowerTld;
+            if (isValidHostname(hostPart, /*hasTail=*/!tail.isEmpty(), &labelCount, &lowerTld)) {
+                if (!tail.isEmpty()) {
+                    if (redactCompletely)
+                        return finish(QStringLiteral("[private]"));
+                    return finish(authority);
+                }
+                if (redactCompletely) {
+                    bool const isLocalhost = hostPart.compare(QStringLiteral("localhost"), Qt::CaseInsensitive) == 0;
+                    bool const skipFileExt = !isLocalhost && labelCount == 2 && isExcludedFileExtension(lowerTld);
+                    if (!skipFileExt)
+                        return finish(QStringLiteral("[private]"));
+                }
+            }
+        }
+    }
+
+    return finish(core);
+}
+
+QString sanitizeDeepFallback(QString const& tok, bool redactCompletely, bool initialNetHint = false)
+{
+    auto isDelim = [](QChar c) {
+        return c == QLatin1Char('"') || c == QLatin1Char('\'') || c == QLatin1Char('`')
+            || c == QLatin1Char('{') || c == QLatin1Char('}')
+            || c == QLatin1Char('(') || c == QLatin1Char(')')
+            || c == QLatin1Char('<') || c == QLatin1Char('>')
+            || c == QLatin1Char(',') || c == QLatin1Char(';')
+            || c == QLatin1Char('|');
+    };
+
+    QString out;
+    out.reserve(tok.size());
+    bool netHint = initialNetHint;
+    qsizetype i = 0;
+    qsizetype const n = tok.size();
+    while (i < n) {
+        if (isDelim(tok.at(i))) {
+            QChar const d = tok.at(i);
+            if (d == QLatin1Char(',') || d == QLatin1Char(';') || d == QLatin1Char('|') || d == QLatin1Char('}'))
+                netHint = false;
+            out.append(d);
+            ++i;
+            continue;
+        }
+        qsizetype const start = i;
+        while (i < n && !isDelim(tok.at(i)))
+            ++i;
+        QString piece = tok.mid(start, i - start);
+        if (piece == QStringLiteral(":")) {
+            out.append(piece);
+            continue;
+        }
+        // Peel chained identifier `key=` prefixes off the front only (never split inside `/p?q=1`).
+        bool leafNetHint = netHint;
+        qsizetype eqScan = 0;
+        while (eqScan < piece.size() && isLabelIdentChar(piece.at(eqScan), /*first=*/true)) {
+            qsizetype j = eqScan + 1;
+            while (j < piece.size() && isLabelIdentChar(piece.at(j), /*first=*/false))
+                ++j;
+            if (j >= piece.size() || piece.at(j) != QLatin1Char('=') || j + 1 >= piece.size())
+                break;
+            qsizetype const lblLen = j - eqScan;
+            if (lblLen >= 2 && lblLen <= 8 && isNetworkKeyName(piece.mid(eqScan, lblLen).toLower()))
+                leafNetHint = true;
+            eqScan = j + 1;
+        }
+        if (eqScan > 0) {
+            out.append(piece.left(eqScan));
+            piece = piece.mid(eqScan);
+        }
+        QString const lowerNoColon = piece.endsWith(QLatin1Char(':'))
+            ? piece.left(piece.size() - 1).toLower()
+            : piece.toLower();
+        bool const pieceIsKey = isNetworkKeyName(lowerNoColon);
+        out.append(sanitizeAtomicLeaf(piece, redactCompletely, leafNetHint));
+        if (pieceIsKey)
+            netHint = true;
+    }
+    return out;
+}
+
+QString sanitizeSingleToken(QString const& tok, bool redactCompletely, int depth = 0, bool networkKeyHint = false);
+
+bool scanEmbeddedUrls(QString const& tok, bool redactCompletely, int depth, QString& outResult)
+{
+    static QRegularExpression const schemeAuthRe(
+        QStringLiteral("(?:([A-Za-z][A-Za-z0-9+.-]*)://|(https?|wss?|ftp):[/\\\\]+)"),
         QRegularExpression::CaseInsensitiveOption);
+    static QRegularExpression const pctSchemeAuthRe(
+        QStringLiteral("([A-Za-z][A-Za-z0-9+.-]*)(?:(%3[Aa]%2[Ff]%2[Ff])|(%253[Aa]%252[Ff]%252[Ff]))"));
+    static QRegularExpression const pctProtoRelRe(
+        QStringLiteral("(?:%2[Ff]%2[Ff]|%252[Ff]%252[Ff])"));
+    static QRegularExpression const bareSchemeRe(
+        QStringLiteral("(about|blob|javascript|vbscript|mailto|view-source|data|file):"),
+        QRegularExpression::CaseInsensitiveOption);
+
+    auto isSchemeLeftBoundary = [&](qsizetype idx) {
+        if (idx <= 0)
+            return true;
+        QChar const prev = tok.at(idx - 1);
+        return !(prev.isLetterOrNumber() || prev == QLatin1Char('+') || prev == QLatin1Char('.') || prev == QLatin1Char('-'));
+    };
+    auto isSpecialLeftBoundary = [&](qsizetype idx) {
+        if (idx <= 0)
+            return true;
+        QChar const prev = tok.at(idx - 1);
+        return !(prev.isLetterOrNumber() || prev == QLatin1Char('_') || prev == QLatin1Char('+')
+            || prev == QLatin1Char('.') || prev == QLatin1Char('-'));
+    };
+    auto isBareLeftBoundary = [&](qsizetype idx) {
+        if (idx <= 0)
+            return true;
+        QChar const prev = tok.at(idx - 1);
+        return !(prev.isLetterOrNumber() || prev == QLatin1Char('_') || prev == QLatin1Char('-')
+            || prev == QLatin1Char('.') || prev == QLatin1Char('+'));
+    };
+    auto isProtoRelLeftBoundary = [&](qsizetype idx) {
+        if (idx <= 0)
+            return true;
+        QChar const prev = tok.at(idx - 1);
+        return !(prev.isLetterOrNumber() || prev == QLatin1Char(':') || prev == QLatin1Char('/')
+            || prev == QLatin1Char('.') || prev == QLatin1Char('_') || prev == QLatin1Char('-'));
+    };
+    auto isPctProtoRelLeftBoundary = [&](qsizetype idx) {
+        if (idx <= 0)
+            return true;
+        if (idx >= 3) {
+            QString const p3 = tok.mid(idx - 3, 3);
+            if (p3.compare(QStringLiteral("%3A"), Qt::CaseInsensitive) == 0
+                || p3.compare(QStringLiteral("%2F"), Qt::CaseInsensitive) == 0) {
+                return false;
+            }
+        }
+        if (idx >= 5) {
+            QString const p5 = tok.mid(idx - 5, 5);
+            if (p5.compare(QStringLiteral("%253A"), Qt::CaseInsensitive) == 0
+                || p5.compare(QStringLiteral("%252F"), Qt::CaseInsensitive) == 0) {
+                return false;
+            }
+        }
+        QChar const prev = tok.at(idx - 1);
+        return !(prev.isLetterOrNumber() || prev == QLatin1Char('/') || prev == QLatin1Char('_')
+            || prev == QLatin1Char('.') || prev == QLatin1Char('-'));
+    };
+
+    struct Match {
+        qsizetype start { -1 };
+        qsizetype end { -1 };
+        int priority { 99 }; // Lower wins on equal start (A before E).
+        QString replacement;
+    };
+
+    bool foundAny = false;
+    QString out;
+    qsizetype pos = 0;
+    qsizetype const n = tok.size();
+
+    while (pos < n) {
+        Match best;
+        auto consider = [&](Match const& cand) {
+            if (cand.start < 0 || cand.end <= cand.start)
+                return;
+            if (best.start < 0 || cand.start < best.start
+                || (cand.start == best.start && cand.priority < best.priority)) {
+                best = cand;
+            }
+        };
+
+        // Pattern A: scheme:// or special-scheme:/ / special-scheme:\ anywhere in token.
+        {
+            qsizetype search = pos;
+            while (search < n) {
+                auto const m = schemeAuthRe.match(tok, search);
+                if (!m.hasMatch())
+                    break;
+                qsizetype const st = m.capturedStart();
+                bool const isSpecialShort = m.capturedLength(2) > 0;
+                bool const boundaryOk = isSpecialShort ? isSpecialLeftBoundary(st) : isSchemeLeftBoundary(st);
+                if (boundaryOk) {
+                    qsizetype const end = findEmbeddedUrlEnd(tok, st, /*isDataUrl=*/false, /*isPercentEncoded=*/false);
+                    if (end > st) {
+                        QString const raw = tok.mid(st, end - st);
+                        QString const lowerScheme = (isSpecialShort ? m.captured(2) : m.captured(1)).toLower();
+                        QString repl = QStringLiteral("[private]");
+                        if (!redactCompletely) {
+                            QString const cleaned = sanitizeUrlForReport(raw);
+                            repl = cleaned.isEmpty() ? (lowerScheme + QLatin1Char(':')) : cleaned;
+                        }
+                        consider(Match { st, end, 0, repl });
+                        break;
+                    }
+                }
+                search = st + 1;
+            }
+        }
+
+        // Pattern B: single- or double-percent-encoded scheme%3A%2F%2F anywhere in token.
+        {
+            qsizetype search = pos;
+            while (search < n) {
+                auto const m = pctSchemeAuthRe.match(tok, search);
+                if (!m.hasMatch())
+                    break;
+                qsizetype const st = m.capturedStart();
+                if (isSchemeLeftBoundary(st)) {
+                    qsizetype const end = findEmbeddedUrlEnd(tok, st, /*isDataUrl=*/false, /*isPercentEncoded=*/true);
+                    if (end > st) {
+                        QString const raw = tok.mid(st, end - st);
+                        QString const lowerScheme = m.captured(1).toLower();
+                        bool const isDoublePct = m.capturedLength(3) > 0;
+                        QString repl = QStringLiteral("[private]");
+                        if (!redactCompletely) {
+                            QString decoded = QUrl::fromPercentEncoding(raw.toUtf8());
+                            if (isDoublePct)
+                                decoded = QUrl::fromPercentEncoding(decoded.toUtf8());
+                            QString const cleaned = sanitizeUrlForReport(decoded);
+                            repl = cleaned.isEmpty() ? (lowerScheme + QLatin1Char(':')) : cleaned;
+                        }
+                        consider(Match { st, end, 1, repl });
+                        break;
+                    }
+                }
+                search = st + 1;
+            }
+        }
+
+        // Pattern C: single- or double-percent-encoded protocol-relative %2F%2Fhost anywhere in token.
+        {
+            qsizetype search = pos;
+            while (search < n) {
+                auto const m = pctProtoRelRe.match(tok, search);
+                if (!m.hasMatch())
+                    break;
+                qsizetype const st = m.capturedStart();
+                bool const isDoublePct = tok.mid(st, 3).compare(QStringLiteral("%25"), Qt::CaseInsensitive) == 0;
+                bool const tripleSlash = tok.mid(m.capturedEnd(), 3).compare(QStringLiteral("%2F"), Qt::CaseInsensitive) == 0
+                    || tok.mid(m.capturedEnd(), 5).compare(QStringLiteral("%252F"), Qt::CaseInsensitive) == 0;
+                if (!tripleSlash && isPctProtoRelLeftBoundary(st)) {
+                    qsizetype const end = findEmbeddedUrlEnd(tok, st, /*isDataUrl=*/false, /*isPercentEncoded=*/true);
+                    if (end > m.capturedEnd()) {
+                        QString const raw = tok.mid(st, end - st);
+                        QString decoded = QUrl::fromPercentEncoding(raw.toUtf8());
+                        if (isDoublePct)
+                            decoded = QUrl::fromPercentEncoding(decoded.toUtf8());
+                        if (isValidProtoRelativeCandidate(decoded)) {
+                            QString repl = QStringLiteral("[private]");
+                            if (!redactCompletely) {
+                                QString const cleaned = sanitizeUrlForReport(decoded);
+                                repl = cleaned.isEmpty() ? QStringLiteral("//") : cleaned;
+                            }
+                            consider(Match { st, end, 2, repl });
+                            break;
+                        }
+                    }
+                }
+                search = m.capturedEnd();
+            }
+        }
+
+        // Pattern D: protocol-relative //host anywhere in token.
+        {
+            qsizetype search = pos;
+            while (search < n) {
+                qsizetype const st = tok.indexOf(QStringLiteral("//"), search);
+                if (st < 0)
+                    break;
+                bool const tripleSlash = (st + 2 < n && tok.at(st + 2) == QLatin1Char('/'));
+                if (!tripleSlash && isProtoRelLeftBoundary(st)) {
+                    qsizetype const end = findEmbeddedUrlEnd(tok, st, /*isDataUrl=*/false, /*isPercentEncoded=*/false);
+                    if (end > st + 2) {
+                        QString const raw = tok.mid(st, end - st);
+                        if (isValidProtoRelativeCandidate(raw)) {
+                            QString repl = QStringLiteral("[private]");
+                            if (!redactCompletely) {
+                                QString const cleaned = sanitizeUrlForReport(raw);
+                                repl = cleaned.isEmpty() ? QStringLiteral("//") : cleaned;
+                            }
+                            consider(Match { st, end, 3, repl });
+                            break;
+                        }
+                    }
+                }
+                search = st + 2;
+            }
+        }
+
+        // Pattern E: known bare scheme without :// (e.g. javascript:, data:, blob:, about:, file:).
+        {
+            qsizetype search = pos;
+            while (search < n) {
+                auto const m = bareSchemeRe.match(tok, search);
+                if (!m.hasMatch())
+                    break;
+                qsizetype const st = m.capturedStart();
+                qsizetype const colonPos = m.capturedEnd() - 1;
+                QString const lowerScheme = m.captured(1).toLower();
+                if (isBareLeftBoundary(st) && isKnownBareSchemeAt(tok, colonPos, lowerScheme)) {
+                    qsizetype const end = findEmbeddedUrlEnd(
+                        tok, st, /*isDataUrl=*/(lowerScheme == QStringLiteral("data")), /*isPercentEncoded=*/false);
+                    if (end > st) {
+                        QString const raw = tok.mid(st, end - st);
+                        QString repl = QStringLiteral("[private]");
+                        if (!redactCompletely) {
+                            QString const cleaned = sanitizeUrlForReport(raw);
+                            repl = cleaned.isEmpty() ? (lowerScheme + QLatin1Char(':')) : cleaned;
+                        }
+                        consider(Match { st, end, 4, repl });
+                        break;
+                    }
+                }
+                search = st + 1;
+            }
+        }
+
+        if (best.start < 0)
+            break;
+
+        if (!foundAny) {
+            out.reserve(tok.size());
+            foundAny = true;
+        }
+        if (best.start > pos) {
+            QString const gap = tok.mid(pos, best.start - pos);
+            out.append(depth < 4
+                    ? sanitizeSingleToken(gap, redactCompletely, depth + 1)
+                    : sanitizeDeepFallback(gap, redactCompletely));
+        }
+        out.append(best.replacement);
+        pos = std::max(best.end, pos + 1);
+    }
+
+    if (!foundAny)
+        return false;
+    if (pos < n) {
+        QString const gap = tok.mid(pos);
+        out.append(depth < 4
+                ? sanitizeSingleToken(gap, redactCompletely, depth + 1)
+                : sanitizeDeepFallback(gap, redactCompletely));
+    }
+    outResult = std::move(out);
+    return true;
+}
+
+QString sanitizeSingleToken(QString const& tok, bool redactCompletely, int depth, bool networkKeyHint)
+{
+    if (tok.isEmpty())
+        return tok;
+
+    // 0. Scan unanchored for any embedded scheme://, special:/ or :\, percent-encoded URL, //host, or bare scheme.
+    //    Keep scanning even at max depth so scheme URLs nested deeply are never emitted raw.
+    {
+        QString embeddedOut;
+        if (scanEmbeddedUrls(tok, redactCompletely, depth, embeddedOut))
+            return embeddedOut;
+    }
+
+    if (depth >= 4)
+        return sanitizeDeepFallback(tok, redactCompletely, networkKeyHint);
+
+    static QRegularExpression const bracketIpv6Re(
+        QStringLiteral("^(\\[([0-9A-Fa-f:.]+)(?:%[^\\]]+)?\\])(?::(\\d{1,5}))?([/?#\\\\].*)?$"));
+    static QRegularExpression const userAtHostRe(
+        QStringLiteral("^([^/?#\\s@\"'`(){}<>]+)@(\\[[0-9A-Fa-f:.]+(?:%[^\\]]+)?\\]|[^/?#\\s:@\"'`(){}<>]+)(?::(\\d{1,5}))?([/?#\\\\].*)?$"));
+    static QRegularExpression const quotedLabelRe(
+        QStringLiteral("^(\"[A-Za-z_][A-Za-z0-9_-]*\"|'[A-Za-z_][A-Za-z0-9_-]*'):(?!:)(.+)$"));
+
+    // Preserve leading separators (e.g. from recursive compound splits like ",host=...").
+    QString leadingSep;
+    QString rest = tok;
+    while (!rest.isEmpty()
+        && (rest.front() == QLatin1Char(',') || rest.front() == QLatin1Char('|') || rest.front() == QLatin1Char(';'))) {
+        leadingSep.append(rest.front());
+        rest.remove(0, 1);
+    }
+    if (rest.isEmpty())
+        return leadingSep;
+
+    // Peel chained key= prefixes flatly in O(N) (handles x=y=z=w=v=deep-d.example/p?q=1 without recursion).
+    QString prefix;
+    bool hasNetKey = networkKeyHint;
+    {
+        qsizetype scan = 0;
+        while (scan < rest.size() && isLabelIdentChar(rest.at(scan), /*first=*/true)) {
+            qsizetype j = scan + 1;
+            while (j < rest.size() && isLabelIdentChar(rest.at(j), /*first=*/false))
+                ++j;
+            if (j >= rest.size() || rest.at(j) != QLatin1Char('=') || j + 1 >= rest.size())
+                break;
+            qsizetype const keyLen = j - scan;
+            if (keyLen >= 2 && keyLen <= 8 && isNetworkKeyName(rest.mid(scan, keyLen).toLower()))
+                hasNetKey = true;
+            scan = j + 1;
+        }
+        if (scan > 0) {
+            prefix = rest.left(scan);
+            rest = rest.mid(scan);
+        }
+    }
+
+    // Handle compound `url=...,host=...` tokens (except data: URLs which legitimately contain commas/semicolons).
+    if (!rest.startsWith(QStringLiteral("data:"), Qt::CaseInsensitive) && rest.contains(QLatin1Char(','))) {
+        static QRegularExpression const compoundCommaRe(QStringLiteral(",(?:[A-Za-z_][A-Za-z0-9_-]*=|[^,\\s]*://)"));
+        if (compoundCommaRe.match(tok).hasMatch()) {
+            QString out;
+            qsizetype pos = 0;
+            while (pos < tok.size()) {
+                qsizetype const comma = tok.indexOf(QLatin1Char(','), pos);
+                if (comma < 0) {
+                    out.append(sanitizeSingleToken(tok.mid(pos), redactCompletely, depth + 1));
+                    break;
+                }
+                out.append(sanitizeSingleToken(tok.mid(pos, comma - pos), redactCompletely, depth + 1));
+                out.append(QLatin1Char(','));
+                pos = comma + 1;
+            }
+            return out;
+        }
+    }
+
+    // Strip outer wrappers carefully from ends only (never cut inside a URL at ')' or ']',
+    // and keep matching outer quotes when another closing quote appears earlier, as in JSON fields).
+    QString leading;
+    QString core = rest;
+    while (!core.isEmpty()) {
+        QChar const c = core.front();
+        if (c == QLatin1Char('"') || c == QLatin1Char('\'') || c == QLatin1Char('`')) {
+            qsizetype const nextQuote = core.indexOf(c, 1);
+            if (nextQuote >= 0) {
+                bool onlyTrailingAfter = true;
+                for (qsizetype k = nextQuote + 1; k < core.size(); ++k) {
+                    QChar const tc = core.at(k);
+                    if (!(tc == QLatin1Char(',') || tc == QLatin1Char(';') || tc == QLatin1Char('.')
+                            || tc == QLatin1Char(')') || tc == QLatin1Char(']') || tc == QLatin1Char('}')
+                            || tc == QLatin1Char('>'))) {
+                        onlyTrailingAfter = false;
+                        break;
+                    }
+                }
+                if (!onlyTrailingAfter)
+                    break;
+            }
+            leading.append(c);
+            core.remove(0, 1);
+            continue;
+        }
+        if (c == QLatin1Char('(') || c == QLatin1Char('<') || c == QLatin1Char('{')) {
+            leading.append(c);
+            core.remove(0, 1);
+            continue;
+        }
+        if (c == QLatin1Char('[') && !startsWithBracketedIpv6(core)) {
+            leading.append(c);
+            core.remove(0, 1);
+            continue;
+        }
+        break;
+    }
+
+    QString trailing;
+    while (!core.isEmpty()) {
+        QChar const c = core.back();
+        if (c == QLatin1Char('"') || c == QLatin1Char('\'') || c == QLatin1Char('`')) {
+            if (!leading.contains(c) && core.count(c) >= 2)
+                break;
+            trailing.prepend(c);
+            core.chop(1);
+            continue;
+        }
+        if (c == QLatin1Char('>')) {
+            if (leading.contains(QLatin1Char('<')) || !core.contains(QLatin1Char('<'))) {
+                trailing.prepend(c);
+                core.chop(1);
+                continue;
+            }
+            break;
+        }
+        if (c == QLatin1Char(',') || c == QLatin1Char(';') || c == QLatin1Char('.')) {
+            trailing.prepend(c);
+            core.chop(1);
+            continue;
+        }
+        if (c == QLatin1Char(':')) {
+            QString const withoutColon = core.left(core.size() - 1).toLower();
+            if (!isKnownUriScheme(withoutColon)) {
+                trailing.prepend(c);
+                core.chop(1);
+                continue;
+            }
+            break;
+        }
+        if (c == QLatin1Char(')') && core.count(QLatin1Char(')')) > core.count(QLatin1Char('('))) {
+            trailing.prepend(c);
+            core.chop(1);
+            continue;
+        }
+        if (c == QLatin1Char(']') && core.count(QLatin1Char(']')) > core.count(QLatin1Char('['))) {
+            trailing.prepend(c);
+            core.chop(1);
+            continue;
+        }
+        if (c == QLatin1Char('}') && core.count(QLatin1Char('}')) > core.count(QLatin1Char('{'))) {
+            trailing.prepend(c);
+            core.chop(1);
+            continue;
+        }
+        break;
+    }
+
+    if (core.isEmpty())
+        return leadingSep + prefix + leading + trailing;
+
+    auto wrap = [&](QString const& replacement) {
+        return leadingSep + prefix + leading + replacement + trailing;
+    };
+
+    // 1. JSON-style quoted compound fields (e.g. "host":"colon-b.example","ip":"10.9.8.7").
+    if ((core.front() == QLatin1Char('"') || core.front() == QLatin1Char('\''))
+        && (core.contains(QLatin1Char(',')) || core.contains(QLatin1Char('|')) || core.contains(QLatin1Char(';')))) {
+        QString out;
+        qsizetype start = 0;
+        for (qsizetype i = 0; i <= core.size(); ++i) {
+            bool const isDelim = (i == core.size())
+                || core.at(i) == QLatin1Char(',')
+                || core.at(i) == QLatin1Char('|')
+                || core.at(i) == QLatin1Char(';');
+            if (!isDelim)
+                continue;
+            QString const piece = core.mid(start, i - start);
+            if (!piece.isEmpty())
+                out.append(sanitizeSingleToken(piece, redactCompletely, depth + 1));
+            if (i < core.size())
+                out.append(core.at(i));
+            start = i + 1;
+        }
+        return wrap(out);
+    }
+
+    // 2. Email / scheme-less user[:pw]@host[:port][tail] (before glued label:rhs; rejects memcpy@GLIBC_2.14).
+    if (auto const m = userAtHostRe.match(core); m.hasMatch()) {
+        QString const userPart = m.captured(1);
+        QString const host = m.captured(2);
+        QString const port = m.captured(3);
+        QString const tail = m.captured(4);
+        bool const isIpv6 = host.startsWith(QLatin1Char('[')) && host.endsWith(QLatin1Char(']'));
+        bool const hostOk = isIpv6
+            ? isValidIpv6AddressCore(host.mid(1, host.size() - 2), /*allowBareShort=*/true)
+            : (isValidNumericIpv4(host, /*allowHex32=*/true) || isValidHostname(host, /*hasTail=*/true));
+        if (hostOk && (port.isEmpty() || isValidPortDigits(port))) {
+            if (redactCompletely)
+                return wrap(QStringLiteral("[private]"));
+            if (userPart.contains(QLatin1Char(':')))
+                return wrap(port.isEmpty() ? host : (host + QLatin1Char(':') + port));
+            if (!tail.isEmpty())
+                return wrap(core.left(core.size() - tail.size()));
+            return wrap(core);
+        }
+    }
+
+    // 3. Bracketed IPv6 literal ([addr][:port][tail]).
+    if (auto const m = bracketIpv6Re.match(core); m.hasMatch()) {
+        QString const bracketed = m.captured(1);
+        QString const addrCore = m.captured(2);
+        QString const port = m.captured(3);
+        QString const tail = m.captured(4);
+        if (isValidIpv6AddressCore(addrCore, /*allowBareShort=*/true)
+            && (port.isEmpty() || isValidPortDigits(port))) {
+            if (redactCompletely)
+                return wrap(QStringLiteral("[private]"));
+            if (!tail.isEmpty())
+                return wrap(port.isEmpty() ? bracketed : (bracketed + QLatin1Char(':') + port));
+            return wrap(core);
+        }
+    }
+
+    // 4. Bare authority[:port][tail] -> IPv4 (4-part dotted or 0x-hex32 with port/net key), bare IPv6, or hostname.
+    QString authority;
+    QString tail;
+    bool const hasAuthority = splitAuthorityAndTail(core, authority, tail);
+    if (hasAuthority) {
+        // 4a. Bare IPv6 address (must have >=2 colons and digit or >=3 colons; never matches std::bad_alloc / Web::Foo).
+        if (authority.count(QLatin1Char(':')) >= 2
+            && isValidIpv6AddressCore(authority, /*allowBareShort=*/false)) {
+            if (redactCompletely)
+                return wrap(QStringLiteral("[private]"));
+            return wrap(authority);
+        }
+
+        QString hostPart;
+        QString portPart;
+        bool hasPort = false;
+        if (splitHostAndOptionalPort(authority, hostPart, portPart, hasPort)) {
+            // 4b. Numeric IPv4 literal (4-part dotted, or 0x-hex32 with port or network key; never rewrites).
+            if (isValidNumericIpv4(hostPart, /*allowHex32=*/(hasPort || hasNetKey))) {
+                if (redactCompletely)
+                    return wrap(QStringLiteral("[private]"));
+                return wrap(authority);
+            }
+
+            // 4c. Hostname or localhost.
+            int labelCount = 0;
+            QString lowerTld;
+            if (isValidHostname(hostPart, /*hasTail=*/!tail.isEmpty(), &labelCount, &lowerTld)) {
+                if (!tail.isEmpty()) {
+                    if (redactCompletely)
+                        return wrap(QStringLiteral("[private]"));
+                    return wrap(authority);
+                }
+                if (redactCompletely) {
+                    bool const isLocalhost = hostPart.compare(QStringLiteral("localhost"), Qt::CaseInsensitive) == 0;
+                    bool const skipFileExt = !isLocalhost && labelCount == 2 && isExcludedFileExtension(lowerTld);
+                    if (!skipFileExt)
+                        return wrap(QStringLiteral("[private]"));
+                }
+            }
+        }
+    }
+
+    // 5. Glued label:rhs forms: peel chained unquoted labels flatly in O(N) or one quoted label.
+    {
+        if (auto const qm = quotedLabelRe.match(core); qm.hasMatch()) {
+            QString const label = qm.captured(1);
+            QString const rhs = qm.captured(2);
+            QString const unquotedLower = label.mid(1, label.size() - 2).toLower();
+            bool const rhsNetHint = isNetworkKeyName(unquotedLower);
+            bool allAsciiDigits = true;
+            for (QChar ch : rhs) {
+                if (!(ch >= QLatin1Char('0') && ch <= QLatin1Char('9'))) {
+                    allAsciiDigits = false;
+                    break;
+                }
+            }
+            if (!allAsciiDigits) {
+                QString const sanitizedRhs = sanitizeSingleToken(rhs, redactCompletely, depth + 1, rhsNetHint);
+                if (sanitizedRhs != rhs)
+                    return wrap(label + QLatin1Char(':') + sanitizedRhs);
+            }
+        } else {
+            qsizetype const authorityEnd = hasAuthority ? authority.size() : core.size();
+            qsizetype const doubleColonIdx = core.indexOf(QStringLiteral("::"));
+            qsizetype scan = 0;
+            bool rhsNetHint = false;
+            while (scan < core.size() && isLabelIdentChar(core.at(scan), /*first=*/true)) {
+                qsizetype const authLen = authorityEnd - scan;
+                if (authLen > 0 && authLen <= 64
+                    && (scan == 0 || rhsNetHint || (doubleColonIdx >= scan && doubleColonIdx < authorityEnd))) {
+                    QString const cand = core.mid(scan, authLen);
+                    if (cand.count(QLatin1Char(':')) >= 2 && isValidIpv6AddressCore(cand, /*allowBareShort=*/false))
+                        break;
+                }
+                qsizetype j = scan + 1;
+                while (j < core.size() && isLabelIdentChar(core.at(j), /*first=*/false))
+                    ++j;
+                if (j >= core.size() || core.at(j) != QLatin1Char(':'))
+                    break;
+                if (j + 1 < core.size() && core.at(j + 1) == QLatin1Char(':'))
+                    break;
+                if (j + 1 >= core.size())
+                    break;
+                qsizetype const lblLen = j - scan;
+                if (lblLen >= 2 && lblLen <= 8 && isNetworkKeyName(core.mid(scan, lblLen).toLower()))
+                    rhsNetHint = true;
+                scan = j + 1;
+            }
+            if (scan > 0 && scan < core.size()) {
+                QString const labelPrefix = core.left(scan);
+                QString const rhs = core.mid(scan);
+                bool allAsciiDigits = true;
+                for (QChar ch : rhs) {
+                    if (!(ch >= QLatin1Char('0') && ch <= QLatin1Char('9'))) {
+                        allAsciiDigits = false;
+                        break;
+                    }
+                }
+                if (!allAsciiDigits) {
+                    QString const sanitizedRhs = sanitizeSingleToken(rhs, redactCompletely, depth + 1, rhsNetHint);
+                    if (sanitizedRhs != rhs)
+                        return wrap(labelPrefix + sanitizedRhs);
+                }
+            }
+        }
+    }
+
+    // 6. Fallback for unspaced compound tokens (e.g. a.example|b.example, host1,host2).
+    if (!core.startsWith(QStringLiteral("data:"), Qt::CaseInsensitive)
+        && (core.contains(QLatin1Char(',')) || core.contains(QLatin1Char('|')) || core.contains(QLatin1Char(';')))) {
+        QString out;
+        qsizetype start = 0;
+        for (qsizetype i = 0; i <= core.size(); ++i) {
+            bool const isDelim = (i == core.size())
+                || core.at(i) == QLatin1Char(',')
+                || core.at(i) == QLatin1Char('|')
+                || core.at(i) == QLatin1Char(';');
+            if (!isDelim)
+                continue;
+            QString const piece = core.mid(start, i - start);
+            if (!piece.isEmpty())
+                out.append(sanitizeSingleToken(piece, redactCompletely, depth + 1));
+            if (i < core.size())
+                out.append(core.at(i));
+            start = i + 1;
+        }
+        return wrap(out);
+    }
+
+    return wrap(core);
+}
+
+QString replaceUrlsInLine(QString const& line, bool redactCompletely)
+{
     QString out;
     out.reserve(line.size());
-    qsizetype lastEnd = 0;
-    auto it = urlRe.globalMatch(line);
-    while (it.hasNext()) {
-        auto const m = it.next();
-        out.append(line.mid(lastEnd, m.capturedStart() - lastEnd));
-        out.append(sanitizeUrlForReport(m.captured(0)));
-        lastEnd = m.capturedEnd();
+    qsizetype i = 0;
+    qsizetype const n = line.size();
+    while (i < n) {
+        if (line.at(i).isSpace()) {
+            out.append(line.at(i));
+            ++i;
+            continue;
+        }
+        qsizetype const start = i;
+        while (i < n && !line.at(i).isSpace())
+            ++i;
+        QString const rawTok = line.mid(start, i - start);
+        QString unescaped;
+        if (unescapeJsonUrlDelims(rawTok, unescaped)) {
+            QString const cleaned = sanitizeSingleToken(unescaped, redactCompletely);
+            out.append(cleaned != unescaped ? cleaned : rawTok);
+        } else {
+            out.append(sanitizeSingleToken(rawTok, redactCompletely));
+        }
     }
-    out.append(line.mid(lastEnd));
     return out;
 }
 
@@ -383,11 +1748,53 @@ void setBuildInfo(
     st.engineRev = engineRev.trimmed();
 }
 
+BuildSnapshot currentBuildSnapshot()
+{
+    auto& st = state();
+    std::lock_guard<std::mutex> lock(st.mutex);
+    return BuildSnapshot {
+        st.ravelVersionLine,
+        st.ravelBuildRev,
+        st.engineDate,
+        st.engineRev,
+    };
+}
+
+QString sanitizeUrlsInLine(QString const& line)
+{
+    return replaceUrlsInLine(stripAnsi(line), /*redactCompletely=*/false);
+}
+
+QString redactUrlsInLine(QString const& line)
+{
+    return replaceUrlsInLine(stripAnsi(line), /*redactCompletely=*/true);
+}
+
 QString sanitizeUrlForReport(QString const& rawUrl)
 {
-    QString const trimmed = rawUrl.trimmed();
+    QString trimmed = rawUrl.trimmed();
     if (trimmed.isEmpty())
         return {};
+
+    // Normalize WHATWG special schemes written with single slash or backslashes (e.g. https:/host, https:\\host\p).
+    static QRegularExpression const specialSlashRe(
+        QStringLiteral("^(https?|wss?|ftp):[/\\\\]+(.*)$"),
+        QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
+    if (auto const sm = specialSlashRe.match(trimmed); sm.hasMatch()) {
+        QString rest = sm.captured(2);
+        rest.replace(QLatin1Char('\\'), QLatin1Char('/'));
+        trimmed = sm.captured(1).toLower() + QStringLiteral("://") + rest;
+    } else if (trimmed.startsWith(QStringLiteral("file:\\"), Qt::CaseInsensitive)) {
+        trimmed.replace(QLatin1Char('\\'), QLatin1Char('/'));
+    }
+
+    if (trimmed.startsWith(QStringLiteral("//")) && !trimmed.startsWith(QStringLiteral("///"))) {
+        static QRegularExpression const protoRelRe(
+            QStringLiteral("^//(?:[^/@\\s]+@)?(\\[[0-9A-Fa-f:.]+(?:%[^\\]]+)?\\]|[^/?#\\s:]+)(:\\d+)?"));
+        if (auto const m = protoRelRe.match(trimmed); m.hasMatch())
+            return QStringLiteral("//") + m.captured(1) + m.captured(2);
+        return QStringLiteral("//");
+    }
 
     QUrl const parsed(trimmed);
     if (parsed.isValid() && !parsed.scheme().isEmpty()) {

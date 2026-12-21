@@ -680,6 +680,27 @@ impl DaemonState {
                     &cfg,
                 )
             }
+            Command::Crashes(crashes_req) => {
+                if !automation_enabled {
+                    return ResponseEnvelope::ok(
+                        req.id,
+                        ResponsePayload::Agent(Box::new(AgentResponse::denied(
+                            "automation_disabled",
+                            "local automation is disabled in config.toml",
+                            None,
+                            None,
+                        ))),
+                    );
+                }
+                self.handle_live_agent_command(
+                    req.id,
+                    Command::Crashes(crashes_req),
+                    None,
+                    None,
+                    false,
+                    &cfg,
+                )
+            }
             Command::Split(mut split_req) => {
                 if !automation_enabled {
                     return ResponseEnvelope::ok(

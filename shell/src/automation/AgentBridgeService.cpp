@@ -3,6 +3,7 @@
 #include "automation/AuthReadPolicy.h"
 #include "automation/AuthReadService.h"
 #include "config/RavelConfig.h"
+#include "engine/CrashLogStore.h"
 #include "engine/EmbeddedMetadata.h"
 #include "engine/RavelWebViewItem.h"
 #include "lifecycle/TabLifecycleManager.h"
@@ -1400,6 +1401,7 @@ bool AgentBridgeService::isSupportedCommand(QString const& cmdType)
         QStringLiteral("snapshot"),
         QStringLiteral("screenshot"),
         QStringLiteral("console"),
+        QStringLiteral("crashes"),
         QStringLiteral("click"),
         QStringLiteral("fill"),
         QStringLiteral("type"),
@@ -3030,6 +3032,8 @@ void AgentBridgeService::dispatchCommand(QString const& cmdType, QJsonObject con
         handleScreenshot(cmdObj, std::move(callback));
     } else if (lower == QStringLiteral("console")) {
         handleConsole(cmdObj, std::move(callback));
+    } else if (lower == QStringLiteral("crashes")) {
+        handleCrashes(cmdObj, std::move(callback));
     } else if (lower == QStringLiteral("click")) {
         handleClick(cmdObj, std::move(callback));
     } else if (lower == QStringLiteral("fill")) {
@@ -4478,6 +4482,75 @@ void AgentBridgeService::handleScreenshot(QJsonObject const& cmdObj, CompletionC
         }, evalTimeoutMs);
         });
     });
+}
+
+bool AgentBridgeService::isCrashVisibleToAgent(CrashLogEntry const& entry) const
+{
+    RavelConfig* cfg = effectiveConfig();
+    if (!cfg || !m_tabManager)
+        return false;
+    if (entry.essentialTab)
+        return false;
+    if (entry.workspaceId.trimmed().isEmpty())
+        return false;
+    if (!cfg->automationSpaceEnabled() && m_tabManager->isAutomationWorkspace(entry.workspaceId))
+        return false;
+    auto const* ws = m_tabManager->workspaceById(entry.workspaceId);
+    if (!ws)
+        return false;
+    QString const wsName = ws->name;
+    if (cfg->spaceAutomationTrust(entry.workspaceId, wsName) == QStringLiteral("off"))
+        return false;
+    // Matches handleTabs / isTabAuthAllowed: non-Sandboxed crashes need signed-in reads on.
+    if (!cfg->spaceAutomationAllowAuth(entry.workspaceId, wsName) && !entry.sandboxedSession)
+        return false;
+    if (entry.sandboxedSession) {
+        return cfg->spacePublicWebEffective(entry.workspaceId, wsName)
+            || !cfg->spaceAutomationAllowedDomains(entry.workspaceId, wsName).isEmpty();
+    }
+    if (entry.site.isEmpty())
+        return false;
+    QString normUrl;
+    QString host;
+    if (!AuthReadPolicy::validateLiveTabUrl(cfg, entry.workspaceId, wsName, entry.site, normUrl, host))
+        return false;
+    return AuthReadPolicy::spaceAllowsLiveHost(
+        cfg, entry.workspaceId, wsName, host, AuthReadPolicy::LiveHostCheck::Syntactic);
+}
+
+void AgentBridgeService::handleCrashes(QJsonObject const& cmdObj, CompletionCallback callback)
+{
+    int limit = CrashLogStore::kMaxRecords;
+    QJsonValue const limitVal = cmdObj.value(QStringLiteral("limit"));
+    if (!limitVal.isUndefined() && !limitVal.isNull()) {
+        if (!limitVal.isDouble()) {
+            callback(AuthReadPolicy::buildDeniedOrErrorJson(
+                QStringLiteral("error"),
+                QStringLiteral("invalid_request"),
+                QStringLiteral("limit must be a positive integer.")));
+            return;
+        }
+        double const d = limitVal.toDouble(-1.0);
+        if (!std::isfinite(d) || std::floor(d) != d || d < 1.0) {
+            callback(AuthReadPolicy::buildDeniedOrErrorJson(
+                QStringLiteral("error"),
+                QStringLiteral("invalid_request"),
+                QStringLiteral("limit must be a positive integer.")));
+            return;
+        }
+        limit = static_cast<int>(std::min<double>(d, static_cast<double>(CrashLogStore::kMaxRecords)));
+    }
+
+    QJsonObject res;
+    res.insert(QStringLiteral("ok"), true);
+    res.insert(QStringLiteral("status"), QStringLiteral("ok"));
+    res.insert(
+        QStringLiteral("crashes"),
+        CrashLogStore::instance()->toAgentJsonArray(
+            limit,
+            [this](CrashLogEntry const& entry) { return isCrashVisibleToAgent(entry); }));
+    res.insert(QStringLiteral("fetched_at"), QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
+    callback(res);
 }
 
 void AgentBridgeService::handleConsole(QJsonObject const& cmdObj, CompletionCallback callback)

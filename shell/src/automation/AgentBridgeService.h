@@ -24,6 +24,7 @@ namespace Ravel {
 
 class RavelConfig;
 class RavelWebViewItem;
+struct CrashLogEntry;
 struct PolicyDecision;
 class TabLifecycleManager;
 class TabManager;
@@ -199,6 +200,8 @@ private:
     void handleSnapshot(QJsonObject const& cmdObj, CompletionCallback callback);
     void handleScreenshot(QJsonObject const& cmdObj, CompletionCallback callback);
     void handleConsole(QJsonObject const& cmdObj, CompletionCallback callback);
+    void handleCrashes(QJsonObject const& cmdObj, CompletionCallback callback);
+    bool isCrashVisibleToAgent(CrashLogEntry const& entry) const;
     void handleClick(QJsonObject const& cmdObj, CompletionCallback callback);
     void handleFill(QJsonObject const& cmdObj, CompletionCallback callback);
     void handleType(QJsonObject const& cmdObj, CompletionCallback callback);

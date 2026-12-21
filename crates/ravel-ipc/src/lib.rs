@@ -42,14 +42,14 @@ pub use paths::{
 pub use protocol::{
     is_allowed_automation_key, is_mutating_automation_action, read_bounded_line, utc_now_iso8601,
     validate_url, write_ndjson_frame, AgentResponse, AuthReadResponse, ClickRequest,
-    CloseTabRequest, Command, ConsoleRequest, DetectedLauncher, ErrorCode, FillRequest, FrameError,
-    KeyRequest, LeaveForUserRequest, LiveTabsRequest, NavigateRequest, OpenRequest, OpenTabRequest,
-    OpenVisibleRequest, OpenVisibleResponse, PaletteExecRequest, PaletteItem, PaletteItemKind,
-    PaletteListRequest, ProtocolVersionError, ReadFormat, ReadRequest, RequestEnvelope,
-    ResponseEnvelope, ResponsePayload, ResponseResult, ScreenshotRequest, SleepTabRequest,
-    SnapshotElement, SnapshotNode, SnapshotRequest, SpaceActionRequest, SplitRequest,
-    SwitchSpaceRequest, TabInfo, TabMode, TypeRequest, UntrustedContent, UrlValidationError,
-    WaitRequest, MAX_FRAME_BYTES, PROTOCOL_VERSION,
+    CloseTabRequest, Command, ConsoleRequest, CrashesRequest, DetectedLauncher, ErrorCode,
+    FillRequest, FrameError, KeyRequest, LeaveForUserRequest, LiveTabsRequest, NavigateRequest,
+    OpenRequest, OpenTabRequest, OpenVisibleRequest, OpenVisibleResponse, PaletteExecRequest,
+    PaletteItem, PaletteItemKind, PaletteListRequest, ProtocolVersionError, ReadFormat,
+    ReadRequest, RequestEnvelope, ResponseEnvelope, ResponsePayload, ResponseResult,
+    ScreenshotRequest, SleepTabRequest, SnapshotElement, SnapshotNode, SnapshotRequest,
+    SpaceActionRequest, SplitRequest, SwitchSpaceRequest, TabInfo, TabMode, TypeRequest,
+    UntrustedContent, UrlValidationError, WaitRequest, MAX_FRAME_BYTES, PROTOCOL_VERSION,
 };
 pub use public_web::{
     check_public_web_url, check_resolved_addresses, is_public_ip, is_public_ipv4, is_public_ipv6,
