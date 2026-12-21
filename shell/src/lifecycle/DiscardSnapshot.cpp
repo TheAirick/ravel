@@ -62,18 +62,22 @@ bool matchesSensitiveAutocomplete(QString const& autocomplete)
         || lower.contains(QStringLiteral("one-time-code"));
 }
 
+#ifdef RAVEL_MEDIA_WAKE_TEST_HOOK
 QString& extraYouTubeHostForTesting()
 {
     static QString s_host;
     return s_host;
 }
+#endif
 
 }
 
+#ifdef RAVEL_MEDIA_WAKE_TEST_HOOK
 void DiscardSnapshot::setExtraYouTubeHostForTesting(QString const& host)
 {
     extraYouTubeHostForTesting() = host.trimmed().toLower();
 }
+#endif
 
 bool DiscardSnapshot::isSensitiveField(
     QString const& type,
@@ -341,9 +345,13 @@ QString DiscardSnapshot::urlWithResumeTime(QString const& rawUrl, double seconds
     };
 
     // YouTube: watch?v=ID&t=83s, youtu.be/ID?t=83 (the site's own share links).
+#ifdef RAVEL_MEDIA_WAKE_TEST_HOOK
     QString const& testYtHost = extraYouTubeHostForTesting();
-    if ((host == QStringLiteral("youtube.com") || host == QStringLiteral("music.youtube.com")
-            || (!testYtHost.isEmpty() && host == testYtHost))
+    bool const matchesTestYtHost = !testYtHost.isEmpty() && host == testYtHost;
+#else
+    bool const matchesTestYtHost = false;
+#endif
+    if ((host == QStringLiteral("youtube.com") || host == QStringLiteral("music.youtube.com") || matchesTestYtHost)
         && path == QStringLiteral("/watch") && QUrlQuery(url).hasQueryItem(QStringLiteral("v"))) {
         return withQueryItem(QStringLiteral("t"), QStringLiteral("%1s").arg(whole), { QStringLiteral("start"), QStringLiteral("time_continue") });
     }
@@ -474,7 +482,7 @@ QString DiscardSnapshot::buildCaptureScript()
         "})()"));
 }
 
-QString DiscardSnapshot::buildEarlyMediaGuardScript(DiscardSnapshot const& snapshot)
+QString DiscardSnapshot::buildEarlyMediaGuardScript(DiscardSnapshot const& snapshot, bool allowAutoResumePlaying)
 {
     if (!snapshot.valid || snapshot.media.isEmpty())
         return {};
@@ -483,13 +491,14 @@ QString DiscardSnapshot::buildEarlyMediaGuardScript(DiscardSnapshot const& snaps
     if (primaryIdx < 0)
         return {};
 
-    // Only guard autoplay before loadFinished when the restored media should stay paused
-    // (paused before sleep, or restored from disk without an explicit Play wake).
+    // Only allow playback before loadFinished when RAV-30 Play woke the tab or when the user
+    // brought a playing tab on screen themselves (background/agent wakes stay paused).
     bool const primaryWantPlay = snapshot.resumePlayback
-        || (!snapshot.fromDisk && !snapshot.media.at(primaryIdx).paused);
+        || (allowAutoResumePlaying && !snapshot.fromDisk && !snapshot.media.at(primaryIdx).paused);
+    bool const savedMuted = snapshot.media.at(primaryIdx).muted;
 
     return QStringLiteral(
-               "((blockAutoplay) => {"
+               "((blockAutoplay, savedMuted) => {"
                "  try {"
                "    if (window.__ravelEarlyMediaGuardInstalled) return;"
                "    window.__ravelEarlyMediaGuardInstalled = true;"
@@ -497,7 +506,7 @@ QString DiscardSnapshot::buildEarlyMediaGuardScript(DiscardSnapshot const& snaps
                "      try { window.__ravelRestoreUserActed = true; } catch (_) {}"
                "      if (typeof window.__ravelReleaseMediaGuard === 'function') window.__ravelReleaseMediaGuard();"
                "    };"
-               "    for (const t of ['pointerdown', 'keydown', 'touchstart', 'wheel'])"
+               "    for (const t of ['pointerdown', 'keydown', 'touchstart'])"
                "      window.addEventListener(t, markActed, { capture: true, once: true, passive: true });"
                "    if (!blockAutoplay) return;"
                "    const until = performance.now() + 20000;"
@@ -545,7 +554,11 @@ QString DiscardSnapshot::buildEarlyMediaGuardScript(DiscardSnapshot const& snaps
                "    if (proto && typeof origPlay === 'function') {"
                "      guardedPlay = function (...args) {"
                "        if (!released && !window.__ravelRestoreUserActed && !window.__ravelPlayAllowed && performance.now() < until) {"
-               "          try { this.autoplay = false; this.removeAttribute('autoplay'); } catch (_) {}"
+               "          try {"
+               "            this.autoplay = false;"
+               "            this.removeAttribute('autoplay');"
+               "            if (!savedMuted && this.muted) this.muted = false;"
+               "          } catch (_) {}"
                "          return Promise.reject(new DOMException('Playback paused on tab restore', 'NotAllowedError'));"
                "        }"
                "        release();"
@@ -555,18 +568,22 @@ QString DiscardSnapshot::buildEarlyMediaGuardScript(DiscardSnapshot const& snaps
                "    }"
                "    setTimeout(release, 20500);"
                "  } catch (_) {}"
-               "})(%1)")
-        .arg(primaryWantPlay ? QStringLiteral("false") : QStringLiteral("true"));
+               "})(%1, %2)")
+        .arg(primaryWantPlay ? QStringLiteral("false") : QStringLiteral("true"),
+            savedMuted ? QStringLiteral("true") : QStringLiteral("false"));
 }
 
-QString DiscardSnapshot::buildRestoreScript(DiscardSnapshot const& snapshot, bool userAlreadyActed)
+QString DiscardSnapshot::buildRestoreScript(
+    DiscardSnapshot const& snapshot,
+    bool userAlreadyActed,
+    bool allowAutoResumePlaying)
 {
     QJsonObject payload;
     payload.insert(QStringLiteral("scrollX"), snapshot.scrollX);
     payload.insert(QStringLiteral("scrollY"), snapshot.scrollY);
     payload.insert(QStringLiteral("timeInUrl"), snapshot.resumeUrl() != snapshot.url);
     if (userAlreadyActed)
-        payload.insert(QStringLiteral("userActed"), true);
+        payload.insert(QStringLiteral("mediaUserActed"), true);
 
     QJsonArray arr;
     for (auto const& f : snapshot.fields) {
@@ -604,7 +621,7 @@ QString DiscardSnapshot::buildRestoreScript(DiscardSnapshot const& snapshot, boo
         mo.insert(QStringLiteral("rate"), m.playbackRate);
         mo.insert(QStringLiteral("volume"), m.volume);
         mo.insert(QStringLiteral("muted"), m.muted);
-        if (!snapshot.fromDisk && !m.paused)
+        if (allowAutoResumePlaying && !snapshot.fromDisk && !m.paused)
             mo.insert(QStringLiteral("wasPlaying"), true);
         mediaArr.append(mo);
     }
@@ -620,22 +637,31 @@ QString DiscardSnapshot::buildRestoreScript(DiscardSnapshot const& snapshot, boo
     return withSensitivePattern(QStringLiteral(
                "((snap) => {"
                "  try {"
-               "    let userActed = Boolean(snap.userActed || window.__ravelRestoreUserActed);"
+               // Keep post-restore userActed strictly separate from pre-load mediaUserActed: a click
+               // or keypress while the page is still loading may allow media playback, but must NEVER
+               // disable the form-submit guard for restored fields (POST rule).
+               "    let userActed = false;"
+               "    let mediaUserActed = Boolean(snap.mediaUserActed || window.__ravelRestoreUserActed);"
                "    const markActed = () => {"
                "      userActed = true;"
+               "      mediaUserActed = true;"
                "      try { window.__ravelRestoreUserActed = true; } catch (_) {}"
                "      if (typeof window.__ravelReleaseMediaGuard === 'function') window.__ravelReleaseMediaGuard();"
                "    };"
-               "    for (const t of ['pointerdown', 'keydown', 'touchstart', 'wheel'])"
+               "    const markScrollActed = () => { userActed = true; };"
+               "    for (const t of ['pointerdown', 'keydown', 'touchstart'])"
                "      window.addEventListener(t, markActed, { capture: true, once: true, passive: true });"
+               "    window.addEventListener('wheel', markScrollActed, { capture: true, once: true, passive: true });"
                "    const sensitiveRe = __RAVEL_SENSITIVE_RE__;"
                // Restoring a field must never send its form (a <select onchange="this.form.submit()">
-               // would post again): for 1 s, unless the user acts, form submission is held.
+               // would post again): while restoring fields and for 1 s after unless the user acts
+               // post-restore, form submission is held.
+               "    let restoringFields = false;"
                "    let submitGuardOn = false;"
                "    const armSubmitGuard = () => {"
                "      submitGuardOn = true;"
                "      const until = Date.now() + 1000;"
-               "      const held = () => !userActed && Date.now() < until;"
+               "      const held = () => restoringFields || (!userActed && Date.now() < until);"
                "      const proto = HTMLFormElement.prototype;"
                "      const origSubmit = proto.submit;"
                "      const origRequestSubmit = proto.requestSubmit;"
@@ -653,6 +679,8 @@ QString DiscardSnapshot::buildRestoreScript(DiscardSnapshot const& snapshot, boo
                "    };"
                "    const nodes = document.querySelectorAll('input, textarea, select');"
                "    const forms = Array.from(document.forms || []);"
+               "    restoringFields = true;"
+               "    try {"
                "    for (const f of (snap.fields || [])) {"
                "      let el = null;"
                "      if (f.id) el = document.getElementById(f.id);"
@@ -689,6 +717,7 @@ QString DiscardSnapshot::buildRestoreScript(DiscardSnapshot const& snapshot, boo
                "      el.dispatchEvent(new Event('input', { bubbles: true }));"
                "      el.dispatchEvent(new Event('change', { bubbles: true }));"
                "    }"
+               "    } finally { restoringFields = false; }"
                // Scroll: now, and again while the page is still laying out, until the user acts.
                "    const wantScroll = snap.scrollX > 0 || snap.scrollY > 0;"
                "    const applyScroll = () => { if (wantScroll) window.scrollTo(snap.scrollX, snap.scrollY); };"
@@ -699,10 +728,10 @@ QString DiscardSnapshot::buildRestoreScript(DiscardSnapshot const& snapshot, boo
                "        if (Math.abs((window.scrollY || 0) - snap.scrollY) > 2 || Math.abs((window.scrollX || 0) - snap.scrollX) > 2) applyScroll();"
                "      }, ms);"
                "    }"
-               // Media: back to where it was, keeping the pre-sleep playing/paused state (or playing
-               // when RAV-30 Play woke the tab via snap.play). Elements a player script adds later
-               // are picked up for 20 s. A page that tries to autoplay a paused video is kept paused
-               // for 15 s unless the user acts or presses Play in Ravel's media controls.
+               // Media: back to where it was, resuming playback only when allowed (user brought a
+               // playing tab on screen, or RAV-30 Play woke the tab via snap.play). Elements a player
+               // script adds later are picked up for 20 s. A page that tries to autoplay a paused
+               // video is kept paused for 15 s unless the user acts or presses Play in Ravel's controls.
                "    const media = snap.media || [];"
                "    const playReq = (snap.play && typeof snap.play === 'object') ? snap.play : null;"
                "    const playSlot = playReq && typeof playReq.slot === 'number' ? playReq.slot : -1;"
@@ -733,7 +762,7 @@ QString DiscardSnapshot::buildRestoreScript(DiscardSnapshot const& snapshot, boo
                "        if (wantPlay && typeof window.__ravelReleaseMediaGuard === 'function') window.__ravelReleaseMediaGuard();"
                "        if (!wantPlay) {"
                "          el.addEventListener('play', () => {"
-               "            if (userActed || window.__ravelPlayAllowed || performance.now() >= until) return;"
+               "            if (mediaUserActed || window.__ravelPlayAllowed || performance.now() >= until) return;"
                "            try { el.pause(); } catch (_) {}"
                "          });"
                "        }"
@@ -760,18 +789,18 @@ QString DiscardSnapshot::buildRestoreScript(DiscardSnapshot const& snapshot, boo
                "          return Math.abs(cur - target) <= 0.5;"
                "        };"
                "        const seek = () => {"
-               "          if (!wantPlay && !userActed && !window.__ravelPlayAllowed) {"
+               "          if (!wantPlay && !mediaUserActed && !window.__ravelPlayAllowed) {"
                "            if (!el.paused) { try { el.pause(); } catch (_) {} }"
                "          }"
                "          try { if (el.playbackRate !== (m.rate || 1)) el.playbackRate = m.rate || 1; } catch (_) {}"
                "          try { if (typeof m.volume === 'number' && Math.abs(el.volume - m.volume) > 0.005) el.volume = m.volume; } catch (_) {}"
-               "          try { if (el.muted !== Boolean(m.muted)) el.muted = Boolean(m.muted); } catch (_) {}"
+               "          try { if (!mediaUserActed && el.muted !== Boolean(m.muted)) el.muted = Boolean(m.muted); } catch (_) {}"
                "          if (el.readyState < 1) return;"
                "          let target = m.time;"
                "          const dur = Number(el.duration);"
                "          if (isFinite(dur) && dur > 0) target = Math.min(target, Math.max(0, dur - 0.25));"
                "          const cur = Number(el.currentTime) || 0;"
-               "          if (!userActed && !isNearTarget(cur, target)) {"
+               "          if (!mediaUserActed && !isNearTarget(cur, target)) {"
                "            try { el.currentTime = target; } catch (_) {}"
                "          }"
                "          if (wantPlay) startPlay();"
@@ -779,7 +808,7 @@ QString DiscardSnapshot::buildRestoreScript(DiscardSnapshot const& snapshot, boo
                "        seek();"
                "        if (el.readyState < 1) el.addEventListener('loadedmetadata', seek, { once: true });"
                "        el.addEventListener('canplay', () => {"
-               "          if (userActed || performance.now() >= until) return;"
+               "          if (mediaUserActed || performance.now() >= until) return;"
                "          const cur = Number(el.currentTime) || 0;"
                "          const tooEarly = cur < Math.max(0.5, m.time - 2.0);"
                "          const driftedWhilePaused = !wantPlay && Math.abs(cur - m.time) > 2.0;"
@@ -795,7 +824,7 @@ QString DiscardSnapshot::buildRestoreScript(DiscardSnapshot const& snapshot, boo
                "          if (!el) continue;"
                "          used.add(el);"
                "          done.add(i);"
-               "          const wantPlay = (i === playSlot) || Boolean(media[i].wasPlaying);"
+               "          const wantPlay = (i === playSlot) || (Boolean(media[i].wasPlaying) && !mediaUserActed);"
                "          apply(el, media[i], wantPlay, i === playSlot);"
                "        }"
                "        return done.size === media.length;"

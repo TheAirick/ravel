@@ -76,8 +76,8 @@ constexpr char kResumeWakePage[] =
     "</body></html>";
 
 // RAV-161: YouTube-like fixture: autoplays, reads ?t=, pauses if seeked during its first second,
-// and delays window.onload via a slow thumbnail image (just like YouTube's thumbnails/comments
-// finishing after the player has already started).
+// optionally retries muted autoplay on play() rejection (?fallback=muted), and delays window.onload
+// via a slow thumbnail image (just like YouTube's thumbnails/comments finishing after playback).
 constexpr char kResumeYouTubePage[] =
     "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>YouTube Wake Fixture</title>"
     "<style>html,body{margin:0;padding:0;background:#111318;color:#e5e7eb;font:500 16px sans-serif}</style></head>"
@@ -98,7 +98,7 @@ constexpr char kResumeYouTubePage[] =
     "  window.__ytTestSeek = (sec) => { testSeeking = true; v.currentTime = sec; };"
     "  for (const ev of ['play', 'playing', 'pause', 'seeking', 'seeked']) {"
     "    v.addEventListener(ev, () => {"
-    "      events.push({ ev: ev, t: Number(v.currentTime) || 0, paused: Boolean(v.paused), ms: Math.round(performance.now() - loadPerf) });"
+    "      events.push({ ev: ev, t: Number(v.currentTime) || 0, paused: Boolean(v.paused), muted: Boolean(v.muted), ms: Math.round(performance.now() - loadPerf) });"
     "    });"
     "  }"
     "  v.addEventListener('seeking', () => {"
@@ -113,17 +113,39 @@ constexpr char kResumeYouTubePage[] =
     "  const rawT = params.get('t') || '';"
     "  const parsedT = parseFloat(rawT.replace(/s$/i, ''));"
     "  const startAt = Number.isFinite(parsedT) && parsedT > 0 ? parsedT : 0;"
+    "  const fallbackMuted = params.get('fallback') === 'muted';"
+    "  if (params.get('unmuted') === '1') v.muted = false;"
     "  const boot = () => {"
     "    if (startAt > 0 && Math.abs((Number(v.currentTime) || 0) - startAt) > 0.25) {"
     "      initSeeking = true;"
     "      v.currentTime = startAt;"
     "    }"
-    "    try { const p = v.play(); if (p && typeof p.catch === 'function') p.catch(() => {}); } catch (_) {}"
+    "    try {"
+    "      const p = v.play();"
+    "      if (p && typeof p.catch === 'function') {"
+    "        p.catch(() => {"
+    "          if (!fallbackMuted) return;"
+    "          v.muted = true;"
+    "          try { const p2 = v.play(); if (p2 && typeof p2.catch === 'function') p2.catch(() => {}); } catch (_) {}"
+    "        });"
+    "      }"
+    "    } catch (_) {}"
     "  };"
     "  if (v.readyState >= 1) boot();"
     "  else v.addEventListener('loadedmetadata', boot, { once: true });"
     "})();"
     "</script></body></html>";
+
+// RAV-161 review check: an onchange-submit <select> with a slow subresource so a click can land
+// before loadFinished without disabling the form-submit guard.
+constexpr char kResumeEarlyClickFormPage[] =
+    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Early Click Form</title></head>"
+    "<body style=\"min-height:400px;background:#111318;color:#e5e7eb\">"
+    "<form id=\"f\" method=\"post\" action=\"/resume-post-result\">"
+    "<select id=\"pick\" name=\"pick\" onchange=\"this.form.submit()\">"
+    "<option value=\"a\">A</option><option value=\"b\">B</option></select></form>"
+    "<img src=\"/resume-slow-thumb.svg\" width=\"16\" height=\"16\" alt=\"\">"
+    "</body></html>";
 
 constexpr char kResumePlainPage[] =
     "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Smart Resume Plain</title></head>"
@@ -527,10 +549,10 @@ void ResumeFixtureServer::handleClient(int fd)
     QByteArray const html = QByteArrayLiteral("text/html; charset=utf-8");
     QByteArray resp;
     if (path == "/resume-slow-thumb.svg") {
-        // Respond after 450 ms on a detached thread so /resume-wake.webm streams immediately while
+        // Respond after 650 ms on a detached thread so /resume-wake.webm streams immediately while
         // window.onload finishes after the video has already started (mirroring YouTube's subresources).
         std::thread([fd]() {
-            QThread::msleep(450);
+            QThread::msleep(650);
             QByteArray const svg = QByteArrayLiteral("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\"><rect width=\"16\" height=\"16\" fill=\"#222\"/></svg>");
             sendAll(fd, httpResponse("200 OK", "image/svg+xml", svg));
             ::close(fd);
@@ -542,6 +564,8 @@ void ResumeFixtureServer::handleClient(int fd)
     } else if (path == "/watch") {
         m_watchHits.fetch_add(1);
         resp = httpResponse("200 OK", html, kResumeYouTubePage);
+    } else if (path == "/resume-early-click-form") {
+        resp = httpResponse("200 OK", html, kResumeEarlyClickFormPage);
     } else if (path == "/resume-start") {
         resp = httpResponse("200 OK", html, kResumeStartPage);
     } else if (path == "/resume-page") {
@@ -1867,14 +1891,35 @@ void runMediaWakeVerify(QQmlApplicationEngine& engine, ResumeFixtureServer const
     config->setLifecyclePsiDiscard(false);
     config->flushPendingWrites();
 
+#ifdef RAVEL_MEDIA_WAKE_TEST_HOOK
     // Exercise the exact YouTube ?t= resumeUrl() rewrite on the loopback fixture host.
     DiscardSnapshot::setExtraYouTubeHostForTesting(QStringLiteral("127.0.0.1"));
     struct ResetTestHost {
         ~ResetTestHost() { DiscardSnapshot::setExtraYouTubeHostForTesting({}); }
     } resetHost;
+#else
+    h.step(QStringLiteral("0.test-hook-available"), false, QStringLiteral("built without RAVEL_MEDIA_WAKE_TEST_HOOK"));
+    QCoreApplication::exit(1);
+    return;
+#endif
 
     QString const baseA = serverA.baseUrl();
     QString const watchUrl = baseA + QStringLiteral("/watch?v=demo");
+
+    auto sendQtClick = [](RavelWebViewItem* view, qreal x, qreal y) -> bool {
+        QQuickWindow* win = view ? view->window() : nullptr;
+        if (!view || !win)
+            return false;
+        win->requestActivate();
+        view->forceActiveFocus();
+        QPointF const scenePt = view->mapToScene(QPointF(x, y));
+        QPointF const globalPt = win->mapToGlobal(scenePt);
+        QMouseEvent press(QEvent::MouseButtonPress, scenePt, globalPt, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent release(QEvent::MouseButtonRelease, scenePt, globalPt, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(win, &press);
+        QCoreApplication::sendEvent(win, &release);
+        return true;
+    };
 
     QString const readYtJs = QStringLiteral(
         "(() => {"
@@ -1889,6 +1934,7 @@ void runMediaWakeVerify(QQmlApplicationEngine& engine, ResumeFixtureServer const
         "  return JSON.stringify({"
         "    t: v ? Number(v.currentTime) : -1,"
         "    paused: v ? Boolean(v.paused) : null,"
+        "    muted: v ? Boolean(v.muted) : null,"
         "    rs: v ? Number(v.readyState) : -1,"
         "    dur: v ? Number(v.duration) : -1,"
         "    url: location.href,"
@@ -1911,8 +1957,8 @@ void runMediaWakeVerify(QQmlApplicationEngine& engine, ResumeFixtureServer const
         return;
     }
 
-    auto openAndPosition = [&](double targetSec, bool keepPlaying) -> int {
-        int const tab = tabs->createTab(watchUrl, true, -1, true);
+    auto openAndPositionUrl = [&](QString const& url, double targetSec, bool keepPlaying) -> int {
+        int const tab = tabs->createTab(url, true, -1, true);
         RavelWebViewItem* view = waitForPage(tabs, tab, QStringLiteral("/watch"), 15000);
         bool const ready = view && Harness::pumpUntil([&]() {
             QJsonObject const s = Harness::evalJson(view, readYtJs, 1000);
@@ -1940,6 +1986,9 @@ void runMediaWakeVerify(QQmlApplicationEngine& engine, ResumeFixtureServer const
             }, 4000);
         }
         return tab;
+    };
+    auto openAndPosition = [&](double targetSec, bool keepPlaying) -> int {
+        return openAndPositionUrl(watchUrl, targetSec, keepPlaying);
     };
 
     // ---- Case 1: Frozen tab (playing before freeze) ----
@@ -2118,6 +2167,247 @@ void runMediaWakeVerify(QQmlApplicationEngine& engine, ResumeFixtureServer const
             }, 3000);
         }
         h.step(QStringLiteral("3b.discarded-paused-user-play-works-first-try"), userPlayOk);
+        if (tab >= 0)
+            tabs->closeTab(tab);
+    }
+
+    // ---- Case 3c: Discarded paused unmuted video whose player retries muted autoplay on play() rejection ----
+    {
+        QString const fallbackUrl = baseA + QStringLiteral("/watch?v=demo&unmuted=1&fallback=muted");
+        int const tab = openAndPositionUrl(fallbackUrl, 83.7, /*keepPlaying=*/false);
+        RavelWebViewItem* view = tab >= 0 ? tabs->webViewForTab(tab) : nullptr;
+        if (view) {
+            view->runJavaScript(QStringLiteral("document.getElementById('v').muted = false;"));
+            Harness::pumpMs(60);
+        }
+        double const savedT = view ? Harness::evalJson(view, readYtJs, 1000).value(QStringLiteral("t")).toDouble(-1.0) : -1.0;
+        tabs->activateTab(otherTab);
+        Harness::pumpMs(150);
+        if (tab >= 0)
+            lifecycle->discardTabNow(tab);
+        bool const unloaded = tab >= 0 && Harness::pumpUntil([&]() { return tabs->isTabUnloaded(tab); }, 10000);
+        int const hitsBeforeWake = serverA.watchHitCount();
+        tabs->activateTab(tab);
+        RavelWebViewItem* woken = waitForPage(tabs, tab, QStringLiteral("/watch"), 15000);
+        Harness::pumpMs(1200);
+        QJsonObject const afterSettle = woken ? Harness::evalJson(woken, readYtJs, 1000) : QJsonObject {};
+        int const wakeLoads = serverA.watchHitCount() - hitsBeforeWake;
+        double const tAfter = afterSettle.value(QStringLiteral("t")).toDouble(-1.0);
+        bool const paused = afterSettle.value(QStringLiteral("paused")).toBool(false);
+        bool const stayedUnmuted = !afterSettle.value(QStringLiteral("muted")).toBool(true);
+        bool const posOk = savedT > 0 && std::abs(tAfter - savedT) <= 2.0;
+        bool const noPlays = afterSettle.value(QStringLiteral("plays")).toInt(1) == 0
+            && afterSettle.value(QStringLiteral("pauses")).toInt(1) == 0;
+        h.step(QStringLiteral("3c.discarded-paused-rejects-muted-autoplay-fallback"),
+            unloaded && woken && wakeLoads == 1 && posOk && paused && stayedUnmuted && noPlays,
+            QStringLiteral("unloaded=%1 wakeLoads=%2 saved=%3 after=%4 paused=%5 unmuted=%6 state=%7")
+                .arg(yesNo(unloaded))
+                .arg(wakeLoads)
+                .arg(savedT, 0, 'f', 2)
+                .arg(tAfter, 0, 'f', 2)
+                .arg(yesNo(paused), yesNo(stayedUnmuted), describe(afterSettle)));
+        if (tab >= 0)
+            tabs->closeTab(tab);
+    }
+
+    // ---- Case 4a: Background wake of a discarded-PLAYING tab restores position PAUSED ----
+    {
+        int const tab = openAndPosition(83.7, /*keepPlaying=*/true);
+        RavelWebViewItem* view = tab >= 0 ? tabs->webViewForTab(tab) : nullptr;
+        double const savedT = view ? Harness::evalJson(view, readYtJs, 1000).value(QStringLiteral("t")).toDouble(-1.0) : -1.0;
+        tabs->activateTab(otherTab);
+        Harness::pumpMs(150);
+        if (tab >= 0)
+            lifecycle->discardTabNow(tab);
+        bool const unloaded = tab >= 0 && Harness::pumpUntil([&]() { return tabs->isTabUnloaded(tab); }, 10000);
+        int const hitsBeforeWake = serverA.watchHitCount();
+        bool const wakeStarted = unloaded && tabs->wakeTabInBackground(tab);
+        RavelWebViewItem* woken = wakeStarted ? waitForPage(tabs, tab, QStringLiteral("/watch"), 15000) : nullptr;
+        Harness::pumpMs(1200);
+        QJsonObject const afterSettle = woken ? Harness::evalJson(woken, readYtJs, 1000) : QJsonObject {};
+        int const wakeLoads = serverA.watchHitCount() - hitsBeforeWake;
+        double const tAfter = afterSettle.value(QStringLiteral("t")).toDouble(-1.0);
+        bool const paused = afterSettle.value(QStringLiteral("paused")).toBool(false);
+        bool const stayedBg = tabs->activeTabId() == otherTab;
+        bool const posOk = savedT > 0 && std::abs(tAfter - savedT) <= 2.0;
+        bool const noPlays = afterSettle.value(QStringLiteral("plays")).toInt(1) == 0
+            && afterSettle.value(QStringLiteral("pauses")).toInt(1) == 0
+            && afterSettle.value(QStringLiteral("seekPauses")).toInt(1) == 0;
+        h.step(QStringLiteral("4a.background-wake-of-playing-tab-restores-paused"),
+            unloaded && woken && stayedBg && wakeLoads == 1 && posOk && paused && noPlays,
+            QStringLiteral("unloaded=%1 stayedBg=%2 wakeLoads=%3 saved=%4 after=%5 paused=%6 state=%7")
+                .arg(yesNo(unloaded), yesNo(stayedBg))
+                .arg(wakeLoads)
+                .arg(savedT, 0, 'f', 2)
+                .arg(tAfter, 0, 'f', 2)
+                .arg(yesNo(paused), describe(afterSettle)));
+        if (tab >= 0)
+            tabs->closeTab(tab);
+    }
+
+    // ---- Case 4b: Agent-owned tab discarded while playing restores PAUSED even when woken ----
+    {
+        int const tab = openAndPosition(83.7, /*keepPlaying=*/true);
+        RavelWebViewItem* view = tab >= 0 ? tabs->webViewForTab(tab) : nullptr;
+        double const savedT = view ? Harness::evalJson(view, readYtJs, 1000).value(QStringLiteral("t")).toDouble(-1.0) : -1.0;
+        if (tab >= 0)
+            tabs->setTabAgentOpened(tab, true);
+        tabs->activateTab(otherTab);
+        Harness::pumpMs(150);
+        if (tab >= 0)
+            lifecycle->discardTabNow(tab);
+        bool const unloaded = tab >= 0 && Harness::pumpUntil([&]() { return tabs->isTabUnloaded(tab); }, 10000);
+        int const hitsBeforeWake = serverA.watchHitCount();
+        bool const wakeStarted = unloaded && tabs->wakeTabInBackground(tab);
+        RavelWebViewItem* woken = wakeStarted ? waitForPage(tabs, tab, QStringLiteral("/watch"), 15000) : nullptr;
+        Harness::pumpMs(1200);
+        QJsonObject const afterSettle = woken ? Harness::evalJson(woken, readYtJs, 1000) : QJsonObject {};
+        int const wakeLoads = serverA.watchHitCount() - hitsBeforeWake;
+        double const tAfter = afterSettle.value(QStringLiteral("t")).toDouble(-1.0);
+        bool const paused = afterSettle.value(QStringLiteral("paused")).toBool(false);
+        bool const posOk = savedT > 0 && std::abs(tAfter - savedT) <= 2.0;
+        bool const noPlays = afterSettle.value(QStringLiteral("plays")).toInt(1) == 0
+            && afterSettle.value(QStringLiteral("pauses")).toInt(1) == 0;
+        h.step(QStringLiteral("4b.agent-wake-of-playing-tab-restores-paused"),
+            unloaded && woken && wakeLoads == 1 && posOk && paused && noPlays,
+            QStringLiteral("unloaded=%1 wakeLoads=%2 saved=%3 after=%4 paused=%5 state=%6")
+                .arg(yesNo(unloaded))
+                .arg(wakeLoads)
+                .arg(savedT, 0, 'f', 2)
+                .arg(tAfter, 0, 'f', 2)
+                .arg(yesNo(paused), describe(afterSettle)));
+        if (tab >= 0)
+            tabs->closeTab(tab);
+    }
+
+    // ---- Case 5: Early click while woken page loads MUST NOT disable form-submit guard (0 POSTs) ----
+    {
+        int const tab = tabs->createTab(baseA + QStringLiteral("/resume-early-click-form"), true, -1, true);
+        RavelWebViewItem* view = waitForPage(tabs, tab, QStringLiteral("/resume-early-click-form"), 15000);
+        if (view) {
+            // Change the select value directly (no change event yet, so 0 POSTs before discard).
+            view->runJavaScript(QStringLiteral("document.getElementById('pick').value = 'b';"));
+            Harness::pumpMs(120);
+        }
+        int const postsBefore = serverA.postCount();
+        tabs->activateTab(otherTab);
+        Harness::pumpMs(150);
+        if (tab >= 0)
+            lifecycle->discardTabNow(tab);
+        bool const unloaded = tab >= 0 && Harness::pumpUntil([&]() { return tabs->isTabUnloaded(tab); }, 10000);
+        bool committed = false;
+        bool finished = false;
+        bool interactedBeforeLoad = false;
+        QMetaObject::Connection c1, c2, c3;
+        if (view) {
+            c1 = QObject::connect(view, &RavelWebViewItem::navigationCommitted, view, [&](QString const&) { committed = true; });
+            c2 = QObject::connect(view, &RavelWebViewItem::loadFinished, view, [&](QString const&) { finished = true; });
+            c3 = QObject::connect(view, &RavelWebViewItem::userInteracted, view, [&]() {
+                if (!finished)
+                    interactedBeforeLoad = true;
+            });
+        }
+        tabs->activateTab(tab);
+        // Send a real Qt click to the view right after navigationCommitted and BEFORE loadFinished
+        // (while slow thumb is still loading), exercising both RavelWebViewItem::mousePressEvent
+        // (m_userInteractedSinceLoadStart) and DOM pointerdown.
+        bool clickedBeforeLoad = false;
+        Harness::pumpUntil([&]() { return committed || finished; }, 10000);
+        if (view && committed && !finished) {
+            Harness::pumpMs(80);
+            if (!finished)
+                clickedBeforeLoad = sendQtClick(view, 180, 180) && !finished;
+        }
+        Harness::pumpUntil([&]() { return finished; }, 15000);
+        QObject::disconnect(c1);
+        QObject::disconnect(c2);
+        QObject::disconnect(c3);
+        RavelWebViewItem* woken = waitForPage(tabs, tab, QStringLiteral("/resume-early-click-form"), 5000);
+        QString pickAfter;
+        bool const pickRestored = woken && Harness::pumpUntil([&]() {
+            pickAfter = Harness::evalJs(woken, QStringLiteral("(document.getElementById('pick') || {}).value || ''"), 800);
+            return pickAfter == QStringLiteral("b");
+        }, 4000);
+        Harness::pumpMs(800);
+        int const postsAfter = serverA.postCount();
+        h.step(QStringLiteral("5.early-click-never-disables-onchange-form-submit-guard"),
+            unloaded && clickedBeforeLoad && interactedBeforeLoad && woken && pickRestored && postsAfter == postsBefore,
+            QStringLiteral("unloaded=%1 clickedBeforeLoad=%2 interacted=%3 pick='%4' posts %5 -> %6")
+                .arg(yesNo(unloaded), yesNo(clickedBeforeLoad), yesNo(interactedBeforeLoad), pickAfter)
+                .arg(postsBefore)
+                .arg(postsAfter));
+        if (tab >= 0)
+            tabs->closeTab(tab);
+    }
+
+    // ---- Case 6: Early user click-to-play on discarded-PAUSED video before loadFinished stays playing ----
+    {
+        int const tab = openAndPosition(83.7, /*keepPlaying=*/false);
+        RavelWebViewItem* view = tab >= 0 ? tabs->webViewForTab(tab) : nullptr;
+        tabs->activateTab(otherTab);
+        Harness::pumpMs(150);
+        if (tab >= 0)
+            lifecycle->discardTabNow(tab);
+        bool const unloaded = tab >= 0 && Harness::pumpUntil([&]() { return tabs->isTabUnloaded(tab); }, 10000);
+        bool committed = false;
+        bool finished = false;
+        bool interactedBeforeLoad = false;
+        QMetaObject::Connection c1, c2, c3;
+        if (view) {
+            c1 = QObject::connect(view, &RavelWebViewItem::navigationCommitted, view, [&](QString const&) { committed = true; });
+            c2 = QObject::connect(view, &RavelWebViewItem::loadFinished, view, [&](QString const&) { finished = true; });
+            c3 = QObject::connect(view, &RavelWebViewItem::userInteracted, view, [&]() {
+                if (!finished)
+                    interactedBeforeLoad = true;
+            });
+        }
+        tabs->activateTab(tab);
+        bool clickedBeforeLoad = false;
+        Harness::pumpUntil([&]() { return committed || finished; }, 10000);
+        if (view && committed && !finished) {
+            Harness::pumpUntil([&]() {
+                if (finished)
+                    return true;
+                QJsonObject const s = Harness::evalJson(view, readYtJs, 300);
+                if (s.value(QStringLiteral("rs")).toInt(-1) >= 1 && !finished) {
+                    clickedBeforeLoad = sendQtClick(view, 40, 20) && !finished;
+                    Harness::pumpMs(50);
+                    view->runJavaScript(QStringLiteral("document.getElementById('v').play();"));
+                    return true;
+                }
+                return false;
+            }, 3000);
+        }
+        Harness::pumpUntil([&]() { return finished; }, 15000);
+        QObject::disconnect(c1);
+        QObject::disconnect(c2);
+        QObject::disconnect(c3);
+        RavelWebViewItem* woken = waitForPage(tabs, tab, QStringLiteral("/watch"), 5000);
+        Harness::pumpMs(1000);
+        QJsonObject const afterSettle = woken ? Harness::evalJson(woken, readYtJs, 1000) : QJsonObject {};
+        bool const playing = !afterSettle.value(QStringLiteral("paused")).toBool(true);
+        bool const noPauses = afterSettle.value(QStringLiteral("pauses")).toInt(1) == 0;
+        h.step(QStringLiteral("6.early-click-to-play-before-load-finished-stays-playing"),
+            unloaded && clickedBeforeLoad && interactedBeforeLoad && woken && playing && noPauses,
+            QStringLiteral("unloaded=%1 clickedBeforeLoad=%2 interacted=%3 playing=%4 state=%5")
+                .arg(yesNo(unloaded), yesNo(clickedBeforeLoad), yesNo(interactedBeforeLoad), yesNo(playing), describe(afterSettle)));
+        if (tab >= 0)
+            tabs->closeTab(tab);
+    }
+
+    // ---- Case 7: setInitialUrl on an already-navigated live view never triggers a reload ----
+    {
+        int const tab = openAndPosition(20.0, /*keepPlaying=*/false);
+        RavelWebViewItem* view = tab >= 0 ? tabs->webViewForTab(tab) : nullptr;
+        int const hitsBefore = serverA.watchHitCount();
+        if (view)
+            view->setInitialUrl(baseA + QStringLiteral("/watch?v=stale"));
+        Harness::pumpMs(600);
+        int const hitsAfter = serverA.watchHitCount();
+        QString const urlAfter = view ? view->url() : QString();
+        h.step(QStringLiteral("7.setInitialUrl-on-live-view-never-reloads"),
+            view != nullptr && hitsAfter == hitsBefore && urlAfter.contains(QStringLiteral("v=demo")),
+            QStringLiteral("hits %1 -> %2 url='%3'").arg(hitsBefore).arg(hitsAfter).arg(urlAfter));
         if (tab >= 0)
             tabs->closeTab(tab);
     }

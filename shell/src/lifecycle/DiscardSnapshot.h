@@ -89,8 +89,11 @@ struct DiscardSnapshot {
     static DiscardSnapshot fromCapturedJson(QString const& rawJson, QString const& pageUrl);
 
     static QString buildCaptureScript();
-    static QString buildEarlyMediaGuardScript(DiscardSnapshot const& snapshot);
-    static QString buildRestoreScript(DiscardSnapshot const& snapshot, bool userAlreadyActed = false);
+    static QString buildEarlyMediaGuardScript(DiscardSnapshot const& snapshot, bool allowAutoResumePlaying = false);
+    static QString buildRestoreScript(
+        DiscardSnapshot const& snapshot,
+        bool userAlreadyActed = false,
+        bool allowAutoResumePlaying = false);
 
     // The media position worth resuming at: the first video at or past kMinResumeSeconds, else the
     // first such audio element. Negative when there is none.
@@ -109,9 +112,11 @@ struct DiscardSnapshot {
     // before they're ready. YouTube (watch?v=…&t=83s, youtu.be/ID?t=83), Vimeo (#t=83s) and Twitch
     // VODs (?t=1m23s). Any other URL, or under kMinResumeSeconds, is returned unchanged.
     static QString urlWithResumeTime(QString const& url, double seconds);
-    // Test-only: treat one loopback host as YouTube in urlWithResumeTime() so offscreen tests can
-    // exercise the exact ?t= restore path without hitting the network.
+#ifdef RAVEL_MEDIA_WAKE_TEST_HOOK
+    // Test-only (compiled only when RAVEL_BUILD_TESTS=ON): treat one loopback host as YouTube in
+    // urlWithResumeTime() so offscreen tests can exercise the exact ?t= restore path without network.
     static void setExtraYouTubeHostForTesting(QString const& host);
+#endif
     // urlWithResumeTime(url, primaryMediaSeconds()).
     QString resumeUrl() const;
 };

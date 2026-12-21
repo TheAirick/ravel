@@ -332,22 +332,32 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
             handleTabWebContentCrashed(tabId);
     });
 
-    connectProp(&RavelWebViewItem::navigationCommitted, [this, tabId, view](QString const& committedUrl) {
+    auto allowResumePlayingOnWake = [this, tabId, view](TabEntry const& tab) -> bool {
+        if (tab.agentActive || tab.agentBusy || tab.agentOpened || isAutomationWorkspace(tab.workspaceId))
+            return false;
+        bool const shown = m_activeTabId == tabId
+            || isTabInActiveSplit(tabId)
+            || activeTabIdsInOtherWindows(QStringLiteral("main")).contains(tabId);
+        return shown && view->isVisible();
+    };
+
+    connectProp(&RavelWebViewItem::navigationCommitted, [this, tabId, view, allowResumePlayingOnWake](QString const& committedUrl) {
         int const row = findIndexById(tabId);
         if (row < 0 || !m_tabs[row].discardSnapshot.has_value())
             return;
         if (m_tabs[row].discardSnapshot->matchesUrl(committedUrl))
-            view->applyDiscardMediaGuard(*m_tabs[row].discardSnapshot);
+            view->applyDiscardMediaGuard(*m_tabs[row].discardSnapshot, allowResumePlayingOnWake(m_tabs[row]));
     });
 
-    connectProp(&RavelWebViewItem::loadFinished, [this, tabId, view](QString const& loadedUrl) {
+    connectProp(&RavelWebViewItem::loadFinished, [this, tabId, view, allowResumePlayingOnWake](QString const& loadedUrl) {
         int const row = findIndexById(tabId);
         if (row < 0 || !m_tabs[row].discardSnapshot.has_value())
             return;
         if (m_tabs[row].discardSnapshot->matchesUrl(loadedUrl)) {
+            bool const allowPlaying = allowResumePlayingOnWake(m_tabs[row]);
             DiscardSnapshot snap = std::move(*m_tabs[row].discardSnapshot);
             m_tabs[row].discardSnapshot.reset();
-            view->applyDiscardSnapshot(snap);
+            view->applyDiscardSnapshot(snap, allowPlaying);
         } else if (!loadedUrl.isEmpty() && loadedUrl != QStringLiteral("about:blank")) {
             m_tabs[row].discardSnapshot.reset();
         }

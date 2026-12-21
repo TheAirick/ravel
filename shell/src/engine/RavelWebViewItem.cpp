@@ -6151,20 +6151,20 @@ void RavelWebViewItem::captureDiscardSnapshot(std::function<void(DiscardSnapshot
     });
 }
 
-void RavelWebViewItem::applyDiscardMediaGuard(DiscardSnapshot const& snapshot)
+void RavelWebViewItem::applyDiscardMediaGuard(DiscardSnapshot const& snapshot, bool allowAutoResumePlaying)
 {
     if (!m_pageView || !snapshot.valid)
         return;
-    QString const script = DiscardSnapshot::buildEarlyMediaGuardScript(snapshot);
+    QString const script = DiscardSnapshot::buildEarlyMediaGuardScript(snapshot, allowAutoResumePlaying);
     if (!script.isEmpty())
         runJavaScript(script);
 }
 
-void RavelWebViewItem::applyDiscardSnapshot(DiscardSnapshot const& snapshot)
+void RavelWebViewItem::applyDiscardSnapshot(DiscardSnapshot const& snapshot, bool allowAutoResumePlaying)
 {
     if (!m_pageView || !snapshot.valid)
         return;
-    runJavaScript(DiscardSnapshot::buildRestoreScript(snapshot, m_userInteractedSinceLoadStart));
+    runJavaScript(DiscardSnapshot::buildRestoreScript(snapshot, m_userInteractedSinceLoadStart, allowAutoResumePlaying));
 }
 
 void RavelWebViewItem::beginDiscard(
