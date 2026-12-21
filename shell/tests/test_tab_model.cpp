@@ -5239,6 +5239,23 @@ void test_rav146_left_for_user_tabs()
     check(tm.createAgentTab(personalId, QStringLiteral("https://personal-agent.example/"), true, QStringLiteral("Rune")) < 0,
         "RAV-146: createAgentTab(leftForUser=true) refuses non-Automation Space");
 
+    int const pinnedAgent = tm.createAgentTab(autoId, QStringLiteral("https://pinned-agent.example/"));
+    tm.setTabPinned(pinnedAgent, true);
+    check(!tm.leaveTabForUser(pinnedAgent, QStringLiteral("Rune")),
+        "RAV-146: leaveTabForUser refuses a pinned agent tab");
+    {
+        tm.switchWorkspace(autoId);
+        QString const folderId = tm.createGroup(QStringLiteral("Erik Folder"), false, QColor(QStringLiteral("#9ECE6A")));
+        tm.switchWorkspace(personalId);
+        int const folderAgent = tm.createAgentTab(autoId, QStringLiteral("https://folder-agent.example/"));
+        tm.setTabGroup(folderAgent, folderId);
+        check(!tm.leaveTabForUser(folderAgent, QStringLiteral("Rune")),
+            "RAV-146: leaveTabForUser refuses a foldered agent tab");
+        tm.closeTab(folderAgent);
+        tm.closeGroup(folderId);
+    }
+    tm.closeTab(pinnedAgent);
+
     // 2. Left tabs survive save/restore asleep; ephemeral agent tab is dropped.
     int const leftTab = tm.createAgentTab(autoId, QStringLiteral("https://left.example/doc"));
     check(leftTab > 0 && tm.leaveTabForUser(leftTab, QStringLiteral("Rune\n\x07  Researcher")),
@@ -5296,9 +5313,9 @@ void test_rav146_left_for_user_tabs()
     check(tm.activateTab(leftTab), "RAV-146: activateTab claims left tab");
     auto const* claimed = tm.tabById(leftTab);
     check(claimed && !claimed->leftForUser && claimed->leftByAgent.isEmpty()
-            && !claimed->agentOpened && !claimed->isMuted
+            && !claimed->agentOpened && !claimed->isMuted && claimed->agentTakenOver
             && !tm.isTabSandboxedSession(*claimed) && !fakeLeftView.privateSession(),
-        "RAV-146: selecting left tab clears marker, agentOpened, mute, and syncs session jar");
+        "RAV-146: selecting left tab clears marker, agentOpened, mute, locks agent out, and syncs session jar");
     tm.detachWebView(leftTab, &fakeLeftView);
     QJsonObject const savedClaimed = tm.serializeSessionToJson();
     bool savedNormal = false;
@@ -5310,6 +5327,13 @@ void test_rav146_left_for_user_tabs()
     check(savedNormal, "RAV-146: claimed left tab is saved as a normal tab");
 
     // 4. Moving a left tab to Erik's Space or a Sandboxed Space clears marker and follows destination logins rule.
+    int const pinClaimTab = tm.createAgentTab(autoId, QStringLiteral("https://pin-claim.example/"), true, QStringLiteral("Rune"));
+    tm.setTabPinned(pinClaimTab, true);
+    auto const* pinClaimed = tm.tabById(pinClaimTab);
+    check(pinClaimed && pinClaimed->isPinned && !pinClaimed->leftForUser && !pinClaimed->agentOpened && pinClaimed->agentTakenOver,
+        "RAV-146: pinning a left tab claims it and locks the agent out");
+    tm.closeTab(pinClaimTab);
+
     QVariantMap const movePersonal = tm.moveTabToWorkspace(
         leftOnOpenTab, personalId, QVariantMap { { QStringLiteral("confirmBoundary"), true } });
     auto const* movedPersonal = tm.tabById(leftOnOpenTab);

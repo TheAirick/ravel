@@ -867,6 +867,7 @@ QVariantMap TabManager::applyWorkspaceMove(
             if (m_tabs[r].webView && m_tabs[r].webView->privateSession() != nowSandboxed)
                 m_tabs[r].webView->setPrivateSession(nowSandboxed);
             if (wasLeft) {
+                m_tabs[r].agentTakenOver = true;
                 clearedLeftTabIds.append(tid);
                 clearedAnyLeft = true;
             }
@@ -1134,8 +1135,10 @@ QVariantMap TabManager::applyWorkspaceMove(
             leadTitle = lead->title;
     }
 
-    for (int tid : clearedLeftTabIds)
+    for (int tid : clearedLeftTabIds) {
         emit tabLeftForUserChanged(tid, false);
+        emit tabAgentTakenOver(tid);
+    }
     if (clearedAnyLeft)
         scheduleSessionSave();
     emit workspaceMoveUndoChanged();

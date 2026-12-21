@@ -66,8 +66,11 @@ bool TabManager::leaveTabForUser(int tabId, QString const& agentName)
     if (row < 0)
         return false;
     TabEntry& tab = m_tabs[row];
-    if (!tab.agentOpened || !isAutomationWorkspace(tab.workspaceId) || tab.isEssential || !tab.internalPage.isEmpty())
+    if (!tab.agentOpened || !isAutomationWorkspace(tab.workspaceId) || tab.isEssential
+        || tab.isPinned || !tab.groupId.isEmpty() || !tab.stackId.isEmpty()
+        || !tab.internalPage.isEmpty()) {
         return false;
+    }
 
     bool const wasLeft = tab.leftForUser;
     bool const wasActive = tab.agentActive;
@@ -133,6 +136,7 @@ bool TabManager::claimLeftForUserTabIfNeeded(int tabId)
     bool const wasAgentActive = tab.agentActive;
     bool const wasAgentPaused = tab.agentPaused;
     bool const wasAgentLive = tab.agentLive;
+    bool const wasTakenOver = tab.agentTakenOver;
     bool const hadAgentName = !tab.leftByAgent.isEmpty();
 
     tab.leftForUser = false;
@@ -142,6 +146,7 @@ bool TabManager::claimLeftForUserTabIfNeeded(int tabId)
     tab.agentPaused = false;
     tab.agentLive = false;
     tab.agentBusy = false;
+    tab.agentTakenOver = true;
 
     QList<int> changedRoles { LeftForUserRole };
     if (hadAgentName)
@@ -174,6 +179,8 @@ bool TabManager::claimLeftForUserTabIfNeeded(int tabId)
     if (wasAgentPaused)
         emit tabAgentPausedChanged(tabId, false);
     emit tabLeftForUserChanged(tabId, false);
+    if (!wasTakenOver)
+        emit tabAgentTakenOver(tabId);
     scheduleSessionSave();
     return true;
 }

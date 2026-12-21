@@ -2427,6 +2427,8 @@ allowed_domains = ["github.com"]
                 Command::OpenTab(OpenTabRequest {
                     url: "https://research-public.example/article".to_owned(),
                     space: Some("Automation".to_owned()),
+                    leave_for_user: false,
+                    agent_name: None,
                 }),
             ),
             (
@@ -2434,6 +2436,8 @@ allowed_domains = ["github.com"]
                 Command::OpenTab(OpenTabRequest {
                     url: "http://research-http.example/article".to_owned(),
                     space: Some("Automation".to_owned()),
+                    leave_for_user: false,
+                    agent_name: None,
                 }),
             ),
             (
@@ -2523,6 +2527,8 @@ allowed_domains = ["github.com"]
                 Command::OpenTab(OpenTabRequest {
                     url: "https://research-public.example/article".to_owned(),
                     space: Some("restricted".to_owned()),
+                    leave_for_user: false,
+                    agent_name: None,
                 }),
             ),
         );
@@ -2571,6 +2577,8 @@ allowed_domains = ["github.com"]
                     Command::OpenTab(OpenTabRequest {
                         url: bad_url.to_owned(),
                         space: Some("Automation".to_owned()),
+                        leave_for_user: false,
+                        agent_name: None,
                     }),
                 ),
             );
@@ -2593,6 +2601,8 @@ allowed_domains = ["github.com"]
                 Command::OpenTab(OpenTabRequest {
                     url: "https://en.wikipedia.org/".to_owned(),
                     space: Some("work_off".to_owned()),
+                    leave_for_user: false,
+                    agent_name: None,
                 }),
             ),
         );
@@ -2619,6 +2629,8 @@ allowed_domains = ["github.com"]
                 Command::OpenTab(OpenTabRequest {
                     url: "https://en.wikipedia.org/".to_owned(),
                     space: Some("work_off_restricted".to_owned()),
+                    leave_for_user: false,
+                    agent_name: None,
                 }),
             ),
         );

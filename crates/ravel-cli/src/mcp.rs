@@ -1323,7 +1323,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "ravel_leave_for_user",
-            "description": "Keep this tab for the person to look at later. It stays, asleep, until they open or close it.",
+            "description": "Keep this tab for the person to look at later. It stays, asleep, until they open or close it. Read-only access in the Automation Space is enough.",
             "annotations": {
                 "readOnlyHint": false,
                 "destructiveHint": false,

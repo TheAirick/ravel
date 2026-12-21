@@ -878,10 +878,11 @@ Item {
         anchors.verticalCenter: parent.verticalCenter
 
         Behavior on anchors.rightMargin {
-            enabled: !tabRow.pooled && Motion.scale > 0.0
+            enabled: tabRow.showLeftForYou && Motion.scale > 0.0 && !tabRow.pooled
             NumberAnimation {
-                duration: Motion.ms(120)
-                easing.type: Easing.OutCubic
+                duration: Motion.fast
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Motion.easeOutCurve
             }
         }
 

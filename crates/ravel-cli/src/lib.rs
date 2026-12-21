@@ -18,8 +18,7 @@ use ravel_ipc::{
     ReadRequest, RequestEnvelope, ResponseEnvelope, ResponsePayload, ResponseResult,
     ScreenshotRequest, SleepTabRequest, SnapshotElement, SnapshotRequest, SplitRequest,
     SwitchSpaceRequest, TabMode, TypeRequest, UntrustedContent, UrlValidationError, WaitRequest,
-    AUTOMATION_SOCKET_FILE_NAME,
-    MAX_FRAME_BYTES, PALETTE_SOCKET_FILE_NAME, PROTOCOL_VERSION,
+    AUTOMATION_SOCKET_FILE_NAME, MAX_FRAME_BYTES, PALETTE_SOCKET_FILE_NAME, PROTOCOL_VERSION,
 };
 use serde::Serialize;
 use std::fs;
