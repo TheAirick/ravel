@@ -18,6 +18,7 @@
 #include <QVariantMap>
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <cmath>
 #include <condition_variable>
@@ -93,7 +94,14 @@ bool writeBytesAtomically(QString const& filePath, QByteArray const& payload)
         return !S_ISLNK(existingSt.st_mode) && S_ISREG(existingSt.st_mode);
     };
 
+    auto warnUnsafeTargetOnce = []() {
+        static std::atomic<bool> s_warnedUnsafeTarget { false };
+        if (!s_warnedUnsafeTarget.exchange(true, std::memory_order_relaxed))
+            std::cerr << "ravel-shell: crash log path is not a regular file; refusing to write\n";
+    };
+
     if (!targetIsSafeOrAbsent()) {
+        warnUnsafeTargetOnce();
         closeDir();
         return false;
     }
@@ -132,6 +140,7 @@ bool writeBytesAtomically(QString const& filePath, QByteArray const& payload)
 
     // Re-verify immediately before renameat so a symlink planted during write is never replaced.
     if (!targetIsSafeOrAbsent()) {
+        warnUnsafeTargetOnce();
         (void)::unlinkat(dirFd, tmpNative.constData(), 0);
         closeDir();
         return false;

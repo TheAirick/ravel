@@ -254,30 +254,52 @@ int main(int argc, char* argv[])
             char const* privateForbidden; // Must NOT appear after redactUrlsInLine OR two-stage hideSite=true.
             char const* normalMustContain; // Must appear after sanitizeUrlsInLine (origin only).
             char const* normalForbidden; // Must NOT appear after sanitizeUrlsInLine.
+            char const* privateForbidden2; // Optional second string forbidden in private mode.
+            char const* normalForbidden2; // Optional second string forbidden in normal mode.
         };
         static constexpr RedactCase kCases[] = {
-            { "bare-ipv4-port", "err 192.168.1.50:8443 boom", "192.168.1.50", "192.168.1.50:8443", nullptr },
-            { "bare-ipv4-path-query", "err 192.168.1.50:8443/admin?k=secret-v4 boom", "192.168.1.50", "192.168.1.50:8443", "secret-v4" },
-            { "bare-host-path-query", "err secret-d.example/path-d?x=1 boom", "secret-d.example", "secret-d.example", "path-d" },
-            { "bare-host-only", "err secret-d.example boom", "secret-d.example", "secret-d.example", nullptr },
-            { "bare-sub-host-port", "err sub.bank.co.uk:443 boom", "bank.co.uk", "sub.bank.co.uk:443", nullptr },
-            { "paren-in-url", "err https://en.wikipedia.org/wiki/Foo_(bar)?q=secret-e boom", "secret-e", "https://en.wikipedia.org", "Foo_(bar)" },
-            { "paren-wrapped-url", "err (https://en.wikipedia.org/wiki/Foo_(bar)?q=secret-e) boom", "secret-e", "(https://en.wikipedia.org)", "Foo_(bar)" },
-            { "unmatched-paren-in-url", "err https://en.wikipedia.org/wiki/Foo)?q=secret-e boom", "secret-e", "https://en.wikipedia.org", ")?q=" },
-            { "proto-relative-path-query", "err //cdn-k.example.com/x.js?y=k boom", "cdn-k.example.com", "//cdn-k.example.com", "x.js" },
-            { "proto-relative-ipv4", "err //192.168.1.50:8443/x?y=secret-pr boom", "192.168.1.50", "//192.168.1.50:8443", "secret-pr" },
-            { "bracketed-ipv6-port", "err [fe80::1234]:443 boom", "fe80::1234", "[fe80::1234]:443", nullptr },
-            { "bracketed-ipv6-path", "err [fe80::1234]:443/p?q=secret-v6 boom", "fe80::1234", "[fe80::1234]:443", "secret-v6" },
-            { "bare-ipv6", "err 2001:db8::99 boom", "2001:db8::99", "2001:db8::99", nullptr },
-            { "bare-ipv6-loopback", "err ::1 boom", "::1", "::1", nullptr },
-            { "bare-ipv6-zone", "err fe80::1%eth0 boom", "fe80::1", "fe80::1%eth0", nullptr },
-            { "about-query", "err about:srcdoc?secret-m boom", "secret-m", "about:srcdoc", "secret-m" },
-            { "javascript-alert", "err javascript:alert(secret-n) boom", "secret-n", "javascript:", "alert(" },
-            { "email-user-at-host", "err user@mail-o.example boom", "mail-o.example", "user@mail-o.example", nullptr },
-            { "file-url", "err file:///home/chi/private/tax-return.pdf boom", "tax-return.pdf", "file:", "tax-return.pdf" },
-            { "data-url", "err data:text/html,<h1>secret-data</h1> boom", "secret-data", "data:", "secret-data" },
-            { "blob-url", "err blob:https://example.com/uuid-1234 boom", "uuid-1234", "blob:", "uuid-1234" },
-            { "compound-key-values", "url=https://a.example/x?k=1,host=192.168.1.50:8443", "192.168.1.50", "url=https://a.example,host=192.168.1.50:8443", "k=1" },
+            { "bare-ipv4-port", "err 192.168.1.50:8443 boom", "192.168.1.50", "192.168.1.50:8443", nullptr, nullptr, nullptr },
+            { "bare-ipv4-path-query", "err 192.168.1.50:8443/admin?k=secret-v4 boom", "192.168.1.50", "192.168.1.50:8443", "secret-v4", nullptr, nullptr },
+            { "bare-host-path-query", "err secret-d.example/path-d?x=1 boom", "secret-d.example", "secret-d.example", "path-d", nullptr, nullptr },
+            { "bare-host-only", "err secret-d.example boom", "secret-d.example", "secret-d.example", nullptr, nullptr, nullptr },
+            { "bare-sub-host-port", "err sub.bank.co.uk:443 boom", "bank.co.uk", "sub.bank.co.uk:443", nullptr, nullptr, nullptr },
+            { "paren-in-url", "err https://en.wikipedia.org/wiki/Foo_(bar)?q=secret-e boom", "secret-e", "https://en.wikipedia.org", "Foo_(bar)", nullptr, nullptr },
+            { "paren-wrapped-url", "err (https://en.wikipedia.org/wiki/Foo_(bar)?q=secret-e) boom", "secret-e", "(https://en.wikipedia.org)", "Foo_(bar)", nullptr, nullptr },
+            { "unmatched-paren-in-url", "err https://en.wikipedia.org/wiki/Foo)?q=secret-e boom", "secret-e", "https://en.wikipedia.org", ")?q=", nullptr, nullptr },
+            { "proto-relative-path-query", "err //cdn-k.example.com/x.js?y=k boom", "cdn-k.example.com", "//cdn-k.example.com", "x.js", nullptr, nullptr },
+            { "proto-relative-ipv4", "err //192.168.1.50:8443/x?y=secret-pr boom", "192.168.1.50", "//192.168.1.50:8443", "secret-pr", nullptr, nullptr },
+            { "bracketed-ipv6-port", "err [fe80::1234]:443 boom", "fe80::1234", "[fe80::1234]:443", nullptr, nullptr, nullptr },
+            { "bracketed-ipv6-path", "err [fe80::1234]:443/p?q=secret-v6 boom", "fe80::1234", "[fe80::1234]:443", "secret-v6", nullptr, nullptr },
+            { "bare-ipv6", "err 2001:db8::99 boom", "2001:db8::99", "2001:db8::99", nullptr, nullptr, nullptr },
+            { "bare-ipv6-loopback", "err ::1 boom", "::1", "::1", nullptr, nullptr, nullptr },
+            { "bare-ipv6-zone", "err fe80::1%eth0 boom", "fe80::1", "fe80::1%eth0", nullptr, nullptr, nullptr },
+            { "about-query", "err about:srcdoc?secret-m boom", "secret-m", "about:srcdoc", "secret-m", nullptr, nullptr },
+            { "javascript-alert", "err javascript:alert(secret-n) boom", "secret-n", "javascript:", "alert(", nullptr, nullptr },
+            { "email-user-at-host", "err user@mail-o.example boom", "mail-o.example", "user@mail-o.example", nullptr, nullptr, nullptr },
+            { "file-url", "err file:///home/chi/private/tax-return.pdf boom", "tax-return.pdf", "file:", "tax-return.pdf", nullptr, nullptr },
+            { "data-url", "err data:text/html,<h1>secret-data</h1> boom", "secret-data", "data:", "secret-data", nullptr, nullptr },
+            { "blob-url", "err blob:https://example.com/uuid-1234 boom", "uuid-1234", "blob:", "uuid-1234", nullptr, nullptr },
+            { "compound-key-values", "url=https://a.example/x?k=1,host=192.168.1.50:8443", "192.168.1.50", "url=https://a.example,host=192.168.1.50:8443", "k=1", nullptr, nullptr },
+            // Round 3: embedded URLs inside tokens, percent-encoded, IDN, mixed-case, scheme-less credentials, glued labels.
+            { "json-embedded-url", R"({"url":"https://json-a.example/p?q=1"})", "json-a.example", R"({"url":"https://json-a.example"})", "q=1", "/p", nullptr },
+            { "css-quoted-url", "url('https://css-a.example/bg.png?u=1')", "css-a.example", "url('https://css-a.example')", "bg.png", "u=1", "u=1" },
+            { "css-unquoted-url", "url(https://css-b.example/bg.png?u=2)", "css-b.example", "url(https://css-b.example)", "bg.png", "u=2", "u=2" },
+            { "paren-from-url", "(from:https://paren-a.example/p?q=1)", "paren-a.example", "(from:https://paren-a.example)", "q=1", "/p?", "/p?" },
+            { "colon-prefixed-url", "url:https://colon-a.example/p?q=1", "colon-a.example", "url:https://colon-a.example", "q=1", "/p", "/p" },
+            { "json-two-urls", R"({"a":"https://one.example/p?q=1","b":"https://two.example/r?s=2"})", "one.example", R"({"a":"https://one.example","b":"https://two.example"})", "q=1", "two.example", "s=2" },
+            { "json-proto-relative", R"({"src":"//cdn-j.example/a.js?k=1"})", "cdn-j.example", R"({"src":"//cdn-j.example"})", "a.js", "k=1", "k=1" },
+            { "json-javascript-url", R"raw({"href":"javascript:alert(secret-js)"})raw", "secret-js", R"({"href":"javascript:"})", "alert(", nullptr, "secret-js" },
+            { "pct-encoded-https", "https%3A%2F%2Fpct-a.example%2Fp%3Fq%3Dsecret", "pct-a.example", "https://pct-a.example", "secret", "secret", "%2Fp" },
+            { "pct-encoded-next-key", "next=https%3A%2F%2Fpct-a.example%2Fp%3Fq%3Dsecret", "pct-a.example", "next=https://pct-a.example", "secret", "secret", "%2Fp" },
+            { "pct-encoded-proto-rel", "redirect=%2F%2Fcdn-p.example%2Fa%3Fb%3Dsecret", "cdn-p.example", "redirect=//cdn-p.example", "secret", "secret", "%2Fa" },
+            { "idn-latin-path-query", "bücher-a.example/path?q=idn1", "bücher-a.example", "bücher-a.example", "idn1", "idn1", "/path" },
+            { "idn-cyrillic-path-query", "секрет.рф/путь?q=idn3", "секрет.рф", "секрет.рф", "idn3", "idn3", "путь" },
+            { "mixed-case-bank-com", "Bank.COM/login?u=me", "Bank.COM", "Bank.COM", "u=me", "u=me", "/login" },
+            { "mixed-case-host", "Mixed.Case-Host.Example/p?q=mc", "Mixed.Case-Host.Example", "Mixed.Case-Host.Example", "q=mc", "q=mc", "/p" },
+            { "schemeless-user-pw-host", "user:pw@cred-a.example:8080/p", "cred-a.example", "cred-a.example:8080", "pw", "pw", "/p" },
+            { "glued-host-label", "host:colon-b.example", "colon-b.example", "host:colon-b.example", nullptr, nullptr, nullptr },
+            { "glued-addr-ipv4", "addr:10.9.8.7", "10.9.8.7", "addr:10.9.8.7", nullptr, nullptr, nullptr },
+            { "json-glued-host-and-ip", R"({"host":"colon-b.example","ip":"10.9.8.7"})", "colon-b.example", R"({"host":"colon-b.example","ip":"10.9.8.7"})", nullptr, "10.9.8.7", nullptr },
         };
 
         for (auto const& tc : kCases) {
@@ -286,13 +308,16 @@ int main(int argc, char* argv[])
             QString const privDirect = redactUrlsInLine(input);
             QString const privTwoStage = redactUrlsInLine(stage1);
             QString const forbid = QString::fromUtf8(tc.privateForbidden);
+            QString const forbid2 = tc.privateForbidden2 ? QString::fromUtf8(tc.privateForbidden2) : QString();
 
             bool const privOk = !privDirect.contains(forbid)
                 && !privTwoStage.contains(forbid)
+                && (forbid2.isEmpty() || (!privDirect.contains(forbid2) && !privTwoStage.contains(forbid2)))
                 && privDirect.contains(QStringLiteral("[private]"))
                 && privTwoStage.contains(QStringLiteral("[private]"));
             bool const normOk = stage1.contains(QString::fromUtf8(tc.normalMustContain))
-                && (!tc.normalForbidden || !stage1.contains(QString::fromUtf8(tc.normalForbidden)));
+                && (!tc.normalForbidden || !stage1.contains(QString::fromUtf8(tc.normalForbidden)))
+                && (!tc.normalForbidden2 || !stage1.contains(QString::fromUtf8(tc.normalForbidden2)));
 
             // Also run through real two-stage recordStderrLine -> CrashLogStore(hideSite=true).
             resetForTesting();
@@ -303,7 +328,10 @@ int main(int argc, char* argv[])
             s->resetForTesting();
             s->recordCrash(QStringLiteral("ProcessCrash"), QStringLiteral("https://secret-origin.example/a"), captured, /*hideSite=*/true, 1766270000000LL);
             QString const stored = s->entries().isEmpty() ? QString() : s->entries().first().engineOutput.join(QLatin1Char('\n'));
-            bool const storeOk = !captured.isEmpty() && !stored.contains(forbid) && stored.contains(QStringLiteral("[private]"));
+            bool const storeOk = !captured.isEmpty()
+                && !stored.contains(forbid)
+                && (forbid2.isEmpty() || !stored.contains(forbid2))
+                && stored.contains(QStringLiteral("[private]"));
 
             check((QByteArray("redact-") + tc.name).constData(),
                 privOk && normOk && storeOk,
@@ -311,15 +339,27 @@ int main(int argc, char* argv[])
                     .arg(stage1, privDirect, privTwoStage, stored));
         }
 
-        // Preserve legitimate C++/Rust backtrace paths, symbols, and timestamps.
+        // Preserve legitimate C++/Rust backtrace paths, symbols, versions, and timestamps.
         static char const* const kPreserve[] = {
             "Libraries/LibWeb/Rust/src/css/computed_values.rs:5903:10:",
             "./Libraries/LibWeb/Review/Fixture.cpp:144",
+            "Fixture.cpp:144",
             "../../third_party/skia/src/core/SkCanvas.cpp:123:",
+            "file.txt",
+            "v1.2.3",
+            "Node.js",
+            "e.g.",
+            "option.rs:1010:5",
+            "Web::HTML::Document",
             "std::bad_alloc",
             "Web::Review::Fixture::explode()",
             "163228.262",
             "memcpy@GLIBC_2.14",
+            "libc.so.6",
+            "3.14",
+            "1.2.3.4.5",
+            "Qt.AlignHCenter",
+            "Theme.textPrimary",
         };
         for (char const* token : kPreserve) {
             QString const s = QString::fromUtf8(token);
@@ -329,6 +369,15 @@ int main(int argc, char* argv[])
                 norm == s && priv == s,
                 QStringLiteral("norm='%1' priv='%2'").arg(norm, priv));
         }
+
+        // Pathological 1024-colon line stays preserved and completes quickly.
+        QStringList colonParts;
+        colonParts.reserve(1025);
+        for (int i = 0; i < 1025; ++i)
+            colonParts.append(QStringLiteral("a"));
+        QString const manyColons = colonParts.join(QLatin1Char(':'));
+        check("preserve-1024-colons",
+            sanitizeUrlsInLine(manyColons) == manyColons && redactUrlsInLine(manyColons) == manyColons);
 
         // Also check protocol-relative sanitizeUrlForReport helper.
         check("origin-proto-relative-drops-path-query",
