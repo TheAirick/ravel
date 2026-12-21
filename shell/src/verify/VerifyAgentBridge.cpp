@@ -1,6 +1,7 @@
 #include "automation/AgentBridgeService.h"
 #include "automation/AuthReadPolicy.h"
 #include "automation/AutomationServer.h"
+#include "automation/UploadPolicy.h"
 #include "config/RavelConfig.h"
 #include "credentials/CredentialManager.h"
 #include "engine/CrashLogStore.h"
@@ -29,7 +30,9 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QKeyEvent>
 #include <QList>
+#include <QMouseEvent>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQmlError>
@@ -5980,13 +5983,23 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         { QStringLiteral("tab_id"), upTabId },
                     });
                     QString shadowZoneRef;
-                    for (QJsonValue const& v : snapUpload.value(QStringLiteral("elements")).toArray()) {
-                        QJsonObject const el = v.toObject();
+                    int plainIdx = -1;
+                    int shadowIdx = -1;
+                    int multiIdx = -1;
+                    QJsonArray const snapEls = snapUpload.value(QStringLiteral("elements")).toArray();
+                    for (int idx = 0; idx < snapEls.size(); ++idx) {
+                        QJsonObject const el = snapEls.at(idx).toObject();
                         if (el.value(QStringLiteral("name")).toString().contains(QStringLiteral("Drag and drop"), Qt::CaseInsensitive)) {
                             shadowZoneRef = el.value(QStringLiteral("ref")).toString();
-                            break;
+                            shadowIdx = idx;
+                        } else if (el.value(QStringLiteral("input_type")).toString() == QStringLiteral("file")) {
+                            if (plainIdx < 0)
+                                plainIdx = idx;
+                            else if (multiIdx < 0)
+                                multiIdx = idx;
                         }
                     }
+                    bool const snapshotDocOrderOk = (plainIdx >= 0 && shadowIdx > plainIdx && multiIdx > shadowIdx);
                     QJsonObject const shadowRefRes = sendAutomationJson(QJsonObject {
                         { QStringLiteral("type"), QStringLiteral("upload") },
                         { QStringLiteral("space"), QStringLiteral("UploadFull") },
@@ -6140,11 +6153,67 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     agentBridgeService.setUploadArmTimeoutMsForTesting(-1);
                     bool const disarmedAfterExpiry = !upView || !upView->hasArmedAgentFilePicker();
 
+                    // 11. Must-fix 4: hidden <input type=file> without a label fails immediately (not after 3.5s)
+                    // with a clear message telling the agent to target the visible button/drop zone.
+                    QElapsedTimer hiddenTimer;
+                    hiddenTimer.start();
+                    QJsonObject const rHiddenInput = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("upload") },
+                        { QStringLiteral("tab_id"), upTabId },
+                        { QStringLiteral("selector"), QStringLiteral("#hidden-file") },
+                        { QStringLiteral("paths"), QJsonArray { pngFile } },
+                    });
+                    bool const hiddenInputFastFail = (hiddenTimer.elapsed() < 1500)
+                        && rHiddenInput.value(QStringLiteral("reason")).toString() == QStringLiteral("hidden_file_input")
+                        && rHiddenInput.value(QStringLiteral("message")).toString().contains(QStringLiteral("hidden"), Qt::CaseInsensitive);
+
+                    // 12. Must-fix 3: live TOCTOU symlink swap between arm and delivery is refused with zero files delivered.
+                    bool toctouSwapBlocked = false;
+                    if (upView) {
+                        QString const swapFile = QDir(picDir).filePath(QStringLiteral("swap-live.png"));
+                        writeTestFile(swapFile, "SAFE-SWAP-BYTES");
+                        UploadValidationResult const swapVal = UploadPolicy::validateFiles(
+                            { swapFile }, RavelConfig::defaultAutomationUploadFolders(), homePath);
+                        if (swapVal.ok && swapVal.files.size() == 1) {
+                            bool swapConsumed = false;
+                            RavelWebViewItem::ArmedFilePickerResult swapRes;
+                            upView->armAgentFilePicker(
+                                swapVal.files,
+                                upView->navigationGeneration(),
+                                QStringLiteral("127.0.0.1"),
+                                4000,
+                                [&](RavelWebViewItem::ArmedFilePickerResult const& r) {
+                                    swapRes = r;
+                                    swapConsumed = true;
+                                },
+                                [](RavelWebViewItem::AgentFilePickerDisarmReason) {});
+                            QFile::remove(swapFile);
+                            bool const symSwapped = (::symlink(QFile::encodeName(outsideFile).constData(), QFile::encodeName(swapFile).constData()) == 0);
+                            QString plainPtJson;
+                            bool plainPtDone = false;
+                            upView->evaluateJavaScript(
+                                QStringLiteral("JSON.stringify((()=>{const el=document.getElementById('plain-file');const r=el.getBoundingClientRect();const pl=parseFloat(getComputedStyle(el).paddingLeft)||0;return {x:r.left+pl+Math.min(24,(r.width-pl)/2),y:r.top+r.height/2};})())"),
+                                [&](QString const& r) { plainPtJson = r; plainPtDone = true; },
+                                3000);
+                            waitUntil([&]() { return plainPtDone; }, 3500);
+                            QJsonObject const ppt = QJsonDocument::fromJson(plainPtJson.toUtf8()).object();
+                            upView->sendAgentPointerClickCss(
+                                ppt.value(QStringLiteral("x")).toDouble(40.0),
+                                ppt.value(QStringLiteral("y")).toDouble(30.0));
+                            bool const gotSwapCb = waitUntil([&]() { return swapConsumed; }, 4000);
+                            toctouSwapBlocked = symSwapped && gotSwapCb && !swapRes.accepted && swapRes.rejectedChanged;
+                        }
+                        QFile::remove(swapFile);
+                    }
+
                     // Zero QFileDialog created across ALL agent upload operations so far!
                     bool const zeroDialogsDuringAgent = upView && upView->fileDialogOpenedCountForTesting() == 0;
 
-                    // Normal user click on #user-file MUST still open the normal QFileDialog (arm never leaks)!
-                    bool userClickOpenedDialog = false;
+                    // 13. Must-fix 2 + Nit f: user mouse click AND user Space key during a LIVE arm immediately
+                    // disarm and finish the pending upload op (never hangs, tab never stays busy) AND open the
+                    // normal QFileDialog for the user.
+                    bool liveArmUserClickOk = false;
+                    bool liveArmUserKeyOk = false;
                     if (upView) {
                         QString rectJson;
                         bool rectDone = false;
@@ -6154,15 +6223,126 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             3000);
                         waitUntil([&]() { return rectDone; }, 3500);
                         QJsonObject const pt = QJsonDocument::fromJson(rectJson.toUtf8()).object();
-                        upView->sendSyntheticClickForTesting(
-                            pt.value(QStringLiteral("x")).toDouble(40.0),
-                            pt.value(QStringLiteral("y")).toDouble(200.0),
-                            Qt::LeftButton,
-                            Qt::NoModifier);
-                        userClickOpenedDialog = waitUntil([&]() {
-                            return upView->fileDialogOpenedCountForTesting() == 1 && upView->hasActiveFileDialog();
-                        }, 4000);
-                        upView->closeActiveFileDialog();
+                        QPointF const userBtnPt(pt.value(QStringLiteral("x")).toDouble(40.0), pt.value(QStringLiteral("y")).toDouble(200.0));
+
+                        // 13a. Live arm interrupted by real user mouse press on #user-file.
+                        agentBridgeService.setUploadArmTimeoutMsForTesting(6000);
+                        QJsonObject clickInterruptRes;
+                        bool clickInterruptDone = false;
+                        QElapsedTimer clickInterruptTimer;
+                        clickInterruptTimer.start();
+                        agentBridgeService.handleCommand(
+                            QStringLiteral("upload"),
+                            QJsonObject {
+                                { QStringLiteral("tab_id"), upTabId },
+                                { QStringLiteral("selector"), QStringLiteral("#noop-btn") },
+                                { QStringLiteral("paths"), QJsonArray { pngFile } },
+                            },
+                            [&](QJsonObject const& r) { clickInterruptRes = r; clickInterruptDone = true; });
+                        bool const armedForClick = waitUntil([&]() { return upView->hasArmedAgentFilePicker(); }, 3000);
+                        if (armedForClick) {
+                            int const dlgBefore = upView->fileDialogOpenedCountForTesting();
+                            QMouseEvent pressEv(QEvent::MouseButtonPress, userBtnPt, userBtnPt, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                            QMouseEvent releaseEv(QEvent::MouseButtonRelease, userBtnPt, userBtnPt, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                            QCoreApplication::sendEvent(upView, &pressEv);
+                            QCoreApplication::sendEvent(upView, &releaseEv);
+                            bool const finishedFast = waitUntil([&]() { return clickInterruptDone; }, 1500);
+                            bool const dlgOpened = waitUntil([&]() {
+                                return upView->fileDialogOpenedCountForTesting() == dlgBefore + 1 && upView->hasActiveFileDialog();
+                            }, 4000);
+                            upView->closeActiveFileDialog();
+                            liveArmUserClickOk = finishedFast
+                                && clickInterruptTimer.elapsed() < 2000
+                                && clickInterruptRes.value(QStringLiteral("reason")).toString() == QStringLiteral("interrupted_by_user")
+                                && !upView->hasArmedAgentFilePicker()
+                                && agentBridgeService.busyTabCount() == 0
+                                && dlgOpened;
+                        }
+
+                        // 13b. Live arm interrupted by real user Space key on focused #user-file.
+                        QJsonObject keyInterruptRes;
+                        bool keyInterruptDone = false;
+                        QElapsedTimer keyInterruptTimer;
+                        keyInterruptTimer.start();
+                        agentBridgeService.handleCommand(
+                            QStringLiteral("upload"),
+                            QJsonObject {
+                                { QStringLiteral("tab_id"), upTabId },
+                                { QStringLiteral("selector"), QStringLiteral("#noop-btn") },
+                                { QStringLiteral("paths"), QJsonArray { pngFile } },
+                            },
+                            [&](QJsonObject const& r) { keyInterruptRes = r; keyInterruptDone = true; });
+                        bool const armedForKey = waitUntil([&]() { return upView->hasArmedAgentFilePicker(); }, 3000);
+                        if (armedForKey) {
+                            // Focus #user-file AFTER the agent's click on #noop-btn (which moved focus to #noop-btn).
+                            bool focusDone = false;
+                            upView->evaluateJavaScript(
+                                QStringLiteral("(()=>{const el=document.getElementById('user-file');el.focus();return 'ok';})()"),
+                                [&](QString const&) { focusDone = true; },
+                                2000);
+                            waitUntil([&]() { return focusDone; }, 2500);
+                            int const dlgBefore = upView->fileDialogOpenedCountForTesting();
+                            QKeyEvent keyPressEv(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier, QStringLiteral(" "));
+                            QKeyEvent keyRelEv(QEvent::KeyRelease, Qt::Key_Space, Qt::NoModifier, QStringLiteral(" "));
+                            QCoreApplication::sendEvent(upView, &keyPressEv);
+                            QCoreApplication::sendEvent(upView, &keyRelEv);
+                            bool const finishedFast = waitUntil([&]() { return keyInterruptDone; }, 1500);
+                            bool const dlgOpened = waitUntil([&]() {
+                                return upView->fileDialogOpenedCountForTesting() == dlgBefore + 1 && upView->hasActiveFileDialog();
+                            }, 4000);
+                            upView->closeActiveFileDialog();
+                            liveArmUserKeyOk = finishedFast
+                                && keyInterruptTimer.elapsed() < 2000
+                                && keyInterruptRes.value(QStringLiteral("reason")).toString() == QStringLiteral("interrupted_by_user")
+                                && !upView->hasArmedAgentFilePicker()
+                                && agentBridgeService.busyTabCount() == 0
+                                && dlgOpened;
+                        }
+                        agentBridgeService.setUploadArmTimeoutMsForTesting(-1);
+                    }
+
+                    // 14. Must-fix 1 (reviewer's exact probe): clicking a navigating link disarms immediately,
+                    // never leaks onto the new page, and pressing Space on #user-file on the new page opens
+                    // the normal QFileDialog (zero agent file delivered to the new page).
+                    bool navProbeOk = false;
+                    if (upView) {
+                        agentBridgeService.setUploadArmTimeoutMsForTesting(6000);
+                        QElapsedTimer navTimer;
+                        navTimer.start();
+                        QJsonObject const navRes = sendAutomationJson(QJsonObject {
+                            { QStringLiteral("type"), QStringLiteral("upload") },
+                            { QStringLiteral("tab_id"), upTabId },
+                            { QStringLiteral("selector"), QStringLiteral("#nav-link") },
+                            { QStringLiteral("paths"), QJsonArray { pngFile } },
+                        });
+                        agentBridgeService.setUploadArmTimeoutMsForTesting(-1);
+                        bool const secondLoaded = waitTabReady(upTabId, QStringLiteral("/agent-upload?second=1"));
+                        waitUntil([]() { return false; }, 120);
+                        bool const navCancelled = !navRes.value(QStringLiteral("ok")).toBool(true)
+                            && navRes.value(QStringLiteral("reason")).toString() == QStringLiteral("navigated_before_upload")
+                            && navTimer.elapsed() < 3000
+                            && !upView->hasArmedAgentFilePicker()
+                            && agentBridgeService.busyTabCount() == 0;
+                        bool newPageUserDialogOpened = false;
+                        if (secondLoaded) {
+                            bool foc2 = false;
+                            upView->evaluateJavaScript(
+                                QStringLiteral("(()=>{const el=document.getElementById('user-file');el.focus();return 'ok';})()"),
+                                [&](QString const&) { foc2 = true; },
+                                2000);
+                            waitUntil([&]() { return foc2; }, 2500);
+                            int const dlgBefore = upView->fileDialogOpenedCountForTesting();
+                            QKeyEvent spPress(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier, QStringLiteral(" "));
+                            QKeyEvent spRel(QEvent::KeyRelease, Qt::Key_Space, Qt::NoModifier, QStringLiteral(" "));
+                            QCoreApplication::sendEvent(upView, &spPress);
+                            QCoreApplication::sendEvent(upView, &spRel);
+                            newPageUserDialogOpened = waitUntil([&]() {
+                                return upView->fileDialogOpenedCountForTesting() == dlgBefore + 1 && upView->hasActiveFileDialog();
+                            }, 4000);
+                            upView->closeActiveFileDialog();
+                        }
+                        QJsonArray const newPageUserFiles = evalUploadEvents(upTabId, QStringLiteral("user"));
+                        navProbeOk = navCancelled && secondLoaded && newPageUserDialogOpened && newPageUserFiles.isEmpty();
                     }
 
                     QStringList badRefusals;
@@ -6192,21 +6372,27 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         tabMgr->deleteWorkspace(ws);
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
 
-                    bool const check24Ok = filesCreated && upLoaded && plainOk && warnOk && shadowOk && multiOk
-                        && refusalsOk && zeroDialogsDuringAgent && userClickOpenedDialog;
+                    bool const check25Ok = filesCreated && upLoaded && plainOk && warnOk && shadowOk && snapshotDocOrderOk
+                        && multiOk && refusalsOk && hiddenInputFastFail && toctouSwapBlocked
+                        && zeroDialogsDuringAgent && liveArmUserClickOk && liveArmUserKeyOk && navProbeOk;
                     reportStep(
                         QStringLiteral("25.rav178-agent-file-upload"),
-                        check24Ok,
-                        QStringLiteral("loaded=%1 plain=%2 warn=%3 shadow=%4 multi=%5 refusals=%6(%7) zeroDlg=%8 userDlg=%9")
+                        check25Ok,
+                        QStringLiteral("loaded=%1 plain=%2 warn=%3 shadow=%4 docOrder=%5 multi=%6 refusals=%7(%8) hiddenFast=%9 toctou=%10 zeroDlg=%11 liveClick=%12 liveKey=%13 navProbe=%14")
                             .arg(upLoaded ? "true" : "false")
                             .arg(plainOk ? "true" : "false")
                             .arg(warnOk ? "true" : "false")
                             .arg(shadowOk ? "true" : "false")
+                            .arg(snapshotDocOrderOk ? "true" : "false")
                             .arg(multiOk ? "true" : "false")
                             .arg(refusalsOk ? "true" : "false")
                             .arg(badRefusals.join(QLatin1Char(',')))
+                            .arg(hiddenInputFastFail ? "true" : "false")
+                            .arg(toctouSwapBlocked ? "true" : "false")
                             .arg(zeroDialogsDuringAgent ? "true" : "false")
-                            .arg(userClickOpenedDialog ? "true" : "false"));
+                            .arg(liveArmUserClickOk ? "true" : "false")
+                            .arg(liveArmUserKeyOk ? "true" : "false")
+                            .arg(navProbeOk ? "true" : "false"));
                 }
 
                 // Check 7: Disable automation -> socket unlinked, 0 QML warnings, 0 pending/busy ops, real XDG/runtime untouched

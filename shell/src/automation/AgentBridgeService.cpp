@@ -386,30 +386,30 @@ QString sharedCaptchaAndHostCheckJs()
     function ravelCollectShadowElements(root, selector, maxDepth, maxShadows, helperFrame) {
         const results = [];
         let visitedShadows = 0;
-        function walk(scope, depth) {
-            if (!scope || depth > maxDepth) return;
-            try {
-                const matched = scope.querySelectorAll(selector);
-                for (let i = 0; i < matched.length; ++i) {
-                    const m = matched[i];
-                    if (m && m !== helperFrame) results.push(m);
-                }
-            } catch (_) {}
-            if (depth >= maxDepth || visitedShadows >= maxShadows) return;
-            try {
-                const all = scope.querySelectorAll('*');
-                for (let i = 0; i < all.length; ++i) {
-                    const node = all[i];
-                    if (!node || node === helperFrame) continue;
+        function walkNode(node, depth) {
+            if (!node || node === helperFrame || depth > maxDepth) return;
+            if (node.nodeType === 1) {
+                try {
+                    if (typeof node.matches === 'function' && node.matches(selector))
+                        results.push(node);
+                } catch (_) {}
+                try {
                     const sr = node.shadowRoot;
-                    if (sr && visitedShadows < maxShadows) {
+                    if (sr && depth < maxDepth && visitedShadows < maxShadows) {
                         ++visitedShadows;
-                        walk(sr, depth + 1);
+                        const srKids = sr.children || [];
+                        for (let i = 0; i < srKids.length; ++i)
+                            walkNode(srKids[i], depth + 1);
                     }
-                }
-            } catch (_) {}
+                } catch (_) {}
+            }
+            const kids = node.children || [];
+            for (let i = 0; i < kids.length; ++i)
+                walkNode(kids[i], depth);
         }
-        walk(root, 0);
+        const startKids = (root && root.children) ? root.children : [];
+        for (let i = 0; i < startKids.length; ++i)
+            walkNode(startKids[i], 0);
         return results;
     }
     function ravelQuerySelectorDeep(R, selector) {
@@ -930,23 +930,12 @@ QString buildUploadPrepareScript(QString const& refId, QString const& selector, 
         if (visibleLabel) {
             clickTarget = visibleLabel;
         } else {
-            try {
-                Object.defineProperty(window, '__ravelPendingUploadEl', {
-                    value: el,
-                    configurable: true,
-                    writable: true,
-                    enumerable: false
-                });
-            } catch (_) {
-                window.__ravelPendingUploadEl = el;
-            }
             return R.jsonStringify({
-                ok: true,
-                mode: 'direct_click',
-                tag,
+                ok: false,
+                error: 'hidden_file_input',
+                message: 'That file field is hidden. Point --ref or --selector at the visible upload button or drop zone instead.',
                 href,
-                title,
-                captcha_state: captcha.state
+                title
             });
         }
     }
@@ -1009,28 +998,6 @@ QString buildUploadPrepareScript(QString const& refId, QString const& selector, 
 })()
 )RAVEL_JS")
         .arg(jsQuote(refId), jsQuote(selector), jsQuote(expectedHost), sharedCaptchaAndHostCheckJs());
-}
-
-QString buildUploadDirectClickScript(QString const& expectedHost)
-{
-    return QStringLiteral(R"RAVEL_JS(
-(() => {
-    const EXPECTED_HOST = %1;
-    const el = window.__ravelPendingUploadEl || null;
-    try { delete window.__ravelPendingUploadEl; } catch (_) { window.__ravelPendingUploadEl = null; }
-    if (!EXPECTED_HOST || location.hostname !== EXPECTED_HOST)
-        return '{"ok":false,"error":"domain_mismatch"}';
-    if (!el || !el.isConnected)
-        return '{"ok":false,"error":"element_not_found"}';
-    try {
-        el.click();
-        return '{"ok":true}';
-    } catch (err) {
-        return JSON.stringify({ ok: false, error: 'click_failed', message: '' + err });
-    }
-})()
-)RAVEL_JS")
-        .arg(jsQuote(expectedHost));
 }
 
 QString buildFillScript(QString const& refId, QString const& selector, QString const& value, QString const& expectedHost)
@@ -5122,14 +5089,10 @@ void AgentBridgeService::handleUpload(QJsonObject const& cmdObj, CompletionCallb
         return;
     }
 
-    QStringList resolvedPaths;
-    resolvedPaths.reserve(validation.files.size());
-    for (ApprovedUploadFile const& f : validation.files)
-        resolvedPaths.append(f.resolvedPath);
     QVector<ApprovedUploadFile> const approvedFiles = validation.files;
 
     QPointer<AgentBridgeService> safeThis(this);
-    ensureTabReadyForOp(target, std::move(callback), [safeThis, target, refId, selector, resolvedPaths, approvedFiles](RavelWebViewItem* view, CompletionCallback wrappedCb) {
+    ensureTabReadyForOp(target, std::move(callback), [safeThis, target, refId, selector, approvedFiles](RavelWebViewItem* view, CompletionCallback wrappedCb) {
         if (!safeThis || !view)
             return;
         if (auto const* liveTab = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(target.tabId) : nullptr; liveTab && liveTab->leftForUser) {
@@ -5151,7 +5114,7 @@ void AgentBridgeService::handleUpload(QJsonObject const& cmdObj, CompletionCallb
         safeThis->registerPendingOp(std::move(op));
 
         QString const prepareScript = buildUploadPrepareScript(refId, selector, target.expectedHost);
-        view->evaluateJavaScript(prepareScript, [safeThis, opId, target, navGenBefore, resolvedPaths, approvedFiles](QString const& rawJson) {
+        view->evaluateJavaScript(prepareScript, [safeThis, opId, target, navGenBefore, approvedFiles](QString const& rawJson) {
             if (!safeThis || !safeThis->findOpById(opId))
                 return;
             auto* curView = safeThis->m_tabManager ? safeThis->m_tabManager->webViewForTab(target.tabId) : nullptr;
@@ -5272,6 +5235,16 @@ void AgentBridgeService::handleUpload(QJsonObject const& cmdObj, CompletionCallb
                         target.spaceName));
                     return;
                 }
+                if (pickerRes.rejectedChanged || !pickerRes.accepted) {
+                    safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                        QStringLiteral("denied"),
+                        QStringLiteral("file_changed"),
+                        pickerRes.changeError.isEmpty()
+                            ? QStringLiteral("Upload cancelled because the file changed after it was checked.")
+                            : pickerRes.changeError,
+                        target.spaceName));
+                    return;
+                }
 
                 auto* viewNow = safeThis->m_tabManager ? safeThis->m_tabManager->webViewForTab(target.tabId) : nullptr;
                 auto finalizeReply = [safeThis, opId, target, approvedFiles, pickerRes, preHref, preTitle, tag, uploadCaptchaState](QString const& postHref, QString const& postTitle) {
@@ -5377,63 +5350,95 @@ void AgentBridgeService::handleUpload(QJsonObject const& cmdObj, CompletionCallb
                     safeThis->effectiveJsEvalTimeoutMs());
             };
 
-            auto onExpired = [safeThis, opId, target]() {
+            auto onDisarmed = [safeThis, opId, target](RavelWebViewItem::AgentFilePickerDisarmReason reason) {
                 if (!safeThis)
                     return;
                 PendingOp* curOp = safeThis->findOpById(opId);
                 if (!curOp)
                     return;
                 curOp->armedUploadToken = 0;
+                QString status = QStringLiteral("error");
+                QString code = QStringLiteral("no_file_chooser");
+                QString msg = QStringLiteral("Clicking that element did not open a file chooser. Point --ref or --selector at the visible upload button or drop zone.");
+                switch (reason) {
+                case RavelWebViewItem::AgentFilePickerDisarmReason::Expired:
+                    break;
+                case RavelWebViewItem::AgentFilePickerDisarmReason::Navigated:
+                    code = QStringLiteral("navigated_before_upload");
+                    msg = QStringLiteral("The page moved to a new address before a file chooser opened, so the upload was cancelled.");
+                    break;
+                case RavelWebViewItem::AgentFilePickerDisarmReason::UserInput:
+                    status = QStringLiteral("denied");
+                    code = QStringLiteral("interrupted_by_user");
+                    msg = QStringLiteral("The person interacted with this tab, so the upload was cancelled.");
+                    break;
+                case RavelWebViewItem::AgentFilePickerDisarmReason::Crashed:
+                    code = QStringLiteral("tab_crashed");
+                    msg = QStringLiteral("This tab crashed before the upload finished.");
+                    break;
+                case RavelWebViewItem::AgentFilePickerDisarmReason::Closed:
+                    code = QStringLiteral("tab_closed");
+                    msg = QStringLiteral("This tab closed before the upload finished.");
+                    break;
+                case RavelWebViewItem::AgentFilePickerDisarmReason::Cancelled:
+                    code = QStringLiteral("upload_cancelled");
+                    msg = QStringLiteral("The upload was cancelled.");
+                    break;
+                }
                 safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                    QStringLiteral("error"),
-                    QStringLiteral("no_file_chooser"),
-                    QStringLiteral("Clicking that element did not open a file chooser. Point --ref or --selector at the file input, upload button, or drop zone."),
-                    target.spaceName));
+                    status, code, msg, target.spaceName));
             };
 
             PendingOp* liveOp = safeThis->findOpById(opId);
             if (!liveOp)
                 return;
-            quint64 const armToken = curView->armAgentFilePicker(
-                resolvedPaths,
-                armTimeoutMs,
-                std::move(onConsumed),
-                std::move(onExpired));
-            liveOp->armedUploadToken = armToken;
-
-            if (mode == QStringLiteral("point")) {
-                double const cx = obj.value(QStringLiteral("cx")).toDouble(0.0);
-                double const cy = obj.value(QStringLiteral("cy")).toDouble(0.0);
-                curView->sendAgentPointerClickCss(cx, cy);
-            } else if (mode == QStringLiteral("direct_click")) {
-                curView->evaluateJavaScript(
-                    buildUploadDirectClickScript(target.expectedHost),
-                    [safeThis, opId, target, armToken](QString const& clickJson) {
-                        if (!safeThis || !safeThis->findOpById(opId))
-                            return;
-                        QJsonParseError cpe {};
-                        QJsonDocument const cdoc = QJsonDocument::fromJson(clickJson.toUtf8(), &cpe);
-                        if (cpe.error == QJsonParseError::NoError && cdoc.isObject()
-                            && !cdoc.object().value(QStringLiteral("ok")).toBool(false)) {
-                            if (auto* v = safeThis->m_tabManager ? safeThis->m_tabManager->webViewForTab(target.tabId) : nullptr)
-                                v->disarmAgentFilePicker(armToken);
-                            safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                                QStringLiteral("error"),
-                                cdoc.object().value(QStringLiteral("error")).toString(QStringLiteral("click_failed")),
-                                cdoc.object().value(QStringLiteral("message")).toString(QStringLiteral("Could not activate the upload input.")),
-                                target.spaceName));
-                        }
-                    },
-                    safeThis->effectiveJsEvalTimeoutMs());
-            } else {
-                curView->disarmAgentFilePicker(armToken);
-                liveOp->armedUploadToken = 0;
+            // Must-fix 1: if navigation already occurred while preparing, abort before arming.
+            if (curView->navigationGeneration() != navGenBefore) {
+                safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                    QStringLiteral("error"),
+                    QStringLiteral("navigated_before_upload"),
+                    QStringLiteral("The page moved to a new address before the upload could start."),
+                    target.spaceName));
+                return;
+            }
+            if (mode != QStringLiteral("point")) {
                 safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
                     QStringLiteral("error"),
                     QStringLiteral("upload_failed"),
                     QStringLiteral("Could not determine how to activate the target upload control."),
                     target.spaceName));
+                return;
             }
+
+            quint64 const armToken = curView->armAgentFilePicker(
+                approvedFiles,
+                navGenBefore,
+                target.expectedHost,
+                armTimeoutMs,
+                std::move(onConsumed),
+                std::move(onDisarmed));
+            liveOp->armedUploadToken = armToken;
+
+            // Watchdog belt-and-suspenders: guarantees the op can never hang or leave the tab busy.
+            QTimer* watchdog = new QTimer(safeThis.data());
+            watchdog->setSingleShot(true);
+            liveOp->timer = watchdog;
+            QObject::connect(watchdog, &QTimer::timeout, safeThis.data(), [safeThis, opId, target, armToken]() {
+                if (!safeThis || !safeThis->findOpById(opId))
+                    return;
+                if (auto* v = safeThis->m_tabManager ? safeThis->m_tabManager->webViewForTab(target.tabId) : nullptr)
+                    v->disarmAgentFilePicker(armToken, RavelWebViewItem::AgentFilePickerDisarmReason::Cancelled);
+                safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                    QStringLiteral("error"),
+                    QStringLiteral("no_file_chooser"),
+                    QStringLiteral("Clicking that element did not open a file chooser. Point --ref or --selector at the visible upload button or drop zone."),
+                    target.spaceName));
+            });
+            watchdog->start(armTimeoutMs + 2000);
+
+            double const cx = obj.value(QStringLiteral("cx")).toDouble(0.0);
+            double const cy = obj.value(QStringLiteral("cy")).toDouble(0.0);
+            curView->sendAgentPointerClickCss(cx, cy);
         }, safeThis->effectiveJsEvalTimeoutMs());
     });
 }

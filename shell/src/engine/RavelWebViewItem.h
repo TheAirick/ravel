@@ -4,6 +4,7 @@
 #include "DisplayMetadata.h"
 #include "DmaBufTextureImporter.h"
 #include "ViewportResizeCoalescer.h"
+#include "automation/UploadPolicy.h"
 #include "lifecycle/DiscardBlockers.h"
 #include "lifecycle/DiscardSnapshot.h"
 
@@ -433,20 +434,33 @@ public:
     Q_INVOKABLE void setFilePickerOverrideForTesting(QStringList const& paths);
     Q_INVOKABLE void clearFilePickerOverrideForTesting();
 
-    // RAV-178: One-shot per-tab pre-armed file chooser for agent uploads.
+    // RAV-178: One-shot per-tab pre-armed file chooser for agent uploads, bound to navigation
+    // generation and host, with immediate disarm callbacks and fd-verified delivery.
+    enum class AgentFilePickerDisarmReason {
+        Expired,
+        Navigated,
+        UserInput,
+        Crashed,
+        Closed,
+        Cancelled,
+    };
     struct ArmedFilePickerResult {
         bool accepted { false };
         bool allowMultiple { false };
         bool rejectedTooMany { false };
+        bool rejectedChanged { false };
+        QString changeError;
         QStringList deliveredPaths;
         QStringList acceptedTypeWarnings;
     };
     quint64 armAgentFilePicker(
-        QStringList const& resolvedPaths,
+        QVector<ApprovedUploadFile> const& approvedFiles,
+        quint64 expectedNavGen,
+        QString const& expectedHost,
         int timeoutMs,
         std::function<void(ArmedFilePickerResult const&)> onConsumed,
-        std::function<void()> onExpired);
-    void disarmAgentFilePicker(quint64 token = 0);
+        std::function<void(AgentFilePickerDisarmReason)> onDisarmed);
+    void disarmAgentFilePicker(quint64 token = 0, AgentFilePickerDisarmReason reason = AgentFilePickerDisarmReason::Cancelled);
     bool hasArmedAgentFilePicker() const { return m_armedAgentFilePicker.has_value(); }
     void sendAgentPointerClickCss(qreal cssX, qreal cssY);
     bool hasActiveFileDialog() const { return !m_activeFileDialog.isNull(); }
@@ -933,9 +947,11 @@ private:
     std::optional<QStringList> m_filePickerOverrideForTesting;
     struct ArmedAgentFilePicker {
         quint64 token { 0 };
-        QStringList paths;
+        QVector<ApprovedUploadFile> files;
+        quint64 expectedNavGen { 0 };
+        QString expectedHost;
         std::function<void(ArmedFilePickerResult const&)> onConsumed;
-        std::function<void()> onExpired;
+        std::function<void(AgentFilePickerDisarmReason)> onDisarmed;
     };
     std::optional<ArmedAgentFilePicker> m_armedAgentFilePicker;
     quint64 m_nextAgentFilePickerToken { 1 };
