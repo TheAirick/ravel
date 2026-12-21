@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Install Ravel on Omarchy (or any Arch Linux system) from the bundled PKGBUILD.
+# Builds the latest tagged release recorded in packaging/aur/ravel-browser/PKGBUILD
+# (v<_release_ver>), not uncommitted working-copy changes.
 #
 #   packaging/omarchy/install.sh                     # build and install
 #   packaging/omarchy/install.sh --default-browser   # ...and make Ravel the default browser
@@ -13,7 +15,7 @@ for arg in "$@"; do
   case "$arg" in
     --default-browser) make_default=1 ;;
     -h | --help)
-      sed -n '2,8p' "$0"
+      sed -n '2,10p' "$0"
       exit 0
       ;;
     *)
@@ -38,8 +40,15 @@ if ! command -v makepkg >/dev/null 2>&1; then
 fi
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-cd "$here/../aur"
-makepkg --syncdeps --install --needed
+repo_root="$(cd "$here/../.." && pwd)"
+cd "$here/../aur/ravel-browser"
+release_ver="$(sed -n 's/^_release_ver=//p' PKGBUILD | head -n1)"
+if [ -n "$release_ver" ] && git -C "$repo_root" rev-parse --verify --quiet "refs/tags/v${release_ver}^{commit}" >/dev/null; then
+  RAVEL_GIT_URL="file://${repo_root}" RAVEL_GIT_REF="tag=v${release_ver}" \
+    makepkg --syncdeps --install --needed
+else
+  makepkg --syncdeps --install --needed
+fi
 
 if [ "$make_default" -eq 1 ]; then
   xdg-settings set default-web-browser com.ravelbrowser.ravel.desktop

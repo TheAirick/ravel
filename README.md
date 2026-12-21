@@ -168,15 +168,25 @@ Ravel ships four folded-ribbon **"R"** icon variants — switchable live in **Se
 
 The fastest way to try Ravel without waiting for a 30–90 minute engine build is a ready-made download from the [GitHub Releases](https://github.com/TheAirick/ravel/releases) page.
 
-### Arch Linux (recommended — ready-made package)
+### Arch Linux (recommended — AUR)
 
-Download `ravel-<version>-x86_64.pkg.tar.zst` from the latest release and install it with `pacman`:
+Install the prebuilt package from the AUR so your normal system updates (`yay -Syu` or `paru`) pick up new Ravel releases automatically:
 
 ```sh
-sudo pacman -U ravel-<version>-x86_64.pkg.tar.zst
+yay -S ravel-browser-bin
+# or with paru:
+paru -S ravel-browser-bin
 ```
 
-Then launch **Ravel** from your app menu or run `ravel-shell`. It uses your system's own Qt 6 and graphics drivers (full hardware drawing on Intel, AMD, and NVIDIA GPUs), installs the `ravel` CLI into `/usr/bin`, and uninstalls cleanly with `sudo pacman -R ravel`. A matching `ravel-bin` PKGBUILD is in `packaging/aur/ravel-bin/PKGBUILD`.
+Then launch **Ravel** from your app menu or run `ravel-shell`. It uses your system's own Qt 6 and graphics drivers (full hardware drawing on Intel, AMD, and NVIDIA GPUs), installs the `ravel` CLI into `/usr/bin`, and uninstalls cleanly with `sudo pacman -R ravel-browser-bin`. Because both install a `ravel` command, Ravel cannot be installed side by side with the unrelated GNOME viewer named `ravel`. If you have that viewer or an earlier manual `ravel` preview package installed, `pacman` will ask to remove it during the install; your Ravel settings and open tabs stay untouched.
+
+To install directly from a downloaded release file instead, download `ravel-browser-bin-<version>-x86_64.pkg.tar.zst` (or `ravel-0.1.0-nightly.8-x86_64.pkg.tar.zst` for the Dec 20 preview) from GitHub Releases and run:
+
+```sh
+sudo pacman -U ravel-browser-bin-<version>-x86_64.pkg.tar.zst
+```
+
+The matching PKGBUILD is in `packaging/aur/ravel-browser-bin/PKGBUILD`.
 
 ### Other Linux distros (Fedora, openSUSE, Ubuntu, Debian — portable download)
 
@@ -257,11 +267,13 @@ programs.ravel = {
 Builds Ravel and its pinned upstream Ladybird engine privately under `/usr/lib/ravel/ladybird` (requires network access during `build()` for upstream's `vcpkg` step and takes 30–60 minutes):
 
 ```sh
+yay -S ravel-browser
+# Or build locally from a git clone:
 git clone https://github.com/TheAirick/ravel.git
 cd ravel
 ./packaging/omarchy/install.sh              # or add --default-browser
 # Or build directly with makepkg:
-cd packaging/aur && makepkg -si
+cd packaging/aur/ravel-browser && makepkg -si
 ```
 
 ### Flatpak *(preview — currently out of date)*

@@ -5,27 +5,28 @@
 # sources while building, so build() needs network access. The engine is installed privately
 # under /usr/lib/ravel/ladybird and does not conflict with an Arch `ladybird` package.
 #
-# In-tree test build:  cd packaging/aur && makepkg -si
-# Published AUR build: set _ravel_git to https://github.com/TheAirick/ravel.git (or pass RAVEL_GIT_URL) and default _ravel_git_ref to tag=v${pkgver}.
+# In-tree test build:
+#   cd packaging/aur/ravel-browser
+#   RAVEL_GIT_URL="file://$(realpath ../../..)" RAVEL_GIT_REF="branch=main" makepkg -si
+# Published AUR build defaults to https://github.com/TheAirick/ravel.git at tag=v${_release_ver}.
 
-pkgname=ravel
-pkgver=0.1.0.nightly.8
+pkgname=ravel-browser
+_release_ver=0.1.0-nightly.8
+pkgver=0.1.0nightly.8
 pkgrel=1
 # Must equal "rev" in pins/ladybird.json and pins/content-blocker-lists.json for this Ravel release.
 _ladybird_rev=ab7e603064beec0e8f8b0df70f2cdae7b4c0e7d4
 _easylist_rev=63b9d3c5f4cdd59e26d76815da7adb9902d7e2e1
-if [ -n "${RAVEL_GIT_URL:-}" ]; then
-  _ravel_git="$RAVEL_GIT_URL"
-  _ravel_git_ref="${RAVEL_GIT_REF:-tag=v${pkgver}}"
-else
-  _ravel_git="file://$(realpath ../..)"
-  _ravel_git_ref="${RAVEL_GIT_REF:-branch=main}"
-fi
+_ravel_git="${RAVEL_GIT_URL:-https://github.com/TheAirick/ravel.git}"
+_ravel_git_ref="${RAVEL_GIT_REF:-tag=v${_release_ver}}"
 _engine_prefix=/usr/lib/ravel/ladybird
-pkgdesc="Standalone Linux web browser on the upstream Ladybird engine (Composed for Linux)"
+pkgdesc="Standalone Linux web browser on the upstream Ladybird engine"
 arch=('x86_64' 'aarch64')
 url="https://ravelbrowser.com"
 license=('BSD-2-Clause')
+# Both Ravel and the unrelated GNOME viewer (AUR ravel-bin / ravel-git, which provide ravel)
+# install /usr/bin/ravel, as did Ravel's own earlier manual/source packages named ravel.
+conflicts=('ravel-browser-bin' 'ravel')
 depends=(
   'fontconfig'
   'hicolor-icon-theme'

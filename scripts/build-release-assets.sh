@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build and verify Ravel's ready-made Linux release assets from a tested commit on the cloud builder:
-#   1. Native Arch Linux package:    ravel-<ver>-x86_64.pkg.tar.zst  (+ ravel-bin.PKGBUILD)
+#   1. Native Arch Linux package:    ravel-browser-bin-<ver>-x86_64.pkg.tar.zst  (+ ravel-browser-bin.PKGBUILD, .SRCINFO)
 #   2. Cross-distro portable bundle: ravel-<ver>-linux-x86_64.tar.zst (from .#ravel-portable)
 # Plus SHA256SUMS and build-report.txt. Never pushes or publishes anything.
 #
@@ -90,7 +90,8 @@ num = int(nightly.get("number", 0))
 print(f"{base}-nightly.{num}" if num > 0 else base)
 PY
   ) || return 2
-  ARCH_PKGVER=${REL_VER//-/.}
+  ARCH_PKGVER=${REL_VER/-/}
+  ARCH_PKGVER=${ARCH_PKGVER//-/.}
 
   mkdir -p "$OUT"
   OUT=$(cd "$OUT" && pwd)
@@ -251,7 +252,7 @@ init_arch_pacman() {
 
 build_arch_asset() {
   log ""
-  log "=== 1. Arch Linux native package (.pkg.tar.zst + ravel-bin.PKGBUILD) ==="
+  log "=== 1. Arch Linux native package (ravel-browser-bin .pkg.tar.zst + PKGBUILD + .SRCINFO) ==="
   ensure_arch_bootstrap
 
   local arch_tmp="$RUN/arch-build"
@@ -301,12 +302,17 @@ build_arch_asset() {
     '
   "
 
-  log "Running makepkg --syncdeps --noconfirm on packaging/aur/PKGBUILD (jobs=$build_jobs)..."
+  log "Running makepkg --syncdeps --noconfirm on packaging/aur/ravel-browser/PKGBUILD (jobs=$build_jobs)..."
   sudo chroot "$rootfs" su - aurbuilder -c "
     set -euo pipefail
-    cd /work/ravel/packaging/aur
-    # Stamp exact pkgver matching REL_VER for this release asset.
-    sed -i 's/^pkgver=.*/pkgver=${ARCH_PKGVER}/' PKGBUILD
+    cd /work/ravel/packaging/aur/ravel-browser
+    # Stamp exact _release_ver, pkgver, and commit pins (refreshing EasyList sha256 if changed).
+    python /work/ravel/scripts/lib/stamp_arch_pkgbuild.py \
+      --root /work/ravel \
+      --pkgbuild /work/ravel/packaging/aur/ravel-browser/PKGBUILD \
+      --rel-ver '${REL_VER}'
+    export RAVEL_GIT_URL='file:///work/ravel'
+    export RAVEL_GIT_REF='branch=main'
     export MAKEFLAGS='-j${build_jobs}'
     export CMAKE_BUILD_PARALLEL_LEVEL='${build_jobs}'
     export VCPKG_MAX_CONCURRENCY='${build_jobs}'
@@ -319,11 +325,31 @@ build_arch_asset() {
   "
   t1=$(date +%s)
 
-  local built_pkg
-  built_pkg=$(find "$work_host/ravel/packaging/aur" -maxdepth 1 -name "ravel-${ARCH_PKGVER}-*-x86_64.pkg.tar.zst" | head -n1)
-  [ -n "$built_pkg" ] && [ -f "$built_pkg" ] || { log "ERROR: built .pkg.tar.zst not found"; return 1; }
+  local built_src_pkg built_src_base
+  built_src_pkg=$(find "$work_host/ravel/packaging/aur/ravel-browser" -maxdepth 1 -name "ravel-browser-${ARCH_PKGVER}-*-x86_64.pkg.tar.zst" | head -n1)
+  [ -n "$built_src_pkg" ] && [ -f "$built_src_pkg" ] || { log "ERROR: built ravel-browser .pkg.tar.zst not found"; return 1; }
+  built_src_base=$(basename "$built_src_pkg")
 
-  local pkg_name="ravel-${REL_VER}-x86_64.pkg.tar.zst"
+  # Repackage into ravel-browser-bin so the published prebuilt asset has pkgname=ravel-browser-bin.
+  local stage_host="$work_host/ravel-browser-bin-stage"
+  mkdir -p "$stage_host"
+  sed \
+    -e "s/^_release_ver=.*/_release_ver=${REL_VER}/" \
+    -e "s/^pkgver=.*/pkgver=${ARCH_PKGVER}/" \
+    -e 's|^_asset=.*|_asset="ravel-browser-src.pkg.tar.zst"|' \
+    -e "s|^source_x86_64=.*|source_x86_64=(\"\${_asset}::file:///work/ravel/packaging/aur/ravel-browser/${built_src_base}\")|" \
+    -e "s/^sha256sums_x86_64=.*/sha256sums_x86_64=('SKIP')/" \
+    "$SRC/packaging/aur/ravel-browser-bin/PKGBUILD" > "$stage_host/PKGBUILD"
+  sudo chroot "$rootfs" bash -euo pipefail -c "
+    chown -R aurbuilder:aurbuilder /work/ravel-browser-bin-stage
+    su - aurbuilder -c 'cd /work/ravel-browser-bin-stage && makepkg --noconfirm'
+  "
+
+  local built_pkg
+  built_pkg=$(find "$stage_host" -maxdepth 1 -name "ravel-browser-bin-${ARCH_PKGVER}-*-x86_64.pkg.tar.zst" | head -n1)
+  [ -n "$built_pkg" ] && [ -f "$built_pkg" ] || { log "ERROR: built ravel-browser-bin .pkg.tar.zst not found"; return 1; }
+
+  local pkg_name="ravel-browser-bin-${REL_VER}-x86_64.pkg.tar.zst"
   cp -f "$built_pkg" "$OUT/$pkg_name"
   local pkg_sha pkg_size
   pkg_sha=$(sha256sum "$OUT/$pkg_name" | awk '{print $1}')
@@ -331,12 +357,19 @@ build_arch_asset() {
   echo "$pkg_sha  $pkg_name" > "$OUT/${pkg_name}.sha256"
   log "Built $pkg_name: $pkg_size ($(stat -c%s "$OUT/$pkg_name") bytes) in $((t1 - t0))s, sha256=$pkg_sha"
 
-  # Emit matching ravel-bin.PKGBUILD with exact version and SHA-256 populated.
+  # Emit matching ravel-browser-bin.PKGBUILD and .SRCINFO with exact version, asset name, and SHA-256 populated.
   sed \
     -e "s/^_release_ver=.*/_release_ver=${REL_VER}/" \
     -e "s/^pkgver=.*/pkgver=${ARCH_PKGVER}/" \
-    -e "s/^sha256sums_x86_64=.*/sha256sums_x86_64=(\"${pkg_sha}\")/" \
-    "$SRC/packaging/aur/ravel-bin/PKGBUILD" > "$OUT/ravel-bin.PKGBUILD"
+    -e "s|^_asset=.*|_asset=\"${pkg_name}\"|" \
+    -e "s/^sha256sums_x86_64=.*/sha256sums_x86_64=('${pkg_sha}')/" \
+    "$SRC/packaging/aur/ravel-browser-bin/PKGBUILD" > "$OUT/ravel-browser-bin.PKGBUILD"
+  mkdir -p "$work_host/aur-srcinfo"
+  cp -f "$OUT/ravel-browser-bin.PKGBUILD" "$work_host/aur-srcinfo/PKGBUILD"
+  sudo chroot "$rootfs" bash -euo pipefail -c "
+    chown -R aurbuilder:aurbuilder /work/aur-srcinfo
+    su - aurbuilder -c 'cd /work/aur-srcinfo && makepkg --printsrcinfo'
+  " > "$OUT/ravel-browser-bin.SRCINFO"
 
   # Free the build container before verification containers run.
   for m in "$rootfs/work" "$rootfs/dev/pts" "$rootfs/dev" "$rootfs/sys" "$rootfs/proc" "$rootfs"; do
@@ -346,7 +379,7 @@ build_arch_asset() {
   sudo rm -rf "$arch_tmp"
 
   if [ "$SKIP_VERIFY" = 0 ]; then
-    verify_arch_asset "$OUT/$pkg_name" "$OUT/ravel-bin.PKGBUILD" "$pkg_sha"
+    verify_arch_asset "$OUT/$pkg_name" "$OUT/ravel-browser-bin.PKGBUILD" "$pkg_sha"
   fi
 }
 
@@ -371,6 +404,8 @@ verify_arch_asset() {
   sudo chroot "$rootfs" /bin/bash -euo pipefail -c "
     pacman -Sy --noconfirm >/dev/null
     pacman -U --noconfirm '/work/${pkg_base}' >/dev/null
+    pacman -Q ravel-browser-bin
+    test -f /usr/share/licenses/ravel-browser-bin/LICENSE
     useradd -m tester
     su - tester -c '
       set -euo pipefail
@@ -396,25 +431,25 @@ verify_arch_asset() {
         ravel-shell --print-graphics-info | head -n 12
     '
   " | tee -a "$REPORT"
-  log "Clean Arch container install (pacman -U ravel): PASS (smoke-test + render-check)"
+  log "Clean Arch container install (pacman -U ravel-browser-bin): PASS (smoke-test + render-check)"
 
-  log "--- Verifying ravel-bin PKGBUILD in clean Arch container ---"
+  log "--- Verifying ravel-browser-bin PKGBUILD in clean Arch container ---"
   sudo chroot "$rootfs" /bin/bash -euo pipefail -c "
-    pacman -S --noconfirm --needed base-devel sudo >/dev/null
+    pacman -S --noconfirm --needed base-devel sudo namcap >/dev/null
     echo 'tester ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/tester
-    mkdir -p /work/ravel-bin
-    cp /work/PKGBUILD /work/ravel-bin/PKGBUILD
-    chown -R tester:tester /work/ravel-bin
+    mkdir -p /work/ravel-browser-bin
+    cp /work/PKGBUILD /work/ravel-browser-bin/PKGBUILD
+    chown -R tester:tester /work/ravel-browser-bin
+    namcap /work/ravel-browser-bin/PKGBUILD
     su - tester -c '
       set -euo pipefail
-      cd /work/ravel-bin
+      cd /work/ravel-browser-bin
       # Verify real sha256sums_x86_64 check against local file URL!
       sed -i \"s|https://github.com/TheAirick/ravel/releases/download/v\\\${_release_ver}/\\\${_asset}|file:///work/${pkg_base}|\" PKGBUILD
       makepkg --noconfirm
     '
-    # Replace ravel with ravel-bin and smoke-test it.
-    pacman -Rdd --noconfirm ravel >/dev/null
-    pacman -U --noconfirm /work/ravel-bin/ravel-bin-*-x86_64.pkg.tar.zst >/dev/null
+    # Reinstall from the rebuilt ravel-browser-bin package and smoke-test it.
+    pacman -U --noconfirm /work/ravel-browser-bin/ravel-browser-bin-*-x86_64.pkg.tar.zst >/dev/null
     su - tester -c '
       set -euo pipefail
       H=\$(mktemp -d)
@@ -428,10 +463,10 @@ verify_arch_asset() {
       env -i HOME=\"\$H\" XDG_CONFIG_HOME=\"\$H/config\" XDG_DATA_HOME=\"\$H/data\" \
         XDG_STATE_HOME=\"\$H/state\" XDG_CACHE_HOME=\"\$H/cache\" XDG_RUNTIME_DIR=\"\$H/run\" \
         PATH=/usr/bin:/bin QT_QPA_PLATFORM=offscreen RAVEL_NO_SESSION=1 \
-        ravel-shell --render-check=\"data:text/html,<h1>Ravel Bin</h1>\"
+        ravel-shell --render-check=\"data:text/html,<h1>Ravel Browser Bin</h1>\"
     '
   " | tee -a "$REPORT"
-  log "Clean Arch container ravel-bin PKGBUILD install: PASS (sha256 verified + smoke-test + render-check)"
+  log "Clean Arch container ravel-browser-bin PKGBUILD install: PASS (namcap + sha256 verified + smoke-test + render-check)"
 
   for m in "$rootfs/work" "$rootfs/dev/pts" "$rootfs/dev" "$rootfs/sys" "$rootfs/proc" "$rootfs"; do
     mountpoint -q "$m" && sudo umount -l "$m" 2>/dev/null || true

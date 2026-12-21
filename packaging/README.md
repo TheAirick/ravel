@@ -8,12 +8,12 @@ manifest, and AppStream metadata.
 
 | Method | Command | Builds Ladybird? | Status |
 |---|---|---|---|
-| Arch Linux (ready-made package) | `sudo pacman -U ravel-<ver>-x86_64.pkg.tar.zst` (or `packaging/aur/ravel-bin/PKGBUILD`) | no (prebuilt binary) | supported |
+| Arch Linux (ready-made package) | `yay -S ravel-browser-bin` (or `paru -S ravel-browser-bin`; direct download: `sudo pacman -U ravel-browser-bin-<ver>-x86_64.pkg.tar.zst`) | no (prebuilt binary) | supported |
 | Portable Linux download | `tar --zstd -xf ravel-<ver>-linux-x86_64.tar.zst && ./ravel` (ships Mesa; CPU fallback on NVIDIA) | no (prebuilt bundle) | supported |
 | NixOS flake | `nix run github:TheAirick/ravel` / `environment.systemPackages = [ ravel.packages.${system}.ravel ];` | yes, or from a binary cache | supported |
 | Nix on other distros | `nix profile install github:TheAirick/ravel#ravel-portable` (ships Mesa; plain `ravel` only finds drivers on NixOS) | yes, or from a binary cache | supported |
 | Home-Manager | `imports = [ ravel.homeModules.default ]; programs.ravel.enable = true;` | same | supported |
-| Arch / Omarchy (from source) | `packaging/omarchy/install.sh` or `cd packaging/aur && makepkg -si` | yes (needs network for upstream vcpkg) | supported |
+| Arch / Omarchy (from source) | `yay -S ravel-browser`, `packaging/omarchy/install.sh`, or `cd packaging/aur/ravel-browser && makepkg -si` | yes (needs network for upstream vcpkg) | supported |
 | Flatpak | `flatpak-builder --user --install --force-clean build-flatpak packaging/flatpak/com.ravelbrowser.ravel.yml` | yes (offline, pinned) | needs update (RAV-145) |
 
 ---
@@ -85,13 +85,31 @@ Ravel exports its Home-Manager module under both `homeModules.{default,ravel}` (
 
 ## Arch Linux / AUR & Omarchy
 
-- `packaging/aur/ravel-bin/PKGBUILD` installs the prebuilt Arch release package (`ravel-<ver>-x86_64.pkg.tar.zst`) without compiling Ladybird.
-- `packaging/aur/PKGBUILD` builds Ravel alongside its pinned upstream Ladybird engine (applying `pins/ladybird-patches/*.patch`, installing privately under `/usr/lib/ravel/ladybird` so it does not conflict with a system `ladybird` package, and assembling the pinned offline content-blocking lists).
+- `packaging/aur/ravel-browser-bin/PKGBUILD` installs the prebuilt Arch release archive (`ravel-browser-bin-<ver>-x86_64.pkg.tar.zst`, or the earlier `ravel-0.1.0-nightly.8-x86_64.pkg.tar.zst`) without compiling Ladybird.
+- `packaging/aur/ravel-browser/PKGBUILD` builds Ravel alongside its pinned upstream Ladybird engine (applying `pins/ladybird-patches/*.patch`, installing privately under `/usr/lib/ravel/ladybird` so it does not conflict with a system `ladybird` package, and assembling the pinned offline content-blocking lists).
+- **Package names:** The AUR packages are named `ravel-browser-bin` and `ravel-browser` because `ravel-bin` on the AUR is an unrelated GNOME viewer app. Both packages conflict with each other and with `ravel` (with no `replaces`, and neither provides `ravel` or `ravel-bin`), because both Ravel and the unrelated GNOME viewer (`ravel-bin` / `ravel-git`, which provide `ravel`) install `/usr/bin/ravel` — as did Ravel's own earlier manual and source builds named `ravel`. `pacman` therefore asks cleanly to remove the conflicting package instead of failing with a file clash, and user data under `~/.config/ravel` and `~/.local/share/ravel` stays untouched.
 - **Network access during `build()`:** Upstream Ladybird's Linux build flow (`Meta/ladybird.py` + `vcpkg`) downloads pinned third-party sources during `build()`. This is expected for AUR source builds and not intended for Arch official repositories.
-- **Building release assets in the cloud:** `scripts/build-release-assets.sh --rev <sha> --out <dir>` builds and verifies both the native Arch `.pkg.tar.zst` (plus `ravel-bin.PKGBUILD`) and the cross-distro portable `.tar.zst` bundle from one command.
-- **Source pinning:** `sha256sums=('SKIP' 'SKIP')` is used because both sources are pinned via Git ref (in-tree builds default to `#branch=main`; remote release builds with `RAVEL_GIT_URL` default to `#tag=v${pkgver}`) and commit (`_ladybird_rev`), and `prepare()` fails if `_ladybird_rev` differs from `pins/ladybird.json`.
-- **Before publishing to AUR:** Set `_ravel_git`'s default to `https://github.com/TheAirick/ravel.git` (or pass `RAVEL_GIT_URL=https://github.com/TheAirick/ravel.git`), validate on an Arch system with `namcap PKGBUILD`, and generate `.SRCINFO` via `makepkg --printsrcinfo > .SRCINFO`.
-- **Omarchy helper:** `packaging/omarchy/install.sh` is an optional convenience wrapper around `makepkg --syncdeps --install --needed` (and `xdg-settings` when `--default-browser` is passed). Ravel itself never depends on Omarchy and the script never edits Hyprland or Omarchy config files.
+- **Building release assets in the cloud:** `scripts/build-release-assets.sh --rev <sha> --out <dir>` builds and verifies both the native Arch `ravel-browser-bin-<ver>-x86_64.pkg.tar.zst` (plus `ravel-browser-bin.PKGBUILD` and `ravel-browser-bin.SRCINFO`) and the cross-distro portable `.tar.zst` bundle from one command.
+- **Source pinning:** In `ravel-browser`, `sha256sums=('SKIP' 'SKIP' '<easylist sha256>')` is used because both Git sources are pinned via tag (`#tag=v${_release_ver}` by default) and commit (`_ladybird_rev`), and `prepare()` fails if `_ladybird_rev` or `_easylist_rev` differs from `pins/ladybird.json` or `pins/content-blocker-lists.json`.
+- **Omarchy helper:** `packaging/omarchy/install.sh` is an optional convenience wrapper around `makepkg --syncdeps --install --needed` (and `xdg-settings` when `--default-browser` is passed). It builds the latest tagged release recorded in `packaging/aur/ravel-browser/PKGBUILD` (`v<_release_ver>`), not the working copy. Ravel itself never depends on Omarchy and the script never edits Hyprland or Omarchy config files.
+
+### Publishing to the AUR
+
+First time (creates the two AUR package repositories on aur.archlinux.org):
+
+```sh
+git clone ssh://aur@aur.archlinux.org/ravel-browser-bin.git
+git clone ssh://aur@aur.archlinux.org/ravel-browser.git
+```
+
+For each GitHub release (replace `0.1.0-nightly.9` with the new version; pass `--asset /path/to/pkg.tar.zst` if you have the release package locally):
+
+```sh
+scripts/aur-update.sh 0.1.0-nightly.9
+scripts/aur-update.sh --check
+```
+
+The script drops the hyphen from pre-release versions (for example `0.1.0-nightly.9` becomes `0.1.0nightly.9`) so nightlies sort older than stable `0.1.0` in `vercmp`, reads Ladybird and EasyList pins from the local git tag `v<version>` (failing if the tag is missing), updates `pkgrel=1`, release URL, and SHA-256 checksum, regenerates both `.SRCINFO` files, and prints the exact files to copy into each AUR git repo. It never commits or pushes anywhere. Copy `PKGBUILD` and `.SRCINFO` from `packaging/aur/ravel-browser-bin/` and `packaging/aur/ravel-browser/` into their matching AUR clones, commit, and `git push`.
 
 ---
 
@@ -150,7 +168,7 @@ Whenever `pins/ladybird.json` changes:
    python3 -I packaging/flatpak/sync-ladybird-modules.py \
      "$(nix build --no-link --print-out-paths .#ladybird-engine.src)" .
    ```
-3. Update `_ladybird_rev` in `packaging/aur/PKGBUILD` and the `ladybird-src` commit in `packaging/flatpak/com.ravelbrowser.ravel.yml` to match `pins/ladybird.json`.
+3. Update the `ladybird-src` commit in `packaging/flatpak/com.ravelbrowser.ravel.yml` to match `pins/ladybird.json`. (`packaging/aur/ravel-browser/PKGBUILD` tracks the latest tagged release and is updated per release by `scripts/aur-update.sh` from that tag's pins.)
 4. Whenever `Cargo.lock` changes, regenerate Flatpak Rust crate sources:
    ```sh
    python3 -I packaging/flatpak/generate-cargo-sources.py
@@ -160,11 +178,16 @@ Whenever `pins/ladybird.json` changes:
 
 ```sh
 # Shell syntax & lint
-bash -n packaging/aur/PKGBUILD packaging/omarchy/install.sh packaging/scripts/make-ladybird-sdk.sh
+bash -n packaging/aur/ravel-browser/PKGBUILD packaging/aur/ravel-browser-bin/PKGBUILD \
+  packaging/omarchy/install.sh packaging/scripts/make-ladybird-sdk.sh \
+  scripts/aur-update.sh scripts/build-release-assets.sh
 nix shell nixpkgs#shellcheck -c sh -c '
-  shellcheck -s bash -e SC2034,SC2154,SC2164 packaging/aur/PKGBUILD &&
-  shellcheck packaging/omarchy/install.sh packaging/scripts/make-ladybird-sdk.sh
+  shellcheck -s bash -e SC2034,SC2154,SC2164 packaging/aur/ravel-browser/PKGBUILD packaging/aur/ravel-browser-bin/PKGBUILD &&
+  shellcheck packaging/omarchy/install.sh packaging/scripts/make-ladybird-sdk.sh scripts/aur-update.sh scripts/build-release-assets.sh
 '
+
+# AUR metadata sync & naming checks
+scripts/aur-update.sh --check
 
 # AppStream & .desktop validation
 nix shell nixpkgs#libxml2 nixpkgs#appstream -c sh -c '
