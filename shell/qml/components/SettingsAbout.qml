@@ -14,6 +14,9 @@ Column {
     property var pageHost: null
     property int sourceTabId: -1
     property string copiedRowId: ""
+    property bool copiedCrashLog: false
+    property bool confirmClearCrashLog: false
+    property string expandedCrashId: ""
 
     readonly property bool updateReady: UpdateWatcher.updateAvailable
     readonly property string engineText: BuildInfo.engineRev.length > 0
@@ -37,6 +40,13 @@ Column {
         interval: 1200
         repeat: false
         onTriggered: aboutRoot.copiedRowId = ""
+    }
+
+    Timer {
+        id: crashCopiedTimer
+        interval: 1400
+        repeat: false
+        onTriggered: aboutRoot.copiedCrashLog = false
     }
 
     width: parent ? parent.width : 0
@@ -327,7 +337,287 @@ Column {
         }
     }
 
-    // ---- 6. Footer ----
+    // ---- 6. Crash log ----
+    SettingsCard {
+        objectName: "settingsCard_about_crash_log"
+        groupTitle: qsTr("Crash log")
+
+        SettingsRow {
+            objectName: "settingsRow_about_crash_log"
+            title: qsTr("Crash log")
+            subtitle: qsTr("Kept on this computer only. Never sent anywhere.")
+            infoTip: qsTr("Saves the time, site name, crash reason, and engine error lines for up to 50 recent crashes. Sites from Essentials and Sandboxed Spaces are never saved.")
+            showDivider: false
+            stacked: aboutRoot.stacked
+
+            Row {
+                spacing: 6
+
+                Rectangle {
+                    id: copyCrashBtn
+                    objectName: "settingsCrashLogCopyButton"
+                    readonly property bool hasCrashes: CrashLogStore.count > 0
+                    enabled: hasCrashes
+                    opacity: hasCrashes ? 1.0 : 0.45
+                    implicitWidth: copyCrashRow.implicitWidth + 16
+                    implicitHeight: 26
+                    radius: Theme.radiusButton
+                    color: copyCrashMouse.pressed
+                        ? Theme.fillPressed
+                        : (copyCrashMouse.containsMouse ? Theme.fillButtonHover : Theme.fillHover)
+                    border.width: activeFocus ? 1.5 : 1
+                    border.color: activeFocus ? Theme.focusRing : Theme.stroke
+                    activeFocusOnTab: hasCrashes
+
+                    Keys.onReturnPressed: if (hasCrashes) copyCrashBtn.triggerCopy()
+                    Keys.onSpacePressed: if (hasCrashes) copyCrashBtn.triggerCopy()
+
+                    function triggerCopy() {
+                        if (CrashLogStore.copyAllToClipboard()) {
+                            aboutRoot.copiedCrashLog = true
+                            crashCopiedTimer.restart()
+                        }
+                    }
+
+                    Row {
+                        id: copyCrashRow
+                        anchors.centerIn: parent
+                        spacing: 5
+
+                        AnimatedCopyIcon {
+                            anchors.verticalCenter: parent.verticalCenter
+                            copied: aboutRoot.copiedCrashLog
+                            opticalSize: 13
+                            color: Theme.textSecondary
+                            copiedColor: Theme.workspaceAccent
+                            hovered: copyCrashMouse.containsMouse
+                            pressed: copyCrashMouse.pressed
+                        }
+
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: aboutRoot.copiedCrashLog ? qsTr("Copied") : qsTr("Copy")
+                            textFormat: Text.PlainText
+                            color: aboutRoot.copiedCrashLog ? Theme.workspaceAccent : Theme.textPrimary
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontSmall + 1
+                            font.weight: Theme.fontWeightMedium
+                            font.hintingPreference: Font.PreferNoHinting
+                        }
+                    }
+
+                    MouseArea {
+                        id: copyCrashMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        enabled: copyCrashBtn.hasCrashes
+                        cursorShape: copyCrashBtn.hasCrashes ? Qt.PointingHandCursor : Qt.ArrowCursor
+                        onClicked: copyCrashBtn.triggerCopy()
+                    }
+                }
+
+                Rectangle {
+                    id: clearCrashBtn
+                    objectName: "settingsCrashLogClearButton"
+                    readonly property bool hasCrashes: CrashLogStore.count > 0
+                    enabled: hasCrashes
+                    opacity: hasCrashes ? 1.0 : 0.45
+                    implicitWidth: clearCrashRow.implicitWidth + 16
+                    implicitHeight: 26
+                    radius: Theme.radiusButton
+                    color: clearCrashMouse.pressed
+                        ? Theme.withA(Theme.danger, 0.24)
+                        : (clearCrashMouse.containsMouse ? Theme.withA(Theme.danger, 0.16) : Theme.fillHover)
+                    border.width: activeFocus ? 1.5 : 1
+                    border.color: activeFocus ? Theme.focusRing : Theme.stroke
+                    activeFocusOnTab: hasCrashes
+
+                    Keys.onReturnPressed: if (hasCrashes) aboutRoot.confirmClearCrashLog = true
+                    Keys.onSpacePressed: if (hasCrashes) aboutRoot.confirmClearCrashLog = true
+
+                    Row {
+                        id: clearCrashRow
+                        anchors.centerIn: parent
+                        spacing: 5
+
+                        WonderIcon {
+                            anchors.verticalCenter: parent.verticalCenter
+                            name: IconSet.clear
+                            opticalSize: 13
+                            color: clearCrashMouse.containsMouse ? Theme.danger : Theme.textSecondary
+                        }
+
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: qsTr("Clear")
+                            textFormat: Text.PlainText
+                            color: clearCrashMouse.containsMouse ? Theme.danger : Theme.textPrimary
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontSmall + 1
+                            font.weight: Theme.fontWeightMedium
+                            font.hintingPreference: Font.PreferNoHinting
+                        }
+                    }
+
+                    MouseArea {
+                        id: clearCrashMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        enabled: clearCrashBtn.hasCrashes
+                        cursorShape: clearCrashBtn.hasCrashes ? Qt.PointingHandCursor : Qt.ArrowCursor
+                        onClicked: aboutRoot.confirmClearCrashLog = true
+                    }
+                }
+            }
+        }
+
+        Item {
+            visible: aboutRoot.confirmClearCrashLog && CrashLogStore.count > 0
+            width: parent ? parent.width : 0
+            implicitHeight: visible ? clearCrashBanner.implicitHeight + 12 : 0
+            height: implicitHeight
+
+            SettingsBanner {
+                id: clearCrashBanner
+                objectName: "settingsCrashLogClearConfirm"
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.leftMargin: Theme.settingsRowPadX
+                anchors.rightMargin: Theme.settingsRowPadX
+                anchors.verticalCenter: parent.verticalCenter
+                variant: "danger"
+                text: qsTr("Clear all saved crashes from this computer? This can\u2019t be undone.")
+                actionLabel: qsTr("Clear log")
+                secondaryActionLabel: qsTr("Cancel")
+                onActionClicked: {
+                    aboutRoot.confirmClearCrashLog = false
+                    aboutRoot.expandedCrashId = ""
+                    aboutRoot.copiedCrashLog = false
+                    CrashLogStore.clear()
+                }
+                onSecondaryActionClicked: {
+                    aboutRoot.confirmClearCrashLog = false
+                }
+            }
+        }
+
+        Item {
+            visible: CrashLogStore.count === 0
+            width: parent ? parent.width : 0
+            implicitHeight: visible ? (emptyCrashText.implicitHeight + 24) : 0
+            height: implicitHeight
+
+            Rectangle {
+                anchors.top: parent.top
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.leftMargin: 1
+                anchors.rightMargin: 1
+                height: 1
+                color: Theme.settingsRowDivider
+            }
+
+            Text {
+                id: emptyCrashText
+                objectName: "settingsCrashLogEmpty"
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.leftMargin: Theme.settingsRowPadX
+                anchors.rightMargin: Theme.settingsRowPadX
+                text: qsTr("No crashes so far.")
+                textFormat: Text.PlainText
+                color: Theme.textSecondary
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontBody
+                font.hintingPreference: Font.PreferNoHinting
+            }
+        }
+
+        Repeater {
+            model: CrashLogStore.count > 0 ? CrashLogStore.entries : []
+
+            Column {
+                id: crashEntry
+                required property var modelData
+                required property int index
+                readonly property bool expanded: aboutRoot.expandedCrashId === modelData.id
+                width: parent ? parent.width : 0
+
+                SettingsRow {
+                    objectName: "crashLogEntry_" + crashEntry.index
+                    width: parent.width
+                    title: crashEntry.modelData.siteLabel
+                    subtitle: crashEntry.modelData.reasonSummary
+                    clickableRow: true
+                    showDivider: true
+                    onRowClicked: aboutRoot.expandedCrashId = crashEntry.expanded ? "" : crashEntry.modelData.id
+
+                    Row {
+                        spacing: 8
+
+                        Text {
+                            objectName: "crashLogEntryWhen_" + crashEntry.index
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: crashEntry.modelData.whenText
+                            textFormat: Text.PlainText
+                            color: Theme.textTertiary
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontSmall + 1
+                            font.hintingPreference: Font.PreferNoHinting
+                        }
+
+                        WonderIcon {
+                            anchors.verticalCenter: parent.verticalCenter
+                            name: IconSet.expand
+                            opticalSize: 14
+                            color: Theme.textTertiary
+                            rotation: crashEntry.expanded ? 180 : 0
+                            Behavior on rotation { NumberAnimation { duration: Motion.fast } }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    visible: crashEntry.expanded
+                    width: parent.width - 28
+                    x: 14
+                    height: visible ? Math.min(crashDetailsText.implicitHeight + 20, 260) : 0
+                    radius: 8
+                    color: Theme.inkA(0.04)
+                    border.width: 1
+                    border.color: Theme.inkA(0.06)
+                    clip: true
+
+                    Flickable {
+                        anchors.fill: parent
+                        anchors.margins: 10
+                        contentHeight: crashDetailsText.implicitHeight
+                        boundsBehavior: Flickable.StopAtBounds
+                        clip: true
+
+                        TextEdit {
+                            id: crashDetailsText
+                            objectName: "crashLogEntryDetails_" + crashEntry.index
+                            width: parent.width
+                            readOnly: true
+                            selectByMouse: true
+                            wrapMode: TextEdit.WordWrap
+                            textFormat: TextEdit.PlainText
+                            text: crashEntry.expanded ? crashEntry.modelData.detailsText : ""
+                            color: Theme.textSecondary
+                            font.family: Theme.fontMono
+                            font.pixelSize: 11
+                        }
+                    }
+                }
+
+                Item { width: 1; height: crashEntry.expanded ? 12 : 0 }
+            }
+        }
+    }
+
+    // ---- 7. Footer ----
     Column {
         width: parent.width
         spacing: 2

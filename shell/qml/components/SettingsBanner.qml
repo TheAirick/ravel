@@ -60,6 +60,7 @@ Rectangle {
         }
 
         Rectangle {
+            objectName: "settingsBannerPrimaryButton"
             visible: banner.actionLabel.length > 0
             Layout.preferredWidth: primaryBtnTxt.implicitWidth + 16
             Layout.preferredHeight: 24
@@ -90,6 +91,7 @@ Rectangle {
         }
 
         Rectangle {
+            objectName: "settingsBannerSecondaryButton"
             visible: banner.secondaryActionLabel.length > 0
             Layout.preferredWidth: secondaryBtnTxt.implicitWidth + 16
             Layout.preferredHeight: 24

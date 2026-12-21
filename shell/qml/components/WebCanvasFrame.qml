@@ -822,7 +822,9 @@ Item {
                                 : paneBody.height
                             tabId: paneBody.tabSlot ? paneBody.tabSlot.tabId : -1
                             workspaceProfileKey: paneBody.tabSlot ? paneBody.tabSlot.workspaceProfileKey : ""
+                            workspaceId: paneBody.tabSlot ? paneBody.tabSlot.workspaceId : ""
                             privateSession: paneBody.tabSlot ? paneBody.tabSlot.workspaceSandboxed : false
+                            essentialTab: paneBody.tabSlot ? paneBody.tabSlot.isEssential : false
                             agentLive: Boolean(paneBody.tabSlot
                                 && RavelConfig.automationEnabled
                                 && paneBody.tabSlot.agentActive
@@ -1441,7 +1443,9 @@ Item {
                 required property bool agentPaused
                 required property bool agentOpened
                 required property bool agentLive
+                required property bool isEssential
                 required property bool workspaceSandboxed
+                required property string workspaceId
                 required property string workspaceProfileKey
                 required property int paneIndex
                 required property string readerState

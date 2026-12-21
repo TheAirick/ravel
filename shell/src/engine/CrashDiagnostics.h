@@ -13,6 +13,14 @@ namespace Ravel::CrashDiagnostics {
 // cross-tab "Last page loaded" banners, never written to disk).
 void installStderrCapture();
 
+// Snapshot of build metadata recorded via setBuildInfo().
+struct BuildSnapshot {
+    QString ravelVersion;
+    QString ravelBuildRev;
+    QString engineDate;
+    QString engineRev;
+};
+
 // Records build metadata once from main() so CrashDiagnostics stays decoupled
 // from BuildInfo in test targets that link RavelWebViewItem standalone.
 void setBuildInfo(
@@ -21,12 +29,22 @@ void setBuildInfo(
     QString const& engineDate,
     QString const& engineRev);
 
+// Returns the currently recorded build metadata snapshot.
+BuildSnapshot currentBuildSnapshot();
+
 // Monotonic millisecond clock used to correlate crashes with recent stderr lines.
 qint64 nowMonotonicMs();
 
 // Reduces a URL to its origin (scheme://host[:port]) so paths, conversation IDs,
 // queries, fragments, userinfo, and local file paths are never copied.
 QString sanitizeUrlForReport(QString const& rawUrl);
+
+// Replaces every URL in a diagnostic line with its origin only.
+QString sanitizeUrlsInLine(QString const& line);
+
+// Replaces every URL in a diagnostic line with "[private]" so private/Essential
+// crash records never leak a site origin through engine error text.
+QString redactUrlsInLine(QString const& line);
 
 // Feeds one stderr line into the in-memory diagnostic store.
 // Exposed for deterministic unit testing; installStderrCapture() calls this from

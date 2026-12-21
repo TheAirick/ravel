@@ -16,6 +16,7 @@
 #include "engine/ContentBlockerBridge.h"
 #include "engine/ContentBlockerVerify.h"
 #include "engine/CrashDiagnostics.h"
+#include "engine/CrashLogStore.h"
 #include "engine/DmaBufTextureImporter.h"
 #include "engine/GlassBridge.h"
 #include "engine/HeadlessRunner.h"
@@ -71,6 +72,8 @@
 #include <QFileInfo>
 #include <QFont>
 #include <QGuiApplication>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMetaObject>
 #include <QQmlApplicationEngine>
 #include <QQmlError>
@@ -329,6 +332,28 @@ int main(int argc, char* argv[])
         return Ravel::run_headless_public_read(argc > 0 ? argv[0] : "ravel-shell", headlessUrl);
     case HeadlessCliMode::None:
         break;
+    }
+
+    // RAV-148: Sandbox-only probe for --verify-crash to check restart persistence and corrupt recovery.
+    for (int i = 1; i < argc; ++i) {
+        if (std::string_view(argv[i] ? argv[i] : "") == "--verify-crash-log-probe") {
+            if (qEnvironmentVariable("RAVEL_TEST_SANDBOX") != QStringLiteral("1")
+                || qEnvironmentVariable("XDG_DATA_HOME").trimmed().isEmpty()) {
+                std::cerr << "ravel-shell: refusing --verify-crash-log-probe outside RAVEL_TEST_SANDBOX\n";
+                return 2;
+            }
+            QCoreApplication probeApp(argc, argv);
+            auto* log = Ravel::CrashLogStore::instance();
+            log->setPersistenceEnabled(true);
+            log->load();
+            QJsonObject out;
+            out.insert(QStringLiteral("count"), log->count());
+            out.insert(QStringLiteral("corrupt_recovered"), log->lastLoadRecoveredCorrupt());
+            out.insert(QStringLiteral("crashes"), log->toProbeJsonArray());
+            std::cout << QJsonDocument(out).toJson(QJsonDocument::Compact).toStdString() << '\n'
+                      << std::flush;
+            return 0;
+        }
     }
 
     // RAV-144: capture renderer crash/abort/panic lines from stderr in memory (passing all bytes
@@ -870,6 +895,16 @@ int main(int argc, char* argv[])
         config->setPersistenceEnabled(sessionPersistenceEnabled);
         if (sessionPersistenceEnabled)
             config->migrateAutomationSpaceLoginsOffOnce(Ravel::RavelConfig::defaultMigrationStatePath());
+    }
+
+    // RAV-148: Load local crash log from $XDG_DATA_HOME/ravel/crash-log.json (never touches live
+    // user data during smoke tests, temporary profiles, or RAVEL_NO_SESSION=1).
+    {
+        bool const crashLogPersistenceEnabled = sessionPersistenceEnabled || verifyConfigSandboxDir.has_value();
+        auto* crashLog = Ravel::CrashLogStore::instance();
+        crashLog->setPersistenceEnabled(crashLogPersistenceEnabled);
+        if (crashLogPersistenceEnabled)
+            crashLog->load();
     }
 
     // RAV-98 (S6): run first-launch CLI URLs through ShellHandoff::validateHandoffUrl, matching

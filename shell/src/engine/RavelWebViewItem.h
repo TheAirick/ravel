@@ -112,6 +112,8 @@ class RavelWebViewItem : public QQuickItem {
     Q_PROPERTY(bool pipHosted READ pipHosted WRITE setPipHosted NOTIFY pipHostedChanged)
     Q_PROPERTY(bool agentLive READ agentLive WRITE setAgentLive NOTIFY agentLiveChanged)
     Q_PROPERTY(bool privateSession READ privateSession WRITE setPrivateSession NOTIFY privateSessionChanged)
+    Q_PROPERTY(bool essentialTab READ essentialTab WRITE setEssentialTab NOTIFY essentialTabChanged)
+    Q_PROPERTY(QString workspaceId READ workspaceId WRITE setWorkspaceId NOTIFY workspaceIdChanged)
     Q_PROPERTY(qint64 webContentPid READ webContentPid NOTIFY webContentPidChanged)
     Q_PROPERTY(double zoomLevel READ zoomLevel WRITE setZoomLevel NOTIFY zoomLevelChanged)
     Q_PROPERTY(int findMatchIndex READ findMatchIndex NOTIFY findInPageChanged)
@@ -217,6 +219,10 @@ public:
     bool agentFrameDirty() const { return m_agentFrameDirty; }
     bool privateSession() const { return m_privateSession; }
     void setPrivateSession(bool isPrivate);
+    bool essentialTab() const { return m_essentialTab; }
+    void setEssentialTab(bool essential);
+    QString workspaceId() const { return m_workspaceId; }
+    void setWorkspaceId(QString const& workspaceId);
     Q_INVOKABLE bool isPageViewPrivate() const;
     Q_INVOKABLE void recreatePageView();
     qint64 webContentPid() const { return m_webContentPid; }
@@ -498,6 +504,8 @@ signals:
     void agentLiveChanged();
     void agentFrameReady();
     void privateSessionChanged();
+    void essentialTabChanged();
+    void workspaceIdChanged();
     void webContentPidChanged();
     void crashStateChanged();
     void unresponsiveChanged();
@@ -743,6 +751,8 @@ private:
     bool m_agentLive { false };
     bool m_agentFrameDirty { false };
     bool m_privateSession { false };
+    bool m_essentialTab { false };
+    QString m_workspaceId;
     std::deque<std::function<void(QImage)>> m_pendingScreenshots;
     quint64 m_activeScreenshotRequestId { 0 };
     qint64 m_webContentPid { 0 };
@@ -804,6 +814,7 @@ private:
     QString m_crashedUrl;
     QString m_crashDetails;
     QString m_lastCrashReason;
+    QString m_lastCrashLogId;
     qint64 m_lastCrashedPid { 0 };
     qint64 m_lastCrashTimestampMs { -1 };
     quint64 m_crashDetailsSerial { 0 };

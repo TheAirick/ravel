@@ -11,11 +11,11 @@ use ravel_ipc::{
     resolve_effective_palette_provider, resolve_palette_socket_path, resolve_socket_path, rules,
     supported_launcher_ids, validate_auth_http_url, validate_url, write_ndjson_frame,
     AgentResponse, AuthReadResponse, AutomationLogins, AutomationTrust, AutomationWeb,
-    ClickRequest, CloseTabRequest, Command, ConfigError, ConsoleRequest, ErrorCode, FillRequest,
-    FrameError, KeyRequest, LeaveForUserRequest, LiveTabsRequest, NavigateRequest, OpenRequest,
-    OpenTabRequest, OpenVisibleRequest, OpenVisibleResponse, PaletteExecRequest, PaletteItem,
-    PaletteItemKind, PaletteListRequest, PathError, ProtocolVersionError, RavelConfig, ReadFormat,
-    ReadRequest, RequestEnvelope, ResponseEnvelope, ResponsePayload, ResponseResult,
+    ClickRequest, CloseTabRequest, Command, ConfigError, ConsoleRequest, CrashesRequest, ErrorCode,
+    FillRequest, FrameError, KeyRequest, LeaveForUserRequest, LiveTabsRequest, NavigateRequest,
+    OpenRequest, OpenTabRequest, OpenVisibleRequest, OpenVisibleResponse, PaletteExecRequest,
+    PaletteItem, PaletteItemKind, PaletteListRequest, PathError, ProtocolVersionError, RavelConfig,
+    ReadFormat, ReadRequest, RequestEnvelope, ResponseEnvelope, ResponsePayload, ResponseResult,
     ScreenshotRequest, SleepTabRequest, SnapshotElement, SnapshotRequest, SplitRequest,
     SwitchSpaceRequest, TabMode, TypeRequest, UntrustedContent, UrlValidationError, WaitRequest,
     AUTOMATION_SOCKET_FILE_NAME, MAX_FRAME_BYTES, PALETTE_SOCKET_FILE_NAME, PROTOCOL_VERSION,
@@ -323,6 +323,13 @@ pub enum CliCommand {
         /// Target tab ID.
         #[arg(long, value_name = "TAB_ID")]
         tab: Option<String>,
+    },
+
+    /// Read recent tab crashes saved on this computer (read-only; omits Essential and Sandboxed sites).
+    Crashes {
+        /// Maximum number of recent crashes to return (1..=50).
+        #[arg(long, value_name = "N")]
+        limit: Option<usize>,
     },
 
     /// Open a Split View pane cleanly inside a full-control Space.
@@ -963,6 +970,16 @@ pub fn build_request_envelope(command: &CliCommand) -> Result<RequestEnvelope, C
             tab_id: tab.clone(),
             space: space.clone(),
         }),
+        CliCommand::Crashes { limit } => {
+            if *limit == Some(0) {
+                return Err(CliError::InvalidArgument(
+                    "--limit must be at least 1".to_owned(),
+                ));
+            }
+            Command::Crashes(CrashesRequest {
+                limit: limit.map(|n| n.min(50)),
+            })
+        }
         CliCommand::Split { url, space, tab } => {
             let normalized = match url {
                 Some(raw) => {
@@ -1184,6 +1201,7 @@ pub(crate) fn run_with_socket_overrides(
         | CliCommand::Screenshot { .. }
         | CliCommand::Wait { .. }
         | CliCommand::Console { .. }
+        | CliCommand::Crashes { .. }
         | CliCommand::Split { .. }
         | CliCommand::SwitchSpace { .. }
         | CliCommand::SleepTab { .. }
@@ -2810,6 +2828,60 @@ fn format_agent_response(resp: &AgentResponse) -> Result<String, CliError> {
                 })
                 .collect();
             lines.join("\n")
+        }
+    } else if let Some(ref crashes) = resp.crashes {
+        if crashes.is_empty() {
+            "No crashes so far.".to_owned()
+        } else {
+            let blocks: Vec<String> = crashes
+                .iter()
+                .map(|c| {
+                    let mut lines = Vec::new();
+                    let time = sanitize_terminal_single_line(c["time"].as_str().unwrap_or(""));
+                    let site = c["site"]
+                        .as_str()
+                        .map(sanitize_terminal_single_line)
+                        .filter(|s| !s.is_empty());
+                    let reason = sanitize_terminal_single_line(
+                        c["reason"].as_str().unwrap_or("ProcessCrash"),
+                    );
+                    let ravel_ver = sanitize_terminal_single_line(
+                        c["ravel_version"].as_str().unwrap_or("unknown"),
+                    );
+                    let ravel_build =
+                        sanitize_terminal_single_line(c["ravel_build"].as_str().unwrap_or(""));
+                    let engine_ver = sanitize_terminal_single_line(
+                        c["engine_version"].as_str().unwrap_or("Ladybird"),
+                    );
+                    if !time.is_empty() {
+                        lines.push(format!("Time: {time}"));
+                    }
+                    if !ravel_build.is_empty() && !ravel_ver.contains(&ravel_build) {
+                        lines.push(format!("Ravel: {ravel_ver} (rev {ravel_build})"));
+                    } else {
+                        lines.push(format!("Ravel: {ravel_ver}"));
+                    }
+                    lines.push(format!("Engine: {engine_ver}"));
+                    lines.push(format!("Reason: {reason}"));
+                    if let Some(site_str) = site {
+                        lines.push(format!("Website: {site_str}"));
+                    }
+                    if let Some(output) = c.get("engine_output").and_then(|v| v.as_array()) {
+                        if output.is_empty() {
+                            lines.push("Engine output: (none captured)".to_owned());
+                        } else {
+                            lines.push("Engine output:".to_owned());
+                            for line in output {
+                                if let Some(s) = line.as_str() {
+                                    lines.push(sanitize_terminal_multiline(s));
+                                }
+                            }
+                        }
+                    }
+                    lines.join("\n")
+                })
+                .collect();
+            blocks.join("\n---\n")
         }
     } else if let Some(ref elements) = resp.elements {
         let banner = format_untrusted_banner(resp.untrusted.as_ref(), resp.url.as_deref());
@@ -4548,5 +4620,132 @@ mod tests {
         assert_eq!(read_json["ok"], true);
         assert_eq!(read_json["status"], "needs_attention");
         assert_eq!(read_json["reason"], "captcha");
+    }
+
+    #[test]
+    fn rav148_crashes_cli_parses_formats_and_gates_automation() {
+        use std::os::unix::net::UnixListener;
+        use std::thread;
+
+        let parsed = CliArgs::try_parse_from(["ravel", "crashes", "--limit", "5", "--json"])
+            .expect("parse crashes");
+        let env = build_request_envelope(&parsed.command).expect("envelope");
+        assert_eq!(
+            env.command,
+            Command::Crashes(CrashesRequest { limit: Some(5) })
+        );
+
+        let bad = CliArgs::try_parse_from(["ravel", "crashes", "--limit", "0"]).expect("parse");
+        assert!(matches!(
+            build_request_envelope(&bad.command),
+            Err(CliError::InvalidArgument(_))
+        ));
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cfg_path = dir.path().join("config.toml");
+        fs::write(&cfg_path, "[automation]\nenabled = false\n").expect("cfg");
+        let missing_daemon = dir.path().join("missing.sock");
+        let missing_auto = dir.path().join("missing-auto.sock");
+
+        let denied_err = run_with_socket_overrides(
+            CliArgs::try_parse_from(["ravel", "--config", cfg_path.to_str().unwrap(), "crashes"])
+                .expect("parse"),
+            Some(missing_daemon.clone()),
+            Some(missing_auto.clone()),
+        )
+        .expect_err("must deny when automation.enabled = false");
+        assert!(matches!(denied_err, CliError::AutomationDisabled { .. }));
+
+        fs::write(&cfg_path, "[automation]\nenabled = true\n").expect("cfg on");
+        let auto_sock = dir.path().join("automation.sock");
+        let listener = UnixListener::bind(&auto_sock).expect("bind");
+        let handle = thread::spawn(move || {
+            for idx in 0..2 {
+                let (stream, _) = listener.accept().expect("accept");
+                let wstream = stream.try_clone().expect("clone");
+                let mut r = BufReader::new(stream);
+                let mut w = BufWriter::new(wstream);
+                let line = read_bounded_line(&mut r, MAX_FRAME_BYTES)
+                    .expect("read")
+                    .expect("line");
+                let req: RequestEnvelope = serde_json::from_str(&line).expect("req");
+                assert!(matches!(req.command, Command::Crashes(_)));
+                let crashes = if idx == 0 {
+                    vec![
+                        serde_json::json!({
+                            "time": "2026-12-20T16:45:00Z",
+                            "ravel_version": "0.1.0-nightly.8",
+                            "engine_version": "Ladybird 2026-12-20 (ab7e603)",
+                            "reason": "ExceededMemoryLimit",
+                            "engine_output": ["VERIFICATION FAILED: private"]
+                        }),
+                        serde_json::json!({
+                            "time": "2026-12-20T16:44:00Z",
+                            "ravel_version": "0.1.0-nightly.8",
+                            "engine_version": "Ladybird 2026-12-20 (ab7e603)",
+                            "reason": "ProcessCrash",
+                            "site": "https://example.com",
+                            "engine_output": []
+                        }),
+                        serde_json::json!({
+                            "time": "2026-12-20T16:43:00Z",
+                            "ravel_version": "0.1.0-nightly.8",
+                            "engine_version": "Ladybird 2026-12-20 (ab7e603)",
+                            "reason": "RejectedIPC"
+                        }),
+                    ]
+                } else {
+                    Vec::new()
+                };
+                let resp = ResponseEnvelope::ok(
+                    req.id,
+                    ResponsePayload::Agent(Box::new(AgentResponse {
+                        ok: true,
+                        status: "ok".to_owned(),
+                        crashes: Some(crashes),
+                        ..AgentResponse::default()
+                    })),
+                );
+                write_ndjson_frame(&mut w, &resp, MAX_FRAME_BYTES).expect("write");
+            }
+        });
+
+        let plain = run_with_socket_overrides(
+            CliArgs::try_parse_from([
+                "ravel",
+                "--config",
+                cfg_path.to_str().unwrap(),
+                "crashes",
+                "--limit",
+                "3",
+            ])
+            .expect("parse"),
+            Some(missing_daemon.clone()),
+            Some(auto_sock.clone()),
+        )
+        .expect("crashes plain");
+        assert!(!plain.contains("Site:"));
+        assert!(plain.contains("Website: https://example.com"));
+        assert!(plain.contains("ExceededMemoryLimit"));
+        assert!(plain.contains("VERIFICATION FAILED: private"));
+        // Hidden-Space record omits both Website: and Engine output:.
+        let blocks: Vec<&str> = plain.split("\n---\n").collect();
+        assert_eq!(blocks.len(), 3);
+        assert!(!blocks[0].contains("Website:"));
+        assert!(blocks[0].contains("Engine output:"));
+        assert!(blocks[1].contains("Website: https://example.com"));
+        assert!(!blocks[2].contains("Website:"));
+        assert!(!blocks[2].contains("Engine output:"));
+        assert!(blocks[2].contains("Reason: RejectedIPC"));
+
+        let empty = run_with_socket_overrides(
+            CliArgs::try_parse_from(["ravel", "--config", cfg_path.to_str().unwrap(), "crashes"])
+                .expect("parse"),
+            Some(missing_daemon),
+            Some(auto_sock),
+        )
+        .expect("crashes empty");
+        assert_eq!(empty, "No crashes so far.");
+        handle.join().expect("join");
     }
 }

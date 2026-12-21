@@ -3,6 +3,7 @@
 #include "automation/AutomationServer.h"
 #include "config/RavelConfig.h"
 #include "credentials/CredentialManager.h"
+#include "engine/CrashLogStore.h"
 #include "engine/RavelWebApplication.h"
 #include "engine/RavelWebViewItem.h"
 #include "lifecycle/TabLifecycleManager.h"
@@ -5172,6 +5173,186 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             .arg(awakeAfterDiscCap));
                 }
 
+                // Check 23 (RAV-148): read-only `crashes` command applies exact per-Space
+                // visibility rules matching handleTabs, hides site and engine_output for
+                // restricted Spaces/Essentials/unknown Spaces, honors limit, refuses mutations,
+                // and is refused when automation is off.
+                {
+                    auto* crashLog = Ravel::CrashLogStore::instance();
+                    crashLog->clear();
+
+                    QString const wsOff = tabMgr->createWorkspace(QStringLiteral("Crash Off 148"));
+                    config->setSpaceAutomationTrust(wsOff, QStringLiteral("off"));
+                    config->setSpaceAutomationAllowAuth(wsOff, true);
+                    config->setSpaceAutomationAllowedDomains(wsOff, { QStringLiteral("off-secret.example") });
+
+                    QString const wsNoAuth = tabMgr->createWorkspace(QStringLiteral("Crash NoAuth 148"));
+                    config->setSpaceAutomationTrust(wsNoAuth, QStringLiteral("read-only"));
+                    config->setSpaceLoginsMode(wsNoAuth, QStringLiteral("shared"));
+                    config->setSpaceAutomationAllowAuth(wsNoAuth, false);
+                    config->setSpaceAutomationAllowedDomains(wsNoAuth, { QStringLiteral("noauth-secret.example") });
+
+                    QString const wsAllowed = tabMgr->createWorkspace(QStringLiteral("Crash Allowed 148"));
+                    config->setSpaceAutomationTrust(wsAllowed, QStringLiteral("read-only"));
+                    config->setSpaceLoginsMode(wsAllowed, QStringLiteral("shared"));
+                    config->setSpaceAutomationAllowAuth(wsAllowed, true);
+                    config->setSpaceAutomationAllowedDomains(wsAllowed, { QStringLiteral("example.com") });
+
+                    QString const wsSbPub = tabMgr->createWorkspace(QStringLiteral("Crash SbPub 148"));
+                    config->setSpaceAutomationTrust(wsSbPub, QStringLiteral("read-only"));
+                    config->setSpaceLoginsMode(wsSbPub, QStringLiteral("sandboxed"));
+                    config->setSpaceWebMode(wsSbPub, QStringLiteral("public"));
+
+                    QString const wsSbOff = tabMgr->createWorkspace(QStringLiteral("Crash SbOff 148"));
+                    config->setSpaceAutomationTrust(wsSbOff, QStringLiteral("off"));
+                    config->setSpaceLoginsMode(wsSbOff, QStringLiteral("sandboxed"));
+                    config->setSpaceWebMode(wsSbOff, QStringLiteral("public"));
+
+                    config->setAutomationEnabled(true);
+                    config->flushPendingWrites();
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                    // Oldest -> newest (agent array returns newest first: indices 0..7):
+                    // [7] Allowed Space + allowlisted host -> visible (origin-only site + engine_output)
+                    crashLog->recordCrash(
+                        QStringLiteral("ProcessCrash"),
+                        QStringLiteral("https://example.com/secret?k=1"),
+                        { QStringLiteral("VERIFICATION FAILED: norm-148") },
+                        /*hideSite=*/false, 1766270000000LL, wsAllowed, false, false);
+                    // [6] Allowed Space + non-allowlisted host -> hidden (no site, no engine_output)
+                    crashLog->recordCrash(
+                        QStringLiteral("ProcessCrash"),
+                        QStringLiteral("https://unlisted-secret.example/p"),
+                        { QStringLiteral("VERIFICATION FAILED: unlisted-148") },
+                        /*hideSite=*/false, 1766270001000LL, wsAllowed, false, false);
+                    // [5] Space with Access Off -> hidden (no site, no engine_output)
+                    crashLog->recordCrash(
+                        QStringLiteral("ProcessCrash"),
+                        QStringLiteral("https://off-secret.example/p"),
+                        { QStringLiteral("VERIFICATION FAILED: off-space-148") },
+                        /*hideSite=*/false, 1766270002000LL, wsOff, false, false);
+                    // [4] Shared Space with signed-in reads Off -> hidden (no site, no engine_output)
+                    crashLog->recordCrash(
+                        QStringLiteral("ProcessCrash"),
+                        QStringLiteral("https://noauth-secret.example/p"),
+                        { QStringLiteral("VERIFICATION FAILED: noauth-148") },
+                        /*hideSite=*/false, 1766270003000LL, wsNoAuth, false, false);
+                    // [3] Sandboxed Space with Read-only + public web -> no site, redacted engine_output
+                    crashLog->recordCrash(
+                        QStringLiteral("ProcessCrash"),
+                        QStringLiteral("https://private-bank.example/acct"),
+                        { QStringLiteral("VERIFICATION FAILED: sb-148 on https://private-bank.example/acct and 192.168.1.50:8443") },
+                        /*hideSite=*/true, 1766270004000LL, wsSbPub, false, true);
+                    // [2] Sandboxed Space with Access Off -> hidden (no site, no engine_output)
+                    crashLog->recordCrash(
+                        QStringLiteral("ProcessCrash"),
+                        QStringLiteral("https://sboff-bank.example/acct"),
+                        { QStringLiteral("VERIFICATION FAILED: sboff-148") },
+                        /*hideSite=*/true, 1766270005000LL, wsSbOff, false, true);
+                    // [1] Essential tab -> hidden (no site, no engine_output)
+                    crashLog->recordCrash(
+                        QStringLiteral("ExceededMemoryLimit"),
+                        QStringLiteral("https://mail.example/inbox"),
+                        { QStringLiteral("VERIFICATION FAILED: ess-148 on https://mail.example/inbox") },
+                        /*hideSite=*/true, 1766270006000LL, wsAllowed, true, false);
+                    // [0] Deleted/unknown Space -> hidden (no site, no engine_output)
+                    crashLog->recordCrash(
+                        QStringLiteral("RejectedIPC"),
+                        QStringLiteral("https://ghost.example/x"),
+                        { QStringLiteral("VERIFICATION FAILED: ghost-148") },
+                        /*hideSite=*/false, 1766270007000LL, QStringLiteral("ws-deleted-148"), false, false);
+
+                    auto isHiddenRecord = [](QJsonObject const& o, QString const& expectedReason) {
+                        return !o.contains(QStringLiteral("site"))
+                            && !o.contains(QStringLiteral("engine_output"))
+                            && o.value(QStringLiteral("reason")).toString() == expectedReason
+                            && o.contains(QStringLiteral("time"))
+                            && o.contains(QStringLiteral("ravel_version"))
+                            && o.contains(QStringLiteral("engine_version"));
+                    };
+
+                    QJsonObject const allResp = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("crashes") } });
+                    QJsonArray const allArr = allResp.value(QStringLiteral("crashes")).toArray();
+                    QByteArray const allRaw = QJsonDocument(allResp).toJson(QJsonDocument::Compact);
+
+                    bool const noLeaks = !allRaw.contains("unlisted-secret.example")
+                        && !allRaw.contains("unlisted-148")
+                        && !allRaw.contains("off-secret.example")
+                        && !allRaw.contains("off-space-148")
+                        && !allRaw.contains("noauth-secret.example")
+                        && !allRaw.contains("noauth-148")
+                        && !allRaw.contains("private-bank.example")
+                        && !allRaw.contains("192.168.1.50")
+                        && !allRaw.contains("sboff-bank.example")
+                        && !allRaw.contains("sboff-148")
+                        && !allRaw.contains("mail.example")
+                        && !allRaw.contains("ess-148")
+                        && !allRaw.contains("ghost.example")
+                        && !allRaw.contains("ghost-148")
+                        && !allRaw.contains("secret?k=1")
+                        && !allRaw.contains("workspace_id");
+
+                    bool const rowsOk = allResp.value(QStringLiteral("ok")).toBool(false)
+                        && allArr.size() == 8
+                        && isHiddenRecord(allArr[0].toObject(), QStringLiteral("RejectedIPC"))
+                        && isHiddenRecord(allArr[1].toObject(), QStringLiteral("ExceededMemoryLimit"))
+                        && isHiddenRecord(allArr[2].toObject(), QStringLiteral("ProcessCrash"))
+                        && !allArr[3].toObject().contains(QStringLiteral("site"))
+                        && allArr[3].toObject().contains(QStringLiteral("engine_output"))
+                        && QJsonDocument(allArr[3].toObject()).toJson(QJsonDocument::Compact).contains("sb-148")
+                        && isHiddenRecord(allArr[4].toObject(), QStringLiteral("ProcessCrash"))
+                        && isHiddenRecord(allArr[5].toObject(), QStringLiteral("ProcessCrash"))
+                        && isHiddenRecord(allArr[6].toObject(), QStringLiteral("ProcessCrash"))
+                        && allArr[7].toObject().value(QStringLiteral("site")).toString() == QStringLiteral("https://example.com")
+                        && QJsonDocument(allArr[7].toObject()).toJson(QJsonDocument::Compact).contains("norm-148");
+
+                    QJsonObject const limResp = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("crashes") },
+                        { QStringLiteral("limit"), 2 },
+                    });
+                    bool const limOk = limResp.value(QStringLiteral("ok")).toBool(false)
+                        && limResp.value(QStringLiteral("crashes")).toArray().size() == 2;
+
+                    QJsonObject const mutResp = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("clear_crashes") } });
+                    bool const mutRefused = !mutResp.value(QStringLiteral("ok")).toBool(false)
+                        && mutResp.value(QStringLiteral("status")).toString() == QStringLiteral("error")
+                        && mutResp.value(QStringLiteral("code")).toString() == QStringLiteral("invalid_request")
+                        && crashLog->count() == 8;
+
+                    // With AI switch off, both AutomationServer and AgentBridgeService refuse `crashes`.
+                    config->setAutomationEnabled(false);
+                    config->flushPendingWrites();
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    QJsonObject offRes;
+                    bool offDone = false;
+                    agentBridgeService.handleCommand(
+                        QStringLiteral("crashes"),
+                        QJsonObject { { QStringLiteral("type"), QStringLiteral("crashes") } },
+                        [&](QJsonObject const& r) {
+                            offRes = r;
+                            offDone = true;
+                        });
+                    bool const offDenied = offDone
+                        && !offRes.value(QStringLiteral("ok")).toBool(true)
+                        && offRes.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                        && offRes.value(QStringLiteral("reason")).toString() == QStringLiteral("automation_disabled");
+
+                    crashLog->clear();
+                    for (QString const& ws : { wsOff, wsNoAuth, wsAllowed, wsSbPub, wsSbOff })
+                        tabMgr->deleteWorkspace(ws);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                    reportStep(
+                        QStringLiteral("23.rav148-crashes-read-only"),
+                        noLeaks && rowsOk && limOk && mutRefused && offDenied,
+                        QStringLiteral("noLeaks=%1 rows=%2 lim=%3 mutRefused=%4 offDenied=%5")
+                            .arg(noLeaks ? "true" : "false")
+                            .arg(rowsOk ? "true" : "false")
+                            .arg(limOk ? "true" : "false")
+                            .arg(mutRefused ? "true" : "false")
+                            .arg(offDenied ? "true" : "false"));
+                }
+
                 // Check 7: Disable automation -> socket unlinked, 0 QML warnings, 0 pending/busy ops, real XDG/runtime untouched
                 config->setAutomationEnabled(false);
                 config->flushPendingWrites();
@@ -5225,7 +5406,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     std::cerr << "ravel-shell: verify-agent-bridge FAILED (" << abFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-agent-bridge OK (26/26 checks passed, warnings=0)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-agent-bridge OK (27/27 checks passed, warnings=0)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
     });

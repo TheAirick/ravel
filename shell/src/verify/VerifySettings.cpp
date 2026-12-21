@@ -8,6 +8,7 @@
 #include "config/OnboardingManager.h"
 #include "config/RavelConfig.h"
 #include "config/UpdateWatcher.h"
+#include "engine/CrashLogStore.h"
 #include "engine/RavelWebApplication.h"
 #include "engine/RavelWebViewItem.h"
 #include "engine/StringUtils.h"
@@ -25,6 +26,7 @@
 
 #include <QApplication>
 #include <QByteArray>
+#include <QClipboard>
 #include <QColor>
 #include <QCoreApplication>
 #include <QDateTime>
@@ -4177,11 +4179,137 @@ bool runVerifySettings(VerifyContext& ctx)
                             : step24Fail.join(QStringLiteral("; ")));
                 }
 
+                // ---- Step 25 (RAV-148): Settings > About > Crash log UI, empty state, NeverSend, Copy, Clear ----
+                {
+                    QStringList step25Fail;
+                    auto* crashLog = Ravel::CrashLogStore::instance();
+                    crashLog->clear();
+
+                    tabMgr->openSettings(QStringLiteral("about"));
+                    pumpUntil([&]() {
+                        return findQuickItem(rootWindow->contentItem(), QStringLiteral("settingsCard_about_crash_log")) != nullptr;
+                    }, 1200);
+                    pumpMs(80);
+
+                    auto* card = findQuickItem(rootWindow->contentItem(), QStringLiteral("settingsCard_about_crash_log"));
+                    auto* hdrRow = findQuickItem(rootWindow->contentItem(), QStringLiteral("settingsRow_about_crash_log"));
+                    auto* emptyTxt = findQuickItem(rootWindow->contentItem(), QStringLiteral("settingsCrashLogEmpty"));
+                    auto* copyBtn = findQuickItem(rootWindow->contentItem(), QStringLiteral("settingsCrashLogCopyButton"));
+                    auto* clearBtn = findQuickItem(rootWindow->contentItem(), QStringLiteral("settingsCrashLogClearButton"));
+
+                    if (!card || !card->isVisible() || !hdrRow)
+                        step25Fail << QStringLiteral("crash log card/header missing");
+                    if (!emptyTxt || !emptyTxt->isVisible() || emptyTxt->property("text").toString() != QStringLiteral("No crashes so far."))
+                        step25Fail << QStringLiteral("empty state missing or wrong text");
+                    if (!copyBtn || copyBtn->isEnabled() || !clearBtn || clearBtn->isEnabled())
+                        step25Fail << QStringLiteral("copy/clear buttons should be disabled when empty");
+                    if (WebView::Application::settings().crash_report_sending() != WebView::CrashReportSending::NeverSend)
+                        step25Fail << QStringLiteral("engine crash_report_sending is not NeverSend");
+
+                    // Record two crashes (normal + private/Essential) and verify newest-first rows, expand, Copy, Clear confirm.
+                    crashLog->recordCrash(
+                        QStringLiteral("ProcessCrash"),
+                        QStringLiteral("https://example.com/secret?k=1"),
+                        { QStringLiteral("VERIFICATION FAILED: normal-crash") },
+                        /*hideSite=*/false,
+                        1766270000000LL);
+                    crashLog->recordCrash(
+                        QStringLiteral("ExceededMemoryLimit"),
+                        QStringLiteral("https://private.example/secret"),
+                        { QStringLiteral("VERIFICATION FAILED: private-crash") },
+                        /*hideSite=*/true,
+                        1766270005000LL);
+                    pumpMs(100);
+
+                    auto* row0 = findQuickItem(rootWindow->contentItem(), QStringLiteral("crashLogEntry_0"));
+                    auto* row1 = findQuickItem(rootWindow->contentItem(), QStringLiteral("crashLogEntry_1"));
+                    if (!row0 || !row1) {
+                        step25Fail << QStringLiteral("crash log rows missing after record");
+                    } else {
+                        if (row0->property("title").toString() != QStringLiteral("Private"))
+                            step25Fail << QStringLiteral("row0 title='%1' (want 'Private')").arg(row0->property("title").toString());
+                        if (row0->property("subtitle").toString() != QStringLiteral("Page ran out of memory"))
+                            step25Fail << QStringLiteral("row0 subtitle='%1'").arg(row0->property("subtitle").toString());
+                        if (row1->property("title").toString() != QStringLiteral("https://example.com"))
+                            step25Fail << QStringLiteral("row1 title='%1'").arg(row1->property("title").toString());
+
+                        // Expand row 0.
+                        QMetaObject::invokeMethod(row0, "rowClicked");
+                        pumpMs(60);
+                        auto* det0 = findQuickItem(rootWindow->contentItem(), QStringLiteral("crashLogEntryDetails_0"));
+                        if (!det0 || !det0->isVisible() || !det0->property("text").toString().contains(QStringLiteral("ExceededMemoryLimit"))
+                            || det0->property("text").toString().contains(QStringLiteral("private.example"))) {
+                            step25Fail << QStringLiteral("row0 expanded details missing or leaked site");
+                        }
+                    }
+
+                    // Copy copies all entries in plain text.
+                    if (copyBtn) {
+                        if (auto* cb = QGuiApplication::clipboard())
+                            cb->setText(QString(), QClipboard::Clipboard);
+                        QMetaObject::invokeMethod(copyBtn, "triggerCopy");
+                        pumpMs(40);
+                        QString const clip = QGuiApplication::clipboard()
+                            ? QGuiApplication::clipboard()->text(QClipboard::Clipboard)
+                            : QString();
+                        if (!clip.contains(QStringLiteral("URL: https://example.com"))
+                            || !clip.contains(QStringLiteral("ExceededMemoryLimit"))
+                            || clip.contains(QStringLiteral("private.example"))) {
+                            step25Fail << QStringLiteral("Copy clipboard content wrong");
+                        }
+                    }
+
+                    // Clear requires confirm banner; Cancel keeps entries; confirming clears.
+                    if (clearBtn) {
+                        auto triggerClear = [&]() {
+                            clearBtn->forceActiveFocus();
+                            QKeyEvent press(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+                            QKeyEvent release(QEvent::KeyRelease, Qt::Key_Return, Qt::NoModifier);
+                            QCoreApplication::sendEvent(clearBtn, &press);
+                            QCoreApplication::sendEvent(clearBtn, &release);
+                        };
+                        triggerClear();
+                        pumpMs(60);
+                        auto* confirmBanner = findQuickItem(rootWindow->contentItem(), QStringLiteral("settingsCrashLogClearConfirm"));
+                        if (!confirmBanner || !confirmBanner->isVisible() || crashLog->count() != 2) {
+                            step25Fail << QStringLiteral("Clear confirm banner missing or cleared prematurely");
+                        } else {
+                            QMetaObject::invokeMethod(confirmBanner, "secondaryActionClicked");
+                            pumpMs(40);
+                            if (crashLog->count() != 2 || confirmBanner->isVisible())
+                                step25Fail << QStringLiteral("Cancel did not keep crash log entries");
+
+                            triggerClear();
+                            pumpMs(40);
+                            QMetaObject::invokeMethod(confirmBanner, "actionClicked");
+                            pumpMs(80);
+                            if (crashLog->count() != 0 || !emptyTxt || !emptyTxt->isVisible())
+                                step25Fail << QStringLiteral("Confirm clear did not empty crash log");
+                        }
+                    }
+
+                    // Settings search finds Crash log.
+                    if (auto* page = findQuickItem(rootWindow->contentItem(), QStringLiteral("settingsPage_%1").arg(tabMgr->activeTabId()))) {
+                        QMetaObject::invokeMethod(page, "setSearchText", Q_ARG(QVariant, QStringLiteral("crash log")));
+                        pumpMs(40);
+                        QVariant resVar;
+                        QMetaObject::invokeMethod(page, "searchResultIds", Q_RETURN_ARG(QVariant, resVar));
+                        if (!resVar.toStringList().contains(QStringLiteral("about_crash_log")))
+                            step25Fail << QStringLiteral("search 'crash log' missing about_crash_log");
+                        QMetaObject::invokeMethod(page, "setSearchText", Q_ARG(QVariant, QString()));
+                    }
+
+                    crashLog->clear();
+                    reportStep(QStringLiteral("25.rav148-crash-log"), step25Fail.isEmpty(),
+                        step25Fail.isEmpty() ? QStringLiteral("card+empty+NeverSend+expand+copy+clearConfirm+search OK")
+                                             : step25Fail.join(QStringLiteral("; ")));
+                }
+
                 if (settingsFailures > 0) {
                     std::cerr << "ravel-shell: verify-settings FAILED (" << settingsFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-settings OK (25/25 checks passed)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-settings OK (26/26 checks passed)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
     });

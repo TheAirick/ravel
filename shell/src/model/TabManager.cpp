@@ -1092,6 +1092,7 @@ bool TabManager::copyTextToClipboard(QString const& text) const
 
 void TabManager::requestOpenInPeek(QString const& url, bool focusUrl)
 {
+    m_pendingPeekFromEssential = false;
     emit openInPeekRequested(url, focusUrl);
 }
 
@@ -1099,9 +1100,18 @@ void TabManager::requestOpenInPeekForSpace(
     QString const& url,
     bool focusUrl,
     QString const& workspaceId,
-    bool isPrivate)
+    bool isPrivate,
+    bool fromEssential)
 {
+    m_pendingPeekFromEssential = fromEssential;
     emit openInPeekForSpaceRequested(url, focusUrl, workspaceId, isPrivate);
+}
+
+bool TabManager::takePendingPeekFromEssential()
+{
+    bool const val = m_pendingPeekFromEssential;
+    m_pendingPeekFromEssential = false;
+    return val;
 }
 
 bool TabManager::isActiveContextSandboxed() const
@@ -1137,8 +1147,13 @@ void TabManager::openInPeekFromSource(QString const& url, bool focusUrl, int sou
 
     QString spaceId;
     bool isPrivate = false;
+    bool fromEssential = false;
+    if (sourceTabId >= 0) {
+        if (auto const* src = tabById(sourceTabId))
+            fromEssential = src->isEssential;
+    }
     resolvePeekTargetForTab(sourceTabId, spaceId, isPrivate);
-    requestOpenInPeekForSpace(trimmed, focusUrl, spaceId, isPrivate);
+    requestOpenInPeekForSpace(trimmed, focusUrl, spaceId, isPrivate, fromEssential);
 }
 
 void TabManager::setPeekSupportsPrivate(bool supported)
@@ -1188,6 +1203,7 @@ bool TabManager::maybeRouteCrossSiteLinkToPeek(int sourceTabId, QString const& t
     if (!RavelConfig::isCrossSiteWebNavigation(sourceUrl, effectiveUrl))
         return false;
     bool const isPinnedOrEssential = sourceTab->isEssential || sourceTab->isPinned;
+    bool const fromEssential = sourceTab->isEssential;
     if (cfg->effectiveCrossSiteLinkBehavior(sourceUrl, isPinnedOrEssential) != QStringLiteral("peek"))
         return false;
 
@@ -1200,10 +1216,10 @@ bool TabManager::maybeRouteCrossSiteLinkToPeek(int sourceTabId, QString const& t
     QPointer<TabManager> self(this);
     QMetaObject::invokeMethod(
         this,
-        [self, effectiveUrl, spaceId, isPrivate]() {
+        [self, effectiveUrl, spaceId, isPrivate, fromEssential]() {
             if (!self)
                 return;
-            self->requestOpenInPeekForSpace(effectiveUrl, false, spaceId, isPrivate);
+            self->requestOpenInPeekForSpace(effectiveUrl, false, spaceId, isPrivate, fromEssential);
         },
         Qt::QueuedConnection);
     return true;

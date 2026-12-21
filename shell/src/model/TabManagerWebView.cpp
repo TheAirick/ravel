@@ -59,7 +59,9 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
         entry->isLoaded = true;
     }
     view->setWorkspaceProfileKey(profileKeyForWorkspace(entry->workspaceId));
+    view->setWorkspaceId(entry->workspaceId);
     view->setPrivateSession(isTabSandboxedSession(*entry));
+    view->setEssentialTab(entry->isEssential);
     if (entry->isMuted)
         view->setMuted(true);
     {
@@ -601,7 +603,7 @@ void TabManager::bindToWebApplication()
                     sourceUrl,
                     isPrivate,
                     routeAllToPeek,
-                    [selfForPeek, sourceTabId, sourceUrl, sourceIsPinnedOrEssential, sourceSpaceId, isPrivate, stageOpenerBoundaryFallback](QString const& targetUrl) {
+                    [selfForPeek, sourceTabId, sourceUrl, sourceIsPinnedOrEssential, sourceIsEssential, sourceSpaceId, isPrivate, stageOpenerBoundaryFallback](QString const& targetUrl) {
                         if (!selfForPeek)
                             return;
                         if (is_blocked_about_webui_url(targetUrl, /*hasCertificateWarning=*/false))
@@ -617,7 +619,7 @@ void TabManager::bindToWebApplication()
                             selfForPeek->openUrlFromSource(targetUrl, true, sourceTabId, /*skipStartPage=*/false);
                             return;
                         }
-                        selfForPeek->requestOpenInPeekForSpace(targetUrl, false, sourceSpaceId, isPrivate);
+                        selfForPeek->requestOpenInPeekForSpace(targetUrl, false, sourceSpaceId, isPrivate, sourceIsEssential);
                     },
                     [selfForPeek, sourceTabId, activate]() {
                         if (!selfForPeek)
@@ -722,7 +724,7 @@ void TabManager::bindToWebApplication()
                             if (liveCfg && liveCfg->peekEnabled()
                                 && liveCfg->effectiveCrossSiteLinkBehavior(srcUrl, true) == QStringLiteral("peek")) {
                                 selfForPeek->requestOpenInPeekForSpace(
-                                    serialized, false, selfForPeek->workspaceIdForTab(sourceId), false);
+                                    serialized, false, selfForPeek->workspaceIdForTab(sourceId), false, true);
                                 return;
                             }
                         }

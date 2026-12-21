@@ -600,6 +600,8 @@ qt_add_qml_module(ravel-shell
         src/credentials/SecretServiceClient.cpp
         src/engine/CrashDiagnostics.h
         src/engine/CrashDiagnostics.cpp
+        src/engine/CrashLogStore.h
+        src/engine/CrashLogStore.cpp
         src/engine/RavelWebViewItem.h
         src/engine/RavelWebViewItem.cpp
         src/model/DownloadGate.h
@@ -1175,6 +1177,8 @@ add_executable(ravel-presentation-tests
     src/engine/RavelWebApplication.cpp
     src/engine/CrashDiagnostics.h
     src/engine/CrashDiagnostics.cpp
+    src/engine/CrashLogStore.h
+    src/engine/CrashLogStore.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
     src/model/DownloadGate.h
@@ -1430,6 +1434,8 @@ add_executable(ravel-tabmodel-tests
     src/engine/RavelWebApplication.cpp
     src/engine/CrashDiagnostics.h
     src/engine/CrashDiagnostics.cpp
+    src/engine/CrashLogStore.h
+    src/engine/CrashLogStore.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
     src/model/DownloadGate.h
@@ -1823,6 +1829,8 @@ add_executable(ravel-lifecycle-tests
     src/engine/RavelWebApplication.cpp
     src/engine/CrashDiagnostics.h
     src/engine/CrashDiagnostics.cpp
+    src/engine/CrashLogStore.h
+    src/engine/CrashLogStore.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
     src/model/DownloadGate.h
@@ -2034,6 +2042,8 @@ add_executable(ravel-palette-tests
     src/engine/RavelWebApplication.cpp
     src/engine/CrashDiagnostics.h
     src/engine/CrashDiagnostics.cpp
+    src/engine/CrashLogStore.h
+    src/engine/CrashLogStore.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
     src/model/DownloadGate.h
@@ -2356,6 +2366,8 @@ add_executable(ravel-essentials-tests
     src/engine/RavelWebApplication.cpp
     src/engine/CrashDiagnostics.h
     src/engine/CrashDiagnostics.cpp
+    src/engine/CrashLogStore.h
+    src/engine/CrashLogStore.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
     src/model/DownloadGate.h
@@ -2595,6 +2607,8 @@ add_executable(ravel-boosts-vim-tests
     src/engine/RavelWebApplication.cpp
     src/engine/CrashDiagnostics.h
     src/engine/CrashDiagnostics.cpp
+    src/engine/CrashLogStore.h
+    src/engine/CrashLogStore.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
     src/model/DownloadGate.h
@@ -3016,12 +3030,15 @@ target_link_libraries(ravel-settings-search-tests PRIVATE
 
 add_test(NAME ravel-settings-search-tests COMMAND ravel-settings-search-tests)
 
-# RAV-144: in-memory renderer crash diagnostics, URL redaction, and PID isolation.
+# RAV-144 / RAV-148: renderer crash diagnostics, local crash log store, URL redaction, and PID isolation.
 add_executable(ravel-crash-diagnostics-tests
     tests/test_crash_diagnostics.cpp
     src/engine/CrashDiagnostics.h
     src/engine/CrashDiagnostics.cpp
+    src/engine/CrashLogStore.h
+    src/engine/CrashLogStore.cpp
 )
+set_target_properties(ravel-crash-diagnostics-tests PROPERTIES AUTOMOC ON)
 
 target_include_directories(ravel-crash-diagnostics-tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
@@ -3035,6 +3052,7 @@ target_compile_options(ravel-crash-diagnostics-tests PRIVATE
 target_link_libraries(ravel-crash-diagnostics-tests PRIVATE
     Qt6::Core
     Qt6::Gui
+    Qt6::Qml
 )
 
 add_test(NAME ravel-crash-diagnostics-tests COMMAND ravel-crash-diagnostics-tests)

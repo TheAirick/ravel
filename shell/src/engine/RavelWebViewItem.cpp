@@ -2,6 +2,7 @@
 
 #include "ContentBlockerBridge.h"
 #include "CrashDiagnostics.h"
+#include "CrashLogStore.h"
 #include "EmbeddedMetadata.h"
 #include "HoverOverlayRenderer.h"
 #include "RavelWebApplication.h"
@@ -1493,6 +1494,23 @@ void RavelWebViewItem::setPrivateSession(bool isPrivate)
     emit privateSessionChanged();
     if (m_pageView)
         recreatePageView();
+}
+
+void RavelWebViewItem::setEssentialTab(bool essential)
+{
+    if (m_essentialTab == essential)
+        return;
+    m_essentialTab = essential;
+    emit essentialTabChanged();
+}
+
+void RavelWebViewItem::setWorkspaceId(QString const& workspaceId)
+{
+    QString const clean = workspaceId.trimmed();
+    if (m_workspaceId == clean)
+        return;
+    m_workspaceId = clean;
+    emit workspaceIdChanged();
 }
 
 bool RavelWebViewItem::isPageViewPrivate() const
@@ -3744,6 +3762,7 @@ void RavelWebViewItem::syncCrashStateFromPageView(bool active)
         resetHangProbe();
     if (m_crashed == active && m_crashedForMemory == nextForMemory && m_crashedUrl == nextUrl)
         return;
+    bool const wasCrashed = m_crashed;
     m_crashed = active;
     m_crashedForMemory = nextForMemory;
     m_crashedUrl = nextUrl;
@@ -3755,9 +3774,32 @@ void RavelWebViewItem::syncCrashStateFromPageView(bool active)
             m_crashDiagnosticsRegistered = true;
             m_crashDiagnosticsRegisteredPrivate = m_privateSession;
         }
-        if (m_lastCrashReason.isEmpty())
-            m_lastCrashReason = nextForMemory ? QStringLiteral("ExceededMemoryLimit") : QStringLiteral("ProcessCrash");
+        if (nextForMemory)
+            m_lastCrashReason = QStringLiteral("ExceededMemoryLimit");
+        else if (m_lastCrashReason.isEmpty())
+            m_lastCrashReason = QStringLiteral("ProcessCrash");
         QString const reportUrl = !nextUrl.isEmpty() ? nextUrl : m_url;
+        bool const hideSite = m_privateSession || m_essentialTab;
+        QStringList const engineLines = CrashDiagnostics::recentCrashLinesForPid(
+            m_lastCrashedPid,
+            m_lastCrashTimestampMs);
+        if (wasCrashed && !m_lastCrashLogId.isEmpty()) {
+            CrashLogStore::instance()->updateCrashDetails(
+                m_lastCrashLogId,
+                m_lastCrashReason,
+                engineLines,
+                hideSite);
+        } else {
+            m_lastCrashLogId = CrashLogStore::instance()->recordCrash(
+                m_lastCrashReason,
+                reportUrl,
+                engineLines,
+                hideSite,
+                -1,
+                m_workspaceId,
+                m_essentialTab,
+                m_privateSession);
+        }
         m_crashDetails = CrashDiagnostics::formatCrashDetails(
             m_lastCrashReason,
             reportUrl,
@@ -3780,6 +3822,7 @@ void RavelWebViewItem::syncCrashStateFromPageView(bool active)
         releaseCrashDiagnostics();
         m_crashDetails.clear();
         m_lastCrashReason.clear();
+        m_lastCrashLogId.clear();
         m_lastCrashedPid = 0;
         m_lastCrashTimestampMs = -1;
     }
@@ -3809,11 +3852,17 @@ void RavelWebViewItem::refreshCrashDetails()
         ? (m_crashedForMemory ? QStringLiteral("ExceededMemoryLimit") : QStringLiteral("ProcessCrash"))
         : m_lastCrashReason;
     QString const reportUrl = !m_crashedUrl.isEmpty() ? m_crashedUrl : m_url;
+    qint64 const refTs = m_lastCrashTimestampMs >= 0 ? m_lastCrashTimestampMs : CrashDiagnostics::nowMonotonicMs();
+    if (!m_lastCrashLogId.isEmpty()) {
+        bool const hideSite = m_privateSession || m_essentialTab;
+        QStringList const engineLines = CrashDiagnostics::recentCrashLinesForPid(m_lastCrashedPid, refTs);
+        CrashLogStore::instance()->updateCrashDetails(m_lastCrashLogId, reason, engineLines, hideSite);
+    }
     QString const updated = CrashDiagnostics::formatCrashDetails(
         reason,
         reportUrl,
         m_lastCrashedPid,
-        m_lastCrashTimestampMs >= 0 ? m_lastCrashTimestampMs : CrashDiagnostics::nowMonotonicMs(),
+        refTs,
         m_privateSession);
     // Keep already-captured engine lines on the live crash card even if the global
     // 30 s retention window has since expired while the card stayed open.
@@ -3875,11 +3924,12 @@ void RavelWebViewItem::clearCrashAndHangState()
     if (m_privateSession && m_webContentPid > 1)
         CrashDiagnostics::purgeProcess(m_webContentPid);
     resetHangProbe();
-    if (m_crashed || m_crashedForMemory || !m_crashedUrl.isEmpty() || !m_crashDetails.isEmpty()) {
+    if (m_crashed || m_crashedForMemory || !m_crashedUrl.isEmpty() || !m_crashDetails.isEmpty() || !m_lastCrashLogId.isEmpty()) {
         m_crashed = false;
         m_crashedForMemory = false;
         m_crashedUrl.clear();
         m_crashDetails.clear();
+        m_lastCrashLogId.clear();
         m_lastCrashReason.clear();
         m_lastCrashedPid = 0;
         m_lastCrashTimestampMs = -1;

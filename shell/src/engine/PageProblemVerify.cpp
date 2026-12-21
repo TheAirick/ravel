@@ -3,6 +3,7 @@
 #include "config/OnboardingManager.h"
 #include "config/RavelConfig.h"
 #include "engine/CrashDiagnostics.h"
+#include "engine/CrashLogStore.h"
 #include "engine/RavelWebViewItem.h"
 #include "media/MediaController.h"
 #include "model/TabManager.h"
@@ -13,10 +14,16 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QImage>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMetaObject>
+#include <QProcess>
+#include <QProcessEnvironment>
 #include <QQmlApplicationEngine>
 #include <QQmlError>
 #include <QQuickItem>
@@ -981,6 +988,135 @@ void runPageProblemVerify(QQmlApplicationEngine& engine, PageProblemFixtureServe
             sbPrivate && sbShown && sbSelfOk && shShown && noSandboxedBleed && sbPurged,
             QStringLiteral("private=%1 sbShown=%2 sbSelf=%3 shShown=%4 noBleed=%5 purged=%6")
                 .arg(sbPrivate).arg(sbShown).arg(sbSelfOk).arg(shShown).arg(noSandboxedBleed).arg(sbPurged));
+    }
+
+    // RAV-148: Forced crashes persist locally with origin-only site, omit site for Sandboxed &
+    // Essential tabs, survive restart, enforce 50-record cap, Clear empties log, and corrupt file
+    // is moved aside on startup.
+    {
+        auto* log = CrashLogStore::instance();
+        log->flush();
+        QString const logFile = log->logPath();
+        QString const expectedOrigin = CrashDiagnostics::sanitizeUrlForReport(base);
+
+        // Prior forced normal and Sandboxed crashes (from steps 2, 11, 11d) should already be recorded.
+        bool sawNormalOrigin = false;
+        bool sawSandboxedPrivate = false;
+        bool leakedSandboxUrl = false;
+        bool leakedQuery = false;
+        QByteArray const rawBefore = [&]() {
+            QFile f(logFile);
+            return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+        }();
+        if (rawBefore.contains("sandbox-secret.example") || rawBefore.contains("/private/999")
+            || rawBefore.contains("tok=xyz"))
+            leakedSandboxUrl = true;
+        if (rawBefore.contains("?sb=1") || rawBefore.contains("?shared=1") || rawBefore.contains("/crash-page"))
+            leakedQuery = true;
+        for (CrashLogEntry const& e : log->entries()) {
+            if (e.site == expectedOrigin && !e.ravelVersion.isEmpty() && !e.engineVersion.isEmpty() && !e.timestampIso.isEmpty())
+                sawNormalOrigin = true;
+            if (e.site.isEmpty())
+                sawSandboxedPrivate = true;
+            // Step 11d's Sandboxed tab loaded http://localhost:<port>/crash-page?sb=1; make sure
+            // its recorded entry (identified by its marker line) left site completely empty.
+            for (QString const& line : e.engineOutput) {
+                if (line.contains(QStringLiteral("sandboxed-only-marker")) && !e.site.isEmpty())
+                    leakedSandboxUrl = true;
+            }
+        }
+
+        // Now crash an Essential tab and verify its site is blank.
+        int const essTab = tabs->createTab(base + QStringLiteral("/crash-page?ess=1"), true, -1, true);
+        tabs->setTabEssential(essTab, true);
+        Harness::pumpMs(50);
+        tabs->activateTab(essTab);
+        RavelWebViewItem* essView = waitForPage(tabs, essTab, QStringLiteral("crash-page"), 15000);
+        bool const essFlagSet = essView && essView->essentialTab();
+        int const countBeforeEss = log->count();
+        pid_t const essPid = essView ? static_cast<pid_t>(essView->webContentPid()) : 0;
+        if (essPid > 1)
+            ::kill(essPid, SIGKILL);
+        bool const essCrashed = essFlagSet && essPid > 1 && Harness::pumpUntil([&]() {
+            return essView && essView->crashed() && log->count() > countBeforeEss;
+        }, 10000);
+        bool essSiteBlank = false;
+        if (essCrashed && !log->entries().isEmpty())
+            essSiteBlank = log->entries().first().site.isEmpty();
+        tabs->setTabEssential(essTab, false);
+        tabs->closeTab(essTab);
+        Harness::pumpMs(100);
+
+        auto runProbe = [&]() -> QJsonObject {
+            QProcess probe;
+            QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+            env.insert(QStringLiteral("RAVEL_TEST_SANDBOX"), QStringLiteral("1"));
+            env.insert(QStringLiteral("QT_QPA_PLATFORM"), QStringLiteral("offscreen"));
+            env.remove(QStringLiteral("DISPLAY"));
+            env.remove(QStringLiteral("WAYLAND_DISPLAY"));
+            probe.setProcessEnvironment(env);
+            probe.start(QCoreApplication::applicationFilePath(), { QStringLiteral("--verify-crash-log-probe") });
+            if (!probe.waitForFinished(10000) || probe.exitCode() != 0)
+                return {};
+            QJsonDocument const doc = QJsonDocument::fromJson(probe.readAllStandardOutput().trimmed());
+            return doc.isObject() ? doc.object() : QJsonObject();
+        };
+
+        // Restart probe sees persisted records including blank site on latest Essential crash.
+        log->flush();
+        QJsonObject const restartObj = runProbe();
+        QJsonArray const restartArr = restartObj.value(QStringLiteral("crashes")).toArray();
+        bool const survivedRestart = restartObj.value(QStringLiteral("count")).toInt(0) == log->count()
+            && !restartArr.isEmpty()
+            && !restartArr[0].toObject().contains(QStringLiteral("site"))
+            && !restartObj.value(QStringLiteral("corrupt_recovered")).toBool(true);
+
+        // 50-record cap holds.
+        int const capTestBase = 55;
+        for (int i = 0; i < capTestBase; ++i) {
+            log->recordCrash(
+                QStringLiteral("ProcessCrash"),
+                QStringLiteral("https://cap-%1.example/p?q=1").arg(i),
+                { QStringLiteral("VERIFICATION FAILED: cap-%1").arg(i) },
+                /*hideSite=*/false);
+        }
+        log->flush();
+        bool const capOk = log->count() == CrashLogStore::kMaxRecords
+            && !log->entries().isEmpty()
+            && log->entries().first().site == QStringLiteral("https://cap-54.example");
+
+        // Clear empties log in memory and on disk.
+        bool const clearOk = log->clear() && log->count() == 0;
+        QJsonObject const afterClearObj = runProbe();
+        bool const clearPersisted = afterClearObj.value(QStringLiteral("count")).toInt(-1) == 0;
+
+        // Corrupt file is renamed aside and a fresh process starts cleanly.
+        {
+            QFile cf(logFile);
+            if (cf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                cf.write("{corrupt!!!");
+                cf.close();
+            }
+        }
+        QJsonObject const corruptObj = runProbe();
+        QStringList const corruptFiles = QFileInfo(logFile).absoluteDir().entryList(
+            QStringList { QStringLiteral("crash-log.json.corrupt-*") },
+            QDir::Files);
+        bool const corruptOk = corruptObj.value(QStringLiteral("corrupt_recovered")).toBool(false)
+            && corruptObj.value(QStringLiteral("count")).toInt(-1) == 0
+            && !corruptFiles.isEmpty()
+            && !QFileInfo::exists(logFile);
+
+        h.step(QStringLiteral("11e.crash-log-persists-redacts-caps-corrupt-clear"),
+            !rawBefore.isEmpty() && sawNormalOrigin && sawSandboxedPrivate
+                && !leakedSandboxUrl && !leakedQuery
+                && essCrashed && essSiteBlank && survivedRestart
+                && capOk && clearOk && clearPersisted && corruptOk,
+            QStringLiteral("file=%1 normal=%2 sbBlank=%3 noLeak=%4/%5 ess=%6/%7 restart=%8 cap=%9 clear=%10/%11 corrupt=%12")
+                .arg(!rawBefore.isEmpty()).arg(sawNormalOrigin).arg(sawSandboxedPrivate)
+                .arg(!leakedSandboxUrl).arg(!leakedQuery)
+                .arg(essCrashed).arg(essSiteBlank).arg(survivedRestart)
+                .arg(capOk).arg(clearOk).arg(clearPersisted).arg(corruptOk));
     }
 
     // Review screenshots for RAV-56 bug 8 (dark-mode popover opacity): the command palette, find

@@ -42,6 +42,8 @@ QtObject {
     readonly property string assistant: _pick("assistant", "sparkle")
     readonly property string zoom: _pick("zoom", "zoom-in")
     readonly property string leftForYou: _pick("LeftForYou", "inbox")
+    readonly property string clear: _pick("clear", "circle-x")
+    readonly property string expand: _pick("expand", "chevron-down")
 
     readonly property var map: ({
         "pinned": pinned,
@@ -71,7 +73,9 @@ QtObject {
         "send-to": sendTo,
         "assistant": assistant,
         "zoom": zoom,
-        "LeftForYou": leftForYou
+        "LeftForYou": leftForYou,
+        "clear": clear,
+        "expand": expand
     })
 
     function resolve(meaningOrGlyph) {

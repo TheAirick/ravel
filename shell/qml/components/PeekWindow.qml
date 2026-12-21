@@ -19,6 +19,7 @@ Window {
     property bool supportsPrivateSession: true
     property string sourceWorkspaceId: ""
     property bool peekPrivateSession: false
+    property bool peekFromEssential: false
 
     property bool peekActive: false
     property string internalPage: "" // "" | "settings"
@@ -410,6 +411,9 @@ Window {
         var nextPrivate = Boolean(isPrivate)
         var isInternal = isInternalSettingsUrl(nextUrl)
         var wantFocusUrl = isInternal ? Boolean(focusUrl) : (Boolean(focusUrl) || nextUrl.length === 0)
+        var nextFromEssential = Boolean(peekWin.tabManager
+            && peekWin.tabManager.takePendingPeekFromEssential
+            && peekWin.tabManager.takePendingPeekFromEssential())
         peekWin.spacePickerOpen = false
         peekWin.copiedFeedback = false
         copiedResetTimer.stop()
@@ -423,6 +427,7 @@ Window {
         var contextChanged = wasSettings
             || peekWin.sourceWorkspaceId !== nextSpaceId
             || peekWin.peekPrivateSession !== nextPrivate
+            || peekWin.peekFromEssential !== nextFromEssential
 
         if (peekWin.peekActive && peekWin.visible && !contextChanged) {
             // Reuse the single clean Peek WebView cleanly without leaking any WebContent process.
@@ -453,6 +458,7 @@ Window {
         peekWin.internalSection = ""
         peekWin.sourceWorkspaceId = nextSpaceId
         peekWin.peekPrivateSession = nextPrivate
+        peekWin.peekFromEssential = nextFromEssential
         peekWin._geometryInitialized = false
         peekWin.targetUrl = nextUrl
         peekWin._launchInitialUrl = nextUrl
@@ -543,6 +549,7 @@ Window {
         peekWin._launchInitialUrl = ""
         peekWin.sourceWorkspaceId = ""
         peekWin.peekPrivateSession = false
+        peekWin.peekFromEssential = false
     }
 
     function completeDismissPeek(detachClean) {
@@ -1618,7 +1625,9 @@ Window {
                     workspaceProfileKey: peekWin.tabManager
                         ? peekWin.tabManager.profileKeyForWorkspace(peekWin.resolvedSpaceId)
                         : "space-default"
+                    workspaceId: peekWin.resolvedSpaceId
                     privateSession: peekWin.peekPrivateSession
+                    essentialTab: peekWin.peekFromEssential
                     Component.onCompleted: {
                         if (peekWin.tabManager && peekWin.tabManager.registerPeekWebView)
                             peekWin.tabManager.registerPeekWebView(peekWebView, peekWin.resolvedSpaceId, peekWin.peekPrivateSession)
