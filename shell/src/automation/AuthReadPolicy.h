@@ -147,6 +147,7 @@ public:
     static QString sanitizePublicUrl(QString const& rawUrl);
     static QString originFromUrl(QString const& rawUrl);
     static QString sharedTextVisibilityJs();
+    static QString sharedCaptchaDetectJs();
 
     static QJsonObject buildUntrustedMeta(
         QString const& urlOrOrigin,
@@ -166,7 +167,10 @@ public:
         QString const& space,
         QString const& url,
         QString const& finalUrl,
-        bool surfaced);
+        bool surfaced,
+        QString const& message = QString());
+
+    static void attachVisibleCaptchaNotice(QJsonObject& res, bool attentionRequested);
 
     static QJsonObject buildSuccessJson(
         QString const& space,
