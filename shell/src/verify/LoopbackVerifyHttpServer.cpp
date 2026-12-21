@@ -816,6 +816,60 @@ void LoopbackVerifyHttpServer::runLoop()
                     + bodyBytes;
             } else if (req.contains("/favicon.ico")) {
                 resp = QByteArrayLiteral("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+            } else if (req.contains("/agent-upload")) {
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Agent Upload Test</title>"
+                    "<style>"
+                    "body{margin:0;padding:16px;background:#181b24;color:#eef2ff;font-family:sans-serif;}"
+                    ".row{margin:10px 0;}"
+                    "input,button{display:inline-block;padding:8px 14px;font-size:14px;}"
+                    "</style></head><body><main><h1>Agent Upload Test</h1>"
+                    "<div class=\"row\"><input id=\"plain-file\" type=\"file\" accept=\"image/png,.png\"></div>"
+                    "<div class=\"row\"><div id=\"shadow-upload-host\"></div></div>"
+                    "<div class=\"row\"><input id=\"multi-file\" type=\"file\" multiple></div>"
+                    "<div class=\"row\"><button id=\"noop-btn\" type=\"button\">No File Chooser</button></div>"
+                    "<div class=\"row\"><input id=\"user-file\" type=\"file\"></div>"
+                    "<script>"
+                    "window.__uploadEvents = { plain: null, shadow: null, multi: null, user: null };"
+                    "function recordFiles(key, fileList) {"
+                    "  const items = [];"
+                    "  let pending = fileList ? fileList.length : 0;"
+                    "  if (pending === 0) { window.__uploadEvents[key] = []; return; }"
+                    "  for (let i = 0; i < fileList.length; ++i) {"
+                    "    const f = fileList[i];"
+                    "    const idx = i;"
+                    "    const reader = new FileReader();"
+                    "    reader.onload = function() {"
+                    "      items[idx] = { name: f.name, size: f.size, text: String(reader.result || '') };"
+                    "      if (--pending === 0) window.__uploadEvents[key] = items;"
+                    "    };"
+                    "    reader.readAsText(f);"
+                    "  }"
+                    "}"
+                    "document.getElementById('plain-file').addEventListener('change', function(e) {"
+                    "  recordFiles('plain', e.target.files);"
+                    "});"
+                    "document.getElementById('multi-file').addEventListener('change', function(e) {"
+                    "  recordFiles('multi', e.target.files);"
+                    "});"
+                    "document.getElementById('user-file').addEventListener('change', function(e) {"
+                    "  recordFiles('user', e.target.files);"
+                    "});"
+                    "(function() {"
+                    "  const host = document.getElementById('shadow-upload-host');"
+                    "  const sr = host.attachShadow({ mode: 'open' });"
+                    "  sr.innerHTML = '<div id=\"shadow-drop-zone\" role=\"button\" tabindex=\"0\" style=\"padding:12px 16px;border:1px dashed #888;display:inline-block;cursor:pointer\">Drag and drop or browse your device</div>'"
+                    "    + '<input id=\"shadow-file\" type=\"file\" style=\"display:none\">';"
+                    "  const zone = sr.getElementById('shadow-drop-zone');"
+                    "  const inp = sr.getElementById('shadow-file');"
+                    "  zone.addEventListener('click', function() { inp.click(); });"
+                    "  inp.addEventListener('change', function(e) { recordFiles('shadow', e.target.files); });"
+                    "})();"
+                    "</script></main></body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
             } else if (req.contains("/agent-app")) {
                 QByteArray const bodyBytes = QByteArrayLiteral(
                     "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Agent Bridge Demo</title>"

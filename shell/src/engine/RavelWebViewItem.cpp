@@ -1873,6 +1873,16 @@ RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
         m_autoAcceptAgentNavigationBeforeUnload = false;
     });
 
+    m_armedAgentFilePickerTimer.setSingleShot(true);
+    QObject::connect(&m_armedAgentFilePickerTimer, &QTimer::timeout, this, [this]() {
+        if (!m_armedAgentFilePicker.has_value())
+            return;
+        auto expiredCb = std::move(m_armedAgentFilePicker->onExpired);
+        m_armedAgentFilePicker.reset();
+        if (expiredCb)
+            expiredCb();
+    });
+
     QObject::connect(this, &QQuickItem::activeFocusChanged, this, [this](bool focused) {
         if (!focused) {
             clearPendingLateAutofillProbe();
@@ -1984,6 +1994,7 @@ void RavelWebViewItem::shutdownAllDetachedClosingViews()
 
 void RavelWebViewItem::shutdownInternal(bool detachForCleanClose, int detachedCloseTimeoutMs)
 {
+    disarmAgentFilePicker();
     closeActiveFileDialog();
     // RAV-48: a closing tab ends any unload in progress and lets go of what upstream kept for it
     // (its sessionStorage), so the UI process doesn't hold it after the tab is gone.
@@ -3231,6 +3242,7 @@ void RavelWebViewItem::ensurePageView()
         safeThis->m_closeBeforeUnloadInFlight = false;
         safeThis->m_autoAcceptAgentNavigationBeforeUnload = false;
         safeThis->m_agentNavBeforeUnloadTimer.stop();
+        safeThis->disarmAgentFilePicker();
         safeThis->cancelPendingBeforeUnload(false);
         safeThis->m_autofillFocusProbeTimer.stop();
         safeThis->clearPendingLateAutofillProbe();
@@ -3402,6 +3414,95 @@ void RavelWebViewItem::ensurePageView()
             safeThis->m_pageView->file_picker_closed(move(selected));
         };
 
+        if (safeThis->m_armedAgentFilePicker.has_value()) {
+            ArmedAgentFilePicker armed = std::move(*safeThis->m_armedAgentFilePicker);
+            safeThis->m_armedAgentFilePicker.reset();
+            safeThis->m_armedAgentFilePickerTimer.stop();
+
+            bool const multipleAllowed = (allow_multiple == Web::HTML::AllowMultipleFiles::Yes);
+            if (!multipleAllowed && armed.paths.size() > 1) {
+                ArmedFilePickerResult res;
+                res.accepted = false;
+                res.allowMultiple = false;
+                res.rejectedTooMany = true;
+                QTimer::singleShot(0, safeThis, [safeThis, onConsumed = std::move(armed.onConsumed), res]() {
+                    if (safeThis && safeThis->m_pageView)
+                        safeThis->m_pageView->file_picker_closed({});
+                    if (onConsumed)
+                        onConsumed(res);
+                });
+                return;
+            }
+
+            // Cheap non-blocking check against the page's accepted file types.
+            QStringList warnings;
+            if (!accepted_file_types.filters.is_empty()) {
+                QMimeDatabase mimeDb;
+                for (QString const& filePath : armed.paths) {
+                    QFileInfo const fi(filePath);
+                    QString const extLower = fi.suffix().toLower();
+                    QMimeType const detectedMime = mimeDb.mimeTypeForFile(filePath, QMimeDatabase::MatchExtension);
+                    QString const mimeLower = detectedMime.isValid() ? detectedMime.name().toLower() : QString();
+                    bool matched = false;
+                    for (auto const& filter : accepted_file_types.filters) {
+                        filter.visit(
+                            [&](Web::HTML::FileFilter::FileType fileType) {
+                                switch (fileType) {
+                                case Web::HTML::FileFilter::FileType::Audio:
+                                    if (mimeLower.startsWith(QStringLiteral("audio/")))
+                                        matched = true;
+                                    break;
+                                case Web::HTML::FileFilter::FileType::Image:
+                                    if (mimeLower.startsWith(QStringLiteral("image/")))
+                                        matched = true;
+                                    break;
+                                case Web::HTML::FileFilter::FileType::Video:
+                                    if (mimeLower.startsWith(QStringLiteral("video/")))
+                                        matched = true;
+                                    break;
+                                }
+                            },
+                            [&](Web::HTML::FileFilter::MimeType const& mime) {
+                                QString const filterMime = qstring_from_ak_string(mime.value.to_utf8()).trimmed().toLower();
+                                if (filterMime.isEmpty() || filterMime == QStringLiteral("*/*")) {
+                                    matched = true;
+                                } else if (filterMime.endsWith(QStringLiteral("/*"))) {
+                                    QString const prefix = filterMime.left(filterMime.size() - 1);
+                                    if (mimeLower.startsWith(prefix))
+                                        matched = true;
+                                } else if (mimeLower == filterMime || (detectedMime.isValid() && detectedMime.inherits(filterMime))) {
+                                    matched = true;
+                                }
+                            },
+                            [&](Web::HTML::FileFilter::Extension const& ext) {
+                                QString cleaned = qstring_from_ak_string(ext.value.to_utf8()).trimmed().toLower();
+                                while (cleaned.startsWith(QLatin1Char('.')))
+                                    cleaned.remove(0, 1);
+                                if (!cleaned.isEmpty() && extLower == cleaned)
+                                    matched = true;
+                            });
+                        if (matched)
+                            break;
+                    }
+                    if (!matched) {
+                        warnings.append(QStringLiteral("'%1' may not match the file types this page accepts.").arg(fi.fileName()));
+                    }
+                }
+            }
+
+            ArmedFilePickerResult res;
+            res.accepted = true;
+            res.allowMultiple = multipleAllowed;
+            res.deliveredPaths = armed.paths;
+            res.acceptedTypeWarnings = std::move(warnings);
+            QTimer::singleShot(0, safeThis, [deliverPaths, paths = std::move(armed.paths), onConsumed = std::move(armed.onConsumed), res]() {
+                deliverPaths(paths);
+                if (onConsumed)
+                    onConsumed(res);
+            });
+            return;
+        }
+
         if (safeThis->m_filePickerOverrideForTesting.has_value()) {
             QStringList const overridePaths = *safeThis->m_filePickerOverrideForTesting;
             QTimer::singleShot(0, safeThis, [deliverPaths, overridePaths]() {
@@ -3420,6 +3521,7 @@ void RavelWebViewItem::ensurePageView()
         QStringList const filters = buildFilePickerNameFilters(accepted_file_types);
 
         auto* dialog = new QFileDialog();
+        ++safeThis->m_fileDialogOpenedCountForTesting;
         dialog->setAttribute(Qt::WA_DeleteOnClose, true);
         dialog->setAcceptMode(QFileDialog::AcceptOpen);
         dialog->setFileMode(allow_multiple == Web::HTML::AllowMultipleFiles::Yes
@@ -5592,6 +5694,99 @@ void RavelWebViewItem::clearFilePickerOverrideForTesting()
     m_filePickerOverrideForTesting.reset();
 }
 
+quint64 RavelWebViewItem::armAgentFilePicker(
+    QStringList const& resolvedPaths,
+    int timeoutMs,
+    std::function<void(ArmedFilePickerResult const&)> onConsumed,
+    std::function<void()> onExpired)
+{
+    disarmAgentFilePicker();
+    quint64 const token = m_nextAgentFilePickerToken++;
+    if (m_nextAgentFilePickerToken == 0)
+        m_nextAgentFilePickerToken = 1;
+    ArmedAgentFilePicker armed;
+    armed.token = token;
+    armed.paths = resolvedPaths;
+    armed.onConsumed = std::move(onConsumed);
+    armed.onExpired = std::move(onExpired);
+    m_armedAgentFilePicker = std::move(armed);
+    m_armedAgentFilePickerTimer.start(std::clamp(timeoutMs, 100, 15000));
+    return token;
+}
+
+void RavelWebViewItem::disarmAgentFilePicker(quint64 token)
+{
+    if (!m_armedAgentFilePicker.has_value())
+        return;
+    if (token != 0 && m_armedAgentFilePicker->token != token)
+        return;
+    m_armedAgentFilePickerTimer.stop();
+    m_armedAgentFilePicker.reset();
+}
+
+void RavelWebViewItem::sendAgentPointerClickCss(qreal cssX, qreal cssY)
+{
+    if (!m_pageView)
+        return;
+    double const dpr = m_pageView->device_pixel_ratio() > 0.0 ? m_pageView->device_pixel_ratio() : 1.0;
+    double const zoom = m_zoomLevel > 0.0 ? m_zoomLevel : 1.0;
+    double const scale = dpr * zoom;
+    Web::DevicePixelPoint const pos {
+        static_cast<int>(std::lround(cssX * scale)),
+        static_cast<int>(std::lround(cssY * scale)),
+    };
+    auto const webButton = to_web_mouse_button(Qt::LeftButton);
+    auto const webModifiers = to_web_modifiers(Qt::NoModifier);
+    m_pageView->enqueue_input_event(Web::MouseEvent {
+        Web::MouseEvent::Type::MouseMove,
+        pos,
+        pos,
+        Web::UIEvents::MouseButton::None,
+        Web::UIEvents::MouseButton::None,
+        webModifiers,
+        0,
+        0,
+        0,
+        0,
+        Web::WheelDeltaPrecision::Discrete,
+        Web::ScrollGesturePhase::None,
+        0,
+        nullptr,
+    });
+    m_pageView->enqueue_input_event(Web::MouseEvent {
+        Web::MouseEvent::Type::MouseDown,
+        pos,
+        pos,
+        webButton,
+        webButton,
+        webModifiers,
+        0,
+        0,
+        0,
+        0,
+        Web::WheelDeltaPrecision::Discrete,
+        Web::ScrollGesturePhase::None,
+        1,
+        nullptr,
+    });
+    m_pageView->enqueue_input_event(Web::MouseEvent {
+        Web::MouseEvent::Type::MouseUp,
+        pos,
+        pos,
+        webButton,
+        Web::UIEvents::MouseButton::None,
+        webModifiers,
+        0,
+        0,
+        0,
+        0,
+        Web::WheelDeltaPrecision::Discrete,
+        Web::ScrollGesturePhase::None,
+        1,
+        nullptr,
+    });
+}
+
 void RavelWebViewItem::closeActiveFileDialog()
 {
     if (!m_activeFileDialog)
@@ -7593,6 +7788,7 @@ void RavelWebViewItem::mousePressEvent(QMouseEvent* event)
         VimHintController::instance()->dismiss();
     forceActiveFocus(Qt::MouseFocusReason);
     if (event->button() != Qt::NoButton) {
+        disarmAgentFilePicker();
         m_userInteractedSinceLoadStart = true;
         emit pointerPressed();
         emit userInteracted();

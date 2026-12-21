@@ -2,6 +2,7 @@
 
 #include "automation/AuthReadPolicy.h"
 #include "automation/AuthReadService.h"
+#include "automation/UploadPolicy.h"
 #include "config/RavelConfig.h"
 #include "engine/CrashLogStore.h"
 #include "engine/EmbeddedMetadata.h"
@@ -25,6 +26,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iostream>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -381,6 +383,78 @@ QString sharedCaptchaAndHostCheckJs()
         }
         return '';
     }
+    function ravelCollectShadowElements(root, selector, maxDepth, maxShadows, helperFrame) {
+        const results = [];
+        let visitedShadows = 0;
+        function walk(scope, depth) {
+            if (!scope || depth > maxDepth) return;
+            try {
+                const matched = scope.querySelectorAll(selector);
+                for (let i = 0; i < matched.length; ++i) {
+                    const m = matched[i];
+                    if (m && m !== helperFrame) results.push(m);
+                }
+            } catch (_) {}
+            if (depth >= maxDepth || visitedShadows >= maxShadows) return;
+            try {
+                const all = scope.querySelectorAll('*');
+                for (let i = 0; i < all.length; ++i) {
+                    const node = all[i];
+                    if (!node || node === helperFrame) continue;
+                    const sr = node.shadowRoot;
+                    if (sr && visitedShadows < maxShadows) {
+                        ++visitedShadows;
+                        walk(sr, depth + 1);
+                    }
+                }
+            } catch (_) {}
+        }
+        walk(root, 0);
+        return results;
+    }
+    function ravelQuerySelectorDeep(R, selector) {
+        if (!selector) return null;
+        // Support explicit shadow-piercing chains ("host >>> inner") if given.
+        if (selector.indexOf('>>>') !== -1) {
+            const parts = selector.split('>>>').map(s => s.trim()).filter(Boolean);
+            if (!parts.length) return null;
+            let scope = document;
+            let hit = null;
+            for (let i = 0; i < parts.length; ++i) {
+                hit = scope.querySelector(parts[i]);
+                if (!hit || hit === R.helperFrame) return null;
+                if (i + 1 < parts.length) {
+                    if (!hit.shadowRoot) return null;
+                    scope = hit.shadowRoot;
+                }
+            }
+            return hit;
+        }
+        const direct = R.apply(R.docQs, document, [selector]);
+        if (direct && direct !== R.helperFrame) return direct;
+        let visitedShadows = 0;
+        const maxShadows = 256;
+        const maxDepth = 16;
+        function walk(scope, depth) {
+            if (!scope || depth > maxDepth || visitedShadows >= maxShadows) return null;
+            let all;
+            try { all = scope.querySelectorAll('*'); } catch (_) { return null; }
+            for (let i = 0; i < all.length; ++i) {
+                const node = all[i];
+                if (!node || node === R.helperFrame) continue;
+                const sr = node.shadowRoot;
+                if (!sr) continue;
+                if (visitedShadows >= maxShadows) return null;
+                ++visitedShadows;
+                const found = sr.querySelector(selector);
+                if (found && found !== R.helperFrame) return found;
+                const nested = walk(sr, depth + 1);
+                if (nested) return nested;
+            }
+            return null;
+        }
+        return walk(document, 0);
+    }
     )RAVEL_JS");
 }
 
@@ -477,17 +551,19 @@ QString buildSnapshotScript(int maxElements, bool interactiveOnly, QString const
     function accessibleName(el) {
         const aria = clean(el.getAttribute('aria-label') || '', 160);
         if (aria) return { name: aria, nameSource: 'aria' };
+        const root = (typeof el.getRootNode === 'function' ? el.getRootNode() : document) || document;
         const labelledBy = clean(el.getAttribute('aria-labelledby') || '', 120);
         if (labelledBy) {
             const parts = labelledBy.split(/\s+/).map(id => {
-                const refEl = document.getElementById(id);
+                const refEl = (typeof root.getElementById === 'function' ? root.getElementById(id) : null) || document.getElementById(id);
                 return refEl ? labelAccessibleText(refEl, el) : '';
             }).filter(Boolean);
             if (parts.length > 0) return { name: parts.join(' ').slice(0, 160), nameSource: 'aria' };
         }
         if (el.id) {
             try {
-                const lbl = document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
+                const lbl = (typeof root.querySelector === 'function' ? root.querySelector('label[for="' + CSS.escape(el.id) + '"]') : null)
+                    || document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
                 if (lbl) {
                     const lt = labelAccessibleText(lbl, el);
                     if (lt) return { name: lt, nameSource: 'aria' };
@@ -536,7 +612,7 @@ QString buildSnapshotScript(int maxElements, bool interactiveOnly, QString const
     const LANDMARK_SEL = 'h1,h2,h3,h4,h5,h6,main,nav';
 
     const selector = INTERACTIVE_ONLY ? INTERACTIVE_SEL : (INTERACTIVE_SEL + ',' + LANDMARK_SEL);
-    const nodes = Array.from(document.querySelectorAll(selector));
+    const nodes = ravelCollectShadowElements(document, selector, 16, 256, R.helperFrame);
     const refsMap = new Map();
     const elements = [];
     let truncated = false;
@@ -745,6 +821,216 @@ QString buildClickScript(QString const& refId, QString const& selector, QString 
 })()
 )RAVEL_JS")
         .arg(jsQuote(refId), jsQuote(selector), jsQuote(expectedHost), sharedCaptchaAndHostCheckJs());
+}
+
+QString buildUploadPrepareScript(QString const& refId, QString const& selector, QString const& expectedHost)
+{
+    return QStringLiteral(R"RAVEL_JS(
+(() => {
+    const REF_ID = %1;
+    const SELECTOR = %2;
+    const EXPECTED_HOST = %3;
+    %4
+
+    if (!hostMatchesExpected(EXPECTED_HOST)) {
+        return '{"ok":false,"blocked":"domain_mismatch"}';
+    }
+    return ravelWithCaptchaContext((R, captcha) => {
+    const href = R.str(location.href);
+    const title = R.trim(R.replace(R.apply(R.docTitle, document, []), R.re.wsRe, ' '));
+    if (captcha.state === 'interstitial') {
+        return R.jsonStringify({ ok: false, blocked: 'captcha', captcha_state: 'interstitial', href, title });
+    }
+
+    let el = null;
+    if (REF_ID) {
+        const refs = window.__ravelAgentRefs;
+        if (refs && typeof refs.get === 'function')
+            el = refs.get(REF_ID) || null;
+        if (el && !R.isConnected(el))
+            el = null;
+    }
+    if (!el && SELECTOR) {
+        try {
+            el = ravelQuerySelectorDeep(R, SELECTOR);
+        } catch (err) {
+            return R.jsonStringify({ ok: false, error: 'invalid_selector', message: '' + (err || 'Invalid selector'), href, title });
+        }
+    }
+    if (!el) {
+        return R.jsonStringify({ ok: false, error: 'element_not_found', message: 'Target upload element was not found.', href, title });
+    }
+
+    if (ravelIsCaptchaTarget(R, el, captcha.widgets)) {
+        return R.jsonStringify({ ok: false, blocked: 'captcha_target', captcha_state: captcha.state, href, title });
+    }
+    if (ravelIsBlockedSubmitClick(R, el, captcha)) {
+        return R.jsonStringify({ ok: false, blocked: 'captcha_submit', captcha_state: captcha.state, href, title });
+    }
+    if (ravelIsEmbeddedFrameEl(R, el)) {
+        return R.jsonStringify({ ok: false, blocked: 'cross_origin_iframe', message: 'Refusing to upload into an embedded frame element.', href, title });
+    }
+    if (el.disabled) {
+        return R.jsonStringify({ ok: false, error: 'element_disabled', message: 'Target upload control is disabled.', href, title });
+    }
+
+    const tag = R.lower(R.tag(el));
+    const isFileInput = (tag === 'input') && (R.lower('' + (el.type || el.getAttribute('type') || '')) === 'file');
+
+    function isElementVisibleForClick(node) {
+        try {
+            const st = R.apply(R.getStyle, window, [node]);
+            if (R.isHiddenProp(node) || (st && (R.test(R.re.noneRe, R.css(st, 'display')) || R.test(R.re.hiddenVisRe, R.css(st, 'visibility')) || R.parseFloat(R.css(st, 'opacity') || '1') <= 0))) {
+                return false;
+            }
+        } catch (_) {}
+        const rect = R.apply(R.elGetRect, node, []);
+        return !!(rect && rect.width > 0 && rect.height > 0);
+    }
+
+    function deepElementFromPoint(x, y) {
+        if (!R.docElFromPoint) return null;
+        let hit = R.apply(R.docElFromPoint, document, [x, y]);
+        let guard = 0;
+        while (hit && hit.shadowRoot && typeof hit.shadowRoot.elementFromPoint === 'function' && guard++ < 16) {
+            const inner = hit.shadowRoot.elementFromPoint(x, y);
+            if (!inner || inner === hit) break;
+            hit = inner;
+        }
+        return hit;
+    }
+
+    let clickTarget = el;
+    if (isFileInput && !isElementVisibleForClick(el)) {
+        // Visually hidden <input type=file>: prefer an associated visible <label> if one exists.
+        let visibleLabel = null;
+        try {
+            if (el.labels && el.labels.length) {
+                for (let i = 0; i < el.labels.length; ++i) {
+                    if (isElementVisibleForClick(el.labels[i])) {
+                        visibleLabel = el.labels[i];
+                        break;
+                    }
+                }
+            }
+            if (!visibleLabel && typeof el.closest === 'function') {
+                const wrap = el.closest('label');
+                if (wrap && isElementVisibleForClick(wrap))
+                    visibleLabel = wrap;
+            }
+            if (!visibleLabel && el.id) {
+                const root = (typeof el.getRootNode === 'function' ? el.getRootNode() : document) || document;
+                const forLbl = (typeof root.querySelector === 'function' ? root.querySelector('label[for="' + CSS.escape(el.id) + '"]') : null)
+                    || document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
+                if (forLbl && isElementVisibleForClick(forLbl))
+                    visibleLabel = forLbl;
+            }
+        } catch (_) {}
+
+        if (visibleLabel) {
+            clickTarget = visibleLabel;
+        } else {
+            try {
+                Object.defineProperty(window, '__ravelPendingUploadEl', {
+                    value: el,
+                    configurable: true,
+                    writable: true,
+                    enumerable: false
+                });
+            } catch (_) {
+                window.__ravelPendingUploadEl = el;
+            }
+            return R.jsonStringify({
+                ok: true,
+                mode: 'direct_click',
+                tag,
+                href,
+                title,
+                captcha_state: captcha.state
+            });
+        }
+    }
+
+    if (!isElementVisibleForClick(clickTarget)) {
+        return R.jsonStringify({ ok: false, error: 'element_not_visible', message: 'Target element is hidden.', href, title });
+    }
+
+    if (typeof clickTarget.scrollIntoView === 'function') {
+        try { clickTarget.scrollIntoView({ block: 'center', inline: 'center' }); } catch (_) {}
+    }
+
+    const rect = R.apply(R.elGetRect, clickTarget, []);
+    if (!rect || rect.width <= 0 || rect.height <= 0) {
+        return R.jsonStringify({ ok: false, error: 'element_not_visible', message: 'Target element has zero layout size.', href, title });
+    }
+
+    let cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    if (isFileInput && clickTarget === el) {
+        // Native <input type="file"> places its Browse button at the inline-start edge;
+        // clicking the horizontal midpoint lands on the "No file selected" label text instead.
+        let padStart = 0;
+        let rtl = false;
+        try {
+            const st = R.apply(R.getStyle, window, [el]);
+            if (st) {
+                rtl = (R.css(st, 'direction') === 'rtl');
+                padStart = R.parseFloat(R.css(st, rtl ? 'padding-right' : 'padding-left') || '0') || 0;
+            }
+        } catch (_) {}
+        const innerW = Math.max(0, rect.width - padStart);
+        const offset = padStart + Math.min(24, innerW / 2);
+        cx = rtl ? (rect.right - offset) : (rect.left + offset);
+    }
+    const topHit = deepElementFromPoint(cx, cy);
+    if (topHit) {
+        if (ravelIsCaptchaTarget(R, topHit, captcha.widgets)) {
+            return R.jsonStringify({ ok: false, blocked: 'captcha_target', captcha_state: captcha.state, href, title });
+        }
+        if (ravelIsBlockedSubmitClick(R, topHit, captcha)) {
+            return R.jsonStringify({ ok: false, blocked: 'captcha_submit', captcha_state: captcha.state, href, title });
+        }
+        if (ravelIsEmbeddedFrameEl(R, topHit)) {
+            return R.jsonStringify({ ok: false, blocked: 'cross_origin_iframe', message: 'Target element is obscured by an iframe.', href, title });
+        }
+    }
+
+    return R.jsonStringify({
+        ok: true,
+        mode: 'point',
+        cx,
+        cy,
+        tag,
+        href,
+        title,
+        captcha_state: captcha.state
+    });
+    });
+})()
+)RAVEL_JS")
+        .arg(jsQuote(refId), jsQuote(selector), jsQuote(expectedHost), sharedCaptchaAndHostCheckJs());
+}
+
+QString buildUploadDirectClickScript(QString const& expectedHost)
+{
+    return QStringLiteral(R"RAVEL_JS(
+(() => {
+    const EXPECTED_HOST = %1;
+    const el = window.__ravelPendingUploadEl || null;
+    try { delete window.__ravelPendingUploadEl; } catch (_) { window.__ravelPendingUploadEl = null; }
+    if (!EXPECTED_HOST || location.hostname !== EXPECTED_HOST)
+        return '{"ok":false,"error":"domain_mismatch"}';
+    if (!el || !el.isConnected)
+        return '{"ok":false,"error":"element_not_found"}';
+    try {
+        el.click();
+        return '{"ok":true}';
+    } catch (err) {
+        return JSON.stringify({ ok: false, error: 'click_failed', message: '' + err });
+    }
+})()
+)RAVEL_JS")
+        .arg(jsQuote(expectedHost));
 }
 
 QString buildFillScript(QString const& refId, QString const& selector, QString const& value, QString const& expectedHost)
@@ -1205,6 +1491,7 @@ struct AgentBridgeService::PendingOp {
     bool isWakeOp { false };
     bool startedPrivate { false };
     bool finished { false };
+    quint64 armedUploadToken { 0 };
     QElapsedTimer elapsed;
     // RAV-49: the command's answer-by deadline; in-op address checks never wait past it.
     QDeadlineTimer deadline { QDeadlineTimer::Forever };
@@ -1404,6 +1691,7 @@ bool AgentBridgeService::isSupportedCommand(QString const& cmdType)
         QStringLiteral("crashes"),
         QStringLiteral("click"),
         QStringLiteral("fill"),
+        QStringLiteral("upload"),
         QStringLiteral("type"),
         QStringLiteral("key"),
         QStringLiteral("wait"),
@@ -1709,6 +1997,11 @@ void AgentBridgeService::finishOpById(quint64 opId, QJsonObject const& result)
         owned->timer = nullptr;
     }
     int const tabId = owned->tabId;
+    if (owned->armedUploadToken != 0 && tabId >= 0 && m_tabManager) {
+        if (auto* v = m_tabManager->webViewForTab(tabId))
+            v->disarmAgentFilePicker(owned->armedUploadToken);
+        owned->armedUploadToken = 0;
+    }
     bool const shouldRestoreLive = owned->restoreAgentLiveOnFinish;
     syncTabBusyState(tabId);
     if (shouldRestoreLive && tabId >= 0 && !m_agentLiveOrder.contains(tabId)) {
@@ -3038,6 +3331,8 @@ void AgentBridgeService::dispatchCommand(QString const& cmdType, QJsonObject con
         handleClick(cmdObj, std::move(callback));
     } else if (lower == QStringLiteral("fill")) {
         handleFill(cmdObj, std::move(callback));
+    } else if (lower == QStringLiteral("upload")) {
+        handleUpload(cmdObj, std::move(callback));
     } else if (lower == QStringLiteral("type")) {
         handleType(cmdObj, std::move(callback));
     } else if (lower == QStringLiteral("key")) {
@@ -3092,6 +3387,11 @@ void AgentBridgeService::cancelAll()
             op->timer->stop();
             op->timer->deleteLater();
             op->timer = nullptr;
+        }
+        if (op->armedUploadToken != 0 && op->tabId >= 0 && m_tabManager) {
+            if (auto* v = m_tabManager->webViewForTab(op->tabId))
+                v->disarmAgentFilePicker(op->armedUploadToken);
+            op->armedUploadToken = 0;
         }
         if (op->restoreAgentLiveOnFinish && op->tabId >= 0 && !m_agentLiveOrder.contains(op->tabId) && m_tabManager) {
             m_tabManager->setTabAgentLive(op->tabId, false);
@@ -4765,6 +5065,383 @@ void AgentBridgeService::handleClick(QJsonObject const& cmdObj, CompletionCallba
             }
             safeThis->finishOpById(opId, res);
                 });
+        }, safeThis->effectiveJsEvalTimeoutMs());
+    });
+}
+
+void AgentBridgeService::handleUpload(QJsonObject const& cmdObj, CompletionCallback callback)
+{
+    ResolvedTarget const target = resolveTargetTab(cmdObj, /*requireFullControl=*/true, /*requireWebUrl=*/true);
+    if (!target.ok) {
+        callback(target.errorJson);
+        return;
+    }
+
+    QString const refId = cmdObj.value(QStringLiteral("ref")).toString().trimmed();
+    QString const selector = cmdObj.value(QStringLiteral("selector")).toString().trimmed();
+    if (refId.isEmpty() && selector.isEmpty()) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("error"),
+            QStringLiteral("invalid_request"),
+            QStringLiteral("upload requires either 'ref' (@eN) or 'selector'."),
+            target.spaceName));
+        return;
+    }
+
+    QJsonValue const pathsVal = cmdObj.value(QStringLiteral("paths"));
+    if (!pathsVal.isArray()) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("error"),
+            QStringLiteral("invalid_request"),
+            QStringLiteral("upload requires a non-empty 'paths' list of local file paths."),
+            target.spaceName));
+        return;
+    }
+    QStringList rawPaths;
+    QJsonArray const pathsArr = pathsVal.toArray();
+    rawPaths.reserve(pathsArr.size());
+    for (QJsonValue const& v : pathsArr) {
+        if (!v.isString()) {
+            callback(AuthReadPolicy::buildDeniedOrErrorJson(
+                QStringLiteral("error"),
+                QStringLiteral("invalid_request"),
+                QStringLiteral("Every entry in 'paths' must be a file path string."),
+                target.spaceName));
+            return;
+        }
+        rawPaths.append(v.toString());
+    }
+
+    RavelConfig* cfg = effectiveConfig();
+    QStringList const allowedFolders = cfg ? cfg->automationUploadFolders() : QStringList {};
+    UploadValidationResult const validation = UploadPolicy::validateFiles(rawPaths, allowedFolders);
+    if (!validation.ok) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            validation.status,
+            validation.reason,
+            validation.message,
+            target.spaceName));
+        return;
+    }
+
+    if (AuthReadPolicy::isLoginOrSsoUrl(target.tabUrl)) {
+        callback(AuthReadPolicy::buildNeedsAttentionJson(
+            QStringLiteral("login_required"), target.spaceName, target.tabUrl, target.tabUrl, false));
+        return;
+    }
+
+    QStringList resolvedPaths;
+    resolvedPaths.reserve(validation.files.size());
+    for (ApprovedUploadFile const& f : validation.files)
+        resolvedPaths.append(f.resolvedPath);
+    QVector<ApprovedUploadFile> const approvedFiles = validation.files;
+
+    QPointer<AgentBridgeService> safeThis(this);
+    ensureTabReadyForOp(target, std::move(callback), [safeThis, target, refId, selector, resolvedPaths, approvedFiles](RavelWebViewItem* view, CompletionCallback wrappedCb) {
+        if (!safeThis || !view)
+            return;
+        if (auto const* liveTab = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(target.tabId) : nullptr; liveTab && liveTab->leftForUser) {
+            wrappedCb(buildLeftForUserReadOnlyJson(target.spaceName));
+            return;
+        }
+        quint64 const navGenBefore = view->navigationGeneration();
+        safeThis->markTabAgentDriven(target.tabId);
+
+        auto op = std::make_unique<PendingOp>();
+        quint64 const opId = safeThis->m_nextOpId++;
+        op->opId = opId;
+        op->tabId = target.tabId;
+        op->spaceId = target.spaceId;
+        op->spaceName = target.spaceName;
+        op->expectedHost = target.expectedHost;
+        op->navGenBefore = navGenBefore;
+        op->callback = std::move(wrappedCb);
+        safeThis->registerPendingOp(std::move(op));
+
+        QString const prepareScript = buildUploadPrepareScript(refId, selector, target.expectedHost);
+        view->evaluateJavaScript(prepareScript, [safeThis, opId, target, navGenBefore, resolvedPaths, approvedFiles](QString const& rawJson) {
+            if (!safeThis || !safeThis->findOpById(opId))
+                return;
+            auto* curView = safeThis->m_tabManager ? safeThis->m_tabManager->webViewForTab(target.tabId) : nullptr;
+            if (!curView) {
+                safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                    QStringLiteral("error"), QStringLiteral("tab_not_loaded"), QStringLiteral("Tab web view unloaded."), target.spaceName));
+                return;
+            }
+            if (auto const* curTab = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(target.tabId) : nullptr) {
+                if (isUserEssential(*curTab)) {
+                    safeThis->finishOpById(opId, buildEssentialTabDeniedJson());
+                    return;
+                }
+                if (curTab->leftForUser) {
+                    safeThis->finishOpById(opId, buildLeftForUserReadOnlyJson(target.spaceName));
+                    return;
+                }
+                if (curTab->agentPaused || curTab->agentTakenOver) {
+                    QJsonObject err = AuthReadPolicy::buildDeniedOrErrorJson(
+                        QStringLiteral("denied"),
+                        QStringLiteral("paused_by_user"),
+                        QStringLiteral("Assistant control is paused or taken over by the user on this tab."),
+                        target.spaceName);
+                    if (curTab->agentTakenOver)
+                        err.insert(QStringLiteral("taken_over"), true);
+                    safeThis->finishOpById(opId, err);
+                    return;
+                }
+            }
+            if (!safeThis->isTabAuthAllowed(target.tabId, target.spaceId, target.spaceName)) {
+                safeThis->finishOpById(opId, buildAuthNotAllowedJson(target.spaceName));
+                return;
+            }
+
+            QJsonParseError pe {};
+            QJsonDocument const doc = QJsonDocument::fromJson(rawJson.toUtf8(), &pe);
+            if (rawJson.isEmpty() || pe.error != QJsonParseError::NoError || !doc.isObject()) {
+                bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
+                safeThis->finishOpById(opId, buildBlockedCaptchaJson(
+                    target.spaceName, target.tabUrl, target.tabUrl, captchaInterstitialMessage(), attn));
+                return;
+            }
+            QJsonObject const obj = doc.object();
+            QString const blocked = obj.value(QStringLiteral("blocked")).toString();
+            if (blocked == QStringLiteral("captcha")) {
+                bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
+                safeThis->finishOpById(opId, buildBlockedCaptchaJson(
+                    target.spaceName, target.tabUrl, target.tabUrl, captchaInterstitialMessage(), attn));
+                return;
+            }
+            if (blocked == QStringLiteral("captcha_target")) {
+                bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
+                safeThis->finishOpById(opId, buildBlockedCaptchaJson(
+                    target.spaceName, target.tabUrl, target.tabUrl, captchaTargetMessage(), attn));
+                return;
+            }
+            if (blocked == QStringLiteral("captcha_submit")) {
+                bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
+                safeThis->finishOpById(opId, buildBlockedCaptchaJson(
+                    target.spaceName, target.tabUrl, target.tabUrl, captchaSubmitMessage(), attn));
+                return;
+            }
+            if (blocked == QStringLiteral("domain_mismatch")) {
+                safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                    QStringLiteral("denied"),
+                    QStringLiteral("domain_not_allowed"),
+                    QStringLiteral("Tab navigated outside this Space's allowed websites before upload."),
+                    target.spaceName));
+                return;
+            }
+            if (blocked == QStringLiteral("cross_origin_iframe")) {
+                safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                    QStringLiteral("denied"),
+                    QStringLiteral("cross_origin_iframe"),
+                    obj.value(QStringLiteral("message")).toString(),
+                    target.spaceName));
+                return;
+            }
+            if (!obj.value(QStringLiteral("ok")).toBool(false)) {
+                safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                    QStringLiteral("error"),
+                    obj.value(QStringLiteral("error")).toString(QStringLiteral("upload_failed")),
+                    obj.value(QStringLiteral("message")).toString(),
+                    target.spaceName));
+                return;
+            }
+            QString const uploadCaptchaState = obj.value(QStringLiteral("captcha_state")).toString();
+            if (!isValidNonBlockingCaptchaState(uploadCaptchaState)) {
+                bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
+                safeThis->finishOpById(opId, buildBlockedCaptchaJson(
+                    target.spaceName, target.tabUrl, target.tabUrl, captchaInterstitialMessage(), attn));
+                return;
+            }
+
+            QString const mode = obj.value(QStringLiteral("mode")).toString();
+            QString const preHref = obj.value(QStringLiteral("href")).toString();
+            QString const preTitle = obj.value(QStringLiteral("title")).toString();
+            QString const tag = obj.value(QStringLiteral("tag")).toString();
+
+            int const armTimeoutMs = safeThis->m_uploadArmTimeoutMsForTesting > 0
+                ? safeThis->m_uploadArmTimeoutMsForTesting
+                : kDefaultUploadArmTimeoutMs;
+
+            auto onConsumed = [safeThis, opId, target, navGenBefore, approvedFiles, preHref, preTitle, tag, uploadCaptchaState](RavelWebViewItem::ArmedFilePickerResult const& pickerRes) {
+                if (!safeThis)
+                    return;
+                PendingOp* curOp = safeThis->findOpById(opId);
+                if (!curOp)
+                    return;
+                curOp->armedUploadToken = 0;
+
+                if (pickerRes.rejectedTooMany) {
+                    safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                        QStringLiteral("error"),
+                        QStringLiteral("multiple_files_not_allowed"),
+                        QStringLiteral("This upload field only accepts a single file, but %1 files were provided.")
+                            .arg(approvedFiles.size()),
+                        target.spaceName));
+                    return;
+                }
+
+                auto* viewNow = safeThis->m_tabManager ? safeThis->m_tabManager->webViewForTab(target.tabId) : nullptr;
+                auto finalizeReply = [safeThis, opId, target, approvedFiles, pickerRes, preHref, preTitle, tag, uploadCaptchaState](QString const& postHref, QString const& postTitle) {
+                    if (!safeThis || !safeThis->findOpById(opId))
+                        return;
+                    if (auto const* curTab = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(target.tabId) : nullptr;
+                        curTab && isUserEssential(*curTab)) {
+                        safeThis->finishOpById(opId, buildEssentialTabDeniedJson());
+                        return;
+                    }
+                    if (!safeThis->isTabAuthAllowed(target.tabId, target.spaceId, target.spaceName)) {
+                        safeThis->finishOpById(opId, buildAuthNotAllowedJson(target.spaceName));
+                        return;
+                    }
+
+                    QString const finalRawUrl = !postHref.isEmpty() ? postHref : preHref;
+                    QString const pubUrl = sanitizePublicTabUrl(finalRawUrl);
+                    QString const safeTitle = AuthReadPolicy::truncateChars(
+                        AuthReadPolicy::stripControlChars(!postTitle.isEmpty() ? postTitle : preTitle, false), 300);
+                    QUrl const parsedUrl(finalRawUrl, QUrl::TolerantMode);
+                    QString const siteHost = !parsedUrl.host().trimmed().isEmpty()
+                        ? parsedUrl.host().trimmed().toLower()
+                        : target.expectedHost;
+
+                    QJsonArray filesJson;
+                    QStringList logParts;
+                    for (ApprovedUploadFile const& f : approvedFiles) {
+                        QJsonObject item;
+                        item.insert(QStringLiteral("name"), f.fileName);
+                        item.insert(QStringLiteral("size"), f.sizeBytes);
+                        filesJson.append(item);
+                        logParts.append(QStringLiteral("%1 (%2 bytes)").arg(f.fileName).arg(f.sizeBytes));
+                    }
+
+                    // Activity log line (plain English, never logs file contents or full local directory).
+                    std::cerr << "ravel-shell: agent upload: tab=" << target.tabId
+                              << " space=\"" << target.spaceName.toStdString()
+                              << "\" host=" << siteHost.toStdString()
+                              << " files=[" << logParts.join(QStringLiteral(", ")).toStdString()
+                              << "]\n";
+
+                    QJsonObject res;
+                    res.insert(QStringLiteral("ok"), true);
+                    res.insert(QStringLiteral("status"), QStringLiteral("ok"));
+                    res.insert(QStringLiteral("tab_id"), target.tabId);
+                    res.insert(QStringLiteral("space"), target.spaceName);
+                    res.insert(QStringLiteral("url"), pubUrl);
+                    res.insert(QStringLiteral("title"), safeTitle);
+                    res.insert(QStringLiteral("host"), siteHost);
+                    if (!tag.isEmpty())
+                        res.insert(QStringLiteral("tag"), tag);
+                    res.insert(QStringLiteral("files"), filesJson);
+                    if (!pickerRes.acceptedTypeWarnings.isEmpty())
+                        res.insert(QStringLiteral("warnings"), QJsonArray::fromStringList(pickerRes.acceptedTypeWarnings));
+                    res.insert(
+                        QStringLiteral("untrusted"),
+                        AuthReadPolicy::buildUntrustedMeta(pubUrl, { QStringLiteral("title") }));
+                    if (uploadCaptchaState == QStringLiteral("widget")) {
+                        bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
+                        AuthReadPolicy::attachVisibleCaptchaNotice(res, attn);
+                    }
+                    safeThis->finishOpById(opId, res);
+                };
+
+                if (!viewNow) {
+                    finalizeReply(preHref, preTitle);
+                    return;
+                }
+                // FIFO barrier: by the time this JS roundtrip completes on the same WebContent
+                // channel, file_picker_closed has populated input.files and fired change events.
+                viewNow->evaluateJavaScript(
+                    QStringLiteral("JSON.stringify({ href: '' + location.href, title: '' + document.title })"),
+                    [safeThis, opId, target, navGenBefore, preHref, preTitle, finalizeReply](QString const& syncJson) {
+                        if (!safeThis || !safeThis->findOpById(opId))
+                            return;
+                        auto* vCheck = safeThis->m_tabManager ? safeThis->m_tabManager->webViewForTab(target.tabId) : nullptr;
+                        bool const navigated = vCheck && vCheck->navigationGeneration() != navGenBefore;
+                        QString postHref = preHref;
+                        QString postTitle = preTitle;
+                        QJsonParseError spe {};
+                        QJsonDocument const sdoc = QJsonDocument::fromJson(syncJson.toUtf8(), &spe);
+                        if (spe.error == QJsonParseError::NoError && sdoc.isObject()) {
+                            postHref = sdoc.object().value(QStringLiteral("href")).toString(preHref);
+                            postTitle = sdoc.object().value(QStringLiteral("title")).toString(preTitle);
+                        }
+                        if (!navigated) {
+                            finalizeReply(postHref, postTitle);
+                            return;
+                        }
+                        safeThis->checkLiveTabPolicy(
+                            safeThis->liveTabCheckFor(target, vCheck->url(), /*requireFullControl=*/true, opId),
+                            [safeThis, opId, target, postHref, postTitle, finalizeReply](PolicyDecision const& postCheck) {
+                                if (!safeThis || !safeThis->findOpById(opId))
+                                    return;
+                                if (!postCheck.allowed) {
+                                    safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                                        postCheck.status, postCheck.reason, postCheck.message, target.spaceName));
+                                    return;
+                                }
+                                finalizeReply(postHref, postTitle);
+                            });
+                    },
+                    safeThis->effectiveJsEvalTimeoutMs());
+            };
+
+            auto onExpired = [safeThis, opId, target]() {
+                if (!safeThis)
+                    return;
+                PendingOp* curOp = safeThis->findOpById(opId);
+                if (!curOp)
+                    return;
+                curOp->armedUploadToken = 0;
+                safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                    QStringLiteral("error"),
+                    QStringLiteral("no_file_chooser"),
+                    QStringLiteral("Clicking that element did not open a file chooser. Point --ref or --selector at the file input, upload button, or drop zone."),
+                    target.spaceName));
+            };
+
+            PendingOp* liveOp = safeThis->findOpById(opId);
+            if (!liveOp)
+                return;
+            quint64 const armToken = curView->armAgentFilePicker(
+                resolvedPaths,
+                armTimeoutMs,
+                std::move(onConsumed),
+                std::move(onExpired));
+            liveOp->armedUploadToken = armToken;
+
+            if (mode == QStringLiteral("point")) {
+                double const cx = obj.value(QStringLiteral("cx")).toDouble(0.0);
+                double const cy = obj.value(QStringLiteral("cy")).toDouble(0.0);
+                curView->sendAgentPointerClickCss(cx, cy);
+            } else if (mode == QStringLiteral("direct_click")) {
+                curView->evaluateJavaScript(
+                    buildUploadDirectClickScript(target.expectedHost),
+                    [safeThis, opId, target, armToken](QString const& clickJson) {
+                        if (!safeThis || !safeThis->findOpById(opId))
+                            return;
+                        QJsonParseError cpe {};
+                        QJsonDocument const cdoc = QJsonDocument::fromJson(clickJson.toUtf8(), &cpe);
+                        if (cpe.error == QJsonParseError::NoError && cdoc.isObject()
+                            && !cdoc.object().value(QStringLiteral("ok")).toBool(false)) {
+                            if (auto* v = safeThis->m_tabManager ? safeThis->m_tabManager->webViewForTab(target.tabId) : nullptr)
+                                v->disarmAgentFilePicker(armToken);
+                            safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                                QStringLiteral("error"),
+                                cdoc.object().value(QStringLiteral("error")).toString(QStringLiteral("click_failed")),
+                                cdoc.object().value(QStringLiteral("message")).toString(QStringLiteral("Could not activate the upload input.")),
+                                target.spaceName));
+                        }
+                    },
+                    safeThis->effectiveJsEvalTimeoutMs());
+            } else {
+                curView->disarmAgentFilePicker(armToken);
+                liveOp->armedUploadToken = 0;
+                safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                    QStringLiteral("error"),
+                    QStringLiteral("upload_failed"),
+                    QStringLiteral("Could not determine how to activate the target upload control."),
+                    target.spaceName));
+            }
         }, safeThis->effectiveJsEvalTimeoutMs());
     });
 }

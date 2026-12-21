@@ -432,6 +432,27 @@ public:
     void setPendingUrlForNavigationRaceTesting(QString const& pendingUrl);
     Q_INVOKABLE void setFilePickerOverrideForTesting(QStringList const& paths);
     Q_INVOKABLE void clearFilePickerOverrideForTesting();
+
+    // RAV-178: One-shot per-tab pre-armed file chooser for agent uploads.
+    struct ArmedFilePickerResult {
+        bool accepted { false };
+        bool allowMultiple { false };
+        bool rejectedTooMany { false };
+        QStringList deliveredPaths;
+        QStringList acceptedTypeWarnings;
+    };
+    quint64 armAgentFilePicker(
+        QStringList const& resolvedPaths,
+        int timeoutMs,
+        std::function<void(ArmedFilePickerResult const&)> onConsumed,
+        std::function<void()> onExpired);
+    void disarmAgentFilePicker(quint64 token = 0);
+    bool hasArmedAgentFilePicker() const { return m_armedAgentFilePicker.has_value(); }
+    void sendAgentPointerClickCss(qreal cssX, qreal cssY);
+    bool hasActiveFileDialog() const { return !m_activeFileDialog.isNull(); }
+    int fileDialogOpenedCountForTesting() const { return m_fileDialogOpenedCountForTesting; }
+    void resetFileDialogOpenedCountForTesting() { m_fileDialogOpenedCountForTesting = 0; }
+    void closeActiveFileDialog();
     Q_INVOKABLE void syncViewportToSize(qreal logicalWidth, qreal logicalHeight);
     Q_INVOKABLE void runJavaScript(QString const& script);
     static constexpr int kDefaultJsEvalTimeoutMs = 1500;
@@ -615,7 +636,6 @@ private:
     void emitContextMenuWithSelection(QVariantMap ctx, QString const& rawSelectedText, QString const& imageMimeType);
     void scheduleAutofillFocusProbe();
     void runSensitiveJavaScript(QString& script);
-    void closeActiveFileDialog();
     void dispatchNextJsEvaluation();
     void updateWebContentPid();
     bool refreshHostingPids();
@@ -909,7 +929,17 @@ private:
     int m_findMatchCount { 0 };
     QString m_findQuery;
     QPointer<QFileDialog> m_activeFileDialog;
+    int m_fileDialogOpenedCountForTesting { 0 };
     std::optional<QStringList> m_filePickerOverrideForTesting;
+    struct ArmedAgentFilePicker {
+        quint64 token { 0 };
+        QStringList paths;
+        std::function<void(ArmedFilePickerResult const&)> onConsumed;
+        std::function<void()> onExpired;
+    };
+    std::optional<ArmedAgentFilePicker> m_armedAgentFilePicker;
+    quint64 m_nextAgentFilePickerToken { 1 };
+    QTimer m_armedAgentFilePickerTimer;
     Function<void(bool)> m_pendingPasteConfirmationCallback;
     bool m_pasteConfirmationPending { false };
     Function<void(bool)> m_pendingBeforeUnloadCallback;
