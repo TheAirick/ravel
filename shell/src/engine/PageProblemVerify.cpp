@@ -2,14 +2,19 @@
 
 #include "config/OnboardingManager.h"
 #include "config/RavelConfig.h"
+#include "engine/CrashDiagnostics.h"
 #include "engine/RavelWebViewItem.h"
 #include "media/MediaController.h"
 #include "model/TabManager.h"
 
+#include <fcntl.h>
+
+#include <QClipboard>
 #include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QImage>
 #include <QMetaObject>
 #include <QQmlApplicationEngine>
@@ -421,6 +426,32 @@ void runPageProblemVerify(QQmlApplicationEngine& engine, PageProblemFixtureServe
             QStringLiteral("source=%1, %2").arg(source ? source->objectName() + QStringLiteral(" ") + QString::fromLatin1(source->metaObject()->className()) : QStringLiteral("none"), gpuDetail));
     }
 
+    // RAV-144: "Copy details" on the crash card copies the build, reason, sanitized URL, PID,
+    // and any captured renderer crash lines to the clipboard, and toggles brief feedback.
+    {
+        if (auto* cb = QGuiApplication::clipboard())
+            cb->setText(QString(), QClipboard::Clipboard);
+        bool const copiedPressed = card && pressButton(card, QStringLiteral("pageProblemCopyDetailsButton"));
+        Harness::pumpMs(50);
+        QString const copiedText = QGuiApplication::clipboard()
+            ? QGuiApplication::clipboard()->text(QClipboard::Clipboard)
+            : QString();
+        bool const feedbackOn = card && card->property("copiedFeedback").toBool();
+        bool const hasBuild = copiedText.contains(QStringLiteral("Ravel:"))
+            && copiedText.contains(QStringLiteral("Engine: Ladybird"));
+        bool const hasReason = copiedText.contains(QStringLiteral("Reason: ProcessCrash"));
+        bool const hasOriginOnly = copiedText.contains(QStringLiteral("URL: http://127.0.0.1:"))
+            && !copiedText.contains(QStringLiteral("/crash-page"));
+        bool const noBannerLeak = !copiedText.contains(QStringLiteral("Last page loaded:"));
+        bool const hasPid = copiedText.contains(QStringLiteral("Renderer PID: %1").arg(pid1));
+        bool const hasEngineOutput = copiedText.contains(QStringLiteral("Engine output:"));
+        h.step(QStringLiteral("2c.copy-crash-details"),
+            copiedPressed && feedbackOn && hasBuild && hasReason && hasOriginOnly && noBannerLeak && hasPid && hasEngineOutput,
+            QStringLiteral("pressed=%1 feedback=%2 build=%3 reason=%4 originOnly=%5 noBanner=%6 pid=%7 output=%8 len=%9")
+                .arg(copiedPressed).arg(feedbackOn).arg(hasBuild).arg(hasReason).arg(hasOriginOnly)
+                .arg(noBannerLeak).arg(hasPid).arg(hasEngineOutput).arg(copiedText.size()));
+    }
+
     // The memory-limit card (upstream's ExceededMemoryLimit; can't be triggered on demand).
     view->setCrashStateForTesting(true, true);
     Harness::pumpMs(250);
@@ -719,6 +750,237 @@ void runPageProblemVerify(QQmlApplicationEngine& engine, PageProblemFixtureServe
         if (QQuickItem* pipCard = shownCard(window, pipTab))
             pressButton(pipCard, QStringLiteral("pageProblemReloadButton"));
         waitForPage(tabs, pipTab, QStringLiteral("pip-page"), 15000);
+    }
+
+    // RAV-144: Mini Ravel (PeekWindow) shows the shared PageProblemCard when its renderer
+    // crashes, copies sanitized crash details, and recovers in a new renderer on Reload.
+    {
+        auto* peekWin = root->findChild<QQuickWindow*>(QStringLiteral("peekWindow"));
+        QString const peekUrl = base + QStringLiteral("/crash-page?secret=redact-me#frag");
+        bool const opened = peekWin && QMetaObject::invokeMethod(
+            root,
+            "openPeekWindow",
+            Q_ARG(QVariant, peekUrl),
+            Q_ARG(QVariant, false));
+        RavelWebViewItem* peekView = nullptr;
+        bool const peekLoaded = opened && Harness::pumpUntil([&]() {
+            peekView = peekWin->property("activeWebView").value<RavelWebViewItem*>();
+            return peekWin->isVisible()
+                && peekWin->property("peekActive").toBool()
+                && peekView && peekView->webContentPid() > 1
+                && !peekView->isLoading() && !peekView->crashed()
+                && Harness::evalJs(peekView, QStringLiteral("window.__probe || ''"), 800) == QStringLiteral("crash-page");
+        }, 15000);
+
+        auto shownPeekCard = [&]() -> QQuickItem* {
+            if (!peekWin || !peekWin->contentItem())
+                return nullptr;
+            QQuickItem* c = findItem(peekWin->contentItem(), QStringLiteral("peekPageProblemCard"));
+            return (c && c->isVisible() && c->property("showing").toBool()) ? c : nullptr;
+        };
+
+        bool const noPeekCardBefore = peekLoaded && !shownPeekCard();
+        pid_t const peekPid1 = peekLoaded ? static_cast<pid_t>(peekView->webContentPid()) : 0;
+        if (peekPid1 > 1)
+            ::kill(peekPid1, SIGKILL);
+
+        QQuickItem* peekCard = nullptr;
+        bool const peekCardShown = peekPid1 > 1 && Harness::pumpUntil([&]() {
+            peekCard = shownPeekCard();
+            return peekView && peekView->crashed() && peekCard != nullptr;
+        }, 10000);
+        bool const peekKindOk = peekCard
+            && peekCard->property("kind").toString() == QStringLiteral("crash")
+            && peekCard->property("titleText").toString() == QStringLiteral("This page crashed");
+
+        bool peekFrostSafe = false;
+        if (peekCard) {
+            QQuickItem* bg = peekCard->property("glassBackground").value<QQuickItem*>();
+            QQuickItem* frost = bg ? findItem(bg, QStringLiteral("glassBackgroundFrosted")) : nullptr;
+            auto* source = frost ? frost->property("sourceItem").value<QQuickItem*>() : nullptr;
+            bool sourceIsAncestor = false;
+            for (QQuickItem* up = frost; up && source; up = up->parentItem())
+                sourceIsAncestor = sourceIsAncestor || up == source;
+            peekFrostSafe = frost && source && !sourceIsAncestor;
+        }
+
+        if (auto* cb = QGuiApplication::clipboard())
+            cb->setText(QString(), QClipboard::Clipboard);
+        bool const peekCopied = peekCard && pressButton(peekCard, QStringLiteral("pageProblemCopyDetailsButton"));
+        Harness::pumpMs(50);
+        QString const peekClip = QGuiApplication::clipboard()
+            ? QGuiApplication::clipboard()->text(QClipboard::Clipboard)
+            : QString();
+        bool const peekDetailsOk = peekCopied
+            && peekClip.contains(QStringLiteral("Reason: ProcessCrash"))
+            && peekClip.contains(QStringLiteral("URL: http://127.0.0.1:"))
+            && !peekClip.contains(QStringLiteral("/crash-page"))
+            && !peekClip.contains(QStringLiteral("redact-me"))
+            && !peekClip.contains(QStringLiteral("#frag"))
+            && !peekClip.contains(QStringLiteral("Last page loaded:"));
+
+        bool const peekReloadPressed = peekCard && pressButton(peekCard, QStringLiteral("pageProblemReloadButton"));
+        bool const peekRecovered = peekReloadPressed && Harness::pumpUntil([&]() {
+            return peekView && peekView->webContentPid() > 1
+                && peekView->webContentPid() != peekPid1
+                && !peekView->isLoading() && !peekView->crashed()
+                && !shownPeekCard()
+                && Harness::evalJs(peekView, QStringLiteral("window.__probe || ''"), 800) == QStringLiteral("crash-page");
+        }, 15000);
+
+        if (peekWin && peekWin->property("peekActive").toBool())
+            QMetaObject::invokeMethod(peekWin, "dismissPeek");
+        Harness::pumpMs(200);
+
+        h.step(QStringLiteral("11b.peek-crash-card-and-reload"),
+            peekLoaded && noPeekCardBefore && peekCardShown && peekKindOk && peekFrostSafe
+                && peekDetailsOk && peekRecovered,
+            QStringLiteral("loaded=%1 before=%2 shown=%3 kind=%4 frost=%5 copy=%6 recovered=%7")
+                .arg(peekLoaded).arg(noPeekCardBefore).arg(peekCardShown).arg(peekKindOk)
+                .arg(peekFrostSafe).arg(peekDetailsOk).arg(peekRecovered));
+    }
+
+    // RAV-144: End-to-end renderer stderr -> crash card Copy details, origin-only URL reduction,
+    // no cross-tab banner bleed, and purge on tab close (adopted from review fixture).
+    {
+        QString const otherBase = QString(base).replace(QStringLiteral("127.0.0.1"), QStringLiteral("localhost"));
+        int const vTab = tabs->createTab(otherBase + QStringLiteral("/crash-page"), true, -1, true);
+        RavelWebViewItem* vView = waitForPage(tabs, vTab, QStringLiteral("crash-page"), 15000);
+        pid_t const vPid = vView ? static_cast<pid_t>(vView->webContentPid()) : 0;
+        char selfBuf[256] = {};
+        char rendBuf[256] = {};
+        ::readlink("/proc/self/fd/2", selfBuf, sizeof(selfBuf) - 1);
+        if (vPid > 1)
+            ::readlink(QStringLiteral("/proc/%1/fd/2").arg(vPid).toLocal8Bit().constData(), rendBuf, sizeof(rendBuf) - 1);
+        bool const samePipe = vPid > 1 && QByteArray(selfBuf).startsWith("pipe:") && QByteArray(selfBuf) == QByteArray(rendBuf);
+        bool wrote = false;
+        if (vPid > 1) {
+            int const fd = ::open(QStringLiteral("/proc/%1/fd/2").arg(vPid).toLocal8Bit().constData(), O_WRONLY | O_CLOEXEC);
+            if (fd >= 0) {
+                QByteArray const text = QByteArrayLiteral(
+                    "VERIFICATION FAILED: !m_review_fixture.is_null() at ./Libraries/LibWeb/Review/Fixture.cpp:144\n"
+                    "#0 0x00007f0000001234 in Web::Review::Fixture::explode() at ./Libraries/LibWeb/Review/Fixture.cpp:144\n"
+                    "Loaded https://gemini.google.com/app/c0ffee1234?token=SECRET-TOKEN#frag\n");
+                wrote = ::write(fd, text.constData(), text.size()) == text.size();
+                ::close(fd);
+            }
+            Harness::pumpMs(50);
+            ::kill(vPid, SIGABRT);
+        }
+        QQuickItem* vCard = nullptr;
+        bool const vShown = wrote && Harness::pumpUntil([&]() {
+            vCard = shownCard(window, vTab);
+            return vView && vView->crashed() && vCard != nullptr;
+        }, 10000);
+        if (auto* cb = QGuiApplication::clipboard())
+            cb->setText(QString(), QClipboard::Clipboard);
+        bool const vCopied = vCard && pressButton(vCard, QStringLiteral("pageProblemCopyDetailsButton"));
+        Harness::pumpMs(50);
+        QString const vClip = QGuiApplication::clipboard()
+            ? QGuiApplication::clipboard()->text(QClipboard::Clipboard)
+            : QString();
+        bool const hasVerify = vClip.contains(QStringLiteral("VERIFICATION FAILED: !m_review_fixture.is_null() at ./Libraries/LibWeb/Review/Fixture.cpp:144"));
+        bool const hasFrame = vClip.contains(QStringLiteral("Web::Review::Fixture::explode()"));
+        bool const originOnly = vClip.contains(QStringLiteral("Loaded https://gemini.google.com"))
+            && !vClip.contains(QStringLiteral("/app/c0ffee1234"))
+            && !vClip.contains(QStringLiteral("SECRET-TOKEN"))
+            && !vClip.contains(QStringLiteral("#frag"));
+        bool const noBannerBleed = !vClip.contains(QStringLiteral("Last page loaded:"))
+            && !vClip.contains(QStringLiteral("spontaneous-hang"));
+        tabs->closeTab(vTab);
+        Harness::pumpMs(250);
+        qint64 const afterCloseMs = CrashDiagnostics::nowMonotonicMs();
+        bool const purgedAfterClose = CrashDiagnostics::recentCrashLinesForPid(0, afterCloseMs).isEmpty()
+            && CrashDiagnostics::recentCrashLinesForPid(vPid, afterCloseMs).isEmpty();
+        h.step(QStringLiteral("11c.verify-text-from-renderer-stderr-reaches-card"),
+            samePipe && wrote && vShown && vCopied && hasVerify && hasFrame && originOnly && noBannerBleed && purgedAfterClose,
+            QStringLiteral("samePipe=%1 wrote=%2 shown=%3 copied=%4 verify=%5 frame=%6 originOnly=%7 noBanner=%8 purged=%9")
+                .arg(samePipe).arg(wrote).arg(vShown).arg(vCopied).arg(hasVerify)
+                .arg(hasFrame).arg(originOnly).arg(noBannerBleed).arg(purgedAfterClose));
+    }
+
+    // RAV-144: Two-crash Sandboxed + Shared isolation: a Sandboxed renderer's abort output and
+    // origin must never bleed into a Shared tab's crash copy, and closing the Sandboxed tab
+    // clears its lines immediately.
+    {
+        QString const prevWs = tabs->activeWorkspaceId();
+        QString const sbWs = tabs->createWorkspace(QStringLiteral("Crash Sandbox"));
+        config->setSpaceLoginsMode(sbWs, QStringLiteral("sandboxed"));
+        Harness::pumpMs(50);
+        tabs->switchWorkspace(sbWs);
+        QString const otherBase = QString(base).replace(QStringLiteral("127.0.0.1"), QStringLiteral("localhost"));
+        int const sbTab = tabs->createTab(otherBase + QStringLiteral("/crash-page?sb=1"), true, -1, true);
+        RavelWebViewItem* sbView = waitForPage(tabs, sbTab, QStringLiteral("crash-page"), 15000);
+        bool const sbPrivate = sbView && sbView->privateSession();
+        pid_t const sbPid = sbView ? static_cast<pid_t>(sbView->webContentPid()) : 0;
+        bool sbWrote = false;
+        if (sbPid > 1) {
+            int const fd = ::open(QStringLiteral("/proc/%1/fd/2").arg(sbPid).toLocal8Bit().constData(), O_WRONLY | O_CLOEXEC);
+            if (fd >= 0) {
+                QByteArray const text = QByteArrayLiteral(
+                    "UNEXPECTED ERROR: sandboxed-only-marker at ./Libraries/LibWeb/Test.cpp:42\n"
+                    "Loaded https://sandbox-secret.example/private/999?tok=xyz\n");
+                sbWrote = ::write(fd, text.constData(), text.size()) == text.size();
+                ::close(fd);
+            }
+            Harness::pumpMs(50);
+            ::kill(sbPid, SIGABRT);
+        }
+        QQuickItem* sbCard = nullptr;
+        bool const sbShown = sbWrote && Harness::pumpUntil([&]() {
+            sbCard = shownCard(window, sbTab);
+            return sbView && sbView->crashed() && sbCard != nullptr;
+        }, 10000);
+        if (auto* cb = QGuiApplication::clipboard())
+            cb->setText(QString(), QClipboard::Clipboard);
+        bool const sbCopied = sbCard && pressButton(sbCard, QStringLiteral("pageProblemCopyDetailsButton"));
+        Harness::pumpMs(50);
+        QString const sbClip = QGuiApplication::clipboard()
+            ? QGuiApplication::clipboard()->text(QClipboard::Clipboard)
+            : QString();
+        bool const sbSelfOk = sbCopied
+            && sbClip.contains(QStringLiteral("sandboxed-only-marker"))
+            && sbClip.contains(QStringLiteral("https://sandbox-secret.example"))
+            && !sbClip.contains(QStringLiteral("/private/999"))
+            && !sbClip.contains(QStringLiteral("tok=xyz"))
+            && sbClip.contains(QStringLiteral("Session: sandboxed"));
+
+        // Now switch back to Shared Space and crash a Shared tab while the Sandboxed tab is still open.
+        tabs->switchWorkspace(prevWs);
+        int const shTab = tabs->createTab(base + QStringLiteral("/crash-page?shared=1"), true, -1, true);
+        RavelWebViewItem* shView = waitForPage(tabs, shTab, QStringLiteral("crash-page"), 15000);
+        pid_t const shPid = shView ? static_cast<pid_t>(shView->webContentPid()) : 0;
+        if (shPid > 1)
+            ::kill(shPid, SIGKILL);
+        QQuickItem* shCard = nullptr;
+        bool const shShown = shPid > 1 && Harness::pumpUntil([&]() {
+            shCard = shownCard(window, shTab);
+            return shView && shView->crashed() && shCard != nullptr;
+        }, 10000);
+        if (auto* cb = QGuiApplication::clipboard())
+            cb->setText(QString(), QClipboard::Clipboard);
+        bool const shCopied = shCard && pressButton(shCard, QStringLiteral("pageProblemCopyDetailsButton"));
+        Harness::pumpMs(50);
+        QString const shClip = QGuiApplication::clipboard()
+            ? QGuiApplication::clipboard()->text(QClipboard::Clipboard)
+            : QString();
+        bool const noSandboxedBleed = shCopied
+            && !shClip.contains(QStringLiteral("sandboxed-only-marker"))
+            && !shClip.contains(QStringLiteral("sandbox-secret.example"))
+            && !shClip.contains(QStringLiteral("Last page loaded:"));
+
+        tabs->closeTab(sbTab);
+        tabs->closeTab(shTab);
+        tabs->deleteWorkspace(sbWs);
+        Harness::pumpMs(250);
+        qint64 const afterCloseMs = CrashDiagnostics::nowMonotonicMs();
+        bool const sbPurged = CrashDiagnostics::recentCrashLinesForPid(sbPid, afterCloseMs).isEmpty()
+            && CrashDiagnostics::recentCrashLinesForPid(0, afterCloseMs).isEmpty();
+
+        h.step(QStringLiteral("11d.sandboxed-crash-no-cross-tab-bleed"),
+            sbPrivate && sbShown && sbSelfOk && shShown && noSandboxedBleed && sbPurged,
+            QStringLiteral("private=%1 sbShown=%2 sbSelf=%3 shShown=%4 noBleed=%5 purged=%6")
+                .arg(sbPrivate).arg(sbShown).arg(sbSelfOk).arg(shShown).arg(noSandboxedBleed).arg(sbPurged));
     }
 
     // Review screenshots for RAV-56 bug 8 (dark-mode popover opacity): the command palette, find

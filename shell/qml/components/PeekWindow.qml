@@ -1428,6 +1428,22 @@ Window {
         Item {
             id: peekCanvasContainer
             objectName: "peekCanvasContainer"
+            property bool problemCardEverShown: false
+            readonly property bool pageProblem: Boolean(peekWin.peekActive
+                && peekWin.internalPage === ""
+                && peekWin.activeWebView
+                && (peekWin.activeWebView.crashed || peekWin.activeWebView.unresponsive))
+            onPageProblemChanged: {
+                if (pageProblem)
+                    problemCardEverShown = true
+            }
+            Connections {
+                target: peekWin
+                function onPeekActiveChanged() {
+                    if (!peekWin.peekActive)
+                        peekCanvasContainer.problemCardEverShown = false
+                }
+            }
             anchors.top: topBar.bottom
             anchors.left: parent.left
             anchors.right: parent.right
@@ -1611,12 +1627,12 @@ Window {
                         if (peekWin.tabManager && peekWin.tabManager.clearPeekWebView)
                             peekWin.tabManager.clearPeekWebView(peekWebView)
                     }
-                    overlayCovered: (peekWin.spacePickerOpen || spacePickerPopover.visible || peekWebContextMenu.visible || peekWin.downloadPromptVisible || peekWin.downloadNoticeVisible || peekBeforeUnloadBar.visible || peekSelectPopup.visible) && usesWaylandSubsurface
+                    overlayCovered: (peekWin.spacePickerOpen || spacePickerPopover.visible || peekWebContextMenu.visible || peekWin.downloadPromptVisible || peekWin.downloadNoticeVisible || peekBeforeUnloadBar.visible || peekSelectPopup.visible || peekWebView.crashed || peekWebView.unresponsive) && usesWaylandSubsurface
                     onContextMenuRequested: function(ctx) {
                         peekWin.openPeekContextMenu(peekWebView, ctx)
                     }
-                    // Vim keys stay out of the page while its select list has the keyboard.
-                    vimInputBlocked: peekSelectPopup.visible || peekBeforeUnloadBar.visible
+                    // Vim keys stay out of the page while its select list, prompt, or crash card is up.
+                    vimInputBlocked: peekSelectPopup.visible || peekBeforeUnloadBar.visible || peekWebView.crashed || peekWebView.unresponsive
                     onSelectDropdownChanged: peekSelectPopup.syncFromView(peekWebView)
                     onBeforeUnloadRequested: {
                         if (peekWin._pendingCloseAction.length > 0) {
@@ -1650,6 +1666,25 @@ Window {
                     onCrashStateChanged: {
                         if (peekWebView.crashed && peekWin._pendingCloseAction.length > 0)
                             peekWin.finishPendingCloseAction(false)
+                    }
+                }
+            }
+
+            // RAV-144: shared crash / memory / hang card in Mini Ravel, matching the main window.
+            Loader {
+                id: peekPageProblemLoader
+                anchors.fill: parent
+                z: 14
+                active: peekCanvasContainer.problemCardEverShown
+                    && Boolean(peekWin.activeWebView)
+                    && peekWin.peekActive
+                    && peekWin.internalPage === ""
+                sourceComponent: Component {
+                    PageProblemCard {
+                        objectName: "peekPageProblemCard"
+                        webView: peekWin.activeWebView
+                        cornerRadius: Theme.canvasRadius
+                        visible: (showing || opacity > 0.01) && peekWin.peekActive && peekWin.internalPage === ""
                     }
                 }
             }

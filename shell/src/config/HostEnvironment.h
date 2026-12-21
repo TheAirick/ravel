@@ -237,10 +237,30 @@ inline void restoreCoreLimitOf(pid_t pid)
     ::prlimit(pid, RLIMIT_CORE, &lim, nullptr);
 }
 
+inline int& originalStderrFdSlot() noexcept
+{
+    static int fd = -1;
+    return fd;
+}
+
+inline void rememberOriginalStderrFd(int fd) noexcept
+{
+    originalStderrFdSlot() = fd;
+}
+
+// In a child between fork and exec (QProcess's child process modifier): async-signal-safe syscalls only.
+inline void restoreStderrInChild() noexcept
+{
+    int const fd = originalStderrFdSlot();
+    if (fd >= 0 && fd != STDERR_FILENO)
+        ::dup2(fd, STDERR_FILENO);
+}
+
 inline void restoreHostLimitsInChild() noexcept
 {
     restoreFileLimitInChild();
     restoreCoreLimitInChild();
+    restoreStderrInChild();
 }
 
 inline void restoreHostLimitsOf(pid_t pid)
@@ -333,7 +353,7 @@ inline bool openUrlThroughPortal(QUrl const& url, int timeoutMs = 3000)
 // couldn't open it). Never Qt's launcher.
 inline bool openUrl(QUrl const& url)
 {
-    if (!changed() && originalFileLimit() == 0 && !originalCoreLimit().changed)
+    if (!changed() && originalFileLimit() == 0 && !originalCoreLimit().changed && originalStderrFdSlot() < 0)
         return openUrlUnchanged(url);
     QString const target = url.isLocalFile() ? url.toLocalFile() : url.toString(QUrl::FullyEncoded);
     QString const xdgOpen = QStandardPaths::findExecutable(QStringLiteral("xdg-open"));

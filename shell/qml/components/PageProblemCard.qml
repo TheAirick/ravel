@@ -18,6 +18,20 @@ Item {
     readonly property bool hung: Boolean(webView && webView.unresponsive && !crashed)
     readonly property bool showing: crashed || hung
     readonly property string kind: crashed ? (forMemory ? "memory" : "crash") : (hung ? "hang" : "")
+    property bool copiedFeedback: false
+
+    onShowingChanged: {
+        if (!showing) {
+            copiedFeedback = false
+            copiedFeedbackTimer.stop()
+        }
+    }
+
+    Timer {
+        id: copiedFeedbackTimer
+        interval: 1800
+        onTriggered: problemRoot.copiedFeedback = false
+    }
 
     readonly property string titleText: kind === "memory"
         ? qsTr("This page used too much memory")
@@ -142,6 +156,67 @@ Item {
                 Layout.fillWidth: true
                 Layout.topMargin: 4
                 spacing: 6
+
+                Rectangle {
+                    id: copyDetailsBtn
+                    objectName: "pageProblemCopyDetailsButton"
+                    visible: problemRoot.crashed
+                    activeFocusOnTab: true
+                    Layout.preferredWidth: copyDetailsRow.implicitWidth + 16
+                    Layout.preferredHeight: 26
+                    radius: Theme.radiusButton
+                    color: copyDetailsMouse.pressed
+                        ? Theme.fillPressed
+                        : (copyDetailsMouse.containsMouse ? Theme.fillButtonHover : Theme.fillHover)
+                    border.width: activeFocus ? 1.5 : 1
+                    border.color: activeFocus ? Theme.focusRing : Theme.stroke
+
+                    function trigger() {
+                        if (problemRoot.interactive && problemRoot.webView && problemRoot.webView.copyCrashDetails()) {
+                            problemRoot.copiedFeedback = true
+                            copiedFeedbackTimer.restart()
+                        }
+                    }
+
+                    Keys.onReturnPressed: trigger()
+                    Keys.onEnterPressed: trigger()
+
+                    Row {
+                        id: copyDetailsRow
+                        anchors.centerIn: parent
+                        spacing: 5
+
+                        AnimatedCopyIcon {
+                            copied: problemRoot.copiedFeedback
+                            opticalSize: 13
+                            color: Theme.textSecondary
+                            copiedColor: Theme.workspaceAccent
+                            hovered: copyDetailsMouse.containsMouse
+                            pressed: copyDetailsMouse.pressed
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+
+                        Text {
+                            id: copyDetailsLabel
+                            text: problemRoot.copiedFeedback ? qsTr("Copied") : qsTr("Copy details")
+                            textFormat: Text.PlainText
+                            color: Theme.textSecondary
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontSmall + 1
+                            font.weight: Theme.fontWeightMedium
+                            font.hintingPreference: Font.PreferNoHinting
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                    }
+
+                    MouseArea {
+                        id: copyDetailsMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: copyDetailsBtn.trigger()
+                    }
+                }
 
                 Item { Layout.fillWidth: true }
 

@@ -137,6 +137,7 @@ class RavelWebViewItem : public QQuickItem {
     Q_PROPERTY(bool crashed READ crashed NOTIFY crashStateChanged)
     Q_PROPERTY(bool crashedForMemory READ crashedForMemory NOTIFY crashStateChanged)
     Q_PROPERTY(QString crashedUrl READ crashedUrl NOTIFY crashStateChanged)
+    Q_PROPERTY(QString crashDetails READ crashDetails NOTIFY crashStateChanged)
     Q_PROPERTY(bool unresponsive READ unresponsive NOTIFY unresponsiveChanged)
 
 public:
@@ -320,9 +321,11 @@ public:
     bool crashed() const { return m_crashed; }
     bool crashedForMemory() const { return m_crashedForMemory; }
     QString crashedUrl() const { return m_crashedUrl; }
+    QString crashDetails() const { return m_crashDetails; }
     bool unresponsive() const { return m_unresponsive; }
     Q_INVOKABLE void reloadAfterProblem();
     Q_INVOKABLE void waitForUnresponsivePage();
+    Q_INVOKABLE bool copyCrashDetails();
     // --verify-crash: show the memory-limit card, which can't be triggered on demand.
     void setCrashStateForTesting(bool crashed, bool forMemory);
     // Tests: the page answered at least one hang probe since its renderer started.
@@ -766,6 +769,8 @@ private:
     quint64 m_inlineAutofillGeneration { 0 };
     QTimer m_jsEvalTimeoutTimer;
     void syncCrashStateFromPageView(bool active);
+    void refreshCrashDetails();
+    void releaseCrashDiagnostics();
     void clearCrashAndHangState();
     void scheduleCrashRecoveryRepresent();
     bool shouldProbeForHang() const;
@@ -792,6 +797,13 @@ private:
     bool m_crashed { false };
     bool m_crashedForMemory { false };
     QString m_crashedUrl;
+    QString m_crashDetails;
+    QString m_lastCrashReason;
+    qint64 m_lastCrashedPid { 0 };
+    qint64 m_lastCrashTimestampMs { -1 };
+    quint64 m_crashDetailsSerial { 0 };
+    bool m_crashDiagnosticsRegistered { false };
+    bool m_crashDiagnosticsRegisteredPrivate { false };
     bool m_unresponsive { false };
     bool m_reloadWhenCrashStateShows { false };
     quint64 m_reloadKillSerial = 0;
