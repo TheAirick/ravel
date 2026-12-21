@@ -229,12 +229,18 @@ bool runVerifyAutofill(VerifyContext& ctx)
                     "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Ravel Autofill Login</title>"
                     "<style>html,body{margin:0;padding:24px;background:#0f172a;color:#f8fafc;font:500 15px sans-serif}"
                     "input{display:block;width:280px;height:34px;margin:10px 0;padding:6px 10px}</style>"
-                    "</head><body><form id=\"login-form\">"
+                    "</head><body><p id=\"non-input\" style=\"margin:0 0 12px 0;padding:8px 10px;width:280px;height:28px\">Static page text</p>"
+                    "<form id=\"login-form\">"
                     "<input id=\"user\" name=\"username\" type=\"email\" autocomplete=\"username\" value=\"\">"
                     "<input id=\"pass\" name=\"password\" type=\"password\" autocomplete=\"current-password\" value=\"\">"
                     "<input id=\"otp\" name=\"totp\" type=\"text\" autocomplete=\"one-time-code\" inputmode=\"numeric\" maxlength=\"6\" value=\"\">"
                     "</form><script>"
                     "window.__ev = { uIn: 0, uCh: 0, pIn: 0, pCh: 0, oIn: 0, oCh: 0 };"
+                    "window.__slowMouseDownMs = 0;"
+                    "window.__slowKeyDownMs = 0;"
+                    "const busyWait = (ms) => { if (!ms || ms <= 0) return; const end = performance.now() + ms; while (performance.now() < end) {} };"
+                    "document.addEventListener('mousedown', () => busyWait(window.__slowMouseDownMs), true);"
+                    "document.addEventListener('keydown', (e) => { if (e.key === 'Tab') busyWait(window.__slowKeyDownMs); }, true);"
                     "const hook = (id, inK, chK) => {"
                     "  const el = document.getElementById(id);"
                     "  el.addEventListener('input', () => { window.__ev[inK] += 1; });"
@@ -830,6 +836,135 @@ bool runVerifyAutofill(VerifyContext& ctx)
                         .arg(manualFocusedDownEnterOk ? "true" : "false")
                         .arg(manualFilledUserVal));
 
+                // Step 5b (RAV-160): Non-input clicks skip JS autofill probes, while slow mousedown
+                // handlers (120 ms, 300 ms) and slow Tab keydown (150 ms) still open the inline popup
+                // once focus lands in the login input.
+                bool nonInputSkippedProbe = false;
+                bool slowMouse120Opened = false;
+                bool slowMouse300Opened = false;
+                bool slowTab150Opened = false;
+                bool vimEditableShortCircuit = false;
+                int nonInputProbesDelta = -1;
+                if (webView && loadedLogin && quickWin) {
+                    auto clickLoginEl = [&](QString const& elId) -> bool {
+                        QJsonObject const r = evalJson(QStringLiteral(
+                            "(() => { const el = document.getElementById('%1'); if (!el) return JSON.stringify({ok:false}); "
+                            "const b = el.getBoundingClientRect(); "
+                            "return JSON.stringify({ok:true, x: b.left + b.width * 0.5, y: b.top + b.height * 0.5}); })()")
+                                .arg(elId));
+                        if (!r.value(QStringLiteral("ok")).toBool(false))
+                            return false;
+                        QPointF const localPt(r.value(QStringLiteral("x")).toDouble(), r.value(QStringLiteral("y")).toDouble());
+                        QPointF const scenePt = webView->mapToScene(localPt);
+                        QPointF const globPt = quickWin->mapToGlobal(scenePt);
+                        QMouseEvent press(QEvent::MouseButtonPress, scenePt, globPt, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                        QMouseEvent release(QEvent::MouseButtonRelease, scenePt, globPt, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                        QCoreApplication::sendEvent(quickWin, &press);
+                        QCoreApplication::sendEvent(quickWin, &release);
+                        return true;
+                    };
+
+                    auto blurAndClosePopup = [&]() {
+                        QMetaObject::invokeMethod(autofillPopup, "closeInternally");
+                        webView->runJavaScript(QStringLiteral(
+                            "window.__slowMouseDownMs = 0; window.__slowKeyDownMs = 0;"
+                            "if (document.activeElement && document.activeElement.blur) document.activeElement.blur();"));
+                        waitUntil([&]() {
+                            return !webView->editableFieldFocused() && !autofillPopup->property("visible").toBool();
+                        }, 1500);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                        quickWin->requestActivate();
+                        webView->forceActiveFocus();
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                    };
+
+                    // (i) Non-input click triggers zero JS autofill probes and keeps popup closed
+                    blurAndClosePopup();
+                    int const probesBeforeNonInput = webView->autofillProbeCountForTesting();
+                    bool const clickedNonInput = clickLoginEl(QStringLiteral("non-input"));
+                    QElapsedTimer quietWait;
+                    quietWait.start();
+                    while (quietWait.elapsed() < 220) {
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                        QThread::msleep(5);
+                    }
+                    nonInputProbesDelta = webView->autofillProbeCountForTesting() - probesBeforeNonInput;
+                    nonInputSkippedProbe = clickedNonInput
+                        && nonInputProbesDelta == 0
+                        && !autofillPopup->property("visible").toBool();
+
+                    // (ii) Slow capturing mousedown (120 ms) still opens inline autofill popup
+                    blurAndClosePopup();
+                    webView->runJavaScript(QStringLiteral("window.__slowMouseDownMs = 120;"));
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    bool const clicked120 = clickLoginEl(QStringLiteral("user"));
+                    slowMouse120Opened = clicked120 && waitUntil([&]() {
+                        return autofillPopup->property("visible").toBool()
+                            && autofillPopup->property("entryCount").toInt() == 1
+                            && !autofillPopup->property("manualFocus").toBool()
+                            && webView->hasActiveFocus();
+                    }, 3000);
+
+                    // (iii) Slow capturing mousedown (300 ms) still opens inline autofill popup
+                    blurAndClosePopup();
+                    webView->runJavaScript(QStringLiteral("window.__slowMouseDownMs = 300;"));
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    bool const clicked300 = clickLoginEl(QStringLiteral("user"));
+                    slowMouse300Opened = clicked300 && waitUntil([&]() {
+                        return autofillPopup->property("visible").toBool()
+                            && autofillPopup->property("entryCount").toInt() == 1
+                            && !autofillPopup->property("manualFocus").toBool()
+                            && webView->hasActiveFocus();
+                    }, 3000);
+
+                    // (iv) Slow capturing Tab keydown (150 ms) from blurred document into #user still opens inline popup
+                    blurAndClosePopup();
+                    webView->runJavaScript(QStringLiteral("window.__slowKeyDownMs = 150;"));
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    QKeyEvent tabDown(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier, QStringLiteral("\t"));
+                    QKeyEvent tabUp(QEvent::KeyRelease, Qt::Key_Tab, Qt::NoModifier, QStringLiteral("\t"));
+                    QCoreApplication::sendEvent(quickWin, &tabDown);
+                    QCoreApplication::sendEvent(quickWin, &tabUp);
+                    slowTab150Opened = waitUntil([&]() {
+                        return autofillPopup->property("visible").toBool()
+                            && autofillPopup->property("entryCount").toInt() == 1
+                            && !autofillPopup->property("manualFocus").toBool()
+                            && webView->hasActiveFocus();
+                    }, 3000);
+
+                    // (v) Typing 'f' inside the focused login input with Vim hints enabled skips the Vim JS probe
+                    bool const prevVimEnabled = config->vimEnabled();
+                    config->setVimEnabled(true);
+                    webView->runJavaScript(QStringLiteral("document.getElementById('user').value='';"));
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                    int const vimProbesBefore = webView->vimProbeCountForTesting();
+                    QKeyEvent fDown(QEvent::KeyPress, Qt::Key_F, Qt::NoModifier, QStringLiteral("f"));
+                    QKeyEvent fUp(QEvent::KeyRelease, Qt::Key_F, Qt::NoModifier, QStringLiteral("f"));
+                    QCoreApplication::sendEvent(quickWin, &fDown);
+                    QCoreApplication::sendEvent(quickWin, &fUp);
+                    bool const fTypedVerbatim = waitUntil([&]() {
+                        return evalJson(QStringLiteral("JSON.stringify({v: document.getElementById('user').value})"))
+                                   .value(QStringLiteral("v"))
+                                   .toString()
+                            == QStringLiteral("f");
+                    }, 1500);
+                    vimEditableShortCircuit = fTypedVerbatim
+                        && (webView->vimProbeCountForTesting() == vimProbesBefore);
+                    config->setVimEnabled(prevVimEnabled);
+
+                    blurAndClosePopup();
+                }
+                reportStep(
+                    QStringLiteral("5b.slow-page-inline-autofill-and-non-input-skip"),
+                    nonInputSkippedProbe && slowMouse120Opened && slowMouse300Opened
+                        && slowTab150Opened && vimEditableShortCircuit,
+                    QStringLiteral("nonInputDelta=%1 slow120=%2 slow300=%3 slowTab150=%4 vimSkip=%5")
+                        .arg(nonInputProbesDelta)
+                        .arg(slowMouse120Opened ? "true" : "false")
+                        .arg(slowMouse300Opened ? "true" : "false")
+                        .arg(slowTab150Opened ? "true" : "false")
+                        .arg(vimEditableShortCircuit ? "true" : "false"));
+
                 // Step 6: Modern SPA form-less email-only, email+password, and open Shadow DOM login detection
                 bool loadedSpa = false;
                 bool spaStep1Detected = false;
@@ -1116,7 +1251,7 @@ bool runVerifyAutofill(VerifyContext& ctx)
                     std::cerr << "ravel-shell: verify-autofill FAILED (" << afFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-autofill OK (9/9 checks passed, warnings=0)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-autofill OK (10/10 checks passed, warnings=0)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
     });

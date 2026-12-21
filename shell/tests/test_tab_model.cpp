@@ -13185,6 +13185,58 @@ void test_workspace_reordering()
         "RAV-87: old session with no saved order key keeps its existing order");
 }
 
+void test_rav160_transient_active_state_does_not_save_session()
+{
+    using namespace Ravel;
+    QTemporaryDir tempDir;
+    QString const path = tempDir.filePath(QStringLiteral("state/ravel/session.json"));
+
+    TabManager mgr;
+    mgr.setSessionPathForTesting(path);
+    mgr.setAutoSaveEnabled(true);
+    int const t1 = mgr.createTab(QStringLiteral("https://x.com/LadybirdBrowser"), true);
+    check(mgr.saveSessionNow() && mgr.waitForSessionWrites(10000),
+        "RAV-160: initial session save succeeds");
+
+    qint64 const snapsBefore = mgr.sessionSaveStats().value(QStringLiteral("snapshots")).toLongLong();
+    quint64 const writtenBefore = mgr.sessionSaveStats().value(QStringLiteral("written")).toULongLong();
+
+    // Transient UI signals on the active tab (zoom, fullscreen, link hover / loadProgress via activeTabStateChanged)
+    // must NOT arm session.json autosaves.
+    for (int i = 0; i < 10; ++i) {
+        mgr.syncTabZoomLevel(t1, 1.0 + (i % 2) * 0.1);
+        mgr.setTabHtmlFullscreenForTesting(t1, (i % 2) == 0);
+        emit mgr.activeTabStateChanged();
+    }
+
+    QElapsedTimer wait;
+    wait.start();
+    while (wait.elapsed() < 450) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        QThread::msleep(10);
+    }
+    mgr.waitForSessionWrites(5000);
+
+    qint64 const snapsAfterTransient = mgr.sessionSaveStats().value(QStringLiteral("snapshots")).toLongLong();
+    quint64 const writtenAfterTransient = mgr.sessionSaveStats().value(QStringLiteral("written")).toULongLong();
+    check(snapsAfterTransient == snapsBefore && writtenAfterTransient == writtenBefore,
+        "RAV-160: transient activeTabStateChanged bursts do not trigger session snapshots or disk writes");
+
+    // Real persisted mutations still schedule and complete an autosave cleanly.
+    mgr.createTab(QStringLiteral("https://x.com/ladybirdbrowser/status/2124895696516202969"), false);
+    QElapsedTimer saveWait;
+    saveWait.start();
+    while (saveWait.elapsed() < 2000
+        && mgr.sessionSaveStats().value(QStringLiteral("snapshots")).toLongLong() == snapsBefore) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        QThread::msleep(10);
+    }
+    check(mgr.waitForSessionWrites(10000)
+            && mgr.sessionSaveStats().value(QStringLiteral("snapshots")).toLongLong() > snapsBefore
+            && session_on_disk_has_url(path, QStringLiteral("https://x.com/ladybirdbrowser/status/2124895696516202969")),
+        "RAV-160: real persisted tab mutation still triggers debounced background session save");
+}
+
 int main(int argc, char* argv[])
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -13257,6 +13309,7 @@ int main(int argc, char* argv[])
     test_rav76_workspace_last_active_tab_id();
     test_rav88_space_switch_replaces_rows_cleanly();
     test_workspace_reordering();
+    test_rav160_transient_active_state_does_not_save_session();
 
     if (failures > 0) {
         std::cerr << failures << " tabmodel/config test(s) failed\n";

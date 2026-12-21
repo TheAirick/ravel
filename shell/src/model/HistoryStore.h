@@ -12,6 +12,12 @@
 #include <QVariantMap>
 #include <QVector>
 
+#include <atomic>
+#include <condition_variable>
+#include <mutex>
+#include <optional>
+#include <thread>
+
 Q_MOC_INCLUDE("model/TabManager.h")
 
 namespace Ravel {
@@ -82,6 +88,9 @@ public:
     Q_INVOKABLE void setHistoryPathForTesting(QString const& path);
     Q_INVOKABLE bool load();
     Q_INVOKABLE bool saveNow();
+    void saveInBackground();
+    bool waitForIdle(int timeoutMs = 5000);
+    void shutdown();
 
     Q_INVOKABLE void bindTabManager(Ravel::TabManager* manager);
 
@@ -102,12 +111,23 @@ public:
     QVector<HistoryEntry> const& entries() const { return m_entries; }
 
     void clearForTesting();
+    void setWriteDelayMsForTesting(int delayMs) { m_writeDelayMsForTesting.store(delayMs, std::memory_order_relaxed); }
+    bool isDirtyForTesting() const { return m_dirty; }
 
 signals:
     void historyChanged();
     void persistenceEnabledChanged();
 
 private:
+    struct SaveSnapshot {
+        QString path;
+        QVector<HistoryEntry> entries;
+        QHash<QString, QString> hostFavicons;
+        QStringList hostFaviconOrder;
+        bool explicitlyCleared { false };
+        quint64 seq { 0 };
+    };
+
     int findIndexByUrl(QString const& normalizedUrl) const;
     bool storeHostFavicon(QString const& host, QString const& faviconSource);
     void attachToWebView(int tabId, RavelWebViewItem* view);
@@ -115,6 +135,9 @@ private:
     void updateMetadataForUrl(QString const& url, QString const& title, QString const& faviconSource);
     void loadFromJsonObject(QJsonObject const& root);
     void markDirty();
+    SaveSnapshot captureSnapshot(quint64 seq) const;
+    bool writeSnapshotLocked(SaveSnapshot const& snap);
+    void workerRun();
 
     QString m_pathOverride;
     bool m_persistenceEnabled { false };
@@ -123,6 +146,7 @@ private:
     bool m_writeProtectedForNewerVersion { false };
     bool m_loadFailedNoBackup { false };
     bool m_explicitlyCleared { false };
+    bool m_shutdown { false };
     QVector<HistoryEntry> m_entries;
     QHash<QString, QString> m_hostFavicons;
     QStringList m_hostFaviconOrder;
@@ -131,6 +155,18 @@ private:
     QVector<QMetaObject::Connection> m_tabManagerConns;
     QHash<int, QVector<QMetaObject::Connection>> m_webViewConns;
     QTimer m_saveTimer;
+
+    std::mutex m_mutex;
+    std::condition_variable m_wake;
+    std::condition_variable m_idle;
+    std::mutex m_writeMutex;
+    std::thread m_thread;
+    std::optional<SaveSnapshot> m_pending;
+    quint64 m_nextSeq { 1 };
+    quint64 m_lastCommittedSeq { 0 };
+    bool m_inFlight { false };
+    bool m_stop { false };
+    std::atomic<int> m_writeDelayMsForTesting { 0 };
 };
 
 }

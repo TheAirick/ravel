@@ -79,7 +79,9 @@ TabManager::TabManager(QObject* parent)
     connect(this, &TabManager::structureChanged, this, &TabManager::syncCollapsedKeptTabs);
     connect(this, &TabManager::structureChanged, this, &TabManager::scheduleSessionSave);
     connect(this, &TabManager::activeTabChanged, this, &TabManager::scheduleSessionSave);
-    connect(this, &TabManager::activeTabStateChanged, this, &TabManager::scheduleSessionSave);
+    // RAV-160: activeTabStateChanged fires on transient UI updates (hoveredUrl, loadProgress,
+    // canGoBack/Forward, findInPage, fullscreen, zoom) that are not stored in session.json.
+    // Persisted tab mutations already emit structureChanged/activeTabChanged/workspacesChanged.
     connect(this, &TabManager::structureChanged, this, [this]() {
         if (!m_structureChangeActiveTabOnly)
             emit activeSplitPanesChanged();

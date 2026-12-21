@@ -299,6 +299,7 @@ void BoostsManager::bindTabManager(TabManager* tabManager)
     }
     m_viewLoadConnections.clear();
     m_jsAppliedGeneration.clear();
+    m_viewsWithBoostCss.clear();
 
     m_tabManager = tabManager;
     if (!m_tabManager)
@@ -319,6 +320,7 @@ void BoostsManager::bindTabManager(TabManager* tabManager)
             m_viewLoadConnections.erase(connIt);
         }
         m_jsAppliedGeneration.remove(view);
+        m_viewsWithBoostCss.remove(view);
     });
 
     for (TabEntry const& tab : m_tabManager->tabs()) {
@@ -342,6 +344,7 @@ void BoostsManager::attachViewSignals(RavelWebViewItem* view)
     connect(view, &QObject::destroyed, this, [this, view]() {
         m_viewLoadConnections.remove(view);
         m_jsAppliedGeneration.remove(view);
+        m_viewsWithBoostCss.remove(view);
     });
 
     if (view->hasLivePageView() && isWebBoostEligibleUrl(view->url()))
@@ -653,6 +656,12 @@ void BoostsManager::applyCssToView(RavelWebViewItem* view)
         return;
 
     QString const css = combinedCssForUrl(url);
+    if (css.isEmpty()) {
+        if (!m_viewsWithBoostCss.remove(view))
+            return;
+    } else {
+        m_viewsWithBoostCss.insert(view);
+    }
     view->runJavaScript(buildCssInjectionScript(css));
 }
 
@@ -665,10 +674,16 @@ void BoostsManager::applyBoostsOnLoadFinished(RavelWebViewItem* view, QString co
     if (!isWebBoostEligibleUrl(effectiveUrl))
         return;
 
-    // Always send apply-or-remove CSS script on load finish so navigating from a boosted domain
-    // to a non-boosted/disabled page never leaves stale #ravel-boost-css behind.
+    // RAV-160: skip sending a no-op #ravel-boost-css removal script on every loadFinished when
+    // no boost CSS was ever applied to this view. Still send removal when navigating away from
+    // a boosted domain or after disabling a previously applied boost.
     QString const css = combinedCssForUrl(effectiveUrl);
-    view->runJavaScript(buildCssInjectionScript(css));
+    if (!css.isEmpty()) {
+        m_viewsWithBoostCss.insert(view);
+        view->runJavaScript(buildCssInjectionScript(css));
+    } else if (m_viewsWithBoostCss.remove(view)) {
+        view->runJavaScript(buildCssInjectionScript(css));
+    }
 
     QString const js = combinedJsForUrl(effectiveUrl);
     if (!js.isEmpty()) {
@@ -720,6 +735,7 @@ void BoostsManager::clearTestingOverrides()
     m_configOverride.clear();
     m_openFolderHook = nullptr;
     m_watchEnabled = true;
+    m_viewsWithBoostCss.clear();
     connectConfigSignals();
     reload();
 }

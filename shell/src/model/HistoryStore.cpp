@@ -16,7 +16,10 @@
 #include <QUrl>
 
 #include <algorithm>
+#include <chrono>
 #include <iostream>
+
+#include <pthread.h>
 
 namespace Ravel {
 
@@ -71,7 +74,7 @@ HistoryStore::HistoryStore(bool standaloneForTesting, QObject* parent)
     m_saveTimer.setInterval(400);
     connect(&m_saveTimer, &QTimer::timeout, this, [this]() {
         if (m_persistenceEnabled && m_dirty)
-            saveNow();
+            saveInBackground();
     });
 }
 
@@ -79,12 +82,7 @@ HistoryStore::~HistoryStore()
 {
     if (m_persistenceEnabled && m_dirty)
         saveNow();
-    for (auto const& c : m_tabManagerConns)
-        disconnect(c);
-    for (auto const& list : m_webViewConns) {
-        for (auto const& c : list)
-            disconnect(c);
-    }
+    shutdown();
 }
 
 HistoryStore* HistoryStore::instance()
@@ -524,6 +522,7 @@ bool HistoryStore::load()
 {
     if (!m_persistenceEnabled && m_pathOverride.isEmpty())
         return false;
+    waitForIdle();
 
     m_restoredFromBackup = false;
     m_writeProtectedForNewerVersion = false;
@@ -584,20 +583,25 @@ bool HistoryStore::load()
     return false;
 }
 
-bool HistoryStore::saveNow()
+HistoryStore::SaveSnapshot HistoryStore::captureSnapshot(quint64 seq) const
 {
-    m_saveTimer.stop();
-    if (!m_persistenceEnabled && m_pathOverride.isEmpty())
-        return false;
-    if (m_writeProtectedForNewerVersion)
-        return false;
-    if (m_entries.isEmpty() && !m_explicitlyCleared && m_loadFailedNoBackup) {
-        m_dirty = false;
-        return false;
-    }
+    SaveSnapshot snap;
+    snap.path = historyPath();
+    snap.entries = m_entries;
+    snap.hostFavicons = m_hostFavicons;
+    snap.hostFaviconOrder = m_hostFaviconOrder;
+    snap.explicitlyCleared = m_explicitlyCleared;
+    snap.seq = seq;
+    return snap;
+}
+
+bool HistoryStore::writeSnapshotLocked(SaveSnapshot const& snap)
+{
+    if (snap.seq < m_lastCommittedSeq)
+        return true;
 
     QJsonArray arr;
-    for (HistoryEntry const& e : m_entries) {
+    for (HistoryEntry const& e : snap.entries) {
         QJsonObject obj;
         obj.insert(QStringLiteral("url"), e.url);
         obj.insert(QStringLiteral("title"), e.title);
@@ -610,11 +614,11 @@ bool HistoryStore::saveNow()
     // Deduplicated, bounded per-host favicon table (<= 512 hosts, <= 8 KiB each).
     QJsonObject hostFavObj;
     int savedFavs = 0;
-    for (QString const& host : m_hostFaviconOrder) {
+    for (QString const& host : snap.hostFaviconOrder) {
         if (savedFavs >= kMaxHostFavicons)
             break;
-        auto it = m_hostFavicons.constFind(host);
-        if (it == m_hostFavicons.constEnd() || it.value().toUtf8().size() > kMaxFaviconBytes)
+        auto it = snap.hostFavicons.constFind(host);
+        if (it == snap.hostFavicons.constEnd() || it.value().toUtf8().size() > kMaxFaviconBytes)
             continue;
         hostFavObj.insert(host, it.value());
         ++savedFavs;
@@ -625,20 +629,174 @@ bool HistoryStore::saveNow()
     root.insert(QStringLiteral("hostFavicons"), hostFavObj);
     root.insert(QStringLiteral("entries"), arr);
 
-    QString const path = historyPath();
     QByteArray const bytes = SessionStore::encodeSession(root);
-    bool const ok = SessionStore::saveBytesToFile(path, bytes, nullptr, SessionStore::DirSync::No);
+    bool const ok = SessionStore::saveBytesToFile(snap.path, bytes, nullptr, SessionStore::DirSync::No);
     if (ok) {
-        m_dirty = false;
-        if (!m_entries.isEmpty()) {
-            SessionStore::saveBackupBytesToFile(SessionStore::lastGoodBackupPath(path), bytes);
-        } else if (m_explicitlyCleared) {
-            QFile::remove(SessionStore::lastGoodBackupPath(path));
-            SessionStore::removeDamagedFiles(path);
-            m_explicitlyCleared = false;
+        m_lastCommittedSeq = snap.seq;
+        if (!snap.entries.isEmpty()) {
+            SessionStore::saveBackupBytesToFile(SessionStore::lastGoodBackupPath(snap.path), bytes);
+        } else if (snap.explicitlyCleared) {
+            QFile::remove(SessionStore::lastGoodBackupPath(snap.path));
+            SessionStore::removeDamagedFiles(snap.path);
         }
     }
     return ok;
+}
+
+bool HistoryStore::saveNow()
+{
+    m_saveTimer.stop();
+    if (!m_persistenceEnabled && m_pathOverride.isEmpty())
+        return false;
+    if (m_writeProtectedForNewerVersion)
+        return false;
+    if (m_entries.isEmpty() && !m_explicitlyCleared && m_loadFailedNoBackup) {
+        m_dirty = false;
+        return false;
+    }
+
+    quint64 seq = 0;
+    {
+        std::lock_guard lock(m_mutex);
+        if (m_pending.has_value()) {
+            m_pending.reset();
+            m_idle.notify_all();
+        }
+        seq = m_nextSeq++;
+    }
+    SaveSnapshot const snap = captureSnapshot(seq);
+    std::lock_guard writeLock(m_writeMutex);
+    bool const ok = writeSnapshotLocked(snap);
+    if (ok) {
+        m_dirty = false;
+        if (snap.entries.isEmpty() && snap.explicitlyCleared)
+            m_explicitlyCleared = false;
+    }
+    return ok;
+}
+
+void HistoryStore::saveInBackground()
+{
+    m_saveTimer.stop();
+    if (m_shutdown || (!m_persistenceEnabled && m_pathOverride.isEmpty()))
+        return;
+    if (m_writeProtectedForNewerVersion)
+        return;
+    if (m_entries.isEmpty() && !m_explicitlyCleared && m_loadFailedNoBackup) {
+        m_dirty = false;
+        return;
+    }
+
+    quint64 seq = 0;
+    {
+        std::lock_guard lock(m_mutex);
+        if (m_stop)
+            return;
+        seq = m_nextSeq++;
+        SaveSnapshot snap = captureSnapshot(seq);
+        m_pending = std::move(snap);
+        if (!m_thread.joinable())
+            m_thread = std::thread([this]() { workerRun(); });
+    }
+    m_dirty = false;
+    if (m_entries.isEmpty() && m_explicitlyCleared)
+        m_explicitlyCleared = false;
+    m_wake.notify_one();
+}
+
+void HistoryStore::workerRun()
+{
+    pthread_setname_np(pthread_self(), "ravel-history");
+    for (;;) {
+        SaveSnapshot snap;
+        {
+            std::unique_lock lock(m_mutex);
+            m_wake.wait(lock, [this]() { return m_stop || m_pending.has_value(); });
+            if (!m_pending.has_value())
+                return;
+            snap = std::move(*m_pending);
+            m_pending.reset();
+            m_inFlight = true;
+        }
+
+        int const testDelayMs = m_writeDelayMsForTesting.load(std::memory_order_relaxed);
+        if (testDelayMs > 0)
+            std::this_thread::sleep_for(std::chrono::milliseconds(testDelayMs));
+
+        bool writeOk = false;
+        bool stillRelevantAfterFail = false;
+        {
+            std::lock_guard writeLock(m_writeMutex);
+            writeOk = writeSnapshotLocked(snap);
+            if (!writeOk)
+                stillRelevantAfterFail = (snap.seq >= m_lastCommittedSeq);
+        }
+        bool const snapExplicitlyCleared = snap.explicitlyCleared;
+        quint64 const snapSeq = snap.seq;
+        snap.entries.clear();
+        snap.hostFavicons.clear();
+        snap.hostFaviconOrder.clear();
+
+        if (!writeOk && stillRelevantAfterFail) {
+            QPointer<HistoryStore> self(this);
+            QMetaObject::invokeMethod(
+                this,
+                [self, snapSeq, snapExplicitlyCleared]() {
+                    if (!self || self->m_shutdown)
+                        return;
+                    bool hasNewer = false;
+                    {
+                        std::lock_guard lock(self->m_mutex);
+                        hasNewer = self->m_nextSeq > snapSeq + 1;
+                    }
+                    if (!hasNewer) {
+                        self->m_dirty = true;
+                        if (snapExplicitlyCleared && self->m_entries.isEmpty())
+                            self->m_explicitlyCleared = true;
+                    }
+                },
+                Qt::QueuedConnection);
+        }
+
+        {
+            std::lock_guard lock(m_mutex);
+            m_inFlight = false;
+        }
+        m_idle.notify_all();
+    }
+}
+
+bool HistoryStore::waitForIdle(int timeoutMs)
+{
+    std::unique_lock lock(m_mutex);
+    return m_idle.wait_for(lock, std::chrono::milliseconds(std::max(0, timeoutMs)), [this]() {
+        return !m_inFlight && !m_pending.has_value();
+    });
+}
+
+void HistoryStore::shutdown()
+{
+    m_saveTimer.stop();
+    // Flush any unsaved dirty state before stopping the worker so standalone callers (not just
+    // main.cpp's aboutToQuit which already calls saveNow()) never lose pending entries.
+    if (m_dirty)
+        saveNow();
+    m_shutdown = true;
+    for (auto const& c : m_tabManagerConns)
+        disconnect(c);
+    m_tabManagerConns.clear();
+    for (auto const& list : m_webViewConns) {
+        for (auto const& c : list)
+            disconnect(c);
+    }
+    m_webViewConns.clear();
+    {
+        std::lock_guard lock(m_mutex);
+        m_stop = true;
+    }
+    m_wake.notify_all();
+    if (m_thread.joinable())
+        m_thread.join();
 }
 
 void HistoryStore::bindTabManager(TabManager* manager)
@@ -726,6 +884,12 @@ void HistoryStore::handleTabClosed(int tabId)
 void HistoryStore::clearForTesting()
 {
     m_saveTimer.stop();
+    {
+        std::lock_guard lock(m_mutex);
+        m_pending.reset();
+        m_idle.notify_all();
+    }
+    waitForIdle();
     m_dirty = false;
     m_restoredFromBackup = false;
     m_writeProtectedForNewerVersion = false;
