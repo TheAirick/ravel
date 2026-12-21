@@ -112,6 +112,37 @@ bool isValidNonBlockingCaptchaState(QString const& captchaState)
     return captchaState == QStringLiteral("none") || captchaState == QStringLiteral("widget");
 }
 
+QJsonObject buildNavigatedSuccessJson(
+    int tabId,
+    QString const& spaceName,
+    QString const& rawUrl,
+    QString const& rawTitle,
+    QString const& keyName = QString(),
+    bool filled = false,
+    int typedLength = -1)
+{
+    QString const pubUrl = sanitizePublicTabUrl(rawUrl);
+    QString const safeTitle = AuthReadPolicy::truncateChars(
+        AuthReadPolicy::stripControlChars(rawTitle, false), 300);
+    QJsonObject res;
+    res.insert(QStringLiteral("ok"), true);
+    res.insert(QStringLiteral("status"), QStringLiteral("ok"));
+    res.insert(QStringLiteral("tab_id"), tabId);
+    res.insert(QStringLiteral("space"), spaceName);
+    res.insert(QStringLiteral("url"), pubUrl);
+    res.insert(QStringLiteral("title"), safeTitle);
+    if (!keyName.isEmpty())
+        res.insert(QStringLiteral("key"), keyName);
+    if (filled)
+        res.insert(QStringLiteral("filled"), true);
+    if (typedLength >= 0)
+        res.insert(QStringLiteral("typed_length"), typedLength);
+    res.insert(
+        QStringLiteral("untrusted"),
+        AuthReadPolicy::buildUntrustedMeta(pubUrl, { QStringLiteral("title") }));
+    return res;
+}
+
 bool parseOptionalTabId(QJsonObject const& cmdObj, bool& hasTabId, int& outTabId)
 {
     hasTabId = false;
@@ -3948,6 +3979,11 @@ void AgentBridgeService::handleClick(QJsonObject const& cmdObj, CompletionCallba
                 [safeThis, opId, target, rawJson, navigated](PolicyDecision const& postCheck) {
             if (!safeThis || !safeThis->findOpById(opId))
                 return;
+            if (auto const* curTab = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(target.tabId) : nullptr;
+                curTab && isUserEssential(*curTab)) {
+                safeThis->finishOpById(opId, buildEssentialTabDeniedJson());
+                return;
+            }
             if (navigated && !postCheck.allowed) {
                 safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
                     postCheck.status, postCheck.reason, postCheck.message, target.spaceName));
@@ -3955,6 +3991,15 @@ void AgentBridgeService::handleClick(QJsonObject const& cmdObj, CompletionCallba
             }
             if (!safeThis->isTabAuthAllowed(target.tabId, target.spaceId, target.spaceName)) {
                 safeThis->finishOpById(opId, buildAuthNotAllowedJson(target.spaceName));
+                return;
+            }
+            if (navigated && rawJson.isEmpty()) {
+                auto* curViewNow = safeThis->m_tabManager ? safeThis->m_tabManager->webViewForTab(target.tabId) : nullptr;
+                QString const urlNow = !postCheck.normalizedUrl.isEmpty()
+                    ? postCheck.normalizedUrl
+                    : (curViewNow && !curViewNow->url().isEmpty() ? curViewNow->url() : target.tabUrl);
+                QString const titleNow = curViewNow ? curViewNow->title() : QString();
+                safeThis->finishOpById(opId, buildNavigatedSuccessJson(target.tabId, target.spaceName, urlNow, titleNow));
                 return;
             }
             QJsonParseError pe {};
@@ -4104,16 +4149,38 @@ void AgentBridgeService::handleFill(QJsonObject const& cmdObj, CompletionCallbac
             if (!safeThis || !safeThis->findOpById(opId))
                 return;
             auto* curView = safeThis->m_tabManager ? safeThis->m_tabManager->webViewForTab(target.tabId) : nullptr;
-            if (!curView || curView->navigationGeneration() != navGenBefore) {
+            if (!curView) {
                 safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                    QStringLiteral("denied"),
-                    QStringLiteral("domain_not_allowed"),
-                    QStringLiteral("Tab navigated before fill completed."),
-                    target.spaceName));
+                    QStringLiteral("error"), QStringLiteral("tab_not_loaded"), QStringLiteral("Tab web view unloaded."), target.spaceName));
+                return;
+            }
+            bool const navigated = curView->navigationGeneration() != navGenBefore;
+            safeThis->checkLiveTabPolicy(
+                safeThis->liveTabCheckFor(target, navigated ? curView->url() : QString(), /*requireFullControl=*/true, opId),
+                [safeThis, opId, target, rawJson, navigated](PolicyDecision const& postCheck) {
+            if (!safeThis || !safeThis->findOpById(opId))
+                return;
+            if (auto const* curTab = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(target.tabId) : nullptr;
+                curTab && isUserEssential(*curTab)) {
+                safeThis->finishOpById(opId, buildEssentialTabDeniedJson());
+                return;
+            }
+            if (navigated && !postCheck.allowed) {
+                safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                    postCheck.status, postCheck.reason, postCheck.message, target.spaceName));
                 return;
             }
             if (!safeThis->isTabAuthAllowed(target.tabId, target.spaceId, target.spaceName)) {
                 safeThis->finishOpById(opId, buildAuthNotAllowedJson(target.spaceName));
+                return;
+            }
+            if (navigated && rawJson.isEmpty()) {
+                auto* curViewNow = safeThis->m_tabManager ? safeThis->m_tabManager->webViewForTab(target.tabId) : nullptr;
+                QString const urlNow = !postCheck.normalizedUrl.isEmpty()
+                    ? postCheck.normalizedUrl
+                    : (curViewNow && !curViewNow->url().isEmpty() ? curViewNow->url() : target.tabUrl);
+                QString const titleNow = curViewNow ? curViewNow->title() : QString();
+                safeThis->finishOpById(opId, buildNavigatedSuccessJson(target.tabId, target.spaceName, urlNow, titleNow, QString(), /*filled=*/true));
                 return;
             }
             QJsonParseError pe {};
@@ -4195,6 +4262,7 @@ void AgentBridgeService::handleFill(QJsonObject const& cmdObj, CompletionCallbac
                 AuthReadPolicy::attachVisibleCaptchaNotice(res, attn);
             }
             safeThis->finishOpById(opId, res);
+                });
         });
     });
 }
@@ -4240,21 +4308,44 @@ void AgentBridgeService::handleType(QJsonObject const& cmdObj, CompletionCallbac
         op->callback = std::move(wrappedCb);
         safeThis->registerPendingOp(std::move(op));
 
+        int const typedLen = static_cast<int>(text.size());
         QString const script = buildTypeScript(text, target.expectedHost);
-        view->evaluateJavaScript(script, [safeThis, opId, target, navGenBefore](QString const& rawJson) {
+        view->evaluateJavaScript(script, [safeThis, opId, target, navGenBefore, typedLen](QString const& rawJson) {
             if (!safeThis || !safeThis->findOpById(opId))
                 return;
             auto* curView = safeThis->m_tabManager ? safeThis->m_tabManager->webViewForTab(target.tabId) : nullptr;
-            if (!curView || curView->navigationGeneration() != navGenBefore) {
+            if (!curView) {
                 safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                    QStringLiteral("denied"),
-                    QStringLiteral("domain_not_allowed"),
-                    QStringLiteral("Tab navigated before type completed."),
-                    target.spaceName));
+                    QStringLiteral("error"), QStringLiteral("tab_not_loaded"), QStringLiteral("Tab web view unloaded."), target.spaceName));
+                return;
+            }
+            bool const navigated = curView->navigationGeneration() != navGenBefore;
+            safeThis->checkLiveTabPolicy(
+                safeThis->liveTabCheckFor(target, navigated ? curView->url() : QString(), /*requireFullControl=*/true, opId),
+                [safeThis, opId, target, rawJson, navigated, typedLen](PolicyDecision const& postCheck) {
+            if (!safeThis || !safeThis->findOpById(opId))
+                return;
+            if (auto const* curTab = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(target.tabId) : nullptr;
+                curTab && isUserEssential(*curTab)) {
+                safeThis->finishOpById(opId, buildEssentialTabDeniedJson());
+                return;
+            }
+            if (navigated && !postCheck.allowed) {
+                safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                    postCheck.status, postCheck.reason, postCheck.message, target.spaceName));
                 return;
             }
             if (!safeThis->isTabAuthAllowed(target.tabId, target.spaceId, target.spaceName)) {
                 safeThis->finishOpById(opId, buildAuthNotAllowedJson(target.spaceName));
+                return;
+            }
+            if (navigated && rawJson.isEmpty()) {
+                auto* curViewNow = safeThis->m_tabManager ? safeThis->m_tabManager->webViewForTab(target.tabId) : nullptr;
+                QString const urlNow = !postCheck.normalizedUrl.isEmpty()
+                    ? postCheck.normalizedUrl
+                    : (curViewNow && !curViewNow->url().isEmpty() ? curViewNow->url() : target.tabUrl);
+                QString const titleNow = curViewNow ? curViewNow->title() : QString();
+                safeThis->finishOpById(opId, buildNavigatedSuccessJson(target.tabId, target.spaceName, urlNow, titleNow, QString(), false, typedLen));
                 return;
             }
             QJsonParseError pe {};
@@ -4336,6 +4427,7 @@ void AgentBridgeService::handleType(QJsonObject const& cmdObj, CompletionCallbac
                 AuthReadPolicy::attachVisibleCaptchaNotice(res, attn);
             }
             safeThis->finishOpById(opId, res);
+                });
         });
     });
 }
@@ -4399,6 +4491,11 @@ void AgentBridgeService::handleKey(QJsonObject const& cmdObj, CompletionCallback
                         [safeThis, safeView, opId, target, keyName, rawJson, navigated](PolicyDecision const& postCheck) {
                             if (!safeThis || !safeThis->findOpById(opId))
                                 return;
+                            if (auto const* curTab = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(target.tabId) : nullptr;
+                                curTab && isUserEssential(*curTab)) {
+                                safeThis->finishOpById(opId, buildEssentialTabDeniedJson());
+                                return;
+                            }
                             if (navigated && !postCheck.allowed) {
                                 safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
                                     postCheck.status, postCheck.reason, postCheck.message, target.spaceName));
@@ -4406,6 +4503,15 @@ void AgentBridgeService::handleKey(QJsonObject const& cmdObj, CompletionCallback
                             }
                             if (!safeThis->isTabAuthAllowed(target.tabId, target.spaceId, target.spaceName)) {
                                 safeThis->finishOpById(opId, buildAuthNotAllowedJson(target.spaceName));
+                                return;
+                            }
+                            if (navigated && rawJson.isEmpty()) {
+                                auto* curViewNow = safeThis->m_tabManager ? safeThis->m_tabManager->webViewForTab(target.tabId) : nullptr;
+                                QString const urlNow = !postCheck.normalizedUrl.isEmpty()
+                                    ? postCheck.normalizedUrl
+                                    : (curViewNow && !curViewNow->url().isEmpty() ? curViewNow->url() : target.tabUrl);
+                                QString const titleNow = curViewNow ? curViewNow->title() : QString();
+                                safeThis->finishOpById(opId, buildNavigatedSuccessJson(target.tabId, target.spaceName, urlNow, titleNow, keyName));
                                 return;
                             }
                             QJsonParseError pe {};
@@ -4876,8 +4982,9 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
             }
 
             curOp->pollInFlight = true;
+            quint64 const pollNavGenBefore = curView->navigationGeneration();
             QString const probeScript = buildGuardProbeScript(recheck.host, curOp->selector, curOp->text);
-            curView->evaluateJavaScript(probeScript, [safeThis, opId, target](QString const& rawJson) {
+            curView->evaluateJavaScript(probeScript, [safeThis, opId, target, pollNavGenBefore](QString const& rawJson) {
                 if (!safeThis)
                     return;
                 PendingOp* opNow = safeThis->findOpById(opId);
@@ -4891,6 +4998,16 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
                 }
                 if (!safeThis->isTabAuthAllowed(target.tabId, target.spaceId, target.spaceName)) {
                     safeThis->finishOpById(opId, buildAuthNotAllowedJson(target.spaceName));
+                    return;
+                }
+
+                auto* curViewNow = safeThis->m_tabManager ? safeThis->m_tabManager->webViewForTab(target.tabId) : nullptr;
+                bool const navigated = curViewNow && curViewNow->navigationGeneration() != pollNavGenBefore;
+                if (rawJson.isEmpty() && navigated) {
+                    if (opNow->elapsed.elapsed() >= opNow->maxWaitMs) {
+                        safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                            QStringLiteral("error"), QStringLiteral("timeout"), QStringLiteral("Timed out waiting for condition."), target.spaceName));
+                    }
                     return;
                 }
 

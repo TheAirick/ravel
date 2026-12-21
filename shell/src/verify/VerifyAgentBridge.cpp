@@ -3636,7 +3636,47 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     bool const rqStayed = tabUrlOf(rqTab).contains(QStringLiteral("/rv2reqsubmit"));
                     bool const reqSubOk = isCaptchaBlocked(rqFill) && rqStayed;
 
-                    for (int tid : { dormantTab, hiddenTab, rcTab, tsTab, intTab, subTab, entTab, btnKeyTab, txtTab, inlTab, kpTab, khTab, tmpTab, psTab, shTab, toTab, jsTab, rqTab }) {
+                    // 16. Same-tab link click on a no-CAPTCHA page -> returns ok and does not flag Space
+                    int const nclkTab = openFixture(QStringLiteral("/captcha-nav-start"));
+                    tabMgr->clearSpaceAttention(captchaSpaceId);
+                    QJsonObject const nclkRes = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("click") }, { QStringLiteral("tab_id"), nclkTab }, { QStringLiteral("selector"), QStringLiteral("#nav-clean-link") } });
+                    bool const nclkNoAttn = !nclkRes.value(QStringLiteral("attention_requested")).toBool(false)
+                        && !tabMgr->spaceNeedsAttention(captchaSpaceId);
+                    QJsonObject const nclkWait = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("wait") }, { QStringLiteral("tab_id"), nclkTab }, { QStringLiteral("text"), QStringLiteral("Clean destination") }, { QStringLiteral("timeout_ms"), 3000 } });
+                    bool const navClickOk = isCleanOk(nclkRes) && nclkNoAttn
+                        && isCleanOk(nclkWait)
+                        && tabUrlOf(nclkTab).contains(QStringLiteral("/captcha-nav-dest"))
+                        && !tabMgr->spaceNeedsAttention(captchaSpaceId);
+
+                    // 17. Enter on a focused link on a no-CAPTCHA page -> returns ok and does not flag Space
+                    int const nentTab = openFixture(QStringLiteral("/captcha-nav-start"));
+                    tabMgr->clearSpaceAttention(captchaSpaceId);
+                    if (auto* v = tabMgr->webViewForTab(nentTab)) {
+                        v->evaluateJavaScript(QStringLiteral("document.getElementById('nav-clean-link').focus();"), [](QString const&) { });
+                    }
+                    bool const nentFocused = waitFocusId(nentTab, QStringLiteral("nav-clean-link"));
+                    QJsonObject const nentRes = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("key") }, { QStringLiteral("tab_id"), nentTab }, { QStringLiteral("key"), QStringLiteral("Enter") } });
+                    bool const nentNoAttn = !nentRes.value(QStringLiteral("attention_requested")).toBool(false)
+                        && !tabMgr->spaceNeedsAttention(captchaSpaceId);
+                    QJsonObject const nentWait = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("wait") }, { QStringLiteral("tab_id"), nentTab }, { QStringLiteral("text"), QStringLiteral("Clean destination") }, { QStringLiteral("timeout_ms"), 3000 } });
+                    bool const navEnterOk = nentFocused && isCleanOk(nentRes) && nentNoAttn
+                        && isCleanOk(nentWait)
+                        && tabUrlOf(nentTab).contains(QStringLiteral("/captcha-nav-dest"))
+                        && !tabMgr->spaceNeedsAttention(captchaSpaceId);
+
+                    // 18. Navigation onto a page that DOES show a CAPTCHA -> click clean, next snapshot reports needs_attention and flags Space
+                    int const ncapTab = openFixture(QStringLiteral("/captcha-nav-start"));
+                    tabMgr->clearSpaceAttention(captchaSpaceId);
+                    QJsonObject const ncapClick = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("click") }, { QStringLiteral("tab_id"), ncapTab }, { QStringLiteral("selector"), QStringLiteral("#nav-cap-link") } });
+                    bool const ncapClickClean = isCleanOk(ncapClick) && !tabMgr->spaceNeedsAttention(captchaSpaceId);
+                    bool const ncapReady = waitTabReady(ncapTab, QStringLiteral("/captcha-interstitial"));
+                    waitUntil([]() { return false; }, 120);
+                    QJsonObject const ncapSnap = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("snapshot") }, { QStringLiteral("tab_id"), ncapTab } });
+                    bool const navToCapOk = ncapClickClean && ncapReady
+                        && isCaptchaBlocked(ncapSnap)
+                        && tabMgr->spaceNeedsAttention(captchaSpaceId);
+
+                    for (int tid : { dormantTab, hiddenTab, rcTab, tsTab, intTab, subTab, entTab, btnKeyTab, txtTab, inlTab, kpTab, khTab, tmpTab, psTab, shTab, toTab, jsTab, rqTab, nclkTab, nentTab, ncapTab }) {
                         if (tid >= 0) {
                             sendAutomationJson(QJsonObject {
                                 { QStringLiteral("type"), QStringLiteral("close_tab") },
@@ -3648,11 +3688,12 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
 
                     bool const step19Ok = dormantOk && hiddenOk && rcOk && tsOk && intOk
                         && submitOk && textCapOk && inlineTextOk && kpOk && khOk && tamperOk
-                        && poisonOk && shadowOk && toctouOk && jsSubOk && reqSubOk;
+                        && poisonOk && shadowOk && toctouOk && jsSubOk && reqSubOk
+                        && navClickOk && navEnterOk && navToCapOk;
                     reportStep(
                         QStringLiteral("19.captcha-visibility-and-partial-form-flow"),
                         step19Ok,
-                        QStringLiteral("dormant=%1 hidden=%2 rc=%3(attn=%4,wait=%5,back=%6,prev=%7,in=%8,cbExp=%9) ts=%10 inter=%11(next=%12) submit=%13(c=%14/%15,ent=%16/%17,btnSp=%18,btnEn=%19/%20) textCap=%21(r=%22,s=%23,shot=%24,f=%25,c=%26,k=%27,stay=%28) inline=%29(s=%30,name=%31,ansExp=%32,fn=%33,fc=%34,cs=%35/%36) keyPlain=%37(f=%38,s=%39,k=%40,t=%41) keyHostile=%42(f=%43,s=%44,k=%45,t=%46) tamper=%47(s=%48,f=%49,c=%50,shot=%51) poison=%52(f=%53,s=%54,k=%55,t=%56) shadow=%57(f=%58,k=%59,t=%60) toctou=%61(f=%62,s=%63,k=%64,t=%65) jsSub=%66(c=%67/%68) reqSub=%69(f=%70/%71)")
+                        QStringLiteral("dormant=%1 hidden=%2 rc=%3(attn=%4,wait=%5,back=%6,prev=%7,in=%8,cbExp=%9) ts=%10 inter=%11(next=%12) submit=%13(c=%14/%15,ent=%16/%17,btnSp=%18,btnEn=%19/%20) textCap=%21(r=%22,s=%23,shot=%24,f=%25,c=%26,k=%27,stay=%28) inline=%29(s=%30,name=%31,ansExp=%32,fn=%33,fc=%34,cs=%35/%36) keyPlain=%37(f=%38,s=%39,k=%40,t=%41) keyHostile=%42(f=%43,s=%44,k=%45,t=%46) tamper=%47(s=%48,f=%49,c=%50,shot=%51) poison=%52(f=%53,s=%54,k=%55,t=%56) shadow=%57(f=%58,k=%59,t=%60) toctou=%61(f=%62,s=%63,k=%64,t=%65) jsSub=%66(c=%67/%68) reqSub=%69(f=%70/%71) navClick=%72(c=%73,noAttn=%74,w=%75) navEnter=%76(f=%77,k=%78,noAttn=%79,w=%80) navToCap=%81(cClean=%82,ready=%83,s=%84)")
                             .arg(dormantOk ? "true" : "false")
                             .arg(hiddenOk ? "true" : "false")
                             .arg(rcOk ? "true" : "false")
@@ -3723,7 +3764,20 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             .arg(jsStayed ? "stayed" : "SUBMITTED")
                             .arg(reqSubOk ? "true" : "false")
                             .arg(isCaptchaBlocked(rqFill) ? "refused" : "OPEN")
-                            .arg(rqStayed ? "stayed" : "SUBMITTED"));
+                            .arg(rqStayed ? "stayed" : "SUBMITTED")
+                            .arg(navClickOk ? "true" : "false")
+                            .arg(nclkRes.value(QStringLiteral("status")).toString())
+                            .arg(nclkNoAttn ? "true" : "false")
+                            .arg(nclkWait.value(QStringLiteral("status")).toString())
+                            .arg(navEnterOk ? "true" : "false")
+                            .arg(nentFocused ? "true" : "false")
+                            .arg(nentRes.value(QStringLiteral("status")).toString())
+                            .arg(nentNoAttn ? "true" : "false")
+                            .arg(nentWait.value(QStringLiteral("status")).toString())
+                            .arg(navToCapOk ? "true" : "false")
+                            .arg(ncapClickClean ? "true" : "false")
+                            .arg(ncapReady ? "true" : "false")
+                            .arg(ncapSnap.value(QStringLiteral("status")).toString()));
                 }
 
                 // Check 7: Disable automation -> socket unlinked, 0 QML warnings, 0 pending/busy ops, real XDG/runtime untouched

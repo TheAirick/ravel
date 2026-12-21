@@ -2815,9 +2815,9 @@ void RavelWebViewItem::ensurePageView()
         cancelPendingVimProbe(/*replayKeys=*/false);
         if (VimHintController::instance()->isActiveForView(this))
             VimHintController::instance()->dismiss();
-        cancelPendingJsEvaluations();
-        m_consoleEntries.clear();
         ++m_navigationGeneration;
+        m_consoleEntries.clear();
+        cancelPendingJsEvaluations();
         if (m_blockedResourceCount != 0 || m_blockedSiteCount != 0 || m_blockedSitesCapped) {
             m_blockedResourceCount = 0;
             m_blockedSiteCount = 0;

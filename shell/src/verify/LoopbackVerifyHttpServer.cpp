@@ -1183,7 +1183,26 @@ void LoopbackVerifyHttpServer::runLoop()
                     + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
                     + QByteArrayLiteral("\r\n\r\n")
                     + bodyBytes;
-            } else if (req.contains("/captcha-interstitial")) {
+            } else if (req.startsWith("GET /captcha-nav-start")) {
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Nav start</title></head>"
+                    "<body><main><h1>Nav start</h1>"
+                    "<a id=\"nav-clean-link\" href=\"/captcha-nav-dest\">Go clean</a>"
+                    "<a id=\"nav-cap-link\" href=\"/captcha-interstitial\">Go challenge</a>"
+                    "</main></body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
+            } else if (req.startsWith("GET /captcha-nav-dest")) {
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Nav dest</title></head>"
+                    "<body><main><h1>Clean destination</h1><p>Arrived cleanly.</p></main></body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
+            } else if (req.startsWith("GET /captcha-interstitial")) {
                 QByteArray const bodyBytes = QByteArrayLiteral(
                     "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Just a moment...</title></head>"
                     "<body><main id=\"cf-challenge-running\">"
