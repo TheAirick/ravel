@@ -10,6 +10,7 @@ Column {
     property string errorMessage: ""
     property bool strictAutomationMode: false
     property bool privacySiteMode: false
+    property bool uploadFolderMode: false
     property string placeholderText: qsTr("netflix.com or *.spotify.com")
     property string emptyText: qsTr("No sites yet. Add one here, or right-click the address bar on any site.")
     property string invalidErrorText: qsTr("Use a domain like netflix.com or *.spotify.com")
@@ -23,11 +24,13 @@ Column {
             errorMessage = ""
             return
         }
-        var normalized = privacySiteMode
-            ? RavelConfig.normalizePrivacySite(raw)
-            : (strictAutomationMode
-                ? RavelConfig.normalizeAutomationDomain(raw)
-                : RavelConfig.normalizeFallbackDomain(raw))
+        var normalized = uploadFolderMode
+            ? RavelConfig.normalizeAutomationUploadFolder(raw)
+            : (privacySiteMode
+                ? RavelConfig.normalizePrivacySite(raw)
+                : (strictAutomationMode
+                    ? RavelConfig.normalizeAutomationDomain(raw)
+                    : RavelConfig.normalizeFallbackDomain(raw)))
         if (normalized.length === 0) {
             errorMessage = invalidErrorText
             return

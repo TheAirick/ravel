@@ -154,3 +154,6 @@ enabled = false
 automation_space_enabled = true
 default_trust = "off"
 allow_agent_auth = false
+# Folders agents are allowed to upload files from (only regular files inside these folders;
+# hidden files, keys/credentials, browser profiles, and system paths are always blocked).
+upload_folders = ["~/Pictures", "~/Downloads"]

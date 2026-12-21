@@ -429,6 +429,9 @@ var entries = [
     { id: "automation_space_enabled", page: "automation", card: "Local Access", title: "Dedicated Automation Space",
       desc: "A separate background Space for scripts and assistants.", keywords: ["agent", "sandbox"],
       key: "automation.space_enabled", kind: "toggle" },
+    { id: "automation_upload_folders", page: "automation", card: "Local Access", title: "Folders agents may upload from",
+      desc: "Only regular files inside these folders can be uploaded by agents.", keywords: ["agent", "upload", "files", "folders", "pictures", "downloads"],
+      key: "automation.upload_folders", kind: "chips" },
 
     // Rules (RAV-48 step 5): read-only views of rules.toml
     { id: "rules_files", page: "rules", card: "Files", title: "Rules file",
@@ -1052,6 +1055,10 @@ function valueText(entry, cfg, launcher) {
     case "actions_enabled": return onOff(cfg.actionsEnabled)
     case "automation_enabled": return onOff(cfg.automationEnabled)
     case "automation_space_enabled": return onOff(cfg.automationSpaceEnabled)
+    case "automation_upload_folders": {
+        var list = cfg.automationUploadFolders || []
+        return list.length === 0 ? "None" : list.length + (list.length === 1 ? " folder" : " folders")
+    }
     }
     return ""
 }
