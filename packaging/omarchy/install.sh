@@ -40,9 +40,9 @@ fi
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd "$here/../.." && pwd)"
 cd "$here/../aur/ravel-browser"
-if git -C "$repo_root" rev-parse --verify HEAD >/dev/null 2>&1; then
-  head_rev="$(git -C "$repo_root" rev-parse HEAD)"
-  RAVEL_GIT_URL="file://${repo_root}" RAVEL_GIT_REF="commit=${head_rev}" \
+release_ver="$(sed -n 's/^_release_ver=//p' PKGBUILD | head -n1)"
+if [ -n "$release_ver" ] && git -C "$repo_root" rev-parse --verify --quiet "refs/tags/v${release_ver}^{commit}" >/dev/null; then
+  RAVEL_GIT_URL="file://${repo_root}" RAVEL_GIT_REF="tag=v${release_ver}" \
     makepkg --syncdeps --install --needed
 else
   makepkg --syncdeps --install --needed

@@ -12,7 +12,7 @@
 
 pkgname=ravel-browser
 _release_ver=0.1.0-nightly.8
-pkgver=0.1.0.nightly.8
+pkgver=0.1.0nightly.8
 pkgrel=1
 # Must equal "rev" in pins/ladybird.json and pins/content-blocker-lists.json for this Ravel release.
 _ladybird_rev=ab7e603064beec0e8f8b0df70f2cdae7b4c0e7d4
@@ -24,9 +24,9 @@ pkgdesc="Standalone Linux web browser on the upstream Ladybird engine"
 arch=('x86_64' 'aarch64')
 url="https://ravelbrowser.com"
 license=('BSD-2-Clause')
-# ravel=0.1.0.nightly.8 matches only Ravel's earlier manual GitHub preview package,
-# never plain ravel or the unrelated AUR ravel-bin (which provides ravel=0.1.0).
-conflicts=('ravel-browser-bin' 'ravel=0.1.0.nightly.8')
+# Both Ravel and the unrelated GNOME viewer (AUR ravel-bin / ravel-git, which provide ravel)
+# install /usr/bin/ravel, as did Ravel's own earlier manual/source packages named ravel.
+conflicts=('ravel-browser-bin' 'ravel')
 depends=(
   'fontconfig'
   'hicolor-icon-theme'

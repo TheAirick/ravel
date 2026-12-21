@@ -87,7 +87,7 @@ Ravel exports its Home-Manager module under both `homeModules.{default,ravel}` (
 
 - `packaging/aur/ravel-browser-bin/PKGBUILD` installs the prebuilt Arch release archive (`ravel-browser-bin-<ver>-x86_64.pkg.tar.zst`, or the earlier `ravel-0.1.0-nightly.8-x86_64.pkg.tar.zst`) without compiling Ladybird.
 - `packaging/aur/ravel-browser/PKGBUILD` builds Ravel alongside its pinned upstream Ladybird engine (applying `pins/ladybird-patches/*.patch`, installing privately under `/usr/lib/ravel/ladybird` so it does not conflict with a system `ladybird` package, and assembling the pinned offline content-blocking lists).
-- **Package names:** The AUR packages are named `ravel-browser-bin` and `ravel-browser` because `ravel-bin` on the AUR is an unrelated GNOME viewer app. They conflict with each other and with `ravel=0.1.0.nightly.8` (only our earlier manual preview package, so testers upgrade cleanly while keeping `~/.config/ravel` and `~/.local/share/ravel` untouched). Neither provides or conflicts with plain `ravel` or `ravel-bin`.
+- **Package names:** The AUR packages are named `ravel-browser-bin` and `ravel-browser` because `ravel-bin` on the AUR is an unrelated GNOME viewer app. Both packages conflict with each other and with `ravel` (with no `replaces`, and neither provides `ravel` or `ravel-bin`), because both Ravel and the unrelated GNOME viewer (`ravel-bin` / `ravel-git`, which provide `ravel`) install `/usr/bin/ravel` — as did Ravel's own earlier manual and source builds named `ravel`. `pacman` therefore asks cleanly to remove the conflicting package instead of failing with a file clash, and user data under `~/.config/ravel` and `~/.local/share/ravel` stays untouched.
 - **Network access during `build()`:** Upstream Ladybird's Linux build flow (`Meta/ladybird.py` + `vcpkg`) downloads pinned third-party sources during `build()`. This is expected for AUR source builds and not intended for Arch official repositories.
 - **Building release assets in the cloud:** `scripts/build-release-assets.sh --rev <sha> --out <dir>` builds and verifies both the native Arch `ravel-browser-bin-<ver>-x86_64.pkg.tar.zst` (plus `ravel-browser-bin.PKGBUILD` and `ravel-browser-bin.SRCINFO`) and the cross-distro portable `.tar.zst` bundle from one command.
 - **Source pinning:** In `ravel-browser`, `sha256sums=('SKIP' 'SKIP' '<easylist sha256>')` is used because both Git sources are pinned via tag (`#tag=v${_release_ver}` by default) and commit (`_ladybird_rev`), and `prepare()` fails if `_ladybird_rev` or `_easylist_rev` differs from `pins/ladybird.json` or `pins/content-blocker-lists.json`.
@@ -109,7 +109,7 @@ scripts/aur-update.sh 0.1.0-nightly.9
 scripts/aur-update.sh --check
 ```
 
-The script updates `pkgver` (AUR dot format), `pkgrel=1`, release URL, and SHA-256 checksum, regenerates both `.SRCINFO` files, and prints the exact files to copy into each AUR git repo. It never commits or pushes anywhere. Copy `PKGBUILD` and `.SRCINFO` from `packaging/aur/ravel-browser-bin/` and `packaging/aur/ravel-browser/` into their matching AUR clones, commit, and `git push`.
+The script drops the hyphen from pre-release versions (for example `0.1.0-nightly.9` becomes `0.1.0nightly.9`) so nightlies sort older than stable `0.1.0` in `vercmp`, reads Ladybird and EasyList pins from the local git tag `v<version>` (failing if the tag is missing), updates `pkgrel=1`, release URL, and SHA-256 checksum, regenerates both `.SRCINFO` files, and prints the exact files to copy into each AUR git repo. It never commits or pushes anywhere. Copy `PKGBUILD` and `.SRCINFO` from `packaging/aur/ravel-browser-bin/` and `packaging/aur/ravel-browser/` into their matching AUR clones, commit, and `git push`.
 
 ---
 
@@ -168,7 +168,7 @@ Whenever `pins/ladybird.json` changes:
    python3 -I packaging/flatpak/sync-ladybird-modules.py \
      "$(nix build --no-link --print-out-paths .#ladybird-engine.src)" .
    ```
-3. Update `_ladybird_rev` in `packaging/aur/ravel-browser/PKGBUILD` and the `ladybird-src` commit in `packaging/flatpak/com.ravelbrowser.ravel.yml` to match `pins/ladybird.json`.
+3. Update the `ladybird-src` commit in `packaging/flatpak/com.ravelbrowser.ravel.yml` to match `pins/ladybird.json`. (`packaging/aur/ravel-browser/PKGBUILD` tracks the latest tagged release and is updated per release by `scripts/aur-update.sh` from that tag's pins.)
 4. Whenever `Cargo.lock` changes, regenerate Flatpak Rust crate sources:
    ```sh
    python3 -I packaging/flatpak/generate-cargo-sources.py

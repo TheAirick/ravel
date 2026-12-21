@@ -1,6 +1,6 @@
 pkgbase = ravel-browser-bin
 	pkgdesc = Standalone Linux web browser on the upstream Ladybird engine (prebuilt binary)
-	pkgver = 0.1.0.nightly.8
+	pkgver = 0.1.0nightly.8
 	pkgrel = 1
 	url = https://ravelbrowser.com
 	arch = x86_64
@@ -27,7 +27,7 @@ pkgbase = ravel-browser-bin
 	optdepends = mpv: "Play in mpv" page action
 	provides = ravel-browser
 	conflicts = ravel-browser
-	conflicts = ravel=0.1.0.nightly.8
+	conflicts = ravel
 	noextract = ravel-0.1.0-nightly.8-x86_64.pkg.tar.zst
 	options = !strip
 	options = !debug

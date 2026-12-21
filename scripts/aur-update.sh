@@ -12,7 +12,10 @@
 #   scripts/aur-update.sh --check
 #
 # Notes:
-#   - Converts release versions such as 0.1.0-nightly.9 to AUR pkgver 0.1.0.nightly.9.
+#   - Converts release versions such as 0.1.0-nightly.9 to AUR pkgver 0.1.0nightly.9
+#     (dropping the hyphen so pre-releases sort older than 0.1.0 in vercmp).
+#   - Reads Ladybird and EasyList pins from the release git tag v<version> (never the
+#     working tree), and fails clearly if that tag does not exist locally.
 #   - Uses native makepkg when /etc/makepkg.conf exists, a sibling ../etc/makepkg.conf
 #     next to makepkg otherwise, or Nix's nixpkgs#pacman as a fallback.
 set -euo pipefail
@@ -26,6 +29,7 @@ MAKEPKG_METHOD=""
 MAKEPKG_BIN=""
 MAKEPKG_CONFIG=""
 MAKEPKG_EXTRA_PATH=""
+VERCMP_BIN=""
 
 cleanup() {
   if [ -n "$TMP_DIR" ] && [ -d "$TMP_DIR" ]; then
@@ -40,8 +44,13 @@ ensure_tmpdir() {
   fi
 }
 
+rel_ver_to_pkgver() {
+  local tmp="${1/-/}"
+  printf '%s' "${tmp//-/.}"
+}
+
 usage() {
-  sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 resolve_makepkg() {
@@ -49,14 +58,16 @@ resolve_makepkg() {
     return 0
   fi
 
-  local candidate sibling_cfg pacman_dir ver
+  local candidate sibling_cfg sibling_vercmp pacman_dir ver
   if command -v makepkg >/dev/null 2>&1; then
     candidate=$(command -v makepkg)
     sibling_cfg="$(cd "$(dirname "$candidate")/.." && pwd)/etc/makepkg.conf"
+    sibling_vercmp="$(dirname "$candidate")/vercmp"
     if [ -r /etc/makepkg.conf ]; then
       MAKEPKG_BIN="$candidate"
       MAKEPKG_CONFIG=""
       MAKEPKG_EXTRA_PATH=""
+      VERCMP_BIN=$([ -x "$sibling_vercmp" ] && printf '%s' "$sibling_vercmp" || command -v vercmp || true)
       ver=$({ "$MAKEPKG_BIN" --version 2>/dev/null || true; } | head -n1)
       MAKEPKG_METHOD="host makepkg (${ver:-unknown})"
       return 0
@@ -64,6 +75,7 @@ resolve_makepkg() {
       MAKEPKG_BIN="$candidate"
       MAKEPKG_CONFIG="$sibling_cfg"
       MAKEPKG_EXTRA_PATH="$(dirname "$candidate")"
+      VERCMP_BIN=$([ -x "$sibling_vercmp" ] && printf '%s' "$sibling_vercmp" || command -v vercmp || true)
       ver=$({ "$MAKEPKG_BIN" --config "$MAKEPKG_CONFIG" --version 2>/dev/null || true; } | head -n1)
       MAKEPKG_METHOD="PATH makepkg with $MAKEPKG_CONFIG (${ver:-unknown})"
       return 0
@@ -76,6 +88,7 @@ resolve_makepkg() {
       MAKEPKG_BIN="$pacman_dir/bin/makepkg"
       MAKEPKG_CONFIG="$pacman_dir/etc/makepkg.conf"
       MAKEPKG_EXTRA_PATH="$pacman_dir/bin"
+      VERCMP_BIN="$pacman_dir/bin/vercmp"
       ver=$({ PATH="$MAKEPKG_EXTRA_PATH:$PATH" "$MAKEPKG_BIN" --config "$MAKEPKG_CONFIG" --version 2>/dev/null || true; } | head -n1)
       MAKEPKG_METHOD="nix nixpkgs#pacman (${ver:-unknown})"
       return 0
@@ -246,14 +259,18 @@ check_mode() {
     fail "packaging/aur/ravel-browser/.SRCINFO is out of sync with PKGBUILD"
   fi
 
-  if ! python3 - "$ROOT" "$BIN_DIR" "$SRC_DIR" <<'PY'
-import json, re, sys
+  if ! python3 - "$ROOT" "$BIN_DIR" "$SRC_DIR" "$VERCMP_BIN" <<'PY'
+import json, re, subprocess, sys
 from pathlib import Path
 
 root = Path(sys.argv[1])
 bin_dir = Path(sys.argv[2])
 src_dir = Path(sys.argv[3])
+vercmp_bin = sys.argv[4]
 errs = []
+
+def rel_ver_to_pkgver(rel_ver: str) -> str:
+    return rel_ver.replace("-", "", 1).replace("-", ".")
 
 def parse_srcinfo(path: Path) -> dict[str, list[str]]:
     data: dict[str, list[str]] = {}
@@ -268,16 +285,20 @@ def parse_srcinfo(path: Path) -> dict[str, list[str]]:
         data.setdefault(key, []).append(val)
     return data
 
-def bad_plain_name(entries: list[str], allow_versioned_ravel: bool) -> list[str]:
+def bad_entries(entries: list[str], allow_bare_ravel: bool) -> list[str]:
     bad = []
     for entry in entries:
         if entry == "ravel-bin" or entry.startswith("ravel-bin="):
             bad.append(entry)
-        elif entry == "ravel":
+        elif entry.startswith("ravel="):
             bad.append(entry)
-        elif not allow_versioned_ravel and entry.startswith("ravel="):
+        elif not allow_bare_ravel and entry == "ravel":
             bad.append(entry)
     return bad
+
+def vercmp(a: str, b: str) -> int:
+    out = subprocess.check_output([vercmp_bin, a, b], text=True).strip()
+    return int(out)
 
 bin_info = parse_srcinfo(bin_dir / ".SRCINFO")
 src_info = parse_srcinfo(src_dir / ".SRCINFO")
@@ -293,8 +314,12 @@ if "ravel-browser" not in bin_info.get("provides", []):
     errs.append("ravel-browser-bin: provides must include 'ravel-browser'")
 if "ravel-browser" not in bin_info.get("conflicts", []):
     errs.append("ravel-browser-bin: conflicts must include 'ravel-browser'")
-for field, allow_ver in (("provides", False), ("conflicts", True), ("replaces", False)):
-    bad = bad_plain_name(bin_info.get(field, []), allow_versioned_ravel=allow_ver)
+if "ravel" not in bin_info.get("conflicts", []):
+    errs.append("ravel-browser-bin: conflicts must include bare 'ravel'")
+if bin_info.get("replaces"):
+    errs.append(f"ravel-browser-bin: replaces must be empty, got {bin_info.get('replaces')}")
+for field, allow_bare in (("provides", False), ("conflicts", True)):
+    bad = bad_entries(bin_info.get(field, []), allow_bare_ravel=allow_bare)
     if bad:
         errs.append(f"ravel-browser-bin: forbidden {field} entries: {bad}")
 if any("file://" in s for s in bin_info.get("source_x86_64", [])):
@@ -312,35 +337,85 @@ if src_info.get("pkgname") != ["ravel-browser"]:
     errs.append(f"ravel-browser: pkgname must be ['ravel-browser'], got {src_info.get('pkgname')}")
 if "ravel-browser-bin" not in src_info.get("conflicts", []):
     errs.append("ravel-browser: conflicts must include 'ravel-browser-bin'")
-for field, allow_ver in (("provides", False), ("conflicts", True), ("replaces", False)):
-    bad = bad_plain_name(src_info.get(field, []), allow_versioned_ravel=allow_ver)
+if "ravel" not in src_info.get("conflicts", []):
+    errs.append("ravel-browser: conflicts must include bare 'ravel'")
+if src_info.get("replaces"):
+    errs.append(f"ravel-browser: replaces must be empty, got {src_info.get('replaces')}")
+for field, allow_bare in (("provides", False), ("conflicts", True)):
+    bad = bad_entries(src_info.get(field, []), allow_bare_ravel=allow_bare)
     if bad:
         errs.append(f"ravel-browser: forbidden {field} entries: {bad}")
-ravel_sources = [s for s in src_info.get("source", []) if s.startswith("ravel::")]
-if len(ravel_sources) != 1 or not re.match(r"^ravel::git\+https://github\.com/TheAirick/ravel\.git#tag=v", ravel_sources[0]):
-    errs.append(f"ravel-browser: ravel:: source must use git+https://github.com/TheAirick/ravel.git#tag=v..., got {ravel_sources}")
 if any("file://" in s for s in src_info.get("source", [])):
     errs.append("ravel-browser: source must not contain file:// URLs")
 
-# Version sync
+# Release version & pkgver sync + vercmp ordering checks
+m_bin_rel = re.search(r"(?m)^_release_ver=(\S+)$", bin_pkg)
+m_src_rel = re.search(r"(?m)^_release_ver=(\S+)$", src_pkg)
+bin_rel = m_bin_rel.group(1) if m_bin_rel else ""
+src_rel = m_src_rel.group(1) if m_src_rel else ""
+if not bin_rel or not src_rel:
+    errs.append(f"missing _release_ver (bin={bin_rel!r}, src={src_rel!r})")
+elif bin_rel != src_rel:
+    errs.append(f"_release_ver mismatch: ravel-browser-bin={bin_rel!r} != ravel-browser={src_rel!r}")
+
 bin_ver = bin_info.get("pkgver", [""])[0]
 src_ver = src_info.get("pkgver", [""])[0]
 if not bin_ver or "-" in bin_ver:
     errs.append(f"ravel-browser-bin: invalid pkgver {bin_ver!r}")
 if bin_ver != src_ver:
     errs.append(f"pkgver mismatch: ravel-browser-bin={bin_ver!r} != ravel-browser={src_ver!r}")
+if src_rel:
+    expected_pkgver = rel_ver_to_pkgver(src_rel)
+    if bin_ver != expected_pkgver:
+        errs.append(f"pkgver ({bin_ver!r}) != expected AUR form ({expected_pkgver!r}) for _release_ver={src_rel!r}")
+    expected_tag = f"v{src_rel}"
+    ravel_sources = [s for s in src_info.get("source", []) if s.startswith("ravel::")]
+    want_src = f"ravel::git+https://github.com/TheAirick/ravel.git#tag={expected_tag}"
+    if ravel_sources != [want_src]:
+        errs.append(f"ravel-browser: ravel:: source must be [{want_src!r}], got {ravel_sources}")
 
-# Pin sync
-lb_pin = json.loads((root / "pins/ladybird.json").read_text(encoding="utf-8"))["rev"]
-el_pin = json.loads((root / "pins/content-blocker-lists.json").read_text(encoding="utf-8"))["rev"]
-m_lb = re.search(r"(?m)^_ladybird_rev=([0-9a-f]{40})$", src_pkg)
-m_el = re.search(r"(?m)^_easylist_rev=([0-9a-f]{40})$", src_pkg)
-if not m_lb or m_lb.group(1) != lb_pin:
-    errs.append(f"ravel-browser: _ladybird_rev ({m_lb.group(1) if m_lb else None}) != pins/ladybird.json ({lb_pin})")
-if not m_el or m_el.group(1) != el_pin:
-    errs.append(f"ravel-browser: _easylist_rev ({m_el.group(1) if m_el else None}) != pins/content-blocker-lists.json ({el_pin})")
+if not vercmp_bin:
+    errs.append("vercmp binary not found (needed for pkgver ordering checks)")
+else:
+    chain = ["0.1.0nightly.8", "0.1.0nightly.9", "0.1.0nightly.10", "0.1.0", "0.1.1"]
+    for lo, hi in zip(chain, chain[1:]):
+        cmp = vercmp(lo, hi)
+        if cmp >= 0:
+            errs.append(f"vercmp ordering failed: expected {lo} < {hi}, got {cmp}")
+    if src_rel and "-" in src_rel:
+        base_ver = src_rel.split("-", 1)[0]
+        cmp = vercmp(bin_ver, base_ver)
+        if cmp >= 0:
+            errs.append(f"pre-release pkgver must sort older than {base_ver}: vercmp({bin_ver}, {base_ver}) = {cmp}")
 
-# Sanity check no leftover plain pkgname in bin pkgbuild
+# Pin sync against the release tag v<_release_ver> (never the working tree)
+tag_note = ""
+lb_pin = el_pin = ""
+if src_rel:
+    tag_ref = f"refs/tags/v{src_rel}^{{commit}}"
+    has_tag = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "--verify", "--quiet", tag_ref],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    ).returncode == 0
+    if has_tag:
+        lb_pin = json.loads(
+            subprocess.check_output(["git", "-C", str(root), "show", f"v{src_rel}:pins/ladybird.json"], text=True)
+        )["rev"]
+        el_pin = json.loads(
+            subprocess.check_output(["git", "-C", str(root), "show", f"v{src_rel}:pins/content-blocker-lists.json"], text=True)
+        )["rev"]
+        m_lb = re.search(r"(?m)^_ladybird_rev=([0-9a-f]{40})$", src_pkg)
+        m_el = re.search(r"(?m)^_easylist_rev=([0-9a-f]{40})$", src_pkg)
+        if not m_lb or m_lb.group(1) != lb_pin:
+            errs.append(f"ravel-browser: _ladybird_rev ({m_lb.group(1) if m_lb else None}) != tag v{src_rel} pins/ladybird.json ({lb_pin})")
+        if not m_el or m_el.group(1) != el_pin:
+            errs.append(f"ravel-browser: _easylist_rev ({m_el.group(1) if m_el else None}) != tag v{src_rel} pins/content-blocker-lists.json ({el_pin})")
+        tag_note = f"tag=v{src_rel} lb={lb_pin[:12]} el={el_pin[:12]}"
+    else:
+        tag_note = f"note: tag v{src_rel} not present locally; skipping tag pin comparison"
+
+# Sanity check pkgname lines
 if not re.search(r"(?m)^pkgname=ravel-browser-bin$", bin_pkg):
     errs.append("ravel-browser-bin/PKGBUILD missing pkgname=ravel-browser-bin")
 if not re.search(r"(?m)^pkgname=ravel-browser$", src_pkg):
@@ -350,7 +425,7 @@ if errs:
     for e in errs:
         print(f"aur-update --check: FAIL: {e}", file=sys.stderr)
     sys.exit(1)
-print(f"pkgver={bin_ver} lb={lb_pin[:12]} el={el_pin[:12]}")
+print(f"pkgver={bin_ver} vercmp=ok {tag_note}")
 PY
   then
     errors=$((errors + 1))
@@ -436,11 +511,20 @@ main() {
     *) echo "aur-update: --only must be all, bin, or source (got '$only')" >&2; return 2 ;;
   esac
 
-  local pkgver="${rel_ver//-/.}"
+  local pkgver
+  pkgver=$(rel_ver_to_pkgver "$rel_ver")
   local asset_name=""
   local asset_url=""
   local asset_sha=""
   local asset_note=""
+
+  # Verify the release tag exists locally BEFORE touching any PKGBUILD or downloading assets.
+  if [ "$only" = "all" ] || [ "$only" = "source" ]; then
+    if ! git -C "$ROOT" rev-parse --verify --quiet "refs/tags/v${rel_ver}^{commit}" >/dev/null; then
+      echo "aur-update: git tag 'v${rel_ver}' does not exist locally; fetch tags or tag the release first" >&2
+      return 1
+    fi
+  fi
 
   ensure_tmpdir
 
@@ -487,8 +571,8 @@ main() {
 
   local ladybird_rev="" easylist_rev=""
   if [ "$only" = "all" ] || [ "$only" = "source" ]; then
-    ladybird_rev=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["rev"])' "$ROOT/pins/ladybird.json")
-    easylist_rev=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["rev"])' "$ROOT/pins/content-blocker-lists.json")
+    ladybird_rev=$(git -C "$ROOT" show "v${rel_ver}:pins/ladybird.json" | python3 -c 'import json, sys; print(json.load(sys.stdin)["rev"])')
+    easylist_rev=$(git -C "$ROOT" show "v${rel_ver}:pins/content-blocker-lists.json" | python3 -c 'import json, sys; print(json.load(sys.stdin)["rev"])')
 
     local cur_el_rev cur_el_sha new_el_sha=""
     read -r cur_el_rev cur_el_sha < <(read_src_easylist_state "$SRC_DIR/PKGBUILD")

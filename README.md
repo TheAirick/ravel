@@ -178,7 +178,7 @@ yay -S ravel-browser-bin
 paru -S ravel-browser-bin
 ```
 
-Then launch **Ravel** from your app menu or run `ravel-shell`. It uses your system's own Qt 6 and graphics drivers (full hardware drawing on Intel, AMD, and NVIDIA GPUs), installs the `ravel` CLI into `/usr/bin`, and uninstalls cleanly with `sudo pacman -R ravel-browser-bin`. If you installed the earlier manual `ravel` preview package from GitHub, `pacman` will ask to replace it during the install; your settings and open tabs stay untouched.
+Then launch **Ravel** from your app menu or run `ravel-shell`. It uses your system's own Qt 6 and graphics drivers (full hardware drawing on Intel, AMD, and NVIDIA GPUs), installs the `ravel` CLI into `/usr/bin`, and uninstalls cleanly with `sudo pacman -R ravel-browser-bin`. Because both install a `ravel` command, Ravel cannot be installed side by side with the unrelated GNOME viewer named `ravel`. If you have that viewer or an earlier manual `ravel` preview package installed, `pacman` will ask to remove it during the install; your Ravel settings and open tabs stay untouched.
 
 To install directly from a downloaded release file instead, download `ravel-browser-bin-<version>-x86_64.pkg.tar.zst` (or `ravel-0.1.0-nightly.8-x86_64.pkg.tar.zst` for the Dec 20 preview) from GitHub Releases and run:
 

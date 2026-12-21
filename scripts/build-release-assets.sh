@@ -90,7 +90,8 @@ num = int(nightly.get("number", 0))
 print(f"{base}-nightly.{num}" if num > 0 else base)
 PY
   ) || return 2
-  ARCH_PKGVER=${REL_VER//-/.}
+  ARCH_PKGVER=${REL_VER/-/}
+  ARCH_PKGVER=${ARCH_PKGVER//-/.}
 
   mkdir -p "$OUT"
   OUT=$(cd "$OUT" && pwd)
