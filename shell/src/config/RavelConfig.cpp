@@ -1016,6 +1016,80 @@ bool RavelConfig::isCrossSiteWebNavigation(QString const& sourceUrl, QString con
     return sourceSite != targetSite;
 }
 
+bool RavelConfig::isLikelyAuthOrOAuthUrl(QString const& urlStr)
+{
+    QUrl const url(urlStr.trimmed(), QUrl::StrictMode);
+    if (!url.isValid() || url.isRelative())
+        return false;
+    QString const scheme = url.scheme().toLower();
+    if (scheme != QStringLiteral("http") && scheme != QStringLiteral("https"))
+        return false;
+
+    QString const host = url.host(QUrl::FullyEncoded).trimmed().toLower();
+    if (host.startsWith(QStringLiteral("accounts."))
+        || host.startsWith(QStringLiteral("auth."))
+        || host.startsWith(QStringLiteral("login."))
+        || host.startsWith(QStringLiteral("signin."))
+        || host.startsWith(QStringLiteral("sso."))
+        || host.startsWith(QStringLiteral("idp."))
+        || host.startsWith(QStringLiteral("oauth."))) {
+        return true;
+    }
+
+    static QStringList const kAuthPrefixes = {
+        QStringLiteral("login"),
+        QStringLiteral("signin"),
+        QStringLiteral("sign-in"),
+        QStringLiteral("sign_in"),
+        QStringLiteral("logout"),
+        QStringLiteral("signout"),
+        QStringLiteral("sign-out"),
+        QStringLiteral("sign_out"),
+        QStringLiteral("oauth"),
+        QStringLiteral("auth"),
+        QStringLiteral("authorize"),
+        QStringLiteral("sso"),
+        QStringLiteral("saml"),
+        QStringLiteral("oidc"),
+        QStringLiteral("openid"),
+        QStringLiteral("idp"),
+        QStringLiteral("consent"),
+        QStringLiteral("accounts"),
+        QStringLiteral("callback"),
+        QStringLiteral("servicelogin"),
+    };
+    QStringList const segments = url.path().toLower().split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    for (QString const& seg : segments) {
+        for (QString const& prefix : kAuthPrefixes) {
+            if (seg == prefix)
+                return true;
+            if (seg.startsWith(prefix) && seg.size() > prefix.size()) {
+                QChar const next = seg.at(prefix.size());
+                if (next == QLatin1Char('-') || next == QLatin1Char('_')
+                    || (next.unicode() >= '0' && next.unicode() <= '9')) {
+                    return true;
+                }
+            }
+        }
+    }
+
+    if (url.hasQuery()) {
+        QUrlQuery const query(url);
+        auto const items = query.queryItems(QUrl::FullyEncoded);
+        for (auto const& item : items) {
+            QString const key = item.first.trimmed().toLower();
+            if (key == QStringLiteral("client_id")
+                || key == QStringLiteral("redirect_uri")
+                || key == QStringLiteral("response_type")
+                || key == QStringLiteral("oauth_token")
+                || key == QStringLiteral("samlrequest")) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 QString RavelConfig::unwrapCrossSiteRedirectWrapper(QString const& sourceUrl, QString const& targetUrl)
 {
     if (registrableDomainForUrl(sourceUrl).isEmpty() || registrableDomainForUrl(targetUrl).isEmpty())
@@ -1146,15 +1220,36 @@ QString RavelConfig::unwrapCrossSiteRedirectWrapper(QString const& sourceUrl, QS
         QString const decoded = QUrl::fromPercentEncoding(item.second.toUtf8()).trimmed();
         if (decoded.isEmpty())
             continue;
-        QUrl const candidate(decoded, QUrl::StrictMode);
-        if (!candidate.isValid() || candidate.isRelative())
-            continue;
+        QString resolvedUrl = decoded;
+        QUrl candidate(decoded, QUrl::StrictMode);
+        if (!candidate.isValid() || candidate.isRelative()) {
+            // Gmail data-saferedirecturl often leaves single-encoded %20 etc. inside q=https://...
+            // so percent-decoding produces raw spaces; re-encode cleanly while refusing control chars/backslashes.
+            bool unsafeChars = false;
+            for (QChar const ch : decoded) {
+                ushort const u = ch.unicode();
+                if (u <= 0x1F || u == 0x7F || u == '\\') {
+                    unsafeChars = true;
+                    break;
+                }
+            }
+            if (unsafeChars)
+                continue;
+            QUrl const tolerant(decoded, QUrl::TolerantMode);
+            if (!tolerant.isValid() || tolerant.isRelative())
+                continue;
+            QString const reencoded = tolerant.toString(QUrl::FullyEncoded);
+            candidate = QUrl(reencoded, QUrl::StrictMode);
+            if (!candidate.isValid() || candidate.isRelative())
+                continue;
+            resolvedUrl = reencoded;
+        }
         QString const candScheme = candidate.scheme().toLower();
         if (candScheme != QStringLiteral("http") && candScheme != QStringLiteral("https"))
             continue;
         if (!candidate.userInfo().isEmpty())
             continue;
-        if (registrableDomainForUrl(decoded).isEmpty())
+        if (registrableDomainForUrl(resolvedUrl).isEmpty())
             continue;
 
         QString const encodedCandidate = candidate.toString(QUrl::FullyEncoded);
@@ -1165,8 +1260,8 @@ QString RavelConfig::unwrapCrossSiteRedirectWrapper(QString const& sourceUrl, QS
         if (candCheck == PublicWebCheck::NotPublic && !sourceIsLocal)
             continue;
 
-        if (isCrossSiteWebNavigation(sourceUrl, decoded))
-            return decoded;
+        if (isCrossSiteWebNavigation(sourceUrl, resolvedUrl))
+            return resolvedUrl;
     }
     return {};
 }
@@ -3464,6 +3559,17 @@ void RavelConfig::setPeekOpenExternalLinks(bool enabled)
         [enabled](ConfigState& s) { s.peekOpenExternalLinks = enabled; });
 }
 
+void RavelConfig::setPeekNewTabLinks(bool enabled)
+{
+    if (m_state.peekNewTabLinks == enabled)
+        return;
+    commitSetting(
+        QStringLiteral("peek"),
+        QStringLiteral("new_tab_links"),
+        ConfigTomlValue::fromLiteral(enabled ? QStringLiteral("true") : QStringLiteral("false")),
+        [enabled](ConfigState& s) { s.peekNewTabLinks = enabled; });
+}
+
 void RavelConfig::setPeekPinnedLinks(QString const& target)
 {
     QString const clean = target.trimmed().toLower();
@@ -3582,6 +3688,16 @@ QString RavelConfig::effectiveCrossSiteLinkBehavior(QString const& sourceUrl, bo
     if (isValidPeekLinkTarget(siteOverride))
         return siteOverride;
     return isPinnedOrEssential ? m_state.peekPinnedLinks : m_state.peekTabLinks;
+}
+
+QString RavelConfig::effectiveNewTabLinkBehavior(QString const& sourceUrl) const
+{
+    if (!m_state.peekEnabled)
+        return QStringLiteral("normal");
+    QString const siteOverride = peekSiteOverrideForUrl(sourceUrl);
+    if (isValidPeekLinkTarget(siteOverride))
+        return siteOverride;
+    return m_state.peekNewTabLinks ? QStringLiteral("peek") : QStringLiteral("normal");
 }
 
 bool RavelConfig::isValidSearchEngine(QString const& engine)
@@ -5326,6 +5442,10 @@ bool RavelConfig::resetKeyInState(ConfigState& s, QString const& section, QStrin
             s.peekOpenExternalLinks = true;
             return true;
         }
+        if (key == QStringLiteral("new_tab_links")) {
+            s.peekNewTabLinks = true;
+            return true;
+        }
         if (key == QStringLiteral("pinned_links")) {
             s.peekPinnedLinks = QStringLiteral("peek");
             return true;
@@ -5564,6 +5684,7 @@ void RavelConfig::resetCategory(QString const& category)
             { QStringLiteral("media"), QStringLiteral("keep_paused") },
             { QStringLiteral("peek"), QStringLiteral("enabled") },
             { QStringLiteral("peek"), QStringLiteral("open_external_links_in_peek") },
+            { QStringLiteral("peek"), QStringLiteral("new_tab_links") },
             { QStringLiteral("peek"), QStringLiteral("pinned_links") },
             { QStringLiteral("peek"), QStringLiteral("tab_links") },
         };
@@ -5595,6 +5716,7 @@ void RavelConfig::resetCategory(QString const& category)
             { QStringLiteral("palette"), QStringLiteral("disable_builtin_when_external") },
             { QStringLiteral("peek"), QStringLiteral("enabled") },
             { QStringLiteral("peek"), QStringLiteral("open_external_links_in_peek") },
+            { QStringLiteral("peek"), QStringLiteral("new_tab_links") },
             { QStringLiteral("peek"), QStringLiteral("pinned_links") },
             { QStringLiteral("peek"), QStringLiteral("tab_links") },
         };
@@ -6434,6 +6556,12 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                         fail(QStringLiteral("peek.open_external_links_in_peek must be a boolean"));
                     else
                         target.peekOpenExternalLinks = openExternal;
+                } else if (key == QStringLiteral("new_tab_links")) {
+                    bool newTabLinks = true;
+                    if (!parse_toml_bool(rawValue, newTabLinks))
+                        fail(QStringLiteral("peek.new_tab_links must be a boolean"));
+                    else
+                        target.peekNewTabLinks = newTabLinks;
                 } else if (key == QStringLiteral("pinned_links")) {
                     QString v;
                     if (!parse_quoted_toml_string(rawValue, v) || !isValidPeekLinkTarget(v))

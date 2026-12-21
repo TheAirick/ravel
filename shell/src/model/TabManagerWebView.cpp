@@ -14,6 +14,7 @@
 #include <LibWebCommon/HTML/POSTResource.h>
 #include <LibWebCommon/HTML/PreparedNavigationDescriptor.h>
 #include <LibWebCommon/HTML/UserNavigationInvolvement.h>
+#include <LibWebCommon/HTML/WebViewHints.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/CanonicalBrowsingContext.h>
 #include <LibWebView/CanonicalNavigable.h>
@@ -561,24 +562,26 @@ void TabManager::bindToWebApplication()
 
     QPointer<TabManager> selfForPeek(this);
     RavelWebViewItem::setNewWebViewCallback(
-        [this, selfForPeek](RavelWebViewItem* sourceView, int sourceTabId, bool activate, WebView::CanonicalTraversable& traversable) -> String {
+        [this, selfForPeek](RavelWebViewItem* sourceView, int sourceTabId, bool activate, Web::HTML::WebViewHints const& hints, WebView::CanonicalTraversable& traversable) -> String {
             std::optional<bool> parentIsPrivate;
             QString sourceUrl;
             bool sourceIsEssential = false;
-            bool sourceIsPinnedOrEssential = false;
             QString sourceSpaceId;
             bool sourceHadCtrlOrMiddle = false;
+            bool sourceHadUserGesture = false;
             bool fromPeek = false;
+            RavelWebViewItem* sourceTabView = nullptr;
             if (auto const* sourceTab = tabById(sourceTabId)) {
                 sourceUrl = (sourceTab->webView && !sourceTab->webView->url().isEmpty())
                     ? sourceTab->webView->url()
                     : sourceTab->url;
                 sourceIsEssential = sourceTab->isEssential;
-                sourceIsPinnedOrEssential = sourceTab->isEssential || sourceTab->isPinned;
                 sourceSpaceId = workspaceIdForTab(sourceTab->id);
                 if (sourceTab->webView) {
+                    sourceTabView = sourceTab->webView;
                     parentIsPrivate = sourceTab->webView->isPageViewPrivate();
                     sourceHadCtrlOrMiddle = sourceTab->webView->recentClickHadCtrlOrMiddleModifier();
+                    sourceHadUserGesture = sourceTab->webView->recentUserGestureForLinkRouting();
                 } else {
                     parentIsPrivate = isTabSandboxedSession(*sourceTab);
                 }
@@ -590,21 +593,33 @@ void TabManager::bindToWebApplication()
             }
             bool const hasOpener = (traversable.active_browsing_context().opener_browsing_context() != nullptr)
                 || traversable.active_browsing_context().is_auxiliary();
+            bool const isPopupWindow = hints.popup
+                || hints.width.has_value()
+                || hints.height.has_value()
+                || hints.picture_in_picture_window.has_value();
+            bool const hasNamedTarget = !traversable.target_name().is_empty();
             auto const* cfg = effectiveConfig();
             bool const isPrivate = parentIsPrivate.value_or(false);
             bool const essentialInSandboxedSpace = sourceIsEssential && isWorkspaceSandboxed(m_currentWorkspaceId);
             bool const essentialHasNoSharedSpace = sourceIsEssential
                 && (sourceSpaceId.isEmpty() || isWorkspaceSandboxed(sourceSpaceId));
-            bool const peekLinksEnabled = cfg
+            bool const newTabPeekEnabled = cfg
                 && cfg->peekEnabled()
-                && cfg->effectiveCrossSiteLinkBehavior(sourceUrl, sourceIsPinnedOrEssential) == QStringLiteral("peek");
-            bool const shouldStage = !hasOpener
+                && cfg->effectiveNewTabLinkBehavior(sourceUrl) == QStringLiteral("peek");
+            // Stage non-popup new windows (target=_blank, window.open(url), window.open("", "_blank") +
+            // location set) without flashing a tab in the sidebar. Explicit pop-ups (width/height/popup
+            // features), named window targets with an opener, and un-gestured opener pop-ups skip staging
+            // so OAuth/sign-in and scripted pop-ups keep today's behaviour.
+            bool const openerEligibleForStaging = !hasOpener
+                || (!hasNamedTarget && sourceHadUserGesture);
+            bool const shouldStage = !isPopupWindow
+                && openerEligibleForStaging
                 && activate
                 && sourceTabId >= 0
                 && !sourceUrl.isEmpty()
                 && !sourceHadCtrlOrMiddle
                 && !isTabAgentDriven(sourceTabId)
-                && peekLinksEnabled
+                && newTabPeekEnabled
                 && !(isPrivate && !m_peekSupportsPrivate);
             bool const stageOpenerBoundaryFallback = hasOpener
                 && essentialHasNoSharedSpace
@@ -613,15 +628,20 @@ void TabManager::bindToWebApplication()
                 && cfg
                 && cfg->peekEnabled();
             if (shouldStage || stageOpenerBoundaryFallback) {
-                bool const routeAllToPeek = stageOpenerBoundaryFallback
-                    || (essentialInSandboxedSpace && peekLinksEnabled)
-                    || essentialHasNoSharedSpace;
+                if (sourceTabView && sourceHadUserGesture)
+                    sourceTabView->consumeRecentUserGestureForLinkRouting();
+                bool const routeSameSiteToPeek = newTabPeekEnabled
+                    || (essentialInSandboxedSpace && newTabPeekEnabled);
+                bool const forceBoundaryFallbackToPeek = stageOpenerBoundaryFallback || essentialHasNoSharedSpace;
                 return RavelWebViewItem::createStagingPageViewForNewTab(
                     traversable,
                     sourceUrl,
                     isPrivate,
-                    routeAllToPeek,
-                    [selfForPeek, sourceTabId, sourceUrl, sourceIsPinnedOrEssential, sourceIsEssential, sourceSpaceId, isPrivate, stageOpenerBoundaryFallback](QString const& targetUrl) {
+                    routeSameSiteToPeek,
+                    forceBoundaryFallbackToPeek,
+                    hasOpener,
+                    sourceHadUserGesture,
+                    [selfForPeek, sourceTabId, sourceUrl, sourceIsEssential, sourceSpaceId, isPrivate, stageOpenerBoundaryFallback](QString const& targetUrl) {
                         if (!selfForPeek)
                             return;
                         if (is_blocked_about_webui_url(targetUrl, /*hasCertificateWarning=*/false))
@@ -629,7 +649,7 @@ void TabManager::bindToWebApplication()
                         auto const* liveCfg = selfForPeek->effectiveConfig();
                         bool const livePeekAllowed = liveCfg && liveCfg->peekEnabled()
                             && (stageOpenerBoundaryFallback
-                                || liveCfg->effectiveCrossSiteLinkBehavior(sourceUrl, sourceIsPinnedOrEssential) == QStringLiteral("peek"));
+                                || liveCfg->effectiveNewTabLinkBehavior(sourceUrl) == QStringLiteral("peek"));
                         if (isInternalUrl(targetUrl)
                             || !livePeekAllowed
                             || selfForPeek->isTabAgentDriven(sourceTabId)
@@ -730,20 +750,31 @@ void TabManager::bindToWebApplication()
                     if (sourceId >= 0 && activate && !hadCtrlOrMiddle && !hadAgentInput
                         && !selfForPeek->isTabAgentDriven(sourceId)
                         && isUserActivation && !isFormSubmission && !hasDocumentResource) {
-                        if (selfForPeek->maybeRouteCrossSiteLinkToPeek(sourceId, serialized))
-                            return;
-                        if (auto const* srcTab = selfForPeek->tabById(sourceId);
-                            srcTab && srcTab->isEssential
-                            && selfForPeek->isWorkspaceSandboxed(selfForPeek->m_currentWorkspaceId)) {
+                        if (auto const* srcTab = selfForPeek->tabById(sourceId)) {
                             auto const* liveCfg = selfForPeek->effectiveConfig();
                             QString const srcUrl = (srcTab->webView && !srcTab->webView->url().isEmpty())
                                 ? srcTab->webView->url()
                                 : srcTab->url;
                             if (liveCfg && liveCfg->peekEnabled()
-                                && liveCfg->effectiveCrossSiteLinkBehavior(srcUrl, true) == QStringLiteral("peek")) {
-                                selfForPeek->requestOpenInPeekForSpace(
-                                    serialized, false, selfForPeek->workspaceIdForTab(sourceId), false, true);
-                                return;
+                                && liveCfg->effectiveNewTabLinkBehavior(srcUrl) == QStringLiteral("peek")) {
+                                QString const unwrapped = RavelConfig::unwrapCrossSiteRedirectWrapper(srcUrl, serialized);
+                                QString const effectiveUrl = unwrapped.isEmpty() ? serialized : unwrapped;
+                                bool const isCrossSite = RavelConfig::isCrossSiteWebNavigation(srcUrl, effectiveUrl);
+                                bool const looksAuth = RavelConfig::isLikelyAuthOrOAuthUrl(serialized)
+                                    || (!unwrapped.isEmpty() && RavelConfig::isLikelyAuthOrOAuthUrl(effectiveUrl));
+                                if (!isInternalUrl(effectiveUrl)
+                                    && !is_blocked_about_webui_url(effectiveUrl, /*hasCertificateWarning=*/false)
+                                    && !RavelConfig::registrableDomainForUrl(effectiveUrl).isEmpty()
+                                    && (!looksAuth || isCrossSite)) {
+                                    QString spaceId;
+                                    bool isPrivate = false;
+                                    selfForPeek->resolvePeekTargetForTab(sourceId, spaceId, isPrivate);
+                                    if (!(isPrivate && !selfForPeek->m_peekSupportsPrivate)) {
+                                        selfForPeek->requestOpenInPeekForSpace(
+                                            effectiveUrl, false, spaceId, isPrivate, srcTab->isEssential);
+                                        return;
+                                    }
+                                }
                             }
                         }
                     }

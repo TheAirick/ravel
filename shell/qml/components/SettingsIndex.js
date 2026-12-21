@@ -178,6 +178,9 @@ var entries = [
     { id: "peek_open_external_links_in_peek", page: "general", card: "Mini Ravel", title: "Open links from other apps in Mini Ravel",
       desc: "Links from chat or mail open small, not as tabs.", keywords: ["peek", "external", "default browser"],
       key: "peek.open_external_links_in_peek", kind: "toggle" },
+    { id: "peek_new_tab_links", page: "general", card: "Mini Ravel", title: "Open new-tab links in Mini Ravel",
+      desc: "Links that ask for a new tab or window open in Mini Ravel instead.", keywords: ["mini ravel", "peek", "new tab", "links", "target blank", "window"],
+      key: "peek.new_tab_links", kind: "toggle" },
     { id: "peek_pinned_links", page: "general", card: "Mini Ravel", title: "Links to other sites from Essentials and Pinned tabs",
       desc: "Open links to another website in Mini Ravel instead of leaving your Essential or pinned tab.", keywords: ["mini ravel", "peek", "links", "other sites", "essentials", "pinned"],
       key: "peek.pinned_links", kind: "dropdown" },
@@ -980,6 +983,7 @@ function valueText(entry, cfg, launcher) {
     case "palette_disable_builtin_when_external": return onOff(cfg.paletteDisableBuiltinWhenExternal)
     case "peek_enabled": return onOff(cfg.peekEnabled)
     case "peek_open_external_links_in_peek": return onOff(cfg.peekOpenExternalLinks)
+    case "peek_new_tab_links": return onOff(cfg.peekNewTabLinks)
     case "peek_pinned_links": return labelFor(cfg.peekPinnedLinks, ["peek", "Open in Mini Ravel", "normal", "Open normally"])
     case "peek_tab_links": return labelFor(cfg.peekTabLinks, ["normal", "Open normally", "peek", "Open in Mini Ravel"])
     case "theme_mode": return labelFor(cfg.themeMode, [])

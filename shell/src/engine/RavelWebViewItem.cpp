@@ -878,7 +878,7 @@ WebView::CanonicalTraversable* s_pendingParentTraversable = nullptr;
 std::optional<bool> s_pendingParentIsPrivate;
 OwnPtr<RavelPageView> s_pendingAdoptedPageView;
 std::optional<bool> s_pendingAdoptedIsPrivate;
-Function<String(RavelWebViewItem*, int, bool, WebView::CanonicalTraversable&)> s_newWebViewCallback;
+Function<String(RavelWebViewItem*, int, bool, Web::HTML::WebViewHints const&, WebView::CanonicalTraversable&)> s_newWebViewCallback;
 RavelWebViewItem::CrossSiteLinkInterceptCallback s_crossSiteLinkInterceptCallback;
 
 struct InspectedNavigation {
@@ -941,7 +941,10 @@ struct StagingNewTabView {
     QPointer<QTimer> fallbackTimer;
     QString sourceUrl;
     bool isPrivate { false };
-    bool routeAllNavigationsToPeek { false };
+    bool routeSameSiteToPeek { false };
+    bool forceBoundaryFallbackToPeek { false };
+    bool hasOpener { false };
+    bool createdFromUserGesture { false };
     bool decided { false };
     std::function<void(QString const& targetUrl)> onRouteToPeek;
     std::function<void()> onPromoteToTab;
@@ -1057,21 +1060,41 @@ void decideStagingNewTabView(quint64 id)
     // the destination twice, and ordinary same-site links (e.g. sign-in/SSO 302s) promote cleanly.
     QString const unwrapped = RavelConfig::unwrapCrossSiteRedirectWrapper(entry.sourceUrl, inspected->targetUrl);
     QString const effectiveUrl = unwrapped.isEmpty() ? inspected->targetUrl : unwrapped;
-    if (RavelConfig::registrableDomainForUrl(effectiveUrl).isEmpty())
+    QString const lowerTarget = effectiveUrl.trimmed().toLower();
+    if (lowerTarget.isEmpty()
+        || lowerTarget == QStringLiteral("about:blank")
+        || lowerTarget.startsWith(QStringLiteral("about:blank#"))
+        || lowerTarget.startsWith(QStringLiteral("about:blank?"))) {
         return;
+    }
 
     entry.decided = true;
     if (entry.fallbackTimer)
         entry.fallbackTimer->stop();
 
-    if (inspected->isFormSubmission || inspected->hasDocumentResource) {
+    if (RavelConfig::registrableDomainForUrl(effectiveUrl).isEmpty()
+        || inspected->isFormSubmission
+        || inspected->hasDocumentResource) {
         schedulePromoteStagingView(id);
         return;
     }
 
     bool const isCrossSite = RavelConfig::isCrossSiteWebNavigation(entry.sourceUrl, effectiveUrl);
-    bool const shouldRoute = (inspected->userActivation || entry.routeAllNavigationsToPeek)
-        && (isCrossSite || entry.routeAllNavigationsToPeek);
+    // RAV-113: Protect sign-in / OAuth / SSO flows (unless forced by no-shared-Space sandbox boundary):
+    // - Unnamed opener window navigating to an auth/OAuth URL stays a normal tab so window.opener works.
+    // - Same-site Sign-In/SSO target=_blank links (e.g. /sso-start -> 302 IdP) stay in a normal tab.
+    bool const openerStillAttached = entry.hasOpener
+        && entry.view->traversable().active_browsing_context().opener_browsing_context() != nullptr;
+    bool const looksAuth = RavelConfig::isLikelyAuthOrOAuthUrl(inspected->targetUrl)
+        || (!unwrapped.isEmpty() && RavelConfig::isLikelyAuthOrOAuthUrl(effectiveUrl));
+    if (!entry.forceBoundaryFallbackToPeek && looksAuth && (openerStillAttached || !isCrossSite)) {
+        schedulePromoteStagingView(id);
+        return;
+    }
+
+    bool const hasGesture = inspected->userActivation || entry.createdFromUserGesture;
+    bool const shouldRoute = entry.forceBoundaryFallbackToPeek
+        || (hasGesture && (isCrossSite || entry.routeSameSiteToPeek));
 
     if (shouldRoute) {
         entry.view->traversable().did_cancel_navigation(inspected->navigationId);
@@ -1204,7 +1227,7 @@ void RavelWebViewItem::setPendingParentTraversable(
     s_pendingParentIsPrivate = traversable ? parentIsPrivate : std::nullopt;
 }
 
-void RavelWebViewItem::setNewWebViewCallback(Function<String(RavelWebViewItem* sourceView, int sourceTabId, bool activate, WebView::CanonicalTraversable&)> callback)
+void RavelWebViewItem::setNewWebViewCallback(Function<String(RavelWebViewItem* sourceView, int sourceTabId, bool activate, Web::HTML::WebViewHints const& hints, WebView::CanonicalTraversable&)> callback)
 {
     s_newWebViewCallback = move(callback);
 }
@@ -1213,7 +1236,10 @@ String RavelWebViewItem::createStagingPageViewForNewTab(
     WebView::CanonicalTraversable& traversable,
     QString const& sourceUrl,
     bool isPrivate,
-    bool routeAllNavigationsToPeek,
+    bool routeSameSiteToPeek,
+    bool forceBoundaryFallbackToPeek,
+    bool hasOpener,
+    bool createdFromUserGesture,
     std::function<void(QString const& targetUrl)> onRouteToPeek,
     std::function<void()> onPromoteToTab)
 {
@@ -1243,7 +1269,10 @@ String RavelWebViewItem::createStagingPageViewForNewTab(
     entry->view = view_or_error.release_value();
     entry->sourceUrl = sourceUrl;
     entry->isPrivate = isPrivate;
-    entry->routeAllNavigationsToPeek = routeAllNavigationsToPeek;
+    entry->routeSameSiteToPeek = routeSameSiteToPeek;
+    entry->forceBoundaryFallbackToPeek = forceBoundaryFallbackToPeek;
+    entry->hasOpener = hasOpener;
+    entry->createdFromUserGesture = createdFromUserGesture;
     entry->onRouteToPeek = std::move(onRouteToPeek);
     entry->onPromoteToTab = std::move(onPromoteToTab);
     String const handle = entry->view->handle();
@@ -1260,7 +1289,7 @@ String RavelWebViewItem::createStagingPageViewForNewTab(
             schedulePromoteStagingView(id);
         });
         entry->fallbackTimer = timer;
-        timer->start(500);
+        timer->start(750);
     }
 
     RavelPageView* rawView = entry->view.ptr();
@@ -1316,7 +1345,20 @@ bool RavelWebViewItem::recentClickHadCtrlOrMiddleModifier() const
 {
     if (!m_lastMouseEventTimer.isValid() || m_lastMouseEventTimer.elapsed() > 1500)
         return false;
-    return (m_lastMouseModifiers & Qt::ControlModifier) || m_lastMouseButton == Qt::MiddleButton;
+    return (m_lastMouseModifiers & (Qt::ControlModifier | Qt::ShiftModifier))
+        || m_lastMouseButton == Qt::MiddleButton;
+}
+
+bool RavelWebViewItem::recentUserGestureForLinkRouting() const
+{
+    return m_lastLinkGestureTimer.isValid()
+        && m_lastLinkGestureTimer.elapsed() <= 2000
+        && !recentAutomationInput();
+}
+
+void RavelWebViewItem::consumeRecentUserGestureForLinkRouting()
+{
+    m_lastLinkGestureTimer.invalidate();
 }
 
 bool RavelWebViewItem::recentAutomationInput() const
@@ -1555,6 +1597,7 @@ void RavelWebViewItem::unloadPageView()
     m_screenRectsDirty = false;
     m_hasDispatchedInitialNavigation = false;
     m_userInteractedSinceLoadStart = false;
+    m_lastLinkGestureTimer.invalidate();
     m_pendingStartupReload = false;
     m_pointerHovered = false;
     m_hasLastHoverPosition = false;
@@ -2758,9 +2801,9 @@ void RavelWebViewItem::ensurePageView()
         handleFrameReady();
     };
 
-    m_pageView->on_new_web_view = [this](Web::HTML::ActivateTab activate_tab, Web::HTML::WebViewHints, WebView::CanonicalTraversable& traversable) -> String {
+    m_pageView->on_new_web_view = [this](Web::HTML::ActivateTab activate_tab, Web::HTML::WebViewHints hints, WebView::CanonicalTraversable& traversable) -> String {
         if (s_newWebViewCallback)
-            return s_newWebViewCallback(this, m_tabId, activate_tab == Web::HTML::ActivateTab::Yes, traversable);
+            return s_newWebViewCallback(this, m_tabId, activate_tab == Web::HTML::ActivateTab::Yes, hints, traversable);
         return {};
     };
 
@@ -2861,6 +2904,7 @@ void RavelWebViewItem::ensurePageView()
             VimHintController::instance()->dismiss();
         ++m_navigationGeneration;
         m_userInteractedSinceLoadStart = false;
+        m_lastLinkGestureTimer.invalidate();
         m_consoleEntries.clear();
         cancelPendingJsEvaluations();
         if (m_blockedResourceCount != 0 || m_blockedSiteCount != 0 || m_blockedSitesCapped) {
@@ -6473,6 +6517,10 @@ void RavelWebViewItem::sendSyntheticClickForTesting(
     m_lastMouseModifiers = modifiers;
     m_lastMouseButton = button;
     m_lastMouseEventTimer.start();
+    if (button == Qt::LeftButton && !(modifiers & (Qt::ControlModifier | Qt::ShiftModifier)))
+        m_lastLinkGestureTimer.start();
+    else
+        m_lastLinkGestureTimer.invalidate();
     auto const webButton = to_web_mouse_button(button);
     auto const webModifiers = to_web_modifiers(modifiers);
     m_pageView->set_has_system_focus(true);
@@ -7636,6 +7684,10 @@ void RavelWebViewItem::mousePressEvent(QMouseEvent* event)
     m_lastMouseModifiers = event->modifiers();
     m_lastMouseButton = event->button();
     m_lastMouseEventTimer.start();
+    if (event->button() == Qt::LeftButton && !(event->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier)))
+        m_lastLinkGestureTimer.start();
+    else if (event->button() != Qt::NoButton)
+        m_lastLinkGestureTimer.invalidate();
     m_mouseButtonsPressed = event->buttons() | event->button();
     setKeepMouseGrab(true);
 
@@ -7679,6 +7731,10 @@ void RavelWebViewItem::mouseReleaseEvent(QMouseEvent* event)
     m_lastMouseModifiers = event->modifiers();
     m_lastMouseButton = event->button();
     m_lastMouseEventTimer.start();
+    if (event->button() == Qt::LeftButton && !(event->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier)))
+        m_lastLinkGestureTimer.start();
+    else if (event->button() != Qt::NoButton)
+        m_lastLinkGestureTimer.invalidate();
     if (m_mouseButtonsPressed == Qt::NoButton)
         setKeepMouseGrab(false);
     if (!m_pageView) {
@@ -8119,8 +8175,13 @@ void RavelWebViewItem::keyPressEvent(QKeyEvent* event)
     case Qt::Key_Return:
     case Qt::Key_Enter:
     case Qt::Key_Space:
-        if (!event->isAutoRepeat() && !(m_pageView && m_pageView->input_method_state().is_enabled))
+        if (!event->isAutoRepeat() && !(m_pageView && m_pageView->input_method_state().is_enabled)) {
             emit userGesture();
+            if (!(event->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier | Qt::AltModifier | Qt::MetaModifier))
+                && !recentAutomationInput()) {
+                m_lastLinkGestureTimer.start();
+            }
+        }
         break;
     default:
         break;
