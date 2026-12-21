@@ -161,7 +161,7 @@ pub enum CliCommand {
         #[arg(long, value_name = "SPACE")]
         space: Option<String>,
 
-        /// Keep this tab for the person to look at later. It stays, asleep, until they open or close it.
+        /// Keep this tab for the person to look at later. It stays, asleep, until they open, move, or close it.
         #[arg(long = "leave-for-user", alias = "leave")]
         leave_for_user: bool,
 
@@ -392,7 +392,7 @@ pub enum CliCommand {
         space: Option<String>,
     },
 
-    /// Keep one of your tabs in the Automation Space for the person to look at later. It stays, asleep, until they open or close it.
+    /// Keep one of your tabs for the person to look at later in any Space where agents are allowed. It stays, asleep, until they open, move, or close it.
     #[command(name = "leave", visible_alias = "leave-for-user")]
     Leave {
         /// Tab ID to keep for the person.

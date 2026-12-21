@@ -181,10 +181,21 @@ QString TabManager::splitTabs(int targetTabId, int draggedTabId, bool insertBefo
     if (!draggedInit.splitGroupId.isEmpty())
         removeTabFromSplitInternal(draggedTabId);
 
+    bool const targetWasLeft = tabById(targetTabId) && tabById(targetTabId)->leftForUser;
+    bool const draggedWasLeft = tabById(draggedTabId) && tabById(draggedTabId)->leftForUser;
+    if (targetWasLeft)
+        claimLeftForUserTabIfNeeded(targetTabId);
+    if (draggedWasLeft)
+        claimLeftForUserTabIfNeeded(draggedTabId);
+
     int const targetRow = findIndexById(targetTabId);
     int const draggedRow = findIndexById(draggedTabId);
     if (targetRow < 0 || draggedRow < 0)
         return {};
+    if (targetWasLeft)
+        m_tabs[targetRow].explicitlyUnloaded = false;
+    if (draggedWasLeft)
+        m_tabs[draggedRow].explicitlyUnloaded = false;
 
     QString const targetWorkspace = m_tabs.at(targetRow).workspaceId;
     bool const targetPinned = m_tabs.at(targetRow).isPinned;

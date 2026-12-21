@@ -1717,6 +1717,14 @@ allowed_domains = ["github.com"]
 [automation.spaces.readonly_space]
 trust = "read-only"
 allowed_domains = ["github.com"]
+
+[automation.spaces.personal_full]
+trust = "full-control"
+allowed_domains = ["github.com"]
+
+[automation.spaces.off_space]
+trust = "off"
+allowed_domains = ["github.com"]
 "#,
         )
         .expect("write config");
@@ -1960,6 +1968,52 @@ allowed_domains = ["github.com"]
         assert_eq!(hits.load(Ordering::SeqCst), 2);
 
         // 6. Allowed open_tab(leave_for_user: true) and leave_for_user forward to live socket!
+        let ro_leave = send_ipc(
+            &daemon_sock,
+            &RequestEnvelope::new(
+                70,
+                Command::LeaveForUser(LeaveForUserRequest {
+                    tab_id: "21".to_owned(),
+                    space: Some("readonly_space".to_owned()),
+                    agent_name: Some("Rune".to_owned()),
+                }),
+            ),
+        );
+        match ro_leave.result {
+            ResponseResult::Ok {
+                payload: ResponsePayload::Agent(ar),
+            } => {
+                assert!(!ar.ok);
+                assert_eq!(ar.reason.as_deref(), Some("read_only_violation"));
+            }
+            other => panic!("expected read_only_violation for leave_for_user, got {other:?}"),
+        }
+        let off_leave = send_ipc(
+            &daemon_sock,
+            &RequestEnvelope::new(
+                71,
+                Command::LeaveForUser(LeaveForUserRequest {
+                    tab_id: "21".to_owned(),
+                    space: Some("off_space".to_owned()),
+                    agent_name: Some("Rune".to_owned()),
+                }),
+            ),
+        );
+        match off_leave.result {
+            ResponseResult::Ok {
+                payload: ResponsePayload::Agent(ar),
+            } => {
+                assert!(!ar.ok);
+                assert_eq!(ar.reason.as_deref(), Some("space_trust_off"));
+            }
+            other => panic!("expected space_trust_off for leave_for_user, got {other:?}"),
+        }
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            2,
+            "locally denied leave_for_user must never forward to live socket"
+        );
+
         let leave_open = send_ipc(
             &daemon_sock,
             &RequestEnvelope::new(
@@ -2004,7 +2058,152 @@ allowed_domains = ["github.com"]
             }
             other => panic!("expected forwarded leave_for_user ok, got {other:?}"),
         }
-        assert_eq!(hits.load(Ordering::SeqCst), 4);
+        let leave_personal_req = send_ipc(
+            &daemon_sock,
+            &RequestEnvelope::new(
+                9,
+                Command::LeaveForUser(LeaveForUserRequest {
+                    tab_id: "21".to_owned(),
+                    space: Some("personal_full".to_owned()),
+                    agent_name: Some("Rune".to_owned()),
+                }),
+            ),
+        );
+        match leave_personal_req.result {
+            ResponseResult::Ok {
+                payload: ResponsePayload::Agent(ar),
+            } => {
+                assert!(ar.ok);
+                assert_eq!(ar.tab_id, Some(21));
+                assert_eq!(ar.left_for_user, Some(true));
+                assert_eq!(ar.left_by.as_deref(), Some("Rune"));
+            }
+            other => panic!("expected forwarded personal_full leave_for_user ok, got {other:?}"),
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 5);
+
+        sd.trigger();
+        handle.join().expect("join daemon");
+        stop_mock.store(true, Ordering::SeqCst);
+        mock_thread.join().expect("join mock");
+    }
+
+    #[test]
+    fn rav176_leave_for_user_in_readonly_automation_space_forwards() {
+        use crate::server::{AutomationSocketTarget, PaletteSocketTarget};
+        use ravel_ipc::{AgentResponse, LeaveForUserRequest};
+        use std::os::unix::net::UnixListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let cfg_path = temp.path().join("config.toml");
+        fs::write(
+            &cfg_path,
+            r#"
+[automation]
+enabled = true
+default_trust = "off"
+
+[automation.spaces.automation]
+trust = "read-only"
+allowed_domains = ["github.com"]
+"#,
+        )
+        .expect("write config");
+
+        let daemon_sock = temp.path().join("ravel").join("socket");
+        let mock_auto_dir = temp.path().join("mock-auto");
+        fs::create_dir_all(&mock_auto_dir).expect("mkdir mock auto");
+        fs::set_permissions(&mock_auto_dir, fs::Permissions::from_mode(0o700)).expect("chmod 0700");
+        let mock_auto_sock = mock_auto_dir.join("automation.sock");
+
+        let listener = UnixListener::bind(&mock_auto_sock).expect("bind mock auto");
+        fs::set_permissions(&mock_auto_sock, fs::Permissions::from_mode(0o600))
+            .expect("chmod 0600");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let hits = Arc::new(AtomicUsize::new(0));
+        let stop_mock = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let hits_clone = Arc::clone(&hits);
+        let stop_clone = Arc::clone(&stop_mock);
+        let mock_thread = thread::spawn(move || {
+            while !stop_clone.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        hits_clone.fetch_add(1, Ordering::SeqCst);
+                        let write_stream = stream.try_clone().expect("clone");
+                        let mut reader = BufReader::new(stream);
+                        let mut writer = BufWriter::new(write_stream);
+                        let line = read_bounded_line(&mut reader, MAX_FRAME_BYTES)
+                            .expect("read")
+                            .expect("line");
+                        let req: RequestEnvelope = serde_json::from_str(&line).expect("req");
+                        let resp = match req.command {
+                            Command::LeaveForUser(ref lf) => ResponseEnvelope::ok(
+                                req.id,
+                                ResponsePayload::Agent(Box::new(AgentResponse {
+                                    ok: true,
+                                    status: "ok".to_owned(),
+                                    tab_id: lf.tab_id.parse::<i64>().ok(),
+                                    space: Some("Automation".to_owned()),
+                                    left_for_user: Some(true),
+                                    left_by: lf.agent_name.clone(),
+                                    lifecycle_state: Some("discarded".to_owned()),
+                                    is_loaded: Some(false),
+                                    ..AgentResponse::default()
+                                })),
+                            ),
+                            other => panic!("unexpected forwarded cmd: {other:?}"),
+                        };
+                        write_ndjson_frame(&mut writer, &resp, MAX_FRAME_BYTES).expect("write");
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(e) => panic!("mock accept error: {e}"),
+                }
+            }
+        });
+
+        let loaded = RavelConfig::load_from_path(&cfg_path).expect("load cfg");
+        let server = DaemonServer::bind_with_socket_targets(
+            daemon_sock.clone(),
+            loaded.config,
+            Some(cfg_path),
+            false,
+            PaletteSocketTarget::Disabled,
+            AutomationSocketTarget::Custom(mock_auto_sock),
+            Arc::new(FakeEngine),
+            false,
+        )
+        .expect("bind daemon");
+        let sd = server.shutdown_handle();
+        let handle = thread::spawn(move || server.run().expect("run daemon"));
+
+        let ro_auto_leave = send_ipc(
+            &daemon_sock,
+            &RequestEnvelope::new(
+                1,
+                Command::LeaveForUser(LeaveForUserRequest {
+                    tab_id: "21".to_owned(),
+                    space: Some("automation".to_owned()),
+                    agent_name: Some("Rune".to_owned()),
+                }),
+            ),
+        );
+        match ro_auto_leave.result {
+            ResponseResult::Ok {
+                payload: ResponsePayload::Agent(ar),
+            } => {
+                assert!(ar.ok);
+                assert_eq!(ar.left_for_user, Some(true));
+                assert_eq!(ar.left_by.as_deref(), Some("Rune"));
+            }
+            other => {
+                panic!("expected read-only automation leave_for_user to forward, got {other:?}")
+            }
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
 
         sd.trigger();
         handle.join().expect("join daemon");

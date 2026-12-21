@@ -373,7 +373,7 @@ pub struct SleepTabRequest {
     pub space: Option<String>,
 }
 
-/// Parameters for keeping one of the agent's own tabs in the Automation Space for the user.
+/// Parameters for keeping one of the agent's own tabs for the user in an allowed Space.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeaveForUserRequest {
     pub tab_id: String,

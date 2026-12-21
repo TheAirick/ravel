@@ -825,12 +825,15 @@ impl DaemonState {
                     );
                 }
                 let space = leave_req.space.clone();
+                let require_full = space
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty() && !is_automation_space_key(s));
                 self.handle_live_agent_command(
                     req.id,
                     Command::LeaveForUser(leave_req),
                     space.as_deref(),
                     None,
-                    true,
+                    require_full,
                     &cfg,
                 )
             }
