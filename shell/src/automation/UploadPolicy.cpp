@@ -3,11 +3,13 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QSet>
 
 #include <cerrno>
 #include <climits>
 #include <cstdlib>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -66,33 +68,30 @@ bool hasControlOrNul(QString const& value)
     return false;
 }
 
-bool isInsideDirectory(QString const& canonicalFile, QString const& canonicalDir)
+bool isInsideDirectory(QString const& filePath, QString const& dirPath)
 {
-    if (canonicalDir.isEmpty() || canonicalDir == QStringLiteral("/"))
+    if (dirPath.isEmpty() || dirPath == QStringLiteral("/"))
         return false;
-    QString prefix = canonicalDir;
+    QString prefix = dirPath;
     while (prefix.endsWith(QLatin1Char('/')))
         prefix.chop(1);
     if (prefix.isEmpty())
         return false;
-    return canonicalFile.startsWith(prefix + QLatin1Char('/'));
+    return filePath.startsWith(prefix + QLatin1Char('/'));
 }
 
-bool isEqualOrInsideDirectory(QString const& canonicalPath, QString const& canonicalDir)
+bool isEqualOrInsideDirectory(QString const& path, QString const& dirPath)
 {
-    if (canonicalDir.isEmpty() || canonicalDir == QStringLiteral("/"))
+    if (dirPath.isEmpty() || dirPath == QStringLiteral("/"))
         return false;
-    QString prefix = canonicalDir;
+    QString prefix = dirPath;
     while (prefix.endsWith(QLatin1Char('/')))
         prefix.chop(1);
     if (prefix.isEmpty())
         return false;
-    return canonicalPath == prefix || canonicalPath.startsWith(prefix + QLatin1Char('/'));
+    return path == prefix || path.startsWith(prefix + QLatin1Char('/'));
 }
 
-// Checks whether a raw (pre-realpath) path explicitly names a hidden file or directory component
-// (e.g. `.secret`, `.env`, `.ssh`), ignoring `.` and `..` so `..` escapes are reported accurately
-// against the allowlist / resolved path.
 bool rawPathHasExplicitHiddenSegment(QString const& expandedPath)
 {
     QStringList const parts = expandedPath.split(QLatin1Char('/'), Qt::SkipEmptyParts);
@@ -103,6 +102,75 @@ bool rawPathHasExplicitHiddenSegment(QString const& expandedPath)
             return true;
     }
     return false;
+}
+
+// Opens an absolute canonical path component-by-component starting at '/', using O_NOFOLLOW on
+// every directory component and on the leaf file (plus O_NONBLOCK so a swapped FIFO never hangs).
+// Returns an owned read-only fd (>= 0) with O_NONBLOCK cleared on regular files, or -1 on error.
+int openCanonicalNoFollow(QString const& canonicalPath, struct stat* outStat, int* outErrno)
+{
+    if (outErrno)
+        *outErrno = 0;
+    if (canonicalPath.isEmpty() || !canonicalPath.startsWith(QLatin1Char('/'))) {
+        if (outErrno)
+            *outErrno = EINVAL;
+        return -1;
+    }
+    QStringList const segments = canonicalPath.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    if (segments.isEmpty()) {
+        if (outErrno)
+            *outErrno = EISDIR;
+        return -1;
+    }
+
+    int dirFd = ::open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dirFd < 0) {
+        if (outErrno)
+            *outErrno = errno;
+        return -1;
+    }
+
+    for (qsizetype i = 0; i + 1 < segments.size(); ++i) {
+        QByteArray const segBytes = QFile::encodeName(segments.at(i));
+        int const nextFd = ::openat(dirFd, segBytes.constData(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        int const err = errno;
+        ::close(dirFd);
+        if (nextFd < 0) {
+            if (outErrno)
+                *outErrno = err;
+            return -1;
+        }
+        dirFd = nextFd;
+    }
+
+    QByteArray const leafBytes = QFile::encodeName(segments.last());
+    int const fileFd = ::openat(dirFd, leafBytes.constData(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    int const leafErr = errno;
+    ::close(dirFd);
+    if (fileFd < 0) {
+        if (outErrno)
+            *outErrno = leafErr;
+        return -1;
+    }
+
+    struct stat st {};
+    if (::fstat(fileFd, &st) != 0) {
+        int const stErr = errno;
+        ::close(fileFd);
+        if (outErrno)
+            *outErrno = stErr;
+        return -1;
+    }
+
+    if (S_ISREG(st.st_mode)) {
+        int const fl = ::fcntl(fileFd, F_GETFL, 0);
+        if (fl >= 0 && (fl & O_NONBLOCK))
+            (void)::fcntl(fileFd, F_SETFL, fl & ~O_NONBLOCK);
+    }
+
+    if (outStat)
+        *outStat = st;
+    return fileFd;
 }
 
 } // namespace
@@ -178,8 +246,10 @@ bool UploadPolicy::isKeyOrCredentialFileName(QString const& fileName)
             return true;
     }
 
-    // SSH key prefixes (id_rsa, id_ed25519, id_ecdsa, id_dsa, id_rsa.pub, etc.)
-    if (lower.startsWith(QStringLiteral("id_")))
+    // Match OpenSSH default key names without blocking ordinary files like id_photo.png or id_card.jpg.
+    static QRegularExpression const kSshKeyRe(
+        QStringLiteral("^id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?(?:-cert\\.pub|\\.pub)?$"));
+    if (kSshKeyRe.match(lower).hasMatch())
         return true;
 
     // Exact or well-known credential/secret filenames.
@@ -263,8 +333,6 @@ bool UploadPolicy::isBrowserProfilePath(QString const& canonicalPath, QString co
             return true;
     }
 
-    // Even if someone copied a browser profile DB into an allowed folder, refuse well-known
-    // browser cookie/login/key database filenames.
     QString const baseName = QFileInfo(canonicalPath).fileName().toLower();
     static QSet<QString> const kBrowserProfileFiles = {
         QStringLiteral("cookies"),
@@ -287,6 +355,43 @@ bool UploadPolicy::isBrowserProfilePath(QString const& canonicalPath, QString co
         return true;
 
     return false;
+}
+
+int UploadPolicy::openVerifiedFileForDelivery(ApprovedUploadFile const& file, QString* outError)
+{
+    if (outError)
+        outError->clear();
+
+    struct stat st {};
+    int openErr = 0;
+    int const fd = openCanonicalNoFollow(file.resolvedPath, &st, &openErr);
+    if (fd < 0) {
+        if (outError) {
+            if (openErr == ELOOP || openErr == ENOTDIR) {
+                *outError = QStringLiteral("Upload cancelled because the file or its folder changed into a link before upload.");
+            } else {
+                *outError = QStringLiteral("Upload cancelled because the file could no longer be opened safely.");
+            }
+        }
+        return -1;
+    }
+
+    if (!S_ISREG(st.st_mode)) {
+        ::close(fd);
+        if (outError)
+            *outError = QStringLiteral("Upload cancelled because the target is no longer a regular file.");
+        return -1;
+    }
+
+    qint64 const sizeNow = static_cast<qint64>(st.st_size);
+    if (st.st_dev != file.deviceId || st.st_ino != file.inode || sizeNow != file.sizeBytes || sizeNow < 0 || sizeNow > kMaxUploadFileBytes) {
+        ::close(fd);
+        if (outError)
+            *outError = QStringLiteral("Upload cancelled because the file changed after it was checked.");
+        return -1;
+    }
+
+    return fd;
 }
 
 UploadValidationResult UploadPolicy::validateFiles(
@@ -317,16 +422,30 @@ UploadValidationResult UploadPolicy::validateFiles(
     }
 
     QString const homeDir = effectiveHomeDir(homeDirOverride);
+    QString const realHomeDir = resolveRealPath(homeDir);
 
-    // Resolve each configured allowed folder to its real canonical directory on disk.
+    // Resolve each configured allowed folder to its real canonical directory on disk,
+    // refusing bare home directory (consistent with rejecting '~'), hidden dirs, system paths,
+    // and browser profile dirs.
+    QStringList allowedLexicalDirs;
     QStringList allowedRealDirs;
+    allowedLexicalDirs.reserve(configuredFolders.size());
     allowedRealDirs.reserve(configuredFolders.size());
     for (QString const& rawFolder : configuredFolders) {
-        QString const expandedFolder = expandTildePath(rawFolder, homeDir);
-        if (expandedFolder.isEmpty() || !expandedFolder.startsWith(QLatin1Char('/')))
+        QString const expandedFolder = QDir::cleanPath(expandTildePath(rawFolder, homeDir));
+        if (expandedFolder.isEmpty() || !expandedFolder.startsWith(QLatin1Char('/')) || expandedFolder == QStringLiteral("/"))
             continue;
+        if (expandedFolder == homeDir || (!realHomeDir.isEmpty() && expandedFolder == realHomeDir))
+            continue;
+        if (isSystemPath(expandedFolder) || hasHiddenPathComponent(expandedFolder) || isBrowserProfilePath(expandedFolder, homeDir))
+            continue;
+        if (!allowedLexicalDirs.contains(expandedFolder))
+            allowedLexicalDirs.append(expandedFolder);
+
         QString const realFolder = resolveRealPath(expandedFolder);
         if (realFolder.isEmpty())
+            continue;
+        if (realFolder == homeDir || (!realHomeDir.isEmpty() && realFolder == realHomeDir))
             continue;
         struct stat dirSt {};
         if (::stat(QFile::encodeName(realFolder).constData(), &dirSt) != 0 || !S_ISDIR(dirSt.st_mode))
@@ -337,8 +456,13 @@ UploadValidationResult UploadPolicy::validateFiles(
             allowedRealDirs.append(realFolder);
     }
 
-    QStringList const displayFolders = configuredFolders;
-    QString const folderListSummary = displayFolders.join(QStringLiteral(", "));
+    QString const folderListSummary = configuredFolders.join(QStringLiteral(", "));
+    auto denyOutsideAllowlist = [&]() {
+        out.status = QStringLiteral("denied");
+        out.reason = QStringLiteral("path_not_allowed");
+        out.message = QStringLiteral("Agents may only upload files inside your allowed folders (%1). Change this in Settings > Automation > Folders agents may upload from.")
+                          .arg(folderListSummary);
+    };
 
     out.files.reserve(rawPaths.size());
     for (QString const& rawPath : rawPaths) {
@@ -358,6 +482,55 @@ UploadValidationResult UploadPolicy::validateFiles(
             return out;
         }
 
+        // Pre-disk lexical checks: never probe the filesystem for paths outside the allowlist,
+        // system paths, browser profiles, hidden paths, or key/credential names (eliminates
+        // file-existence oracle outside allowed folders).
+        QString const lexical = QDir::cleanPath(expanded);
+        if (isSystemPath(lexical)) {
+            out.status = QStringLiteral("denied");
+            out.reason = QStringLiteral("system_path_blocked");
+            out.message = QStringLiteral("System files and folders cannot be uploaded by agents.");
+            return out;
+        }
+        if (isBrowserProfilePath(lexical, homeDir)) {
+            out.status = QStringLiteral("denied");
+            out.reason = QStringLiteral("browser_profile_blocked");
+            out.message = QStringLiteral("Browser profile and saved data files cannot be uploaded by agents.");
+            return out;
+        }
+        if (rawPathHasExplicitHiddenSegment(expanded) || hasHiddenPathComponent(lexical)) {
+            out.status = QStringLiteral("denied");
+            out.reason = QStringLiteral("hidden_file_blocked");
+            out.message = QStringLiteral("Hidden files and folders (names starting with '.') cannot be uploaded by agents.");
+            return out;
+        }
+        if (isKeyOrCredentialFileName(QFileInfo(lexical).fileName())) {
+            out.status = QStringLiteral("denied");
+            out.reason = QStringLiteral("sensitive_file_blocked");
+            out.message = QStringLiteral("Key, certificate, password vault, and credential files cannot be uploaded by agents.");
+            return out;
+        }
+        bool lexicallyInside = false;
+        for (QString const& d : allowedLexicalDirs) {
+            if (isInsideDirectory(lexical, d)) {
+                lexicallyInside = true;
+                break;
+            }
+        }
+        if (!lexicallyInside) {
+            for (QString const& d : allowedRealDirs) {
+                if (isInsideDirectory(lexical, d)) {
+                    lexicallyInside = true;
+                    break;
+                }
+            }
+        }
+        if (!lexicallyInside) {
+            denyOutsideAllowlist();
+            return out;
+        }
+
+        // Now resolve real path to catch symlink escapes inside allowed folders.
         int rpErr = 0;
         QString const canonical = resolveRealPath(expanded, &rpErr);
         if (canonical.isEmpty()) {
@@ -375,15 +548,13 @@ UploadValidationResult UploadPolicy::validateFiles(
             out.message = QStringLiteral("System files and folders cannot be uploaded by agents.");
             return out;
         }
-
         if (isBrowserProfilePath(canonical, homeDir)) {
             out.status = QStringLiteral("denied");
             out.reason = QStringLiteral("browser_profile_blocked");
             out.message = QStringLiteral("Browser profile and saved data files cannot be uploaded by agents.");
             return out;
         }
-
-        if (rawPathHasExplicitHiddenSegment(expanded) || hasHiddenPathComponent(canonical)) {
+        if (hasHiddenPathComponent(canonical)) {
             out.status = QStringLiteral("denied");
             out.reason = QStringLiteral("hidden_file_blocked");
             out.message = QStringLiteral("Hidden files and folders (names starting with '.') cannot be uploaded by agents.");
@@ -399,7 +570,6 @@ UploadValidationResult UploadPolicy::validateFiles(
             return out;
         }
 
-        // Enforce allowlist containment on the real resolved path (catches '..' and symlink escapes).
         bool insideAllowed = false;
         for (QString const& allowedDir : allowedRealDirs) {
             if (isInsideDirectory(canonical, allowedDir)) {
@@ -408,31 +578,34 @@ UploadValidationResult UploadPolicy::validateFiles(
             }
         }
         if (!insideAllowed) {
-            out.status = QStringLiteral("denied");
-            out.reason = QStringLiteral("path_not_allowed");
-            out.message = QStringLiteral("Agents may only upload files inside your allowed folders (%1). Change this in Settings > Automation > Folders agents may upload from.")
-                              .arg(folderListSummary);
+            denyOutsideAllowlist();
             return out;
         }
 
-        QByteArray const canonicalEncoded = QFile::encodeName(canonical);
+        // Open component-by-component with O_NOFOLLOW to inspect the exact inode (dev/ino/size).
         struct stat st {};
-        if (::lstat(canonicalEncoded.constData(), &st) != 0) {
+        int openErr = 0;
+        int const fd = openCanonicalNoFollow(canonical, &st, &openErr);
+        if (fd < 0) {
+            if (openErr == EISDIR) {
+                out.status = QStringLiteral("denied");
+                out.reason = QStringLiteral("not_regular_file");
+                out.message = QStringLiteral("Only regular files can be uploaded (folders, pipes, devices, and sockets are not allowed).");
+                return out;
+            }
             out.status = QStringLiteral("error");
-            out.reason = QStringLiteral("file_unreadable");
-            out.message = QStringLiteral("Could not inspect the file to upload.");
+            out.reason = (openErr == ENOENT || openErr == ENOTDIR) ? QStringLiteral("file_not_found") : QStringLiteral("file_unreadable");
+            out.message = (openErr == ENOENT || openErr == ENOTDIR)
+                ? QStringLiteral("That file could not be found.")
+                : QStringLiteral("That file cannot be read.");
             return out;
         }
+        ::close(fd);
+
         if (!S_ISREG(st.st_mode)) {
             out.status = QStringLiteral("denied");
             out.reason = QStringLiteral("not_regular_file");
             out.message = QStringLiteral("Only regular files can be uploaded (folders, pipes, devices, and sockets are not allowed).");
-            return out;
-        }
-        if (::access(canonicalEncoded.constData(), R_OK) != 0) {
-            out.status = QStringLiteral("error");
-            out.reason = QStringLiteral("file_unreadable");
-            out.message = QStringLiteral("That file cannot be read.");
             return out;
         }
         qint64 const sizeBytes = static_cast<qint64>(st.st_size);
@@ -447,6 +620,10 @@ UploadValidationResult UploadPolicy::validateFiles(
         entry.resolvedPath = canonical;
         entry.fileName = fileName;
         entry.sizeBytes = sizeBytes;
+        entry.deviceId = st.st_dev;
+        entry.inode = st.st_ino;
+        entry.lastModifiedMs = static_cast<qint64>(st.st_mtim.tv_sec) * 1000LL
+            + static_cast<qint64>(st.st_mtim.tv_nsec) / 1000000LL;
         out.files.append(std::move(entry));
     }
 

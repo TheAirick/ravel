@@ -75,13 +75,17 @@ int main(int argc, char** argv)
             QStringLiteral("file metadata matches"));
     }
 
-    // 2. Path outside allowlist refused.
+    // 2. Path outside allowlist refused — AND non-existent outside path returns identical denial (no existence oracle).
     QString const outsideFile = outside + QStringLiteral("/private.txt");
+    QString const outsideMissing = outside + QStringLiteral("/does-not-exist-9999.txt");
     expect(writeFile(outsideFile, "nope"), QStringLiteral("create outsideFile"));
     {
-        UploadValidationResult const r = UploadPolicy::validateFiles({ outsideFile }, defaultFolders, home);
-        expect(!r.ok && r.status == QStringLiteral("denied") && r.reason == QStringLiteral("path_not_allowed"),
-            QStringLiteral("outside allowlist refused (%1)").arg(r.reason));
+        UploadValidationResult const rExists = UploadPolicy::validateFiles({ outsideFile }, defaultFolders, home);
+        UploadValidationResult const rMissing = UploadPolicy::validateFiles({ outsideMissing }, defaultFolders, home);
+        expect(!rExists.ok && rExists.status == QStringLiteral("denied") && rExists.reason == QStringLiteral("path_not_allowed"),
+            QStringLiteral("outside allowlist refused (%1)").arg(rExists.reason));
+        expect(!rMissing.ok && rMissing.status == rExists.status && rMissing.reason == rExists.reason && rMissing.message == rExists.message,
+            QStringLiteral("outside missing file matches existing denial (no existence oracle: %1 vs %2)").arg(rMissing.reason, rExists.reason));
     }
 
     // 3. '..' traversal escape refused.
@@ -116,12 +120,16 @@ int main(int argc, char** argv)
             QStringLiteral("file inside hidden dir refused (%1)").arg(r2.reason));
     }
 
-    // 6. Key / credential-looking files refused even inside allowed folder.
+    // 6. Key / credential-looking files refused even inside allowed folder; ordinary id_* media allowed.
     for (QString const& name : {
              QStringLiteral("server.pem"),
              QStringLiteral("tls.key"),
              QStringLiteral("id_rsa"),
-             QStringLiteral("id_ed25519.pub"),
+             QStringLiteral("id_rsa.pub"),
+             QStringLiteral("id_ed25519"),
+             QStringLiteral("id_ed25519_sk.pub"),
+             QStringLiteral("id_ecdsa"),
+             QStringLiteral("id_dsa"),
              QStringLiteral("vault.kdbx"),
              QStringLiteral("backup.gpg"),
              QStringLiteral("credentials.json"),
@@ -132,6 +140,12 @@ int main(int argc, char** argv)
         UploadValidationResult const r = UploadPolicy::validateFiles({ p }, defaultFolders, home);
         expect(!r.ok && r.status == QStringLiteral("denied") && r.reason == QStringLiteral("sensitive_file_blocked"),
             QStringLiteral("key/credential %1 refused (%2)").arg(name, r.reason));
+    }
+    for (QString const& okName : { QStringLiteral("id_photo.png"), QStringLiteral("id_card.jpg") }) {
+        QString const p = pictures + QLatin1Char('/') + okName;
+        expect(writeFile(p, "IMG"), QStringLiteral("create %1").arg(okName));
+        UploadValidationResult const r = UploadPolicy::validateFiles({ p }, defaultFolders, home);
+        expect(r.ok && r.files.size() == 1, QStringLiteral("ordinary %1 allowed (%2)").arg(okName, r.reason));
     }
 
     // 7. Browser profile file refused even inside allowed folder.
@@ -189,11 +203,60 @@ int main(int argc, char** argv)
         }
     }
 
-    // 11. Empty upload_folders allowlist refuses everything.
+    // 11. Empty upload_folders allowlist refuses everything; bare home dir is also refused (Nit g).
     {
         UploadValidationResult const rEmpty = UploadPolicy::validateFiles({ okPng }, QStringList {}, home);
         expect(!rEmpty.ok && rEmpty.reason == QStringLiteral("upload_folders_empty"),
             QStringLiteral("empty allowlist refuses (%1)").arg(rEmpty.reason));
+
+        QString const homeRootFile = home + QStringLiteral("/top.png");
+        expect(writeFile(homeRootFile, "TOP"), QStringLiteral("create homeRootFile"));
+        UploadValidationResult const rHome = UploadPolicy::validateFiles({ homeRootFile }, QStringList { home }, home);
+        expect(!rHome.ok && rHome.reason == QStringLiteral("path_not_allowed"),
+            QStringLiteral("bare home folder entry refused (%1)").arg(rHome.reason));
+    }
+
+    // 12. Must-fix 3 (TOCTOU): openVerifiedFileForDelivery succeeds on unchanged file, refuses
+    // symlink swap and inode/size replacement.
+    {
+        QString const swapPath = pictures + QStringLiteral("/toctou-target.png");
+        expect(writeFile(swapPath, "ORIG-BYTES-1"), QStringLiteral("create swapPath"));
+        UploadValidationResult const val = UploadPolicy::validateFiles({ swapPath }, defaultFolders, home);
+        expect(val.ok && val.files.size() == 1, QStringLiteral("validate swapPath"));
+        if (val.ok && val.files.size() == 1) {
+            QString err;
+            int const okFd = UploadPolicy::openVerifiedFileForDelivery(val.files.first(), &err);
+            expect(okFd >= 0, QStringLiteral("unchanged file opens verified fd (%1)").arg(err));
+            if (okFd >= 0) {
+                char buf[32] = {};
+                ssize_t const n = ::read(okFd, buf, sizeof(buf) - 1);
+                ::close(okFd);
+                expect(n == 12 && QByteArray(buf, n) == "ORIG-BYTES-1", QStringLiteral("verified fd reads exact bytes"));
+            }
+
+            // Replace with symlink to outside file -> MUST be refused!
+            QFile::remove(swapPath);
+            expect(::symlink(QFile::encodeName(outsideFile).constData(), QFile::encodeName(swapPath).constData()) == 0,
+                QStringLiteral("swap in symlink"));
+            int const symFd = UploadPolicy::openVerifiedFileForDelivery(val.files.first(), &err);
+            expect(symFd < 0 && !err.isEmpty(), QStringLiteral("symlink swap refused at delivery (%1)").arg(err));
+            if (symFd >= 0)
+                ::close(symFd);
+
+            // Replace with a brand-new regular file (create before rename so tmpfs assigns a new inode) -> MUST be refused!
+            QFile::remove(swapPath);
+            QString const keepOld = pictures + QStringLiteral("/keep-inode-holder.tmp");
+            expect(writeFile(keepOld, "HOLDER"), QStringLiteral("allocate distinct inode"));
+            QString const replacement = pictures + QStringLiteral("/toctou-replacement.png");
+            expect(writeFile(replacement, "ORIG-BYTES-1"), QStringLiteral("create replacement with distinct inode"));
+            expect(::rename(QFile::encodeName(replacement).constData(), QFile::encodeName(swapPath).constData()) == 0,
+                QStringLiteral("rename replacement over swapPath"));
+            int const repFd = UploadPolicy::openVerifiedFileForDelivery(val.files.first(), &err);
+            expect(repFd < 0 && !err.isEmpty(), QStringLiteral("replaced inode refused at delivery (%1)").arg(err));
+            if (repFd >= 0)
+                ::close(repFd);
+            QFile::remove(keepOld);
+        }
     }
 
     if (g_failures > 0) {

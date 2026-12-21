@@ -1188,6 +1188,8 @@ add_executable(ravel-presentation-tests
     src/engine/CrashDiagnostics.cpp
     src/engine/CrashLogStore.h
     src/engine/CrashLogStore.cpp
+    src/automation/UploadPolicy.h
+    src/automation/UploadPolicy.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
     src/model/DownloadGate.h
@@ -1445,6 +1447,8 @@ add_executable(ravel-tabmodel-tests
     src/engine/CrashDiagnostics.cpp
     src/engine/CrashLogStore.h
     src/engine/CrashLogStore.cpp
+    src/automation/UploadPolicy.h
+    src/automation/UploadPolicy.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
     src/model/DownloadGate.h
@@ -1840,6 +1844,8 @@ add_executable(ravel-lifecycle-tests
     src/engine/CrashDiagnostics.cpp
     src/engine/CrashLogStore.h
     src/engine/CrashLogStore.cpp
+    src/automation/UploadPolicy.h
+    src/automation/UploadPolicy.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
     src/model/DownloadGate.h
@@ -2053,6 +2059,8 @@ add_executable(ravel-palette-tests
     src/engine/CrashDiagnostics.cpp
     src/engine/CrashLogStore.h
     src/engine/CrashLogStore.cpp
+    src/automation/UploadPolicy.h
+    src/automation/UploadPolicy.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
     src/model/DownloadGate.h
@@ -2377,6 +2385,8 @@ add_executable(ravel-essentials-tests
     src/engine/CrashDiagnostics.cpp
     src/engine/CrashLogStore.h
     src/engine/CrashLogStore.cpp
+    src/automation/UploadPolicy.h
+    src/automation/UploadPolicy.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
     src/model/DownloadGate.h
@@ -2640,6 +2650,8 @@ add_executable(ravel-boosts-vim-tests
     src/engine/CrashDiagnostics.cpp
     src/engine/CrashLogStore.h
     src/engine/CrashLogStore.cpp
+    src/automation/UploadPolicy.h
+    src/automation/UploadPolicy.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
     src/model/DownloadGate.h
