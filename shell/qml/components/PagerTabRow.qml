@@ -318,11 +318,15 @@ Item {
         anchors.right: parent.right
         anchors.rightMargin: row.pillRightInset + Theme.closeBtnInset
         anchors.verticalCenter: parent.verticalCenter
-        sourceComponent: WonderIcon {
-            name: row.unloadActionActive ? "minus" : "close"
-            opticalSize: 16
-            animateColor: false
-            color: Theme.inkA(0.72)
+        sourceComponent: Item {
+            WonderIcon {
+                objectName: "pagerCloseGlyph"
+                anchors.centerIn: parent
+                name: row.unloadActionActive ? "minus" : "close"
+                opticalSize: 16
+                animateColor: false
+                color: Theme.inkA(0.72)
+            }
         }
     }
 }

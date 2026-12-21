@@ -456,9 +456,8 @@ Item {
                                 id: collapsedPinnedLoader
                                 active: pagerDivider.pinnedCollapsed
                                 x: Theme.rowPadL
-                                height: parent.height
+                                anchors.verticalCenter: parent.verticalCenter
                                 sourceComponent: Row {
-                                    anchors.verticalCenter: parent.verticalCenter
                                     spacing: 4
                                     opacity: 0.78
 

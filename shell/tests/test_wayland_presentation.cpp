@@ -5264,6 +5264,232 @@ void test_hover_overlay_and_qml_policy()
                                             closeBtnActive = outsideRow ? outsideRow->findChild<QQuickItem*>(QStringLiteral("tabCloseButton")) : nullptr;
                                         }
 
+                                        // 3a1. RAV-150: Muted tab audio button Loader must keep button geometry (never fill the row),
+                                        // splitDropOverlayLoader must respect nested pill geometry, and PagerTabRow's active close
+                                        // WonderIcon must stay 16x16 instead of stretching to the 22x22 Loader.
+                                        {
+                                            QString const r150PrevWs = tabMgr->activeWorkspaceId();
+                                            Ravel::RavelConfig::instance()->loadFromTomlStrings(
+                                                QStringLiteral("[chrome]\nmode = \"sidebar\"\n[motion]\nmode = \"off\"\n[sidebar]\ncollapsed = false\n[tabs]\nclose_button_behavior = \"unload-then-close\"\nshow_close_on_active = false\n"));
+                                            QCoreApplication::processEvents();
+
+                                            QString const r150Ws = tabMgr->createWorkspace(QStringLiteral("RAV150MutedRow"), QStringLiteral("M"));
+                                            tabMgr->switchWorkspace(r150Ws);
+                                            QCoreApplication::processEvents();
+                                            auto* r150Model = static_cast<Ravel::SidebarListModel*>(
+                                                curSidebarList->findChild<QObject*>(QStringLiteral("sidebarListModel")));
+
+                                            int const tabActive = tabMgr->createTab(QStringLiteral("https://active-rav150.example.com"), true);
+                                            int const tabMuted = tabMgr->createTab(QStringLiteral("https://muted-rav150.example.com"), false);
+                                            tabMgr->setTabMuted(tabMuted, true);
+                                            int const tabSilent = tabMgr->createTab(QStringLiteral("https://silent-rav150.example.com"), false);
+                                            QString const r150Folder = tabMgr->createGroup(QStringLiteral("RAV150Folder"), false);
+                                            int const tabNested = tabMgr->createTabInGroup(r150Folder, QStringLiteral("https://nested-rav150.example.com"), false);
+                                            tabMgr->setGroupExpanded(r150Folder, true);
+                                            QCoreApplication::processEvents();
+
+                                            auto r150Row = [&](int tid) -> QQuickItem* {
+                                                if (curTabList && r150Model) {
+                                                    int const idx = r150Model->rowIndexForTab(tid);
+                                                    if (idx >= 0)
+                                                        QMetaObject::invokeMethod(curTabList, "positionViewAtIndex", Q_ARG(int, idx), Q_ARG(int, 1 /* ListView.Contain */));
+                                                    QMetaObject::invokeMethod(curTabList, "forceLayout");
+                                                }
+                                                QCoreApplication::processEvents();
+                                                QVariant v;
+                                                QMetaObject::invokeMethod(curSidebarList, "rowItemForTab", Q_RETURN_ARG(QVariant, v), Q_ARG(QVariant, tid));
+                                                return qobject_cast<QQuickItem*>(v.value<QObject*>());
+                                            };
+                                            auto r150Move = [&](QPointF const& pt) {
+                                                QMouseEvent mv(QEvent::MouseMove, pt, rootWindow->mapToGlobal(pt), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                                                QCoreApplication::sendEvent(rootWindow, &mv);
+                                                QCoreApplication::processEvents();
+                                            };
+                                            auto r150Click = [&](QPointF const& pt) {
+                                                QMouseEvent press(QEvent::MouseButtonPress, pt, rootWindow->mapToGlobal(pt), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                                                QMouseEvent release(QEvent::MouseButtonRelease, pt, rootWindow->mapToGlobal(pt), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                                                QCoreApplication::sendEvent(rootWindow, &press);
+                                                QCoreApplication::sendEvent(rootWindow, &release);
+                                                QCoreApplication::processEvents();
+                                            };
+
+                                            if (curTabList)
+                                                QMetaObject::invokeMethod(curTabList, "forceLayout");
+                                            QCoreApplication::processEvents();
+                                            QPointF const parkPt(rootWindow->width() * 0.75, rootWindow->height() * 0.5);
+                                            r150Move(parkPt);
+
+                                            QQuickItem* silentRow = r150Row(tabSilent);
+                                            check(silentRow != nullptr && silentRow->findChild<QQuickItem*>(QStringLiteral("tabAudioButton")) == nullptr,
+                                                "RAV-150: silent tab row keeps audio button lazy-loaded (not instantiated)");
+
+                                            QQuickItem* mutedRow = r150Row(tabMuted);
+                                            QQuickItem* audioBtnRest = mutedRow ? mutedRow->findChild<QQuickItem*>(QStringLiteral("tabAudioButton")) : nullptr;
+                                            QRectF const audioRestRect = (mutedRow && audioBtnRest)
+                                                ? audioBtnRest->mapRectToItem(mutedRow, QRectF(0, 0, audioBtnRest->width(), audioBtnRest->height()))
+                                                : QRectF();
+                                            check(mutedRow != nullptr && audioBtnRest != nullptr
+                                                    && std::abs(audioBtnRest->width() - 22.0) < 0.5
+                                                    && std::abs(audioBtnRest->height() - 22.0) < 0.5
+                                                    && audioBtnRest->width() < mutedRow->width() * 0.5
+                                                    && audioRestRect.left() > mutedRow->width() * 0.5
+                                                    && audioRestRect.right() <= mutedRow->width() + 0.5,
+                                                "RAV-150: muted tab row audio button is Theme.closeBtnSize (22x22) on the right edge, not row-wide");
+
+                                            QPointF const rowCenter = mutedRow
+                                                ? mutedRow->mapToScene(QPointF(mutedRow->width() * 0.5, mutedRow->height() * 0.5))
+                                                : QPointF();
+                                            if (mutedRow)
+                                                r150Move(rowCenter);
+                                            QQuickItem* audioBtnHover = mutedRow ? mutedRow->findChild<QQuickItem*>(QStringLiteral("tabAudioButton")) : nullptr;
+                                            QQuickItem* closeBtnHover = mutedRow ? mutedRow->findChild<QQuickItem*>(QStringLiteral("tabCloseButton")) : nullptr;
+                                            QRectF const audioHoverRect = (mutedRow && audioBtnHover)
+                                                ? audioBtnHover->mapRectToItem(mutedRow, QRectF(0, 0, audioBtnHover->width(), audioBtnHover->height()))
+                                                : QRectF();
+                                            QRectF const closeHoverRect = (mutedRow && closeBtnHover)
+                                                ? closeBtnHover->mapRectToItem(mutedRow, QRectF(0, 0, closeBtnHover->width(), closeBtnHover->height()))
+                                                : QRectF();
+                                            check(mutedRow != nullptr && audioBtnHover != nullptr && closeBtnHover != nullptr
+                                                    && mutedRow->property("rowHovered").toBool()
+                                                    && !audioBtnHover->property("audioHovered").toBool()
+                                                    && std::abs(audioBtnHover->width() - 22.0) < 0.5
+                                                    && std::abs(audioBtnHover->height() - 22.0) < 0.5
+                                                    && audioHoverRect.left() > mutedRow->width() * 0.5
+                                                    && audioHoverRect.right() <= closeHoverRect.left() + 0.5,
+                                                "RAV-150: hovering the centre of a muted row does not hover the audio button and places it left of close");
+
+                                            tabMgr->activateTab(tabActive);
+                                            QCoreApplication::processEvents();
+                                            mutedRow = r150Row(tabMuted);
+                                            QPointF const pressCenter = mutedRow
+                                                ? mutedRow->mapToScene(QPointF(mutedRow->width() * 0.5, mutedRow->height() * 0.5))
+                                                : QPointF();
+                                            if (mutedRow) {
+                                                r150Move(pressCenter);
+                                                r150Click(pressCenter);
+                                            }
+                                            auto const* mutedEntry = tabMgr->tabById(tabMuted);
+                                            QQuickItem* audioBtnAfterSelect = mutedRow ? mutedRow->findChild<QQuickItem*>(QStringLiteral("tabAudioButton")) : nullptr;
+                                            check(tabMgr->activeTabId() == tabMuted
+                                                    && mutedEntry != nullptr && mutedEntry->isMuted
+                                                    && audioBtnAfterSelect != nullptr,
+                                                "RAV-150: clicking the centre of a muted tab row selects the tab and keeps it muted");
+
+                                            // Clicking the speaker button itself must still toggle mute (and unload when silent).
+                                            mutedRow = r150Row(tabMuted);
+                                            QQuickItem* audioBtnClick = mutedRow ? mutedRow->findChild<QQuickItem*>(QStringLiteral("tabAudioButton")) : nullptr;
+                                            bool hoveredSpeaker = false;
+                                            if (mutedRow && audioBtnClick) {
+                                                r150Move(mutedRow->mapToScene(QPointF(mutedRow->width() * 0.5, mutedRow->height() * 0.5)));
+                                                QPointF const speakerCenter = audioBtnClick->mapToScene(QPointF(audioBtnClick->width() * 0.5, audioBtnClick->height() * 0.5));
+                                                r150Move(speakerCenter);
+                                                hoveredSpeaker = audioBtnClick->property("audioHovered").toBool();
+                                                r150Click(speakerCenter);
+                                            }
+                                            auto const* afterUnmute = tabMgr->tabById(tabMuted);
+                                            bool const unloadedAfterUnmute = mutedRow && mutedRow->findChild<QQuickItem*>(QStringLiteral("tabAudioButton")) == nullptr;
+
+                                            tabMgr->setTabAudibleForTesting(tabMuted, true);
+                                            QCoreApplication::processEvents();
+                                            mutedRow = r150Row(tabMuted);
+                                            QQuickItem* audibleBtn = mutedRow ? mutedRow->findChild<QQuickItem*>(QStringLiteral("tabAudioButton")) : nullptr;
+                                            bool const reloadedSized = audibleBtn != nullptr
+                                                && std::abs(audibleBtn->width() - 22.0) < 0.5
+                                                && std::abs(audibleBtn->height() - 22.0) < 0.5;
+                                            bool mutedAgain = false;
+                                            bool unmutedAgain = false;
+                                            if (mutedRow && audibleBtn) {
+                                                r150Move(mutedRow->mapToScene(QPointF(mutedRow->width() * 0.5, mutedRow->height() * 0.5)));
+                                                audibleBtn = mutedRow->findChild<QQuickItem*>(QStringLiteral("tabAudioButton"));
+                                                if (audibleBtn) {
+                                                    QPointF const sp = audibleBtn->mapToScene(QPointF(audibleBtn->width() * 0.5, audibleBtn->height() * 0.5));
+                                                    r150Move(sp);
+                                                    r150Click(sp);
+                                                    mutedAgain = tabMgr->tabById(tabMuted) && tabMgr->tabById(tabMuted)->isMuted;
+                                                    r150Click(sp);
+                                                    unmutedAgain = tabMgr->tabById(tabMuted) && !tabMgr->tabById(tabMuted)->isMuted;
+                                                }
+                                            }
+                                            check(hoveredSpeaker
+                                                    && afterUnmute != nullptr && !afterUnmute->isMuted
+                                                    && unloadedAfterUnmute
+                                                    && reloadedSized
+                                                    && mutedAgain && unmutedAgain,
+                                                "RAV-150: clicking the speaker button still toggles mute on and off");
+
+                                            // Audit finding #1: splitDropOverlayLoader must match nested row pillX/pillWidth.
+                                            QQuickItem* nestedRow = r150Row(tabNested);
+                                            if (nestedRow) {
+                                                nestedRow->setProperty("splitDropTargetActive", true);
+                                                QCoreApplication::processEvents();
+                                            }
+                                            QQuickItem* splitOutline = nestedRow ? nestedRow->findChild<QQuickItem*>(QStringLiteral("tabRowSplitDropOutline")) : nullptr;
+                                            QRectF const outlineRect = (nestedRow && splitOutline)
+                                                ? splitOutline->mapRectToItem(nestedRow, QRectF(0, 0, splitOutline->width(), splitOutline->height()))
+                                                : QRectF();
+                                            qreal const expectedPillX = nestedRow ? nestedRow->property("pillX").toReal() : -1.0;
+                                            qreal const expectedPillW = nestedRow ? nestedRow->property("pillWidth").toReal() : -1.0;
+                                            check(nestedRow != nullptr && splitOutline != nullptr
+                                                    && expectedPillX > 0.0
+                                                    && std::abs(outlineRect.left() - expectedPillX) < 0.5
+                                                    && std::abs(outlineRect.width() - expectedPillW) < 0.5
+                                                    && outlineRect.right() <= nestedRow->width() + 0.5,
+                                                "RAV-150: nested tab split-drop overlay matches pillX/pillWidth and does not overflow the row");
+                                            if (nestedRow) {
+                                                nestedRow->setProperty("splitDropTargetActive", false);
+                                                QCoreApplication::processEvents();
+                                            }
+
+                                            // Audit finding #2: PagerTabRow active close WonderIcon must remain 16x16, not stretched to 22x22.
+                                            {
+                                                Ravel::RavelConfig::instance()->loadFromTomlStrings(
+                                                    QStringLiteral("[chrome]\nmode = \"sidebar\"\n[motion]\nmode = \"off\"\n[sidebar]\ncollapsed = false\n[tabs]\nclose_button_behavior = \"unload-then-close\"\nshow_close_on_active = true\n"));
+                                                QQmlComponent pagerComp(&engine);
+                                                pagerComp.setData(
+                                                    "import QtQuick\n"
+                                                    "import Ravel.Shell\n"
+                                                    "PagerTabRow {\n"
+                                                    "    width: 220\n"
+                                                    "    isActive: true\n"
+                                                    "    forceActive: true\n"
+                                                    "    useForcedActive: true\n"
+                                                    "    isMuted: true\n"
+                                                    "}\n",
+                                                    QUrl(QStringLiteral("qrc:/test_rav150_pager_tab_row.qml")));
+                                                QScopedPointer<QObject> pagerObj(pagerComp.create());
+                                                QCoreApplication::processEvents();
+                                                auto* pagerItem = qobject_cast<QQuickItem*>(pagerObj.data());
+                                                QQuickItem* closeGlyph = nullptr;
+                                                if (pagerItem) {
+                                                    for (auto* child : pagerItem->findChildren<QQuickItem*>()) {
+                                                        QString const iconName = child->property("name").toString();
+                                                        if (iconName == QStringLiteral("minus") || iconName == QStringLiteral("close")) {
+                                                            closeGlyph = child;
+                                                            break;
+                                                        }
+                                                    }
+                                                }
+                                                check(pagerItem != nullptr && closeGlyph != nullptr
+                                                        && std::abs(closeGlyph->width() - 16.0) < 0.5
+                                                        && std::abs(closeGlyph->height() - 16.0) < 0.5,
+                                                    "RAV-150: PagerTabRow active close WonderIcon stays 16x16 instead of stretching to 22x22");
+                                            }
+
+                                            r150Move(parkPt);
+                                            tabMgr->switchWorkspace(r150PrevWs);
+                                            tabMgr->deleteWorkspace(r150Ws);
+                                            Ravel::RavelConfig::instance()->loadFromTomlStrings(
+                                                QStringLiteral("[chrome]\nmode = \"sidebar\"\n[motion]\nmode = \"off\"\n[sidebar]\ncollapsed = false\n[tabs]\nclose_button_behavior = \"unload-then-close\"\nshow_close_on_active = false\n"));
+                                            QCoreApplication::processEvents();
+                                            if (curTabList)
+                                                QMetaObject::invokeMethod(curTabList, "forceLayout");
+                                            QCoreApplication::processEvents();
+                                            QMetaObject::invokeMethod(curSidebarList, "rowItemForTab",
+                                                Q_RETURN_ARG(QVariant, outsideItemVar), Q_ARG(QVariant, outsideTab));
+                                            outsideRow = qobject_cast<QQuickItem*>(outsideItemVar.value<QObject*>());
+                                            closeBtnActive = outsideRow ? outsideRow->findChild<QQuickItem*>(QStringLiteral("tabCloseButton")) : nullptr;
+                                        }
+
                                         // 3a2. RAV-29 (bug 01a2863a): pooled sidebar delegates never stay visible or paint behind rows.
                                         // Reproduces (1) Space switch leaving a pooled Settings row at its stale y overlapping a split row
                                         // inside a folder, and (2) live actions in a folder with a split row + Settings tab (× close,

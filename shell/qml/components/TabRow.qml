@@ -404,14 +404,13 @@ Item {
     Loader {
         id: splitDropOverlayLoader
         active: tabRow.splitDropTargetActive
-        anchors.fill: parent
+        x: tabRow.pillX
+        y: 0
+        width: tabRow.pillWidth
+        height: parent.height
         z: 8
         sourceComponent: Item {
             objectName: "tabRowSplitDropOutline"
-            x: tabRow.pillX
-            y: 0
-            width: tabRow.pillWidth
-            height: parent.height
 
             Rectangle {
                 x: -1
@@ -858,31 +857,31 @@ Item {
     }
 
     // Audio / mute indicator button (12px speaker glyph, §2.7).
-    // Lazy-loaded so silent rows never allocate AnimatedSoundIcon's 3 WonderIcon Shapes or Behavior (RAV-108).
+    // Lazy-loaded so silent rows never allocate AnimatedSoundIcon's 3 WonderIcon Shapes (RAV-108).
     Loader {
         id: audioBtnLoader
         active: tabRow.showAudio
-        anchors.fill: parent
+        width: Theme.closeBtnSize
+        height: Theme.closeBtnSize
+        anchors.right: parent.right
+        anchors.rightMargin: tabRow.pillRightInset + (tabRow.showClose ? (Theme.closeBtnInset + Theme.closeBtnSize + 2) : Theme.closeBtnInset)
+        anchors.verticalCenter: parent.verticalCenter
+
+        Behavior on anchors.rightMargin {
+            enabled: tabRow.showAudio && Motion.scale > 0.0 && !tabRow.pooled
+            NumberAnimation {
+                duration: Motion.fast
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Motion.easeOutCurve
+            }
+        }
+
         sourceComponent: Rectangle {
             id: audioBtn
             objectName: "tabAudioButton"
             readonly property bool audioHovered: audioMouse.containsMouse
-            width: Theme.closeBtnSize
-            height: Theme.closeBtnSize
-            anchors.right: parent.right
-            anchors.rightMargin: tabRow.pillRightInset + (tabRow.showClose ? (Theme.closeBtnInset + Theme.closeBtnSize + 2) : Theme.closeBtnInset)
-            anchors.verticalCenter: parent.verticalCenter
             radius: Theme.radiusClose
             color: audioMouse.containsMouse ? Theme.inkA(0.10) : "transparent"
-
-            Behavior on anchors.rightMargin {
-                enabled: !tabRow.pooled
-                NumberAnimation {
-                    duration: Motion.fast
-                    easing.type: Easing.BezierSpline
-                    easing.bezierCurve: Motion.easeOutCurve
-                }
-            }
 
             AnimatedSoundIcon {
                 anchors.centerIn: parent
