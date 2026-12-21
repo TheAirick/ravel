@@ -4,6 +4,44 @@ Every Ravel build, newest first, in plain words. Each build names the Ladybird
 engine it was built with, and a build with a newer engine starts with highlights
 from the Ladybird team's work on it.
 
+## 0.1.0-nightly.9 · December 21, 2026 · Ladybird engine of December 20, 2026
+
+### Engine: Ladybird of December 20, 2026
+
+Highlights from the Ladybird team's work on the engine:
+
+- 67 changes to how pages are laid out and styled.
+- 66 changes to how pages and web features behave.
+- 21 changes to how fast and how correctly pages run scripts.
+- 14 changes to audio and video playback.
+
+### New
+
+- **Ready-made Linux downloads let you install and try Ravel in under a minute without compiling.** Arch Linux users can install the prebuilt package with pacman (keeping full Intel, AMD, and NVIDIA GPU support) or build from the updated AUR package, and users on Fedora, openSUSE, Ubuntu, and Debian can unpack and run the self-contained portable archive.
+- **Command palette rows show a tidy icon column instead of text pills.** Open, pinned, Essential, history, and archived rows line up with small status icons and a Space colour dot, tooltips explain each icon on hover, sleeping tabs dim cleanly, and the selected row spells out its states for keyboard users.
+- **Agents can now leave tabs for you in the Automation Space until you look at them.** Left tabs stay asleep across restarts with a small marker until you open, move, or close them, and closed non-private agent tabs now appear in Recently closed. Sleeping agent tabs also no longer count against the awake page limit.
+- **Ravel now keeps a local crash log in Settings > About that you can inspect, copy, or clear.** When a page crashes, Ravel saves the time, site name, crash reason, and engine error lines on your computer only, leaving out the site for Essentials and Sandboxed Spaces. If you turn on local automation, connected assistants can also read recent crashes (read-only) to help diagnose problems.
+
+### Fixed
+
+- **Agent tools no longer get blocked by hidden or invisible CAPTCHAs on web forms.** Only visible challenges count now, and when a form shows a real CAPTCHA widget, agents can still read the page and fill ordinary fields while leaving the challenge for you.
+- **Agents can now research public websites in the Automation Space with Read-only access.** Turning on "Let agents browse public websites" lets agents open, navigate, read, and close their own signed-out tabs in the Automation Space and hand you public links without adding sites to Allowed websites. Clicking and typing still require Full access, and Allowed websites only gates signed-in reads.
+- **Settings now lets you switch an agent Space's logins back to Off at any time.** Your Automation Space now starts signed out. You can turn shared logins back on in Settings > Automation.
+- **Stacked media cards behind the front player card now have rounded corners.** When two or more videos or songs wait in the sidebar player, the edges peeking out behind the front card sit a little higher and match its rounded shape.
+- **Media started from an Essential now funnels back to the Space you played it from.** Switching to another Space while an Essential video plays or sits in picture-in-picture now shows its funnel and Space chip on the sidebar player card.
+- **Mini Ravel's Space menu and right-click menus now use the same frosted glass as the main window.** The Open in Space dropdown used to show as a flat box, and menus inside Mini Ravel could not blur the page behind them.
+- **Wrapped links from Essentials and Pinned tabs now open in Mini Ravel with their logins.** Clicking a wrapped link (such as Gmail links) opens the destination once in Mini Ravel with your normal logins instead of dropping the link or jumping to an unrelated tab in a Sandboxed Space, while same-site sign-in redirects stay in the tab and Essential links never enter the sandbox.
+- **Tab menus, Essentials menus and Mini Ravel titles now use the Mini Ravel name consistently.** The tab right-click menu and window title no longer say Peek, and right-clicking an Essential tile now includes Open in Mini Ravel.
+- **Right-clicking highlighted text inside a link now offers search options alongside link actions.** Highlighting words inside a link or linked image now puts your search and open options above a divider ahead of the link actions, while plain link clicks stay unchanged.
+- **Side menus in Site Controls now open one at a time and close cleanly.** Opening another side menu closes the first, clicking the same row or outside closes it, and Escape or Left returns to the card before closing it.
+- **Command palette highlight stays on the selected row, and open tabs stay in recently used order.** The highlight no longer falls behind or hides on the first arrow presses, tabs keep their newest-first order across restarts, the search box stays at one height across views, and pressing the palette or History shortcut again closes the pop-up.
+- **Mini Ravel now shows the crash card with Reload, and crash cards include Copy details.** When a page crashes in Mini Ravel it no longer stays blank grey, and clicking Copy details on any crash card copies the build, crash reason, and engine error with the site's address cut to its name.
+- **Clicking a muted tab opens it instead of unmuting it.** Hovering a muted tab no longer highlights the whole row or draws the speaker icon over its title, and clicking the speaker itself still toggles mute.
+- **Assistants can read and work with their own tabs again after those tabs have gone to sleep.** Frozen tabs thaw quietly and unloaded tabs reload by address without resending forms, stealing focus, or changing your active Space, while sleeping Essentials and tabs in Spaces with access turned off stay untouched.
+- **Clicking, hovering, and typing on busy sites like X no longer trigger extra background work.** Link hovers no longer write the session and cookie files to disk, clicking outside login inputs no longer scans the page for password fields, typing the letter f inside a text box no longer pauses for link hints, and browsing history now saves in the background.
+- **Opening a sleeping YouTube tab now resumes cleanly without playing, pausing, and reloading.** Videos that were paused before sleep stay paused instead of starting briefly and pausing when the page finishes loading, videos that were playing keep playing without an extra seek or rebuffer, and clicking play works on the first try.
+- **Busy sites now share one network connection instead of opening several at once.** Ravel's web engine now includes the network library fixes used in official Ladybird builds, reducing extra handshakes and request stalls on sites that load many items from the same server.
+
 ## 0.1.0-nightly.8 · December 19, 2026 · Ladybird engine of December 19, 2026
 
 ### New
