@@ -288,13 +288,22 @@ built without it: if it passes the patch is dropped automatically; if it still f
 stops it too.
 
 Engine dependency packaging (`flake.nix`, outside `pins/ladybird-patches/`): upstream Ladybird uses
-a vcpkg overlay port for `mimalloc` (`Meta/CMake/vcpkg/overlay-ports/mimalloc/`, pinned to 2.2.7
-like nixpkgs' `pkgs.ladybird`) and since Dec 18 2026 (`5b597b6405f`) calls
-`mi_thread_reseed_heaps()` from `AK/kmalloc.cpp`. `flake.nix` overrides nixpkgs `mimalloc` for
-`.#ladybird-engine` only and applies `Meta/CMake/vcpkg/overlay-ports/mimalloc/reseed-heaps.diff`
-straight from the pinned Ladybird source tree when present, so it follows `pins/ladybird.json`
-without copying the diff into Ravel. This is dependency packaging, not a Ladybird source patch, so
-the patch-queue policy does not apply.
+vcpkg overlay ports for a few dependencies that need patches beyond stock nixpkgs:
+- `mimalloc` (`Meta/CMake/vcpkg/overlay-ports/mimalloc/`, pinned to 2.2.7 like nixpkgs' `pkgs.ladybird`):
+  since Dec 18 2026 (`5b597b6405f`) `AK/kmalloc.cpp` calls `mi_thread_reseed_heaps()`. `flake.nix`
+  overrides nixpkgs `mimalloc` for `.#ladybird-engine` only and applies `reseed-heaps.diff` straight
+  from the pinned Ladybird source tree when present.
+- `curl` + `nghttp2` (RAV-165, `Meta/CMake/vcpkg/overlay-ports/{curl,nghttp2}/`): `flake.nix`
+  overrides `curlFull` (and its `nghttp2`) for `.#ladybird-engine` only, matching the curl version
+  recorded in `pins/ladybird.json` (`curl`, updated automatically by `scripts/update-ladybird-pin.sh`)
+  and applying every `*.patch` straight from the pinned Ladybird source tree (`wake-all-pending-transfers.patch`
+  so RequestServer enables `CURLOPT_PIPEWAIT` HTTP/2 multiplexing, `wait-for-http2-stream-limit.patch`,
+  `pass-through-unknown-content-codings.patch`, and nghttp2's `ignore-connection-specific-response-fields.patch`).
+  The build fails loudly if `pins/ladybird.json`'s curl version drifts from the overlay port or a
+  patch fails to apply.
+
+These are dependency packaging overrides, not Ladybird source patches, so the patch-queue policy does
+not apply.
 
 Offline tests (no cloud): `python3 tests/ladybird-nightly/test_ladybird_nightly.py` (verdicts,
 exit codes, every way a pass could be faked, keep/drop/stop, report),

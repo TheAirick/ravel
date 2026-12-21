@@ -229,6 +229,44 @@ def cache_files(cmake_files: dict) -> list[dict]:
     return out
 
 
+def curl_pin(source: Path) -> dict | None:
+    """curl version and archive metadata required by Ladybird's vcpkg curl overlay port.
+
+    Returns {"version", "url", "sha256"} when Meta/CMake/vcpkg/overlay-ports/curl/ carries
+    *.patch files, or None when upstream has no curl overlay patches (so flake.nix can use
+    nixpkgs' curlFull directly). Reads the archive URL and SHA-256 from Ladybird's Flatpak
+    manifest when it matches the overlay port's version; otherwise returns sha256="" so
+    scripts/update-ladybird-pin.sh can prefetch it.
+    """
+    overlay_dir = source / "Meta" / "CMake" / "vcpkg" / "overlay-ports" / "curl"
+    if not overlay_dir.is_dir() or not any(overlay_dir.glob("*.patch")):
+        return None
+    vcpkg_json = overlay_dir / "vcpkg.json"
+    if not vcpkg_json.is_file():
+        return None
+    ver = str(json.loads(vcpkg_json.read_text(errors="replace")).get("version") or "").strip()
+    if not ver:
+        return None
+    default_url = f"https://curl.se/download/curl-{ver}.tar.xz"
+    flatpak = source / "Meta" / "CMake" / "flatpak" / "org.ladybird.Ladybird.json"
+    if flatpak.is_file():
+        try:
+            manifest = json.loads(flatpak.read_text(errors="replace"))
+            for mod in manifest.get("modules") or []:
+                if not isinstance(mod, dict) or mod.get("name") != "curl":
+                    continue
+                for src in mod.get("sources") or []:
+                    if not isinstance(src, dict) or src.get("type") != "archive":
+                        continue
+                    url = str(src.get("url") or "")
+                    sha = str(src.get("sha256") or "")
+                    if f"curl-{ver}.tar.xz" in url and re.fullmatch(r"[0-9a-f]{64}", sha):
+                        return {"version": ver, "url": url, "sha256": sha}
+        except (ValueError, OSError):
+            pass
+    return {"version": ver, "url": default_url, "sha256": ""}
+
+
 # ---- upstream changes ---------------------------------------------------------------------------
 
 AREAS = [
@@ -979,6 +1017,7 @@ def main(argv: list[str]) -> int:
     s.add_argument("--json", required=True); s.add_argument("--fragment")
     s = sub.add_parser("assemble"); s.add_argument("run_dir"); s.add_argument("--out", required=True)
     s = sub.add_parser("cache-files"); s.add_argument("source")
+    s = sub.add_parser("curl-pin"); s.add_argument("source")
     s = sub.add_parser("build-errors"); s.add_argument("log")
     s = sub.add_parser("spend-reserve"); s.add_argument("ledger"); s.add_argument("--id", required=True)
     s.add_argument("--date", required=True); s.add_argument("--machine", required=True)
@@ -992,6 +1031,10 @@ def main(argv: list[str]) -> int:
     if a.cmd == "cache-files":
         files = {p.name: p.read_text(errors="replace") for p in sorted(Path(a.source, "Meta", "CMake").glob("*.cmake"))}
         print(json.dumps(cache_files(files)))
+        return 0
+
+    if a.cmd == "curl-pin":
+        print(json.dumps(curl_pin(Path(a.source))))
         return 0
 
     if a.cmd == "build-errors":

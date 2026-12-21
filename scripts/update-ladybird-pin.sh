@@ -72,17 +72,41 @@ main() {
   fi
 
   # Files upstream's CMake downloads at configure time, for flake.nix to fetch ahead of the sandbox.
-  local cache_files
+  local cache_files curl_pin_json
   cache_files=$(python3 "$root/scripts/lib/ladybird_nightly.py" cache-files "$store") \
     || { echo "update-ladybird-pin: could not read the configure-time downloads of $sha" >&2; return 3; }
 
+  # Upstream curl overlay port version + archive hash (RAV-165), so flake.nix applies Ladybird's
+  # curl patches against the matching curl tarball on every nightly bump.
+  curl_pin_json=$(python3 "$root/scripts/lib/ladybird_nightly.py" curl-pin "$store") \
+    || { echo "update-ladybird-pin: could not read the curl overlay metadata of $sha" >&2; return 3; }
+  if [ "$curl_pin_json" != "null" ]; then
+    local curl_sha curl_url
+    curl_sha=$(printf '%s' "$curl_pin_json" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("sha256",""))')
+    if [ -z "$curl_sha" ]; then
+      curl_url=$(printf '%s' "$curl_pin_json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["url"])')
+      curl_sha=$(nix-prefetch-url --type sha256 "$curl_url" 2>/dev/null | tail -n1)
+      if [ -n "$curl_sha" ]; then
+        curl_sha=$(nix hash convert --hash-algo sha256 --to base16 "$curl_sha" 2>/dev/null || printf '%s' "$curl_sha")
+      fi
+      [[ "$curl_sha" =~ ^[0-9a-f]{64}$ ]] \
+        || { echo "update-ladybird-pin: could not fetch curl tarball hash for $curl_url" >&2; return 3; }
+      curl_pin_json=$(printf '%s' "$curl_pin_json" | python3 -c 'import json,sys; d=json.load(sys.stdin); d["sha256"]=sys.argv[1]; print(json.dumps(d))' "$curl_sha")
+    fi
+  fi
+
   write_pin() { # cargo-hash
-    python3 - "$pin" "$sha" "$date" "$src_hash" "$1" "$cache_files" <<'EOF'
+    python3 - "$pin" "$sha" "$date" "$src_hash" "$1" "$cache_files" "$curl_pin_json" <<'EOF'
 import json, sys
-path, sha, date, src, cargo, cache = sys.argv[1:]
+path, sha, date, src, cargo, cache, curl_raw = sys.argv[1:]
 d = json.load(open(path))
 d.update(strategy="override", rev=sha, commit_date=date, version="0-unstable-" + date[:10],
          src_hash=src, cargo_deps_hash=cargo)
+curl_meta = json.loads(curl_raw)
+if curl_meta is None:
+    d.pop("curl", None)
+else:
+    d["curl"] = curl_meta
 d["cache_files"] = json.loads(cache)
 open(path, "w").write(json.dumps(d, indent=2) + "\n")
 EOF

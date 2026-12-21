@@ -154,8 +154,84 @@
                       fi
                     '';
                 });
+                # RAV-165: Apply Ladybird's nghttp2 overlay patch straight from the pinned
+                # source tree when present (ignore disallowed connection-specific HTTP/2
+                # response headers instead of aborting the stream). Scoped only to the
+                # engine's curl.
+                ladybirdNghttp2 = pkgs.nghttp2.overrideAttrs (prev: {
+                  # ignore-connection-specific-response-fields.patch intentionally relaxes
+                  # RFC 9113 header rejection tested by test_nghttp2_http_mandatory_headers.
+                  doCheck = false;
+                  postPatch =
+                    (prev.postPatch or "")
+                    + ''
+                      overlay_dir="${overriddenSrc}/Meta/CMake/vcpkg/overlay-ports/nghttp2"
+                      if [ -d "$overlay_dir" ]; then
+                        for p in "$overlay_dir"/*.patch; do
+                          [ -f "$p" ] || continue
+                          echo "Applying Ladybird nghttp2 overlay patch: $(basename "$p")"
+                          patch -p1 < "$p"
+                        done
+                      fi
+                    '';
+                });
+                # RAV-165: Official Ladybird builds patch curl from its vcpkg overlay port:
+                #   - wake-all-pending-transfers.patch: defines LIBCURL_WAKES_ALL_PENDING_TRANSFERS
+                #     so RequestServer enables CURLOPT_PIPEWAIT (HTTP/2 connection sharing instead
+                #     of opening 6 connections per host on bursts);
+                #   - wait-for-http2-stream-limit.patch: caps initial HTTP/2 streams to 10 before
+                #     server SETTINGS arrive;
+                #   - pass-through-unknown-content-codings.patch: Fetch-spec fallback for unknown
+                #     Content-Encoding headers.
+                # Match the overlay port's curl version via pins/ladybird.json (updated
+                # automatically by scripts/update-ladybird-pin.sh) and apply every overlay
+                # patch directly from the pinned source tree. Scoped only to .#ladybird-engine.
+                ladybirdCurl =
+                  (pkgs.curlFull.override { nghttp2 = ladybirdNghttp2; }).overrideAttrs (
+                    finalAttrs: prev:
+                    (pkgs.lib.optionalAttrs ((ladybirdPin.curl or null) != null) {
+                      version = ladybirdPin.curl.version;
+                      src = pkgs.fetchurl {
+                        urls = [
+                          ladybirdPin.curl.url
+                          "https://github.com/curl/curl/releases/download/curl-${
+                            builtins.replaceStrings [ "." ] [ "_" ] ladybirdPin.curl.version
+                          }/curl-${ladybirdPin.curl.version}.tar.xz"
+                        ];
+                        sha256 = ladybirdPin.curl.sha256;
+                      };
+                    })
+                    // {
+                      postPatch =
+                        (prev.postPatch or "")
+                        + ''
+                          overlay_dir="${overriddenSrc}/Meta/CMake/vcpkg/overlay-ports/curl"
+                          if [ -d "$overlay_dir" ]; then
+                            if [ -f "$overlay_dir/vcpkg.json" ]; then
+                              expected_ver="$(sed -n -E 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$overlay_dir/vcpkg.json" | head -n1)"
+                              if [ -n "$expected_ver" ] && [ "$expected_ver" != "${finalAttrs.version}" ]; then
+                                echo "error: Ladybird curl overlay expects version $expected_ver, but building ${finalAttrs.version}; update pins/ladybird.json" >&2
+                                exit 1
+                              fi
+                            fi
+                            for p in "$overlay_dir"/*.patch; do
+                              [ -f "$p" ] || continue
+                              echo "Applying Ladybird curl overlay patch: $(basename "$p")"
+                              patch -p1 < "$p"
+                            done
+                            if [ -f "$overlay_dir/wake-all-pending-transfers.patch" ] && ! grep -q 'LIBCURL_WAKES_ALL_PENDING_TRANSFERS' include/curl/curlver.h; then
+                              echo "error: LIBCURL_WAKES_ALL_PENDING_TRANSFERS missing from include/curl/curlver.h after patching" >&2
+                              exit 1
+                            fi
+                          fi
+                        '';
+                    }
+                  );
                 ladybirdEngineUnwrapped =
-                  (pkgs.ladybird.override { mimalloc = ladybirdMimalloc; }).overrideAttrs (prev: {
+                  (pkgs.ladybird.override {
+                    mimalloc = ladybirdMimalloc;
+                    curlFull = ladybirdCurl;
+                  }).overrideAttrs (prev: {
                   version = ladybirdPin.version;
                   src = overriddenSrc;
                   cargoDeps = pkgs.rustPlatform.fetchCargoVendor {
@@ -310,6 +386,8 @@
                       cargoDeps
                       ;
                     unwrapped = ladybirdEngineUnwrapped;
+                    curl = ladybirdCurl;
+                    nghttp2 = ladybirdNghttp2;
                   };
                 }
                 ''
