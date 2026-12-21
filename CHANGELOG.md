@@ -4,6 +4,19 @@ Every Ravel build, newest first, in plain words. Each build names the Ladybird
 engine it was built with, and a build with a newer engine starts with highlights
 from the Ladybird team's work on it.
 
+## 0.1.0-nightly.10 · December 21, 2026 · Ladybird engine of December 20, 2026
+
+### New
+
+- **Arch users can install and update Ravel from the AUR as ravel-browser-bin.** New versions now arrive with your normal system update instead of needing a manual download each time. Your settings and open tabs stay untouched when moving over from the earlier preview package.
+- **Agents can now leave tabs for you in any Space where you allow them, not just Automation.** When you give an agent full access to a Space like Personal, it can keep a tab for you with the same small marker. Left tabs sleep without getting auto-archived and stay across restarts until you open, move, or close them, while Spaces with agents off still refuse.
+- **Local assistants can now upload files into web pages without you picking each file by hand.** Uploads only work in Spaces where you granted full control, and only from folders you allow under Settings > Automation (Pictures and Downloads by default). Hidden files, keys, browser profiles, and system folders are always blocked, and every upload reports its file names, sizes, and site host.
+
+### Fixed
+
+- **New-tab links now open in Mini Ravel by default across all tabs, including Gmail Essentials.** Plain clicks on links that open a new tab or window now open in Mini Ravel, with a new "Open new-tab links in Mini Ravel" switch in Settings to turn it off and per-site choices still taking priority. Sign-in pop-ups, middle-click, Ctrl-click, Shift-click, and ordinary same-tab links keep their existing behaviour.
+- **Heavy sites load and update faster with Ravel's built-in ad and cookie blocking turned on.** Nearly 300 cookie-banner and ad hiding rules now use faster matching inside the browser engine, cutting page-load and DOM-update overhead on busy sites with no reduction in what gets blocked.
+
 ## 0.1.0-nightly.9 · December 21, 2026 · Ladybird engine of December 20, 2026
 
 ### Engine: Ladybird of December 20, 2026
