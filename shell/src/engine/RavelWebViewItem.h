@@ -239,6 +239,7 @@ public:
     bool discardingEndsAProcess() const;
     Q_INVOKABLE void unloadPageView();
     void captureDiscardSnapshot(std::function<void(DiscardSnapshot)> callback, int timeoutMs = 250);
+    void applyDiscardMediaGuard(DiscardSnapshot const& snapshot);
     void applyDiscardSnapshot(DiscardSnapshot const& snapshot);
 
     // RAV-48 step 3 (smart resume): upstream's unload flow, through DiscardBridge (design §5.1).
@@ -724,6 +725,7 @@ private:
     bool m_pendingUrlFromAgent { false };
     bool m_pendingStartupReload { false };
     bool m_hasDispatchedInitialNavigation { false };
+    bool m_userInteractedSinceLoadStart { false };
     bool m_startupNavigationHeld { false };
     QString m_presentationMode { QStringLiteral("none") };
     int m_tabId { -1 };

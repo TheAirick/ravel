@@ -62,6 +62,17 @@ bool matchesSensitiveAutocomplete(QString const& autocomplete)
         || lower.contains(QStringLiteral("one-time-code"));
 }
 
+QString& extraYouTubeHostForTesting()
+{
+    static QString s_host;
+    return s_host;
+}
+
+}
+
+void DiscardSnapshot::setExtraYouTubeHostForTesting(QString const& host)
+{
+    extraYouTubeHostForTesting() = host.trimmed().toLower();
 }
 
 bool DiscardSnapshot::isSensitiveField(
@@ -330,7 +341,9 @@ QString DiscardSnapshot::urlWithResumeTime(QString const& rawUrl, double seconds
     };
 
     // YouTube: watch?v=ID&t=83s, youtu.be/ID?t=83 (the site's own share links).
-    if ((host == QStringLiteral("youtube.com") || host == QStringLiteral("music.youtube.com"))
+    QString const& testYtHost = extraYouTubeHostForTesting();
+    if ((host == QStringLiteral("youtube.com") || host == QStringLiteral("music.youtube.com")
+            || (!testYtHost.isEmpty() && host == testYtHost))
         && path == QStringLiteral("/watch") && QUrlQuery(url).hasQueryItem(QStringLiteral("v"))) {
         return withQueryItem(QStringLiteral("t"), QStringLiteral("%1s").arg(whole), { QStringLiteral("start"), QStringLiteral("time_continue") });
     }
@@ -461,11 +474,99 @@ QString DiscardSnapshot::buildCaptureScript()
         "})()"));
 }
 
-QString DiscardSnapshot::buildRestoreScript(DiscardSnapshot const& snapshot)
+QString DiscardSnapshot::buildEarlyMediaGuardScript(DiscardSnapshot const& snapshot)
+{
+    if (!snapshot.valid || snapshot.media.isEmpty())
+        return {};
+
+    int const primaryIdx = snapshot.primaryMediaIndex();
+    if (primaryIdx < 0)
+        return {};
+
+    // Only guard autoplay before loadFinished when the restored media should stay paused
+    // (paused before sleep, or restored from disk without an explicit Play wake).
+    bool const primaryWantPlay = snapshot.resumePlayback
+        || (!snapshot.fromDisk && !snapshot.media.at(primaryIdx).paused);
+
+    return QStringLiteral(
+               "((blockAutoplay) => {"
+               "  try {"
+               "    if (window.__ravelEarlyMediaGuardInstalled) return;"
+               "    window.__ravelEarlyMediaGuardInstalled = true;"
+               "    const markActed = () => {"
+               "      try { window.__ravelRestoreUserActed = true; } catch (_) {}"
+               "      if (typeof window.__ravelReleaseMediaGuard === 'function') window.__ravelReleaseMediaGuard();"
+               "    };"
+               "    for (const t of ['pointerdown', 'keydown', 'touchstart', 'wheel'])"
+               "      window.addEventListener(t, markActed, { capture: true, once: true, passive: true });"
+               "    if (!blockAutoplay) return;"
+               "    const until = performance.now() + 20000;"
+               "    let released = false;"
+               "    const proto = typeof HTMLMediaElement !== 'undefined' ? HTMLMediaElement.prototype : null;"
+               "    const origPlay = proto ? proto.play : null;"
+               "    const stripAutoplay = (root) => {"
+               "      if (!root) return;"
+               "      try {"
+               "        if (root.tagName === 'VIDEO' || root.tagName === 'AUDIO') {"
+               "          root.autoplay = false; root.removeAttribute('autoplay');"
+               "        } else if (root.querySelectorAll) {"
+               "          for (const el of root.querySelectorAll('video, audio')) {"
+               "            el.autoplay = false; el.removeAttribute('autoplay');"
+               "          }"
+               "        }"
+               "      } catch (_) {}"
+               "    };"
+               "    stripAutoplay(document);"
+               "    let mo = null;"
+               "    if (typeof MutationObserver !== 'undefined') {"
+               "      mo = new MutationObserver((muts) => {"
+               "        if (released || window.__ravelRestoreUserActed || window.__ravelPlayAllowed) return;"
+               "        for (const m of muts) {"
+               "          for (const n of m.addedNodes) { if (n && n.nodeType === 1) stripAutoplay(n); }"
+               "        }"
+               "      });"
+               "      try { mo.observe(document.documentElement || document, { childList: true, subtree: true }); } catch (_) {}"
+               "    }"
+               "    const onCapturePlay = (e) => {"
+               "      if (released || window.__ravelRestoreUserActed || window.__ravelPlayAllowed || performance.now() >= until) return;"
+               "      const el = e && e.target;"
+               "      if (el && (el.tagName === 'VIDEO' || el.tagName === 'AUDIO')) { try { el.pause(); } catch (_) {} }"
+               "    };"
+               "    document.addEventListener('play', onCapturePlay, true);"
+               "    let guardedPlay = null;"
+               "    const release = () => {"
+               "      if (released) return;"
+               "      released = true;"
+               "      if (proto && guardedPlay && proto.play === guardedPlay) proto.play = origPlay;"
+               "      if (mo) { try { mo.disconnect(); } catch (_) {} mo = null; }"
+               "      document.removeEventListener('play', onCapturePlay, true);"
+               "    };"
+               "    window.__ravelReleaseMediaGuard = release;"
+               "    if (proto && typeof origPlay === 'function') {"
+               "      guardedPlay = function (...args) {"
+               "        if (!released && !window.__ravelRestoreUserActed && !window.__ravelPlayAllowed && performance.now() < until) {"
+               "          try { this.autoplay = false; this.removeAttribute('autoplay'); } catch (_) {}"
+               "          return Promise.reject(new DOMException('Playback paused on tab restore', 'NotAllowedError'));"
+               "        }"
+               "        release();"
+               "        return origPlay.apply(this, args);"
+               "      };"
+               "      proto.play = guardedPlay;"
+               "    }"
+               "    setTimeout(release, 20500);"
+               "  } catch (_) {}"
+               "})(%1)")
+        .arg(primaryWantPlay ? QStringLiteral("false") : QStringLiteral("true"));
+}
+
+QString DiscardSnapshot::buildRestoreScript(DiscardSnapshot const& snapshot, bool userAlreadyActed)
 {
     QJsonObject payload;
     payload.insert(QStringLiteral("scrollX"), snapshot.scrollX);
     payload.insert(QStringLiteral("scrollY"), snapshot.scrollY);
+    payload.insert(QStringLiteral("timeInUrl"), snapshot.resumeUrl() != snapshot.url);
+    if (userAlreadyActed)
+        payload.insert(QStringLiteral("userActed"), true);
 
     QJsonArray arr;
     for (auto const& f : snapshot.fields) {
@@ -503,6 +604,8 @@ QString DiscardSnapshot::buildRestoreScript(DiscardSnapshot const& snapshot)
         mo.insert(QStringLiteral("rate"), m.playbackRate);
         mo.insert(QStringLiteral("volume"), m.volume);
         mo.insert(QStringLiteral("muted"), m.muted);
+        if (!snapshot.fromDisk && !m.paused)
+            mo.insert(QStringLiteral("wasPlaying"), true);
         mediaArr.append(mo);
     }
     payload.insert(QStringLiteral("media"), mediaArr);
@@ -517,8 +620,12 @@ QString DiscardSnapshot::buildRestoreScript(DiscardSnapshot const& snapshot)
     return withSensitivePattern(QStringLiteral(
                "((snap) => {"
                "  try {"
-               "    let userActed = false;"
-               "    const markActed = () => { userActed = true; };"
+               "    let userActed = Boolean(snap.userActed || window.__ravelRestoreUserActed);"
+               "    const markActed = () => {"
+               "      userActed = true;"
+               "      try { window.__ravelRestoreUserActed = true; } catch (_) {}"
+               "      if (typeof window.__ravelReleaseMediaGuard === 'function') window.__ravelReleaseMediaGuard();"
+               "    };"
                "    for (const t of ['pointerdown', 'keydown', 'touchstart', 'wheel'])"
                "      window.addEventListener(t, markActed, { capture: true, once: true, passive: true });"
                "    const sensitiveRe = __RAVEL_SENSITIVE_RE__;"
@@ -592,14 +699,14 @@ QString DiscardSnapshot::buildRestoreScript(DiscardSnapshot const& snapshot)
                "        if (Math.abs((window.scrollY || 0) - snap.scrollY) > 2 || Math.abs((window.scrollX || 0) - snap.scrollX) > 2) applyScroll();"
                "      }, ms);"
                "    }"
-               // Media: back to where it was, paused. Elements a player script adds later are
-               // picked up for 20 s. A page that starts playing on its own is paused again for
-               // 15 s, unless the user pressed a key or clicked.
-               // RAV-30: when Play woke the tab (snap.play), the primary element plays from its
-               // saved time instead, and window.__ravelPlayResult says whether the page let it (and where it started).
+               // Media: back to where it was, keeping the pre-sleep playing/paused state (or playing
+               // when RAV-30 Play woke the tab via snap.play). Elements a player script adds later
+               // are picked up for 20 s. A page that tries to autoplay a paused video is kept paused
+               // for 15 s unless the user acts or presses Play in Ravel's media controls.
                "    const media = snap.media || [];"
                "    const playReq = (snap.play && typeof snap.play === 'object') ? snap.play : null;"
                "    const playSlot = playReq && typeof playReq.slot === 'number' ? playReq.slot : -1;"
+               "    const timeInUrl = Boolean(snap.timeInUrl);"
                "    const report = (state, t) => { try { Object.defineProperty(window, '__ravelPlayResult', { value: { seq: playReq ? playReq.seq : 0, state: state, at: typeof t === 'number' ? t : null }, writable: true, configurable: true, enumerable: false }); } catch (_) {} };"
                "    if (playReq) report(playSlot >= 0 ? 'pending' : 'no-media');"
                "    if (media.length > 0) {"
@@ -620,37 +727,63 @@ QString DiscardSnapshot::buildRestoreScript(DiscardSnapshot const& snapshot)
                "        const s = srcOf(cand);"
                "        return (!m.src || isBlobLike(m.src) || isBlobLike(s) || s === m.src) ? cand : null;"
                "      };"
-               "      const apply = (el, m, wantPlay) => {"
+               "      const apply = (el, m, wantPlay, reportPlay) => {"
                "        const until = performance.now() + 15000;"
                "        let playStarted = false;"
-               "        el.addEventListener('play', () => {"
-               "          if (wantPlay && !window.__ravelPlayCancelled) return;"
-               "          if (!userActed && performance.now() < until) { try { el.pause(); } catch (_) {} }"
-               "        });"
+               "        if (wantPlay && typeof window.__ravelReleaseMediaGuard === 'function') window.__ravelReleaseMediaGuard();"
+               "        if (!wantPlay) {"
+               "          el.addEventListener('play', () => {"
+               "            if (userActed || window.__ravelPlayAllowed || performance.now() >= until) return;"
+               "            try { el.pause(); } catch (_) {}"
+               "          });"
+               "        }"
                "        const startPlay = () => {"
                "          if (!wantPlay || playStarted || window.__ravelPlayCancelled) return;"
                "          playStarted = true;"
+               "          if (!el.paused) {"
+               "            if (reportPlay) report('playing', Number(el.currentTime));"
+               "            return;"
+               "          }"
                "          let p = null;"
-               "          try { p = el.play(); } catch (e) { report('error'); return; }"
+               "          try { p = el.play(); } catch (e) { if (reportPlay) report('error'); return; }"
                "          if (p && typeof p.then === 'function')"
-               "            p.then(() => report('playing', Number(el.currentTime)), (e) => report(e && e.name === 'NotAllowedError' ? 'refused' : 'error'));"
-               "          else report('playing', Number(el.currentTime));"
+               "            p.then(() => { if (reportPlay) report('playing', Number(el.currentTime)); }, (e) => { if (reportPlay) report(e && e.name === 'NotAllowedError' ? 'refused' : 'error'); });"
+               "          else if (reportPlay) report('playing', Number(el.currentTime));"
+               "        };"
+               "        const isNearTarget = (cur, target) => {"
+               "          if (timeInUrl) {"
+               "            const hi = (wantPlay && !el.paused) ? (target + 5.0) : (target + 1.5);"
+               "            return cur >= Math.max(0.5, target - 1.5) && cur <= hi;"
+               "          }"
+               "          if (wantPlay && !el.paused)"
+               "            return cur >= Math.max(0.5, target - 1.0) && cur <= target + 5.0;"
+               "          return Math.abs(cur - target) <= 0.5;"
                "        };"
                "        const seek = () => {"
-               "          if (!wantPlay) { try { el.pause(); } catch (_) {} }"
-               "          try { el.playbackRate = m.rate || 1; } catch (_) {}"
-               "          try { if (typeof m.volume === 'number') el.volume = m.volume; } catch (_) {}"
-               "          try { el.muted = Boolean(m.muted); } catch (_) {}"
+               "          if (!wantPlay && !userActed && !window.__ravelPlayAllowed) {"
+               "            if (!el.paused) { try { el.pause(); } catch (_) {} }"
+               "          }"
+               "          try { if (el.playbackRate !== (m.rate || 1)) el.playbackRate = m.rate || 1; } catch (_) {}"
+               "          try { if (typeof m.volume === 'number' && Math.abs(el.volume - m.volume) > 0.005) el.volume = m.volume; } catch (_) {}"
+               "          try { if (el.muted !== Boolean(m.muted)) el.muted = Boolean(m.muted); } catch (_) {}"
+               "          if (el.readyState < 1) return;"
                "          let target = m.time;"
                "          const dur = Number(el.duration);"
                "          if (isFinite(dur) && dur > 0) target = Math.min(target, Math.max(0, dur - 0.25));"
-               "          if (Math.abs((Number(el.currentTime) || 0) - target) > 0.5) { try { el.currentTime = target; } catch (_) {} }"
-               "          if (wantPlay && el.readyState >= 1) startPlay();"
+               "          const cur = Number(el.currentTime) || 0;"
+               "          if (!userActed && !isNearTarget(cur, target)) {"
+               "            try { el.currentTime = target; } catch (_) {}"
+               "          }"
+               "          if (wantPlay) startPlay();"
                "        };"
                "        seek();"
                "        if (el.readyState < 1) el.addEventListener('loadedmetadata', seek, { once: true });"
                "        el.addEventListener('canplay', () => {"
-               "          if (!userActed && performance.now() < until && Math.abs((Number(el.currentTime) || 0) - m.time) > 2) seek();"
+               "          if (userActed || performance.now() >= until) return;"
+               "          const cur = Number(el.currentTime) || 0;"
+               "          const tooEarly = cur < Math.max(0.5, m.time - 2.0);"
+               "          const driftedWhilePaused = !wantPlay && Math.abs(cur - m.time) > 2.0;"
+               "          if (tooEarly || driftedWhilePaused) seek();"
                "        }, { once: true });"
                "      };"
                "      const done = new Set();"
@@ -662,7 +795,8 @@ QString DiscardSnapshot::buildRestoreScript(DiscardSnapshot const& snapshot)
                "          if (!el) continue;"
                "          used.add(el);"
                "          done.add(i);"
-               "          apply(el, media[i], i === playSlot);"
+               "          const wantPlay = (i === playSlot) || Boolean(media[i].wasPlaying);"
+               "          apply(el, media[i], wantPlay, i === playSlot);"
                "        }"
                "        return done.size === media.length;"
                "      };"

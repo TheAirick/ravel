@@ -1601,7 +1601,8 @@ bool TabManager::activateTab(int tabId)
     }
     m_tabs[resolvedTargetRow].lastActiveMs = QDateTime::currentMSecsSinceEpoch();
     m_tabs[resolvedTargetRow].lastIdleSinceMs = m_tabs[resolvedTargetRow].lastActiveMs;
-    if (wasDeferred && m_tabs[resolvedTargetRow].initialUrl.isEmpty() && !m_tabs[resolvedTargetRow].url.isEmpty())
+    bool const initialUrlUpdated = wasDeferred && m_tabs[resolvedTargetRow].initialUrl.isEmpty() && !m_tabs[resolvedTargetRow].url.isEmpty();
+    if (initialUrlUpdated)
         m_tabs[resolvedTargetRow].initialUrl = m_tabs[resolvedTargetRow].url;
     m_activeTabId = tabId;
     recordActiveTabInCollapsedAncestors(tabId);
@@ -1619,7 +1620,7 @@ bool TabManager::activateTab(int tabId)
     // Emit activeTabChanged BEFORE waking a deferred tab so WebCanvasFrame flips
     // tabSlot.paneVisible & tabWebView.visible to true BEFORE ensurePageView() creates
     // RavelPageView — preventing VisibilityState::Hidden blank viewports on stacked Essentials (RAV-35).
-    emitRowDataChanged(resolvedTargetRow, { IsActiveRole, InitialUrlRole });
+    emitRowDataChanged(resolvedTargetRow, initialUrlUpdated ? QList<int> { IsActiveRole, InitialUrlRole } : QList<int> { IsActiveRole });
     emit activeTabChanged();
 
     int const wakeRow = findIndexById(tabId);

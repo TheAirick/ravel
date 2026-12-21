@@ -332,6 +332,14 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
             handleTabWebContentCrashed(tabId);
     });
 
+    connectProp(&RavelWebViewItem::navigationCommitted, [this, tabId, view](QString const& committedUrl) {
+        int const row = findIndexById(tabId);
+        if (row < 0 || !m_tabs[row].discardSnapshot.has_value())
+            return;
+        if (m_tabs[row].discardSnapshot->matchesUrl(committedUrl))
+            view->applyDiscardMediaGuard(*m_tabs[row].discardSnapshot);
+    });
+
     connectProp(&RavelWebViewItem::loadFinished, [this, tabId, view](QString const& loadedUrl) {
         int const row = findIndexById(tabId);
         if (row < 0 || !m_tabs[row].discardSnapshot.has_value())
