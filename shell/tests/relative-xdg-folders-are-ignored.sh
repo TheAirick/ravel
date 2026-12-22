@@ -28,12 +28,13 @@ echo 'not = "read"' > "$T/start/my/config/ravel/config.toml"
   HOME="$T/home" XDG_CONFIG_HOME=my/config XDG_DATA_HOME=my/data XDG_STATE_HOME=./state XDG_CACHE_HOME=cache \
   XDG_RUNTIME_DIR="$T/run" QT_QPA_PLATFORM=offscreen RAVEL_DISABLE_MPRIS=1 "$SHELL_BIN" >"$T/log" 2>&1) &
 PID=$!
-for _ in $(seq 1 240); do
-  [ -S "$T/run/ravel/shell-handoff.sock" ] && [ -e "$T/home/.local/state/ravel/session.json" ] && break
+for _ in $(seq 1 480); do
+  [ -S "$T/run/ravel/shell-handoff.sock" ] && break
   kill -0 "$PID" 2>/dev/null || { PID=; fail "Ravel quit instead of starting"; }
-  sleep 0.5
+  sleep 0.25
 done
 [ -S "$T/run/ravel/shell-handoff.sock" ] || fail "Ravel did not start"
+# It saves the open tabs when it quits.
 kill -TERM "$PID"; wait "$PID" 2>/dev/null; PID=
 
 for folder in .config .local/share/ravel/profile .local/state/ravel .cache; do
@@ -43,7 +44,13 @@ done
 made=$(cd "$T/start" && find . -type f -o -type d | sort | tr '\n' ' ')
 [ "$made" = ". ./my ./my/config ./my/config/ravel ./my/config/ravel/config.toml " ] || fail "made something where Ravel was started: $made"
 [ "$(cat "$T/start/my/config/ravel/config.toml")" = 'not = "read"' ] || fail "changed a file in the relative folder"
-for name in CONFIG DATA STATE CACHE; do
-  grep -q "ignoring XDG_${name}_HOME=.*not a full path" "$T/log" || fail "did not say that XDG_${name}_HOME is ignored"
-done
+says() { # variable value folder-used-instead
+  [ "$(grep -c "XDG_$1_HOME" "$T/log")" = 1 ] || fail "did not mention XDG_$1_HOME exactly once"
+  grep -qxF "ravel-shell: ignored XDG_$1_HOME=\"$2\" because it isn't a full path (one that starts with /). Using $T/home/$3 instead." "$T/log" \
+    || fail "did not say that XDG_$1_HOME is ignored and $3 used"
+}
+says CONFIG my/config .config
+says DATA my/data .local/share
+says STATE ./state .local/state
+says CACHE cache .cache
 echo "PASS: relative XDG folders are ignored, the usual ones are used, and nothing was made where Ravel started"

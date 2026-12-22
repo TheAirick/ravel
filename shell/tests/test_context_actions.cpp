@@ -33,6 +33,8 @@
 #include <functional>
 #include <iostream>
 #include <spawn.h>
+#include <sstream>
+#include <string>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -1254,16 +1256,25 @@ void testRelativeXdgFoldersAreIgnored()
 
     qputenv("XDG_CONFIG_HOME", "/full/path");
     qputenv("XDG_DATA_HOME", "some/folder");
-    qputenv("XDG_STATE_HOME", "./state");
+    qputenv("XDG_STATE_HOME", "./state\n");
     qunsetenv("XDG_CACHE_HOME");
+    std::ostringstream said;
+    auto* const cerrBuffer = std::cerr.rdbuf(said.rdbuf());
     HostEnvironment::ignoreRelativeXdgFolders();
+    std::cerr.rdbuf(cerrBuffer);
+    std::string const home = QFile::encodeName(QDir::homePath()).toStdString();
+    expect(said.str()
+            == "ravel-shell: ignored XDG_DATA_HOME=\"some/folder\" because it isn't a full path (one that starts with /). Using " + home
+                + "/.local/share instead.\nravel-shell: ignored XDG_STATE_HOME=\"./state?\" because it isn't a full path (one that starts with /). Using "
+                + home + "/.local/state instead.\n",
+        QStringLiteral("RAV-224: one line for each ignored folder says why and which one is used (%1)").arg(QString::fromStdString(said.str())));
     expect(qgetenv("XDG_CONFIG_HOME") == "/full/path", QStringLiteral("RAV-224: a full path is kept"));
     expect(!qEnvironmentVariableIsSet("XDG_DATA_HOME") && !qEnvironmentVariableIsSet("XDG_STATE_HOME") && !qEnvironmentVariableIsSet("XDG_CACHE_HOME"),
         QStringLiteral("RAV-224: relative folders are ignored"));
     QProcessEnvironment const host = HostEnvironment::forHostPrograms();
     expect(host.value(QStringLiteral("XDG_CONFIG_HOME")) == QStringLiteral("/full/path")
             && host.value(QStringLiteral("XDG_DATA_HOME")) == QStringLiteral("some/folder")
-            && host.value(QStringLiteral("XDG_STATE_HOME")) == QStringLiteral("./state")
+            && host.value(QStringLiteral("XDG_STATE_HOME")) == QStringLiteral("./state\n")
             && !host.contains(QStringLiteral("XDG_CACHE_HOME")),
         QStringLiteral("RAV-224: programs Ravel starts get the user's own values"));
 

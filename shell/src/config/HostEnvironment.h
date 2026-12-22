@@ -14,6 +14,8 @@
 
 #include <QByteArray>
 #include <QDesktopServices>
+#include <QDir>
+#include <QFile>
 #include <QList>
 #include <QProcess>
 #include <QProcessEnvironment>
@@ -25,16 +27,17 @@
 #    include <QDBusConnection>
 #    include <QDBusMessage>
 #    include <QDBusUnixFileDescriptor>
-#    include <QFile>
 #    include <QVariantMap>
 #    include <fcntl.h>
 #endif
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <sys/resource.h>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 extern "C" char** environ;
@@ -76,15 +79,20 @@ inline void setForRavelOnly(char const* name, QByteArray const& value)
 // RAV-224: the XDG rules say to ignore a folder variable that isn't a full path. Ravel's engine
 // refuses one and Qt uses it, relative to wherever Ravel was started. So take such a variable out of
 // this process: Ravel, Qt and the engine then all use the usual folder. Host programs still get the
-// user's own value. Same calling rule as setForRavelOnly.
+// user's own value. Says so once per variable, on stderr: files may be waiting in the other folder,
+// and Ravel neither looks for them nor moves them. Same calling rule as setForRavelOnly.
 inline void ignoreRelativeXdgFolders()
 {
-    for (char const* name : { "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME" }) {
+    for (auto const& [name, usual] : { std::pair { "XDG_CONFIG_HOME", "/.config" }, { "XDG_DATA_HOME", "/.local/share" },
+             { "XDG_STATE_HOME", "/.local/state" }, { "XDG_CACHE_HOME", "/.cache" } }) {
         QByteArray const value = qgetenv(name);
         if (value.isEmpty() || value.startsWith('/'))
             continue;
-        std::cerr << "ravel-shell: ignoring " << name << "=" << value.constData()
-                  << ": it is not a full path (one that starts with /). Using the usual folder instead.\n";
+        QByteArray shown = value;
+        std::ranges::replace_if(shown, [](char c) { return static_cast<unsigned char>(c) < 0x20 || c == 0x7f; }, '?');
+        std::cerr << "ravel-shell: ignored " << name << "=\"" << shown.constData()
+                  << "\" because it isn't a full path (one that starts with /). Using "
+                  << QFile::encodeName(QDir::homePath()).constData() << usual << " instead.\n";
         rememberUsersOwn(name);
         qunsetenv(name);
     }

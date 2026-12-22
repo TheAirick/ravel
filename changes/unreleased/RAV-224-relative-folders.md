@@ -3,4 +3,4 @@ kind: smaller
 ---
 Ravel starts even if your system names one of its folders without a full path.
 
-It used to quit with an unclear message. Now it ignores such a setting, as Linux rules ask, uses the usual folder, and leaves any files in the other one alone.
+It ignores such a setting, as Linux rules ask, and uses the usual folder. Settings and tabs already saved in the other folder stay there but aren't read; run from a terminal, Ravel names the setting, the reason and the folder it uses.
