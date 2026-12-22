@@ -532,6 +532,7 @@ set(RAVEL_WEBVIEWITEM_SOURCES
     src/engine/RavelWebViewItem.cpp
     src/engine/RavelWebViewItemClose.cpp
     src/engine/RavelWebViewItemInternal.h
+    src/engine/RavelWebViewItemLinks.cpp
     src/engine/RavelWebViewItemNavigation.cpp
     src/engine/RavelWebViewItemPage.cpp
 )
