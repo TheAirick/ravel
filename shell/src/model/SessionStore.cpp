@@ -1,4 +1,5 @@
 #include "model/SessionStore.h"
+#include "config/PrivateFolders.h"
 #include "model/OpenFileLimit.h"
 
 #include <QDir>
@@ -59,8 +60,7 @@ bool write_bytes_atomically(
 
     QFileInfo const info(filePath);
     QString const dirPath = info.absolutePath();
-    QDir dir;
-    if (!dir.mkpath(dirPath)) {
+    if (!makePrivateFolder(dirPath)) {
         if (errorOut)
             *errorOut = QStringLiteral("failed to create state directory: %1").arg(dirPath);
         return false;

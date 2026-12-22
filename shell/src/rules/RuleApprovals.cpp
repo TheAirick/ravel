@@ -1,5 +1,6 @@
 #include "rules/RuleApprovals.h"
 
+#include "config/PrivateFolders.h"
 #include "rules/RulesFile.h"
 
 #include <QCryptographicHash>
@@ -233,7 +234,8 @@ bool RuleApprovals::save() const
     QJsonObject root;
     root.insert(QStringLiteral("version"), 1);
     root.insert(QStringLiteral("approved"), list);
-    QDir().mkpath(QFileInfo(m_path).absolutePath());
+    if (!makePrivateFolder(QFileInfo(m_path).absolutePath()))
+        return false;
     QSaveFile f(m_path);
     if (!f.open(QIODevice::WriteOnly))
         return false;

@@ -4,7 +4,9 @@
 #include "model/UrlDisplayParts.h"
 #include "reader/ReaderExtractor.h"
 
+#include <QFont>
 #include <QFontDatabase>
+#include <QFontInfo>
 #include <QJSEngine>
 #include <QSet>
 #include <QUrl>
@@ -59,7 +61,10 @@ QString resolvePreferredFamily(QStringList const& candidates, QString const& fal
         if (s_lowerFamilies.contains(low))
             return s_exactByLower.value(low);
     }
-    return fallback;
+    // As a real font name: the interface's default font asks for sans-serif when in doubt, which
+    // would win over a bare "serif" (RAV-195).
+    QString const system = QFontInfo(QFont(QStringList { fallback })).family();
+    return system.isEmpty() ? fallback : system;
 }
 
 }

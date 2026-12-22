@@ -7,8 +7,10 @@
 #include "config/FallbackLauncher.h"
 #include "config/HostEnvironment.h"
 #include "config/OnboardingManager.h"
+#include "config/PrivateFolders.h"
 #include "config/RavelConfig.h"
 #include "config/SystemThemeBridge.h"
+#include "config/UiFont.h"
 #include "motion/MotionHarness.h"
 #include "config/UpdateWatcher.h"
 #include "importer/BrowserImportService.h"
@@ -908,6 +910,9 @@ int main(int argc, char* argv[])
         Ravel::BrowserImportService::instance()->setImportEnvForTesting(verifyImportEnv);
     }
 
+    if (sessionPersistenceEnabled)
+        Ravel::makeMissingBaseFolders();
+
     auto* config = Ravel::RavelConfig::instance();
     if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifyMediaWake || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || verifyAddressRetry || verifyMiniRavelMove || readmeShots || motionHarness) {
         config->loadFromPaths(verifySandboxConfigPath, verifySandboxThemePath, /*watchFiles=*/true);
@@ -1103,7 +1108,13 @@ int main(int argc, char* argv[])
     Ravel::GlassBridge::configureAlphaBuffer(config->glassMode());
     config->setStartupAlphaBuffer(config->glassMode().compare(QStringLiteral("off"), Qt::CaseInsensitive) != 0);
 
-    QFont defaultFont(config->fontFamily());
+    // RAV-195: before any window exists, so no text is ever drawn in another font first.
+    Ravel::loadBundledUiFont();
+    config->setUiFontResolver(&Ravel::resolveUiFontFamily);
+    QFont defaultFont(QStringList { config->uiFontFamily() });
+    // For letters the font doesn't have (Hebrew in a page title): the system's normal text font. Every
+    // Text in the QML starts from this font. Without the hint those letters can come out fixed-width.
+    defaultFont.setStyleHint(QFont::SansSerif);
     defaultFont.setPixelSize(13);
     defaultFont.setHintingPreference(QFont::PreferNoHinting);
     app.setFont(defaultFont);
@@ -1242,8 +1253,7 @@ int main(int argc, char* argv[])
 
         if (sessionPersistenceEnabled) {
             QString const profileDirPath = Ravel::SitePrefsStore::defaultLadybirdProfilePath();
-            QDir profileDir;
-            if (profileDir.mkpath(profileDirPath)) {
+            if (Ravel::makePrivateFolder(profileDirPath)) {
                 constexpr auto ownerOnlyDirPerms = QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner;
                 QFile::setPermissions(QFileInfo(profileDirPath).absolutePath(), ownerOnlyDirPerms);
                 QFile::setPermissions(profileDirPath, ownerOnlyDirPerms);
