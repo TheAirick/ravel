@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
-# scripts/ribbon-drawing-check.sh [ravel-shell]: --verify-ribbon with its real shaders (RAV-201).
+# scripts/ribbon-drawing-check.sh [ravel-shell]: the welcome's ending with its real shaders (RAV-182, RAV-201).
 #
 # The offscreen gates draw in software, so they can't see whether the ribbon's shaders draw anything.
-# This runs the same gate on Mesa's software OpenGL inside a private, invisible Weston: nothing
-# reaches a desktop, no graphics card is used, and home and settings are throwaway. The gate then also
-# compares what the shaders draw with the pictures drawn by the processor, and covers the window for
-# real in the middle of the ending.
+# This runs the ending part of --verify-welcome on Mesa's software OpenGL inside a private, invisible
+# Weston: nothing reaches a desktop, no graphics card is used, and home and settings are throwaway. It
+# looks for the ribbon all along its way, compares where it lands with the icon, and covers the window
+# for real in the middle of it.
+#
+# RAVEL_WELCOME_SHOTS=<folder> saves pictures of the steps and the ending instead, to lay beside the
+# mockup (RAVEL_WELCOME_SIZE=1280x800, RAVEL_WELCOME_LOOK=dark|light).
 #
 # Weston and Mesa come from WESTON and MESA (store paths) if set, else from the flake's own nixpkgs.
 set -uo pipefail
@@ -41,7 +44,7 @@ for _ in $(seq 100); do [ -S "$sandbox/run/ribbon" ] && break; sleep 0.1; done
 [ -S "$sandbox/run/ribbon" ] || { echo "ribbon-drawing-check: Weston did not start" >&2; tail -n 5 "$sandbox/weston.log" >&2; exit 2; }
 
 "${clean[@]}" WAYLAND_DISPLAY=ribbon QT_QPA_PLATFORM=wayland QSG_RHI_BACKEND=opengl QT_FORCE_STDERR_LOGGING=1 \
-  RAVEL_NO_SESSION=1 RAVEL_TEST_COMPOSITOR_PID="$compositor" timeout 180 "$shell_bin" --verify-ribbon=drawing
+  RAVEL_NO_SESSION=1 RAVEL_TEST_WELCOME_DRAWING=1 RAVEL_TEST_COMPOSITOR_PID="$compositor" timeout 180 "$shell_bin" --verify-welcome
 rc=$?
 [ "$rc" = 0 ] || tail -n 5 "$sandbox/weston.log" >&2
 exit "$rc"

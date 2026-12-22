@@ -2,56 +2,39 @@
 
 #include "ribbon/RibbonTrack.h"
 
-#include <array>
-
 namespace Ravel {
 
-// RAV-201: where the ribbon is on its track. A head and a tail, and how both get to where the step
-// wants them. Position and speed always run on smoothly from what came before, so a new step, Back,
-// or a new window size can come at any moment.
+// RAV-182: the one run of the welcome's ribbon. From just before its front reaches the R this is the
+// ending Erik approved, number for number; before that it comes in from outside and joins that ending
+// at the same place, speed and acceleration. It only ever gets faster until the R begins to form.
 class RibbonMotion {
 public:
-    static constexpr double Drift = 84;     // px still to go when the ribbon has arrived
-    static constexpr double DriftMs = 7000; // and how long it takes over them
-    static constexpr int Steps = RibbonTrack::MaxFigures; // 0..4; the next one is the ending
+    RibbonMotion() = default;                      // waiting, far outside the window
+    explicit RibbonMotion(RibbonTrack const& track); // about to come into view
 
-    double head() const { return m_head.at; }
-    double tail() const { return m_tail.at; }
-    double headSpeed() const { return m_head.speed; } // px per ms
-    int step() const { return m_step; }
-    bool isMoving() const { return m_time < m_total; }
-    bool isDrifting() const { return isMoving() && m_time >= m_run; }
-    bool hasLanded() const { return m_landed; }
-    // 0..1: how far the ribbon has turned into the icon's own drawing.
-    float landing(RibbonTrack const& track) const;
-    // How high each figure travels, so two figures that meet on the way pass over each other.
-    std::array<float, 6> const& lifts() const { return m_lifts; }
+    double head() const { return m_head; }
+    double tail() const { return m_tail; }
+    double runMs() const { return m_run; } // how long the whole run takes
+    bool hasLanded() const { return m_time >= m_run; }
+    float landing() const; // 0..1: how far the ribbon has turned into the icon's own drawing
 
-    void placeAtStart();                               // outside, before the first way in
-    void jump(RibbonTrack const& track, int step);     // at rest on a step, at once
-    void go(RibbonTrack const& track, int step, double ms, bool drift);
-    void stopDrift(RibbonTrack const& track);          // arrive without the slow last part
-    bool advance(RibbonTrack const& track, double ms); // true while there is more to come
-    // The same place, speed and destination on a new track.
-    void moveTo(RibbonTrack const& from, RibbonTrack const& to);
+    bool advance(double ms); // true while there is more to come
 
 private:
-    struct End {
-        double at { 0 }, speed { 0 };
-        double p0 { 0 }, v0 { 0 }, a0 { 0 }, p1 { 0 }, v1 { 0 }, time { 1 }, to { 0 }, drift { 0 };
-    };
     struct Place {
-        double position, speed, acceleration;
+        double at { 0 }, speed { 0 }, acceleration { 0 };
     };
-    static Place place(End const& end, double t);
-    static double restHead(RibbonTrack const& track, int step);
-    static double restTail(RibbonTrack const& track, int step);
+    struct End { // the head or the tail
+        double to { 0 }, go { 0 }, ms { 1 };       // the approved ending
+        double from { 0 }, speed { 0 };            // the way in, up to where they meet
+        Place meet;
+    };
+    static Place ending(End const& end, double t);
+    double place(End const& end) const;
 
-    End m_head, m_tail;
-    int m_step { 0 };
-    double m_time { 0 }, m_run { 0 }, m_total { 0 };
-    bool m_landed { false };
-    std::array<float, 6> m_lifts { 124, 34, 124, 34, 124, 0 };
+    End m_front, m_back;
+    double m_head { 2 }, m_tail { 0 }, m_arm { 1e9 }, m_end { 2 };
+    double m_time { 0 }, m_extra { 0 }, m_meet { 1 }, m_run { 1 };
 };
 
 }

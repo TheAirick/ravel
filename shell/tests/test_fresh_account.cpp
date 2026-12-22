@@ -114,7 +114,7 @@ void testEverythingSaves(bool xdg)
     expect(modeOf(RavelConfig::defaultConfigPath()) == 0600, QStringLiteral("config.toml is private") + on);
 
     OnboardingManager onboarding(nullptr);
-    expect(onboarding.completeWizard() && QFileInfo::exists(OnboardingManager::defaultStatePath()),
+    expect(onboarding.complete() && QFileInfo::exists(OnboardingManager::defaultStatePath()),
         QStringLiteral("finishing the welcome is remembered") + on);
 
     expect(BoostsManager::instance() != nullptr && makePrivateFolder(BoostsManager::defaultBoostsDir()),

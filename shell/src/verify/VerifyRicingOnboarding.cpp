@@ -52,7 +52,7 @@ namespace Ravel {
 // 2. Boost JS opt-in (allow_js=false blocks, allow_js=true runs once on http://) & scheme safety
 // 3. Vim link hints `f` + editable element guard + button click
 // 4. Vim background-tab hints `F` + http:// open + javascript: refusal
-// 5. Onboarding Wizard 5-step flow & read-only config.toml tolerance
+// 5. The welcome with a read-only config.toml
 // 6. Zero QML warnings & live user config/state untouched
 bool runVerifyRicingOnboarding(VerifyContext& ctx)
 {
@@ -107,12 +107,11 @@ bool runVerifyRicingOnboarding(VerifyContext& ctx)
 
                 auto* rootObj = engine.rootObjects().first();
                 auto* tabMgr = rootObj->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"));
-                auto* wizardObj = rootObj->findChild<QObject*>(QStringLiteral("onboardingWizard"));
                 auto* boostsMgr = Ravel::BoostsManager::instance();
                 auto* vimCtrl = Ravel::VimHintController::instance();
                 auto* onboardMgr = Ravel::OnboardingManager::instance();
 
-                if (!tabMgr || !wizardObj || !boostsMgr || !vimCtrl || !onboardMgr || !verifyConfigSandboxDir) {
+                if (!tabMgr || !boostsMgr || !vimCtrl || !onboardMgr || !verifyConfigSandboxDir) {
                     std::cerr << "ravel-shell: verify-ricing-onboarding FAILED: missing shell components or sandbox\n";
                     QCoreApplication::exit(1);
                     return;
@@ -458,7 +457,8 @@ bool runVerifyRicingOnboarding(VerifyContext& ctx)
                             (bgOpenedOk && bgTabHasDestUrl) ? "true" : "false",
                             jsLinkRan));
 
-                // Check 5: Onboarding Wizard 5-step flow & read-only config tolerance
+                // Check 5: the welcome gets to its end, and stays away, with a config.toml Ravel can't write
+                // (--verify-welcome has everything else about it)
                 QString const roStoreFile = verifyConfigSandboxDir->filePath(QStringLiteral("nix-store/ro-config.toml"));
                 writeTextFile(roStoreFile, "[theme]\nmode = \"dark\"\n");
                 ::chmod(QFile::encodeName(roStoreFile).constData(), 0444);
@@ -470,59 +470,38 @@ bool runVerifyRicingOnboarding(VerifyContext& ctx)
                 QString const onboardStatePath = verifyConfigSandboxDir->filePath(QStringLiteral("state/ravel/onboarding.json"));
                 QString const onboardSessionPath = verifyConfigSandboxDir->filePath(QStringLiteral("ro-profile/session.json"));
                 QFile::remove(onboardStatePath);
-                QString const fakeBinDir = verifyConfigSandboxDir->filePath(QStringLiteral("fake-bin"));
-                writeTextFile(fakeBinDir + QStringLiteral("/fuzzel"), "#!/bin/sh\nexit 0\n");
-                writeTextFile(fakeBinDir + QStringLiteral("/dmenu"), "#!/bin/sh\nexit 0\n");
-                ::chmod(QFile::encodeName(fakeBinDir + QStringLiteral("/fuzzel")).constData(), 0755);
-                ::chmod(QFile::encodeName(fakeBinDir + QStringLiteral("/dmenu")).constData(), 0755);
-
                 config->loadFromPaths(roCfgLink, verifySandboxThemePath, false);
                 config->setPersistenceEnabled(true);
                 bool const configIsReadOnly = config->readOnlyConfig();
 
                 onboardMgr->setPathsForTesting(onboardStatePath, roCfgLink, onboardSessionPath);
-                onboardMgr->setPathDirsForTesting({ fakeBinDir });
-                onboardMgr->openWizard();
-                bool const wizardOpened = waitUntil([&]() {
-                    return onboardMgr->isOpen() && wizardObj->property("visible").toBool();
-                }, 2000);
-
-                bool steppedAllFive = wizardOpened && wizardObj->property("currentStep").toInt() == 0;
-                for (int expectedStep = 1; expectedStep <= 4 && steppedAllFive; ++expectedStep) {
-                    QMetaObject::invokeMethod(wizardObj, "nextStep");
-                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-                    if (wizardObj->property("currentStep").toInt() != expectedStep)
-                        steppedAllFive = false;
+                onboardMgr->show();
+                auto welcome = [&] {
+                    QObject* loader = rootObj->findChild<QObject*>(QStringLiteral("welcomeLoader"));
+                    return loader ? loader->property("item").value<QObject*>() : nullptr;
+                };
+                bool stepped = waitUntil([&] { return welcome() && welcome()->property("step").toInt() == 0; }, 2000);
+                for (int step = 1; step <= 4 && stepped; ++step) {
+                    QMetaObject::invokeMethod(welcome(), "next");
+                    stepped = waitUntil([&] { return welcome() && welcome()->property("step").toInt() == step; }, 2000);
                 }
-                if (steppedAllFive)
-                    QMetaObject::invokeMethod(wizardObj, "finishWizard");
-                bool const wizardClosed = waitUntil([&]() {
-                    return !onboardMgr->isOpen() && !wizardObj->property("visible").toBool();
-                }, 2000);
+                if (stepped)
+                    QMetaObject::invokeMethod(welcome(), "next");
+                bool const closed = waitUntil([&] { return !onboardMgr->isOpen() && !welcome(); }, 8000);
 
                 QFile stateFile(onboardStatePath);
-                bool stateJsonOk = false;
-                if (stateFile.open(QIODevice::ReadOnly)) {
-                    QJsonDocument const sdoc = QJsonDocument::fromJson(stateFile.readAll());
-                    stateFile.close();
-                    stateJsonOk = sdoc.isObject()
-                        && sdoc.object().value(QStringLiteral("completed")).toBool(false)
-                        && sdoc.object().value(QStringLiteral("version")).toInt(0) == 1;
-                }
-                // Confirm second launch does NOT re-open wizard even when config.toml is absent
+                bool const stateJsonOk = stateFile.open(QIODevice::ReadOnly)
+                    && QJsonDocument::fromJson(stateFile.readAll()).object().value(QStringLiteral("completed")).toBool();
+                // A second launch does not show it again, even without a config.toml.
                 QString const freshMissingCfg = verifyConfigSandboxDir->filePath(QStringLiteral("fresh-profile/config.toml"));
                 onboardMgr->setPathsForTesting(onboardStatePath, freshMissingCfg, onboardSessionPath);
                 bool const secondLaunchSkips = onboardMgr->isCompleted() && !onboardMgr->shouldAutoShow();
 
                 reportStep(
-                    QStringLiteral("5.onboarding-5-step-readonly-config"),
-                    roLinkCreated && configIsReadOnly && steppedAllFive && wizardClosed && stateJsonOk && secondLaunchSkips,
-                    QStringLiteral("readOnly=%1 stepped5=%2 closed=%3 stateJson=%4 skip2nd=%5")
-                        .arg(configIsReadOnly ? "true" : "false",
-                            steppedAllFive ? "true" : "false",
-                            wizardClosed ? "true" : "false",
-                            stateJsonOk ? "true" : "false",
-                            secondLaunchSkips ? "true" : "false"));
+                    QStringLiteral("5.welcome-readonly-config"),
+                    roLinkCreated && configIsReadOnly && stepped && closed && stateJsonOk && secondLaunchSkips,
+                    QStringLiteral("readOnly=%1 stepped=%2 closed=%3 stateJson=%4 skip2nd=%5")
+                        .arg(configIsReadOnly).arg(stepped).arg(closed).arg(stateJsonOk).arg(secondLaunchSkips));
 
                 // Check 6: Zero QML warnings & live user config/state untouched
                 QFileInfo const realCfgAfter(realUserRavelConfigDir);

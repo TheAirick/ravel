@@ -1555,6 +1555,7 @@ void testEverySpawnPathUsesHostEnvironment()
             {
                 { QStringLiteral("src/config/HostEnvironment.h"), 1 }, // startDetached() with forHostPrograms()
                 { QStringLiteral("src/config/UpdateWatcher.cpp"), 1 }, // restart: HostEnvironment::restore()
+                { QStringLiteral("src/palette/LauncherHookup.h"), 1 }, // ravel launchers connect: forHostPrograms()
                 { QStringLiteral("src/verify/VerifyLifecycle.cpp"), 1 }, // --verify-lifecycle: true
                 { QStringLiteral("src/verify/VerifyPalette.cpp"), 1 }, // --verify-palette: the ravel CLI
                 { QStringLiteral("src/verify/VerifyRenderCheck.cpp"), 2 }, // --verify-media-mpris: hyprctl (2)

@@ -23,6 +23,7 @@
 #include <QWindow>
 
 #include <iostream>
+#include <utility>
 
 namespace Ravel {
 
@@ -316,7 +317,7 @@ void BrowserImportService::previewSource(QString const& sourceId)
 
     auto const probeHook = makeProbeHook();
     auto const workerHook = m_workerHook;
-    ImportPlanOptions const planOpts { m_includeEssentials, m_includeOpenTabs };
+    ImportPlanOptions const planOpts { m_includeEssentials, m_includeOpenTabs, m_toolbarFolder };
     QPointer<BrowserImportService> self(this);
     m_activeWorkers.fetch_add(1, std::memory_order_acq_rel);
 
@@ -496,6 +497,12 @@ void BrowserImportService::setIncludeOpenTabs(bool include)
     recomputePreviewForTarget();
 }
 
+void BrowserImportService::setToolbarFolder(QString const& name)
+{
+    if (std::exchange(m_toolbarFolder, name) != name)
+        recomputePreviewForTarget();
+}
+
 void BrowserImportService::setArdiaOptions(bool includeEssentials, bool includeOpenTabs)
 {
     bool const changed = (m_includeEssentials != includeEssentials) || (m_includeOpenTabs != includeOpenTabs);
@@ -524,7 +531,7 @@ void BrowserImportService::recomputePreviewForTarget()
     if (!m_cachedTree.has_value())
         return;
 
-    ImportPlanOptions const planOpts { m_includeEssentials, m_includeOpenTabs };
+    ImportPlanOptions const planOpts { m_includeEssentials, m_includeOpenTabs, m_toolbarFolder };
     m_cachedFullPlan = buildImportPlan(*m_cachedTree, /*existingDedupKeys=*/nullptr, /*enforceItemCap=*/false, planOpts);
 
     QSet<QString> existingKeys;

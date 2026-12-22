@@ -61,6 +61,8 @@ public:
     Q_INVOKABLE void setTarget(QString const& spaceChoice, QString const& mode);
     Q_INVOKABLE void setIncludeEssentials(bool include);
     Q_INVOKABLE void setIncludeOpenTabs(bool include);
+    // Collect the bookmarks bar in one folder; empty puts it loose into the Space, as Settings does.
+    Q_INVOKABLE void setToolbarFolder(QString const& name);
     Q_INVOKABLE void setArdiaOptions(bool includeEssentials, bool includeOpenTabs);
     Q_INVOKABLE void importSelected();
     Q_INVOKABLE void chooseHtmlFile();
@@ -135,6 +137,7 @@ private:
     QString m_importMode { QStringLiteral("pinned") };
     bool m_includeEssentials { true };
     bool m_includeOpenTabs { true };
+    QString m_toolbarFolder;
 
     std::optional<ImportTree> m_cachedTree;
     std::optional<ImportPlan> m_cachedFullPlan;

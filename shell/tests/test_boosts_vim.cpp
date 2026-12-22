@@ -437,7 +437,7 @@ void testOnboardingPersistenceAndReadOnlyConfig()
     QDir().mkpath(QFileInfo(cfgPath).absolutePath());
     expect(QFile::link(storeTarget, cfgPath), QStringLiteral("created read-only config.toml symlink"));
 
-    expect(mgr.completeWizard(), QStringLiteral("completeWizard writes onboarding.json cleanly with read-only config.toml"));
+    expect(mgr.complete(), QStringLiteral("complete() writes onboarding.json cleanly with read-only config.toml"));
     expect(mgr.isCompleted(), QStringLiteral("onboarding marked completed"));
     expect(!mgr.shouldAutoShow(), QStringLiteral("completed onboarding does not re-show"));
 
@@ -462,23 +462,46 @@ void testOnboardingPersistenceAndReadOnlyConfig()
     expect(mgr2.isCompleted() && !mgr2.shouldAutoShow(),
         QStringLiteral("second launch sees onboarding.json completed and skips auto-show"));
 
-    // 5. Non-destructive launcher detection (distro-agnostic, zero RunicOS/Rune mentions)
-    QString const binDir = tmp.filePath(QStringLiteral("bin"));
-    writeFile(binDir + QStringLiteral("/fuzzel"), "#!/bin/sh\nexit 0\n", 0755);
-    writeFile(binDir + QStringLiteral("/dmenu"), "#!/bin/sh\nexit 0\n", 0755);
-    writeFile(binDir + QStringLiteral("/runic"), "#!/bin/sh\nexit 0\n", 0755);
-    writeFile(binDir + QStringLiteral("/rofi"), "not-executable\n", 0644);
+    // 5. Closed halfway: it comes back where it was left, although its choices made a config.toml
+    QString const halfPath = tmp.filePath(QStringLiteral("half/onboarding.json"));
+    OnboardingManager half(nullptr);
+    half.setPathsForTesting(halfPath, cfgPath, sessionPath);
+    half.show();
+    expect(half.isOpen() && half.step() == 0, QStringLiteral("a first run starts at the first screen"));
+    expect(half.saveProgress(3, { 1, 2, 3 }, QStringLiteral("Firefox")), QStringLiteral("progress is saved"));
+    writeFile(cfgPath, "[theme]\nmode = \"dark\"\n");
+    writeFile(sessionPath, "{\"version\":1}\n");
+    OnboardingManager resumed(nullptr);
+    resumed.setPathsForTesting(halfPath, cfgPath, sessionPath);
+    expect(resumed.shouldAutoShow(), QStringLiteral("a welcome closed halfway comes back"));
+    resumed.show();
+    expect(resumed.step() == 3 && resumed.seen().size() == 3 && resumed.broughtFrom() == QStringLiteral("Firefox"),
+        QStringLiteral("it goes on where it was left"));
+    expect(resumed.complete() && !resumed.shouldAutoShow(), QStringLiteral("once finished it stays away"));
 
-    QVariantList const detected = OnboardingManager::detectLaunchersInPathDirs({ binDir });
-    QStringList ids;
-    for (QVariant const& v : detected)
-        ids.append(v.toMap().value(QStringLiteral("id")).toString());
-    expect(ids.contains(QStringLiteral("fuzzel")) && ids.contains(QStringLiteral("dmenu")),
-        QStringLiteral("detects fuzzel and dmenu cleanly (got %1)").arg(ids.join(QStringLiteral(","))));
-    expect(!ids.contains(QStringLiteral("rofi")),
-        QStringLiteral("ignores non-executable rofi"));
-    expect(!ids.contains(QStringLiteral("runic")),
-        QStringLiteral("onboarding launcher discovery stays strictly distro-agnostic"));
+    // 6. Asked for again: from the start, and closing it halfway changes nothing
+    resumed.close();
+    resumed.show();
+    expect(resumed.isOpen() && resumed.step() == 0 && resumed.seen().isEmpty(), QStringLiteral("shown again, it starts at the beginning"));
+    resumed.saveProgress(2, { 1, 2 }, QString());
+    OnboardingManager later(nullptr);
+    later.setPathsForTesting(halfPath, tmp.filePath(QStringLiteral("none.toml")), tmp.filePath(QStringLiteral("none.json")));
+    expect(later.isCompleted() && !later.shouldAutoShow(), QStringLiteral("a second look closed halfway doesn't come back by itself"));
+
+    // An existing user without a record opens it: it is a second look, and leaves none.
+    QString const nonePath = tmp.filePath(QStringLiteral("none/onboarding.json"));
+    OnboardingManager existing(nullptr);
+    existing.setPathsForTesting(nonePath, cfgPath, sessionPath);
+    existing.show();
+    existing.saveProgress(2, { 1, 2 }, QString());
+    expect(existing.isAgain() && !QFileInfo::exists(nonePath) && !existing.shouldAutoShow(),
+        QStringLiteral("an existing user's second look closed halfway doesn't come back either"));
+
+    // 7. A damaged record is a finished one: better no welcome than one that keeps coming back
+    writeFile(halfPath, "not json");
+    OnboardingManager damaged(nullptr);
+    damaged.setPathsForTesting(halfPath, cfgPath, sessionPath);
+    expect(!damaged.shouldAutoShow(), QStringLiteral("a damaged record doesn't show the welcome to an existing user"));
 }
 
 }

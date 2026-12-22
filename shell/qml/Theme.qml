@@ -83,6 +83,11 @@ QtObject {
     readonly property color focusRing: withA(workspaceAccentAnimated, 0.65)
     readonly property color resizeGrip: inkA(0.25)
 
+    // ---- RAV-182: the welcome's filled button ----
+    readonly property color welcomeButton: dark ? "#F2F3F5" : "#24262C"
+    readonly property color welcomeButtonHover: dark ? "#F4F4F6" : "#202127"
+    readonly property color welcomeButtonText: dark ? "#16181D" : "#FFFFFF"
+
     // ---- RAV-42 background assistant activity tokens ----
     readonly property color agentAttention: dark ? "#F5B342" : "#C98A12"
     function agentTint(accentColor: color): color {

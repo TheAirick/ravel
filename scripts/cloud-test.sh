@@ -259,7 +259,7 @@ EXTRA_ENV="$SHELL_ENV" STEP_TIMEOUT=300 \
   step "--verify-frosted-peek (render)" "$LOGS/verify-frosted-peek.log" \
   sandbox_run "$LOGS/verify-frosted-peek.log" "$RAVEL/bin/ravel-shell" "--render-check=$RENDER_PAGE" --verify-frosted-peek
 
-# The welcome ribbon's shaders (RAV-201): the offscreen gates draw in software and never run them.
+# The welcome's ending with its shaders (RAV-182, RAV-201): the offscreen gates draw in software and never run them.
 WESTON=$(nix build --no-link --print-out-paths --inputs-from . nixpkgs#weston 2>/dev/null | head -n 1)
 MESA=$(nix build --no-link --print-out-paths --inputs-from . nixpkgs#mesa 2>/dev/null | head -n 1)
 if [ -n "$WESTON" ] && [ -n "$MESA" ]; then

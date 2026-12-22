@@ -1,13 +1,12 @@
-// RAV-201: the welcome ribbon's tracks, motion and still pictures, without a window or graphics.
+// RAV-182, RAV-201: the road and the run of the welcome's ribbon, without a window or graphics.
 
+#include "ribbon/RibbonLook.h"
 #include "ribbon/RibbonMesh.h"
 #include "ribbon/RibbonMotion.h"
-#include "ribbon/RibbonStill.h"
 #include "ribbon/RibbonTrack.h"
 
 #include <QFile>
 #include <QGuiApplication>
-#include <QJSEngine>
 #include <QPainter>
 #include <QSvgRenderer>
 
@@ -31,205 +30,69 @@ QByteArray read(QString const& path)
     return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
 }
 
-// The same numbers Ribbon.qml hands over.
-struct Tracks {
-    QJSEngine engine;
-    QJSValue make;
-    Tracks()
-    {
-        QString source = QString::fromUtf8(read(QStringLiteral(RAVEL_SHELL_SOURCE_DIR "/qml/components/WelcomeTracks.js")));
-        source.replace(QStringLiteral(".pragma library"), QString());
-        QJSValue const loaded = engine.evaluate(QStringLiteral("var Qt = { rect: (x, y, w, h) => ({ x, y, width: w, height: h }) };\n") + source
-            + QStringLiteral("\n(W, H, x, y, w, h) => { const a = area(W, H, { x, y, width: w, height: h }); return { figures: figures(a), half: halfWidth(W), gap: gap(W), soft: endingSoft(a), mark: markRect(W, H) }; }"));
-        if (loaded.isError())
-            std::cerr << "WelcomeTracks.js: " << loaded.toString().toStdString() << '\n';
-        make = loaded;
-    }
-    static QRectF words(QSize size) // the box the welcome's words need, as in RibbonTestScreen.qml
-    {
-        double const W = size.width(), H = size.height();
-        return W < 1080 ? QRectF(std::max(14.0, W / 2 - 270), H - 500, std::min(W - 28, 540.0), 446) : QRectF(std::round(W / 2 - 234), std::round(H / 2 - 235), 468, 470);
-    }
-    RibbonLayout at(QSize size, QRectF const& words)
-    {
-        QVariantMap const map = make.call({ size.width(), size.height(), words.x(), words.y(), words.width(), words.height() }).toVariant().toMap();
-        QVariantMap const mark = map[QStringLiteral("mark")].toMap();
-        RibbonLayout layout { size, map[QStringLiteral("half")].toDouble(), map[QStringLiteral("gap")].toDouble(), map[QStringLiteral("soft")].toDouble(),
-            QRectF(mark[QStringLiteral("x")].toDouble(), mark[QStringLiteral("y")].toDouble(), mark[QStringLiteral("width")].toDouble(), mark[QStringLiteral("height")].toDouble()), {} };
-        for (QVariant const& f : map[QStringLiteral("figures")].toList()) {
-            RibbonFigure figure;
-            for (QVariant const& p : f.toMap()[QStringLiteral("pts")].toList())
-                figure.points.append({ p.toList()[0].toDouble(), p.toList()[1].toDouble() });
-            figure.rest = f.toMap()[QStringLiteral("rest")].toInt();
-            figure.soft = f.toMap()[QStringLiteral("soft")].toDouble();
-            layout.figures.append(figure);
-        }
-        return layout;
-    }
-    RibbonLayout at(QSize size) { return at(size, words(size)); }
-};
-
-std::string text(QSize s) { return std::to_string(s.width()) + "x" + std::to_string(s.height()); }
-
-void checkTracks(Tracks& tracks)
+// Where WelcomeEnding.qml puts the icon.
+RibbonLayout at(QSizeF size)
 {
-    for (QSize const size : { QSize(1280, 800), QSize(1440, 900), QSize(1100, 760), QSize(1920, 1080), QSize(2560, 1440), QSize(3440, 1440), QSize(900, 760), QSize(700, 760) }) {
-        RibbonLayout const layout = tracks.at(size);
-        QRectF const words = Tracks::words(size);
-        RibbonTrack const t = RibbonTrack::build(layout);
-        std::string const at = "track." + text(size) + ".";
-        if (t.isEmpty() || layout.figures.size() != 5) {
-            check(false, at + "made");
-            continue;
-        }
-        double nearest = 1e9, step = 0;
-        int crossings = 0;
-        bool outside = true, close = true;
-        for (int k = 0; k < 5; ++k) {
-            auto const p = *t.piece(k);
-            crossings += p.crossings;
-            for (double const end : { p.begin, p.end }) {
-                auto const& s = t.samples()[size_t(end / 2)];
-                outside = outside && !QRectF(-20, -20, size.width() + 40, size.height() + 40).contains(s.x, s.y);
-            }
-            QPointF const rest = layout.figures[k].points[layout.figures[k].rest];
-            auto const& head = t.samples()[size_t(p.head / 2)];
-            close = close && std::hypot(head.x - rest.x(), head.y - rest.y()) < 60;
-            for (size_t i = size_t(p.begin / 2); i <= size_t(p.end / 2); ++i) {
-                auto const& s = t.samples()[i];
-                for (int const side : { -1, 1 }) {
-                    double const x = s.x + side * s.wx, y = s.y + side * s.wy;
-                    nearest = std::min(nearest, std::hypot(std::max({ words.left() - x, 0.0, x - words.right() }), std::max({ words.top() - y, 0.0, y - words.bottom() })));
-                }
-                if (i > size_t(p.begin / 2))
-                    step = std::max(step, std::hypot(double(s.x - t.samples()[i - 1].x), double(s.y - t.samples()[i - 1].y)));
-            }
-        }
-        check(nearest >= 8, at + "clear-of-the-words", std::to_string(nearest) + " px");
-        check(outside, at + "figures-meet-outside-the-window");
-        check(close, at + "rests-where-the-figure-says");
-        check(crossings >= 5, at + "passes-over-itself", std::to_string(crossings) + " crossings");
-        check(step < 2.3, at + "no-gaps", std::to_string(step) + " px");
-
-        // Where it meets itself one strand is clearly above the other, or there is no over and under.
-        float apart = 1e9f;
-        for (int k = 0; k < 5; ++k) {
-            size_t const first = size_t(t.piece(k)->begin / 2), last = size_t(t.piece(k)->end / 2);
-            for (size_t i = first; i < last; i += 2) {
-                for (size_t j = i + 60; j < last; j += 2) {
-                    auto const &a = t.samples()[i], &b = t.samples()[j];
-                    if (std::abs(a.x - b.x) < 3 && std::abs(a.y - b.y) < 3)
-                        apart = std::min(apart, std::abs(a.z - b.z));
-                }
-            }
-        }
-        check(apart > 20 && apart < 1e8f, at + "over-and-under", std::to_string(apart) + " px apart");
-    }
+    double const W = size.width(), H = size.height();
+    bool const narrow = W < 1080;
+    double const d = narrow ? W * .5 : H * .52;
+    return { size, QRectF((narrow ? W / 2 : 314 + (W - 320) / 2) - d / 2, H * .47 - d / 2, d, d) };
 }
 
-void checkMotion(Tracks& tracks)
+QSize const sizes[] = { { 1280, 800 }, { 1440, 900 }, { 1100, 760 }, { 1920, 1080 }, { 2560, 1440 }, { 3440, 1440 }, { 1920, 700 }, { 900, 760 }, { 720, 480 }, { 720, 1300 } };
+
+void checkRoadAndRun(QSize size)
 {
-    RibbonTrack const t = RibbonTrack::build(tracks.at({ 1280, 800 }));
-    auto finish = [](RibbonMotion& m, RibbonTrack const& track) {
-        int n = 0;
-        while (m.advance(track, 16) && n < 5000)
-            ++n;
-        return n;
-    };
-    // Largest change of speed between two frames, relative to the frame time; a jump would show here.
-    RibbonMotion m;
-    m.placeAtStart();
-    m.go(t, 0, 2600, true);
-    double worst = 0, speed = 0;
-    bool forward = true, tidy = true;
-    double head = m.head();
-    while (m.advance(t, 4)) {
+    std::string const name = std::to_string(size.width()) + "x" + std::to_string(size.height()) + ".";
+    RibbonTrack const t = RibbonTrack::build(at(size));
+    if (t.isEmpty()) {
+        check(false, name + "made");
+        return;
+    }
+    auto const& s = t.samples();
+    double gap = 0, turn = 0;
+    bool finite = true;
+    for (size_t i = 1; i < s.size(); ++i) {
+        gap = std::max(gap, std::hypot(double(s[i].x - s[i - 1].x), double(s[i].y - s[i - 1].y)));
+        finite = finite && std::isfinite(s[i].x + s[i].y + s[i].z + s[i].wx + s[i].wy + s[i].wz);
+        if (i > 1 && i * RibbonTrack::Step < t.arm()) { // no kinks on the way in; the R has its own corners
+            double const a = std::atan2(s[i].y - s[i - 1].y, s[i].x - s[i - 1].x), b = std::atan2(s[i - 1].y - s[i - 2].y, s[i - 1].x - s[i - 2].x);
+            turn = std::max(turn, std::abs(std::remainder(a - b, 2 * M_PI)));
+        }
+    }
+    check(finite && gap < 2.6, name + "road-without-gaps", std::to_string(gap) + " px");
+    check(turn < .06, name + "road-without-kinks", std::to_string(turn) + " rad");
+
+    // The run: starts out of sight, gathers speed without hesitating until the sweep runs into the ending, never stops short,
+    // and lands.
+    RibbonMotion m(t);
+    auto const& front = s[size_t(std::clamp(m.head() / RibbonTrack::Step, 0.0, double(s.size() - 1)))];
+    check(!QRectF({}, QSizeF(size)).contains(front.x, front.y), name + "starts-out-of-sight");
+    double head = m.head(), tail = m.tail(), speed = 0, fastest = 0, steady = 1, jerk = 0;
+    bool forward = true;
+    int n = 0;
+    while (m.advance(4) && n < 5000) {
         double const now = m.head() - head;
-        forward = forward && now >= -1e-9;
-        tidy = tidy && m.tail() <= m.head();
-        worst = std::max(worst, std::abs(now - speed));
+        forward = forward && now >= -1e-6 && m.tail() >= tail - 1e-6 && m.tail() <= m.head();
+        if (n > 1) {
+            jerk = std::max(jerk, std::abs(now - speed));
+            fastest = std::max(fastest, now);
+            if (m.head() < t.join() - 30)
+                steady = std::min(steady, now / fastest);
+        }
         speed = now;
         head = m.head();
+        tail = m.tail();
+        ++n;
     }
-    check(forward && tidy, "motion.front-leads-tail-follows");
-    check(worst < .6, "motion.smooth", std::to_string(worst) + " px between frames of 4 ms");
-    check(m.head() == t.piece(0)->head && m.tail() == t.piece(0)->tail, "motion.arrives");
-
-    // Changing its mind, over and over.
-    worst = 0;
-    int const order[] = { 1, 0, 2, 3, 1, 4, 2, 0 };
-    for (int const step : order) {
-        m.go(t, step, 2300, true);
-        for (int i = 0; i < 55; ++i) {
-            double const place = m.head(), v = m.headSpeed();
-            m.advance(t, 4);
-            worst = std::max(worst, std::abs(m.head() - place - v * 4));
-        }
-    }
-    check(worst < .8, "motion.interrupted-anywhere", std::to_string(worst) + " px off its course");
-    finish(m, t);
-
-    // A new window size at every moment of a run.
-    worst = 0;
-    double off = 0;
-    for (int at = 1; at < 580; at += 13) {
-        RibbonTrack const other = RibbonTrack::build(tracks.at({ 1280 + at % 90 * 4, 800 + at % 70 * 3 }));
-        RibbonMotion a;
-        a.jump(t, 1);
-        a.go(t, 2, 2300, true);
-        for (int i = 0; i < at; ++i)
-            a.advance(t, 16);
-        double slope = 1;
-        double const expected = t.mapTo(other, a.head(), &slope), v = a.headSpeed() * slope;
-        a.moveTo(t, other);
-        worst = std::max(worst, std::abs(a.head() - expected));
-        double const place = a.head();
-        a.advance(other, 1);
-        worst = std::max(worst, std::abs(a.head() - place - v));
-        finish(a, other);
-        off = std::max(off, std::abs(a.head() - other.piece(2)->head) + std::abs(a.tail() - other.piece(2)->tail));
-    }
-    check(worst < .6, "resize.any-moment-no-jump", std::to_string(worst) + " px");
-    check(off < 1e-6, "resize.still-arrives");
-    RibbonMotion same;
-    same.jump(t, 0);
-    same.go(t, 1, 2300, true);
-    RibbonMotion moved = same;
-    for (int i = 0; i < 40; ++i) {
-        same.advance(t, 16);
-        moved.advance(t, 16);
-        moved.moveTo(t, t);
-    }
-    check(std::abs(same.head() - moved.head()) < .01 && std::abs(same.tail() - moved.tail()) < .01, "resize.same-size-changes-nothing", std::to_string(same.head() - moved.head()) + " px");
-
-    // Skipping: the short way to the R from every step.
-    for (int k = 0; k < 4; ++k) {
-        RibbonTrack const shorter = RibbonTrack::build(tracks.at({ 1280, 800 }), k);
-        RibbonMotion s;
-        s.jump(t, k);
-        double const before = s.head();
-        s.moveTo(t, shorter);
-        s.go(shorter, RibbonTrack::Ending, 1300, false);
-        check(std::abs(s.head() - before) < 1e-6 && shorter.length() < t.length(), "skip.from-" + std::to_string(k) + "-starts-in-place");
-        finish(s, shorter);
-        check(s.hasLanded() && s.landing(shorter) == 1, "skip.from-" + std::to_string(k) + "-lands");
-    }
-
-    // Giving up the drift keeps the ribbon moving without a jolt, and it still arrives.
-    RibbonMotion d;
-    d.jump(t, 0);
-    d.go(t, 1, 2300, true);
-    for (int i = 0; i < 60; ++i)
-        d.advance(t, 16);
-    double const place = d.head(), v = d.headSpeed();
-    d.stopDrift(t);
-    d.advance(t, 1);
-    check(std::abs(d.head() - place - v) < .1, "weak.drift-ends-without-a-jump");
-    int const left = finish(d, t);
-    check(d.head() == t.piece(1)->head && left < 120, "weak.arrives-without-drift");
+    check(forward, name + "only-forward");
+    check(steady > .95, name + "sweep-never-hesitates", std::to_string(steady) + " of its best speed so far");
+    check(jerk < size.width() * .0006 + .6, name + "no-jolt", std::to_string(jerk) + " px between frames of 4 ms");
+    check(m.hasLanded() && m.landing() == 1, name + "lands", std::to_string(m.runMs()) + " ms");
+    check(m.runMs() > 1000 && m.runMs() < 5000, name + "takes-a-few-seconds");
 }
 
-void checkEnding(Tracks& tracks)
+void checkIcon()
 {
     // What the ribbon becomes is the icon's own drawing: put back on the icon it changes nothing.
     QByteArray const svg = read(QStringLiteral(RAVEL_SHELL_SOURCE_DIR "/qml/icons/ravel.svg"));
@@ -254,11 +117,11 @@ void checkEnding(Tracks& tracks)
     check(mark.pixelColor(208, 20).alpha() == 0 && mark.pixelColor(30, 208).alpha() == 0, "ending.without-the-plate");
 
     // The landed ribbon covers all of it: no part of the R is missing.
-    RibbonTrack const t = RibbonTrack::build(tracks.at({ 1280, 800 }));
-    RibbonMotion m;
-    m.jump(t, RibbonTrack::Ending);
+    RibbonTrack const t = RibbonTrack::build(at({ 1280, 800 }));
+    RibbonMotion m(t);
+    while (m.advance(16)) { }
     RibbonMesh mesh;
-    mesh.build(t, m, false);
+    mesh.build(t, m);
     QImage covered(416, 416, QImage::Format_Grayscale8);
     covered.fill(0);
     QPainter c(&covered);
@@ -281,61 +144,35 @@ void checkEnding(Tracks& tracks)
     check(missing < 40, "ending.ribbon-covers-the-R", std::to_string(missing) + " of " + std::to_string(solid) + " pixels not covered");
 }
 
-void checkStill(Tracks& tracks)
+// What passes over is drawn over, at any moment.
+void checkOrder()
 {
-    RibbonTrack const t = RibbonTrack::build(tracks.at({ 1280, 800 }));
-    RibbonLook const look { { "#24272E", "#4C4F57", "#7C8088", "#A3A7AF", "#C2C5CB", "#D9DBE0", "#ECEEF0", "#FAFAFB" }, Qt::black, .6, 1 };
-    bool allDrawn = true;
-    for (int k = 0; k < 5; ++k) {
-        RibbonMotion m;
-        m.jump(t, k);
-        RibbonMesh mesh;
-        mesh.build(t, m, true);
-        QImage const image = ribbonStill(mesh, look, { 1280, 800 }, { 1280, 800 });
-        int bright = 0, shade = 0;
-        for (int y = 0; y < 800; y += 2) {
-            for (int x = 0; x < 1280; x += 2) {
-                QRgb const px = image.pixel(x, y);
-                bright += qAlpha(px) == 255 && qGreen(px) > 200;
-                shade += qAlpha(px) > 20 && qAlpha(px) < 200 && qGreen(px) < 10;
-            }
-        }
-        allDrawn = allDrawn && bright > 1000 && shade > 2000;
-    }
-    check(allDrawn, "still.satin-and-shadow-on-every-step");
-    // Far to near, so what passes over is drawn over.
-    RibbonMotion m;
-    m.jump(t, 0);
+    RibbonTrack const t = RibbonTrack::build(at({ 1280, 800 }));
+    RibbonMotion m(t);
     RibbonMesh mesh;
-    mesh.build(t, m, false);
-    bool ordered = mesh.indices.size() > 3000;
-    float z = -1e9f;
-    for (size_t i = 0; i + 5 < mesh.indices.size(); i += 6) {
-        if (mesh.indices[i] < RibbonMesh::CapSections * 2 || mesh.indices[i] >= (RibbonMesh::Sections - RibbonMesh::CapSections - 1) * 2)
-            continue; // the two ends are cut at a slant
-        auto mid = [&](int k) { return (mesh.vertices[mesh.indices[i + k]].z + mesh.vertices[mesh.indices[i + k + 1]].z) / 2; };
-        float const now = mid(0) + (mesh.vertices[mesh.indices[i + 2]].z + mesh.vertices[mesh.indices[i + 5]].z) / 2;
-        ordered = ordered && now >= z - .01f;
-        z = now;
-    }
-    check(ordered, "still.far-to-near");
-
-    // The simpler shape for slow computers: the same picture but for a few edge pixels.
-    int apart = 0, all = 0;
-    for (int step = 0; step < 5; ++step) {
-        m.jump(t, step);
-        mesh.build(t, m, false);
-        QImage const full = ribbonStill(mesh, look, { 1280, 800 }, { 1280, 800 });
-        mesh.build(t, m, false, RibbonMesh::SimpleSections);
-        QImage const simple = ribbonStill(mesh, look, { 1280, 800 }, { 1280, 800 });
-        for (int y = 0; y < 800; ++y) {
-            for (int x = 0; x < 1280; ++x) {
-                all += qAlpha(full.pixel(x, y)) > 128;
-                apart += std::abs(qAlpha(full.pixel(x, y)) - qAlpha(simple.pixel(x, y))) > 96 || std::abs(qGreen(full.pixel(x, y)) - qGreen(simple.pixel(x, y))) > 96;
-            }
+    bool ordered = true;
+    size_t most = 0;
+    do {
+        mesh.build(t, m);
+        most = std::max(most, mesh.indices.size());
+        float z = -1e9f;
+        for (size_t i = 0; i + 5 < mesh.indices.size(); i += 6) {
+            if (mesh.indices[i] < RibbonMesh::CapSections * 2 || mesh.indices[i] >= (RibbonMesh::Sections - RibbonMesh::CapSections - 1) * 2)
+                continue; // the two ends are cut at a slant
+            auto mid = [&](int k) { return (mesh.vertices[mesh.indices[i + k]].z + mesh.vertices[mesh.indices[i + k + 1]].z) / 2; };
+            float const now = mid(0) + (mesh.vertices[mesh.indices[i + 2]].z + mesh.vertices[mesh.indices[i + 5]].z) / 2;
+            ordered = ordered && now >= z - .01f;
+            z = now;
         }
-    }
-    check(apart < all / 200, "still.simpler-shape-looks-the-same", std::to_string(apart) + " of " + std::to_string(all) + " pixels clearly apart");
+    } while (m.advance(48));
+    check(ordered && most > 3000, "mesh.far-to-near");
+
+    mesh.build(t, RibbonMotion());
+    QRectF const window(0, 0, 1280, 800);
+    bool out = true;
+    for (auto const index : mesh.indices)
+        out = out && !window.contains(mesh.vertices[index].x, mesh.vertices[index].y);
+    check(out && !mesh.indices.empty(), "mesh.nothing-in-sight-while-waiting");
 }
 
 }
@@ -344,11 +181,10 @@ int main(int argc, char** argv)
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
     QGuiApplication app(argc, argv);
-    Tracks tracks;
-    checkTracks(tracks);
-    checkMotion(tracks);
-    checkEnding(tracks);
-    checkStill(tracks);
+    for (QSize const size : sizes)
+        checkRoadAndRun(size);
+    checkIcon();
+    checkOrder();
     std::cout << (failed ? "FAILED " : "OK ") << failed << " failing\n";
     return failed ? 1 : 0;
 }

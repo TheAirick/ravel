@@ -8,40 +8,24 @@
 #include <QQmlFile>
 #include <QQuickWindow>
 #include <QRegularExpression>
-#include <QSGImageNode>
 #include <QSGRendererInterface>
 #include <QScreen>
 #include <QThreadPool>
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace Ravel {
 
 namespace {
 
-// How long each run takes, as in the approved mockup.
-constexpr double EnterMs = 2600, NextMs = 2300, BackMs = 1800, EndingMs = 1500, QuickEndingMs = 1300;
-
 // A frame is late when it missed a refresh of the screen, but never when it still made 40 a second: 60
-// on a 144 Hz screen is no reason to give anything up. When 8 of the last 12 were late, it is.
-constexpr double LateMs = 25, LatePeriods = 1.5;
+// on a 144 Hz screen is no reason to give anything up. When 8 of the last 12 were late, it is. The first
+// moments don't count: starting up is slow anywhere.
+constexpr double LateMs = 25, LatePeriods = 1.5, GraceMs = 200;
 constexpr size_t LateWindow = 12;
 constexpr int LateLimit = 8;
-constexpr double ShadowFadeMs = 250;
-
-// Runs `work` on a worker thread and hands the result back on `context`'s thread, if it still exists.
-template<typename Result>
-void inBackground(QObject* context, std::function<Result()> work, std::function<void(Result)> done)
-{
-    auto promise = std::make_shared<QPromise<Result>>();
-    promise->future().then(context, std::move(done));
-    promise->start();
-    QThreadPool::globalInstance()->start([promise, work = std::move(work)] {
-        promise->addResult(work());
-        promise->finish();
-    });
-}
 
 RibbonItem::Graphics readGraphics(QQuickWindow* window)
 {
@@ -60,13 +44,12 @@ RibbonItem::Graphics readGraphics(QQuickWindow* window)
     return RibbonItem::Graphics::Card;
 }
 
-}
-
-struct RibbonItem::Job {
+struct Made {
     std::shared_ptr<RibbonTrack const> track;
     QImage mark;
-    double ms { 0 };
 };
+
+}
 
 RibbonItem::RibbonItem(QQuickItem* parent)
     : QQuickItem(parent)
@@ -78,7 +61,7 @@ RibbonItem::RibbonItem(QQuickItem* parent)
 
 RibbonItem::~RibbonItem() = default;
 
-// ---- the track, made on a worker thread ----------------------------------------------------------
+// ---- the road and the icon's drawing, made on a worker thread ---------------------------------------
 
 void RibbonItem::componentComplete()
 {
@@ -104,207 +87,101 @@ void RibbonItem::inputsMayHaveChanged()
     }, Qt::QueuedConnection);
 }
 
-RibbonLayout RibbonItem::readLayout() const
-{
-    RibbonLayout layout { size(), m_halfWidth, m_gap, m_endingSoft, m_mark, {} };
-    for (QVariant const& entry : m_figures) {
-        QVariantMap const map = entry.toMap();
-        RibbonFigure figure;
-        for (QVariant const& p : map.value(QStringLiteral("pts")).toList()) {
-            QVariantList const xy = p.toList();
-            if (xy.size() == 2)
-                figure.points.append({ xy[0].toDouble(), xy[1].toDouble() });
-        }
-        figure.rest = map.value(QStringLiteral("rest")).toInt();
-        figure.soft = map.value(QStringLiteral("soft")).toDouble();
-        layout.figures.append(figure);
-    }
-    return layout;
-}
-
 void RibbonItem::startJob()
 {
+    if (m_running) // the run goes on as it is; whoever watches the window's size ends it
+        return;
     if (m_jobRunning) {
         m_jobAgain = true; // only the newest window size matters
         return;
     }
-    RibbonLayout layout = readLayout();
-    if (layout.figures.isEmpty() || layout.window.isEmpty() || layout.mark.isEmpty())
+    RibbonLayout const layout { size(), m_mark };
+    if (layout.window.isEmpty() || layout.mark.isEmpty())
         return;
-    double const ratio = m_assumedScale > 0 ? m_assumedScale : m_window ? m_window->effectiveDevicePixelRatio() : 1;
-    int const markSize = static_cast<int>(std::ceil(layout.mark.width() * ratio));
-    bool const sameTrack = m_track && m_track->layout() == layout && m_track->skippedFrom() == m_from;
-    bool const sameMark = m_markImage.width() == markSize;
-    if (sameTrack && sameMark) {
-        adopt(m_track, m_markImage, m_trackMs);
+    int const markSize = static_cast<int>(std::ceil(layout.mark.width() * (m_window ? m_window->effectiveDevicePixelRatio() : 1)));
+    if (m_track && m_track->layout() == layout && m_markImage.width() == markSize)
         return;
-    }
     m_jobRunning = true;
-    inBackground<Job>(
-        this,
-        [layout = std::move(layout), from = m_from, markSize, icon = QQmlFile::urlToLocalFileOrQrc(m_icon), old = sameTrack ? m_track : nullptr, mark = sameMark ? m_markImage : QImage()]() {
-            QElapsedTimer timer;
-            timer.start();
-            Job job { old, mark };
-            if (!job.track)
-                job.track = std::make_shared<RibbonTrack const>(RibbonTrack::build(layout, from));
-            job.ms = timer.nsecsElapsed() / 1e6;
-            if (job.mark.isNull()) {
-                QFile file(icon);
-                if (file.open(QIODevice::ReadOnly))
-                    job.mark = ribbonMarkImage(file.readAll(), markSize);
-            }
-            return job;
-        },
-        [this](Job job) {
-            m_jobRunning = false;
-            if (!std::exchange(m_jobAgain, false)) {
-                adopt(job.track, job.mark, job.ms);
-                return;
-            }
-            // The window changed again meanwhile. While it is being resized, show this one anyway.
-            if (job.track->skippedFrom() == m_from)
-                adopt(job.track, job.mark, job.ms);
+    auto promise = std::make_shared<QPromise<Made>>();
+    promise->future().then(this, [this](Made made) {
+        m_jobRunning = false;
+        if (std::exchange(m_jobAgain, false)) {
             startJob();
-        });
-}
-
-void RibbonItem::adopt(std::shared_ptr<RibbonTrack const> track, QImage mark, double ms)
-{
-    if (!track || track->isEmpty())
-        return;
-    std::shared_ptr<RibbonTrack const> const before = std::exchange(m_track, std::move(track));
-    m_markImage = std::move(mark);
-    m_trackMs = ms;
-    if (before && before != m_track)
-        m_motion.moveTo(*before, *m_track);
-    if (m_show && m_track->skippedFrom() == m_from)
-        place(*m_show);
-    else if (!before && !m_enterWaiting && !m_waiting)
-        place(0);
-
-    if (std::exchange(m_enterWaiting, false)) {
-        m_motion.placeAtStart();
-        go(0, EnterMs);
-    }
-    if (m_waiting && m_track->skippedFrom() == m_from) {
-        // It may have run on into another figure while the way to the R was being made.
-        if (m_from && m_motion.head() > m_track->piece(*m_from)->end) {
-            goTo(RibbonTrack::Ending, true);
-        } else {
-            auto const [step, runMs] = *std::exchange(m_waiting, std::nullopt);
-            go(step, runMs);
+            if (m_jobRunning)
+                return;
         }
-    }
-    refresh();
-    changed();
+        bool const wasReady = isReady();
+        m_track = std::move(made.track);
+        m_markImage = std::move(made.mark);
+        if (isReady() != wasReady)
+            emit readyChanged();
+        changed();
+        if (std::exchange(m_waiting, false))
+            setOff();
+    });
+    promise->start();
+    QThreadPool::globalInstance()->start([promise, layout, markSize, icon = QQmlFile::urlToLocalFileOrQrc(m_icon)] {
+        QFile file(icon);
+        promise->addResult(Made { std::make_shared<RibbonTrack const>(RibbonTrack::build(layout)),
+            ribbonMarkImage(file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray(), markSize) });
+        promise->finish();
+    });
 }
 
-// ---- steps ---------------------------------------------------------------------------------------
+// ---- the run -----------------------------------------------------------------------------------------
 
-void RibbonItem::enter()
+void RibbonItem::run()
 {
-    if (stillsOnly()) {
-        showAt(0);
-        return;
-    }
-    m_from.reset();
-    m_waiting.reset();
-    m_show.reset();
-    m_enterWaiting = true;
-    startJob();
+    if (m_track && !m_jobRunning && !m_inputsQueued)
+        setOff();
+    else
+        m_waiting = true;
 }
 
-void RibbonItem::goTo(int step, bool quick)
+void RibbonItem::setOff()
 {
-    step = std::clamp(step, 0, RibbonTrack::Ending);
-    bool const ending = step == RibbonTrack::Ending;
-    if (stillsOnly()) {
-        showAt(step);
-        if (ending)
-            emit landed();
+    if (m_track->isEmpty()) {
+        emit tooSlow(); // nothing to travel on; end it the other way
         return;
     }
-    double const ms = ending ? (quick ? QuickEndingMs : EndingMs) : step < this->step() ? BackMs : NextMs;
-    std::optional<int> from;
-    if (ending && m_track) { // skipping ahead: the way to the R starts at the figure the ribbon is on
-        int const at = m_show ? *m_show : std::max(std::min(m_motion.step(), RibbonTrack::Ending), m_track->pieceAt(m_motion.head()));
-        if (at < RibbonTrack::MaxFigures - 1)
-            from = at;
-    }
-    if (m_track && m_track->skippedFrom() == from && !m_jobRunning && !m_show) {
-        m_from = from;
-        go(step, ms);
-        return;
-    }
-    m_enterWaiting = false;
-    m_from = from;
-    m_waiting = { step, ms };
-    startJob();
-}
-
-void RibbonItem::go(int step, double ms)
-{
-    int const before = m_motion.step();
-    bool const drift = step != RibbonTrack::Ending && m_detail == Detail::Full;
-    m_motion.go(*m_track, step, ms, drift);
+    m_motion = RibbonMotion(*m_track);
     m_real = m_shown = 0;
     m_lastFrame = 0;
     m_late.clear();
-    if (before != step)
-        emit stepChanged();
-    refresh();
+    setRunning(true);
     changed();
 }
 
-void RibbonItem::place(int step)
+void RibbonItem::stop()
 {
-    int const before = this->step();
-    m_show.reset();
-    m_motion.jump(*m_track, step);
-    update(); // the processor-drawn picture goes away when the ribbon is the icon
-    if (before != step)
-        emit stepChanged();
-    refresh();
+    m_waiting = false;
+    m_motion = {};
+    setRunning(false);
     changed();
+    inputsMayHaveChanged();
 }
 
-void RibbonItem::showAt(int step)
+// Frames are asked for only while it runs.
+void RibbonItem::setRunning(bool running)
 {
-    step = std::clamp(step, 0, RibbonTrack::Ending);
-    m_enterWaiting = false;
-    m_waiting.reset();
-    m_from.reset();
-    if (m_track && !m_track->skippedFrom() && !m_jobRunning) {
-        place(step);
+    if (m_running == running)
         return;
+    m_running = running;
+    if (running && m_window) {
+        m_clock.start();
+        m_frames = connect(m_window, &QQuickWindow::afterAnimating, this, &RibbonItem::tick);
+        m_window->update();
+    } else {
+        disconnect(m_frames);
     }
-    // There is no track yet, or only the short one to the R, which lacks the later figures.
-    bool const other = step != this->step();
-    m_show = step;
-    if (other)
-        emit stepChanged();
-    startJob();
+    emit runningChanged();
 }
-
-void RibbonItem::settle()
-{
-    if (!m_track || !m_motion.isMoving() || m_show)
-        return;
-    place(m_motion.step());
-    if (m_motion.hasLanded()) // whoever waits for the ending must hear of it, however it came
-        emit landed();
-}
-
-// ---- time ----------------------------------------------------------------------------------------
 
 void RibbonItem::itemChange(ItemChange change, ItemChangeData const& data)
 {
     QQuickItem::itemChange(change, data);
     if (change == ItemSceneChange)
         watch(data.window);
-    else if (change == ItemVisibleHasChanged)
-        refresh();
     else if (change == ItemDevicePixelRatioHasChanged)
         inputsMayHaveChanged(); // the icon's drawing is made pixel for pixel
 }
@@ -316,60 +193,13 @@ void RibbonItem::watch(QQuickWindow* window)
     m_window = window;
     if (m_window)
         m_window->installEventFilter(this);
-    refresh();
-}
-
-bool RibbonItem::canBeSeen() const
-{
-    if (m_clockByHand)
-        return true;
-    return isVisible() && m_window && m_window->isVisible() && m_window->visibility() != QWindow::Minimized;
 }
 
 bool RibbonItem::eventFilter(QObject* watched, QEvent* event)
 {
-    if (watched == m_window && (event->type() == QEvent::Hide || event->type() == QEvent::Show || event->type() == QEvent::WindowStateChange))
-        QMetaObject::invokeMethod(this, &RibbonItem::refresh, Qt::QueuedConnection);
-    // Out of sight (another workspace, fully covered): stop now, and be at rest when it comes back.
-    if (watched == m_window && event->type() == QEvent::Expose && !m_window->isExposed())
-        settle();
+    if (m_running && watched == m_window && ((event->type() == QEvent::Expose && !m_window->isExposed()) || event->type() == QEvent::Hide))
+        QMetaObject::invokeMethod(this, &RibbonItem::outOfSight, Qt::QueuedConnection);
     return QQuickItem::eventFilter(watched, event);
-}
-
-// Brings everything that follows from the motion up to date. Frames are asked for only while moving.
-void RibbonItem::refresh()
-{
-    if (m_motion.isMoving() && !m_show && (!canBeSeen() || m_reducedMotion || m_graphics == Graphics::None)) {
-        settle(); // and refreshes again, at rest
-        return;
-    }
-    bool const moving = m_motion.isMoving();
-    State const state = !m_track ? State::Waiting : !moving ? State::Still : m_motion.isDrifting() ? State::Drifting : State::Moving;
-    if (moving && !m_frames && m_window) {
-        m_clock.start();
-        m_lastFrame = 0;
-        m_frames = connect(m_window, &QQuickWindow::afterAnimating, this, &RibbonItem::tick);
-        m_window->update();
-    } else if (!moving && m_frames) {
-        disconnect(m_frames);
-        m_frames = {};
-    }
-    // A still is one frame, so it can afford the shadows whatever the computer.
-    double const shadows = m_detail == Detail::Full || (m_detail == Detail::Stills && !moving) || m_reducedMotion ? 1 : moving ? m_shadows : 0;
-    if (shadows != m_shadows) {
-        m_shadows = shadows;
-        changed();
-        emit shadowsChanged();
-    }
-    bool const simpler = moving && m_detail >= Detail::SimplerWhileMoving;
-    if (simpler != m_simpler) {
-        m_simpler = simpler;
-        changed();
-    }
-    if (state != m_state) {
-        m_state = state;
-        emit stateChanged();
-    }
 }
 
 // ms from one refresh of the screen to the next.
@@ -381,11 +211,9 @@ double RibbonItem::framePeriod() const
 
 void RibbonItem::tick()
 {
-    ++m_ticks;
-    if (m_clockByHand) {
-        m_window->update();
+    m_window->update();
+    if (m_clockByHand)
         return;
-    }
     qint64 const now = m_clock.nsecsElapsed();
     double const passed = m_lastFrame ? (now - m_lastFrame) / 1e6 : 0;
     bool const first = m_lastFrame == 0;
@@ -395,35 +223,28 @@ void RibbonItem::tick()
         advance(period);
         return;
     }
-    if (m_real > m_judgedFrom || m_judgedFrom == 0)
+    if (m_real > GraceMs)
         noteFrameTime(passed);
+    if (!m_running)
+        return;
     // Whole screen refreshes, not the moment this happened to run, or the ribbon would shiver.
     m_real += std::min(passed, 100.0);
     double const step = std::max(0.0, std::round((m_real - m_shown) / period) * period);
     m_shown += step;
     if (step > 0)
         advance(step);
-    else
-        m_window->update();
-    if (m_real > 500)
-        m_judgedFrom = 0;
 }
 
 void RibbonItem::advance(double ms)
 {
-    if (!m_track || !m_motion.isMoving() || m_show)
+    if (!m_running)
         return;
-    m_motion.advance(*m_track, ms);
-    if (m_detail != Detail::Full && m_shadows > 0 && m_motion.isMoving()) {
-        m_shadows = std::max(0.0, m_shadows - ms / ShadowFadeMs);
-        emit shadowsChanged();
-    }
+    bool const more = m_motion.advance(ms);
     changed();
-    if (m_window)
-        m_window->update();
-    refresh();
-    if (m_motion.hasLanded())
-        emit landed();
+    if (more)
+        return;
+    setRunning(false);
+    emit landed();
 }
 
 void RibbonItem::noteFrameTime(double ms)
@@ -431,31 +252,18 @@ void RibbonItem::noteFrameTime(double ms)
     m_late.push_back(ms > std::max(LateMs, LatePeriods * framePeriod()));
     if (m_late.size() > LateWindow)
         m_late.pop_front();
-    if (m_detail == Detail::Stills || std::ranges::count(m_late, true) < LateLimit)
+    if (!m_running || std::ranges::count(m_late, true) < LateLimit)
         return;
-    m_late.clear();
-    setDetail(static_cast<Detail>(static_cast<int>(m_detail) + 1));
+    setRunning(false);
+    emit tooSlow();
 }
 
-void RibbonItem::setDetail(Detail detail)
-{
-    if (detail == m_detail)
-        return;
-    m_detail = detail;
-    if (m_track)
-        m_motion.stopDrift(*m_track); // the run itself is finished, even when the next steps will be stills
-    refresh();
-    emit detailChanged();
-}
-
-// ---- looks ---------------------------------------------------------------------------------------
+// ---- looks -------------------------------------------------------------------------------------------
 
 void RibbonItem::changed()
 {
     ++m_revision;
     emit moved();
-    if (m_graphics == Graphics::None)
-        requestStill();
 }
 
 void RibbonItem::setGreys(QList<QColor> const& greys)
@@ -468,109 +276,42 @@ void RibbonItem::setShadowColor(QColor const& color)
     if (std::exchange(m_look.shadow, color) != color)
         emit lookChanged();
 }
-void RibbonItem::setShadowStrength(double strength)
-{
-    if (std::exchange(m_look.shadowStrength, strength) != strength)
-        emit lookChanged();
-}
 void RibbonItem::setMarkDim(double dim)
 {
     if (std::exchange(m_look.markDim, dim) != dim)
         emit lookChanged();
 }
-void RibbonItem::setReducedMotion(bool reduced)
+
+RibbonMesh const& RibbonItem::mesh()
 {
-    if (m_reducedMotion == reduced)
-        return;
-    m_reducedMotion = reduced;
-    emit reducedMotionChanged();
-    emit detailChanged();
-    refresh();
+    if (m_meshRevision != m_revision && m_track) {
+        m_mesh.build(*m_track, m_motion);
+        m_meshRevision = m_revision;
+    }
+    return m_mesh;
 }
 
 void RibbonItem::assumeGraphics(Graphics graphics)
 {
     if (m_graphics == graphics)
         return;
+    bool const wasReady = isReady();
     m_graphics = graphics;
-    update(); // take the still picture away, or show it
     emit graphicsChanged();
-    emit detailChanged();
-    refresh();
-    changed();
-}
-
-RibbonMesh const& RibbonItem::mesh()
-{
-    if (m_meshRevision != m_revision && m_track) {
-        m_mesh.build(*m_track, m_motion, m_shadows > 0, m_simpler ? RibbonMesh::SimpleSections : RibbonMesh::Sections);
-        m_meshRevision = m_revision;
-    }
-    return m_mesh;
-}
-
-// ---- without a graphics card: one picture per step, drawn on a worker thread -----------------------
-
-void RibbonItem::requestStill()
-{
-    if (!m_track || m_motion.step() == RibbonTrack::Ending || size().isEmpty())
-        return;
-    if (m_stillRunning) {
-        m_stillAgain = true;
-        return;
-    }
-    m_stillRunning = true;
-    double const ratio = std::min(2.0, m_window ? m_window->effectiveDevicePixelRatio() : 1.0);
-    inBackground<QImage>(
-        this,
-        [track = m_track, step = m_motion.step(), look = m_look, ratio] {
-            RibbonMotion motion;
-            motion.jump(*track, step);
-            RibbonMesh mesh;
-            mesh.build(*track, motion, true);
-            QSizeF const window = track->layout().window;
-            return ribbonStill(mesh, look, window, (window * ratio).toSize());
-        },
-        [this](QImage image) {
-            m_stillRunning = false;
-            m_still = std::move(image);
-            m_stillDirty = true;
-            update();
-            if (std::exchange(m_stillAgain, false))
-                requestStill();
-        });
+    if (isReady() != wasReady)
+        emit readyChanged();
 }
 
 QSGNode* RibbonItem::updatePaintNode(QSGNode* old, UpdatePaintNodeData*)
 {
+    // The first frame tells what draws this window. Nothing is drawn here.
     if (m_graphics == Graphics::Unknown && window()) {
-        Graphics const found = readGraphics(window());
-        QMetaObject::invokeMethod(this, [this, found] {
+        QMetaObject::invokeMethod(this, [this, found = readGraphics(window())] {
             if (m_graphics == Graphics::Unknown)
                 assumeGraphics(found);
         }, Qt::QueuedConnection);
     }
-    if (m_graphics != Graphics::None || m_still.isNull() || m_motion.step() == RibbonTrack::Ending || !window()) {
-        delete old;
-        m_stillDirty = true;
-        return nullptr;
-    }
-    auto* node = static_cast<QSGImageNode*>(old);
-    if (!node) {
-        node = window()->createImageNode();
-        node->setOwnsTexture(true);
-        m_stillDirty = true;
-    }
-    if (std::exchange(m_stillDirty, false))
-        node->setTexture(window()->createTextureFromImage(m_still, QQuickWindow::TextureHasAlphaChannel));
-    node->setFiltering(QSGTexture::Linear);
-    node->setRect(boundingRect());
-    return node;
-}
-
-void RibbonItem::releaseResources()
-{
-    m_stillDirty = true;
+    return old;
 }
 
 }

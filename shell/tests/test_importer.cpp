@@ -812,6 +812,37 @@ void testPlannerFlatteningCapsAndPruning()
         QStringLiteral("skippedOverLimit == 500 (got %1)").arg(cappedItemPlan.counts.skippedOverLimit));
 }
 
+// The welcome collects the old browser's bookmarks bar in one folder ("From Firefox"); Settings doesn't.
+void testPlannerToolbarFolder()
+{
+    ImportTree tree;
+    ImportNode const loose { ImportNode::Kind::Bookmark, QStringLiteral("Loose"), QStringLiteral("https://loose.test/"), {} };
+    ImportNode const inside { ImportNode::Kind::Bookmark, QStringLiteral("Inside"), QStringLiteral("https://inside.test/"), {} };
+    tree.toolbar.children.append(loose);
+    tree.toolbar.children.append(ImportNode { ImportNode::Kind::Folder, QStringLiteral("News"), {}, { inside } });
+
+    ImportPlan const collected = buildImportPlan(
+        tree, nullptr, true, ImportPlanOptions { true, true, QStringLiteral("From Firefox") });
+    expect(collected.items.size() == 2 && collected.folders.size() == 2,
+        QStringLiteral("toolbar folder keeps both bookmarks in two folders (got %1 in %2)")
+            .arg(collected.items.size())
+            .arg(collected.folders.size()));
+    if (collected.items.size() == 2 && collected.folders.size() == 2) {
+        ImportPlanFolder const& top = collected.folders[0];
+        ImportPlanFolder const& news = collected.folders[1];
+        expect(top.name == QStringLiteral("From Firefox") && top.parentKey.isEmpty(),
+            QStringLiteral("the one top folder is From Firefox (got '%1')").arg(top.name));
+        expect(news.name == QStringLiteral("News") && news.parentKey == top.key,
+            QStringLiteral("the bar's own folder sits inside it (got '%1')").arg(news.name));
+        expect(collected.items[0].folderKey == top.key && collected.items[1].folderKey == news.key,
+            QStringLiteral("each bookmark is in its own folder"));
+    }
+
+    ImportPlan const spread = buildImportPlan(tree);
+    expect(spread.folders.size() == 1 && spread.items.size() == 2 && spread.items[0].folderKey.isEmpty(),
+        QStringLiteral("without a toolbar folder the bar's bookmarks stay loose"));
+}
+
 void testArdiaNativeSessionDiscoveryAndParser()
 {
     QTemporaryDir sandbox;
@@ -1145,6 +1176,7 @@ int main(int argc, char** argv)
     testFirefoxParserAndSnapshot();
     testNetscapeHtmlParser();
     testPlannerFlatteningCapsAndPruning();
+    testPlannerToolbarFolder();
     testArdiaNativeSessionDiscoveryAndParser();
 
     if (g_failures > 0) {

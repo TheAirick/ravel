@@ -100,13 +100,16 @@ Rather than blocking v1 on a heavy JS extension runtime:
 
 ---
 
-## 5. First-Run Onboarding Wizard (~30 Seconds, Skippable)
+## 5. The Welcome (First Run, Skippable)
 
-1. **Launcher Palette:** Auto-detects installed Linux launchers → pick OS palette or keep built-in command palette.
-2. **Layout & Theme:** Pick chrome preset (Sidebar / Compact / Top Bar / Zero-Chrome) + desktop theme sync or standalone theme.
-3. **Passwords & Autofill:** Auto-detects 1Password (`op`), KeePassXC, Bitwarden (`rbw`), `pass`, or Secret Service.
-4. **Automation:** Choose `Off (Pure Browser)` | `CLI / Scripts` | `Agent Ready` (with per-Workspace trust).
-5. **Fallback Engine (Optional):** Auto-detects an installed fallback browser for DRM/escape-hatch domains.
+Four quick choices (RAV-182), each saved as it is made and each changeable later in Settings:
+
+1. **Look and search:** match the computer, dark or light, and the search engine.
+2. **Bookmarks:** copy them from a browser found on this computer, or start fresh.
+3. **One shortcut:** Ravel's own box (`Ctrl+K`), or an installed launcher, connected on the spot.
+4. **AI:** off by default, look only, or look and act, in a separate signed-out Space.
+
+Then a ribbon folds into the Ravel icon and the browser opens out of it. Passwords, the fallback browser and the browser layout keep their defaults and live in Settings.
 
 ---
 

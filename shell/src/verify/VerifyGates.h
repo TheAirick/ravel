@@ -31,6 +31,7 @@ bool runVerifyPrivateSession(VerifyContext& ctx);
 bool runVerifyAgentBridge(VerifyContext& ctx);
 bool runVerifyClipboard(VerifyContext& ctx);
 bool runVerifyRicingOnboarding(VerifyContext& ctx);
+bool runVerifyWelcome(VerifyContext& ctx);
 bool runVerifyPopouts(VerifyContext& ctx);
 bool runVerifyGlass(VerifyContext& ctx);
 bool runVerifyTileFolders(VerifyContext& ctx);

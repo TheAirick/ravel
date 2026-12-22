@@ -362,28 +362,28 @@ Column {
 
     }
 
-    // Two-click footer reset button + Run setup wizard (§2.6 A & RAV-12)
+    // Two-click footer reset button + the welcome again (§2.6 A & RAV-182)
     Item {
         width: parent.width
         height: 28
 
         Text {
-            objectName: "settingsButton_runSetupWizard"
+            objectName: "settingsButton_showWelcome"
             anchors.left: parent.left
             anchors.verticalCenter: parent.verticalCenter
-            text: qsTr("Run setup wizard")
-            color: runWizardMouse.containsMouse ? Theme.textPrimary : Theme.textTertiary
+            text: qsTr("Show the welcome again")
+            color: showWelcomeMouse.containsMouse ? Theme.textPrimary : Theme.textTertiary
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSmall + 1
             font.weight: Theme.fontWeightMedium
             font.hintingPreference: Font.PreferNoHinting
 
             MouseArea {
-                id: runWizardMouse
+                id: showWelcomeMouse
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                onClicked: OnboardingManager.openWizard()
+                onClicked: OnboardingManager.show()
             }
         }
 

@@ -267,7 +267,7 @@ ImportPlan buildImportPlan(
     if (options.includeEssentials)
         builder.addEssentials(tree.essentials);
     bool const isArdia = (tree.kind == ImportProfileKind::ArdiaSession);
-    builder.processSection(tree.toolbar, {}, isArdia);
+    builder.processSection(tree.toolbar, isArdia ? QString() : options.toolbarFolder, isArdia);
     builder.processSection(tree.other, QStringLiteral("Other Bookmarks"));
     builder.processSection(tree.menu, QStringLiteral("Bookmarks Menu"));
     builder.processSection(tree.mobile, QStringLiteral("Mobile Bookmarks"));

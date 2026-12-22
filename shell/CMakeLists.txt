@@ -312,11 +312,12 @@ foreach(_comp
     MediaStackCard.qml
     MiniMediaPlayer.qml
     NewTabRow.qml
-    OnboardingWizard.qml
     Ribbon.qml
-    RibbonTestScreen.qml
-    WelcomeRibbon.qml
-    WelcomeTracks.js
+    Welcome.qml
+    WelcomeButton.qml
+    WelcomeEnding.qml
+    WelcomeOption.qml
+    WelcomeRow.qml
     PageProblemCard.qml
     PagerTabRow.qml
     PaletteResultRow.qml
@@ -491,6 +492,7 @@ set(RAVEL_VERIFY_SOURCES
     src/verify/VerifySpaceOrganizer.cpp
     src/verify/VerifyThemeSync.cpp
     src/verify/VerifyTileFolders.cpp
+    src/verify/VerifyWelcome.cpp
     src/verify/VerifyZoom.cpp
     src/verify/ReadmeShots.h
     src/verify/ReadmeShots.cpp
@@ -570,8 +572,6 @@ qt_add_executable(ravel-shell
     src/motion/FixedStepAnimationDriver.cpp
     src/motion/MotionHarness.h
     src/motion/MotionHarness.cpp
-    src/ribbon/RibbonTestScreen.h
-    src/ribbon/RibbonTestScreen.cpp
 )
 
 qt_add_qml_module(ravel-shell
@@ -723,6 +723,8 @@ qt_add_qml_module(ravel-shell
         src/palette/PaletteProvider.cpp
         src/palette/PaletteServer.h
         src/palette/PaletteServer.cpp
+        src/palette/LauncherHookup.h
+        src/palette/LauncherHookup.cpp
         src/reader/ReaderArticleModel.h
         src/reader/ReaderArticleModel.cpp
         src/reader/ReaderExtractor.h
@@ -737,8 +739,8 @@ qt_add_qml_module(ravel-shell
         src/ribbon/RibbonMesh.cpp
         src/ribbon/RibbonMotion.h
         src/ribbon/RibbonMotion.cpp
-        src/ribbon/RibbonStill.h
-        src/ribbon/RibbonStill.cpp
+        src/ribbon/RibbonLook.h
+        src/ribbon/RibbonLook.cpp
         src/ribbon/RibbonTrack.h
         src/ribbon/RibbonTrack.cpp
         src/rules/RuleApprovals.h
@@ -803,10 +805,12 @@ qt_add_qml_module(ravel-shell
         qml/components/MediaStackCard.qml
         qml/components/MiniMediaPlayer.qml
         qml/components/NewTabRow.qml
-        qml/components/OnboardingWizard.qml
         qml/components/Ribbon.qml
-        qml/components/RibbonTestScreen.qml
-        qml/components/WelcomeRibbon.qml
+        qml/components/Welcome.qml
+        qml/components/WelcomeButton.qml
+        qml/components/WelcomeEnding.qml
+        qml/components/WelcomeOption.qml
+        qml/components/WelcomeRow.qml
         qml/components/PaletteResultRow.qml
         qml/components/PeekWindow.qml
         qml/components/PermissionPromptBar.qml
@@ -907,7 +911,6 @@ qt_add_qml_module(ravel-shell
         qml/components/SleepMenu.js
         qml/components/StartSuggestions.js
         qml/components/TileReflow.js
-        qml/components/WelcomeTracks.js
         qml/licenses/ladybird.txt
         qml/licenses/qt.txt
         qml/licenses/inter.txt
@@ -3209,20 +3212,20 @@ endforeach()
 add_test(NAME ravel-display-metadata-tests COMMAND ravel-display-metadata-tests)
 set_tests_properties(ravel-display-metadata-tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
 
-# RAV-201: the welcome ribbon's tracks, motion, ending and processor-drawn pictures.
+# RAV-182, RAV-201: the road and the run of the ribbon in the welcome's ending.
 add_executable(ravel-welcome-ribbon-tests
     tests/test_welcome_ribbon.cpp
     src/ribbon/RibbonTrack.cpp
     src/ribbon/RibbonMotion.cpp
     src/ribbon/RibbonMesh.cpp
-    src/ribbon/RibbonStill.cpp
+    src/ribbon/RibbonLook.cpp
 )
 target_include_directories(ravel-welcome-ribbon-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_options(ravel-welcome-ribbon-tests PRIVATE -Wall -Wextra)
 target_compile_definitions(ravel-welcome-ribbon-tests PRIVATE
     "RAVEL_SHELL_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\""
 )
-target_link_libraries(ravel-welcome-ribbon-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Qml Qt6::Svg)
+target_link_libraries(ravel-welcome-ribbon-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Svg)
 add_test(NAME ravel-welcome-ribbon-tests COMMAND ravel-welcome-ribbon-tests)
 set_tests_properties(ravel-welcome-ribbon-tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
 
