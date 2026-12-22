@@ -47,6 +47,7 @@
 #include <LibWebCommon/UIEvents/MouseButton.h>
 #include <LibWebCommon/WebView/ConsoleOutput.h>
 #include <LibWebCommon/HTML/POSTResource.h>
+#include <LibWebCommon/HTML/PreparedNavigationDescriptor.h>
 #include <LibWebView/CanonicalNavigation.h>
 #include <LibWebView/CanonicalSessionHistoryEntry.h>
 #include <LibWebView/Application.h>
@@ -436,6 +437,31 @@ public:
     Ravel::DiscardBridge& discard_bridge() { return m_discard_bridge; }
     Ravel::DiscardBridge const& discard_bridge() const { return m_discard_bridge; }
 
+    // RAV-189: load a link's navigation, and keep what it needs (LinkNavigation) until the engine is done
+    // with it. The view owns it, so it also lasts while a closed Mini Ravel's page view is closing.
+    void load_link(RavelWebViewItem::LinkNavigation navigation)
+    {
+        m_link_navigations.push_back(navigation);
+        load(*navigation);
+        release_settled_link_navigations();
+    }
+
+    bool holds_link_navigations() const { return !m_link_navigations.empty(); }
+
+    // Lets go of the ones that committed, failed, were canceled or were replaced by a newer load.
+    void release_settled_link_navigations()
+    {
+        std::erase_if(m_link_navigations, [this](auto const& link) {
+            if (!has_traversable())
+                return true;
+            // The engine queues navigations while the tab moves to another process, and doesn't list them yet.
+            if (traversable().is_being_handed_over())
+                return false;
+            auto const navigation = traversable().navigation_with_id(link->navigation_id);
+            return !navigation || navigation->is_finalizing();
+        });
+    }
+
     bool supports_discarding() const override { return m_discard_bridge.claimsDiscardSupport(); }
     void did_request_discard() override { m_discard_bridge.upstreamAskedToDiscard(); }
 
@@ -717,6 +743,7 @@ private:
     }
 
     QPointer<RavelWebViewItem> m_owner;
+    std::vector<RavelWebViewItem::LinkNavigation> m_link_navigations;
     Core::AnonymousBuffer m_theme;
     Gfx::IntSize m_viewport_size;
     mutable Gfx::SharedImageBuffer const* m_cached_readback_buffer { nullptr };
@@ -914,7 +941,18 @@ struct InspectedNavigation {
     bool userActivation { false };
     bool isFormSubmission { false };
     bool hasDocumentResource { false };
+    // The same navigation, to make again in another view.
+    Optional<Web::HTML::PreparedNavigationDescriptor> retry;
 };
+
+struct PendingPeekNavigation {
+    QString url;
+    RavelWebViewItem::LinkNavigation navigation;
+    bool isPrivate { false };
+    quint64 generation { 0 };
+};
+PendingPeekNavigation s_pendingPeekNavigation;
+int s_liveLinkNavigations = 0;
 
 std::optional<InspectedNavigation> inspectUncommittedNavigation(WebView::CanonicalTraversable& traversable)
 {
@@ -959,6 +997,7 @@ std::optional<InspectedNavigation> inspectUncommittedNavigation(WebView::Canonic
         .userActivation = (userInvolvement == Web::HTML::UserNavigationInvolvement::Activation),
         .isFormSubmission = (cspNavType == Web::ContentSecurityPolicy::Directives::NavigationType::FormSubmission),
         .hasDocumentResource = hasDocumentResource,
+        .retry = nav->retry,
     };
 }
 
@@ -973,7 +1012,8 @@ struct StagingNewTabView {
     bool hasOpener { false };
     bool createdFromUserGesture { false };
     bool decided { false };
-    std::function<void(QString const& targetUrl)> onRouteToPeek;
+    RavelWebViewItem::LinkNavigation linkNavigation;
+    std::function<void(QString const& targetUrl, RavelWebViewItem::LinkNavigation navigation)> onRouteToPeek;
     std::function<void()> onPromoteToTab;
 };
 
@@ -1063,10 +1103,11 @@ void scheduleRouteStagingView(quint64 id, QString const& targetUrl)
             return;
         auto entry = std::move(node.mapped());
         auto routeCb = std::move(entry->onRouteToPeek);
+        auto navigation = std::move(entry->linkNavigation);
         entry->onPromoteToTab = nullptr;
         releaseStagingNewTabEntry(std::move(entry));
         if (routeCb)
-            routeCb(targetUrl);
+            routeCb(targetUrl, std::move(navigation));
     });
 }
 
@@ -1124,6 +1165,8 @@ void decideStagingNewTabView(quint64 id)
         || (hasGesture && (isCrossSite || entry.routeSameSiteToPeek));
 
     if (shouldRoute) {
+        if (inspected->retry.has_value())
+            entry.linkNavigation = RavelWebViewItem::makeLinkNavigation(inspected->retry.release_value());
         entry.view->traversable().did_cancel_navigation(inspected->navigationId);
         scheduleRouteStagingView(id, effectiveUrl);
     } else {
@@ -1259,6 +1302,94 @@ void RavelWebViewItem::setNewWebViewCallback(Function<String(RavelWebViewItem* s
     s_newWebViewCallback = move(callback);
 }
 
+RavelWebViewItem::LinkNavigation RavelWebViewItem::makeLinkNavigation(Web::HTML::PreparedNavigationDescriptor navigation)
+{
+    // The engine makes no request for a navigation whose source document it can't find, so check now and
+    // hold the source: the tab may close before Mini Ravel loads.
+    auto const& fetchClient = navigation.source_snapshot_params.fetch_client;
+    if (!fetchClient.has_value() || !navigation.source_page_id.has_value())
+        return nullptr;
+    auto sourcePage = WebView::WebContentPage::page_with_id(*navigation.source_page_id);
+    if (!sourcePage || !WebView::WebContentPage::find_source_of_navigation(sourcePage->client(), *fetchClient).has_value())
+        return nullptr;
+
+    // It replaced the new tab's blank page; in a Mini Ravel that is already open it is a new page.
+    navigation.history_handling = Web::Bindings::NavigationHistoryBehavior::Auto;
+    WebView::WebContentPage::hold_source_of_navigation(navigation);
+    ++s_liveLinkNavigations;
+    // The held source names its process only weakly, but the engine still asks for that process once Mini
+    // Ravel's page agrees to unload, and aborts the whole browser if it is gone. So hold the process's client
+    // too. It doesn't keep the process itself running.
+    return LinkNavigation(
+        new Web::HTML::PreparedNavigationDescriptor(move(navigation)),
+        [client = NonnullRefPtr<WebView::WebContentClient>(sourcePage->client())](Web::HTML::PreparedNavigationDescriptor const* held) {
+            WebView::WebContentPage::release_held_source_of_navigation(held->navigation_id);
+            delete held;
+            --s_liveLinkNavigations;
+        });
+}
+
+int RavelWebViewItem::liveLinkNavigationsForTesting()
+{
+    return s_liveLinkNavigations;
+}
+
+int RavelWebViewItem::endedPageProcessesForTesting()
+{
+    int ended = 0;
+    WebView::WebContentClient::for_each_client([&](WebView::WebContentClient& client) {
+        ended += client.is_open() ? 0 : 1;
+        return IterationDecision::Continue;
+    });
+    return ended;
+}
+
+void RavelWebViewItem::setPendingPeekNavigation(QString const& url, LinkNavigation navigation, bool isPrivate)
+{
+    quint64 const generation = s_pendingPeekNavigation.generation + 1;
+    // An unwrapped redirect link opens an address the page never named, so it gets no referrer.
+    if (navigation && qstring_from_ak_string(navigation->url.serialize()) != url)
+        navigation = nullptr;
+    bool const pending = navigation != nullptr;
+    s_pendingPeekNavigation = {
+        .url = pending ? url : QString(),
+        .navigation = std::move(navigation),
+        .isPrivate = isPrivate,
+        .generation = generation,
+    };
+    if (QCoreApplication* app = QCoreApplication::instance(); app && pending) {
+        // Mini Ravel loads it at once; don't keep the source page around if it never does.
+        QTimer::singleShot(10000, app, [generation]() {
+            if (s_pendingPeekNavigation.generation == generation)
+                s_pendingPeekNavigation.navigation = nullptr;
+        });
+    }
+}
+
+RavelWebViewItem::LinkNavigation RavelWebViewItem::takePendingPeekNavigation(QString const& url) const
+{
+    // Tabs have an id; Mini Ravel doesn't.
+    if (m_tabId >= 0)
+        return nullptr;
+    auto navigation = std::exchange(s_pendingPeekNavigation.navigation, nullptr);
+    if (!navigation || s_pendingPeekNavigation.url != url
+        || s_pendingPeekNavigation.isPrivate != isPageViewPrivate()) {
+        return nullptr;
+    }
+    return navigation;
+}
+
+void RavelWebViewItem::releaseSettledLinkNavigationsSoon()
+{
+    if (!m_pageView || !m_pageView->holds_link_navigations())
+        return;
+    // Not from inside the engine's callback: this can destroy the client of a process that is gone.
+    QTimer::singleShot(0, this, [this]() {
+        if (m_pageView)
+            m_pageView->release_settled_link_navigations();
+    });
+}
+
 String RavelWebViewItem::createStagingPageViewForNewTab(
     WebView::CanonicalTraversable& traversable,
     QString const& sourceUrl,
@@ -1267,7 +1398,7 @@ String RavelWebViewItem::createStagingPageViewForNewTab(
     bool forceBoundaryFallbackToPeek,
     bool hasOpener,
     bool createdFromUserGesture,
-    std::function<void(QString const& targetUrl)> onRouteToPeek,
+    std::function<void(QString const& targetUrl, LinkNavigation navigation)> onRouteToPeek,
     std::function<void()> onPromoteToTab)
 {
     if (!WebView::Application::is_initialized())
@@ -1352,6 +1483,7 @@ String RavelWebViewItem::createStagingPageViewForNewTab(
 
 void RavelWebViewItem::clearStagingNewTabViews()
 {
+    s_pendingPeekNavigation.navigation = nullptr;
     if (s_pendingAdoptedPageView) {
         s_pendingAdoptedPageView.clear();
         s_pendingAdoptedIsPrivate.reset();
@@ -1423,7 +1555,8 @@ bool RavelWebViewItem::maybeInterceptUncommittedNavigationForPeek(PeekInterceptS
     if (RavelConfig::registrableDomainForUrl(effectiveUrl).isEmpty())
         return false;
 
-    if (!s_crossSiteLinkInterceptCallback(m_tabId, effectiveUrl))
+    auto navigation = inspected->retry.has_value() ? makeLinkNavigation(inspected->retry.release_value()) : nullptr;
+    if (!s_crossSiteLinkInterceptCallback(m_tabId, effectiveUrl, std::move(navigation)))
         return false;
 
     auto const navigationId = inspected->navigationId;
@@ -3014,6 +3147,7 @@ void RavelWebViewItem::ensurePageView()
     };
 
     m_pageView->on_load_start = [this]() {
+        releaseSettledLinkNavigationsSoon();
         if (m_interceptingNavigationForPeek)
             return;
         if (m_swallowViewLoadStartAfterPeekIntercept) {
@@ -3062,6 +3196,7 @@ void RavelWebViewItem::ensurePageView()
     };
 
     m_pageView->on_loading_state_change = [this](bool loading) {
+        releaseSettledLinkNavigationsSoon();
         if (m_interceptingNavigationForPeek)
             return;
         if (loading && maybeInterceptUncommittedNavigationForPeek(PeekInterceptSource::LoadingState))
@@ -3078,6 +3213,7 @@ void RavelWebViewItem::ensurePageView()
     };
 
     m_pageView->on_load_finish = [this](URL::URL const& loaded_url) {
+        releaseSettledLinkNavigationsSoon();
         if (m_interceptingNavigationForPeek)
             return;
         setStartupNavigationHeld(false);
@@ -3141,6 +3277,7 @@ void RavelWebViewItem::ensurePageView()
     m_pageView->on_top_level_navigation_commit = [safeCommitThis]() {
         if (!safeCommitThis || !safeCommitThis->m_pageView)
             return;
+        safeCommitThis->releaseSettledLinkNavigationsSoon();
         QString committed;
         if (safeCommitThis->m_pageView->has_traversable()) {
             committed = qstring_from_ak_string(safeCommitThis->m_pageView->url().serialize());
@@ -3390,6 +3527,7 @@ void RavelWebViewItem::ensurePageView()
     m_pageView->on_web_content_crashed = [safeThis](WebView::ViewImplementation::WebContentCrashReason reason) {
         if (!safeThis)
             return;
+        safeThis->releaseSettledLinkNavigationsSoon();
         safeThis->releaseCrashDiagnostics();
         safeThis->m_lastCrashedPid = safeThis->m_webContentPid;
         safeThis->m_lastCrashTimestampMs = CrashDiagnostics::nowMonotonicMs();
@@ -4013,6 +4151,10 @@ void RavelWebViewItem::loadUrlInternal(QString const& url, bool fromAgent)
     if (trimmed.isEmpty())
         return;
 
+    auto parsed = parse_user_url(trimmed);
+    // Any Mini Ravel load uses up the waiting link, so a later load can't.
+    auto linkNavigation = takePendingPeekNavigation(parsed.has_value() ? qstring_from_ak_string(parsed->serialize()) : QString());
+
     bool const hasCertWarning = m_pageView && m_pageView->certificate_warning().has_value();
     if (is_blocked_about_webui_url(trimmed, hasCertWarning)) {
         setStartupNavigationHeld(false);
@@ -4020,6 +4162,9 @@ void RavelWebViewItem::loadUrlInternal(QString const& url, bool fromAgent)
     }
 
     if (!m_pageView || ContentBlockerBridge::isStartupPolicyPending()) {
+        // This same load comes back here once the page view is ready.
+        if (linkNavigation)
+            s_pendingPeekNavigation.navigation = std::move(linkNavigation);
         m_pendingUrl = trimmed;
         m_pendingHtml.clear();
         m_pendingUrlFromAgent = fromAgent;
@@ -4036,7 +4181,6 @@ void RavelWebViewItem::loadUrlInternal(QString const& url, bool fromAgent)
         return;
     }
 
-    auto parsed = parse_user_url(trimmed);
     if (!parsed.has_value()) {
         setStartupNavigationHeld(false);
         std::cerr << "ravel-shell: could not parse URL: " << trimmed.toStdString() << '\n';
@@ -4070,12 +4214,17 @@ void RavelWebViewItem::loadUrlInternal(QString const& url, bool fromAgent)
     } else {
         clearFaviconIfCrossSite(prevUrl, normalized);
     }
+    if (linkNavigation && !fromAgent) {
+        m_pageView->load_link(std::move(linkNavigation));
+        return;
+    }
     m_pageView->load_from_browser_ui(*parsed);
 }
 
 void RavelWebViewItem::loadHtml(QString const& html)
 {
     clearPeekLoadStartSwallow();
+    takePendingPeekNavigation({});
     if (!m_faviconSource.isEmpty()) {
         m_faviconSource.clear();
         m_faviconUrl.clear();
@@ -4104,6 +4253,7 @@ void RavelWebViewItem::loadHtml(QString const& html)
 void RavelWebViewItem::goBack()
 {
     clearPeekLoadStartSwallow();
+    takePendingPeekNavigation({});
     if (!m_pageView || !m_canGoBack)
         return;
     emit aboutToNavigate();
@@ -4118,6 +4268,7 @@ void RavelWebViewItem::goBack()
 void RavelWebViewItem::goForward()
 {
     clearPeekLoadStartSwallow();
+    takePendingPeekNavigation({});
     if (!m_pageView || !m_canGoForward)
         return;
     emit aboutToNavigate();
@@ -4132,6 +4283,7 @@ void RavelWebViewItem::goForward()
 void RavelWebViewItem::reload()
 {
     clearPeekLoadStartSwallow();
+    takePendingPeekNavigation({});
     if (!m_pageView)
         return;
     if (ContentBlockerBridge::isStartupPolicyPending()) {

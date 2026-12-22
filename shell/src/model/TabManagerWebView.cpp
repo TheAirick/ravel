@@ -646,7 +646,7 @@ void TabManager::bindToWebApplication()
                     forceBoundaryFallbackToPeek,
                     hasOpener,
                     sourceHadUserGesture,
-                    [selfForPeek, sourceTabId, sourceUrl, sourceIsEssential, sourceSpaceId, isPrivate, stageOpenerBoundaryFallback](QString const& targetUrl) {
+                    [selfForPeek, sourceTabId, sourceUrl, sourceIsEssential, sourceSpaceId, isPrivate, stageOpenerBoundaryFallback](QString const& targetUrl, RavelWebViewItem::LinkNavigation navigation) {
                         if (!selfForPeek)
                             return;
                         if (is_blocked_about_webui_url(targetUrl, /*hasCertificateWarning=*/false))
@@ -662,7 +662,7 @@ void TabManager::bindToWebApplication()
                             selfForPeek->openUrlFromSource(targetUrl, true, sourceTabId, /*skipStartPage=*/false);
                             return;
                         }
-                        selfForPeek->requestOpenInPeekForSpace(targetUrl, false, sourceSpaceId, isPrivate, sourceIsEssential);
+                        selfForPeek->openLinkInPeek(targetUrl, std::move(navigation), sourceSpaceId, isPrivate, sourceIsEssential);
                     },
                     [selfForPeek, sourceTabId, activate]() {
                         if (!selfForPeek)
@@ -693,8 +693,8 @@ void TabManager::bindToWebApplication()
             return {};
         });
 
-    RavelWebViewItem::setCrossSiteLinkInterceptCallback([selfForPeek](int sourceTabId, QString const& targetUrl) -> bool {
-        return selfForPeek && selfForPeek->maybeRouteCrossSiteLinkToPeek(sourceTabId, targetUrl);
+    RavelWebViewItem::setCrossSiteLinkInterceptCallback([selfForPeek](int sourceTabId, QString const& targetUrl, RavelWebViewItem::LinkNavigation navigation) -> bool {
+        return selfForPeek && selfForPeek->maybeRouteCrossSiteLinkToPeek(sourceTabId, targetUrl, std::move(navigation));
     });
 
     if (!WebView::Application::is_initialized())
@@ -747,9 +747,10 @@ void TabManager::bindToWebApplication()
             auto const* sourceViewItem = selfForPeek->webViewForTab(sourceId);
             bool const hadCtrlOrMiddle = sourceViewItem && sourceViewItem->recentClickHadCtrlOrMiddleModifier();
             bool const hadAgentInput = sourceViewItem && sourceViewItem->recentAutomationInput();
+            auto linkNavigation = activate && !fromPeek ? RavelWebViewItem::makeLinkNavigation(navigation) : nullptr;
             QMetaObject::invokeMethod(
                 selfForPeek.data(),
-                [selfForPeek, serialized, activate, sourceId, fromPeek, peekSpaceId, peekIsPrivate, isUserActivation, isFormSubmission, hasDocumentResource, hadCtrlOrMiddle, hadAgentInput]() {
+                [selfForPeek, serialized, activate, sourceId, fromPeek, peekSpaceId, peekIsPrivate, isUserActivation, isFormSubmission, hasDocumentResource, hadCtrlOrMiddle, hadAgentInput, linkNavigation = std::move(linkNavigation)]() {
                     if (!selfForPeek)
                         return;
                     if (isInternalUrl(serialized) || is_blocked_about_webui_url(serialized, /*hasCertificateWarning=*/false))
@@ -781,8 +782,8 @@ void TabManager::bindToWebApplication()
                                     bool isPrivate = false;
                                     selfForPeek->resolvePeekTargetForTab(sourceId, spaceId, isPrivate);
                                     if (!(isPrivate && !selfForPeek->m_peekSupportsPrivate)) {
-                                        selfForPeek->requestOpenInPeekForSpace(
-                                            effectiveUrl, false, spaceId, isPrivate, srcTab->isEssential);
+                                        selfForPeek->openLinkInPeek(
+                                            effectiveUrl, linkNavigation, spaceId, isPrivate, srcTab->isEssential);
                                         return;
                                     }
                                 }
