@@ -535,6 +535,7 @@ set(RAVEL_WEBVIEWITEM_SOURCES
     src/engine/RavelWebViewItemContextMenu.cpp
     src/engine/RavelWebViewItemDialogs.cpp
     src/engine/RavelWebViewItemFindZoom.cpp
+    src/engine/RavelWebViewItemInput.cpp
     src/engine/RavelWebViewItemInternal.h
     src/engine/RavelWebViewItemLinks.cpp
     src/engine/RavelWebViewItemNavigation.cpp
