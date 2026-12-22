@@ -27,7 +27,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 
 #[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
 /// The phrase that marks a Ravel-written file (followed by the launcher id and the hash token).
 pub const MARKER: &str = "Installed by: ravel launchers connect";
@@ -813,7 +813,13 @@ fn move_aside(path: &Path, kind: &str) -> Result<PathBuf, LaunchersError> {
 /// half a file and an interrupted connect leaves the old file in place.
 fn write_atomic(path: &Path, content: &str, executable: bool) -> Result<(), LaunchersError> {
     let parent = path.parent().unwrap_or(Path::new("."));
-    fs::create_dir_all(parent).map_err(io_err(parent))?;
+    // Private to the user, like the shell's (PrivateFolders.h): on a new account this can be the
+    // first thing to make ~/.config or ~/.local.
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(parent)
+        .map_err(io_err(parent))?;
     // A fresh file that nobody else owns: never opened through a symlink or over a stray file.
     let mut n = 0;
     let (tmp, mut f) = loop {
@@ -1334,6 +1340,32 @@ mod tests {
         let manifest = stamp(SRC_ULAUNCHER_MANIFEST);
         let parsed: serde_json::Value = serde_json::from_str(&manifest).expect("manifest JSON");
         assert!(parsed["_ravel"].as_str().unwrap().contains("[ravel:"));
+    }
+
+    #[test]
+    fn a_new_account_gets_private_folders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut d = dirs(tmp.path());
+        d.config_home = tmp.path().join("new/.config");
+        d.data_home = tmp.path().join("new/.local/share");
+        connect("fuzzel", &d).unwrap();
+        let mut checked = 0;
+        for folder in [
+            tmp.path().join("new"),
+            d.config_home.clone(),
+            d.data_home.clone(),
+        ] {
+            if let Ok(meta) = fs::metadata(&folder) {
+                assert_eq!(
+                    meta.permissions().mode() & 0o777,
+                    0o700,
+                    "{}",
+                    folder.display()
+                );
+                checked += 1;
+            }
+        }
+        assert!(checked >= 2, "connect made no folders");
     }
 
     #[test]

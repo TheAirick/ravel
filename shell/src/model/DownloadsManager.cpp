@@ -104,11 +104,20 @@ public:
 
     void download_removed(u64 id, WebView::IsPrivate) override
     {
-        if (m_manager)
-            m_manager->removeNativeDownload(static_cast<quint64>(id));
+        if (!m_manager)
+            return;
+        // Gone from the engine's list, but still downloading: detached_downloads_changed() follows it.
+        if (auto download = WebView::Application::the().file_downloader().download(id); download.has_value() && download->is_detached)
+            return;
+        m_manager->removeNativeDownload(static_cast<quint64>(id));
     }
 
-private:
+    void detached_downloads_changed(bool still_downloading) override
+    {
+        if (m_manager)
+            m_manager->syncDetachedDownloads(still_downloading);
+    }
+
     void forward(WebView::FileDownloader::Download const& download) const
     {
         if (!m_manager)
@@ -139,6 +148,7 @@ private:
             startedAt);
     }
 
+private:
     QPointer<DownloadsManager> m_manager;
 };
 
@@ -200,11 +210,14 @@ DownloadsManager::DownloadsManager(bool standaloneForTesting, QObject* parent)
         m_progressEmitPending = false;
         emit downloadsChanged();
     });
+    m_detachedTimer.setInterval(kDetachedProgressIntervalMs);
+    connect(&m_detachedTimer, &QTimer::timeout, this, [this]() { syncDetachedDownloads(true); });
 }
 
 DownloadsManager::~DownloadsManager()
 {
     m_progressEmitTimer.stop();
+    m_detachedTimer.stop();
     detachFromWebApplication();
 }
 
@@ -479,6 +492,7 @@ void DownloadsManager::attachToWebApplication()
 
 void DownloadsManager::detachFromWebApplication()
 {
+    m_detachedTimer.stop();
     m_observer.reset();
     if (WebView::Application::is_initialized())
         RavelWebApplication::the().set_download_path_resolver({});
@@ -572,6 +586,42 @@ void DownloadsManager::removeNativeDownload(quint64 nativeId)
     releaseReservedPath(m_items.at(idx).destinationPath);
     m_items.removeAt(idx);
     emitDownloadsChangedImmediate();
+}
+
+void DownloadsManager::syncDetachedDownloads(bool stillDownloading)
+{
+    if (!m_observer || !WebView::Application::is_initialized())
+        return;
+    if (!stillDownloading)
+        m_detachedTimer.stop();
+    else if (!m_detachedTimer.isActive())
+        m_detachedTimer.start();
+
+    // The engine forgets a detached download right after it ends, so this is also where its end is seen.
+    Vector<WebView::FileDownloader::Download> detached;
+    for (auto const& download : WebView::Application::the().file_downloader().downloads()) {
+        if (download.is_detached)
+            detached.append(download);
+    }
+    for (auto const& download : detached) {
+        static_cast<RavelFileDownloaderObserver&>(*m_observer).forward(download);
+        if (int const idx = findIndexByNativeId(static_cast<quint64>(download.id)); idx >= 0)
+            m_items[idx].detached = true;
+    }
+}
+
+void DownloadsManager::forgetDetachedDownloads()
+{
+    bool changed = false;
+    for (qsizetype i = m_items.size() - 1; i >= 0; --i) {
+        if (!m_items.at(i).detached)
+            continue;
+        releaseReservedPath(m_items.at(i).destinationPath);
+        m_items.removeAt(i);
+        changed = true;
+    }
+    if (changed)
+        emitDownloadsChangedImmediate();
 }
 
 void DownloadsManager::markAllTouched()

@@ -767,6 +767,7 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
             return;
         }
 
+        waitForEnginePlatformFeatures();
         LinkRoutingHttpServer server;
         if (!server.start()) {
             std::cerr << "FAIL verify-link-routing: failed to start loopback HTTP server\n";
@@ -813,8 +814,9 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
                 return nullptr;
             if (view->url() != url)
                 view->loadUrl(url);
+            // url() changes at once and isLoading() a little later, so only committedUrl() shows the page arrived.
             waitUntil([&]() {
-                return view->url() == url && !view->isLoading() && view->width() > 200 && view->height() > 200;
+                return view->committedUrl() == url && !view->isLoading() && view->width() > 200 && view->height() > 200;
             }, 7000);
             pumpMs(220);
             return view;
@@ -1357,7 +1359,7 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
                 bool const popupReady = waitUntil([&]() {
                     popupTabId = findNewTabId(idsBefore);
                     popupView = popupTabId >= 0 ? tabMgr->webViewForTab(popupTabId) : nullptr;
-                    return popupView && popupView->url().startsWith(ipBase + QStringLiteral("/cross"))
+                    return popupView && popupView->committedUrl().startsWith(ipBase + QStringLiteral("/cross"))
                         && !popupView->isLoading() && popupView->width() > 200 && popupView->height() > 200;
                 }, 7000);
                 bool navigated = false;

@@ -1,6 +1,7 @@
 #include "rules/RulesManager.h"
 
 #include "config/HostEnvironment.h"
+#include "config/PrivateFolders.h"
 #include "config/RavelConfig.h"
 #include "model/TabManager.h"
 #include "rules/RuleApprovals.h"
@@ -940,7 +941,7 @@ bool RulesManager::createStarterFile()
         return openInEditor(path, 1);
     QString const dir = QFileInfo(path).absolutePath();
     if (!QDir(dir).exists()) {
-        if (!QDir().mkpath(dir))
+        if (!makePrivateFolder(dir))
             return false;
         QFile::setPermissions(dir, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
     }

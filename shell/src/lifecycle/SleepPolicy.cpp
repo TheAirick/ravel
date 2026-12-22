@@ -299,6 +299,7 @@ QString SleepPolicy::blockerReason(quint32 blockers)
         { DiscardBlocker::RecentlyPlayedAudio, "recent sound" },
         { DiscardBlocker::CapturingAudio, "microphone" },
         { DiscardBlocker::CapturingVideo, "camera" },
+        { DiscardBlocker::SharingDisplay, "sharing your screen" },
         { DiscardBlocker::UsingLocation, "location" },
         { DiscardBlocker::OwnsAView, "Picture-in-Picture" },
         { DiscardBlocker::DevToolsConnected, "developer tools" },

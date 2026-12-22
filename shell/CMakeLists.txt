@@ -482,6 +482,7 @@ set(RAVEL_VERIFY_SOURCES
     src/verify/VerifyMiniRavelMove.cpp
     src/verify/VerifyPopouts.cpp
     src/verify/VerifyPrivateSession.cpp
+    src/verify/VerifyScreenShare.cpp
     src/verify/VerifyReader.cpp
     src/verify/VerifyRenderCheck.cpp
     src/verify/VerifyRicingOnboarding.cpp
@@ -609,6 +610,8 @@ qt_add_qml_module(ravel-shell
         src/config/TomlReader.cpp
         src/config/UpdateWatcher.h
         src/config/UpdateWatcher.cpp
+        src/config/UiFont.h
+        src/config/UiFont.cpp
         src/config/BuildInfo.h
         src/config/BuildInfo.cpp
         src/credentials/CredentialBackends.h
@@ -913,6 +916,22 @@ qt_add_qml_module(ravel-shell
         qml/licenses/tomlplusplus.txt
         qml/licenses/easylist.txt
 )
+
+# RAV-195: Inter, the font of Ravel's own text, inside the program so that every install has it
+# (src/config/UiFont.cpp, fonts/README.md). Uncompressed: it is then used straight from the program
+# file, without unpacking it or holding a second copy in memory.
+function(ravel_add_ui_font target)
+    set(_faces Regular Medium SemiBold Bold Italic BoldItalic)
+    list(TRANSFORM _faces REPLACE "(.+)" "fonts/RavelInter-\\1.ttf")
+    qt_add_resources(${target} "ravel_ui_font"
+        PREFIX "/ravel/fonts"
+        BASE fonts
+        OPTIONS --no-compress
+        FILES ${_faces}
+    )
+endfunction()
+ravel_add_ui_font(ravel-shell)
+install(FILES fonts/Inter-LICENSE.txt DESTINATION "${CMAKE_INSTALL_DATADIR}/ravel/licenses")
 
 # RAV-48 step 5: the commented starter rules.toml ("Create rules.toml" in Settings → Rules).
 qt_add_resources(ravel-shell "ravel_rules_starter"
@@ -3020,6 +3039,35 @@ foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK
 endforeach()
 add_dependencies(ravel-session-cookies-tests ravel-build-stamp)
 add_test(NAME ravel-session-cookies-tests COMMAND ravel-session-cookies-tests)
+
+# RAV-194: everything Ravel saves, on an account with an empty home folder.
+add_executable(ravel-fresh-account-tests tests/test_fresh_account.cpp ${_ravel_known_bugs_sources}
+    src/boosts/BoostsManager.h
+    src/boosts/BoostsManager.cpp
+    src/config/OnboardingManager.h
+    src/config/OnboardingManager.cpp
+    src/config/PrivateFolders.h
+    src/rules/RuleApprovals.h
+    src/rules/RuleApprovals.cpp
+    src/rules/RulesFile.h
+    src/rules/RulesFile.cpp
+)
+set_target_properties(ravel-fresh-account-tests PROPERTIES AUTOMOC ON)
+foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK_LIBRARIES)
+    get_target_property(_ravel_value ravel-tabmodel-tests ${_ravel_prop})
+    if(_ravel_value)
+        set_property(TARGET ravel-fresh-account-tests PROPERTY ${_ravel_prop} "${_ravel_value}")
+    endif()
+endforeach()
+add_test(NAME ravel-fresh-account-tests COMMAND ravel-fresh-account-tests)
+
+# RAV-195: Ravel's own text on a system without Inter.
+add_executable(ravel-ui-font-tests tests/test_ui_font.cpp src/config/UiFont.h src/config/UiFont.cpp)
+ravel_add_ui_font(ravel-ui-font-tests)
+target_include_directories(ravel-ui-font-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(ravel-ui-font-tests PRIVATE -Wall -Wextra)
+target_link_libraries(ravel-ui-font-tests PRIVATE Qt6::Core Qt6::Gui)
+add_test(NAME ravel-ui-font-tests COMMAND ravel-ui-font-tests)
 
 # RAV-56 bug 1: a second plain launch raises the running browser and exits 0 (fully sandboxed:
 # throwaway HOME/XDG dirs, offscreen, no D-Bus/Wayland/X).

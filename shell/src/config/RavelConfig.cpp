@@ -2,6 +2,7 @@
 #include "config/HostEnvironment.h"
 #include "model/UrlDisplayParts.h"
 
+#include "config/PrivateFolders.h"
 #include "config/PublicWebUrl.h"
 #include "config/SafeFileRead.h"
 #include "config/TomlLite.h"
@@ -1459,14 +1460,9 @@ RavelConfig::TargetProbeResult RavelConfig::probeWriteTarget() const
     struct stat lst {};
     if (::lstat(encodedPath.constData(), &lst) != 0) {
         if (errno == ENOENT) {
-            // Walk up to the nearest existing ancestor directory and verify writability.
-            QDir dir = QFileInfo(m_configPath).dir();
-            while (!dir.exists()) {
-                QString const prev = dir.absolutePath();
-                if (!dir.cdUp() || dir.absolutePath() == prev)
-                    break;
-            }
-            if (::access(QFile::encodeName(dir.absolutePath()).constData(), W_OK | X_OK) != 0) {
+            // No file yet: it can be made if the nearest folder that exists lets us make things in it.
+            QString const folder = nearestExistingFolder(QFileInfo(m_configPath).absolutePath());
+            if (folder.isEmpty() || ::access(QFile::encodeName(folder).constData(), W_OK | X_OK) != 0) {
                 result.status = TargetProbeStatus::ReadOnlyFile;
                 result.message = QStringLiteral("Your config directory is read-only. Changes last until you quit.");
                 return result;
@@ -2000,7 +1996,7 @@ void RavelConfig::flushPendingWrites()
         QString const dirPath = fi.absolutePath();
         bool const dirExistedBefore = QDir(dirPath).exists();
         if (!dirExistedBefore) {
-            if (!QDir().mkpath(dirPath)) {
+            if (!makePrivateFolder(dirPath)) {
                 setSaveState(QStringLiteral("error"), QStringLiteral("Unable to create config directory."), false);
                 return;
             }
@@ -2087,7 +2083,7 @@ bool RavelConfig::openConfigFile()
         QString const dirPath = QFileInfo(m_configPath).absolutePath();
         bool const dirExisted = QDir(dirPath).exists();
         if (!dirExisted) {
-            if (!QDir().mkpath(dirPath))
+            if (!makePrivateFolder(dirPath))
                 return false;
             ::chmod(QFile::encodeName(dirPath).constData(), 0700);
         }
@@ -4944,7 +4940,7 @@ bool RavelConfig::migrateAutomationSpaceLoginsOffOnce(QString const& migrationSt
     if (QFileInfo(migrationStatePath).isSymLink())
         return false;
     QString const dirPath = QFileInfo(migrationStatePath).absolutePath();
-    if (dirPath.isEmpty() || !QDir().mkpath(dirPath))
+    if (dirPath.isEmpty() || !makePrivateFolder(dirPath))
         return false;
     ::chmod(QFile::encodeName(dirPath).constData(), 0700);
 

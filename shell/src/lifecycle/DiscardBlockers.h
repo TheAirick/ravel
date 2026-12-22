@@ -52,6 +52,7 @@ enum : quint32 {
     ChangedFaviconWhileHidden = 1u << 16,
     MayShowNotifications = 1u << 17,
     CapturingVideo = 1u << 18,
+    SharingDisplay = 1u << 19,
 
     // Ravel-side (RAV-48), not reported by upstream. An automatic unload would lose them, so the
     // tab stays loaded; a user's own "Unload tab" still works.
@@ -107,6 +108,7 @@ inline QStringList names(quint32 blockers)
         { ChangedFaviconWhileHidden, "changed-favicon-while-hidden" },
         { MayShowNotifications, "may-show-notifications" },
         { CapturingVideo, "capturing-video" },
+        { SharingDisplay, "sharing-display" },
         { FileSelected, "file-selected" },
         { PostResult, "post-result" },
         { StateNotKept, "state-not-kept" },

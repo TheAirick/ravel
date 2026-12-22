@@ -125,4 +125,10 @@ struct VerifyContext {
 
 RavelWebViewItem* locateActiveWebView(QObject* rootObj);
 
+// Waits until the engine knows this PC's graphics features; call it before a gate's first click or key.
+// A gate's profile is new, so the engine has to probe them. On a busy PC the probe can miss the engine's
+// 4 s startup deadline: the Compositor starts without its answer and is replaced when the answer comes,
+// and a click on its way through the old one is lost (RAV-214).
+void waitForEnginePlatformFeatures();
+
 } // namespace Ravel
