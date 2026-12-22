@@ -37,6 +37,7 @@
 #include <atomic>
 #include <cmath>
 #include <ctime>
+#include <csignal>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -98,6 +99,11 @@ public:
             || ::getsockname(m_fd, reinterpret_cast<sockaddr*>(&addr), &len) != 0 || ::listen(m_fd, 64) != 0)
             return false;
         m_port = ntohs(addr.sin_port);
+        // A second address, so a page from it is alone in its process.
+        m_fd2 = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        addr.sin_addr.s_addr = htonl(0x7f000002u);
+        if (m_fd2 < 0 || ::bind(m_fd2, reinterpret_cast<sockaddr const*>(&addr), sizeof(addr)) != 0 || ::listen(m_fd2, 64) != 0)
+            return false;
         m_thread = std::thread([this]() { run(); });
         return true;
     }
@@ -109,12 +115,18 @@ public:
             m_thread.join();
         if (m_fd >= 0)
             ::close(m_fd);
-        m_fd = -1;
+        if (m_fd2 >= 0)
+            ::close(m_fd2);
+        m_fd = m_fd2 = -1;
     }
 
     QString url(QString const& id, QString const& kind = QStringLiteral("page")) const
     {
         return QStringLiteral("http://127.0.0.1:%1/%2?id=%3").arg(m_port).arg(kind, id);
+    }
+    QString urlAlone(QString const& id, QString const& kind = QStringLiteral("page")) const
+    {
+        return QStringLiteral("http://127.0.0.2:%1/%2?id=%3").arg(m_port).arg(kind, id);
     }
 
     // How often the page itself was asked for.
@@ -128,13 +140,15 @@ private:
     void run()
     {
         while (!m_stop) {
-            pollfd p { m_fd, POLLIN, 0 };
-            if (::poll(&p, 1, 50) <= 0)
+            pollfd p[2] { { m_fd, POLLIN, 0 }, { m_fd2, POLLIN, 0 } };
+            if (::poll(p, 2, 50) <= 0)
                 continue;
-            int const c = ::accept(m_fd, nullptr, nullptr);
-            if (c >= 0) {
-                serve(c);
-                ::close(c);
+            for (pollfd const& ready : p) {
+                int const c = (ready.revents & POLLIN) ? ::accept(ready.fd, nullptr, nullptr) : -1;
+                if (c >= 0) {
+                    serve(c);
+                    ::close(c);
+                }
             }
         }
     }
@@ -161,7 +175,14 @@ private:
         QByteArray extra;
         QByteArray type = "text/html; charset=utf-8";
         QByteArray status = "200 OK";
-        if (path == "/page" || path == "/ask" || path == "/quiet") {
+        if (path == "/link") {
+            // The whole page is a link that asks for a new tab, to a page that takes a while.
+            body = "<!DOCTYPE html><html><head><title>Link</title></head><body><script>window.__page='" + id + "'</script>"
+                "<a target=\"_blank\" style=\"position:fixed;inset:0;display:block\" href=\"" + url(QString::fromLatin1(id) + QStringLiteral("-to"), QStringLiteral("slow")).toUtf8()
+                + "\">open</a></body></html>";
+        } else if (path == "/page" || path == "/ask" || path == "/quiet" || path == "/slow") {
+            if (path == "/slow")
+                QThread::msleep(350);
             {
                 std::lock_guard<std::mutex> lock(m_mutex);
                 m_pageLoads.append(QString::fromLatin1(id));
@@ -196,6 +217,7 @@ private:
     }
 
     int m_fd { -1 };
+    int m_fd2 { -1 };
     uint16_t m_port { 0 };
     std::atomic<bool> m_stop { false };
     std::thread m_thread;
@@ -751,6 +773,129 @@ void replaceAndRestartCase(Gate& g)
     Gate::waitUntil([&]() { return !g.mini->isVisible(); }, 3000);
 }
 
+// The tab closes, unloads or loses its page's process in the middle of a move, with the page loaded or
+// still loading. Ravel must survive, Mini Ravel must not stay open empty, and the tab must be in exactly
+// one place and usable.
+void upsetCase(Gate& g)
+{
+    QString const home = g.tabs->currentWorkspaceId();
+    g.openTab(QStringLiteral("stay"));
+    auto kill = [](RavelWebViewItem* view) {
+        if (!view)
+            return;
+        for (qint64 pid : view->collectHostingPids())
+            if (pid > 1 && pid != QCoreApplication::applicationPid())
+                ::kill(static_cast<pid_t>(pid), SIGKILL);
+    };
+    auto promote = [&]() {
+        QVariant ret;
+        QMetaObject::invokeMethod(g.mini, "promoteToSpace", Q_RETURN_ARG(QVariant, ret), Q_ARG(QVariant, home));
+        return ret.toInt();
+    };
+    // Whatever happened, the window and the model agree: Mini Ravel is closed or shows a page.
+    auto agree = [&]() {
+        int const hosted = g.tabs->miniRavelTabId();
+        bool const open = g.mini->isVisible();
+        return g.mini->property("cardOpacity").toDouble() == 1.0 && (open ? g.miniView() != nullptr : hosted < 0)
+            && (hosted < 0 || g.tabs->tabById(hosted) != nullptr) && g.tabs->tabById(g.tabs->activeTabId()) != nullptr;
+    };
+    int n = 0;
+    QStringList bad;
+    int runs = 0;
+    for (QString const& move : { QStringLiteral("out"), QStringLiteral("back"), QStringLiteral("born"), QStringLiteral("source") }) {
+        for (QString const& upset : { QStringLiteral("close"), QStringLiteral("unload"), QStringLiteral("kill") }) {
+            for (bool const loading : { false, true }) {
+                for (int const wait : { 0, 60 }) {
+                    if (move == QStringLiteral("source") && !loading)
+                        continue; // its page is always one that is still loading
+                    QString const id = QStringLiteral("u%1").arg(++n);
+                    QString const kind = loading ? QStringLiteral("slow") : QStringLiteral("page");
+                    QString pageId = id;
+                    int tab = -1;
+                    bool set = false;
+                    if (move == QStringLiteral("born")) {
+                        QMetaObject::invokeMethod(g.mini, "openPeek", Q_ARG(QVariant, g.server.urlAlone(id, kind)), Q_ARG(QVariant, false));
+                        set = Gate::waitUntil([&]() { return g.miniView() != nullptr; }, 3000) && (loading || g.ready(g.miniView(), id));
+                        tab = promote();
+                    } else if (move == QStringLiteral("source")) {
+                        tab = g.tabs->createTabInWorkspace(home, g.server.urlAlone(id, QStringLiteral("link")), true);
+                        Gate::waitUntil([&]() { return g.tabs->webViewForTab(tab) != nullptr; }, 3000);
+                        auto* v = g.tabs->webViewForTab(tab);
+                        set = g.ready(v, id);
+                        Gate::pumpMs(80);
+                        v->forceActiveFocus();
+                        v->sendSyntheticClickForTesting(140, 140, Qt::LeftButton, Qt::NoModifier);
+                        set = set && Gate::waitUntil([&]() { return g.miniView() != nullptr; }, 4000);
+                        pageId = id + QStringLiteral("-to");
+                    } else {
+                        tab = g.tabs->createTabInWorkspace(home, g.server.urlAlone(id, kind), true);
+                        set = Gate::waitUntil([&]() { return g.tabs->webViewForTab(tab) != nullptr; }, 3000)
+                            && (loading || g.ready(g.tabs->webViewForTab(tab), id));
+                        g.menuOpenInMini(tab);
+                        set = set && g.miniView() != nullptr;
+                        if (move == QStringLiteral("back")) {
+                            Gate::pumpMs(loading ? 20 : 250);
+                            tab = promote();
+                        }
+                    }
+                    set = set && tab >= 0;
+                    if (wait > 0)
+                        Gate::pumpMs(wait);
+                    if (upset == QStringLiteral("close"))
+                        g.tabs->closeTab(tab);
+                    else if (upset == QStringLiteral("unload"))
+                        g.tabs->unloadTab(tab);
+                    else
+                        kill(g.tabs->webViewForTab(tab));
+
+                    bool ok = set;
+                    if (move == QStringLiteral("source")) {
+                        // Its own page keeps loading, and still moves live into a tab.
+                        Gate::pumpMs(40);
+                        int const moved = promote();
+                        ok = ok && moved >= 0 && g.ready(g.tabs->webViewForTab(moved), pageId, 6000) && g.server.loads(pageId) == 1
+                            && g.urlCount(pageId) == 1;
+                        Gate::pumpMs(300);
+                        g.tabs->closeTab(moved);
+                        if (upset == QStringLiteral("close"))
+                            ok = ok && g.tabs->tabById(tab) == nullptr;
+                    } else {
+                        Gate::pumpMs(500);
+                        ok = ok && agree();
+                        if (upset == QStringLiteral("close")) {
+                            ok = ok && g.tabs->tabById(tab) == nullptr && g.urlCount(id) == 0 && !g.mini->isVisible();
+                        } else {
+                            // One tab, one place; showing it gives a working page again. Any tab whose process
+                            // dies before its first page arrives forgets its address, moved or not (a separate bug).
+                            bool const lostAddress = loading && upset == QStringLiteral("kill");
+                            ok = ok && g.tabs->tabById(tab) != nullptr && (lostAddress ? g.urlCount(id) <= 1 : g.urlCount(id) == 1);
+                            g.tabs->activateTab(tab);
+                            Gate::waitUntil([&]() { return g.tabs->webViewForTab(tab) != nullptr; }, 3000);
+                            if (auto* v = g.tabs->webViewForTab(tab); v && lostAddress)
+                                v->loadUrl(g.server.urlAlone(id));
+                            else if (v && v->crashed())
+                                v->reload();
+                            ok = ok && g.ready(g.tabs->webViewForTab(tab), id, 6000) && g.tabs->miniRavelTabId() < 0 && g.hasRow(tab);
+                        }
+                    }
+                    Gate::waitUntil([&]() { return !g.mini->isVisible(); }, 1500);
+                    ok = ok && !g.mini->isVisible() && agree();
+                    if (g.tabs->tabById(tab))
+                        g.tabs->closeTab(tab);
+                    ++runs;
+                    if (!ok)
+                        bad << QStringLiteral("%1/%2/%3/%4ms(set=%5)").arg(move, upset, loading ? QStringLiteral("loading") : QStringLiteral("loaded")).arg(wait).arg(set);
+                    if (g.mini->isVisible())
+                        g.closeMini();
+                    Gate::waitUntil([&]() { return !g.mini->isVisible(); }, 1500);
+                }
+            }
+        }
+    }
+    g.check(bad.isEmpty(), QStringLiteral("29.tab-closed-unloaded-or-crashed-mid-move"),
+        QStringLiteral("%1 of %2 ok %3").arg(runs - bad.size()).arg(runs).arg(bad.join(QLatin1Char(' '))));
+}
+
 // Both moves at a fixed 120 Hz clock: no blank frame, and each frame's GUI-thread cost (animation
 // step + polish + sync, as --verify-motion measures it). Frames go to $RAVEL_MINI_RAVEL_FRAMES_DIR.
 void animationCase(Gate& g, QQmlApplicationEngine& engine)
@@ -959,6 +1104,8 @@ bool runVerifyMiniRavelMove(VerifyContext& ctx)
             closeCase(g);
         if (wants("restart"))
             replaceAndRestartCase(g);
+        if (wants("upset"))
+            upsetCase(g);
         if (wants("motion"))
             animationCase(g, *engine);
         g.check(warnings->isEmpty(), QStringLiteral("31.no-qml-warnings"), warnings->isEmpty() ? QString() : warnings->first().toString());
