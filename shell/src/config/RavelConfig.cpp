@@ -1,49 +1,17 @@
 #include "config/RavelConfig.h"
-#include "config/HostEnvironment.h"
-#include "model/UrlDisplayParts.h"
 
-#include "config/PrivateFolders.h"
-#include "config/PublicWebUrl.h"
-#include "config/RavelConfigInternal.h"
-#include "config/SafeFileRead.h"
-#include "config/TomlLite.h"
-#include "config/TomlReader.h"
 #include "engine/GlassBridge.h"
 
-#include <AK/String.h>
-#include <AK/StringView.h>
-#include <LibURL/Parser.h>
-#include <LibURL/PublicSuffixData.h>
-
-#include <QCoreApplication>
-#include <QCryptographicHash>
-#include <QDesktopServices>
 #include <QDir>
-#include <QFile>
-#include <QFileInfo>
 #include <QJSEngine>
-#include <QJsonDocument>
-#include <QJsonObject>
-#include <QRegularExpression>
-#include <QSaveFile>
 #include <QStandardPaths>
-#include <QUrl>
-#include <QUrlQuery>
 
 #include <algorithm>
-#include <arpa/inet.h>
-#include <cerrno>
-#include <cmath>
-#include <functional>
-#include <iostream>
-#include <limits>
-#include <netinet/in.h>
-#include <sys/stat.h>
-#include <unistd.h>
 
 namespace Ravel {
 
-using namespace RavelConfigInternal;
+// The settings object itself: making it, where its files are, what the desktop reports (dark mode, motion,
+// blur, launcher), and the values worked out from the settings and those together.
 
 RavelConfig::RavelConfig(bool autoLoadFromDisk, QObject* parent)
     : QObject(parent)
