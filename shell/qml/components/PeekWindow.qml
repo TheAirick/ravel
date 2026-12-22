@@ -434,10 +434,13 @@ Window {
             peekWin.internalPage = ""
             peekWin.internalSection = ""
             if (nextUrl.length > 0) {
+                // From the start page there is no web view yet: setting the address below creates one,
+                // which loads it. Loading it again here would forget which page the link came from.
+                var openView = peekWin.activeWebView
                 peekWin.targetUrl = nextUrl
                 peekWin._launchInitialUrl = nextUrl
-                if (peekWin.activeWebView)
-                    peekWin.activeWebView.loadUrl(nextUrl)
+                if (openView)
+                    openView.loadUrl(nextUrl)
             } else if (peekWin.currentUrl.length === 0) {
                 peekWin.targetUrl = ""
                 peekWin._launchInitialUrl = ""
