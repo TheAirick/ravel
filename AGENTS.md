@@ -37,6 +37,8 @@ nix develop --command python3 scripts/test_changelog.py
 nix develop --command python3 scripts/chaos/test_chaos_scoring.py
 # 1d. The two SDK recipes (flake.nix; packaging/scripts/make-ladybird-sdk.sh for AUR and Flatpak) make the same headers
 nix develop --command python3 scripts/test_ladybird_sdk_scripts.py
+# 1e. Every package names the licence of the bundled font
+nix develop --command python3 scripts/test_licenses.py
 
 # 2. Rust formatting, linting, and tests
 nix develop --command cargo fmt --all -- --check

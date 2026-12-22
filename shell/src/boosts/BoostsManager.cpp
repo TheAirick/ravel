@@ -44,9 +44,16 @@ BoostsManager::BoostsManager(QObject* parent)
         reload();
     });
 
-    auto scheduleReload = [this](QString const&) {
-        if (m_watchEnabled)
-            m_reloadDebounceTimer.start();
+    auto scheduleReload = [this](QString const& path) {
+        if (!m_watchEnabled)
+            return;
+        // Other programs change ~/.config too: only the folder we wait for matters there. If we still
+        // watch boosts/ but it's gone, it was renamed away or was a link that was removed: this is the
+        // only sign of that.
+        if (path == m_folderAboveBoosts && nearestExistingFolder(boostsDirPath()) == path
+            && !m_watcher.directories().contains(boostsDirPath()))
+            return;
+        m_reloadDebounceTimer.start();
     };
     connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this, scheduleReload);
     connect(&m_watcher, &QFileSystemWatcher::fileChanged, this, scheduleReload);
@@ -594,10 +601,11 @@ void BoostsManager::updateFileWatchers()
         m_watcher.addPath(dirPath);
     }
 
-    // Always also watch parent (~/.config/ravel) if it exists so creating/recreating boosts/ is detected.
-    QString const parentDir = QFileInfo(dirPath).absolutePath();
-    if (!parentDir.isEmpty() && QFileInfo(parentDir).isDir())
-        m_watcher.addPath(parentDir);
+    // Always also watch the parent (~/.config/ravel), so creating/recreating boosts/ is detected. On a
+    // new account it isn't there yet: then the nearest folder above it, until ravel/ appears.
+    m_folderAboveBoosts = nearestExistingFolder(QFileInfo(dirPath).absolutePath());
+    if (!m_folderAboveBoosts.isEmpty())
+        m_watcher.addPath(m_folderAboveBoosts);
 
     for (QString const& filePath : m_watchedFilePaths) {
         if (QFileInfo::exists(filePath))

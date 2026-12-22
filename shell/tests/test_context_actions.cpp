@@ -33,6 +33,8 @@
 #include <functional>
 #include <iostream>
 #include <spawn.h>
+#include <sstream>
+#include <string>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -608,7 +610,8 @@ void testArgvNonShellInjectionAndStdinJsonDelivery()
 
     // Test openActionsFolder seeds README + example without touching user home
     QString openedFolder;
-    QString const freshDir = tmp.filePath(QStringLiteral("fresh-actions"));
+    QString const freshConfig = tmp.filePath(QStringLiteral("fresh-config"));
+    QString const freshDir = freshConfig + QStringLiteral("/ravel/actions");
     mgr.setActionsDirForTesting(freshDir, false);
     mgr.setOpenFolderHookForTesting([&](QString const& path) {
         openedFolder = path;
@@ -616,6 +619,14 @@ void testArgvNonShellInjectionAndStdinJsonDelivery()
     });
     expect(mgr.openActionsFolder(), QStringLiteral("openActionsFolder succeeds"));
     expect(openedFolder == freshDir, QStringLiteral("openActionsFolder opened sandboxed dir"));
+    for (QString const& folder : { freshConfig, freshConfig + QStringLiteral("/ravel"), freshDir }) {
+        struct stat st {};
+        ::stat(QFile::encodeName(folder).constData(), &st); // mode 0 if it isn't there
+        expect((st.st_mode & 07777) == 0700,
+            QStringLiteral("RAV-225: openActionsFolder makes %1 for this user only (mode %2)")
+                .arg(folder.mid(tmp.path().size()))
+                .arg(st.st_mode & 07777, 0, 8));
+    }
     expect(QFileInfo::exists(freshDir + QStringLiteral("/README.txt")), QStringLiteral("seeded README.txt"));
     expect(QFileInfo::exists(freshDir + QStringLiteral("/example.toml.example")), QStringLiteral("seeded example.toml.example"));
     QString const exampleBody = QString::fromUtf8(readRawFile(freshDir + QStringLiteral("/example.toml.example")));
@@ -1235,6 +1246,47 @@ void expectHostEnvironment(QString const& dumpPath, QString const& how)
         QStringLiteral("%1: host program still gets the rest of the environment").arg(how));
 }
 
+// RAV-224: folder variables that aren't full paths don't count for Ravel, but stay the user's own.
+void testRelativeXdgFoldersAreIgnored()
+{
+    QList<QByteArray> const names { "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME" };
+    QList<std::pair<bool, QByteArray>> before;
+    for (QByteArray const& name : names)
+        before.append({ qEnvironmentVariableIsSet(name.constData()), qgetenv(name.constData()) });
+
+    qputenv("XDG_CONFIG_HOME", "/full/path");
+    qputenv("XDG_DATA_HOME", "some/folder");
+    qputenv("XDG_STATE_HOME", "./state\n");
+    qunsetenv("XDG_CACHE_HOME");
+    std::ostringstream said;
+    auto* const cerrBuffer = std::cerr.rdbuf(said.rdbuf());
+    HostEnvironment::ignoreRelativeXdgFolders();
+    std::cerr.rdbuf(cerrBuffer);
+    std::string const home = QFile::encodeName(QDir::homePath()).toStdString();
+    expect(said.str()
+            == "ravel-shell: ignored XDG_DATA_HOME=\"some/folder\" because it isn't a full path (one that starts with /). Using " + home
+                + "/.local/share instead.\nravel-shell: ignored XDG_STATE_HOME=\"./state?\" because it isn't a full path (one that starts with /). Using "
+                + home + "/.local/state instead.\n",
+        QStringLiteral("RAV-224: one line for each ignored folder says why and which one is used (%1)").arg(QString::fromStdString(said.str())));
+    expect(qgetenv("XDG_CONFIG_HOME") == "/full/path", QStringLiteral("RAV-224: a full path is kept"));
+    expect(!qEnvironmentVariableIsSet("XDG_DATA_HOME") && !qEnvironmentVariableIsSet("XDG_STATE_HOME") && !qEnvironmentVariableIsSet("XDG_CACHE_HOME"),
+        QStringLiteral("RAV-224: relative folders are ignored"));
+    QProcessEnvironment const host = HostEnvironment::forHostPrograms();
+    expect(host.value(QStringLiteral("XDG_CONFIG_HOME")) == QStringLiteral("/full/path")
+            && host.value(QStringLiteral("XDG_DATA_HOME")) == QStringLiteral("some/folder")
+            && host.value(QStringLiteral("XDG_STATE_HOME")) == QStringLiteral("./state\n")
+            && !host.contains(QStringLiteral("XDG_CACHE_HOME")),
+        QStringLiteral("RAV-224: programs Ravel starts get the user's own values"));
+
+    HostEnvironment::resetForTesting();
+    for (qsizetype i = 0; i < names.size(); ++i) {
+        if (before[i].first)
+            qputenv(names[i].constData(), before[i].second);
+        else
+            qunsetenv(names[i].constData());
+    }
+}
+
 void testHostProgramsGetHostEnvironment()
 {
     QTemporaryDir tmp;
@@ -1816,6 +1868,7 @@ int main(int argc, char** argv)
     testArgvNonShellInjectionAndStdinJsonDelivery();
     testUnixSocketPayloadDelivery();
     testEmbeddedMetadataSanitizationAndTruncation();
+    testRelativeXdgFoldersAreIgnored();
     testHostProgramsGetHostEnvironment();
     testOpenUrlFallsBackWithoutQtsLauncher();
     testEverySpawnPathUsesHostEnvironment();

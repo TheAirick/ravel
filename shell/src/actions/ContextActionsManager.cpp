@@ -1,6 +1,7 @@
 #include "actions/ContextActionsManager.h"
 #include "config/HostEnvironment.h"
 
+#include "config/PrivateFolders.h"
 #include "config/RavelConfig.h"
 #include "config/SafeFileRead.h"
 #include "palette/LauncherDiscovery.h"
@@ -947,12 +948,9 @@ bool ContextActionsManager::executeSocketAction(ContextAction const& action, Con
 bool ContextActionsManager::openActionsFolder()
 {
     QString const dirPath = actionsDirPath();
-    QDir dir(dirPath);
-    if (!dir.exists()) {
-        if (!dir.mkpath(QStringLiteral(".")))
-            return false;
-        ::chmod(QFile::encodeName(dirPath).constData(), 0700);
-    }
+    QDir const dir(dirPath);
+    if (!makePrivateFolder(dirPath)) // on a new account this can be the first thing to make ~/.config/ravel
+        return false;
 
     // Seed a helpful README and commented .toml.example if the folder is empty.
     if (dir.entryList(QDir::Files | QDir::NoDotAndDotDot).isEmpty()) {

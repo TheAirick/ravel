@@ -17,8 +17,10 @@
 #include "rules/RuleApprovals.h"
 #include "rules/RulesFile.h"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QDirIterator>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
@@ -26,6 +28,7 @@
 #include <QTemporaryDir>
 
 #include <cstdlib>
+#include <functional>
 #include <iostream>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -210,6 +213,84 @@ void testExistingFoldersKeepTheirPermissions()
         QStringLiteral("a file in the way is reported, not replaced"));
 }
 
+void waitFor(std::function<bool()> const& done, int ms)
+{
+    QElapsedTimer clock;
+    clock.start();
+    while (!done() && clock.elapsed() < ms)
+        QCoreApplication::processEvents(QEventLoop::AllEvents | QEventLoop::WaitForMoreEvents, 20);
+}
+
+// RAV-217: a Boost file made by hand is noticed while Ravel runs, though ~/.config/ravel wasn't there
+// when it started.
+void testHandMadeBoostIsNoticed()
+{
+    auto* boosts = BoostsManager::instance();
+    auto const found = [&] { return boosts->discoveredDomains().size() == 1; };
+    for (bool const configExists : { true, false }) {
+        for (bool const slowly : { false, true }) {
+            QTemporaryDir tmp;
+            useHome(tmp.path(), false);
+            QString const config = tmp.filePath(QStringLiteral(".config"));
+            if (configExists)
+                QDir().mkdir(config);
+            QString const on = QStringLiteral(" [%1, %2]").arg(configExists ? QStringLiteral("no ~/.config/ravel") : QStringLiteral("no ~/.config"),
+                slowly ? QStringLiteral("made step by step") : QStringLiteral("made at once"));
+            boosts->setBoostsDirForTesting(BoostsManager::defaultBoostsDir(), /*watchDir=*/true);
+
+            // Other programs using ~/.config are none of our business.
+            int reloads = 0;
+            auto const counter = QObject::connect(boosts, &BoostsManager::boostsChanged, boosts, [&] { ++reloads; });
+            if (configExists) {
+                QDir().mkdir(config + QStringLiteral("/other-program"));
+                write(config + QStringLiteral("/other.conf"), "x");
+                waitFor([&] { return reloads > 0; }, 500);
+                expect(reloads == 0, QStringLiteral("another program's files in ~/.config don't reload the boosts") + on);
+            }
+
+            QStringList const folders { config, config + QStringLiteral("/ravel"), config + QStringLiteral("/ravel/boosts") };
+            for (QString const& folder : folders) {
+                QDir().mkdir(folder);
+                if (slowly)
+                    waitFor([] { return false; }, 300);
+            }
+            write(folders.last() + QStringLiteral("/example.com.css"), "body { color: red }");
+            waitFor(found, 5000);
+            expect(found(), QStringLiteral("a boost made by hand is noticed without a restart") + on);
+
+            QDir(folders.last()).removeRecursively();
+            waitFor([&] { return !found(); }, 5000);
+            expect(!found(), QStringLiteral("and so is removing it") + on);
+            QObject::disconnect(counter);
+        }
+    }
+
+    // The folder is moved away, or was a link (as dotfile managers make) and is unlinked. The folder
+    // itself isn't deleted, so only the one above it changes.
+    for (bool const link : { false, true }) {
+        QTemporaryDir tmp;
+        useHome(tmp.path(), false);
+        QString const folder = BoostsManager::defaultBoostsDir();
+        QString const elsewhere = tmp.filePath(QStringLiteral("dotfiles"));
+        QDir().mkpath(QFileInfo(folder).absolutePath());
+        QDir().mkpath(link ? elsewhere : folder);
+        if (link)
+            QFile::link(elsewhere, folder);
+        write(folder + QStringLiteral("/example.com.css"), "body { color: red }");
+        boosts->setBoostsDirForTesting(folder, /*watchDir=*/true);
+        bool const foundFirst = found();
+        bool const gone = link ? QFile::remove(folder) : QDir().rename(folder, folder + QStringLiteral(".off"));
+        waitFor([&] { return !found(); }, 5000);
+        expect(foundFirst && gone && !found(),
+            link ? QStringLiteral("unlinking a linked boosts folder turns its boosts off without a restart")
+                 : QStringLiteral("renaming the boosts folder away turns its boosts off without a restart"));
+        bool const back = link ? QFile::link(elsewhere, folder) : QDir().rename(folder + QStringLiteral(".off"), folder);
+        waitFor(found, 5000);
+        expect(back && found(), link ? QStringLiteral("linking it again turns them back on") : QStringLiteral("naming it back turns them on again"));
+    }
+    boosts->setBoostsDirForTesting(QString(), /*watchDir=*/false);
+}
+
 struct Attempt {
     bool readOnly;
     QString state;
@@ -319,6 +400,7 @@ int main(int argc, char** argv)
     testBaseFoldersAreMadeAtStart();
     testExistingFoldersKeepTheirPermissions();
     testReadOnlyConfigIsRespected();
+    testHandMadeBoostIsNoticed();
 
     std::cout << (g_failures ? "ravel-fresh-account-tests: FAILED\n" : "ravel-fresh-account-tests: all passed\n");
     return g_failures ? 1 : 0;

@@ -288,6 +288,8 @@ int main(int argc, char* argv[])
 {
     // Never terminate the browser process on SIGPIPE when an external action or IPC peer closes early.
     ::signal(SIGPIPE, SIG_IGN);
+    // RAV-224: before anything looks for a config, data, state or cache folder.
+    Ravel::HostEnvironment::ignoreRelativeXdgFolders();
     // RAV-98 (S5): disable core dumps for Ravel and every Ladybird helper it spawns so crashed
     // Sandboxed renderers never leave cookies or page text in systemd-coredump. Restored for
     // host programs by HostEnvironment. Set RAVEL_ALLOW_CORE_DUMPS=1 to keep dumps on.

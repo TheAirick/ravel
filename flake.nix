@@ -688,7 +688,10 @@ EOF
             meta = {
               description = "Ravel — Composed for Linux (Qt Quick / QML Wayland shell)";
               homepage = "https://ravelbrowser.com";
-              license = pkgs.lib.licenses.bsd2;
+              license = [
+                pkgs.lib.licenses.bsd2
+                pkgs.lib.licenses.ofl # the bundled Inter font
+              ];
               platforms = supportedSystems;
               mainProgram = "ravel-shell";
             };
@@ -898,7 +901,10 @@ EOF
             meta = {
               description = "Ravel — Composed for Linux (standalone Linux browser on pinned upstream Ladybird)";
               homepage = "https://ravelbrowser.com";
-              license = pkgs.lib.licenses.bsd2;
+              license = [
+                pkgs.lib.licenses.bsd2
+                pkgs.lib.licenses.ofl # the bundled Inter font
+              ];
               platforms = supportedSystems;
               mainProgram = "ravel-shell";
             };

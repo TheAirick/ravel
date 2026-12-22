@@ -14,6 +14,8 @@
 
 #include <QByteArray>
 #include <QDesktopServices>
+#include <QDir>
+#include <QFile>
 #include <QList>
 #include <QProcess>
 #include <QProcessEnvironment>
@@ -25,15 +27,17 @@
 #    include <QDBusConnection>
 #    include <QDBusMessage>
 #    include <QDBusUnixFileDescriptor>
-#    include <QFile>
 #    include <QVariantMap>
 #    include <fcntl.h>
 #endif
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <iostream>
 #include <sys/resource.h>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 extern "C" char** environ;
@@ -54,17 +58,44 @@ inline QList<SavedVariable>& savedVariables()
     return saved;
 }
 
+inline void rememberUsersOwn(char const* name)
+{
+    auto& saved = savedVariables();
+    for (auto const& v : saved) {
+        if (v.name == name)
+            return;
+    }
+    saved.append({ QByteArray(name), qEnvironmentVariableIsSet(name), qgetenv(name) });
+}
+
 // Sets NAME=value for this process (and the Ladybird helpers it starts), remembering what the
 // user had. Call before any thread starts (main() does it first thing).
 inline void setForRavelOnly(char const* name, QByteArray const& value)
 {
-    auto& saved = savedVariables();
-    bool known = false;
-    for (auto const& v : saved)
-        known = known || v.name == name;
-    if (!known)
-        saved.append({ QByteArray(name), qEnvironmentVariableIsSet(name), qgetenv(name) });
+    rememberUsersOwn(name);
     qputenv(name, value);
+}
+
+// RAV-224: the XDG rules say to ignore a folder variable that isn't a full path. Ravel's engine
+// refuses one and Qt uses it, relative to wherever Ravel was started. So take such a variable out of
+// this process: Ravel, Qt and the engine then all use the usual folder. Host programs still get the
+// user's own value. Says so once per variable, on stderr: files may be waiting in the other folder,
+// and Ravel neither looks for them nor moves them. Same calling rule as setForRavelOnly.
+inline void ignoreRelativeXdgFolders()
+{
+    for (auto const& [name, usual] : { std::pair { "XDG_CONFIG_HOME", "/.config" }, { "XDG_DATA_HOME", "/.local/share" },
+             { "XDG_STATE_HOME", "/.local/state" }, { "XDG_CACHE_HOME", "/.cache" } }) {
+        QByteArray const value = qgetenv(name);
+        if (value.isEmpty() || value.startsWith('/'))
+            continue;
+        QByteArray shown = value;
+        std::ranges::replace_if(shown, [](char c) { return static_cast<unsigned char>(c) < 0x20 || c == 0x7f; }, '?');
+        std::cerr << "ravel-shell: ignored " << name << "=\"" << shown.constData()
+                  << "\" because it isn't a full path (one that starts with /). Using "
+                  << QFile::encodeName(QDir::homePath()).constData() << usual << " instead.\n";
+        rememberUsersOwn(name);
+        qunsetenv(name);
+    }
 }
 
 // Reads NAME and removes it from this process, so neither the Ladybird helpers nor host programs
@@ -77,7 +108,7 @@ inline QByteArray takeForRavel(char const* name)
     return value;
 }
 
-// True when Ravel changed its own environment this way (only off NixOS, with the shipped Mesa).
+// True when Ravel changed its own environment this way.
 inline bool changed()
 {
     return !savedVariables().isEmpty();

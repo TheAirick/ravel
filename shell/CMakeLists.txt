@@ -3061,9 +3061,14 @@ foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK
 endforeach()
 add_test(NAME ravel-fresh-account-tests COMMAND ravel-fresh-account-tests)
 
-# RAV-195: Ravel's own text on a system without Inter.
+# RAV-195: Ravel's own text on systems without Inter. The test brings its own fonts, so it doesn't
+# depend on the machine's.
 add_executable(ravel-ui-font-tests tests/test_ui_font.cpp src/config/UiFont.h src/config/UiFont.cpp)
 ravel_add_ui_font(ravel-ui-font-tests)
+qt_add_resources(ravel-ui-font-tests "ravel_test_fonts"
+    PREFIX "/test-fonts"
+    BASE tests/fonts
+    FILES tests/fonts/TestText.ttf tests/fonts/TestSerif.ttf tests/fonts/TestTypewriter.ttf)
 target_include_directories(ravel-ui-font-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_options(ravel-ui-font-tests PRIVATE -Wall -Wextra)
 target_link_libraries(ravel-ui-font-tests PRIVATE Qt6::Core Qt6::Gui)
@@ -3074,6 +3079,11 @@ add_test(NAME ravel-ui-font-tests COMMAND ravel-ui-font-tests)
 add_test(NAME ravel-second-launch-test
     COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/second-launch-raises-running-browser.sh $<TARGET_FILE:ravel-shell>)
 set_tests_properties(ravel-second-launch-test PROPERTIES TIMEOUT 300)
+
+# RAV-224: XDG folder variables that aren't full paths are ignored (sandboxed like the test above).
+add_test(NAME ravel-relative-xdg-folders-test
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/relative-xdg-folders-are-ignored.sh $<TARGET_FILE:ravel-shell>)
+set_tests_properties(ravel-relative-xdg-folders-test PROPERTIES TIMEOUT 300)
 
 # RAV-69: wheel input calculation (upstream UI/Qt/WheelInput.cpp parity) & touchpad scroll momentum.
 add_executable(ravel-wheel-input-tests
