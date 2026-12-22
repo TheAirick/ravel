@@ -1815,6 +1815,7 @@ int main(int argc, char* argv[])
             authReadService.setTabManager(tabMgr);
             agentBridgeService.setTabManager(tabMgr);
             privateSessionKeeper.setTabManager(tabMgr);
+            QObject::connect(tabMgr, &Ravel::TabManager::privateSessionReset, Ravel::DownloadsManager::instance(), &Ravel::DownloadsManager::forgetDetachedDownloads);
             if (sessionPersistenceEnabled && !sessionCookiesSnapshotPath.isEmpty()) {
                 sessionCookiesStore.setSnapshotPath(sessionCookiesSnapshotPath);
                 sessionCookiesStore.setPersistenceEnabled(true);

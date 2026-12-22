@@ -222,8 +222,17 @@ void LoopbackVerifyHttpServer::runLoop()
             }
         };
 
+        std::vector<int> slowDownloads;
         while (!m_stop.load(std::memory_order_acquire)) {
             reapHanging(false);
+            if (m_finishSlowDownloads.exchange(false, std::memory_order_acq_rel)) {
+                QByteArray const rest(kSlowDownloadBytes / 2, 'b');
+                for (int const fd : slowDownloads) {
+                    (void)::send(fd, rest.constData(), static_cast<size_t>(rest.size()), MSG_NOSIGNAL);
+                    ::close(fd);
+                }
+                slowDownloads.clear();
+            }
             struct pollfd pfd {};
             pfd.fd = m_listenFd;
             pfd.events = POLLIN;
@@ -250,6 +259,16 @@ void LoopbackVerifyHttpServer::runLoop()
                     clientFd,
                     std::chrono::steady_clock::now() + std::chrono::seconds(30),
                 });
+                continue;
+            }
+            if (req.startsWith("GET /slow-download")) {
+                QByteArray const start = QByteArrayLiteral("HTTP/1.1 200 OK\r\n"
+                                                           "Content-Type: application/octet-stream\r\n"
+                                                           "Content-Disposition: attachment; filename=\"slow-download.bin\"\r\n"
+                                                           "Connection: close\r\nContent-Length: ")
+                    + QByteArray::number(kSlowDownloadBytes) + QByteArrayLiteral("\r\n\r\n") + QByteArray(kSlowDownloadBytes / 2, 'a');
+                (void)::send(clientFd, start.constData(), static_cast<size_t>(start.size()), MSG_NOSIGNAL);
+                slowDownloads.push_back(clientFd);
                 continue;
             }
             if (req.contains("/rav151-store") && m_rav151StoreShouldHang.load(std::memory_order_acquire)) {
@@ -1532,6 +1551,8 @@ void LoopbackVerifyHttpServer::runLoop()
             ::close(clientFd);
         }
         reapHanging(true);
+        for (int const fd : slowDownloads)
+            ::close(fd);
     }
 
 } // namespace Ravel

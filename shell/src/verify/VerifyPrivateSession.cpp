@@ -2,6 +2,7 @@
 #include "config/RavelConfig.h"
 #include "engine/PrivateSessionKeeper.h"
 #include "engine/RavelWebViewItem.h"
+#include "model/DownloadsManager.h"
 #include "model/TabManager.h"
 #include "verify/LoopbackVerifyHttpServer.h"
 #include "verify/VerifyContext.h"
@@ -9,8 +10,10 @@
 
 #include <QApplication>
 #include <QCoreApplication>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QFileInfo>
 #include <QJsonObject>
 #include <QLatin1Char>
 #include <QList>
@@ -217,10 +220,10 @@ bool runVerifyPrivateSession(VerifyContext& ctx)
                 // Diagnostic only: references besides the keeper's. With 1 the keeper is the only thing
                 // keeping the jar alive; more means something upstream still holds it too.
                 unsigned const refsWhileUnloaded = privateSessionKeeper.heldSessionRefCount();
-                // References held by upstream alone. On pin 518646bc a private RequestServer keeps one for
-                // good, so the jar would outlive its tabs even without the keeper and the cookie check
-                // below can't fail on its own. Once upstream holds none, the check is live and a negative
-                // control (keeper released -> signed out) proves the keeper is what keeps the login.
+                // References held by upstream alone. Before pin a50b56e4 a private RequestServer kept one
+                // for good, so the jar outlived its tabs even without the keeper and the cookie check
+                // below couldn't fail on its own. Now upstream holds none, so the check is live and a
+                // negative control (keeper released -> signed out) proves the keeper is what keeps the login.
                 unsigned const upstreamRefs = refsWhileUnloaded > 0 ? refsWhileUnloaded - 1 : 0;
                 bool const cookieCheckLive = refsWhileUnloaded > 0 && upstreamRefs == 0;
                 QJsonObject const readAfter = authRead(autoId, whoUrl);
@@ -281,7 +284,70 @@ bool runVerifyPrivateSession(VerifyContext& ctx)
                         .arg(yesNo(privateSessionKeeper.isHolding()))
                         .arg(yesNo(Ravel::PrivateSessionKeeper::privateSessionExists())));
 
-                reportStep(QStringLiteral("6.qml-warnings"), qmlWarnings.isEmpty(),
+                // 6. Closing the last Sandboxed tab ends the private session at once, but a download it
+                //    started stays in the Downloads list: it can finish, or be cancelled, and
+                //    Clear Sandbox takes it off the list.
+                config->setAutomationEnabled(false);
+                applyConfig();
+                QString const dlSpace = tabMgr->createWorkspace(QStringLiteral("Download Sandbox"));
+                config->setSpaceLoginsMode(dlSpace, QStringLiteral("sandboxed"));
+                applyConfig();
+                tabMgr->switchWorkspace(personalId);
+                auto* downloads = Ravel::DownloadsManager::instance();
+                QString const slowUrl = baseUrl + QStringLiteral("/slow-download");
+                auto slowItems = [&]() {
+                    QList<QVariantMap> found;
+                    for (QVariant const& item : downloads->items()) {
+                        if (item.toMap().value(QStringLiteral("url")).toString().startsWith(slowUrl))
+                            found.append(item.toMap());
+                    }
+                    return found;
+                };
+                auto newestState = [&]() {
+                    auto const found = slowItems();
+                    return found.isEmpty() ? QStringLiteral("none") : found.first().value(QStringLiteral("state")).toString();
+                };
+                // Starts a slow Sandboxed download, closes its tab and waits for the session to end.
+                auto downloadOutlivesTab = [&](QString const& query, qsizetype expectedItems) {
+                    int const tab = tabMgr->createTabInWorkspace(dlSpace, slowUrl + query, true);
+                    bool const started = waitUntil([&]() {
+                        return slowItems().size() == expectedItems && newestState() == QStringLiteral("downloading")
+                            && slowItems().first().value(QStringLiteral("receivedBytes")).toLongLong() > 0;
+                    }, 8000);
+                    tabMgr->switchWorkspace(personalId);
+                    tabMgr->closeTab(tab);
+                    bool const ended = waitUntil([&]() { return !Ravel::PrivateSessionKeeper::privateSessionExists(); }, 8000);
+                    settle(300);
+                    return started && ended;
+                };
+                bool const firstOutlives = downloadOutlivesTab(QStringLiteral("?first"), 1);
+                QString const stateAfterClose = newestState();
+                verifyPeekHttpServer.finishSlowDownloads();
+                bool const finished = waitUntil([&]() { return newestState() == QStringLiteral("completed"); }, 8000);
+                QString const savedPath = slowItems().isEmpty() ? QString() : slowItems().first().value(QStringLiteral("destinationPath")).toString();
+                qint64 const savedBytes = QFileInfo(savedPath).size();
+                reportStep(QStringLiteral("6.download-outlives-last-sandboxed-tab"),
+                    firstOutlives && stateAfterClose == QStringLiteral("downloading") && finished
+                        && savedBytes == Ravel::LoopbackVerifyHttpServer::kSlowDownloadBytes,
+                    QStringLiteral("sessionEnded=%1 afterClose=%2 finished=%3 savedBytes=%4")
+                        .arg(yesNo(firstOutlives), stateAfterClose, yesNo(finished)).arg(savedBytes));
+
+                bool const secondOutlives = downloadOutlivesTab(QStringLiteral("?second"), 2);
+                QString const cancelPath = slowItems().isEmpty() ? QString() : slowItems().first().value(QStringLiteral("destinationPath")).toString();
+                bool const cancelled = !slowItems().isEmpty() && downloads->cancelDownload(slowItems().first().value(QStringLiteral("id")).toString());
+                verifyPeekHttpServer.finishSlowDownloads();
+                settle(700);
+                QString const stateAfterCancel = newestState();
+                qsizetype const filesLeft = QFileInfo(cancelPath).dir().entryList({ QStringLiteral("*slow-download*") }, QDir::Files | QDir::Hidden).size();
+                tabMgr->clearSandbox();
+                settle(100);
+                reportStep(QStringLiteral("7.outliving-download-cancel-and-clear"),
+                    secondOutlives && cancelled && stateAfterCancel == QStringLiteral("cancelled") && filesLeft == 1 && slowItems().isEmpty(),
+                    QStringLiteral("sessionEnded=%1 cancelled=%2 state=%3 filesLeft=%4 (only the finished one) listedAfterClear=%5")
+                        .arg(yesNo(secondOutlives), yesNo(cancelled), stateAfterCancel).arg(filesLeft).arg(slowItems().size()));
+                tabMgr->deleteWorkspace(dlSpace);
+
+                reportStep(QStringLiteral("8.qml-warnings"), qmlWarnings.isEmpty(),
                     QStringLiteral("warnings=%1").arg(qmlWarnings.size()));
 
                 if (keeperFailures > 0) {
