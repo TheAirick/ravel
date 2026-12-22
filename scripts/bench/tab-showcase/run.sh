@@ -24,6 +24,8 @@
 #   --reserve-gb N      hold N GB in an incompressible balloon for the whole run, so the machine acts as
 #                       one with N GB less RAM (e.g. 16 on the 32 GB builder: a 16 GB machine). Every
 #                       browser's own low-memory handling then gets its chance; results go under DATE-mem<N>.
+#   --end-by HH:MM      never start a browser that can't end by then, and stop one still running then (for
+#                       hours the shared machine belongs to another job, like the nightly Ladybird test)
 #   --host USER@HOST    run on another SSH machine with Nix, cgroup v2 and a systemd user session (e.g. a
 #                       smaller one) instead of the shared builder: no VM start, no shared lock.
 #   --key FILE          SSH key for --host
@@ -70,6 +72,7 @@ HOST_ARG=""
 KEY_ARG=""
 RAVEL_STORE=""
 ALLOW_MIXED=0
+END_BY=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --browsers) BROWSERS=$2; shift 2 ;;
@@ -84,16 +87,22 @@ while [ $# -gt 0 ]; do
     --report-only) REPORT_ONLY=1; shift ;;
     --guard-gb) GUARD=$2; shift 2 ;;
     --reserve-gb) RESERVE=$2; shift 2 ;;
+    --end-by) END_BY=$2; shift 2 ;;
     --host) HOST_ARG=$2; shift 2 ;;
     --key) KEY_ARG=$2; shift 2 ;;
     --ravel-store) RAVEL_STORE=$2; shift 2 ;;
     --allow-mixed-harness) ALLOW_MIXED=1; shift ;;
-    -h|--help) sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'; return 0 ;;
+    -h|--help) sed -n '2,42p' "$0" | sed 's/^# \{0,1\}//'; return 0 ;;
     *) echo "tab-showcase: unknown argument: $1" >&2; return 2 ;;
   esac
 done
 if [ "$QUICK" = 1 ]; then
   LIMIT=6; BG=3; IDLE=1; DWELL=4; DATE=quick-$DATE
+fi
+END_EPOCH=0
+if [ -n "$END_BY" ]; then
+  END_EPOCH=$(date -d "$END_BY" +%s) || { echo "tab-showcase: bad --end-by '$END_BY'" >&2; return 2; }
+  [ "$END_EPOCH" -gt "$(date +%s)" ] || END_EPOCH=$(date -d "tomorrow $END_BY" +%s)
 fi
 case "$RESERVE" in 0|0.0) ;; *) case "$DATE" in *-mem*) ;; *) DATE=$DATE-mem$RESERVE ;; esac ;; esac
 if [ -n "$HOST_ARG" ] && [ -z "$RAVEL_STORE" ] && [ "$REPORT_ONLY" = 0 ]; then
@@ -223,6 +232,13 @@ vm_minutes_left() {
   echo $(( (t0 + max - $(date +%s)) / 60 ))
 }
 
+# With --end-by: does a run of $1 minutes, started now, still end in time?
+ends_in_time() {
+  [ "$END_EPOCH" = 0 ] || [ $(( $(date +%s) + $1 * 60 )) -le "$END_EPOCH" ] && return 0
+  echo "tab-showcase: a $1-min run can't end by $END_BY any more; not starting it" >&2
+  return 1
+}
+
 window_left_ok() {
   local st
   st=$(cloud_vm_status)
@@ -235,6 +251,7 @@ window_left_ok() {
 wait_for_window() {
   local need=$1 said=0 st
   while true; do
+    ends_in_time "$need" || return 75
     st=$(cloud_vm_status)
     if [ "$st" = RUNNING ]; then
       [ "$(vm_minutes_left)" -ge "$need" ] && break
@@ -260,6 +277,7 @@ get_vm() {
   for round in 1 2 3 4 5 6; do
     wait_for_window "$need" || return 1
     take_lock || return 1
+    ends_in_time "$need" || { release_lock; return 1; }
     if cloud_vm_start; then
       HOST=$CLOUD_HOST
       if window_left_ok "$need"; then
@@ -347,7 +365,9 @@ prepare_tools() {
 }
 
 run_browser() {
-  local b=$1 rdir rc shown chunk body misses
+  local b=$1 rdir rc shown chunk body misses limit=()
+  # The machine itself ends the run at --end-by too, should this script lose contact.
+  [ "$END_EPOCH" = 0 ] || limit=(-p "RuntimeMaxSec=$((END_EPOCH - $(date +%s)))")
   rdir=ravel-showcase/runs/$DATE/$b
   UNIT=ravel-showcase-$(printf '%s-%s' "$DATE" "$b" | tr -c 'a-zA-Z0-9-' '-')
   echo "tab-showcase: $b: starting ($(grep -vc '^#' "$SITES") sites listed, limit ${LIMIT}, ${BG} min background)" >&2
@@ -368,7 +388,7 @@ echo \$? > run.rc
 EOC
   # shellcheck disable=SC2029
   "${SSH[@]}" "cd $rdir && : > run.log && systemd-run --user --quiet --collect --unit=$UNIT --same-dir \
-      -p LimitNOFILE=65536:1048576 \
+      -p LimitNOFILE=65536:1048576 ${limit[*]} \
       --setenv=PATH=/nix/var/nix/profiles/default/bin:/usr/local/bin:/usr/bin:/bin --setenv=LANG=C.UTF-8 \
       --setenv=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/\$(id -u)/bus --setenv=XDG_RUNTIME_DIR=/run/user/\$(id -u) \
       /bin/bash cmd.sh" \
@@ -376,6 +396,12 @@ EOC
   shown=0; rc=""; misses=0
   while [ -z "$rc" ]; do
     sleep 20
+    if [ "$END_EPOCH" != 0 ] && [ "$(date +%s)" -ge "$END_EPOCH" ]; then
+      echo "tab-showcase: $b still running at $END_BY; stopping it" >&2
+      "${SSH[@]}" "systemctl --user stop $UNIT"
+      UNIT=""
+      return 75
+    fi
     if chunk=$("${SSH[@]}" "tail -n +$((shown + 1)) $rdir/run.log; echo '@@RC@@'; cat $rdir/run.rc 2>/dev/null || true" 2>/dev/null); then
       misses=0
       body=${chunk%@@RC@@*}

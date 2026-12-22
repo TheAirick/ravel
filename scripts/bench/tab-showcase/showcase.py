@@ -161,7 +161,7 @@ class Run:
             "run_s", "wall", "phase", "procs", "pss_mb", "swap_pss_mb", "rss_mb", "private_mb", "cpu_pct",
             "tabs", "awake", "frozen", "unloaded", "mem_available_mb", "swap_used_mb", "load1",
             "lazyfree_mb", "psi_mem_some_avg10", "psi_mem_full_avg10", "psi_mem_some_total_us",
-            "psi_mem_full_total_us", "harness", "build"], extrasaction="ignore")
+            "psi_mem_full_total_us", "other_cpu_pct", "steal_pct", "other_top", "harness", "build"], extrasaction="ignore")
         self.samples_w.writeheader()
         self.stop = threading.Event()
         self.quiet = threading.Event()  # set during the idle window: ask the browser nothing
@@ -169,6 +169,7 @@ class Run:
         self.states_t = 0.0
         self.cgroups_seen: set[str] = set()
         self.prev_cpu: tuple[float, dict] | None = None
+        self.prev_load: tuple[float, float, dict] | None = None
         self.lock = threading.Lock()
         self.results: dict = {"browser": a.browser, "where": a.where, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                               "args": {k: str(v) for k, v in vars(a).items()}}
@@ -327,6 +328,50 @@ class Run:
                 tot[k] += m[k]
         return {"procs": len(fam), **{k: round(v / 1024, 1) for k, v in tot.items()}}
 
+    def other_load(self) -> dict:
+        """What else kept the machine busy since the last sample (another build on a shared machine): CPU of
+        every process that is neither the browser nor this harness, in % of one core, the busiest three by
+        name, and the CPU time the hypervisor took away. Processes that came and went between two samples
+        only show in load1. Kept out of every result; it only says whether a run was disturbed."""
+        tick = os.sysconf("SC_CLK_TCK")
+        now, procs, parent = time.monotonic(), {}, {}
+        for d in os.listdir("/proc"):
+            if not d.isdigit():
+                continue
+            st = read(f"/proc/{d}/stat")
+            o, c = st.find("("), st.rfind(")")
+            f = st[c + 2:].split()
+            if o < 0 or c < 0 or len(f) < 13:
+                continue
+            parent[int(d)] = int(f[1])
+            procs[int(d)] = (st[o + 1:c], int(f[11]) + int(f[12]))
+        mine = set(self.family()) | {os.getpid()}
+        for p in list(procs):
+            chain, q = [], p
+            while q and q not in mine and len(chain) < 64:
+                chain.append(q)
+                q = parent.get(q, 0)
+            if q in mine:
+                mine.update(chain)
+        if self.balloon:
+            mine.add(self.balloon.pid)
+        cpu = read("/proc/stat").split("\n", 1)[0].split()
+        steal = int(cpu[8]) / tick if len(cpu) > 8 else 0.0
+        others = {p: v for p, v in procs.items() if p not in mine}
+        prev, self.prev_load = self.prev_load, (now, steal, others)
+        if not prev or now <= prev[0]:
+            return {}
+        dt = now - prev[0]
+        used: dict[str, float] = {}
+        for p, (name, t) in others.items():
+            was = prev[2].get(p)
+            t0 = was[1] if was and was[0] == name else 0
+            if t > t0:
+                used[name] = used.get(name, 0.0) + (t - t0) / tick / dt * 100
+        top = sorted(used.items(), key=lambda kv: -kv[1])[:3]
+        return {"other_cpu_pct": round(sum(used.values()), 1), "steal_pct": round((steal - prev[1]) / dt * 100, 1),
+                "other_top": "; ".join(f"{k} {v:.1f}" for k, v in top if v >= 1)}
+
     def sample(self) -> dict:
         m = self.memory()
         cur = (time.monotonic(), self.cpu_usage())
@@ -355,7 +400,7 @@ class Run:
                "mem_available_mb": round(mi.get("MemAvailable", 0) / 1024),
                "swap_used_mb": round((mi.get("SwapTotal", 0) - mi.get("SwapFree", 0)) / 1024),
                "load1": read("/proc/loadavg").split()[0] if read("/proc/loadavg") else "",
-               "lazyfree_mb": m["lazyfree"], **memory_pressure(), **self.stamp}
+               "lazyfree_mb": m["lazyfree"], **memory_pressure(), **self.other_load(), **self.stamp}
         self.samples_w.writerow(row)
         return row
 
