@@ -81,15 +81,46 @@ QByteArray fixturePage(QByteArray const& id, bool asksToLeave, bool quiet)
     return html;
 }
 
+// Ten seconds of 16-bit mono silence.
+QByteArray silentWav()
+{
+    constexpr quint32 rate = 16000;
+    constexpr quint32 size = rate * 2 * 10;
+    QByteArray out;
+    auto le = [&](quint32 value, int bytes) {
+        for (int i = 0; i < bytes; ++i)
+            out.append(static_cast<char>((value >> (8 * i)) & 0xff));
+    };
+    out += "RIFF";
+    le(36 + size, 4);
+    out += "WAVEfmt ";
+    le(16, 4);
+    le(1, 2);
+    le(1, 2);
+    le(rate, 4);
+    le(rate * 2, 4);
+    le(2, 2);
+    le(16, 2);
+    out += "data";
+    le(size, 4);
+    out.append(static_cast<qsizetype>(size), '\0');
+    return out;
+}
+
 class FixtureServer final {
 public:
     ~FixtureServer() { stop(); }
 
     bool start()
     {
+        // Shipped builds don't carry the test video, so there a silent sound plays instead.
         QFile clip(QStringLiteral(":/ravel/verify/resume-fixture.webm"));
-        if (clip.open(QIODevice::ReadOnly))
+        if (!qEnvironmentVariableIsSet("RAVEL_MINI_RAVEL_SOUND") && clip.open(QIODevice::ReadOnly))
             m_clip = clip.readAll();
+        if (m_clip.isEmpty()) {
+            m_clip = silentWav();
+            m_clipType = "audio/wav";
+        }
         m_fd = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
         sockaddr_in addr {};
         addr.sin_family = AF_INET;
@@ -195,7 +226,7 @@ private:
             if (at >= 0)
                 from = req.mid(at + 13, req.indexOf('-', at + 13) - at - 13).toLongLong();
             body = m_clip.mid(from);
-            type = "video/webm";
+            type = m_clipType;
             extra = "Accept-Ranges: bytes\r\n";
             if (at >= 0) {
                 status = "206 Partial Content";
@@ -224,6 +255,7 @@ private:
     mutable std::mutex m_mutex;
     QStringList m_pageLoads;
     QByteArray m_clip;
+    QByteArray m_clipType { "video/webm" };
 };
 
 double threadCpuMs()
@@ -453,7 +485,8 @@ void looseTabCase(Gate& g)
     auto* inMini = g.miniView();
     QString why;
     bool const sameOut = g.samePage(inMini, engineId, before, loads, QStringLiteral("a2b"), &why);
-    g.check(before.value(QStringLiteral("playing")).toBool(), QStringLiteral("1.fixture-video-plays"));
+    g.check(before.value(QStringLiteral("playing")).toBool(), QStringLiteral("1.fixture-media-plays"),
+        before.value(QStringLiteral("playError")).toString());
     g.check(sameOut, QStringLiteral("2.tab-to-mini-ravel-is-the-same-live-page"), why);
     g.check(inMini && inMini->isMuted() && std::abs(inMini->zoomLevel() - 1.25) < 0.001 && inMini->canGoBack(),
         QStringLiteral("3.mute-zoom-and-history-come-along"));
