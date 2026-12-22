@@ -345,9 +345,22 @@ bool runVerifyPrivateSession(VerifyContext& ctx)
                     secondOutlives && cancelled && stateAfterCancel == QStringLiteral("cancelled") && filesLeft == 1 && slowItems().isEmpty(),
                     QStringLiteral("sessionEnded=%1 cancelled=%2 state=%3 filesLeft=%4 (only the finished one) listedAfterClear=%5")
                         .arg(yesNo(secondOutlives), yesNo(cancelled), stateAfterCancel).arg(filesLeft).arg(slowItems().size()));
+
+                // A download that is done leaves the list with the session; its file stays.
+                int const doneTab = tabMgr->createTabInWorkspace(dlSpace, slowUrl + QStringLiteral("?third"), true);
+                bool const doneStarted = waitUntil([&]() { return newestState() == QStringLiteral("downloading"); }, 8000);
+                verifyPeekHttpServer.finishSlowDownloads();
+                bool const done = doneStarted && waitUntil([&]() { return newestState() == QStringLiteral("completed"); }, 8000);
+                QString const donePath = slowItems().isEmpty() ? QString() : slowItems().first().value(QStringLiteral("destinationPath")).toString();
+                tabMgr->switchWorkspace(personalId);
+                tabMgr->closeTab(doneTab);
+                bool const doneGone = waitUntil([&]() { return !Ravel::PrivateSessionKeeper::privateSessionExists() && slowItems().isEmpty(); }, 8000);
+                reportStep(QStringLiteral("8.finished-download-leaves-list-with-last-tab"),
+                    done && doneGone && QFileInfo(donePath).size() == Ravel::LoopbackVerifyHttpServer::kSlowDownloadBytes,
+                    QStringLiteral("completed=%1 offTheList=%2 fileBytes=%3").arg(yesNo(done), yesNo(doneGone)).arg(QFileInfo(donePath).size()));
                 tabMgr->deleteWorkspace(dlSpace);
 
-                reportStep(QStringLiteral("8.qml-warnings"), qmlWarnings.isEmpty(),
+                reportStep(QStringLiteral("9.qml-warnings"), qmlWarnings.isEmpty(),
                     QStringLiteral("warnings=%1").arg(qmlWarnings.size()));
 
                 if (keeperFailures > 0) {
