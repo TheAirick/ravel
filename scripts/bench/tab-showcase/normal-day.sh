@@ -42,7 +42,7 @@ while [ $# -gt 0 ]; do
     --blockers) BLOCKERS=$2; shift 2 ;;
     --test) TEST=1; shift ;;
     --report) REPORT=1; shift ;;
-    -h|--help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; return 0 ;;
+    -h|--help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; return 0 ;;
     *) echo "normal-day: unknown argument: $1" >&2; return 2 ;;
   esac
 done
