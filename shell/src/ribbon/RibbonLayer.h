@@ -32,8 +32,6 @@ public:
     QQuickItem* heights() const { return m_heights; }
     void setHeights(QQuickItem* heights);
 
-    quint64 builds() const { return m_builds; } // how often the shape was handed over; for tests
-
 signals:
     void ribbonChanged();
     void heightsChanged();
@@ -47,7 +45,6 @@ private:
     QPointer<RibbonItem> m_ribbon;
     QPointer<QQuickItem> m_heights;
     Part m_part { Part::Satin };
-    quint64 m_builds { 0 };
 };
 
 }

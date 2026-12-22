@@ -13,17 +13,22 @@
 #include <QOffscreenSurface>
 #include <QOpenGLContext>
 #include <QOpenGLFunctions>
+#include <QPainter>
 #include <QQmlComponent>
 #include <QQmlEngine>
 #include <QQuickGraphicsDevice>
 #include <QQuickRenderControl>
 #include <QQuickRenderTarget>
 #include <QQuickWindow>
+#include <QSGRendererInterface>
 #include <QScreen>
+#include <QThread>
 #include <QTimer>
+#include <QTransform>
 
 #include <algorithm>
 #include <cmath>
+#include <csignal>
 #include <ctime>
 #include <functional>
 #include <iostream>
@@ -180,7 +185,7 @@ public:
         gl->glReadPixels(0, 0, size.width(), size.height(), GL_RGBA, GL_UNSIGNED_BYTE, image.bits());
         gl->glBindFramebuffer(GL_FRAMEBUFFER, 0);
         gl->glDeleteFramebuffers(1, &fbo);
-        return image.flipped(Qt::Vertical);
+        return image.transformed(QTransform::fromScale(1, -1)); // OpenGL starts at the bottom
     }
     void close()
     {
@@ -278,14 +283,13 @@ int shots(QQmlEngine& engine, QString const& spec)
     shot(QStringLiteral("light-2"), { 2, 2, 0, true });
 
     // The still pictures drawn by the processor, to compare with the ones above.
-    RibbonLook const look { ribbon.greys(), ribbon.shadowColor(), ribbon.shadowStrength(), ribbon.markDim() };
     hidden.screen.object->setProperty("light", false);
     for (int s = 0; s < 5; ++s) {
         ribbon.showAt(s);
         hidden.drawUntilReady();
         RibbonMesh mesh;
         mesh.build(*ribbon.track(), ribbon.motion(), true);
-        save(ribbonStill(mesh, { ribbon.greys(), ribbon.shadowColor(), ribbon.shadowStrength(), ribbon.markDim() }, ribbon.size(), size * scale), QStringLiteral("still-%1").arg(s));
+        save(ribbonStill(mesh, ribbon.look(), ribbon.size(), size * scale), QStringLiteral("still-%1").arg(s));
     }
 
     // The opening: the icon, then the browser out of it.
@@ -303,9 +307,10 @@ int shots(QQmlEngine& engine, QString const& spec)
         QCoreApplication::processEvents();
     }
     for (int t = 10; t <= 940; t += 10) {
-        if (t == 10 || t == 60 || t == 120 || t == 200 || t == 400 || t == 500 || t == 620 || t == 760 || t == 940)
+        bool const wanted = QList<int> { 10, 60, 120, 200, 400, 500, 620, 760, 940 }.contains(t);
+        if (wanted)
             std::cout << "open " << t << " ms: icon " << hidden.screen.welcome->property("iconIn").toDouble() << ", browser " << hidden.screen.welcome->property("open").toDouble() << '\n';
-        if (t == 10 || t == 60 || t == 120 || t == 200 || t == 400 || t == 500 || t == 620 || t == 760 || t == 940)
+        if (wanted)
             save(hidden.grab(), QStringLiteral("open-%1").arg(t, 3, 10, QLatin1Char('0')));
         driver.step();
         QCoreApplication::processEvents();
@@ -496,7 +501,33 @@ int bench(QQmlEngine& engine, QString const& spec)
 
 // ---- the automated check -----------------------------------------------------------------------------
 
-int verify(QGuiApplication& app, QQmlEngine& engine)
+// How far a grabbed window is from a picture over the window's own colour.
+struct Apart {
+    double mean { 0 }, clearly { 0 }; // 0..255, and the share of pixels more than 24 apart, in %
+};
+Apart apart(QImage const& grabbed, QImage const& picture, QPointF at, QColor const& canvas, bool onlySolid)
+{
+    QImage expected(grabbed.size(), QImage::Format_RGB32);
+    expected.fill(canvas);
+    QPainter(&expected).drawImage(at, picture);
+    QImage const got = grabbed.convertToFormat(QImage::Format_RGB32);
+    double sum = 0, clearly = 0, all = 0;
+    for (int y = 0; y < got.height(); ++y) {
+        for (int x = 0; x < got.width(); ++x) {
+            if (onlySolid && qAlpha(picture.pixel(std::clamp(x - int(at.x()), 0, picture.width() - 1), std::clamp(y - int(at.y()), 0, picture.height() - 1))) < 255)
+                continue;
+            QRgb const a = got.pixel(x, y), b = expected.pixel(x, y);
+            int const d = std::max({ std::abs(qRed(a) - qRed(b)), std::abs(qGreen(a) - qGreen(b)), std::abs(qBlue(a) - qBlue(b)) });
+            sum += d;
+            clearly += d > 24;
+            ++all;
+        }
+    }
+    return { sum / std::max(1.0, all), 100 * clearly / std::max(1.0, all) };
+}
+
+// `drawing`: the shaders must run too, so a computer without OpenGL or Vulkan fails.
+int verify(QGuiApplication& app, QQmlEngine& engine, bool drawing)
 {
     int failed = 0;
     auto check = [&](bool ok, char const* name, QString const& detail = {}) {
@@ -711,6 +742,36 @@ int verify(QGuiApplication& app, QQmlEngine& engine)
     finishRun();
     check(travels && restsOn(2), "ending.on-from-a-step-shown-after-skipping");
 
+    // Covered in the middle of the run into the icon (settle() is what a covered window calls): the
+    // ending goes on by itself, or the browser would stay hidden until a key or click.
+    ribbon.setClockByHand(true);
+    for (int const ms : { 50, 400, 1000 }) {
+        call("showAt", Q_ARG(int, 4));
+        until([&] { return !ribbon.isBusy(); });
+        call("end", Q_ARG(bool, false));
+        until([&] { return ribbon.motion().isMoving(); });
+        for (int t = 0; t < ms; t += 10)
+            ribbon.step(10);
+        bool const landing = phase() == QStringLiteral("landing");
+        ribbon.settle();
+        bool const done = until([&] { return phase() == QStringLiteral("done"); }, 3000);
+        check(landing && done, "ending.goes-on-when-covered", QStringLiteral("after %1 ms: %2").arg(ms).arg(phase()));
+    }
+    ribbon.setClockByHand(false);
+    if (int const compositor = qEnvironmentVariableIntValue("RAVEL_TEST_COMPOSITOR_PID")) {
+        // The same for real: with the compositor stopped, Qt is told the window can't be seen.
+        call("showAt", Q_ARG(int, 4));
+        until([&] { return !ribbon.isBusy(); });
+        call("end", Q_ARG(bool, false));
+        until([&] { return ribbon.motion().isMoving(); });
+        wait(300);
+        ::kill(compositor, SIGSTOP);
+        bool const covered = until([&] { return !s.window->isExposed(); }, 2000);
+        ::kill(compositor, SIGCONT);
+        bool const done = until([&] { return phase() == QStringLiteral("done"); }, 4000);
+        check(covered && done, "ending.goes-on-when-really-covered", QStringLiteral("%1, %2").arg(covered ? "covered" : "never covered", phase()));
+    }
+
     // 7. Out of sight.
     call("showAt", Q_ARG(int, 0));
     until([&] { return !ribbon.isBusy(); });
@@ -746,7 +807,36 @@ int verify(QGuiApplication& app, QQmlEngine& engine)
     check(calm == 0, "reduced-motion.nothing-drawn", QStringLiteral("%1 frames in 500 ms").arg(calm));
     s.object->setProperty("calm", false);
 
-    // 9. Late frames: drift and shadows go first, then sharpness while moving, then movement.
+    // 9. Slow is judged by the screen: its own pace is never slow, and frames that miss it are.
+    ribbon.setClockByHand(true);
+    auto runWith = [&](double hz, double ms) {
+        ribbon.assumeRefresh(hz);
+        ribbon.assumeDetail(RibbonItem::Detail::Full);
+        call("showAt", Q_ARG(int, 0));
+        call("goTo", Q_ARG(int, 1));
+        until([&] { return ribbon.motion().isMoving(); });
+        for (int i = 0; i < 60; ++i)
+            ribbon.noteFrameTime(ms * (i % 2 ? 1.05 : .95)); // never exactly even
+        return ribbon.detail();
+    };
+    for (double const hz : { 30.0, 60.0, 120.0, 144.0 }) {
+        double const own = 1000 / hz;
+        bool const steady = runWith(hz, own) == RibbonItem::Detail::Full && (hz <= 60 || runWith(hz, 1000 / 60.0) == RibbonItem::Detail::Full);
+        check(steady, "weak.not-at-the-screens-own-pace", QStringLiteral("%1 Hz").arg(hz));
+        double const slow = std::max(2 * own, 33.3);
+        check(runWith(hz, slow) == RibbonItem::Detail::Stills, "weak.slow-for-the-screen", QStringLiteral("%1 Hz, a frame every %2 ms").arg(hz).arg(slow, 0, 'f', 1));
+    }
+    ribbon.assumeRefresh(0);
+    // And the frames that are really drawn are the ones that count.
+    ribbon.assumeDetail(RibbonItem::Detail::Full);
+    call("showAt", Q_ARG(int, 0));
+    ribbon.setClockByHand(false);
+    call("goTo", Q_ARG(int, 1));
+    QMetaObject::Connection const drag = QObject::connect(s.window, &QQuickWindow::afterAnimating, &ribbon, [] { QThread::msleep(60); });
+    check(until([&] { return ribbon.detail() != RibbonItem::Detail::Full; }, 4000), "weak.counts-real-frames");
+    QObject::disconnect(drag);
+
+    // 10. Late frames: drift and shadows go first, then sharpness while moving, then movement.
     std::cout << "so far this computer kept: " << QVariant::fromValue(ribbon.detail()).toString().toStdString() << '\n';
     ribbon.setClockByHand(true); // from here on only the frame times given below count
     ribbon.assumeDetail(RibbonItem::Detail::Full);
@@ -755,7 +845,7 @@ int verify(QGuiApplication& app, QQmlEngine& engine)
     until([&] { return ribbon.motion().isMoving(); });
     for (int i = 0; i < 40; ++i)
         ribbon.noteFrameTime(i % 6 ? 16.7 : 60);
-    check(ribbon.detail() == RibbonItem::Detail::Full, "weak.a-hiccup-is-fine");
+    check(ribbon.detail() == RibbonItem::Detail::Full && ribbon.mesh().vertices.size() == RibbonMesh::Sections * 2, "weak.a-hiccup-is-fine");
     auto late = [&] {
         for (int i = 0; i < 8; ++i)
             ribbon.noteFrameTime(40);
@@ -772,6 +862,44 @@ int verify(QGuiApplication& app, QQmlEngine& engine)
     late();
     ribbon.goTo(2);
     check(ribbon.detail() == RibbonItem::Detail::Stills && !ribbon.motion().isMoving() && ribbon.shadows() == 1, "weak.then-still-pictures");
+
+    // 11. What the graphics path really draws, next to the pictures the processor draws.
+    if (QSGRendererInterface::isApiRhiBased(s.window->rendererInterface()->graphicsApi())) {
+        ribbon.assumeDetail(RibbonItem::Detail::Full);
+        s.object->setProperty("plain", true);
+        until([&] { return !ribbon.isBusy(); });
+        double const scale = s.window->effectiveDevicePixelRatio();
+        auto compare = [&](std::string const& name) {
+            wait(150);
+            RibbonMesh mesh;
+            mesh.build(*ribbon.track(), ribbon.motion(), true);
+            QImage const grabbed = s.window->grabWindow();
+            QImage still = ribbonStill(mesh, ribbon.look(), ribbon.size(), (ribbon.size() * scale).toSize());
+            still.setDevicePixelRatio(1);
+            Apart const d = apart(grabbed, still, {}, s.window->color(), false);
+            check(d.mean < .5 && d.clearly < .1, name.c_str(), QStringLiteral("%1 of 255 apart, %2% clearly").arg(d.mean, 0, 'f', 2).arg(d.clearly, 0, 'f', 2));
+        };
+        for (int step = 0; step < 5; ++step) {
+            call("showAt", Q_ARG(int, step));
+            until([&] { return !ribbon.isBusy(); });
+            compare("drawing.step-" + std::to_string(step));
+        }
+        call("showAt", Q_ARG(int, 1));
+        ribbon.goTo(2);
+        until([&] { return ribbon.motion().isMoving(); });
+        for (int t = 0; t < 700; t += 10)
+            ribbon.step(10);
+        compare("drawing.on-the-way");
+        ribbon.showAt(RibbonTrack::Ending);
+        until([&] { return !ribbon.isBusy(); });
+        wait(150);
+        Apart const d = apart(s.window->grabWindow(), ribbon.markImage(), ribbon.markRect().topLeft() * scale, s.window->color(), true);
+        check(d.mean < 2, "drawing.lands-as-the-icon", QStringLiteral("%1 of 255 apart").arg(d.mean, 0, 'f', 2));
+    } else if (drawing) {
+        check(false, "drawing.shaders-run", QStringLiteral("no OpenGL or Vulkan here"));
+    } else {
+        std::cout << "SKIP drawing: no OpenGL or Vulkan here; scripts/ribbon-drawing-check.sh runs it\n";
+    }
 
     check(qmlProblems == 0, "no-qml-warnings");
     if (failed)
@@ -805,7 +933,7 @@ std::optional<int> runRibbonTestScreen(QGuiApplication& app, int argc, char** ar
         return shots(engine, value);
     }
     if (mode == u"--verify-ribbon")
-        return verify(app, engine);
+        return verify(app, engine, value == u"drawing");
     Screen s = open(engine, { { "visible", true } });
     if (!s.window) {
         std::cerr << "ribbon-test: " << s.problems.join(u'\n').toStdString() << '\n';

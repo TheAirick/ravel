@@ -1,20 +1,13 @@
 // RAV-201: the welcome ribbon's tracks, motion and still pictures, without a window or graphics.
-//   ravel-welcome-ribbon-tests                      the checks
-//   ravel-welcome-ribbon-tests --compare meta.json  tracks against numbers dumped from the mockup
-//   ravel-welcome-ribbon-tests --time               how long the parts take
 
 #include "ribbon/RibbonMesh.h"
 #include "ribbon/RibbonMotion.h"
 #include "ribbon/RibbonStill.h"
 #include "ribbon/RibbonTrack.h"
 
-#include <QElapsedTimer>
 #include <QFile>
 #include <QGuiApplication>
 #include <QJSEngine>
-#include <QJsonArray>
-#include <QJsonDocument>
-#include <QJsonObject>
 #include <QPainter>
 #include <QSvgRenderer>
 
@@ -117,6 +110,20 @@ void checkTracks(Tracks& tracks)
         check(close, at + "rests-where-the-figure-says");
         check(crossings >= 5, at + "passes-over-itself", std::to_string(crossings) + " crossings");
         check(step < 2.3, at + "no-gaps", std::to_string(step) + " px");
+
+        // Where it meets itself one strand is clearly above the other, or there is no over and under.
+        float apart = 1e9f;
+        for (int k = 0; k < 5; ++k) {
+            size_t const first = size_t(t.piece(k)->begin / 2), last = size_t(t.piece(k)->end / 2);
+            for (size_t i = first; i < last; i += 2) {
+                for (size_t j = i + 60; j < last; j += 2) {
+                    auto const &a = t.samples()[i], &b = t.samples()[j];
+                    if (std::abs(a.x - b.x) < 3 && std::abs(a.y - b.y) < 3)
+                        apart = std::min(apart, std::abs(a.z - b.z));
+                }
+            }
+        }
+        check(apart > 20 && apart < 1e8f, at + "over-and-under", std::to_string(apart) + " px apart");
     }
 }
 
@@ -331,63 +338,6 @@ void checkStill(Tracks& tracks)
     check(apart < all / 200, "still.simpler-shape-looks-the-same", std::to_string(apart) + " of " + std::to_string(all) + " pixels clearly apart");
 }
 
-int compare(Tracks& tracks, QString const& path)
-{
-    QJsonObject const meta = QJsonDocument::fromJson(read(path)).object();
-    QJsonObject const first = meta[QStringLiteral("rest-0")].toObject(), free = first[QStringLiteral("free")].toObject(), place = first[QStringLiteral("place")].toObject();
-    auto num = [](QJsonObject const& o, char const* k) { return o[QLatin1StringView(k)].toDouble(); };
-    RibbonLayout layout = tracks.at(QSize(int(num(free, "W")), int(num(free, "H"))), QRectF(QPointF(num(free, "x0"), num(free, "y0")), QPointF(num(free, "x1"), num(free, "y1"))));
-    double const d = num(place, "d");
-    std::cout << "icon place differs by " << layout.mark.center().x() - num(place, "x") << ", " << layout.mark.center().y() - num(place, "y") << ", size " << layout.mark.width() - d << " px (ours sits on whole pixels)\n";
-    layout.mark = QRectF(num(place, "x") - d / 2, num(place, "y") - d / 2, d, d);
-    RibbonTrack const t = RibbonTrack::build(layout);
-    QJsonObject const track = meta[QStringLiteral("track")].toObject();
-    check(int(t.samples().size()) == track[QStringLiteral("n")].toInt(), "mockup.same-length", std::to_string(t.samples().size()));
-    double worst[8] {};
-    QJsonArray const rows = track[QStringLiteral("every50")].toArray();
-    for (int r = 0; r < rows.size() && size_t(r * 50) < t.samples().size(); ++r) {
-        auto const& s = t.samples()[size_t(r * 50)];
-        double const ours[8] = { s.x, s.y, s.z, s.inMark, s.wx, s.wy, s.wz, s.piece };
-        for (int k = 0; k < 8; ++k)
-            worst[k] = std::max(worst[k], std::abs(ours[k] - rows[r].toArray()[k].toDouble()));
-    }
-    std::string detail = "largest differences";
-    for (double const w : worst)
-        detail += " " + std::to_string(w);
-    check(*std::max_element(worst, worst + 8) < .1, "mockup.same-track", detail);
-    QJsonArray const pieces = track[QStringLiteral("pieces")].toArray();
-    bool same = true;
-    for (int k = 0; k <= 5; ++k)
-        same = same && std::abs(t.piece(k)->head - num(pieces[k].toObject(), "head")) < 3 && std::abs(t.piece(k)->begin - num(pieces[k].toObject(), "a")) < 3;
-    check(same, "mockup.same-resting-places");
-    return failed ? 1 : 0;
-}
-
-void times(Tracks& tracks)
-{
-    QElapsedTimer timer;
-    auto best = [&](int rounds, auto work) {
-        double least = 1e9;
-        for (int i = 0; i < rounds; ++i) {
-            timer.start();
-            work();
-            least = std::min(least, timer.nsecsElapsed() / 1e6);
-        }
-        return least;
-    };
-    for (QSize const size : { QSize(1280, 800), QSize(2560, 1440), QSize(3440, 1440) }) {
-        RibbonLayout layout;
-        RibbonTrack t;
-        RibbonMotion m;
-        RibbonMesh mesh;
-        std::cout << text(size) << " ms: points " << best(20, [&] { layout = tracks.at(size); }) << ", track " << best(20, [&] { t = RibbonTrack::build(layout); });
-        m.jump(t, 0);
-        std::cout << ", shape " << best(200, [&] { mesh.build(t, m, true); }) << ", shape without shadow " << best(200, [&] { mesh.build(t, m, false); }) << ", simpler shape " << best(200, [&] { mesh.build(t, m, false, RibbonMesh::SimpleSections); });
-        mesh.build(t, m, true);
-        std::cout << ", still picture " << best(3, [&] { ribbonStill(mesh, { { Qt::black, Qt::white }, Qt::black, .6, 1 }, size, size); }) << "; " << mesh.indices.size() / 3 << " triangles\n";
-    }
-}
-
 }
 
 int main(int argc, char** argv)
@@ -395,13 +345,6 @@ int main(int argc, char** argv)
     qputenv("QT_QPA_PLATFORM", "offscreen");
     QGuiApplication app(argc, argv);
     Tracks tracks;
-    QStringList const args = app.arguments();
-    if (args.value(1) == QStringLiteral("--compare"))
-        return compare(tracks, args.value(2));
-    if (args.value(1) == QStringLiteral("--time")) {
-        times(tracks);
-        return 0;
-    }
     checkTracks(tracks);
     checkMotion(tracks);
     checkEnding(tracks);

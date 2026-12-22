@@ -20,7 +20,7 @@ Window {
     property bool calm: false
     readonly property alias welcome: welcome
     readonly property alias ribbon: welcome.ribbon
-    readonly property alias driver: welcome.ribbon.driver
+    readonly property RibbonItem driver: welcome.ribbon.driver // Qt 6.8 allows no alias this deep
 
     readonly property color ink: light ? "#15171c" : "#f1f2f4"
     readonly property color soft: light ? "#a0000000" : "#a8ffffff"

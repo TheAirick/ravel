@@ -206,7 +206,6 @@ QSGNode* RibbonLayer::updatePaintNode(QSGNode* old, UpdatePaintNodeData*)
     if (!node)
         node = new RibbonNode(m_part);
     RibbonMesh const& mesh = m_ribbon->mesh();
-    ++m_builds;
 
     QSizeF const view = m_ribbon->track()->layout().window;
     QMatrix4x4 fit;

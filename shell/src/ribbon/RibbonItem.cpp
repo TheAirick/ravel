@@ -23,8 +23,9 @@ namespace {
 // How long each run takes, as in the approved mockup.
 constexpr double EnterMs = 2600, NextMs = 2300, BackMs = 1800, EndingMs = 1500, QuickEndingMs = 1300;
 
-// Frames are late when they come slower than 40 a second. When 8 of the last 12 were, give something up.
-constexpr double LateMs = 25;
+// A frame is late when it missed a refresh of the screen, but never when it still made 40 a second: 60
+// on a 144 Hz screen is no reason to give anything up. When 8 of the last 12 were late, it is.
+constexpr double LateMs = 25, LatePeriods = 1.5;
 constexpr size_t LateWindow = 12;
 constexpr int LateLimit = 8;
 constexpr double ShadowFadeMs = 250;
@@ -49,6 +50,8 @@ RibbonItem::Graphics readGraphics(QQuickWindow* window)
         return RibbonItem::Graphics::None;
     if (renderer->graphicsApi() == QSGRendererInterface::OpenGL) {
         if (auto* gl = QOpenGLContext::currentContext()) {
+            if (gl->isOpenGLES() && gl->format().majorVersion() < 3)
+                return RibbonItem::Graphics::None; // the shaders need 3
             static QRegularExpression const processor(QStringLiteral("llvmpipe|softpipe|lavapipe|software rasterizer|swrast|swiftshader"), QRegularExpression::CaseInsensitiveOption);
             if (QString::fromLatin1(reinterpret_cast<char const*>(gl->functions()->glGetString(GL_RENDERER))).contains(processor))
                 return RibbonItem::Graphics::None;
@@ -259,6 +262,7 @@ void RibbonItem::place(int step)
     int const before = this->step();
     m_show.reset();
     m_motion.jump(*m_track, step);
+    update(); // the processor-drawn picture goes away when the ribbon is the icon
     if (before != step)
         emit stepChanged();
     refresh();
@@ -285,8 +289,11 @@ void RibbonItem::showAt(int step)
 
 void RibbonItem::settle()
 {
-    if (m_track && m_motion.isMoving() && !m_show)
-        place(m_motion.step());
+    if (!m_track || !m_motion.isMoving() || m_show)
+        return;
+    place(m_motion.step());
+    if (m_motion.hasLanded()) // whoever waits for the ending must hear of it, however it came
+        emit landed();
 }
 
 // ---- time ----------------------------------------------------------------------------------------
@@ -333,11 +340,8 @@ bool RibbonItem::eventFilter(QObject* watched, QEvent* event)
 void RibbonItem::refresh()
 {
     if (m_motion.isMoving() && !m_show && (!canBeSeen() || m_reducedMotion || m_graphics == Graphics::None)) {
-        bool const ending = m_motion.step() == RibbonTrack::Ending;
-        m_motion.jump(*m_track, m_motion.step());
-        changed();
-        if (ending)
-            emit landed();
+        settle(); // and refreshes again, at rest
+        return;
     }
     bool const moving = m_motion.isMoving();
     State const state = !m_track ? State::Waiting : !moving ? State::Still : m_motion.isDrifting() ? State::Drifting : State::Moving;
@@ -368,6 +372,13 @@ void RibbonItem::refresh()
     }
 }
 
+// ms from one refresh of the screen to the next.
+double RibbonItem::framePeriod() const
+{
+    double const hz = m_assumedRefresh > 0 ? m_assumedRefresh : m_window && m_window->screen() ? m_window->screen()->refreshRate() : 0;
+    return 1000.0 / (hz >= 10 ? hz : 60); // some screens don't say
+}
+
 void RibbonItem::tick()
 {
     ++m_ticks;
@@ -379,7 +390,7 @@ void RibbonItem::tick()
     double const passed = m_lastFrame ? (now - m_lastFrame) / 1e6 : 0;
     bool const first = m_lastFrame == 0;
     m_lastFrame = now;
-    double const period = 1000.0 / std::max(30.0, m_window->screen() ? m_window->screen()->refreshRate() : 60.0);
+    double const period = framePeriod();
     if (first) {
         advance(period);
         return;
@@ -417,7 +428,7 @@ void RibbonItem::advance(double ms)
 
 void RibbonItem::noteFrameTime(double ms)
 {
-    m_late.push_back(ms > LateMs);
+    m_late.push_back(ms > std::max(LateMs, LatePeriods * framePeriod()));
     if (m_late.size() > LateWindow)
         m_late.pop_front();
     if (m_detail == Detail::Stills || std::ranges::count(m_late, true) < LateLimit)

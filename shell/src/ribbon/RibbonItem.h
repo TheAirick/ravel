@@ -87,7 +87,6 @@ public:
     // For RibbonLayer, on the render thread while the GUI thread waits.
     std::shared_ptr<RibbonTrack const> const& track() const { return m_track; }
     RibbonMesh const& mesh();
-    quint64 revision() const { return m_revision; }
     RibbonLook const& look() const { return m_look; }
     QImage const& markImage() const { return m_markImage; }
     QRectF markRect() const { return m_track ? m_track->layout().mark : QRectF(); }
@@ -99,6 +98,7 @@ public:
     void noteFrameTime(double ms);
     void assumeGraphics(Graphics graphics);
     void assumeDetail(Detail detail) { m_late.clear(); setDetail(detail); }
+    void assumeRefresh(double hz) { m_assumedRefresh = hz; }
     void assumeScale(double scale) { m_assumedScale = scale; inputsMayHaveChanged(); }
     bool isBusy() const { return m_jobRunning || m_stillRunning; }
     bool hasStillPicture() const { return !m_still.isNull(); }
@@ -141,6 +141,7 @@ private:
     void refresh();
     RibbonLayout readLayout() const;
     bool canBeSeen() const;
+    double framePeriod() const;
 
     QVariantList m_figures;
     double m_halfWidth { 24 }, m_gap { 52 }, m_endingSoft { 30 };
@@ -168,7 +169,7 @@ private:
     std::optional<std::pair<int, double>> m_waiting; // where to go once the track is ready
     std::optional<int> m_show;                       // the step to be at rest on once the track is ready
     bool m_enterWaiting { false };
-    double m_trackMs { 0 }, m_assumedScale { 0 };
+    double m_trackMs { 0 }, m_assumedScale { 0 }, m_assumedRefresh { 0 };
 
     QImage m_still;
     bool m_stillRunning { false }, m_stillAgain { false }, m_stillDirty { false };
