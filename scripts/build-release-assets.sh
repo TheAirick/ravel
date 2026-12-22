@@ -59,12 +59,10 @@ main() {
   if [ "$WORKTREE" = 1 ]; then
     SHA=$(git rev-parse HEAD)
     SHORT_SHA=$(git rev-parse --short HEAD)
-    COMMIT_EPOCH=$(date -u +%s)
     LABEL="worktree-$SHORT_SHA"
   else
     SHA=$(git rev-parse --verify "$REV^{commit}") || { echo "build-release-assets: unknown revision $REV" >&2; return 2; }
     SHORT_SHA=$(git rev-parse --short "$SHA")
-    COMMIT_EPOCH=$(git show -s --format=%ct "$SHA")
     LABEL="$SHORT_SHA"
   fi
 
@@ -101,14 +99,41 @@ PY
   cloud_vm_config
   local KEY=${HOST_KEY:-$CLOUD_KEY}
   RUNNER=""
+  SRC_CLONE=""
   cleanup() {
     rm -f "${RUNNER:-}"
+    [ -z "${SRC_CLONE:-}" ] || rm -rf "$SRC_CLONE"
     cloud_vm_release
   }
   trap cleanup EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
   trap 'exit 129' HUP
+
+  # Build from the commit itself (a one-commit clone), not from a bare copy of its files: the version
+  # label in the browser, ravel and raveld comes from git (RAV-198).
+  SRC_CLONE=$(mktemp -d)
+  git init -q -b main "$SRC_CLONE" \
+    && git -C "$SRC_CLONE" -c protocol.file.allow=always fetch -q --depth=1 --no-tags \
+      --upload-pack='git -c uploadpack.allowAnySHA1InWant=true upload-pack' "file://$ROOT" "$SHA" \
+    && git -C "$SRC_CLONE" reset -q --hard FETCH_HEAD \
+    || { echo "build-release-assets: preparing the source commit failed" >&2; return 70; }
+  if [ "$WORKTREE" = 1 ]; then
+    # A working tree is never a release: the extra note makes every label say +dev.
+    git -C "$SRC_CLONE" rm -rq . \
+      && git -C "$ROOT" ls-files -z -co --exclude-standard | tar -C "$ROOT" --null -T - -cf - | tar -C "$SRC_CLONE" -xf - \
+      && printf -- '---\nkind: smaller\n---\nTest build of a working copy.\n\nNot a release.\n' \
+        > "$SRC_CLONE/changes/unreleased/RAV-198-working-copy.md" \
+      && git -C "$SRC_CLONE" add -A \
+      && git -C "$SRC_CLONE" -c user.name=RavelRelease -c user.email=build@ravel.local -c commit.gpgsign=false \
+        commit -q -m "working copy on top of $SHORT_SHA" \
+      || { echo "build-release-assets: preparing the working tree failed" >&2; return 70; }
+  fi
+  # What every program must call itself. Only a clean release commit may go without +dev.
+  local BUILD_SHA BUILD_LABEL=$REL_VER
+  BUILD_SHA=$(git -C "$SRC_CLONE" rev-parse HEAD)
+  COMMIT_EPOCH=$(git -C "$SRC_CLONE" show -s --format=%ct HEAD)
+  python3 "$ROOT/scripts/changelog.py" --root "$SRC_CLONE" --check-release >/dev/null 2>&1 || BUILD_LABEL="$REL_VER+dev"
 
   local SSH_OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -o ServerAliveInterval=30)
   [ -f "$KEY" ] && SSH_OPTS+=(-i "$KEY")
@@ -135,7 +160,7 @@ PY
   done
   [ "$ok" = 1 ] || { echo "build-release-assets: $HOST not reachable over SSH" >&2; return 69; }
 
-  echo "build-release-assets: building $REL_VER ($LABEL, only=$ONLY) on $HOST" >&2
+  echo "build-release-assets: building $REL_VER ($LABEL, labelled $BUILD_LABEL, only=$ONLY) on $HOST" >&2
 
   local REMOTE_BASE="ravel-release-build"
   local ts RUN_DIR
@@ -144,17 +169,9 @@ PY
   "${SSH[@]}" "mkdir -p \"\$HOME/$RUN_DIR/src\" \"\$HOME/$RUN_DIR/out\" \"\$HOME/$REMOTE_BASE/cache\"" \
     || { echo "build-release-assets: remote directory setup failed" >&2; return 70; }
 
-  if [ "$WORKTREE" = 1 ]; then
-    git -C "$ROOT" ls-files -z -co --exclude-standard | tar -C "$ROOT" --null -T - -cf - \
-      | "${SSH[@]}" "tar -m -C \"\$HOME/$RUN_DIR/src\" -xf -"
-    local st=("${PIPESTATUS[@]}")
-    [ "${st[0]}" = 0 ] && [ "${st[1]}" = 0 ] && [ "${st[2]}" = 0 ] || { echo "build-release-assets: sending worktree failed" >&2; return 70; }
-  else
-    git -C "$ROOT" archive --format=tar "$SHA" \
-      | "${SSH[@]}" "tar -m -C \"\$HOME/$RUN_DIR/src\" -xf -"
-    local st=("${PIPESTATUS[@]}")
-    [ "${st[0]}" = 0 ] && [ "${st[1]}" = 0 ] || { echo "build-release-assets: sending commit archive failed" >&2; return 70; }
-  fi
+  tar -C "$SRC_CLONE" -cf - . | "${SSH[@]}" "tar -m -C \"\$HOME/$RUN_DIR/src\" -xf -"
+  local st=("${PIPESTATUS[@]}")
+  [ "${st[0]}" = 0 ] && [ "${st[1]}" = 0 ] || { echo "build-release-assets: sending the source commit failed" >&2; return 70; }
 
   RUNNER=$(mktemp)
   cat > "$RUNNER" <<'REMOTE'
@@ -166,6 +183,7 @@ BASE="$HOME/ravel-release-build"
 CACHE="$BASE/cache"
 RUN="$HOME/$RUN_DIR"
 SRC="$RUN/src"
+FLAKE="git+file://$SRC?shallow=1"
 OUT="$RUN/out"
 REPORT="$OUT/build-report.txt"
 mkdir -p "$CACHE" "$OUT"
@@ -298,7 +316,44 @@ trap cleanup EXIT
 
 log "Ravel release assets build"
 log "Version: $REL_VER (Arch pkgver: $ARCH_PKGVER, commit: $SHORT_SHA, only: $ONLY)"
+BUILD_DATE=$(date -u -d "@$COMMIT_EPOCH" +%F)
+log "Every program must show: $BUILD_LABEL (${BUILD_SHA:0:7}, $BUILD_DATE)"
 log "Host: $(hostname) ($(uname -m), $(nproc) vCPU, $(awk '/MemTotal:/ {printf "%.1f GiB RAM", $2/1048576}' /proc/meminfo))"
+
+# print-labels.sh PROGRAM...: what each program answers to --version, in a throwaway home.
+cat > "$RUN/print-labels.sh" <<'EOF'
+#!/bin/sh
+H=$(mktemp -d)
+mkdir -p "$H/run"
+chmod 700 "$H/run"
+for p in "$@"; do
+  echo "$p: $(env -i HOME="$H" XDG_RUNTIME_DIR="$H/run" PATH=/usr/bin:/bin QT_QPA_PLATFORM=offscreen \
+    RAVEL_NO_SESSION=1 "$p" --version || echo "did not run")"
+done
+rm -rf "$H"
+EOF
+
+# check_labels WHERE FILE: FILE is the output of print-labels.sh for ravel, raveld and the browser. Stops
+# the build unless all three show this commit's version, hash and date. Settings > About says "test
+# build" exactly when the browser's version ends in +dev, so this covers it too (RAV-198).
+check_labels() {
+  local where=$1 file=$2 line got rev bad=0 count=0
+  while IFS= read -r line; do
+    count=$((count + 1))
+    got=${line#*: * }
+    rev=${got#* (}
+    rev=${rev%%,*}
+    if [ "$got" != "$BUILD_LABEL ($rev, $BUILD_DATE)" ] || [ "${#rev}" -lt 7 ] || [ "${BUILD_SHA#"$rev"}" = "$BUILD_SHA" ]; then
+      log "ERROR: wrong version label in $where: $line"
+      bad=1
+    fi
+  done < "$file"
+  if [ "$bad" = 1 ] || [ "$count" != 3 ]; then
+    log "ERROR: $where: expected 3 programs showing $BUILD_LABEL (${BUILD_SHA:0:7}, $BUILD_DATE), checked $count"
+    return 1
+  fi
+  log "Version labels in $where: PASS (browser, ravel and raveld show $BUILD_LABEL (${BUILD_SHA:0:7}, $BUILD_DATE))"
+}
 
 fetch_cached() {
   local url=$1 dest=$2
@@ -384,14 +439,6 @@ build_arch_asset() {
     useradd -m -G wheel aurbuilder
     echo 'aurbuilder ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/aurbuilder
     chown -R aurbuilder:aurbuilder /work
-    su - aurbuilder -c '
-      cd /work/ravel
-      git init -q -b main
-      git config user.email build@ravel.local
-      git config user.name RavelRelease
-      git add -A
-      git commit -q -m \"release snapshot $SHORT_SHA\"
-    '
   "
 
   log "Running makepkg --syncdeps --noconfirm on packaging/aur/ravel-browser/PKGBUILD (jobs=$build_jobs)..."
@@ -410,9 +457,6 @@ build_arch_asset() {
     export VCPKG_MAX_CONCURRENCY='${build_jobs}'
     export RAVEL_BUILT_WITH='Arch'
     export RAVEL_CHANNEL='Nightly'
-    export RAVEL_BUILD_VERSION='${REL_VER}'
-    export RAVEL_BUILD_REV='${SHORT_SHA}'
-    export RAVEL_BUILD_TIMESTAMP='${COMMIT_EPOCH}'
     makepkg --syncdeps --noconfirm
   "
   t1=$(date +%s)
@@ -421,6 +465,14 @@ build_arch_asset() {
   built_src_pkg=$(find "$work_host/ravel/packaging/aur/ravel-browser" -maxdepth 1 -name "ravel-browser-${ARCH_PKGVER}-*-x86_64.pkg.tar.zst" | head -n1)
   [ -n "$built_src_pkg" ] && [ -f "$built_src_pkg" ] || { log "ERROR: built ravel-browser .pkg.tar.zst not found"; return 1; }
   built_src_base=$(basename "$built_src_pkg")
+
+  # The package as someone building ravel-browser from the AUR gets it.
+  cp -f "$RUN/print-labels.sh" "$work_host/"
+  sudo chroot "$rootfs" /bin/bash -euo pipefail -c "
+    pacman -U --noconfirm '/work/ravel/packaging/aur/ravel-browser/${built_src_base}' >/dev/null
+    su - aurbuilder -c 'sh /work/print-labels.sh ravel raveld ravel-shell'
+  " > "$RUN/labels-source.txt"
+  check_labels "the ravel-browser source package" "$RUN/labels-source.txt"
 
   # Repackage into ravel-browser-bin so the published prebuilt asset has pkgname=ravel-browser-bin.
   local stage_host="$work_host/ravel-browser-bin-stage"
@@ -485,6 +537,7 @@ verify_arch_asset() {
   sudo tar --zstd -xf "$CACHE/archlinux-bootstrap-x86_64.tar.zst" -C "$vdir/rootfs" --numeric-owner
   cp -f "$pkg_path" "$work_host/$(basename "$pkg_path")"
   cp -f "$ravel_bin_pkgbuild" "$work_host/PKGBUILD"
+  cp -f "$RUN/print-labels.sh" "$work_host/"
 
   mount_arch_rootfs "$rootfs" "$work_host"
   init_arch_pacman "$rootfs"
@@ -521,6 +574,8 @@ verify_arch_asset() {
         ravel-shell --print-graphics-info | head -n 12
     '
   " | tee -a "$REPORT"
+  sudo chroot "$rootfs" su - tester -c 'sh /work/print-labels.sh ravel raveld ravel-shell' > "$RUN/labels-bin.txt"
+  check_labels "the installed Arch package" "$RUN/labels-bin.txt"
   log "Clean Arch container install (pacman -U ravel-browser-bin): PASS (smoke-test + render-check)"
 
   log "--- Verifying ravel-browser-bin PKGBUILD in clean Arch container ---"
@@ -556,6 +611,8 @@ verify_arch_asset() {
         ravel-shell --render-check=\"data:text/html,<h1>Ravel Browser Bin</h1>\"
     '
   " | tee -a "$REPORT"
+  sudo chroot "$rootfs" su - tester -c 'sh /work/print-labels.sh ravel raveld ravel-shell' > "$RUN/labels-pkgbuild.txt"
+  check_labels "the package made by the ravel-browser-bin PKGBUILD" "$RUN/labels-pkgbuild.txt"
   log "Clean Arch container ravel-browser-bin PKGBUILD install: PASS (namcap + sha256 verified + smoke-test + render-check)"
 
   close_arch_container "$rootfs"
@@ -567,10 +624,11 @@ build_portable_asset() {
   log "=== 2. Cross-distro portable bundle (.tar.zst from .#ravel-portable) ==="
   local t0 t1
   t0=$(date +%s)
-  cd "$SRC"
   local portable_path nuc_pkg nuc_bin
-  portable_path=$(nix build --no-link --print-out-paths .#ravel-portable)
-  nuc_pkg=$(nix build --no-link --print-out-paths --inputs-from . nixpkgs#pkgsStatic.nix-user-chroot)
+  portable_path=$(nix build --no-link --print-out-paths "$FLAKE#ravel-portable")
+  sh "$RUN/print-labels.sh" "$portable_path"/bin/{ravel,raveld,ravel-shell} > "$RUN/labels-portable.txt"
+  check_labels "the portable build" "$RUN/labels-portable.txt"
+  nuc_pkg=$(nix build --no-link --print-out-paths --inputs-from "$FLAKE" nixpkgs#pkgsStatic.nix-user-chroot)
   nuc_bin="$nuc_pkg/bin/nix-user-chroot"
   [ -x "$nuc_bin" ] || { log "ERROR: static nix-user-chroot missing"; return 1; }
   if ldd "$nuc_bin" 2>&1 | grep -q '=> /'; then
@@ -727,6 +785,7 @@ verify_portable_in_rootfs() {
   mkdir -p "$test_work"
   CLEANUP_DIRS+=("$test_work")
   zstd -dc "$tar_path" | tar -C "$test_work" -xf -
+  cp -f "$RUN/print-labels.sh" "$test_work/"
 
   # bwrap uses pivot_root (NOT chroot), so nested nix-user-chroot unshare(CLONE_NEWUSER) works
   # while /nix does NOT exist in the container rootfs at all!
@@ -745,6 +804,7 @@ verify_portable_in_rootfs() {
     --chdir /work/"$bundle_dir_name" \
     /bin/sh -eu -c '
       test ! -e /nix || { echo "ERROR: /nix unexpectedly exists in container"; exit 1; }
+      sh /work/print-labels.sh ./ravel-cli ./raveld ./ravel > /work/labels.txt
       echo "Distro: $(grep ^PRETTY_NAME= /etc/os-release | cut -d= -f2- | tr -d \")"
       H=/tmp/ravel-home
       mkdir -p "$H/config" "$H/data" "$H/state" "$H/cache" "$H/run"
@@ -762,6 +822,7 @@ verify_portable_in_rootfs() {
         PATH=/usr/bin:/bin QT_QPA_PLATFORM=offscreen RAVEL_NO_SESSION=1 \
         ./ravel --render-check="data:text/html,<h1>Ravel Portable</h1>"
     ' | tee -a "$REPORT"
+  check_labels "the portable bundle on $label" "$test_work/labels.txt"
   log "Clean $label container portable bundle: PASS (no host /nix, smoke-test + render-check)"
 
   chmod -R u+w "$test_work" 2>/dev/null || true
@@ -771,7 +832,7 @@ verify_portable_in_rootfs() {
 verify_portable_asset() {
   local tar_path=$1 bundle_dir_name=$2
   local bwrap_bin
-  bwrap_bin="$(nix build --no-link --print-out-paths --inputs-from "$SRC" nixpkgs#bubblewrap)/bin/bwrap"
+  bwrap_bin="$(nix build --no-link --print-out-paths --inputs-from "$FLAKE" nixpkgs#bubblewrap)/bin/bwrap"
 
   # 1. Clean Ubuntu 24.04 LTS base rootfs
   local ub_file
@@ -838,7 +899,7 @@ REMOTE
   "${SSH[@]}" "cat > \"\$HOME/$RUN_DIR/runner.sh\" && chmod +x \"\$HOME/$RUN_DIR/runner.sh\"" < "$RUNNER" \
     || { echo "build-release-assets: uploading runner failed" >&2; return 70; }
 
-  "${SSH[@]}" "RUN_DIR='$RUN_DIR' REL_VER='$REL_VER' ARCH_PKGVER='$ARCH_PKGVER' SHORT_SHA='$SHORT_SHA' COMMIT_EPOCH='$COMMIT_EPOCH' ONLY='$ONLY' SKIP_VERIFY='$SKIP_VERIFY' bash \"\$HOME/$RUN_DIR/runner.sh\""
+  "${SSH[@]}" "RUN_DIR='$RUN_DIR' REL_VER='$REL_VER' ARCH_PKGVER='$ARCH_PKGVER' SHORT_SHA='$SHORT_SHA' COMMIT_EPOCH='$COMMIT_EPOCH' BUILD_SHA='$BUILD_SHA' BUILD_LABEL='$BUILD_LABEL' ONLY='$ONLY' SKIP_VERIFY='$SKIP_VERIFY' bash \"\$HOME/$RUN_DIR/runner.sh\""
   local rc=$?
   if [ "$rc" != 0 ]; then
     echo "build-release-assets: remote build failed (exit $rc)" >&2

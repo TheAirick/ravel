@@ -40,6 +40,12 @@ def check_prepare_pin_match(repo_dir: Path, pkgbuild: Path) -> None:
 
 
 class TestStampArchPkgbuild(unittest.TestCase):
+    def test_source_package_builds_outside_the_checkout(self) -> None:
+        """RAV-198: a build folder inside the checkout makes every version label say +dev."""
+        text = SRC_PKGBUILD.read_text(encoding="utf-8")
+        self.assertIn('cmake -S shell -B "$srcdir/build-shell"', text)
+        self.assertNotRegex(text, r"(-B|--build|--install) build-shell|\./build-shell")
+
     def test_ladybird_pin_bump_stamps_rev_and_keeps_easylist_sha(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             repo_dir, pkgbuild = copy_fixture(Path(tmp))
