@@ -1,0 +1,69 @@
+#pragma once
+
+#include <QByteArray>
+#include <QHash>
+#include <QList>
+#include <QString>
+
+#include <atomic>
+#include <cstdint>
+#include <mutex>
+#include <thread>
+
+class QQmlApplicationEngine;
+class QQmlError;
+
+namespace Ravel {
+
+// RAV-193: a lookup server (DNS over UDP on 127.0.0.1) and a web server for --verify-address-retry,
+// each on its own thread. Every host starts as Missing: "no such name", to be remembered for 60 s.
+class AddressRetryFixtureServer {
+public:
+    enum class Answer {
+        Missing,    // no such name
+        Right,      // the web server's address
+        Refused,    // an address where nothing listens
+        Unanswered, // an address that takes connections and never answers
+    };
+
+    AddressRetryFixtureServer() = default;
+    ~AddressRetryFixtureServer();
+    AddressRetryFixtureServer(AddressRetryFixtureServer const&) = delete;
+    AddressRetryFixtureServer& operator=(AddressRetryFixtureServer const&) = delete;
+
+    bool start();
+    void stop();
+
+    uint16_t lookupPort() const { return m_lookupPort; }
+    // `path` starts with '/'. /page is a plain page, /link?URL links all over the page to URL,
+    // /jump?URL goes to URL by itself.
+    QString url(QString const& host, QString const& path = QStringLiteral("/page")) const;
+
+    void setAnswer(QString const& host, Answer);
+    // How often the engine asked for the host's IPv4 address.
+    int lookups(QString const& host) const;
+
+private:
+    void lookupLoop();
+    void webLoop();
+    void serveWeb(int fd);
+
+    int m_lookupFd { -1 };
+    int m_webFd { -1 };
+    int m_silentFd { -1 };
+    uint16_t m_lookupPort { 0 };
+    uint16_t m_webPort { 0 };
+    std::atomic<bool> m_stop { false };
+    std::thread m_lookupThread;
+    std::thread m_webThread;
+    mutable std::mutex m_mutex;
+    QHash<QByteArray, Answer> m_answers;
+    QHash<QByteArray, int> m_lookups;
+};
+
+// --verify-address-retry: after "Can't reach <site>", every new try by the person asks the network for
+// the address again instead of failing on the remembered answer; a missing site still fails promptly;
+// normal pages, and pages acting by themselves, cause no extra lookups.
+void runAddressRetryVerify(QQmlApplicationEngine& engine, AddressRetryFixtureServer& server, QList<QQmlError> const& qmlWarnings);
+
+}

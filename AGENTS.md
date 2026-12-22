@@ -79,6 +79,7 @@ nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-download-flood
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-content-blocker
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-before-unload
+nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-address-retry
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-peek
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-link-routing
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-unload

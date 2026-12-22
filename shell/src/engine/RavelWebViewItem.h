@@ -152,7 +152,7 @@ public:
     QString title() const { return m_title; }
     QString hoveredUrl() const { return m_hoveredUrl; }
     void setHoveredUrl(QString const& url);
-    bool isLoading() const { return m_isLoading || m_startupNavigationHeld; }
+    bool isLoading() const { return m_isLoading || m_startupNavigationHeld || m_loadHeldForLookup; }
     qreal loadProgress() const { return m_loadProgress; }
     bool canGoBack() const { return m_canGoBack; }
     bool canGoForward() const { return m_canGoForward; }
@@ -613,6 +613,9 @@ private:
     void ensurePageView();
     void dispatchInitialOrPendingNavigation();
     void setStartupNavigationHeld(bool held);
+    void setLoadHeldForLookup(bool held);
+    void notePersonInput();
+    void traverseHistoryWithFreshLookup(int delta);
     void initWaylandPageSurface();
     void destroyWaylandPageSurface();
     void hideWaylandPageSurface();
@@ -777,6 +780,7 @@ private:
     bool m_hasDispatchedInitialNavigation { false };
     bool m_userInteractedSinceLoadStart { false };
     bool m_startupNavigationHeld { false };
+    bool m_loadHeldForLookup { false }; // RAV-193: a retry waits for a fresh address lookup
     QString m_presentationMode { QStringLiteral("none") };
     int m_tabId { -1 };
     QString m_workspaceProfileKey { QStringLiteral("space-default") };
