@@ -11,6 +11,7 @@
 #include <cerrno>
 #include <chrono>
 #include <csignal>
+#include <cstdlib>
 #include <deque>
 #include <fcntl.h>
 #include <mutex>
@@ -18,6 +19,7 @@
 #include <string>
 #include <sys/syscall.h>
 #include <thread>
+#include <type_traits>
 #include <unistd.h>
 #include <unordered_map>
 
@@ -60,8 +62,10 @@ struct State {
     QString engineRev;
 };
 
-// Intentionally immortal so the detached stderr-reader thread can never race
-// with static destruction at process exit.
+// Intentionally immortal, like every `static auto const& x = *new ...` in this file: the detached
+// stderr-reader thread is still running when exit() destroys static objects. (They can't simply be
+// protected by stopRecordingAtExit(): statics first used after it was registered are destroyed
+// before it runs.)
 State& state()
 {
     static State* s = new State();
@@ -73,6 +77,9 @@ std::atomic<int> g_pipeReadFd { -1 };
 std::atomic<int> g_origStderrFd { -1 };
 std::atomic<int> g_readerInFlight { 0 };
 std::atomic<long> g_readerTid { 0 };
+std::atomic<bool> g_recordingStopped { false };
+std::timed_mutex g_recording; // held by the reader thread while it looks at a line
+static_assert(std::is_trivially_destructible_v<std::timed_mutex>); // the reader outlives exit()
 
 long currentTid() noexcept
 {
@@ -129,6 +136,24 @@ void fatalSignalDrainHandler(int sig) noexcept
     ::raise(sig);
 }
 
+// The reader thread's only way into the code that uses Qt.
+void recordFromReader(std::string const& line)
+{
+    std::lock_guard<std::timed_mutex> lock(g_recording);
+    if (!g_recordingStopped.load())
+        recordStderrLine(QString::fromUtf8(line.data(), static_cast<qsizetype>(line.size())));
+}
+
+// RAV-205: runs in exit(), before Qt's own static objects go away. The reader can't be joined
+// (helper processes may keep the pipe open), so it stays, but from here on it only copies bytes to
+// the original stderr. Waits for the line it is looking at, normally well under a millisecond.
+void stopRecordingAtExit()
+{
+    g_recordingStopped.store(true);
+    if (g_recording.try_lock_for(std::chrono::seconds(1)))
+        g_recording.unlock();
+}
+
 void installFatalSignalDrainHandlers()
 {
     static constexpr int kFatalSignals[] = { SIGABRT, SIGSEGV, SIGILL, SIGBUS, SIGFPE };
@@ -149,7 +174,7 @@ void installFatalSignalDrainHandlers()
 
 QString stripAnsi(QString const& s)
 {
-    static QRegularExpression const re(QStringLiteral("\x1b\\[[0-9;?]*[A-Za-z]"));
+    static auto const& re = *new QRegularExpression(QStringLiteral("\x1b\\[[0-9;?]*[A-Za-z]"));
     QString out = s;
     out.remove(re);
     out.remove(QLatin1Char('\r'));
@@ -158,7 +183,7 @@ QString stripAnsi(QString const& s)
 
 bool isKnownUriScheme(QString const& lowerScheme)
 {
-    static QStringList const kSchemes {
+    static auto const& kSchemes = *new QStringList {
         QStringLiteral("http"),
         QStringLiteral("https"),
         QStringLiteral("ws"),
@@ -188,7 +213,7 @@ bool isKnownUriScheme(QString const& lowerScheme)
 
 bool isExcludedFileExtension(QString const& lowerExt)
 {
-    static QStringList const kExts {
+    static auto const& kExts = *new QStringList {
         QStringLiteral("cpp"), QStringLiteral("hpp"), QStringLiteral("hxx"),
         QStringLiteral("cxx"), QStringLiteral("hh"), QStringLiteral("cc"),
         QStringLiteral("rs"), QStringLiteral("py"), QStringLiteral("go"),
@@ -301,7 +326,7 @@ bool isValidNumericIpv4(QString const& host, bool allowHex32)
 
 bool isNetworkKeyName(QString const& lowerKey)
 {
-    static QStringList const kKeys {
+    static auto const& kKeys = *new QStringList {
         QStringLiteral("host"), QStringLiteral("addr"), QStringLiteral("address"),
         QStringLiteral("ip"), QStringLiteral("url"), QStringLiteral("uri"),
         QStringLiteral("src"), QStringLiteral("href"), QStringLiteral("origin"),
@@ -449,7 +474,7 @@ bool splitAuthorityAndTail(QString const& core, QString& outAuthority, QString& 
         if (idx >= 0 && idx < cut)
             cut = idx;
     }
-    static QStringList const kPctSeps {
+    static auto const& kPctSeps = *new QStringList {
         QStringLiteral("%2F"), QStringLiteral("%3F"), QStringLiteral("%23"),
         QStringLiteral("%252F"), QStringLiteral("%253F"),
     };
@@ -488,13 +513,13 @@ bool splitHostAndOptionalPort(QString const& authority, QString& outHost, QStrin
 
 bool startsWithBracketedIpv6(QString const& s)
 {
-    static QRegularExpression const re(QStringLiteral("^\\[[0-9A-Fa-f:.]+(?:%[^\\]]+)?\\]"));
+    static auto const& re = *new QRegularExpression(QStringLiteral("^\\[[0-9A-Fa-f:.]+(?:%[^\\]]+)?\\]"));
     return re.match(s).hasMatch();
 }
 
 bool isValidProtoRelativeCandidate(QString const& candidate)
 {
-    static QRegularExpression const protoRelHostRe(
+    static auto const& protoRelHostRe = *new QRegularExpression(
         QStringLiteral("^//(?:[^/@\\s]+@)?(\\[[0-9A-Fa-f:.]+(?:%[^\\]]+)?\\]|[^/?#\\s:]+)(?::(\\d{1,5}))?([/?#].*)?$"));
     if (!candidate.startsWith(QStringLiteral("//")) || candidate.startsWith(QStringLiteral("///")))
         return false;
@@ -538,7 +563,7 @@ bool isKnownBareSchemeAt(QString const& tok, qsizetype colonPos, QString const& 
     if (lowerScheme == QStringLiteral("data")) {
         if (isEndOrDelim() || tok.at(nextPos) == QLatin1Char(',') || tok.at(nextPos) == QLatin1Char(';'))
             return true;
-        static QRegularExpression const mimeRe(QStringLiteral("^[A-Za-z0-9.+_-]+/[A-Za-z0-9.+_-]+"));
+        static auto const& mimeRe = *new QRegularExpression(QStringLiteral("^[A-Za-z0-9.+_-]+/[A-Za-z0-9.+_-]+"));
         return mimeRe.match(tok.mid(nextPos)).hasMatch();
     }
     return true;
@@ -546,7 +571,7 @@ bool isKnownBareSchemeAt(QString const& tok, qsizetype colonPos, QString const& 
 
 qsizetype findEmbeddedUrlEnd(QString const& tok, qsizetype matchStart, bool isDataUrl, bool isPercentEncoded)
 {
-    static QRegularExpression const nextFieldRe(
+    static auto const& nextFieldRe = *new QRegularExpression(
         QStringLiteral("^(?:[\"']|[A-Za-z_][A-Za-z0-9_-]*=|[A-Za-z][A-Za-z0-9+.-]*://|//)"));
     qsizetype const n = tok.size();
     int parenDepth = 0;
@@ -686,9 +711,9 @@ QString sanitizeAtomicLeaf(QString const& leaf, bool redactCompletely, bool netw
     if (leaf.isEmpty())
         return leaf;
 
-    static QRegularExpression const bracketIpv6Re(
+    static auto const& bracketIpv6Re = *new QRegularExpression(
         QStringLiteral("^(\\[([0-9A-Fa-f:.]+)(?:%[^\\]]+)?\\])(?::(\\d{1,5}))?([/?#\\\\].*)?$"));
-    static QRegularExpression const userAtHostRe(
+    static auto const& userAtHostRe = *new QRegularExpression(
         QStringLiteral("^([^/?#\\s@\"'`(){}<>]+)@(\\[[0-9A-Fa-f:.]+(?:%[^\\]]+)?\\]|[^/?#\\s:@\"'`(){}<>]+)(?::(\\d{1,5}))?([/?#\\\\].*)?$"));
 
     // Peel chained unquoted label: prefixes flatly in O(N).
@@ -890,14 +915,14 @@ QString sanitizeSingleToken(QString const& tok, bool redactCompletely, int depth
 
 bool scanEmbeddedUrls(QString const& tok, bool redactCompletely, int depth, QString& outResult)
 {
-    static QRegularExpression const schemeAuthRe(
+    static auto const& schemeAuthRe = *new QRegularExpression(
         QStringLiteral("(?:([A-Za-z][A-Za-z0-9+.-]*)://|(https?|wss?|ftp):[/\\\\]+)"),
         QRegularExpression::CaseInsensitiveOption);
-    static QRegularExpression const pctSchemeAuthRe(
+    static auto const& pctSchemeAuthRe = *new QRegularExpression(
         QStringLiteral("([A-Za-z][A-Za-z0-9+.-]*)(?:(%3[Aa]%2[Ff]%2[Ff])|(%253[Aa]%252[Ff]%252[Ff]))"));
-    static QRegularExpression const pctProtoRelRe(
+    static auto const& pctProtoRelRe = *new QRegularExpression(
         QStringLiteral("(?:%2[Ff]%2[Ff]|%252[Ff]%252[Ff])"));
-    static QRegularExpression const bareSchemeRe(
+    static auto const& bareSchemeRe = *new QRegularExpression(
         QStringLiteral("(about|blob|javascript|vbscript|mailto|view-source|data|file):"),
         QRegularExpression::CaseInsensitiveOption);
 
@@ -1164,11 +1189,11 @@ QString sanitizeSingleToken(QString const& tok, bool redactCompletely, int depth
     if (depth >= 4)
         return sanitizeDeepFallback(tok, redactCompletely, networkKeyHint);
 
-    static QRegularExpression const bracketIpv6Re(
+    static auto const& bracketIpv6Re = *new QRegularExpression(
         QStringLiteral("^(\\[([0-9A-Fa-f:.]+)(?:%[^\\]]+)?\\])(?::(\\d{1,5}))?([/?#\\\\].*)?$"));
-    static QRegularExpression const userAtHostRe(
+    static auto const& userAtHostRe = *new QRegularExpression(
         QStringLiteral("^([^/?#\\s@\"'`(){}<>]+)@(\\[[0-9A-Fa-f:.]+(?:%[^\\]]+)?\\]|[^/?#\\s:@\"'`(){}<>]+)(?::(\\d{1,5}))?([/?#\\\\].*)?$"));
-    static QRegularExpression const quotedLabelRe(
+    static auto const& quotedLabelRe = *new QRegularExpression(
         QStringLiteral("^(\"[A-Za-z_][A-Za-z0-9_-]*\"|'[A-Za-z_][A-Za-z0-9_-]*'):(?!:)(.+)$"));
 
     // Preserve leading separators (e.g. from recursive compound splits like ",host=...").
@@ -1206,7 +1231,7 @@ QString sanitizeSingleToken(QString const& tok, bool redactCompletely, int depth
 
     // Handle compound `url=...,host=...` tokens (except data: URLs which legitimately contain commas/semicolons).
     if (!rest.startsWith(QStringLiteral("data:"), Qt::CaseInsensitive) && rest.contains(QLatin1Char(','))) {
-        static QRegularExpression const compoundCommaRe(QStringLiteral(",(?:[A-Za-z_][A-Za-z0-9_-]*=|[^,\\s]*://)"));
+        static auto const& compoundCommaRe = *new QRegularExpression(QStringLiteral(",(?:[A-Za-z_][A-Za-z0-9_-]*=|[^,\\s]*://)"));
         if (compoundCommaRe.match(tok).hasMatch()) {
             QString out;
             qsizetype pos = 0;
@@ -1566,7 +1591,7 @@ bool isNonCrashSubsystemLine(QString const& line)
         || line.startsWith(QStringLiteral("Qt depends on "))) {
         return true;
     }
-    static QRegularExpression const helperLogRe(
+    static auto const& helperLogRe = *new QRegularExpression(
         QStringLiteral("^\\d+\\.\\d+\\s+ladybird-(gpu|net|audio|media|video|image|camera|webrtc|probe|hub)\\(\\d+\\):"));
     return helperLogRe.match(line).hasMatch();
 }
@@ -1574,13 +1599,13 @@ bool isNonCrashSubsystemLine(QString const& line)
 qint64 extractRendererPid(QString const& line)
 {
     // Rust panic line: `thread '<unnamed>' (2276209) panicked at ...`
-    static QRegularExpression const rustPanicPidRe(
+    static auto const& rustPanicPidRe = *new QRegularExpression(
         QStringLiteral("^thread\\s+'[^']*'\\s+\\((\\d+)\\)\\s+panicked at\\b"));
     if (auto const m = rustPanicPidRe.match(line); m.hasMatch())
         return m.captured(1).toLongLong();
 
     // Ladybird log prefix: `163228.262 ladybird-render(2266219): ...` or `WebContent(1234): ...`
-    static QRegularExpression const renderPidRe(
+    static auto const& renderPidRe = *new QRegularExpression(
         QStringLiteral("\\b(?:ladybird-render|WebContent)\\((\\d+)\\)"));
     if (auto const m = renderPidRe.match(line); m.hasMatch())
         return m.captured(1).toLongLong();
@@ -1607,7 +1632,7 @@ int crashTriggerContinuation(QString const& line)
         return 16;
     }
     // glibc assertion failure: `prog: file.c:123: func: Assertion `x' failed.`
-    static QRegularExpression const glibcAssertRe(
+    static auto const& glibcAssertRe = *new QRegularExpression(
         QStringLiteral("\\bAssertion\\s+[`'\"].*['\"]\\s+failed\\."));
     if (glibcAssertRe.match(line).hasMatch())
         return 16;
@@ -1777,7 +1802,7 @@ QString sanitizeUrlForReport(QString const& rawUrl)
         return {};
 
     // Normalize WHATWG special schemes written with single slash or backslashes (e.g. https:/host, https:\\host\p).
-    static QRegularExpression const specialSlashRe(
+    static auto const& specialSlashRe = *new QRegularExpression(
         QStringLiteral("^(https?|wss?|ftp):[/\\\\]+(.*)$"),
         QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
     if (auto const sm = specialSlashRe.match(trimmed); sm.hasMatch()) {
@@ -1789,7 +1814,7 @@ QString sanitizeUrlForReport(QString const& rawUrl)
     }
 
     if (trimmed.startsWith(QStringLiteral("//")) && !trimmed.startsWith(QStringLiteral("///"))) {
-        static QRegularExpression const protoRelRe(
+        static auto const& protoRelRe = *new QRegularExpression(
             QStringLiteral("^//(?:[^/@\\s]+@)?(\\[[0-9A-Fa-f:.]+(?:%[^\\]]+)?\\]|[^/?#\\s:]+)(:\\d+)?"));
         if (auto const m = protoRelRe.match(trimmed); m.hasMatch())
             return QStringLiteral("//") + m.captured(1) + m.captured(2);
@@ -1822,7 +1847,7 @@ QString sanitizeUrlForReport(QString const& rawUrl)
     }
 
     // Fallback for malformed URL strings: extract scheme://host[:port] only, never paths or queries.
-    static QRegularExpression const originFallbackRe(
+    static auto const& originFallbackRe = *new QRegularExpression(
         QStringLiteral("^([A-Za-z][A-Za-z0-9+.-]*)://(?:[^/@\\s]+@)?(\\[[0-9A-Fa-f:]+\\]|[^/?#\\s:]+)(:\\d+)?"));
     if (auto const m = originFallbackRe.match(trimmed); m.hasMatch()) {
         QString const scheme = m.captured(1).toLower();
@@ -1830,7 +1855,7 @@ QString sanitizeUrlForReport(QString const& rawUrl)
             return QStringLiteral("file:");
         return scheme + QStringLiteral("://") + m.captured(2) + m.captured(3);
     }
-    static QRegularExpression const schemeOnlyRe(QStringLiteral("^([A-Za-z][A-Za-z0-9+.-]*):"));
+    static auto const& schemeOnlyRe = *new QRegularExpression(QStringLiteral("^([A-Za-z][A-Za-z0-9+.-]*):"));
     if (auto const m = schemeOnlyRe.match(trimmed); m.hasMatch())
         return m.captured(1).toLower() + QLatin1Char(':');
     return {};
@@ -2087,6 +2112,7 @@ void installStderrCapture()
     g_origStderrFd.store(origStderr, std::memory_order_release);
     HostEnvironment::rememberOriginalStderrFd(origStderr);
     installFatalSignalDrainHandlers();
+    (void)std::atexit(stopRecordingAtExit);
 
     int const readFd = pipeFds[0];
     std::thread([readFd, origStderr]() {
@@ -2129,7 +2155,7 @@ void installStderrCapture()
                         char const ch = buf[i];
                         if (ch == '\n') {
                             if (!pending.empty()) {
-                                recordStderrLine(QString::fromUtf8(pending.data(), static_cast<qsizetype>(pending.size())));
+                                recordFromReader(pending);
                                 pending.clear();
                             }
                         } else if (pending.size() < kMaxLineBytes) {
@@ -2154,7 +2180,7 @@ void installStderrCapture()
                 break;
         }
         if (!pending.empty())
-            recordStderrLine(QString::fromUtf8(pending.data(), static_cast<qsizetype>(pending.size())));
+            recordFromReader(pending);
         g_pipeReadFd.store(-1, std::memory_order_release);
         g_origStderrFd.store(-1, std::memory_order_release);
         ::close(readFd);
