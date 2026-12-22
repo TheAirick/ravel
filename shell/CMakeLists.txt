@@ -2974,6 +2974,27 @@ endforeach()
 add_dependencies(ravel-session-cookies-tests ravel-build-stamp)
 add_test(NAME ravel-session-cookies-tests COMMAND ravel-session-cookies-tests)
 
+# RAV-194: everything Ravel saves, on an account with an empty home folder.
+add_executable(ravel-fresh-account-tests tests/test_fresh_account.cpp ${_ravel_known_bugs_sources}
+    src/boosts/BoostsManager.h
+    src/boosts/BoostsManager.cpp
+    src/config/OnboardingManager.h
+    src/config/OnboardingManager.cpp
+    src/config/PrivateFolders.h
+    src/rules/RuleApprovals.h
+    src/rules/RuleApprovals.cpp
+    src/rules/RulesFile.h
+    src/rules/RulesFile.cpp
+)
+set_target_properties(ravel-fresh-account-tests PROPERTIES AUTOMOC ON)
+foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK_LIBRARIES)
+    get_target_property(_ravel_value ravel-tabmodel-tests ${_ravel_prop})
+    if(_ravel_value)
+        set_property(TARGET ravel-fresh-account-tests PROPERTY ${_ravel_prop} "${_ravel_value}")
+    endif()
+endforeach()
+add_test(NAME ravel-fresh-account-tests COMMAND ravel-fresh-account-tests)
+
 # RAV-56 bug 1: a second plain launch raises the running browser and exits 0 (fully sandboxed:
 # throwaway HOME/XDG dirs, offscreen, no D-Bus/Wayland/X).
 add_test(NAME ravel-second-launch-test

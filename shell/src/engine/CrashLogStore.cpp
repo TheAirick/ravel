@@ -1,5 +1,6 @@
 #include "engine/CrashLogStore.h"
 
+#include "config/PrivateFolders.h"
 #include "engine/CrashDiagnostics.h"
 
 #include <QClipboard>
@@ -66,8 +67,7 @@ bool writeBytesAtomically(QString const& filePath, QByteArray const& payload)
     if (dirPath.isEmpty() || baseName.isEmpty() || baseName == QStringLiteral(".") || baseName == QStringLiteral(".."))
         return false;
 
-    QDir dir;
-    if (!dir.mkpath(dirPath))
+    if (!makePrivateFolder(dirPath))
         return false;
 
     QByteArray const dirNative = QFile::encodeName(dirPath);

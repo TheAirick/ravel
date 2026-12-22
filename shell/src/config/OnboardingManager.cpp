@@ -1,5 +1,6 @@
 #include "config/OnboardingManager.h"
 
+#include "config/PrivateFolders.h"
 #include "config/RavelConfig.h"
 #include "config/SafeFileRead.h"
 #include "model/SessionStore.h"
@@ -238,7 +239,7 @@ bool OnboardingManager::persistCompletedState()
     if (dirPath.isEmpty())
         return false;
 
-    if (!QDir().mkpath(dirPath))
+    if (!makePrivateFolder(dirPath))
         return false;
     ::chmod(QFile::encodeName(dirPath).constData(), 0700);
 

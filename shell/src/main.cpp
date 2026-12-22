@@ -7,6 +7,7 @@
 #include "config/FallbackLauncher.h"
 #include "config/HostEnvironment.h"
 #include "config/OnboardingManager.h"
+#include "config/PrivateFolders.h"
 #include "config/RavelConfig.h"
 #include "config/SystemThemeBridge.h"
 #include "motion/MotionHarness.h"
@@ -892,6 +893,9 @@ int main(int argc, char* argv[])
         Ravel::BrowserImportService::instance()->setImportEnvForTesting(verifyImportEnv);
     }
 
+    if (sessionPersistenceEnabled)
+        Ravel::makeMissingBaseFolders();
+
     auto* config = Ravel::RavelConfig::instance();
     if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifyMediaWake || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || readmeShots || motionHarness) {
         config->loadFromPaths(verifySandboxConfigPath, verifySandboxThemePath, /*watchFiles=*/true);
@@ -1226,8 +1230,7 @@ int main(int argc, char* argv[])
 
         if (sessionPersistenceEnabled) {
             QString const profileDirPath = Ravel::SitePrefsStore::defaultLadybirdProfilePath();
-            QDir profileDir;
-            if (profileDir.mkpath(profileDirPath)) {
+            if (Ravel::makePrivateFolder(profileDirPath)) {
                 constexpr auto ownerOnlyDirPerms = QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner;
                 QFile::setPermissions(QFileInfo(profileDirPath).absolutePath(), ownerOnlyDirPerms);
                 QFile::setPermissions(profileDirPath, ownerOnlyDirPerms);

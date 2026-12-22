@@ -1,5 +1,6 @@
 #include "boosts/BoostsManager.h"
 #include "config/HostEnvironment.h"
+#include "config/PrivateFolders.h"
 
 #include "config/RavelConfig.h"
 #include "config/SafeFileRead.h"
@@ -443,7 +444,7 @@ QVariantMap BoostsManager::createStarterBoost(QString const& rawDomain)
     QString const dirPath = boostsDirPath();
     QDir dir(dirPath);
     if (!dir.exists()) {
-        if (!QDir().mkpath(dirPath)) {
+        if (!makePrivateFolder(dirPath)) {
             result.insert(QStringLiteral("error"), QStringLiteral("Could not create boosts folder."));
             return result;
         }
@@ -510,7 +511,7 @@ bool BoostsManager::openBoostFile(QString const& domain)
 bool BoostsManager::openBoostsFolder()
 {
     QString const dirPath = boostsDirPath();
-    if (!QDir().mkpath(dirPath))
+    if (!makePrivateFolder(dirPath))
         return false;
     ::chmod(QFile::encodeName(dirPath).constData(), 0700);
 
