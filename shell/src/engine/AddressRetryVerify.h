@@ -40,7 +40,7 @@ public:
     // `path` starts with '/'. /page is a plain page; /link?URL links nearly all over the page to URL, /newtab
     // does so into a new tab, /unsaved asks before it is left, /watch reports what it sees of being
     // left (takeLog); /popup?URL opens URL in a window on a click; /jump?URL goes to URL by itself;
-    // /icon is a page with an icon.
+    // /icon is a page with an icon, /nameless one without a title.
     QString url(QString const& host, QString const& path = QStringLiteral("/page")) const;
 
     void setAnswer(QString const& host, Answer);
@@ -74,7 +74,8 @@ private:
 // (Try again, reload, a typed address, a search) asks the network for the address again instead of
 // failing on the remembered answer; a missing site still fails promptly; pages, their links and agents
 // cause no extra lookups, and a page can't tell which sites failed before. A failed visit also leaves
-// History and every saved name and icon alone (RAV-239).
+// History and every saved name and icon alone (RAV-239), and a page without a name yet leaves its known
+// one (RAV-250).
 void runAddressRetryVerify(QQmlApplicationEngine& engine, AddressRetryFixtureServer& server, QList<QQmlError> const& qmlWarnings);
 
 }
