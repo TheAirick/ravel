@@ -542,6 +542,7 @@ set(RAVEL_WEBVIEWITEM_SOURCES
     src/engine/RavelWebViewItemProblems.cpp
     src/engine/RavelWebViewItemScripts.cpp
     src/engine/RavelWebViewItemSleep.cpp
+    src/engine/RavelWebViewItemViewport.cpp
 )
 
 qt_add_executable(ravel-shell
