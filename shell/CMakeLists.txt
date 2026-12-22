@@ -539,6 +539,7 @@ set(RAVEL_WEBVIEWITEM_SOURCES
     src/engine/RavelWebViewItemLinks.cpp
     src/engine/RavelWebViewItemNavigation.cpp
     src/engine/RavelWebViewItemPage.cpp
+    src/engine/RavelWebViewItemPresentation.cpp
     src/engine/RavelWebViewItemProblems.cpp
     src/engine/RavelWebViewItemScripts.cpp
     src/engine/RavelWebViewItemSleep.cpp
