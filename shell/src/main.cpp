@@ -35,6 +35,7 @@
 #include "engine/PageProblemVerify.h"
 #include "engine/SelectDropdownVerify.h"
 #include "lifecycle/TabLifecycleManager.h"
+#include "ribbon/RibbonTestScreen.h"
 #include "rules/RulesManager.h"
 #include "media/MediaController.h"
 #include "media/MprisService.h"
@@ -382,6 +383,10 @@ int main(int argc, char* argv[])
     QGuiApplication::setOrganizationDomain(QStringLiteral("ravelbrowser.com"));
     QGuiApplication::setApplicationVersion(Ravel::BuildInfo::cliVersion());
     QGuiApplication::setDesktopFileName(QStringLiteral("com.ravelbrowser.ravel"));
+
+    // RAV-201: the welcome ribbon by itself, for developers. Before any config, profile or engine.
+    if (auto const ribbonExit = Ravel::runRibbonTestScreen(app, argc, argv))
+        return *ribbonExit;
 
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral("Ravel — Composed for Linux"));

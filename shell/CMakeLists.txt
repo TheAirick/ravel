@@ -216,6 +216,18 @@ qt6_add_shaders(ravel-shaders "ravel_effect_shaders"
         shaders/start_page_wash.frag
         shaders/tile.frag
 )
+# RAV-201: the welcome ribbon. No GLSL ES 1.00: it can't smooth its own edges there.
+qt6_add_shaders(ravel-shaders "ravel_ribbon_shaders"
+    PREFIX "/ravel"
+    GLSL "300es,150,120"
+    FILES
+        shaders/ribbon_band.vert
+        shaders/ribbon_band.frag
+        shaders/ribbon_heights.vert
+        shaders/ribbon_heights.frag
+        shaders/ribbon_shadow.vert
+        shaders/ribbon_shadow.frag
+)
 target_link_libraries(ravel-shaders PRIVATE Qt6::Core Qt6::Gui Qt6::Quick)
 
 set_source_files_properties(qml/Theme.qml
@@ -301,6 +313,10 @@ foreach(_comp
     MiniMediaPlayer.qml
     NewTabRow.qml
     OnboardingWizard.qml
+    Ribbon.qml
+    RibbonTestScreen.qml
+    WelcomeRibbon.qml
+    WelcomeTracks.js
     PageProblemCard.qml
     PagerTabRow.qml
     PaletteResultRow.qml
@@ -554,6 +570,8 @@ qt_add_executable(ravel-shell
     src/motion/FixedStepAnimationDriver.cpp
     src/motion/MotionHarness.h
     src/motion/MotionHarness.cpp
+    src/ribbon/RibbonTestScreen.h
+    src/ribbon/RibbonTestScreen.cpp
 )
 
 qt_add_qml_module(ravel-shell
@@ -705,6 +723,18 @@ qt_add_qml_module(ravel-shell
         src/reader/ReaderExtractor.cpp
         src/reader/ReaderText.h
         src/reader/ReaderText.cpp
+        src/ribbon/RibbonItem.h
+        src/ribbon/RibbonItem.cpp
+        src/ribbon/RibbonLayer.h
+        src/ribbon/RibbonLayer.cpp
+        src/ribbon/RibbonMesh.h
+        src/ribbon/RibbonMesh.cpp
+        src/ribbon/RibbonMotion.h
+        src/ribbon/RibbonMotion.cpp
+        src/ribbon/RibbonStill.h
+        src/ribbon/RibbonStill.cpp
+        src/ribbon/RibbonTrack.h
+        src/ribbon/RibbonTrack.cpp
         src/rules/RuleApprovals.h
         src/rules/RuleApprovals.cpp
         src/rules/RulesFile.h
@@ -768,6 +798,9 @@ qt_add_qml_module(ravel-shell
         qml/components/MiniMediaPlayer.qml
         qml/components/NewTabRow.qml
         qml/components/OnboardingWizard.qml
+        qml/components/Ribbon.qml
+        qml/components/RibbonTestScreen.qml
+        qml/components/WelcomeRibbon.qml
         qml/components/PaletteResultRow.qml
         qml/components/PeekWindow.qml
         qml/components/PermissionPromptBar.qml
@@ -868,6 +901,7 @@ qt_add_qml_module(ravel-shell
         qml/components/SleepMenu.js
         qml/components/StartSuggestions.js
         qml/components/TileReflow.js
+        qml/components/WelcomeTracks.js
         qml/licenses/ladybird.txt
         qml/licenses/qt.txt
         qml/licenses/inter.txt
@@ -899,6 +933,7 @@ target_include_directories(ravel-shell PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/model"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/palette"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/reader"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ribbon"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/rules"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/verify"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/vim"
@@ -3116,6 +3151,23 @@ foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK
 endforeach()
 add_test(NAME ravel-display-metadata-tests COMMAND ravel-display-metadata-tests)
 set_tests_properties(ravel-display-metadata-tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
+
+# RAV-201: the welcome ribbon's tracks, motion, ending and processor-drawn pictures.
+add_executable(ravel-welcome-ribbon-tests
+    tests/test_welcome_ribbon.cpp
+    src/ribbon/RibbonTrack.cpp
+    src/ribbon/RibbonMotion.cpp
+    src/ribbon/RibbonMesh.cpp
+    src/ribbon/RibbonStill.cpp
+)
+target_include_directories(ravel-welcome-ribbon-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_options(ravel-welcome-ribbon-tests PRIVATE -Wall -Wextra)
+target_compile_definitions(ravel-welcome-ribbon-tests PRIVATE
+    "RAVEL_SHELL_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\""
+)
+target_link_libraries(ravel-welcome-ribbon-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Qml Qt6::Svg)
+add_test(NAME ravel-welcome-ribbon-tests COMMAND ravel-welcome-ribbon-tests)
+set_tests_properties(ravel-welcome-ribbon-tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
 
 # RAV-69: test-only in-process scroll benchmark harness (not part of shipping ravel-shell, not a ctest
 # unit test, and EXCLUDE_FROM_ALL so default RAVEL_BUILD_TESTS=ON / ravel-tests builds skip it; build
