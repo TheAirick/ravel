@@ -173,10 +173,88 @@ mkdir -p "$CACHE" "$OUT"
 exec 8>"$BASE/run.lock"
 flock 8
 
+log() { echo "[release-assets] $*" | tee -a "$REPORT"; }
+: > "$REPORT"
+
+# Arch containers: pacman-key leaves a gpg-agent running inside each one. Unmounting lazily under it
+# keeps the whole workspace alive (up to 20 GB of tmpfs) after the script is gone, so stop it first,
+# unmount for real, and check at the end that nothing was left behind (RAV-196).
+WORKSPACE_LEAK=0
+
+# procs_inside DIR: PIDs whose root, working directory, program or open files are in DIR.
+procs_inside() {
+  { sudo find /proc/[0-9]*/{root,cwd,exe,fd} -maxdepth 1 -type l \( -lname "$1" -o -lname "$1/*" \) \
+      -printf '%h\n' 2>/dev/null || true; } | cut -d/ -f3 | sort -un
+}
+
+report_leak() {
+  local p
+  WORKSPACE_LEAK=1
+  log "ERROR: $1"
+  shift
+  for p in "$@"; do log "  still running: PID $p ($(cat "/proc/$p/comm" 2>/dev/null || echo gone))"; done
+}
+
+# stop_arch_container ROOTFS: stop the container's own gpg-agent, and wait until nothing runs in there.
+stop_arch_container() {
+  local rootfs=$1 left=""
+  if [ -x "$rootfs/usr/bin/gpgconf" ]; then
+    sudo chroot "$rootfs" /usr/bin/gpgconf --homedir /etc/pacman.d/gnupg --kill all >/dev/null 2>&1 || true
+  fi
+  for _ in $(seq 1 20); do
+    left=$(procs_inside "$rootfs")
+    [ -n "$left" ] || return 0
+    sleep 0.5
+  done
+  # shellcheck disable=SC2086 # one PID per word
+  report_leak "processes are still running inside $rootfs" $left
+}
+
+# unmount_dir DIR: a real unmount; detaching a mount that is still in use counts as a leak.
+unmount_dir() {
+  mountpoint -q "$1" || return 0
+  for _ in 1 2 3 4 5; do
+    sudo umount "$1" 2>/dev/null && return 0
+    sleep 1
+  done
+  report_leak "$1 is still in use; detached it"
+  sudo umount -l "$1" 2>/dev/null || true
+}
+
+close_arch_container() {
+  local rootfs=$1 m
+  stop_arch_container "$rootfs"
+  for m in "$rootfs/work" "$rootfs/dev/pts" "$rootfs/dev" "$rootfs/sys" "$rootfs/proc" "$rootfs"; do
+    unmount_dir "$m"
+  done
+}
+
+# tmpfs pages count as Shmem, so this shows whether an in-memory workspace was really given back.
+shmem_mb() { awk '/^Shmem:/ {print int($2 / 1024)}' /proc/meminfo; }
+
+check_workspace_released() {
+  local left now=0
+  left=$(procs_inside "$RUN/arch-build"; procs_inside "$RUN/verify-arch")
+  # shellcheck disable=SC2086 # one PID per word
+  [ -z "$left" ] || report_leak "processes still use the Arch workspace" $left
+  for _ in $(seq 1 10); do
+    now=$(shmem_mb)
+    [ "$now" -gt $((SHMEM_START + 1024)) ] || break
+    sleep 1
+  done
+  [ "$now" -le $((SHMEM_START + 1024)) ] \
+    || report_leak "the in-memory workspace was not given back (shared memory ${SHMEM_START} MB before, ${now} MB now)"
+  [ "$WORKSPACE_LEAK" = 1 ] \
+    || log "Arch workspace released: no process left, shared memory ${SHMEM_START} MB before, ${now} MB now"
+}
+
 # Sweep any old incomplete run directories left by previous interrupted runs (unmounting first).
 for old in "$BASE"/runs/*; do
   [ -e "$old" ] || continue
   [ "$old" = "$RUN" ] && continue
+  for old_rootfs in "$old"/{arch-build,verify-arch}/rootfs/root.x86_64; do
+    if [ -d "$old_rootfs" ]; then stop_arch_container "$old_rootfs"; fi
+  done
   awk -v pfx="$old/" 'index($2, pfx) == 1 || $2 == substr(pfx, 1, length(pfx)-1) {print $2}' /proc/mounts \
     | sort -r | while IFS= read -r m; do
       sudo umount -l "$m" 2>/dev/null || true
@@ -185,26 +263,39 @@ for old in "$BASE"/runs/*; do
   sudo rm -rf "$old" 2>/dev/null || true
 done
 
-# Track every active mount or temp rootfs so EXIT cleans everything even on failure.
+WORKSPACE_LEAK=0 # leftovers of an earlier run are reported above, but are not this run's failure
+SHMEM_START=$(shmem_mb)
+
+# Track every active container, mount or temp rootfs so EXIT cleans everything even on failure.
+ARCH_CONTAINERS=()
 CLEANUP_MOUNTS=()
 CLEANUP_DIRS=()
 cleanup() {
+  local rc=$?
   set +e
   local i
+  for i in "${ARCH_CONTAINERS[@]}"; do
+    stop_arch_container "$i"
+  done
   for (( i=${#CLEANUP_MOUNTS[@]}-1; i>=0; i-- )); do
-    local m="${CLEANUP_MOUNTS[$i]}"
-    mountpoint -q "$m" && sudo umount -l "$m" 2>/dev/null
+    unmount_dir "${CLEANUP_MOUNTS[$i]}"
   done
   for (( i=${#CLEANUP_DIRS[@]}-1; i>=0; i-- )); do
     local d="${CLEANUP_DIRS[$i]}"
     [ -e "$d" ] && sudo chmod -R u+w "$d" 2>/dev/null
     [ -e "$d" ] && sudo rm -rf "$d" 2>/dev/null
   done
+  if [ "${#ARCH_CONTAINERS[@]}" -gt 0 ]; then
+    check_workspace_released
+    if [ "$WORKSPACE_LEAK" = 1 ] && [ "$rc" = 0 ]; then
+      log "ERROR: failing the run because of the leak above; the finished files are still in $OUT on this machine"
+      rc=1
+    fi
+  fi
+  exit "$rc"
 }
 trap cleanup EXIT
 
-log() { echo "[release-assets] $*" | tee -a "$REPORT"; }
-: > "$REPORT"
 log "Ravel release assets build"
 log "Version: $REL_VER (Arch pkgver: $ARCH_PKGVER, commit: $SHORT_SHA, only: $ONLY)"
 log "Host: $(hostname) ($(uname -m), $(nproc) vCPU, $(awk '/MemTotal:/ {printf "%.1f GiB RAM", $2/1048576}' /proc/meminfo))"
@@ -227,6 +318,7 @@ ensure_arch_bootstrap() {
 
 mount_arch_rootfs() {
   local rootfs=$1 work_host=$2
+  ARCH_CONTAINERS+=("$rootfs")
   sudo mount --bind "$rootfs" "$rootfs"
   CLEANUP_MOUNTS+=("$rootfs")
   sudo mkdir -p "$rootfs/work"
@@ -372,10 +464,8 @@ build_arch_asset() {
   " > "$OUT/ravel-browser-bin.SRCINFO"
 
   # Free the build container before verification containers run.
-  for m in "$rootfs/work" "$rootfs/dev/pts" "$rootfs/dev" "$rootfs/sys" "$rootfs/proc" "$rootfs"; do
-    mountpoint -q "$m" && sudo umount -l "$m" 2>/dev/null || true
-  done
-  mountpoint -q "$arch_tmp" && sudo umount -l "$arch_tmp" 2>/dev/null || true
+  close_arch_container "$rootfs"
+  unmount_dir "$arch_tmp"
   sudo rm -rf "$arch_tmp"
 
   if [ "$SKIP_VERIFY" = 0 ]; then
@@ -468,9 +558,7 @@ verify_arch_asset() {
   " | tee -a "$REPORT"
   log "Clean Arch container ravel-browser-bin PKGBUILD install: PASS (namcap + sha256 verified + smoke-test + render-check)"
 
-  for m in "$rootfs/work" "$rootfs/dev/pts" "$rootfs/dev" "$rootfs/sys" "$rootfs/proc" "$rootfs"; do
-    mountpoint -q "$m" && sudo umount -l "$m" 2>/dev/null || true
-  done
+  close_arch_container "$rootfs"
   sudo rm -rf "$vdir"
 }
 
