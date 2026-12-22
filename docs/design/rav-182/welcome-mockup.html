@@ -110,6 +110,27 @@ kbd { font: inherit; font-size: 11.5px; padding: 1px 6px; border-radius: 5px; bo
   .win .step.step[data-i="0"] h2 { font-size: 44px; margin-top: 34px; }
 }
 
+/* a phone held upright: the window comes first, the mockup's own bar goes below it */
+@media (max-width: 588px) {
+  body { padding: 8px; display: flex; flex-direction: column; }
+  .bench { order: 2; margin: 12px 0 4px; gap: 10px; }
+  .bench fieldset span, .bench button { padding: 9px 12px; }
+  .bench output { margin-left: 0; }
+  .win { min-height: 664px; }
+}
+@container (max-width: 559px) {
+  .win[data-dir] .setup.setup { left: 0; right: 0; bottom: 44px; height: 456px; padding: 0 36px; }
+  .win .btn { height: 44px; }
+  .win .setup header { min-height: 40px; }
+  .win .setup footer { padding-top: 6px; }
+  .win .chips { gap: 7px 6px; } .win .chips .opt > span { height: 38px; padding: 0 9px; } .win #more { display: contents; }
+  .win .step.step { padding: 2px 0; } .win .step h2 + p { font-size: 14px; } .win .note { margin-top: 8px; font-size: 12px; } .win #own { margin-top: 8px; }
+  .win .rows small { line-height: 1.3; }
+  .win .step h3 { margin: 12px 0 6px; }
+  .win .step.step h2 { font-size: 26px; }
+  .win .step.step[data-i="0"] h2 { font-size: 42px; margin-top: 20px; }
+}
+
 /* ---- the browser that is waiting underneath ---- */
 .side { position: absolute; left: 0; top: 0; bottom: 0; width: 308px; padding: 8px; background: var(--glass); display: flex; flex-direction: column; }
 .side::after { content: ""; position: absolute; inset: 0; background: rgb(var(--ink) / .025); pointer-events: none; }
@@ -130,6 +151,11 @@ kbd { font: inherit; font-size: 11.5px; padding: 1px 6px; border-radius: 5px; bo
 .search .ic { width: 18px; height: 18px; }
 .hello { color: var(--t2); text-align: center; text-wrap: balance; }
 @container (max-width: 940px) { .side { width: 240px; } .page { left: 246px; } }
+@container (max-width: 559px) { /* no room for a sidebar: its top part sits above the page */
+  .side { width: auto; right: 0; bottom: auto; } .page { left: 6px; top: 94px; padding: 20px; }
+  .side .rule, .side .row { display: none; }
+  .search { min-width: 0; white-space: nowrap; }
+}
 
 /* hand-over: ribbon underneath, then the browser opening out of the icon, then the icon itself */
 .homemark { width: 64px; height: 64px; background: var(--icon) center / contain no-repeat; margin-bottom: 6px; }
@@ -381,15 +407,19 @@ const FIGURES = {
     const { W, H, x0, x1, y0, y1 } = b, L = x0 / 2, R = (x1 + W) / 2, cx = W / 2, cy = (y0 + y1) / 2, r = Math.min(x0 * .30, H * .152), pts = [];
     let rest;
     if (b.narrow) { // no room beside the words for loops: they stay above, and the last two figures go around
-      const v = y0 - 8, m = Math.max(30, x0 * .47), n = W - m, q = Math.min(90, x0 * .7);
+      const v = y0 - 8, m = b.tiny ? 12 : Math.max(30, x0 * .47), n = W - m, q = b.tiny ? 34 : Math.min(90, x0 * .7), e = b.tiny ? 19 : 32, f = b.tiny ? 6 : -26;
+      const up = q => q.map(([x, y]) => [x * W, y * v]);
+      if (step === 0) { pts.push(...up([[-.62, .62], [-.14, .60], [.10, .57], [.245, .44], [.225, .235], [.125, .22], [.095, .40], [.20, .60], [.36, .70], [.54, .60], [.625, .36], [.54, .10], [.40, .10], [.345, .34], [.43, .66], [.60, .84], [.79, .82], [.915, .66], [.90, .46], [.80, .41], [.72, .52], [.76, .70]])); rest = pts.length - 1; pts.push(...up([[.88, .90], [1.12, .96], [1.5, .80]])); return { pts, rest, soft: 10 }; }
       if (step < 3) return FIGURES.side(step, { ...b, y1: v });
-      if (step === 3) { pts.push([-260, v * .20], [-60, v * .34], [W * .28, v * .66], [W * .62, v * .70], [W * .86, v * .62], [n - 4, v * .92], [n, y0 + 60], [n, cy], [n, y1 - 26], [n - q * .42, H - 32], [cx, H - 24], [m + q * .42, H - 32], [m, y1 - 26], [m, cy], [m, y0 + 60], [m + 8, v * .86], [W * .20, v * .32], [W * .40, v * .16], [W * .62, v * .24]); rest = pts.length - 1; pts.push([W * .85, v * .22], [W + 60, v * .1], [W + 260, 0]); }
-      else { pts.push([W * .30, -260], [W * .26, -50], [W * .14, v * .42], [m, v * .96], [m, y0 + 70], [m, cy], [m, y1 - 26], [m + q * .42, H - 32], [cx, H - 24], [n - q * .42, H - 32], [n, y1 - 26], [n, cy], [n, y0 + 60], [n - 14, v * .84], [W * .76, v * .44]); rest = pts.length - 1; pts.push([W * .62, v * .14], [W * .56, -60], [W * .54, -260]); }
+      if (step === 3) { pts.push([-260, v * .20], [-60, v * .34], [W * .28, v * .66], [W * .62, v * .70], [W * .86, v * .62], [n - 4, v * .92], [n, y0 + 60], [n, cy], [n, y1 + f], [n - q * .42, H - e], [cx, H - e + 8], [m + q * .42, H - e], [m, y1 + f], [m, cy], [m, y0 + 60], [m + 8, v * .86], [W * .20, v * .32], [W * .40, v * .16], [W * .62, v * .24]); rest = pts.length - 1; pts.push([W * .85, v * .22], [W + 60, v * .1], [W + 260, 0]); }
+      else { pts.push([W * .30, -260], [W * .26, -50], [W * .14, v * .42], [m, v * .96], [m, y0 + 70], [m, cy], [m, y1 + f], [m + q * .42, H - e], [cx, H - e + 8], [n - q * .42, H - e], [n, y1 + f], [n, cy], [n, y0 + 60], [n - 14, v * .84], [W * .76, v * .44]); rest = pts.length - 1; pts.push([W * .62, v * .14], [W * .56, -60], [W * .54, -260]); }
       return { pts, rest, soft: 20 };
     }
-    if (step === 0) { // a loop in each corner of the window, and the line between them passes around the words
-      const X = Math.max(L * .87, r + 44), Y = r + 32, Xr = W - X, Yb = H - Y;
-      pts.push([-260, cy - H * .16], [-60, cy - H * .09], [X + r * .55, cy + H * .17], [x0 - 62, y1 + 30], [cx, H - 44], [x1 + 62, y1 + 30], ...arc(Xr, Yb, r, r, .64, 1.49), ...arc(Xr, Y, r, r, .51, 1.36), [x1 + 62, y0 - 28], [cx, 44], [x0 - 62, y0 - 28], ...arc(X, Y, r, r, .14, .99), ...arc(X, Yb, r, r, .01, .62)); rest = pts.length - 1; pts.push([X - r * .6, cy + H * .13], [-60, cy + H * .10], [-260, cy + H * .08]);
+    if (step === 0) { // the restless one: four loops, no two the same size, height or shape, down one side, under the words and up the other
+      const right = q => q.map(([x, y]) => [x1 + x * (W - x1), y * H]), left = q => q.map(([x, y]) => [x * x0, y * H]);
+      pts.push(...right([[1.75, .17], [1.16, .205], [.80, .222], [.56, .205], [.40, .145], [.46, .075], [.60, .075], [.655, .15], [.54, .255], [.40, .345], [.355, .46], [.42, .61], [.60, .725], [.80, .69], [.93, .56], [.87, .43], [.68, .385], [.44, .42], [.27, .51], [.235, .66], [.20, .80], [-.06, .91]]));
+      pts.push([cx + W * .04, H * .925], [cx - W * .08, H * .945], ...left([[.94, .915], [.70, .835], [.44, .765], [.24, .775], [.135, .85], [.20, .935], [.36, .945], [.475, .86], [.50, .73], [.57, .58], [.635, .42], [.585, .235], [.40, .125], [.20, .175], [.105, .32], [.17, .465], [.36, .515], [.58, .475], [.755, .375], [.835, .25]]));
+      rest = pts.length - 1; pts.push(...left([[.90, .10], [1.03, -.09], [1.25, -.36]]));
     } else if (step === 1) { // a falling curl on the left, then under the words and up the other side
       const n = 110, k = H * .108, m = Math.min(x0 * .315, 150); pts.push([L + m * 1.25, -300], [L + m * 1.0, -90]);
       for (let i = 0; i <= n; i++) { const s = i / n, a = s * 3.03 * TAU, e = mix(.90, 1.1, s); pts.push([L + 6 + m * e * Math.cos(a), mix(H * .115, H * .70, s) + k * e * Math.sin(a)]); }
@@ -435,7 +465,7 @@ class Track {
     const join = first => { if (end) add(lead(end, first), new Float32Array(120), () => wide, P.length - 1, 0, () => 0); };
     for (const k of list) {
       const f = FIGURES[name](k, box), p = curve(f.pts, f.soft), { z, crossings } = heights(p, box.half * 1.35 + 20); join(p[0]); P.push(k);
-      const s0 = add(p, z, () => wide, k, 0, () => 1.12), mark = f.pts[f.rest]; let upto = 0; for (let i = 1; i <= f.rest; i++) upto += near(f.pts[i], f.pts[i - 1]); let all = upto; for (let i = f.rest + 1; i < f.pts.length; i++) all += near(f.pts[i], f.pts[i - 1]);
+      const s0 = add(p, z, box.tiny ? i => mix(wide, 7, smooth(p[i][1], box.y1 === undefined || name === 'side' ? 1e6 : box.y0 - 90, box.y0)) : () => wide, k, 0, () => 1.12), mark = f.pts[f.rest]; let upto = 0; for (let i = 1; i <= f.rest; i++) upto += near(f.pts[i], f.pts[i - 1]); let all = upto; for (let i = f.rest + 1; i < f.pts.length; i++) all += near(f.pts[i], f.pts[i - 1]);
       let best = 0, dist = 1e9; p.forEach((q, i) => { const d = near(q, mark) + Math.abs(i / p.length - upto / all) * 600; if (d < dist) { dist = d; best = i; } });
       this.pieces[k] = { a: s0 * DS, head: (s0 + best) * DS, b: (s0 + p.length - 1) * DS, crossings: crossings.map(c => [c[0] + s0, c[1] + s0]) }; end = p[p.length - 1];
     }
@@ -649,8 +679,8 @@ function endPlace() { // where the finished icon lands, and where its small copy
   const d = narrow ? W * .5 : H * .52; return { d, s: d / 512, x: narrow ? W / 2 : 314 + (W - 320) / 2, y: H * .47, home };
 }
 function box() { // the free space around the words
-  const W = win.clientWidth, H = win.clientHeight, narrow = W < 1080, s = $('setup'), half = narrow ? 14 : clamp(W * .0205, 18, 28), l = s.offsetLeft, t = s.offsetTop, r = l + s.offsetWidth, d = t + s.offsetHeight;
-  return S.dir === 'side' ? { W, H, narrow, half, x0: r + 46, x1: W, y1: t - 16 } : { W, H, narrow, half, x0: l, x1: r, y0: t, y1: d };
+  const W = win.clientWidth, H = win.clientHeight, narrow = W < 1080, tiny = W < 560, s = $('setup'), half = tiny ? 12 : narrow ? 14 : clamp(W * .0205, 18, 28), l = s.offsetLeft, t = s.offsetTop, r = l + s.offsetWidth, d = t + s.offsetHeight;
+  return S.dir === 'side' ? { W, H, narrow, tiny, half, x0: r + 46, x1: W, y1: t - 16 } : { W, H, narrow, tiny, half, x0: l, x1: r, y0: t, y1: d };
 }
 let free;
 function lay(from) { ribbon.track = new Track(S.dir, free, place, from); ribbon.skipped = from; paint.setTrack(ribbon.track); }
