@@ -519,6 +519,7 @@ var templates = [
     { prefix: "space_trust_", page: "automation", card: "Spaces", key: "automation.spaces.<id>.trust", kind: "segmented", title: "Access" },
     { prefix: "space_public_web_", page: "automation", card: "Spaces", key: "automation.spaces.<id>.web", kind: "toggle", title: "Let agents browse public websites" },
     { prefix: "space_logins_", page: "automation", card: "Spaces", key: "automation.spaces.<id>.allow_agent_auth", kind: "segmented", title: "Logins" },
+    { prefix: "space_sign_out_", page: "automation", card: "Spaces", key: "", kind: "action", title: "Sign out agents" },
     { prefix: "space_domains_", page: "automation", card: "Spaces", key: "automation.spaces.<id>.domains", kind: "chips", title: "Allowed websites" }
 ]
 
@@ -621,9 +622,14 @@ function expandTemplates(ctx) {
         out.push({ id: "space_public_web_" + sid, page: "automation", card: sname, title: "Let agents browse public websites in " + sname,
                    desc: "", keywords: ["automation", "internet"], key: "automation.spaces." + sid + ".web", kind: "toggle" })
         out.push({ id: "space_logins_" + sid, page: "automation", card: sname, title: "Logins for " + sname,
-                   desc: "Off, Sandboxed (no logins), or Share saved logins.",
-                   keywords: ["automation", "agent", "logins", "signed in", "signed out", "sandbox", "sandboxed", "cookies", "share saved logins"],
+                   desc: sid === "automation" ? "Its own, kept, Private, or Share saved logins." : "Off, Sandboxed (no logins), or Share saved logins.",
+                   keywords: ["automation", "agent", "logins", "signed in", "signed out", "stay signed in", "sandbox", "sandboxed", "private", "cookies", "share saved logins"],
                    key: "automation.spaces." + sid + ".logins", kind: "segmented" })
+        if (sid === "automation")
+            out.push({ id: "space_sign_out_" + sid, page: "automation", card: sname, title: "Sign out agents",
+                       desc: "Signs agents out of every website and deletes their saved logins.",
+                       keywords: ["automation", "agent", "logins", "log out", "logout", "cookies", "wipe", "clear"],
+                       key: "", kind: "action" })
     }
     return out
 }
@@ -810,16 +816,21 @@ function hiddenHint(entry, cfg) {
     if (id.indexOf("space_trust_") === 0
             || id.indexOf("space_public_web_") === 0
             || id.indexOf("space_logins_") === 0
+            || id.indexOf("space_sign_out_") === 0
             || id.indexOf("space_domains_") === 0) {
         if (cfg.automationEnabled === false)
             return "Shown when Allow local scripts & assistants is on"
         var spaceId = id.indexOf("space_public_web_") === 0 ? id.slice(17)
             : (id.indexOf("space_logins_") === 0 ? id.slice(13)
-                : (id.indexOf("space_domains_") === 0 ? id.slice(14) : ""))
+                : (id.indexOf("space_domains_") === 0 ? id.slice(14)
+                    : (id.indexOf("space_sign_out_") === 0 ? id.slice(15) : "")))
         if (spaceId.length > 0 && cfg.spaceAutomationTrust
                 && String(cfg.spaceAutomationTrust(spaceId) || "off") === "off")
             return "Shown when Space access is on"
-        if (id.indexOf("space_domains_") === 0 && cfg.spaceLoginsMode && cfg.spaceAutomationAllowAuth) {
+        if (id.indexOf("space_sign_out_") === 0 && cfg.spaceEffectiveLoginsMode
+                && String(cfg.spaceEffectiveLoginsMode(spaceId)) === "shared")
+            return "Shown when agents have logins of their own"
+        if (id.indexOf("space_domains_") === 0 && spaceId !== "automation" && cfg.spaceLoginsMode && cfg.spaceAutomationAllowAuth) {
             if (String(cfg.spaceLoginsMode(spaceId) || "shared") === "sandboxed"
                     || !cfg.spaceAutomationAllowAuth(spaceId))
                 return "Shown when Logins is Share saved logins"
@@ -976,7 +987,7 @@ function valueText(entry, cfg, launcher) {
             else
                 mode = (cfg.spaceAutomationAllowAuth && cfg.spaceAutomationAllowAuth(sid)) ? "shared" : "off"
         }
-        return labelFor(mode, ["off", "Off", "sandboxed", "Sandboxed", "shared", "Share saved logins"])
+        return labelFor(mode, ["off", "Off", "own", "Its own, kept", "sandboxed", sid === "automation" ? "Private" : "Sandboxed", "shared", "Share saved logins"])
     }
     switch (entry.id) {
     case "search_engine": return labelFor(cfg.searchEngine, ["duckduckgo", "DuckDuckGo", "kagi", "Kagi", "google", "Google", "brave", "Brave", "startpage", "Startpage", "custom", "Custom"])

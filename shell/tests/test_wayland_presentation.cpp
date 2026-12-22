@@ -31,6 +31,7 @@
 #include "media/MediaController.h"
 #include "media/MprisService.h"
 #include "media/PipGeometryStore.h"
+#include "model/AgentSessionStore.h"
 #include "model/DownloadGuard.h"
 #include "model/DownloadsManager.h"
 #include "model/EssentialsModel.h"
@@ -971,6 +972,7 @@ void test_hover_overlay_and_qml_policy()
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "UpdateWatcher", Ravel::UpdateWatcher::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "BuildInfo", Ravel::BuildInfo::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "CredentialManager", Ravel::CredentialManager::instance());
+        qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "AgentSessionStore", Ravel::AgentSessionStore::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "BoostsManager", Ravel::BoostsManager::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "OnboardingManager", Ravel::OnboardingManager::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "VimHintController", Ravel::VimHintController::instance());

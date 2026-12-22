@@ -1094,6 +1094,17 @@ void LoopbackVerifyHttpServer::runLoop()
                     + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
                     + QByteArrayLiteral("\r\n\r\n")
                     + bodyBytes;
+            } else if (req.contains("/rav130-")) {
+                // A page, a site that signed the agent out, and one that wants a one-time code.
+                QByteArray const bodyBytes = req.contains("/rav130-session-ended")
+                    ? QByteArrayLiteral("<!DOCTYPE html><title>Mail</title><h1>Your session ended</h1><form><input type=\"email\"><input type=\"password\"><button>Sign in</button></form>")
+                    : (req.contains("/rav130-enter-code")
+                            ? QByteArrayLiteral("<!DOCTYPE html><title>Mail</title><h1>Check your phone</h1><form><input inputmode=\"numeric\" autocomplete=\"one-time-code\"><button>Next</button></form>")
+                            : QByteArrayLiteral("<!DOCTYPE html><title>Mail</title><h1>Inbox</h1><p>Three new messages.</p>"));
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
             } else if (req.contains("/captcha-dormant-invisible")) {
                 QByteArray const bodyBytes = QByteArrayLiteral(
                     "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Create a subreddit</title>"

@@ -166,21 +166,9 @@ bool TabManager::isAutomationWorkspace(QString const& workspaceId) const
 
 bool TabManager::isTabSandboxedSession(TabEntry const& tab) const
 {
-    if (tab.isEssential)
-        return false;
-    if (isWorkspaceSandboxed(tab.workspaceId))
-        return true;
-    // RAV-49 S2: When signed-in reads are off in the Automation Space, agent-opened tabs
-    // always run in the logged-out, sandboxed session even if logins = "shared".
-    if (tab.agentOpened && isAutomationWorkspace(tab.workspaceId)) {
-        auto* cfg = effectiveConfig();
-        QString wsName;
-        if (auto const* ws = workspaceById(tab.workspaceId))
-            wsName = ws->name;
-        if (!cfg || !cfg->spaceAutomationAllowAuth(tab.workspaceId, wsName))
-            return true;
-    }
-    return false;
+    // RAV-130: this holds for the whole Automation Space, whoever opened the tab, so a person who takes
+    // over an agent's tab to sign it in signs in the agent.
+    return !tab.isEssential && isWorkspaceSandboxed(tab.workspaceId);
 }
 
 bool TabManager::isTabInSandboxedSpace(int tabId) const
@@ -229,7 +217,24 @@ bool TabManager::hasAnySandboxedSpace() const
     return false;
 }
 
+bool TabManager::hasSandboxedSpaceBesidesAutomation() const
+{
+    return std::any_of(m_workspaces.cbegin(), m_workspaces.cend(), [this](WorkspaceEntry const& ws) {
+        return !isAutomationWorkspace(ws.id) && isWorkspaceSandboxed(ws.id);
+    });
+}
+
 void TabManager::clearSandbox()
+{
+    replacePrivateSession(/*automationTabsOnly=*/false);
+}
+
+void TabManager::replaceAutomationSession()
+{
+    replacePrivateSession(/*automationTabsOnly=*/true);
+}
+
+void TabManager::replacePrivateSession(bool automationTabsOnly)
 {
     if (WebView::Application::is_initialized())
         RavelWebApplication::the().reset_private_browsing_session();
@@ -239,7 +244,7 @@ void TabManager::clearSandbox()
     for (auto const& tab : m_tabs) {
         if (tab.isEssential || !tab.internalPage.isEmpty())
             continue;
-        if (!isTabSandboxedSession(tab))
+        if (!isTabSandboxedSession(tab) || (automationTabsOnly && !isAutomationWorkspace(tab.workspaceId)))
             continue;
         if (!tab.isLoaded && tab.discardSnapshot.has_value()) {
             unloadedBoundaryIds.append(tab.id);

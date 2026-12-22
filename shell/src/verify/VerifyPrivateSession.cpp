@@ -131,6 +131,8 @@ bool runVerifyPrivateSession(VerifyContext& ctx)
                 applyConfig();
                 QString const autoId = tabMgr->ensureAutomationSpace();
                 config->addSpaceAutomationDomain(autoId, QStringLiteral("127.0.0.1"));
+                // RAV-130: the Automation Space only uses the person's logins when it may.
+                config->setSpaceAutomationAllowAuth(autoId, true);
                 config->setSpaceLoginsMode(autoId, QStringLiteral("shared"));
                 applyConfig();
                 bool const noSandboxNothingHeld = !tabMgr->hasAnySandboxedSpace() && !privateSessionKeeper.isHolding()
@@ -214,7 +216,8 @@ bool runVerifyPrivateSession(VerifyContext& ctx)
                     return authReadService.activeJobCount() == 0;
                 }, 8000);
                 settle(500);
-                // Diagnostic only: references besides the keeper's. With 1 the keeper is the only thing
+                // Diagnostic only: references besides the keeper's (AgentSessionStore holds one too while the
+                // Automation Space has logins of its own). With 1 the keeper is the only thing
                 // keeping the jar alive; more means something upstream still holds it too.
                 unsigned const refsWhileUnloaded = privateSessionKeeper.heldSessionRefCount();
                 // References held by upstream alone. On pin 518646bc a private RequestServer keeps one for

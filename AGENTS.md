@@ -64,6 +64,9 @@ nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --
 # Sandboxed tabs (RAV-54 Steps B and C: Sleep Space now, the Automation fast path) merges unless it passes.
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-private-session
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-session-cookies
+# RAV-130: the Automation Space's own logins, end to end: real shells in throwaway folders, a local login
+# site and a pretend keyring on a private D-Bus (never yours). Needs dbus-daemon.
+nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-agent-logins
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-agent-bridge
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-ricing-onboarding
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-popouts

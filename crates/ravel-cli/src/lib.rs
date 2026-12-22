@@ -10,16 +10,15 @@ use ravel_ipc::{
     launcher_display_name, read_bounded_line, resolve_automation_socket_path, resolve_config_path,
     resolve_effective_palette_provider, resolve_palette_socket_path, resolve_socket_path, rules,
     supported_launcher_ids, validate_auth_http_url, validate_url, write_ndjson_frame,
-    AgentResponse, AuthReadResponse, AutomationLogins, AutomationTrust, AutomationWeb,
-    ClickRequest, CloseTabRequest, Command, ConfigError, ConsoleRequest, CrashesRequest, ErrorCode,
-    FillRequest, FrameError, KeyRequest, LeaveForUserRequest, LiveTabsRequest, NavigateRequest,
-    OpenRequest, OpenTabRequest, OpenVisibleRequest, OpenVisibleResponse, PaletteExecRequest,
-    PaletteItem, PaletteItemKind, PaletteListRequest, PathError, ProtocolVersionError, RavelConfig,
-    ReadFormat, ReadRequest, RequestEnvelope, ResponseEnvelope, ResponsePayload, ResponseResult,
-    ScreenshotRequest, SleepTabRequest, SnapshotElement, SnapshotRequest, SplitRequest,
-    SwitchSpaceRequest, TabMode, TypeRequest, UntrustedContent, UploadRequest, UrlValidationError,
-    WaitRequest, AUTOMATION_SOCKET_FILE_NAME, MAX_FRAME_BYTES, PALETTE_SOCKET_FILE_NAME,
-    PROTOCOL_VERSION,
+    AgentResponse, AuthReadResponse, AutomationTrust, AutomationWeb, ClickRequest, CloseTabRequest,
+    Command, ConfigError, ConsoleRequest, CrashesRequest, ErrorCode, FillRequest, FrameError,
+    KeyRequest, LeaveForUserRequest, LiveTabsRequest, NavigateRequest, OpenRequest, OpenTabRequest,
+    OpenVisibleRequest, OpenVisibleResponse, PaletteExecRequest, PaletteItem, PaletteItemKind,
+    PaletteListRequest, PathError, ProtocolVersionError, RavelConfig, ReadFormat, ReadRequest,
+    RequestEnvelope, ResponseEnvelope, ResponsePayload, ResponseResult, ScreenshotRequest,
+    SleepTabRequest, SnapshotElement, SnapshotRequest, SplitRequest, SwitchSpaceRequest, TabMode,
+    TypeRequest, UntrustedContent, UploadRequest, UrlValidationError, WaitRequest,
+    AUTOMATION_SOCKET_FILE_NAME, MAX_FRAME_BYTES, PALETTE_SOCKET_FILE_NAME, PROTOCOL_VERSION,
 };
 use serde::Serialize;
 use std::fs;
@@ -1581,7 +1580,7 @@ fn enforce_local_space_read_policy(
     if !eff.has_explicit_policy {
         return None;
     }
-    let allow_auth = eff.logins == AutomationLogins::Sandboxed || eff.configured_allow_agent_auth;
+    let allow_auth = eff.logins.is_separate() || eff.configured_allow_agent_auth;
     if eff.trust == AutomationTrust::Off {
         return Some(AuthReadResponse::denied(
             "auth_not_allowed",
@@ -3373,7 +3372,7 @@ mod tests {
         assert_eq!(spaces.len(), 3);
         assert_eq!(spaces[0]["space"], "automation");
         assert_eq!(spaces[0]["trust"], "read-only");
-        assert_eq!(spaces[0]["logins"], "off");
+        assert_eq!(spaces[0]["logins"], "own");
         assert_eq!(spaces[0]["web"], "public");
         assert_eq!(spaces[1]["space"], "personal");
         assert_eq!(spaces[1]["logins"], "shared");
@@ -3388,7 +3387,7 @@ mod tests {
         })
         .expect("status text should succeed");
         assert!(
-            text_out.contains("automation: access=read-only, logins=off, web=public"),
+            text_out.contains("automation: access=read-only, logins=own, web=public"),
             "{text_out}"
         );
         assert!(

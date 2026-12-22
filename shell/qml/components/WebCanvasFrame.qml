@@ -329,7 +329,7 @@ Item {
         var manual = Boolean(ctx.manualTrigger)
         if (webView.privateSession) {
             if (manual)
-                canvasFrame.webContextToastRequested(qsTr("Saved logins are off in Sandboxed Spaces."), false)
+                canvasFrame.webContextToastRequested(qsTr("Your saved logins are off in this Space."), false)
             else if (autofillPopup.visible && _activeAutofillView === webView)
                 autofillPopup.closeInternally()
             return
@@ -366,7 +366,7 @@ Item {
             return false
         }
         if (view.privateSession) {
-            canvasFrame.webContextToastRequested(qsTr("Saved logins are off in Sandboxed Spaces."), false)
+            canvasFrame.webContextToastRequested(qsTr("Your saved logins are off in this Space."), false)
             return false
         }
         if (!CredentialManager.isOriginEligible(String(view.url || ""))) {

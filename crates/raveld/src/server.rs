@@ -4,8 +4,8 @@ use ravel_ipc::{
     is_allowed_automation_key, is_mutating_automation_action, normalize_space_automation_key,
     read_bounded_line, resolve_automation_socket_path, resolve_effective_palette_provider,
     resolve_palette_socket_path, slugify_space_name, validate_auth_http_url, validate_url,
-    verify_socket_file, write_ndjson_frame, AgentResponse, AuthReadResponse, AutomationLogins,
-    AutomationTrust, Command, EffectiveSpaceAutomation, ErrorCode, OpenRequest, OpenVisibleRequest,
+    verify_socket_file, write_ndjson_frame, AgentResponse, AuthReadResponse, AutomationTrust,
+    Command, EffectiveSpaceAutomation, ErrorCode, OpenRequest, OpenVisibleRequest,
     OpenVisibleResponse, PaletteExecRequest, PaletteItem, PaletteItemKind, PaletteListRequest,
     PathError, RavelConfig, ReadFormat, ReadRequest, RequestEnvelope, ResponseEnvelope,
     ResponsePayload, ResponseResult, SnapshotRequest, SpaceActionRequest, TabInfo, TabMode,
@@ -1375,8 +1375,7 @@ impl DaemonState {
         // obviously denied reads fail fast even before contacting the live shell.
         let eff = cfg.effective_space_automation(&space_name);
         if eff.has_explicit_policy {
-            let allow_auth =
-                eff.logins == AutomationLogins::Sandboxed || eff.configured_allow_agent_auth;
+            let allow_auth = eff.logins.is_separate() || eff.configured_allow_agent_auth;
             if eff.trust == AutomationTrust::Off {
                 return ResponseEnvelope::ok(
                     id,
@@ -1523,8 +1522,7 @@ impl DaemonState {
             let is_public_https = normalized_url.to_ascii_lowercase().starts_with("https://")
                 && check_public_web_url(&normalized_url).is_ok();
             if !(eff.public_web && is_public_https) {
-                let allow_auth =
-                    eff.logins == AutomationLogins::Sandboxed || eff.configured_allow_agent_auth;
+                let allow_auth = eff.logins.is_separate() || eff.configured_allow_agent_auth;
                 if !allow_auth {
                     let msg = if is_public_https {
                         format!(
@@ -1675,7 +1673,7 @@ impl DaemonState {
                     let allowlisted = validate_auth_http_url(norm_url).is_ok()
                         && !eff.allowed_domains.is_empty()
                         && host_matches_automation_allowlist(host, &eff.allowed_domains);
-                    let public_allowed = space_allows_public_live_url(&eff, space_name, norm_url);
+                    let public_allowed = space_allows_public_live_url(&eff, norm_url);
                     if !allowlisted && !public_allowed {
                         return ResponseEnvelope::ok(
                             id,
@@ -2002,15 +2000,8 @@ fn validate_live_tab_url(raw: &str) -> Result<(String, String), String> {
         .map_err(|e| e.to_string())
 }
 
-fn space_allows_public_live_url(
-    eff: &EffectiveSpaceAutomation,
-    space_name: &str,
-    norm_url: &str,
-) -> bool {
-    eff.public_web
-        && (eff.logins == AutomationLogins::Sandboxed
-            || (is_automation_space_key(space_name) && !eff.configured_allow_agent_auth))
-        && check_public_web_url(norm_url).is_ok()
+fn space_allows_public_live_url(eff: &EffectiveSpaceAutomation, norm_url: &str) -> bool {
+    eff.public_web && eff.logins.is_separate() && check_public_web_url(norm_url).is_ok()
 }
 
 fn plain_space_off_msg(space_name: &str) -> String {
@@ -2041,7 +2032,7 @@ fn plain_live_domain_denied_msg(
         "shared" => {
             if eff.public_web {
                 if is_auto {
-                    "Automation is set to Share saved logins, so live tabs only open websites in Allowed websites. To read any public website signed out, use ravel_read, or set Automation > Logins to Sandboxed or Off in Settings > Automation.".to_owned()
+                    "Automation is set to Share saved logins, so live tabs only open websites in Allowed websites. To read any public website signed out, use ravel_read, or set Automation > Logins to \"Its own, kept\" or Private in Settings > Automation.".to_owned()
                 } else {
                     format!(
                         "{space_name} is set to Share saved logins, so live tabs only open websites in Allowed websites. To read any public website signed out, use ravel_read, or set {space_name} > Logins to Sandboxed (no logins) in Settings > Automation."
@@ -2049,7 +2040,7 @@ fn plain_live_domain_denied_msg(
                 }
             } else if public_looking {
                 if is_auto {
-                    "That website is not in Automation's Allowed websites. Add it to Allowed websites in Settings > Automation for signed-in access, or turn on \"Let agents browse public websites\" and set Automation > Logins to Sandboxed or Off to browse public websites signed out.".to_owned()
+                    "That website is not in Automation's Allowed websites. Add it to Allowed websites in Settings > Automation for signed-in access, or turn on \"Let agents browse public websites\" and set Automation > Logins to \"Its own, kept\" or Private to browse public websites without your logins.".to_owned()
                 } else {
                     format!(
                         "That website is not in {space_name}'s Allowed websites. Add it to Allowed websites in Settings > Automation for signed-in access, or turn on \"Let agents browse public websites\" and set {space_name} > Logins to Sandboxed (no logins) to browse public websites signed out."

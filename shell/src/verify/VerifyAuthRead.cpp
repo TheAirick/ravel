@@ -181,17 +181,19 @@ bool runVerifyAuthRead(VerifyContext& ctx)
                 config->flushPendingWrites();
                 QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
 
-                // RAV-127: A fresh Automation Space starts with signed-in pages off.
+                // RAV-127: A fresh Automation Space never uses the person's logins. RAV-130: it has its own, so
+                // the read runs there and finds nobody signed in.
                 bool const freshAutoAuthOff = !config->spaceAutomationAllowAuth(autoSpaceId);
-                QJsonObject const freshAutoDenied = sendAutomationJson(QJsonObject {
+                QJsonObject const freshAutoRead = sendAutomationJson(QJsonObject {
                     { QStringLiteral("type"), QStringLiteral("read") },
                     { QStringLiteral("auth"), true },
                     { QStringLiteral("space"), QStringLiteral("Automation") },
                     { QStringLiteral("url"), baseUrl + QStringLiteral("/auth-dashboard") },
                 });
-                bool const freshAutoDeniedOk = freshAutoAuthOff
-                    && freshAutoDenied.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
-                    && freshAutoDenied.value(QStringLiteral("reason")).toString() == QStringLiteral("auth_not_allowed");
+                bool const freshAutoReadOk = freshAutoAuthOff
+                    && freshAutoRead.value(QStringLiteral("status")).toString() == QStringLiteral("needs_attention")
+                    && freshAutoRead.value(QStringLiteral("reason")).toString() == QStringLiteral("login_required")
+                    && config->spaceEffectiveLoginsMode(autoSpaceId) == QStringLiteral("own");
 
                 // Explicitly opt in for the signed-in read assertions in Steps 2–6b.
                 config->setSpaceAutomationAllowAuth(autoSpaceId, true);
@@ -291,14 +293,14 @@ bool runVerifyAuthRead(VerifyContext& ctx)
                     && alertResp.value(QStringLiteral("text")).toString().contains(QStringLiteral("After Alert"))
                     && alertTimer.elapsed() < 5000;
 
-                bool const step2Ok = !autoSpaceId.isEmpty() && freshAutoDeniedOk && sockExists0600 && authNotAllowedOk && readOnlyOk
+                bool const step2Ok = !autoSpaceId.isEmpty() && freshAutoReadOk && sockExists0600 && authNotAllowedOk && readOnlyOk
                     && hostDeniedOk && redirDeniedOk && foreignLoginOk && attachmentBlockedOk && alertDismissedOk;
                 reportStep(
                     QStringLiteral("2.policy-and-read-only-guard"),
                     step2Ok,
-                    QStringLiteral("spaceId=%1 freshAutoOff=%2 sock0600=%3 authDenied=%4 roViolation=%5 hostDenied=%6 redirDenied=%7 foreignLogin=%8 attachBlocked=%9(%10ms,dlFiles=%11) alertOk=%12")
+                    QStringLiteral("spaceId=%1 freshAutoSignedOut=%2 sock0600=%3 authDenied=%4 roViolation=%5 hostDenied=%6 redirDenied=%7 foreignLogin=%8 attachBlocked=%9(%10ms,dlFiles=%11) alertOk=%12")
                         .arg(autoSpaceId)
-                        .arg(freshAutoDeniedOk ? "true" : "false")
+                        .arg(freshAutoReadOk ? "true" : "false")
                         .arg(sockExists0600 ? "true" : "false")
                         .arg(authNotAllowedOk ? "true" : "false")
                         .arg(readOnlyOk ? "true" : "false")
@@ -575,8 +577,11 @@ bool runVerifyAuthRead(VerifyContext& ctx)
                             .arg(heldResp.value(QStringLiteral("status")).toString()));
                 }
 
-                // Step 6c: RAV-49 — switching Share saved logins -> Off refuses signed-in reads at once.
+                // Step 6c: RAV-49 — no longer sharing ends reads with the person's logins at once. RAV-130: the
+                // same read now runs with the agents' own logins, where nobody is signed in.
                 {
+                    // Its page signs in whoever loads it: reloaded in the agents' session, it would sign them in.
+                    tabMgr->closeTab(seedTabId);
                     config->setSpaceAutomationAllowAuth(autoSpaceId, false);
                     config->flushPendingWrites();
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
@@ -592,14 +597,17 @@ bool runVerifyAuthRead(VerifyContext& ctx)
                     QString const reportedLogins = statusResp.value(QStringLiteral("spaces")).toObject()
                         .value(autoSpaceId).toObject().value(QStringLiteral("logins")).toString();
                     bool const step6cOk = !offReadResp.value(QStringLiteral("ok")).toBool(true)
-                        && offReadResp.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
-                        && offReadResp.value(QStringLiteral("reason")).toString() == QStringLiteral("auth_not_allowed")
-                        && reportedLogins == QStringLiteral("off");
+                        && offReadResp.value(QStringLiteral("status")).toString() == QStringLiteral("needs_attention")
+                        && offReadResp.value(QStringLiteral("reason")).toString() == QStringLiteral("login_required")
+                        && reportedLogins == QStringLiteral("own");
                     reportStep(
-                        QStringLiteral("6c.rav49-share-to-off-refused"),
+                        QStringLiteral("6c.rav49-stop-sharing-signs-out"),
                         step6cOk,
-                        QStringLiteral("reason=%1 logins=%2")
-                            .arg(offReadResp.value(QStringLiteral("reason")).toString(), reportedLogins));
+                        QStringLiteral("ok=%1 status=%2 reason=%3 error=%4 logins=%5")
+                            .arg(offReadResp.value(QStringLiteral("ok")).toBool(false) ? "true" : "false",
+                                offReadResp.value(QStringLiteral("status")).toString(),
+                                offReadResp.value(QStringLiteral("reason")).toString(),
+                                offReadResp.value(QStringLiteral("error")).toString(), reportedLogins));
                     config->setSpaceAutomationAllowAuth(autoSpaceId, true);
                     config->flushPendingWrites();
                 }

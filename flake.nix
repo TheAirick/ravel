@@ -638,6 +638,8 @@ EOF
               pkgs.angle
               # RAV-57: config.toml parser (header-only, see shell/CMakeLists.txt).
               pkgs.tomlplusplus
+              # RAV-130: encrypts the agents' saved logins (the engine links the same library).
+              pkgs.openssl
               ladybirdEngine
               ladybirdSdk
             ];
@@ -1023,6 +1025,8 @@ EOF
               pkgs.angle
               # RAV-57: config.toml parser (header-only, see shell/CMakeLists.txt).
               pkgs.tomlplusplus
+              # RAV-130: encrypts the agents' saved logins (the engine links the same library).
+              pkgs.openssl
               ladybirdEngine
               ladybirdSdk
             ];

@@ -627,6 +627,9 @@ void test_space_logins_search()
             foundShare: byShare.includes("space_logins_default"),
             valOff: valueText(entry, { spaceEffectiveLoginsMode: () => "off" }),
             valSandboxed: valueText(entry, { spaceEffectiveLoginsMode: () => "sandboxed" }),
+            valOwn: valueText(entry, { spaceEffectiveLoginsMode: () => "own" }),
+            foundSignOut: search("sign out agents", ctx).flat[0].id === "space_sign_out_automation"
+                && !expandTemplates(ctx).some(e => e.id === "space_sign_out_default"),
             valShared: valueText(entry, { spaceEffectiveLoginsMode: () => "shared" }),
             hintAutoOff: hiddenHint(entry, { automationEnabled: false }),
             hintTrustOff: hiddenHint(entry, { automationEnabled: true, spaceAutomationTrust: () => "off" }),
@@ -647,7 +650,9 @@ void test_space_logins_search()
         && res.property(QStringLiteral("foundSignedIn")).toBool()
         && res.property(QStringLiteral("foundShare")).toBool()
         && res.property(QStringLiteral("valOff")).toString() == QStringLiteral("Off")
-        && res.property(QStringLiteral("valSandboxed")).toString() == QStringLiteral("Sandboxed")
+        && res.property(QStringLiteral("valSandboxed")).toString() == QStringLiteral("Private")
+        && res.property(QStringLiteral("valOwn")).toString() == QStringLiteral("Its own, kept")
+        && res.property(QStringLiteral("foundSignOut")).toBool()
         && res.property(QStringLiteral("valShared")).toString() == QStringLiteral("Share saved logins")
         && res.property(QStringLiteral("hintAutoOff")).toString() == QStringLiteral("Shown when Allow local scripts & assistants is on")
         && res.property(QStringLiteral("hintTrustOff")).toString() == QStringLiteral("Shown when Space access is on")

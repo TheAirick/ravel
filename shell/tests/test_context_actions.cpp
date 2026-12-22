@@ -1559,6 +1559,8 @@ void testEverySpawnPathUsesHostEnvironment()
                 { QStringLiteral("src/verify/VerifyPalette.cpp"), 1 }, // --verify-palette: the ravel CLI
                 { QStringLiteral("src/verify/VerifyRenderCheck.cpp"), 2 }, // --verify-media-mpris: hyprctl (2)
                 { QStringLiteral("src/verify/VerifySettings.cpp"), 1 }, // --verify-settings: ravel-shell
+                { QStringLiteral("src/verify/VerifyAgentLogins.cpp"), 1 }, // --verify-agent-logins: ravel-shell itself
+                { QStringLiteral("src/verify/FakeSecretService.cpp"), 1 }, // --verify-agent-logins: a private dbus-daemon
                 { QStringLiteral("src/verify/VerifySessionCookies.cpp"), 1 }, // --verify-session-cookies: ravel-shell itself
                 { QStringLiteral("src/verify/VerifyZoom.cpp"), 1 }, // --verify-zoom: ravel-shell itself (restart persistence)
                 { QStringLiteral("src/lifecycle/SmartResumeVerify.cpp"), 1 }, // --verify-resume: ravel-shell itself

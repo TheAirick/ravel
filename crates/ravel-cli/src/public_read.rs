@@ -12,8 +12,7 @@
 use ravel_ipc::{
     check_public_web_url, host_matches_automation_allowlist, normalize_space_automation_key,
     resolve_public_web_url, slugify_space_name, utc_now_iso8601, validate_auth_http_url,
-    AuthReadResponse, AutomationLogins, AutomationTrust, PublicWebError, RavelConfig,
-    UntrustedContent,
+    AuthReadResponse, AutomationTrust, PublicWebError, RavelConfig, UntrustedContent,
 };
 use raveld::engine::{EngineError, HeadlessPublicReadOutput, ShellEngineBridge};
 
@@ -53,8 +52,7 @@ pub(crate) fn public_read_target(
         return None;
     }
     if explicit_auth.is_none() {
-        let signed_in_allowed =
-            eff.logins == AutomationLogins::Sandboxed || eff.configured_allow_agent_auth;
+        let signed_in_allowed = eff.logins.is_separate() || eff.configured_allow_agent_auth;
         if signed_in_allowed {
             if let Ok((_, host)) = validate_auth_http_url(url) {
                 if host_matches_automation_allowlist(&host, &eff.allowed_domains) {

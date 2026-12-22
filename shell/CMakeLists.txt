@@ -66,6 +66,10 @@ find_package(Vulkan QUIET)
 find_path(RAVEL_TOMLPP_INCLUDE_DIR toml++/toml.hpp REQUIRED)
 include_directories(SYSTEM "${RAVEL_TOMLPP_INCLUDE_DIR}")
 
+# RAV-130: AES-256-GCM for the agents' saved logins (src/model/AgentSessionFile.cpp). The engine
+# already links the same libcrypto, so no extra library ships.
+find_package(OpenSSL 3.0 REQUIRED COMPONENTS Crypto)
+
 set(RAVEL_HAS_WAYLAND_DMABUF FALSE)
 set(RAVEL_HAS_EGL_DMABUF FALSE)
 set(RAVEL_HAS_WAYLAND_CLIENT FALSE)
@@ -465,6 +469,9 @@ set(RAVEL_VERIFY_SOURCES
     src/verify/LoopbackVerifyHttpServer.cpp
     src/verify/VerifyAgentBridge.cpp
     src/verify/VerifyAuthRead.cpp
+    src/verify/VerifyAgentLogins.cpp
+    src/verify/FakeSecretService.h
+    src/verify/FakeSecretService.cpp
     src/verify/VerifyAutofill.cpp
     src/verify/VerifyClipboard.cpp
     src/verify/VerifyContext.h
@@ -692,6 +699,10 @@ qt_add_qml_module(ravel-shell
         src/model/PeekGeometryStore.h
         src/model/PeekGeometryStore.cpp
         src/model/SessionCookiesStore.h
+        src/model/AgentSessionFile.h
+        src/model/AgentSessionFile.cpp
+        src/model/AgentSessionStore.h
+        src/model/AgentSessionStore.cpp
         src/model/SessionCookiesStore.cpp
         src/model/SessionStore.h
         src/model/SessionStore.cpp
@@ -1026,6 +1037,7 @@ target_compile_options(ravel-shell PRIVATE
 )
 
 target_link_libraries(ravel-shell PRIVATE
+    OpenSSL::Crypto
     Qt6::Core
     Qt6::Gui
     Qt6::Widgets
@@ -1293,6 +1305,10 @@ add_executable(ravel-presentation-tests
     src/model/PeekGeometryStore.h
     src/model/PeekGeometryStore.cpp
     src/model/SessionCookiesStore.h
+    src/model/AgentSessionFile.h
+    src/model/AgentSessionFile.cpp
+    src/model/AgentSessionStore.h
+    src/model/AgentSessionStore.cpp
     src/model/SessionCookiesStore.cpp
     src/model/SessionStore.h
     src/model/SessionStore.cpp
@@ -1391,6 +1407,7 @@ target_compile_options(ravel-presentation-tests PRIVATE
 )
 
 target_link_libraries(ravel-presentation-tests PRIVATE
+    OpenSSL::Crypto
     Qt6::Core
     Qt6::Gui
     Qt6::Widgets
@@ -1550,6 +1567,10 @@ add_executable(ravel-tabmodel-tests
     src/model/PeekGeometryStore.h
     src/model/PeekGeometryStore.cpp
     src/model/SessionCookiesStore.h
+    src/model/AgentSessionFile.h
+    src/model/AgentSessionFile.cpp
+    src/model/AgentSessionStore.h
+    src/model/AgentSessionStore.cpp
     src/model/SessionCookiesStore.cpp
     src/model/SessionStore.h
     src/model/SessionStore.cpp
@@ -1608,6 +1629,7 @@ target_compile_options(ravel-tabmodel-tests PRIVATE
 )
 
 target_link_libraries(ravel-tabmodel-tests PRIVATE
+    OpenSSL::Crypto
     Qt6::Core
     Qt6::Gui
     Qt6::Widgets
@@ -3010,6 +3032,22 @@ foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK
 endforeach()
 add_dependencies(ravel-session-cookies-tests ravel-build-stamp)
 add_test(NAME ravel-session-cookies-tests COMMAND ravel-session-cookies-tests)
+
+# RAV-130: the encrypted file and the keyring client, against a fake keyring on a private D-Bus.
+add_executable(ravel-agent-session-tests
+    tests/test_agent_session.cpp
+    src/verify/FakeSecretService.h
+    src/verify/FakeSecretService.cpp
+    ${_ravel_known_bugs_sources})
+set_target_properties(ravel-agent-session-tests PROPERTIES AUTOMOC ON)
+foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK_LIBRARIES)
+    get_target_property(_ravel_value ravel-tabmodel-tests ${_ravel_prop})
+    if(_ravel_value)
+        set_property(TARGET ravel-agent-session-tests PROPERTY ${_ravel_prop} "${_ravel_value}")
+    endif()
+endforeach()
+add_dependencies(ravel-agent-session-tests ravel-build-stamp)
+add_test(NAME ravel-agent-session-tests COMMAND ravel-agent-session-tests)
 
 # RAV-56 bug 1: a second plain launch raises the running browser and exits 0 (fully sandboxed:
 # throwaway HOME/XDG dirs, offscreen, no D-Bus/Wayland/X).

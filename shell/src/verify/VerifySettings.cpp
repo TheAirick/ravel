@@ -1569,38 +1569,82 @@ bool runVerifySettings(VerifyContext& ctx)
                         auto* autoLoginsSeg = findQuickItem(settingsPage, QStringLiteral("settingsControl_space_logins_automation"));
                         auto* autoDomainsRow = findQuickItem(settingsPage, QStringLiteral("settingsRow_space_domains_automation"));
                         bool const shownOn = config->automationSpaceEnabled() && autoCardOn != nullptr;
-                        bool const autoDefaultsOffOk = config->spaceAutomationTrust(QStringLiteral("automation")) == QStringLiteral("read-only")
+                        auto* autoSignOutRow = findQuickItem(settingsPage, QStringLiteral("settingsRow_space_sign_out_automation"));
+                        auto* autoSignOutBanner = findQuickItem(settingsPage, QStringLiteral("settingsBanner_space_sign_out_automation"));
+                        auto* autoSwitchBanner = findQuickItem(settingsPage, QStringLiteral("settingsBanner_space_logins_reload_automation"));
+                        auto* autoNotKeptBanner = findQuickItem(settingsPage, QStringLiteral("settingsBanner_agent_logins_not_kept_automation"));
+                        // RAV-130: the Automation Space starts with logins of its own, kept, never the person's.
+                        bool const autoDefaultsOk = config->spaceAutomationTrust(QStringLiteral("automation")) == QStringLiteral("read-only")
                             && !config->spaceAutomationAllowAuth(QStringLiteral("automation"))
-                            && autoLoginsSeg && autoLoginsSeg->property("currentValue").toString() == QStringLiteral("off")
-                            && autoDomainsRow && !autoDomainsRow->isVisible()
+                            && autoLoginsSeg && autoLoginsSeg->property("currentValue").toString() == QStringLiteral("own")
+                            && autoDomainsRow && autoDomainsRow->isVisible()
                             && autoLoginsRow
-                            && autoLoginsRow->property("subtitle").toString().contains(QStringLiteral("never see pages where you're signed in"))
+                            && autoLoginsRow->property("subtitle").toString().contains(QStringLiteral("never yours"))
                             && autoLoginsRow->property("infoTip").toString().contains(QStringLiteral("Essentials"));
                         bool autoCycleOk = false;
-                        if (autoLoginsSeg && autoLoginsRow && autoDomainsRow) {
+                        if (autoLoginsSeg && autoLoginsRow && autoDomainsRow && autoSignOutRow && autoSignOutBanner && autoSwitchBanner && autoNotKeptBanner) {
+                            QVariantList const am = autoLoginsSeg->property("model").toList();
+                            bool const labelsOk = am.size() == 3
+                                && am[0].toMap().value(QStringLiteral("label")).toString() == QStringLiteral("Its own, kept")
+                                && am[1].toMap().value(QStringLiteral("label")).toString() == QStringLiteral("Private")
+                                && am[2].toMap().value(QStringLiteral("label")).toString() == QStringLiteral("Share saved logins");
+                            // This run saves nothing, and Settings says so instead of promising to keep logins.
+                            bool const saysNotKept = autoNotKeptBanner->isVisible()
+                                && autoNotKeptBanner->property("text").toString().startsWith(QStringLiteral("Not kept"));
+                            // Sign out agents asks once; Cancel does nothing.
+                            QMetaObject::invokeMethod(autoSignOutRow, "captionActionClicked");
+                            pumpMs(40);
+                            bool const asksOnce = autoSignOutRow->isVisible() && autoSignOutBanner->isVisible()
+                                && autoSignOutBanner->property("actionLabel").toString() == QStringLiteral("Sign out agents");
+                            QMetaObject::invokeMethod(autoSignOutBanner, "secondaryActionClicked");
+                            pumpMs(40);
+                            bool const cancelled = !autoSignOutBanner->isVisible();
+                            QMetaObject::invokeMethod(autoSignOutRow, "captionActionClicked");
+                            pumpMs(40);
+                            QMetaObject::invokeMethod(autoSignOutBanner, "actionClicked");
+                            pumpMs(40);
+                            bool const signedOut = autoSignOutBanner->isVisible()
+                                && autoSignOutBanner->property("text").toString() == QStringLiteral("Agents are signed out everywhere.");
+                            QMetaObject::invokeMethod(autoSignOutBanner, "actionClicked");
+
                             QMetaObject::invokeMethod(autoLoginsSeg, "activate", Q_ARG(QVariant, QStringLiteral("shared")));
                             pumpMs(40);
-                            bool const shareShowsDomains = autoDomainsRow->isVisible()
+                            bool const shareWorks = autoDomainsRow->isVisible() && !autoSignOutRow->isVisible() && !autoNotKeptBanner->isVisible()
                                 && config->spaceEffectiveLoginsMode(QStringLiteral("automation")) == QStringLiteral("shared");
+                            QMetaObject::invokeMethod(autoLoginsSeg, "activate", Q_ARG(QVariant, QStringLiteral("own")));
+                            pumpMs(40);
+                            bool const ownWorks = autoSignOutRow->isVisible()
+                                && config->spaceEffectiveLoginsMode(QStringLiteral("automation")) == QStringLiteral("own")
+                                && config->spaceLoginsMode(QStringLiteral("automation")) == QStringLiteral("sandboxed");
+                            // Private deletes what was kept, so it asks first.
                             QMetaObject::invokeMethod(autoLoginsSeg, "activate", Q_ARG(QVariant, QStringLiteral("sandboxed")));
                             pumpMs(40);
-                            bool const sandboxShowsClearAndHidesDomains = !autoDomainsRow->isVisible()
+                            bool const privateAsks = autoSwitchBanner->isVisible()
+                                && config->spaceEffectiveLoginsMode(QStringLiteral("automation")) == QStringLiteral("own");
+                            QMetaObject::invokeMethod(autoSwitchBanner, "actionClicked");
+                            pumpMs(40);
+                            bool const privateWorks = !autoSwitchBanner->isVisible() && autoSignOutRow->isVisible() && !autoNotKeptBanner->isVisible()
                                 && config->spaceEffectiveLoginsMode(QStringLiteral("automation")) == QStringLiteral("sandboxed")
-                                && autoLoginsRow->property("captionActionLabel").toString() == QStringLiteral("Clear Sandbox")
-                                && findQuickItem(settingsPage, QStringLiteral("settingsButton_clear_sandbox")) == nullptr;
-                            QMetaObject::invokeMethod(autoLoginsSeg, "activate", Q_ARG(QVariant, QStringLiteral("off")));
+                                && autoLoginsRow->property("subtitle").toString().contains(QStringLiteral("wiped when Ravel closes"))
+                                && autoLoginsRow->property("captionActionLabel").toString().isEmpty();
+                            QMetaObject::invokeMethod(autoLoginsSeg, "activate", Q_ARG(QVariant, QStringLiteral("own")));
                             pumpMs(40);
                             config->flushPendingWrites();
                             Ravel::RavelConfig reloadedAuto(false);
                             reloadedAuto.loadFromPaths(verifySandboxConfigPath, config->themeFilePath(), false);
-                            bool const offFromSandboxPersists = !autoDomainsRow->isVisible()
-                                && autoLoginsSeg->property("currentValue").toString() == QStringLiteral("off")
-                                && config->spaceLoginsMode(QStringLiteral("automation")) == QStringLiteral("shared")
+                            bool const ownPersists = autoLoginsSeg->property("currentValue").toString() == QStringLiteral("own")
                                 && !config->spaceAutomationAllowAuth(QStringLiteral("automation"))
-                                && reloadedAuto.spaceEffectiveLoginsMode(QStringLiteral("automation")) == QStringLiteral("off");
-                            autoCycleOk = shareShowsDomains && sandboxShowsClearAndHidesDomains && offFromSandboxPersists;
+                                && reloadedAuto.spaceEffectiveLoginsMode(QStringLiteral("automation")) == QStringLiteral("own");
+                            autoCycleOk = labelsOk && saysNotKept && asksOnce && cancelled && signedOut && shareWorks && ownWorks
+                                && privateAsks && privateWorks && ownPersists;
+                            if (!autoCycleOk) {
+                                std::cerr << "ravel-shell: verify-settings agent logins: labels=" << labelsOk << " saysNotKept=" << saysNotKept
+                                          << " asksOnce=" << asksOnce << " cancelled=" << cancelled << " signedOut=" << signedOut
+                                          << " share=" << shareWorks << " own=" << ownWorks << " privateAsks=" << privateAsks
+                                          << " private=" << privateWorks << " persists=" << ownPersists << '\n';
+                            }
                         }
-                        dedicatedToggleOk = hiddenOff && shownOn && autoDefaultsOffOk && autoCycleOk;
+                        dedicatedToggleOk = hiddenOff && shownOn && autoDefaultsOk && autoCycleOk;
                     }
 
                     // Leaving automation -> tabs MUST stay on #tabs without snapping back to #appearance!

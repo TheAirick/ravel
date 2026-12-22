@@ -370,7 +370,13 @@ bool RavelConfig::isValidAutomationTrust(QString const& trust)
 bool RavelConfig::isValidLoginsMode(QString const& mode)
 {
     return mode == QStringLiteral("shared")
-        || mode == QStringLiteral("sandboxed");
+        || mode == QStringLiteral("sandboxed")
+        || mode == QStringLiteral("own");
+}
+
+bool RavelConfig::isAutomationSpaceKey(QString const& spaceKey)
+{
+    return spaceKey.trimmed().compare(QStringLiteral("automation"), Qt::CaseInsensitive) == 0;
 }
 
 void RavelConfig::setConfigWarnings(QStringList warnings)
@@ -4820,14 +4826,30 @@ bool RavelConfig::spaceAutomationAllowAuth(QString const& spaceKey, QString cons
 
 QString RavelConfig::spaceLoginsMode(QString const& spaceKey, QString const& spaceName) const
 {
+    // Which logins the Space's pages use: the person's ("shared") or a set apart from them ("sandboxed").
+    // RAV-130: "own" is a set apart too, one that is also kept (see spaceKeepsLogins()).
     auto const policy = rawSpaceAutomationPolicy(spaceKey, spaceName);
-    if (policy.has_value() && policy->logins.has_value() && isValidLoginsMode(*policy->logins))
-        return *policy->logins;
+    QString const configured = policy.has_value() ? policy->logins.value_or(QStringLiteral("shared")) : QStringLiteral("shared");
+    if (configured != QStringLiteral("shared"))
+        return QStringLiteral("sandboxed");
+    // The Automation Space only ever uses the person's logins when they chose to share them.
+    if (isAutomationSpaceKey(spaceKey) && !(policy.has_value() && policy->allowAgentAuth))
+        return QStringLiteral("sandboxed");
     return QStringLiteral("shared");
+}
+
+bool RavelConfig::spaceKeepsLogins(QString const& spaceKey, QString const& spaceName) const
+{
+    if (!isAutomationSpaceKey(spaceKey) || spaceLoginsMode(spaceKey, spaceName) != QStringLiteral("sandboxed"))
+        return false;
+    auto const policy = rawSpaceAutomationPolicy(spaceKey, spaceName);
+    return !policy.has_value() || policy->logins.value_or(QString()) != QStringLiteral("sandboxed");
 }
 
 QString RavelConfig::spaceEffectiveLoginsMode(QString const& spaceKey, QString const& spaceName) const
 {
+    if (spaceKeepsLogins(spaceKey, spaceName))
+        return QStringLiteral("own");
     if (spaceLoginsMode(spaceKey, spaceName) == QStringLiteral("sandboxed"))
         return QStringLiteral("sandboxed");
     return spaceAutomationAllowAuth(spaceKey, spaceName)
@@ -5038,6 +5060,9 @@ void RavelConfig::setSpaceLoginsMode(QString const& spaceKey, QString const& mod
     QString const cleanKey = normalizeSpaceAutomationKey(spaceKey, &ok);
     if (!ok || !isValidLoginsMode(mode))
         return;
+    // RAV-130: only the Automation Space can keep logins of its own for now (RAV-128 brings the rest).
+    if (mode == QStringLiteral("own") && !isAutomationSpaceKey(cleanKey))
+        return;
 
     auto const existing = m_state.automationSpaces.value(cleanKey);
     if (existing.logins.has_value() && *existing.logins == mode)
@@ -5213,7 +5238,10 @@ bool RavelConfig::migrateSpaceAutomationPolicy(QString const& fromSpaceKey, QStr
     if (!m_state.automationSpaces.contains(cleanFrom) || m_state.automationSpaces.contains(cleanTo))
         return false;
 
-    SpaceAutomationPolicy const policy = m_state.automationSpaces.take(cleanFrom);
+    SpaceAutomationPolicy policy = m_state.automationSpaces.take(cleanFrom);
+    // RAV-130: another Space can't keep logins of its own yet; it stays apart from the person's.
+    if (policy.logins == QStringLiteral("own") && !isAutomationSpaceKey(cleanTo))
+        policy.logins = QStringLiteral("sandboxed");
     m_state.automationSpaces.insert(cleanTo, policy);
     ++m_automationRevision;
     emit configChanged();
@@ -7106,6 +7134,8 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                     QString v;
                     if (!parse_quoted_toml_string(rawValue, v) || !isValidLoginsMode(v))
                         fail(QStringLiteral("invalid automation.spaces.%1.logins '%2'").arg(cleanSpaceKey, unquote_toml_string(rawValue)));
+                    else if (v == QStringLiteral("own") && !isAutomationSpaceKey(cleanSpaceKey))
+                        fail(QStringLiteral("automation.spaces.%1.logins 'own' only works for the Automation Space for now").arg(cleanSpaceKey));
                     else
                         policy.logins = v;
                 } else if (key == QStringLiteral("web")) {

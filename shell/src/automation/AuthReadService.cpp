@@ -2,6 +2,7 @@
 
 #include "automation/AuthReadPolicy.h"
 #include "config/RavelConfig.h"
+#include "engine/AgentSessionGate.h"
 #include "engine/ContentBlockerBridge.h"
 #include "engine/EmbeddedMetadata.h"
 #include "engine/PageExtractScripts.h"
@@ -483,7 +484,7 @@ QString AuthReadService::buildAuthReadExtractScript(bool includeEmbedded)
 {
     QString const mdScript = qstring_from_utf8_view(kMarkdownExtractScript);
     QString const visHelper = AuthReadPolicy::sharedTextVisibilityJs();
-    QString const capHelper = AuthReadPolicy::sharedCaptchaDetectJs();
+    QString const capHelper = AuthReadPolicy::sharedCaptchaDetectJs() + AuthReadPolicy::sharedSignInDetectJs();
     QString const embeddedExpr = includeEmbedded
         ? EmbeddedMetadata::buildExtractExpression(/*includeCaptionTracks=*/true)
         : QStringLiteral("{}");
@@ -503,10 +504,6 @@ QString AuthReadService::buildAuthReadExtractScript(bool includeEmbedded)
             has_password_wall: false,
             embedded: {},
         });
-    }
-
-    function isVisibleEl(el) {
-        return ravelTextVisibility(el) === 'visible';
     }
 
     let mdTitle = '';
@@ -539,21 +536,7 @@ QString AuthReadService::buildAuthReadExtractScript(bool includeEmbedded)
     const captchaState = captcha.state;
     const hasCaptchaMarkers = false;
 
-    let hasPasswordWall = false;
-    try {
-        const pwdInputs = Array.from(R.apply(R.docQsa, document, ['input[type="password"]'])).filter(isVisibleEl);
-        if (pwdInputs.length > 0) {
-            const titleLower = R.lower(R.apply(R.docTitle, document, []));
-            const headingText = Array.from(R.apply(R.docQsa, document, ['h1, h2, button, input[type="submit"]']))
-                .slice(0, 12)
-                .map(el => R.lower(el.textContent || R.attr(el, 'value')))
-                .join(' ');
-            const looksLikeLogin = /(sign\s*in|log\s*in|authenticate|enter\s+your\s+password|member\s+login)/.test(titleLower + ' ' + headingText);
-            if (looksLikeLogin || plainText.length < 600) {
-                hasPasswordWall = true;
-            }
-        }
-    } catch (_) {}
+    const signInState = ravelSignInState(R, plainText);
 
     let embedded = {};
     if (INCLUDE_EMBEDDED) {
@@ -574,7 +557,8 @@ QString AuthReadService::buildAuthReadExtractScript(bool includeEmbedded)
         http_status: navStatus,
         captcha_state: captchaState,
         has_captcha_markers: hasCaptchaMarkers,
-        has_password_wall: hasPasswordWall,
+        has_password_wall: signInState !== 'none', // or a page that asks for a one-time code
+        sign_in_state: signInState,
         embedded,
     });
     }, '{"_kind":"extract","captcha_state":"interstitial","has_captcha_markers":true,"failed_closed":true}');
@@ -719,9 +703,13 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
         return;
     }
 
-    if (ContentBlockerBridge::isStartupPolicyPending()) {
+    // Only "shared" may ever use the person's logins; every other mode reads in the private session.
+    QString const loginsMode = cfg->spaceEffectiveLoginsMode(spaceId, spaceName);
+    bool const separateLogins = loginsMode != QStringLiteral("shared");
+    if (ContentBlockerBridge::isStartupPolicyPending() || (separateLogins && AgentSessionGate::isPending())) {
         // RAV-103: wait until the deferred start-up content-blocker policy has been installed
-        // so early automation reads never load pages with blocking still disabled.
+        // so early automation reads never load pages with blocking still disabled. RAV-130: and
+        // until the agents' saved logins are back, so the read isn't signed out.
         m_pendingStartupReads.push_back(PendingStartupRead {
             .params = params,
             .callback = std::move(callback),
@@ -749,12 +737,10 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
     // Sandboxed Space can use it, so a read after every Sandboxed tab was unloaded is still signed in).
     // Ravel strictly enforces per-Space trust, logins, allow_agent_auth, and allowed_domains policies.
     ensureDownloadGuardInstalled();
-    QString const loginsMode = cfg->spaceEffectiveLoginsMode(spaceId, spaceName);
-    bool const sandboxed = (loginsMode == QStringLiteral("sandboxed"));
     auto viewOrError = WebView::HeadlessWebView::try_create(
         themeOrError.release_value(),
         { 1280, 720 },
-        sandboxed ? WebView::IsPrivate::Yes : WebView::IsPrivate::No);
+        separateLogins ? WebView::IsPrivate::Yes : WebView::IsPrivate::No);
     if (viewOrError.is_error()) {
         callback(AuthReadPolicy::buildDeniedOrErrorJson(
             QStringLiteral("error"),

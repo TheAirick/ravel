@@ -636,6 +636,7 @@ private:
 
     void ensurePageView();
     void dispatchInitialOrPendingNavigation();
+    bool isNavigationOnHold() const;
     void setStartupNavigationHeld(bool held);
     void initWaylandPageSurface();
     void unloadPageViewInternal(OwnPtr<RavelPageView>* handover);

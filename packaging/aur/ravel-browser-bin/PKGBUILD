@@ -27,6 +27,7 @@ depends=(
   'libpulse'
   'libva'
   'libxkbcommon'
+  'openssl'
   'qt6-base'
   'qt6-declarative'
   'qt6-svg'

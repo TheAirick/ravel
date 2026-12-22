@@ -421,6 +421,11 @@ public:
     bool isTabSandboxedSession(TabEntry const& tab) const;
     Q_INVOKABLE bool hasAnySandboxedSpace() const;
     Q_INVOKABLE void clearSandbox();
+    // RAV-130: the agents' logins can only be kept while no other Space uses the private session.
+    Q_INVOKABLE bool hasSandboxedSpaceBesidesAutomation() const;
+    // Starts a new private session for the Automation Space's tabs; other Spaces' tabs are left as they
+    // are (they are about to change session themselves, or have none).
+    void replaceAutomationSession();
     bool isStructureChangeActiveTabOnly() const { return m_structureChangeActiveTabOnly; }
 
     // Session-jar boundary helpers (RAV-47 §2.1)
@@ -1018,6 +1023,8 @@ signals:
     void sessionBoundaryUnloaded(int tabId, bool fromSandboxed);
     // RAV-54: Clear Sandbox replaced the private session; PrivateSessionKeeper drops the old one.
     void privateSessionReset();
+    // RAV-130: a settings change arrived and no tab has moved to its new session yet.
+    void loginsPolicyAboutToApply();
     void sessionNoticeChanged();
     void sessionWriteProtectedChanged();
     // RAV-81: emitted when session.json is saved so SessionCookiesStore stays in step.
@@ -1150,6 +1157,7 @@ private:
     // Activates a tab in the Space on screen (or enters resting Start Page) instead of the
     // active one, which is leaving the screen; `leaving` are never picked (RAV-56 / RAV-67).
     void activateFallbackOnScreen(QSet<int> const& leaving = {}, bool quiet = false);
+    void replacePrivateSession(bool automationTabsOnly);
     void unloadForSessionBoundary(int tabId);
     bool sameSpaceOrEssentialSource(TabEntry const& dragged, QString const& targetWs) const;
     QString createGroupInWorkspace(

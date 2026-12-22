@@ -215,16 +215,19 @@ Column {
                 readonly property bool spaceInteractive: automationRoot.controlsEnabled && RavelConfig.automationEnabled
                 readonly property bool spaceAccessActive: currentTrust !== "off"
                 readonly property bool hasIcon: icon.length > 0
-                // Truthful 3-way mapping: sandboxed -> "sandboxed", shared + allow_agent_auth -> "shared",
-                // otherwise "off". Never show "Share saved logins" unless allow_agent_auth is true.
-                readonly property string effectiveLoginsValue: currentLogins === "sandboxed"
-                    ? "sandboxed"
-                    : (currentAllowAuth ? "shared" : "off")
+                // "own" (Automation Space only: its own logins, kept), "sandboxed" (Private there),
+                // "shared" (only with allow_agent_auth) or "off".
+                property string effectiveLoginsValue: "off"
+                // RAV-130: which logins the agents have, and whether they are kept.
+                readonly property bool showsAgentLogins: isAutomation && spaceAccessActive && effectiveLoginsValue !== "shared"
+                property bool confirmSignOut: false
+                property string signOutResult: ""
 
                 function refreshPolicy() {
                     currentTrust = RavelConfig.spaceAutomationTrust(workspaceId)
                     currentAllowAuth = RavelConfig.spaceAutomationAllowAuth(workspaceId)
                     currentLogins = RavelConfig.spaceLoginsMode(workspaceId)
+                    effectiveLoginsValue = RavelConfig.spaceEffectiveLoginsMode(workspaceId)
                     currentPublicWeb = RavelConfig.spaceWebMode(workspaceId) === "public"
                     currentDomains = RavelConfig.spaceAutomationAllowedDomains(workspaceId)
                     if (pendingLogins === effectiveLoginsValue)
@@ -232,11 +235,11 @@ Column {
                 }
 
                 function applyLoginsChoice(nextMode) {
-                    var targetConfigLogins = (nextMode === "sandboxed") ? "sandboxed" : "shared"
+                    var targetConfigLogins = nextMode === "off" ? "shared" : nextMode
                     var targetAllowAuth = (nextMode === "shared")
                     if (!targetAllowAuth) {
                         RavelConfig.setSpaceAutomationAllowAuth(workspaceId, false)
-                        if (currentLogins !== targetConfigLogins)
+                        if (currentLogins !== targetConfigLogins || isAutomation)
                             RavelConfig.setSpaceLoginsMode(workspaceId, targetConfigLogins)
                     } else {
                         if (currentLogins !== targetConfigLogins)
@@ -250,9 +253,10 @@ Column {
                         pendingLogins = ""
                         return
                     }
-                    var targetConfigLogins = (nextMode === "sandboxed") ? "sandboxed" : "shared"
-                    var changesSpaceJar = (targetConfigLogins !== currentLogins)
-                    if (changesSpaceJar && tabCount > 0) {
+                    var targetSeparate = nextMode === "sandboxed" || nextMode === "own"
+                    var changesSpaceJar = targetSeparate !== (currentLogins === "sandboxed")
+                    // From "own" to Private deletes what was kept, so that asks first too.
+                    if ((changesSpaceJar && tabCount > 0) || (nextMode === "sandboxed" && effectiveLoginsValue === "own")) {
                         pendingLogins = nextMode
                     } else {
                         pendingLogins = ""
@@ -268,6 +272,29 @@ Column {
                     function onConfigChanged() {
                         spaceCard.refreshPolicy()
                     }
+                }
+
+                // Why the agents' logins are not kept right now; empty while they are.
+                readonly property string notKeptText: {
+                    if (!showsAgentLogins || effectiveLoginsValue !== "own")
+                        return ""
+                    switch (AgentSessionStore.state) {
+                    case "no-keyring":
+                        return qsTr("Not kept right now: this computer has no password keyring running. Agents are signed out when Ravel closes.")
+                    case "locked":
+                        return qsTr("Not kept right now: your password keyring is locked. Unlock it, then try again. Until then, agents are signed out when Ravel closes.")
+                    case "no-answer":
+                        return qsTr("Not kept right now: your password keyring doesn't answer. Agents are signed out when Ravel closes.")
+                    case "keyring-error":
+                        return qsTr("Not kept right now: your password keyring refused Ravel's key. Agents are signed out when Ravel closes.")
+                    case "file-error":
+                        return qsTr("Not kept right now: Ravel couldn't read or write its file with the agents' logins. Agents are signed out when Ravel closes.")
+                    case "other-space":
+                        return qsTr("Paused while another Space is Sandboxed. Agents are signed out for now, and their logins come back when no other Space is Sandboxed.")
+                    case "not-saving":
+                        return qsTr("Not kept: this Ravel window saves nothing when it closes.")
+                    }
+                    return ""
                 }
 
                 groupTitle: ""
@@ -369,10 +396,14 @@ Column {
                     visible: spaceCard.spaceAccessActive
                     title: qsTr("Let agents browse public websites")
                     subtitle: spaceCard.currentPublicWeb
-                        ? qsTr("Agents can read any public website signed out, in a fresh private session, and nothing the page loads can reach your computer or home network. Live agent tabs open public sites whenever logins are Sandboxed or off in the Automation Space. Signed-in reads still need Allowed websites.")
+                        ? (spaceCard.isAutomation
+                            ? qsTr("Agents can read any public website signed out, in a fresh private session, and nothing the page loads can reach your computer or home network. Tabs agents open here can go to public sites too, unless Logins is Share saved logins. Signed-in reads in the background still need Allowed websites.")
+                            : qsTr("Agents can read any public website signed out, in a fresh private session, and nothing the page loads can reach your computer or home network. Live agent tabs open public sites only when Logins is Sandboxed. Signed-in reads still need Allowed websites."))
                         : (spaceCard.effectiveLoginsValue === "shared"
                             ? qsTr("Off: agents can only open the Allowed websites below.")
-                            : qsTr("Off: turn this on to let agents browse public websites signed out."))
+                            : (spaceCard.isAutomation
+                                ? qsTr("Off: turn this on to let agents browse public websites.")
+                                : qsTr("Off: turn this on to let agents browse public websites signed out.")))
                     stacked: automationRoot.stacked
                     clickableRow: true
                     rowEnabled: spaceCard.spaceInteractive && spaceCard.spaceAccessActive
@@ -391,15 +422,21 @@ Column {
                     objectName: "settingsRow_space_logins_" + spaceCard.workspaceId
                     visible: spaceCard.spaceAccessActive
                     title: qsTr("Logins")
-                    subtitle: spaceCard.currentLogins === "sandboxed"
-                        ? qsTr("Isolated temporary session \u2014 no saved logins or cookies.")
-                        : (spaceCard.currentAllowAuth
-                            ? qsTr("Uses your saved Ravel logins strictly for the allowed websites below.")
-                            : (spaceCard.isAutomation
-                                ? qsTr("Off: agents can browse the web, but never see pages where you're signed in.")
-                                : qsTr("Off: agents never see pages where you're signed in. Pick Sandboxed to let agents browse signed out here.")))
-                    infoTip: qsTr("Off: agents cannot read, screenshot, or interact with tabs that have your logins (in the Automation Space, tabs agents open run signed out so they can still browse the web). Sandboxed keeps every tab in this Space signed out. Share saved logins allows your logins only on Allowed websites. Your Essentials are never accessible to agents.")
-                    captionActionLabel: (spaceCard.currentLogins === "sandboxed" && automationRoot.tabManager !== null)
+                    subtitle: spaceCard.effectiveLoginsValue === "shared"
+                        ? qsTr("Uses your saved Ravel logins strictly for the allowed websites below.")
+                        : (spaceCard.effectiveLoginsValue === "own"
+                            ? (spaceCard.notKeptText.length > 0
+                                ? qsTr("Agents have their own logins here, never yours.")
+                                : qsTr("Agents have their own logins here, never yours. They stay signed in after Ravel closes, saved encrypted on this computer."))
+                            : (spaceCard.effectiveLoginsValue === "off"
+                                ? qsTr("Off: agents never see pages where you're signed in. Pick Sandboxed to let agents browse signed out here.")
+                                : (spaceCard.isAutomation
+                                    ? qsTr("Agents have their own logins here, never yours. They are wiped when Ravel closes.")
+                                    : qsTr("Isolated temporary session \u2014 no saved logins or cookies."))))
+                    infoTip: spaceCard.isAutomation
+                        ? qsTr("Its own, kept: agents have accounts of their own here and stay signed in between restarts. To sign one in, open its tab in this Space and sign in there. Private: the same, but wiped when Ravel closes. Share saved logins: agents use your logins, only on Allowed websites. Your Essentials are never accessible to agents.")
+                        : qsTr("Off: agents cannot read, screenshot, or interact with tabs that have your logins. Sandboxed keeps every tab in this Space signed out. Share saved logins allows your logins only on Allowed websites. Your Essentials are never accessible to agents.")
+                    captionActionLabel: (!spaceCard.isAutomation && spaceCard.currentLogins === "sandboxed" && automationRoot.tabManager !== null)
                         ? (automationRoot.confirmClearSandbox
                             ? qsTr("Click again to clear sandbox & reload tabs")
                             : qsTr("Clear Sandbox"))
@@ -413,8 +450,12 @@ Column {
                         objectName: "settingsControl_space_logins_" + spaceCard.workspaceId
                         clampContainer: automationRoot.clampContainer
                         currentValue: spaceCard.effectiveLoginsValue
-                        placeholderText: qsTr("Off")
-                        model: [
+                        placeholderText: spaceCard.isAutomation ? qsTr("Its own, kept") : qsTr("Off")
+                        model: spaceCard.isAutomation ? [
+                            { value: "own", label: qsTr("Its own, kept") },
+                            { value: "sandboxed", label: qsTr("Private") },
+                            { value: "shared", label: qsTr("Share saved logins") }
+                        ] : [
                             { value: "off", label: qsTr("Off") },
                             { value: "sandboxed", label: qsTr("Sandboxed (no logins)") },
                             { value: "shared", label: qsTr("Share saved logins") }
@@ -440,11 +481,14 @@ Column {
                         anchors.rightMargin: Theme.settingsRowPadX
                         anchors.verticalCenter: parent.verticalCenter
                         variant: "warning"
-                        text: qsTr("This reloads %1 %2 in %3.")
-                            .arg(spaceCard.tabCount)
-                            .arg(spaceCard.tabCount === 1 ? qsTr("tab") : qsTr("tabs"))
-                            .arg(spaceCard.name)
-                        actionLabel: qsTr("Reload & switch")
+                        readonly property bool deletesKept: spaceCard.pendingLogins === "sandboxed" && spaceCard.effectiveLoginsValue === "own"
+                        text: deletesKept
+                            ? qsTr("This deletes the agents' saved logins now. They stay signed in until Ravel closes.")
+                            : qsTr("This reloads %1 %2 in %3.")
+                                .arg(spaceCard.tabCount)
+                                .arg(spaceCard.tabCount === 1 ? qsTr("tab") : qsTr("tabs"))
+                                .arg(spaceCard.name)
+                        actionLabel: deletesKept ? qsTr("Delete & switch") : qsTr("Reload & switch")
                         secondaryActionLabel: qsTr("Cancel")
                         onActionClicked: {
                             var targetMode = spaceCard.pendingLogins
@@ -458,15 +502,106 @@ Column {
                     }
                 }
 
+                // RAV-130: say plainly when the agents' logins are not kept, and why.
+                Item {
+                    visible: spaceCard.notKeptText.length > 0
+                    width: parent ? parent.width : 0
+                    implicitHeight: visible ? notKeptBanner.implicitHeight + 12 : 0
+                    height: implicitHeight
+
+                    SettingsBanner {
+                        id: notKeptBanner
+                        objectName: "settingsBanner_agent_logins_not_kept_" + spaceCard.workspaceId
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.leftMargin: Theme.settingsRowPadX
+                        anchors.rightMargin: Theme.settingsRowPadX
+                        anchors.verticalCenter: parent.verticalCenter
+                        variant: "warning"
+                        text: spaceCard.notKeptText
+                        actionLabel: AgentSessionStore.canTryAgain ? qsTr("Try again") : ""
+                        onActionClicked: AgentSessionStore.tryAgain()
+                    }
+                }
+
+                Item {
+                    visible: spaceCard.showsAgentLogins && spaceCard.effectiveLoginsValue === "own" && AgentSessionStore.previousUnreadable
+                    width: parent ? parent.width : 0
+                    implicitHeight: visible ? unreadableBanner.implicitHeight + 12 : 0
+                    height: implicitHeight
+
+                    SettingsBanner {
+                        id: unreadableBanner
+                        objectName: "settingsBanner_agent_logins_unreadable_" + spaceCard.workspaceId
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.leftMargin: Theme.settingsRowPadX
+                        anchors.rightMargin: Theme.settingsRowPadX
+                        anchors.verticalCenter: parent.verticalCenter
+                        variant: "warning"
+                        text: qsTr("The agents' saved logins couldn't be opened, so they need to sign in again. Ravel kept the old file and tries it again at the next start.")
+                    }
+                }
+
+                SettingsRow {
+                    objectName: "settingsRow_space_sign_out_" + spaceCard.workspaceId
+                    visible: spaceCard.showsAgentLogins
+                    title: qsTr("Sign out agents")
+                    subtitle: qsTr("Signs agents out of every website and deletes their saved logins. Your own logins stay as they are.")
+                    captionActionLabel: spaceCard.confirmSignOut ? "" : qsTr("Sign out agents\u2026")
+                    stacked: automationRoot.stacked
+                    rowEnabled: spaceCard.spaceInteractive && spaceCard.spaceAccessActive
+                    onCaptionActionClicked: {
+                        spaceCard.signOutResult = ""
+                        spaceCard.confirmSignOut = true
+                    }
+                }
+
+                Item {
+                    visible: spaceCard.showsAgentLogins && (spaceCard.confirmSignOut || spaceCard.signOutResult.length > 0)
+                    width: parent ? parent.width : 0
+                    implicitHeight: visible ? signOutBanner.implicitHeight + 12 : 0
+                    height: implicitHeight
+
+                    SettingsBanner {
+                        id: signOutBanner
+                        objectName: "settingsBanner_space_sign_out_" + spaceCard.workspaceId
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.leftMargin: Theme.settingsRowPadX
+                        anchors.rightMargin: Theme.settingsRowPadX
+                        anchors.verticalCenter: parent.verticalCenter
+                        variant: spaceCard.confirmSignOut ? "warning" : (spaceCard.signOutResult === "failed" ? "danger" : "info")
+                        text: spaceCard.confirmSignOut
+                            ? (automationRoot.tabManager && automationRoot.tabManager.hasSandboxedSpaceBesidesAutomation()
+                                ? qsTr("Agents will have to sign in to their accounts again. This also signs out your Sandboxed Spaces, and their open tabs reload.")
+                                : qsTr("Agents will have to sign in to their accounts again. Open tabs in %1 reload.").arg(spaceCard.name))
+                            : (spaceCard.signOutResult === "failed"
+                                ? qsTr("Agents are signed out in this window, but Ravel couldn't delete their saved logins from this computer. Try again.")
+                                : qsTr("Agents are signed out everywhere."))
+                        actionLabel: spaceCard.confirmSignOut ? qsTr("Sign out agents") : qsTr("OK")
+                        secondaryActionLabel: spaceCard.confirmSignOut ? qsTr("Cancel") : ""
+                        onActionClicked: {
+                            if (!spaceCard.confirmSignOut) {
+                                spaceCard.signOutResult = ""
+                                return
+                            }
+                            spaceCard.confirmSignOut = false
+                            spaceCard.signOutResult = AgentSessionStore.signOutAgents() ? "done" : "failed"
+                        }
+                        onSecondaryActionClicked: spaceCard.confirmSignOut = false
+                    }
+                }
+
                 SettingsRow {
                     objectName: "settingsRow_space_domains_" + spaceCard.workspaceId
-                    visible: spaceCard.spaceAccessActive && spaceCard.effectiveLoginsValue === "shared"
+                    visible: spaceCard.spaceAccessActive && (spaceCard.isAutomation || spaceCard.effectiveLoginsValue === "shared")
                     title: qsTr("Allowed websites")
                     subtitle: spaceCard.currentPublicWeb
                         ? qsTr("Signed-in reads only work on websites listed here.")
                         : qsTr("Only websites listed here can be read in the background. Everything else is blocked.")
                     stacked: true
-                    rowEnabled: spaceCard.spaceInteractive && spaceCard.spaceAccessActive && spaceCard.effectiveLoginsValue === "shared"
+                    rowEnabled: spaceCard.spaceInteractive && visible
 
                     SettingsDomainChips {
                         objectName: "settingsControl_space_domains_" + spaceCard.workspaceId
