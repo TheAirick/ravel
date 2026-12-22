@@ -1,0 +1,75 @@
+name: Report a problem
+description: Something in Ravel broke or didn't work the way you expected.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for trying Ravel. It is a very early preview, so reports like this really help.
+
+        Everything you write here is public. **Found a security problem?** Please don't use this form. See [how to report it privately](https://github.com/TheAirick/ravel/security/policy).
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: If it happens on one website, tell us which one, unless that is private.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect to happen?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to make it happen again
+      description: If you can't make it happen again, say so. The report is still useful.
+      placeholder: |
+        1. Open ...
+        2. Click ...
+        3. See ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Ravel version
+      description: Go to Settings > About and press "Copy version info". If Ravel doesn't start, write the version you downloaded.
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How did you install Ravel?
+      options:
+        - Arch package, ready-made (ravel-browser-bin)
+        - Arch package, built from source (ravel-browser)
+        - Portable download (.tar.zst)
+        - NixOS or Nix
+        - Flatpak
+        - Something else, or not sure
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Linux system and desktop
+      placeholder: For example, Fedora with GNOME, or Arch with Hyprland
+    validations:
+      required: true
+  - type: input
+    id: graphics
+    attributes:
+      label: Graphics card
+      description: Write "not sure" if you don't know.
+      placeholder: For example, Intel, AMD or NVIDIA, and the model if you know it
+    validations:
+      required: true
+  - type: textarea
+    id: crash-log
+    attributes:
+      label: Crash log (optional)
+      description: If a page crashed, go to Settings > About > Crash log, press Copy, and paste it here. It can hold several recent crashes and name sites you visited. Please read it first and remove anything private. Older versions don't have a crash log, so leave this empty if you can't find it.
+      render: text
