@@ -1,6 +1,6 @@
 # RAV-201: the welcome ribbon by itself, in Qt
 
-**Answer: yes, build the full welcome this way.** The ribbon looks like the mockup, moves like it and ends as the real icon. It never holds up the window, and it draws nothing when it rests. One thing must still be measured first: how long a frame takes on real graphics cards, above all on a weak laptop. The command for that is below.
+**Answer: yes, build the full welcome this way.** The ribbon looks like the mockup, moves like it and ends as the real icon. It never holds up the window, and it draws nothing when it rests. On the graphics card in Erik's PC it takes about 0.1 ms per frame at the largest size (0.13 ms for the slowest 5%), against a budget of 3 ms. A weak laptop still has to be measured first.
 
 Nothing a person can reach has changed. The welcome is untouched, and the ribbon opens only with a developer flag.
 
@@ -41,11 +41,11 @@ Frames counted by `--verify-ribbon`:
 | No graphics card | up to 4 allowed for a new step (2 seen), then 0 |
 | After the ending | 0 |
 
-A change of mind in the middle of a run (Next, then Back) moves the front by 0.03 px at most from where it would have been. A resize or a new screen scale in the middle of a run: no jump.
+A change of mind in the middle of a run (Next, then Back) moves the front by 0.03 px at most from where it would have been. A resize or a new screen scale in the middle of a run: no jump. If the window is covered during the run into the icon, the ending goes on by itself.
 
 ## When the computer can't keep up
 
-If 8 of the last 12 frames took longer than 25 ms, one thing is given up, in the order asked for. The first half second doesn't count.
+A frame is late when it missed a refresh of the screen it is on, but never when it still came within 25 ms. So a 30 Hz screen is not a slow computer, and neither is 60 frames a second on a 144 Hz screen. If 8 of the last 12 frames were late, one thing is given up, in the order asked for. The first half second doesn't count.
 
 1. The slow drift and the shadows. This is nearly all of the saving.
 2. Sharpness while moving: 600 pieces instead of 1,600. It looks the same but for a few edge pixels.
@@ -57,7 +57,29 @@ With no graphics card it goes straight to the still pictures, drawn on a backgro
 
 ## Numbers
 
-**These are from a processor pretending to be a graphics card** (llvmpipe, 8 shared cores). Use the graphics column only to compare rows. Times are ms per frame, middle / slowest 5%, from the real Ravel program on a fairly quiet PC.
+**On a real graphics card**, an NVIDIA RTX 4070 Super, measured once by the reviewer without opening a window. The desktop was using about a fifth of the card. Times are ms per frame, middle / slowest 5%.
+
+| Window | What | Processor | Graphics |
+| --- | --- | --- | --- |
+| 1280x800 | the same window, no ribbon | 0.01 / 0.03 | 0.01 / 0.01 |
+| | first way in | 0.21 / 0.27 | 0.06 / 0.08 |
+| | into the icon | 0.23 / 0.31 | 0.05 / 0.08 |
+| | no drift or shadows | 0.13 / 0.20 | 0.02 / 0.02 |
+| | simpler while moving | 0.06 / 0.10 | 0.02 / 0.02 |
+| 2560x1440 | the same window, no ribbon | 0.02 / 0.02 | 0.03 / 0.03 |
+| | first way in | 0.22 / 0.29 | 0.10 / 0.11 |
+| | into the icon | 0.20 / 0.21 | 0.10 / 0.10 |
+| | no drift or shadows | 0.13 / 0.23 | 0.04 / 0.04 |
+| | simpler while moving | 0.06 / 0.09 | 0.04 / 0.04 |
+| 3440x1440 | the same window, no ribbon | 0.01 / 0.01 | 0.04 / 0.04 |
+| | first way in | 0.22 / 0.28 | 0.12 / 0.13 |
+| | into the icon | 0.20 / 0.25 | 0.11 / 0.12 |
+| | no drift or shadows | 0.13 / 0.18 | 0.05 / 0.05 |
+| | simpler while moving | 0.06 / 0.11 | 0.05 / 0.05 |
+
+The track took 2.9, 5.8 and 7.3 ms in the background. The slowest frame while the ribbon got ready was 42, 9 and 18 ms. The whole test program used 53 to 147 MB over the three sizes.
+
+**From a processor pretending to be a graphics card** (llvmpipe, 8 shared cores). Use the graphics column only to compare rows. Times are ms per frame, middle / slowest 5%, from the real Ravel program on a fairly quiet PC.
 
 | Window | What | Processor | Graphics (pretend) |
 | --- | --- | --- | --- |
@@ -86,27 +108,31 @@ Processor time is inside the plan's 2 ms. With other builds running on the same 
 ## Not measured
 
 - **The full test on the cloud machine has not been run.** It is planned after the review and before any merge. Everything below was checked on one PC only.
-- Any real graphics card: frame times, the first slow frame, memory.
 - How smooth it looks to the eye on a real screen.
-- A weak laptop, which is what the budget (3 ms of graphics time) is about.
+- A weak laptop, which is what the budget (3 ms of graphics time) is about, and graphics from Intel or AMD.
 - Moving the window between real screens with different scales. The code path is tested, but with a pretend scale.
 
-**One command for Erik's PC, for later.** It shows no window, doesn't touch any Ravel data, and takes well under a minute:
+**One command, for the weak laptop.** It shows no window and takes well under a minute. It touches none of Ravel's settings, tabs or logins; Qt only keeps its prepared shaders in Ravel's cache folder:
 
 ```sh
-cd ~/orca/workspaces/ravel/rav-201-welcome-ribbon && nix develop --command ./build/shell/ravel-shell --ribbon-bench
+nix develop --command ./build/shell/ravel-shell --ribbon-bench
 ```
 
 To look at it by hand, use `--ribbon-test` instead. That opens a window; the keys are written in it.
 
 ## Before the full welcome
 
-- Run the command above on Erik's PC and on one weak laptop. If graphics time is over 3 ms there, make the soft shadow smaller first; it is the largest part.
+- Run the command above on one weak laptop. If graphics time is over 3 ms there, make the soft shadow smaller first; it is the largest part.
 - The welcome must give the ribbon the box its words need. Bigger text or longer translations need a larger box, and that hasn't been tried.
 - If the icon is redrawn, the run into the R has to be matched again.
 
 ## Checks
 
-`ravel-welcome-ribbon-tests` covers tracks at 8 window sizes, motion, the ending and the still pictures. `ravel-shell --verify-ribbon` covers motion, rest, hidden, reduced motion, no graphics card, resize, scale, the ending and slow computers. `--ribbon-shots=<folder>,1280x800,2` saves the pictures used above.
+- `ravel-welcome-ribbon-tests`: tracks at 8 window sizes, over and under, motion, the ending and the still pictures.
+- `ravel-shell --verify-ribbon`: motion, rest, hidden, covered during the ending, reduced motion, no graphics card, resize, scale, screens of 30, 60, 120 and 144 Hz, and slow computers.
+- `scripts/ribbon-drawing-check.sh`: the same with the real shaders, on software OpenGL in an invisible window system. It compares what they draw with the pictures the processor draws, and fails if the ribbon, or only its shadow on itself, is missing. It is also a step of the cloud test.
+- `ravel-shell --ribbon-shots=<folder>,1280x800,2` saves our pictures. The tool that took the mockup's pictures and compared them is not in the repository, so the 44-moment comparison above was done once and can't be repeated from here.
 
-On this PC, without a screen: all 32 C++ tests, all 36 gates in AGENTS.md and the formatting, lint, pin and release-note checks pass. In the Rust tests everything passes except one end-to-end test that fails now and then. It fails the same way in a build without the ribbon, and is filed as RAV-203.
+**Qt 6.8**, the oldest we support: the ribbon's own sources, screens and shaders were built with Qt 6.8.3, and the tests and `--verify-ribbon` pass there. The rest of Ravel was not built with 6.8.
+
+One Rust end-to-end test fails now and then. It fails the same way in a build without the ribbon, and is filed as RAV-203.
