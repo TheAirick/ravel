@@ -16,7 +16,7 @@ Rectangle {
 
     readonly property color accentTone: variant === "danger"
         ? Theme.danger
-        : (variant === "warning" ? "#E0AF68" : Theme.workspaceAccent)
+        : (variant === "warning" ? Theme.settingsWarningTone : Theme.workspaceAccent)
 
     implicitHeight: Math.max(38, bannerRow.implicitHeight + 18)
     height: implicitHeight
@@ -74,7 +74,7 @@ Rectangle {
                 id: primaryBtnTxt
                 anchors.centerIn: parent
                 text: banner.actionLabel
-                color: banner.variant === "info" ? Theme.workspaceAccent : banner.accentTone
+                color: banner.variant === "warning" ? Theme.settingsWarningText : banner.accentTone
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSmall
                 font.weight: Theme.fontWeightSemiBold

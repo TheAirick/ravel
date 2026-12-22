@@ -8,6 +8,7 @@
 #include "config/RavelConfig.h"
 #include "config/UpdateWatcher.h"
 #include "engine/CrashLogStore.h"
+#include "engine/FaviconPalette.h"
 #include "engine/RavelWebApplication.h"
 #include "engine/RavelWebViewItem.h"
 #include "engine/StringUtils.h"
@@ -58,6 +59,7 @@
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QQmlApplicationEngine>
+#include <QQmlComponent>
 #include <QQmlError>
 #include <QQuickItem>
 #include <QQuickWindow>
@@ -875,6 +877,78 @@ bool runVerifySettings(VerifyContext& ctx)
                                 ? QStringLiteral("on/off persists scrolling.smooth, InfoTip toggles, disabled under Reduced/Off/desktop-reduced, page:general resets to true")
                                 : smoothFailure);
                     }
+                }
+
+                // ---- Step 2e (RAV-242): the button on an amber note reads clearly, light and dark, also under the pointer ----
+                {
+                    QQmlComponent component(&engine);
+                    component.setData(R"(
+                        import QtQuick
+                        import Ravel.Shell
+                        Rectangle {
+                            property bool onCard: false
+                            property color cardFill: onCard ? Theme.settingsCardFill : "transparent"
+                            property alias note: note
+                            width: 600; height: 90; z: 100000
+                            color: Theme.settingsPageBg
+                            Rectangle {
+                                anchors.fill: parent
+                                color: parent.cardFill
+                                SettingsBanner { id: note; x: 10; y: 10; width: 580; variant: "warning"; text: "Not kept right now."; actionLabel: "Try again" }
+                            }
+                        }
+                    )", QUrl(QStringLiteral("qrc:/ravel-verify-amber-note.qml")));
+                    std::unique_ptr<QObject> const made(component.create());
+                    auto* const page = qobject_cast<QQuickItem*>(made.get());
+                    auto* const note = page ? page->property("note").value<QQuickItem*>() : nullptr;
+                    auto* const button = note ? findQuickItem(note, QStringLiteral("settingsBannerPrimaryButton")) : nullptr;
+                    QQuickItem* label = nullptr;
+                    for (auto* child : button ? button->childItems() : QList<QQuickItem*>()) {
+                        if (child->property("text").toString() == QStringLiteral("Try again"))
+                            label = child;
+                    }
+                    auto over = [](QColor const& top, QColor const& below) {
+                        auto mix = [&](double a, double b) { return a * top.alphaF() + b * (1 - top.alphaF()); };
+                        return QColor::fromRgbF(mix(top.redF(), below.redF()), mix(top.greenF(), below.greenF()), mix(top.blueF(), below.blueF()));
+                    };
+                    auto movePointer = [&](QPointF at) {
+                        QMouseEvent move(QEvent::MouseMove, at, rootWindow->mapToGlobal(at), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                        QCoreApplication::sendEvent(rootWindow, &move);
+                        pumpMs(60);
+                    };
+                    bool ok = label != nullptr;
+                    QStringList measured;
+                    if (label) {
+                        page->setParentItem(rootWindow->contentItem());
+                        QString const modeBefore = config->themeMode();
+                        for (QString const& mode : { QStringLiteral("light"), QStringLiteral("dark") }) {
+                            config->setThemeMode(mode);
+                            pumpMs(250);
+                            for (bool const onCard : { false, true }) {
+                                page->setProperty("onCard", onCard);
+                                QColor idle;
+                                for (bool const hovered : { false, true }) {
+                                    movePointer(hovered ? button->mapToScene(QPointF(button->width() / 2, button->height() / 2)) : page->mapToScene(QPointF(5, 5)));
+                                    QColor const own = button->property("color").value<QColor>();
+                                    if (hovered)
+                                        ok = ok && own != idle;
+                                    else
+                                        idle = own;
+                                    QColor fill = page->property("color").value<QColor>();
+                                    for (QColor const& top : { page->property("cardFill").value<QColor>(), note->property("color").value<QColor>(), own })
+                                        fill = over(top, fill);
+                                    double const a = FaviconPalette::relativeLuminance(fill), b = FaviconPalette::relativeLuminance(label->property("color").value<QColor>());
+                                    double const contrast = (std::max(a, b) + 0.05) / (std::min(a, b) + 0.05);
+                                    ok = ok && contrast >= 4.5;
+                                    measured.append(QStringLiteral("%1%2%3 %4").arg(mode, onCard ? QStringLiteral(" card") : QString(), hovered ? QStringLiteral(" hover") : QString()).arg(contrast, 0, 'f', 2));
+                                }
+                            }
+                        }
+                        config->setThemeMode(modeBefore);
+                        page->setParentItem(nullptr);
+                        movePointer(QPointF(3, 3));
+                    }
+                    reportStep(QStringLiteral("2e.amber-note-button-contrast"), ok, measured.isEmpty() ? component.errorString() : measured.join(QStringLiteral(", ")));
                 }
 
                 // ---- Step 3: Dark & Light PNG grabs + token color verification ----

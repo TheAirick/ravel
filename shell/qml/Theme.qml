@@ -110,6 +110,8 @@ QtObject {
     readonly property color settingsInfoFill: withA(workspaceAccent, 0.08)
     readonly property color settingsInfoStroke: withA(workspaceAccent, 0.25)
     readonly property color settingsWarningTone: "#E0AF68"
+    // Words on an amber note's button: at least 4.5 to 1, also under the pointer (RAV-242).
+    readonly property color settingsWarningText: dark ? "#EBC58D" : "#7A4B00"
     readonly property color settingsWarningFill: withA(settingsWarningTone, 0.10)
     readonly property color settingsWarningStroke: withA(settingsWarningTone, 0.35)
     readonly property color settingsDangerFill: withA(danger, 0.10)
