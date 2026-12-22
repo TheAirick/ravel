@@ -21,6 +21,7 @@ struct ContextMenuRequest;
 }
 
 namespace Web::HTML {
+struct PreparedNavigationDescriptor;
 struct FileFilter;
 struct WebViewHints;
 }
@@ -286,6 +287,17 @@ public:
         WebView::CanonicalTraversable* traversable,
         std::optional<bool> parentIsPrivate = std::nullopt);
     static void setNewWebViewCallback(Function<String(RavelWebViewItem* sourceView, int sourceTabId, bool activate, Web::HTML::WebViewHints const& hints, WebView::CanonicalTraversable&)> callback);
+    // The navigation a page started for a link that Ravel opens in Mini Ravel instead (RAV-189). Loading
+    // this rather than the bare address keeps what the page sent with the click: the referrer (or
+    // rel=noreferrer) and which site the click came from. Null when the page that started it is gone.
+    using LinkNavigation = std::shared_ptr<Web::HTML::PreparedNavigationDescriptor const>;
+    static LinkNavigation makeLinkNavigation(Web::HTML::PreparedNavigationDescriptor navigation);
+    // The next Mini Ravel load of url uses navigation, once. A null navigation, or one to another address,
+    // clears it, and the address loads as if it had been typed.
+    static void setPendingPeekNavigation(QString const& url, LinkNavigation navigation, bool isPrivate);
+    // Links on their way into Mini Ravel, and ended page processes the engine still keeps a record of.
+    static int liveLinkNavigationsForTesting();
+    static int endedPageProcessesForTesting();
     static String createStagingPageViewForNewTab(
         WebView::CanonicalTraversable& traversable,
         QString const& sourceUrl,
@@ -294,10 +306,10 @@ public:
         bool forceBoundaryFallbackToPeek,
         bool hasOpener,
         bool createdFromUserGesture,
-        std::function<void(QString const& targetUrl)> onRouteToPeek,
+        std::function<void(QString const& targetUrl, LinkNavigation navigation)> onRouteToPeek,
         std::function<void()> onPromoteToTab);
     static void clearStagingNewTabViews();
-    using CrossSiteLinkInterceptCallback = std::function<bool(int tabId, QString const& targetUrl)>;
+    using CrossSiteLinkInterceptCallback = std::function<bool(int tabId, QString const& targetUrl, LinkNavigation navigation)>;
     static void setCrossSiteLinkInterceptCallback(CrossSiteLinkInterceptCallback callback);
     QImage const& lastFrameImage() const { return m_frameImage; }
     // Diagnostic-only frame capture (zero-copy presentation never copies frames during normal painting;
@@ -665,6 +677,8 @@ private:
     void syncEngineHostZoomSetting(double zoom);
     void cancelPendingPasteConfirmation(bool answerDeny = false);
     void loadUrlInternal(QString const& url, bool fromAgent);
+    LinkNavigation takePendingPeekNavigation(QString const& url) const;
+    void releaseSettledLinkNavigationsSoon();
     void shutdownInternal(bool detachForCleanClose, int detachedCloseTimeoutMs);
     void replayBufferedVimKeys();
     void cancelPendingVimProbe(bool replayKeys);

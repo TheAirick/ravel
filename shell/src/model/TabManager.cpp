@@ -1094,6 +1094,7 @@ bool TabManager::copyTextToClipboard(QString const& text) const
 
 void TabManager::requestOpenInPeek(QString const& url, bool focusUrl)
 {
+    RavelWebViewItem::setPendingPeekNavigation(url, nullptr, false);
     m_pendingPeekFromEssential = false;
     emit openInPeekRequested(url, focusUrl);
 }
@@ -1105,8 +1106,21 @@ void TabManager::requestOpenInPeekForSpace(
     bool isPrivate,
     bool fromEssential)
 {
+    RavelWebViewItem::setPendingPeekNavigation(url, nullptr, isPrivate);
     m_pendingPeekFromEssential = fromEssential;
     emit openInPeekForSpaceRequested(url, focusUrl, workspaceId, isPrivate);
+}
+
+void TabManager::openLinkInPeek(
+    QString const& url,
+    RavelWebViewItem::LinkNavigation navigation,
+    QString const& workspaceId,
+    bool isPrivate,
+    bool fromEssential)
+{
+    RavelWebViewItem::setPendingPeekNavigation(url, std::move(navigation), isPrivate);
+    m_pendingPeekFromEssential = fromEssential;
+    emit openInPeekForSpaceRequested(url, false, workspaceId, isPrivate);
 }
 
 bool TabManager::takePendingPeekFromEssential()
@@ -1182,7 +1196,10 @@ bool TabManager::isTabAgentDriven(int tabId) const
     return tab->webView && tab->webView->recentAutomationInput();
 }
 
-bool TabManager::maybeRouteCrossSiteLinkToPeek(int sourceTabId, QString const& targetUrl)
+bool TabManager::maybeRouteCrossSiteLinkToPeek(
+    int sourceTabId,
+    QString const& targetUrl,
+    RavelWebViewItem::LinkNavigation navigation)
 {
     if (sourceTabId < 0 || isInternalUrl(targetUrl) || is_blocked_about_webui_url(targetUrl, /*hasCertificateWarning=*/false))
         return false;
@@ -1218,10 +1235,10 @@ bool TabManager::maybeRouteCrossSiteLinkToPeek(int sourceTabId, QString const& t
     QPointer<TabManager> self(this);
     QMetaObject::invokeMethod(
         this,
-        [self, effectiveUrl, spaceId, isPrivate, fromEssential]() {
+        [self, effectiveUrl, navigation = std::move(navigation), spaceId, isPrivate, fromEssential]() {
             if (!self)
                 return;
-            self->requestOpenInPeekForSpace(effectiveUrl, false, spaceId, isPrivate, fromEssential);
+            self->openLinkInPeek(effectiveUrl, navigation, spaceId, isPrivate, fromEssential);
         },
         Qt::QueuedConnection);
     return true;
