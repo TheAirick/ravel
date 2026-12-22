@@ -14,6 +14,7 @@
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
+#include <QHash>
 #include <QImage>
 #include <QMetaObject>
 #include <QObject>
@@ -21,6 +22,7 @@
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QSet>
+#include <QSignalBlocker>
 #include <QString>
 #include <QStringLiteral>
 #include <QTimer>
@@ -29,10 +31,13 @@
 #include <QVariant>
 
 #include <arpa/inet.h>
+#include <algorithm>
 #include <atomic>
+#include <csignal>
 #include <cstdint>
 #include <functional>
 #include <iostream>
+#include <mutex>
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
@@ -97,6 +102,20 @@ public:
             }
         }
 
+        // http://127.0.0.2:<port>: a site no other check uses, so its tab has a page process of its own.
+        int const fdAlone = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        if (fdAlone >= 0) {
+            ::setsockopt(fdAlone, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+            sockaddr_in addrAlone = addr4;
+            addrAlone.sin_addr.s_addr = htonl(0x7f000002u);
+            if (::bind(fdAlone, reinterpret_cast<sockaddr const*>(&addrAlone), sizeof(addrAlone)) == 0
+                && ::listen(fdAlone, 16) == 0) {
+                m_listenFdAlone = fdAlone;
+            } else {
+                ::close(fdAlone);
+            }
+        }
+
         m_stop.store(false, std::memory_order_release);
         m_thread = std::thread([this]() { runLoop(); });
         return true;
@@ -115,6 +134,10 @@ public:
             ::close(m_listenFd6);
             m_listenFd6 = -1;
         }
+        if (m_listenFdAlone >= 0) {
+            ::close(m_listenFdAlone);
+            m_listenFdAlone = -1;
+        }
         m_port = 0;
     }
 
@@ -123,6 +146,12 @@ public:
     int ssoSourceHits() const { return m_ssoSourceHits.load(std::memory_order_acquire); }
     int onceDestHits() const { return m_onceDestHits.load(std::memory_order_acquire); }
     int onceSourceHits() const { return m_onceSourceHits.load(std::memory_order_acquire); }
+    // Requests for /referrer-dest?from=<name>.
+    int referrerDestHits(QString const& name) const
+    {
+        std::lock_guard<std::mutex> lock(m_referrerDestMutex);
+        return m_referrerDestHits.value("from=" + name.toUtf8());
+    }
     void resetHitCounters()
     {
         m_ssoSourceHits.store(0, std::memory_order_release);
@@ -428,7 +457,18 @@ private:
                 "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#0f172a;color:#fff}"
                 "a{position:fixed;inset:0;display:block;width:100%;height:100%;color:#fff;font:600 24px sans-serif;padding:24px}</style>"
                 "</head><body><a " + attrs + ">Open Link</a></body></html>");
+        } else if (path == "/link-to") {
+            // A target=_blank link to the address in ?q=.
+            sendResponse(clientFd,
+                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Link Source</title>"
+                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#0f172a;color:#fff}"
+                "a{position:fixed;inset:0;display:block;width:100%;height:100%;color:#fff;font:600 24px sans-serif;padding:24px}</style>"
+                "</head><body><a href=\"" + queryTargetOrDefault(hostLocal + "/dest") + "\" target=\"_blank\" rel=\"noopener\">Open Link</a></body></html>");
         } else if (path == "/referrer-dest") {
+            {
+                std::lock_guard<std::mutex> lock(m_referrerDestMutex);
+                ++m_referrerDestHits[qIdx >= 0 ? fullPath.mid(qIdx + 1) : QByteArray()];
+            }
             // Like an image host that shows the picture only when the click came from its own site.
             QByteArray referer = "none";
             for (QByteArray const& line : req.split('\n')) {
@@ -592,7 +632,7 @@ private:
     void runLoop()
     {
         while (!m_stop.load(std::memory_order_acquire)) {
-            struct pollfd fds[2] {};
+            struct pollfd fds[3] {};
             nfds_t count = 0;
             if (m_listenFd4 >= 0) {
                 fds[count].fd = m_listenFd4;
@@ -601,6 +641,11 @@ private:
             }
             if (m_listenFd6 >= 0) {
                 fds[count].fd = m_listenFd6;
+                fds[count].events = POLLIN;
+                ++count;
+            }
+            if (m_listenFdAlone >= 0) {
+                fds[count].fd = m_listenFdAlone;
                 fds[count].events = POLLIN;
                 ++count;
             }
@@ -618,11 +663,14 @@ private:
 
     int m_listenFd4 { -1 };
     int m_listenFd6 { -1 };
+    int m_listenFdAlone { -1 };
     uint16_t m_port { 0 };
     std::atomic<bool> m_stop { false };
     mutable std::atomic<int> m_ssoSourceHits { 0 };
     mutable std::atomic<int> m_onceDestHits { 0 };
     mutable std::atomic<int> m_onceSourceHits { 0 };
+    mutable std::mutex m_referrerDestMutex;
+    mutable QHash<QByteArray, int> m_referrerDestHits;
     std::thread m_thread;
 };
 
@@ -3034,6 +3082,193 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
             tabMgr->closeTab(plainTab);
             tabMgr->closeTab(privateTab);
             check(allOk, QStringLiteral("41.mini-ravel-sends-the-clicked-links-referrer"), details.join(QLatin1Char(' ')));
+        }
+
+        // 42-45. RAV-189: how long Ravel keeps the page a Mini Ravel link came from. The links are on
+        // http://127.0.0.2, so the tab they are clicked in is alone in its page process.
+        {
+            QString const aloneBase = QStringLiteral("http://127.0.0.2:%1").arg(server.port());
+            QString const sent = QStringLiteral("REFERRER:") + aloneBase + QLatin1Char('/');
+            QString const none = QStringLiteral("REFERRER:none");
+            auto destUrl = [&](QString const& name) { return localBase + QStringLiteral("/referrer-dest?from=") + name; };
+            auto linkPage = [&](QString const& target) {
+                return aloneBase + QStringLiteral("/link-to?q=") + QString::fromLatin1(QUrl::toPercentEncoding(target));
+            };
+            auto peekShows = [&](QString const& name, QString const& title, int timeoutMs = 8000) {
+                return waitUntil([&]() {
+                    auto* pv = peekWebView();
+                    return peekActive() && pv && !pv->isLoading() && pv->url() == destUrl(name) && pv->title() == title;
+                }, timeoutMs);
+            };
+            auto live = []() { return RavelWebViewItem::liveLinkNavigationsForTesting(); };
+            auto nothingHeld = [&]() { return waitUntil([&]() { return live() == 0; }, 6000); };
+            // Mini Ravel's open page can't answer "may I leave?" while it is busy, so the next link stays between
+            // the click and its first request for that long, on any machine.
+            auto keepMiniRavelBusy = [&]() {
+                if (auto* pv = peekWebView())
+                    pv->evaluateJavaScript(QStringLiteral("(()=>{const t=performance.now();while(performance.now()-t<600);return 'ok'})()"), [](QString const&) {}, 5000);
+            };
+            auto openPlainMiniRavel = [&](QString const& name) {
+                dismissPeek();
+                tabMgr->requestOpenInPeekForSpace(destUrl(name), false, QStringLiteral("default"), false);
+                return peekShows(name, none);
+            };
+            auto linkIsLoading = [&](QString const& url) {
+                return waitUntil([&]() {
+                    auto* pv = peekWebView();
+                    return peekActive() && pv && pv->url() == url && pv->isLoading();
+                }, 5000);
+            };
+
+            tabMgr->switchWorkspace(QStringLiteral("default"));
+            dismissPeek();
+
+            // 42. Mini Ravel open on its start page: a link loads once, with its referrer.
+            {
+                int const tab = tabMgr->createTab(linkPage(destUrl(QStringLiteral("start-page"))), true);
+                auto* view = loadAndReady(tab, linkPage(destUrl(QStringLiteral("start-page"))));
+                QMetaObject::invokeMethod(rootObj, "openPeekWindow", Q_ARG(QVariant, QString()), Q_ARG(QVariant, true));
+                bool const onStartPage = waitUntil([&]() { return peekActive() && !peekWebView(); }, 3000);
+                clickViewport(view);
+                bool const shown = peekShows(QStringLiteral("start-page"), sent);
+                pumpMs(500);
+                int const hits = server.referrerDestHits(QStringLiteral("start-page"));
+                auto* pv = peekWebView();
+                check(onStartPage && shown && hits == 1, QStringLiteral("42.link-from-mini-ravel-start-page-loads-once"),
+                    QStringLiteral("startPage=%1 shown=%2 hits=%3 title=%4").arg(onStartPage).arg(shown).arg(hits).arg(pv ? pv->title() : QString()));
+                dismissPeek();
+                tabMgr->closeTab(tab);
+            }
+
+            // 43. A link Mini Ravel never loaded isn't used by a later load of the same address.
+            {
+                bool const opened = openPlainMiniRavel(QStringLiteral("unused-first"));
+                int const tab = tabMgr->createTab(linkPage(destUrl(QStringLiteral("unused"))), true);
+                auto* view = loadAndReady(tab, linkPage(destUrl(QStringLiteral("unused"))));
+                bool waiting = false;
+                {
+                    QSignalBlocker const miniRavelNotTold(tabMgr);
+                    clickViewport(view);
+                    waiting = waitUntil([&]() { return live() > 0; }, 5000);
+                    pumpMs(300);
+                    waiting = waiting && live() > 0;
+                }
+                QMetaObject::invokeMethod(peekWin, "navigateTo", Q_ARG(QVariant, destUrl(QStringLiteral("unused-other"))));
+                bool const other = peekShows(QStringLiteral("unused-other"), none);
+                int const liveAfterOther = live();
+                QMetaObject::invokeMethod(peekWin, "navigateTo", Q_ARG(QVariant, destUrl(QStringLiteral("unused"))));
+                bool const plain = peekShows(QStringLiteral("unused"), none, 4000);
+                auto* pv = peekWebView();
+                check(opened && waiting && other && liveAfterOther == 0 && plain, QStringLiteral("43.unused-mini-ravel-link-is-dropped-by-any-load"),
+                    QStringLiteral("opened=%1 waiting=%2 other=%3 liveAfterOther=%4 plain=%5 title=%6").arg(opened).arg(waiting).arg(other).arg(liveAfterOther).arg(plain).arg(pv ? pv->title() : QString()));
+                dismissPeek();
+                tabMgr->closeTab(tab);
+            }
+
+            // 44. The held page is let go when the link's load fails, is stopped or replaced, or Mini Ravel closes.
+            {
+                QStringList details;
+                bool allOk = nothingHeld();
+                auto runCase = [&](QString const& name, QString const& target, std::function<bool()> const& act) {
+                    bool const opened = openPlainMiniRavel(name + QStringLiteral("-first"));
+                    int const tab = tabMgr->createTab(linkPage(target), true);
+                    auto* view = loadAndReady(tab, linkPage(target));
+                    keepMiniRavelBusy();
+                    clickViewport(view);
+                    bool const loading = linkIsLoading(target);
+                    bool const held = live() > 0;
+                    bool const acted = act();
+                    bool const released = nothingHeld();
+                    allOk = allOk && opened && loading && held && acted && released;
+                    details.append(QStringLiteral("%1(opened=%2 loading=%3 held=%4 acted=%5 released=%6)").arg(name).arg(opened).arg(loading).arg(held).arg(acted).arg(released));
+                    tabMgr->closeTab(tab);
+                };
+                runCase(QStringLiteral("fails"), QStringLiteral("http://localhost:1/nobody-listens"), [&]() {
+                    return waitUntil([&]() { return peekWebView() && !peekWebView()->isLoading(); }, 5000);
+                });
+                runCase(QStringLiteral("stopped"), destUrl(QStringLiteral("stopped")), [&]() {
+                    peekWebView()->stopLoading();
+                    return true;
+                });
+                runCase(QStringLiteral("replaced"), destUrl(QStringLiteral("replaced")), [&]() {
+                    QMetaObject::invokeMethod(peekWin, "navigateTo", Q_ARG(QVariant, destUrl(QStringLiteral("replacement"))));
+                    return peekShows(QStringLiteral("replacement"), none);
+                });
+                runCase(QStringLiteral("closed"), destUrl(QStringLiteral("closed")), [&]() {
+                    dismissPeek();
+                    return !peekActive();
+                });
+                dismissPeek();
+                check(allOk, QStringLiteral("44.mini-ravel-lets-go-of-the-links-page"), details.join(QLatin1Char(' ')));
+            }
+
+            // 45. The tab the link is in closes, unloads, or loses its page process while Mini Ravel is still
+            // loading. This used to abort the whole browser, so a failure here is a crash.
+            {
+                QStringList details;
+                bool allOk = true;
+                auto otherPids = [&](int exceptTab) {
+                    QSet<qint64> pids;
+                    for (int row = 0; row < tabMgr->rowCount(); ++row) {
+                        auto const* tab = tabMgr->tabAt(row);
+                        if (tab && tab->id != exceptTab && tab->webView) {
+                            for (qint64 const pid : tab->webView->collectHostingPids())
+                                pids.insert(pid);
+                        }
+                    }
+                    if (auto* pv = peekWebView()) {
+                        for (qint64 const pid : pv->collectHostingPids())
+                            pids.insert(pid);
+                    }
+                    return pids;
+                };
+                int rounds = 0;
+                for (int repeat = 0; repeat < 3; ++repeat) {
+                    for (QString const& how : { QStringLiteral("close"), QStringLiteral("unload"), QStringLiteral("kill") }) {
+                        for (bool const reuse : { false, true }) {
+                            QString const name = QStringLiteral("gone-%1-%2-%3").arg(how, reuse ? QStringLiteral("open") : QStringLiteral("new")).arg(repeat);
+                            bool const opened = !reuse || openPlainMiniRavel(name + QStringLiteral("-first"));
+                            if (!reuse)
+                                dismissPeek();
+                            int const tab = tabMgr->createTab(linkPage(destUrl(name)), true);
+                            auto* view = loadAndReady(tab, linkPage(destUrl(name)));
+                            auto const pids = view ? view->collectHostingPids() : QList<qint64>();
+                            auto const others = otherPids(tab);
+                            bool const alone = !pids.isEmpty()
+                                && std::none_of(pids.begin(), pids.end(), [&](qint64 pid) { return pid <= 1 || others.contains(pid); });
+                            if (reuse)
+                                keepMiniRavelBusy();
+                            clickViewport(view);
+                            bool const loading = linkIsLoading(destUrl(name));
+                            int const hitsBefore = server.referrerDestHits(name);
+                            if (how == QStringLiteral("close"))
+                                tabMgr->closeTab(tab);
+                            else if (how == QStringLiteral("unload") && view)
+                                view->unloadPageView();
+                            else if (alone)
+                                std::for_each(pids.begin(), pids.end(), [](qint64 pid) { ::kill(static_cast<pid_t>(pid), SIGKILL); });
+                            bool const shown = peekShows(name, sent);
+                            // Let go once the link's page is showing, with Mini Ravel still open.
+                            bool const released = nothingHeld();
+                            int const hits = server.referrerDestHits(name);
+                            if (how != QStringLiteral("close"))
+                                tabMgr->closeTab(tab);
+                            ++rounds;
+                            bool const ok = opened && alone && loading && hitsBefore == 0 && shown && released && hits == 1;
+                            allOk = allOk && ok;
+                            if (!ok) {
+                                auto* pv = peekWebView();
+                                details.append(QStringLiteral("%1(opened=%2 alone=%3 loading=%4 hits=%5->%6 shown=%7 released=%8 title=%9)")
+                                        .arg(name).arg(opened).arg(alone).arg(loading).arg(hitsBefore).arg(hits).arg(shown).arg(released).arg(pv ? pv->title() : QString()));
+                            }
+                        }
+                    }
+                }
+                dismissPeek();
+                bool const noneLeft = waitUntil([]() { return RavelWebViewItem::endedPageProcessesForTesting() == 0; }, 8000);
+                details.append(QStringLiteral("rounds=%1 live=%2 endedStillKept=%3").arg(rounds).arg(live()).arg(RavelWebViewItem::endedPageProcessesForTesting()));
+                check(allOk && noneLeft, QStringLiteral("45.link-survives-its-tab-going-away"), details.join(QLatin1Char(' ')));
+            }
         }
 
         server.stop();

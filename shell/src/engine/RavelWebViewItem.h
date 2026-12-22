@@ -295,6 +295,9 @@ public:
     // The next Mini Ravel load of url uses navigation, once. A null navigation, or one to another address,
     // clears it, and the address loads as if it had been typed.
     static void setPendingPeekNavigation(QString const& url, LinkNavigation navigation, bool isPrivate);
+    // Links on their way into Mini Ravel, and ended page processes the engine still keeps a record of.
+    static int liveLinkNavigationsForTesting();
+    static int endedPageProcessesForTesting();
     static String createStagingPageViewForNewTab(
         WebView::CanonicalTraversable& traversable,
         QString const& sourceUrl,
@@ -675,6 +678,7 @@ private:
     void cancelPendingPasteConfirmation(bool answerDeny = false);
     void loadUrlInternal(QString const& url, bool fromAgent);
     LinkNavigation takePendingPeekNavigation(QString const& url) const;
+    void releaseSettledLinkNavigationsSoon();
     void shutdownInternal(bool detachForCleanClose, int detachedCloseTimeoutMs);
     void replayBufferedVimKeys();
     void cancelPendingVimProbe(bool replayKeys);
