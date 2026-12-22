@@ -24,6 +24,10 @@
 #include <memory>
 #include <optional>
 
+namespace Web::HTML {
+struct PreparedNavigationDescriptor;
+}
+
 namespace WebView {
 class ViewImplementation;
 }
@@ -455,6 +459,13 @@ public:
         QString const& workspaceId,
         bool isPrivate,
         bool fromEssential = false);
+    // Opens a link the user clicked in a page, with the page's own navigation (RAV-189).
+    void openLinkInPeek(
+        QString const& url,
+        std::shared_ptr<Web::HTML::PreparedNavigationDescriptor const> navigation,
+        QString const& workspaceId,
+        bool isPrivate,
+        bool fromEssential);
     Q_INVOKABLE bool takePendingPeekFromEssential();
     Q_INVOKABLE void openInPeekFromSource(
         QString const& url,
@@ -468,7 +479,10 @@ public:
     bool peekSupportsPrivate() const { return m_peekSupportsPrivate; }
     Q_INVOKABLE void setPeekSupportsPrivate(bool supported);
     bool isTabAgentDriven(int tabId) const;
-    bool maybeRouteCrossSiteLinkToPeek(int sourceTabId, QString const& targetUrl);
+    bool maybeRouteCrossSiteLinkToPeek(
+        int sourceTabId,
+        QString const& targetUrl,
+        std::shared_ptr<Web::HTML::PreparedNavigationDescriptor const> navigation = nullptr);
     int openUrlFromPeek(
         QString const& url,
         bool activate,

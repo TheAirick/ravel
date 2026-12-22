@@ -410,6 +410,34 @@ private:
             sendResponse(clientFd,
                 "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>IdP Sign In</title></head>"
                 "<body><h1>Identity Provider</h1></body></html>");
+        } else if (path == "/referrer-blank" || path == "/referrer-blank-noreferrer" || path == "/referrer-same-tab"
+            || path == "/referrer-window-open" || path == "/referrer-blank-wrapped") {
+            // RAV-189: the same destination, reached by each way a click can end up in Mini Ravel.
+            QByteArray const dest = hostLocal + "/referrer-dest?from=" + path.mid(1);
+            QByteArray attrs = "href=\"" + dest + "\" target=\"_blank\" rel=\"noopener ugc\"";
+            if (path == "/referrer-blank-noreferrer")
+                attrs = "href=\"" + dest + "\" target=\"_blank\" rel=\"noopener noreferrer\"";
+            else if (path == "/referrer-same-tab")
+                attrs = "href=\"" + dest + "\"";
+            else if (path == "/referrer-window-open")
+                attrs = "href=\"#\" onclick=\"window.open('" + dest + "', '_blank'); return false;\"";
+            else if (path == "/referrer-blank-wrapped")
+                attrs = "href=\"" + hostIp + "/url-redirect-302?q=" + QUrl::toPercentEncoding(QString::fromLatin1(dest)) + "\" target=\"_blank\" rel=\"noopener\"";
+            sendResponse(clientFd,
+                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Referrer Source</title>"
+                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#0f172a;color:#fff}"
+                "a{position:fixed;inset:0;display:block;width:100%;height:100%;color:#fff;font:600 24px sans-serif;padding:24px}</style>"
+                "</head><body><a " + attrs + ">Open Link</a></body></html>");
+        } else if (path == "/referrer-dest") {
+            // Like an image host that shows the picture only when the click came from its own site.
+            QByteArray referer = "none";
+            for (QByteArray const& line : req.split('\n')) {
+                if (line.toLower().startsWith("referer:"))
+                    referer = line.mid(8).trimmed();
+            }
+            sendResponse(clientFd,
+                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>REFERRER:" + referer + "</title></head>"
+                "<body><h1>Referrer destination</h1></body></html>");
         } else if (path == "/once-dest") {
             int const hit = m_onceDestHits.fetch_add(1, std::memory_order_acq_rel) + 1;
             sendResponse(clientFd,
@@ -2937,6 +2965,75 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
                 QStringLiteral("40.shift-click-switch-off-site-override-and-ordinary-tab-defaults"),
                 QStringLiteral("shift(%1) winOff(%2) ordOff(%3) site(%4) ordBlank(%5) ordWinOpen(%6) ordSameTab(%7)")
                     .arg(dShiftBlank, dWinOpenOff, dOrdBlankOff, dSiteOverride, dOrdBlankDefault, dOrdWinOpenDefault, dOrdSameTabStays));
+        }
+
+        // 41. RAV-189: a click that opens in Mini Ravel sends the referrer the page would have sent in a
+        // tab, and none when the page asked for none or the address was unwrapped from a redirect link.
+        // Image hosts such as Reddit's show a different page without it.
+        {
+            config->setPeekEnabled(true);
+            config->setPeekNewTabLinks(true);
+            config->setPeekPinnedLinks(QStringLiteral("peek"));
+            config->flushPendingWrites();
+            tabMgr->switchWorkspace(QStringLiteral("default"));
+            pumpMs(100);
+            dismissPeek();
+
+            QString const sent = QStringLiteral("REFERRER:") + ipBase + QLatin1Char('/');
+            QString const none = QStringLiteral("REFERRER:none");
+            auto peekShows = [&](QString const& route, QString const& title) {
+                return waitUntil([&]() {
+                    auto* pv = peekWebView();
+                    return peekActive() && pv && !pv->isLoading()
+                        && pv->url() == localBase + QStringLiteral("/referrer-dest?from=") + route
+                        && pv->title() == title;
+                }, 5000);
+            };
+            QStringList details;
+            bool allOk = true;
+            auto runCase = [&](QString const& name, int tabId, QString const& route, QString const& title, bool keepPeek = false) {
+                if (!keepPeek)
+                    dismissPeek();
+                int const rowsBefore = tabMgr->rowCount();
+                auto* view = loadAndReady(tabId, ipBase + QLatin1Char('/') + route);
+                clickViewport(view);
+                bool const shown = view && peekShows(route, title);
+                bool const ok = shown && tabMgr->rowCount() == rowsBefore;
+                allOk = allOk && ok;
+                auto* pv = peekWebView();
+                details.append(QStringLiteral("%1(ok=%2 title=%3 rows=%4/%5)")
+                        .arg(name).arg(ok).arg(pv ? pv->title() : QString()).arg(tabMgr->rowCount()).arg(rowsBefore));
+            };
+
+            int const plainTab = tabMgr->createTab(ipBase + QStringLiteral("/referrer-blank"), true);
+            runCase(QStringLiteral("blank"), plainTab, QStringLiteral("referrer-blank"), sent);
+            // Mini Ravel is still open: the next link reuses it.
+            runCase(QStringLiteral("windowOpenReuse"), plainTab, QStringLiteral("referrer-window-open"), sent, true);
+            runCase(QStringLiteral("noreferrer"), plainTab, QStringLiteral("referrer-blank-noreferrer"), none);
+            runCase(QStringLiteral("wrapped"), plainTab, QStringLiteral("referrer-blank-wrapped"), none);
+            runCase(QStringLiteral("essentialSameTab"), essTab, QStringLiteral("referrer-same-tab"), sent);
+
+            tabMgr->switchWorkspace(sbWs);
+            int const privateTab = tabMgr->createTabInWorkspace(sbWs, ipBase + QStringLiteral("/referrer-blank"), true);
+            runCase(QStringLiteral("sandboxed"), privateTab, QStringLiteral("referrer-blank"), sent);
+            auto* privatePeek = peekWebView();
+            bool const stayedPrivate = privatePeek && privatePeek->isPageViewPrivate();
+            allOk = allOk && stayedPrivate;
+            details.append(QStringLiteral("private=%1").arg(stayedPrivate));
+
+            // Opening the same address by hand afterwards carries nothing over from the click.
+            dismissPeek();
+            tabMgr->switchWorkspace(QStringLiteral("default"));
+            tabMgr->requestOpenInPeekForSpace(
+                localBase + QStringLiteral("/referrer-dest?from=typed"), false, QStringLiteral("default"), false);
+            bool const typedOk = peekShows(QStringLiteral("typed"), none);
+            allOk = allOk && typedOk;
+            details.append(QStringLiteral("typed=%1").arg(typedOk));
+
+            dismissPeek();
+            tabMgr->closeTab(plainTab);
+            tabMgr->closeTab(privateTab);
+            check(allOk, QStringLiteral("41.mini-ravel-sends-the-clicked-links-referrer"), details.join(QLatin1Char(' ')));
         }
 
         server.stop();
