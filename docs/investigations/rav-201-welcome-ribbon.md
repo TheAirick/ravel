@@ -6,7 +6,7 @@ Nothing a person can reach has changed. The welcome is untouched, and the ribbon
 
 ## Next to the mockup
 
-Left the approved mockup, middle ours, right the difference made four times stronger.
+With the final tracks, including the looser first screen (design commit 30cb333). Left the approved mockup, middle ours, right the difference made four times stronger.
 
 ![Every step at rest](rav-201-welcome-ribbon/steps.webp)
 ![On the way, the last row going back](rav-201-welcome-ribbon/on-the-way.webp)
@@ -85,6 +85,7 @@ Processor time is inside the plan's 2 ms. With other builds running on the same 
 
 ## Not measured
 
+- **The full test on the cloud machine has not been run.** It is planned after the review and before any merge. Everything below was checked on one PC only.
 - Any real graphics card: frame times, the first slow frame, memory.
 - How smooth it looks to the eye on a real screen.
 - A weak laptop, which is what the budget (3 ms of graphics time) is about.
@@ -107,3 +108,5 @@ To look at it by hand, use `--ribbon-test` instead. That opens a window; the key
 ## Checks
 
 `ravel-welcome-ribbon-tests` covers tracks at 8 window sizes, motion, the ending and the still pictures. `ravel-shell --verify-ribbon` covers motion, rest, hidden, reduced motion, no graphics card, resize, scale, the ending and slow computers. `--ribbon-shots=<folder>,1280x800,2` saves the pictures used above.
+
+On this PC, without a screen: all 32 C++ tests, all 36 gates in AGENTS.md and the formatting, lint, pin and release-note checks pass. In the Rust tests everything passes except one end-to-end test that fails now and then. It fails the same way in a build without the ribbon, and is filed as RAV-203.
