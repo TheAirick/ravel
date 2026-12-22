@@ -1238,6 +1238,201 @@ void testEmptyQueryMruOrderAndRestartPersistence()
     expect(exact48, QStringLiteral("RAV-135: 48 used tabs stay strictly newest-first without bucket ties"));
 }
 
+QStringList rowIds(QVariantList const& rows)
+{
+    QStringList out;
+    for (QVariant const& row : rows)
+        out.append(row.toMap().value(QStringLiteral("id")).toString());
+    return out;
+}
+
+QString rowText(QVariantList const& rows, int index, char const* field)
+{
+    return index < rows.size() ? rows.at(index).toMap().value(QLatin1StringView(field)).toString() : QString();
+}
+
+// RAV-223: a typed address is always the first row, whatever History and the open tabs hold.
+void testTypedAddressIsFirstRow()
+{
+    RavelConfig cfg(false);
+    cfg.setSearchEngine(QStringLiteral("kagi"));
+    TabManager mgr;
+    mgr.setConfigForTesting(&cfg);
+    int const home = mgr.createTab(QStringLiteral("https://nullbee.com/"), true, -1, true);
+    int const tech = mgr.createTab(QStringLiteral("https://www.theverge.com/tech"), false, -1, true);
+    mgr.createTab(QStringLiteral("http://localhost:3000/"), false, -1, true);
+    mgr.activateTab(home);
+
+    // The row Erik got: an untitled sign-in page whose long address holds every typed letter in order.
+    QString const yahoo = QStringLiteral(
+        "https://login.yahoo.com/account/challenge/password?.lang=en-US&src=mail&theme=the&done=https%3A%2F%2Fvideo.theverge.com%2F&tge=.com");
+    Ravel::HistoryStore history(/*standaloneForTesting=*/true);
+    history.recordVisit(QStringLiteral("https://www.theverge.com/"), QStringLiteral("The Verge"), {}, QStringLiteral("default"), 1700000001000LL);
+    history.recordVisit(QStringLiteral("https://www.theverge.com/reviews"), QStringLiteral("Reviews"), {}, QStringLiteral("default"), 1700000002000LL);
+    history.recordVisit(yahoo, yahoo, {}, QStringLiteral("default"), 1700000009000LL);
+
+    PaletteProvider provider(/*standaloneForTesting=*/true);
+    provider.bind(&mgr, &cfg);
+    provider.setHistoryStoreForTesting(&history);
+    auto rowsFor = [&](QString const& typed, QString const& scope = QStringLiteral("all")) {
+        return provider.searchCommandPalette(typed, scope, 40);
+    };
+    QString const yahooId = QStringLiteral("history:") + Ravel::HistoryStore::stableIdForUrl(yahoo);
+    QString const vergeId = QStringLiteral("history:") + Ravel::HistoryStore::stableIdForUrl(QStringLiteral("https://www.theverge.com/"));
+
+    // 1. Go to first, search right below; the exact site from History next, the Yahoo page nowhere.
+    QVariantList const verge = rowsFor(QStringLiteral("theverge.com"));
+    expect(rowText(verge, 0, "kind") == QStringLiteral("navigate")
+            && rowText(verge, 0, "title") == QStringLiteral("Go to theverge.com")
+            && rowText(verge, 0, "url") == QStringLiteral("https://theverge.com"),
+        QStringLiteral("RAV-223: theverge.com: first row is Go to theverge.com (got '%1')").arg(rowText(verge, 0, "title")));
+    expect(rowText(verge, 1, "id") == QStringLiteral("search:web"),
+        QStringLiteral("RAV-223: theverge.com: search is right below (got %1)").arg(rowIds(verge).join(QLatin1Char(' '))));
+    expect(rowText(verge, 2, "id") == vergeId,
+        QStringLiteral("RAV-223: theverge.com: the exact site from History ranks above other matches (got %1)").arg(rowIds(verge).join(QLatin1Char(' '))));
+    expect(!rowIds(verge).contains(yahooId),
+        QStringLiteral("RAV-223: theverge.com: letters scattered over a long address are not a match"));
+
+    // Every kind of address, also with other alphabets, and in every scope of the palette.
+    struct Typed {
+        QString text;
+        QString title;
+        QString url;
+    };
+    for (Typed const& t : {
+             Typed { QStringLiteral("theverge.com/tech"), QStringLiteral("Go to theverge.com/tech"), QStringLiteral("https://theverge.com/tech") },
+             Typed { QStringLiteral("  TheVerge.com "), QStringLiteral("Go to theverge.com"), QStringLiteral("https://TheVerge.com") },
+             Typed { QStringLiteral("localhost:3000"), QStringLiteral("Go to localhost:3000"), QStringLiteral("http://localhost:3000") },
+             Typed { QStringLiteral("192.168.1.5"), QStringLiteral("Go to 192.168.1.5"), QStringLiteral("https://192.168.1.5") },
+             Typed { QStringLiteral("[2001:db8::1]:8080/x"), QStringLiteral("Go to [2001:db8::1]:8080/x"), QStringLiteral("https://[2001:db8::1]:8080/x") },
+             Typed { QStringLiteral("2001:db8::1"), QStringLiteral("Go to [2001:db8::1]"), QStringLiteral("https://[2001:db8::1]") },
+             Typed { QStringLiteral("https://www.theverge.com/?a=1"), QStringLiteral("Go to theverge.com?a=1"), QStringLiteral("https://www.theverge.com/?a=1") },
+             Typed { QStringLiteral("m\u00FCnchen.de"), QStringLiteral("Go to m\u00FCnchen.de"), QStringLiteral("https://m\u00FCnchen.de") },
+             Typed { QStringLiteral("\u043F\u0440\u0438\u043C\u0435\u0440.\u0440\u0444"),
+                 QStringLiteral("Go to \u043F\u0440\u0438\u043C\u0435\u0440.\u0440\u0444"),
+                 QStringLiteral("https://\u043F\u0440\u0438\u043C\u0435\u0440.\u0440\u0444") },
+         }) {
+        for (QString const& scope : { QStringLiteral("all"), QStringLiteral("tab"), QStringLiteral("history") }) {
+            QVariantList const rows = rowsFor(t.text, scope);
+            expect(rowText(rows, 0, "kind") == QStringLiteral("navigate") && rowText(rows, 0, "title") == t.title
+                    && rowText(rows, 0, "url") == t.url,
+                QStringLiteral("RAV-223: '%1' in %2: first row goes there (got '%3' -> '%4')")
+                    .arg(t.text, scope, rowText(rows, 0, "title"), rowText(rows, 0, "url")));
+            expect(rowIds(rows).contains(QStringLiteral("search:web")),
+                QStringLiteral("RAV-223: '%1' in %2: search stays available").arg(t.text, scope));
+        }
+    }
+
+    // An address whose real site isn't what it looks like says so.
+    expect(rowText(rowsFor(QStringLiteral("https://bank.com@evil.com/")), 0, "title") == QStringLiteral("Go to evil.com"),
+        QStringLiteral("RAV-223: Go to names the real site, not a user name in front of it"));
+    expect(rowText(rowsFor(QStringLiteral("https://evil.com\\@bank.com/")), 0, "title").startsWith(QStringLiteral("Go to evil.com")),
+        QStringLiteral("RAV-223: Go to reads a backslash as the engine does"));
+    expect(rowText(rowsFor(QStringLiteral("\u0430\u0440\u0440\u04CF\u0435.com")), 0, "subtitle").contains(QStringLiteral("xn--")),
+        QStringLiteral("RAV-223: a name in another alphabet also shows its plain spelling"));
+
+    // 2. Not an address: search comes first and there is no Go to, as before.
+    for (QString const& text : {
+             QStringLiteral("what is node.js"), QStringLiteral("3.14"), QStringLiteral("v2.0"), QStringLiteral("std::vector"),
+             QStringLiteral("a::b"), QStringLiteral("someone@example.com"), QStringLiteral("theverge"), QStringLiteral("https://"),
+             QStringLiteral("?theverge.com"), QStringLiteral("e.g."), QStringLiteral("1.2.3") }) {
+        QVariantList const rows = rowsFor(text);
+        bool hasGoTo = false;
+        for (QVariant const& row : rows)
+            hasGoTo = hasGoTo || row.toMap().value(QStringLiteral("kind")).toString() == QStringLiteral("navigate");
+        expect(!hasGoTo && rowIds(rows).contains(QStringLiteral("search:web")),
+            QStringLiteral("RAV-223: '%1' is a search, with no Go to row (got %2)").arg(text, rowIds(rows).join(QLatin1Char(' '))));
+    }
+    // Unclear: search first, Go to second.
+    for (QString const& text : { QStringLiteral("file.txt"), QStringLiteral("node.js"), QStringLiteral("main.cpp") }) {
+        QVariantList const rows = rowsFor(text);
+        expect(rows.size() == 2 && rowText(rows, 0, "id") == QStringLiteral("search:web")
+                && rowText(rows, 1, "title") == QStringLiteral("Go to ") + text
+                && rowText(rows, 1, "url") == QStringLiteral("https://") + text,
+            QStringLiteral("RAV-223: '%1' searches first and offers Go to second (got %2)").arg(text, rowIds(rows).join(QLatin1Char(' '))));
+    }
+
+    // 3. A tab already on that exact address is second, never first, and listed once.
+    QVariantList const open = rowsFor(QStringLiteral("theverge.com/tech"));
+    QString const techId = QStringLiteral("tab:%1").arg(tech);
+    expect(rowText(open, 0, "kind") == QStringLiteral("navigate") && rowText(open, 1, "id") == techId
+            && rowText(open, 1, "title").startsWith(QStringLiteral("Switch to tab"))
+            && rowText(open, 2, "id") == QStringLiteral("search:web")
+            && rowIds(open).count(techId) == 1,
+        QStringLiteral("RAV-223: an open tab on the exact address is offered second (got %1, '%2')")
+            .arg(rowIds(open).join(QLatin1Char(' ')), rowText(open, 1, "title")));
+    expect(rowText(verge, 1, "id") != techId && rowIds(verge).contains(techId)
+            && !rowText(verge, static_cast<int>(rowIds(verge).indexOf(techId)), "title").startsWith(QStringLiteral("Switch to tab")),
+        QStringLiteral("RAV-223: a tab on another page of the site is an ordinary match"));
+    expect(rowText(rowsFor(QStringLiteral("nullbee.com")), 1, "id") == QStringLiteral("search:web"),
+        QStringLiteral("RAV-223: the tab you are on isn't offered as one to switch to"));
+    expect(rowIds(provider.searchCommandPalette(QStringLiteral("theverge.com"), QStringLiteral("all"), 1)).size() == 1
+            && rowText(provider.searchCommandPalette(QStringLiteral("theverge.com"), QStringLiteral("all"), 1), 0, "kind") == QStringLiteral("navigate"),
+        QStringLiteral("RAV-223: limit=1 keeps Go to"));
+
+    // 5. The launcher list (palette.sock) never gets a Go to or search row, nor opens an address.
+    for (QJsonValue const& v : provider.searchJson(QStringLiteral("theverge.com"), QStringLiteral("all"), 40)) {
+        QString const kind = v.toObject().value(QStringLiteral("kind")).toString();
+        expect(kind != QStringLiteral("navigate") && kind != QStringLiteral("search"),
+            QStringLiteral("RAV-223: launcher results stay tabs, Spaces, History and actions (got %1)").arg(kind));
+    }
+    expect(!provider.execute(rowText(verge, 0, "id")).value(QStringLiteral("ok")).toBool(),
+        QStringLiteral("RAV-223: a launcher can't open an address through a Go to row"));
+    provider.setHistoryStoreForTesting(nullptr);
+}
+
+// RAV-223: whole words, starts of words and unbroken pieces match; scattered letters don't.
+void testTextMatching()
+{
+    auto score = [](char const* query, QString const& text) {
+        return PaletteProvider::scoreFuzzyMatch(QString::fromUtf8(query), text);
+    };
+    struct Case {
+        char const* query;
+        char const* text;
+    };
+    // Normal palette use: half a title, a word, a piece, initials, starts of several words.
+    for (Case const& c : {
+             Case { "nullb", "NullBee \u00B7 The locked brain" },
+             Case { "locked brain", "NullBee \u00B7 The locked brain" },
+             Case { "ube", "YouTube" },
+             Case { "yt", "Dirt Town - YouTube" },
+             Case { "ghr", "GitHub Repository" },
+             Case { "nt", "New Tab" },
+             Case { "newt", "New Tab" },
+             Case { "opset", "Open Settings" },
+             Case { "ts", "Toggle Sidebar" },
+             Case { "tsi", "Toggle Sidebar" },
+             Case { "mtts", "Move tab to Space\u2026" },
+             Case { "ocpifb", "Open Current Page in Fallback Browser" },
+             Case { "ocfb", "Open Current Page in Fallback Browser" },
+             Case { "git rep", "GitHub Repository" },
+             Case { "repo git", "GitHub Repository" },
+             Case { "hn", "Hacker News" },
+             Case { "ycomb", "news.ycombinator.com" },
+             Case { "login.yahoo", "https://login.yahoo.com/account/challenge/password?.lang=en-US" },
+             Case { "challenge", "https://login.yahoo.com/account/challenge/password?.lang=en-US" },
+             Case { "\u4E16\u754C", "\u4F60\u597D\u4E16\u754C" },
+         }) {
+        expect(score(c.query, QString::fromUtf8(c.text)) > 0,
+            QStringLiteral("RAV-223: '%1' still finds '%2'").arg(QString::fromUtf8(c.query), QString::fromUtf8(c.text)));
+    }
+    for (Case const& c : {
+             Case { "theverge.com", "https://login.yahoo.com/account/challenge/password?.lang=en-US&src=the&verge=.com" },
+             Case { "lac", "https://login.yahoo.com/account/challenge/password" }, // word starts of an address
+             Case { "en-us", "https://login.yahoo.com/account/challenge/password?.lang=en-US" }, // after ?
+             Case { "comments", "https://example.com/post#comments" },                          // after #
+             Case { "https", "https://login.yahoo.com/account" },
+             Case { "stngs", "Open Settings" },
+             Case { "heal", "The best albums of 2026 so far" },
+         }) {
+        expect(score(c.query, QString::fromUtf8(c.text)) == 0,
+            QStringLiteral("RAV-223: '%1' is not a match for '%2' (got %3)")
+                .arg(QString::fromUtf8(c.query), QString::fromUtf8(c.text)).arg(score(c.query, QString::fromUtf8(c.text))));
+    }
+    expect(score("c#", QStringLiteral("What is C#?")) > 0, QStringLiteral("RAV-223: # in a normal title is kept"));
+}
+
 }
 
 int main(int argc, char** argv)
@@ -1256,6 +1451,8 @@ int main(int argc, char** argv)
     testCommandPaletteWebSearchRow();
     testOpenPeekPreservesSandboxedSpace();
     testEmptyQueryMruOrderAndRestartPersistence();
+    testTypedAddressIsFirstRow();
+    testTextMatching();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " palette test(s) failed\n";

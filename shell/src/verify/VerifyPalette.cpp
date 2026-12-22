@@ -56,9 +56,366 @@
 #include <ratio>
 #include <sys/stat.h>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace Ravel {
+
+namespace {
+
+QQuickItem* findShown(QQuickItem* from, QString const& name)
+{
+    if (!from || !from->isVisible())
+        return nullptr;
+    if (from->objectName() == name)
+        return from;
+    for (QQuickItem* child : from->childItems()) {
+        if (auto* found = findShown(child, name))
+            return found;
+    }
+    return nullptr;
+}
+
+// RAV-223: a typed address goes to that site from the palette, the address box, the start page, the
+// address bar and Mini Ravel. Sites are *.ravel.test names, which exist nowhere. With `shotDir`, saves
+// a picture of the new rows in each place, in light and dark.
+QStringList checkTypedAddresses(QObject* root, TabManager* tabs, QObject* palette, PaletteProvider* provider,
+    RavelConfig* config, QString const& shotDir)
+{
+    QStringList fails;
+    auto expect = [&](bool ok, QString const& what) {
+        if (!ok)
+            fails << what;
+    };
+    auto pump = [](int ms) {
+        QElapsedTimer t;
+        t.start();
+        do {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            QThread::msleep(4);
+        } while (t.elapsed() < ms);
+    };
+    auto until = [&](auto&& pred) {
+        QElapsedTimer t;
+        t.start();
+        while (!pred() && t.elapsed() < 3000)
+            pump(10);
+        return pred();
+    };
+    auto press = [](QObject* to, Qt::Key key, Qt::KeyboardModifiers mods = Qt::NoModifier) {
+        QKeyEvent down(QEvent::KeyPress, key, mods);
+        QKeyEvent up(QEvent::KeyRelease, key, mods);
+        QCoreApplication::sendEvent(to, &down);
+        QCoreApplication::sendEvent(to, &up);
+    };
+    auto* window = qobject_cast<QQuickWindow*>(root);
+    auto* input = palette->findChild<QQuickItem*>(QStringLiteral("commandPaletteInput"));
+    auto* list = palette->findChild<QQuickItem*>(QStringLiteral("commandPaletteList"));
+    if (!window || !input || !list)
+        return { QStringLiteral("missing window, palette input or list") };
+
+    auto rows = [](QObject* from, char const* property) { return from->property(property).toList(); };
+    auto field = [](QVariantList const& all, int i, char const* name) {
+        return i < all.size() ? all.at(i).toMap().value(QLatin1StringView(name)).toString() : QString();
+    };
+    auto activeUrl = [&]() {
+        auto const* tab = tabs->tabById(tabs->activeTabId());
+        QString url = tab ? tab->url : QString();
+        if (url.count(QLatin1Char('/')) == 3 && url.endsWith(QLatin1Char('/')))
+            url.chop(1); // a page that tried to load has its address written out
+        return url;
+    };
+    auto type = [&](QString const& text) {
+        QMetaObject::invokeMethod(palette, "setQueryText", Q_ARG(QVariant, text));
+        pump(260);
+    };
+    // So the next place doesn't find the shop open and offer to switch to it.
+    int const base = tabs->createTab(QStringLiteral("https://base.ravel.test/"), true, -1, true);
+    auto closeShop = [&]() {
+        if (activeUrl() == QStringLiteral("https://shop.ravel.test"))
+            tabs->closeTab(tabs->activeTabId());
+        tabs->activateTab(base);
+        pump(60);
+    };
+    // The highlight sits on the row Enter opens.
+    auto highlightOnSelected = [&]() {
+        QQuickItem* row = nullptr;
+        QMetaObject::invokeMethod(list, "itemAtIndex", Q_RETURN_ARG(QQuickItem*, row),
+            Q_ARG(int, palette->property("selectedIndex").toInt()));
+        auto* highlight = list->property("highlightItem").value<QQuickItem*>();
+        return row && highlight && highlight->isVisible()
+            && std::abs(row->mapToScene(QPointF()).y() - highlight->mapToScene(QPointF()).y()) < 0.5;
+    };
+    auto closePalette = [&]() {
+        QMetaObject::invokeMethod(palette, "closePalette");
+        until([&]() { return !palette->property("visible").toBool(); });
+    };
+    auto openPalette = [&]() {
+        closePalette();
+        QMetaObject::invokeMethod(root, "openCommandPalette");
+        until([&]() { return input->hasActiveFocus(); });
+        pump(60);
+    };
+    auto saveShots = [&](QString const& name, QQuickItem* top, QQuickItem* bottom) {
+        if (shotDir.isEmpty() || !top || !bottom)
+            return;
+        QString const before = config->themeMode();
+        for (QString const& mode : { QStringLiteral("dark"), QStringLiteral("light") }) {
+            config->setThemeMode(mode);
+            pump(400);
+            QImage const full = window->grabWindow();
+            qreal const scale = qreal(full.width()) / window->width();
+            QRectF area = top->mapRectToScene(top->boundingRect()).united(bottom->mapRectToScene(bottom->boundingRect()));
+            area.adjust(-28, -28, 28, 28);
+            QRect const crop = QRectF(area.topLeft() * scale, area.size() * scale).toRect().intersected(full.rect());
+            full.copy(crop).save(QDir(shotDir).filePath(QStringLiteral("typed-%1-%2.png").arg(name, mode)));
+        }
+        config->setThemeMode(before);
+        pump(200);
+    };
+
+    QString const engineBefore = config->searchEngine();
+    QString const customBefore = config->searchCustomUrl();
+    config->setSearchEngine(QStringLiteral("custom"));
+    config->setSearchCustomUrl(QStringLiteral("https://find.ravel.test/?q=%s"));
+    config->flushPendingWrites();
+
+    QString const signIn = QStringLiteral(
+        "https://login.ravel.test/account/challenge/password?.lang=en-US&src=the&next=verge&done=shop.ravel.test&z=shop.ravel.test");
+    auto* history = HistoryStore::instance();
+    history->recordVisit(QStringLiteral("https://shop.ravel.test/deals"), QStringLiteral("Deals of the week"));
+    history->recordVisit(QStringLiteral("https://www.shop.ravel.test/"), QStringLiteral("The Shop"));
+    history->recordVisit(signIn, signIn);
+    int const openTab = tabs->createTab(QStringLiteral("https://open.ravel.test/page"), false, -1, true);
+    auto card = [&]() { return palette->findChild<QQuickItem*>(QStringLiteral("commandPaletteCard")); };
+
+    // Palette: Go to is highlighted and Enter goes there in a tab of its own.
+    openPalette();
+    type(QStringLiteral("shop.ravel.test"));
+    QVariantList got = rows(palette, "results");
+    expect(field(got, 0, "title") == QStringLiteral("Go to shop.ravel.test") && field(got, 1, "id") == QStringLiteral("search:web"),
+        QStringLiteral("palette-rows[%1 | %2]").arg(field(got, 0, "title"), field(got, 1, "title")));
+    expect(field(got, 2, "title") == QStringLiteral("The Shop"), QStringLiteral("palette-exact-history[%1]").arg(field(got, 2, "title")));
+    bool scattered = false;
+    for (int i = 0; i < got.size(); ++i)
+        scattered = scattered || field(got, i, "title") == signIn;
+    expect(!scattered, QStringLiteral("palette-scattered-match"));
+    expect(palette->property("selectedIndex").toInt() == 0 && highlightOnSelected(), QStringLiteral("palette-highlight"));
+    saveShots(QStringLiteral("palette"), card(), card());
+    int count = tabs->rowCount();
+    press(input, Qt::Key_Return);
+    pump(60);
+    expect(activeUrl() == QStringLiteral("https://shop.ravel.test") && tabs->rowCount() == count + 1,
+        QStringLiteral("palette-enter[%1]").arg(activeUrl()));
+    auto const* made = tabs->tabById(tabs->activeTabId());
+    expect(made && made->id != base && made->workspaceId == tabs->activeWorkspaceId() && !palette->property("isOpen").toBool(),
+        QStringLiteral("palette-enter-tab"));
+    closeShop();
+
+    // Ctrl+Enter on Go to goes there too, and on the search row below still searches in a new tab.
+    openPalette();
+    type(QStringLiteral("ctrl.ravel.test/a"));
+    press(input, Qt::Key_Return, Qt::ControlModifier);
+    pump(60);
+    expect(activeUrl() == QStringLiteral("https://ctrl.ravel.test/a"), QStringLiteral("palette-ctrl-enter[%1]").arg(activeUrl()));
+    openPalette();
+    type(QStringLiteral("down.ravel.test"));
+    press(input, Qt::Key_Down);
+    pump(200);
+    expect(highlightOnSelected(), QStringLiteral("palette-down-highlight"));
+    press(input, Qt::Key_Return, Qt::ControlModifier);
+    pump(60);
+    expect(activeUrl() == QStringLiteral("https://find.ravel.test/?q=down.ravel.test"), QStringLiteral("palette-ctrl-search[%1]").arg(activeUrl()));
+
+    // A tab on that exact address is second, and choosing it opens no other tab.
+    openPalette();
+    type(QStringLiteral("open.ravel.test/page"));
+    got = rows(palette, "results");
+    expect(field(got, 0, "title") == QStringLiteral("Go to open.ravel.test/page")
+            && field(got, 1, "id") == QStringLiteral("tab:%1").arg(openTab)
+            && field(got, 1, "title").startsWith(QStringLiteral("Switch to tab"))
+            && field(got, 2, "id") == QStringLiteral("search:web"),
+        QStringLiteral("palette-switch-row[%1 | %2]").arg(field(got, 0, "title"), field(got, 1, "title")));
+    saveShots(QStringLiteral("palette-open-tab"), card(), card());
+    count = tabs->rowCount();
+    press(input, Qt::Key_Down);
+    press(input, Qt::Key_Return);
+    pump(60);
+    expect(tabs->activeTabId() == openTab && tabs->rowCount() == count, QStringLiteral("palette-switch-enter"));
+
+    // Unclear text searches first and offers Go to second.
+    openPalette();
+    type(QStringLiteral("ravel223.txt"));
+    got = rows(palette, "results");
+    expect(field(got, 0, "id") == QStringLiteral("search:web") && field(got, 1, "title") == QStringLiteral("Go to ravel223.txt"),
+        QStringLiteral("palette-unclear[%1 | %2]").arg(field(got, 0, "title"), field(got, 1, "title")));
+    saveShots(QStringLiteral("palette-unclear"), card(), card());
+
+    // Rows that arrive late move the highlight along with the row it was on; Enter opens that row.
+    tabs->activateTab(base);
+    QList<int> lateTabs;
+    for (int i = 0; i < 3; ++i)
+        lateTabs << tabs->createTab(QStringLiteral("https://late%1.ravel.test/").arg(i), false, -1, true);
+    openPalette();
+    type(QStringLiteral("late"));
+    press(input, Qt::Key_Down);
+    press(input, Qt::Key_Down);
+    pump(200);
+    QString const chosen = field(rows(palette, "results"), 2, "id");
+    lateTabs << tabs->createTab(QStringLiteral("https://late.ravel.test/"), false, -1, true);
+    emit provider->stateChanged();
+    pump(260);
+    got = rows(palette, "results");
+    expect(field(got, 0, "id") == QStringLiteral("tab:%1").arg(lateTabs.last()), QStringLiteral("late-row-missing[%1]").arg(field(got, 0, "title")));
+    expect(field(got, palette->property("selectedIndex").toInt(), "id") == chosen && highlightOnSelected(),
+        QStringLiteral("late-row-selection[%1 != %2]").arg(field(got, palette->property("selectedIndex").toInt(), "id"), chosen));
+    press(input, Qt::Key_Return);
+    pump(60);
+    expect(chosen == QStringLiteral("tab:%1").arg(tabs->activeTabId()), QStringLiteral("late-row-enter"));
+    // With nothing chosen, a late refresh leaves Go to first and highlighted.
+    openPalette();
+    type(QStringLiteral("late1.ravel.test"));
+    lateTabs << tabs->createTab(QStringLiteral("https://late1.ravel.test/x"), false, -1, true);
+    emit provider->stateChanged();
+    pump(260);
+    expect(palette->property("selectedIndex").toInt() == 0 && highlightOnSelected()
+            && field(rows(palette, "results"), 0, "kind") == QStringLiteral("navigate"),
+        QStringLiteral("late-row-goto"));
+    closePalette();
+
+    // Address box and start page: the same first rows, one shared list builder.
+    auto checkSuggestions = [&](QString const& place, QVariantList const& address, QVariantList const& unclear) {
+        expect(field(address, 0, "title") == QStringLiteral("Go to shop.ravel.test")
+                && field(address, 1, "kind") == QStringLiteral("search")
+                && field(address, 2, "title") == QStringLiteral("The Shop"),
+            QStringLiteral("%1-rows[%2 | %3 | %4]").arg(place, field(address, 0, "title"), field(address, 1, "kind"), field(address, 2, "title")));
+        for (int i = 0; i < address.size(); ++i)
+            expect(field(address, i, "title") != signIn, place + QStringLiteral("-scattered-match"));
+        expect(field(unclear, 0, "kind") == QStringLiteral("search") && field(unclear, 1, "title") == QStringLiteral("Go to ravel223.txt"),
+            QStringLiteral("%1-unclear[%2 | %3]").arg(place, field(unclear, 0, "title"), field(unclear, 1, "title")));
+    };
+    auto openBox = [&]() {
+        closePalette();
+        tabs->beginDraft();
+        QMetaObject::invokeMethod(root, "openAddressSearchBox");
+        until([&]() { return input->hasActiveFocus(); });
+        pump(60);
+    };
+    openBox();
+    type(QStringLiteral("ravel223.txt"));
+    QVariantList const boxUnclear = rows(palette, "results");
+    type(QStringLiteral("shop.ravel.test"));
+    checkSuggestions(QStringLiteral("box"), rows(palette, "results"), boxUnclear);
+    expect(highlightOnSelected(), QStringLiteral("box-highlight"));
+    saveShots(QStringLiteral("address-box"), card(), card());
+    press(input, Qt::Key_Return);
+    pump(200);
+    expect(activeUrl() == QStringLiteral("https://shop.ravel.test"), QStringLiteral("box-enter[%1]").arg(activeUrl()));
+    closeShop();
+    openBox();
+    type(QStringLiteral("shop.ravel.test"));
+    press(input, Qt::Key_Down);
+    press(input, Qt::Key_Return);
+    pump(200);
+    expect(activeUrl() == QStringLiteral("https://find.ravel.test/?q=shop.ravel.test"), QStringLiteral("box-search[%1]").arg(activeUrl()));
+
+    auto* content = window->contentItem();
+    auto movePointer = [&](QPointF at) {
+        QMouseEvent move(QEvent::MouseMove, at, window->mapToGlobal(at), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(window, &move);
+    };
+    tabs->beginDraft();
+    pump(200);
+    auto* page = findShown(content, QStringLiteral("startPageRoot"));
+    auto* pageInput = findShown(page, QStringLiteral("startPageSearchInput"));
+    if (page && pageInput) {
+        pageInput->forceActiveFocus();
+        pageInput->setProperty("text", QStringLiteral("ravel223.txt"));
+        pump(100);
+        QVariantList const pageUnclear = rows(page, "suggestions");
+        pageInput->setProperty("text", QStringLiteral("shop.ravel.test"));
+        pump(200);
+        checkSuggestions(QStringLiteral("start-page"), rows(page, "suggestions"), pageUnclear);
+        auto* box = findShown(page, QStringLiteral("startPageSuggestions"));
+        saveShots(QStringLiteral("start-page"), findShown(page, QStringLiteral("startPageSearchField")), box);
+
+        // A pointer that only rests where the rows appear doesn't take the highlight from Go to.
+        QPointF const second = box ? box->mapToScene(QPointF(box->width() / 2, 6 + 44 * 1.5)) : QPointF();
+        pageInput->setProperty("text", QString());
+        pump(60);
+        movePointer(second);
+        pump(60);
+        pageInput->setProperty("text", QStringLiteral("shop.ravel.test"));
+        pump(200);
+        expect(page->property("selectedSuggestion").toInt() == 0,
+            QStringLiteral("start-page-resting-pointer[%1]").arg(page->property("selectedSuggestion").toInt()));
+        movePointer(second + QPointF(6, 0));
+        movePointer(second + QPointF(12, 0));
+        pump(100);
+        expect(page->property("selectedSuggestion").toInt() == 1,
+            QStringLiteral("start-page-moved-pointer[%1]").arg(page->property("selectedSuggestion").toInt()));
+        movePointer(QPointF(3, window->height() - 3));
+        page->setProperty("selectedSuggestion", 0);
+        press(pageInput, Qt::Key_Return);
+        pump(200);
+        expect(activeUrl() == QStringLiteral("https://shop.ravel.test"), QStringLiteral("start-page-enter[%1]").arg(activeUrl()));
+        closeShop();
+    } else {
+        fails << QStringLiteral("start-page-missing");
+    }
+
+    // Address bar: Enter there uses the same rule.
+    tabs->activateTab(base);
+    for (auto const& [typed, want] : QList<std::pair<QString, QString>> {
+             { QStringLiteral("bar.ravel.test/x"), QStringLiteral("https://bar.ravel.test/x") },
+             { QStringLiteral("ravel223.txt"), QStringLiteral("https://find.ravel.test/?q=ravel223.txt") } }) {
+        tabs->navigateActive(typed);
+        until([&]() { return activeUrl().startsWith(want); });
+        expect(activeUrl().startsWith(want), QStringLiteral("address-bar[%1 -> %2]").arg(typed, activeUrl()));
+    }
+
+    // Mini Ravel: its start page and its own address field.
+    auto* mini = root->findChild<QObject*>(QStringLiteral("peekWindow"));
+    QMetaObject::invokeMethod(root, "openPeekWindow", Q_ARG(QVariant, QString()), Q_ARG(QVariant, true));
+    auto* miniWindow = qobject_cast<QQuickWindow*>(mini);
+    auto* miniContent = miniWindow ? miniWindow->contentItem() : nullptr;
+    until([&]() { return findShown(miniContent, QStringLiteral("startPageSearchInput")) != nullptr; });
+    auto* miniPage = findShown(miniContent, QStringLiteral("peekStartPage"));
+    auto* miniInput = findShown(miniPage, QStringLiteral("startPageSearchInput"));
+    if (miniInput) {
+        miniInput->setProperty("text", QStringLiteral("ravel223.txt"));
+        pump(60);
+        QVariantList const miniUnclear = rows(miniPage, "suggestions");
+        miniInput->setProperty("text", QStringLiteral("shop.ravel.test"));
+        pump(60);
+        checkSuggestions(QStringLiteral("mini"), rows(miniPage, "suggestions"), miniUnclear);
+        press(miniInput, Qt::Key_Return);
+        pump(200);
+        expect(mini->property("targetUrl").toString() == QStringLiteral("https://shop.ravel.test"),
+            QStringLiteral("mini-start-page-enter[%1]").arg(mini->property("targetUrl").toString()));
+        for (auto const& [typed, want] : QList<std::pair<QString, QString>> {
+                 { QStringLiteral("mini.ravel.test"), QStringLiteral("https://mini.ravel.test") },
+                 { QStringLiteral("ravel223.txt"), QStringLiteral("https://find.ravel.test/?q=ravel223.txt") } }) {
+            QMetaObject::invokeMethod(mini, "navigateTo", Q_ARG(QVariant, typed));
+            pump(60);
+            expect(mini->property("targetUrl").toString() == want,
+                QStringLiteral("mini-bar[%1 -> %2]").arg(typed, mini->property("targetUrl").toString()));
+        }
+    } else {
+        fails << QStringLiteral("mini-start-page-missing[window=%1 shown=%2 page=%3]")
+                     .arg(mini != nullptr).arg(mini && mini->property("visible").toBool()).arg(miniPage != nullptr);
+    }
+    if (mini)
+        QMetaObject::invokeMethod(mini, "dismissPeek");
+    pump(120);
+
+    config->setSearchEngine(engineBefore);
+    config->setSearchCustomUrl(customBefore);
+    config->flushPendingWrites();
+    return fails;
+}
+
+}
 
 bool runVerifyPalette(VerifyContext& ctx)
 {
@@ -1934,6 +2291,15 @@ bool runVerifyPalette(VerifyContext& ctx)
                         fails.isEmpty()
                             ? QStringLiteral("IconSet swap updates palette and TabHoverPopover pinned/essential icons in lockstep")
                             : fails.join(QStringLiteral("; ")));
+                }
+
+                // ---- Step 13 (RAV-223): A typed address goes to that site, in every place one can be typed ----
+                {
+                    QStringList const fails = checkTypedAddresses(rootObj, tabMgr, paletteObj, provider, config,
+                        qEnvironmentVariable("RAVEL_PALETTE_SHOT_DIR").trimmed());
+                    reportStep(QStringLiteral("13.typed-address"), fails.isEmpty(),
+                        fails.isEmpty() ? QStringLiteral("palette, address box, start page, address bar and Mini Ravel agree")
+                                        : fails.join(QStringLiteral("; ")));
                 }
 
                 // ---- Optional offscreen screenshot capture for RAV-136 (no-op unless RAVEL_PALETTE_SHOT_DIR is set) ----

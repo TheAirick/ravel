@@ -101,6 +101,10 @@ public:
         QString const& workspaceId = QString(),
         qint64 nowMs = 0);
     Q_INVOKABLE QVariantList search(QString const& query = QString(), int limit = 50) const;
+    // RAV-223: History rows under the address box and the start page's search field, matched like the
+    // command palette. search() stays the History panel's plain text search. `exactAddress` marks
+    // the row for the typed address itself.
+    Q_INVOKABLE QVariantList suggestions(QString const& typed, int limit) const;
     QVector<HistorySearchMatch> searchEntries(QString const& query = QString(), int limit = 50) const;
     Q_INVOKABLE bool removeEntry(QString const& url);
     Q_INVOKABLE void clearHistory();
@@ -129,6 +133,7 @@ private:
     };
 
     int findIndexByUrl(QString const& normalizedUrl) const;
+    QVariantList rowsFor(QVector<HistorySearchMatch> const& matches) const;
     bool storeHostFavicon(QString const& host, QString const& faviconSource);
     void attachToWebView(int tabId, RavelWebViewItem* view);
     void handleTabClosed(int tabId);

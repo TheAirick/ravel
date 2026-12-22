@@ -1,8 +1,10 @@
 #include "model/HistoryStore.h"
 
+#include "config/RavelConfig.h"
 #include "engine/RavelWebViewItem.h"
 #include "model/SessionStore.h"
 #include "model/TabManager.h"
+#include "model/TextMatch.h"
 
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -386,8 +388,32 @@ QVector<HistorySearchMatch> HistoryStore::searchEntries(QString const& query, in
 
 QVariantList HistoryStore::search(QString const& query, int limit) const
 {
+    return rowsFor(searchEntries(query, limit));
+}
+
+QVariantList HistoryStore::suggestions(QString const& typed, int limit) const
+{
+    TypedMatcher const matcher(typed, RavelConfig::judgeTypedText(typed).url);
+    if (matcher.isEmpty())
+        return {};
+    QVector<HistorySearchMatch> matches;
+    for (int i = 0; i < m_entries.size(); ++i) {
+        HistoryEntry const& entry = m_entries.at(i);
+        int const score = std::max({ matcher.scoreText(entry.title), matcher.scoreAddress(entry.url),
+            matcher.scoreText(displayHostForUrl(entry.url)) * 80 / 100 });
+        if (score > 0)
+            matches.append(HistorySearchMatch { .entryIndex = i, .entry = entry, .score = score });
+    }
+    std::stable_sort(matches.begin(), matches.end(), [](HistorySearchMatch const& a, HistorySearchMatch const& b) {
+        return a.score != b.score ? a.score > b.score : a.entry.visitedAtMs > b.entry.visitedAtMs;
+    });
+    matches.resize(std::min<qsizetype>(matches.size(), std::clamp(limit, 1, kMaxEntries)));
+    return rowsFor(matches);
+}
+
+QVariantList HistoryStore::rowsFor(QVector<HistorySearchMatch> const& matches) const
+{
     qint64 const nowMs = QDateTime::currentMSecsSinceEpoch();
-    QVector<HistorySearchMatch> const matches = searchEntries(query, limit);
     QVariantList out;
     out.reserve(matches.size());
     for (HistorySearchMatch const& m : matches) {
@@ -404,6 +430,7 @@ QVariantList HistoryStore::search(QString const& query, int limit) const
             { QStringLiteral("visitedAtMs"), m.entry.visitedAtMs },
             { QStringLiteral("visitCount"), m.entry.visitCount },
             { QStringLiteral("relativeTime"), formatRelativeTime(m.entry.visitedAtMs, nowMs) },
+            { QStringLiteral("exactAddress"), m.score >= TypedMatcher::kSameAddress },
         });
     }
     return out;

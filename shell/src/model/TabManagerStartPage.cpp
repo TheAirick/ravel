@@ -223,6 +223,17 @@ int TabManager::commitDraft(QString const& rawUrl)
     return createdId;
 }
 
+int TabManager::openTypedAddress(QString const& url)
+{
+    auto const* active = tabById(m_activeTabId);
+    if (!active || active->isDraftTab || isInternalUrl(url) || m_startPageState != QLatin1String("none"))
+        return commitDraft(url);
+    if (FallbackLauncher::instance()->tryAutoRedirect(url, /*fromNewTab=*/true, m_activeTabId, /*activateNewTab=*/true))
+        return -1;
+    return createTab(url, /*activate=*/true, newTabInsertIndexForWorkspace(m_currentWorkspaceId), /*skipStartPage=*/true,
+        /*askedByPerson=*/true);
+}
+
 void TabManager::finishStartPageHandoff()
 {
     m_startPageHandoffTimer.stop();

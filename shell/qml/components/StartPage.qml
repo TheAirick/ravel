@@ -31,6 +31,10 @@ Item {
     property string searchQuery: ""
     property int selectedSuggestion: 0
     property var suggestions: []
+    // As in the command palette: rows that appear under a resting pointer don't take the selection
+    // from the first one; the pointer has to move (RAV-223).
+    property bool _hoverArmed: false
+    property var _hoverOrigin: null
     property var shortcutTiles: []
     property var recentClosed: []
     property string contextMenuShortcutUrl: ""
@@ -77,7 +81,14 @@ Item {
         selectedSuggestion = 0
     }
 
+    function _hoverSuggestion(rowIdx) {
+        if (_hoverArmed && rowIdx >= 0 && rowIdx < suggestions.length)
+            selectedSuggestion = rowIdx
+    }
+
     function refreshSuggestions() {
+        _hoverArmed = false
+        _hoverOrigin = suggestionPointer.hovered ? Qt.point(suggestionPointer.pointerX, suggestionPointer.pointerY) : null
         var q = searchQuery.trim()
         if (q.length === 0) {
             suggestions = []
@@ -264,6 +275,22 @@ Item {
         rebuildRecentClosed()
     }
     onShortcutsModeChanged: rebuildShortcuts()
+
+    WindowPointerTracker {
+        id: suggestionPointer
+        targetWindow: startPage.Window.window
+        enabled: startPage.visible
+        onPointerMoved: function(px, py) {
+            if (!startPage._hoverOrigin) {
+                startPage._hoverOrigin = Qt.point(px, py)
+                return
+            }
+            var dx = px - startPage._hoverOrigin.x
+            var dy = py - startPage._hoverOrigin.y
+            if (dx * dx + dy * dy >= 4.0)
+                startPage._hoverArmed = true
+        }
+    }
 
     EssentialsModel {
         id: essentialsModel
@@ -1043,7 +1070,8 @@ Item {
                     delegate: PaletteResultRow {
                         width: suggestionList.width
                         isSelected: index === startPage.selectedSuggestion
-                        onHovered: function(rowIdx) { startPage.selectedSuggestion = rowIdx }
+                        onHovered: function(rowIdx) { startPage._hoverSuggestion(rowIdx) }
+                        onHoverMoved: function(rowIdx) { startPage._hoverSuggestion(rowIdx) }
                         onTriggered: function(rowIdx) { startPage.triggerSuggestionAt(rowIdx) }
                     }
                 }

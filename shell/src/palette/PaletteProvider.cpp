@@ -5,6 +5,7 @@
 #include "lifecycle/TabLifecycleManager.h"
 #include "model/HistoryStore.h"
 #include "model/TabManager.h"
+#include "model/TextMatch.h"
 #include "model/WorkspacesModel.h"
 
 #include <QJsonArray>
@@ -39,19 +40,6 @@ constexpr ActionSpec kAllowedActions[] = {
     { "open-archive", "Open Archive", "Browse and restore archived tabs", "" },
     { "pause-idle-tabs", "Sleep Hidden Tabs Now", "Put hidden tabs to sleep, each by its own level", "" },
 };
-
-bool isWordBoundaryBefore(QString const& text, qsizetype idx)
-{
-    if (idx <= 0)
-        return true;
-    QChar const prev = text.at(idx - 1);
-    return prev.isSpace()
-        || prev == QLatin1Char('-')
-        || prev == QLatin1Char('_')
-        || prev == QLatin1Char('/')
-        || prev == QLatin1Char('.')
-        || prev == QLatin1Char(':');
-}
 
 bool hasControlChars(QString const& s)
 {
@@ -325,49 +313,7 @@ bool PaletteProvider::isAllowedActionSlug(QString const& slug)
 
 int PaletteProvider::scoreFuzzyMatch(QString const& queryLower, QString const& candidate)
 {
-    if (queryLower.isEmpty() || candidate.isEmpty())
-        return 0;
-
-    QString const candLower = candidate.toLower();
-    if (candLower == queryLower)
-        return 1200;
-
-    if (candLower.startsWith(queryLower))
-        return 920 - static_cast<int>(std::min<qsizetype>(80, candLower.size() - queryLower.size()));
-
-    qsizetype const subIdx = candLower.indexOf(queryLower);
-    if (subIdx >= 0) {
-        if (isWordBoundaryBefore(candLower, subIdx))
-            return 740 - static_cast<int>(std::min<qsizetype>(60, subIdx));
-        return 560 - static_cast<int>(std::min<qsizetype>(80, subIdx));
-    }
-
-    // Subsequence fuzzy match with consecutive and word-boundary bonuses.
-    qsizetype qi = 0;
-    qsizetype firstMatch = -1;
-    qsizetype prevMatch = -2;
-    int consecutiveBonus = 0;
-    int boundaryBonus = 0;
-    for (qsizetype ci = 0; ci < candLower.size() && qi < queryLower.size(); ++ci) {
-        if (candLower.at(ci) == queryLower.at(qi)) {
-            if (firstMatch < 0)
-                firstMatch = ci;
-            if (ci == prevMatch + 1)
-                consecutiveBonus += 18;
-            if (isWordBoundaryBefore(candLower, ci))
-                boundaryBonus += 24;
-            prevMatch = ci;
-            ++qi;
-        }
-    }
-
-    if (qi < queryLower.size())
-        return 0;
-
-    int const span = static_cast<int>(prevMatch - firstMatch + 1);
-    int const gapPenalty = std::min(140, std::max(0, span - static_cast<int>(queryLower.size())) * 4);
-    int const startPenalty = static_cast<int>(std::min<qsizetype>(40, firstMatch));
-    return std::max(80, 320 + std::min(160, consecutiveBonus) + std::min(120, boundaryBonus) - gapPenalty - startPenalty);
+    return score_text_match(queryLower, candidate);
 }
 
 QVector<PaletteItemResult> PaletteProvider::searchItems(
@@ -381,9 +327,8 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
         return {};
 
     int const clampedLimit = std::clamp(limit <= 0 ? kDefaultSearchLimit : limit, 1, kMaxSearchLimit);
-    QString const trimmedQuery = query.trimmed();
-    QString const queryLower = trimmedQuery.toLower();
-    bool const emptyQuery = queryLower.isEmpty();
+    TypedMatcher const typed(query, RavelConfig::judgeTypedText(query).url);
+    bool const emptyQuery = typed.isEmpty();
 
     struct SortEntry {
         PaletteItemResult item;
@@ -398,13 +343,13 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
     };
     RavelConfig const* cfg = effectiveConfig();
 
-    auto scoreItem = [&](QString const& title, QString const& subtitle, QString const& workspace, int baseEmptyScore, int mruBoost) -> int {
+    auto scoreItem = [&](QString const& title, QString const& subtitle, QString const& workspace, int baseEmptyScore, int mruBoost, QString const& address = QString()) -> int {
         if (emptyQuery)
             return baseEmptyScore + mruBoost;
 
-        int const titleScore = scoreFuzzyMatch(queryLower, title);
-        int const subScore = scoreFuzzyMatch(queryLower, subtitle);
-        int const wsScore = scoreFuzzyMatch(queryLower, workspace);
+        int const titleScore = std::max(typed.scoreText(title), typed.scoreAddress(address));
+        int const subScore = typed.scoreText(subtitle);
+        int const wsScore = typed.scoreText(workspace);
         int const bestSecondary = std::max(
             subScore > 0 ? (subScore * 80) / 100 : 0,
             wsScore > 0 ? (wsScore * 55) / 100 : 0);
@@ -481,7 +426,7 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
                     int const rank = static_cast<int>(it - stamps.begin());
                     mruBoost = (stamps.size() > 1) ? ((rank * 40) / static_cast<int>(stamps.size() - 1)) : 40;
                 }
-                score = scoreItem(title, cleanSubtitle, wsName, 700, mruBoost);
+                score = scoreItem(title, cleanSubtitle, wsName, 700, mruBoost, tab.url);
             }
             if (score <= 0)
                 continue;
@@ -533,7 +478,7 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
             }
 
             int const recencyBoost = std::max(0, 24 - i);
-            int score = scoreItem(title, subtitle, wsName, 620, recencyBoost);
+            int score = scoreItem(title, subtitle, wsName, 620, recencyBoost, entry.url);
             if (score <= 0)
                 continue;
             if (!emptyQuery)
@@ -626,7 +571,7 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
             QString const wsName = ws ? ws->name : QStringLiteral("Default");
             QString const wsAccent = (ws && ws->accent.isValid()) ? ws->accent.name() : QStringLiteral("#7AA2F7");
 
-            int const score = scoreItem(title, subtitle, wsName, 360, 0);
+            int const score = scoreItem(title, subtitle, wsName, 360, 0, url);
             if (score <= 0)
                 continue;
 
@@ -737,17 +682,86 @@ QVariantMap PaletteProvider::buildWebSearchItem(QString const& query) const
     };
 }
 
+QVariantMap PaletteProvider::buildGoToItem(QString const& query) const
+{
+    RavelConfig::TypedText const typed = RavelConfig::judgeTypedText(query);
+    if (typed.kind == RavelConfig::TypedTextKind::Search)
+        return {};
+    QString plainName;
+    QString const title = RavelConfig::goToAddressLabel(typed.url, 60, &plainName);
+    QString const opens = QStringLiteral("Open in new tab");
+    return {
+        { QStringLiteral("id"), QStringLiteral("go:address") },
+        { QStringLiteral("kind"), QStringLiteral("navigate") },
+        { QStringLiteral("title"), title },
+        { QStringLiteral("subtitle"), plainName.isEmpty() ? opens : plainName + QStringLiteral(" \u00B7 ") + opens },
+        { QStringLiteral("url"), typed.url },
+        { QStringLiteral("plainName"), plainName },
+        { QStringLiteral("isAddress"), typed.kind == RavelConfig::TypedTextKind::Address },
+        { QStringLiteral("workspace"), QString() },
+        { QStringLiteral("workspaceAccent"), QString() },
+        { QStringLiteral("favicon"), QString() },
+        { QStringLiteral("shortcut"), QString() },
+        { QStringLiteral("badges"), QStringList {} },
+        { QStringLiteral("score"), 0 },
+    };
+}
+
+QVariantMap PaletteProvider::openTabItemForAddress(QString const& query) const
+{
+    RavelConfig::TypedText const typed = RavelConfig::judgeTypedText(query);
+    if (typed.kind != RavelConfig::TypedTextKind::Address || !m_tabManager)
+        return {};
+    TypedMatcher const matcher(query, typed.url);
+    // Best first, so the most recently used of several tabs on that address.
+    for (PaletteItemResult const& item : searchItems(query, QStringLiteral("tab"), kMaxSearchLimit)) {
+        if (item.score < TypedMatcher::kSameAddress)
+            break;
+        int tabId = -1;
+        TabEntry const* tab = parseStrictPositiveInt(item.id.section(QLatin1Char(':'), 1), tabId)
+            ? m_tabManager->tabById(tabId)
+            : nullptr;
+        if (!tab || item.isActive || !matcher.isSameAddress(tab->url))
+            continue;
+        QVariantMap row = item.toVariantMap();
+        row.insert(QStringLiteral("title"),
+            QStringLiteral("Switch to tab \u201C%1\u201D").arg(RavelConfig::shortenForLabel(item.title, 48)));
+        return row;
+    }
+    return {};
+}
+
 QVariantList PaletteProvider::searchCommandPalette(QString const& query, QString const& kind, int limit) const
 {
+    QVariantList const matches = search(query, kind, limit);
     int const clampedLimit = std::clamp(limit <= 0 ? kDefaultSearchLimit : limit, 1, kMaxSearchLimit);
-    QVariantList out = search(query, kind, clampedLimit);
-    QVariantMap const searchItem = buildWebSearchItem(query);
-    if (!searchItem.isEmpty()) {
-        if (out.size() >= clampedLimit)
-            out.resize(clampedLimit - 1);
-        out.append(searchItem);
+    QVariantMap const goTo = buildGoToItem(query);
+    QVariantMap const webSearch = buildWebSearchItem(query);
+
+    // RAV-223: an address goes there first; anything else is found first, then searched for, and
+    // only then opened as the address it might be.
+    if (goTo.value(QStringLiteral("isAddress")).toBool()) {
+        QVariantList out { goTo };
+        QString const kindFilter = normalizeKindFilter(kind);
+        QVariantMap const openTab = (kindFilter == QStringLiteral("all") || kindFilter == QStringLiteral("tab"))
+            ? openTabItemForAddress(query)
+            : QVariantMap();
+        if (!openTab.isEmpty())
+            out.append(openTab);
+        out.append(webSearch);
+        for (QVariant const& match : matches) {
+            if (openTab.isEmpty() || match.toMap().value(QStringLiteral("id")) != openTab.value(QStringLiteral("id")))
+                out.append(match);
+        }
+        return out.mid(0, clampedLimit);
     }
-    return out;
+
+    QVariantList last;
+    if (!webSearch.isEmpty())
+        last.append(webSearch);
+    if (!goTo.isEmpty() && clampedLimit > 1)
+        last.append(goTo);
+    return matches.mid(0, clampedLimit - last.size()) + last;
 }
 
 QJsonArray PaletteProvider::searchJson(QString const& query, QString const& kind, int limit) const

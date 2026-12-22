@@ -1070,6 +1070,33 @@ void testSearchConfigAndAddressResolution()
             == QStringLiteral("https://kagi.com/search?q=.env"),
         QStringLiteral("leading dot is a search query"));
 
+    // RAV-223: one rule for the address bar, palette, start page and Mini Ravel. Addresses go there.
+    for (auto const& [typed, want] : QList<std::pair<QString, QString>> {
+             { QStringLiteral("theverge.com/tech"), QStringLiteral("https://theverge.com/tech") },
+             { QStringLiteral("docs.rs"), QStringLiteral("https://docs.rs") },
+             { QStringLiteral("bbc.co.uk"), QStringLiteral("https://bbc.co.uk") },
+             { QStringLiteral("nas.local"), QStringLiteral("https://nas.local") },
+             { QStringLiteral("wiki.corp/start"), QStringLiteral("https://wiki.corp/start") },
+             { QStringLiteral("build.farm7:8080"), QStringLiteral("https://kagi.com/search?q=build.farm7%3A8080") },
+             { QStringLiteral("box.unknownending:8080"), QStringLiteral("https://box.unknownending:8080") },
+             { QStringLiteral("www.site.unknownending"), QStringLiteral("https://www.site.unknownending") },
+             { QStringLiteral("m\u00FCnchen.de/a"), QStringLiteral("https://m\u00FCnchen.de/a") },
+             { QStringLiteral("xn--mnchen-3ya.de"), QStringLiteral("https://xn--mnchen-3ya.de") },
+             { QStringLiteral("::1"), QStringLiteral("http://[::1]") },
+             { QStringLiteral("2001:db8::1"), QStringLiteral("https://[2001:db8::1]") },
+             { QStringLiteral("file.txt"), QStringLiteral("https://kagi.com/search?q=file.txt") },
+             { QStringLiteral("node.js"), QStringLiteral("https://kagi.com/search?q=node.js") },
+             { QStringLiteral("what is node.js"), QStringLiteral("https://kagi.com/search?q=what%20is%20node.js") },
+             { QStringLiteral("3.14"), QStringLiteral("https://kagi.com/search?q=3.14") },
+             { QStringLiteral("a::b"), QStringLiteral("https://kagi.com/search?q=a%3A%3Ab") },
+             { QStringLiteral("[1:2]"), QStringLiteral("https://kagi.com/search?q=%5B1%3A2%5D") },
+             { QStringLiteral("https://"), QStringLiteral("https://kagi.com/search?q=https%3A%2F%2F") },
+             { QStringLiteral("someone@example.com"), QStringLiteral("https://kagi.com/search?q=someone%40example.com") },
+         }) {
+        expect(RavelConfig::resolveAddressInput(typed, kagi) == want,
+            QStringLiteral("RAV-223: '%1' opens %2 (got %3)").arg(typed, want, RavelConfig::resolveAddressInput(typed, kagi)));
+    }
+
     // Strict TOML rejection & comment-preserving persistence for [search]
     RavelConfig invalid(false);
     expect(!invalid.loadFromTomlStrings(QStringLiteral("[search]\nengine = \"bing\"\n")),

@@ -1,17 +1,33 @@
 .pragma library
 
-function looksLikeWebTarget(rawQuery) {
-    var q = String(rawQuery || "").trim()
-    if (q.length === 0)
-        return false
-    if (q.indexOf("://") >= 0 || q.indexOf("ravel:") === 0)
-        return true
-    if (q.indexOf(" ") >= 0)
-        return false
-    if (q === "localhost" || q.indexOf("localhost:") === 0 || q.indexOf("localhost/") === 0)
-        return true
-    var dotIdx = q.indexOf(".")
-    return dotIdx > 0 && dotIdx < q.length - 1
+// Go to and search rows for typed text, decided by the same rule as the address bar and the command
+// palette (RavelConfig.judgeTypedText): the first one is what Enter does.
+function directRows(q, paletteProvider, config) {
+    var engineName = (config && config.searchEngineDisplayName) ? String(config.searchEngineDisplayName) : "Search"
+    var goTo = (paletteProvider && paletteProvider.buildGoToItem) ? paletteProvider.buildGoToItem(q) : ({})
+    var isAddress = Boolean(goTo.isAddress)
+    var rows = [{
+        id: "__search__",
+        kind: "search",
+        title: q,
+        subtitle: qsTr("Search with %1").arg(engineName),
+        workspace: "",
+        workspaceAccent: "",
+        favicon: "",
+        rightHint: "",
+        shortcut: "",
+        badges: [],
+        commitTarget: (isAddress && config) ? config.searchUrlForQuery(q) : q
+    }]
+    if (!goTo.url)
+        return rows
+    goTo.subtitle = goTo.plainName ? qsTr("%1 \u00B7 Open website").arg(goTo.plainName) : qsTr("Open website")
+    goTo.rightHint = ""
+    goTo.commitTarget = String(goTo.url)
+    if (!isAddress)
+        return rows.concat([goTo])
+    var openTab = paletteProvider.openTabItemForAddress(q)
+    return (openTab.id ? [goTo, openTab] : [goTo]).concat(rows)
 }
 
 function buildSuggestions(rawQuery, tabManager, paletteProvider, historyStore, config, options) {
@@ -23,22 +39,42 @@ function buildSuggestions(rawQuery, tabManager, paletteProvider, historyStore, c
     var out = []
     var seenUrls = ({})
 
-    if (includeDirect && q.length > 0) {
-        var isUrl = looksLikeWebTarget(q)
-        var engineName = (config && config.searchEngineDisplayName) ? String(config.searchEngineDisplayName) : "Search"
+    var history = []
+    if (!isPrivate && historyStore) {
+        history = (q.length > 0 && historyStore.suggestions
+            ? historyStore.suggestions(q, 5)
+            : (historyStore.search ? historyStore.search(q, 5) : [])) || []
+    }
+    function pushHistory(h) {
+        var hUrl = String(h && h.url || "")
+        if (hUrl.length === 0 || seenUrls[hUrl])
+            return
+        seenUrls[hUrl] = true
         out.push({
-            id: "__commit__",
-            kind: isUrl ? "navigate" : "search",
-            title: q,
-            subtitle: isUrl ? qsTr("Open website") : qsTr("Search with %1").arg(engineName),
+            id: "history:" + hUrl,
+            kind: "history",
+            title: String(h.title || h.host || hUrl),
+            subtitle: String(h.host || hUrl),
             workspace: "",
             workspaceAccent: "",
-            favicon: "",
-            rightHint: "",
+            favicon: String(h.faviconSource || ""),
+            rightHint: String(h.relativeTime || ""),
             shortcut: "",
             badges: [],
-            commitTarget: q
+            commitTarget: hUrl
         })
+    }
+
+    var switchTabId = ""
+    if (includeDirect && q.length > 0) {
+        out = directRows(q, paletteProvider, config)
+        if (out[1] && out[1].kind === "tab")
+            switchTabId = String(out[1].id)
+        // The typed address itself, if it was visited, before everything that only matches it.
+        for (var e = 0; e < history.length; ++e) {
+            if (history[e] && history[e].exactAddress)
+                pushHistory(history[e])
+        }
     }
 
     if (paletteProvider && paletteProvider.search) {
@@ -53,6 +89,8 @@ function buildSuggestions(rawQuery, tabManager, paletteProvider, historyStore, c
                 continue
             var sub = String(item.subtitle || "")
             if (isPrivate && k === "archive")
+                continue
+            if (switchTabId.length > 0 && String(item.id || "") === switchTabId)
                 continue
             if (sub.length > 0)
                 seenUrls[sub] = true
@@ -76,31 +114,8 @@ function buildSuggestions(rawQuery, tabManager, paletteProvider, historyStore, c
         }
     }
 
-    if (!isPrivate && historyStore && historyStore.search) {
-        var hList = historyStore.search(q, 5) || []
-        for (var j = 0; j < hList.length; ++j) {
-            var h = hList[j]
-            if (!h || !h.url)
-                continue
-            var hUrl = String(h.url)
-            if (seenUrls[hUrl])
-                continue
-            seenUrls[hUrl] = true
-            out.push({
-                id: "history:" + hUrl,
-                kind: "history",
-                title: String(h.title || h.host || hUrl),
-                subtitle: String(h.host || hUrl),
-                workspace: "",
-                workspaceAccent: "",
-                favicon: String(h.faviconSource || ""),
-                rightHint: String(h.relativeTime || ""),
-                shortcut: "",
-                badges: [],
-                commitTarget: hUrl
-            })
-        }
-    }
+    for (var j = 0; j < history.length; ++j)
+        pushHistory(history[j])
 
     if (out.length > maxItems)
         out = out.slice(0, maxItems)

@@ -1878,7 +1878,7 @@ Window {
                         cornerRadius: Theme.canvasRadius
                         tabManager: peekWin.tabManager
                         onUrlSubmitted: function(rawUrl) {
-                            peekWin.navigateFromBar(rawUrl)
+                            peekWin.navigateTo(rawUrl)
                         }
                         onEscapePressed: peekWin.dismissPeek()
                         Component.onCompleted: Qt.callLater(function() { focusSearch(false) })
