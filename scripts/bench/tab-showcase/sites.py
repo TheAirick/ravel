@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 # The 10 used tabs: nine real sites from the list (by name) and the local probe page.
-# Actions: scroll = the Space key three times; video = click play, 10 s, click pause;
+# Actions: scroll = the Down arrow key 40 times; video = click play, 10 s, click pause;
 # type = click the field, then type a sentence. Same actions, same order, in every browser.
 # (BBC News is not used: Ravel's automation refuses it as a captcha page; see the report.)
 USED_REAL = [

@@ -9,7 +9,7 @@ order and the same timings. The scenario:
      aggressive presets);
   2. open every site in the list in order, each in a new foreground tab shown for --dwell seconds
      (and photograph it for the render check), then the local probe page;
-  3. use 10 tabs: scroll (Space key, three times), play and pause a video, type into a text field,
+  3. use 10 tabs: scroll (the Down arrow key, 40 times), play and pause a video, type into a text field,
      through the browser's own automation; photograph each as it was left;
   4. go to the home tab and leave everything alone for --background-min minutes; the last
      --idle-min minutes of that are the idle-CPU window (nothing at all is asked of the browser then);
@@ -43,6 +43,7 @@ import sites as site_list
 
 TYPED = "Ravel showcase 63: typed text survives sleep"
 PLACEHOLDER_COMM = "ravel-scopehold"
+SCROLL_PRESSES = 40
 
 
 def log(msg: str) -> None:
@@ -623,9 +624,14 @@ class Run:
             ok = {}
             for act in u["actions"]:
                 if act == "scroll":
-                    ok[act] = all([self.d.key(tab, "Space"), time.sleep(0.7) is None,
-                                   self.d.key(tab, "Space"), time.sleep(0.7) is None,
-                                   self.d.key(tab, "Space")])
+                    # The Down arrow, not Space: since Dec 20 2026 Ravel's automation hands Space to the page as a
+                    # scripted key press, which never scrolls. Arrow keys still go through the engine's own input.
+                    done = []
+                    for _ in range(SCROLL_PRESSES):
+                        done.append(self.d.key(tab, "ArrowDown"))
+                        time.sleep(0.05)
+                    ok[act] = all(done)
+                    time.sleep(1)
                 elif act == "video":
                     ok[act] = self.d.click(tab, u["play"])
                     time.sleep(10)
@@ -637,6 +643,9 @@ class Run:
             time.sleep(3)
             js = self.js_state(tab, u)
             probe = self.probe.last(u["probe"], since=t_done + 1.2) if u.get("probe") else None
+            if probe and "scroll" in u["actions"] and float(probe.get("y") or 0) < 100:
+                # Then no tab was scrolled, and "back where it was left" would mean nothing in the whole run.
+                raise RuntimeError(f"the scroll keys did not scroll the probe page (y = {probe.get('y')})")
             img = self.content()
             screen.save_png(img, self.out / "shots" / f"left-{u['key']}.png", max_w=800)
             self.left[u["key"]] = {"img": img, "js": js, "probe": probe, "action_ok": ok, "tab": tab,
