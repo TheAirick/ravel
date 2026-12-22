@@ -1660,10 +1660,16 @@ bool RavelWebViewItem::handPageOver(RavelWebViewItem& from, std::function<void()
     s_pendingAdoptedPageView.clear();
     s_pendingAdoptedIsPrivate.reset();
     s_pendingHandover.reset();
-    if (auto* receiver = std::exchange(s_handoverReceiver, nullptr).data();
-        receiver && receiver->m_pageView && !receiver->isVisible() && !receiver->m_pipHosted && !receiver->m_agentLive) {
+    QPointer<RavelWebViewItem> receiver = std::exchange(s_handoverReceiver, nullptr);
+    if (!receiver || !receiver->m_pageView)
+        return taken;
+    if (!receiver->isVisible() && !receiver->m_pipHosted && !receiver->m_agentLive)
         receiver->m_pageView->set_system_visibility_state(Web::HTML::VisibilityState::Hidden);
-    }
+    if (safeFrom)
+        DownloadGuard::instance()->movePage(safeFrom, receiver);
+    // A page still loading reports loadFinished here once it is done.
+    if (receiver && receiver->m_pageView && receiver->m_pageView->has_committed_document && !receiver->m_pageView->is_loading())
+        emit receiver->pageAdopted(receiver->m_url);
     return taken;
 }
 

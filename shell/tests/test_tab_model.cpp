@@ -4000,6 +4000,16 @@ void test_rav192_tab_in_mini_ravel()
     check(mgr.activeUrl() == url(5) && rowOf(mgr.activeTabId()) == dSpot,
         "RAV-192: Reopen closed tab restores it to its old spot");
 
+    // Undo of a move between different logins puts the page away, so Mini Ravel gives the tab back first.
+    int const u = mgr.createTabInWorkspace(home, url(7), true);
+    mgr.createTabInWorkspace(home, url(8), true);
+    bool const crossed = mgr.moveTabToWorkspace(u, boxed, { { QStringLiteral("confirmBoundary"), true } })
+                             .value(QStringLiteral("ok")).toBool();
+    mgr.hostTabInMiniRavel(u);
+    check(crossed && mgr.miniRavelTabId() == u && mgr.undoLastWorkspaceMove() && mgr.miniRavelTabId() < 0
+            && !mgr.tabById(u)->inMiniRavel && mgr.tabById(u)->workspaceId == home,
+        "RAV-192: Undo of a move between different logins closes Mini Ravel and brings the tab home");
+
     // Tabs that share a row aren't offered.
     check(!mgr.canMoveTabToMiniRavel(-1) && !mgr.requestMoveTabToMiniRavel(9999),
         "RAV-192: a tab that doesn't exist can't move to Mini Ravel");

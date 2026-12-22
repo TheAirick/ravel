@@ -582,6 +582,9 @@ signals:
     // (DownloadGuard's gesture signal).
     void userGesture();
     void loadFinished(QString const& url);
+    // RAV-192: this view took over a live page that had already finished loading elsewhere, so no
+    // loadFinished follows for it. For what a tab does once per page (History, Boosts).
+    void pageAdopted(QString const& url);
     void framePainted(int width, int height);
     void contextMenuRequested(QVariantMap context);
     void autofillFieldDetected(QVariantMap context);

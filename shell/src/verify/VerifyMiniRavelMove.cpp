@@ -4,8 +4,11 @@
 #include "verify/VerifyGates.h"
 
 #include "automation/AgentBridgeService.h"
+#include "boosts/BoostsManager.h"
 #include "config/RavelConfig.h"
 #include "engine/RavelWebViewItem.h"
+#include "model/DownloadGuard.h"
+#include "model/HistoryStore.h"
 #include "model/SidebarListModel.h"
 #include "model/TabManager.h"
 #include "motion/FixedStepAnimationDriver.h"
@@ -29,6 +32,8 @@
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QRegularExpression>
+#include <QSet>
+#include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
 
@@ -447,11 +452,16 @@ struct Gate {
             && now.value(QStringLiteral("hidden")).toInt() == before.value(QStringLiteral("hidden")).toInt()
             && now.value(QStringLiteral("playing")) == before.value(QStringLiteral("playing"))
             && server.loads(id) == loadsBefore;
-        *why = QStringLiteral("engine %1 -> %2, loads %3 -> %4, before %5 now %6")
+        // Playing means the time moves, not only that nothing paused it (it may wrap: the media loops).
+        bool const moving = !now.value(QStringLiteral("playing")).toBool() || waitUntil([&]() {
+            return state(view).value(QStringLiteral("time")).toDouble() != now.value(QStringLiteral("time")).toDouble();
+        }, 3000);
+        *why = QStringLiteral("media %1, engine %2 -> %3, loads %4 -> %5, before %6 now %7")
+                   .arg(moving ? QStringLiteral("moves") : QStringLiteral("stands still"))
                    .arg(engineId).arg(view ? static_cast<quint64>(view->engineViewId()) : 0).arg(loadsBefore).arg(server.loads(id))
                    .arg(QString::fromUtf8(QJsonDocument(before).toJson(QJsonDocument::Compact)),
                        QString::fromUtf8(QJsonDocument(now).toJson(QJsonDocument::Compact)));
-        return ok;
+        return ok && moving;
     }
 };
 
@@ -1094,6 +1104,181 @@ void animationCase(Gate& g, QQmlApplicationEngine& engine)
     budget(QStringLiteral("budget mini-ravel-back"), back, backMax);
 }
 
+// What a tab's page gets when it loads, a page that started in Mini Ravel gets when it becomes a tab:
+// one visit in History (never in a Sandboxed Space) and its site's Boost. Nothing happens twice.
+void recordsCase(Gate& g)
+{
+    QTemporaryDir boosts;
+    QFile script(boosts.filePath(QStringLiteral("127.0.0.1.js")));
+    if (!script.open(QIODevice::WriteOnly) || script.write("window.__boosts=(window.__boosts||0)+1;") <= 0) {
+        g.check(false, QStringLiteral("33.boost-written"));
+        return;
+    }
+    script.close();
+    RavelConfig::instance()->setBoostsAllowJs(true);
+    auto* boostsManager = BoostsManager::instance();
+    boostsManager->setBoostsDirForTesting(boosts.path(), /*watchDir=*/false);
+    auto* history = HistoryStore::instance();
+    // Every time a visit was recorded, also those History folds into the last one.
+    auto visits = std::make_shared<QHash<QString, QSet<qint64>>>();
+    auto const listening = QObject::connect(history, &HistoryStore::historyChanged, history, [history, visits]() {
+        for (HistoryEntry const& entry : history->entries())
+            (*visits)[entry.url].insert(entry.visitedAtMs);
+    });
+    struct Seen {
+        int visits;
+        int boosts;
+        QString title;
+        QString space;
+    };
+    auto seen = [&](RavelWebViewItem* view, QString const& id, QString const& kind = QStringLiteral("page")) {
+        QString const url = HistoryStore::sanitizeUrlForHistory(g.server.url(id, kind));
+        Seen out { static_cast<int>(visits->value(url).size()),
+            Gate::js(view, QStringLiteral("String(window.__boosts||0)")).remove(QLatin1Char('"')).toInt(), {}, {} };
+        for (HistoryEntry const& entry : history->entries()) {
+            if (entry.url == url) {
+                out.title = entry.title;
+                out.space = entry.workspaceId;
+            }
+        }
+        return out;
+    };
+    auto say = [](Seen const& s) { return QStringLiteral("visits %1, boosts %2, title '%3'").arg(s.visits).arg(s.boosts).arg(s.title); };
+    QString const home = g.tabs->currentWorkspaceId();
+
+    // An ordinary tab, there and back.
+    int const tab = g.openTab(QStringLiteral("h1"), home);
+    Gate::pumpMs(200);
+    Seen const plain = seen(g.tabs->webViewForTab(tab), QStringLiteral("h1"));
+    g.check(plain.visits == 1 && plain.boosts == 1, QStringLiteral("33.fixture-tab-is-in-history-and-boosted"), say(plain));
+    g.menuOpenInMini(tab);
+    Gate::pumpMs(300);
+    Seen const out = seen(g.miniView(), QStringLiteral("h1"));
+    g.openInSpace(home);
+    Gate::pumpMs(300);
+    Seen const back = seen(g.tabs->webViewForTab(tab), QStringLiteral("h1"));
+    g.check(out.visits == 1 && out.boosts == 1 && back.visits == 1 && back.boosts == 1,
+        QStringLiteral("34.out-and-back-adds-no-visit-and-no-second-boost"), say(out) + QStringLiteral(" | ") + say(back));
+
+    auto born = [&](QString const& id, QString const& kind, QString const& ws, bool loaded) {
+        QMetaObject::invokeMethod(g.mini, "openPeek", Q_ARG(QVariant, g.server.url(id, kind)), Q_ARG(QVariant, false));
+        Gate::waitUntil([&]() { return g.miniView() != nullptr; }, 3000);
+        if (loaded) {
+            g.ready(g.miniView(), id);
+            Gate::pumpMs(200);
+        }
+        int const moved = g.openInSpace(ws);
+        Gate::waitUntil([&]() { return g.tabs->webViewForTab(moved) != nullptr; }, 3000);
+        g.ready(g.tabs->webViewForTab(moved), id);
+        Gate::pumpMs(400);
+        return moved;
+    };
+    for (bool const loaded : { true, false }) {
+        QString const id = loaded ? QStringLiteral("h2") : QStringLiteral("h3");
+        QString const kind = loaded ? QStringLiteral("page") : QStringLiteral("slow");
+        int const moved = born(id, kind, home, loaded);
+        Seen const once = seen(g.tabs->webViewForTab(moved), id, kind);
+        g.check(once.visits == 1 && once.title == QStringLiteral("Page ") + id && once.space == home && g.server.loads(id) == 1,
+            loaded ? QStringLiteral("35.started-in-mini-ravel-then-a-tab-is-in-history-once")
+                   : QStringLiteral("37.moved-while-loading-is-in-history-once"), say(once));
+        g.check(once.boosts == 1 && g.server.loads(id) == 1,
+            loaded ? QStringLiteral("36.started-in-mini-ravel-then-a-tab-runs-its-boost-once")
+                   : QStringLiteral("38.moved-while-loading-runs-its-boost-once"), say(once));
+        g.menuOpenInMini(moved);
+        Gate::pumpMs(200);
+        g.openInSpace(home);
+        Gate::pumpMs(200);
+        Seen const again = seen(g.tabs->webViewForTab(moved), id, kind);
+        g.check(again.visits == once.visits && again.boosts == once.boosts,
+            loaded ? QStringLiteral("39.out-and-back-again-adds-nothing") : QStringLiteral("40.out-and-back-again-adds-nothing-after-loading"), say(again));
+    }
+
+    // Sandboxed: the page moves live there too, and History never hears of it.
+    QString const sandbox = g.tabs->createWorkspace(QStringLiteral("Quiet Box"), QString(), QColor(QStringLiteral("#F7768E")));
+    RavelConfig::instance()->setSpaceLoginsMode(sandbox, QStringLiteral("sandboxed"));
+    Gate::pumpMs(200);
+    g.tabs->switchWorkspace(sandbox);
+    for (bool const loaded : { true, false }) {
+        QString const id = loaded ? QStringLiteral("h4") : QStringLiteral("h5");
+        QString const kind = loaded ? QStringLiteral("page") : QStringLiteral("slow");
+        int const moved = born(id, kind, sandbox, loaded);
+        auto* view = g.tabs->webViewForTab(moved);
+        Seen const none = seen(view, id, kind);
+        g.check(view && view->isPageViewPrivate() && none.visits == 0 && none.title.isEmpty() && none.boosts == 1 && g.server.loads(id) == 1,
+            loaded ? QStringLiteral("41.sandboxed-page-moves-without-history") : QStringLiteral("42.sandboxed-page-moved-while-loading-stays-out-of-history"),
+            say(none));
+    }
+    g.tabs->switchWorkspace(home);
+    QObject::disconnect(listening);
+    boostsManager->setBoostsDirForTesting(QString(), /*watchDir=*/false);
+    RavelConfig::instance()->setBoostsAllowJs(false);
+}
+
+// Undo of a move to a Space with other logins, while that tab's page is in Mini Ravel.
+void undoCase(Gate& g)
+{
+    QString const home = g.tabs->currentWorkspaceId();
+    QString const sandbox = g.tabs->createWorkspace(QStringLiteral("Undo Box"), QString(), QColor(QStringLiteral("#F7768E")));
+    RavelConfig::instance()->setSpaceLoginsMode(sandbox, QStringLiteral("sandboxed"));
+    Gate::pumpMs(200);
+    g.tabs->switchWorkspace(home);
+    g.openTab(QStringLiteral("un0"), home);
+    int const tab = g.openTab(QStringLiteral("un1"), home);
+    // Undo lasts until the Space on screen changes, so the tab goes there without being shown.
+    bool const moved = g.tabs->moveTabToWorkspace(tab, sandbox, { { QStringLiteral("confirmBoundary"), true } })
+                           .value(QStringLiteral("ok")).toBool();
+    g.menuOpenInMini(tab);
+    bool const loaded = g.ready(g.miniView(), QStringLiteral("un1"));
+    Gate::pumpMs(200);
+    bool const hosted = g.miniView() && g.miniView()->isPageViewPrivate() && g.tabs->miniRavelTabId() == tab;
+    bool const undone = g.tabs->undoLastWorkspaceMove();
+    Gate::waitUntil([&]() { return !g.mini->isVisible(); }, 2500);
+    bool const closed = !g.mini->isVisible() && g.tabs->miniRavelTabId() < 0;
+    Gate::pumpMs(150);
+    bool const row = g.hasRow(tab) && g.tabs->tabById(tab)->workspaceId == home && g.urlCount(QStringLiteral("un1")) == 1;
+    g.tabs->activateTab(tab);
+    Gate::waitUntil([&]() { return g.tabs->webViewForTab(tab) && g.tabs->webViewForTab(tab)->hasLivePage(); }, 5000);
+    auto* view = g.tabs->webViewForTab(tab);
+    bool const works = g.ready(view, QStringLiteral("un1"), 6000) && !view->isPageViewPrivate();
+    g.check(moved && loaded && hosted && undone && closed && row && works,
+        QStringLiteral("43.undo-to-other-logins-closes-mini-ravel-and-brings-the-tab-home"),
+        QStringLiteral("moved=%1 loaded=%2 hosted=%3 undone=%4 closed=%5 row=%6 works=%7")
+            .arg(moved).arg(loaded).arg(hosted).arg(undone).arg(closed).arg(row).arg(works));
+    if (g.mini->isVisible())
+        g.closeMini();
+}
+
+// "This site wants to download multiple files" waits for its answer across the move.
+void downloadPromptCase(Gate& g)
+{
+    QString const id = QStringLiteral("d1");
+    QMetaObject::invokeMethod(g.mini, "openPeek", Q_ARG(QVariant, g.server.url(id)), Q_ARG(QVariant, false));
+    Gate::waitUntil([&]() { return g.miniView() != nullptr; }, 3000);
+    bool const loaded = g.ready(g.miniView(), id);
+    auto* guard = DownloadGuard::instance();
+    // As the engine asks, before anything is saved.
+    auto ask = [&](RavelWebViewItem* view, int n) {
+        return view && guard->decideDownload(g.server.url(QStringLiteral("file%1").arg(n), QStringLiteral("none")),
+            QStringLiteral("file%1.bin").arg(n), false, view->engineViewId(), true);
+    };
+    int saved = 0;
+    for (int i = 0; i < 4; ++i)
+        saved += ask(g.miniView(), i);
+    int const before = guard->promptCount(g.miniView());
+    int const tab = g.openInSpace(g.tabs->currentWorkspaceId());
+    Gate::pumpMs(300);
+    auto* view = g.tabs->webViewForTab(tab);
+    int const after = guard->promptCount(view);
+    saved += ask(view, 4);
+    int const joined = guard->promptCount(view);
+    guard->answerPrompt(view, false);
+    bool const answered = !guard->promptPending(view);
+    guard->resetSitePermissions(DownloadGuard::siteKeyForUrl(g.server.url(id)));
+    g.check(loaded && saved == 1 && before == 3 && after == 3 && joined == 4 && answered,
+        QStringLiteral("44.waiting-download-question-moves-with-the-page"),
+        QStringLiteral("saved %1, waiting %2 -> %3, then %4, answered=%5").arg(saved).arg(before).arg(after).arg(joined).arg(answered));
+}
+
 } // namespace
 
 bool runVerifyMiniRavelMove(VerifyContext& ctx)
@@ -1133,6 +1318,12 @@ bool runVerifyMiniRavelMove(VerifyContext& ctx)
             bornInMiniCase(g, QStringLiteral("m1"), home, true, QStringLiteral("18.started-in-mini-ravel-moves-live-into-a-tab"));
         if (wants("logins"))
             loginsCase(g);
+        if (wants("records"))
+            recordsCase(g);
+        if (wants("undo"))
+            undoCase(g);
+        if (wants("downloads"))
+            downloadPromptCase(g);
         if (wants("close"))
             closeCase(g);
         if (wants("restart"))

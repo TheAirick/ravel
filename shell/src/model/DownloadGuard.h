@@ -64,6 +64,9 @@ public:
     // privateSessionChanged, aboutToNavigate (a navigation from Ravel's UI), navigationStarted
     // (a top-level load began) and userGesture.
     void registerView(QObject* view);
+    // A live page moved from one registered view to another (RAV-192): a prompt or notice still
+    // waiting for the user shows on the page's new view.
+    void movePage(QObject* from, QObject* to);
 
     // The prompt for a view (QML passes the RavelWebViewItem).
     Q_INVOKABLE bool promptPending(QObject* view) const;

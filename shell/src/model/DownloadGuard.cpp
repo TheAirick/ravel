@@ -248,6 +248,22 @@ void DownloadGuard::registerView(QObject* view)
         m_gate.notePageUrl(key, url.toString(), now());
 }
 
+void DownloadGuard::movePage(QObject* from, QObject* to)
+{
+    int const fromKey = m_viewKeys.value(from, -1);
+    int const toKey = m_viewKeys.value(to, -1);
+    if (!m_gate.movePage(fromKey, toKey))
+        return;
+    m_notices.remove(toKey);
+    if (auto const notice = m_notices.take(fromKey); !notice.isEmpty())
+        m_notices.insert(toKey, notice);
+    for (auto& refetch : m_refetches) {
+        if (refetch.first == fromKey)
+            refetch.first = toKey;
+    }
+    bumpPrompts();
+}
+
 QString DownloadGuard::debugState() const
 {
     QStringList lines;

@@ -132,6 +132,9 @@ public:
     // Views.
     void addView(int viewKey, qint64 nowMs);
     QVector<HeldDownload> removeView(int viewKey);
+    // The page itself moved, live, to another view: its count, what it holds and its clicks go along.
+    // Refused between normal and private views.
+    bool movePage(int fromKey, int toKey);
     void setViewTabId(int viewKey, int tabId);
     void setViewPrivate(int viewKey, bool isPrivate);
     void setViewAgentForTesting(int viewKey, bool isAgent);

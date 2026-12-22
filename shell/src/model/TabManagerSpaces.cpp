@@ -276,6 +276,8 @@ bool TabManager::sameSpaceOrEssentialSource(TabEntry const& dragged, QString con
 
 void TabManager::unloadForSessionBoundary(int tabId)
 {
+    // Mini Ravel can't keep showing a page that is about to be put away (RAV-192).
+    settleMiniRavelTab(tabId);
     int const row = findIndexById(tabId);
     if (row < 0 || !m_tabs[row].internalPage.isEmpty())
         return;
