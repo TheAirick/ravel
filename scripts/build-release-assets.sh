@@ -449,7 +449,7 @@ verify_arch_asset() {
       makepkg --noconfirm
     '
     # Reinstall from the rebuilt ravel-browser-bin package and smoke-test it.
-    pacman -U --noconfirm /work/ravel-browser-bin/ravel-browser-bin-*-x86_64.pkg.tar.zst >/dev/null
+    pacman -U --noconfirm /work/ravel-browser-bin/ravel-browser-bin-${ARCH_PKGVER}-*-x86_64.pkg.tar.zst >/dev/null
     su - tester -c '
       set -euo pipefail
       H=\$(mktemp -d)
