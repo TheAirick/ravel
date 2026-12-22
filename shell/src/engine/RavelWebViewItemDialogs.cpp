@@ -1,0 +1,227 @@
+#include "RavelWebViewItem.h"
+
+#include "RavelPageView.h"
+#include "StringUtils.h"
+
+#include <LibWebCommon/HTML/FileFilter.h>
+
+#include <QFileDialog>
+#include <QMimeDatabase>
+#include <QMimeType>
+#include <QTimer>
+
+#include <algorithm>
+
+namespace Ravel {
+
+// Questions a page asks: paste confirmation, select drop-downs, and choosing files.
+
+void RavelWebViewItem::answerPasteConfirmation(bool allow)
+{
+    auto callback = move(m_pendingPasteConfirmationCallback);
+    m_pendingPasteConfirmationCallback = nullptr;
+    if (m_pasteConfirmationPending) {
+        m_pasteConfirmationPending = false;
+        emit pasteConfirmationChanged();
+    }
+    if (callback)
+        callback(allow);
+}
+
+void RavelWebViewItem::cancelPendingPasteConfirmation(bool answerDeny)
+{
+    auto callback = move(m_pendingPasteConfirmationCallback);
+    m_pendingPasteConfirmationCallback = nullptr;
+    if (m_pasteConfirmationPending) {
+        m_pasteConfirmationPending = false;
+        emit pasteConfirmationChanged();
+    }
+    if (answerDeny && callback)
+        callback(false);
+}
+
+void RavelWebViewItem::showSelectDropdown(u64 requestId, QVariantMap request)
+{
+    // A new request id is a new box; the same id again is the open box with options script changed.
+    bool const refresh = m_selectDropdownRequestId == requestId;
+    m_selectDropdownRequestId = requestId;
+    m_selectDropdownIsDataList = request.value(QStringLiteral("kind")).toString() == QStringLiteral("datalist");
+    request.insert(QStringLiteral("requestId"), QString::number(requestId));
+    request.insert(QStringLiteral("refresh"), refresh);
+    request.insert(QStringLiteral("serial"), ++m_selectDropdownSerial);
+    m_selectDropdown = move(request);
+    emit selectDropdownChanged();
+}
+
+void RavelWebViewItem::clearSelectDropdown()
+{
+    if (!m_selectDropdownRequestId.has_value() && m_selectDropdown.isEmpty())
+        return;
+    m_selectDropdownRequestId.reset();
+    m_selectDropdown.clear();
+    emit selectDropdownChanged();
+}
+
+void RavelWebViewItem::chooseSelectDropdownItem(int itemId)
+{
+    if (!m_selectDropdownRequestId.has_value())
+        return;
+    u64 const requestId = *m_selectDropdownRequestId;
+    m_selectDropdownLastAnchor = QRectF(
+        m_selectDropdown.value(QStringLiteral("x")).toDouble(),
+        m_selectDropdown.value(QStringLiteral("y")).toDouble(),
+        m_selectDropdown.value(QStringLiteral("width")).toDouble(),
+        m_selectDropdown.value(QStringLiteral("height")).toDouble());
+    // Only the press being delivered right now can be the one that closed the box. An <input list>
+    // keeps its clicks: one in the input while its suggestions show moves the caret.
+    if (itemId < 0 && !m_selectDropdownIsDataList) {
+        m_selectDropdownJustDismissed = true;
+        QTimer::singleShot(0, this, [this]() { m_selectDropdownJustDismissed = false; });
+    }
+    clearSelectDropdown();
+    if (!m_pageView)
+        return;
+    Optional<u32> choice;
+    if (itemId >= 0)
+        choice = static_cast<u32>(itemId);
+    m_pageView->select_dropdown_closed(requestId, choice);
+}
+
+QStringList RavelWebViewItem::buildFilePickerNameFilters(Web::HTML::FileFilter const& acceptedFileTypes)
+{
+    QStringList individualFilters;
+    QStringList combinedGlobs;
+    QMimeDatabase mimeDb;
+
+    auto appendGlobs = [&](QStringList const& globs) {
+        for (QString const& g : globs) {
+            if (!g.isEmpty() && !combinedGlobs.contains(g))
+                combinedGlobs.append(g);
+        }
+    };
+
+    for (auto const& filter : acceptedFileTypes.filters) {
+        filter.visit(
+            [&](Web::HTML::FileFilter::FileType fileType) {
+                switch (fileType) {
+                case Web::HTML::FileFilter::FileType::Audio: {
+                    QStringList const globs = {
+                        QStringLiteral("*.mp3"), QStringLiteral("*.wav"), QStringLiteral("*.ogg"),
+                        QStringLiteral("*.flac"), QStringLiteral("*.m4a"), QStringLiteral("*.aac"),
+                        QStringLiteral("*.opus"), QStringLiteral("*.webm")
+                    };
+                    appendGlobs(globs);
+                    individualFilters.append(QStringLiteral("Audio Files (%1)").arg(globs.join(QLatin1Char(' '))));
+                    break;
+                }
+                case Web::HTML::FileFilter::FileType::Image: {
+                    QStringList const globs = {
+                        QStringLiteral("*.png"), QStringLiteral("*.jpg"), QStringLiteral("*.jpeg"),
+                        QStringLiteral("*.gif"), QStringLiteral("*.webp"), QStringLiteral("*.svg"),
+                        QStringLiteral("*.bmp"), QStringLiteral("*.avif"), QStringLiteral("*.ico")
+                    };
+                    appendGlobs(globs);
+                    individualFilters.append(QStringLiteral("Image Files (%1)").arg(globs.join(QLatin1Char(' '))));
+                    break;
+                }
+                case Web::HTML::FileFilter::FileType::Video: {
+                    QStringList const globs = {
+                        QStringLiteral("*.mp4"), QStringLiteral("*.webm"), QStringLiteral("*.mkv"),
+                        QStringLiteral("*.mov"), QStringLiteral("*.avi"), QStringLiteral("*.ogv"),
+                        QStringLiteral("*.m4v")
+                    };
+                    appendGlobs(globs);
+                    individualFilters.append(QStringLiteral("Video Files (%1)").arg(globs.join(QLatin1Char(' '))));
+                    break;
+                }
+                }
+            },
+            [&](Web::HTML::FileFilter::MimeType const& mime) {
+                QString const mimeName = qstring_from_ak_string(mime.value.to_utf8()).trimmed();
+                QMimeType const mt = mimeDb.mimeTypeForName(mimeName);
+                if (mt.isValid()) {
+                    appendGlobs(mt.globPatterns());
+                    if (!mt.filterString().isEmpty())
+                        individualFilters.append(mt.filterString());
+                }
+            },
+            [&](Web::HTML::FileFilter::Extension const& ext) {
+                QString cleaned = qstring_from_ak_string(ext.value.to_utf8()).trimmed();
+                while (cleaned.startsWith(QLatin1Char('.')))
+                    cleaned.remove(0, 1);
+                if (!cleaned.isEmpty() && !cleaned.contains(QLatin1Char('*')) && !cleaned.contains(QLatin1Char(' '))) {
+                    QString const glob = QStringLiteral("*.%1").arg(cleaned);
+                    appendGlobs({ glob });
+                    individualFilters.append(QStringLiteral("%1 Files (%2)").arg(cleaned.toUpper(), glob));
+                }
+            });
+    }
+
+    individualFilters.removeDuplicates();
+    QStringList result;
+    if (individualFilters.size() > 1 && !combinedGlobs.isEmpty())
+        result.append(QStringLiteral("Supported files (%1)").arg(combinedGlobs.join(QLatin1Char(' '))));
+    result.append(individualFilters);
+    result.append(QStringLiteral("All files (*)"));
+    result.removeDuplicates();
+    return result;
+}
+
+void RavelWebViewItem::setFilePickerOverrideForTesting(QStringList const& paths)
+{
+    m_filePickerOverrideForTesting = paths;
+}
+
+void RavelWebViewItem::clearFilePickerOverrideForTesting()
+{
+    m_filePickerOverrideForTesting.reset();
+}
+
+quint64 RavelWebViewItem::armAgentFilePicker(
+    QVector<ApprovedUploadFile> const& approvedFiles,
+    quint64 expectedNavGen,
+    QString const& expectedHost,
+    int timeoutMs,
+    std::function<void(ArmedFilePickerResult const&)> onConsumed,
+    std::function<void(AgentFilePickerDisarmReason)> onDisarmed)
+{
+    disarmAgentFilePicker(0, AgentFilePickerDisarmReason::Cancelled);
+    quint64 const token = m_nextAgentFilePickerToken++;
+    if (m_nextAgentFilePickerToken == 0)
+        m_nextAgentFilePickerToken = 1;
+    ArmedAgentFilePicker armed;
+    armed.token = token;
+    armed.files = approvedFiles;
+    armed.expectedNavGen = expectedNavGen;
+    armed.expectedHost = expectedHost.trimmed().toLower();
+    armed.onConsumed = std::move(onConsumed);
+    armed.onDisarmed = std::move(onDisarmed);
+    m_armedAgentFilePicker = std::move(armed);
+    m_armedAgentFilePickerTimer.start(std::clamp(timeoutMs, 100, 15000));
+    return token;
+}
+
+void RavelWebViewItem::disarmAgentFilePicker(quint64 token, AgentFilePickerDisarmReason reason)
+{
+    if (!m_armedAgentFilePicker.has_value())
+        return;
+    if (token != 0 && m_armedAgentFilePicker->token != token)
+        return;
+    auto onDisarmed = std::move(m_armedAgentFilePicker->onDisarmed);
+    m_armedAgentFilePickerTimer.stop();
+    m_armedAgentFilePicker.reset();
+    if (reason != AgentFilePickerDisarmReason::Cancelled && onDisarmed)
+        onDisarmed(reason);
+}
+
+void RavelWebViewItem::closeActiveFileDialog()
+{
+    if (!m_activeFileDialog)
+        return;
+    QFileDialog* dlg = m_activeFileDialog.data();
+    m_activeFileDialog = nullptr;
+    dlg->close();
+    dlg->deleteLater();
+}
+
+} // namespace Ravel

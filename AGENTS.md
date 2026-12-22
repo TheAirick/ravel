@@ -20,6 +20,12 @@ These rules apply to every human and AI contributor working in the **Ravel** rep
 - **Two-worker build + independent review:** Every feature branch should be built and verified cleanly, then reviewed by an independent reviewer before merging into `main`.
 - **Full test pass on another machine:** before a branch goes to review, run `scripts/cloud-test.sh` (see §5). A pass on a CPU other than the one that built the code is what shows the build is portable; post its results table in the review.
 - **Release notes:** a branch that changes something users can notice adds one change fragment per user-visible change, usually one per branch: `changes/unreleased/RAV-<n>-<slug>.md` (see §6). Engine bumps (RAV-59 nightly) add `changes/unreleased/ladybird-<YYYY-MM-DD>.md` with `kind: engine`. Pure test, tooling or docs branches add none.
+- **Web page code:** `RavelWebViewItem` is one class in several files, `shell/src/engine/RavelWebViewItem<Part>.cpp`,
+  one subject each (loading, links, closing, drawing, input and so on; the list is in
+  `docs/investigations/rav-221-split.md`). Put a change in the part it is about, and keep helpers and
+  state private to that file. Only what two parts really share goes in `RavelWebViewItemInternal.h`.
+  A new part is added once, to `RAVEL_WEBVIEWITEM_SOURCES` in `shell/CMakeLists.txt`. `TabManager` is
+  split the same way (`shell/src/model/TabManager<Part>.cpp`, `RAVEL_TABMANAGER_SOURCES`).
 - Keep commits atomic and keep `git status` clean — never commit `target/`, `build/`, `result`, or temporary scratch files.
 
 ## 4. Standard Build & Verification Commands

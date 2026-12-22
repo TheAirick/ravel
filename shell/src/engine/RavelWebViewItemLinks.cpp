@@ -1,0 +1,467 @@
+#include "RavelWebViewItem.h"
+
+#include "RavelPageView.h"
+#include "RavelWebApplication.h"
+#include "RavelWebViewItemInternal.h"
+#include "StringUtils.h"
+#include "config/RavelConfig.h"
+
+#include <LibWebCommon/ContentSecurityPolicy/Directives/NavigationType.h>
+#include <LibWebCommon/HTML/PreparedNavigationDescriptor.h>
+#include <LibWebCommon/HTML/UserNavigationInvolvement.h>
+#include <LibWebView/Application.h>
+#include <LibWebView/CanonicalNavigation.h>
+#include <LibWebView/CanonicalTraversable.h>
+#include <LibWebView/NavigationLoader.h>
+#include <LibWebView/ViewImplementation.h>
+
+#include <QCoreApplication>
+#include <QPointer>
+#include <QTimer>
+
+#include <unordered_map>
+
+namespace Ravel {
+
+// Where a clicked link opens: this tab, a new tab, or Mini Ravel.
+
+using namespace RavelWebViewItemInternal;
+
+namespace {
+
+RavelWebViewItem::CrossSiteLinkInterceptCallback s_crossSiteLinkInterceptCallback;
+
+struct InspectedNavigation {
+    Utf16String navigationId;
+    QString targetUrl;
+    bool userActivation { false };
+    bool isFormSubmission { false };
+    bool hasDocumentResource { false };
+    // The same navigation, to make again in another view.
+    Optional<Web::HTML::PreparedNavigationDescriptor> retry;
+};
+
+std::optional<InspectedNavigation> inspectUncommittedNavigation(WebView::CanonicalTraversable& traversable)
+{
+    auto nav = traversable.uncommitted_navigation();
+    if (!nav || nav->started_in_browser_ui == WebView::StartedInBrowserUI::Yes)
+        return std::nullopt;
+
+    bool inspectable = false;
+    auto userInvolvement = Web::HTML::UserNavigationInvolvement::None;
+    auto cspNavType = Web::ContentSecurityPolicy::Directives::NavigationType::Other;
+    bool hasDocumentResource = false;
+
+    nav->state.visit(
+        [&](WebView::CanonicalNavigation::CheckingIfUnloadingIsCanceled const& s) {
+            inspectable = true;
+            userInvolvement = s.start_request.user_involvement;
+            cspNavType = s.start_request.csp_navigation_type;
+            hasDocumentResource = !s.start_request.document_resource.has<Empty>();
+        },
+        [&](WebView::CanonicalNavigation::WaitingForWorker const& s) {
+            inspectable = true;
+            userInvolvement = s.start_request.user_involvement;
+            cspNavType = s.start_request.csp_navigation_type;
+            hasDocumentResource = !s.start_request.document_resource.has<Empty>();
+        },
+        [&](WebView::CanonicalNavigation::Populating const& s) {
+            inspectable = true;
+            auto const& req = s.loader->request();
+            userInvolvement = req.user_involvement;
+            cspNavType = req.csp_navigation_type;
+            hasDocumentResource = !req.history_entry.document_state.resource.has<Empty>();
+        },
+        [&](WebView::CanonicalNavigation::EvaluatingJavaScriptURL const&) {},
+        [&](WebView::CanonicalNavigation::Finalizing const&) {});
+
+    if (!inspectable)
+        return std::nullopt;
+
+    return InspectedNavigation {
+        .navigationId = nav->navigation_id,
+        .targetUrl = qstring_from_ak_string(nav->url.serialize()),
+        .userActivation = (userInvolvement == Web::HTML::UserNavigationInvolvement::Activation),
+        .isFormSubmission = (cspNavType == Web::ContentSecurityPolicy::Directives::NavigationType::FormSubmission),
+        .hasDocumentResource = hasDocumentResource,
+        .retry = nav->retry,
+    };
+}
+
+struct StagingNewTabView {
+    OwnPtr<RavelPageView> view;
+    u64 navigationListenerId { 0 };
+    QPointer<QTimer> fallbackTimer;
+    QString sourceUrl;
+    bool isPrivate { false };
+    bool routeSameSiteToPeek { false };
+    bool forceBoundaryFallbackToPeek { false };
+    bool hasOpener { false };
+    bool createdFromUserGesture { false };
+    bool decided { false };
+    RavelWebViewItem::LinkNavigation linkNavigation;
+    std::function<void(QString const& targetUrl, RavelWebViewItem::LinkNavigation navigation)> onRouteToPeek;
+    std::function<void()> onPromoteToTab;
+};
+
+quint64 s_nextStagingNewTabId = 0;
+
+std::unordered_map<quint64, std::unique_ptr<StagingNewTabView>>& stagingNewTabViews()
+{
+    static std::unordered_map<quint64, std::unique_ptr<StagingNewTabView>> s_views;
+    return s_views;
+}
+
+void clearStagingEntryCallbacks(StagingNewTabView& entry)
+{
+    if (entry.fallbackTimer) {
+        entry.fallbackTimer->stop();
+        entry.fallbackTimer->deleteLater();
+        entry.fallbackTimer.clear();
+    }
+    if (entry.view) {
+        if (entry.navigationListenerId != 0) {
+            entry.view->remove_navigation_listener(entry.navigationListenerId);
+            entry.navigationListenerId = 0;
+        }
+        clearAllPageViewCallbacks(*entry.view);
+        entry.view->detach_owner();
+    }
+}
+
+void releaseStagingNewTabEntry(std::unique_ptr<StagingNewTabView> entry)
+{
+    if (!entry)
+        return;
+    clearStagingEntryCallbacks(*entry);
+    entry->view.clear();
+}
+
+void scheduleDropStagingView(quint64 id)
+{
+    QCoreApplication* app = QCoreApplication::instance();
+    if (!app) {
+        auto node = stagingNewTabViews().extract(id);
+        if (!node.empty())
+            releaseStagingNewTabEntry(std::move(node.mapped()));
+        return;
+    }
+    QTimer::singleShot(0, app, [id]() {
+        auto node = stagingNewTabViews().extract(id);
+        if (!node.empty())
+            releaseStagingNewTabEntry(std::move(node.mapped()));
+    });
+}
+
+void schedulePromoteStagingView(quint64 id)
+{
+    QCoreApplication* app = QCoreApplication::instance();
+    if (!app)
+        return;
+    QTimer::singleShot(0, app, [id]() {
+        auto node = stagingNewTabViews().extract(id);
+        if (node.empty() || !node.mapped())
+            return;
+        auto entry = std::move(node.mapped());
+        auto promoteCb = std::move(entry->onPromoteToTab);
+        entry->onRouteToPeek = nullptr;
+        clearStagingEntryCallbacks(*entry);
+        if (entry->view) {
+            s_pendingAdoptedPageView = move(entry->view);
+            s_pendingAdoptedIsPrivate = entry->isPrivate;
+        }
+        if (promoteCb)
+            promoteCb();
+        if (s_pendingAdoptedPageView) {
+            s_pendingAdoptedPageView.clear();
+            s_pendingAdoptedIsPrivate.reset();
+        }
+    });
+}
+
+void scheduleRouteStagingView(quint64 id, QString const& targetUrl)
+{
+    QCoreApplication* app = QCoreApplication::instance();
+    if (!app)
+        return;
+    QTimer::singleShot(0, app, [id, targetUrl]() {
+        auto node = stagingNewTabViews().extract(id);
+        if (node.empty() || !node.mapped())
+            return;
+        auto entry = std::move(node.mapped());
+        auto routeCb = std::move(entry->onRouteToPeek);
+        auto navigation = std::move(entry->linkNavigation);
+        entry->onPromoteToTab = nullptr;
+        releaseStagingNewTabEntry(std::move(entry));
+        if (routeCb)
+            routeCb(targetUrl, std::move(navigation));
+    });
+}
+
+void decideStagingNewTabView(quint64 id)
+{
+    auto& map = stagingNewTabViews();
+    auto it = map.find(id);
+    if (it == map.end() || !it->second || it->second->decided)
+        return;
+    auto& entry = *it->second;
+    if (!entry.view || !entry.view->has_traversable())
+        return;
+    auto inspected = inspectUncommittedNavigation(entry.view->traversable());
+    if (!inspected.has_value())
+        return;
+
+    // Decide on the wrapper hop itself so link wrappers (e.g. google.com/url?q=...) never load
+    // the destination twice, and ordinary same-site links (e.g. sign-in/SSO 302s) promote cleanly.
+    QString const unwrapped = RavelConfig::unwrapCrossSiteRedirectWrapper(entry.sourceUrl, inspected->targetUrl);
+    QString const effectiveUrl = unwrapped.isEmpty() ? inspected->targetUrl : unwrapped;
+    QString const lowerTarget = effectiveUrl.trimmed().toLower();
+    if (lowerTarget.isEmpty()
+        || lowerTarget == QStringLiteral("about:blank")
+        || lowerTarget.startsWith(QStringLiteral("about:blank#"))
+        || lowerTarget.startsWith(QStringLiteral("about:blank?"))) {
+        return;
+    }
+
+    entry.decided = true;
+    if (entry.fallbackTimer)
+        entry.fallbackTimer->stop();
+
+    if (RavelConfig::registrableDomainForUrl(effectiveUrl).isEmpty()
+        || inspected->isFormSubmission
+        || inspected->hasDocumentResource) {
+        schedulePromoteStagingView(id);
+        return;
+    }
+
+    bool const isCrossSite = RavelConfig::isCrossSiteWebNavigation(entry.sourceUrl, effectiveUrl);
+    // RAV-113: Protect sign-in / OAuth / SSO flows (unless forced by no-shared-Space sandbox boundary):
+    // - Unnamed opener window navigating to an auth/OAuth URL stays a normal tab so window.opener works.
+    // - Same-site Sign-In/SSO target=_blank links (e.g. /sso-start -> 302 IdP) stay in a normal tab.
+    bool const openerStillAttached = entry.hasOpener
+        && entry.view->traversable().active_browsing_context().opener_browsing_context() != nullptr;
+    bool const looksAuth = RavelConfig::isLikelyAuthOrOAuthUrl(inspected->targetUrl)
+        || (!unwrapped.isEmpty() && RavelConfig::isLikelyAuthOrOAuthUrl(effectiveUrl));
+    if (!entry.forceBoundaryFallbackToPeek && looksAuth && (openerStillAttached || !isCrossSite)) {
+        schedulePromoteStagingView(id);
+        return;
+    }
+
+    bool const hasGesture = inspected->userActivation || entry.createdFromUserGesture;
+    bool const shouldRoute = entry.forceBoundaryFallbackToPeek
+        || (hasGesture && (isCrossSite || entry.routeSameSiteToPeek));
+
+    if (shouldRoute) {
+        if (inspected->retry.has_value())
+            entry.linkNavigation = RavelWebViewItem::makeLinkNavigation(inspected->retry.release_value());
+        entry.view->traversable().did_cancel_navigation(inspected->navigationId);
+        scheduleRouteStagingView(id, effectiveUrl);
+    } else {
+        schedulePromoteStagingView(id);
+    }
+}
+
+}
+
+String RavelWebViewItem::createStagingPageViewForNewTab(
+    WebView::CanonicalTraversable& traversable,
+    QString const& sourceUrl,
+    bool isPrivate,
+    bool routeSameSiteToPeek,
+    bool forceBoundaryFallbackToPeek,
+    bool hasOpener,
+    bool createdFromUserGesture,
+    std::function<void(QString const& targetUrl, LinkNavigation navigation)> onRouteToPeek,
+    std::function<void()> onPromoteToTab)
+{
+    if (!WebView::Application::is_initialized())
+        return {};
+    auto* cfg = RavelConfig::instance();
+    bool const darkMode = cfg ? cfg->darkMode() : true;
+    QColor const accentColor = cfg ? cfg->accent() : QColor(QStringLiteral("#7AA2F7"));
+    auto theme_or_error = RavelWebApplication::load_system_theme(darkMode, accentColor);
+    if (theme_or_error.is_error())
+        return {};
+
+    auto view_or_error = RavelPageView::try_create(
+        /*owner=*/nullptr,
+        theme_or_error.release_value(),
+        Gfx::IntSize(1280, 720),
+        1.0,
+        isPrivate ? WebView::IsPrivate::Yes : WebView::IsPrivate::No,
+        /*prefer_cpu_memory=*/true,
+        Web::HTML::VisibilityState::Hidden,
+        traversable);
+    if (view_or_error.is_error())
+        return {};
+
+    quint64 const id = ++s_nextStagingNewTabId;
+    auto entry = std::make_unique<StagingNewTabView>();
+    entry->view = view_or_error.release_value();
+    entry->sourceUrl = sourceUrl;
+    entry->isPrivate = isPrivate;
+    entry->routeSameSiteToPeek = routeSameSiteToPeek;
+    entry->forceBoundaryFallbackToPeek = forceBoundaryFallbackToPeek;
+    entry->hasOpener = hasOpener;
+    entry->createdFromUserGesture = createdFromUserGesture;
+    entry->onRouteToPeek = std::move(onRouteToPeek);
+    entry->onPromoteToTab = std::move(onPromoteToTab);
+    String const handle = entry->view->handle();
+
+    if (QCoreApplication* app = QCoreApplication::instance()) {
+        auto* timer = new QTimer(app);
+        timer->setSingleShot(true);
+        QObject::connect(timer, &QTimer::timeout, app, [id]() {
+            auto& map = stagingNewTabViews();
+            auto it = map.find(id);
+            if (it == map.end() || !it->second || it->second->decided)
+                return;
+            it->second->decided = true;
+            schedulePromoteStagingView(id);
+        });
+        entry->fallbackTimer = timer;
+        timer->start(750);
+    }
+
+    RavelPageView* rawView = entry->view.ptr();
+    entry->navigationListenerId = rawView->add_navigation_listener({
+        .on_load_start = [id](URL::URL const&) { decideStagingNewTabView(id); },
+        .on_load_finish = [](URL::URL const&) {},
+    });
+    rawView->on_load_start = [id]() { decideStagingNewTabView(id); };
+    rawView->on_loading_state_change = [id](bool loading) {
+        if (loading)
+            decideStagingNewTabView(id);
+    };
+    rawView->on_close = [id]() {
+        auto& map = stagingNewTabViews();
+        auto it = map.find(id);
+        if (it == map.end() || !it->second || it->second->decided)
+            return;
+        it->second->decided = true;
+        scheduleDropStagingView(id);
+    };
+    rawView->on_web_content_crashed = [id](WebView::ViewImplementation::WebContentCrashReason) {
+        auto& map = stagingNewTabViews();
+        auto it = map.find(id);
+        if (it == map.end() || !it->second || it->second->decided)
+            return;
+        it->second->decided = true;
+        scheduleDropStagingView(id);
+    };
+
+    stagingNewTabViews().emplace(id, std::move(entry));
+    return handle;
+}
+
+void RavelWebViewItem::clearStagingNewTabViews()
+{
+    s_pendingPeekNavigation.navigation = nullptr;
+    if (s_pendingAdoptedPageView) {
+        s_pendingAdoptedPageView.clear();
+        s_pendingAdoptedIsPrivate.reset();
+    }
+    auto& map = stagingNewTabViews();
+    while (!map.empty()) {
+        auto node = map.extract(map.begin());
+        releaseStagingNewTabEntry(std::move(node.mapped()));
+    }
+}
+
+void RavelWebViewItem::setCrossSiteLinkInterceptCallback(CrossSiteLinkInterceptCallback callback)
+{
+    s_crossSiteLinkInterceptCallback = std::move(callback);
+}
+
+bool RavelWebViewItem::recentClickHadCtrlOrMiddleModifier() const
+{
+    if (!m_lastMouseEventTimer.isValid() || m_lastMouseEventTimer.elapsed() > 1500)
+        return false;
+    return (m_lastMouseModifiers & (Qt::ControlModifier | Qt::ShiftModifier))
+        || m_lastMouseButton == Qt::MiddleButton;
+}
+
+bool RavelWebViewItem::recentUserGestureForLinkRouting() const
+{
+    return m_lastLinkGestureTimer.isValid()
+        && m_lastLinkGestureTimer.elapsed() <= 2000
+        && !recentAutomationInput();
+}
+
+void RavelWebViewItem::consumeRecentUserGestureForLinkRouting()
+{
+    m_lastLinkGestureTimer.invalidate();
+}
+
+bool RavelWebViewItem::recentAutomationInput() const
+{
+    return m_lastAutomationKeyTimer.isValid() && m_lastAutomationKeyTimer.elapsed() <= 2000;
+}
+
+void RavelWebViewItem::clearPeekLoadStartSwallow()
+{
+    m_swallowViewLoadStartAfterPeekIntercept = false;
+    m_swallowListenerLoadStartAfterPeekIntercept = false;
+    ++m_peekInterceptSwallowGen;
+}
+
+bool RavelWebViewItem::maybeInterceptUncommittedNavigationForPeek(PeekInterceptSource source)
+{
+    if (!m_pageView || !m_pageView->has_traversable() || m_tabId < 0
+        || !s_crossSiteLinkInterceptCallback || m_interceptingNavigationForPeek
+        || recentAutomationInput()) {
+        return false;
+    }
+    auto inspected = inspectUncommittedNavigation(m_pageView->traversable());
+    if (!inspected.has_value())
+        return false;
+    if (!inspected->userActivation || inspected->isFormSubmission || inspected->hasDocumentResource)
+        return false;
+    if (recentClickHadCtrlOrMiddleModifier())
+        return false;
+
+    // Decide on the wrapper hop itself so link wrappers (e.g. google.com/url?q=...) open the
+    // destination once without fetching the wrapper or reloading the source tab, while plain
+    // same-site links (e.g. sign-in/SSO 302s) stay in the tab.
+    QString const unwrapped = RavelConfig::unwrapCrossSiteRedirectWrapper(m_url, inspected->targetUrl);
+    QString const effectiveUrl = unwrapped.isEmpty() ? inspected->targetUrl : unwrapped;
+    if (RavelConfig::registrableDomainForUrl(effectiveUrl).isEmpty())
+        return false;
+
+    auto navigation = inspected->retry.has_value() ? makeLinkNavigation(inspected->retry.release_value()) : nullptr;
+    if (!s_crossSiteLinkInterceptCallback(m_tabId, effectiveUrl, std::move(navigation)))
+        return false;
+
+    auto const navigationId = inspected->navigationId;
+    struct Guard {
+        bool& flag;
+        explicit Guard(bool& f)
+            : flag(f)
+        {
+            flag = true;
+        }
+        ~Guard() { flag = false; }
+    } guard(m_interceptingNavigationForPeek);
+    m_pageView->traversable().did_cancel_navigation(navigationId);
+    if (source == PeekInterceptSource::LoadingState) {
+        m_swallowViewLoadStartAfterPeekIntercept = true;
+        m_swallowListenerLoadStartAfterPeekIntercept = true;
+    } else if (source == PeekInterceptSource::ListenerLoadStart) {
+        m_swallowViewLoadStartAfterPeekIntercept = true;
+    } else if (source == PeekInterceptSource::ViewLoadStart) {
+        m_swallowListenerLoadStartAfterPeekIntercept = true;
+    }
+    quint64 const swallowGen = ++m_peekInterceptSwallowGen;
+    QPointer<RavelWebViewItem> safeThis(this);
+    QTimer::singleShot(0, this, [safeThis, swallowGen]() {
+        if (safeThis && safeThis->m_peekInterceptSwallowGen == swallowGen)
+            safeThis->clearPeekLoadStartSwallow();
+    });
+    if (m_isLoading) {
+        m_isLoading = false;
+        emit isLoadingChanged();
+    }
+    return true;
+}
+
+} // namespace Ravel
