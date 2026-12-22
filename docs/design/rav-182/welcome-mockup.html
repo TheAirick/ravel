@@ -173,9 +173,14 @@ kbd { font: inherit; font-size: 11.5px; padding: 1px 6px; border-radius: 5px; bo
   <fieldset><legend class="vh">How the ribbon travels</legend>
     <label><input class="vh" type="radio" name="dir" value="round" checked><span>A: around the words</span></label>
     <label><input class="vh" type="radio" name="dir" value="side"><span>B: at the side</span></label></fieldset>
+  <fieldset><legend class="vh">Which satin</legend>
+    <label><input class="vh" type="radio" name="satin" value="soft"><span>Soft</span></label>
+    <label><input class="vh" type="radio" name="satin" value="silk" checked><span>Silk</span></label>
+    <label><input class="vh" type="radio" name="satin" value="duchess"><span>Duchess</span></label></fieldset>
   <fieldset><legend class="vh">Light or dark</legend>
     <label><input class="vh" type="radio" name="theme" value="dark" checked><span>Dark</span></label>
     <label><input class="vh" type="radio" name="theme" value="light"><span>Light</span></label></fieldset>
+  <label class="tick"><input type="checkbox" id="violet">Violet light</label>
   <label class="tick"><input type="checkbox" id="calm">Reduced motion</label>
   <label class="tick"><input type="checkbox" id="simple">Simple graphics</label>
   <button type="button" id="again">Start over</button>
@@ -297,9 +302,20 @@ kbd { font: inherit; font-size: 11.5px; padding: 1px 6px; border-radius: 5px; bo
 // ---- every ribbon colour lives here, so a palette can be swapped in one place ----
 // Neutral set: sampled from the gradient stops of the locked Ravel icon.
 const PALETTE = {
-  dark:  { ribbon: ['#24272E', '#4C4F57', '#7C8088', '#A3A7AF', '#C2C5CB', '#D9DBE0', '#ECEEF0', '#FAFAFB'], shadow: '#000000', shade: .60, dim: 1 }, // dark to bright
-  light: { ribbon: ['#22252C', '#363941', '#4F535C', '#6A6E77', '#868A94', '#9CA1AA', '#B1B5BD', '#C8CBD1'], shadow: '#1A1C22', shade: .34, dim: .80 }, // dim: how much the icon's near-white is held back until it sits on its own dark plate
+  dark:  { ribbon: ['#24272E', '#4C4F57', '#7C8088', '#A3A7AF', '#C2C5CB', '#D9DBE0', '#ECEEF0', '#FAFAFB'], shadow: '#000000', shade: .60, dim: 1, violet: .62, lift: 0 }, // dark to bright
+  light: { ribbon: ['#22252C', '#363941', '#4F535C', '#6A6E77', '#868A94', '#9CA1AA', '#B1B5BD', '#C8CBD1'], shadow: '#1A1C22', shade: .34, dim: .80, violet: .70, lift: .15 }, // dim: how much the icon's near-white is held back until it sits on its own dark plate
 };
+
+// ---- the cloth: three satins, all the same shader with other numbers ----
+// folds: long, middle and small folds in the cloth; cup: how it curls across its width; light: how much is plain
+// soft light; sheen, wide: the broad shine and how wide it is; glint: the small shine inside it; rim: glow where it
+// turns away; thread: the weave; sway: how far a loose end swings (px).
+const SATIN = {
+  soft:    { long: .15, mid: .12, small: .03, cup: .10, floor: .06, light: .31, sheen: .20, wide: .34, glint: .00, rim: .14, thread: .045, sway: 5, slack: .030, twist: .16 },
+  silk:    { long: .27, mid: .24, small: .09, cup: .13, floor: .02, light: .29, sheen: .38, wide: .25, glint: .07, rim: .20, thread: .045, sway: 7, slack: .045, twist: .24 },
+  duchess: { long: .27, mid: .38, small: .02, cup: .26, floor: -.03, light: .34, sheen: .38, wide: .33, glint: .02, rim: .12, thread: .035, sway: 4, slack: .020, twist: .20 },
+};
+const VIOLET = '#6A5AE8'; // the leg of the R in the Platinum and Violet-Indigo icon
 
 const $ = id => document.getElementById(id), win = $('win'), canvas = $('ribbon');
 const TAU = Math.PI * 2, clamp = (x, a = 0, b = 1) => x < a ? a : x > b ? b : x, mix = (a, b, t) => a + (b - a) * t;
@@ -457,7 +473,7 @@ class Track {
       for (let i = 0; i < p.length; i++) {
         const a = p[Math.max(0, i - 3)], b = p[Math.min(p.length - 1, i + 3)]; let t = Math.atan2(b[1] - a[1], b[0] - a[0]); if (lastT !== null) { while (t - lastT > Math.PI) t -= TAU; while (t - lastT < -Math.PI) t += TAU; } lastT = th = t;
         const f = bank(i) * Math.sin(th - 5.3), h = half(i) * (fit ? mix(fit[i >> 3], fit[Math.min(fit.length - 1, (i >> 3) + 1)], (i & 7) / 8) : 1); // tilts as it turns: wide here, slim there, never edge-on
-        C.push(p[i][0], p[i][1], z[i], inR); S.push(Math.sin(th) * Math.cos(f) * h, -Math.cos(th) * Math.cos(f) * h, Math.sin(f) * h, k);
+        C.push(p[i][0], p[i][1], z[i], inR); S.push(Math.sin(th) * Math.cos(f) * h, -Math.cos(th) * Math.cos(f) * h, Math.sin(f) * h, k + (fit ? .98 * smooth(fit[i >> 3], .55, 1) : .98)); // and how much slack it has there: none in a tight bend
       }
       return s0;
     };
@@ -481,20 +497,35 @@ class Track {
       walk(0, RAILS.fold); walk(RAILS.fold, RAILS.total); const last = C.length / 4 - 1; { const A = RAILS.A[RAILS.A.length - 1], B = RAILS.B[RAILS.B.length - 1]; C.push(X((A[0] + B[0]) / 2), Y((A[1] + B[1]) / 2), 10 * s + 4, 1); S.push((A[0] - B[0]) / 2 * s, (A[1] - B[1]) / 2 * s, 0, 5); }
       this.pieces[5] = { a: s0 * DS, tail: from * DS, head: (last + 1) * DS, b: (last + 1) * DS, crossings: [] };
     }
-    this.C = new Float32Array(C); this.S = new Float32Array(S); this.n = C.length / 4; this.unit = place.s; this.capHead = 73.6 * place.s; this.capTail = 73 * place.s;
+    this.C = new Float32Array(C); this.S = new Float32Array(S); this.n = C.length / 4; this.unit = place.s; this.capHead = 73.6 * place.s; this.capTail = 73 * place.s; this.pace(W, H, wide);
   }
+  // Time runs slower where the track bends and a little faster where nobody sees it.
+  pace(W, H, half) {
+    const C = this.C, n = this.n, raw = new Float32Array(n), q = 12; this.tau = new Float64Array(n); this.rho = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const a = Math.max(0, i - q) * 4, b = i * 4, c = Math.min(n - 1, i + q) * 4, x = C[b], y = C[b + 1]; let d = Math.abs(Math.atan2(C[c + 1] - y, C[c] - x) - Math.atan2(y - C[a + 1], x - C[a])); if (d > Math.PI) d = TAU - d;
+      raw[i] = x < -60 || y < -60 || x > W + 60 || y > H + 60 ? .62 : 1 + 1.15 * Math.min(1, d / (q * DS) * half * 2.6);
+    }
+    let run = 0; const w = 70, sum = new Float64Array(n + 1); for (let i = 0; i < n; i++) sum[i + 1] = sum[i] + raw[i];
+    for (let i = 0; i < n; i++) { const a = Math.max(0, i - w), b = Math.min(n, i + w + 1); this.rho[i] = (sum[b] - sum[a]) / (b - a); this.tau[i] = run; run += this.rho[i] * DS; }
+  }
+  rate(s) { return this.rho[clamp(Math.round(s / DS), 0, this.n - 1)]; }
+  toTau(s) { const x = clamp(s / DS, 0, this.n - 1.001), i = Math.floor(x); return mix(this.tau[i], this.tau[i + 1], x - i); }
+  toPlace(t) { let a = 0, b = this.n - 1; while (b - a > 1) { const m = (a + b) >> 1; if (this.tau[m] <= t) a = m; else b = m; } return (a + (t - this.tau[a]) / (this.tau[b] - this.tau[a])) * DS; }
   rest(step) { const p = this.pieces[step]; return { head: p.head, tail: p.tail ?? p.a }; }
 }
 
 // The ribbon: a head, a tail, and how both get to where the step wants them.
 const DRIFT = 84, DRIFT_MS = 7000;
 class Ribbon {
-  constructor() { this.head = this.tail = 0; this.vh = this.vt = 0; this.t = this.total = 0; this.base = [124, 34, 124, 34, 124, 0]; this.live = 0; this.wave = 0; }
-  jump(step) { const r = this.track.rest(step); this.head = r.head; this.tail = r.tail; this.vh = this.vt = 0; this.t = this.total = 0; this.live = 0; this.land = step === 5 ? 1 : 0; }
+  constructor() { this.head = this.tail = 0; this.vh = this.vt = 0; this.t = this.total = 0; this.base = [124, 34, 124, 34, 124, 0]; this.loose(); this.old = 0; }
+  loose() { this.lag = this.vlag = this.sway = this.vsway = this.rush = 0; } // how the cloth trails, swings, and hurries
+  jump(step) { const r = this.track.rest(step); this.head = r.head; this.tail = r.tail; this.vh = this.vt = 0; this.t = this.total = 0; this.loose(); this.old = step === 5 ? 1 : 0; this.land = step === 5 ? 1 : 0; }
   go(step, ms, drift) { // from wherever it is, at whatever speed it has
     const r = this.track.rest(step), d = drift ? DRIFT * Math.sign(r.head - this.head || 1) : 0, v = 3 * d / DRIFT_MS;
-    this.step = step; this.t = 0; this.ms = ms; this.total = ms + (drift ? DRIFT_MS : 0); this.d = d; this.land = 0;
-    const plan = (p0, v0, p1, T) => ({ p0, v0, p1: p1 - d, v1: v, a0: 9 * (p1 - d - p0) / T / T, T, to: p1 });
+    this.step = step; this.t = 0; this.ms = ms; this.soft = drift; this.from = this.head; this.total = ms + (drift ? DRIFT_MS : 0); this.d = d; this.land = 0;
+    const slow = step < 5, k = this.track; // the way into the R keeps its own even pace
+    const plan = (p0, v0, p1, T) => { if (slow) { v0 *= k.rate(p0); p0 = k.toTau(p0); p1 = k.toTau(p1); } return { p0, v0, p1: p1 - d, v1: v, a0: (slow ? 6 : 9) * (p1 - d - p0) / T / T, T, to: p1, slow }; };
     this.H = plan(this.head, this.vh, r.head, step === 5 ? ms * .84 : ms * .97); this.B = plan(this.tail, this.vt, r.tail, ms);
   }
   at(q, t) { // quintic: position and speed run on smoothly from what came before
@@ -506,11 +537,23 @@ class Ribbon {
   advance(ms) {
     if (this.t >= this.total) return false;
     this.t = Math.min(this.total, this.t + ms); const max = (this.track.n - 1) * DS;
-    [this.head, this.vh] = this.at(this.H, this.t); [this.tail, this.vt] = this.at(this.B, this.t); this.tail = clamp(this.tail, 0, max); this.head = clamp(this.head, this.tail + 2, max);
+    const put = q => { const [p, v] = this.at(q, this.t); if (!q.slow) return [p, v]; const s = this.track.toPlace(p); return [s, v / this.track.rate(s)]; }, before = this.vh;
+    [this.head, this.vh] = put(this.H); [this.tail, this.vt] = put(this.B); this.follow(ms, before); this.tail = clamp(this.tail, 0, max); this.head = clamp(this.head, this.tail + 2, max);
     const target = [124, 34, 124, 34, 124, 0]; if (this.skipped !== undefined) for (let k = 0; k <= this.skipped; k++) target[k] = (this.skipped - k) % 2 ? 34 : 124;
     this.base = this.base.map((b, k) => mix(b, target[k], 1 - Math.exp(-ms / 90)));
-    const busy = this.t < this.total; if (!busy) { this.vh = this.vt = 0; if (this.step === 5) this.land = 1; }
+    const busy = this.t < this.total; if (!busy) { this.vh = this.vt = 0; this.loose(); if (this.step === 5) this.land = 1; }
     return busy;
+  }
+  follow(ms, before) { // the twist trails the path a little, a loose end swings on when the ribbon slows, and both settle
+    if (this.step === 5) { const r = this.track.pieces[5], a = Math.min(this.from, r.tail - 1); this.old = smooth(this.head, a, r.tail); }
+    else this.old = this.old < .004 ? 0 : this.old * Math.exp(-ms / 160);
+    if (!this.soft && this.step < 5) return;
+    const push = clamp((this.vh - before) / ms, -.02, .02), n = Math.max(1, Math.ceil(ms / 8)), h = ms / n, want = 60 * Math.tanh(this.vh / 2.4);
+    for (let i = 0; i < n; i++) {
+      this.vlag += (3.0e-5 * (want - this.lag) - 6.2e-3 * this.vlag) * h; this.lag += this.vlag * h;
+      this.vsway += (-2.6e-5 * this.sway - 3.0e-3 * this.vsway - .010 * push) * h; this.sway += this.vsway * h;
+    }
+    this.rush += (Math.min(1, Math.abs(this.vh) / 1.6) - this.rush) * (1 - Math.exp(-ms / 140));
   }
 }
 
@@ -520,9 +563,18 @@ const LIGHT = '-.46,-.62,.78', SLIDE = '.44,.60', K = 1600, CAP = 48;
 const COMMON = `#version 300 es
 precision highp float; precision highp int; precision highp sampler2DShadow;
 `;
-const PLACE = `uniform highp sampler2D uTrack; uniform vec2 uView; uniform int uN; uniform float uHead, uTail, uUnit, uLand, uBase[6];
+const PLACE = `uniform highp sampler2D uTrack; uniform vec2 uView; uniform int uN; uniform float uHead, uTail, uUnit, uLand, uBase[6]; uniform vec4 uLoose; uniform vec4 uCloth[4]; // uLoose: twist lag, swing, hurry, old look (1 on the way into the R)
 vec4 px(int i, int f){ i = clamp(i, 0, uN - 1); return texelFetch(uTrack, ivec2(i & 2047, (i >> 11) * 2 + f), 0); }
 void sec(float s, out vec4 c, out vec4 h){ float x = clamp(s / ${DS}., 0., float(uN) - 1.001); int i = int(x); float f = x - float(i); vec4 a = px(i, 1), b = px(i + 1, 1); c = mix(px(i, 0), px(i + 1, 0), f); h = vec4(mix(a.xyz, b.xyz, f), a.w); c.z += uBase[int(a.w)]; }
+// the same, as cloth: the twist trails behind, the cloth twists a little by itself, and a loose end swings
+void cloth(float s, out vec4 c, out vec4 h){
+  sec(s, c, h); float on = (1. - uLoose.w) * (1. - c.w); if (on <= 0.) return;
+  vec4 c2, h2; sec(s - uLoose.x, c2, h2); float w = length(h.xyz), free = fract(h.w); w *= mix(.86, 1., free); float u = (uHead - s) / uCloth[3].x, z = clamp(mix(h.z / w, h2.z / length(h2.xyz), .8), -.99, .99);
+  float a = asin(z) + free * uCloth[2].w * (.7 * sin(u * .33 + 1.) + .5 * sin(u * .149 + 2.6)); a /= pow(1. + pow(abs(a) / 1.10, 6.), 1. / 6.); // never quite edge-on, and it eases into that
+  vec2 d = normalize(h.xy); h.xyz = mix(h.xyz, vec3(d * cos(a), sin(a)) * w, on);
+  float e = max(0., 1. - (uHead - s) / (uCloth[3].x * 9.)), f = max(0., 1. - (s - uTail) / (uCloth[3].x * 9.));
+  c.xy += d * uCloth[2].z * uCloth[3].x / 26. * on * (e * e * uLoose.y + f * f * (uLoose.y * .6 + .5 * uLoose.z * sin(s / 70.)));
+}
 vec4 clip(vec2 q, float z){ vec2 c = q / uView * 2. - 1.; return vec4(c.x, -c.y, -z / 1000., 1.); }
 // where along the track vertex j sits, and how the two ends are cut (the arm and the foot of the R)
 float along(int j, out float lo, out float hi){
@@ -535,10 +587,12 @@ float along(int j, out float lo, out float hi){
 }
 `;
 const BAND_VS = COMMON + PLACE + `
-uniform vec3 uEnd; out float vV, vM, vH, vIn; out vec3 vP, vT, vW; out vec2 vUv;
+uniform vec3 uEnd; out float vV, vM, vH, vIn; out vec3 vP, vT, vW; out vec2 vUv; out float vBend;
 void main(){
-  float lo, hi, s = along(gl_VertexID >> 1, lo, hi); vec4 c, h, a, b, q; sec(s, c, h); sec(s - 7., a, q); sec(s + 7., b, q);
+  float lo, hi, s = along(gl_VertexID >> 1, lo, hi); vec4 c, h, a, b, q; cloth(s, c, h); cloth(s - 7., a, q); cloth(s + 7., b, q);
   vV = 1. - 2. * ((gl_VertexID & 1) == 0 ? lo : hi); vH = length(h.xyz); vec3 g = h.xyz; if (uLand > .999) g *= 1. + .6 * uUnit / vH;
+  float u = (uHead - s) / uCloth[3].x; g *= 1. + (1. - uLoose.w) * (1. - c.w) * uCloth[3].y * fract(h.w) * 1.25 * (sin(u * .62 + vV * 1.7) + .3 * sin(u * 1.17 - vV * 1.2)); // the two edges are slack, each in its own way
+  vec2 e1 = c.xy - a.xy, e2 = b.xy - c.xy; vBend = (e1.x * e2.y - e1.y * e2.x) / max(dot(e1, e1), 1.) / 7. * vH * sign(e1.x * h.y - e1.y * h.x); // how sharply it turns, and to which edge
   vP = c.xyz + g * vV; vT = b.xyz - a.xyz; vW = h.xyz; vM = uHead - s; vIn = c.w; vUv = ((vP.xy - uEnd.xy) / uEnd.z + 256.) / 512.;
 #ifdef CASTER
   gl_Position = clip(vP.xy + vec2(${SLIDE}) * vP.z, vP.z);
@@ -547,11 +601,11 @@ void main(){
 #endif
 }`;
 const BAND_FS = COMMON + `
-in float vV, vM, vH, vIn; in vec3 vP, vT, vW; in vec2 vUv;
+in float vV, vM, vH, vIn, vBend; in vec3 vP, vT, vW; in vec2 vUv;
 #ifdef CASTER
 void main(){}
 #else
-uniform vec3 uRamp[8]; uniform sampler2D uArt; uniform sampler2DShadow uMap; uniform vec2 uView; uniform float uFull, uLand, uDim; out vec4 o;
+uniform vec3 uRamp[8]; uniform sampler2D uArt; uniform sampler2DShadow uMap; uniform vec2 uView; uniform float uFull, uLand, uDim; uniform vec4 uLoose, uCloth[4], uTint; out vec4 o;
 float lit(vec3 P, float lift, float soft){
   vec2 m = (P.xy + vec2(${SLIDE}) * P.z) / uView; m.y = 1. - m.y;
   float zz = .5 - (P.z + lift) / 2000., s = 0.; vec2 px = soft / uView;
@@ -559,7 +613,45 @@ float lit(vec3 P, float lift, float soft){
   return mix(1., s / 12., uFull);
 }
 vec3 ramp(float x){ x = clamp(x, 0., 1.) * 7.; int i = int(min(floor(x), 6.)); return mix(uRamp[i], uRamp[i + 1], smoothstep(0., 1., x - float(i))); }
-void main(){
+// a smooth grey for a brightness: no steps between the greys, or it looks like metal
+vec3 grey(float x){ x = clamp(x, 0., 1.) * 7.; int i = int(min(floor(x), 6.)); float f = x - float(i); vec3 a = uRamp[max(i - 1, 0)], b = uRamp[i], c = uRamp[i + 1], d = uRamp[min(i + 2, 7)];
+  return max(vec3(0.), b + .5 * f * (c - a + f * (2. * a - 5. * b + 4. * c - d + f * (3. * (b - c) + d - a)))); }
+float shade(vec3 P, float lift, float soft){ // the same shadow, softer, with its samples turned a little from pixel to pixel so it has no bands
+  vec2 m = (P.xy + vec2(${SLIDE}) * P.z) / uView; m.y = 1. - m.y; float zz = .5 - (P.z + lift) / 2000., s = 0., t = 6.283 * fract(52.98 * fract(dot(gl_FragCoord.xy, vec2(.0671, .00584)))); vec2 px = soft / uView;
+  for (int k = 0; k < 16; k++){ float a = float(k) * 2.39996 + t, r = sqrt((float(k) + .5) / 16.); s += texture(uMap, vec3(m + px * r * vec2(cos(a), sin(a)), zz)); }
+  return mix(1., s / 16., uFull); }
+float hash(vec2 p){ p = fract(p * vec2(.1031, .1030)); p += dot(p, p.yx + 33.33); return fract((p.x + p.y) * p.x); }
+float weave(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f); return mix(mix(hash(i), hash(i + vec2(1., 0.)), f.x), mix(hash(i + vec2(0., 1.)), hash(i + 1.), f.x), f.y); }
+vec3 satin(){
+  vec3 T = normalize(vT + vec3(1e-4, 0., 0.)), W = normalize(vW - T * dot(vW, T)), n = cross(T, W); if (n.z < 0.) n = -n;
+  // Folds that belong to the cloth and travel with it. Only their slopes along (x) and across (y) are needed.
+  // Each fold is steeper on one side, and lies slanted across the ribbon.
+  float u = vM / uCloth[3].x, v = vV, p1 = u * .40 + v * 1.15 * sin(u * .087 + .9) + 2.1 * sin(u * .13), p2 = u * .21 - v * (1.1 + .6 * sin(u * .061)) + 2. + 1.3 * sin(u * .097 + 1.), p3 = u * 1.25 + v * 1.9 + 1.9 * sin(u * .31);
+  vec2 g = uCloth[0].x * vec2(1., .55) * cos(p1 + .55 * sin(p1)) * (.68 + .32 * sin(u * .173 + 2.)) + uCloth[0].y * vec2(.25, -1.) * cos(p2 + .5 * sin(p2)) + uCloth[0].z * vec2(.9, 1.) * cos(p3) * (.25 + .75 * v * v);
+  float gather = clamp(vBend * 1.6, -1., 1.), inner = max(0., v * gather); if (uFull > .5) g.x += .16 * inner * inner * sin(u * 3.4 + 2. * sin(u * .5)); // tiny gathers on the inside of a tight bend
+  g.y -= uCloth[0].w * v * (.62 + .38 * sin(u * .19 + .7)); // curls over at its edges
+  vec3 F = normalize(vec3(n.xy * .72, n.z)), N = normalize(F - T * g.x - W * g.y);
+  vec3 L = normalize(vec3(${LIGHT})), H = normalize(L + vec3(0., 0., 1.)), H2 = normalize(vec3(.40, .30, .87));
+  // the shine of long threads: brightest where they lie across the light, whichever way the ribbon runs
+  float th = .55 * dot(T, H) + g.x, nh = max(dot(N, H), 0.), a = uCloth[1].w, broad = exp(-th * th / (a * a)) * smoothstep(.40, 1., nh), small = exp(-th * th / (a * a * .14)) * smoothstep(.70, 1., nh);
+  float t2 = .55 * dot(T, H2) - g.x, fill = exp(-t2 * t2 / (a * a * .8)) * smoothstep(.55, 1., dot(N, H2)), woven = smoothstep(.80, 1.02, abs(v)); // towards the edge it is woven tighter, and shines less
+  broad *= 1. - .55 * woven; small *= 1. - woven;
+#ifdef PLAIN
+  float l = 1., thr = 0.; // simple graphics: no shadows, no threads
+#else
+  float l = shade(vP, 16. + 12. * length(n.xy) / max(n.z, .3), 15.);
+  // threads: long along the ribbon, thin across it; they blur away when it hurries
+  float px = max(fwidth(vV * vH), 1e-3), thr = (weave(vec2(vM / 1.7, vV * vH / .75)) + .6 * weave(vec2(vM * .9 + vV * vH * .6, vV * vH * .9 - vM * .6)) - .8) * uCloth[2].y * (1. - .85 * uLoose.z) * clamp(1.25 / px, 0., 1.);
+#endif
+  float x = uCloth[1].x + uCloth[3].w + uCloth[1].y * smoothstep(-.35, 1.05, dot(N, L)) + uCloth[1].z * broad * (1. + 1.6 * thr) + uCloth[2].x * small + .10 * fill;
+  float turn = 1. - max(N.z, 0.), edge = smoothstep(.55, 1., abs(v)); x += uCloth[3].z * turn * turn * (1. + edge); // a faint glow where it turns away
+  x += thr * .5; x = x < .72 ? x : .72 + .26 * (1. - exp(-(x - .72) / .26)); // true white is rare
+  x *= mix(.52, 1., l);
+  vec3 col = grey(x); col = mix(col, uTint.rgb * (.25 + 1.1 * x), uTint.a * smoothstep(.45, .95, fill) * smoothstep(-.35, .75, sin(u * .118 + 4.)) * (1. - .6 * broad) * l); // one coloured light, on some folds only
+  return pow(col, vec3(1. / 2.2));
+}
+// the look on the way into the R, as it was
+vec3 icon(){
   vec3 T = normalize(vT + vec3(1e-4, 0., 0.)), W = normalize(vW - T * dot(vW, T)), n = cross(T, W); n *= n.z < 0. ? -1. : 1.;
   // a slight roll across the width, and soft ripples that belong to the ribbon and travel with it
   n = normalize(n + W * vV * .07 + T * (.17 * sin(vM / 88.) + .11 * sin(vM / 37. + 1.3)));
@@ -567,7 +659,14 @@ void main(){
   float th = dot(T, H), sheen = pow(sqrt(max(0., 1. - th * th)), 12.) * smoothstep(.55, 1., dot(n, H)), l = lit(vP, 5. + 9. * length(n.xy) / max(n.z, .2), 9.);
   float x = (.16 + .66 * smoothstep(-.10, 1., dot(n, L)) + .30 * sheen) * mix(.40, 1., l);
   float edge = smoothstep(vH - 1.7, vH - .6, abs(vV) * vH);
-  vec3 col = pow(ramp(x + edge * .14 * l), vec3(1. / 2.2));
+  return pow(ramp(x + edge * .14 * l), vec3(1. / 2.2));
+}
+void main(){
+#ifdef SATIN
+  vec3 col = satin();
+#else
+  float old = uLoose.w; vec3 col = old >= 1. ? icon() : old <= 0. ? satin() : mix(satin(), icon(), old);
+#endif
   // inside the R the ribbon wears the icon's own drawing, so it lands as the icon and not as a likeness
   vec4 art = texture(uArt, vUv); art.rgb *= uDim; float k = max(vIn, uLand);
   o = uLand > .999 || vIn > .999 ? art : vec4(mix(col, art.rgb + col * (1. - art.a), k), 1.);
@@ -577,7 +676,7 @@ void main(){
 const SOFT_VS = COMMON + PLACE + `
 out float vD, vR, vB, vZ, vE;
 void main(){
-  float lo, hi, s = along(gl_VertexID >> 1, lo, hi), side = (gl_VertexID & 1) == 0 ? -1. : 1.; vec4 c, h, a, b, q; sec(s, c, h); sec(s - 7., a, q); sec(s + 7., b, q);
+  float lo, hi, s = along(gl_VertexID >> 1, lo, hi), side = (gl_VertexID & 1) == 0 ? -1. : 1.; vec4 c, h, a, b, q; cloth(s, c, h); cloth(s - 7., a, q); cloth(s + 7., b, q);
   vec2 d = b.xy - a.xy; d /= max(length(d), 1e-4); vec2 n = vec2(-d.y, d.x);
   vR = max(1., abs(dot(h.xy, n))); vZ = c.z; vB = 3. + max(vZ, 0.) * .30; vD = side * (vR + vB); vE = min(s - uTail, uHead - s) / (vB + vR);
   gl_Position = clip(c.xy + vec2(${SLIDE}) * c.z + n * vD, 0.);
@@ -591,15 +690,15 @@ class Painter {
   constructor() {
     const gl = this.gl = canvas.getContext('webgl2', { alpha: true, antialias: true, premultipliedAlpha: true, powerPreference: 'low-power' });
     if (!gl) throw 0;
-    this.p = { band: this.make(BAND_VS, BAND_FS), map: this.make(BAND_VS, BAND_FS, 1), soft: this.make(SOFT_VS, SOFT_FS), quad: this.make(QUAD_VS, QUAD_FS) };
+    this.p = { band: this.make(BAND_VS, BAND_FS), map: this.make(BAND_VS, BAND_FS, 'CASTER'), satin: this.make(BAND_VS, BAND_FS, 'SATIN'), plain: this.make(BAND_VS, BAND_FS, 'SATIN\n#define PLAIN'), soft: this.make(SOFT_VS, SOFT_FS), quad: this.make(QUAD_VS, QUAD_FS) };
     gl.bindVertexArray(gl.createVertexArray());
     this.map = gl.createTexture(); this.mapFb = gl.createFramebuffer(); this.blur = gl.createTexture(); this.blurFb = gl.createFramebuffer(); this.art = gl.createTexture();
     this.setArt(new Uint8Array(4), 1);
   }
-  make(vs, fs, caster) {
+  make(vs, fs, only) {
     const gl = this.gl, p = gl.createProgram();
     for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
-      const s = gl.createShader(type); gl.shaderSource(s, caster ? src.replace('300 es\n', '300 es\n#define CASTER\n') : src); gl.compileShader(s);
+      const s = gl.createShader(type); gl.shaderSource(s, only ? src.replace('300 es\n', `300 es\n#define ${only}\n`) : src); gl.compileShader(s);
       if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); gl.attachShader(p, s);
     }
     gl.linkProgram(p); if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
@@ -630,12 +729,13 @@ class Painter {
     gl.bindTexture(gl.TEXTURE_2D, this.blur); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, this.bw, this.bh, 0, gl.RGBA, gl.UNSIGNED_BYTE, null); clampTex();
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.blurFb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.blur, 0); gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
-  draw(r, look, place, full) {
+  draw(r, look, place, full, m, violet, half) {
     const gl = this.gl, ink = look.ribbon.flatMap(lin); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.track);
     const soft = r.land === 1 ? 1 : r.step === 5 ? smooth(90 - (r.track.rest(5).tail - r.tail), 0, 90) * .99 : 0;
     const run = ({ p, u }) => {
       gl.useProgram(p); gl.uniform1i(u.uTrack, 0); gl.uniform1i(u.uMap, 1); gl.uniform1i(u.uArt, 2); gl.uniform2f(u.uView, this.w, this.h); gl.uniform1i(u.uN, r.track.n); gl.uniform1f(u.uHead, r.head); gl.uniform1f(u.uTail, r.tail);
-      gl.uniform1f(u.uUnit, place.s); gl.uniform1f(u.uLand, soft); gl.uniform1fv(u.uBase, r.base); gl.uniform3f(u.uEnd, place.x, place.y, place.s); gl.uniform1f(u.uFull, full ? 1 : 0); gl.uniform1f(u.uDim, look.dim); if (u.uRamp) gl.uniform3fv(u.uRamp, ink);
+      gl.uniform1f(u.uUnit, place.s); gl.uniform1f(u.uLand, soft); gl.uniform1fv(u.uBase, r.base); gl.uniform3f(u.uEnd, place.x, place.y, place.s); gl.uniform1f(u.uFull, full ? 1 : 0); gl.uniform1f(u.uDim, look.dim);
+      gl.uniform4f(u.uLoose, r.lag, Math.tanh(r.sway), r.rush, r.old); gl.uniform4fv(u.uCloth, [m.long, m.mid, m.small, m.cup, m.floor, m.light, m.sheen, m.wide, m.glint, m.thread, m.sway, m.twist, half, m.slack, m.rim, look.lift]); if (u.uTint) gl.uniform4f(u.uTint, ...lin(VIOLET), violet ? look.violet : 0); if (u.uRamp) gl.uniform3fv(u.uRamp, ink);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, K * 2);
     };
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, null);
@@ -647,7 +747,8 @@ class Painter {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, canvas.width, canvas.height); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     if (full) { const q = this.p.quad; gl.useProgram(q.p); gl.bindTexture(gl.TEXTURE_2D, this.blur); gl.uniform1i(q.u.uTex, 1); gl.uniform3fv(q.u.uTint, lin(look.shadow).map(c => Math.pow(c, 1 / 2.2))); gl.uniform1f(q.u.uAmt, look.shade); gl.drawArrays(gl.TRIANGLES, 0, 3); }
     gl.enable(gl.DEPTH_TEST); gl.bindTexture(gl.TEXTURE_2D, this.map); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    run(this.p.band); gl.disable(gl.BLEND);
+    run(r.old > 0 ? this.p.band : full ? this.p.satin : this.p.plain); // each look on its own, so a slow computer never works out both
+    gl.disable(gl.BLEND);
   }
 }
 // No WebGL: a plain line on a 2D canvas, still pictures only.
@@ -665,10 +766,10 @@ class PlainPainter {
 
 // ---- the page ----------------------------------------------------------------------------------
 const ask = new URLSearchParams(location.hash.slice(1)), dark = matchMedia('(prefers-color-scheme: dark)');
-const S = { dir: ask.get('dir') || 'round', theme: ask.get('theme') || 'dark', step: +(ask.get('step') || 0), calm: ask.has('calm') || matchMedia('(prefers-reduced-motion: reduce)').matches, simple: ask.has('simple') };
+const S = { dir: ask.get('dir') || 'round', theme: ask.get('theme') || 'dark', step: +(ask.get('step') || 0), calm: ask.has('calm') || matchMedia('(prefers-reduced-motion: reduce)').matches, simple: ask.has('simple'), satin: ask.get('satin') || 'silk', violet: ask.has('violet') };
 const ribbon = new Ribbon(), mark = $('mark'), browser = $('browser');
 let paint, place, raf = 0, last = 0, ending = [], landed = null; const stats = window.ravelMock = { frames: 0, cpu: [], speed: +(ask.get('speed') || 1) };
-const TIME = { intro: 2600, next: 2300, back: 1800, end: 1500, skip: 1300 };
+const TIME = { intro: 3200, next: 3000, back: 2500, end: 1500, skip: 1300 };
 
 try { paint = new Painter(); } catch (e) { if (e) console.error(e); paint = new PlainPainter(); }
 
@@ -692,7 +793,7 @@ function layout() {
 }
 function render() {
   if (S.step === 5 && !ending.busy) return;
-  const t = performance.now(); paint.draw(ribbon, PALETTE[S.theme], place, !S.simple); stats.frames++; stats.cpu.push(performance.now() - t); if (stats.cpu.length > 600) stats.cpu.shift();
+  const t = performance.now(); paint.draw(ribbon, PALETTE[S.theme], place, !S.simple, SATIN[S.satin], S.violet, free.half); stats.frames++; stats.cpu.push(performance.now() - t); if (stats.cpu.length > 600) stats.cpu.shift();
 }
 const say = t => { $('state').textContent = 'Ribbon: ' + t; };
 function tick(now) {
@@ -733,8 +834,8 @@ function show() {
   Object.assign(win.dataset, S); win.classList.toggle('calm', S.calm); browser.inert = S.step !== 5; browser.setAttribute('aria-hidden', S.step !== 5);
   document.querySelectorAll('.step').forEach(el => { const on = +el.dataset.i === Math.min(S.step, 4); el.classList.toggle('in', on); el.hidden = !on; });
   $('count').textContent = S.step ? `${Math.min(S.step, 4)} of 4` : ''; $('back').hidden = !S.step; $('notnow').hidden = !S.step; words();
-  for (const [n, v] of [['dir', S.dir], ['theme', S.theme]]) document.querySelector(`.bench [name=${n}][value=${v}]`).checked = true;
-  $('calm').checked = S.calm; $('simple').checked = S.simple;
+  for (const [n, v] of [['dir', S.dir], ['theme', S.theme], ['satin', S.satin]]) document.querySelector(`.bench [name=${n}][value=${v}]`).checked = true;
+  $('calm').checked = S.calm; $('simple').checked = S.simple; $('violet').checked = S.violet;
 }
 const pick = n => document.querySelector(`[name=${n}]:checked`).value;
 function words() {
@@ -775,6 +876,8 @@ addEventListener('keydown', e => {
 $('setup').addEventListener('change', e => { if (e.target.name === 'look') { S.theme = e.target.value === 'auto' ? (dark.matches ? 'dark' : 'light') : e.target.value; show(); render(); } words(); if (e.target.value === 'Custom') $('ownurl').focus(); });
 document.querySelectorAll('.bench [name=theme]').forEach(i => i.onchange = () => { S.theme = i.value; show(); render(); });
 document.querySelectorAll('.bench [name=dir]').forEach(i => i.onchange = () => { finish(); S.dir = i.value; S.step === 5 ? restart() : (show(), layout()); });
+document.querySelectorAll('.bench [name=satin]').forEach(i => i.onchange = () => { S.satin = i.value; show(); render(); });
+$('violet').onchange = e => { S.violet = e.target.checked; show(); render(); };
 $('calm').onchange = e => { S.calm = e.target.checked; show(); layout(); };
 $('simple').onchange = e => { S.simple = e.target.checked; show(); layout(); };
 
