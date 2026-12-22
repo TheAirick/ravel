@@ -4,7 +4,7 @@ use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -118,12 +118,22 @@ fn run_ravel(
         .expect("execute ravel CLI")
 }
 
-fn start_local_http_server(html: String) -> (String, Arc<AtomicBool>, thread::JoinHandle<()>) {
+/// A local page server, plus how many requests for `/visible` it has received.
+fn start_local_http_server(
+    html: String,
+) -> (
+    String,
+    Arc<AtomicUsize>,
+    Arc<AtomicBool>,
+    thread::JoinHandle<()>,
+) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind local HTTP test server");
     listener
         .set_nonblocking(true)
         .expect("set nonblocking listener");
     let addr = listener.local_addr().expect("local addr");
+    let visible_requests = Arc::new(AtomicUsize::new(0));
+    let visible_counter = Arc::clone(&visible_requests);
     let stop = Arc::new(AtomicBool::new(false));
     let stop_flag = Arc::clone(&stop);
 
@@ -133,7 +143,10 @@ fn start_local_http_server(html: String) -> (String, Arc<AtomicBool>, thread::Jo
                 Ok((mut stream, _)) => {
                     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
                     let mut req_buf = [0u8; 2048];
-                    let _ = stream.read(&mut req_buf);
+                    let n = stream.read(&mut req_buf).unwrap_or(0);
+                    if req_buf[..n].starts_with(b"GET /visible ") {
+                        visible_counter.fetch_add(1, Ordering::AcqRel);
+                    }
                     let response = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                         html.len(),
@@ -150,7 +163,12 @@ fn start_local_http_server(html: String) -> (String, Arc<AtomicBool>, thread::Jo
         }
     });
 
-    (format!("http://127.0.0.1:{}/", addr.port()), stop, handle)
+    (
+        format!("http://127.0.0.1:{}/", addr.port()),
+        visible_requests,
+        stop,
+        handle,
+    )
 }
 
 fn count_running_ladybird_helpers() -> usize {
@@ -508,7 +526,7 @@ fn real_ladybird_e2e_daemon_and_cli_with_sigterm_cleanup() {
         eprintln!("skipping real Ladybird E2E test: needs the debug-only {TEST_ALLOW} hook");
         return;
     }
-    let (http_url, stop_http, http_thread) = start_local_http_server(html);
+    let (http_url, visible_requests, stop_http, http_thread) = start_local_http_server(html);
     let http_addr = local_addr_of(&http_url);
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -521,7 +539,18 @@ fn real_ladybird_e2e_daemon_and_cli_with_sigterm_cleanup() {
     )
     .expect("write config");
 
+    // The visible window below is a normal Ravel launch: give it its own empty profile, never
+    // the one of whoever runs the tests.
+    let home = dir.path().join("home");
+    fs::create_dir(&home).expect("mkdir home");
     let child = Command::new(raveld_bin())
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("XDG_DATA_HOME", home.join("data"))
+        .env("XDG_STATE_HOME", home.join("state"))
+        .env("XDG_CACHE_HOME", home.join("cache"))
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
         .env("XDG_RUNTIME_DIR", &runtime_dir)
         .env("RAVEL_SHELL_BIN", &shell_bin)
         .env("QT_QPA_PLATFORM", "offscreen")
@@ -689,8 +718,9 @@ fn real_ladybird_e2e_daemon_and_cli_with_sigterm_cleanup() {
     assert!(close_out.status.success());
     assert!(String::from_utf8_lossy(&close_out.stdout).contains("closed tab_1"));
 
-    // 7b. Visible tab lifecycle (under offscreen Qt platform so CI/headless works too)
-    let vis_open = run_ravel(
+    // 7b. Visible tab lifecycle (under offscreen Qt platform so CI/headless works too).
+    // A data: page is refused with a reason, since ravel-shell would quit instead of showing it.
+    let data_open = run_ravel(
         &ravel,
         &runtime_dir,
         &config_path,
@@ -702,6 +732,24 @@ fn real_ladybird_e2e_daemon_and_cli_with_sigterm_cleanup() {
         ],
     );
     assert!(
+        !data_open.status.success(),
+        "visible data: open must be refused, got: {}",
+        String::from_utf8_lossy(&data_open.stdout)
+    );
+    assert!(
+        String::from_utf8_lossy(&data_open.stderr).contains("visible window")
+            || String::from_utf8_lossy(&data_open.stdout).contains("visible window"),
+        "expected the reason, got: {data_open:?}"
+    );
+
+    let visible_url = format!("{http_url}visible");
+    let vis_open = run_ravel(
+        &ravel,
+        &runtime_dir,
+        &config_path,
+        &["open", &visible_url, "--visible", "--json"],
+    );
+    assert!(
         vis_open.status.success(),
         "visible open failed: {}",
         String::from_utf8_lossy(&vis_open.stderr)
@@ -710,6 +758,16 @@ fn real_ladybird_e2e_daemon_and_cli_with_sigterm_cleanup() {
         serde_json::from_slice(&vis_open.stdout).expect("parse visible open json");
     assert_eq!(vis_json["tab_id"], "tab_2");
     assert_eq!(vis_json["mode"], "visible");
+
+    // The window is really open once it asks our server for the page.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while visible_requests.load(Ordering::Acquire) == 0 && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        visible_requests.load(Ordering::Acquire) > 0,
+        "the visible window never loaded {visible_url}"
+    );
 
     let status_vis = run_ravel(&ravel, &runtime_dir, &config_path, &["status", "--json"]);
     assert!(status_vis.status.success());
