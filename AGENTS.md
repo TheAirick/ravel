@@ -83,6 +83,7 @@ nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-link-routing
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-unload
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-html-fullscreen
+nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-ribbon
 # RAV-101 honest timing budgets:
 # - --verify-motion steps budget scenarios at fixed 120 Hz (kFrameMs) and measures GUI-thread CPU
 #   time (CLOCK_THREAD_CPUTIME_ID across animation tick + polish + sync under QSG_RENDER_LOOP=basic;
