@@ -1,6 +1,5 @@
 // RAV-192: --verify-mini-ravel-move. A tab's live page moves into Mini Ravel and back with no copy
-// and no reload. Uses only the UI's own entry points and long-standing APIs, so the same file also
-// builds against the shell from before the change (where it fails).
+// and no reload. Uses only the UI's own entry points.
 #include "verify/VerifyGates.h"
 
 #include "automation/AgentBridgeService.h"
@@ -16,6 +15,7 @@
 
 #include <QApplication>
 #include <QCoreApplication>
+#include <QHash>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -171,6 +171,13 @@ public:
         std::lock_guard<std::mutex> lock(m_mutex);
         return static_cast<int>(m_pageLoads.count(id));
     }
+    // The page the last request for this one said it came from.
+    QString referrer(QString const& id) const
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_referrers.value(id);
+    }
+    QString originAlone() const { return QStringLiteral("http://127.0.0.2:%1/").arg(m_port); }
 
 private:
     void run()
@@ -211,10 +218,10 @@ private:
         QByteArray extra;
         QByteArray type = "text/html; charset=utf-8";
         QByteArray status = "200 OK";
-        if (path == "/link") {
-            // The whole page is a link that asks for a new tab, to a page that takes a while.
+        if (path == "/link" || path == "/samelink") {
+            // The whole page is a link (/link asks for a new tab) to a page of another site that takes a while.
             body = "<!DOCTYPE html><html><head><title>Link</title></head><body><script>window.__page='" + id + "'</script>"
-                "<a target=\"_blank\" style=\"position:fixed;inset:0;display:block\" href=\"" + url(QString::fromLatin1(id) + QStringLiteral("-to"), QStringLiteral("slow")).toUtf8()
+                "<a " + QByteArray(path == "/link" ? "target=\"_blank\" " : "") + "style=\"position:fixed;inset:0;display:block\" href=\"" + url(QString::fromLatin1(id) + QStringLiteral("-to"), QStringLiteral("slow")).toUtf8()
                 + "\">open</a></body></html>";
         } else if (path == "/page" || path == "/ask" || path == "/quiet" || path == "/slow") {
             if (path == "/slow")
@@ -222,6 +229,9 @@ private:
             {
                 std::lock_guard<std::mutex> lock(m_mutex);
                 m_pageLoads.append(QString::fromLatin1(id));
+                qsizetype const from = req.toLower().indexOf("\r\nreferer:");
+                m_referrers.insert(QString::fromLatin1(id),
+                    from < 0 ? QString() : QString::fromLatin1(req.mid(from + 10, req.indexOf("\r\n", from + 10) - from - 10).trimmed()));
             }
             body = fixturePage(id, path == "/ask", path == "/quiet");
         } else if (path == "/clip.webm") {
@@ -259,6 +269,7 @@ private:
     std::thread m_thread;
     mutable std::mutex m_mutex;
     QStringList m_pageLoads;
+    QHash<QString, QString> m_referrers;
     QByteArray m_clip;
     QByteArray m_clipType { "video/webm" };
 };
@@ -463,6 +474,26 @@ struct Gate {
                        QString::fromUtf8(QJsonDocument(now).toJson(QJsonDocument::Compact)));
         return ok && moving;
     }
+};
+
+// Every time a visit was recorded while this exists, also those History folds into the last one.
+class VisitLog final {
+public:
+    VisitLog()
+        : m_listening(QObject::connect(HistoryStore::instance(), &HistoryStore::historyChanged, HistoryStore::instance(), [this]() {
+            for (HistoryEntry const& entry : HistoryStore::instance()->entries())
+                m_times[entry.url].insert(entry.visitedAtMs);
+        }))
+    {
+    }
+    ~VisitLog() { QObject::disconnect(m_listening); }
+    VisitLog(VisitLog const&) = delete;
+    VisitLog& operator=(VisitLog const&) = delete;
+    int visits(QString const& url) const { return static_cast<int>(m_times.value(HistoryStore::sanitizeUrlForHistory(url)).size()); }
+
+private:
+    QHash<QString, QSet<qint64>> m_times;
+    QMetaObject::Connection m_listening;
 };
 
 // ---- Cases ----
@@ -1119,12 +1150,7 @@ void recordsCase(Gate& g)
     auto* boostsManager = BoostsManager::instance();
     boostsManager->setBoostsDirForTesting(boosts.path(), /*watchDir=*/false);
     auto* history = HistoryStore::instance();
-    // Every time a visit was recorded, also those History folds into the last one.
-    auto visits = std::make_shared<QHash<QString, QSet<qint64>>>();
-    auto const listening = QObject::connect(history, &HistoryStore::historyChanged, history, [history, visits]() {
-        for (HistoryEntry const& entry : history->entries())
-            (*visits)[entry.url].insert(entry.visitedAtMs);
-    });
+    VisitLog const log;
     struct Seen {
         int visits;
         int boosts;
@@ -1133,7 +1159,7 @@ void recordsCase(Gate& g)
     };
     auto seen = [&](RavelWebViewItem* view, QString const& id, QString const& kind = QStringLiteral("page")) {
         QString const url = HistoryStore::sanitizeUrlForHistory(g.server.url(id, kind));
-        Seen out { static_cast<int>(visits->value(url).size()),
+        Seen out { log.visits(url),
             Gate::js(view, QStringLiteral("String(window.__boosts||0)")).remove(QLatin1Char('"')).toInt(), {}, {} };
         for (HistoryEntry const& entry : history->entries()) {
             if (entry.url == url) {
@@ -1209,7 +1235,6 @@ void recordsCase(Gate& g)
             say(none));
     }
     g.tabs->switchWorkspace(home);
-    QObject::disconnect(listening);
     boostsManager->setBoostsDirForTesting(QString(), /*watchDir=*/false);
     RavelConfig::instance()->setBoostsAllowJs(false);
 }
@@ -1279,6 +1304,155 @@ void downloadPromptCase(Gate& g)
         QStringLiteral("saved %1, waiting %2 -> %3, then %4, answered=%5").arg(saved).arg(before).arg(after).arg(joined).arg(answered));
 }
 
+// RAV-189: a clicked link loads in Mini Ravel with the page's own navigation, once and with its referrer.
+// Here that meets a tab's page already in Mini Ravel, and a page that moves on into a tab.
+void linkCase(Gate& g)
+{
+    QString const home = g.tabs->currentWorkspaceId();
+    auto* config = RavelConfig::instance();
+    VisitLog const log;
+    auto held = []() { return RavelWebViewItem::liveLinkNavigationsForTesting(); };
+    auto nothingHeld = [&]() { return Gate::waitUntil([&]() { return held() == 0; }, 6000); };
+    auto to = [](QString const& id) { return id + QStringLiteral("-to"); };
+    auto openSource = [&](QString const& id, QString const& kind) {
+        int const tab = g.tabs->createTabInWorkspace(home, g.server.urlAlone(id, kind), true);
+        Gate::waitUntil([&]() { return g.tabs->webViewForTab(tab) != nullptr; }, 3000);
+        g.ready(g.tabs->webViewForTab(tab), id);
+        Gate::pumpMs(80);
+        return tab;
+    };
+    auto click = [](RavelWebViewItem* view) {
+        if (!view)
+            return;
+        view->forceActiveFocus();
+        view->sendSyntheticClickForTesting(140, 140, Qt::LeftButton, Qt::NoModifier);
+    };
+    auto once = [&](QString const& id) { return g.server.loads(id) == 1 && g.server.referrer(id) == g.server.originAlone(); };
+    // Mini Ravel shows its own page for this link, not a tab's.
+    auto linkInMini = [&](QString const& id) {
+        return Gate::waitUntil([&]() { return g.miniView() && g.tabs->miniRavelTabId() < 0 && g.miniView()->url().endsWith(QStringLiteral("id=") + id); }, 5000);
+    };
+
+    // A link clicked while another tab's page is in Mini Ravel: that page goes home, live.
+    {
+        int const guest = g.openTab(QStringLiteral("lg"), home);
+        auto const engineId = static_cast<quint64>(g.tabs->webViewForTab(guest)->engineViewId());
+        int const source = openSource(QStringLiteral("l1"), QStringLiteral("link"));
+        g.menuOpenInMini(guest);
+        bool const hosted = g.tabs->miniRavelTabId() == guest;
+        click(g.tabs->webViewForTab(source));
+        bool const shown = linkInMini(to(QStringLiteral("l1"))) && g.ready(g.miniView(), to(QStringLiteral("l1")));
+        auto* back = g.tabs->webViewForTab(guest);
+        bool const guestHome = g.hasRow(guest) && back && static_cast<quint64>(back->engineViewId()) == engineId && back->hasLivePage()
+            && g.server.loads(QStringLiteral("lg")) == 1;
+        bool const released = nothingHeld();
+        g.check(hosted && shown && guestHome && released && once(to(QStringLiteral("l1"))),
+            QStringLiteral("45.link-clicked-while-a-tab-is-in-mini-ravel"),
+            QStringLiteral("hosted=%1 shown=%2 guestHome=%3 released=%4 loads=%5 from=%6").arg(hosted).arg(shown).arg(guestHome).arg(released)
+                .arg(g.server.loads(to(QStringLiteral("l1")))).arg(g.server.referrer(to(QStringLiteral("l1")))));
+        g.closeMini();
+        g.tabs->closeTab(source);
+        g.tabs->closeTab(guest);
+    }
+
+    // Links clicked in a tab's page that is in Mini Ravel: a new-tab link opens a tab, another site's
+    // address opens in place, and nothing stays held although the tab is pinned (its links open in Mini Ravel).
+    {
+        QString const pinnedLinks = config->peekPinnedLinks();
+        config->setPeekPinnedLinks(QStringLiteral("peek"));
+        int const blank = openSource(QStringLiteral("l2"), QStringLiteral("link"));
+        g.tabs->setTabPinned(blank, true);
+        g.menuOpenInMini(blank);
+        Gate::pumpMs(100);
+        qsizetype const count = g.tabs->tabs().size();
+        click(g.miniView());
+        bool const opened = Gate::waitUntil([&]() { return g.tabs->tabs().size() == count + 1 && g.urlCount(to(QStringLiteral("l2"))) == 1; }, 5000);
+        int const made = g.tabs->activeTabId();
+        bool const loaded = opened && g.ready(g.tabs->webViewForTab(made), to(QStringLiteral("l2")));
+        bool const stillOut = g.tabs->miniRavelTabId() == blank;
+        g.tabs->activateTab(blank);
+        g.tabs->closeTab(made);
+
+        int const same = openSource(QStringLiteral("l3"), QStringLiteral("samelink"));
+        g.tabs->setTabPinned(same, true);
+        g.menuOpenInMini(same);
+        Gate::pumpMs(100);
+        click(g.miniView());
+        bool const inPlace = g.ready(g.miniView(), to(QStringLiteral("l3"))) && g.tabs->miniRavelTabId() == same;
+        bool const released = nothingHeld();
+        g.check(opened && loaded && stillOut && inPlace && released && g.server.loads(to(QStringLiteral("l2"))) == 1 && once(to(QStringLiteral("l3"))),
+            QStringLiteral("46.links-in-a-tabs-page-in-mini-ravel-open-as-usual-and-let-go"),
+            QStringLiteral("opened=%1 loaded=%2 stillOut=%3 inPlace=%4 released=%5 held=%6").arg(opened).arg(loaded).arg(stillOut).arg(inPlace).arg(released).arg(held()));
+        g.tabs->activateTab(same);
+        for (int const tab : { blank, same }) {
+            g.tabs->setTabPinned(tab, false);
+            g.tabs->closeTab(tab);
+        }
+        config->setPeekPinnedLinks(pinnedLinks);
+    }
+
+    // The link's page moves on into a tab at each stage, also after the tab it came from is gone.
+    QStringList bad;
+    int runs = 0;
+    for (QString const& when : { QStringLiteral("early"), QStringLiteral("requested"), QStringLiteral("finishing"), QStringLiteral("loaded") }) {
+        for (QString const& source : { QStringLiteral("stays"), QStringLiteral("close"), QStringLiteral("unload"), QStringLiteral("kill") }) {
+            QString const id = QStringLiteral("lk%1").arg(++runs);
+            int const tab = openSource(id, QStringLiteral("link"));
+            auto* view = g.tabs->webViewForTab(tab);
+            QList<qint64> const pids = view ? view->collectHostingPids() : QList<qint64>();
+            click(view);
+            bool const shown = linkInMini(to(id));
+            bool const heldAtFirst = held() > 0;
+            if (source == QStringLiteral("close"))
+                g.tabs->closeTab(tab);
+            else if (source == QStringLiteral("unload"))
+                g.tabs->unloadTab(tab);
+            else if (source == QStringLiteral("kill"))
+                for (qint64 const pid : pids)
+                    if (pid > 1 && pid != QCoreApplication::applicationPid())
+                        ::kill(static_cast<pid_t>(pid), SIGKILL);
+            int moved = -1;
+            auto promote = [&]() {
+                QVariant ret;
+                QMetaObject::invokeMethod(g.mini, "promoteToSpace", Q_RETURN_ARG(QVariant, ret), Q_ARG(QVariant, home));
+                moved = ret.toInt();
+            };
+            bool reached = true;
+            if (when == QStringLiteral("requested")) {
+                reached = Gate::waitUntil([&]() { return g.server.loads(to(id)) == 1; }, 5000);
+            } else if (when == QStringLiteral("loaded")) {
+                reached = g.ready(g.miniView(), to(id)) && nothingHeld();
+            } else if (when == QStringLiteral("finishing") && g.miniView()) {
+                // The very next thing after the load finishes, before Ravel's own clean-up of the link.
+                auto done = std::make_shared<bool>(false);
+                QObject::connect(g.miniView(), &RavelWebViewItem::loadFinished, g.mini, [&promote, done]() {
+                    if (!std::exchange(*done, true))
+                        promote();
+                }, Qt::QueuedConnection);
+                reached = Gate::waitUntil([&]() { return moved >= 0; }, 8000);
+            }
+            if (when != QStringLiteral("finishing"))
+                promote();
+            Gate::waitUntil([&]() { return g.tabs->webViewForTab(moved) != nullptr; }, 3000);
+            bool const works = moved >= 0 && g.ready(g.tabs->webViewForTab(moved), to(id));
+            bool const released = nothingHeld();
+            Gate::pumpMs(150);
+            int const visits = log.visits(g.server.url(to(id), QStringLiteral("slow")));
+            bool const ok = shown && heldAtFirst && reached && works && released && visits == 1 && once(to(id)) && g.urlCount(to(id)) == 1;
+            if (!ok)
+                bad << QStringLiteral("%1/%2(shown=%3 heldAtFirst=%4 reached=%5 works=%6 released=%7 visits=%8 loads=%9 from=%10)")
+                           .arg(when, source).arg(shown).arg(heldAtFirst).arg(reached).arg(works).arg(released).arg(visits)
+                           .arg(g.server.loads(to(id))).arg(g.server.referrer(to(id)));
+            Gate::waitUntil([&]() { return !g.mini->isVisible(); }, 2500);
+            for (int const each : { moved, tab })
+                if (g.tabs->tabById(each))
+                    g.tabs->closeTab(each);
+        }
+    }
+    g.check(bad.isEmpty(), QStringLiteral("47.link-page-moves-into-a-tab-once-with-its-referrer-and-lets-go"),
+        QStringLiteral("%1 of %2 ok %3").arg(runs - bad.size()).arg(runs).arg(bad.join(QLatin1Char(' '))));
+}
+
 } // namespace
 
 bool runVerifyMiniRavelMove(VerifyContext& ctx)
@@ -1324,6 +1498,8 @@ bool runVerifyMiniRavelMove(VerifyContext& ctx)
             undoCase(g);
         if (wants("downloads"))
             downloadPromptCase(g);
+        if (wants("links"))
+            linkCase(g);
         if (wants("close"))
             closeCase(g);
         if (wants("restart"))
