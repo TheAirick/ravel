@@ -15,8 +15,10 @@
 #include <csignal>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
 #include <iostream>
 #include <string>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -96,6 +98,128 @@ bool testAbortDrainsStderr(int rounds, int& passedOut, int& sigabrtOut)
     return passedOut == rounds && sigabrtOut == rounds;
 }
 
+// RAV-205: runs `body` in a child process (with stderr in `captured`) and returns its wait status,
+// or -1 if it was still running after 5 s.
+template<typename Body>
+int runInChild(std::string& captured, Body body)
+{
+    captured.clear();
+    int outPipe[2] = { -1, -1 };
+    if (::pipe2(outPipe, O_CLOEXEC | O_NONBLOCK) != 0)
+        return -1;
+    std::cout.flush(); // or the child's exit() prints the parent's buffered lines again
+    pid_t const pid = ::fork();
+    if (pid == 0) {
+        struct rlimit const noCore { 0, 0 };
+        (void)::setrlimit(RLIMIT_CORE, &noCore);
+        ::dup2(outPipe[1], STDERR_FILENO);
+        body();
+        ::_exit(99);
+    }
+    ::close(outPipe[1]);
+    int status = -1;
+    auto const drain = [&] {
+        char buf[4096];
+        ssize_t n = 0;
+        while ((n = ::read(outPipe[0], buf, sizeof(buf))) > 0)
+            captured.append(buf, static_cast<size_t>(n));
+    };
+    for (int waitedMs = 0; pid > 0; ++waitedMs) {
+        drain();
+        pid_t const done = ::waitpid(pid, &status, WNOHANG);
+        if (done == pid)
+            break;
+        if (waitedMs >= 5000) {
+            ::kill(pid, SIGKILL);
+            (void)::waitpid(pid, nullptr, 0);
+            status = -1;
+            break;
+        }
+        ::usleep(1000);
+    }
+    drain();
+    ::close(outPipe[0]);
+    return status;
+}
+
+enum class QuitCase {
+    BusyReader,
+    HelperWrites,  // another process keeps the pipe open and keeps writing, as Ladybird's helpers can
+    StderrStalled, // nobody reads the original stderr, so the reader is stuck writing to it
+};
+
+// Exits while the stderr reader is busy with lines that use everything it has.
+[[noreturn]] void exitWhileReaderIsBusy(int round, QuitCase quitCase)
+{
+    if (quitCase == QuitCase::StderrStalled) {
+        int stalled[2] = { -1, -1 };
+        if (::pipe2(stalled, O_NONBLOCK) != 0)
+            ::_exit(98);
+        char const fill[4096] = {};
+        while (::write(stalled[1], fill, sizeof(fill)) > 0) { }
+        (void)::fcntl(stalled[1], F_SETFL, 0);
+        ::dup2(stalled[1], STDERR_FILENO);
+    }
+    installStderrCapture();
+    static char const lines[] = "thread 'main' (12) panicked at https://user@example.com/a?b=c [::1]:80 \"k\":\"v\"\n"
+                                "prog: file.c:1: f: Assertion `x' failed.\n"
+                                "ladybird-render(34): VERIFICATION FAILED: x at file:///home/a/b.cpp:1\n";
+    if (quitCase == QuitCase::HelperWrites && ::fork() == 0) {
+        // Ends by SIGPIPE once the parent, then the pipe's only reader, is gone.
+        ::signal(SIGPIPE, SIG_DFL);
+        (void)::close_range(3, ~0U, 0);
+        while (::write(STDERR_FILENO, lines, sizeof(lines) - 1) > 0) { }
+        ::_exit(0);
+    }
+    for (int i = 0; i < 40; ++i)
+        (void)!::write(STDERR_FILENO, lines, sizeof(lines) - 1);
+    ::usleep(static_cast<useconds_t>(round % 10) * 100);
+    std::exit(0);
+}
+
+void testExitWithBusyReader(char const* name, QuitCase quitCase)
+{
+    constexpr int kRounds = 100;
+    int crashed = 0;
+    int hung = 0;
+    int other = 0;
+    std::string captured;
+    for (int i = 0; i < kRounds; ++i) {
+        int const status = runInChild(captured, [&] { exitWhileReaderIsBusy(i, quitCase); });
+        if (status == -1)
+            ++hung;
+        else if (WIFSIGNALED(status))
+            ++crashed;
+        else if (WEXITSTATUS(status) != 0)
+            ++other;
+    }
+    check(name, crashed + hung + other == 0,
+        QStringLiteral("crashed=%1 hung=%2 other=%3").arg(crashed).arg(hung).arg(other));
+}
+
+// A crash late in exit(), after recording has stopped, must still get its last line out.
+void testCrashDuringExitKeepsLastLine()
+{
+    int delivered = 0;
+    std::string captured;
+    for (int i = 0; i < 20; ++i) {
+        int const status = runInChild(captured, [] {
+            // Registered before the capture, so it runs after the capture's own exit handler.
+            (void)std::atexit([] {
+                static char const msg[] = "LATE-EXIT-ABORT-MARKER-205\n";
+                (void)!::write(STDERR_FILENO, msg, sizeof(msg) - 1);
+                std::abort();
+            });
+            installStderrCapture();
+            std::exit(0);
+        });
+        if (status != -1 && WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT
+            && captured.find("LATE-EXIT-ABORT-MARKER-205") != std::string::npos)
+            ++delivered;
+    }
+    check("crash-during-exit-keeps-last-line-20-of-20", delivered == 20, QStringLiteral("delivered=%1/20").arg(delivered));
+}
+
 } // namespace
 
 int main(int argc, char* argv[])
@@ -104,6 +228,10 @@ int main(int argc, char* argv[])
     int abortPassed = 0;
     int abortSig = 0;
     bool const abortOk = testAbortDrainsStderr(50, abortPassed, abortSig);
+    testExitWithBusyReader("exit-with-busy-reader-100-of-100", QuitCase::BusyReader);
+    testExitWithBusyReader("exit-while-helper-writes-100-of-100", QuitCase::HelperWrites);
+    testExitWithBusyReader("exit-with-stalled-stderr-100-of-100", QuitCase::StderrStalled);
+    testCrashDuringExitKeepsLastLine();
 
     QCoreApplication app(argc, argv);
 

@@ -48,7 +48,9 @@ struct SavedVariable {
 
 inline QList<SavedVariable>& savedVariables()
 {
-    static QList<SavedVariable> saved;
+    // Never destroyed: detached threads (password managers, context actions) may still be starting a
+    // program when Ravel exits.
+    static auto& saved = *new QList<SavedVariable>;
     return saved;
 }
 
