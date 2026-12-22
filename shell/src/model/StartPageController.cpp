@@ -159,7 +159,7 @@ int StartPageController::commitDraft(QString const& rawUrl)
     QString const trimmed = rawUrl.trimmed();
     if (trimmed.isEmpty())
         return -1;
-    int const createdId = m_tabManager->createTab(trimmed, /*activate=*/false, -1, /*skipStartPage=*/true);
+    int const createdId = m_tabManager->createTab(trimmed, /*activate=*/false, -1, /*skipStartPage=*/true, /*askedByPerson=*/true);
     if (createdId >= 0) {
         m_localActiveTabId = createdId;
         m_localDraftReturnTabId = -1;

@@ -480,11 +480,11 @@ Popup {
             if (wantNewTab) {
                 palettePopup.closePalette()
                 if (activeTabId >= 0)
-                    tm.openUrlFromSource(searchUrl, true, activeTabId, true)
+                    tm.openUrlFromSource(searchUrl, true, activeTabId, true, true)
                 else
-                    tm.createTabInWorkspace(wsId, searchUrl, true)
+                    tm.createTab(searchUrl, true, -1, true, true)
             } else {
-                tm.requestOpenInPeekForSpace(searchUrl, false, wsId, isPrivate)
+                tm.requestOpenInPeekForSpace(searchUrl, false, wsId, isPrivate, false, true)
                 palettePopup.closePalette()
             }
             var searchRes = {

@@ -446,7 +446,8 @@ public:
         QString const& url = QString(),
         bool activate = true,
         int insertIndex = -1,
-        bool skipStartPage = false);
+        bool skipStartPage = false,
+        bool askedByPerson = false);
     Q_INVOKABLE int createTabInWorkspace(
         QString const& workspaceId,
         QString const& url = QString(),
@@ -468,7 +469,10 @@ public:
         bool focusUrl,
         QString const& workspaceId,
         bool isPrivate,
-        bool fromEssential = false);
+        bool fromEssential = false,
+        bool askedByPerson = false);
+    // Mini Ravel's next load is one the person asked for in Ravel itself (RAV-193).
+    Q_INVOKABLE void expectPeekLoadAskedByPerson();
     // Opens a link the user clicked in a page, with the page's own navigation (RAV-189).
     void openLinkInPeek(
         QString const& url,
@@ -527,7 +531,8 @@ public:
         QString const& url,
         bool activate,
         int sourceTabId,
-        bool skipStartPage = false);
+        bool skipStartPage = false,
+        bool askedByPerson = false);
     Q_INVOKABLE int createTabInGroup(
         QString const& groupId,
         QString const& url = QString(),
@@ -1043,6 +1048,7 @@ private:
         QString workspaceId { QStringLiteral("default") };
         int spawnedFromTabId { -1 };
         bool recentlySpawned { false };
+        bool askedByPerson { false }; // in Ravel itself, not in a page (RAV-193)
         QString titleOverride;
         QString faviconOverride;
     };

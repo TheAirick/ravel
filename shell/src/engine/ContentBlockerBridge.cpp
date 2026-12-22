@@ -1,4 +1,5 @@
 #include "engine/ContentBlockerBridge.h"
+#include "config/PrivateFolders.h"
 #include "engine/StringUtils.h"
 
 #include <AK/JsonArray.h>
@@ -212,7 +213,7 @@ bool ContentBlockerBridge::seedBundledListsFromDir(
     readBundledManifest(bundledDir, bundledRev, bundledDate);
 
     QDir targetDir(targetListsDir);
-    if (!targetDir.exists() && !QDir().mkpath(targetListsDir)) {
+    if (!makePrivateFolder(targetListsDir)) {
         std::cerr << "ravel-shell: warning: failed to create content blocker directory "
                   << targetListsDir.toStdString() << '\n';
         return false;

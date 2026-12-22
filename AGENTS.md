@@ -81,11 +81,15 @@ nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-before-unload
 # RAV-59: a page never gets the screen unless the person is asked (no dialog can open during this gate)
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-screen-share
+nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-address-retry
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-peek
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-mini-ravel-move
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-link-routing
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-unload
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-html-fullscreen
+nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-ribbon
+# RAV-201: the same with the ribbon's real shaders, on software OpenGL in a private, invisible Weston
+nix develop --command scripts/ribbon-drawing-check.sh
 # RAV-101 honest timing budgets:
 # - --verify-motion steps budget scenarios at fixed 120 Hz (kFrameMs) and measures GUI-thread CPU
 #   time (CLOCK_THREAD_CPUTIME_ID across animation tick + polish + sync under QSG_RENDER_LOOP=basic;
@@ -131,7 +135,7 @@ a runtime CPUID check), every C++ test binary (`ravel-*-tests`, including `ravel
 when present), the packaged `--smoke-test`, every `ravel-shell --verify-*` gate and every
 `python3 scripts/*.py` check listed in §4 (read from the commit under test, so a new gate needs no
 script change), `--verify-resume` on the tests-on shell, `--render-check=<local page>` with
-`--verify-frosted-peek`, `--verify-media-mpris` on a private D-Bus, and `cargo test --workspace`.
+`--verify-frosted-peek`, `scripts/ribbon-drawing-check.sh`, `--verify-media-mpris` on a private D-Bus, and `cargo test --workspace`.
 It prints one
 results table, naming the failing checks of any failed step, and exits non-zero if any step failed.
 
@@ -369,6 +373,10 @@ It used to start a second copy on the same profile, which could overwrite your s
   (RAV-59) does **not** cut because it does not install anything. `nightly` means
   `<Cargo workspace version>-nightly.<N>`, starting after the 5 historical builds (`0.1.0-nightly.6`
   is next); the engine date comes from `pins/ladybird.json` and `--date` defaults to UTC today.
+- Before each release, check the built-in search engines by hand on a brand-new profile:
+  `python3 scripts/check-search-engines.py --ravel <store path or /usr>` (about 20 seconds; it uses the
+  real sites, signed out, so it is not part of the automated test pass). Look at the table and the
+  screenshots; HUMAN CHECK and SIGN IN are the site's own doing.
 - Clean-release rule (identical across Nix, CMake, Cargo, and `changelog.py --check-release`):
   a tree is a clean `<version>-nightly.<N>` iff `changes/nightly.json` has `N > 0`, there are no
   unreleased fragments, the top `CHANGELOG.md` header matches `N`, and the git working tree is
