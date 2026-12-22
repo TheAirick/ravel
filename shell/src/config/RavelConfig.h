@@ -278,8 +278,9 @@ public:
     static TypedText judgeTypedText(QString const& rawInput);
     // "Go to theverge.com" for a judgeTypedText() address. A long site name loses its start, never its
     // ending, which says whose site it is. `plainName`, when given, gets the site's plain (xn--)
-    // spelling if the label shows it in another alphabet, else nothing.
-    static QString goToAddressLabel(QString const& url, int maxChars = 60, QString* plainName = nullptr);
+    // spelling if the label shows it in another alphabet, else nothing; `shownSite` gets the site as it
+    // stands in the label, so a row that is too narrow can keep its ending too.
+    static QString goToAddressLabel(QString const& url, int maxChars = 60, QString* plainName = nullptr, QString* shownSite = nullptr);
     static QString resolveAddressInput(QString const& rawInput, QString const& searchTemplate);
 
     struct PrivacySettings {

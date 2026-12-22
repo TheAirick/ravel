@@ -1363,6 +1363,28 @@ void testTypedAddressIsFirstRow()
                 && !title.contains(QStringLiteral("paypal.com.")) && title.size() <= 66,
             QStringLiteral("RAV-223: a long site name keeps its ending (got '%1')").arg(title));
     }
+    // RAV-244: whatever the name contains, the site part still ends the way the engine reads it.
+    QString const start = QStringLiteral("paypal.com.secure.login.account.verify.session.customer.");
+    QStringList odd;
+    for (char const* sign : { "_", "~", "!", "$", "&", "'", "(", ")", "*", "+", ",", ";", "=", "\"", "`", "{", "}", "--", "%2e", "%5F" })
+        odd.append(QString::fromUtf8(sign));
+    odd.append({ QStringLiteral("\u3002"), QStringLiteral("\u200D"), QStringLiteral("\u200B"), QStringLiteral("\u00AD"), QStringLiteral("\u2044"),
+        QStringLiteral("\u2215"), QStringLiteral("\u0338"), QStringLiteral("\uFF0F"), QStringLiteral("\u05D0"), QStringLiteral("\u202E"), QStringLiteral("\U0001F512") });
+    for (QString const& sign : std::as_const(odd)) {
+        struct Odd {
+            QString typed;
+            QString ending; // the end of the site, and what follows it
+        };
+        for (Odd const& name : { Odd { QStringLiteral("https://") + start + QStringLiteral("a") + sign + QStringLiteral("b.evil.com/paypal.com"), QStringLiteral(".evil.com/pay") },
+                 Odd { QStringLiteral("http://") + start + sign + QStringLiteral("x.evil.com:8080?paypal.com"), QStringLiteral(".evil.com:8080") },
+                 Odd { QStringLiteral("https://paypal.com") + sign + QStringLiteral("@") + start + QStringLiteral("a") + sign + QStringLiteral("b.evil.com/"), QStringLiteral(".evil.com") } }) {
+            QString const title = rowText(rowsFor(name.typed), 0, "title");
+            expect(title.startsWith(QStringLiteral("Go to \u2026")) && title.contains(name.ending) && title.size() <= 66,
+                QStringLiteral("RAV-244: '%1' keeps its ending (got '%2')").arg(name.typed, title));
+        }
+    }
+    expect(rowText(rowsFor(QStringLiteral("https://bank_of.evil.com/x")), 0, "title") == QStringLiteral("Go to bank_of.evil.com/x"),
+        QStringLiteral("RAV-244: a short odd name is shown as it is"));
     QString const longPage = rowText(rowsFor(QStringLiteral("theverge.com") + longPath), 0, "title");
     expect(longPage.startsWith(QStringLiteral("Go to theverge.com/a-very")) && longPage.endsWith(QChar(0x2026)) && longPage.size() <= 66,
         QStringLiteral("RAV-223: a long page is cut at its end (got '%1')").arg(longPage));

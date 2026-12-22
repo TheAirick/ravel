@@ -687,8 +687,8 @@ QVariantMap PaletteProvider::buildGoToItem(QString const& query) const
     RavelConfig::TypedText const typed = RavelConfig::judgeTypedText(query);
     if (typed.kind != RavelConfig::TypedTextKind::Address && typed.kind != RavelConfig::TypedTextKind::Unclear)
         return {};
-    QString plainName;
-    QString const title = RavelConfig::goToAddressLabel(typed.url, 60, &plainName);
+    QString plainName, site;
+    QString const title = RavelConfig::goToAddressLabel(typed.url, 60, &plainName, &site);
     QString const opens = QStringLiteral("Open in new tab");
     return {
         { QStringLiteral("id"), QStringLiteral("go:address") },
@@ -697,6 +697,7 @@ QVariantMap PaletteProvider::buildGoToItem(QString const& query) const
         { QStringLiteral("subtitle"), plainName.isEmpty() ? opens : plainName + QStringLiteral(" \u00B7 ") + opens },
         { QStringLiteral("url"), typed.url },
         { QStringLiteral("plainName"), plainName },
+        { QStringLiteral("site"), site },
         { QStringLiteral("isAddress"), typed.kind == RavelConfig::TypedTextKind::Address },
         { QStringLiteral("workspace"), QString() },
         { QStringLiteral("workspaceAccent"), QString() },
