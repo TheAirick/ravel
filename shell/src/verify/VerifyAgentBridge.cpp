@@ -109,6 +109,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
                     return pred();
                 };
+                waitForEnginePlatformFeatures();
                 qint64 nextReqId = 1;
                 auto sendAutomationJson = [&](QJsonObject const& cmdObj, int timeoutMs = 15000) -> QJsonObject {
                     QJsonObject env;
@@ -235,8 +236,9 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                 auto waitTabReady = [&](int tid, QString const& expectedSubstr) -> bool {
                     return waitUntil([&]() {
                         auto* v = tabMgr->webViewForTab(tid);
+                        // committedUrl(), not url(): that one changes before the page has even been asked for.
                         return v && v->hasLivePageView() && !v->isLoading()
-                            && v->url().contains(expectedSubstr);
+                            && v->committedUrl().contains(expectedSubstr);
                     }, 8000);
                 };
                 bool const roLoaded = waitTabReady(roTabId, QStringLiteral("/agent-app"));
@@ -1174,10 +1176,18 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     && foreignOpenDenied && offSpaceDenied && closePersonalDenied && ninthCapHit
                     && popupBgOk && focusBlockedOk
                     && implicitSplitOk && doubleAsyncShotOk && nonAgentShotRestoredLive && closeVisibleSiblingDenied;
+                // The actions that failed, with the reason the agent got.
+                QStringList failedActions;
+                for (auto const& [name, res] : std::initializer_list<std::pair<char const*, QJsonObject const&>> {
+                         { "navigate", navRes }, { "wait", waitStep2 }, { "fill", bgFill },
+                         { "type", bgType }, { "click", bgClick }, { "key", bgKey } }) {
+                    if (!res.value(QStringLiteral("ok")).toBool(false))
+                        failedActions << QStringLiteral("%1:%2").arg(QLatin1String(name), QString::fromUtf8(QJsonDocument(res).toJson(QJsonDocument::Compact)).left(300));
+                }
                 reportStep(
                     QStringLiteral("8.background-simultaneous"),
                     step8Ok,
-                    QStringLiteral("open=%1 hidden=%2 inv=%3 halo=%4 snap=%5 shotDistinct=%6 console=%7 neg=%8/%9/%10/%11 popup=%12 focus=%13 impSplit=%14 async2x=%15 nonAgentLive=%16 visSplitClose=%17")
+                    QStringLiteral("open=%1 hidden=%2 inv=%3 halo=%4 snap=%5 shotDistinct=%6 console=%7 neg=%8/%9/%10/%11 popup=%12 focus=%13 impSplit=%14 async2x=%15 nonAgentLive=%16 visSplitClose=%17 failedActions=%18")
                         .arg(openBgOk ? "true" : "false")
                         .arg(bgHidden ? "true" : "false")
                         .arg(invariantsHeld ? "true" : "false")
@@ -1194,7 +1204,8 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         .arg(implicitSplitOk ? "true" : "false")
                         .arg(doubleAsyncShotOk ? "true" : "false")
                         .arg(nonAgentShotRestoredLive ? "true" : "false")
-                        .arg(closeVisibleSiblingDenied ? "true" : "false"));
+                        .arg(closeVisibleSiblingDenied ? "true" : "false")
+                        .arg(failedActions.isEmpty() ? QStringLiteral("none") : failedActions.join(QStringLiteral(", "))));
 
                 // Check 9 (RAV-42 §6.2): Live Peek seamless zero-reload transition + pause during peek + idle agentLive decay + close_tab.
                 quint64 const navGenBeforePeek = bgView ? bgView->navigationGeneration() : 0;
@@ -6214,6 +6225,8 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     // normal QFileDialog for the user.
                     bool liveArmUserClickOk = false;
                     bool liveArmUserKeyOk = false;
+                    bool keyAgentClickHandled = false;
+                    bool keyFocusOnUserFile = false;
                     if (upView) {
                         QString rectJson;
                         bool rectDone = false;
@@ -6260,6 +6273,17 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         }
 
                         // 13b. Live arm interrupted by real user Space key on focused #user-file.
+                        // Count the clicks #noop-btn has really handled, so the agent's click below can be waited for.
+                        auto evalUploadPage = [&](QString const& script) -> QString {
+                            QString raw;
+                            bool done = false;
+                            upView->evaluateJavaScript(script, [&](QString const& r) { raw = r; done = true; }, 3000);
+                            waitUntil([&]() { return done; }, 3500);
+                            return raw;
+                        };
+                        bool const clickCounterReady = evalUploadPage(
+                            QStringLiteral("(()=>{window.__noopClicks=0;document.getElementById('noop-btn').addEventListener('click',()=>{++window.__noopClicks;});return 'ready';})()"))
+                            == QStringLiteral("ready");
                         QJsonObject keyInterruptRes;
                         bool keyInterruptDone = false;
                         QElapsedTimer keyInterruptTimer;
@@ -6274,13 +6298,15 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             [&](QJsonObject const& r) { keyInterruptRes = r; keyInterruptDone = true; });
                         bool const armedForKey = waitUntil([&]() { return upView->hasArmedAgentFilePicker(); }, 3000);
                         if (armedForKey) {
-                            // Focus #user-file AFTER the agent's click on #noop-btn (which moved focus to #noop-btn).
-                            bool focusDone = false;
-                            upView->evaluateJavaScript(
-                                QStringLiteral("(()=>{const el=document.getElementById('user-file');el.focus();return 'ok';})()"),
-                                [&](QString const&) { focusDone = true; },
-                                2000);
-                            waitUntil([&]() { return focusDone; }, 2500);
+                            // Focus #user-file AFTER the page handled the agent's click on #noop-btn. The engine
+                            // queues input events but runs scripts at once, so without this wait focus() can
+                            // overtake the click, which then takes the focus (and the Space key) back.
+                            keyAgentClickHandled = clickCounterReady && waitUntil([&]() {
+                                return evalUploadPage(QStringLiteral("String(window.__noopClicks)")) == QStringLiteral("1");
+                            }, 3000);
+                            keyFocusOnUserFile = evalUploadPage(
+                                QStringLiteral("(()=>{const el=document.getElementById('user-file');el.focus();return document.activeElement===el?'ok':'no';})()"))
+                                == QStringLiteral("ok");
                             int const dlgBefore = upView->fileDialogOpenedCountForTesting();
                             QKeyEvent keyPressEv(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier, QStringLiteral(" "));
                             QKeyEvent keyRelEv(QEvent::KeyRelease, Qt::Key_Space, Qt::NoModifier, QStringLiteral(" "));
@@ -6291,7 +6317,9 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                                 return upView->fileDialogOpenedCountForTesting() == dlgBefore + 1 && upView->hasActiveFileDialog();
                             }, 4000);
                             upView->closeActiveFileDialog();
-                            liveArmUserKeyOk = finishedFast
+                            liveArmUserKeyOk = keyAgentClickHandled
+                                && keyFocusOnUserFile
+                                && finishedFast
                                 && keyInterruptTimer.elapsed() < 2000
                                 && keyInterruptRes.value(QStringLiteral("reason")).toString() == QStringLiteral("interrupted_by_user")
                                 && !upView->hasArmedAgentFilePicker()
@@ -6378,7 +6406,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     reportStep(
                         QStringLiteral("25.rav178-agent-file-upload"),
                         check25Ok,
-                        QStringLiteral("loaded=%1 plain=%2 warn=%3 shadow=%4 docOrder=%5 multi=%6 refusals=%7(%8) hiddenFast=%9 toctou=%10 zeroDlg=%11 liveClick=%12 liveKey=%13 navProbe=%14")
+                        QStringLiteral("loaded=%1 plain=%2 warn=%3 shadow=%4 docOrder=%5 multi=%6 refusals=%7(%8) hiddenFast=%9 toctou=%10 zeroDlg=%11 liveClick=%12 liveKey=%13(click=%14 focus=%15) navProbe=%16")
                             .arg(upLoaded ? "true" : "false")
                             .arg(plainOk ? "true" : "false")
                             .arg(warnOk ? "true" : "false")
@@ -6392,6 +6420,8 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             .arg(zeroDialogsDuringAgent ? "true" : "false")
                             .arg(liveArmUserClickOk ? "true" : "false")
                             .arg(liveArmUserKeyOk ? "true" : "false")
+                            .arg(keyAgentClickHandled ? "true" : "false")
+                            .arg(keyFocusOnUserFile ? "true" : "false")
                             .arg(navProbeOk ? "true" : "false"));
                 }
 
