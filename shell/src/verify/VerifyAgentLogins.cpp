@@ -242,6 +242,15 @@ QQuickItem* findItem(QQuickItem* root, QString const& name)
     return nullptr;
 }
 
+// Settings shows two lines of help at most; what is cut off isn't said.
+bool showsAll(QQuickItem* item, QString const& wanted)
+{
+    if (item->isVisible() && item->property("text").toString() == wanted && item->property("truncated").isValid())
+        return !item->property("truncated").toBool();
+    auto const children = item->childItems();
+    return std::any_of(children.cbegin(), children.cend(), [&](QQuickItem* child) { return showsAll(child, wanted); });
+}
+
 struct Child {
     TabManager* tabs;
     RavelConfig* config;
@@ -594,13 +603,6 @@ void childSettingsText(Child& c)
     c.tabs->createTab(QStringLiteral("ravel://settings/automation#space-sign-out-automation"), true);
     auto row = [&]() { return findItem(c.window->contentItem(), QStringLiteral("settingsRow_space_logins_") + kAutomation); };
     auto text = [&]() { return row() ? row()->property("subtitle").toString() : QString(); };
-    // Settings shows two lines at most; what is cut off isn't said.
-    std::function<bool(QQuickItem*, QString const&)> showsAll = [&](QQuickItem* item, QString const& wanted) {
-        if (item->isVisible() && item->property("text").toString() == wanted && item->property("truncated").isValid())
-            return !item->property("truncated").toBool();
-        auto const children = item->childItems();
-        return std::any_of(children.cbegin(), children.cend(), [&](QQuickItem* child) { return showsAll(child, wanted); });
-    };
     pumpUntil([&]() { return row() && row()->isVisible(); }, 5000);
     c.check(QStringLiteral("says-some-logins-cant-be-kept"), text().contains(QStringLiteral("can't save yet")), text());
     c.check(QStringLiteral("and-shows-all-of-it"), row() && pumpUntil([&]() { return showsAll(row(), text()); }, 2000));
@@ -627,6 +629,81 @@ void childSettingsText(Child& c)
     c.check(QStringLiteral("also-when-private"), pumpUntil(honest, 3000), text());
     c.config->setSpaceLoginsMode(research, QStringLiteral("shared"));
     c.check(QStringLiteral("back-to-their-own"), pumpUntil([&]() { return text().contains(QStringLiteral("never yours")); }, 3000), text());
+    c.finish();
+}
+
+// Settings says when a switch also signs the person out in a Sandboxed Space, and only then.
+void childSettingsSandboxed(Child& c)
+{
+    c.check(QStringLiteral("state"), c.waitForState(QStringLiteral("kept")), c.store->state());
+    c.check(QStringLiteral("agent-signs-in"), c.signIn(kAutomation, agentLoginPath()));
+    c.check(QStringLiteral("saved"), c.store->saveNow(5000));
+    if (!c.window) {
+        c.check(QStringLiteral("window"), false);
+        c.finish();
+        return;
+    }
+    c.window->resize(1180, 900);
+    c.tabs->switchWorkspace(c.personSpace);
+    int const settings = c.tabs->createTab(QStringLiteral("ravel://settings/automation"), true);
+    QString const research = c.tabs->createWorkspace(QStringLiteral("Research"));
+    auto row = [&](char const* name) {
+        c.tabs->switchWorkspace(c.personSpace);
+        c.tabs->activateTab(settings);
+        QQuickItem* found = nullptr;
+        pumpUntil([&]() {
+            // This tab's page: another Settings tab may have come back from the last run.
+            auto* const page = findItem(c.window->contentItem(), QStringLiteral("settingsPage_%1").arg(settings));
+            found = page ? findItem(page, QString::fromLatin1(name)) : nullptr;
+            return found && found->isVisible();
+        }, 3000);
+        pump(100);
+        return found;
+    };
+    auto text = [&](char const* name) {
+        auto* const found = row(name);
+        return found ? found->property("subtitle").toString() : QString();
+    };
+    char const* const aiSwitch = "settingsRow_automation_enabled";
+    char const* const signOut = "settingsRow_space_sign_out_automation";
+    QString const warning = QStringLiteral("also signs you out");
+    auto personSignedIn = [&]() { return c.look(research, personPath()) == kPersonSignedIn; };
+
+    c.check(QStringLiteral("ai-switch-says-nothing-extra"), !text(aiSwitch).isEmpty() && !text(aiSwitch).contains(warning), text(aiSwitch));
+    c.config->setSpaceLoginsMode(research, QStringLiteral("sandboxed"));
+    c.check(QStringLiteral("other-space"), c.waitForState(QStringLiteral("other-space"), 5000), c.store->state());
+    c.check(QStringLiteral("ai-switch-warns"), text(aiSwitch).contains(warning), text(aiSwitch));
+    auto* const aiRow = row(aiSwitch);
+    c.check(QStringLiteral("ai-switch-warning-shown-in-full"), aiRow && showsAll(aiRow, aiRow->property("subtitle").toString()));
+    c.check(QStringLiteral("person-signs-in"), c.signIn(research, personLoginPath()) && personSignedIn());
+    c.config->setAutomationEnabled(false);
+    c.check(QStringLiteral("ai-off-does-sign-the-person-out"), c.waitForState(QStringLiteral("off"), 5000) && !personSignedIn());
+    c.check(QStringLiteral("no-warning-while-off"), !text(aiSwitch).contains(warning), text(aiSwitch));
+
+    // Under Share the agents have left that session, so the AI switch leaves it alone.
+    c.config->setAutomationEnabled(true);
+    c.config->setSpaceLoginsMode(kAutomation, QStringLiteral("shared"));
+    c.config->setSpaceAutomationAllowAuth(kAutomation, true);
+    c.check(QStringLiteral("shared"), c.waitForState(QStringLiteral("shared"), 5000), c.store->state());
+    c.check(QStringLiteral("person-signs-in-again"), c.signIn(research, personLoginPath()) && personSignedIn());
+    c.check(QStringLiteral("no-warning-under-share"), !text(aiSwitch).contains(warning), text(aiSwitch));
+    c.config->setAutomationEnabled(false);
+    c.check(QStringLiteral("still-signed-in-after-ai-off"), personSignedIn());
+    c.config->setAutomationEnabled(true);
+
+    // Sign out agents does end it, and says so.
+    auto* const signOutRow = row(signOut);
+    c.check(QStringLiteral("sign-out-row-under-share"), signOutRow && signOutRow->isVisible());
+    QString const says = text(signOut);
+    c.check(QStringLiteral("sign-out-tells-the-truth"),
+        says.contains(QStringLiteral("Sandboxed Spaces are signed out too")) && !says.contains(QStringLiteral("stay as they are"))
+            && signOutRow && showsAll(signOutRow, says),
+        says);
+    c.check(QStringLiteral("person-before-sign-out"), personSignedIn());
+    c.check(QStringLiteral("sign-out"), c.store->signOutAgents());
+    c.check(QStringLiteral("and-that-is-what-happens"), !personSignedIn());
+    c.config->setSpaceLoginsMode(research, QStringLiteral("shared"));
+    c.check(QStringLiteral("own-logins-stay-without-a-sandboxed-space"), text(signOut).contains(QStringLiteral("Your own logins stay as they are")), text(signOut));
     c.finish();
 }
 
@@ -1019,6 +1096,8 @@ void miniRavelAndSettings(Scenario& s)
     s.report(QStringLiteral("16.mini-ravel"), s.run(QStringLiteral("mini-ravel")).exitFailures == 0);
     s.sandbox.writeConfig(true);
     s.report(QStringLiteral("17.settings-tells-the-truth"), s.run(QStringLiteral("settings-text")).exitFailures == 0);
+    s.sandbox.writeConfig(true);
+    s.report(QStringLiteral("17.settings-with-a-sandboxed-space"), s.run(QStringLiteral("settings-sandboxed-space")).exitFailures == 0);
 }
 
 void setAsideLogins(Scenario& s)
@@ -1075,6 +1154,49 @@ void setAsideLogins(Scenario& s)
     answer = s.run(QStringLiteral("look"));
     s.report(QStringLiteral("21.key-deleted-at-the-next-start"), answer.exitFailures == 0 && onlyTheOther(),
         QStringLiteral("keys=%1").arg(s.sandbox.keyring.items().size()));
+}
+
+// A keyring that keeps losing its key leaves one more file each time. There is a limit, and the logins
+// most likely to open again stay.
+void tooManySetAside(Scenario& s)
+{
+    s.report(QStringLiteral("22.sign-in"), s.run(QStringLiteral("sign-in")).exitFailures == 0);
+    QByteArray const good = s.sandbox.fileBytes();
+    auto const keys = s.sandbox.keyring.items();
+    QDir const profile(s.sandbox.profile());
+    // The oldest can't be read now, so nobody knows about it; the keys of the next five are gone.
+    QString const unknown = QStringLiteral("agent-session.unreadable-20190101-000000-000.bin");
+    auto goneName = [](int i) { return QStringLiteral("agent-session.unreadable-20200101-00000%1-000.bin").arg(i); };
+    auto write = [&](QString const& name, QByteArray const& bytes) {
+        QFile file(profile.filePath(name));
+        if (file.open(QIODevice::WriteOnly))
+            file.write(bytes);
+    };
+    write(unknown, good);
+    QFile::setPermissions(profile.filePath(unknown), {});
+    for (int i = 0; i < 5; ++i) {
+        QByteArray other = good;
+        if (other.size() > 9)
+            other[9] = static_cast<char>(other[9] ^ (i + 1)); // the first byte of the key's id
+        write(goneName(i), other);
+    }
+    s.sandbox.keyring.removeAllItems();
+    Answer answer = s.run(QStringLiteral("look"));
+    QStringList const left = s.sandbox.setAside();
+    s.report(QStringLiteral("22.keeps-five"), left.size() == 5, QStringLiteral("%1 files, %2").arg(left.size()).arg(describe(answer)));
+    s.report(QStringLiteral("22.keeps-the-right-ones"),
+        s.sandbox.hasSetAside(good) && left.contains(unknown) && !left.contains(goneName(0)) && !left.contains(goneName(1)) && left.contains(goneName(4)),
+        left.join(QStringLiteral(", ")));
+    s.sandbox.setKeys(keys);
+    answer = s.run(QStringLiteral("look"));
+    s.report(QStringLiteral("22.good-one-still-opens"), saw(answer, kAgentSignedIn, QStringLiteral("kept")), describe(answer));
+    for (int start = 1; start <= 2; ++start) {
+        s.sandbox.keyring.removeAllItems();
+        QByteArray const newest = s.sandbox.fileBytes();
+        bool const ok = s.run(QStringLiteral("sign-in")).exitFailures == 0;
+        s.report(QStringLiteral("22.key-lost-again-%1").arg(start), ok && s.sandbox.setAside().size() == 5 && s.sandbox.hasSetAside(newest),
+            QStringLiteral("%1 files").arg(s.sandbox.setAside().size()));
+    }
 }
 
 void crash(Scenario& s)
@@ -1175,6 +1297,8 @@ void runVerifyAgentLoginsPhase(QQmlApplicationEngine& engine, QString const& pha
         childSettings(child);
     else if (phase == QStringLiteral("settings-text"))
         childSettingsText(child);
+    else if (phase == QStringLiteral("settings-sandboxed-space"))
+        childSettingsSandboxed(child);
     else if (phase == QStringLiteral("mini-ravel"))
         childMiniRavel(child);
     else if (phase.endsWith(QStringLiteral("-sandboxed")) || phase.endsWith(QStringLiteral("-sandboxed-at-once")))
@@ -1199,6 +1323,7 @@ int runVerifyAgentLogins()
         { QStringLiteral("spaces"), otherSpaces },
         { QStringLiteral("mini"), miniRavelAndSettings },
         { QStringLiteral("aside"), setAsideLogins },
+        { QStringLiteral("limit"), tooManySetAside },
     };
     std::atomic<int> checks { 0 };
     std::atomic<int> failures { 0 };
