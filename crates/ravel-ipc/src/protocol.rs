@@ -1199,6 +1199,24 @@ pub fn validate_url(raw: &str) -> Result<String, UrlValidationError> {
     })
 }
 
+/// Validates and normalizes a URL for a visible Ravel window.
+///
+/// `ravel-shell` refuses every scheme but `http:` and `https:` on its command line
+/// (`ShellHandoff::validateHandoffUrl`) and exits, so a visible open of `data:`, `file://`
+/// or `about:` must be refused here instead of being reported as opened.
+pub fn validate_visible_url(raw: &str) -> Result<String, UrlValidationError> {
+    let normalized = validate_url(raw)?;
+    let lower = normalized.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        return Ok(normalized);
+    }
+    Err(UrlValidationError {
+        url: raw.to_owned(),
+        reason: "a visible window only opens http:// and https:// URLs; open it offscreen instead"
+            .to_owned(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1528,6 +1546,27 @@ mod tests {
             "https://example.com/\nnewline",
         ] {
             assert!(validate_url(bad).is_err(), "expected error for '{bad}'");
+        }
+    }
+
+    #[test]
+    fn visible_urls_are_http_or_https_only() {
+        assert_eq!(
+            validate_visible_url("example.com/a").unwrap(),
+            "https://example.com/a"
+        );
+        assert_eq!(
+            validate_visible_url("HTTP://127.0.0.1:8080/").unwrap(),
+            "HTTP://127.0.0.1:8080/"
+        );
+        for refused in [
+            "data:text/html,<p>Hi</p>",
+            "file:///etc/hosts",
+            "about:blank",
+        ] {
+            assert!(validate_url(refused).is_ok(), "{refused} loads offscreen");
+            let err = validate_visible_url(refused).unwrap_err();
+            assert!(err.reason.contains("visible window"), "{refused}: {err}");
         }
     }
 
