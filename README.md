@@ -14,12 +14,22 @@
 </p>
 
 <p>
-  <a href="https://ravelbrowser.com">Website</a> •
   <a href="#visual-tour">Visual Tour</a> •
   <a href="#features">Features</a> •
   <a href="#install">Install</a> •
   <a href="#architecture--development">Architecture</a>
 </p>
+
+</div>
+
+> [!IMPORTANT]
+> **Ravel is a very early preview.** It is made by one person with AI helpers and updated often. Things will break. Please keep another browser installed, and don't rely on Ravel for anything critical yet.
+>
+> **Found a problem?** [Open a GitHub issue](https://github.com/TheAirick/ravel/issues/new/choose) and tell us what happened. If a page crashed, go to **Settings > About > Crash log**, press **Copy**, and paste it into the issue. (No crash log there? Your version is older than that feature. Please report the problem anyway.) Ravel keeps the log on your computer and never sends it anywhere. It can name sites you visited, so read it before you share it and remove anything private.
+>
+> **Found a security problem?** Please don't open a public issue. See [SECURITY.md](SECURITY.md).
+
+<div align="center">
 
 <br />
 
@@ -37,10 +47,10 @@
 
 ## Why Ravel?
 
-Ravel is a standalone, distro-agnostic open-source web browser built for Linux desktops — NixOS, Arch, Omarchy, Hyprland, Fedora, GNOME, and KDE alike.
+Ravel is a standalone, open-source web browser made to work across Linux distros and desktops, including NixOS, Arch, Omarchy, Fedora, Hyprland, GNOME, and KDE. Not every combination has been tested yet.
 
-- **Zero Chromium bloat, never forked** — Runs on the independent upstream [Ladybird](https://ladybird.org) engine (`LibWebView` / `LibWeb` / `LibJS`), pinned cleanly in `pins/ladybird.json` and `flake.nix` so engine updates stay effortless.
-- **120fps Arc & Ardia craft on Wayland** — Native Qt 6 Quick / QML shell framing a rounded inset web canvas with translucent glass, Spaces, Stacked Essentials, Tile-Grid Folders, Split View, and Native Reader Mode.
+- **Not based on Chromium** — Runs on the independent [Ladybird](https://ladybird.org) engine (`LibWebView` / `LibWeb` / `LibJS`), with as few changes of our own as we can. The exact version is pinned in `pins/ladybird.json` and `flake.nix`.
+- **Smooth, Arc-inspired design on Wayland** — Native Qt 6 Quick / QML shell framing a rounded inset web canvas with translucent glass, Spaces, Stacked Essentials, Tile-Grid Folders, Split View, and Native Reader Mode.
 - **Linux-first superpowers** — Two-stage `cgroup.freeze` + PSI tab resting, auto-detected external launchers, native password managers (zero browser extensions), hot-reloading `config.toml` + custom QML ricing, and 1-click browser import.
 - **Unix-scriptable first, AI strictly opt-in** — Zero telemetry, zero required cloud accounts, and zero forced AI UI. Local Unix socket control, `ravel` CLI, `ravel mcp`, and background agent tabs sit behind a hard kill switch (`automation.enabled = false` by default).
 
@@ -126,7 +136,7 @@ Ravel is a standalone, distro-agnostic open-source web browser built for Linux d
 - **Mini Media Player (MPRIS) & Toggleable Auto-PiP** — Sidebar media controls wired to desktop MPRIS plus optional Auto Picture-in-Picture with smart filtering that ignores ads, tiny embeds, and muted videos.
 
 ### Linux-Native Superpowers
-- **2-Stage Tab Freezing** — Freezes idle background tab processes via Linux `cgroup.freeze` (0% CPU, instant wake), then unloads dormant views to 0 RAM under Linux PSI memory pressure.
+- **2-Stage Tab Freezing** — Freezes idle background tab processes via Linux `cgroup.freeze` (0% CPU, instant wake), then unloads dormant tabs to free their memory under Linux PSI memory pressure.
 - **External Linux Palette Auto-Detect** — Automatically detects and integrates with Runic Palette, Walker / Omarchy, Fuzzel, Rofi, Vicinae, and KRunner, disabling the built-in command bar when an external launcher is chosen.
 - **1-Click Browser Importer** — Read-only, single-transaction unloaded import with Undo from Ardia (`session.json` Essentials, Pinned Folders, and Tabs), Chromium, Helium, Brave, Chrome, Vivaldi, Firefox, Zen, and `bookmarks.html`.
 - **Native Credential Providers** — Autofill directly from 1Password (`op`), desktop Secret Service (`org.freedesktop.secrets`), KeePassXC, Bitwarden, or `pass` — no browser extensions required.
@@ -390,7 +400,7 @@ readers agreeing).
 
 Ravel keeps three layers cleanly decoupled:
 
-1. **Engine (Pinned Upstream Ladybird)** — `LibWebView` / `LibWeb` / `LibJS` built from the exact upstream commit in [`pins/ladybird.json`](pins/ladybird.json) (never forked; see [`docs/LADYBIRD_PIN.md`](docs/LADYBIRD_PIN.md)).
+1. **Engine (Pinned Upstream Ladybird)** — `LibWebView` / `LibWeb` / `LibJS` built from the exact upstream commit in [`pins/ladybird.json`](pins/ladybird.json) (with as few changes of our own as we can; see [`docs/LADYBIRD_PIN.md`](docs/LADYBIRD_PIN.md)).
 2. **Wayland Shell (`shell/`)** — Native Qt 6 Quick / QML interface (`ravel-shell`) handling Spaces, Sidebar, Reader Mode, Space Organizer, Settings, Media/MPRIS, Credential Providers, and `cgroup.freeze` / PSI tab lifecycle.
 3. **Rust Core (`crates/`)** — `ravel-ipc` (versioned Unix socket protocol & config schema), `raveld` (opt-in local daemon), and `ravel-cli` (`ravel` CLI & `ravel mcp`).
 
