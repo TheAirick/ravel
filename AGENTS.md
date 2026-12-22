@@ -35,6 +35,8 @@ nix develop --command python3 scripts/changelog.py --check
 nix develop --command python3 scripts/test_changelog.py
 # 1c. Chaos harness scoring: the engine's memory limit ending /membomb passes, a real crash there still fails
 nix develop --command python3 scripts/chaos/test_chaos_scoring.py
+# 1d. Every package names the licence of the bundled font
+nix develop --command python3 scripts/test_licenses.py
 
 # 2. Rust formatting, linting, and tests
 nix develop --command cargo fmt --all -- --check

@@ -82,10 +82,25 @@ QString resolveUiFontFamily(QString const& configured)
     if (QFontDatabase::hasFamily(family))
         return family;
 
-    // Not installed under that name. The system may still know a stand-in ("Helvetica" is often
-    // Liberation Sans or Nimbus Sans); it doesn't if it answers the same as for a made-up name.
+    for (char const* ours : { "Inter", "Inter Variable" }) {
+        if (family.compare(QLatin1StringView(ours), Qt::CaseInsensitive) == 0)
+            return bundled;
+    }
+
+    // Not installed, so the system shows another font in its place: one it names as a stand-in, or
+    // simply its default. Which of the two can't be told from the answer, and needn't be, unless
+    // that default is a typewriter font (a clean Arch install). Then ask again for "this font, else
+    // normal text": a real stand-in ("Courier New" is Liberation Mono there) stays, a default changes.
     QString const answer = systemAnswer(family);
-    return answer.isEmpty() || answer == systemAnswer(madeUpFamily()) ? bundled : answer;
+    if (answer.isEmpty())
+        return bundled;
+    if (answer == systemAnswer(madeUpFamily()) && QFontInfo(QFont(QStringList { answer })).fixedPitch()) {
+        QFont elseNormalText(QStringList { family });
+        elseNormalText.setStyleHint(QFont::SansSerif);
+        if (QFontInfo(elseNormalText).family() != answer)
+            return bundled;
+    }
+    return answer;
 }
 
 }

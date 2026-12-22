@@ -18,9 +18,10 @@ inline constexpr char const* kBundledUiFontFamily = "Ravel Inter";
 // on stderr) if a file can't be used.
 bool loadBundledUiFont();
 
-// The family to draw Ravel's text in for the user's [theme] font_family. Their choice wins whenever
-// the system can give them that font, or one it names as a stand-in for it. A font that isn't
-// there, or none set, gives the bundled Inter, not whichever font the system happens to fall back to (often a fixed-width one).
+// The family to draw Ravel's text in for the user's [theme] font_family. Their choice wins: the font
+// itself if it is installed, else the one the system shows in its place ("Verdana" may be DejaVu
+// Sans). None set gives the bundled Inter, and so does a font the system doesn't know when all it has
+// to offer is a typewriter font.
 // Call loadBundledUiFont() first. The answer is the name of a real font, never "sans-serif".
 QString resolveUiFontFamily(QString const& configured);
 

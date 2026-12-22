@@ -608,7 +608,8 @@ void testArgvNonShellInjectionAndStdinJsonDelivery()
 
     // Test openActionsFolder seeds README + example without touching user home
     QString openedFolder;
-    QString const freshDir = tmp.filePath(QStringLiteral("fresh-actions"));
+    QString const freshConfig = tmp.filePath(QStringLiteral("fresh-config"));
+    QString const freshDir = freshConfig + QStringLiteral("/ravel/actions");
     mgr.setActionsDirForTesting(freshDir, false);
     mgr.setOpenFolderHookForTesting([&](QString const& path) {
         openedFolder = path;
@@ -616,6 +617,14 @@ void testArgvNonShellInjectionAndStdinJsonDelivery()
     });
     expect(mgr.openActionsFolder(), QStringLiteral("openActionsFolder succeeds"));
     expect(openedFolder == freshDir, QStringLiteral("openActionsFolder opened sandboxed dir"));
+    for (QString const& folder : { freshConfig, freshConfig + QStringLiteral("/ravel"), freshDir }) {
+        struct stat st {};
+        ::stat(QFile::encodeName(folder).constData(), &st); // mode 0 if it isn't there
+        expect((st.st_mode & 07777) == 0700,
+            QStringLiteral("RAV-225: openActionsFolder makes %1 for this user only (mode %2)")
+                .arg(folder.mid(tmp.path().size()))
+                .arg(st.st_mode & 07777, 0, 8));
+    }
     expect(QFileInfo::exists(freshDir + QStringLiteral("/README.txt")), QStringLiteral("seeded README.txt"));
     expect(QFileInfo::exists(freshDir + QStringLiteral("/example.toml.example")), QStringLiteral("seeded example.toml.example"));
     QString const exampleBody = QString::fromUtf8(readRawFile(freshDir + QStringLiteral("/example.toml.example")));

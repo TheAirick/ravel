@@ -108,7 +108,8 @@ bool setUpSystem(QString const& system, QTemporaryDir const& tmp)
             return false;
     }
 
-    QString rules = (system == QStringLiteral("text-default") ? defaultIs("sans-serif", "monospace") : defaultIs("monospace", "sans-serif"));
+    QString rules = prefer("A Known Typewriter", system == QStringLiteral("this-machine") ? QStringLiteral("monospace") : kTypewriter)
+        + (system == QStringLiteral("text-default") ? defaultIs("sans-serif", "monospace") : defaultIs("monospace", "sans-serif"));
     if (system == QStringLiteral("this-machine")) {
         rules += QStringLiteral(R"(<include ignore_missing="yes">%1</include>
 <selectfont><rejectfont>
@@ -244,8 +245,15 @@ int checkSystem(QString const& system)
             QStringLiteral("a font setting that isn't installed: Inter, not a typewriter (%1)").arg(resolveUiFontFamily(missing)));
         expect(resolveUiFontFamily(QStringLiteral("system-ui")) == inter,
             QStringLiteral("font setting system-ui, which this system answers with a typewriter font: Inter"));
+        QString const known = QStringLiteral("A Known Typewriter");
+        expect(familyOf(resolveUiFontFamily(known)) == monoBefore,
+            QStringLiteral("RAV-225: a typewriter font the system has a stand-in for: the stand-in, though it is also the default (%1)").arg(familyOf(resolveUiFontFamily(known))));
     } else {
         expect(resolveUiFontFamily(QStringLiteral("system-ui")) == sansBefore, QStringLiteral("font setting system-ui: the system's text font"));
+        expect(resolveUiFontFamily(QStringLiteral("Verdana")) == missingBefore,
+            QStringLiteral("RAV-225: font setting Verdana, not installed: the font the system shows for it (%1)").arg(resolveUiFontFamily(QStringLiteral("Verdana"))));
+        for (char const* name : { "inter", "Inter Variable" })
+            expect(resolveUiFontFamily(QString::fromLatin1(name)) == inter, QStringLiteral("RAV-225: font setting %1, not installed: the bundled one").arg(QLatin1StringView(name)));
     }
     for (auto const& [setting, before] : { std::pair { mono, monoBefore }, { QStringLiteral("Sans-Serif"), sansBefore },
              { QStringLiteral("serif"), serifBefore } }) {
