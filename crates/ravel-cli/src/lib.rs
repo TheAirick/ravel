@@ -76,7 +76,7 @@ pub enum CliCommand {
         /// Target URL to open (e.g. https://ravelbrowser.com or data:text/html,...).
         url: String,
 
-        /// Open in a visible `ravel-shell` window.
+        /// Open in a visible `ravel-shell` window (http:// and https:// pages only).
         #[arg(long, conflicts_with = "offscreen")]
         visible: bool,
 
