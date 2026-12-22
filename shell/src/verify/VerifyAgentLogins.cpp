@@ -1,4 +1,5 @@
 #include "config/RavelConfig.h"
+#include "engine/RavelWebApplication.h"
 #include "engine/RavelWebViewItem.h"
 #include "model/AgentSessionFile.h"
 #include "model/AgentSessionStore.h"
@@ -287,9 +288,10 @@ struct Child {
         return tab;
     }
 
-    QString who(int tabId, QString const& path)
+    QString who(int tabId, QString const& path) { return whoIn(loaded(tabId, path)); }
+
+    QString whoIn(RavelWebViewItem* view)
     {
-        RavelWebViewItem* view = loaded(tabId, path);
         if (!view)
             return QStringLiteral("not loaded");
         QString answer;
@@ -307,6 +309,28 @@ struct Child {
         int const tab = open(space, path);
         QString const answer = who(tab, path);
         return answer;
+    }
+
+    // Mini Ravel's own page (no tab has it), once it shows the path; nullptr if there is none.
+    RavelWebViewItem* miniRavelPage(QString const& path, int timeoutMs = 20000)
+    {
+        RavelWebViewItem* found = nullptr;
+        pumpUntil([&]() {
+            found = nullptr;
+            for (auto* view : RavelWebViewRegistry::instance()->views()) {
+                if (tabs->isPeekWebView(view) && view->hasLivePageView() && !view->isLoading() && view->url().endsWith(path))
+                    found = view;
+            }
+            return found != nullptr;
+        }, timeoutMs);
+        return found;
+    }
+
+    RavelWebViewItem* openInMiniRavel(QString const& path)
+    {
+        QMetaObject::invokeMethod(window, "openPeekWindowForSpace", Q_ARG(QVariant, site + path), Q_ARG(QVariant, false),
+            Q_ARG(QVariant, kAutomation), Q_ARG(QVariant, true));
+        return miniRavelPage(path);
     }
 
     bool waitForState(QString const& state, int timeoutMs = 15000)
@@ -457,6 +481,155 @@ void childOtherSpace(Child& c)
     c.finish();
 }
 
+// The agents' logins never reach the person's own Space, however the Automation Space stops using them.
+void childLeavesNothing(Child& c)
+{
+    c.check(QStringLiteral("state"), c.waitForState(QStringLiteral("kept")), c.store->state());
+    c.check(QStringLiteral("agent-signs-in"), c.signIn(kAutomation, agentLoginPath()));
+    QString agent = c.look(kAutomation, agentPath());
+    c.check(QStringLiteral("agent-before"), agent == kAgentSignedIn, agent);
+    QString const research = c.tabs->createWorkspace(QStringLiteral("Research"));
+    c.config->flushPendingWrites();
+    bool const share = c.phase == QStringLiteral("share-then-sandboxed");
+    // The engine ends a private session with its last user. A page or download that is still finishing
+    // keeps it going, so the switch itself must put it away.
+    auto const agentSession = WebView::Application::private_session_if_open();
+    if (agentSession)
+        agentSession->add_browsing_owner();
+    if (c.phase == QStringLiteral("ai-off-and-sandboxed-at-once")) {
+        // One edit of the settings file changes both.
+        QFile file(c.config->configFilePath());
+        QByteArray text = file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        file.close();
+        text.replace("enabled = true", "enabled = false");
+        text += "\n[automation.spaces." + research.toUtf8() + "]\nlogins = \"sandboxed\"\n";
+        if (file.open(QIODevice::WriteOnly))
+            file.write(text);
+        file.close();
+        c.config->reload();
+    } else {
+        if (share) {
+            c.config->setSpaceLoginsMode(kAutomation, QStringLiteral("shared"));
+            c.config->setSpaceAutomationAllowAuth(kAutomation, true);
+        } else {
+            c.config->setAutomationEnabled(false);
+        }
+        pump(300);
+        c.config->setSpaceLoginsMode(research, QStringLiteral("sandboxed"));
+    }
+    c.check(QStringLiteral("switched"), c.waitForState(share ? QStringLiteral("shared") : QStringLiteral("off"), 5000)
+            && c.tabs->isWorkspaceSandboxed(research),
+        c.store->state());
+    QString const theirs = c.look(research, QStringLiteral("/who?as=space"));
+    c.check(QStringLiteral("own-space-has-no-agent-login"), theirs == kSignedOut, theirs);
+    if (agentSession)
+        agentSession->remove_browsing_owner();
+
+    // The agents' logins were only put away.
+    c.config->setSpaceLoginsMode(research, QStringLiteral("shared"));
+    if (share) {
+        c.config->setSpaceAutomationAllowAuth(kAutomation, false);
+        c.config->setSpaceLoginsMode(kAutomation, QStringLiteral("own"));
+    } else {
+        c.config->setAutomationEnabled(true);
+        c.tabs->ensureAutomationSpace();
+    }
+    c.check(QStringLiteral("kept-again"), c.waitForState(QStringLiteral("kept")), c.store->state());
+    agent = c.look(kAutomation, agentPath());
+    c.check(QStringLiteral("agent-signed-in-again"), agent == kAgentSignedIn, agent);
+    c.finish();
+}
+
+// A page in Mini Ravel belongs to no tab, and follows the agents' session all the same.
+void childMiniRavel(Child& c)
+{
+    QString const path = QStringLiteral("/who?as=agent&in=mini");
+    c.check(QStringLiteral("state"), c.waitForState(QStringLiteral("kept")), c.store->state());
+    c.check(QStringLiteral("agent-signs-in"), c.signIn(kAutomation, agentLoginPath()));
+    c.open(kAutomation, agentPath());
+    QString last = c.whoIn(c.openInMiniRavel(path));
+    c.check(QStringLiteral("mini-ravel-before"), last == kAgentSignedIn, last);
+
+    c.check(QStringLiteral("sign-out"), c.store->signOutAgents());
+    bool const signedOut = pumpUntil([&]() {
+        last = c.whoIn(c.miniRavelPage(path));
+        return last == kSignedOut;
+    }, 10000);
+    c.check(QStringLiteral("mini-ravel-signed-out"), signedOut, last);
+
+    // A page of a session that was replaced can't become a tab in a Sandboxed Space.
+    QString const research = c.tabs->createWorkspace(QStringLiteral("Research"));
+    c.config->setSpaceLoginsMode(research, QStringLiteral("sandboxed"));
+    c.check(QStringLiteral("other-space"), c.waitForState(QStringLiteral("other-space"), 5000), c.store->state());
+    c.check(QStringLiteral("agent-signs-in-again"), c.signIn(kAutomation, agentLoginPath()));
+    RavelWebViewItem* old = c.openInMiniRavel(QStringLiteral("/who?as=agent&in=old"));
+    last = c.whoIn(old);
+    c.check(QStringLiteral("old-page-before"), last == kAgentSignedIn, last);
+    RavelWebApplication::the().reset_private_browsing_session();
+    c.check(QStringLiteral("old-page-stays-out-of-the-space"), old && c.tabs->adoptMiniRavelPage(old, research) == -1);
+
+    // With the AI switch off there is no Automation Space, so none of its pages either.
+    c.config->setSpaceLoginsMode(research, QStringLiteral("shared"));
+    c.check(QStringLiteral("kept-again"), c.waitForState(QStringLiteral("kept")), c.store->state());
+    c.check(QStringLiteral("page-before-ai-off"), c.openInMiniRavel(path) != nullptr);
+    c.config->setAutomationEnabled(false);
+    bool const gone = pumpUntil([&]() {
+        auto const views = RavelWebViewRegistry::instance()->views();
+        return std::none_of(views.cbegin(), views.cend(), [](auto const* view) { return view->hasLivePageView() && view->isPageViewPrivate(); });
+    }, 5000);
+    c.check(QStringLiteral("no-agent-page-with-ai-off"), gone);
+    c.finish();
+}
+
+// Settings is honest about what isn't kept, and about who shares the logins.
+void childSettingsText(Child& c)
+{
+    c.check(QStringLiteral("state"), c.waitForState(QStringLiteral("kept")), c.store->state());
+    if (!c.window) {
+        c.check(QStringLiteral("window"), false);
+        c.finish();
+        return;
+    }
+    c.window->resize(1180, 900);
+    c.tabs->createTab(QStringLiteral("ravel://settings/automation#space-sign-out-automation"), true);
+    auto row = [&]() { return findItem(c.window->contentItem(), QStringLiteral("settingsRow_space_logins_") + kAutomation); };
+    auto text = [&]() { return row() ? row()->property("subtitle").toString() : QString(); };
+    // Settings shows two lines at most; what is cut off isn't said.
+    std::function<bool(QQuickItem*, QString const&)> showsAll = [&](QQuickItem* item, QString const& wanted) {
+        if (item->isVisible() && item->property("text").toString() == wanted && item->property("truncated").isValid())
+            return !item->property("truncated").toBool();
+        auto const children = item->childItems();
+        return std::any_of(children.cbegin(), children.cend(), [&](QQuickItem* child) { return showsAll(child, wanted); });
+    };
+    pumpUntil([&]() { return row() && row()->isVisible(); }, 5000);
+    c.check(QStringLiteral("says-some-logins-cant-be-kept"), text().contains(QStringLiteral("can't save yet")), text());
+    c.check(QStringLiteral("and-shows-all-of-it"), row() && pumpUntil([&]() { return showsAll(row(), text()); }, 2000));
+
+    QString const research = c.tabs->createWorkspace(QStringLiteral("Research"));
+    c.config->setSpaceLoginsMode(research, QStringLiteral("sandboxed"));
+    auto honest = [&]() { return text().contains(QStringLiteral("use the same logins")) && !text().contains(QStringLiteral("never yours")); };
+    c.check(QStringLiteral("says-the-logins-are-shared"), pumpUntil(honest, 3000), text());
+    c.check(QStringLiteral("shows-all-of-that-too"), row() && pumpUntil([&]() { return showsAll(row(), text()); }, 2000));
+    c.config->setSpaceAutomationTrust(research, QStringLiteral("read-only"));
+    auto* const theirRow = findItem(c.window->contentItem(), QStringLiteral("settingsRow_space_logins_") + research);
+    c.check(QStringLiteral("also-on-the-sandboxed-space"), theirRow && theirRow->property("subtitle").toString().contains(QStringLiteral("use the same logins"))
+            && pumpUntil([&]() { return showsAll(theirRow, theirRow->property("subtitle").toString()); }, 2000));
+    if (QString const shots = qEnvironmentVariable("RAVEL_AGENT_LOGINS_SHOT_DIR"); !shots.isEmpty()) {
+        QDir().mkpath(shots);
+        pump(1500);
+        for (QString const& mode : { QStringLiteral("dark"), QStringLiteral("light") }) {
+            c.config->setThemeMode(mode);
+            pump(500);
+            c.window->grabWindow().save(QDir(shots).filePath(QStringLiteral("shared-with-a-space-%1.png").arg(mode)));
+        }
+    }
+    c.config->setSpaceLoginsMode(kAutomation, QStringLiteral("sandboxed"));
+    c.check(QStringLiteral("also-when-private"), pumpUntil(honest, 3000), text());
+    c.config->setSpaceLoginsMode(research, QStringLiteral("shared"));
+    c.check(QStringLiteral("back-to-their-own"), pumpUntil([&]() { return text().contains(QStringLiteral("never yours")); }, 3000), text());
+    c.finish();
+}
+
 // What Settings says and does, on the real page, with whatever keyring the parent set up.
 void childSettings(Child& c)
 {
@@ -548,11 +721,11 @@ struct Sandbox {
         writeConfig(true);
     }
 
-    void writeConfig(bool automation) const
+    void writeConfig(bool automation, QByteArray const& more = {}) const
     {
         QFile file(QDir(dir.path()).filePath(QStringLiteral("config/ravel/config.toml")));
         if (file.open(QIODevice::WriteOnly))
-            file.write(automation ? "[automation]\nenabled = true\n" : "[automation]\nenabled = false\n");
+            file.write((automation ? "[automation]\nenabled = true\n" : "[automation]\nenabled = false\n") + more);
     }
 
     QProcessEnvironment environment() const
@@ -578,6 +751,20 @@ struct Sandbox {
     QStringList setAside() const
     {
         return QDir(profile()).entryList({ QStringLiteral("agent-session.unreadable-*") }, QDir::Files);
+    }
+    bool hasSetAside(QByteArray const& bytes) const
+    {
+        QStringList const names = setAside();
+        return std::any_of(names.cbegin(), names.cend(), [&](QString const& name) {
+            QFile aside(QDir(profile()).filePath(name));
+            return aside.open(QIODevice::ReadOnly) && aside.readAll() == bytes;
+        });
+    }
+    void setKeys(QVector<FakeSecretService::Item> const& items)
+    {
+        keyring.removeAllItems();
+        for (auto const& item : items)
+            keyring.addItem(item);
     }
     QByteArray fileBytes() const
     {
@@ -814,6 +1001,82 @@ void signOutAndPrivate(Scenario& s)
     s.report(QStringLiteral("12.private-is-wiped-at-exit"), saw(answer, kSignedOut, QStringLiteral("private")), describe(answer));
 }
 
+void otherSpaces(Scenario& s)
+{
+    for (char const* phase : { "ai-off-then-sandboxed", "ai-off-and-sandboxed-at-once", "share-then-sandboxed" }) {
+        s.site.forget();
+        s.sandbox.writeConfig(true);
+        s.report(QStringLiteral("15.%1").arg(QLatin1String(phase)), s.run(QString::fromLatin1(phase)).exitFailures == 0);
+        auto const requests = s.site.requests(QStringLiteral("/who?as=space"));
+        s.report(QStringLiteral("15.%1-request").arg(QLatin1String(phase)),
+            !requests.isEmpty() && std::none_of(requests.cbegin(), requests.cend(), [](auto const& r) { return r.cookies.contains(kAgentSecret); }),
+            QStringLiteral("requests=%1").arg(requests.size()));
+    }
+}
+
+void miniRavelAndSettings(Scenario& s)
+{
+    s.report(QStringLiteral("16.mini-ravel"), s.run(QStringLiteral("mini-ravel")).exitFailures == 0);
+    s.sandbox.writeConfig(true);
+    s.report(QStringLiteral("17.settings-tells-the-truth"), s.run(QStringLiteral("settings-text")).exitFailures == 0);
+}
+
+void setAsideLogins(Scenario& s)
+{
+    s.report(QStringLiteral("18.sign-in"), s.run(QStringLiteral("sign-in")).exitFailures == 0);
+    QByteArray const good = s.sandbox.fileBytes();
+    auto const keys = s.sandbox.keyring.items();
+    // Newer damaged files must not push the good one out.
+    for (int i = 0; i < 3; ++i) {
+        QFile damaged(QDir(s.sandbox.profile()).filePath(QStringLiteral("agent-session.unreadable-29990101-00000%1-000.bin").arg(i)));
+        if (damaged.open(QIODevice::WriteOnly))
+            damaged.write("damaged");
+    }
+    // Two starts with another keyring, and no new logins.
+    s.sandbox.keyring.removeAllItems();
+    for (int start = 1; start <= 2; ++start) {
+        Answer const answer = s.run(QStringLiteral("look"));
+        s.report(QStringLiteral("18.another-keyring-%1").arg(start),
+            saw(answer, kSignedOut, QStringLiteral("kept"), /*unreadable=*/true) && s.sandbox.hasSetAside(good) && !QFileInfo::exists(s.sandbox.file()),
+            describe(answer));
+    }
+    s.sandbox.setKeys(keys);
+    Answer answer = s.run(QStringLiteral("look"));
+    s.report(QStringLiteral("18.right-keyring-again"), saw(answer, kAgentSignedIn, QStringLiteral("kept")), describe(answer));
+    s.report(QStringLiteral("18.back-in-its-place"), QFileInfo::exists(s.sandbox.file()) && !s.sandbox.hasSetAside(good));
+
+    // The same, with new logins saved under the other keyring.
+    s.sandbox.keyring.removeAllItems();
+    s.report(QStringLiteral("19.sign-in-with-another-keyring"), s.run(QStringLiteral("sign-in")).exitFailures == 0);
+    s.sandbox.setKeys(keys);
+    answer = s.run(QStringLiteral("look"));
+    s.report(QStringLiteral("19.right-keyring-again"), saw(answer, kAgentSignedIn, QStringLiteral("kept")), describe(answer));
+
+    // ---- Keys: another profile's stays, and none of this one's is left behind ----
+    FakeSecretService::Item const other { QStringLiteral("Another profile"), AgentSessionStore::keyAttributes("another-profile!"), "a2V5" };
+    auto onlyTheOther = [&]() {
+        auto const items = s.sandbox.keyring.items();
+        return items.size() == 1 && items.first().attributes == other.attributes;
+    };
+    s.sandbox.keyring.addItem(other);
+    s.report(QStringLiteral("20.sign-out"), s.run(QStringLiteral("sign-out")).exitFailures == 0);
+    s.report(QStringLiteral("20.nothing-set-aside-left"), s.sandbox.setAside().isEmpty());
+    auto const left = s.sandbox.keyring.items();
+    bool const keptOther = std::any_of(left.cbegin(), left.cend(), [&](auto const& item) { return item.attributes == other.attributes; });
+    s.report(QStringLiteral("20.other-profile-keeps-its-key"), keptOther);
+    s.sandbox.setKeys({ other });
+    s.report(QStringLiteral("21.sign-in-again"), s.run(QStringLiteral("sign-in")).exitFailures == 0 && s.sandbox.keyring.items().size() == 2);
+    s.sandbox.writeConfig(true, "[automation.spaces.automation]\nlogins = \"sandboxed\"\n");
+    s.sandbox.keyring.setMode(FakeSecretService::Mode::Hangs);
+    answer = s.run(QStringLiteral("look"));
+    s.report(QStringLiteral("21.private-with-a-silent-keyring"),
+        saw(answer, kSignedOut, QStringLiteral("private")) && !QFileInfo::exists(s.sandbox.file()), describe(answer));
+    s.sandbox.keyring.setMode(FakeSecretService::Mode::Open);
+    answer = s.run(QStringLiteral("look"));
+    s.report(QStringLiteral("21.key-deleted-at-the-next-start"), answer.exitFailures == 0 && onlyTheOther(),
+        QStringLiteral("keys=%1").arg(s.sandbox.keyring.items().size()));
+}
+
 void crash(Scenario& s)
 {
     Answer answer = s.run(QStringLiteral("sign-in-then-crash"), [](QProcess& child) { ::kill(static_cast<pid_t>(child.processId()), SIGKILL); });
@@ -910,6 +1173,12 @@ void runVerifyAgentLoginsPhase(QQmlApplicationEngine& engine, QString const& pha
         childOtherSpace(child);
     else if (phase == QStringLiteral("settings"))
         childSettings(child);
+    else if (phase == QStringLiteral("settings-text"))
+        childSettingsText(child);
+    else if (phase == QStringLiteral("mini-ravel"))
+        childMiniRavel(child);
+    else if (phase.endsWith(QStringLiteral("-sandboxed")) || phase.endsWith(QStringLiteral("-sandboxed-at-once")))
+        childLeavesNothing(child);
     else {
         child.check(QStringLiteral("known-phase"), false);
         child.finish();
@@ -927,6 +1196,9 @@ int runVerifyAgentLogins()
         { QStringLiteral("signout"), signOutAndPrivate },
         { QStringLiteral("crash"), crash },
         { QStringLiteral("bare"), noKeyring },
+        { QStringLiteral("spaces"), otherSpaces },
+        { QStringLiteral("mini"), miniRavelAndSettings },
+        { QStringLiteral("aside"), setAsideLogins },
     };
     std::atomic<int> checks { 0 };
     std::atomic<int> failures { 0 };
