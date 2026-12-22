@@ -563,6 +563,9 @@ public:
     Q_INVOKABLE void beginDraft();
     Q_INVOKABLE void promoteRestingToDraft();
     Q_INVOKABLE int commitDraft(QString const& rawUrl);
+    // RAV-223: "Go to" in the command palette. Opens the address in a new tab of this Space, in the
+    // start page's place if that is showing. -1 if no tab was made (Settings, or another browser took it).
+    Q_INVOKABLE int openTypedAddress(QString const& url);
     Q_INVOKABLE bool cancelDraft();
     Q_INVOKABLE void finishStartPageHandoff();
     Q_INVOKABLE void enterRestingStartPage(bool quiet = false);

@@ -29,11 +29,13 @@
 #include <QUrlQuery>
 
 #include <algorithm>
+#include <arpa/inet.h>
 #include <cerrno>
 #include <cmath>
 #include <functional>
 #include <iostream>
 #include <limits>
+#include <netinet/in.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -4246,15 +4248,11 @@ QString RavelConfig::extractNavigableWebUrl(QString const& rawText)
     return {};
 }
 
-QString RavelConfig::formatOpenAddressLabel(QString const& rawUrl, int maxChars)
+namespace {
+
+// "host:port/path?query" for a label: no scheme, "www.", default port or lone "/".
+QString display_address(QUrl const& u, QString host)
 {
-    QString const navigable = extractNavigableWebUrl(rawUrl);
-    if (navigable.isEmpty())
-        return {};
-    QUrl const u(navigable, QUrl::TolerantMode);
-    if (!u.isValid())
-        return {};
-    QString host = u.host(QUrl::EncodeUnicode);
     if (host.startsWith(QStringLiteral("www."), Qt::CaseInsensitive) && host.size() > 4)
         host = host.mid(4);
     if (host.contains(QLatin1Char(':')) && !host.startsWith(QLatin1Char('[')))
@@ -4276,6 +4274,20 @@ QString RavelConfig::formatOpenAddressLabel(QString const& rawUrl, int maxChars)
         display += QLatin1Char('?') + u.query(QUrl::FullyEncoded);
     if (u.hasFragment())
         display += QLatin1Char('#') + u.fragment(QUrl::FullyEncoded);
+    return display;
+}
+
+}
+
+QString RavelConfig::formatOpenAddressLabel(QString const& rawUrl, int maxChars)
+{
+    QString const navigable = extractNavigableWebUrl(rawUrl);
+    if (navigable.isEmpty())
+        return {};
+    QUrl const u(navigable, QUrl::TolerantMode);
+    if (!u.isValid())
+        return {};
+    QString const display = display_address(u, u.host(QUrl::EncodeUnicode));
 
     QString const shortened = shortenForLabel(display, maxChars);
     if (shortened.isEmpty())
@@ -4283,118 +4295,196 @@ QString RavelConfig::formatOpenAddressLabel(QString const& rawUrl, int maxChars)
     return QStringLiteral("Open \u201C%1\u201D").arg(shortened);
 }
 
-QString RavelConfig::resolveAddressInput(QString const& rawInput, QString const& searchTemplate)
+namespace {
+
+// A full IPv6 address, without brackets.
+bool is_full_ipv6(QString const& text)
+{
+    in6_addr parsed {};
+    return text.contains(QLatin1Char(':')) && ::inet_pton(AF_INET6, text.toLatin1().constData(), &parsed) == 1;
+}
+
+QString ipv6_scheme(QString const& address)
+{
+    in6_addr parsed {};
+    ::inet_pton(AF_INET6, address.toLatin1().constData(), &parsed);
+    return IN6_IS_ADDR_LOOPBACK(&parsed) ? QStringLiteral("http://") : QStringLiteral("https://");
+}
+
+// Whether a site name (lower case, plain spelling) ends the way real ones do: in the engine's list of
+// public endings, or one kept for private networks and testing.
+bool has_real_ending(QString const& host)
+{
+    static QSet<QString> const kPrivateEndings = {
+        QStringLiteral("corp"), QStringLiteral("example"), QStringLiteral("home"), QStringLiteral("internal"),
+        QStringLiteral("intranet"), QStringLiteral("lan"), QStringLiteral("local"), QStringLiteral("localdomain"),
+        QStringLiteral("localhost"), QStringLiteral("onion"), QStringLiteral("private"), QStringLiteral("test"),
+    };
+    if (kPrivateEndings.contains(host.section(QLatin1Char('.'), -1)))
+        return true;
+    QByteArray const utf8 = host.toUtf8();
+    return URL::PublicSuffixData::find_matching_public_suffix(
+        AK::StringView(utf8.constData(), static_cast<size_t>(utf8.size())),
+        URL::PublicSuffixData::IncludeStarRule::No)
+        .has_value();
+}
+
+// The plain (xn--) spelling of a site name in any alphabet, lower case; empty if it can't be one.
+QString plain_host(QString const& host)
+{
+    bool const ascii = std::all_of(host.begin(), host.end(), [](QChar ch) { return ch.unicode() < 0x80; });
+    return ascii ? host.toLower() : QString::fromLatin1(QUrl::toAce(host)).toLower();
+}
+
+}
+
+RavelConfig::TypedText RavelConfig::judgeTypedText(QString const& rawInput)
 {
     QString const trimmed = rawInput.trimmed();
-    if (trimmed.isEmpty())
-        return QString();
-
-    // Explicit search shortcut prefix: `?query` always searches even if query looks like a domain.
-    if (trimmed.startsWith(QLatin1Char('?'))) {
-        QString const query = trimmed.mid(1).trimmed();
-        if (query.isEmpty())
-            return QString();
-        return format_search_query_url(query, searchTemplate);
-    }
-
-    QString const lower = trimmed.toLower();
-    bool hasWhitespace = false;
+    // `?query` always searches, even if the query looks like an address.
+    if (trimmed.isEmpty() || trimmed.startsWith(QLatin1Char('?')))
+        return {};
     for (QChar const ch : trimmed) {
-        if (ch.isSpace()) {
-            hasWhitespace = true;
-            break;
-        }
+        if (ch.isSpace())
+            return {};
     }
+    auto address = [](QString const& url) { return TypedText { TypedTextKind::Address, url }; };
+    auto internal = [](QString const& url) { return TypedText { TypedTextKind::InternalAddress, url }; };
 
-    // Pass through internal Ravel/about pages and explicit web/file/data URLs unchanged,
+    // Internal Ravel/about pages and written-out web/file/data addresses go there unchanged,
     // except about:settings (RAV-98 S3), which always maps to Ravel's own ravel://settings.
-    if (!hasWhitespace) {
-        if (lower == QStringLiteral("about:settings")
-            || lower.startsWith(QStringLiteral("about:settings/"))
-            || lower.startsWith(QStringLiteral("about:settings?"))
-            || lower.startsWith(QStringLiteral("about:settings#"))) {
-            QString const suffix = trimmed.mid(QStringLiteral("about:settings").size());
-            if (suffix.startsWith(QLatin1Char('?')))
-                return QStringLiteral("ravel://settings");
-            return QStringLiteral("ravel://settings") + suffix;
-        }
-        if (lower.startsWith(QStringLiteral("ravel://"))
-            || lower.startsWith(QStringLiteral("about:"))
-            || lower.startsWith(QStringLiteral("chrome://settings"))
-            || lower.startsWith(QStringLiteral("https://"))
-            || lower.startsWith(QStringLiteral("http://"))
-            || lower.startsWith(QStringLiteral("file://"))
-            || lower.startsWith(QStringLiteral("data:"))) {
-            return trimmed;
-        }
+    QString const lower = trimmed.toLower();
+    if (lower == QStringLiteral("about:settings")
+        || lower.startsWith(QStringLiteral("about:settings/"))
+        || lower.startsWith(QStringLiteral("about:settings?"))
+        || lower.startsWith(QStringLiteral("about:settings#"))) {
+        QString const suffix = trimmed.mid(QStringLiteral("about:settings").size());
+        if (suffix.startsWith(QLatin1Char('?')))
+            return internal(QStringLiteral("ravel://settings"));
+        return internal(QStringLiteral("ravel://settings") + suffix);
+    }
+    for (QLatin1StringView const web : { QLatin1StringView("https://"), QLatin1StringView("http://") }) {
+        if (lower.startsWith(web)) // A scheme with nothing behind it leads nowhere.
+            return lower.size() > web.size() ? address(trimmed) : TypedText {};
+    }
+    if (lower.startsWith(QStringLiteral("ravel://"))
+        || lower.startsWith(QStringLiteral("about:"))
+        || lower.startsWith(QStringLiteral("chrome://settings"))
+        || lower.startsWith(QStringLiteral("file://"))
+        || lower.startsWith(QStringLiteral("data:"))) {
+        return internal(trimmed);
     }
 
-    if (hasWhitespace)
-        return format_search_query_url(trimmed, searchTemplate);
-
-    // Split authority before first '/', '?', or '#'.
-    qsizetype authEnd = trimmed.size();
+    // The site part ends at the first '/', '?', or '#'.
+    qsizetype siteEnd = trimmed.size();
     for (QChar const sep : { QLatin1Char('/'), QLatin1Char('?'), QLatin1Char('#') }) {
         qsizetype const idx = trimmed.indexOf(sep);
-        if (idx >= 0 && idx < authEnd)
-            authEnd = idx;
+        if (idx >= 0 && idx < siteEnd)
+            siteEnd = idx;
     }
-    QString const authority = trimmed.left(authEnd);
+    QString const site = trimmed.left(siteEnd);
+    if (site.isEmpty() || site.contains(QLatin1Char('@')))
+        return {};
 
-    if (!authority.isEmpty() && !authority.contains(QLatin1Char('@'))) {
-        // Bracketed IPv6 host, e.g. `[::1]:8080` or `[::1]/status`
-        if (authority.startsWith(QLatin1Char('['))) {
-            qsizetype const closeBracket = authority.indexOf(QLatin1Char(']'));
-            if (closeBracket > 1) {
-                QString const ipv6Host = authority.mid(1, closeBracket - 1).toLower();
-                QString const afterBracket = authority.mid(closeBracket + 1);
-                bool validAfter = afterBracket.isEmpty()
-                    || (afterBracket.startsWith(QLatin1Char(':')) && is_valid_port_number(afterBracket.mid(1)));
-                bool validIpv6 = ipv6Host.contains(QLatin1Char(':'));
-                for (QChar const ch : ipv6Host) {
-                    ushort const u = ch.unicode();
-                    bool const ok = (u >= '0' && u <= '9') || (u >= 'a' && u <= 'f') || u == ':' || u == '.';
-                    if (!ok) {
-                        validIpv6 = false;
-                        break;
-                    }
-                }
-                if (validAfter && validIpv6) {
-                    bool const isLoopback = (ipv6Host == QStringLiteral("::1")
-                        || ipv6Host == QStringLiteral("0:0:0:0:0:0:0:1"));
-                    return (isLoopback ? QStringLiteral("http://") : QStringLiteral("https://")) + trimmed;
-                }
-            }
-        } else {
-            qsizetype const colonIdx = authority.indexOf(QLatin1Char(':'));
-            bool portValid = true;
-            QString hostRaw = authority;
-            if (colonIdx >= 0) {
-                // Reject multiple colons (e.g. `std::vector`) or non-numeric ports (e.g. `foo:bar`).
-                if (authority.indexOf(QLatin1Char(':'), colonIdx + 1) >= 0) {
-                    portValid = false;
-                } else {
-                    QString const portStr = authority.mid(colonIdx + 1);
-                    portValid = is_valid_port_number(portStr);
-                    hostRaw = authority.left(colonIdx);
-                }
-            }
-
-            if (portValid) {
-                QString const host = hostRaw.toLower();
-                if (host == QStringLiteral("localhost"))
-                    return QStringLiteral("http://") + trimmed;
-                if (is_ipv4_host(host)) {
-                    bool const isLoopback = (host == QStringLiteral("127.0.0.1"));
-                    return (isLoopback ? QStringLiteral("http://") : QStringLiteral("https://")) + trimmed;
-                }
-                if (is_valid_domain_host(host))
-                    return QStringLiteral("https://") + trimmed;
-            }
-        }
+    // IPv6, e.g. `[::1]:8080/status`, or on its own without brackets.
+    if (site.startsWith(QLatin1Char('['))) {
+        qsizetype const close = site.indexOf(QLatin1Char(']'));
+        if (close < 0)
+            return {};
+        QString const ipv6 = site.mid(1, close - 1);
+        QString const after = site.mid(close + 1);
+        bool const afterOk = after.isEmpty() || (after.startsWith(QLatin1Char(':')) && is_valid_port_number(after.mid(1)));
+        return afterOk && is_full_ipv6(ipv6) ? address(ipv6_scheme(ipv6) + trimmed) : TypedText {};
+    }
+    if (site.count(QLatin1Char(':')) > 1) {
+        // `a::b` is a valid address too, but far more likely code. Real ones have digits.
+        bool const hasDigit = std::any_of(site.begin(), site.end(), [](QChar ch) { return ch.isDigit(); });
+        if (!hasDigit || !is_full_ipv6(site))
+            return {};
+        return address(ipv6_scheme(site) + QLatin1Char('[') + site + QLatin1Char(']') + trimmed.mid(siteEnd));
     }
 
-    return format_search_query_url(trimmed, searchTemplate);
+    QString host = site;
+    bool hasPort = false;
+    if (qsizetype const colon = site.indexOf(QLatin1Char(':')); colon >= 0) {
+        if (!is_valid_port_number(site.mid(colon + 1)))
+            return {};
+        hasPort = true;
+        host = site.left(colon);
+    }
+    host = plain_host(host);
+    if (host == QStringLiteral("localhost") || host == QStringLiteral("127.0.0.1"))
+        return address(QStringLiteral("http://") + trimmed);
+    QString const url = QStringLiteral("https://") + trimmed;
+    if (is_ipv4_host(host))
+        return address(url);
+    if (!is_valid_domain_host(host))
+        return {};
+    // An unknown ending is an address only with something else that addresses have.
+    bool const written = hasPort || trimmed.mid(siteEnd).startsWith(QLatin1Char('/'))
+        || (host.startsWith(QStringLiteral("www.")) && host.count(QLatin1Char('.')) > 1);
+    return written || has_real_ending(host) ? address(url) : TypedText { TypedTextKind::Unclear, url };
+}
+
+namespace {
+
+// Shortens a display_address(). The path goes first; a site name that is still too long loses its
+// start, so "paypal.com.….evil.com" can't pass for paypal.com.
+QString shorten_address(QString const& address, int maxChars)
+{
+    QString const display = RavelConfig::normalizeSearchQuery(address, 4096); // drops invisible characters
+    if (display.size() <= maxChars)
+        return display;
+    // Leaves room for the row to be narrower than the label.
+    qsizetype const maxSite = maxChars * 2 / 3;
+    qsizetype siteEnd = 0;
+    while (siteEnd < display.size() && !QStringLiteral("/?#").contains(display.at(siteEnd)))
+        ++siteEnd;
+    QString site = display.left(siteEnd);
+    if (site.size() > maxSite) {
+        site = site.right(maxSite - 1);
+        if (site.front().isLowSurrogate())
+            site.remove(0, 1);
+        site.prepend(QChar(0x2026));
+    }
+    QString out = site + display.mid(siteEnd);
+    if (out.size() > maxChars) {
+        out.truncate(maxChars - 1);
+        if (out.back().isHighSurrogate())
+            out.chop(1);
+        out.append(QChar(0x2026));
+    }
+    return out;
+}
+
+}
+
+QString RavelConfig::goToAddressLabel(QString const& url, int maxChars, QString* plainName)
+{
+    if (plainName)
+        plainName->clear();
+    QString display = url;
+    QUrl const parsed(normalize_special_scheme_url(url), QUrl::TolerantMode);
+    if (QString const plain = parsed.host(QUrl::EncodeUnicode).toLower();
+        parsed.isValid() && !plain.isEmpty() && parsed.scheme().startsWith(QStringLiteral("http"), Qt::CaseInsensitive)) {
+        // The site as it was typed, so a name in another alphabet stays readable.
+        QString const shown = url.contains(plain, Qt::CaseInsensitive) ? plain : parsed.host(QUrl::PrettyDecoded);
+        display = display_address(parsed, shown);
+        if (plainName && shown != plain && plain.contains(QStringLiteral("xn--")))
+            *plainName = shorten_address(plain, maxChars);
+    }
+    return QStringLiteral("Go to %1").arg(shorten_address(display, maxChars));
+}
+
+QString RavelConfig::resolveAddressInput(QString const& rawInput, QString const& searchTemplate)
+{
+    TypedText const typed = judgeTypedText(rawInput);
+    if (typed.kind == TypedTextKind::Address || typed.kind == TypedTextKind::InternalAddress)
+        return typed.url;
+    QString query = rawInput.trimmed();
+    if (query.startsWith(QLatin1Char('?')))
+        query = query.mid(1).trimmed();
+    return query.isEmpty() ? QString() : format_search_query_url(query, searchTemplate);
 }
 
 void RavelConfig::setSearchEngine(QString const& engine)

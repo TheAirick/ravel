@@ -31,7 +31,7 @@ class WorkspacesModel;
 
 struct PaletteItemResult {
     QString id;
-    QString kind; // "tab" | "history" | "space" | "archive" | "action"
+    QString kind; // "tab" | "history" | "space" | "archive" | "action"; QML rows also "search" | "navigate"
     QString title;
     QString subtitle;
     QString workspace;
@@ -110,6 +110,12 @@ public:
         QString const& kind = QStringLiteral("all"),
         int limit = kDefaultSearchLimit) const;
     Q_INVOKABLE QVariantMap buildWebSearchItem(QString const& query) const;
+    // RAV-223: the "Go to theverge.com" row for typed text that is, or could be, an address; empty
+    // for anything else. `isAddress` in it: true goes above the search row, false below it.
+    // Opened with TabManager::openTypedAddress(), never through execute().
+    Q_INVOKABLE QVariantMap buildGoToItem(QString const& query) const;
+    // The "Switch to tab" row for a tab (not the one you're on) already on that exact address, or empty.
+    Q_INVOKABLE QVariantMap openTabItemForAddress(QString const& query) const;
     Q_INVOKABLE QVariantList searchCommandPalette(
         QString const& query = QString(),
         QString const& kind = QStringLiteral("all"),
@@ -140,6 +146,7 @@ public:
     static bool isValidKindFilter(QString const& kind);
     static QString normalizeKindFilter(QString const& kind);
     static bool isAllowedActionSlug(QString const& slug);
+    // score_text_match() (model/TextMatch.h).
     static int scoreFuzzyMatch(QString const& queryLower, QString const& candidate);
 
     void setLauncherSearchDirsForTesting(QStringList const& pathDirs, QStringList const& dataDirs = {});

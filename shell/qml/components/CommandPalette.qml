@@ -160,6 +160,10 @@ Popup {
     }
 
     function refreshResults(resetAll) {
+        // Typing starts again at row 0. When rows change by themselves, the highlight stays on the
+        // row it was moved to, so Enter opens that one (RAV-223).
+        var chosen = !resetAll && palettePopup.selectedIndex > 0 ? palettePopup.results[palettePopup.selectedIndex] : null
+        var chosenKey = chosen ? _keyForItem(chosen, palettePopup.selectedIndex) : ""
         var list
         if (palettePopup.mode === "address") {
             list = StartSuggestions.buildSuggestions(
@@ -184,8 +188,14 @@ Popup {
                 resultsList.highlightItem.resetGlide()
             _syncListCurrentIndex()
         } else {
-            if (palettePopup.selectedIndex < 0 || palettePopup.selectedIndex >= palettePopup.results.length)
-                palettePopup.selectedIndex = 0
+            var keep = 0
+            for (var c = 0; chosenKey.length > 0 && c < list.length; ++c) {
+                if (_keyForItem(list[c], c) === chosenKey) {
+                    keep = c
+                    break
+                }
+            }
+            palettePopup.selectedIndex = keep
             _syncListCurrentIndex()
             if (palettePopup.selectedIndex === 0)
                 resultsList.positionViewAtBeginning()
@@ -497,6 +507,15 @@ Popup {
                 privateSession: isPrivate
             }
             palettePopup.executed(searchRes.itemId, searchRes)
+            return true
+        }
+        if (String(item.kind || "") === "navigate") {
+            var address = String(item.url || "")
+            if (address.length === 0 || !palettePopup.tabManager)
+                return false
+            palettePopup.closePalette()
+            var goTabId = palettePopup.tabManager.openTypedAddress(address)
+            palettePopup.executed(String(item.id), { ok: true, itemId: String(item.id), action: "go_to_address", url: address, tabId: goTabId })
             return true
         }
         if (!item.id)
