@@ -5,6 +5,7 @@ pkgbase = ravel-browser-bin
 	url = https://ravelbrowser.com
 	arch = x86_64
 	license = BSD-2-Clause
+	license = OFL-1.1
 	depends = fontconfig
 	depends = hicolor-icon-theme
 	depends = libdrm

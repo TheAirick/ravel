@@ -10,6 +10,7 @@
 #include "config/PrivateFolders.h"
 #include "config/RavelConfig.h"
 #include "config/SystemThemeBridge.h"
+#include "config/UiFont.h"
 #include "motion/MotionHarness.h"
 #include "config/UpdateWatcher.h"
 #include "importer/BrowserImportService.h"
@@ -1091,7 +1092,13 @@ int main(int argc, char* argv[])
     Ravel::GlassBridge::configureAlphaBuffer(config->glassMode());
     config->setStartupAlphaBuffer(config->glassMode().compare(QStringLiteral("off"), Qt::CaseInsensitive) != 0);
 
-    QFont defaultFont(config->fontFamily());
+    // RAV-195: before any window exists, so no text is ever drawn in another font first.
+    Ravel::loadBundledUiFont();
+    config->setUiFontResolver(&Ravel::resolveUiFontFamily);
+    QFont defaultFont(QStringList { config->uiFontFamily() });
+    // For letters the font doesn't have (Hebrew in a page title): the system's normal text font. Every
+    // Text in the QML starts from this font. Without the hint those letters can come out fixed-width.
+    defaultFont.setStyleHint(QFont::SansSerif);
     defaultFont.setPixelSize(13);
     defaultFont.setHintingPreference(QFont::PreferNoHinting);
     app.setFont(defaultFont);
