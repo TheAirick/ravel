@@ -140,7 +140,9 @@ T.Popup {
     function end() {
         problem = ""
         saveSoon.stop()
-        OnboardingManager.complete()
+        // The settings first: until they are on disk, a crash needs what was there before.
+        RavelConfig.flushPendingWrites()
+        OnboardingManager.complete(!RavelConfig.hasUnsavedChanges())
         OnboardingManager.justFinished = Boolean(startPage && startPage.visible)
         shell.enabled = false
         shell.opacity = 0
@@ -399,12 +401,22 @@ T.Popup {
             return "other"
         return now.trust === "read-only" ? "look" : now.trust === "full-control" ? "act" : "other"
     }
-    // Only said when it is so: Settings can let a helper into other Spaces, or use your logins.
+    // Only said when it is so: Settings can let a helper into other Spaces.
     readonly property bool aiKeepsToItself: {
         var a = RavelConfig.automationRevision
-        return RavelConfig.spaceEffectiveLoginsMode(aiSpace) !== "shared" && RavelConfig.automationDefaultTrust === "off"
+        return RavelConfig.automationDefaultTrust === "off"
             && RavelConfig.configuredAutomationSpaceKeys().every(id => id === aiSpace || tabManager.workspaceNameForId(id) === ""
                 || RavelConfig.spaceAutomationTrust(id) === "off")
+    }
+    // Whose logins it uses, in the words of Settings.
+    readonly property string aiLogins: {
+        var a = RavelConfig.automationRevision
+        if (!RavelConfig.automationSpaceEnabled)
+            return ""
+        if (AgentSessionStore.sharedLoginsText !== "")
+            return AgentSessionStore.sharedLoginsText + " " + AgentSessionStore.switchOffText
+        return AgentSessionStore.ownLoginsText(RavelConfig.spaceEffectiveLoginsMode(aiSpace), AgentSessionStore.state)
+            || qsTr("Agents use your logins, only on Allowed websites.")
     }
     function aiNow() {
         return { on: RavelConfig.automationEnabled, space: RavelConfig.automationSpaceEnabled,
@@ -1191,9 +1203,9 @@ T.Popup {
                 width: parent.width
                 topPadding: 14
                 visible: welcome.ai !== "off"
-                text: welcome.ai === "other" ? qsTr("You set this up yourself in Settings. Picking one here changes it.")
-                    : welcome.aiKeepsToItself ? qsTr("It works in a separate Space of its own, signed out. It never sees your tabs.")
-                    : qsTr("It works in a separate Space of its own, and wherever else you let it in Settings.")
+                text: (welcome.ai === "other" ? qsTr("You set this up yourself in Settings. Picking one here changes it.")
+                    : welcome.aiKeepsToItself ? qsTr("It works in a separate Space of its own and never sees your tabs.")
+                    : qsTr("It works wherever you let it in Settings, and in a separate Space of its own.")) + " " + welcome.aiLogins
                 color: Theme.textSecondary
                 lineHeight: 1.2
             }

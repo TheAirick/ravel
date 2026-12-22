@@ -5,6 +5,7 @@
 #include "motion/FixedStepAnimationDriver.h"
 #include "palette/PaletteProvider.h"
 #include "ribbon/RibbonItem.h"
+#include "model/AgentSessionStore.h"
 #include "verify/VerifyContext.h"
 #include "verify/VerifyGates.h"
 
@@ -19,6 +20,8 @@
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QProcess>
+#include <QProcessEnvironment>
 #include <QQmlApplicationEngine>
 #include <QQmlError>
 #include <QQuickItem>
@@ -34,6 +37,7 @@
 #include <iostream>
 #include <mutex>
 #include <thread>
+#include <unistd.h>
 
 namespace Ravel {
 
@@ -299,6 +303,7 @@ struct Welcome {
     }
     QString answers() const
     {
+        until([&] { return item("welcomePlace1"); }); // the list fades in
         QStringList all;
         for (int k = 1; k <= 4; ++k)
             all << text(qPrintable(QStringLiteral("welcomePlace%1").arg(k)), "said");
@@ -307,6 +312,8 @@ struct Welcome {
 
     void paths();
     void rights();
+    void killed();
+    [[noreturn]] void die(QString const& how);
     void mending();
     void settings();
     void looks();
@@ -407,7 +414,7 @@ void Welcome::paths()
     ok = click("welcomeBox_walker") && clickTo("welcomeNext", 4);
     check(ok && until([&] { return read(hookupLog) == "--json launchers connect fuzzel\n--json launchers disconnect fuzzel\n--json launchers connect walker\n"; }),
         QStringLiteral("back.another-launcher-replaces-the-first"), QString::fromUtf8(read(hookupLog)).simplified());
-    ok = clickTo("welcomeBack", 3) && clickTo("welcomeBack", 2) && clickTo("welcomeBack", 1) && clickTo("welcomeBack", 0) && until([&] { return !item("welcomePlace1"); }, 1000);
+    ok = clickTo("welcomeBack", 3) && clickTo("welcomeBack", 2) && clickTo("welcomeBack", 1) && clickTo("welcomeBack", 0) && until([&] { return !item("welcomePlace1"); });
     check(ok, QStringLiteral("back.all-the-way-to-the-first-screen"));
 
     // A launcher that can't be connected: say so, stay, and keep Ravel's own box.
@@ -607,9 +614,85 @@ void Welcome::rights()
     check(ok && !text("welcomeAi_act", "detail").contains(QStringLiteral("Pictures")) && text("welcomeAiNote").contains(QStringLiteral("never sees your tabs")),
         QStringLiteral("rights.names-other-upload-folders"), text("welcomeAi_act", "detail"));
     config->setSpaceAutomationTrust(quiet, QStringLiteral("read-only"));
-    check(!text("welcomeAiNote").contains(QStringLiteral("never")), QStringLiteral("rights.says-when-a-helper-sees-another-space"), text("welcomeAiNote"));
+    check(text("welcomeAiNote").contains(QStringLiteral("wherever you let it")) && !text("welcomeAiNote").contains(QStringLiteral("never sees")), QStringLiteral("rights.says-when-a-helper-sees-another-space"), text("welcomeAiNote"));
+    // Whose logins it uses, in the words of Settings; --verify-agent-logins has the rest, with a keyring.
+    auto* const logins = AgentSessionStore::instance();
+    QString const shared = logins->sharedLoginsText();
+    check(!shared.isEmpty() && text("welcomeAiNote").contains(shared) && text("welcomeAiNote").endsWith(logins->switchOffText()) && !text("welcomeAiNote").contains(QStringLiteral("never yours")),
+        QStringLiteral("rights.says-who-shares-the-logins"), text("welcomeAiNote"));
+    config->setSpaceLoginsMode(quiet, QStringLiteral("shared"));
+    check(until([&] { return text("welcomeAiNote").endsWith(AgentSessionStore::ownLoginsText(QStringLiteral("own"), logins->state())); }) && text("welcomeAiNote").contains(QStringLiteral("never yours")),
+        QStringLiteral("rights.says-agents-have-their-own-logins"), text("welcomeAiNote"));
     closeWelcome();
     tabs->deleteWorkspace(quiet);
+}
+
+// ---- a crash as the welcome ends: AI must not stay on ------------------------------------------------
+
+// In a browser of its own: AI was on with full access and saved, goes back to off, and the browser is
+// killed before anything else can happen.
+void Welcome::die(QString const& how)
+{
+    fresh();
+    bool ok = openAt(4) && click("welcomeAi_act") && until([&] { return read(configPath()).contains("full-control"); });
+    if (how.startsWith(QStringLiteral("off")))
+        ok = ok && click("welcomeAi_off") && click("welcomeNext");
+    else
+        ok = ok && click("welcomeNotNow");
+    if (how.endsWith(QStringLiteral("later")))
+        wait(60); // the ending has begun
+    std::cout << "killed " << (ok && onboarding->isCompleted() && phase() != QStringLiteral("waiting") ? "in-the-ending" : "too-early") << '\n'
+              << configPath().toStdString() << '\n'
+              << statePath().toStdString() << '\n'
+              << std::flush;
+    ::kill(::getpid(), SIGKILL);
+    std::abort();
+}
+
+void Welcome::killed()
+{
+    for (QString const how : { QStringLiteral("not-now"), QStringLiteral("off"), QStringLiteral("not-now-later") }) {
+        QProcess child;
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        QString const folder = root + QStringLiteral("/killed-") + how;
+        QDir().mkpath(folder);
+        env.insert(QStringLiteral("TMPDIR"), folder); // its throwaway profile, which it can't clean up any more
+        env.insert(QStringLiteral("QT_QPA_PLATFORM"), QStringLiteral("offscreen"));
+        env.insert(QStringLiteral("RAVEL_TEST_WELCOME_KILL"), how);
+        child.setProcessEnvironment(env);
+        child.setProcessChannelMode(QProcess::MergedChannels);
+        child.start(QCoreApplication::applicationFilePath(), { QStringLiteral("--verify-welcome") });
+        QByteArray said;
+        bool const gone = until([&] { said += child.readAll(); return child.state() == QProcess::NotRunning; }, 40000);
+        if (!gone) {
+            child.kill();
+            child.waitForFinished(5000);
+        }
+        said += child.readAll();
+        QStringList const lines = QString::fromUtf8(said.mid(std::max<qsizetype>(0, said.lastIndexOf("\nkilled ") + 1))).split(u'\n');
+        bool const inTime = gone && lines.size() == 4 && lines[0] == QStringLiteral("killed in-the-ending"); // and not a word after it
+        RavelConfig left(false);
+        if (inTime)
+            left.loadFromPaths(lines[1], ctx.verifySandboxThemePath, false);
+        QByteArray const settings = inTime ? read(lines[1]) : said.right(600), record = inTime ? read(lines[2]) : QByteArray();
+        check(inTime && settings.contains("[automation]") && !left.automationEnabled() && !left.rawSpaceAutomationPolicy(QStringLiteral("automation")) && record.contains("\"completed\":true")
+                && !record.contains("before"),
+            QStringLiteral("killed.") + how + QStringLiteral("-leaves-ai-off"), QString::fromUtf8(settings).simplified().right(300) + QStringLiteral(" / ") + QString::fromUtf8(record).trimmed());
+    }
+
+    // Settings that can't be saved right now: what was there before is kept until they are.
+    fresh();
+    bool ok = openAt(4) && click("welcomeAi_act");
+    config->flushPendingWrites();
+    QByteArray const good = read(configPath());
+    write(configPath(), "not = = toml\n");
+    ok = ok && good.contains("full-control") && click("welcomeNotNow") && ended();
+    QByteArray const kept = read(statePath());
+    check(ok && kept.contains("\"before\"") && kept.contains("\"completed\":true"), QStringLiteral("killed.what-was-there-is-kept-until-the-settings-are-saved"), QString::fromUtf8(kept).trimmed());
+    write(configPath(), good);
+    auto const disk = onDisk();
+    check(!disk->automationEnabled() && !disk->rawSpaceAutomationPolicy(QStringLiteral("automation")) && !read(statePath()).contains("before"),
+        QStringLiteral("killed.and-forgotten-once-they-are"), QString::fromUtf8(read(statePath())).trimmed());
 }
 
 // ---- things that go wrong, or happen at an awkward moment --------------------------------------------
@@ -1083,12 +1166,15 @@ bool runVerifyWelcome(VerifyContext& ctx)
 
         if (QString const folder = qEnvironmentVariable("RAVEL_WELCOME_SHOTS"); !folder.isEmpty()) {
             w.pictures(folder);
+        } else if (QString const how = qEnvironmentVariable("RAVEL_TEST_WELCOME_KILL"); !how.isEmpty()) {
+            w.die(how);
         } else if (qEnvironmentVariableIsSet("RAVEL_TEST_WELCOME_DRAWING")) {
             w.drawing();
             w.endings();
         } else {
             w.paths();
             w.rights();
+            w.killed();
             w.mending();
             w.settings();
             w.looks();

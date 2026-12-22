@@ -42,15 +42,19 @@ One thing the mockup doesn't show: **Escape does the same as "Skip setup"**, on 
 
 ## What each AI choice sets
 
-| Choice | Automation | The helper's own Space | Websites there | Signed in |
+| Choice | Automation | The helper's own Space | Websites there | Your logins |
 | --- | --- | --- | --- | --- |
-| Keep AI off | off | as it was before the welcome | as it was before the welcome | no change |
-| Look only | on | read-only | any public site | no |
-| Look and act | on | full control | any public site | no |
+| Keep AI off | off | as it was before the welcome | as it was before the welcome | never |
+| Look only | on | read-only | any public site | never |
+| Look and act | on | full control | any public site | never |
 
-No other Space is touched, and Essentials stay invisible to helpers whatever is picked. **"Keep AI off" and "Not now" put back exactly what was there before the welcome**, whatever was picked in between, and also when Ravel was closed or crashed halfway. So switching AI on in Settings later gives the least again: read-only, and only sites you allow. What was there is written to disk before the first change and forgotten once the welcome is finished. Until the review, both could leave full control and all public sites behind.
+No other Space is touched, and Essentials stay invisible to helpers whatever is picked. **"Keep AI off" and "Not now" put back exactly what was there before the welcome**, whatever was picked in between, and also when Ravel was closed or crashed halfway. So switching AI on in Settings later gives the least again: read-only, and only sites you allow. What was there is written to disk before the first change, and forgotten only once the welcome is finished and the settings are on disk. Until the review, both could leave full control and all public sites behind.
 
-If Settings already lets a helper into other Spaces, Sandboxed ones too, or gives it your logins, the note under the choices says so instead of promising a separate, signed-out Space.
+The note under the choices says whose logins a helper uses, in the same words as Settings, which both take from one place:
+
+- **Usually:** agents have their own logins in their Space, never yours, and stay signed in after Ravel closes. Without a keyring that keeps them, the second half is left out.
+- **If you have a Sandboxed Space:** agents and your Sandboxed Spaces use the same logins, and switching AI off also signs you out there.
+- **If Settings gives helpers your logins, or lets them into other Spaces:** it says that instead.
 
 ## How it behaves
 
@@ -84,11 +88,12 @@ The welcome comes up sooner because it is simpler to draw than the browser, whic
 
 ## Checks
 
-- `--verify-welcome` (122 checks, offscreen): every step, Back, Not now, Skip setup from every screen, Escape, closing at every step, keyboard only, five window sizes, dark, light and reduced motion, no graphics card. Each choice is read back from the settings file, the copied bookmarks from the sidebar, and the launcher from what the `ravel` command was asked. After the review it also goes through 22 orders of AI picks, with and without closing in between, and compares the rights left behind, and what switching AI on in Settings gives afterwards, with a profile that never saw the welcome. With the old behaviour put back, 15 of the new checks fail.
+- `--verify-welcome` (129 checks, offscreen): every step, Back, Not now, Skip setup from every screen, Escape, closing at every step, keyboard only, five window sizes, dark, light and reduced motion, no graphics card. Each choice is read back from the settings file, the copied bookmarks from the sidebar, and the launcher from what the `ravel` command was asked. After the review it also goes through 22 orders of AI picks, with and without closing in between, and compares the rights left behind, and what switching AI on in Settings gives afterwards, with a profile that never saw the welcome. With the old behaviour put back, 15 of the new checks fail.
+- **A crash as the welcome ends:** `--verify-welcome` starts three browsers, picks full access, takes it back, and kills each one in the moment the welcome ends. AI is off in the settings every time. Settings that can't be saved right then keep the record of what was there until they can.
 - `scripts/ribbon-drawing-check.sh`: the ending with its real shaders: drawn at 10 of 10 moments, lands exactly on the icon, turns into the plain icon when frames are slow, and ends when the window is covered.
 - `ravel-welcome-ribbon-tests`: the ribbon's path at ten window sizes.
-- All 34 C++ test programs, the known-bugs run (3,000 rounds), 234 Rust tests, formatting, lint, the flake check and the release-note checks pass.
-- All 39 `ravel-shell` checks in `AGENTS.md` pass on the Ladybird of December 22, each on its first run. `--verify-before-unload`, which passed only sometimes before, passes 6 of 6 with the version that came in from main.
+- With the agents' own logins merged in, these pass: `--verify-welcome`, `--verify-agent-logins` (77 checks), `--verify-settings`, `--verify-import`, the ribbon check, all 35 C++ test programs, 235 Rust tests, formatting, lint and the release-note check.
+- Before that merge, all 39 `ravel-shell` checks then in `AGENTS.md` passed on the Ladybird of December 22, each on its first run, as did the known-bugs run (3,000 rounds) and the flake check. The rest of them were not run again after it. `--verify-before-unload`, which passed only sometimes before, passes 6 of 6 with the version that came in from main.
 
 ## Not verified
 
@@ -97,9 +102,8 @@ The welcome comes up sooner because it is simpler to draw than the browser, whic
 - **Screen readers.** Every control has a name and a role; no reader was run.
 - **Bigger text, other languages, and more than one screen scale.**
 - **Another machine.** The cloud run follows the review.
-- **A real crash of the whole program halfway.** The check closes the welcome and reads the settings and the record from disk again, and makes sure the record is written before the first change. It doesn't kill the process.
 
-## The review, and what was left as it is
+## The reviews, and what was left as it is
 
 The must-fix, the five should-fix items and these small ones are done: Enter held down counts once, one Escape is enough while a launcher takes its time, the first screen is read out, upload folders and Sandboxed Spaces are named truthfully, KRunner and Vicinae say what they need, and Escape is in the list above.
 
@@ -108,3 +112,4 @@ Left as it is:
 - **Bookmarks brought before closing halfway can't be taken out again by the welcome.** Ravel only remembers how to undo a copy while it runs. The step now says they are already there instead of claiming a fresh start.
 - **Escape while a launcher takes its time** still waits for the answer, 5 seconds at most, so that a failed connection can be put right first.
 - **An empty Automation Space** can stay behind after picking AI and changing one's mind. It is hidden while AI is off, and Settings makes the same one.
+- **"Not now" on a third look can give more than is set at that moment.** Someone with Full access picks "Look only", quits without finishing, and later picks "Not now": they get back the Full access they had before. It is what they had chosen themselves, but going by the smaller of the two would be safer.

@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <sys/stat.h>
+#include <utility>
 
 namespace Ravel {
 
@@ -128,6 +129,7 @@ void OnboardingManager::show()
     if (m_open)
         return;
     m_again = m_completed || !shouldAutoShow();
+    m_forgetBeforeOnceSaved = false;
     if (m_again) {
         m_step = 0;
         m_seen.clear();
@@ -159,9 +161,19 @@ bool OnboardingManager::saveProgress(int step, QVariantList const& seen, QString
     return writeState();
 }
 
-bool OnboardingManager::complete()
+bool OnboardingManager::complete(bool settingsSaved)
 {
-    m_before.clear(); // from here on, what is set is what they chose
+    if (settingsSaved) {
+        m_before.clear(); // from here on, what is set is what they chose
+    } else {
+        m_forgetBeforeOnceSaved = true;
+        connect(RavelConfig::instance(), &RavelConfig::configSaved, this, [this] {
+            if (!std::exchange(m_forgetBeforeOnceSaved, false))
+                return;
+            m_before.clear();
+            writeState();
+        }, Qt::SingleShotConnection);
+    }
     m_unfinished = false;
     if (!m_completed) {
         m_completed = true;

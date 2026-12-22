@@ -212,6 +212,23 @@ QString AgentSessionStore::sharedLoginsText() const
         : QString();
 }
 
+QString AgentSessionStore::switchOffText() const
+{
+    return m_sharesLogins ? tr("Turning this off also signs you out in your Sandboxed Spaces.") : QString();
+}
+
+QString AgentSessionStore::ownLoginsText(QString const& mode, QString const& state)
+{
+    if (mode == QStringLiteral("sandboxed"))
+        return tr("Agents have their own logins here, never yours. They are wiped when Ravel closes.");
+    if (mode != QStringLiteral("own"))
+        return {};
+    // "off" and "loading": AI was only just switched on.
+    if (state == QStringLiteral("kept") || state == QStringLiteral("loading") || state == QStringLiteral("off"))
+        return tr("Agents have their own logins here, never yours. They stay signed in after Ravel closes, except on some sites that keep logins in a way Ravel can't save yet.");
+    return tr("Agents have their own logins here, never yours.");
+}
+
 void AgentSessionStore::enterMode(Mode next)
 {
     Mode const previous = std::exchange(m_mode, next);

@@ -92,7 +92,7 @@ Column {
             subtitle: !RavelConfig.configEditable
                 ? qsTr("Off while config.toml has an error. Fix the file to turn this on.")
                 : AgentSessionStore.sharedLoginsText.length > 0
-                ? qsTr("Local scripts and assistants can read pages from spaces you choose. Turning this off also signs you out in your Sandboxed Spaces.")
+                ? qsTr("Local scripts and assistants can read pages from spaces you choose.") + " " + AgentSessionStore.switchOffText
                 : qsTr("Off by default. Turn this on to let local scripts or desktop assistants read pages from spaces you choose.")
             stacked: automationRoot.stacked
             showDivider: false
@@ -441,15 +441,11 @@ Column {
                         ? qsTr("Uses your saved Ravel logins strictly for the allowed websites below.")
                         : spaceCard.sharedLoginsText.length > 0
                         ? (spaceCard.isAutomation ? "" : qsTr("Separate, temporary logins.") + " ") + spaceCard.sharedLoginsText
-                        : (spaceCard.effectiveLoginsValue === "own"
-                            ? (spaceCard.notKeptText.length > 0
-                                ? qsTr("Agents have their own logins here, never yours.")
-                                : qsTr("Agents have their own logins here, never yours. They stay signed in after Ravel closes, except on some sites that keep logins in a way Ravel can't save yet."))
-                            : (spaceCard.effectiveLoginsValue === "off"
-                                ? qsTr("Off: agents never see pages where you're signed in. Pick Sandboxed to let agents browse signed out here.")
-                                : (spaceCard.isAutomation
-                                    ? qsTr("Agents have their own logins here, never yours. They are wiped when Ravel closes.")
-                                    : qsTr("Isolated temporary session \u2014 no saved logins or cookies."))))
+                        : spaceCard.isAutomation
+                        ? AgentSessionStore.ownLoginsText(spaceCard.effectiveLoginsValue, AgentSessionStore.state)
+                        : (spaceCard.effectiveLoginsValue === "off"
+                            ? qsTr("Off: agents never see pages where you're signed in. Pick Sandboxed to let agents browse signed out here.")
+                            : qsTr("Isolated temporary session \u2014 no saved logins or cookies."))
                     infoTip: spaceCard.isAutomation
                         ? qsTr("Its own, kept: agents have accounts of their own here and stay signed in between restarts; their logins are saved encrypted on this computer. To sign one in, open its tab in this Space and sign in there. Agents can read every tab in this Space, also the ones you open. Private: the same, but wiped when Ravel closes. Share saved logins: agents use your logins, only on Allowed websites. Your Essentials are never accessible to agents.")
                         : qsTr("Off: agents cannot read, screenshot, or interact with tabs that have your logins. Sandboxed gives this Space a separate, temporary set of logins, which agents in the Automation Space use too. Share saved logins allows your logins only on Allowed websites. Your Essentials are never accessible to agents.")

@@ -65,7 +65,9 @@ public:
     Q_INVOKABLE void show(); // from the start when it was finished before, else where it was left
     Q_INVOKABLE void keepBefore(QVariantMap const& before); // written by the next saveProgress
     Q_INVOKABLE bool saveProgress(int step, QVariantList const& seen, QStringList const& broughtFrom, QString const& connected);
-    Q_INVOKABLE bool complete(); // finished or skipped: never by itself again
+    // Finished or skipped: never by itself again. What was set before is only forgotten once the
+    // settings are on disk: right away, or with `settingsSaved` false when they are saved later.
+    Q_INVOKABLE bool complete(bool settingsSaved = true);
     Q_INVOKABLE void close();
     bool shouldAutoShow() const;
     bool reloadStateFromDisk();
@@ -96,6 +98,7 @@ private:
     QStringList m_broughtFrom;
     QString m_connected;
     QVariantMap m_before;
+    bool m_forgetBeforeOnceSaved { false };
 
     std::optional<QString> m_statePathOverride;
     std::optional<QString> m_configPathOverride;

@@ -189,6 +189,11 @@ int main(int argc, char** argv)
     qputenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/ravel-test-bus");
     QCoreApplication app(argc, argv);
     testFile();
+    QString const own = QStringLiteral("own"), kept = QStringLiteral("stay signed in after Ravel closes");
+    expect(AgentSessionStore::ownLoginsText(own, QStringLiteral("kept")).contains(kept), "says that logins are kept");
+    expect(!AgentSessionStore::ownLoginsText(own, QStringLiteral("no-keyring")).contains(kept), "doesn't say so without a keyring");
+    expect(AgentSessionStore::ownLoginsText(QStringLiteral("sandboxed"), QStringLiteral("private")).contains(QStringLiteral("wiped when Ravel closes")), "says that private ones are wiped");
+    expect(AgentSessionStore::ownLoginsText(QStringLiteral("shared"), QStringLiteral("shared")).isEmpty(), "never says 'never yours' of the person's logins");
 
     QTemporaryDir dir;
     FakeSecretService keyring;

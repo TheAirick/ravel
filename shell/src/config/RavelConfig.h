@@ -685,6 +685,8 @@ public:
     Q_INVOKABLE void resetKey(QString const& section, QString const& key);
     Q_INVOKABLE void resetCategory(QString const& category);
     Q_INVOKABLE void flushPendingWrites();
+    // After flushPendingWrites(): config.toml could not be written, so what is set is not on disk.
+    Q_INVOKABLE bool hasUnsavedChanges() const { return !m_pendingEdits.isEmpty(); }
     Q_INVOKABLE bool openConfigFile();
     Q_INVOKABLE bool openConfigFolder();
     Q_INVOKABLE bool openThemeFile();

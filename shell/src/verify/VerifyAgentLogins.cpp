@@ -1,3 +1,4 @@
+#include "config/OnboardingManager.h"
 #include "config/RavelConfig.h"
 #include "engine/RavelWebApplication.h"
 #include "engine/RavelWebViewItem.h"
@@ -632,6 +633,50 @@ void childSettingsText(Child& c)
     c.finish();
 }
 
+// The welcome's AI step says the same (RAV-182).
+void childWelcomeText(Child& c)
+{
+    c.check(QStringLiteral("state"), c.waitForState(QStringLiteral("kept")), c.store->state());
+    if (!c.window) {
+        c.check(QStringLiteral("window"), false);
+        c.finish();
+        return;
+    }
+    c.window->resize(1180, 900);
+    OnboardingManager::instance()->show();
+    auto welcome = [&]() {
+        auto* const loader = c.window->findChild<QObject*>(QStringLiteral("welcomeLoader"));
+        return loader ? loader->property("item").value<QObject*>() : nullptr;
+    };
+    bool const opened = pumpUntil([&]() { return welcome() != nullptr; }, 5000)
+        && QMetaObject::invokeMethod(welcome(), "arrive", Q_ARG(QVariant, 4)) && QMetaObject::invokeMethod(welcome(), "pickAi", Q_ARG(QVariant, QStringLiteral("look")));
+    c.check(QStringLiteral("opened"), opened);
+    auto text = [&]() {
+        auto* const content = opened ? welcome()->property("contentItem").value<QQuickItem*>() : nullptr;
+        auto* const note = content ? findItem(content, QStringLiteral("welcomeAiNote")) : nullptr;
+        return note && note->isVisible() ? note->property("text").toString() : QString();
+    };
+    auto says = [&](QString const& words) { return !words.isEmpty() && pumpUntil([&]() { return text().contains(words); }, 3000); };
+    QString const kept = AgentSessionStore::ownLoginsText(QStringLiteral("own"), QStringLiteral("kept"));
+    c.check(QStringLiteral("their-own-and-kept"), says(kept) && text().contains(QStringLiteral("never sees your tabs")) && !text().contains(QStringLiteral("signed out")), text());
+
+    QString const research = c.tabs->createWorkspace(QStringLiteral("Research"));
+    c.config->setSpaceLoginsMode(research, QStringLiteral("sandboxed"));
+    c.check(QStringLiteral("other-space"), c.waitForState(QStringLiteral("other-space"), 5000), c.store->state());
+    c.check(QStringLiteral("shared-with-a-sandboxed-space"), says(c.store->sharedLoginsText()) && !text().contains(QStringLiteral("never yours")), text());
+    c.check(QStringLiteral("and-what-switching-off-does"), says(QStringLiteral("also signs you out in your Sandboxed Spaces")), text());
+    c.config->setSpaceLoginsMode(research, QStringLiteral("shared"));
+    c.check(QStringLiteral("back-to-their-own"), says(kept) && !text().contains(QStringLiteral("signs you out")), text());
+
+    c.config->setSpaceLoginsMode(kAutomation, QStringLiteral("shared"));
+    c.config->setSpaceAutomationAllowAuth(kAutomation, true);
+    c.check(QStringLiteral("the-persons-when-they-chose-so"), says(QStringLiteral("use your logins")) && !text().contains(QStringLiteral("never yours")), text());
+    c.config->setSpaceAutomationAllowAuth(kAutomation, false);
+    c.config->setSpaceLoginsMode(kAutomation, QStringLiteral("sandboxed"));
+    c.check(QStringLiteral("wiped-when-private"), says(QStringLiteral("wiped when Ravel closes")), text());
+    c.finish();
+}
+
 // Settings says when a switch also signs the person out in a Sandboxed Space, and only then.
 void childSettingsSandboxed(Child& c)
 {
@@ -1098,6 +1143,8 @@ void miniRavelAndSettings(Scenario& s)
     s.report(QStringLiteral("17.settings-tells-the-truth"), s.run(QStringLiteral("settings-text")).exitFailures == 0);
     s.sandbox.writeConfig(true);
     s.report(QStringLiteral("17.settings-with-a-sandboxed-space"), s.run(QStringLiteral("settings-sandboxed-space")).exitFailures == 0);
+    s.sandbox.writeConfig(true);
+    s.report(QStringLiteral("17.the-welcome-says-the-same"), s.run(QStringLiteral("welcome-text")).exitFailures == 0);
 }
 
 void setAsideLogins(Scenario& s)
@@ -1299,6 +1346,8 @@ void runVerifyAgentLoginsPhase(QQmlApplicationEngine& engine, QString const& pha
         childSettingsText(child);
     else if (phase == QStringLiteral("settings-sandboxed-space"))
         childSettingsSandboxed(child);
+    else if (phase == QStringLiteral("welcome-text"))
+        childWelcomeText(child);
     else if (phase == QStringLiteral("mini-ravel"))
         childMiniRavel(child);
     else if (phase.endsWith(QStringLiteral("-sandboxed")) || phase.endsWith(QStringLiteral("-sandboxed-at-once")))
