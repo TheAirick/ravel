@@ -47,8 +47,11 @@ BoostsManager::BoostsManager(QObject* parent)
     auto scheduleReload = [this](QString const& path) {
         if (!m_watchEnabled)
             return;
-        // Other programs change ~/.config too: only the folder we wait for matters there.
-        if (path == m_folderAboveBoosts && nearestExistingFolder(boostsDirPath()) == path)
+        // Other programs change ~/.config too: only the folder we wait for matters there. If we still
+        // watch boosts/ but it's gone, it was renamed away or was a link that was removed: this is the
+        // only sign of that.
+        if (path == m_folderAboveBoosts && nearestExistingFolder(boostsDirPath()) == path
+            && !m_watcher.directories().contains(boostsDirPath()))
             return;
         m_reloadDebounceTimer.start();
     };

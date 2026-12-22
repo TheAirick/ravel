@@ -264,6 +264,30 @@ void testHandMadeBoostIsNoticed()
             QObject::disconnect(counter);
         }
     }
+
+    // The folder is moved away, or was a link (as dotfile managers make) and is unlinked. The folder
+    // itself isn't deleted, so only the one above it changes.
+    for (bool const link : { false, true }) {
+        QTemporaryDir tmp;
+        useHome(tmp.path(), false);
+        QString const folder = BoostsManager::defaultBoostsDir();
+        QString const elsewhere = tmp.filePath(QStringLiteral("dotfiles"));
+        QDir().mkpath(QFileInfo(folder).absolutePath());
+        QDir().mkpath(link ? elsewhere : folder);
+        if (link)
+            QFile::link(elsewhere, folder);
+        write(folder + QStringLiteral("/example.com.css"), "body { color: red }");
+        boosts->setBoostsDirForTesting(folder, /*watchDir=*/true);
+        bool const foundFirst = found();
+        bool const gone = link ? QFile::remove(folder) : QDir().rename(folder, folder + QStringLiteral(".off"));
+        waitFor([&] { return !found(); }, 5000);
+        expect(foundFirst && gone && !found(),
+            link ? QStringLiteral("unlinking a linked boosts folder turns its boosts off without a restart")
+                 : QStringLiteral("renaming the boosts folder away turns its boosts off without a restart"));
+        bool const back = link ? QFile::link(elsewhere, folder) : QDir().rename(folder + QStringLiteral(".off"), folder);
+        waitFor(found, 5000);
+        expect(back && found(), link ? QStringLiteral("linking it again turns them back on") : QStringLiteral("naming it back turns them on again"));
+    }
     boosts->setBoostsDirForTesting(QString(), /*watchDir=*/false);
 }
 
