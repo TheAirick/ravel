@@ -1,13 +1,20 @@
 #include "verify/VerifyContext.h"
 
 #include "config/AppIconOverride.h"
+#include "engine/RavelWebApplication.h"
 #include "engine/RavelWebViewItem.h"
 #include "model/TabManager.h"
 
+#include <QCoreApplication>
 #include <QDir>
+#include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFileInfo>
 #include <QObject>
 #include <QStringList>
+#include <QThread>
+
+#include <iostream>
 
 namespace Ravel {
 
@@ -107,6 +114,25 @@ RavelWebViewItem* locateActiveWebView(QObject* rootObj)
             return active;
     }
     return rootObj->findChild<RavelWebViewItem*>(QStringLiteral("webView"));
+}
+
+void waitForEnginePlatformFeatures()
+{
+    // The engine saves the probe's answer and replaces the Compositor in one call on this thread, so once
+    // the file is there no replacement is still to come. A probe that fails writes nothing and replaces nothing.
+    auto const& cache = WebView::Application::profile().paths().cache;
+    QString const facts = QDir(QString::fromUtf8(cache.characters(), static_cast<qsizetype>(cache.length())))
+                              .filePath(QStringLiteral("SystemFacts.json"));
+    QElapsedTimer waited;
+    waited.start();
+    while (!QFileInfo::exists(facts)) {
+        if (waited.elapsed() > 30000) {
+            std::cerr << "ravel-shell: verify: no answer from the engine's system probe after 30 s, going on without it\n";
+            return;
+        }
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        QThread::msleep(5);
+    }
 }
 
 } // namespace Ravel

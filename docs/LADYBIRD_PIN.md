@@ -12,19 +12,18 @@ The canonical pin metadata lives in [`pins/ladybird.json`](../pins/ladybird.json
 | --- | --- |
 | Upstream repository | `https://github.com/LadybirdBrowser/ladybird` |
 | Pin strategy | `override` (post-Public-Alpha upstream `master`, built hermetically in Nix sandbox) |
-| Pinned commit SHA | `518646bc0c1478e015cda0a8218e570f20b9a789` |
-| Commit date | `2026-12-12T08:24:04Z` (`0-unstable-2026-12-12`) |
+| Pinned commit SHA | `a50b56e4906bcf6f58792a5197013daf13d59095` |
+| Commit date | `2026-12-22T07:59:59Z` (`0-unstable-2026-12-22`) |
 | `nixpkgs` locked rev | `aa994752b26810444f71141fd14eb427c0748824` (`nixpkgs-unstable` still ships Nov 1, 2026 `7ec8a4e3`) |
 
 ### Why `strategy = "override"` Right Now (and Switching Back to `nixpkgs-cached`)
 
-1. **Post-Public-Alpha upstream improvements:** `nixpkgs-unstable` is still pinned to `0-unstable-2026-11-01` (`7ec8a4e3`), 6 weeks behind upstream `master`. Pinning `518646bc0c14` (`2026-12-12`) gives Ravel upstream's post-Public-Alpha engine, `PageBackingStores`, `WaylandGpu` / `WaylandPageSurface` zero-copy Wayland dma-buf infrastructure, and `VA-API` + Vulkan Video hardware decoding in `ladybird-video`.
+1. **Post-Public-Alpha upstream improvements:** `nixpkgs-unstable` is still pinned to `0-unstable-2026-11-01` (`7ec8a4e3`), 7 weeks behind upstream `master`. Pinning `master` (since `518646bc0c14`, `2026-12-12`) gives Ravel upstream's post-Public-Alpha engine, `PageBackingStores`, `WaylandGpu` / `WaylandPageSurface` zero-copy Wayland dma-buf infrastructure, and `VA-API` + Vulkan Video hardware decoding in `ladybird-video`.
 2. **100% hermetic Nix build (`flake.nix`):** The `strategy == "override"` branch layers only the minimal post-Nov-1 dependencies on top of `pkgs.ladybird.overrideAttrs`:
    - Header-only `llvm-libc` math headers (`llvm/llvm-project` commit `e54169423e7ee5d8b41c2f1b6f7a59000c901ee0`, sparse checkout of `libc/`, passed via `-DLLVM_LIBC_INCLUDE_DIR`)
    - Linux hardware video & desktop deps: `libva` (enables `USE_VAAPI=1` with `USE_VULKAN_DMABUF_IMAGES=1`), `dbus`, `libyuv`, `pipewire`, `libxcb-wm`, `wayland`, `wayland-scanner`, `brotli`
    - Patched `pdf.js` (`pkgs.pdfjs` 6.5.438) passed cleanly via `-DPDFJS_DIR=$PWD/pdfjs` (matching upstream's new `FindPDFJS.cmake`)
    - Engine-scoped dependency overlay patches applied directly from the pinned Ladybird source tree (never touching system libraries):
-     - `mimalloc`: applies `Meta/CMake/vcpkg/overlay-ports/mimalloc/reseed-heaps.diff` when present (for `mi_thread_reseed_heaps()`).
      - `curl` + `nghttp2` (RAV-165): matches the curl version in `Meta/CMake/vcpkg/overlay-ports/curl/vcpkg.json` via `pins/ladybird.json` (`curl`, kept in sync by `scripts/update-ladybird-pin.sh`) and applies every `*.patch` from `Meta/CMake/vcpkg/overlay-ports/{curl,nghttp2}/` (`wake-all-pending-transfers.patch` so `RequestServer` enables `CURLOPT_PIPEWAIT` HTTP/2 connection sharing, `wait-for-http2-stream-limit.patch`, `pass-through-unknown-content-codings.patch`, and `ignore-connection-specific-response-fields.patch`). Fails loudly if the curl version drifts from the overlay port or a patch fails to apply.
    - Lightweight `makeBinaryWrapper` wrapper around `bin/*` and `libexec/*` injecting `LD_LIBRARY_PATH` for `pkgs.ffmpeg.lib` (`libavcodec.so.63`, `libswresample.so.7`) and `pkgs.libva` (`libva.so.2`, `libva-drm.so.2`), because upstream `dlopen()`s them at runtime (so Nix's `patchelf --shrink-rpath` strips their store paths from `RUNPATH`) and `Process::helper_process_environment()` strips parent `LD_LIBRARY_PATH`.
    - Minimal NixOS non-FHS distro packaging patch ([`pins/patches/nixos-landlock-driver-paths.patch`](../pins/patches/nixos-landlock-driver-paths.patch)): allows read-only access to `/nix/store`, `/run/opengl-driver`, and `/run/opengl-driver-32` inside `Sandbox::add_gpu_driver_paths()` (`Libraries/LibSandbox/GpuDriverPaths.cpp`, used only by `ladybird-gpu` and `ladybird-video`). This is purely a NixOS packaging patch (not a `LibWeb`/`LibJS` fork; no-op on FHS distros) so GPU and video helpers keep Linux Landlock + Seccomp enabled while loading Nix-packaged Vulkan/NVIDIA/Mesa/VA-API drivers.
@@ -93,14 +92,19 @@ Auditing all **756** transitive headers referenced by `LibWebView/*.h` on `51864
 
 1. **4 omitted `Export.h` headers** (generated only if not already installed by upstream):
    - `LibRequests/Export.h` (`REQUESTS_API`), `LibCamera/Export.h` (`CAMERA_API`), `LibImageDecoderClient/Export.h` (`IMAGEDECODERCLIENT_API`), `LibMediaClient/Export.h` (`MEDIACLIENT_API`)
-2. **34 service IPC endpoint header symlinks across 8 service directories** installed under `include/Libraries/` rather than service subdirs (guarded by existence checks so zero stale/broken symlinks can be created):
+2. **Service IPC endpoint header symlinks** (34 across 8 service directories at that audit) installed under `include/Libraries/` rather than service subdirs (guarded by existence checks so zero stale/broken symlinks can be created):
    - `Compositor` (6), `MediaServer` (2), `RequestServer` (4), `AudioServer` (4), `CameraServer` (4), `ImageDecoder` (4), `VideoDecoderServer` (4), `WebContent` (6)
+   - From the 2026-12-22 pin also `LibScreenCapture` (2) and `ScreenCaptureServer` (2), for screen sharing
 3. **4 source headers** copied from `ladybirdEngine.src`:
    - `Services/RequestServer/{CacheLevel.h,IsPrivate.h,RequestType.h,SiteBinding.h}`
 4. **1 generated FFI header:**
    - `LibURL/RustFFI.h` generated hermetically via `cbindgen` from `Libraries/LibURL/Rust/`.
 5. **Clean CMake target ([`shell/cmake/RavelLadybird.cmake`](../shell/cmake/RavelLadybird.cmake)):**
    - Links directly against prebuilt `liblagom-*.so` in `$LADYBIRD_SDK_DIR/lib` with `-Wl,-rpath,$LADYBIRD_LIB_DIR`, `USE_VULKAN=1`, and `USE_VULKAN_DMABUF_IMAGES=1` (matching `liblagom-gfx.so` ABI layout), propagates ABI-affecting flags such as `LADYBIRD_HAS_UPDATE_CHECK` from `ladybirdTargets.cmake` (tracked via `CMAKE_CONFIGURE_DEPENDS`), and bypasses `Lagom::GenericClangPlugin` in upstream `ladybirdTargets.cmake`.
+
+The AUR and Flatpak builds make the same overlay with
+[`packaging/scripts/make-ladybird-sdk.sh`](../packaging/scripts/make-ladybird-sdk.sh). A header added to one
+recipe must be added to the other; `scripts/test_ladybird_sdk_scripts.py` (AGENTS.md §4) fails when they differ.
 
 ---
 

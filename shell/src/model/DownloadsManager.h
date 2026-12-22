@@ -32,6 +32,8 @@ struct DownloadItem {
     QString error;
     qint64 startedAtMs { 0 };
     bool untouched { true };
+    // A private download that went on after its last Sandboxed tab closed (see syncDetachedDownloads).
+    bool detached { false };
 
     QVariantMap toVariantMap() const;
 };
@@ -52,6 +54,7 @@ public:
     // Leave safe headroom inside Linux NAME_MAX (255 bytes) for collision suffixes.
     static constexpr qsizetype kMaxSanitizedFilenameUtf8Bytes = 235;
     static constexpr int kProgressCoalesceIntervalMs = 100;
+    static constexpr int kDetachedProgressIntervalMs = 500;
 
     explicit DownloadsManager(bool standaloneForTesting, QObject* parent = nullptr);
     ~DownloadsManager() override;
@@ -112,6 +115,11 @@ public:
         QString const& error,
         qint64 startedAtMs);
     void removeNativeDownload(quint64 nativeId);
+    // The engine finishes a Sandboxed download whose last tab closed, but stops reporting it like
+    // the others ("detached"). It stays in the list, so it can still be watched and cancelled.
+    void syncDetachedDownloads(bool stillDownloading);
+    // "Clear Sandbox": those entries go too.
+    void forgetDetachedDownloads();
 
 signals:
     void downloadsChanged();
@@ -130,6 +138,7 @@ private:
     std::unique_ptr<WebView::FileDownloaderObserver> m_observer;
     QTimer m_progressEmitTimer;
     bool m_progressEmitPending { false };
+    QTimer m_detachedTimer; // follows the progress of detached downloads, which nothing reports
 };
 
 }
