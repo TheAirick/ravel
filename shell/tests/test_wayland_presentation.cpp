@@ -139,6 +139,16 @@ void check(bool condition, char const* name)
     std::cout << "PASS: " << name << '\n';
 }
 
+// Mini Ravel eases out after its page moves to a tab (RAV-192), so its window hides a moment later.
+void waitUntilHidden(QQuickWindow* window)
+{
+    QElapsedTimer timer;
+    timer.start();
+    do
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    while (window && window->isVisible() && timer.elapsed() < 3000);
+}
+
 template <typename Predicate>
 bool wait_until(Predicate&& predicate, int timeoutMs = 1000)
 {
@@ -7368,7 +7378,7 @@ void test_hover_overlay_and_qml_policy()
                                                     "promoteToSpace",
                                                     Q_RETURN_ARG(QVariant, promotedIdVar),
                                                     Q_ARG(QVariant, origSpaceId));
-                                                QCoreApplication::processEvents();
+                                                waitUntilHidden(peekWin); // Mini Ravel eases out (RAV-192)
                                                 QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
                                                 QCoreApplication::processEvents();
                                                 int const promotedId = promotedIdVar.toInt();
@@ -7439,7 +7449,7 @@ void test_hover_overlay_and_qml_policy()
                                                         Qt::NoModifier);
                                                     QCoreApplication::sendEvent(peekWin, &pressEv);
                                                     QCoreApplication::sendEvent(peekWin, &releaseEv);
-                                                    QCoreApplication::processEvents();
+                                                    waitUntilHidden(peekWin);
                                                     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
                                                     QCoreApplication::processEvents();
                                                 }
@@ -8378,7 +8388,7 @@ void test_hover_overlay_and_qml_policy()
                         "promoteToSpace",
                         Q_RETURN_ARG(QVariant, promotedVar),
                         Q_ARG(QVariant, sTabs->activeWorkspaceId()));
-                    QCoreApplication::processEvents();
+                    waitUntilHidden(sPeek);
                     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
                     QCoreApplication::processEvents();
                     int const promotedId = promotedVar.toInt();

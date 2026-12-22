@@ -3911,6 +3911,100 @@ void test_peek_promote_to_workspace_and_signal()
         "RAV-31: TabManager::requestOpenInPeek emits openInPeekRequested with URL and focus flag");
 }
 
+// RAV-192: the tab entry stays where it is while Mini Ravel shows its page.
+void test_rav192_tab_in_mini_ravel()
+{
+    Ravel::RavelConfig cfg(false);
+    Ravel::TabManager mgr;
+    mgr.setConfigForTesting(&cfg);
+    mgr.setPeekSupportsPrivate(true);
+    QString const home = mgr.activeWorkspaceId();
+    QString const work = mgr.createWorkspace(QStringLiteral("Work"), QString(), QColor(QStringLiteral("#7AA2F7")));
+    QString const boxed = mgr.createWorkspace(QStringLiteral("Boxed"), QString(), QColor(QStringLiteral("#F7768E")));
+    cfg.setSpaceLoginsMode(boxed, QStringLiteral("sandboxed"));
+    mgr.switchWorkspace(home);
+
+    auto url = [](int n) { return QStringLiteral("https://example.com/%1").arg(n); };
+    auto rowOf = [&](int id) {
+        for (int r = 0; r < mgr.rowCount(); ++r) {
+            if (mgr.data(mgr.index(r, 0), Ravel::TabManager::TabIdRole).toInt() == id)
+                return r;
+        }
+        return -1;
+    };
+    int const a = mgr.createTabInWorkspace(home, url(1), true);
+    int const b = mgr.createTabInWorkspace(home, url(2), true);
+    int const c = mgr.createTabInWorkspace(home, url(3), true);
+    mgr.activateTab(b);
+    int const rows = mgr.rowCount();
+    int const spot = rowOf(b);
+
+    int asked = -1;
+    QObject::connect(&mgr, &Ravel::TabManager::moveTabToMiniRavelRequested, &mgr, [&](int id) { asked = id; });
+    check(mgr.requestMoveTabToMiniRavel(b) && asked == b && !mgr.isTabInMiniRavel(b),
+        "RAV-192: Open in Mini Ravel asks the shell to take the tab over");
+    check(mgr.hostTabInMiniRavel(b) && mgr.miniRavelTabId() == b && mgr.rowCount() == rows && rowOf(b) == spot
+            && mgr.activeTabId() != b && mgr.activeTabId() > 0 && mgr.tabById(b)->awayInMiniRavel(),
+        "RAV-192: a tab in Mini Ravel keeps its entry and the main window shows another tab");
+
+    check(mgr.openMiniRavelTabInSpace(home) == b && mgr.miniRavelTabId() < 0 && mgr.activeTabId() == b
+            && mgr.rowCount() == rows && rowOf(b) == spot,
+        "RAV-192: opening it in its own Space puts it back in its own spot without a copy");
+
+    // Another tab going out sends the first one home.
+    mgr.hostTabInMiniRavel(a);
+    mgr.hostTabInMiniRavel(c);
+    check(mgr.miniRavelTabId() == c && !mgr.tabById(a)->inMiniRavel && mgr.rowCount() == rows,
+        "RAV-192: only one tab is in Mini Ravel at a time");
+
+    // Same logins: the tab moves. Different logins: it still never doubles, and is never signed in there.
+    check(mgr.openMiniRavelTabInSpace(work) == c && mgr.tabById(c)->workspaceId == work && mgr.activeWorkspaceId() == work
+            && mgr.rowCount() == rows,
+        "RAV-192: opening it in another Space with the same logins moves the tab there");
+    mgr.hostTabInMiniRavel(c);
+    int const fresh = mgr.openMiniRavelTabInSpace(boxed);
+    int copies = 0;
+    for (int r = 0; r < mgr.rowCount(); ++r) {
+        if (mgr.data(mgr.index(r, 0), Ravel::TabManager::UrlRole).toString() == url(3))
+            ++copies;
+    }
+    check(fresh > 0 && mgr.tabById(fresh)->workspaceId == boxed && mgr.isTabInSandboxedSpace(fresh) && copies == 1
+            && mgr.miniRavelTabId() < 0,
+        "RAV-192: opening it in a Sandboxed Space leaves one tab, in that Space's own session");
+
+    // Saved spots stay put, and activating one brings its page back.
+    mgr.switchWorkspace(home);
+    mgr.setTabPinned(a, true);
+    mgr.setTabEssential(b, true);
+    mgr.createTabInWorkspace(home, url(4), true);
+    for (int const saved : { a, b }) {
+        mgr.hostTabInMiniRavel(saved);
+        check(mgr.isTabInMiniRavel(saved) && !mgr.tabById(saved)->awayInMiniRavel(),
+            "RAV-192: a pinned tab or Essential keeps its spot in the sidebar while its page is out");
+        mgr.activateTab(saved);
+        check(mgr.miniRavelTabId() < 0 && mgr.activeTabId() == saved,
+            "RAV-192: clicking a pinned tab or Essential brings its page back");
+        mgr.hostTabInMiniRavel(saved);
+        check(mgr.closeMiniRavelTab() && mgr.tabById(saved) != nullptr && mgr.miniRavelTabId() < 0,
+            "RAV-192: closing Mini Ravel keeps a pinned tab or Essential");
+    }
+
+    // Closing Mini Ravel closes an ordinary tab, and Reopen closed tab brings it back.
+    int const d = mgr.createTabInWorkspace(home, url(5), true);
+    mgr.createTabInWorkspace(home, url(6), true);
+    int const dSpot = rowOf(d);
+    mgr.hostTabInMiniRavel(d);
+    check(mgr.closeMiniRavelTab() && mgr.tabById(d) == nullptr && mgr.miniRavelTabId() < 0,
+        "RAV-192: closing Mini Ravel closes the ordinary tab it shows");
+    mgr.reopenLastClosedTab();
+    check(mgr.activeUrl() == url(5) && rowOf(mgr.activeTabId()) == dSpot,
+        "RAV-192: Reopen closed tab restores it to its old spot");
+
+    // Tabs that share a row aren't offered.
+    check(!mgr.canMoveTabToMiniRavel(-1) && !mgr.requestMoveTabToMiniRavel(9999),
+        "RAV-192: a tab that doesn't exist can't move to Mini Ravel");
+}
+
 void test_rav120_workspace_id_for_tab()
 {
     Ravel::RavelConfig cfg(false);
@@ -13569,6 +13663,7 @@ int main(int argc, char* argv[])
     test_split_sleeping_pane_collapse_and_site_prefs();
     test_peek_promote_to_workspace_and_signal();
     test_rav120_workspace_id_for_tab();
+    test_rav192_tab_in_mini_ravel();
     test_rav113_cross_site_link_routing();
     test_rav6_config_hot_reload_theme_bridge_and_fallback();
     test_rav33_internal_settings_tab_plumbing();

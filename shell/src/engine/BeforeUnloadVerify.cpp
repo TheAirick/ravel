@@ -1430,12 +1430,13 @@ void runBeforeUnloadVerify(
                     .arg(escAfterBlurPrompted).arg(stayKeptDraft).arg(draftAfterStay));
 
             // 11l. Peek close paths: Ctrl+W (with ShortcutOverride), close button X, window close,
-            // and promoteToSpace (expand-to-tab replacing Peek) all ask Leave site; Stay keeps draft;
-            // Leave promotes & fires pagehide.
+            // and promoteToSpace into a Space with other logins all ask Leave site; Stay keeps draft; Leave
+            // promotes & fires pagehide. A Space with the same logins takes the live page and asks nothing.
             bool ctrlWPrompt = false;
             bool xBtnPrompt = false;
             bool winClosePrompt = false;
             bool promoteStayBlocked = false;
+            bool promoteLiveKeepsDraft = false;
             bool promoteLeaveDone = false;
             if (peekWin && peekWin->isVisible() && stayKeptDraft) {
                 auto* pv = peekViewOf();
@@ -1473,13 +1474,20 @@ void runBeforeUnloadVerify(
                     VerifyHarness::pumpUntil([&]() { return peekBar() == nullptr; }, 4000);
                     VerifyHarness::pumpMs(300);
                 }
-                // 4) Expand-to-tab (promoteToSpace) Stay blocks tab creation; Leave promotes and fires pagehide.
+                // 4) Open in a Space with other logins has to load the page again there: it asks, and Stay
+                // blocks it.
+                QString const boxedWs = tabs->createWorkspace(QStringLiteral("Boxed"));
+                config->setSpaceLoginsMode(boxedWs, QStringLiteral("sandboxed"));
+                tabs->switchWorkspace(personalWs);
+                VerifyHarness::pumpMs(150);
                 int const tabsBefore = tabs->rowCount();
+                auto promote = [&](QString const& ws) {
+                    QVariant res;
+                    QMetaObject::invokeMethod(peekWin, "promoteToSpace", Q_RETURN_ARG(QVariant, res), Q_ARG(QVariant, ws));
+                    return res.toInt();
+                };
                 if (peekWin->isVisible()) {
-                    QVariant resStay;
-                    QMetaObject::invokeMethod(peekWin, "promoteToSpace",
-                        Q_RETURN_ARG(QVariant, resStay),
-                        Q_ARG(QVariant, personalWs));
+                    promote(boxedWs);
                     bool const pPrompt = VerifyHarness::pumpUntil([&]() { return peekBar() != nullptr; }, 5000);
                     if (auto* pb = peekBar())
                         QMetaObject::invokeMethod(pb, "denyClicked");
@@ -1489,29 +1497,57 @@ void runBeforeUnloadVerify(
                         && tabs->rowCount() == tabsBefore
                         && VerifyHarness::evalJs(pv, QStringLiteral("window.__edText()"), 600).contains(QStringLiteral("peek draft"));
                 }
-                if (promoteStayBlocked && peekWin->isVisible()) {
-                    QVariant resLeave;
-                    QMetaObject::invokeMethod(peekWin, "promoteToSpace",
-                        Q_RETURN_ARG(QVariant, resLeave),
-                        Q_ARG(QVariant, personalWs));
-                    bool const pPrompt2 = VerifyHarness::pumpUntil([&]() { return peekBar() != nullptr; }, 5000);
-                    if (auto* pb = peekBar())
-                        QMetaObject::invokeMethod(pb, "allowClicked");
-                    bool const peekClosed = pPrompt2 && VerifyHarness::pumpUntil([&]() { return !peekWin->isVisible(); }, 6000);
-                    bool const tabCreated = peekClosed && VerifyHarness::pumpUntil([&]() { return tabs->rowCount() == tabsBefore + 1; }, 4000);
-                    bool const pkBeacon = VerifyHarness::pumpUntil([&]() { return server.hasBeacon(QStringLiteral("pk1")); }, 5000);
-                    promoteLeaveDone = peekClosed && tabCreated && pkBeacon;
-                    if (tabCreated) {
-                        int const promotedId = tabs->activeTabId();
-                        if (promotedId >= 0)
-                            tabs->closeTab(promotedId);
+                // 5) RAV-192: the same logins move the live page, so nothing is asked, nothing unloads
+                // and the draft comes along.
+                if (promoteStayBlocked) {
+                    int const movedId = promote(personalWs);
+                    bool const closed = VerifyHarness::pumpUntil([&]() { return !peekWin->isVisible(); }, 6000);
+                    auto* moved = tabs->webViewForTab(movedId);
+                    promoteLiveKeepsDraft = closed && moved && peekBar() == nullptr
+                        && tabs->rowCount() == tabsBefore + 1 && tabs->activeTabId() == movedId
+                        && VerifyHarness::evalJs(moved, QStringLiteral("window.__edText()"), 800).contains(QStringLiteral("peek draft"))
+                        && !server.hasBeacon(QStringLiteral("pk1"));
+                    if (tabs->tabById(movedId))
+                        tabs->closeTab(movedId);
+                }
+                // 6) Leave opens it in the other Space, and the page here unloads (pagehide).
+                if (promoteLiveKeepsDraft) {
+                    QMetaObject::invokeMethod(rootObj, "openPeekWindow",
+                        Q_ARG(QVariant, base + QStringLiteral("/shadow-composer?id=pk2&mode=prevent-and-empty")),
+                        Q_ARG(QVariant, false));
+                    bool const loaded = VerifyHarness::pumpUntil([&]() {
+                        auto* v = peekViewOf();
+                        return peekWin->isVisible() && v && !v->isLoading()
+                            && VerifyHarness::evalJs(v, QStringLiteral("window.__probe || ''"), 800) == QStringLiteral("shadow-pk2");
+                    }, 12000);
+                    auto* v = peekViewOf();
+                    if (loaded && v) {
+                        activateWindowAndWait(peekWin);
+                        v->forceActiveFocus();
+                        VerifyHarness::pumpMs(100);
+                        clickWebViewCenter(peekWin, v);
+                        VerifyHarness::pumpMs(120);
+                        sendRealText(peekWin, QStringLiteral("second draft"));
+                        VerifyHarness::pumpUntil([&]() { return v->needsBeforeUnloadCheck(); }, 5000);
+                        int const before = tabs->rowCount();
+                        promote(boxedWs);
+                        bool const asked = VerifyHarness::pumpUntil([&]() { return peekBar() != nullptr; }, 5000);
+                        if (auto* pb = peekBar())
+                            QMetaObject::invokeMethod(pb, "allowClicked");
+                        bool const peekClosed = asked && VerifyHarness::pumpUntil([&]() { return !peekWin->isVisible(); }, 6000);
+                        bool const tabCreated = peekClosed && VerifyHarness::pumpUntil([&]() { return tabs->rowCount() == before + 1; }, 4000);
+                        bool const pkBeacon = VerifyHarness::pumpUntil([&]() { return server.hasBeacon(QStringLiteral("pk2")); }, 5000);
+                        promoteLeaveDone = peekClosed && tabCreated && pkBeacon && tabs->activeWorkspaceId() == boxedWs;
                     }
                 }
+                tabs->switchWorkspace(personalWs);
+                tabs->deleteWorkspace(boxedWs);
+                VerifyHarness::pumpMs(100);
             }
             h.step(QStringLiteral("11l.peek-close-paths-and-promote"),
-                ctrlWPrompt && xBtnPrompt && winClosePrompt && promoteStayBlocked && promoteLeaveDone,
-                QStringLiteral("ctrlW=%1 xBtn=%2 winClose=%3 promoteStay=%4 promoteLeave=%5")
-                    .arg(ctrlWPrompt).arg(xBtnPrompt).arg(winClosePrompt).arg(promoteStayBlocked).arg(promoteLeaveDone));
+                ctrlWPrompt && xBtnPrompt && winClosePrompt && promoteStayBlocked && promoteLiveKeepsDraft && promoteLeaveDone,
+                QStringLiteral("ctrlW=%1 xBtn=%2 winClose=%3 promoteStay=%4 promoteLive=%5 promoteLeave=%6")
+                    .arg(ctrlWPrompt).arg(xBtnPrompt).arg(winClosePrompt).arg(promoteStayBlocked).arg(promoteLiveKeepsDraft).arg(promoteLeaveDone));
             if (peekWin && peekWin->isVisible())
                 QMetaObject::invokeMethod(peekWin, "teardownWebView");
             if (peekWin)

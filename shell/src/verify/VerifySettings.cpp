@@ -1176,7 +1176,7 @@ bool runVerifySettings(VerifyContext& ctx)
                         "promoteToSpace",
                         Q_RETURN_ARG(QVariant, promotedIdVar),
                         Q_ARG(QVariant, QString()));
-                    pumpMs(80);
+                    pumpUntil([&]() { return !peekWin->isVisible(); }, 3000);
                     bool const promotedOk = (promotedIdVar.toInt() == settingsId)
                         && !peekWin->isVisible()
                         && tabMgr->activeTabId() == settingsId
