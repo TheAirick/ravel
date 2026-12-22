@@ -44,6 +44,8 @@ public:
     void setAnswer(QString const& host, Answer);
     // How often the engine asked for the host's IPv4 address.
     int lookups(QString const& host) const;
+    // Whether the browser has connected to the address that never answers.
+    bool silentSiteContacted() const;
     QByteArrayList takeLog();
 
 private:
