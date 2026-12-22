@@ -27,7 +27,7 @@ Every file is `shell/src/config/RavelConfig<Part>.cpp`. Lines are estimates.
 
 ## Why these lines
 
-- **Helpers decide.** The file has 38 private helpers and constants. With these parts, 33 are used by one
+- **Helpers decide.** The file has 41 private helpers and constants. With these parts, 36 are used by one
   file only. Five are shared: two size limits, `is_valid_hex_rgb()`, `expand_include_path()` and `sha256_bytes()`.
 - **Settings follow the Settings pages**, so a new switch goes where its page is. A setter sits with
   the check for its value (`isValidSleepDuration()` with sleep, `isValidAutomationTrust()` with automation).
