@@ -674,6 +674,40 @@ void childWelcomeText(Child& c)
     c.config->setSpaceAutomationAllowAuth(kAutomation, false);
     c.config->setSpaceLoginsMode(kAutomation, QStringLiteral("sandboxed"));
     c.check(QStringLiteral("wiped-when-private"), says(QStringLiteral("wiped when Ravel closes")), text());
+
+    // RAV-248: with Private, picking a helper signs the person out in a Sandboxed Space, and the welcome says so
+    // first, in the words of Settings.
+    QString const warning = QStringLiteral("Turning this on also signs you out in your Sandboxed Spaces.");
+    auto pick = [&](QString const& level) {
+        QMetaObject::invokeMethod(welcome(), "pickAi", Q_ARG(QVariant, level));
+        pump(200);
+    };
+    auto personSignedIn = [&]() { return c.look(research, personPath()) == kPersonSignedIn; };
+    pick(QStringLiteral("off"));
+    c.check(QStringLiteral("off-says-nothing-without-a-sandboxed-space"), text().isEmpty(), text());
+    c.config->setSpaceLoginsMode(research, QStringLiteral("sandboxed"));
+    for (bool const spaceShown : { true, false }) {
+        QString const suffix = spaceShown ? QString() : QStringLiteral("-and-the-space-hidden");
+        pick(QStringLiteral("off"));
+        c.config->setAutomationSpaceEnabled(spaceShown);
+        pump(200);
+        c.check(QStringLiteral("warns-before-a-pick") + suffix, says(warning), text());
+        c.check(QStringLiteral("person-before-a-pick") + suffix, c.signIn(research, personLoginPath()) && personSignedIn());
+        pick(QStringLiteral("look"));
+        c.check(QStringLiteral("a-pick-does-sign-the-person-out") + suffix, c.waitForState(QStringLiteral("private"), 5000) && !personSignedIn(), c.store->state());
+        c.check(QStringLiteral("no-such-words-after-it") + suffix, !text().isEmpty() && !text().contains(QStringLiteral("Turning this on")), text());
+    }
+    c.config->setAutomationSpaceEnabled(false);
+    c.check(QStringLiteral("warns-with-only-the-space-hidden"), says(warning), text());
+
+    // Its own logins leave that Space alone, so nothing is said.
+    pick(QStringLiteral("off"));
+    c.config->setSpaceLoginsMode(kAutomation, QStringLiteral("own"));
+    pump(200);
+    c.check(QStringLiteral("nothing-with-its-own-logins"), text().isEmpty(), text());
+    c.check(QStringLiteral("person-before-its-own"), c.signIn(research, personLoginPath()) && personSignedIn());
+    pick(QStringLiteral("look"));
+    c.check(QStringLiteral("and-the-person-stays-signed-in"), c.waitForState(QStringLiteral("other-space"), 5000) && personSignedIn(), c.store->state());
     c.finish();
 }
 

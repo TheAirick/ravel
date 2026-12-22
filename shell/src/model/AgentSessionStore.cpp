@@ -229,9 +229,9 @@ AgentSessionStore::AlsoSignsOut AgentSessionStore::wantedAlsoSignsOut(Mode mode,
     bool const isPrivate = m_config->spaceLoginsMode(kAutomationSpaceId) == QStringLiteral("sandboxed")
         && !m_config->spaceKeepsLogins(kAutomationSpaceId);
     bool const ai = m_config->automationEnabled(), space = m_config->automationSpaceEnabled();
-    if (mode != Mode::Off || !isPrivate || ai == space) // with both off, neither switch is enough by itself
+    if (mode != Mode::Off || !isPrivate)
         return AlsoSignsOut::Nothing;
-    return ai ? AlsoSignsOut::ShowingSpace : AlsoSignsOut::AiOn;
+    return ai ? AlsoSignsOut::ShowingSpace : space ? AlsoSignsOut::AiOn : AlsoSignsOut::AiAndSpaceOn;
 }
 
 QString AgentSessionStore::changeLoginsText() const
@@ -243,12 +243,19 @@ QString AgentSessionStore::changeLoginsText() const
 
 QString AgentSessionStore::aiOnText() const
 {
-    return m_alsoSignsOut == AlsoSignsOut::AiOn ? tr("Turning this on also signs you out in your Sandboxed Spaces.") : QString();
+    return m_alsoSignsOut == AlsoSignsOut::AiOn ? aiAndSpaceOnText() : QString();
 }
 
 QString AgentSessionStore::showSpaceText() const
 {
-    return m_alsoSignsOut == AlsoSignsOut::ShowingSpace ? tr("Turning this on also signs you out in your Sandboxed Spaces.") : QString();
+    return m_alsoSignsOut == AlsoSignsOut::ShowingSpace ? aiAndSpaceOnText() : QString();
+}
+
+QString AgentSessionStore::aiAndSpaceOnText() const
+{
+    return m_alsoSignsOut == AlsoSignsOut::AiOn || m_alsoSignsOut == AlsoSignsOut::ShowingSpace || m_alsoSignsOut == AlsoSignsOut::AiAndSpaceOn
+        ? tr("Turning this on also signs you out in your Sandboxed Spaces.")
+        : QString();
 }
 
 QString AgentSessionStore::ownLoginsText(QString const& mode, QString const& state)

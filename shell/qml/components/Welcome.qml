@@ -1215,10 +1215,12 @@ T.Popup {
                 objectName: "welcomeAiNote"
                 width: parent.width
                 topPadding: 14
-                visible: welcome.ai !== "off"
-                text: (welcome.ai === "other" ? qsTr("You set this up yourself in Settings. Picking one here changes it.")
+                visible: text !== ""
+                // Said before a helper is picked, for as long as that would sign the person out (RAV-248).
+                text: welcome.ai === "off" ? AgentSessionStore.aiAndSpaceOnText : [(welcome.ai === "other" ? qsTr("You set this up yourself in Settings. Picking one here changes it.")
                     : welcome.aiKeepsToItself ? qsTr("It works in a separate Space of its own and never sees your tabs.")
-                    : qsTr("It works wherever you let it in Settings, and in a separate Space of its own.")) + " " + welcome.aiLogins
+                    : qsTr("It works wherever you let it in Settings, and in a separate Space of its own.")),
+                    welcome.aiLogins, AgentSessionStore.aiAndSpaceOnText].filter(t => t !== "").join(" ")
                 color: Theme.textSecondary
                 lineHeight: 1.2
             }

@@ -74,6 +74,8 @@ class AgentSessionStore : public QObject {
     Q_PROPERTY(QString changeLoginsText READ changeLoginsText NOTIFY stateChanged)
     Q_PROPERTY(QString aiOnText READ aiOnText NOTIFY stateChanged)
     Q_PROPERTY(QString showSpaceText READ showSpaceText NOTIFY stateChanged)
+    // The same for the welcome, where picking a helper turns on both AI and the Space (RAV-248).
+    Q_PROPERTY(QString aiAndSpaceOnText READ aiAndSpaceOnText NOTIFY stateChanged)
 
 public:
     static constexpr int kDebounceMs = 1500;
@@ -111,6 +113,7 @@ public:
     QString changeLoginsText() const;
     QString aiOnText() const;
     QString showSpaceText() const;
+    QString aiAndSpaceOnText() const;
     // What both say about the agents' logins otherwise. `mode` is the Automation Space's
     // spaceEffectiveLoginsMode(); empty when it uses the person's logins. "Here" is that Space.
     Q_INVOKABLE static QString ownLoginsText(QString const& mode, QString const& state);
@@ -222,6 +225,7 @@ private:
         PickingPrivate,
         AiOn,
         ShowingSpace,
+        AiAndSpaceOn, // only both together
     };
     AlsoSignsOut wantedAlsoSignsOut(Mode mode, bool otherSpaceSandboxed) const;
     AlsoSignsOut m_alsoSignsOut { AlsoSignsOut::Nothing };
