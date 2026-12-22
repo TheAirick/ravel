@@ -4,6 +4,7 @@
 #include "CrashDiagnostics.h"
 #include "CrashLogStore.h"
 #include "EmbeddedMetadata.h"
+#include "FailedHostLookups.h"
 #include "HoverOverlayRenderer.h"
 #include "RavelWebApplication.h"
 #include "RoundedWebViewNode.h"
@@ -425,10 +426,71 @@ public:
         view->set_presents_from_cpu_memory(prefer_cpu_memory);
         view->set_window_size(initial_viewport);
         view->handle_resize();
+        view->watch_for_failed_hosts();
         return view;
     }
 
-    ~RavelPageView() override = default;
+    ~RavelPageView() override
+    {
+        live_views().remove(this);
+    }
+
+    // RAV-193: runs `load` once the address of `url` has been looked up afresh. Only for what the person
+    // does in Ravel itself or on the engine's error page: a page must not be able to tell which sites
+    // failed before, so its own navigations always go ahead as they are.
+    void load_after_fresh_lookup(URL::URL const& url, std::function<void()> load)
+    {
+        drop_held_load();
+        auto held = std::make_shared<std::function<void()>>(std::move(load));
+        m_held_load = held;
+        notify_held_load_changed();
+        Ravel::FailedHostLookups::askAgain(session(), url, [this, weak = std::weak_ptr(held)]() {
+            // The view owns the held load: gone once the view is, or something else was started.
+            auto const current = weak.lock();
+            if (!current || current != m_held_load)
+                return;
+            m_held_load.reset();
+            (*current)();
+            notify_held_load_changed();
+        });
+    }
+
+    bool drop_held_load()
+    {
+        if (!m_held_load)
+            return false;
+        m_held_load.reset();
+        notify_held_load_changed();
+        return true;
+    }
+
+    // Whether a load of the host failed before, or is getting no answer right now.
+    bool failed_before(URL::URL const& url) const
+    {
+        if (Ravel::FailedHostLookups::isNoted(session(), url))
+            return true;
+        for (auto const* view : live_views()) {
+            if (&view->session() != &session())
+                continue;
+            if (auto unanswered = view->unanswered_url(); unanswered.has_value() && unanswered->host() == url.host())
+                return true;
+        }
+        return false;
+    }
+
+    // The engine's own "Can't reach" page is showing.
+    bool shows_unreachable_page() const
+    {
+        return has_traversable() && traversable().active_document().creation_url() == URL::about_error()
+            && !certificate_warning().has_value();
+    }
+
+    // The person gives up on the current load.
+    void note_load_abandoned()
+    {
+        if (auto url = unanswered_url(); url.has_value())
+            Ravel::FailedHostLookups::noteFailed(session(), *url);
+    }
 
     // RAV-48: every upstream discard call goes through the bridge. Upstream only answers views that
     // support discarding, and claiming that permanently would let upstream's own TabDiscarder
@@ -607,6 +669,7 @@ public:
 
     void detach_owner()
     {
+        m_held_load.reset(); // it would load into the owner's view
         m_owner = nullptr;
     }
 
@@ -742,10 +805,89 @@ private:
         return content_position;
     }
 
+    static QSet<RavelPageView*>& live_views()
+    {
+        static QSet<RavelPageView*> s_views;
+        return s_views;
+    }
+
+    // A load this old whose site hasn't answered anything counts as failed when the person tries
+    // again: the address the engine remembers may be a wrong one.
+    static constexpr int kUnansweredLoadMs = 5000;
+
+    // Where the navigation is by now, after redirects.
+    static URL::URL current_url_of(WebView::CanonicalNavigation const& navigation)
+    {
+        if (auto const* populating = navigation.state.get_pointer<WebView::CanonicalNavigation::Populating>())
+            return populating->loader->request().history_entry.url;
+        return navigation.url;
+    }
+
+    Optional<URL::URL> unanswered_url() const
+    {
+        if (!has_traversable() || !m_load_started.isValid() || m_load_started.elapsed() < kUnansweredLoadMs)
+            return {};
+        auto const navigation = traversable().uncommitted_navigation();
+        if (!navigation)
+            return {};
+        return current_url_of(*navigation);
+    }
+
+    void watch_for_failed_hosts()
+    {
+        live_views().insert(this);
+        add_navigation_listener({
+            .on_load_start = [this](URL::URL const&) {
+                m_load_started.start();
+                page_may_have_started_load();
+            },
+            .on_load_finish = [this](URL::URL const& finished_url) {
+                if (!has_traversable())
+                    return;
+                if (shows_unreachable_page())
+                    Ravel::FailedHostLookups::noteFailed(session(), finished_url);
+                else if (!certificate_warning().has_value())
+                    Ravel::FailedHostLookups::noteLoaded(session(), finished_url);
+            },
+        });
+    }
+
+    void page_may_have_started_load()
+    {
+        if (!has_traversable())
+            return;
+        auto const navigation = traversable().uncommitted_navigation();
+        if (!navigation || navigation->started_in_browser_ui == WebView::StartedInBrowserUI::Yes)
+            return;
+        // Whatever the page starts now takes the place of what was held before.
+        drop_held_load();
+
+        // "Try again" is a script on the error page. Only that page itself, not one that opened this
+        // window, and only with the person's own click or key. There is no other page left to notice.
+        if (!shows_unreachable_page() || !navigation->retry.has_value()
+            || navigation->retry->source_page_id != page().id()
+            || !m_owner || !m_owner->loadStartFollowsPersonInput()) {
+            return;
+        }
+        auto const url = navigation->url;
+        traversable().did_cancel_navigation(navigation->navigation_id);
+        load_after_fresh_lookup(url, [this, url]() {
+            load_from_browser_ui(url, Web::Bindings::NavigationHistoryBehavior::Replace);
+        });
+    }
+
+    void notify_held_load_changed()
+    {
+        if (m_owner)
+            m_owner->setLoadHeldForLookup(m_held_load != nullptr);
+    }
+
     QPointer<RavelWebViewItem> m_owner;
     std::vector<RavelWebViewItem::LinkNavigation> m_link_navigations;
     Core::AnonymousBuffer m_theme;
     Gfx::IntSize m_viewport_size;
+    QElapsedTimer m_load_started;
+    std::shared_ptr<std::function<void()>> m_held_load;
     mutable Gfx::SharedImageBuffer const* m_cached_readback_buffer { nullptr };
     mutable QImage m_cached_readback_image;
 };
@@ -952,6 +1094,8 @@ struct PendingPeekNavigation {
     quint64 generation { 0 };
 };
 PendingPeekNavigation s_pendingPeekNavigation;
+// RAV-193: tabs (-1: Mini Ravel) whose next load the person asked for in Ravel itself.
+QSet<int> s_loadsAskedByPerson;
 int s_liveLinkNavigations = 0;
 
 std::optional<InspectedNavigation> inspectUncommittedNavigation(WebView::CanonicalTraversable& traversable)
@@ -1357,6 +1501,7 @@ void RavelWebViewItem::setPendingPeekNavigation(QString const& url, LinkNavigati
         .isPrivate = isPrivate,
         .generation = generation,
     };
+    s_loadsAskedByPerson.remove(-1);
     if (QCoreApplication* app = QCoreApplication::instance(); app && pending) {
         // Mini Ravel loads it at once; don't keep the source page around if it never does.
         QTimer::singleShot(10000, app, [generation]() {
@@ -1740,7 +1885,8 @@ bool RavelWebViewItem::frameFitsView(int frameWidth, int frameHeight) const
 
 bool RavelWebViewItem::canHandOverPage() const
 {
-    return hasLivePage() && !m_beforeUnloadPending && !m_closeBeforeUnloadInFlight && !m_startupNavigationHeld;
+    return hasLivePage() && !m_beforeUnloadPending && !m_closeBeforeUnloadInFlight && !m_startupNavigationHeld
+        && !m_loadHeldForLookup;
 }
 
 bool RavelWebViewItem::handPageOver(RavelWebViewItem& from, std::function<void()> const& makeReceiver)
@@ -1859,6 +2005,7 @@ void RavelWebViewItem::unloadPageViewInternal(OwnPtr<RavelPageView>* handover)
     bool const wasLoading = isLoading();
     m_isLoading = false;
     m_startupNavigationHeld = false;
+    m_loadHeldForLookup = false;
     if (wasLoading)
         emit isLoadingChanged();
     setLoadProgress(0.0);
@@ -3148,6 +3295,7 @@ void RavelWebViewItem::ensurePageView()
 
     m_pageView->on_load_start = [this]() {
         releaseSettledLinkNavigationsSoon();
+        m_loadStartFollowsPersonInput = recentUserGestureForLinkRouting();
         if (m_interceptingNavigationForPeek)
             return;
         if (m_swallowViewLoadStartAfterPeekIntercept) {
@@ -4028,6 +4176,16 @@ void RavelWebViewItem::ensurePageView()
     dispatchInitialOrPendingNavigation();
 }
 
+void RavelWebViewItem::setLoadHeldForLookup(bool held)
+{
+    if (m_loadHeldForLookup == held)
+        return;
+    bool const wasLoading = isLoading();
+    m_loadHeldForLookup = held;
+    if (isLoading() != wasLoading)
+        emit isLoadingChanged();
+}
+
 void RavelWebViewItem::setStartupNavigationHeld(bool held)
 {
     if (m_startupNavigationHeld == held)
@@ -4115,6 +4273,17 @@ void RavelWebViewItem::loadUrl(QString const& url)
     loadUrlInternal(url, /*fromAgent=*/false);
 }
 
+void RavelWebViewItem::loadUrlFromPerson(QString const& url)
+{
+    expectLoadAskedByPerson(m_tabId);
+    loadUrl(url);
+}
+
+void RavelWebViewItem::expectLoadAskedByPerson(int tabId)
+{
+    s_loadsAskedByPerson.insert(tabId);
+}
+
 void RavelWebViewItem::loadUrlFromAgent(QString const& url)
 {
     loadUrlInternal(url, /*fromAgent=*/true);
@@ -4154,6 +4323,7 @@ void RavelWebViewItem::loadUrlInternal(QString const& url, bool fromAgent)
     auto parsed = parse_user_url(trimmed);
     // Any Mini Ravel load uses up the waiting link, so a later load can't.
     auto linkNavigation = takePendingPeekNavigation(parsed.has_value() ? qstring_from_ak_string(parsed->serialize()) : QString());
+    bool const askedByPerson = s_loadsAskedByPerson.remove(m_tabId);
 
     bool const hasCertWarning = m_pageView && m_pageView->certificate_warning().has_value();
     if (is_blocked_about_webui_url(trimmed, hasCertWarning)) {
@@ -4165,6 +4335,8 @@ void RavelWebViewItem::loadUrlInternal(QString const& url, bool fromAgent)
         // This same load comes back here once the page view is ready.
         if (linkNavigation)
             s_pendingPeekNavigation.navigation = std::move(linkNavigation);
+        if (askedByPerson)
+            s_loadsAskedByPerson.insert(m_tabId);
         m_pendingUrl = trimmed;
         m_pendingHtml.clear();
         m_pendingUrlFromAgent = fromAgent;
@@ -4215,9 +4387,17 @@ void RavelWebViewItem::loadUrlInternal(QString const& url, bool fromAgent)
         clearFaviconIfCrossSite(prevUrl, normalized);
     }
     if (linkNavigation && !fromAgent) {
+        m_pageView->drop_held_load();
         m_pageView->load_link(std::move(linkNavigation));
         return;
     }
+    if (askedByPerson && !fromAgent && m_pageView->failed_before(*parsed)) {
+        m_pageView->load_after_fresh_lookup(*parsed, [this, target = *parsed]() {
+            m_pageView->load_from_browser_ui(target);
+        });
+        return;
+    }
+    m_pageView->drop_held_load();
     m_pageView->load_from_browser_ui(*parsed);
 }
 
@@ -4246,6 +4426,7 @@ void RavelWebViewItem::loadHtml(QString const& html)
         return;
     m_autoAcceptAgentNavigationBeforeUnload = false;
     m_agentNavBeforeUnloadTimer.stop();
+    m_pageView->drop_held_load();
     auto const utf8 = ak_byte_string_from_qstring(html);
     m_pageView->load_html(utf8.view());
 }
@@ -4261,6 +4442,7 @@ void RavelWebViewItem::goBack()
     if (m_pageView) {
         m_autoAcceptAgentNavigationBeforeUnload = false;
         m_agentNavBeforeUnloadTimer.stop();
+        m_pageView->drop_held_load();
         m_pageView->traverse_the_history_by_delta(-1);
     }
 }
@@ -4276,6 +4458,7 @@ void RavelWebViewItem::goForward()
     if (m_pageView) {
         m_autoAcceptAgentNavigationBeforeUnload = false;
         m_agentNavBeforeUnloadTimer.stop();
+        m_pageView->drop_held_load();
         m_pageView->traverse_the_history_by_delta(1);
     }
 }
@@ -4296,6 +4479,11 @@ void RavelWebViewItem::reload()
     if (m_pageView) {
         m_autoAcceptAgentNavigationBeforeUnload = false;
         m_agentNavBeforeUnloadTimer.stop();
+        if (m_pageView->shows_unreachable_page()) {
+            m_pageView->load_after_fresh_lookup(m_pageView->url(), [this]() { m_pageView->reload(); });
+            return;
+        }
+        m_pageView->drop_held_load();
         m_pageView->reload();
     }
 }
@@ -4708,8 +4896,10 @@ void RavelWebViewItem::waitForUnresponsivePage()
 
 void RavelWebViewItem::stopLoading()
 {
-    if (m_pageView)
-        m_pageView->stop_loading();
+    if (!m_pageView || m_pageView->drop_held_load())
+        return;
+    m_pageView->note_load_abandoned();
+    m_pageView->stop_loading();
 }
 
 void RavelWebViewItem::resetFindState()
@@ -6142,6 +6332,7 @@ void RavelWebViewItem::sendAgentPointerClickCss(qreal cssX, qreal cssY)
 {
     if (!m_pageView)
         return;
+    m_lastLinkGestureTimer.invalidate(); // what follows isn't the person's doing
     double const dpr = m_pageView->device_pixel_ratio() > 0.0 ? m_pageView->device_pixel_ratio() : 1.0;
     double const zoom = m_zoomLevel > 0.0 ? m_zoomLevel : 1.0;
     double const scale = dpr * zoom;

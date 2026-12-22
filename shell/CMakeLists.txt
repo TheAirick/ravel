@@ -665,6 +665,10 @@ qt_add_qml_module(ravel-shell
         src/engine/ContentBlockerVerify.cpp
         src/engine/DownloadFloodVerify.h
         src/engine/DownloadFloodVerify.cpp
+        src/engine/AddressRetryVerify.h
+        src/engine/AddressRetryVerify.cpp
+        src/engine/FailedHostLookups.h
+        src/engine/FailedHostLookups.cpp
         src/engine/BeforeUnloadVerify.h
         src/engine/BeforeUnloadVerify.cpp
         src/lifecycle/SleepPolicy.h
@@ -1229,6 +1233,7 @@ add_executable(ravel-presentation-tests
     src/automation/UploadPolicy.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
+    src/engine/FailedHostLookups.cpp
     src/model/DownloadGate.h
     src/model/DownloadGate.cpp
     src/model/DownloadGuard.h
@@ -1488,6 +1493,7 @@ add_executable(ravel-tabmodel-tests
     src/automation/UploadPolicy.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
+    src/engine/FailedHostLookups.cpp
     src/model/DownloadGate.h
     src/model/DownloadGate.cpp
     src/model/DownloadGuard.h
@@ -1885,6 +1891,7 @@ add_executable(ravel-lifecycle-tests
     src/automation/UploadPolicy.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
+    src/engine/FailedHostLookups.cpp
     src/model/DownloadGate.h
     src/model/DownloadGate.cpp
     src/model/DownloadGuard.h
@@ -2100,6 +2107,7 @@ add_executable(ravel-palette-tests
     src/automation/UploadPolicy.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
+    src/engine/FailedHostLookups.cpp
     src/model/DownloadGate.h
     src/model/DownloadGate.cpp
     src/model/DownloadGuard.h
@@ -2426,6 +2434,7 @@ add_executable(ravel-essentials-tests
     src/automation/UploadPolicy.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
+    src/engine/FailedHostLookups.cpp
     src/model/DownloadGate.h
     src/model/DownloadGate.cpp
     src/model/DownloadGuard.h
@@ -2691,6 +2700,7 @@ add_executable(ravel-boosts-vim-tests
     src/automation/UploadPolicy.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
+    src/engine/FailedHostLookups.cpp
     src/model/DownloadGate.h
     src/model/DownloadGate.cpp
     src/model/DownloadGuard.h
