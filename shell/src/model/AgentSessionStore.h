@@ -44,8 +44,8 @@ class TabManager;
 //     one: the agents' logins are saved, taken out of memory, and come back when none is left.
 //   - When the Automation Space stops using the private set, that set is replaced, so no other Space
 //     ever gets it.
-//   - A file that can't be opened is set aside and tried again at every start, until it opens or the
-//     person signs the agents out.
+//   - A file that can't be opened is set aside and tried again at every start, until it opens, the
+//     person signs the agents out, or there are more than kMaxSetAsideFiles.
 //   - Without an open keyring nothing is written and the logins are wiped at exit, as before.
 //   - With local automation off, nothing is read, unlocked or changed.
 //   - Cookie names, values and sites never reach a log, the CLI or MCP.
@@ -73,6 +73,7 @@ public:
     static constexpr int kRefreshIntervalMs = 5000;
     static constexpr int kLoadDeadlineMs = 8000;
     static constexpr int kQuitWaitMs = 4000;
+    static constexpr int kMaxSetAsideFiles = 5;
 
     explicit AgentSessionStore(bool standaloneForTesting, QObject* parent = nullptr);
     ~AgentSessionStore() override;
@@ -187,6 +188,8 @@ private:
     static QStringList setAsideFiles(QString const& filePath);
     static QString oldKeysPath(QString const& filePath);
     bool setAside(QString const& path) const;
+    // Down to kMaxSetAsideFiles, `cantOpen` first, then the oldest. m_fileMutex must be held.
+    void dropSurplusSetAside(QStringList const& cantOpen) const;
 
     bool m_started { false };
     bool m_shutdown { false };

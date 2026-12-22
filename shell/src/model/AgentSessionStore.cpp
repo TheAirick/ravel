@@ -721,6 +721,28 @@ bool AgentSessionStore::setAside(QString const& path) const
     return QFile::rename(path, QFileInfo(path).dir().filePath(kSetAsidePrefix + stamp + QStringLiteral(".bin")));
 }
 
+void AgentSessionStore::dropSurplusSetAside(QStringList const& cantOpen) const
+{
+    QStringList files = setAsideFiles(m_filePath);
+    // Those that opened just now go by themselves, once their logins are saved again.
+    files.removeIf([this](QString const& path) { return m_openedSetAside.contains(path); });
+    std::stable_partition(files.begin(), files.end(), [&](QString const& path) { return !cantOpen.contains(path); });
+    auto const keyIdOf = [](QString const& path) { return AgentSessionFile::keyIdOf(readAll(path)).value_or(QByteArray()); };
+    QList<QByteArray> dropped;
+    while (files.size() > kMaxSetAsideFiles) {
+        QString const path = files.takeLast();
+        dropped.append(keyIdOf(path));
+        QFile::remove(path);
+    }
+    if (dropped.isEmpty())
+        return;
+    // A key that no file needs any more goes too.
+    for (QString const& path : files + m_openedSetAside)
+        dropped.removeAll(keyIdOf(path));
+    dropped.removeAll(m_keyId);
+    listOldKeys(dropped);
+}
+
 AgentSessionStore::LoadResult AgentSessionStore::load()
 {
     LoadResult result;
@@ -739,6 +761,7 @@ AgentSessionStore::LoadResult AgentSessionStore::load()
     }
 
     bool currentOpened = false;
+    QStringList cantOpen; // damaged, or the key is gone from an open keyring
     for (QString const& path : candidates) {
         bool const isCurrent = path == m_filePath;
         QFile file(path);
@@ -752,12 +775,16 @@ AgentSessionStore::LoadResult AgentSessionStore::load()
         file.close();
 
         auto const keyId = AgentSessionFile::keyIdOf(sealed);
-        if (!keyId.has_value())
+        if (!keyId.has_value()) {
+            cantOpen.append(path);
             continue;
+        }
         QByteArray encodedKey;
         SecretStoreStatus const status = m_keyring->readOwnSecret(keyAttributes(*keyId), encodedKey);
-        if (status == SecretStoreStatus::NotFound)
+        if (status == SecretStoreStatus::NotFound) {
+            cantOpen.append(path);
             continue;
+        }
         if (status != SecretStoreStatus::Ok) {
             if (!m_key.isEmpty())
                 continue;
@@ -774,6 +801,7 @@ AgentSessionStore::LoadResult AgentSessionStore::load()
             secureWipeByteArray(*plaintext);
         if (!opened) {
             secureWipeByteArray(key);
+            cantOpen.append(path);
             continue;
         }
         if (isCurrent)
@@ -790,11 +818,13 @@ AgentSessionStore::LoadResult AgentSessionStore::load()
             result.contents.addMissingSites(contents);
         }
     }
-    if (currentOpened)
+    std::lock_guard lock(m_fileMutex);
+    if (currentOpened) {
+        dropSurplusSetAside(cantOpen);
         return result;
+    }
 
     // The current file did not open. Keep it, out of the way, and never write over it.
-    std::lock_guard lock(m_fileMutex);
     if (QFileInfo::exists(m_filePath) && !setAside(m_filePath)) {
         result.contents = {};
         m_openedSetAside.clear();
@@ -803,6 +833,7 @@ AgentSessionStore::LoadResult AgentSessionStore::load()
         result.status = LoadStatus::FileError;
         return result;
     }
+    dropSurplusSetAside(cantOpen);
     if (m_key.isEmpty()) {
         std::cerr << "ravel-shell: the agents' saved logins could not be opened; they were set aside and agents start signed out\n";
         result.previousUnreadable = true;
