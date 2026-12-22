@@ -556,6 +556,7 @@ set(RAVEL_CONFIG_SOURCES
     src/config/RavelConfigInternal.h
     src/config/RavelConfigLoad.cpp
     src/config/RavelConfigRead.cpp
+    src/config/RavelConfigSave.cpp
 )
 
 qt_add_executable(ravel-shell
