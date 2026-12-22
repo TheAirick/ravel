@@ -553,7 +553,7 @@ QSet<int> TabLifecycleManager::visibleTabIds() const
     if (m_tabManager->activeTabId() >= 0)
         out.insert(m_tabManager->activeTabId());
     for (auto const& tab : m_tabManager->tabs()) {
-        if (tab.isActive || m_tabManager->isTabInActiveSplit(tab.id) || tab.isInPip)
+        if (tab.isActive || m_tabManager->isTabInActiveSplit(tab.id) || tab.isInPip || tab.inMiniRavel)
             out.insert(tab.id);
     }
     if (m_mediaController && m_mediaController->pipActive() && m_mediaController->pipTabId() >= 0)
@@ -675,7 +675,7 @@ bool TabLifecycleManager::isTabExemptEntry(TabEntry const& tab, bool forFreeze) 
         return true;
     if (tab.isActive || m_tabManager->activeTabId() == tab.id)
         return true;
-    if (m_tabManager->isTabInActiveSplit(tab.id))
+    if (m_tabManager->isTabInActiveSplit(tab.id) || tab.inMiniRavel)
         return true;
     if (m_mediaController && m_mediaController->pipActive() && m_mediaController->pipTabId() == tab.id)
         return true;
@@ -2033,6 +2033,8 @@ QString TabLifecycleManager::keptAwakeReason(int tabId) const
         return QStringLiteral("Ravel page");
     if (tab->agentActive || tab->agentBusy)
         return QStringLiteral("assistant at work");
+    if (tab->inMiniRavel)
+        return QStringLiteral("open in Mini Ravel");
     if (tab->isInPip || (m_mediaController && m_mediaController->pipActive() && m_mediaController->pipTabId() == tabId))
         return QStringLiteral("Picture-in-Picture");
     if (m_mediaController && m_mediaController->keepsTabAwake(tabId))

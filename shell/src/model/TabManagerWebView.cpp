@@ -284,7 +284,7 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
         if (row < 0)
             return;
         bool const fs = view->htmlFullscreen();
-        if (fs && m_activeTabId != tabId) {
+        if (fs && m_activeTabId != tabId && !isTabInMiniRavel(tabId)) {
             view->exitHtmlFullscreen();
             return;
         }
@@ -301,7 +301,8 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
         // RAV-42 §1.4 G5: A page's window.focus() must NEVER pull the user across Spaces
         // or steal focus from an agent-driven / agent-opened tab.
         auto const* tab = tabById(tabId);
-        if (!tab)
+        // A click in Mini Ravel must not pull the page back into the main window.
+        if (!tab || isTabInMiniRavel(tabId))
             return;
         if ((!tab->isEssential && tab->workspaceId != m_currentWorkspaceId)
             || tab->agentOpened
@@ -424,7 +425,7 @@ void TabManager::syncTabFromWebView(int tabId, RavelWebViewItem* view)
     tab.isMuted = view->isMuted();
     tab.hoveredUrl = view->hoveredUrl();
     tab.presentationMode = view->presentationMode();
-    tab.htmlFullscreen = (m_activeTabId == tabId) && view->htmlFullscreen();
+    tab.htmlFullscreen = (m_activeTabId == tabId || isTabInMiniRavel(tabId)) && view->htmlFullscreen();
 
     emitRowDataChanged(row, {
         TitleRole,
@@ -591,6 +592,8 @@ void TabManager::bindToWebApplication()
                 if (fromPeek)
                     sourceSpaceId = resolvedPeekWorkspaceId();
             }
+            // RAV-192: a tab's page shown in Mini Ravel opens links like any other page there.
+            fromPeek = fromPeek || isTabInMiniRavel(sourceTabId);
             bool const hasOpener = (traversable.active_browsing_context().opener_browsing_context() != nullptr)
                 || traversable.active_browsing_context().is_auxiliary();
             bool const isPopupWindow = hints.popup
@@ -613,6 +616,7 @@ void TabManager::bindToWebApplication()
             bool const openerEligibleForStaging = !hasOpener
                 || (!hasNamedTarget && sourceHadUserGesture);
             bool const shouldStage = !isPopupWindow
+                && !fromPeek
                 && openerEligibleForStaging
                 && activate
                 && sourceTabId >= 0
@@ -622,6 +626,7 @@ void TabManager::bindToWebApplication()
                 && newTabPeekEnabled
                 && !(isPrivate && !m_peekSupportsPrivate);
             bool const stageOpenerBoundaryFallback = hasOpener
+                && !fromPeek
                 && essentialHasNoSharedSpace
                 && sourceTabId >= 0
                 && !isTabAgentDriven(sourceTabId)
@@ -700,9 +705,11 @@ void TabManager::bindToWebApplication()
             QString const serialized = qstring_from_ak_string(url.serialize());
             bool const activate = (activate_tab == Web::HTML::ActivateTab::Yes);
             int const sourceId = tabIdForPageView(source_view);
-            bool const fromPeek = (sourceId < 0) && isPeekPageView(source_view);
-            QString const peekSpaceId = fromPeek ? resolvedPeekWorkspaceId() : QString();
-            bool const peekIsPrivate = fromPeek && isPeekViewPrivate();
+            bool const fromMiniRavelTab = isTabInMiniRavel(sourceId);
+            bool const fromPeek = fromMiniRavelTab || ((sourceId < 0) && isPeekPageView(source_view));
+            QString const peekSpaceId = fromMiniRavelTab ? workspaceIdForTab(sourceId)
+                                                         : (fromPeek ? resolvedPeekWorkspaceId() : QString());
+            bool const peekIsPrivate = fromMiniRavelTab ? isTabInPrivateSession(sourceId) : (fromPeek && isPeekViewPrivate());
             QMetaObject::invokeMethod(
                 this,
                 [this, serialized, activate, sourceId, fromPeek, peekSpaceId, peekIsPrivate]() {
@@ -727,9 +734,13 @@ void TabManager::bindToWebApplication()
             QString const serialized = qstring_from_ak_string(navigation.url.serialize());
             bool const activate = (activate_tab == Web::HTML::ActivateTab::Yes);
             int const sourceId = selfForPeek->tabIdForPageView(source_view);
-            bool const fromPeek = (sourceId < 0) && selfForPeek->isPeekPageView(source_view);
-            QString const peekSpaceId = fromPeek ? selfForPeek->resolvedPeekWorkspaceId() : QString();
-            bool const peekIsPrivate = fromPeek && selfForPeek->isPeekViewPrivate();
+            bool const fromMiniRavelTab = selfForPeek->isTabInMiniRavel(sourceId);
+            bool const fromPeek = fromMiniRavelTab || ((sourceId < 0) && selfForPeek->isPeekPageView(source_view));
+            QString const peekSpaceId = fromMiniRavelTab ? selfForPeek->workspaceIdForTab(sourceId)
+                                                         : (fromPeek ? selfForPeek->resolvedPeekWorkspaceId() : QString());
+            bool const peekIsPrivate = fromMiniRavelTab
+                ? selfForPeek->isTabInPrivateSession(sourceId)
+                : (fromPeek && selfForPeek->isPeekViewPrivate());
             bool const isUserActivation = (navigation.user_involvement == Web::HTML::UserNavigationInvolvement::Activation);
             bool const isFormSubmission = (navigation.csp_navigation_type == Web::ContentSecurityPolicy::Directives::NavigationType::FormSubmission);
             bool const hasDocumentResource = !navigation.document_resource.has<Empty>();

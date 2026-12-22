@@ -183,6 +183,9 @@ struct TabEntry {
     bool isAudible { false };
     bool isMuted { false };
     bool isInPip { false };
+    // RAV-192: the tab's own live page is on show in Mini Ravel. Runtime only, never saved: the tab
+    // keeps its place in m_tabs, so a quit or crash brings it back exactly where it was.
+    bool inMiniRavel { false };
     bool htmlFullscreen { false };
     bool recentlySpawned { false };
     // Monotonic activation stamp for strict recent-sort ordering.
@@ -229,6 +232,10 @@ struct TabEntry {
     bool settingsLocalBack { false };
     // RAV-116: live per-tab zoom synced from engine/SitePrefsStore (not serialized to session.json).
     double zoomLevel { 1.0 };
+
+    // RAV-192: an ordinary tab gives up its sidebar row while its page is in Mini Ravel. Pinned tabs
+    // and Essentials are saved spots, so their row or tile stays.
+    bool awayInMiniRavel() const { return inMiniRavel && !isEssential && !isPinned; }
 };
 
 // Multi-tab model and controller exposed to QML.
@@ -300,6 +307,8 @@ class TabManager : public QAbstractListModel {
     Q_PROPERTY(bool sessionWriteProtected READ sessionWriteProtected NOTIFY sessionWriteProtectedChanged)
     // RAV-92: actual QGuiApplication::focusWindow() (unlike Window.active, does not propagate across transientParent).
     Q_PROPERTY(QObject* focusWindow READ focusWindow NOTIFY focusWindowChanged)
+    // RAV-192: the tab whose live page Mini Ravel is showing, or -1.
+    Q_PROPERTY(int miniRavelTabId READ miniRavelTabId NOTIFY miniRavelTabChanged)
     Q_PROPERTY(bool peekSupportsPrivate READ peekSupportsPrivate WRITE setPeekSupportsPrivate NOTIFY peekSupportsPrivateChanged)
 
 public:
@@ -327,6 +336,7 @@ public:
         IsAudibleRole,
         IsMutedRole,
         IsInPipRole,
+        InMiniRavelRole,
         RecentlySpawnedRole,
         IsEssentialRole,
         IsPinnedRole,
@@ -471,6 +481,31 @@ public:
         QString const& url,
         bool focusUrl = false,
         int sourceTabId = -1);
+    // RAV-192: moving a tab's own live page into Mini Ravel and back (TabManagerMiniRavel.cpp).
+    // The tab entry never leaves the model and its RavelWebViewItem is never recreated: only the
+    // window that shows it changes, so nothing reloads.
+    int miniRavelTabId() const { return m_miniRavelTabId; }
+    Q_INVOKABLE bool isTabInMiniRavel(int tabId) const { return tabId >= 0 && tabId == m_miniRavelTabId; }
+    Q_INVOKABLE bool canMoveTabToMiniRavel(int tabId) const;
+    // The user's "Open in Mini Ravel". Mini Ravel answers by calling hostTabInMiniRavel() once it is
+    // free (a page of its own may first ask whether to leave the site).
+    Q_INVOKABLE bool requestMoveTabToMiniRavel(int tabId);
+    Q_INVOKABLE bool hostTabInMiniRavel(int tabId);
+    // Puts the page back in its own spot without showing it (Mini Ravel needs the room, or a pinned
+    // tab's or Essential's Mini Ravel was closed).
+    Q_INVOKABLE void returnMiniRavelTabQuietly();
+    // "Open in <Space>". Live when the Space uses the same logins, otherwise a fresh load there.
+    // Returns the tab now showing the page, or -1 while the page asks whether to leave the site.
+    Q_INVOKABLE int openMiniRavelTabInSpace(QString const& workspaceId);
+    // The same for a page that started in Mini Ravel: the page moves live into a new tab of the
+    // Space, or returns -1 when it may not (different logins, crashed), and the caller loads fresh.
+    Q_INVOKABLE int adoptMiniRavelPage(Ravel::RavelWebViewItem* view, QString const& workspaceId);
+    // Closing Mini Ravel: an ordinary tab closes (and can be reopened); a saved spot keeps its page.
+    Q_INVOKABLE bool closeMiniRavelTab();
+    // The Space, session and Essential state links from the page belong to.
+    Q_INVOKABLE QVariantMap miniRavelTabContext() const;
+    // True when a page from (private) session `isPrivate` may move live into this Space.
+    Q_INVOKABLE bool spaceSharesLogins(QString const& workspaceId, bool isPrivate) const;
     Q_INVOKABLE void registerPeekWebView(
         Ravel::RavelWebViewItem* view,
         QString const& workspaceId,
@@ -940,6 +975,16 @@ signals:
     void startPageShortcutsChanged();
     void tabCreated(int tabId, bool activated);
     void tabClosed(int tabId);
+    // RAV-192: Mini Ravel should take over this tab's live page (see hostTabInMiniRavel).
+    void moveTabToMiniRavelRequested(int tabId);
+    void miniRavelHostingStarting(int tabId);
+    void miniRavelTabChanged();
+    // Just before and just after the page leaves Mini Ravel. `how`: "shown" (now in the main
+    // window), "quiet" (back in its spot, not shown) or "closed" (its tab is closing).
+    void miniRavelTabLeaving(int tabId, QString const& how);
+    void miniRavelTabLeft(int tabId, QString const& how);
+    // The page in Mini Ravel needs the user (Leave site question, or the user asked for it again).
+    void miniRavelRaiseRequested();
     void tabUnloaded(int tabId);
     void windowCloseApproved();
     void windowCloseCancelled();
@@ -1093,6 +1138,12 @@ private:
     int reopenClosedRecordAtIndex(int closedIdx);
     void removeUntouchedDraftTabs(int* adjustIndex = nullptr);
     void deactivateActiveTabInternal();
+    // RAV-192: ends hosting; `how` is "shown" | "quiet" | "closed" (see miniRavelTabLeft).
+    void endMiniRavelHosting(QString const& how);
+    // Puts the page back first when its tab is about to be unloaded, re-filed or combined.
+    void settleMiniRavelTab(int tabId);
+    bool isTabInPrivateSession(int tabId) const;
+    int openFreshFromMiniRavel(int tabId, QString const& workspaceId);
     void showNextAfterLeaving(int preferredSplitSiblingId = -1, QSet<int> const& exclude = {}, bool quiet = false);
     int pickFallbackTabIdForWorkspace(QString const& workspaceId) const;
     int pickFallbackTabIdForWorkspace(QString const& workspaceId, QSet<int> const& exclude) const;
@@ -1284,6 +1335,7 @@ private:
     bool m_quietResting { false };
     QTimer m_startPageHandoffTimer;
     QHash<QString, int> m_windowActiveTabs;
+    int m_miniRavelTabId { -1 };
     int m_closedTabsRevision { 0 };
     int m_startPageShortcutsRevision { 0 };
     bool m_pinnedCollapsed { false };

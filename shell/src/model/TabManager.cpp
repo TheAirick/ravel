@@ -17,6 +17,7 @@
 #include <QGuiApplication>
 #include <QWindow>
 #include <QHash>
+#include <QScopeGuard>
 #include <QSet>
 #include <QTimer>
 #include <QVariantMap>
@@ -318,6 +319,8 @@ QVariant TabManager::data(QModelIndex const& index, int role) const
         return tab.isMuted;
     case IsInPipRole:
         return tab.isInPip;
+    case InMiniRavelRole:
+        return tab.inMiniRavel;
     case RecentlySpawnedRole:
         return tab.recentlySpawned;
     case IsEssentialRole:
@@ -387,6 +390,7 @@ QHash<int, QByteArray> TabManager::roleNames() const
         { IsAudibleRole, QByteArrayLiteral("isAudible") },
         { IsMutedRole, QByteArrayLiteral("isMuted") },
         { IsInPipRole, QByteArrayLiteral("isInPip") },
+        { InMiniRavelRole, QByteArrayLiteral("inMiniRavel") },
         { RecentlySpawnedRole, QByteArrayLiteral("recentlySpawned") },
         { IsEssentialRole, QByteArrayLiteral("isEssential") },
         { IsPinnedRole, QByteArrayLiteral("isPinned") },
@@ -910,7 +914,7 @@ int TabManager::todayCount() const
 {
     int count = 0;
     for (auto const& tab : m_tabs) {
-        if (!tab.isEssential && tab.workspaceId == m_currentWorkspaceId && !tab.isPinned)
+        if (!tab.isEssential && tab.workspaceId == m_currentWorkspaceId && !tab.isPinned && !tab.awayInMiniRavel())
             ++count;
     }
     return count;
@@ -1201,6 +1205,9 @@ bool TabManager::maybeRouteCrossSiteLinkToPeek(
     QString const& targetUrl,
     RavelWebViewItem::LinkNavigation navigation)
 {
+    // Links in a page that is already in Mini Ravel stay in it, as for pages that started there.
+    if (isTabInMiniRavel(sourceTabId))
+        return false;
     if (sourceTabId < 0 || isInternalUrl(targetUrl) || is_blocked_about_webui_url(targetUrl, /*hasCertificateWarning=*/false))
         return false;
     auto const* cfg = effectiveConfig();
@@ -1515,6 +1522,22 @@ bool TabManager::activateTab(int tabId)
     if (targetRow < 0)
         return false;
 
+    // RAV-192: showing a tab whose page is in Mini Ravel brings the page back. The row returns to the
+    // sidebar with this activation; the view changes window once its pane is on screen (below), so
+    // the page is never hidden in between.
+    bool const fromMiniRavel = isTabInMiniRavel(tabId);
+    if (fromMiniRavel) {
+        exitTabHtmlFullscreen(tabId);
+        m_tabs[targetRow].inMiniRavel = false;
+    }
+    auto const bringBack = qScopeGuard([this, fromMiniRavel, tabId]() {
+        if (!fromMiniRavel || !isTabInMiniRavel(tabId))
+            return;
+        endMiniRavelHosting(QStringLiteral("shown"));
+        if (m_activeTabId == tabId)
+            focusActiveWebView();
+    });
+
     qsizetype const initialTabCount = m_tabs.size();
 
     int const prevActiveId = m_activeTabId;
@@ -1679,7 +1702,7 @@ bool TabManager::activateTab(int tabId)
         && m_tabs[wakeRow].stackId.isEmpty()
         && m_tabs[wakeRow].splitGroupId.isEmpty()
         && !m_tabs[wakeRow].isDraftTab;
-    bool const activeTabOnlyStructure = !wasDeferred && !startPageChanged && !claimedLeft
+    bool const activeTabOnlyStructure = !wasDeferred && !startPageChanged && !claimedLeft && !fromMiniRavel
         && (m_tabs.size() == initialTabCount) && prevSimple && targetSimple;
 
     emit activeTabStateChanged();
@@ -1890,7 +1913,7 @@ bool TabManager::isTabVisibleInCollapsedFolder(int tabId) const
 
 bool TabManager::isTabVisibleInSidebar(TabEntry const& tab, QString const& collapsedModeOverride) const
 {
-    if (tab.isDraftTab)
+    if (tab.isDraftTab || tab.awayInMiniRavel())
         return false;
     if (tab.isEssential)
         return true;

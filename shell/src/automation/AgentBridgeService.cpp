@@ -3472,7 +3472,7 @@ void AgentBridgeService::handleTabs(QJsonObject const& cmdObj, CompletionCallbac
         item.insert(QStringLiteral("is_active"), tab.isActive);
         bool const isVisibleToUser = (tab.workspaceId == m_tabManager->activeWorkspaceId())
             && (tab.isActive || m_tabManager->isTabInActiveSplit(tab.id));
-        item.insert(QStringLiteral("is_visible"), isVisibleToUser);
+        item.insert(QStringLiteral("is_visible"), isVisibleToUser || tab.inMiniRavel);
         item.insert(QStringLiteral("is_agent_opened"), tab.agentOpened);
         item.insert(QStringLiteral("left_for_user"), tab.leftForUser);
         if (!tab.leftByAgent.isEmpty())

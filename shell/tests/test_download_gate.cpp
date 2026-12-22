@@ -741,6 +741,38 @@ void test_guard_view_closed()
     check(key >= 0 && !guard->gateForTesting().hasView(key) && fx.fetched.isEmpty(), "guard: closing the tab drops its held files");
 }
 
+// RAV-192: a live page moves to another view (Mini Ravel to a tab) with its waiting question.
+void test_guard_page_moves_to_another_view()
+{
+    GuardFixture fx;
+    DownloadGuard* guard = fx.guard;
+    auto mini = fx.view(40, -1, kPage);
+    auto tab = fx.view(-1, 7, kPage);
+    for (int i = 0; i < 3; ++i)
+        fx.engine.download(guard, 40, dl(i));
+    fx.engine.download(guard, 40, QStringLiteral("blob:https://shots.example/9"));
+    check(guard->promptCount(mini.get()) == 3, "guard: three files wait behind the page's question");
+    guard->movePage(mini.get(), tab.get());
+    check(guard->promptCount(tab.get()) == 3 && !guard->promptPending(mini.get()), "guard: the question moves with the page");
+    guard->movePage(mini.get(), mini.get());
+    guard->movePage(mini.get(), nullptr);
+    mini.reset();
+    QCoreApplication::processEvents();
+    check(guard->promptCount(tab.get()) == 3, "guard: closing the view it left drops nothing");
+    guard->answerPrompt(tab.get(), true);
+    check(fx.fetched.size() == 2 && guard->noticeCount(tab.get()) == 1, "guard: Allow on the new view fetches what was held");
+    auto next = fx.view(-1, 8, kPage);
+    guard->movePage(tab.get(), next.get());
+    check(guard->noticeCount(next.get()) == 1 && guard->noticeCount(tab.get()) == 0, "guard: the notice moves with the page");
+    check(guard->gateForTesting().tabIdForView(guard->viewKeyFor(next.get())) == 8, "guard: the new view keeps its own tab");
+
+    auto secret = fx.view(41, 9, kPage);
+    secret->setPrivate(true);
+    guard->movePage(next.get(), secret.get());
+    check(guard->noticeCount(next.get()) == 1 && guard->noticeCount(secret.get()) == 0,
+        "guard: nothing moves between a normal and a private view");
+}
+
 }
 
 int main(int argc, char** argv)
@@ -770,6 +802,7 @@ int main(int argc, char** argv)
     test_guard_engine_view_cache();
     test_guard_explicit_private_agent();
     test_guard_view_closed();
+    test_guard_page_moves_to_another_view();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " download gate test(s) failed\n";

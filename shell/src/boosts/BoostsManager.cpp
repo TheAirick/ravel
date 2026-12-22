@@ -293,9 +293,9 @@ void BoostsManager::bindTabManager(TabManager* tabManager)
     if (m_tabManager)
         disconnect(m_tabManager, nullptr, this, nullptr);
 
-    for (auto it = m_viewLoadConnections.begin(); it != m_viewLoadConnections.end(); ++it) {
-        if (it.value())
-            disconnect(it.value());
+    for (auto const& connections : std::as_const(m_viewLoadConnections)) {
+        for (auto const& connection : connections)
+            disconnect(connection);
     }
     m_viewLoadConnections.clear();
     m_jsAppliedGeneration.clear();
@@ -316,7 +316,8 @@ void BoostsManager::bindTabManager(TabManager* tabManager)
             return;
         auto connIt = m_viewLoadConnections.find(view);
         if (connIt != m_viewLoadConnections.end()) {
-            disconnect(connIt.value());
+            for (auto const& connection : std::as_const(connIt.value()))
+                disconnect(connection);
             m_viewLoadConnections.erase(connIt);
         }
         m_jsAppliedGeneration.remove(view);
@@ -335,11 +336,14 @@ void BoostsManager::attachViewSignals(RavelWebViewItem* view)
         return;
 
     QPointer<RavelWebViewItem> viewPtr(view);
-    QMetaObject::Connection conn = connect(view, &RavelWebViewItem::loadFinished, this, [this, viewPtr](QString const& loadedUrl) {
+    auto applyToLoadedPage = [this, viewPtr](QString const& loadedUrl) {
         if (viewPtr)
             applyBoostsOnLoadFinished(viewPtr.data(), loadedUrl);
-    });
-    m_viewLoadConnections.insert(view, conn);
+    };
+    // Boosts don't run in Mini Ravel, so a page that started there gets them when it becomes a tab.
+    m_viewLoadConnections.insert(view,
+        { connect(view, &RavelWebViewItem::loadFinished, this, applyToLoadedPage),
+            connect(view, &RavelWebViewItem::pageAdopted, this, applyToLoadedPage) });
 
     connect(view, &QObject::destroyed, this, [this, view]() {
         m_viewLoadConnections.remove(view);
