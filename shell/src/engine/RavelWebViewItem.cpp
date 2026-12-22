@@ -1,5 +1,6 @@
 #include "RavelWebViewItem.h"
 
+#include "AgentSessionGate.h"
 #include "ContentBlockerBridge.h"
 #include "CrashDiagnostics.h"
 #include "CrashLogStore.h"
@@ -1867,6 +1868,16 @@ bool RavelWebViewItem::isPageViewPrivate() const
     return m_privateSession;
 }
 
+static bool isInCurrentSession(RavelPageView const& page)
+{
+    return page.is_private() == WebView::IsPrivate::No || WebView::Application::private_session_if_open().ptr() == &page.session();
+}
+
+bool RavelWebViewItem::isInReplacedSession() const
+{
+    return m_pageView && !isInCurrentSession(*m_pageView);
+}
+
 void RavelWebViewItem::recreatePageView()
 {
     if (!m_pageView)
@@ -3124,7 +3135,8 @@ void RavelWebViewItem::ensurePageView()
     if (s_pendingAdoptedPageView) {
         bool const adoptedMatchesPrivacy = (!s_pendingAdoptedIsPrivate.has_value()
                                                || *s_pendingAdoptedIsPrivate == m_privateSession)
-            && ((s_pendingAdoptedPageView->is_private() == WebView::IsPrivate::Yes) == m_privateSession);
+            && ((s_pendingAdoptedPageView->is_private() == WebView::IsPrivate::Yes) == m_privateSession)
+            && isInCurrentSession(*s_pendingAdoptedPageView);
         if (!adoptedMatchesPrivacy) {
             // Never show a page in the other session. A handed-over one stays pending: handPageOver
             // gives it back to the view it came from.
@@ -4157,7 +4169,7 @@ void RavelWebViewItem::ensurePageView()
         return;
     }
 
-    if (ContentBlockerBridge::isStartupPolicyPending()) {
+    if (isNavigationOnHold()) {
         // RAV-103: hold the first navigation until the deferred startup content-blocker policy
         // has been installed after the first window frame, while keeping the address bar URL
         // populated and reporting isLoading=true so callers wait for the actual page load.
@@ -4174,6 +4186,12 @@ void RavelWebViewItem::ensurePageView()
     }
 
     dispatchInitialOrPendingNavigation();
+}
+
+bool RavelWebViewItem::isNavigationOnHold() const
+{
+    // RAV-130: pages with the agents' logins also wait until those are unlocked.
+    return ContentBlockerBridge::isStartupPolicyPending() || (m_privateSession && AgentSessionGate::isPending());
 }
 
 void RavelWebViewItem::setLoadHeldForLookup(bool held)
@@ -4198,7 +4216,7 @@ void RavelWebViewItem::setStartupNavigationHeld(bool held)
 
 void RavelWebViewItem::dispatchInitialOrPendingNavigation()
 {
-    if (!m_pageView || ContentBlockerBridge::isStartupPolicyPending())
+    if (!m_pageView || isNavigationOnHold())
         return;
 
     m_hasDispatchedInitialNavigation = true;
@@ -4242,7 +4260,7 @@ void RavelWebViewItem::dispatchInitialOrPendingNavigation()
 
 void RavelWebViewItem::flushPendingStartupNavigation()
 {
-    if (!m_pageView || ContentBlockerBridge::isStartupPolicyPending())
+    if (!m_pageView || isNavigationOnHold())
         return;
     if (std::exchange(m_pendingStartupReload, false)) {
         if (m_pendingHtml.isEmpty() && m_pendingUrl.isEmpty() && !m_pendingRestore) {
@@ -4331,7 +4349,7 @@ void RavelWebViewItem::loadUrlInternal(QString const& url, bool fromAgent)
         return;
     }
 
-    if (!m_pageView || ContentBlockerBridge::isStartupPolicyPending()) {
+    if (!m_pageView || isNavigationOnHold()) {
         // This same load comes back here once the page view is ready.
         if (linkNavigation)
             s_pendingPeekNavigation.navigation = std::move(linkNavigation);
@@ -4340,7 +4358,7 @@ void RavelWebViewItem::loadUrlInternal(QString const& url, bool fromAgent)
         m_pendingUrl = trimmed;
         m_pendingHtml.clear();
         m_pendingUrlFromAgent = fromAgent;
-        if (m_pageView && ContentBlockerBridge::isStartupPolicyPending())
+        if (m_pageView && isNavigationOnHold())
             setStartupNavigationHeld(true);
         QString const prevUrl = m_url;
         if (m_url != trimmed) {
@@ -4411,11 +4429,11 @@ void RavelWebViewItem::loadHtml(QString const& html)
         emit faviconSourceChanged();
     }
 
-    if (!m_pageView || ContentBlockerBridge::isStartupPolicyPending()) {
+    if (!m_pageView || isNavigationOnHold()) {
         m_pendingHtml = html;
         m_pendingUrl.clear();
         m_pendingUrlFromAgent = false;
-        if (m_pageView && ContentBlockerBridge::isStartupPolicyPending())
+        if (m_pageView && isNavigationOnHold())
             setStartupNavigationHeld(true);
         return;
     }
@@ -4469,7 +4487,7 @@ void RavelWebViewItem::reload()
     takePendingPeekNavigation({});
     if (!m_pageView)
         return;
-    if (ContentBlockerBridge::isStartupPolicyPending()) {
+    if (isNavigationOnHold()) {
         m_pendingStartupReload = true;
         setStartupNavigationHeld(true);
         return;

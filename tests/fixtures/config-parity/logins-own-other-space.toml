@@ -1,0 +1,6 @@
+[automation]
+enabled = true
+
+[automation.spaces.work]
+trust = "read-only"
+logins = "own"

@@ -2321,7 +2321,8 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     config->setSpaceAutomationTrust(personalId, QStringLiteral("off"));
 
                     // 16c. Automation Space with logins=shared, allow_agent_auth=false, web=public:
-                    // - User-opened shared tab in Automation Space is refused with auth_not_allowed.
+                    // - RAV-130: a tab the person opens there uses the agents' own logins too, never the
+                    //   person's, so agents may read it and it shows nothing of theirs.
                     // - Agent-opened tab opens directly in a logged-out sandboxed session (no shared cookies),
                     //   and full browsing (open_tab, read, snapshot, screenshot, console, fill, type, click,
                     //   key, wait, split, public host) works cleanly!
@@ -2353,10 +2354,28 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         { QStringLiteral("tab_id"), userAutoTab },
                         { QStringLiteral("selector"), QStringLiteral("#c") },
                     });
-                    bool const userAutoTabRefused = isAuthDenied(userAutoRead) && noSecretLeak(userAutoRead)
-                        && isAuthDenied(userAutoSnap) && noSecretLeak(userAutoSnap)
-                        && isAuthDenied(userAutoShot) && noSecretLeak(userAutoShot)
-                        && isAuthDenied(userAutoClick) && noSecretLeak(userAutoClick);
+                    // The page's own words are the same for everyone, so the person's cookie is what would tell.
+                    auto noPersonCookie = [](QJsonObject const& response) {
+                        return !QJsonDocument(response).toJson(QJsonDocument::Compact).contains("ravel42=shared");
+                    };
+                    auto* userAutoView = tabMgr->webViewForTab(userAutoTab);
+                    bool const userAutoTabSeparate = userAutoView && userAutoView->privateSession() && userAutoView->isPageViewPrivate()
+                        && !readCookiesViaJs(userAutoTab).contains(QStringLiteral("ravel42=shared"))
+                        && userAutoRead.value(QStringLiteral("ok")).toBool(false) && noPersonCookie(userAutoRead)
+                        && userAutoSnap.value(QStringLiteral("ok")).toBool(false) && noPersonCookie(userAutoSnap)
+                        && userAutoShot.value(QStringLiteral("ok")).toBool(false)
+                        && noPersonCookie(userAutoClick);
+                    if (!userAutoTabSeparate) {
+                        std::cerr << "ravel-shell: verify-agent-bridge 16c person's tab: private=" << (userAutoView && userAutoView->privateSession())
+                                  << " pagePrivate=" << (userAutoView && userAutoView->isPageViewPrivate())
+                                  << " sharedCookie=" << readCookiesViaJs(userAutoTab).contains(QStringLiteral("ravel42=shared"));
+                        for (auto const& response : { userAutoRead, userAutoSnap, userAutoShot, userAutoClick })
+                            std::cerr << " [ok=" << response.value(QStringLiteral("ok")).toBool(false)
+                                      << " reason=" << response.value(QStringLiteral("reason")).toString().toStdString()
+                                      << " error=" << response.value(QStringLiteral("error")).toString().toStdString()
+                                      << " leak=" << !noPersonCookie(response) << "]";
+                        std::cerr << '\n';
+                    }
 
                     QJsonObject const autoOffOpen = sendAutomationJson(QJsonObject {
                         { QStringLiteral("type"), QStringLiteral("open_tab") },
@@ -2375,7 +2394,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         { QStringLiteral("type"), QStringLiteral("tabs") },
                         { QStringLiteral("space"), QStringLiteral("Automation") },
                     });
-                    bool autoOffListedOnlyAgent = false;
+                    bool autoOffListedBoth = false;
                     if (autoOffTabs.value(QStringLiteral("ok")).toBool(false)) {
                         QJsonArray const arr = autoOffTabs.value(QStringLiteral("tabs")).toArray();
                         bool sawAgent = false;
@@ -2388,7 +2407,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             if (tid == userAutoTab)
                                 sawUser = true;
                         }
-                        autoOffListedOnlyAgent = sawAgent && !sawUser;
+                        autoOffListedBoth = sawAgent && sawUser;
                     }
 
                     QJsonObject const autoOffRead = sendAutomationJson(QJsonObject {
@@ -2536,14 +2555,14 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     if (userAutoTab >= 0)
                         tabMgr->closeTab(userAutoTab);
 
-                    // 16e. Status reports "off" / "shared" / "sandboxed", and switching Personal Space
+                    // 16e. Status reports "own" / "shared" / "sandboxed", and switching Personal Space
                     // from Share saved logins to Off immediately cancels an in-flight op and refuses reads.
                     config->setSpaceAutomationAllowAuth(autoId, false);
                     config->flushPendingWrites();
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
                     QJsonObject const statusOff = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("status") } });
                     bool const statusOffOk = statusOff.value(QStringLiteral("spaces")).toObject()
-                        .value(autoId).toObject().value(QStringLiteral("logins")).toString() == QStringLiteral("off");
+                        .value(autoId).toObject().value(QStringLiteral("logins")).toString() == QStringLiteral("own");
                     config->setSpaceLoginsMode(autoId, QStringLiteral("sandboxed"));
                     config->flushPendingWrites();
                     QJsonObject const statusSandbox = sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("status") } });
@@ -2607,8 +2626,8 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
 
                     bool const step16Ok = inboxLoaded && personalInboxHasCookie
                         && roPersonalBlocked && fcSharedAllRefused
-                        && userAutoTabRefused && autoOffLoaded && autoOffIsPrivate
-                        && autoOffListedOnlyAgent && autoOffPublicWorks && autoOffSplitOk
+                        && userAutoTabSeparate && autoOffLoaded && autoOffIsPrivate
+                        && autoOffListedBoth && autoOffPublicWorks && autoOffSplitOk
                         && autoOffPublicHostOk && flippedToShared && flippedBackToPrivate
                         && statusOffOk && statusSandboxOk && statusSharedOk && personalOffImmediateOk;
                     reportStep(
@@ -2619,9 +2638,9 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             .arg(personalInboxHasCookie ? "true" : "false")
                             .arg(roPersonalBlocked ? "true" : "false")
                             .arg(fcSharedAllRefused ? "true" : "false")
-                            .arg(userAutoTabRefused ? "true" : "false")
+                            .arg(userAutoTabSeparate ? "true" : "false")
                             .arg(autoOffIsPrivate ? "true" : "false")
-                            .arg(autoOffListedOnlyAgent ? "true" : "false")
+                            .arg(autoOffListedBoth ? "true" : "false")
                             .arg(autoOffPublicWorks ? "true" : "false")
                             .arg(autoOffSplitOk ? "true" : "false")
                             .arg(autoOffPublicHostOk ? "true" : "false")
@@ -3267,14 +3286,9 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     });
                     int const ovOffTab = ovAutoOff.value(QStringLiteral("tab_id")).toInt(-1);
                     auto const* ovOffEntry = tabMgr->tabById(ovOffTab);
-                    QJsonObject const ovOffAgentRead = sendAutomationJson(QJsonObject {
-                        { QStringLiteral("type"), QStringLiteral("read") },
-                        { QStringLiteral("tab_id"), ovOffTab },
-                    });
                     bool const ovOffOk = ovAutoOff.value(QStringLiteral("ok")).toBool(false)
                         && ovOffEntry && !ovOffEntry->agentOpened
-                        && !tabMgr->isTabInSandboxedSpace(ovOffTab)
-                        && ovOffAgentRead.value(QStringLiteral("reason")).toString() == QStringLiteral("auth_not_allowed");
+                        && tabMgr->isTabInSandboxedSpace(ovOffTab); // RAV-130: the agents' logins, never the person's
                     if (ovOffTab >= 0)
                         tabMgr->closeTab(ovOffTab);
 
@@ -3806,6 +3820,73 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             .arg(ncapSnap.value(QStringLiteral("status")).toString()));
                 }
 
+                // Check 19b (RAV-130): a page in the Automation Space that asks for a sign-in or a code shows the
+                // existing "needs you" on that Space, on that tab. Other pages and other Spaces don't.
+                {
+                    QString const loginsBefore = config->spaceLoginsMode(autoId);
+                    bool const allowAuthBefore = config->spaceAutomationAllowAuth(autoId);
+                    QString const trustBefore = config->spaceAutomationTrust(autoId);
+                    config->setSpaceAutomationAllowAuth(autoId, false);
+                    config->setSpaceLoginsMode(autoId, QStringLiteral("own"));
+                    config->setSpaceAutomationTrust(autoId, QStringLiteral("full-control"));
+                    config->addSpaceAutomationDomain(autoId, QStringLiteral("127.0.0.1"));
+                    config->flushPendingWrites();
+                    if (tabMgr->activeWorkspaceId() == autoId)
+                        tabMgr->switchWorkspace(personalId);
+                    tabMgr->clearSpaceAttention(autoId);
+                    auto ask = [&](QString const& type, int tabId) {
+                        return sendAutomationJson(QJsonObject { { QStringLiteral("type"), type }, { QStringLiteral("tab_id"), tabId } });
+                    };
+                    auto openInAutomation = [&](QString const& path) {
+                        int const tid = tabMgr->createAgentTab(autoId, baseUrl + path);
+                        waitTabReady(tid, path);
+                        return tid;
+                    };
+                    int const plainTab = openInAutomation(QStringLiteral("/rav130-plain"));
+                    QJsonObject const plain = ask(QStringLiteral("read"), plainTab);
+                    bool const plainOk = plain.value(QStringLiteral("status")).toString() == QStringLiteral("ok")
+                        && !tabMgr->spaceNeedsAttention(autoId);
+                    auto needsPerson = [&](QString const& type, int tabId) {
+                        tabMgr->clearSpaceAttention(autoId);
+                        tabMgr->setWorkspaceLastActiveTab(autoId, plainTab);
+                        QJsonObject const r = ask(type, tabId);
+                        bool const ok = r.value(QStringLiteral("status")).toString() == QStringLiteral("needs_attention")
+                            && r.value(QStringLiteral("reason")).toString() == QStringLiteral("login_required")
+                            && r.value(QStringLiteral("attention_requested")).toBool(false)
+                            && tabMgr->spaceNeedsAttention(autoId)
+                            && tabMgr->workspaceLastActiveTabId(autoId) == tabId
+                            && tabMgr->activeWorkspaceId() == personalId;
+                        if (!ok)
+                            std::cerr << "ravel-shell: verify-agent-bridge 19b " << type.toStdString() << ": status="
+                                      << r.value(QStringLiteral("status")).toString().toStdString() << " reason="
+                                      << r.value(QStringLiteral("reason")).toString().toStdString() << '\n';
+                        return ok;
+                    };
+                    int const wallTab = openInAutomation(QStringLiteral("/rav130-session-ended"));
+                    bool const wallRead = needsPerson(QStringLiteral("read"), wallTab);
+                    bool const wallSnapshot = needsPerson(QStringLiteral("snapshot"), wallTab);
+                    int const codeTab = openInAutomation(QStringLiteral("/rav130-enter-code"));
+                    bool const codeRead = needsPerson(QStringLiteral("read"), codeTab);
+                    bool const codeSnapshot = needsPerson(QStringLiteral("snapshot"), codeTab);
+                    // While the person is looking at the Space there is nothing to call them for.
+                    tabMgr->clearSpaceAttention(autoId);
+                    tabMgr->switchWorkspace(autoId);
+                    bool const quietWhenThere = !ask(QStringLiteral("read"), wallTab).value(QStringLiteral("attention_requested")).toBool(false)
+                        && !tabMgr->spaceNeedsAttention(autoId);
+                    tabMgr->switchWorkspace(personalId);
+                    reportStep(QStringLiteral("19b.rav130-sign-in-needs-the-person"),
+                        plainOk && wallRead && wallSnapshot && codeRead && codeSnapshot && quietWhenThere,
+                        QStringLiteral("plain=%1 wallRead=%2 wallSnapshot=%3 codeRead=%4 codeSnapshot=%5 quietWhenThere=%6")
+                            .arg(plainOk).arg(wallRead).arg(wallSnapshot).arg(codeRead).arg(codeSnapshot).arg(quietWhenThere));
+                    for (int const tid : { plainTab, wallTab, codeTab })
+                        tabMgr->closeTab(tid);
+                    tabMgr->clearSpaceAttention(autoId);
+                    config->setSpaceLoginsMode(autoId, loginsBefore);
+                    config->setSpaceAutomationAllowAuth(autoId, allowAuthBefore);
+                    config->setSpaceAutomationTrust(autoId, trustBefore);
+                    config->flushPendingWrites();
+                }
+
                 // Check 20 (RAV-146): Agent tabs "left for you" stay asleep across restarts with
                 // markers/tooltips/Accessible.name until Erik opens, moves, or closes them; 20-tab cap;
                 // closed non-private agent tabs go to Recently closed; ownership & Space guards.
@@ -4173,7 +4254,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     });
                     bool const privOffNotClosed = privOffClose.value(QStringLiteral("ok")).toBool(false)
                         && tabMgr->closedTabsForWorkspace(autoId, 10).isEmpty()
-                        && tabMgr->closedTabCount() == 0;
+                        && tabMgr->closedTabsForWorkspace(personalId, 10).isEmpty();
 
                     config->setSpaceLoginsMode(autoId, QStringLiteral("sandboxed"));
                     config->flushPendingWrites();
@@ -4192,8 +4273,11 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     config->setSpaceLoginsMode(autoId, QStringLiteral("shared"));
                     config->setSpaceAutomationAllowAuth(autoId, true);
                     config->flushPendingWrites();
+                    // Closed with separate logins, so it stays off the lists once the Space shares the person's.
+                    bool const stillNotListed = tabMgr->closedTabsForWorkspace(autoId, 10).isEmpty()
+                        && tabMgr->closedTabsForWorkspace(personalId, 10).isEmpty();
                     bool const closedOk = scClose.value(QStringLiteral("ok")).toBool(false)
-                        && sharedInClosed && privOffNotClosed && sbNotClosed;
+                        && sharedInClosed && privOffNotClosed && sbNotClosed && stillNotListed;
 
                     // 19f. Cannot leave non-agent, pinned, foldered, Essential, or non-Automation tabs;
                     // Read-only Automation Space matches open_tab(leave_for_user: true) trust parity.
@@ -5002,7 +5086,8 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     }
                     config->addSpaceAutomationDomain(autoId, QStringLiteral("localhost"));
                     config->flushPendingWrites();
-                    int const essSleepId = tabMgr->createTabInWorkspace(autoId, localhostStoreUrl, false);
+                    // From the person's Space: it already has the logins Essentials use, so it stays loaded.
+                    int const essSleepId = tabMgr->createTabInWorkspace(personalId, localhostStoreUrl, false);
                     bool const essSleepLoaded = waitTabReady(essSleepId, QStringLiteral("/rav151-store"));
                     tabMgr->setTabEssential(essSleepId, true);
                     bool const essFrozen = essSleepLoaded && lifecycle && lifecycle->freezeAvailable()

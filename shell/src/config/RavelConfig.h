@@ -242,6 +242,7 @@ public:
     static QString normalizeVimHintChars(QString const& raw, bool* ok = nullptr);
     static bool isValidAutomationTrust(QString const& trust);
     static bool isValidLoginsMode(QString const& mode);
+    static bool isAutomationSpaceKey(QString const& spaceKey);
     static bool isValidWebMode(QString const& mode);
     static bool isValidSearchEngine(QString const& engine);
     static bool isValidAppIcon(QString const& variant);
@@ -634,7 +635,10 @@ public:
     Q_INVOKABLE QString spaceAutomationTrust(QString const& spaceKey, QString const& spaceName = QString()) const;
     Q_INVOKABLE bool spaceAutomationAllowAuth(QString const& spaceKey, QString const& spaceName = QString()) const;
     Q_INVOKABLE QString spaceLoginsMode(QString const& spaceKey, QString const& spaceName = QString()) const;
-    // RAV-49: Effective logins mode: "sandboxed", "shared" (when allow_agent_auth is true), or "off".
+    // RAV-130: true when the Space has logins of its own that Ravel keeps (the Automation Space's default).
+    Q_INVOKABLE bool spaceKeepsLogins(QString const& spaceKey, QString const& spaceName = QString()) const;
+    // RAV-49: Effective logins mode: "own" (RAV-130, apart and kept), "sandboxed" (apart and wiped at exit),
+    // "shared" (when allow_agent_auth is true), or "off" (never for the Automation Space).
     Q_INVOKABLE QString spaceEffectiveLoginsMode(QString const& spaceKey, QString const& spaceName = QString()) const;
     static QString defaultMigrationStatePath();
     bool migrateAutomationSpaceLoginsOffOnce(QString const& migrationStatePath);

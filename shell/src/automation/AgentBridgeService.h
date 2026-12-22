@@ -182,6 +182,11 @@ private:
         std::function<void(RavelWebViewItem* view, CompletionCallback wrappedCallback)> onReady);
     void markTabAgentDriven(int tabId);
     bool requestCaptchaAttentionForSpace(QString const& spaceId, int tabId);
+    bool requestAttentionForSpace(QString const& spaceId, int tabId, QString const& reason);
+    // RAV-130: a page in the Automation Space asks for a sign-in or a code. Only the person can do that.
+    bool requestSignInAttention(ResolvedTarget const& target);
+    QJsonObject buildSignInRequiredJson(ResolvedTarget const& target);
+    void addSignInNotice(QJsonObject& res, ResolvedTarget const& target, QString const& url, QString const& signInState);
     void removeTabFromLiveOrder(int tabId);
     void clearTabAgentTimer(int tabId);
     void clearAllAgentTimers();

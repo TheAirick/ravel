@@ -619,7 +619,7 @@ void CredentialManager::queryForOrigin(QString const& url, int tabId)
     }
 
     if (m_isTabSandboxedCallback && tabId >= 0 && m_isTabSandboxedCallback(tabId)) {
-        emit originQueryReady(tabId, QString(), {}, QStringLiteral("Saved logins are off in Sandboxed Spaces."));
+        emit originQueryReady(tabId, QString(), {}, QStringLiteral("Your saved logins are off in this Space."));
         return;
     }
 
@@ -672,7 +672,7 @@ void CredentialManager::fillCredential(
     }
 
     if (m_isTabSandboxedCallback && tabId >= 0 && m_isTabSandboxedCallback(tabId)) {
-        emit autofillAborted(tabId, QStringLiteral("Saved logins are off in Sandboxed Spaces."));
+        emit autofillAborted(tabId, QStringLiteral("Your saved logins are off in this Space."));
         return;
     }
 

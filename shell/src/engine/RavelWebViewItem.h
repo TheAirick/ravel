@@ -227,6 +227,8 @@ public:
     QString workspaceId() const { return m_workspaceId; }
     void setWorkspaceId(QString const& workspaceId);
     Q_INVOKABLE bool isPageViewPrivate() const;
+    // The page is still in a private session that was replaced since (Clear Sandbox, Sign out agents).
+    bool isInReplacedSession() const;
     Q_INVOKABLE void recreatePageView();
     qint64 webContentPid() const { return m_webContentPid; }
     bool hasLivePageView() const { return m_pageView != nullptr; }
@@ -643,6 +645,7 @@ private:
 
     void ensurePageView();
     void dispatchInitialOrPendingNavigation();
+    bool isNavigationOnHold() const;
     void setStartupNavigationHeld(bool held);
     void setLoadHeldForLookup(bool held);
     void initWaylandPageSurface();

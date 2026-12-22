@@ -2,6 +2,7 @@
 #include "config/RavelConfig.h"
 #include "engine/PrivateSessionKeeper.h"
 #include "engine/RavelWebViewItem.h"
+#include "model/AgentSessionStore.h"
 #include "model/DownloadsManager.h"
 #include "model/TabManager.h"
 #include "verify/LoopbackVerifyHttpServer.h"
@@ -134,6 +135,8 @@ bool runVerifyPrivateSession(VerifyContext& ctx)
                 applyConfig();
                 QString const autoId = tabMgr->ensureAutomationSpace();
                 config->addSpaceAutomationDomain(autoId, QStringLiteral("127.0.0.1"));
+                // RAV-130: the Automation Space only uses the person's logins when it may.
+                config->setSpaceAutomationAllowAuth(autoId, true);
                 config->setSpaceLoginsMode(autoId, QStringLiteral("shared"));
                 applyConfig();
                 bool const noSandboxNothingHeld = !tabMgr->hasAnySandboxedSpace() && !privateSessionKeeper.isHolding()
@@ -191,7 +194,9 @@ bool runVerifyPrivateSession(VerifyContext& ctx)
                             yesNo(heldWhenAutoSpaceOn), yesNo(offNoTabsReleased), yesNo(offWithTabHeld), yesNo(offTabClosedReleased), yesNo(onHeld)));
 
                 // 3. Sign in by fixture in a Sandboxed (Automation Space) tab, unload every Sandboxed tab,
-                //    then read --auth: the login cookie is still sent.
+                //    then read --auth: the login cookie is still sent. RAV-130: AgentSessionStore owns the
+                //    session too, so it stops here; from now on this is about the keeper alone.
+                AgentSessionStore::instance()->shutdown();
                 int const signInTab = tabMgr->createTabInWorkspace(autoId, setUrl, true);
                 bool const signedInTab = waitUntil([&]() {
                     auto* v = tabMgr->webViewForTab(signInTab);

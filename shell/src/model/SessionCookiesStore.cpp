@@ -185,6 +185,7 @@ SessionCookieRecord SessionCookiesStore::fromLadybirdCookie(HTTP::Cookie::Cookie
     rec.httpOnly = cookie.http_only;
     rec.hostOnly = cookie.host_only;
     rec.partitionKey = qstring_from_utf16_view(cookie.partition_key.utf16_view());
+    rec.persistent = cookie.persistent;
     return rec;
 }
 
@@ -202,20 +203,19 @@ HTTP::Cookie::Cookie SessionCookiesStore::toLadybirdCookie(SessionCookieRecord c
     cookie.secure = record.secure;
     cookie.http_only = record.httpOnly;
     cookie.host_only = record.hostOnly;
-    // Always preserve session-only semantics.
-    cookie.persistent = false;
+    cookie.persistent = record.persistent;
     cookie.partition_key = utf16_string_from_qstring(record.partitionKey);
     return cookie;
 }
 
-QVector<SessionCookieRecord> SessionCookiesStore::captureFromJar(WebView::CookieJar& jar, qint64 nowMs)
+QVector<SessionCookieRecord> SessionCookiesStore::captureFromJar(WebView::CookieJar& jar, qint64 nowMs, Capture capture)
 {
     qint64 const now = effective_now_ms(nowMs);
     QVector<SessionCookieRecord> records;
     auto const allCookies = jar.get_all_cookies();
     records.reserve(static_cast<qsizetype>(allCookies.size()));
     for (auto const& cookie : allCookies) {
-        if (cookie.persistent)
+        if (cookie.persistent && capture == Capture::SessionOnly)
             continue;
         if (cookie.name.is_empty() || cookie.domain.is_empty())
             continue;
@@ -251,7 +251,8 @@ bool SessionCookiesStore::sameSnapshotContent(
             || x.secure != y.secure
             || x.httpOnly != y.httpOnly
             || x.hostOnly != y.hostOnly
-            || x.partitionKey != y.partitionKey) {
+            || x.partitionKey != y.partitionKey
+            || x.persistent != y.persistent) {
             return false;
         }
     }
@@ -276,6 +277,8 @@ QByteArray SessionCookiesStore::encodeSnapshot(QVector<SessionCookieRecord> cons
         obj.insert(QStringLiteral("hostOnly"), rec.hostOnly);
         if (!rec.partitionKey.isEmpty())
             obj.insert(QStringLiteral("partitionKey"), rec.partitionKey);
+        if (rec.persistent)
+            obj.insert(QStringLiteral("persistent"), true);
         arr.append(obj);
     }
 
@@ -343,6 +346,7 @@ bool SessionCookiesStore::decodeSnapshot(
         rec.httpOnly = obj.value(QStringLiteral("httpOnly")).toBool(false);
         rec.hostOnly = obj.value(QStringLiteral("hostOnly")).toBool(false);
         rec.partitionKey = obj.value(QStringLiteral("partitionKey")).toString();
+        rec.persistent = obj.value(QStringLiteral("persistent")).toBool(false);
         outCookies.append(std::move(rec));
     }
     return true;
@@ -433,6 +437,9 @@ int SessionCookiesStore::restoreFileIntoJar(WebView::CookieJar& jar, QString con
     QVector<SessionCookieRecord> records;
     if (!decodeSnapshot(file.readAll(), records))
         return 0;
+    // This file only ever holds session-only cookies.
+    for (SessionCookieRecord& rec : records)
+        rec.persistent = false;
     return restoreIntoJar(jar, records, nowMs);
 }
 

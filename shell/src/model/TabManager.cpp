@@ -146,6 +146,7 @@ void TabManager::connectConfigSignals()
         m_lastAutomationSpaceEffective = isAutomationSpaceEffectivelyEnabled();
         m_lastAutomationAllowAuth = currentAutomationAllowAuth(cfg);
         m_configChangedConn = QObject::connect(cfg, &RavelConfig::configChanged, this, [this, currentAutomationAllowAuth]() {
+            emit loginsPolicyAboutToApply();
             auto* curCfg = effectiveConfig();
             if (!curCfg || !curCfg->automationEnabled())
                 clearAllAgentStates();

@@ -478,6 +478,9 @@ bool CredentialBackends::entriesFromSecretServiceMetadata(
             continue;
         if (!CredentialMatcher::isValidItemId(meta.objectPath))
             continue;
+        // RAV-130: Ravel's own keys are not logins to offer or fill.
+        if (meta.attributes.value(QString::fromLatin1(SecretServiceClient::kOwnAppAttribute)) == QLatin1String(SecretServiceClient::kOwnAppName))
+            continue;
 
         QStringList hosts;
         QString username;

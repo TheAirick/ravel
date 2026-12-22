@@ -765,7 +765,7 @@ PolicyDecision AuthReadPolicy::evaluateLiveTabPolicy(
             } else if (!isAutoSpace) {
                 dec.message = QStringLiteral("Live tab automation requires a valid https:// URL (or http:// for localhost/127.0.0.1) without userinfo. To browse public websites signed out, turn on Settings > Automation > %1 > \"Let agents browse public websites\" and set %1 > Logins to Sandboxed (no logins).").arg(displaySpace);
             } else {
-                dec.message = QStringLiteral("Live tab automation requires a valid https:// URL (or http:// for localhost/127.0.0.1) without userinfo. To browse public websites signed out, turn on Settings > Automation > Automation > \"Let agents browse public websites\" and set Automation > Logins to Sandboxed or Off.");
+                dec.message = QStringLiteral("Live tab automation requires a valid https:// URL (or http:// for localhost/127.0.0.1) without userinfo. To browse public websites, turn on Settings > Automation > Automation > \"Let agents browse public websites\" and set Automation > Logins to \"Its own, kept\" or Private.");
             }
             return dec;
         }
@@ -788,11 +788,11 @@ PolicyDecision AuthReadPolicy::evaluateLiveTabPolicy(
             if (effectiveLogins == QStringLiteral("shared")) {
                 if (publicWeb) {
                     dec.message = isAutoSpace
-                        ? QStringLiteral("Automation is set to Share saved logins, so live tabs only open websites in Allowed websites. To read any public website signed out, use ravel_read, or set Automation > Logins to Sandboxed or Off in Settings > Automation.")
+                        ? QStringLiteral("Automation is set to Share saved logins, so live tabs only open websites in Allowed websites. To read any public website signed out, use ravel_read, or set Automation > Logins to \"Its own, kept\" or Private in Settings > Automation.")
                         : QStringLiteral("%1 is set to Share saved logins, so live tabs only open websites in Allowed websites. To read any public website signed out, use ravel_read, or set %1 > Logins to Sandboxed (no logins) in Settings > Automation.").arg(displaySpace);
                 } else if (publicLooking) {
                     dec.message = isAutoSpace
-                        ? QStringLiteral("That website is not in Automation's Allowed websites. Add it to Allowed websites in Settings > Automation for signed-in access, or turn on \"Let agents browse public websites\" and set Automation > Logins to Sandboxed or Off to browse public websites signed out.")
+                        ? QStringLiteral("That website is not in Automation's Allowed websites. Add it to Allowed websites in Settings > Automation for signed-in access, or turn on \"Let agents browse public websites\" and set Automation > Logins to \"Its own, kept\" or Private to browse public websites without your logins.")
                         : QStringLiteral("That website is not in %1's Allowed websites. Add it to Allowed websites in Settings > Automation for signed-in access, or turn on \"Let agents browse public websites\" and set %1 > Logins to Sandboxed (no logins) to browse public websites signed out.").arg(displaySpace);
                 } else {
                     dec.message = QStringLiteral("Local, private, and internal addresses are blocked unless explicitly added to Allowed websites in Settings > Automation.");
@@ -1228,6 +1228,29 @@ QString AuthReadPolicy::sharedTextVisibilityJs()
         static_cast<qsizetype>(kRavelTextVisibilityHelperJs.length()));
 }
 
+QString AuthReadPolicy::sharedSignInDetectJs()
+{
+    return QStringLiteral(R"RAVEL_JS(
+    function ravelSignInState(R, pageText) {
+        try {
+            const shown = (sel) => Array.from(R.apply(R.docQsa, document, [sel]))
+                .filter(el => ravelTextVisibility(el) === 'visible');
+            if (shown('input[type="password"]').length > 0) {
+                const titleLower = R.lower(R.apply(R.docTitle, document, []));
+                const headingText = Array.from(R.apply(R.docQsa, document, ['h1, h2, button, input[type="submit"]']))
+                    .slice(0, 12)
+                    .map(el => R.lower(el.textContent || R.attr(el, 'value')))
+                    .join(' ');
+                const looksLikeLogin = /(sign\s*in|log\s*in|authenticate|enter\s+your\s+password|member\s+login)/.test(titleLower + ' ' + headingText);
+                if (looksLikeLogin || pageText.length < 600) return 'login';
+            }
+            if (shown('input[autocomplete~="one-time-code"]').length > 0) return 'code';
+        } catch (_) {}
+        return 'none';
+    }
+)RAVEL_JS");
+}
+
 QString AuthReadPolicy::sharedCaptchaDetectJs()
 {
     return QString::fromUtf8(
@@ -1308,6 +1331,17 @@ QJsonObject AuthReadPolicy::buildNeedsAttentionJson(
     obj.insert(QStringLiteral("fetched_at"), utcNowIso8601());
     obj.insert(QStringLiteral("surfaced"), surfaced);
     return obj;
+}
+
+void AuthReadPolicy::attachSignInNotice(QJsonObject& res, bool attentionRequested)
+{
+    res.insert(QStringLiteral("status"), QStringLiteral("needs_attention"));
+    res.insert(QStringLiteral("reason"), QStringLiteral("login_required"));
+    res.insert(
+        QStringLiteral("message"),
+        QStringLiteral("This page asks for a sign-in or a code. Ask the user to finish it in this tab, then try again. The Automation Space keeps its own logins, apart from the user's."));
+    if (attentionRequested)
+        res.insert(QStringLiteral("attention_requested"), true);
 }
 
 void AuthReadPolicy::attachVisibleCaptchaNotice(QJsonObject& res, bool attentionRequested)

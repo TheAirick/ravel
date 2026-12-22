@@ -924,8 +924,8 @@ Window {
             actionToast.pendingPrimaryAction = ""
             actionToast.pendingSecondaryAction = ""
             var msg = fromSandboxed
-                ? qsTr("Opened from a Sandboxed Space \u2014 reopens without its cookies when you click it.")
-                : qsTr("Moved to a Sandboxed Space \u2014 reopens without your saved logins when you click it.")
+                ? qsTr("Opened from a Space with separate logins \u2014 reopens without them when you click it.")
+                : qsTr("Moved to a Space with separate logins \u2014 reopens without yours when you click it.")
             actionToast.showToast(msg, true, "", "", "")
         }
         onActiveTabChanged: Qt.callLater(root.restorePageFocusIfIdle)

@@ -151,6 +151,7 @@ Ravel is a standalone, open-source web browser made to work across Linux distros
 - **Local Unix Socket, CLI & MCP** — Talk to Ravel over `$XDG_RUNTIME_DIR/ravel/socket` (`0700` dir / `0600` socket) via the `ravel` CLI or `ravel mcp` (15 MCP tools for reading, snapshotting, interacting, and managing tabs).
 - **Simultaneous Background Agent Space** — Run offscreen live agent tabs with zero focus or Space theft:
   - Toggleable **Dedicated Automation Space** (ON/OFF)
+  - **Agents have their own logins** in the Automation Space, apart from yours, and stay signed in after Ravel closes (encrypted, key in your system keyring); *Sign out agents* wipes them
   - Per-Space **Sandboxed vs. Shared** login controls and strict **domain allowlists**
     - Media in a Sandboxed Space stays in that Space: it never appears in another Space's player or in your desktop's media controls.
   - Per-Space **public web** switch (`web = "public"`): agents may read any public website, always signed out in a fresh private session, behind a network filter that keeps every page request away from your computer and home network
@@ -340,14 +341,21 @@ Each Space has its own rules for scripts and assistants under `[automation.space
 trust = "full-control"           # off | read-only | full-control
 allowed_domains = ["netflix.com"] # sites agents may use with your saved logins
 web = "public"                   # allowed-only (default) | public
+logins = "own"                   # Automation Space only: own (default) | sandboxed | shared
 ```
 
+- **`logins`** — Settings → Automation → *Logins*. In the Automation Space, agents use accounts of their own, not those of your normal Spaces:
+  - **`"own"`** (*Its own, kept*, the default there) — cookies and local storage of that Space come back after a restart or a crash. They are saved in one file next to the browser profile, encrypted with AES-256-GCM. The key is only in your system keyring (Secret Service: GNOME Keyring, KWallet, KeePassXC, …). Without a keyring, or while it is locked, nothing is written, agents are signed out when Ravel closes, and Settings says so. While another Space is Sandboxed, keeping is paused and the saved logins are put away: agents and Sandboxed Spaces then use one private session, so signing in to a site in one signs in the other too (Settings says so). Your other Spaces and Essentials are never part of it. If the saved file can't be opened (another keyring, say), it is set aside and tried again at every start (at most five such files are kept).
+  - **`"sandboxed"`** (*Private*) — the same, but wiped when Ravel closes.
+  - **`"shared"`** with `allow_agent_auth = true` (*Share saved logins*) — agents use your logins on `allowed_domains`.
+  - *Sign out agents* deletes the file, any set aside, and their keys, and empties the open session at once, also in Mini Ravel. Another Ravel profile on the same keyring keeps its own. Turning AI off, or changing to *Share saved logins*, puts the agents' session away, so no Space of yours ever gets it. Neither the CLI nor MCP can read or export these logins. Data that sites keep only in IndexedDB is not saved yet.
+- For every other Space, `logins` is `"shared"` or `"sandboxed"`.
 - **`web = "allowed-only"`** (default) — agents only reach the sites in `allowed_domains`.
 - **`web = "public"`** — Settings → Automation → *Let agents browse public websites*. Agents can also read **any public `http(s)` site**: `ravel read <url> --space automation` or MCP `ravel_read` (omit `auth`, or pass `auth: false`). Each read runs in a fresh, signed-out, throwaway headless profile — never your sessions, never your open windows.
   - Always blocked, even in public mode: `localhost`, loopback, private and link-local addresses (`10/8`, `172.16/12`, `192.168/16`, `169.254/16`, `100.64/10`, `fc00::/7`, `fe80::/10`, …), single-label and local-only names (`.local`, `.internal`, `.lan`, `.home.arpa`, …), hostnames that resolve to any of those, `file:`, `ravel:` and every other non-`http(s)` scheme.
   - Every signed-out headless read (Space public reads and reads without a Space) runs behind a per-read network filter in `raveld` (an HTTP proxy on `127.0.0.1`). It resolves each host once, refuses any request to a non-public address — the page, every redirect hop, and everything the page loads (images, scripts, `fetch`/XHR, WebSockets) — and connects only to the address it checked, so DNS rebinding cannot slip a private address in. If the filter cannot start, nothing is loaded. Refused page requests are reported as `untrusted.blocked_requests`.
   - **Signed-in reads are unchanged:** `auth: true` / `--auth` still require the site in `allowed_domains`.
-  - Live agent tabs (`ravel_open_tab`, `ravel_navigate`) only open public sites when the Space also uses `logins = "sandboxed"`; Spaces that share your saved logins stay limited to `allowed_domains`. Live tabs run in the normal browser with that Space's sandboxed cookie jar: Ravel checks the address they open (including what the name resolves to), but not what the page itself loads, so prefer `ravel_read` for just reading a page. Those address lookups run off the browser's UI thread and are cached for a minute. A command that needs an address Ravel hasn't checked yet (a new site, a redirect, an expired answer) waits for the lookup within its own timeout and then carries on; if the lookup is too slow it fails with `timeout` before doing anything, and it never runs later. Closing or sleeping a tab and listing tabs never wait on DNS.
+  - Live agent tabs (`ravel_open_tab`, `ravel_navigate`) only open public sites when the Space has logins apart from yours (`logins = "sandboxed"`, or `"own"` in the Automation Space); Spaces that share your saved logins stay limited to `allowed_domains`. Live tabs run in the normal browser with that Space's sandboxed cookie jar: Ravel checks the address they open (including what the name resolves to), but not what the page itself loads, so prefer `ravel_read` for just reading a page. Those address lookups run off the browser's UI thread and are cached for a minute. A command that needs an address Ravel hasn't checked yet (a new site, a redirect, an expired answer) waits for the lookup within its own timeout and then carries on; if the lookup is too slow it fails with `timeout` before doing anything, and it never runs later. Closing or sleeping a tab and listing tabs never wait on DNS.
   - The kill switch (`automation.enabled`), Space trust `off`, and the untrusted-content guardrails still apply.
 
 ### Desktop launchers (`palette.sock`)
@@ -364,7 +372,7 @@ isn't AI, so this is not local automation:
   AI agents included (even with local automation off), can list the titles and site names of your
   tabs, history and archive, and switch tabs and Spaces. Turn the switch off if you don't want that;
 - it never lists or opens anything from a Sandboxed Space (`logins = "sandboxed"`, Ravel's private
-  session), including tabs archived from one; while a Sandboxed Space is active it won't open
+  session) or the Automation Space while it has its own logins, including tabs archived from one; while a Sandboxed Space is active it won't open
   history or archived pages into it, and *Open Current Page in Fallback Browser* is refused;
 - page titles reach the launcher without control or text-direction characters and capped at 300
   characters, so a page can't fake another entry.

@@ -45,6 +45,8 @@ struct SessionCookieRecord {
     bool httpOnly { false };
     bool hostOnly { false };
     QString partitionKey;
+    // Only the agents' own logins (RAV-130) hold lasting cookies; Ladybird keeps the person's itself.
+    bool persistent { false };
 
     bool operator==(SessionCookieRecord const&) const = default;
 };
@@ -94,7 +96,14 @@ public:
     static SessionCookieRecord fromLadybirdCookie(HTTP::Cookie::Cookie const& cookie);
     static HTTP::Cookie::Cookie toLadybirdCookie(SessionCookieRecord const& record);
 
-    static QVector<SessionCookieRecord> captureFromJar(WebView::CookieJar& jar, qint64 nowMs = -1);
+    enum class Capture {
+        SessionOnly,
+        All, // RAV-130: lasting cookies too
+    };
+    static QVector<SessionCookieRecord> captureFromJar(
+        WebView::CookieJar& jar,
+        qint64 nowMs = -1,
+        Capture capture = Capture::SessionOnly);
     // Compares sorted snapshots on every field except lastAccessTimeMs so read-only cookie
     // accesses do not trigger needless disk rewrites (RAV-81 N1).
     static bool sameSnapshotContent(
@@ -113,7 +122,8 @@ public:
     static bool removeSnapshot(QString const& path);
 
     // Merges snapshot records into `jar` without clobbering newer cookies already loaded
-    // from Ladybird.db. Always inserts with persistent = false.
+    // from Ladybird.db, session-only or not as each record says. restoreFileIntoJar() (the person's
+    // snapshot) only ever puts back session-only cookies.
     static int restoreIntoJar(
         WebView::CookieJar& jar,
         QVector<SessionCookieRecord> const& cookies,
