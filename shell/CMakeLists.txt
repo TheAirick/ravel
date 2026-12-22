@@ -553,6 +553,7 @@ set(RAVEL_WEBVIEWITEM_SOURCES
 set(RAVEL_CONFIG_SOURCES
     src/config/RavelConfig.h
     src/config/RavelConfig.cpp
+    src/config/RavelConfigInternal.h
 )
 
 qt_add_executable(ravel-shell

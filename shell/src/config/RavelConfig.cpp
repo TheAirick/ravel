@@ -4,6 +4,7 @@
 
 #include "config/PrivateFolders.h"
 #include "config/PublicWebUrl.h"
+#include "config/RavelConfigInternal.h"
 #include "config/SafeFileRead.h"
 #include "config/TomlLite.h"
 #include "config/TomlReader.h"
@@ -42,10 +43,10 @@
 
 namespace Ravel {
 
+using namespace RavelConfigInternal;
+
 namespace {
 
-constexpr qint64 kMaxConfigFileBytes = 1024 * 1024;
-constexpr qint64 kMaxThemeFileBytes = 256 * 1024;
 constexpr int kMaxThemeIncludeDepth = 4;
 
 // The top-level sections of config.toml, in the same order as Rust's KNOWN_SECTION_FIELDS
@@ -153,19 +154,6 @@ bool parse_toml_double(Toml::Value const& value, double& out)
     return true;
 }
 
-bool is_valid_hex_rgb(QString const& value)
-{
-    if (value.size() != 7 || value.at(0) != QLatin1Char('#'))
-        return false;
-    for (qsizetype i = 1; i < 7; ++i) {
-        char const c = value.at(i).toLatin1();
-        bool const hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
-        if (!hex)
-            return false;
-    }
-    return true;
-}
-
 using TomlVisitor = std::function<void(QString const& section, QString const& key, Toml::Value const& value)>;
 
 // Walks a parsed TOML document the way the old line reader presented it: one visitor call per
@@ -206,22 +194,6 @@ bool visit_toml_document(
     QStringList path;
     walk_toml_table(parsed.root, path, descend, visitor);
     return true;
-}
-
-QString expand_include_path(QString const& includeRaw, QString const& baseDir)
-{
-    QString expanded = includeRaw.trimmed();
-    if (expanded.startsWith(QStringLiteral("~/")))
-        expanded = QDir::homePath() + expanded.mid(1);
-    QFileInfo const info(expanded);
-    if (info.isRelative() && !baseDir.isEmpty())
-        return QDir(baseDir).filePath(expanded);
-    return expanded;
-}
-
-QByteArray sha256_bytes(QByteArray const& data)
-{
-    return QCryptographicHash::hash(data, QCryptographicHash::Sha256);
 }
 
 bool is_test_binary_name(QString const& appName)
