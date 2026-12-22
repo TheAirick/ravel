@@ -1911,10 +1911,13 @@ int main(int argc, char* argv[])
             if (auto* peekWin = rootWindow->findChild<QQuickWindow*>(QStringLiteral("peekWindow"))) {
                 QPointer<QQuickWindow> safePeekWin(peekWin);
                 QPointer<QQuickItem> safePeekCanvas(peekWin->findChild<QQuickItem*>(QStringLiteral("peekCanvasContainer")));
-                auto syncPeekBlur = [&peekGlassBridge, safePeekWin, safePeekCanvas, config]() {
+                QPointer<QQuickItem> safePeekFrame(peekWin->findChild<QQuickItem*>(QStringLiteral("peekWindowFrame")));
+                auto syncPeekBlur = [&peekGlassBridge, safePeekWin, safePeekCanvas, safePeekFrame, config]() {
                     if (!safePeekWin)
                         return;
-                    if (!safePeekWin->isVisible()) {
+                    // The compositor's blur can't fade, so it goes once Mini Ravel is mostly faded out
+                    // instead of leaving a blurred shape behind (RAV-192).
+                    if (!safePeekWin->isVisible() || (safePeekFrame && safePeekFrame->opacity() < 0.5)) {
                         peekGlassBridge.clearBlurRegion();
                         return;
                     }
@@ -1932,6 +1935,8 @@ int main(int argc, char* argv[])
                 QObject::connect(peekWin, &QWindow::heightChanged, &peekGlassBridge, syncPeekBlur);
                 QObject::connect(peekWin, &QWindow::visibleChanged, &peekGlassBridge, syncPeekBlur);
                 QObject::connect(config, &Ravel::RavelConfig::configChanged, &peekGlassBridge, syncPeekBlur);
+                if (safePeekFrame)
+                    QObject::connect(safePeekFrame, &QQuickItem::opacityChanged, &peekGlassBridge, syncPeekBlur);
                 if (safePeekCanvas) {
                     QObject::connect(safePeekCanvas, &QQuickItem::xChanged, &peekGlassBridge, syncPeekBlur);
                     QObject::connect(safePeekCanvas, &QQuickItem::yChanged, &peekGlassBridge, syncPeekBlur);
