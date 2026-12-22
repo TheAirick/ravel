@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QList>
+#include <QMultiHash>
 #include <QString>
 #include <QStringList>
 
@@ -19,6 +20,7 @@ namespace Ravel {
 //   /clean?id=T   no beforeunload handler + pagehide beacon
 //   /hang         beforeunload infinite loop to exercise the close timeout
 //   /beacon       records pagehide deliveries (query params id & ev)
+//   /delivered    answers only once /beacon?id=T has arrived (the pages above wait for it in pagehide)
 class BeforeUnloadFixtureServer {
 public:
     BeforeUnloadFixtureServer() = default;
@@ -42,6 +44,8 @@ private:
     std::atomic<bool> m_stop { false };
     mutable std::mutex m_mutex;
     QStringList m_beacons;
+    // Connections waiting on /delivered, by beacon id. Server thread only (and stop(), once it joined).
+    QMultiHash<QString, int> m_waitingForBeacon;
     std::thread m_thread;
 };
 

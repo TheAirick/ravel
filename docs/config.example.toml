@@ -27,6 +27,7 @@ mode = "system"
 accent = "system"
 # glass_opacity = 0.78
 glass_tint = ""
+# Font of Ravel's own text (web pages keep theirs). Empty: Inter, which comes with Ravel.
 font_family = ""
 include = ""
 

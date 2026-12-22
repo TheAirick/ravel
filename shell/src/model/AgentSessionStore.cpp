@@ -285,6 +285,9 @@ void AgentSessionStore::attachToSession()
     if (m_session.ptr() == session.ptr())
         return;
     detachFromSession();
+    // The engine ends a private session for good once its last browsing owner goes, even if something
+    // still references it, and gives later pages a new one. So own it, like PrivateSessionKeeper does.
+    session->add_browsing_owner();
     m_session = session;
     QPointer<AgentSessionStore> safeThis(this);
     m_session->storage_jar->on_change = [safeThis](WebView::StorageChange const& change) {
@@ -299,11 +302,13 @@ void AgentSessionStore::detachFromSession()
 {
     if (m_session)
         m_session->storage_jar->on_change = {};
-    m_session = nullptr;
     m_sites.clear();
     m_changedSites.clear();
     m_lastQueued = {};
     m_hasQueued = false;
+    // Owning no session before telling the engine: ending one runs its observers.
+    if (auto previous = std::exchange(m_session, nullptr))
+        previous->remove_browsing_owner();
 }
 
 void AgentSessionStore::replaceSession()

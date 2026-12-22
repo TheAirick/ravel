@@ -38,6 +38,8 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QFont>
+#include <QFontDatabase>
+#include <QFontInfo>
 #include <QGuiApplication>
 #include <QHoverEvent>
 #include <QImage>
@@ -312,6 +314,22 @@ bool runVerifySettings(VerifyContext& ctx)
                         .arg(webContentBefore)
                         .arg(webContentAfter)
                         .arg(firstFrameMs >= 0 ? firstFrameMs : openTimer.elapsed()));
+
+                // ---- RAV-195: the shell brings its own Inter and draws its text in it ----
+                {
+                    // Ids count up from 0 and the shell adds no other font: its six Inter files. (Medium and
+                    // SemiBold list a second family name of their own.)
+                    int bundled = 0;
+                    while (QFontDatabase::applicationFontFamilies(bundled).contains(QStringLiteral("Ravel Inter")))
+                        ++bundled;
+                    reportStep(
+                        QStringLiteral("1b.bundled-ui-font"),
+                        bundled == 6 && config->uiFontFamily() == QStringLiteral("Ravel Inter")
+                            && QFontInfo(QGuiApplication::font()).family() == QStringLiteral("Ravel Inter"),
+                        QStringLiteral("bundledFaces=%1 uiFont=%2 appFont=%3")
+                            .arg(bundled)
+                            .arg(config->uiFontFamily(), QFontInfo(QGuiApplication::font()).family()));
+                }
 
                 // ---- Step 2: Two-way sync across every settingsControl_<section>_<key> ----
                 if (settingsPage) {

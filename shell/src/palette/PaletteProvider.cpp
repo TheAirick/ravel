@@ -924,7 +924,7 @@ QVariantMap PaletteProvider::execute(QString const& itemId)
             return makeExecResult(false, itemId, {}, QStringLiteral("History entry not found"));
         if (!m_tabManager)
             return makeExecResult(false, itemId, {}, QStringLiteral("Tab manager unavailable"));
-        int const createdId = m_tabManager->createTab(url, true);
+        int const createdId = m_tabManager->createTab(url, true, -1, /*skipStartPage=*/false, /*askedByPerson=*/true);
         bool const ok = createdId >= 0;
         if (ok)
             emit raiseMainWindowRequested();

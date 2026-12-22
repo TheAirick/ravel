@@ -50,6 +50,7 @@ class RavelConfig : public QObject {
     Q_PROPERTY(QColor danger READ danger NOTIFY configChanged)
     Q_PROPERTY(qreal workspaceTintAlpha READ workspaceTintAlpha NOTIFY configChanged)
     Q_PROPERTY(QString fontFamily READ fontFamily NOTIFY configChanged)
+    Q_PROPERTY(QString uiFontFamily READ uiFontFamily NOTIFY configChanged)
 
     Q_PROPERTY(QString appIcon READ appIcon WRITE setAppIcon NOTIFY configChanged)
     Q_PROPERTY(bool appIconDesktop READ appIconDesktop WRITE setAppIconDesktop NOTIFY configChanged)
@@ -354,6 +355,18 @@ public:
     QColor danger() const { return m_state.danger; }
     qreal workspaceTintAlpha() const { return m_state.workspaceTintAlpha; }
     QString fontFamily() const { return m_state.fontFamily; }
+    // RAV-195: the font Ravel's text is really drawn in: the person's own setting if this system has
+    // that font, else the bundled Inter. The shell sets the resolver (UiFont.h), which gets an empty
+    // name when no font is set; without a resolver this is fontFamily.
+    QString uiFontFamily() const
+    {
+        if (!m_uiFontResolver)
+            return m_state.fontFamily;
+        bool const chosen = m_state.hasCustomFontFamily || !m_state.themeFontFamily.isEmpty();
+        return m_uiFontResolver(chosen ? m_state.fontFamily : QString());
+    }
+    // Call before the QML is loaded: it doesn't announce a change.
+    void setUiFontResolver(std::function<QString(QString const&)> resolver) { m_uiFontResolver = std::move(resolver); }
 
     QString appIcon() const { return m_state.appIcon; }
     Q_INVOKABLE void setAppIcon(QString const& variant);
@@ -924,6 +937,7 @@ private:
     bool m_persistenceEnabled { false };
     bool m_startupAlphaBuffer { true };
     bool m_readOnlyConfig { false };
+    std::function<QString(QString const&)> m_uiFontResolver;
     QString m_saveState { QStringLiteral("session-only") };
     QString m_saveStateMessage { QStringLiteral("Saving is off for this session.") };
     ConfigEditMap m_pendingEdits;

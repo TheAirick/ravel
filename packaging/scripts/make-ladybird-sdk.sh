@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build the Ravel Ladybird SDK overlay outside Nix (AUR, Flatpak, manual builds).
-# Mirrors the `ladybirdSdk` derivation in flake.nix step for step; keep the two in sync.
+# Mirrors the `ladybirdSdk` derivation in flake.nix step for step; keep the two in sync
+# (scripts/test_ladybird_sdk_scripts.py runs both and compares the results).
 #
 # Usage: make-ladybird-sdk.sh <engine-prefix> <engine-source> <out-dir>
 #   engine-prefix  installed upstream Ladybird (has include/, lib/, libexec/)
@@ -143,6 +144,13 @@ for h in VideoDecoderServerControlClient VideoDecoderServerControl; do
 done
 for h in WebContentClient WebContentServer WebContentTestClient WebContentTestServer WebUIClient WebUIServer; do
   link_service_header WebContent "Libraries/LibWebCommon/${h}Endpoint.h"
+done
+# Screen sharing (from Ladybird 2026-12-22): LibWebCommon generates these types.
+for h in ScreenCaptureTypes DisplayCaptureRequest; do
+  link_service_header LibScreenCapture "Libraries/LibWebCommon/${h}.h"
+done
+for h in ScreenCaptureServerControlClient ScreenCaptureServerControl; do
+  link_service_header ScreenCaptureServer "Libraries/LibWebView/${h}Endpoint.h"
 done
 
 materialize_include_dir RequestServer

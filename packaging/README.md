@@ -186,6 +186,9 @@ nix shell nixpkgs#shellcheck -c sh -c '
   shellcheck packaging/omarchy/install.sh packaging/scripts/make-ladybird-sdk.sh scripts/aur-update.sh scripts/build-release-assets.sh
 '
 
+# The SDK script makes the same headers as flake.nix
+python3 scripts/test_ladybird_sdk_scripts.py
+
 # AUR metadata sync & naming checks
 scripts/aur-update.sh --check
 

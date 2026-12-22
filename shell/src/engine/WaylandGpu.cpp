@@ -1,4 +1,5 @@
 #include "WaylandGpu.h"
+#include "config/PrivateFolders.h"
 
 #include <AK/AnyOf.h>
 #include <AK/NeverDestroyed.h>
@@ -323,7 +324,7 @@ Optional<PresentationGpuInfo> read_presentation_gpu_cache(QString const& path, Q
 
 bool write_presentation_gpu_cache(QString const& path, QByteArray const& key, PresentationGpuInfo const& info)
 {
-    if (path.isEmpty() || !QDir().mkpath(QFileInfo(path).absolutePath()))
+    if (path.isEmpty() || !makePrivateFolder(QFileInfo(path).absolutePath()))
         return false;
     QJsonObject object;
     object.insert(QStringLiteral("format"), presentation_gpu_cache_format);

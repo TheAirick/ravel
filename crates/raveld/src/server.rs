@@ -4,8 +4,8 @@ use ravel_ipc::{
     is_allowed_automation_key, is_mutating_automation_action, normalize_space_automation_key,
     read_bounded_line, resolve_automation_socket_path, resolve_effective_palette_provider,
     resolve_palette_socket_path, slugify_space_name, validate_auth_http_url, validate_url,
-    verify_socket_file, write_ndjson_frame, AgentResponse, AuthReadResponse, AutomationTrust,
-    Command, EffectiveSpaceAutomation, ErrorCode, OpenRequest, OpenVisibleRequest,
+    validate_visible_url, verify_socket_file, write_ndjson_frame, AgentResponse, AuthReadResponse,
+    AutomationTrust, Command, EffectiveSpaceAutomation, ErrorCode, OpenRequest, OpenVisibleRequest,
     OpenVisibleResponse, PaletteExecRequest, PaletteItem, PaletteItemKind, PaletteListRequest,
     PathError, RavelConfig, ReadFormat, ReadRequest, RequestEnvelope, ResponseEnvelope,
     ResponsePayload, ResponseResult, SnapshotRequest, SpaceActionRequest, TabInfo, TabMode,
@@ -1025,7 +1025,11 @@ impl DaemonState {
     }
 
     fn handle_open(&self, id: u64, req: OpenRequest, cfg: &RavelConfig) -> ResponseEnvelope {
-        let normalized_url = match validate_url(&req.url) {
+        let validated = match req.mode {
+            TabMode::Offscreen => validate_url(&req.url),
+            TabMode::Visible => validate_visible_url(&req.url),
+        };
+        let normalized_url = match validated {
             Ok(url) => url,
             Err(err) => return ResponseEnvelope::error(id, ErrorCode::InvalidUrl, err.to_string()),
         };

@@ -6,6 +6,7 @@
 #include "engine/RavelWebViewItem.h"
 #include "lifecycle/TabLifecycleManager.h"
 #include "model/TabManager.h"
+#include "verify/VerifyContext.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -31,6 +32,7 @@
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <utility>
 
 namespace Ravel {
 
@@ -43,6 +45,18 @@ QByteArray htmlResponse(QByteArray const& body)
         + QByteArray::number(body.size()) + QByteArrayLiteral("\r\n\r\n") + body;
 }
 
+void sendAndClose(int fd, QByteArray const& resp)
+{
+    qsizetype sent = 0;
+    while (sent < resp.size()) {
+        ssize_t const n = ::send(fd, resp.constData() + sent, static_cast<size_t>(resp.size() - sent), MSG_NOSIGNAL);
+        if (n <= 0)
+            break;
+        sent += n;
+    }
+    ::close(fd);
+}
+
 QByteArray cleanTag(QString const& raw)
 {
     QByteArray out;
@@ -51,6 +65,22 @@ QByteArray cleanTag(QString const& raw)
             out.append(static_cast<char>(c.unicode()));
     }
     return out.isEmpty() ? QByteArrayLiteral("x") : out.left(24);
+}
+
+// Sends the closing notification on pagehide, then holds the page in pagehide until the server has it.
+// Ladybird ends a closed tab's process without waiting for its sendBeacon() requests, so on a busy PC
+// one that is still connecting is lost (RAV-106, docs/upstream/ladybird-closing-beacon-lost.md). The
+// server answers /delivered only once the beacon is in, so nothing here depends on winning that race,
+// and a page that sends no beacon still fails its step.
+QByteArray pagehideBeaconScript(QByteArray const& tag)
+{
+    return QByteArrayLiteral("window.addEventListener('pagehide',function(){if(window.__sent)return;window.__sent=true;"
+                             "navigator.sendBeacon('/beacon?id=")
+        + tag
+        + QByteArrayLiteral("&ev=pagehide','ok');"
+                            "var held=new XMLHttpRequest();held.open('GET','/delivered?id=")
+        + tag
+        + QByteArrayLiteral("',false);try{held.send();}catch(e){}});");
 }
 
 QByteArray dirtyPageHtml(QByteArray const& tag)
@@ -73,12 +103,9 @@ QByteArray dirtyPageHtml(QByteArray const& tag)
         + tag
         + QByteArrayLiteral("';window.__clicks=0;window.__sent=false;"
                             "document.addEventListener('click',function(){window.__clicks++;});"
-                            "window.addEventListener('beforeunload',function(e){e.preventDefault();e.returnValue='';});"
-                            "window.addEventListener('pagehide',function(){if(window.__sent)return;window.__sent=true;"
-                            "navigator.sendBeacon('/beacon?id=")
-        + tag
-        + QByteArrayLiteral("&ev=pagehide','ok');});"
-                            "</script></body></html>");
+                            "window.addEventListener('beforeunload',function(e){e.preventDefault();e.returnValue='';});")
+        + pagehideBeaconScript(tag)
+        + QByteArrayLiteral("</script></body></html>");
 }
 
 QByteArray cleanPageHtml(QByteArray const& tag)
@@ -88,12 +115,9 @@ QByteArray cleanPageHtml(QByteArray const& tag)
                "<style>html,body{margin:0;height:100%;background:#0f172a;color:#e2e8f0;font:16px sans-serif;padding:40px;}</style>"
                "</head><body><h1>Clean Page</h1><script>window.__probe='clean-")
         + tag
-        + QByteArrayLiteral("';window.__sent=false;"
-                            "window.addEventListener('pagehide',function(){if(window.__sent)return;window.__sent=true;"
-                            "navigator.sendBeacon('/beacon?id=")
-        + tag
-        + QByteArrayLiteral("&ev=pagehide','ok');});"
-                            "</script></body></html>");
+        + QByteArrayLiteral("';window.__sent=false;")
+        + pagehideBeaconScript(tag)
+        + QByteArrayLiteral("</script></body></html>");
 }
 
 QByteArray hangPageHtml()
@@ -132,12 +156,9 @@ QByteArray shadowComposerPageHtml(QByteArray const& tag, QByteArray const& mode)
         + tag
         + QByteArrayLiteral("';window.__mode='")
         + mode
-        + QByteArrayLiteral("';window.__hasHandler=false;window.__beforeUnloadFired=0;window.__escCount=0;window.__blurOnEsc=false;window.__sent=false;"
-                            "window.addEventListener('pagehide',function(){if(window.__sent)return;window.__sent=true;"
-                            "navigator.sendBeacon('/beacon?id=")
-        + tag
-        + QByteArrayLiteral("&ev=pagehide','ok');});"
-                            "class ShredditLikeComposer extends HTMLElement{"
+        + QByteArrayLiteral("';window.__hasHandler=false;window.__beforeUnloadFired=0;window.__escCount=0;window.__blurOnEsc=false;window.__sent=false;")
+        + pagehideBeaconScript(tag)
+        + QByteArrayLiteral("class ShredditLikeComposer extends HTMLElement{"
                             "constructor(){super();const r=this.attachShadow({mode:'open'});"
                             "const ed=document.createElement('div');ed.id='ed';ed.contentEditable='true';"
                             "ed.style.cssText='width:100vw;height:100vh;box-sizing:border-box;padding:24px;outline:none;font:16px sans-serif;';"
@@ -381,6 +402,9 @@ void BeforeUnloadFixtureServer::stop()
     m_stop.store(true);
     if (m_thread.joinable())
         m_thread.join();
+    for (int const waiting : std::as_const(m_waitingForBeacon))
+        ::close(waiting);
+    m_waitingForBeacon.clear();
     if (m_listenFd >= 0) {
         ::close(m_listenFd);
         m_listenFd = -1;
@@ -451,6 +475,8 @@ void BeforeUnloadFixtureServer::handleClient(int fd)
     }
     QByteArray const tag = cleanTag(query.queryItemValue(QStringLiteral("id")));
 
+    QByteArray const noContent = QByteArrayLiteral("HTTP/1.1 204 No Content\r\nCache-Control: no-store\r\n"
+                                                   "Connection: close\r\nContent-Length: 0\r\n\r\n");
     QByteArray resp;
     if (path == "/dirty") {
         resp = htmlResponse(dirtyPageHtml(tag));
@@ -473,20 +499,22 @@ void BeforeUnloadFixtureServer::handleClient(int fd)
             std::lock_guard<std::mutex> lock(m_mutex);
             m_beacons.append(id + QLatin1Char(':') + ev);
         }
-        resp = QByteArrayLiteral("HTTP/1.1 204 No Content\r\nCache-Control: no-store\r\n"
-                                 "Connection: close\r\nContent-Length: 0\r\n\r\n");
+        resp = noContent;
+        for (int const waiting : m_waitingForBeacon.values(id))
+            sendAndClose(waiting, noContent);
+        m_waitingForBeacon.remove(id);
+    } else if (path == "/delivered") {
+        QString const id = QString::fromLatin1(tag);
+        if (!hasBeacon(id)) {
+            m_waitingForBeacon.insert(id, fd);
+            return;
+        }
+        resp = noContent;
     } else {
         resp = QByteArrayLiteral("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
     }
 
-    qsizetype sent = 0;
-    while (sent < resp.size()) {
-        ssize_t const n = ::send(fd, resp.constData() + sent, static_cast<size_t>(resp.size() - sent), MSG_NOSIGNAL);
-        if (n <= 0)
-            break;
-        sent += n;
-    }
-    ::close(fd);
+    sendAndClose(fd, resp);
 }
 
 void runBeforeUnloadVerify(
@@ -505,6 +533,7 @@ void runBeforeUnloadVerify(
         return;
     }
 
+    waitForEnginePlatformFeatures();
     QString const base = server.baseUrl();
     QString const shotDir = qEnvironmentVariable("RAVEL_BEFORE_UNLOAD_SHOT_DIR").trimmed();
 
@@ -1187,8 +1216,15 @@ void runBeforeUnloadVerify(
                     }
                 }
             }
-            if (tabs->tabById(ulTab))
-                tabs->closeTab(ulTab);
+            // A closed tab's row animates out on top of the next one and would take its click.
+            auto closeTabAndRow = [&](int tabId) {
+                if (tabs->tabById(tabId))
+                    tabs->closeTab(tabId);
+                VerifyHarness::pumpUntil([&]() {
+                    return findVisibleItem(window->contentItem(), QStringLiteral("tabRowMouse_%1").arg(tabId)) == nullptr;
+                }, 5000);
+            };
+            closeTabAndRow(ulTab);
 
             // Clean tab in unload-then-close mode still unloads immediately without prompting.
             int const cleanUlTab = tabs->createTab(base + QStringLiteral("/clean?id=ulclean"), true, -1, true);
@@ -1216,8 +1252,7 @@ void runBeforeUnloadVerify(
                     cleanXUnloaded = (e != nullptr && !e->isLoaded && bar() == nullptr);
                 }
             }
-            if (tabs->tabById(cleanUlTab))
-                tabs->closeTab(cleanUlTab);
+            closeTabAndRow(cleanUlTab);
 
             // Second dirty tab in unload-then-close mode: Shift+X closes and prompts.
             int const shxTab = openAndActivate(

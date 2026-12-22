@@ -104,7 +104,7 @@ GlassPopup {
         if (url.length === 0)
             return false
         if (historyPopup.tabManager)
-            historyPopup.tabManager.createTab(url, true)
+            historyPopup.tabManager.createTab(url, true, -1, false, true)
         historyPopup.closeHistory()
         historyPopup.entryOpened(url)
         return true

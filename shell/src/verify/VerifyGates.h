@@ -31,6 +31,7 @@ bool runVerifyAutofill(VerifyContext& ctx);
 bool runVerifyEssentials(VerifyContext& ctx);
 bool runVerifyAuthRead(VerifyContext& ctx);
 bool runVerifyPrivateSession(VerifyContext& ctx);
+bool runVerifyScreenShare(VerifyContext& ctx);
 bool runVerifyAgentBridge(VerifyContext& ctx);
 bool runVerifyClipboard(VerifyContext& ctx);
 bool runVerifyRicingOnboarding(VerifyContext& ctx);

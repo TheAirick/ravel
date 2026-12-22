@@ -23,7 +23,7 @@ _engine_prefix=/usr/lib/ravel/ladybird
 pkgdesc="Standalone Linux web browser on the upstream Ladybird engine"
 arch=('x86_64' 'aarch64')
 url="https://ravelbrowser.com"
-license=('BSD-2-Clause')
+license=('BSD-2-Clause' 'OFL-1.1')
 # Both Ravel and the unrelated GNOME viewer (AUR ravel-bin / ravel-git, which provide ravel)
 # install /usr/bin/ravel, as did Ravel's own earlier manual/source packages named ravel.
 conflicts=('ravel-browser-bin' 'ravel')
@@ -267,6 +267,8 @@ package() {
   cp -r "$srcdir/content-blocking" "$pkgdir/usr/share/ravel/content-blocking"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 "$srcdir/ladybird/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE.ladybird"
+  # RAV-195: Inter, the interface font inside ravel-shell.
+  install -Dm644 shell/fonts/Inter-LICENSE.txt "$pkgdir/usr/share/licenses/$pkgname/LICENSE.inter"
   install -Dm644 packaging/content-blocking/NOTICE.txt \
     "$pkgdir/usr/share/licenses/$pkgname/content-blocking-NOTICE.txt"
   install -Dm644 packaging/content-blocking/LICENSE-GPL-3.0.txt \

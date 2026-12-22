@@ -6,6 +6,9 @@
 #include "verify/FakeSecretService.h"
 #include "verify/VerifyGates.h"
 
+#include <LibWebView/Application.h>
+#include <LibWebView/BrowsingSession.h>
+
 #include <QCoreApplication>
 #include <QDir>
 #include <QDirIterator>
@@ -872,6 +875,16 @@ void runVerifyAgentLoginsPhase(QQmlApplicationEngine& engine, QString const& pha
         child.failures = 1;
         child.finish();
         return;
+    }
+    if (phase == QStringLiteral("sign-in") || phase == QStringLiteral("sign-in-then-crash")) {
+        // Before there is an Automation Space, an agent's background page can come and go. The engine ends
+        // a private session with its last owner; the store must own the one it watches, or what agents
+        // sign in to from here on lands in another session and is never saved.
+        auto const session = WebView::Application::session_for_new_view(WebView::IsPrivate::Yes);
+        session->add_browsing_owner();
+        session->remove_browsing_owner();
+        child.check(QStringLiteral("session-outlives-an-early-page"),
+            !session->browsing_has_ended() && WebView::Application::private_session_if_open() == session);
     }
     if (child.config->automationEnabled())
         child.check(QStringLiteral("automation-space"), child.tabs->ensureAutomationSpace() == kAutomation);

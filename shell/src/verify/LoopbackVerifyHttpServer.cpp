@@ -222,8 +222,17 @@ void LoopbackVerifyHttpServer::runLoop()
             }
         };
 
+        std::vector<int> slowDownloads;
         while (!m_stop.load(std::memory_order_acquire)) {
             reapHanging(false);
+            if (m_finishSlowDownloads.exchange(false, std::memory_order_acq_rel)) {
+                QByteArray const rest(kSlowDownloadBytes / 2, 'b');
+                for (int const fd : slowDownloads) {
+                    (void)::send(fd, rest.constData(), static_cast<size_t>(rest.size()), MSG_NOSIGNAL);
+                    ::close(fd);
+                }
+                slowDownloads.clear();
+            }
             struct pollfd pfd {};
             pfd.fd = m_listenFd;
             pfd.events = POLLIN;
@@ -250,6 +259,16 @@ void LoopbackVerifyHttpServer::runLoop()
                     clientFd,
                     std::chrono::steady_clock::now() + std::chrono::seconds(30),
                 });
+                continue;
+            }
+            if (req.startsWith("GET /slow-download")) {
+                QByteArray const start = QByteArrayLiteral("HTTP/1.1 200 OK\r\n"
+                                                           "Content-Type: application/octet-stream\r\n"
+                                                           "Content-Disposition: attachment; filename=\"slow-download.bin\"\r\n"
+                                                           "Connection: close\r\nContent-Length: ")
+                    + QByteArray::number(kSlowDownloadBytes) + QByteArrayLiteral("\r\n\r\n") + QByteArray(kSlowDownloadBytes / 2, 'a');
+                (void)::send(clientFd, start.constData(), static_cast<size_t>(start.size()), MSG_NOSIGNAL);
+                slowDownloads.push_back(clientFd);
                 continue;
             }
             if (req.contains("/rav151-store") && m_rav151StoreShouldHang.load(std::memory_order_acquire)) {
@@ -362,6 +381,24 @@ void LoopbackVerifyHttpServer::runLoop()
                     + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
                     + QByteArrayLiteral("\r\n\r\n")
                     + bodyBytes;
+            } else if (req.startsWith("GET /screen-share")) {
+                // --verify-screen-share: asks for the screen once while loading and once per click.
+                QByteArray const bodyBytes = QByteArrayLiteral(R"html(<!DOCTYPE html><html><head><meta charset="utf-8"><title>Screen Share Probe</title>
+<style>html,body{margin:0;height:100%;overflow:hidden}</style></head><body><script>
+window.clicks = 0; window.answers = 0; window.onLoad = "pending"; window.onClick = "none"; window.granted = "none";
+async function ask() {
+    try {
+        const stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+        window.granted = stream.getVideoTracks().map(t => t.label).join() || "stream";
+        return "granted";
+    } catch (e) { return e.name; }
+}
+ask().then(r => window.onLoad = r);
+document.addEventListener("click", () => { window.clicks++; ask().then(r => { window.onClick = r; window.answers++; }); });
+</script></body></html>)html");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
+                                         "Cache-Control: no-store\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(bodyBytes.size()) + QByteArrayLiteral("\r\n\r\n") + bodyBytes;
             } else if (req.startsWith("GET /rav54-set ") || req.startsWith("GET /rav54-who ")) {
                 // RAV-54 --verify-private-session: /rav54-set stores an HttpOnly login cookie; /rav54-who
                 // says whether the request carried it (checked server-side, so JS can't fake it).
@@ -1543,6 +1580,8 @@ void LoopbackVerifyHttpServer::runLoop()
             ::close(clientFd);
         }
         reapHanging(true);
+        for (int const fd : slowDownloads)
+            ::close(fd);
     }
 
 } // namespace Ravel

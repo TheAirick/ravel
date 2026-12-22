@@ -2267,6 +2267,24 @@ void testSelectionSearchAndWebAddressHelpers()
         QStringLiteral("RAV-123: formatOpenAddressLabel returns empty for unsafe URLs"));
 }
 
+// RAV-195: which name the shell's font resolver is asked for. "Inter" as the default means the copy
+// that comes with Ravel; written by the person, it means the Inter they installed.
+void testUiFontFamilyTellsASettingFromTheDefault()
+{
+    RavelConfig cfg(false);
+    expect(cfg.uiFontFamily() == QStringLiteral("Inter"), QStringLiteral("RAV-195: without a resolver the setting is used as it is"));
+    cfg.setUiFontResolver([](QString const& name) { return QStringLiteral("<%1>").arg(name); });
+    expect(cfg.uiFontFamily() == QStringLiteral("<>"), QStringLiteral("RAV-195: no font set asks for the bundled one"));
+    expect(cfg.loadFromTomlStrings(QStringLiteral("[theme]\nfont_family = \"\"\n")) && cfg.uiFontFamily() == QStringLiteral("<>"),
+        QStringLiteral("RAV-195: an empty font setting asks for the bundled one"));
+    expect(cfg.loadFromTomlStrings(QStringLiteral("[theme]\nfont_family = \"Inter\"\n")) && cfg.uiFontFamily() == QStringLiteral("<Inter>"),
+        QStringLiteral("RAV-195: Inter written by the person is passed on"));
+    expect(cfg.loadFromTomlStrings(QStringLiteral("[theme]\nfont_family = \"Noto Sans\"\n")) && cfg.uiFontFamily() == QStringLiteral("<Noto Sans>"),
+        QStringLiteral("RAV-195: any other font setting is passed on"));
+    expect(cfg.loadFromTomlStrings(QString(), QStringLiteral("[font]\nfamily = \"Cantarell\"\n")) && cfg.uiFontFamily() == QStringLiteral("<Cantarell>"),
+        QStringLiteral("RAV-195: a font in theme.toml is passed on: %1").arg(cfg.uiFontFamily()));
+}
+
 int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
@@ -2296,6 +2314,7 @@ int main(int argc, char** argv)
     testUseDefaultKeepsMigratedLegacyMeaning();
     testPeekLinkRoutingConfig();
     testSelectionSearchAndWebAddressHelpers();
+    testUiFontFamilyTellsASettingFromTheDefault();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " config writer test(s) failed\n";

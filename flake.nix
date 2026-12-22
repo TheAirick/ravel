@@ -139,21 +139,6 @@
                     done)
                   done
                 '';
-                # RAV-59: Upstream Ladybird 5b597b6405f (Dec 18 2026) calls
-                # mi_thread_reseed_heaps() from AK/kmalloc.cpp, supplied by its vcpkg
-                # mimalloc overlay patch. Apply it straight from the pinned source tree
-                # when present so updates follow pins/ladybird.json automatically.
-                # pkgs.ladybird already pins mimalloc to v2.2.7 (matching the overlay
-                # port's vcpkg.json), and this override is scoped only to the engine.
-                ladybirdMimalloc = pkgs.mimalloc.overrideAttrs (prev: {
-                  postPatch =
-                    (prev.postPatch or "")
-                    + ''
-                      if [ -f "${overriddenSrc}/Meta/CMake/vcpkg/overlay-ports/mimalloc/reseed-heaps.diff" ]; then
-                        patch -p1 < "${overriddenSrc}/Meta/CMake/vcpkg/overlay-ports/mimalloc/reseed-heaps.diff"
-                      fi
-                    '';
-                });
                 # RAV-165: Apply Ladybird's nghttp2 overlay patch straight from the pinned
                 # source tree when present (ignore disallowed connection-specific HTTP/2
                 # response headers instead of aborting the stream). Scoped only to the
@@ -229,7 +214,6 @@
                   );
                 ladybirdEngineUnwrapped =
                   (pkgs.ladybird.override {
-                    mimalloc = ladybirdMimalloc;
                     curlFull = ladybirdCurl;
                   }).overrideAttrs (prev: {
                   version = ladybirdPin.version;
@@ -410,6 +394,8 @@
             else
               throw "Unsupported pins/ladybird.json strategy: ${ladybirdPin.strategy}";
 
+          # packaging/scripts/make-ladybird-sdk.sh is the same recipe for builds without Nix (AUR,
+          # Flatpak). Change both; scripts/test_ladybird_sdk_scripts.py compares what they make.
           ladybirdSdk =
             pkgs.runCommand "ravel-ladybird-sdk-${ladybirdPin.version}"
               {
@@ -567,6 +553,12 @@ EOF
                 link_service_header WebContent Libraries/LibWebCommon/WebContentTestServerEndpoint.h
                 link_service_header WebContent Libraries/LibWebCommon/WebUIClientEndpoint.h
                 link_service_header WebContent Libraries/LibWebCommon/WebUIServerEndpoint.h
+
+                # Screen sharing (from Ladybird 2026-12-22): LibWebCommon generates these types.
+                link_service_header LibScreenCapture Libraries/LibWebCommon/ScreenCaptureTypes.h
+                link_service_header LibScreenCapture Libraries/LibWebCommon/DisplayCaptureRequest.h
+                link_service_header ScreenCaptureServer Libraries/LibWebView/ScreenCaptureServerControlClientEndpoint.h
+                link_service_header ScreenCaptureServer Libraries/LibWebView/ScreenCaptureServerControlEndpoint.h
 
                 # 3. Four Services/RequestServer headers from upstream source
                 materialize_include_dir RequestServer
