@@ -108,6 +108,7 @@ private:
 
     QMap<QString, DomainBoostFiles> m_boosts;
     QStringList m_watchedFilePaths;
+    QString m_folderAboveBoosts; // watched for boosts/, or a folder above it, to appear
 
     QFileSystemWatcher m_watcher;
     QTimer m_reloadDebounceTimer;
