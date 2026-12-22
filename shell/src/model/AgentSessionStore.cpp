@@ -181,7 +181,9 @@ void AgentSessionStore::refresh()
         Mode const next = wantedMode();
         bool const wasMixed = m_sessionMayBeMixed;
         bool const sharesLogins = otherSpaceSandboxed && (next == Mode::OtherSpace || next == Mode::Private);
+        AlsoSignsOut const alsoSignsOut = wantedAlsoSignsOut(next, otherSpaceSandboxed);
         bool const sharingChanged = std::exchange(m_sharesLogins, sharesLogins) != sharesLogins;
+        bool const warningChanged = std::exchange(m_alsoSignsOut, alsoSignsOut) != alsoSignsOut;
         m_sessionMayBeMixed = m_sessionMayBeMixed || otherSpaceSandboxed;
         if (next != m_mode)
             enterMode(next);
@@ -194,7 +196,7 @@ void AgentSessionStore::refresh()
         // So a later change to "kept" knows which sites have local storage.
         if (next == Mode::Private && !otherSpaceSandboxed)
             attachToSession();
-        if (sharingChanged)
+        if (sharingChanged || warningChanged)
             emit stateChanged();
     } while (m_refreshAgain);
     m_refreshing = false;
@@ -215,6 +217,45 @@ QString AgentSessionStore::sharedLoginsText() const
 QString AgentSessionStore::switchOffText() const
 {
     return m_sharesLogins ? tr("Turning this off also signs you out in your Sandboxed Spaces.") : QString();
+}
+
+// What enterMode() does: Private replaces the private session, and a Sandboxed Space of the person's uses it.
+AgentSessionStore::AlsoSignsOut AgentSessionStore::wantedAlsoSignsOut(Mode mode, bool otherSpaceSandboxed) const
+{
+    if (!otherSpaceSandboxed || !m_config)
+        return AlsoSignsOut::Nothing;
+    if (mode == Mode::Shared)
+        return AlsoSignsOut::PickingPrivate;
+    bool const isPrivate = m_config->spaceLoginsMode(kAutomationSpaceId) == QStringLiteral("sandboxed")
+        && !m_config->spaceKeepsLogins(kAutomationSpaceId);
+    bool const ai = m_config->automationEnabled(), space = m_config->automationSpaceEnabled();
+    if (mode != Mode::Off || !isPrivate)
+        return AlsoSignsOut::Nothing;
+    return ai ? AlsoSignsOut::ShowingSpace : space ? AlsoSignsOut::AiOn : AlsoSignsOut::AiAndSpaceOn;
+}
+
+QString AgentSessionStore::changeLoginsText() const
+{
+    if (m_sharesLogins)
+        return tr("Changing this also signs you out in your Sandboxed Spaces.");
+    return m_alsoSignsOut == AlsoSignsOut::PickingPrivate ? tr("Picking Private also signs you out in your Sandboxed Spaces.") : QString();
+}
+
+QString AgentSessionStore::aiOnText() const
+{
+    return m_alsoSignsOut == AlsoSignsOut::AiOn ? aiAndSpaceOnText() : QString();
+}
+
+QString AgentSessionStore::showSpaceText() const
+{
+    return m_alsoSignsOut == AlsoSignsOut::ShowingSpace ? aiAndSpaceOnText() : QString();
+}
+
+QString AgentSessionStore::aiAndSpaceOnText() const
+{
+    return m_alsoSignsOut == AlsoSignsOut::AiOn || m_alsoSignsOut == AlsoSignsOut::ShowingSpace || m_alsoSignsOut == AlsoSignsOut::AiAndSpaceOn
+        ? tr("Turning this on also signs you out in your Sandboxed Spaces.")
+        : QString();
 }
 
 QString AgentSessionStore::ownLoginsText(QString const& mode, QString const& state)

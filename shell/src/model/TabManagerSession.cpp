@@ -3,6 +3,7 @@
 
 #include "config/RavelConfig.h"
 #include "engine/RavelWebViewItem.h"
+#include "model/ErrorPageTitle.h"
 #include "model/SessionStore.h"
 
 #include <QFile>
@@ -446,7 +447,7 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
             StartPageShortcut sc;
             sc.url = scUrl;
             sc.title = scObj.value(QStringLiteral("title")).toString().trimmed();
-            if (sc.title.isEmpty())
+            if (sc.title.isEmpty() || isErrorPageTitle(sc.title, scUrl))
                 sc.title = displayHostForUrl(scUrl);
             sc.faviconSource = scObj.value(QStringLiteral("faviconSource")).toString().trimmed();
             ws.startPageShortcuts.append(std::move(sc));
@@ -549,7 +550,7 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
         tab.url = sanitizedUrl;
         tab.initialUrl = tab.url;
         tab.title = rawTitle;
-        if (tab.title.isEmpty()) {
+        if (tab.title.isEmpty() || isErrorPageTitle(rawTitle, tab.url)) { // saved before RAV-239
             tab.title = displayHostForUrl(tab.url);
             if (tab.title.isEmpty())
                 tab.title = QStringLiteral("New Tab");
@@ -858,7 +859,7 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
         arch.archiveId = archId;
         arch.url = sanitizedArchUrl;
         arch.title = obj.value(QStringLiteral("title")).toString().trimmed();
-        if (arch.title.isEmpty())
+        if (arch.title.isEmpty() || isErrorPageTitle(arch.title, arch.url))
             arch.title = arch.url.isEmpty() ? QStringLiteral("Archived Tab") : displayHostForUrl(arch.url);
         arch.faviconSource = obj.value(QStringLiteral("faviconSource")).toString();
         QString const wsId = obj.value(QStringLiteral("workspaceId")).toString().trimmed();

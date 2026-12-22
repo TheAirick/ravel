@@ -152,6 +152,8 @@ struct SettingsHistoryEntry {
 struct TabEntry {
     int id { 0 };
     QString title;
+    // RAV-239: the page the title names; empty means `url`. Runtime only.
+    QString titleUrl;
     QString url;
     QString initialUrl;
     QString internalPage; // "" | "settings"
@@ -1129,6 +1131,7 @@ private:
         RavelWebViewItem* viewSnapshot,
         QString const& rawJson);
     void syncTabFromWebView(int tabId, RavelWebViewItem* view);
+    static QString titleFromWebView(TabEntry& tab, RavelWebViewItem const* view);
     void emitRowDataChanged(int row, QList<int> const& roles);
     QStringList visibleWorkspaceIds() const;
     int computeSpawnInsertIndex(

@@ -22,6 +22,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QFont>
+#include <QFontMetricsF>
 #include <QHoverEvent>
 #include <QImage>
 #include <QIODevice>
@@ -189,8 +190,7 @@ QStringList checkTypedAddresses(QObject* root, TabManager* tabs, QObject* palett
     int const openTab = tabs->createTab(QStringLiteral("https://open.ravel.test/page"), false, -1, true);
     auto card = [&]() { return palette->findChild<QQuickItem*>(QStringLiteral("commandPaletteCard")); };
 
-    // A History row for the shop's front page, whatever its title: the visits below can't load, and
-    // each one renames the page's History entry once it has failed.
+    // A History row for the shop's front page, in any spelling of its address.
     auto isShopHistory = [&](QVariantList const& all, int i) {
         for (QString const& url : { QStringLiteral("https://www.shop.ravel.test/"), QStringLiteral("https://shop.ravel.test/"),
                  QStringLiteral("https://shop.ravel.test") }) {
@@ -262,6 +262,33 @@ QStringList checkTypedAddresses(QObject* root, TabManager* tabs, QObject* palett
     expect(field(got, 0, "id") == QStringLiteral("search:web") && field(got, 1, "title") == QStringLiteral("Go to ravel223.txt"),
         QStringLiteral("palette-unclear[%1 | %2]").arg(field(got, 0, "title"), field(got, 1, "title")));
     saveShots(QStringLiteral("palette-unclear"), card(), card());
+
+    // RAV-244: in a narrow window, wide letters don't push the end of the site's name out of the row.
+    QSize const sizeBefore = window->size();
+    window->resize(420, sizeBefore.height());
+    for (QString const& typed : { QStringLiteral("mmmmmmmmmm.mmmmmmmmmmmm.mmmmmmm.evil.com/account"),
+             QStringLiteral("https://paypal.com.\u5DE5\u5DE5\u5DE5\u5DE5\u5DE5\u5DE5\u5DE5\u5DE5\u5DE5\u5DE5\u5DE5\u5DE5\u5DE5\u5DE5\u5DE5\u5DE5\u5DE5\u5DE5\u5DE5\u5DE5.evil.com/") }) {
+        openPalette();
+        type(typed);
+        QQuickItem* row = nullptr;
+        QMetaObject::invokeMethod(list, "itemAtIndex", Q_RETURN_ARG(QQuickItem*, row), Q_ARG(int, 0));
+        for (char const* name : { "paletteRowTitle", "paletteRowSubtitleBase" }) {
+            auto* text = findShown(row, QString::fromLatin1(name));
+            QString const shown = text ? text->property("text").toString() : QString();
+            bool const plain = QLatin1StringView(name) == QLatin1StringView("paletteRowSubtitleBase");
+            if (plain && !shown.contains(QStringLiteral("evil")) && typed.startsWith(QStringLiteral("mmm")))
+                continue; // only a name in another alphabet has its plain spelling there
+            // What follows the site may be cut off at the row's end; the site may not.
+            qsizetype const siteEnd = shown.indexOf(QStringLiteral(".evil.com")) + QStringLiteral(".evil.com").size();
+            expect(shown.contains(QStringLiteral(".evil.com")) && text
+                    && QFontMetricsF(text->property("font").value<QFont>()).horizontalAdvance(shown.left(siteEnd)) <= text->width() + 0.5,
+                QStringLiteral("narrow-row-%1[%2]").arg(QString::fromLatin1(name), shown));
+        }
+        saveShots(QStringLiteral("palette-narrow-%1").arg(typed.at(0)), card(), card());
+    }
+    closePalette();
+    window->resize(sizeBefore);
+    pump(200);
 
     // Rows that arrive late move the highlight along with the row it was on; Enter opens that row.
     tabs->activateTab(base);

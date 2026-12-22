@@ -127,6 +127,63 @@ void test_history_store()
         check(reloaded.count() == 0, "HistoryStore: clearHistory empties all entries");
     }
 
+    // 3b. RAV-239: "Can't reach ..." entries saved by earlier versions. Only what is certainly a visit that never
+    // worked goes; a page that may have been real stays, under its site's name.
+    {
+        QString const errorsPath = tempDir.filePath(QStringLiteral("errors/history.json"));
+        QDir().mkpath(QFileInfo(errorsPath).absolutePath());
+        auto entry = [](char const* url, QString const& title, int visits) {
+            return QJsonObject { { QStringLiteral("url"), QString::fromUtf8(url) }, { QStringLiteral("title"), title },
+                { QStringLiteral("visitedAtMs"), 1700000000000.0 }, { QStringLiteral("visitCount"), visits } };
+        };
+        QString const cant = QStringLiteral(u"Can\u2019t reach ");
+        QFile file(errorsPath);
+        check(file.open(QIODevice::WriteOnly), "HistoryStore: wrote a history with error pages");
+        file.write(QJsonDocument(QJsonObject {
+            { QStringLiteral("version"), 1 },
+            { QStringLiteral("hostFavicons"), QJsonObject { { QStringLiteral("icon.example"), QStringLiteral("data:image/png;base64,AAAA") } } },
+            { QStringLiteral("entries"), QJsonArray {
+                entry("https://typo.example/", cant + QStringLiteral("typo.example"), 1),
+                entry("http://typo.example:8080/a", cant + QStringLiteral("typo.example:8080"), 1),
+                entry("http://[::1]:9/", cant + QStringLiteral("[::1]:9"), 1),
+                entry("https://xn--mnchen-3ya.example/", cant + QStringLiteral("xn--mnchen-3ya.example"), 1),
+                entry("https://badcert.example/", QStringLiteral(u"Can\u2019t connect securely to badcert.example"), 1),
+                entry("https://often.example/", cant + QStringLiteral("often.example"), 7),
+                entry("https://icon.example/once", cant + QStringLiteral("icon.example"), 1),
+                entry("https://known.example/", QStringLiteral("A known site"), 3),
+                entry("https://known.example/once", cant + QStringLiteral("known.example"), 1),
+                entry("https://blog.example/", cant + QStringLiteral("typo.example"), 1),
+                entry("https://song.example/", cant + QStringLiteral("song.example, the song"), 1),
+                entry("https://ascii.example/", QStringLiteral("Can't reach ascii.example"), 1),
+                entry("https://twice.example/#a", QStringLiteral("Twice"), 1),
+                entry("https://twice.example/#b", cant + QStringLiteral("twice.example"), 1),
+                entry("https://again.example/#a", cant + QStringLiteral("again.example"), 1),
+                entry("https://again.example/#b", QStringLiteral("Again"), 1),
+            } } }).toJson());
+        file.close();
+        Ravel::HistoryStore cleaned(/*standaloneForTesting=*/true);
+        cleaned.setHistoryPathForTesting(errorsPath);
+        cleaned.setPersistenceEnabled(true);
+        check(cleaned.load(), "HistoryStore: loads a history with error pages");
+        QStringList left;
+        for (auto const& e : cleaned.entries())
+            left.append(QStringLiteral("%1 = %2 x%3").arg(e.url, e.title).arg(e.visitCount));
+        QStringList const want {
+            QStringLiteral("https://often.example/ = often.example x7"),
+            QStringLiteral("https://icon.example/once = icon.example x1"),
+            QStringLiteral("https://known.example/ = A known site x3"),
+            QStringLiteral("https://known.example/once = known.example x1"),
+            QStringLiteral("https://blog.example/ = ") + cant + QStringLiteral("typo.example x1"),
+            QStringLiteral("https://song.example/ = ") + cant + QStringLiteral("song.example, the song x1"),
+            QStringLiteral("https://ascii.example/ = Can't reach ascii.example x1"),
+            QStringLiteral("https://twice.example/ = Twice x2"),
+            QStringLiteral("https://again.example/ = Again x2"),
+        };
+        check(left == want, "HistoryStore: RAV-239 clears only visits that never worked, and keeps every real page");
+        if (left != want)
+            std::cerr << "got:\n  " << left.join(QStringLiteral("\n  ")).toStdString() << "\n";
+    }
+
     // 4. Cap at kMaxEntries (2,000)
     {
         Ravel::HistoryStore capped(/*standaloneForTesting=*/true);

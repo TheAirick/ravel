@@ -94,6 +94,8 @@ Column {
                 : AgentSessionStore.sharedLoginsText.length > 0
                 ? qsTr("Local scripts and assistants can read pages from spaces you choose.") + " " + AgentSessionStore.switchOffText
                 : qsTr("Off by default. Turn this on to let local scripts or desktop assistants read pages from spaces you choose.")
+                    + (AgentSessionStore.aiOnText.length > 0 ? " " + AgentSessionStore.aiOnText : "")
+            subtitleInFull: AgentSessionStore.switchOffText.length > 0 || AgentSessionStore.aiOnText.length > 0
             stacked: automationRoot.stacked
             showDivider: false
             clickableRow: true
@@ -111,6 +113,9 @@ Column {
             objectName: "settingsRow_automation_space_enabled"
             title: qsTr("Dedicated Automation Space")
             subtitle: qsTr("Keep a separate background Space for scripts and assistants so your tabs stay untouched. Turn off to hide it from your sidebar.")
+                + (signsOutText.length > 0 ? " " + signsOutText : "")
+            subtitleInFull: signsOutText.length > 0
+            readonly property string signsOutText: RavelConfig.automationSpaceEnabled ? AgentSessionStore.switchOffText : AgentSessionStore.showSpaceText
             stacked: automationRoot.stacked
             showDivider: true
             clickableRow: true
@@ -437,7 +442,9 @@ Column {
                     objectName: "settingsRow_space_logins_" + spaceCard.workspaceId
                     visible: spaceCard.spaceAccessActive
                     title: qsTr("Logins")
-                    subtitle: spaceCard.effectiveLoginsValue === "shared"
+                    subtitle: [loginsText, spaceCard.isAutomation ? AgentSessionStore.changeLoginsText : ""].filter(t => t.length > 0).join(" ")
+                    subtitleInFull: spaceCard.isAutomation && AgentSessionStore.changeLoginsText.length > 0
+                    readonly property string loginsText: spaceCard.effectiveLoginsValue === "shared"
                         ? qsTr("Uses your saved Ravel logins strictly for the allowed websites below.")
                         : spaceCard.sharedLoginsText.length > 0
                         ? (spaceCard.isAutomation ? "" : qsTr("Separate, temporary logins.") + " ") + spaceCard.sharedLoginsText

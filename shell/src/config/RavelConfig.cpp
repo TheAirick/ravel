@@ -11,6 +11,7 @@
 
 #include <AK/String.h>
 #include <AK/StringView.h>
+#include <LibURL/Parser.h>
 #include <LibURL/PublicSuffixData.h>
 
 #include <QCoreApplication>
@@ -4434,26 +4435,21 @@ RavelConfig::TypedText RavelConfig::judgeTypedText(QString const& rawInput)
 
 namespace {
 
-// Shortens a display_address(). The path goes first; a site name that is still too long loses its
-// start, so "paypal.com.….evil.com" can't pass for paypal.com.
-QString shorten_address(QString const& address, int maxChars)
+// Shortens the address of a site and what follows it. The path goes first; a site name that is still too
+// long loses its start, so "paypal.com.….evil.com" can't pass for paypal.com.
+QString shorten_address(QString site, QString const& rest, int maxChars, QString* shownSite = nullptr)
 {
-    QString const display = RavelConfig::normalizeSearchQuery(address, 4096); // drops invisible characters
-    if (display.size() <= maxChars)
-        return display;
     // Leaves room for the row to be narrower than the label.
-    qsizetype const maxSite = maxChars * 2 / 3;
-    qsizetype siteEnd = 0;
-    while (siteEnd < display.size() && !QStringLiteral("/?#").contains(display.at(siteEnd)))
-        ++siteEnd;
-    QString site = display.left(siteEnd);
+    qsizetype const maxSite = site.size() + rest.size() <= maxChars ? maxChars : maxChars * 2 / 3;
     if (site.size() > maxSite) {
         site = site.right(maxSite - 1);
         if (site.front().isLowSurrogate())
             site.remove(0, 1);
         site.prepend(QChar(0x2026));
     }
-    QString out = site + display.mid(siteEnd);
+    if (shownSite)
+        *shownSite = site;
+    QString out = site + rest;
     if (out.size() > maxChars) {
         out.truncate(maxChars - 1);
         if (out.back().isHighSurrogate())
@@ -4463,23 +4459,66 @@ QString shorten_address(QString const& address, int maxChars)
     return out;
 }
 
+struct AddressParts {
+    QString plainSite; // as the engine writes it
+    QString shownSite; // as it was typed, so a name in another alphabet stays readable
+    QString port; // ":8080", unless it is the usual one
+    QString rest; // the path, query and fragment
+};
+
+// Splits a web address where the engine does. QUrl refuses some names the engine goes to, such as
+// "a_b.example.com" (RAV-244).
+AddressParts split_address(QString const& url)
+{
+    AddressParts parts;
+    QByteArray const utf8 = url.toUtf8();
+    auto text = [](StringView view) {
+        return QString::fromUtf8(view.characters_without_null_termination(), static_cast<qsizetype>(view.length()));
+    };
+    auto const page = URL::Parser::basic_parse(StringView { utf8.constData(), static_cast<size_t>(utf8.size()) });
+    if (page.has_value() && !page->serialized_host().is_empty()) {
+        parts.plainSite = parts.shownSite = text(page->serialized_host());
+        if (parts.plainSite.contains(QStringLiteral("xn--")) && !url.contains(parts.plainSite, Qt::CaseInsensitive)) {
+            QUrl readable;
+            readable.setHost(parts.plainSite);
+            if (QString const name = readable.host(QUrl::PrettyDecoded); !name.isEmpty())
+                parts.shownSite = name;
+        }
+        if (page->port().has_value())
+            parts.port = QLatin1Char(':') + QString::number(*page->port());
+        if (QString const path = text(page->serialize_path()); path != QStringLiteral("/"))
+            parts.rest = path;
+        if (page->query().has_value())
+            parts.rest += QLatin1Char('?') + text(*page->query());
+        if (page->fragment().has_value())
+            parts.rest += QLatin1Char('#') + text(*page->fragment());
+        return parts;
+    }
+    // Not an address for the engine either. Still, only what stands where the site does is shown as one.
+    qsizetype const scheme = url.indexOf(QStringLiteral("://"));
+    qsizetype const start = scheme < 0 ? 0 : scheme + 3;
+    qsizetype end = start;
+    while (end < url.size() && !QStringLiteral("/\\?#").contains(url.at(end)))
+        ++end;
+    QString const site = url.mid(start, end - start);
+    parts.plainSite = parts.shownSite = site.mid(site.lastIndexOf(QLatin1Char('@')) + 1);
+    parts.rest = url.mid(end);
+    return parts;
 }
 
-QString RavelConfig::goToAddressLabel(QString const& url, int maxChars, QString* plainName)
+}
+
+QString RavelConfig::goToAddressLabel(QString const& url, int maxChars, QString* plainName, QString* shownSite)
 {
+    AddressParts const parts = split_address(url);
+    auto clean = [](QString const& text) { return normalizeSearchQuery(text, 4096); }; // drops invisible characters
+    auto cleanSite = [&](QString const& site) {
+        QString const out = clean(site);
+        return out.startsWith(QStringLiteral("www."), Qt::CaseInsensitive) && out.size() > 4 ? out.mid(4) : out;
+    };
     if (plainName)
-        plainName->clear();
-    QString display = url;
-    QUrl const parsed(normalize_special_scheme_url(url), QUrl::TolerantMode);
-    if (QString const plain = parsed.host(QUrl::EncodeUnicode).toLower();
-        parsed.isValid() && !plain.isEmpty() && parsed.scheme().startsWith(QStringLiteral("http"), Qt::CaseInsensitive)) {
-        // The site as it was typed, so a name in another alphabet stays readable.
-        QString const shown = url.contains(plain, Qt::CaseInsensitive) ? plain : parsed.host(QUrl::PrettyDecoded);
-        display = display_address(parsed, shown);
-        if (plainName && shown != plain && plain.contains(QStringLiteral("xn--")))
-            *plainName = shorten_address(plain, maxChars);
-    }
-    return QStringLiteral("Go to %1").arg(shorten_address(display, maxChars));
+        *plainName = parts.shownSite == parts.plainSite ? QString() : shorten_address(cleanSite(parts.plainSite), QString(), maxChars);
+    return QStringLiteral("Go to %1").arg(shorten_address(cleanSite(parts.shownSite) + parts.port, clean(parts.rest), maxChars, shownSite));
 }
 
 QString RavelConfig::resolveAddressInput(QString const& rawInput, QString const& searchTemplate)

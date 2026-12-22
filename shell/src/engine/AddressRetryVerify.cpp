@@ -3,6 +3,7 @@
 #include "config/RavelConfig.h"
 #include "engine/FailedHostLookups.h"
 #include "engine/RavelWebViewItem.h"
+#include "model/HistoryStore.h"
 #include "model/TabManager.h"
 
 #include <LibWebView/Application.h>
@@ -11,6 +12,7 @@
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QJSValue>
+#include <QJsonObject>
 #include <QPointF>
 #include <QQmlApplicationEngine>
 #include <QQmlError>
@@ -23,6 +25,7 @@
 #include <iostream>
 #include <memory>
 #include <netinet/in.h>
+#include <optional>
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -98,6 +101,200 @@ bool showsError(RavelWebViewItem const* view, QString const& host)
     return view && !view->isLoading() && view->title().contains(QStringLiteral("reach")) && view->title().contains(host);
 }
 
+// RAV-239: a visit that failed adds nothing to History, and no good name or icon gives way to an error page's.
+void checkFailedVisitsChangeNothing(Harness& h, TabManager& tabs, AddressRetryFixtureServer& server)
+{
+    using Answer = AddressRetryFixtureServer::Answer;
+    auto* history = HistoryStore::instance();
+    auto active = [&] { return tabs.webViewForTab(tabs.activeTabId()); };
+    auto saved = [&](QString const& url) -> std::optional<HistoryEntry> {
+        for (auto const& entry : history->entries()) {
+            if (entry.url == url)
+                return entry;
+        }
+        return {};
+    };
+    auto nameOf = [&](int tabId) {
+        auto const* tab = tabs.tabById(tabId);
+        return tab ? tab->title : QString();
+    };
+    auto iconOf = [&](int tabId) {
+        auto const* tab = tabs.tabById(tabId);
+        return tab ? tab->faviconSource : QString();
+    };
+    auto fails = [&](QString const& site) { return Harness::pumpUntil([&] { return showsError(active(), site); }, 15000); };
+    auto works = [&](QString const& site) { return Harness::pumpUntil([&] { return showsPage(active(), site); }, 15000); };
+    // A page with an icon, loaded in a tab of its own.
+    auto openWithIcon = [&](QString const& site) {
+        server.setAnswer(site, Answer::Right);
+        tabs.createTab(server.url(site, QStringLiteral("/icon")), true);
+        int const tab = tabs.activeTabId();
+        works(site);
+        Harness::pumpUntil([&] { return !iconOf(tab).isEmpty(); }, 5000);
+        return tab;
+    };
+    auto errorsInHistory = [&] {
+        QStringList names;
+        for (auto const& entry : history->entries()) {
+            if (entry.title.contains(QStringLiteral("reach ")))
+                names.append(entry.title);
+        }
+        return names;
+    };
+    QString const other = QStringLiteral("names-other.example");
+    server.setAnswer(other, Answer::Right);
+
+    // Everything the steps before this one failed to load. Real pages of theirs are there.
+    h.step(QStringLiteral("9.history-has-no-error-pages"), history->count() > 0 && errorsInHistory().isEmpty(),
+        QStringLiteral("entries=%1 errorPages=%2").arg(history->count()).arg(errorsInHistory().join(QStringLiteral(", "))));
+
+    // A page that worked, then didn't on a reload, then does again.
+    {
+        QString const site = QStringLiteral("names-reload.example");
+        QString const url = server.url(site, QStringLiteral("/icon"));
+        QString const name = QStringLiteral("Page at ") + site;
+        int const tab = openWithIcon(site);
+        QString const icon = iconOf(tab);
+        auto const before = saved(url);
+        server.setDown(site, true);
+        tabs.reload();
+        bool const failed = fails(site);
+        Harness::pumpMs(200);
+        auto const after = saved(url);
+        h.step(QStringLiteral("9a.failed-reload-keeps-history"),
+            failed && before && after && before->title == name && after->title == name && !icon.isEmpty()
+                && after->faviconSource == icon && after->visitCount == before->visitCount && after->visitedAtMs == before->visitedAtMs,
+            QStringLiteral("errorShown=%1 before=%2 after=%3 visits=%4").arg(failed).arg(before ? before->title : QString(), after ? after->title : QString()).arg(after ? after->visitCount : 0));
+        h.step(QStringLiteral("9a.failed-reload-keeps-tab-name-and-icon"), failed && nameOf(tab) == name && !icon.isEmpty() && iconOf(tab) == icon,
+            QStringLiteral("name=%1 iconKept=%2").arg(nameOf(tab)).arg(iconOf(tab) == icon));
+
+        // Closed while the error shows: the recently closed list has the page's own name and icon.
+        tabs.createTab(server.url(other), true);
+        works(other);
+        tabs.closeTab(tab);
+        Harness::pumpMs(200);
+        QVariantMap const closed = tabs.closedTabsForWorkspace({}, 1).value(0).toMap();
+        h.step(QStringLiteral("9b.recently-closed-keeps-name"),
+            closed.value(QStringLiteral("title")).toString() == name && closed.value(QStringLiteral("faviconSource")).toString() == icon,
+            QStringLiteral("name=%1").arg(closed.value(QStringLiteral("title")).toString()));
+
+        server.setDown(site, false);
+        tabs.createTab(url, true);
+        bool const again = works(site);
+        Harness::pumpMs(200);
+        auto const visited = saved(url);
+        h.step(QStringLiteral("9c.next-good-visit-counts"), again && visited && visited->title == name && before && visited->visitedAtMs > before->visitedAtMs,
+            QStringLiteral("loaded=%1 name=%2").arg(again).arg(visited ? visited->title : QString()));
+    }
+
+    // From a good page to one that fails, by a link: neither changes the good page's entry, and the tab is
+    // called after the site that failed, not after the page it left.
+    {
+        QString const site = QStringLiteral("names-from.example");
+        QString const dead = QStringLiteral("names-dead.example");
+        server.setAnswer(site, Answer::Right);
+        QString const from = server.url(site, QStringLiteral("/link?") + server.url(dead));
+        tabs.createTab(from, true);
+        bool const loaded = works(site);
+        Harness::pumpMs(200);
+        active()->sendSyntheticClickForTesting(active()->width() / 2, active()->height() / 2, Qt::LeftButton, Qt::NoModifier);
+        bool const failed = fails(dead);
+        Harness::pumpMs(200);
+        auto const entry = saved(from);
+        h.step(QStringLiteral("9d.failed-link-leaves-the-page-alone"),
+            loaded && failed && entry && entry->title == QStringLiteral("Page at ") + site && !saved(server.url(dead)) && nameOf(tabs.activeTabId()) == dead,
+            QStringLiteral("errorShown=%1 page=%2 failedSaved=%3 tab=%4").arg(failed).arg(entry ? entry->title : QString()).arg(saved(server.url(dead)).has_value()).arg(nameOf(tabs.activeTabId())));
+    }
+
+    // Back from a page that failed to reload, and forward to it again: both pages keep their own names.
+    {
+        QString const first = QStringLiteral("names-first.example");
+        QString const second = QStringLiteral("names-second.example");
+        server.setAnswer(first, Answer::Right);
+        server.setAnswer(second, Answer::Right);
+        tabs.createTab(server.url(first), true);
+        bool ok = works(first);
+        tabs.navigateActive(server.url(second));
+        ok = ok && works(second);
+        server.setDown(second, true);
+        tabs.reload();
+        ok = ok && fails(second);
+        QStringList names;
+        auto note = [&] {
+            Harness::pumpMs(200);
+            for (QString const& site : { first, second }) {
+                auto const entry = saved(server.url(site));
+                names.append(entry ? entry->title : QStringLiteral("none"));
+            }
+        };
+        active()->goBack();
+        ok = ok && works(first);
+        note();
+        active()->goForward();
+        ok = ok && fails(second);
+        note();
+        server.setDown(second, false);
+        QString const one = QStringLiteral("Page at ") + first, two = QStringLiteral("Page at ") + second;
+        h.step(QStringLiteral("9g.back-and-forward-keep-names"), ok && names == QStringList { one, two, one, two } && nameOf(tabs.activeTabId()) == second,
+            QStringLiteral("pagesShown=%1 saved=%2 tab=%3").arg(ok).arg(names.join(QStringLiteral(", ")), nameOf(tabs.activeTabId())));
+    }
+
+    // An Essential and a Pinned tab that were asleep and don't load when picked; the next try works.
+    for (bool essential : { true, false }) {
+        QString const site = essential ? QStringLiteral("names-essential.example") : QStringLiteral("names-pinned.example");
+        QString const name = QStringLiteral("Page at ") + site;
+        int const tab = openWithIcon(site);
+        QString const icon = iconOf(tab);
+        if (essential)
+            tabs.setTabEssential(tab, true);
+        else
+            tabs.setTabPinned(tab, true);
+        tabs.createTab(server.url(other), true);
+        works(other);
+        bool const unloaded = tabs.unloadTab(tab);
+        Harness::pumpMs(300);
+        server.setDown(site, true);
+        tabs.activateTab(tab);
+        bool const failed = fails(site);
+        Harness::pumpMs(200);
+        QString const nameWhileDown = nameOf(tab);
+        bool const iconWhileDown = !icon.isEmpty() && iconOf(tab) == icon;
+        server.setDown(site, false);
+        tabs.reload();
+        bool const again = works(site);
+        h.step(essential ? QStringLiteral("9e.essential-keeps-name-and-icon") : QStringLiteral("9e.pinned-keeps-name-and-icon"),
+            unloaded && failed && nameWhileDown == name && iconWhileDown && again && nameOf(tab) == name,
+            QStringLiteral("unloaded=%1 errorShown=%2 name=%3 iconKept=%4 worksAgain=%5").arg(unloaded).arg(failed).arg(nameWhileDown).arg(iconWhileDown).arg(again));
+    }
+
+    // Quit while an error shows, start again with the site still down.
+    {
+        QString const site = QStringLiteral("names-restart.example");
+        QString const name = QStringLiteral("Page at ") + site;
+        int const tab = openWithIcon(site);
+        QString const icon = iconOf(tab);
+        server.setDown(site, true);
+        tabs.reload();
+        bool const failed = fails(site);
+        Harness::pumpMs(200);
+        QJsonObject const session = tabs.serializeSessionToJson();
+        bool const restored = tabs.restoreSessionFromJson(session, /*deferAllTabs=*/true);
+        int again = -1;
+        for (auto const& entry : tabs.tabs()) {
+            if (entry.url.contains(site))
+                again = entry.id;
+        }
+        QString const nameAfterRestart = nameOf(again);
+        tabs.activateTab(again);
+        bool const failedAgain = fails(site);
+        Harness::pumpMs(200);
+        h.step(QStringLiteral("9f.restart-keeps-name-and-icon"),
+            failed && restored && nameAfterRestart == name && failedAgain && nameOf(again) == name && !icon.isEmpty() && iconOf(again) == icon,
+            QStringLiteral("errorShown=%1 restored=%2 name=%3 afterFailingAgain=%4 iconKept=%5")
+                .arg(failed).arg(restored).arg(nameAfterRestart, nameOf(again)).arg(iconOf(again) == icon));
+    }
+}
+
 }
 
 AddressRetryFixtureServer::~AddressRetryFixtureServer()
@@ -149,6 +346,15 @@ QByteArrayList AddressRetryFixtureServer::takeLog()
 {
     std::lock_guard const lock(m_mutex);
     return std::exchange(m_log, {});
+}
+
+void AddressRetryFixtureServer::setDown(QString const& host, bool down)
+{
+    std::lock_guard const lock(m_mutex);
+    if (down)
+        m_down.insert(host.toUtf8());
+    else
+        m_down.remove(host.toUtf8());
 }
 
 int AddressRetryFixtureServer::lookups(QString const& host) const
@@ -247,6 +453,13 @@ void AddressRetryFixtureServer::serveWeb(int fd)
             return;
         request.append(buf, n);
     }
+    {
+        qsizetype const at = request.toLower().indexOf("\r\nhost:");
+        QByteArray const site = request.mid(at + 7, request.indexOf('\r', at + 7) - at - 7).trimmed();
+        std::lock_guard const lock(m_mutex);
+        if (m_down.contains(site.left(site.lastIndexOf(':'))))
+            return;
+    }
     QByteArray const target = request.left(request.indexOf('\r')).split(' ').value(1);
     QByteArray const path = target.left(target.indexOf('?') < 0 ? target.size() : target.indexOf('?'));
     QByteArray const argument = target.mid(path.size() + 1);
@@ -269,6 +482,8 @@ void AddressRetryFixtureServer::serveWeb(int fd)
                 "addEventListener('beforeunload',()=>log('beforeunload'));addEventListener('pagehide',()=>log('pagehide'));"
                 "if(window.navigation){navigation.addEventListener('navigate',e=>{log('navigate');e.signal.addEventListener('abort',()=>log('abort'))});"
                 "navigation.addEventListener('navigateerror',()=>log('navigateerror'))}</script><a " + linkAllOver;
+    else if (path == "/icon")
+        body += "<link rel=icon href='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR42mO4oOBAEmIY1TCqYfhqAAAuXjAQh7nDggAAAABJRU5ErkJggg=='><h1>A page with an icon</h1>";
     else if (path == "/jump")
         body += "<script>setTimeout(()=>{location.href='" + argument + "'},50)</script>";
     else
@@ -618,6 +833,7 @@ void runAddressRetryVerify(QQmlApplicationEngine& engine, AddressRetryFixtureSer
             QStringLiteral("errorShown=%1 fresh=%2").arg(failed).arg(freshLookups() - freshBefore));
 
         // ---- 7. A Sandboxed Space doesn't know what failed elsewhere ----
+        QString const usualSpace = tabs->activeWorkspaceId();
         QString const sandboxed = tabs->createWorkspace(QStringLiteral("Address Retry Sandbox"));
         config->setSpaceLoginsMode(sandboxed, QStringLiteral("sandboxed"));
         Harness::pumpMs(100);
@@ -632,7 +848,10 @@ void runAddressRetryVerify(QQmlApplicationEngine& engine, AddressRetryFixtureSer
         bool const works = Harness::pumpUntil([&] { return showsPage(sandboxedView(), site); }, kPromptMs);
         h.step(QStringLiteral("7.sandboxed-space-separate"), failedThere && isPrivate && knewNothing && works && freshLookups() == freshBefore + 1,
             QStringLiteral("failedFirst=%1 sandboxed=%2 firstTryAskedNothingExtra=%3 worksOnNextTry=%4").arg(failedThere).arg(isPrivate).arg(knewNothing).arg(works));
+        tabs->switchWorkspace(usualSpace); // nothing in a Sandboxed Space is saved in History
     }
+
+    checkFailedVisitsChangeNothing(h, *tabs, server);
 
     h.step(QStringLiteral("8.no-qml-warnings"), qmlWarnings.isEmpty(), QStringLiteral("%1").arg(qmlWarnings.size()));
     std::cout << "ravel-shell: verify-address-retry " << (h.failures ? "FAILED" : "passed") << " (" << h.failures << " failures)\n" << std::flush;

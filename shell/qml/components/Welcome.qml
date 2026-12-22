@@ -132,7 +132,7 @@ T.Popup {
             if (RavelConfig.paletteEnabled !== before.box)
                 RavelConfig.setPaletteEnabled(before.box)
         } else if (step === 4) {
-            putAiBack(before.ai)
+            putAiBack(noMoreThanShown(before.ai))
         }
         next()
     }
@@ -421,6 +421,19 @@ T.Popup {
     function aiNow() {
         return { on: RavelConfig.automationEnabled, space: RavelConfig.automationSpaceEnabled,
             trust: RavelConfig.spaceAutomationTrust(aiSpace), web: RavelConfig.spaceWebMode(aiSpace) }
+    }
+    // "Not now" goes back to what was there, but a helper never ends up with more than the screen shows
+    // (RAV-245): what is off stays off, and "look" doesn't turn back into "act".
+    function noMoreThanShown(was) {
+        var now = aiNow()
+        if (!was.on || !now.on)
+            return Object.assign({}, was, { on: false })
+        var rank = trust => ["off", "read-only", "full-control"].indexOf(trust || RavelConfig.automationDefaultTrust)
+        return Object.assign({}, was, {
+            space: was.space && now.space,
+            trust: rank(was.trust) > rank(now.trust) ? now.trust : was.trust,
+            web: was.web === "public" && now.web !== "public" ? now.web : was.web
+        })
     }
     function putAiBack(to) {
         RavelConfig.setAutomationRights(aiSpace, to)
@@ -1202,10 +1215,12 @@ T.Popup {
                 objectName: "welcomeAiNote"
                 width: parent.width
                 topPadding: 14
-                visible: welcome.ai !== "off"
-                text: (welcome.ai === "other" ? qsTr("You set this up yourself in Settings. Picking one here changes it.")
+                visible: text !== ""
+                // Said before a helper is picked, for as long as that would sign the person out (RAV-248).
+                text: welcome.ai === "off" ? AgentSessionStore.aiAndSpaceOnText : [(welcome.ai === "other" ? qsTr("You set this up yourself in Settings. Picking one here changes it.")
                     : welcome.aiKeepsToItself ? qsTr("It works in a separate Space of its own and never sees your tabs.")
-                    : qsTr("It works wherever you let it in Settings, and in a separate Space of its own.")) + " " + welcome.aiLogins
+                    : qsTr("It works wherever you let it in Settings, and in a separate Space of its own.")),
+                    welcome.aiLogins, AgentSessionStore.aiAndSpaceOnText].filter(t => t !== "").join(" ")
                 color: Theme.textSecondary
                 lineHeight: 1.2
             }
