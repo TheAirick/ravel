@@ -153,6 +153,7 @@ quint32 DiscardBridge::blockers(DiscardReason reason) const
         { Upstream::ChangedFaviconWhileHidden, DiscardBlocker::ChangedFaviconWhileHidden },
         { Upstream::MayShowNotifications, DiscardBlocker::MayShowNotifications },
         { Upstream::CapturingVideo, DiscardBlocker::CapturingVideo },
+        { Upstream::SharingDisplay, DiscardBlocker::SharingDisplay },
     };
     quint32 out = DiscardBlocker::None;
     for (auto const& entry : kMap) {

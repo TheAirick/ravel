@@ -16,10 +16,11 @@ class TabManager;
 // RAV-54 Step A: keeps Sandboxed logins alive when every Sandboxed tab is unloaded.
 //
 // All Sandboxed Spaces share one private WebView::BrowsingSession (cookies, storage, HSTS).
-// Upstream LibWebView owns it only through the views and helpers that use it and keeps a weak
-// pointer itself, so once the last one goes the session and its cookies can be destroyed and the
-// next `read --auth` in a Sandboxed Space is signed out. This keeper holds a strong reference,
-// taken through the public `WebView::Application::session_for_new_view(IsPrivate::Yes)`, while:
+// Upstream LibWebView counts its browsing owners (views and page processes) and ends it for good
+// when the last one goes, even if something still references it, so the next `read --auth` in a
+// Sandboxed Space would be signed out. This keeper gets the session through the public
+// `WebView::Application::session_for_new_view(IsPrivate::Yes)` and is a browsing owner of it
+// (`add_browsing_owner()`), like an open private window, while:
 //
 //   - a Sandboxed Space exists and automation is on (an assistant can read with it), or
 //   - a tab in a Sandboxed Space exists (loaded or unloaded; it can come back and expect its login).
@@ -67,6 +68,8 @@ public:
 private:
     void scheduleRefresh();
     void onPrivateSessionReset();
+    // Hold this session (or none), and stop owning the one held before.
+    void hold(RefPtr<WebView::BrowsingSession> session);
 
     QPointer<RavelConfig> m_config;
     QPointer<TabManager> m_tabManager;

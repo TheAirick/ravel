@@ -86,6 +86,7 @@ if [[ -x "${LADYBIRD_PREFIX}/libexec/ladybird-render" ]]; then
         "libexec/ladybird-media"
         "libexec/ladybird-video"
         "libexec/ladybird-camera"
+        "libexec/ladybird-screen"
         "libexec/ladybird-hub"
         "libexec/ladybird-probe"
         "libexec/ladybird-webrtc"

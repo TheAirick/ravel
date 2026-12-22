@@ -194,9 +194,9 @@ mod tests {
         VisibleProcess,
     };
     use ravel_ipc::{
-        read_bounded_line, write_ndjson_frame, CloseTabRequest, Command, OpenRequest, ReadRequest,
-        RequestEnvelope, ResponseEnvelope, ResponsePayload, ResponseResult, SnapshotElement,
-        SnapshotRequest, TabMode, MAX_FRAME_BYTES, PROTOCOL_VERSION,
+        read_bounded_line, write_ndjson_frame, CloseTabRequest, Command, ErrorCode, OpenRequest,
+        ReadRequest, RequestEnvelope, ResponseEnvelope, ResponsePayload, ResponseResult,
+        SnapshotElement, SnapshotRequest, TabMode, MAX_FRAME_BYTES, PROTOCOL_VERSION,
     };
     use std::fs;
     use std::io::{BufReader, BufWriter};
@@ -267,6 +267,60 @@ mod tests {
                 }])
             }))
         }
+    }
+
+    /// RAV-209: `ravel-shell` refuses data:, file: and about: addresses and quits, so raveld
+    /// must refuse them for a visible window instead of saying one opened.
+    #[test]
+    fn visible_open_refuses_addresses_the_shell_refuses() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let socket_path = dir.path().join("ravel").join("socket");
+        let server = DaemonServer::bind(
+            socket_path.clone(),
+            RavelConfig::default(),
+            Arc::new(FakeEngine),
+            false,
+        )
+        .expect("bind server");
+        let shutdown = server.shutdown_handle();
+        let handle = thread::spawn(move || server.run().expect("server run"));
+        let open_visible = |url: &str| {
+            send_ipc(
+                &socket_path,
+                &RequestEnvelope::new(
+                    1,
+                    Command::Open(OpenRequest {
+                        url: url.to_owned(),
+                        mode: TabMode::Visible,
+                        workspace: None,
+                    }),
+                ),
+            )
+        };
+
+        for url in [
+            "data:text/html,<p>Hi</p>",
+            "file:///etc/hosts",
+            "about:blank",
+        ] {
+            match open_visible(url).result {
+                ResponseResult::Error { code, message, .. } => {
+                    assert_eq!(code, ErrorCode::InvalidUrl, "{url}: {message}");
+                    assert!(message.contains("visible window"), "{url}: {message}");
+                }
+                other => panic!("{url} must be refused, got {other:?}"),
+            }
+        }
+        // An https:// address gets as far as the engine (FakeEngine has no window to open).
+        match open_visible("https://example.com").result {
+            ResponseResult::Error { code, message, .. } => {
+                assert_ne!(code, ErrorCode::InvalidUrl, "{message}");
+            }
+            other => panic!("FakeEngine opens no window, got {other:?}"),
+        }
+
+        shutdown.trigger();
+        handle.join().expect("join server");
     }
 
     /// RAV-49 fix 3: an anonymous (no Space) read through raveld gets the same public-web

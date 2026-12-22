@@ -4,7 +4,7 @@ use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -118,12 +118,22 @@ fn run_ravel(
         .expect("execute ravel CLI")
 }
 
-fn start_local_http_server(html: String) -> (String, Arc<AtomicBool>, thread::JoinHandle<()>) {
+/// A local page server, plus how many requests for `/visible` it has received.
+fn start_local_http_server(
+    html: String,
+) -> (
+    String,
+    Arc<AtomicUsize>,
+    Arc<AtomicBool>,
+    thread::JoinHandle<()>,
+) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind local HTTP test server");
     listener
         .set_nonblocking(true)
         .expect("set nonblocking listener");
     let addr = listener.local_addr().expect("local addr");
+    let visible_requests = Arc::new(AtomicUsize::new(0));
+    let visible_counter = Arc::clone(&visible_requests);
     let stop = Arc::new(AtomicBool::new(false));
     let stop_flag = Arc::clone(&stop);
 
@@ -133,7 +143,10 @@ fn start_local_http_server(html: String) -> (String, Arc<AtomicBool>, thread::Jo
                 Ok((mut stream, _)) => {
                     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
                     let mut req_buf = [0u8; 2048];
-                    let _ = stream.read(&mut req_buf);
+                    let n = stream.read(&mut req_buf).unwrap_or(0);
+                    if req_buf[..n].starts_with(b"GET /visible ") {
+                        visible_counter.fetch_add(1, Ordering::AcqRel);
+                    }
                     let response = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                         html.len(),
@@ -150,39 +163,77 @@ fn start_local_http_server(html: String) -> (String, Arc<AtomicBool>, thread::Jo
         }
     });
 
-    (format!("http://127.0.0.1:{}/", addr.port()), stop, handle)
+    (
+        format!("http://127.0.0.1:{}/", addr.port()),
+        visible_requests,
+        stop,
+        handle,
+    )
 }
 
-fn count_running_ladybird_helpers() -> usize {
-    let Ok(entries) = fs::read_dir("/proc") else {
-        return 0;
-    };
-    let my_uid = unsafe { libc::geteuid() };
-    let mut count = 0;
+/// Makes this process the parent of anything its children leave behind, so
+/// [`browser_processes`] still sees a helper whose shell or daemon has gone.
+fn adopt_orphans() {
+    // SAFETY: PR_SET_CHILD_SUBREAPER only sets a flag on the calling process.
+    let rc = unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) };
+    assert_eq!(rc, 0, "PR_SET_CHILD_SUBREAPER");
+}
 
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(pid_str) = name.to_str() else {
+/// Names of the running `ravel-shell` and Ladybird helper processes this test started, directly
+/// or not. Another Ravel on the same PC is never counted.
+fn browser_processes() -> Vec<String> {
+    let mut parents = std::collections::HashMap::new();
+    let mut browser = Vec::new();
+    for entry in fs::read_dir("/proc").expect("read /proc").flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|s| s.parse::<u32>().ok())
+        else {
             continue;
         };
-        if !pid_str.bytes().all(|b| b.is_ascii_digit()) {
+        // pid (comm) state ppid ...
+        let Ok(stat) = fs::read_to_string(entry.path().join("stat")) else {
             continue;
-        }
-        let proc_dir = entry.path();
-        if let Ok(meta) = fs::metadata(&proc_dir) {
-            use std::os::unix::fs::MetadataExt;
-            if meta.uid() != my_uid {
-                continue;
-            }
-        }
-        if let Ok(comm) = fs::read_to_string(proc_dir.join("comm")) {
-            let comm = comm.trim();
-            if comm.starts_with("ladybird-") || comm == "WebContent" || comm == "RequestServer" {
-                count += 1;
-            }
+        };
+        let (Some(open), Some(close)) = (stat.find('('), stat.rfind(')')) else {
+            continue;
+        };
+        let mut rest = stat[close + 1..].split_whitespace();
+        let state = rest.next().unwrap_or("Z");
+        let Some(parent) = rest.next().and_then(|s| s.parse::<u32>().ok()) else {
+            continue;
+        };
+        parents.insert(pid, parent);
+        // Nix wrappers put a dot in front: `.ladybird-rende`.
+        let comm = &stat[open + 1..close];
+        let name = comm.trim_start_matches('.');
+        if state != "Z" && (name.starts_with("ladybird-") || name.starts_with("ravel-shell")) {
+            browser.push((pid, comm.to_owned()));
         }
     }
-    count
+    let me = std::process::id();
+    browser
+        .into_iter()
+        .filter(|(pid, _)| {
+            std::iter::successors(Some(*pid), |p| parents.get(p).copied())
+                .take(64)
+                .any(|p| p == me)
+        })
+        .map(|(pid, comm)| format!("{comm}({pid})"))
+        .collect()
+}
+
+/// Waits for this test's browser processes to be gone; returns the ones that stay.
+fn leftover_browser_processes() -> Vec<String> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let left = browser_processes();
+        if left.is_empty() || Instant::now() >= deadline {
+            return left;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[test]
@@ -274,7 +325,11 @@ fn timeout_kills_stuck_shell_process_group_cleanly() {
     if let Ok(pid_txt) = fs::read_to_string(&child_pid_file) {
         if let Ok(stuck_pid) = pid_txt.trim().parse::<libc::pid_t>() {
             thread::sleep(Duration::from_millis(100));
-            let alive = unsafe { libc::kill(stuck_pid, 0) } == 0;
+            // Once killed it may stay a zombie: `adopt_orphans` makes us its parent.
+            let alive = fs::read_to_string(format!("/proc/{stuck_pid}/stat"))
+                .ok()
+                .and_then(|stat| Some(!stat.rsplit_once(") ")?.1.starts_with('Z')))
+                .unwrap_or(false);
             assert!(
                 !alive,
                 "stuck grandchild pid {stuck_pid} survived timeout teardown"
@@ -289,37 +344,6 @@ fn timeout_kills_stuck_shell_process_group_cleanly() {
     let status = proc.wait().expect("wait for raveld");
     assert!(status.success(), "raveld should exit 0 on SIGTERM");
     assert!(!socket_path.exists(), "socket removed on SIGTERM");
-}
-
-fn count_running_ravel_shells() -> usize {
-    let Ok(entries) = fs::read_dir("/proc") else {
-        return 0;
-    };
-    let my_uid = unsafe { libc::geteuid() };
-    let mut count = 0;
-
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(pid_str) = name.to_str() else {
-            continue;
-        };
-        if !pid_str.bytes().all(|b| b.is_ascii_digit()) {
-            continue;
-        }
-        let proc_dir = entry.path();
-        if let Ok(meta) = fs::metadata(&proc_dir) {
-            use std::os::unix::fs::MetadataExt;
-            if meta.uid() != my_uid {
-                continue;
-            }
-        }
-        if let Ok(comm) = fs::read_to_string(proc_dir.join("comm")) {
-            if comm.trim() == "ravel-shell" {
-                count += 1;
-            }
-        }
-    }
-    count
 }
 
 fn start_hanging_http_server() -> (
@@ -385,8 +409,7 @@ fn sigterm_mid_request_terminates_inflight_shell_and_ladybird_helpers() {
     };
     let ravel = ravel_bin();
 
-    let helpers_before = count_running_ladybird_helpers();
-    let shells_before = count_running_ravel_shells();
+    adopt_orphans();
     if !cfg!(debug_assertions) {
         eprintln!(
             "skipping mid-request SIGTERM orphan test: needs the debug-only {TEST_ALLOW} hook"
@@ -437,6 +460,12 @@ fn sigterm_mid_request_terminates_inflight_shell_and_ladybird_helpers() {
         request_accepted.load(Ordering::Acquire),
         "timed out waiting for in-flight ravel-shell request to reach hanging local HTTP server"
     );
+    let running = browser_processes();
+    assert!(
+        running.iter().any(|name| name.contains("ladybird-"))
+            && running.iter().any(|name| name.contains("ravel-shell")),
+        "expected to see the shell and its helpers at work, got {running:?}"
+    );
 
     // Send SIGTERM to `raveld` while the request is mid-flight!
     let mut proc = daemon.take();
@@ -464,17 +493,10 @@ fn sigterm_mid_request_terminates_inflight_shell_and_ladybird_helpers() {
     let _ = client_handle.join();
     let _ = http_thread.join();
 
-    // Give the kernel a short moment to finalize reaping before inspecting /proc.
-    thread::sleep(Duration::from_millis(150));
-    let helpers_after = count_running_ladybird_helpers();
-    let shells_after = count_running_ravel_shells();
+    let left = leftover_browser_processes();
     assert!(
-        shells_after <= shells_before,
-        "orphaned ravel-shell process survived mid-request SIGTERM (before={shells_before}, after={shells_after})"
-    );
-    assert!(
-        helpers_after <= helpers_before,
-        "orphaned ladybird-* helper survived mid-request SIGTERM (before={helpers_before}, after={helpers_after})"
+        left.is_empty(),
+        "browser processes survived mid-request SIGTERM: {left:?}"
     );
 }
 
@@ -491,7 +513,7 @@ fn real_ladybird_e2e_daemon_and_cli_with_sigterm_cleanup() {
     };
     let ravel = ravel_bin();
 
-    let helpers_before = count_running_ladybird_helpers();
+    adopt_orphans();
 
     let html = concat!(
         "<!doctype html><html><head><title>Ravel Local Test</title>",
@@ -508,7 +530,7 @@ fn real_ladybird_e2e_daemon_and_cli_with_sigterm_cleanup() {
         eprintln!("skipping real Ladybird E2E test: needs the debug-only {TEST_ALLOW} hook");
         return;
     }
-    let (http_url, stop_http, http_thread) = start_local_http_server(html);
+    let (http_url, visible_requests, stop_http, http_thread) = start_local_http_server(html);
     let http_addr = local_addr_of(&http_url);
 
     let dir = tempfile::tempdir().expect("tempdir");
@@ -521,7 +543,18 @@ fn real_ladybird_e2e_daemon_and_cli_with_sigterm_cleanup() {
     )
     .expect("write config");
 
+    // The visible window below is a normal Ravel launch: give it its own empty profile, never
+    // the one of whoever runs the tests.
+    let home = dir.path().join("home");
+    fs::create_dir(&home).expect("mkdir home");
     let child = Command::new(raveld_bin())
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("XDG_DATA_HOME", home.join("data"))
+        .env("XDG_STATE_HOME", home.join("state"))
+        .env("XDG_CACHE_HOME", home.join("cache"))
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
         .env("XDG_RUNTIME_DIR", &runtime_dir)
         .env("RAVEL_SHELL_BIN", &shell_bin)
         .env("QT_QPA_PLATFORM", "offscreen")
@@ -689,8 +722,9 @@ fn real_ladybird_e2e_daemon_and_cli_with_sigterm_cleanup() {
     assert!(close_out.status.success());
     assert!(String::from_utf8_lossy(&close_out.stdout).contains("closed tab_1"));
 
-    // 7b. Visible tab lifecycle (under offscreen Qt platform so CI/headless works too)
-    let vis_open = run_ravel(
+    // 7b. Visible tab lifecycle (under offscreen Qt platform so CI/headless works too).
+    // A data: page is refused with a reason, since ravel-shell would quit instead of showing it.
+    let data_open = run_ravel(
         &ravel,
         &runtime_dir,
         &config_path,
@@ -702,6 +736,24 @@ fn real_ladybird_e2e_daemon_and_cli_with_sigterm_cleanup() {
         ],
     );
     assert!(
+        !data_open.status.success(),
+        "visible data: open must be refused, got: {}",
+        String::from_utf8_lossy(&data_open.stdout)
+    );
+    assert!(
+        String::from_utf8_lossy(&data_open.stderr).contains("visible window")
+            || String::from_utf8_lossy(&data_open.stdout).contains("visible window"),
+        "expected the reason, got: {data_open:?}"
+    );
+
+    let visible_url = format!("{http_url}visible");
+    let vis_open = run_ravel(
+        &ravel,
+        &runtime_dir,
+        &config_path,
+        &["open", &visible_url, "--visible", "--json"],
+    );
+    assert!(
         vis_open.status.success(),
         "visible open failed: {}",
         String::from_utf8_lossy(&vis_open.stderr)
@@ -710,6 +762,16 @@ fn real_ladybird_e2e_daemon_and_cli_with_sigterm_cleanup() {
         serde_json::from_slice(&vis_open.stdout).expect("parse visible open json");
     assert_eq!(vis_json["tab_id"], "tab_2");
     assert_eq!(vis_json["mode"], "visible");
+
+    // The window is really open once it asks our server for the page.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while visible_requests.load(Ordering::Acquire) == 0 && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        visible_requests.load(Ordering::Acquire) > 0,
+        "the visible window never loaded {visible_url}"
+    );
 
     let status_vis = run_ravel(&ravel, &runtime_dir, &config_path, &["status", "--json"]);
     assert!(status_vis.status.success());
@@ -744,11 +806,9 @@ fn real_ladybird_e2e_daemon_and_cli_with_sigterm_cleanup() {
     stop_http.store(true, Ordering::Release);
     let _ = http_thread.join();
 
-    // Give kernel a brief moment to reap any exiting helper processes.
-    thread::sleep(Duration::from_millis(100));
-    let helpers_after = count_running_ladybird_helpers();
+    let left = leftover_browser_processes();
     assert!(
-        helpers_after <= helpers_before,
-        "orphaned ladybird-* helpers detected (before={helpers_before}, after={helpers_after})"
+        left.is_empty(),
+        "browser processes survived raveld: {left:?}"
     );
 }

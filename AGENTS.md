@@ -35,7 +35,9 @@ nix develop --command python3 scripts/changelog.py --check
 nix develop --command python3 scripts/test_changelog.py
 # 1c. Chaos harness scoring: the engine's memory limit ending /membomb passes, a real crash there still fails
 nix develop --command python3 scripts/chaos/test_chaos_scoring.py
-# 1d. Every package names the licence of the bundled font
+# 1d. The two SDK recipes (flake.nix; packaging/scripts/make-ladybird-sdk.sh for AUR and Flatpak) make the same headers
+nix develop --command python3 scripts/test_ladybird_sdk_scripts.py
+# 1e. Every package names the licence of the bundled font
 nix develop --command python3 scripts/test_licenses.py
 
 # 2. Rust formatting, linting, and tests
@@ -81,6 +83,8 @@ nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-download-flood
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-content-blocker
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-before-unload
+# RAV-59: a page never gets the screen unless the person is asked (no dialog can open during this gate)
+nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-screen-share
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-address-retry
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-peek
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-mini-ravel-move
@@ -298,10 +302,6 @@ stops it too.
 
 Engine dependency packaging (`flake.nix`, outside `pins/ladybird-patches/`): upstream Ladybird uses
 vcpkg overlay ports for a few dependencies that need patches beyond stock nixpkgs:
-- `mimalloc` (`Meta/CMake/vcpkg/overlay-ports/mimalloc/`, pinned to 2.2.7 like nixpkgs' `pkgs.ladybird`):
-  since Dec 18 2026 (`5b597b6405f`) `AK/kmalloc.cpp` calls `mi_thread_reseed_heaps()`. `flake.nix`
-  overrides nixpkgs `mimalloc` for `.#ladybird-engine` only and applies `reseed-heaps.diff` straight
-  from the pinned Ladybird source tree when present.
 - `curl` + `nghttp2` (RAV-165, `Meta/CMake/vcpkg/overlay-ports/{curl,nghttp2}/`): `flake.nix`
   overrides `curlFull` (and its `nghttp2`) for `.#ladybird-engine` only, matching the curl version
   recorded in `pins/ladybird.json` (`curl`, updated automatically by `scripts/update-ladybird-pin.sh`)
@@ -310,6 +310,9 @@ vcpkg overlay ports for a few dependencies that need patches beyond stock nixpkg
   `pass-through-unknown-content-codings.patch`, and nghttp2's `ignore-connection-specific-response-fields.patch`).
   The build fails loudly if `pins/ladybird.json`'s curl version drifts from the overlay port or a
   patch fails to apply.
+
+There is no `mimalloc` override any more: since Dec 21 2026 Ladybird uses its own allocator
+(`Libraries/LibAllocator`), built from its own source.
 
 These are dependency packaging overrides, not Ladybird source patches, so the patch-queue policy does
 not apply.
