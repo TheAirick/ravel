@@ -30,42 +30,87 @@ button, input { font: inherit; color: inherit; }
 .win {
   --ink: 255 255 255; --canvas: #111318; --glass: #1E1D22; --panel: rgb(38 38 42 / .84);
   --t1: rgb(255 255 255 / .92); --t2: rgb(255 255 255 / .66); --t3: rgb(255 255 255 / .5);
-  --rim: rgb(255 255 255 / .12); --go: #F2F3F5; --goInk: #16181D; --shadow: rgb(0 0 0 / .44);
+  --rim: rgb(255 255 255 / .12); --go: #F2F3F5; --goInk: #16181D; --tab: rgb(255 255 255 / .12); --tabRim: rgb(255 255 255 / .22); --sheet: #111318; --shadow: rgb(0 0 0 / .44);
   color-scheme: dark; color: var(--t1);
 }
 .win[data-theme=light] {
   --ink: 0 0 0; --canvas: #F3F2F5; --glass: #F3F2F5; --panel: rgb(251 251 252 / .86);
   --t1: rgb(0 0 0 / .88); --t2: rgb(0 0 0 / .64); --t3: rgb(0 0 0 / .56);
-  --rim: rgb(0 0 0 / .12); --go: #24262C; --goInk: #fff; --shadow: rgb(0 0 0 / .24);
+  --rim: rgb(0 0 0 / .12); --go: #24262C; --goInk: #fff; --tab: rgb(255 255 255 / .84); --tabRim: rgb(0 0 0 / .12); --sheet: #fff; --shadow: rgb(0 0 0 / .24);
   color-scheme: light;
 }
 .win { position: relative; width: 100%; max-width: 1440px; margin: 0 auto; aspect-ratio: 16 / 10; min-height: 720px; border-radius: 12px; overflow: hidden;
   background: var(--canvas); container-type: inline-size; box-shadow: 0 18px 50px rgb(0 0 0 / .35); }
-#ribbon { pointer-events: none; position: absolute; left: 0; top: 0; display: block; }
+#ribbon { pointer-events: none; position: absolute; left: 0; top: 0; display: block; visibility: hidden; }
 
-/* ---- the setup panel, shared by both directions ---- */
-.setup { position: absolute; display: flex; flex-direction: column; }
-.setup header { display: flex; align-items: center; gap: 10px; min-height: 32px; color: var(--t2); }
-.mark { width: 28px; height: 28px; background: var(--icon) center / contain no-repeat; flex: none; }
+/* ---- setup wears Ravel's own shape: glass at the side, a rounded page beside it ---- */
+.shell { position: absolute; inset: 0; background: var(--glass); }
+.shell.tint, .shell.tint * { transition: background-color .2s ease, color .2s ease, box-shadow .2s ease !important; }
+.guide { position: absolute; z-index: 1; left: 0; top: 0; bottom: 0; width: 308px; padding: 16px 8px 12px; display: flex; flex-direction: column; gap: 3px; background: rgb(var(--ink) / .025); transition: opacity .2s ease, transform .26s cubic-bezier(.22,.8,.3,1); }
+.guide p { padding: 0 12px 12px; font-weight: 600; }
+.guide i { flex: 1; }
+.guide button:not(.btn) { display: block; width: 100%; text-align: left; border: 0; background: none; border-radius: 8px; min-height: 50px; padding: 6px 12px; color: var(--t2); cursor: pointer; box-shadow: inset 0 0 0 1px transparent; }
+.guide button:not(.btn):hover { background: rgb(var(--ink) / .07); }
+.guide button[aria-current=step] { background: var(--tab); box-shadow: inset 0 0 0 1px var(--tabRim); color: var(--t1); }
+.guide b { display: block; font-weight: 550; line-height: 1.4; }
+.guide small { display: block; font-size: 12px; line-height: 1.4; color: var(--t2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.guide small:empty { display: none; }
+.guide .skip { align-self: flex-start; }
+.sheet { position: absolute; left: 314px; right: 6px; top: 6px; bottom: 6px; border-radius: 10px; background: var(--canvas); box-shadow: inset 0 0 0 1px rgb(var(--ink) / .08); display: grid; place-items: center; overflow: hidden; transition: left .26s cubic-bezier(.22,.8,.3,1); }
+.win[data-theme=light] .sheet { background: #fff; }
+.setup { width: 500px; height: 480px; display: flex; flex-direction: column; }
+.setup header { display: none; align-items: center; min-height: 32px; color: var(--t2); }
 .setup header .btn { margin-left: auto; margin-right: -10px; }
+.setup footer .skip { display: none; }
 .steps { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin; margin: 0 -8px; padding: 0 8px; }
-.step.in { animation: in .15s ease-out; }
+.step.in { animation: in .2s ease-out, up .28s cubic-bezier(.22,.8,.3,1); }
 @keyframes in { from { opacity: 0; } }
-.step h2 { font-weight: 600; letter-spacing: -.018em; line-height: 1.15; outline: none; text-wrap: balance; }
-.step h2 + p { color: var(--t2); text-wrap: pretty; }
-.step h3 { font-size: 13px; font-weight: 550; margin: 18px 0 8px; }
+@keyframes up { from { transform: translateY(8px); } }
+.step h2 { font-size: 40px; font-weight: 600; letter-spacing: -.03em; line-height: 1.08; margin: 0 0 12px; outline: none; text-wrap: balance; }
+.step h2 + p { font-size: 16px; line-height: 1.5; color: var(--t2); text-wrap: pretty; max-width: 46ch; }
+.step h3 { font-size: 13px; font-weight: 550; margin: 26px 0 10px; }
 .note { color: var(--t2); margin-top: 14px; text-wrap: pretty; }
 .setup footer { display: flex; align-items: center; gap: 6px; padding-top: 14px; }
 .setup footer .gap { flex: 1; }
-.btn { border: 0; background: none; height: 34px; padding: 0 12px; border-radius: 8px; font-weight: 550; color: var(--t2); cursor: pointer; white-space: nowrap; }
+#back { margin-left: -12px; }
+.btn { border: 0; background: none; height: 36px; padding: 0 12px; border-radius: 8px; font-weight: 550; color: var(--t2); cursor: pointer; white-space: nowrap; }
 .btn:hover { background: rgb(var(--ink) / .08); color: var(--t1); }
-.btn.go { background: var(--go); color: var(--goInk); padding: 0 18px; }
+.btn.go { background: var(--go); color: var(--goInk); padding: 0 20px; }
 .btn.go:hover { background: color-mix(in srgb, var(--go) 88%, rgb(var(--ink))); }
 .btn:active { transform: scale(.97); }
-.btn:focus-visible, .opt input:focus-visible + span { outline: 2px solid rgb(var(--ink) / .8); outline-offset: 2px; }
+.btn:focus-visible, .guide button:focus-visible, .opt input:focus-visible + span { outline: 2px solid rgb(var(--ink) / .8); outline-offset: 2px; }
+
+/* the first screen: the whole window, a few large words */
+.win[data-step="0"] .guide { opacity: 0; visibility: hidden; transform: translateX(-24px); }
+.win[data-step="0"] .sheet { left: 6px; }
+.win[data-step="0"] .setup { width: min(840px, 100% - 96px); height: auto; }
+.win[data-step="0"] .steps { flex: none; overflow: visible; }
+.win[data-step="0"] footer .skip { display: block; }
+.win[data-step="0"] footer .gap { display: none; }
+.win[data-step="0"] footer { gap: 8px; padding-top: 34px; }
+.win[data-step="0"] footer .btn { height: 42px; font-size: 14px; border-radius: 10px; }
+.win[data-step="0"] footer .go { padding: 0 26px; }
+.step[data-i="0"] h2 { font-size: clamp(56px, 8.2cqw, 112px); letter-spacing: -.045em; line-height: 1; margin: 0 0 24px -.045em; }
+.step[data-i="0"] h2 + p { font-size: 19px; max-width: 44ch; }
+
+/* light and dark, shown as the windows they are */
+.tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.tile { position: relative; cursor: pointer; text-align: center; font-weight: 550; line-height: 1.35; color: var(--t2); }
+.tile input { position: absolute; opacity: 0; inset: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
+.mini { position: relative; display: block; height: 92px; margin-bottom: 8px; border-radius: 10px; overflow: hidden; box-shadow: 0 0 0 1px rgb(var(--ink) / .14); }
+.mini i { position: absolute; inset: 0; }
+.mini .d { --a: #111318; --b: #2B2A30; } .mini .l { --a: #FFFFFF; --b: #DDDCE1; }
+.mini i { background: var(--b); } .mini i::before { content: ""; position: absolute; left: 31%; right: 4px; top: 4px; bottom: 4px; border-radius: 6px; background: var(--a); }
+.mini i::after { content: ""; position: absolute; left: 8px; width: calc(31% - 16px); top: 12px; height: 22px; background: linear-gradient(var(--c) 6px, transparent 6px 14px, var(--c) 14px 20px, transparent 20px); border-radius: 2px; }
+.mini .d { --c: rgb(255 255 255 / .22); } .mini .l { --c: rgb(0 0 0 / .18); }
+.mini .d + .l { clip-path: polygon(62% 0, 100% 0, 100% 100%, 38% 100%); }
+.tile:hover .mini { box-shadow: 0 0 0 1px rgb(var(--ink) / .4); }
+.tile input:checked ~ .mini { box-shadow: 0 0 0 2px var(--sheet), 0 0 0 4px rgb(var(--ink) / .8); }
+.tile input:checked ~ span { color: var(--t1); }
+.tile input:focus-visible ~ .mini { outline: 2px solid rgb(var(--ink) / .8); outline-offset: 6px; }
 
 .chips { display: flex; flex-wrap: wrap; gap: 8px; }
-.rows { display: flex; flex-direction: column; gap: 6px; }
+.rows { display: flex; flex-direction: column; gap: 8px; margin-top: 26px; }
 .opt { position: relative; cursor: pointer; }
 .opt input { position: absolute; opacity: 0; inset: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
 .opt > span { display: flex; align-items: center; border-radius: 8px; background: rgb(var(--ink) / .06); box-shadow: inset 0 0 0 1px rgb(var(--ink) / .10); color: var(--t2); }
@@ -73,7 +118,7 @@ button, input { font: inherit; color: inherit; }
 .opt input:checked + span { background: rgb(var(--ink) / .15); box-shadow: inset 0 0 0 1.5px rgb(var(--ink) / .62); color: var(--t1); }
 .chips .opt > span { height: 34px; padding: 0 11px; font-weight: 550; }
 .chips .more { padding: 0 9px; }
-.rows .opt > span { min-height: 46px; padding: 7px 12px; gap: 11px; }
+.rows .opt > span { min-height: 58px; padding: 9px 14px; gap: 13px; }
 .rows b { display: block; font-weight: 550; color: var(--t1); }
 .rows small { display: block; font-size: 12px; line-height: 1.4; color: var(--t2); }
 .rows .ic { width: 18px; height: 18px; flex: none; color: var(--t2); }
@@ -82,32 +127,18 @@ button, input { font: inherit; color: inherit; }
 .ic { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 kbd { font: inherit; font-size: 11.5px; padding: 1px 6px; border-radius: 5px; box-shadow: inset 0 0 0 1px rgb(var(--ink) / .22); color: var(--t1); }
 
-/* ---- the ribbon is never behind the words, so there is no card ---- */
-.steps { display: flex; flex-direction: column; }
-.step { margin: auto 0; padding: 14px 0; }
-.step h2 { font-size: 34px; margin: 0 0 10px; letter-spacing: -.026em; }
-.step h2 + p { font-size: 15px; max-width: 46ch; }
-.step[data-i="0"] h2 { font-size: 56px; letter-spacing: -.034em; line-height: 1.02; margin-bottom: 16px; }
-.step[data-i="0"] h2 + p { font-size: 17px; max-width: 42ch; text-wrap: balance; }
 #own { margin-top: 12px; color: var(--t2); }
 #own label { display: block; margin-bottom: 6px; }
 #own input { width: 100%; height: 36px; border: 0; border-radius: 8px; padding: 0 12px; color: var(--t1); background: rgb(var(--ink) / .06); box-shadow: inset 0 0 0 1px rgb(var(--ink) / .22); }
 #own input::placeholder { color: var(--t3); }
 #own input:focus-visible { outline: 2px solid rgb(var(--ink) / .8); outline-offset: 1px; }
 
-/* A: words in the middle, the ribbon travels around them */
-.win[data-dir=round] .setup { width: 468px; height: 470px; left: calc(50% - 234px); top: calc(50% - 235px); }
-/* B: words on the left, the ribbon stays on the right */
-.win[data-dir=side] .setup { left: 0; top: 0; bottom: 0; width: 47%; padding: 34px 0 40px clamp(32px, 6cqw, 84px); }
-.win[data-dir=side] .step h2 { font-size: 38px; }
-.win[data-dir=side] .step[data-i="0"] h2 { font-size: 60px; }
-
-@container (max-width: 1079px) {
-  .win .setup.setup { left: max(14px, 50% - 270px); right: max(14px, 50% - 270px); width: auto; top: auto; bottom: 14px; height: 446px; padding: 0 8px 4px; }
-  .win[data-dir=round] .setup.setup { bottom: 54px; padding: 0 18px 4px; }
-  .win .step.step { margin: 0; padding: 8px 0; }
-  .win .step.step h2 { font-size: 28px; margin-bottom: 8px; }
-  .win .step.step[data-i="0"] h2 { font-size: 44px; margin-top: 34px; }
+@container (max-width: 1079px) { .guide { width: 240px; } .sheet { left: 246px; } }
+@container (max-width: 859px) { /* no room for the list: the count and Skip setup sit above the words */
+  .win .guide { display: none; } .win .sheet.sheet { left: 6px; }
+  .setup header { display: flex; margin-bottom: 26px; }
+  .win[data-step="0"] .setup header { display: none; }
+  .setup { height: 590px; }
 }
 
 /* a phone held upright: the window comes first, the mockup's own bar goes below it */
@@ -119,16 +150,16 @@ kbd { font: inherit; font-size: 11.5px; padding: 1px 6px; border-radius: 5px; bo
   .win { min-height: 664px; }
 }
 @container (max-width: 559px) {
-  .win[data-dir] .setup.setup { left: 0; right: 0; bottom: 44px; height: 456px; padding: 0 36px; }
-  .win .btn { height: 44px; }
-  .win .setup header { min-height: 40px; }
-  .win .setup footer { padding-top: 6px; }
-  .win .chips { gap: 7px 6px; } .win .chips .opt > span { height: 38px; padding: 0 9px; } .win #more { display: contents; }
-  .win .step.step { padding: 2px 0; } .win .step h2 + p { font-size: 14px; } .win .note { margin-top: 8px; font-size: 12px; } .win #own { margin-top: 8px; }
-  .win .rows small { line-height: 1.3; }
-  .win .step h3 { margin: 12px 0 6px; }
-  .win .step.step h2 { font-size: 26px; }
-  .win .step.step[data-i="0"] h2 { font-size: 42px; margin-top: 20px; }
+  .win .sheet.sheet { inset: 4px; place-items: stretch; }
+  .win .setup.setup { width: auto; height: auto; padding: 14px 24px 20px; }
+  .win .btn.btn { height: 44px; }
+  .win .setup header { min-height: 44px; margin-bottom: 14px; }
+  .step h2 { font-size: 30px; margin-bottom: 8px; } .step h2 + p { font-size: 15px; line-height: 1.45; }
+  .step h3 { margin: 18px 0 8px; } .rows { margin-top: 18px; }
+  .tiles { gap: 10px; } .mini { height: 66px; }
+  .chips { gap: 7px 6px; } .chips .opt > span { height: 40px; padding: 0 10px; } #more { display: contents; }
+  .win[data-step="0"] .setup.setup { justify-content: flex-end; padding-bottom: 32px; } /* words low, within reach of a thumb */
+  .step[data-i="0"] h2 { font-size: 58px; margin-bottom: 18px; } .step[data-i="0"] h2 + p { font-size: 17px; }
 }
 
 /* ---- the browser that is waiting underneath ---- */
@@ -157,39 +188,29 @@ kbd { font: inherit; font-size: 11.5px; padding: 1px 6px; border-radius: 5px; bo
   .search { min-width: 0; white-space: nowrap; }
 }
 
-/* hand-over: ribbon underneath, then the browser opening out of the icon, then the icon itself */
+/* hand-over: the ribbon first, then the browser opening out of the icon, then the icon itself */
 .homemark { width: 64px; height: 64px; background: var(--icon) center / contain no-repeat; margin-bottom: 6px; }
-#mark { position: absolute; background: var(--icon) center / contain no-repeat; pointer-events: none; will-change: transform; }
+#mark { position: absolute; background: var(--icon) center / contain no-repeat; pointer-events: none; will-change: transform; display: none; }
 .browser { position: absolute; inset: 0; background: var(--canvas); }
 .win:not([data-step="5"]) .browser { visibility: hidden; }
-.win[data-step="5"] .setup { display: none; }
-.win.calm[data-step="5"] .browser { animation: in .15s ease-out; }
-.win.calm .step.in { animation-duration: .12s; }
+.win.calm .step.in { animation: in .12s ease-out; }
+.win.calm .guide, .win.calm .sheet { transition: none; }
 </style>
 </head>
 <body>
-<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="i-more" viewBox="0 0 24 24"><path d="M3.5 12A1.5 1.5 0 1 0 6.5 12A1.5 1.5 0 1 0 3.5 12Z" fill="currentColor" stroke="none"/><path d="M10.5 12A1.5 1.5 0 1 0 13.5 12A1.5 1.5 0 1 0 10.5 12Z" fill="currentColor" stroke="none"/><path d="M17.5 12A1.5 1.5 0 1 0 20.5 12A1.5 1.5 0 1 0 17.5 12Z" fill="currentColor" stroke="none"/></symbol><symbol id="i-sidebar" viewBox="0 0 24 24"><path d="M5 3H19A2 2 0 0 1 21 5V19A2 2 0 0 1 19 21H5A2 2 0 0 1 3 19V5A2 2 0 0 1 5 3Z"/><path d="M9 3V21"/></symbol><symbol id="i-left" viewBox="0 0 24 24"><path d="M15 18L9 12L15 6"/></symbol><symbol id="i-right" viewBox="0 0 24 24"><path d="M9 18L15 12L9 6"/></symbol><symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12A9 9 0 1 1 12 3C14.52 3 16.93 4 18.74 5.74L21 8"/><path d="M21 3V8H16"/></symbol><symbol id="i-folder" viewBox="0 0 24 24"><path d="M20 20A2 2 0 0 0 22 18V8A2 2 0 0 0 20 6H12.1A2 2 0 0 1 10.41 5.1L9.6 3.9A2 2 0 0 0 7.93 3H4A2 2 0 0 0 2 5V18A2 2 0 0 0 4 20Z"/></symbol><symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12H19"/><path d="M12 5V19"/></symbol><symbol id="i-search" viewBox="0 0 24 24"><path d="M3 11A8 8 0 1 0 19 11A8 8 0 1 0 3 11Z"/><path d="M21 21L16.65 16.65"/></symbol><symbol id="i-globe" viewBox="0 0 24 24"><path d="M2 12A10 10 0 1 0 22 12A10 10 0 1 0 2 12Z"/><path d="M12 2A14.5 14.5 0 0 0 12 22A14.5 14.5 0 0 0 12 2"/><path d="M2 12H22"/></symbol><symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6L9 17L4 12"/></symbol><symbol id="i-keys" viewBox="0 0 24 24"><path d="M4 4H20A2 2 0 0 1 22 6V18A2 2 0 0 1 20 20H4A2 2 0 0 1 2 18V6A2 2 0 0 1 4 4Z"/><path d="M6 8.5H7.5"/><path d="M11.25 8.5H12.75"/><path d="M16.5 8.5H18"/><path d="M6 12.25H7.5"/><path d="M11.25 12.25H12.75"/><path d="M16.5 12.25H18"/><path d="M7.5 16H16.5"/></symbol><symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><path d="M9 12A3 3 0 1 0 15 12A3 3 0 1 0 9 12Z"/></symbol></svg>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="i-more" viewBox="0 0 24 24"><path d="M3.5 12A1.5 1.5 0 1 0 6.5 12A1.5 1.5 0 1 0 3.5 12Z" fill="currentColor" stroke="none"/><path d="M10.5 12A1.5 1.5 0 1 0 13.5 12A1.5 1.5 0 1 0 10.5 12Z" fill="currentColor" stroke="none"/><path d="M17.5 12A1.5 1.5 0 1 0 20.5 12A1.5 1.5 0 1 0 17.5 12Z" fill="currentColor" stroke="none"/></symbol><symbol id="i-sidebar" viewBox="0 0 24 24"><path d="M5 3H19A2 2 0 0 1 21 5V19A2 2 0 0 1 19 21H5A2 2 0 0 1 3 19V5A2 2 0 0 1 5 3Z"/><path d="M9 3V21"/></symbol><symbol id="i-left" viewBox="0 0 24 24"><path d="M15 18L9 12L15 6"/></symbol><symbol id="i-right" viewBox="0 0 24 24"><path d="M9 18L15 12L9 6"/></symbol><symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12A9 9 0 1 1 12 3C14.52 3 16.93 4 18.74 5.74L21 8"/><path d="M21 3V8H16"/></symbol><symbol id="i-folder" viewBox="0 0 24 24"><path d="M20 20A2 2 0 0 0 22 18V8A2 2 0 0 0 20 6H12.1A2 2 0 0 1 10.41 5.1L9.6 3.9A2 2 0 0 0 7.93 3H4A2 2 0 0 0 2 5V18A2 2 0 0 0 4 20Z"/></symbol><symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12H19"/><path d="M12 5V19"/></symbol><symbol id="i-search" viewBox="0 0 24 24"><path d="M3 11A8 8 0 1 0 19 11A8 8 0 1 0 3 11Z"/><path d="M21 21L16.65 16.65"/></symbol><symbol id="i-globe" viewBox="0 0 24 24"><path d="M2 12A10 10 0 1 0 22 12A10 10 0 1 0 2 12Z"/><path d="M12 2A14.5 14.5 0 0 0 12 22A14.5 14.5 0 0 0 12 2"/><path d="M2 12H22"/></symbol><symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6L9 17L4 12"/></symbol><symbol id="i-keys" viewBox="0 0 24 24"><path d="M4 4H20A2 2 0 0 1 22 6V18A2 2 0 0 1 20 20H4A2 2 0 0 1 2 18V6A2 2 0 0 1 4 4Z"/><path d="M6 8.5H7.5"/><path d="M11.25 8.5H12.75"/><path d="M16.5 8.5H18"/><path d="M6 12.25H7.5"/><path d="M11.25 12.25H12.75"/><path d="M16.5 12.25H18"/><path d="M7.5 16H16.5"/></symbol><symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><path d="M9 12A3 3 0 1 0 15 12A3 3 0 1 0 9 12Z"/></symbol><symbol id="i-off" viewBox="0 0 24 24"><path d="M12 2L12 12"/><path d="M18.4 6.6A9 9 0 1 1 5.63 6.64"/></symbol></svg>
 <div class="bench" role="group" aria-label="Mockup controls, not part of the design">
-  <fieldset><legend class="vh">How the ribbon travels</legend>
-    <label><input class="vh" type="radio" name="dir" value="round" checked><span>A: around the words</span></label>
-    <label><input class="vh" type="radio" name="dir" value="side"><span>B: at the side</span></label></fieldset>
-  <fieldset><legend class="vh">Which satin</legend>
-    <label><input class="vh" type="radio" name="satin" value="soft"><span>Soft</span></label>
-    <label><input class="vh" type="radio" name="satin" value="silk" checked><span>Silk</span></label>
-    <label><input class="vh" type="radio" name="satin" value="duchess"><span>Duchess</span></label></fieldset>
-  <fieldset><legend class="vh">Light or dark</legend>
-    <label><input class="vh" type="radio" name="theme" value="dark" checked><span>Dark</span></label>
-    <label><input class="vh" type="radio" name="theme" value="light"><span>Light</span></label></fieldset>
-  <label class="tick"><input type="checkbox" id="violet">Violet light</label>
+  <fieldset><legend class="vh">What the computer uses</legend>
+    <label><input class="vh" type="radio" name="sys" value="dark" checked><span>Dark computer</span></label>
+    <label><input class="vh" type="radio" name="sys" value="light"><span>Light computer</span></label></fieldset>
   <label class="tick"><input type="checkbox" id="calm">Reduced motion</label>
-  <label class="tick"><input type="checkbox" id="simple">Simple graphics</label>
   <button type="button" id="again">Start over</button>
-  <output id="state">Ribbon: still</output>
+  <button type="button" id="replay">Play the ending</button>
+  <output id="state">Nothing is being drawn</output>
 </div>
 
-<main class="win" id="win" data-dir="round" data-theme="dark" data-step="0">
+<main class="win" id="win" data-theme="dark" data-step="0">
   <canvas id="ribbon" aria-hidden="true"></canvas>
-
   <div class="browser" aria-hidden="true" id="browser">
     <div class="side">
       <div class="util"><svg class="ic"><use href="#i-more"/></svg><svg class="ic"><use href="#i-sidebar"/></svg><i></i><svg class="ic off"><use href="#i-left"/></svg><svg class="ic off"><use href="#i-right"/></svg><svg class="ic"><use href="#i-refresh"/></svg></div>
@@ -213,109 +234,99 @@ kbd { font: inherit; font-size: 11.5px; padding: 1px 6px; border-radius: 5px; bo
     </div>
   </div>
 
-
-
   <div id="mark" aria-hidden="true"></div>
 
-  <section class="setup" id="setup" aria-label="Set up Ravel">
-    <header><span class="mark" aria-hidden="true"></span><span id="count"></span><button class="btn" type="button" id="skipall">Skip setup</button></header>
-    <div class="steps" id="steps">
-      <div class="step" data-i="0">
-        <h2 tabindex="-1">Welcome to Ravel</h2>
-        <p>A calm browser for Linux. Let's untangle a few things first: four quick choices, and you can skip any of them.</p>
-      </div>
-      <div class="step" data-i="1" hidden>
-        <h2 tabindex="-1">Make it yours</h2>
-        <p>You can change all of this later in Settings.</p>
-        <h3 id="l1">Look</h3>
-        <div class="chips" role="radiogroup" aria-labelledby="l1">
-          <label class="opt"><input type="radio" name="look" value="auto" checked><span>Match my computer</span></label>
-          <label class="opt"><input type="radio" name="look" value="dark"><span>Dark</span></label>
-          <label class="opt"><input type="radio" name="look" value="light"><span>Light</span></label>
+  <section class="shell" id="shell" aria-label="Set up Ravel">
+    <nav class="guide" id="guide" aria-label="Setup steps">
+      <p>Setting up Ravel</p>
+      <button type="button" data-to="1"><b>Look and search</b><small></small></button>
+      <button type="button" data-to="2"><b>Bookmarks</b><small></small></button>
+      <button type="button" data-to="3"><b>Shortcut</b><small></small></button>
+      <button type="button" data-to="4"><b>AI</b><small></small></button>
+      <i></i>
+      <button class="btn skip" type="button">Skip setup</button>
+    </nav>
+    <div class="sheet"><div class="setup" id="setup">
+      <header><span id="count"></span><button class="btn skip" type="button">Skip setup</button></header>
+      <div class="steps" id="steps">
+        <div class="step" data-i="0">
+          <h2 tabindex="-1">Welcome to Ravel</h2>
+          <p>A calm browser for Linux. Let's set up a few things first: four quick choices, and you can skip any of them.</p>
         </div>
-        <h3 id="l2">Search with</h3>
-        <div class="chips" role="radiogroup" aria-labelledby="l2">
-          <label class="opt"><input type="radio" name="engine" value="DuckDuckGo" checked><span>DuckDuckGo</span></label>
-          <label class="opt"><input type="radio" name="engine" value="Kagi"><span>Kagi</span></label>
-          <label class="opt"><input type="radio" name="engine" value="Google"><span>Google</span></label>
-          <label class="opt"><input type="radio" name="engine" value="Brave"><span>Brave</span></label>
-          <label class="opt"><input type="radio" name="engine" value="Startpage"><span>Startpage</span></label>
-          <button class="btn more" type="button" id="morebtn" aria-expanded="false" aria-controls="more">More</button>
-          <span class="chips" id="more" hidden>
-            <label class="opt"><input type="radio" name="engine" value="Perplexity"><span>Perplexity</span></label>
-            <label class="opt"><input type="radio" name="engine" value="Custom"><span>Custom</span></label>
-          </span>
-        </div>
-        <div id="own" hidden>
-          <label for="ownurl">A web address with %s where your search words go.</label>
-          <input id="ownurl" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://example.com/search?q=%s">
-        </div>
-      </div>
-      <div class="step" data-i="2" hidden>
-        <h2 tabindex="-1">Bring your bookmarks?</h2>
-        <p>Ravel found these browsers on this computer. It makes a copy, so nothing changes in the old one.</p>
-        <div class="rows" role="radiogroup" aria-label="Bring bookmarks from" style="margin-top:18px">
-          <label class="opt"><input type="radio" name="from" value="Firefox"><span><svg class="ic"><use href="#i-globe"/></svg><span><b>Firefox</b><small>412 bookmarks</small></span><svg class="ic tickmark"><use href="#i-check"/></svg></span></label>
-          <label class="opt"><input type="radio" name="from" value="Ardia"><span><svg class="ic"><use href="#i-globe"/></svg><span><b>Ardia</b><small>38 bookmarks and 9 open tabs</small></span><svg class="ic tickmark"><use href="#i-check"/></svg></span></label>
-          <label class="opt"><input type="radio" name="from" value="" checked><span><svg class="ic"><use href="#i-plus"/></svg><span><b>Start fresh</b><small>You can bring them in any time from Settings</small></span><svg class="ic tickmark"><use href="#i-check"/></svg></span></label>
-        </div>
-      </div>
-      <div class="step" data-i="3" hidden>
-        <h2 tabindex="-1">Find anything with one shortcut</h2>
-        <p>Open tabs, places you've been and things Ravel can do, all from one box.</p>
-        <div class="rows" role="radiogroup" aria-label="Which box to use" style="margin-top:18px">
-          <label class="opt"><input type="radio" name="box" value="" checked><span><svg class="ic"><use href="#i-search"/></svg><span><b>Ravel's own box</b><small>Press Ctrl+K in Ravel</small></span><svg class="ic tickmark"><use href="#i-check"/></svg></span></label>
-          <label class="opt"><input type="radio" name="box" value="Walker"><span><svg class="ic"><use href="#i-keys"/></svg><span><b>Walker</b><small>Already on this computer. Your usual shortcut finds Ravel's tabs too.</small></span><svg class="ic tickmark"><use href="#i-check"/></svg></span></label>
-        </div>
-        <p class="note" id="importnote" hidden></p>
-      </div>
-      <div class="step" data-i="4" hidden>
-        <h2 tabindex="-1">Use AI with Ravel?</h2>
-        <p>Ravel has no AI built in. If you already have an AI helper on this computer, you can let it use Ravel.</p>
-        <div class="chips" role="radiogroup" aria-label="AI helpers" style="margin-top:18px">
-          <label class="opt"><input type="radio" name="ai" value="off" checked><span>Keep AI off</span></label>
-          <label class="opt"><input type="radio" name="ai" value="on"><span>Let my AI helper in</span></label>
-        </div>
-        <div id="levels" hidden>
-          <h3 id="l3">What may it do?</h3>
-          <div class="rows" role="radiogroup" aria-labelledby="l3">
-            <label class="opt"><input type="radio" name="level" value="look" checked><span><svg class="ic"><use href="#i-eye"/></svg><span><b>Look only</b><small>Opens and reads pages. It can't click or type.</small></span><svg class="ic tickmark"><use href="#i-check"/></svg></span></label>
-            <label class="opt"><input type="radio" name="level" value="act"><span><svg class="ic"><use href="#i-keys"/></svg><span><b>Look and act</b><small>It can also click and type.</small></span><svg class="ic tickmark"><use href="#i-check"/></svg></span></label>
+        <div class="step" data-i="1" hidden>
+          <h2 tabindex="-1">Make it yours</h2>
+          <p>You can change all of this later in Settings.</p>
+          <h3 id="l1">Look</h3>
+          <div class="tiles" role="radiogroup" aria-labelledby="l1">
+            <label class="tile"><input type="radio" name="look" value="auto" checked><span class="mini"><i class="d"></i><i class="l"></i></span><span>Match my computer</span></label>
+            <label class="tile"><input type="radio" name="look" value="dark"><span class="mini"><i class="d"></i></span><span>Dark</span></label>
+            <label class="tile"><input type="radio" name="look" value="light"><span class="mini"><i class="l"></i></span><span>Light</span></label>
+          </div>
+          <h3 id="l2">Search with</h3>
+          <div class="chips" role="radiogroup" aria-labelledby="l2">
+            <label class="opt"><input type="radio" name="engine" value="DuckDuckGo" checked><span>DuckDuckGo</span></label>
+            <label class="opt"><input type="radio" name="engine" value="Kagi"><span>Kagi</span></label>
+            <label class="opt"><input type="radio" name="engine" value="Google"><span>Google</span></label>
+            <label class="opt"><input type="radio" name="engine" value="Brave"><span>Brave</span></label>
+            <label class="opt"><input type="radio" name="engine" value="Startpage"><span>Startpage</span></label>
+            <button class="btn more" type="button" id="morebtn" aria-expanded="false" aria-controls="more">More</button>
+            <span class="chips" id="more" hidden>
+              <label class="opt"><input type="radio" name="engine" value="Perplexity"><span>Perplexity</span></label>
+              <label class="opt"><input type="radio" name="engine" value="Custom"><span>Custom</span></label>
+            </span>
+          </div>
+          <div id="own" hidden>
+            <label for="ownurl">A web address with %s where your search words go.</label>
+            <input id="ownurl" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://example.com/search?q=%s">
           </div>
         </div>
-        <p class="note" id="ainote">Off means off: nothing outside Ravel can see or touch your tabs.</p>
+        <div class="step" data-i="2" hidden>
+          <h2 tabindex="-1">Bring your bookmarks?</h2>
+          <p>Ravel found these browsers on this computer. It makes a copy, so nothing changes in the old one.</p>
+          <div class="rows" role="radiogroup" aria-label="Bring bookmarks from">
+            <label class="opt"><input type="radio" name="from" value="Firefox"><span><svg class="ic"><use href="#i-globe"/></svg><span><b>Firefox</b><small>412 bookmarks</small></span><svg class="ic tickmark"><use href="#i-check"/></svg></span></label>
+            <label class="opt"><input type="radio" name="from" value="Ardia"><span><svg class="ic"><use href="#i-globe"/></svg><span><b>Ardia</b><small>38 bookmarks and 9 open tabs</small></span><svg class="ic tickmark"><use href="#i-check"/></svg></span></label>
+            <label class="opt"><input type="radio" name="from" value="" checked><span><svg class="ic"><use href="#i-plus"/></svg><span><b>Start fresh</b><small>You can bring them in any time from Settings</small></span><svg class="ic tickmark"><use href="#i-check"/></svg></span></label>
+          </div>
+        </div>
+        <div class="step" data-i="3" hidden>
+          <h2 tabindex="-1">Find anything with one shortcut</h2>
+          <p>Open tabs, places you've been and things Ravel can do, all from one box.</p>
+          <div class="rows" role="radiogroup" aria-label="Which box to use">
+            <label class="opt"><input type="radio" name="box" value="" checked><span><svg class="ic"><use href="#i-search"/></svg><span><b>Ravel's own box</b><small>Press Ctrl+K in Ravel</small></span><svg class="ic tickmark"><use href="#i-check"/></svg></span></label>
+            <label class="opt"><input type="radio" name="box" value="Walker"><span><svg class="ic"><use href="#i-keys"/></svg><span><b>Walker</b><small>Already on this computer. Your usual shortcut finds Ravel's tabs too.</small></span><svg class="ic tickmark"><use href="#i-check"/></svg></span></label>
+          </div>
+        </div>
+        <div class="step" data-i="4" hidden>
+          <h2 tabindex="-1">Use AI with Ravel?</h2>
+          <p>Ravel has no AI built in. If you already have an AI helper on this computer, you can let it use Ravel.</p>
+          <div class="rows" role="radiogroup" aria-label="What an AI helper may do">
+            <label class="opt"><input type="radio" name="ai" value="off" checked><span><svg class="ic"><use href="#i-off"/></svg><span><b>Keep AI off</b><small>Nothing outside Ravel can see or touch your tabs.</small></span><svg class="ic tickmark"><use href="#i-check"/></svg></span></label>
+            <label class="opt"><input type="radio" name="ai" value="look"><span><svg class="ic"><use href="#i-eye"/></svg><span><b>Look only</b><small>My helper opens and reads pages. It can't click or type.</small></span><svg class="ic tickmark"><use href="#i-check"/></svg></span></label>
+            <label class="opt"><input type="radio" name="ai" value="act"><span><svg class="ic"><use href="#i-keys"/></svg><span><b>Look and act</b><small>My helper can also click and type.</small></span><svg class="ic tickmark"><use href="#i-check"/></svg></span></label>
+          </div>
+          <p class="note" id="ainote" hidden>It works in a separate Space of its own, signed out. It never sees your tabs.</p>
+        </div>
       </div>
-    </div>
-    <footer><button class="btn" type="button" id="back">Back</button><span class="gap"></span><button class="btn" type="button" id="notnow">Not now</button><button class="btn go" type="button" id="next">Start</button></footer>
+      <footer><button class="btn" type="button" id="back">Back</button><span class="gap"></span><button class="btn" type="button" id="notnow">Not now</button><button class="btn go" type="button" id="next">Start</button><button class="btn skip" type="button">Skip setup</button></footer>
+    </div></div>
   </section>
 </main>
 <p class="vh" role="status" id="say"></p>
 <script type="text/plain" id="icon">PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI1MTIiIGhlaWdodD0iNTEyIiB2aWV3Qm94PSIwIDAgNTEyIDUxMiIgZmlsbD0ibm9uZSI+CiAgPGRlZnM+CiAgICA8IS0tIEV4YWN0IGNvbnRpbnVvdXMgY3ViaWMgc3F1aXJjbGUgbWF0Y2hpbmcgQzUgbWFzdGVyICg5OS45OSUgc2lsaG91ZXR0ZSBJb1UpIC0tPgogICAgPGNsaXBQYXRoIGlkPSJzcXVpcmNsZS1jbGlwIj4KICAgICAgPHBhdGggZD0iTTEzMy45IDE2SDM3OC4xQzQ1MyAxNiA0OTYgNTkgNDk2IDEzMy45VjM3OC4xQzQ5NiA0NTMgNDUzIDQ5NiAzNzguMSA0OTZIMTMzLjlDNTkgNDk2IDE2IDQ1MyAxNiAzNzguMVYxMzMuOUMxNiA1OSA1OSAxNiAxMzMuOSAxNloiLz4KICAgIDwvY2xpcFBhdGg+CgogICAgPCEtLSBDYXJib24gVm9pZCAmIENvbGQgR3JhcGhpdGUgc2F0aW4gYmFzZSBwbGF0ZSAtLT4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0iYmctYmFzZSIgeDE9IjU2IiB5MT0iMzIiIHgyPSI0NTYiIHkyPSI0ODAiIGdyYWRpZW50VW5pdHM9InVzZXJTcGFjZU9uVXNlIj4KICAgICAgPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iIzM3MzgzRSIvPgogICAgICA8c3RvcCBvZmZzZXQ9IjI4JSIgc3RvcC1jb2xvcj0iIzI3MjkyRiIvPgogICAgICA8c3RvcCBvZmZzZXQ9IjY1JSIgc3RvcC1jb2xvcj0iIzFBMUMyMiIvPgogICAgICA8c3RvcCBvZmZzZXQ9IjEwMCUiIHN0b3AtY29sb3I9IiMxMTEzMTgiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CgogICAgPCEtLSBTb2Z0IHRvcC1sZWZ0IHNhdGluIHNoZWVuIGFjcm9zcyBzcXVpcmNsZSBwbGF0ZSAtLT4KICAgIDxyYWRpYWxHcmFkaWVudCBpZD0iYmctc2hlZW4iIGN4PSIxMTgiIGN5PSI5NiIgcj0iMzk1IiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIG9mZnNldD0iMCUiIHN0b3AtY29sb3I9IiM0QTRENTYiIHN0b3Atb3BhY2l0eT0iMC4zMiIvPgogICAgICA8c3RvcCBvZmZzZXQ9IjQ2JSIgc3RvcC1jb2xvcj0iIzI1MjgzMCIgc3RvcC1vcGFjaXR5PSIwLjEwIi8+CiAgICAgIDxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iIzA2MDcwOSIgc3RvcC1vcGFjaXR5PSIwLjIyIi8+CiAgICA8L3JhZGlhbEdyYWRpZW50PgoKICAgIDwhLS0gR2xhc3MgaGFpcmxpbmUgcmltIGdyYWRpZW50ICh0b3AtbGVmdCBjYXRjaC1saWdodCB0byBzdWJ0bGUgYm90dG9tLXJpZ2h0IGJldmVsKSAtLT4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0icmltLWdyYWQiIHgxPSI1MiIgeTE9IjIyIiB4Mj0iNDYwIiB5Mj0iNDkwIiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIG9mZnNldD0iMCUiIHN0b3AtY29sb3I9IiM5QTlEQTYiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIzMiUiIHN0b3AtY29sb3I9IiM3Njc5ODIiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSI2OCUiIHN0b3AtY29sb3I9IiM0QzRGNTciLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjNjk2Qzc1Ii8+CiAgICA8L2xpbmVhckdyYWRpZW50PgoKICAgIDwhLS0gVW5kZXJzaWRlIHJpZ2h0IGRpYWdvbmFsIGxlZyBncmFkaWVudCAoc21vb3RoIGNhc3Qgc2hhZG93IC0+IHNhdGluIEFlcm8gU2xhdGUpIC0tPgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJsZWctZ3JhZCIgeDE9IjI1MiIgeTE9IjMwNSIgeDI9IjM0OCIgeTI9IjQwNCIgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiPgogICAgICA8c3RvcCBvZmZzZXQ9IjAlIiBzdG9wLWNvbG9yPSIjMUUyMTI3Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iMTglIiBzdG9wLWNvbG9yPSIjMzYzOTQxIi8+CiAgICAgIDxzdG9wIG9mZnNldD0iNDQlIiBzdG9wLWNvbG9yPSIjNjE2NTZFIi8+CiAgICAgIDxzdG9wIG9mZnNldD0iNzYlIiBzdG9wLWNvbG9yPSIjN0M4MDg4Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iIzhCOEY5NyIvPgogICAgPC9saW5lYXJHcmFkaWVudD4KCiAgICA8IS0tIFVuZGVyc2lkZSBsZWZ0IHN0ZW0gdGFpbCBncmFkaWVudCAoc21vb3RoIGRlZXAgZm9sZCBzaGFkb3cgLT4gc2F0aW4gQWVybyBTbGF0ZSkgLS0+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9InRhaWwtZ3JhZCIgeDE9IjE1OCIgeTE9IjMxMCIgeDI9IjE1OCIgeTI9IjQxMiIgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiPgogICAgICA8c3RvcCBvZmZzZXQ9IjAlIiBzdG9wLWNvbG9yPSIjMUIxRTI0Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iMjIlIiBzdG9wLWNvbG9yPSIjMzkzRDQ1Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iNTIlIiBzdG9wLWNvbG9yPSIjNkM3MDc5Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iODIlIiBzdG9wLWNvbG9yPSIjOEE4RTk2Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iIzk3OUJBMyIvPgogICAgPC9saW5lYXJHcmFkaWVudD4KCiAgICA8IS0tIFVwcGVyIGFybSBWYXBvciBTYXRpbiBncmFkaWVudDogdmVsdmV0eSBjb250aW51b3VzIHNoYWRpbmcgaW50byB0aGUgaW5uZXIgYm93bCBmb2xkIC0tPgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJ0b3AtYXJtLWdyYWQiIHgxPSIxMjYiIHkxPSIxMTgiIHgyPSIzMzQiIHkyPSIxOTYiIGdyYWRpZW50VW5pdHM9InVzZXJTcGFjZU9uVXNlIj4KICAgICAgPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iI0Y3RjhGOSIvPgogICAgICA8c3RvcCBvZmZzZXQ9IjM2JSIgc3RvcC1jb2xvcj0iI0VDRUVGMCIvPgogICAgICA8c3RvcCBvZmZzZXQ9IjYyJSIgc3RvcC1jb2xvcj0iI0RDRERFMSIvPgogICAgICA8c3RvcCBvZmZzZXQ9Ijc4JSIgc3RvcC1jb2xvcj0iI0I5QkNDMyIvPgogICAgICA8c3RvcCBvZmZzZXQ9IjkwJSIgc3RvcC1jb2xvcj0iIzhBOEU5NiIvPgogICAgICA8c3RvcCBvZmZzZXQ9IjEwMCUiIHN0b3AtY29sb3I9IiM1QjVGNjgiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CgogICAgPCEtLSBTdWJ0bGUgcmFkaWFsIGRlcHRoIGluc2lkZSB0aGUgdHVja2VkIGlubmVyIHJpZ2h0IGJvd2wgKHNlYW1sZXNzLCB6ZXJvIGhhcmQgZWRnZXMpIC0tPgogICAgPHJhZGlhbEdyYWRpZW50IGlkPSJpbm5lci1ib3dsLWRlcHRoIiBjeD0iMzE4IiBjeT0iMjEyIiByPSI4MiIgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiPgogICAgICA8c3RvcCBvZmZzZXQ9IjAlIiBzdG9wLWNvbG9yPSIjMDYwNzA5IiBzdG9wLW9wYWNpdHk9IjAuNTIiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSI1NSUiIHN0b3AtY29sb3I9IiMxNzFBMjEiIHN0b3Atb3BhY2l0eT0iMC4yMiIvPgogICAgICA8c3RvcCBvZmZzZXQ9IjEwMCUiIHN0b3AtY29sb3I9IiMxNzFBMjEiIHN0b3Atb3BhY2l0eT0iMCIvPgogICAgPC9yYWRpYWxHcmFkaWVudD4KCiAgICA8IS0tIEZyb250IGNvbnRpbnVvdXMgUy1mb2xkIHJpYmJvbjogbGVmdCBjeWxpbmRyaWNhbCBiZW5kIC0+IGNvb2wgcGxhdGludW0gbWlkLWJhciAtPiBsdW1pbm91cyBvdXRlciBsb29wIC0tPgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJmcm9udC1yaWJib24tZ3JhZCIgeDE9IjEyNCIgeTE9IjI3NCIgeDI9IjM4OCIgeTI9IjE5OCIgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiPgogICAgICA8c3RvcCBvZmZzZXQ9IjAlIiBzdG9wLWNvbG9yPSIjQUNBRkI3Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iOCUiIHN0b3AtY29sb3I9IiNENEQ2REMiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxNiUiIHN0b3AtY29sb3I9IiNGNUY2RjciLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIyNyUiIHN0b3AtY29sb3I9IiNDRkQxRDciLz4KICAgICAgPHN0b3Agb2Zmc2V0PSI1MiUiIHN0b3AtY29sb3I9IiNDQUNDRDIiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSI3MyUiIHN0b3AtY29sb3I9IiNFNEU1RTkiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSI4OSUiIHN0b3AtY29sb3I9IiNGQUZBRkIiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjRjJGM0Y1Ii8+CiAgICA8L2xpbmVhckdyYWRpZW50PgoKICAgIDwhLS0gU3VidGxlIHZlcnRpY2FsIHNhdGluIGN1cnZhdHVyZSBvbiBmcm9udCByaWJib24gLS0+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImZyb250LWJldmVsLWdyYWQiIHgxPSIyNTYiIHkxPSIxMDAiIHgyPSIyNTYiIHkyPSIzNjYiIGdyYWRpZW50VW5pdHM9InVzZXJTcGFjZU9uVXNlIj4KICAgICAgPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iI0ZGRkZGRiIgc3RvcC1vcGFjaXR5PSIwLjI0Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iMzglIiBzdG9wLWNvbG9yPSIjRkZGRkZGIiBzdG9wLW9wYWNpdHk9IjAuMDgiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSI2OCUiIHN0b3AtY29sb3I9IiMxNzFBMjEiIHN0b3Atb3BhY2l0eT0iMC4wNiIvPgogICAgICA8c3RvcCBvZmZzZXQ9Ijg2JSIgc3RvcC1jb2xvcj0iIzE3MUEyMSIgc3RvcC1vcGFjaXR5PSIwLjE4Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iIzA2MDcwOSIgc3RvcC1vcGFjaXR5PSIwLjMyIi8+CiAgICA8L2xpbmVhckdyYWRpZW50PgoKICAgIDwhLS0gQ3lsaW5kcmljYWwgdmVydGljYWwgc3BlY3VsYXIgaGlnaGxpZ2h0IHdyYXBwaW5nIHRoZSBsZWZ0IHJpYmJvbiBiZW5kIC0tPgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJsZWZ0LXNoZWVuLWdyYWQiIHgxPSIxMjQiIHkxPSIyODgiIHgyPSIyMDgiIHkyPSIyODgiIGdyYWRpZW50VW5pdHM9InVzZXJTcGFjZU9uVXNlIj4KICAgICAgPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iIzE3MUEyMSIgc3RvcC1vcGFjaXR5PSIwLjIwIi8+CiAgICAgIDxzdG9wIG9mZnNldD0iMjYlIiBzdG9wLWNvbG9yPSIjRkZGRkZGIiBzdG9wLW9wYWNpdHk9IjAuMTgiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSI0OCUiIHN0b3AtY29sb3I9IiNGRkZGRkYiIHN0b3Atb3BhY2l0eT0iMC41MiIvPgogICAgICA8c3RvcCBvZmZzZXQ9Ijc0JSIgc3RvcC1jb2xvcj0iI0ZGRkZGRiIgc3RvcC1vcGFjaXR5PSIwLjA4Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iIzE3MUEyMSIgc3RvcC1vcGFjaXR5PSIwIi8+CiAgICA8L2xpbmVhckdyYWRpZW50PgoKICAgIDwhLS0gU29mdCBhbWJpZW50IHNoYWRvdyBiZW5lYXRoIG1pZC1iYXIgbGlwIG9uIGRpYWdvbmFsIGxlZyAobm8gaGFyZCBlZGdlKSAtLT4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0ibGVnLWNhc3Qtc2hhZG93IiB4MT0iMjYyIiB5MT0iMzA2IiB4Mj0iMjg2IiB5Mj0iMzUyIiBncmFkaWVudFVuaXRzPSJ1c2VyU3BhY2VPblVzZSI+CiAgICAgIDxzdG9wIG9mZnNldD0iMCUiIHN0b3AtY29sb3I9IiMwNjA3MDkiIHN0b3Atb3BhY2l0eT0iMC42MiIvPgogICAgICA8c3RvcCBvZmZzZXQ9IjUwJSIgc3RvcC1jb2xvcj0iIzA2MDcwOSIgc3RvcC1vcGFjaXR5PSIwLjIyIi8+CiAgICAgIDxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iIzA2MDcwOSIgc3RvcC1vcGFjaXR5PSIwIi8+CiAgICA8L2xpbmVhckdyYWRpZW50PgoKICAgIDwhLS0gU29mdCBib3R0b20tZWRnZSByaW0gcmVmbGVjdGlvbiBhbG9uZyBob3Jpem9udGFsIG1pZC1iYXIgJiBsZWZ0IGZvbGQgLS0+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImJhci1saXAtZ3JhZCIgeDE9IjEzMiIgeTE9IjMyMiIgeDI9IjM2NCIgeTI9IjI2NCIgZ3JhZGllbnRVbml0cz0idXNlclNwYWNlT25Vc2UiPgogICAgICA8c3RvcCBvZmZzZXQ9IjAlIiBzdG9wLWNvbG9yPSIjOEE4RTk3IiBzdG9wLW9wYWNpdHk9IjAuNDUiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIyNiUiIHN0b3AtY29sb3I9IiNGMkYzRjUiIHN0b3Atb3BhY2l0eT0iMC43MiIvPgogICAgICA8c3RvcCBvZmZzZXQ9IjY4JSIgc3RvcC1jb2xvcj0iI0M4Q0JEMiIgc3RvcC1vcGFjaXR5PSIwLjU4Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iI0ZGRkZGRiIgc3RvcC1vcGFjaXR5PSIwLjc2Ii8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogIDwvZGVmcz4KCiAgPCEtLSBCYXNlIENhcmJvbiBWb2lkIHNxdWlyY2xlIHBsYXRlIC0tPgogIDxwYXRoIGQ9Ik0xMzMuOSAxNkgzNzguMUM0NTMgMTYgNDk2IDU5IDQ5NiAxMzMuOVYzNzguMUM0OTYgNDUzIDQ1MyA0OTYgMzc4LjEgNDk2SDEzMy45QzU5IDQ5NiAxNiA0NTMgMTYgMzc4LjFWMTMzLjlDMTYgNTkgNTkgMTYgMTMzLjkgMTZaIiBmaWxsPSJ1cmwoI2JnLWJhc2UpIi8+CiAgPHBhdGggZD0iTTEzMy45IDE2SDM3OC4xQzQ1MyAxNiA0OTYgNTkgNDk2IDEzMy45VjM3OC4xQzQ5NiA0NTMgNDUzIDQ5NiAzNzguMSA0OTZIMTMzLjlDNTkgNDk2IDE2IDQ1MyAxNiAzNzguMVYxMzMuOUMxNiA1OSA1OSAxNiAxMzMuOSAxNloiIGZpbGw9InVybCgjYmctc2hlZW4pIi8+CgogIDxnIGNsaXAtcGF0aD0idXJsKCNzcXVpcmNsZS1jbGlwKSI+CiAgICA8IS0tIFNvZnQgbGF5ZXJlZCBhbWJpZW50IGRyb3Agc2hhZG93IGJlbmVhdGggdGhlIHNjdWxwdGVkIFIgKDEwMCUgcG9ydGFibGUsIHplcm8gU1ZHIGZpbHRlciBxdWlya3MpIC0tPgogICAgPGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMCwgMTIpIiBvcGFjaXR5PSIwLjIwIj4KICAgICAgPHBhdGggZD0iTTIxMCAzMDdIMzA2TDM4NCAzODVDMzg4LjUgMzg5LjUgMzg3LjUgMzk2LjUgMzgxLjUgNDAwLjVDMzY3LjUgNDA5LjUgMzQ5IDQxMyAzMzIgNDEwQzMxNi41IDQwNyAzMDQgMzk5IDI5MyAzODhMMjEwIDMwN1oiIGZpbGw9IiMwNjA3MDkiLz4KICAgICAgPHBhdGggZD0iTTEyNCAzMDZIMTk3VjMzOEMxOTcgMzc4LjMgMTY2LjUgNDExIDEzMCA0MTFDMTI2IDQxMSAxMjQgNDA5IDEyNCA0MDVWMzA2WiIgZmlsbD0iIzA2MDcwOSIvPgogICAgICA8cGF0aCBkPSJNMTMwIDEwMEgyODRDMzQxLjIgMTAwIDM4Ny41IDE0Ni4zIDM4Ny41IDIwMy41QzM4Ny41IDI2MC43IDM0MS4yIDMwNyAyODQgMzA3SDE5N0MxNTkuNSAzMDcgMTMyIDMzMCAxMjQgMzY2VjMwNkMxMjQgMjY1LjcgMTU2LjcgMjMzIDE5NyAyMzNIMjg0QzMwMC42IDIzMyAzMTQgMjE5LjYgMzE0IDIwM0MzMTQgMTg2LjQgMzAwLjYgMTczIDI4NCAxNzNIMTk3QzE1Ni43IDE3MyAxMjQgMTQzIDEyNCAxMDZDMTI0IDEwMi41IDEyNi41IDEwMCAxMzAgMTAwWiIgZmlsbD0iIzA2MDcwOSIvPgogICAgPC9nPgogICAgPGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMCwgNS41KSIgb3BhY2l0eT0iMC4zMiI+CiAgICAgIDxwYXRoIGQ9Ik0yMTAgMzA3SDMwNkwzODQgMzg1QzM4OC41IDM4OS41IDM4Ny41IDM5Ni41IDM4MS41IDQwMC41QzM2Ny41IDQwOS41IDM0OSA0MTMgMzMyIDQxMEMzMTYuNSA0MDcgMzA0IDM5OSAyOTMgMzg4TDIxMCAzMDdaIiBmaWxsPSIjMDYwNzA5Ii8+CiAgICAgIDxwYXRoIGQ9Ik0xMjQgMzA2SDE5N1YzMzhDMTk3IDM3OC4zIDE2Ni41IDQxMSAxMzAgNDExQzEyNiA0MTEgMTI0IDQwOSAxMjQgNDA1VjMwNloiIGZpbGw9IiMwNjA3MDkiLz4KICAgICAgPHBhdGggZD0iTTEzMCAxMDBIMjg0QzM0MS4yIDEwMCAzODcuNSAxNDYuMyAzODcuNSAyMDMuNUMzODcuNSAyNjAuNyAzNDEuMiAzMDcgMjg0IDMwN0gxOTdDMTU5LjUgMzA3IDEzMiAzMzAgMTI0IDM2NlYzMDZDMTI0IDI2NS43IDE1Ni43IDIzMyAxOTcgMjMzSDI4NEMzMDAuNiAyMzMgMzE0IDIxOS42IDMxNCAyMDNDMzE0IDE4Ni40IDMwMC42IDE3MyAyODQgMTczSDE5N0MxNTYuNyAxNzMgMTI0IDE0MyAxMjQgMTA2QzEyNCAxMDIuNSAxMjYuNSAxMDAgMTMwIDEwMFoiIGZpbGw9IiMwNjA3MDkiLz4KICAgIDwvZz4KCiAgICA8IS0tIDEuIEJhY2sgcGxhbmU6IFJpZ2h0IGRpYWdvbmFsIGxlZyAoc21vb3RoIEFlcm8gU2xhdGUgKyBzb2Z0IGZvbGQgc2hhZG93KSAtLT4KICAgIDxwYXRoIGQ9Ik0yMTAgMzA3SDMwNS41TDM4NCAzODUuNUMzODguMiAzODkuNyAzODcgMzk2LjUgMzgxIDQwMC4yQzM2NyA0MDguOCAzNDkuNSA0MTIuMiAzMzMuNSA0MDkuNUMzMTcuOCA0MDYuOCAzMDUgMzk4LjUgMjkzLjUgMzg3TDIxMCAzMDdaIiBmaWxsPSJ1cmwoI2xlZy1ncmFkKSIvPgogICAgPCEtLSBTb2Z0IHNlYW1sZXNzIHNoYWRvdyB1bmRlciBtaWQtYmFyIGFjcm9zcyB0b3Agb2YgZGlhZ29uYWwgbGVnIC0tPgogICAgPHBhdGggZD0iTTIxMCAzMDdIMzA1LjVMMzUwIDM1MS41SDI1NC41TDIxMCAzMDdaIiBmaWxsPSJ1cmwoI2xlZy1jYXN0LXNoYWRvdykiLz4KICAgIDwhLS0gU3VidGxlIHVwcGVyLXJpZ2h0IGNoYW1mZXIgY2F0Y2gtbGlnaHQgb24gZGlhZ29uYWwgbGVnIC0tPgogICAgPHBhdGggZD0iTTMwNSAzMDcuNUwzODMuNSAzODYiIHN0cm9rZT0iI0E2QUJCMyIgc3Ryb2tlLW9wYWNpdHk9IjAuMzIiIHN0cm9rZS13aWR0aD0iMS40IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz4KCiAgICA8IS0tIDIuIEJhY2sgcGxhbmU6IExvd2VyLWxlZnQgdmVydGljYWwgc3RlbSB0YWlsIChleGFjdCBxdWFydGVyLWNpcmNsZSByPTczKSAtLT4KICAgIDxwYXRoIGQ9Ik0xMjQgMzA2SDE5N1YzMzhDMTk3IDM3OC4zIDE2Ni41IDQxMSAxMzAgNDExQzEyNi4yIDQxMSAxMjQgNDA4LjggMTI0IDQwNVYzMDZaIiBmaWxsPSJ1cmwoI3RhaWwtZ3JhZCkiLz4KCiAgICA8IS0tIDMuIFVwcGVyIGhvcml6b250YWwgYXJtICsgc21vb3RoIHR1Y2tlZCBpbm5lciBib3dsIGZvbGQgKGV4YWN0IHF1YXJ0ZXItY2lyY2xlIHByb3cpIC0tPgogICAgPHBhdGggZD0iTTEzMCAxMDBIMjc4QzMxOCAxMDAgMzQ0IDEzNCAzNDQgMTgyQzM0NCAyMTQgMzIyIDIzNCAyODYgMjM0SDI4MkMzMDAgMjMyIDMxNCAyMTkgMzE0IDIwM0MzMTQgMTg2LjQgMzAwLjYgMTczIDI4NCAxNzNIMTk3QzE1Ni43IDE3MyAxMjQgMTQ2LjMgMTI0IDEwNkMxMjQgMTAyLjQgMTI2LjQgMTAwIDEzMCAxMDBaIiBmaWxsPSJ1cmwoI3RvcC1hcm0tZ3JhZCkiLz4KICAgIDwhLS0gU29mdCBzZWFtbGVzcyByYWRpYWwgZGVwdGggaW5zaWRlIHRoZSB0dWNrZWQgaW5uZXIgYm93bCAtLT4KICAgIDxwYXRoIGQ9Ik0xMzAgMTAwSDI3OEMzMTggMTAwIDM0NCAxMzQgMzQ0IDE4MkMzNDQgMjE0IDMyMiAyMzQgMjg2IDIzNEgyODJDMzAwIDIzMiAzMTQgMjE5IDMxNCAyMDNDMzE0IDE4Ni40IDMwMC42IDE3MyAyODQgMTczSDE5N0MxNTYuNyAxNzMgMTI0IDE0Ni4zIDEyNCAxMDZDMTI0IDEwMi40IDEyNi40IDEwMCAxMzAgMTAwWiIgZmlsbD0idXJsKCNpbm5lci1ib3dsLWRlcHRoKSIvPgoKICAgIDwhLS0gNC4gSGVybyBmcm9udCBjb250aW51b3VzIFMtZm9sZCByaWJib246IG91dGVyIHJpZ2h0IGxvb3AgLT4gbWlkIGJhciAtPiBsZWZ0IGZvbGQgdHVybiAtLT4KICAgIDxwYXRoIGQ9Ik0yNzMgMTAwSDI4NEMzNDEuMiAxMDAgMzg3LjUgMTQ2LjMgMzg3LjUgMjAzLjVDMzg3LjUgMjYwLjcgMzQxLjIgMzA3IDI4NCAzMDdIMTk3QzE1Ni43IDMwNyAxMjkuNSAzMjcuNSAxMjQgMzY2VjMwNkMxMjQgMjY1LjcgMTU2LjcgMjMzIDE5NyAyMzNIMjg0QzMxMyAyMzMgMzMzLjUgMjA5IDMzMy41IDE3NkMzMzMuNSAxMzcgMzA3LjUgMTA1LjUgMjczIDEwMFoiIGZpbGw9InVybCgjZnJvbnQtcmliYm9uLWdyYWQpIi8+CgogICAgPCEtLSBWZXJ0aWNhbCBzYXRpbiBjdXJ2YXR1cmUgbW9kdWxhdGlvbiBvbiBmcm9udCByaWJib24gLS0+CiAgICA8cGF0aCBkPSJNMjczIDEwMEgyODRDMzQxLjIgMTAwIDM4Ny41IDE0Ni4zIDM4Ny41IDIwMy41QzM4Ny41IDI2MC43IDM0MS4yIDMwNyAyODQgMzA3SDE5N0MxNTYuNyAzMDcgMTI5LjUgMzI3LjUgMTI0IDM2NlYzMDZDMTI0IDI2NS43IDE1Ni43IDIzMyAxOTcgMjMzSDI4NEMzMTMgMjMzIDMzMy41IDIwOSAzMzMuNSAxNzZDMzMzLjUgMTM3IDMwNy41IDEwNS41IDI3MyAxMDBaIiBmaWxsPSJ1cmwoI2Zyb250LWJldmVsLWdyYWQpIi8+CgogICAgPCEtLSBDeWxpbmRyaWNhbCB2ZXJ0aWNhbCBzcGVjdWxhciBoaWdobGlnaHQgb24gdGhlIGxlZnQgcmliYm9uIGJlbmQgLS0+CiAgICA8cGF0aCBkPSJNMTI0IDM2NlYzMDZDMTI0IDI2NS43IDE1Ni43IDIzMyAxOTcgMjMzSDIxMlYzMDdIMTk3QzE1Ni43IDMwNyAxMjkuNSAzMjcuNSAxMjQgMzY2WiIgZmlsbD0idXJsKCNsZWZ0LXNoZWVuLWdyYWQpIi8+CgogICAgPCEtLSBDcmlzcCBzYXRpbiB0b3AgaGlnaGxpZ2h0IGFsb25nIHRvcCBhcm0gKyBvdXRlciBsb29wIGNyZXN0IC0tPgogICAgPHBhdGggZD0iTTEzMSAxMDEuNEgyODRDMzQwLjUgMTAxLjQgMzg2IDE0NyAzODYgMjAzLjUiIHN0cm9rZT0iI0ZGRkZGRiIgc3Ryb2tlLW9wYWNpdHk9IjAuNTgiIHN0cm9rZS13aWR0aD0iMS42IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz4KCiAgICA8IS0tIFN1YnRsZSBpbm5lciBjcmVhc2UgaGlnaGxpZ2h0IGFsb25nIHRoZSB0b3AtcmlnaHQgZm9sZCBlZGdlIC0tPgogICAgPHBhdGggZD0iTTI3NSAxMDEuMkMzMDkgMTA3LjIgMzMzLjUgMTM4IDMzMy41IDE3NkMzMzMuNSAyMDkgMzEzIDIzMyAyODQgMjMzSDE5NyIgc3Ryb2tlPSIjRkZGRkZGIiBzdHJva2Utb3BhY2l0eT0iMC41MCIgc3Ryb2tlLXdpZHRoPSIxLjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPgoKICAgIDwhLS0gQm90dG9tIGVkZ2UgYmV2ZWwgY2F0Y2gtbGlnaHQgYWxvbmcgbWlkLWJhciBhbmQgbGVmdCB3cmFwIC0tPgogICAgPHBhdGggZD0iTTEyNS41IDM2MEMxMzIgMzI2IDE1OCAzMDYgMTk3IDMwNkgyODRDMzM5LjUgMzA2IDM4NSAyNjEgMzg2LjUgMjA2IiBzdHJva2U9InVybCgjYmFyLWxpcC1ncmFkKSIgc3Ryb2tlLXdpZHRoPSIyIiBzdHJva2UtbGluZWNhcD0icm91bmQiLz4KICA8L2c+CgogIDwhLS0gQ3Jpc3AgZ2xhc3MgaGFpcmxpbmUgcmltIGFyb3VuZCB0aGUgc3F1aXJjbGUgLS0+CiAgPHBhdGggZD0iTTEzNC41IDE3LjVIMzc3LjVDNDUxLjggMTcuNSA0OTQuNSA2MC4yIDQ5NC41IDEzNC41VjM3Ny41QzQ5NC41IDQ1MS44IDQ1MS44IDQ5NC41IDM3Ny41IDQ5NC41SDEzNC41QzYwLjIgNDk0LjUgMTcuNSA0NTEuOCAxNy41IDM3Ny41VjEzNC41QzE3LjUgNjAuMiA2MC4yIDE3LjUgMTM0LjUgMTcuNVoiIHN0cm9rZT0idXJsKCNyaW0tZ3JhZCkiIHN0cm9rZS13aWR0aD0iMi44Ii8+CiAgPHBhdGggZD0iTTEzNS4yIDIwSDM3Ni44QzQ0OS44IDIwIDQ5MiA2Mi4yIDQ5MiAxMzUuMlYzNzYuOEM0OTIgNDQ5LjggNDQ5LjggNDkyIDM3Ni44IDQ5MkgxMzUuMkM2Mi4yIDQ5MiAyMCA0NDkuOCAyMCAzNzYuOFYxMzUuMkMyMCA2Mi4yIDYyLjIgMjAgMTM1LjIgMjBaIiBzdHJva2U9IiMwNjA3MDkiIHN0cm9rZS1vcGFjaXR5PSIwLjMyIiBzdHJva2Utd2lkdGg9IjEuMSIvPgo8L3N2Zz4K</script>
 <script>
 'use strict';
-// RAV-182 mockup, round 2: one long satin ribbon that travels along its own length.
+// RAV-182 mockup, round 5: calm setup screens, and one ribbon at the very end.
 //
-// The whole journey is one fixed track: a figure for every step, joined outside the window, with the
-// icon's R at the end. The ribbon is simply the stretch of track between its tail and its head, so it
-// can only move the way a train does. A step changes two numbers, where the head and tail should be.
+// The ribbon is a stretch of one fixed track, between its tail and its head, so it can only move the way
+// a train does. It comes in from outside the window, sweeps through once and folds into the icon's R.
 
 // ---- every ribbon colour lives here, so a palette can be swapped in one place ----
 // Neutral set: sampled from the gradient stops of the locked Ravel icon.
 const PALETTE = {
-  dark:  { ribbon: ['#24272E', '#4C4F57', '#7C8088', '#A3A7AF', '#C2C5CB', '#D9DBE0', '#ECEEF0', '#FAFAFB'], shadow: '#000000', shade: .60, dim: 1, violet: .62, lift: 0 }, // dark to bright
-  light: { ribbon: ['#22252C', '#363941', '#4F535C', '#6A6E77', '#868A94', '#9CA1AA', '#B1B5BD', '#C8CBD1'], shadow: '#1A1C22', shade: .34, dim: .80, violet: .70, lift: .15 }, // dim: how much the icon's near-white is held back until it sits on its own dark plate
+  dark:  { ribbon: ['#24272E', '#4C4F57', '#7C8088', '#A3A7AF', '#C2C5CB', '#D9DBE0', '#ECEEF0', '#FAFAFB'], shadow: '#000000', shade: .60, dim: 1 }, // dark to bright
+  light: { ribbon: ['#22252C', '#363941', '#4F535C', '#6A6E77', '#868A94', '#9CA1AA', '#B1B5BD', '#C8CBD1'], shadow: '#1A1C22', shade: .34, dim: .80 }, // dim: how much the icon's near-white is held back until it sits on its own dark plate
 };
-
-// ---- the cloth: three satins, all the same shader with other numbers ----
-// folds: long, middle and small folds in the cloth; cup: how it curls across its width; light: how much is plain
-// soft light; sheen, wide: the broad shine and how wide it is; glint: the small shine inside it; rim: glow where it
-// turns away; thread: the weave; sway: how far a loose end swings (px).
-const SATIN = {
-  soft:    { long: .15, mid: .12, small: .03, cup: .10, floor: .06, light: .31, sheen: .20, wide: .34, glint: .00, rim: .14, thread: .045, sway: 5, slack: .030, twist: .16 },
-  silk:    { long: .27, mid: .24, small: .09, cup: .13, floor: .02, light: .29, sheen: .38, wide: .25, glint: .07, rim: .20, thread: .045, sway: 7, slack: .045, twist: .24 },
-  duchess: { long: .27, mid: .38, small: .02, cup: .26, floor: -.03, light: .34, sheen: .38, wide: .33, glint: .02, rim: .12, thread: .035, sway: 4, slack: .020, twist: .20 },
-};
-const VIOLET = '#6A5AE8'; // the leg of the R in the Platinum and Violet-Indigo icon
 
 const $ = id => document.getElementById(id), win = $('win'), canvas = $('ribbon');
 const TAU = Math.PI * 2, clamp = (x, a = 0, b = 1) => x < a ? a : x > b ? b : x, mix = (a, b, t) => a + (b - a) * t;
@@ -351,11 +362,9 @@ const RAILS = (() => {
   return { A, B, Z, len, fold: len[fold], total: len[len.length - 1] };
 })();
 
-// ---- the track ---------------------------------------------------------------------------------
+// ---- the track: one sweep, and then the R --------------------------------------------------------
 const DS = 2; // one track sample every 2 px
 const near = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
-const arc = (x, y, rx, ry, a, b) => Array.from({ length: Math.ceil(Math.abs(b - a) * 28) + 1 }, (_, i, l) => { const t = mix(a, b, i / Math.ceil(Math.abs(b - a) * 28)) * TAU; return [x + rx * Math.cos(t), y + ry * Math.sin(t)]; }); // angles in turns, clockwise from the right
-
 function resample(p, step) {
   const out = [p[0].slice()]; let run = 0, want = step;
   for (let i = 1; i < p.length; i++) { const d = near(p[i], p[i - 1]); while (run + d >= want && d > 0) { const f = (want - run) / d; out.push([mix(p[i - 1][0], p[i][0], f), mix(p[i - 1][1], p[i][1], f)]); want += step; } run += d; }
@@ -373,208 +382,78 @@ function curve(pts, soft) {
   for (let pass = 0; pass < 3; pass++) { const sx = [0], sy = [0]; r.forEach((q, i) => { sx.push(sx[i] + q[0]); sy.push(sy[i] + q[1]); }); r = r.map((q, i) => { const k = Math.min(w, i, r.length - 1 - i); return [(sx[i + k + 1] - sx[i - k]) / (2 * k + 1), (sy[i + k + 1] - sy[i - k]) / (2 * k + 1)]; }); }
   return resample(r, DS);
 }
-// Heights: at every crossing one strand goes over and the other under, taking turns along the ribbon,
-// so it threads through its own loops.
-function heights(p, apart) {
-  const G = 4, q = p.filter((_, i) => i % G === 0), n = q.length, hit = [], z = new Float32Array(n);
-  for (let i = 0; i < n - 1; i++) for (let j = i + 6; j < n - 1; j++) {
-    const [a, b, c, d] = [q[i], q[i + 1], q[j], q[j + 1]], o = (u, v, w) => (v[0] - u[0]) * (w[1] - u[1]) - (v[1] - u[1]) * (w[0] - u[0]);
-    if (o(a, b, c) * o(a, b, d) < 0 && o(c, d, a) * o(c, d, b) < 0) hit.push({ i, j, s: 0 });
-  }
-  const seen = hit.flatMap(h => [{ at: h.i, h, first: 1 }, { at: h.j, h, first: 0 }]).sort((a, b) => a.at - b.at); let last = -1, at = -99;
-  for (const v of seen) { const want = v.at - at > 9 ? -last : last; if (!v.h.s) v.h.s = v.first ? want : -want; last = v.first ? v.h.s : -v.h.s; at = v.at; }
-  const R = 7;
-  for (let it = 0; it < 900; it++) {
-    const s = z.slice(); for (let i = 0; i < n; i++) z[i] = ((s[Math.max(0, i - 1)] + s[Math.min(n - 1, i + 1)]) * .5 * .9 + s[i] * .1) * .9995;
-    if (it < 880) for (const h of hit) for (let k = -R; k <= R; k++) { const i = clamp(h.i + k, 0, n - 1), j = clamp(h.j + k, 0, n - 1), d = apart - (z[i] - z[j]) * h.s; if (d > 0) { z[i] += d * .5 * h.s; z[j] -= d * .5 * h.s; } }
-  }
-  return { z: p.map((_, i) => { const x = Math.min(i / G, n - 1.001), k = Math.floor(x); return mix(z[k], z[k + 1], x - k); }), crossings: hit.map(h => [h.i * G, h.j * G, h.s]) };
-}
-
-// ---- the figures, one per step, in two choreographies ------------------------------------------
-// Each gives: the way in, the figure, where the head rests, and the way out. Every end is outside the window.
-const FIGURES = {
-  // Words on the left, ribbon on the right. x runs from the words (0) to the window edge (1), y from
-  // top to bottom. In a small window the same figures turn on their side, above the words.
-  side(step, b) {
-    const { W, H } = b, w = b.x1 - b.x0, turn = b.narrow, to = ([x, y]) => turn ? [y * W, (1 - x) * b.y1] : [b.x0 + x * w, y * H], q = turn ? 1.28 : H / w;
-    const C = (x, y, r, a, c, sq = 1) => arc(x, y, r * q, r * sq, a, c), pts = [];
-    let rest;
-    if (step === 0) { // a dancer's spiral: wide, flat turns falling through the air
-      const n = 130; pts.push([.98, -.36], [.90, -.13]);
-      for (let i = 0; i <= n; i++) { const t = i / n, a = t * 3.60 * TAU, k = mix(.86, 1.12, t); pts.push([.46 + .05 * Math.sin(t * 4.4 + .4) + .315 * k * Math.cos(a) * (turn ? 1 : q / 1.29), mix(.13, .79, t) + .114 * k * Math.sin(a)]); }
-      rest = pts.length - 1; pts.push([.40, .64], [.80, .66], [1.1, .74], [1.45, .80]);
-    } else if (step === 1) { // three petals
-      const n = 130; pts.push([1.45, .56], [1.12, .50]);
-      for (let i = 0; i <= n; i++) { const t = mix(.158, 1.115, i / n) * TAU, k = turn ? .104 : .128; pts.push([.47 + k * q * .92 * (Math.sin(t) + 2 * Math.sin(2 * t)), .46 - k * (Math.cos(t) - 2 * Math.cos(2 * t))]); }
-      rest = pts.length - 1; pts.push([1.12, .20], [1.4, .02]);
-    } else if (step === 2) { // two open loops, one above the other
-      const r = .172, c = .47; pts.push([1.45, .30], [1.1, .375], ...C(c, .245, r, .20, .98), ...C(c, .735, r * 1.08, .02, .79)); rest = pts.length + 1; pts.push([.80, .565], [.90, .60], [1.12, .68], [1.45, .74]);
-    } else if (step === 3) { // one great loop that the ribbon leaves through its own beginning
-      const r = .29, l = .83; pts.push([l, -.36], [l, -.12], [l, .20], ...C(l - r * q * .99, .52, r, .02, .735)); rest = pts.length + 2; pts.push([l - .03, .262], [.965, .325], [1.24, .43], [1.7, .50]);
-    } else { // one long, easy wave
-      pts.push([1.45, .03], [1.10, .075], [.62, .125], ...C(.32, .325, .165, .70, .32).slice(2, -2), [.60, .555], ...C(.60, .73, .155, -.17, .16)); rest = pts.length - 1; pts.push([.50, .96], [.40, 1.12], [.36, 1.42]);
-    }
-    // each figure starts at the end the one before leaves first, so two of them never pile up on the way
-    return { pts: pts.map(p => to(step === 2 || step === 3 ? [p[0], 1 - p[1]] : p)), rest, soft: turn ? 14 : 30 };
-  },
-  // Words in the middle, and the whole window is the ribbon's stage.
-  round(step, b) {
-    const { W, H, x0, x1, y0, y1 } = b, L = x0 / 2, R = (x1 + W) / 2, cx = W / 2, cy = (y0 + y1) / 2, r = Math.min(x0 * .30, H * .152), pts = [];
-    let rest;
-    if (b.narrow) { // no room beside the words for loops: they stay above, and the last two figures go around
-      const v = y0 - 8, m = b.tiny ? 12 : Math.max(30, x0 * .47), n = W - m, q = b.tiny ? 34 : Math.min(90, x0 * .7), e = b.tiny ? 19 : 32, f = b.tiny ? 6 : -26;
-      const up = q => q.map(([x, y]) => [x * W, y * v]);
-      if (step === 0) { pts.push(...up([[-.62, .62], [-.14, .60], [.10, .57], [.245, .44], [.225, .235], [.125, .22], [.095, .40], [.20, .60], [.36, .70], [.54, .60], [.625, .36], [.54, .10], [.40, .10], [.345, .34], [.43, .66], [.60, .84], [.79, .82], [.915, .66], [.90, .46], [.80, .41], [.72, .52], [.76, .70]])); rest = pts.length - 1; pts.push(...up([[.88, .90], [1.12, .96], [1.5, .80]])); return { pts, rest, soft: 10 }; }
-      if (step < 3) return FIGURES.side(step, { ...b, y1: v });
-      if (step === 3) { pts.push([-260, v * .20], [-60, v * .34], [W * .28, v * .66], [W * .62, v * .70], [W * .86, v * .62], [n - 4, v * .92], [n, y0 + 60], [n, cy], [n, y1 + f], [n - q * .42, H - e], [cx, H - e + 8], [m + q * .42, H - e], [m, y1 + f], [m, cy], [m, y0 + 60], [m + 8, v * .86], [W * .20, v * .32], [W * .40, v * .16], [W * .62, v * .24]); rest = pts.length - 1; pts.push([W * .85, v * .22], [W + 60, v * .1], [W + 260, 0]); }
-      else { pts.push([W * .30, -260], [W * .26, -50], [W * .14, v * .42], [m, v * .96], [m, y0 + 70], [m, cy], [m, y1 + f], [m + q * .42, H - e], [cx, H - e + 8], [n - q * .42, H - e], [n, y1 + f], [n, cy], [n, y0 + 60], [n - 14, v * .84], [W * .76, v * .44]); rest = pts.length - 1; pts.push([W * .62, v * .14], [W * .56, -60], [W * .54, -260]); }
-      return { pts, rest, soft: 20 };
-    }
-    if (step === 0) { // the restless one: four loops, no two the same size, height or shape, down one side, under the words and up the other
-      const right = q => q.map(([x, y]) => [x1 + x * (W - x1), y * H]), left = q => q.map(([x, y]) => [x * x0, y * H]);
-      pts.push(...right([[1.75, .17], [1.16, .205], [.80, .222], [.56, .205], [.40, .145], [.46, .075], [.60, .075], [.655, .15], [.54, .255], [.40, .345], [.355, .46], [.42, .61], [.60, .725], [.80, .69], [.93, .56], [.87, .43], [.68, .385], [.44, .42], [.27, .51], [.235, .66], [.20, .80], [-.06, .91]]));
-      pts.push([cx + W * .04, H * .925], [cx - W * .08, H * .945], ...left([[.94, .915], [.70, .835], [.44, .765], [.24, .775], [.135, .85], [.20, .935], [.36, .945], [.475, .86], [.50, .73], [.57, .58], [.635, .42], [.585, .235], [.40, .125], [.20, .175], [.105, .32], [.17, .465], [.36, .515], [.58, .475], [.755, .375], [.835, .25]]));
-      rest = pts.length - 1; pts.push(...left([[.90, .10], [1.03, -.09], [1.25, -.36]]));
-    } else if (step === 1) { // a falling curl on the left, then under the words and up the other side
-      const n = 110, k = H * .108, m = Math.min(x0 * .315, 150); pts.push([L + m * 1.25, -300], [L + m * 1.0, -90]);
-      for (let i = 0; i <= n; i++) { const s = i / n, a = s * 3.03 * TAU, e = mix(.90, 1.1, s); pts.push([L + 6 + m * e * Math.cos(a), mix(H * .115, H * .70, s) + k * e * Math.sin(a)]); }
-      pts.push([x0 - 52, y1 + 34], [cx - 120, H - 56], [cx + 130, H - 56], [R - 50, H * .84], [R + 60, H * .62], [R + 10, H * .40], [R - 40, H * .22]); rest = pts.length - 1; pts.push([R, 40], [R + 90, -80], [R + 120, -280]);
-    } else if (step === 2) { // two tall loops like handwriting, with the words between them
-      const a = Math.min(x0 * .34, 150), one = X => [[X + a * .93, cy + H * .13], [X + a, cy - H * .10], [X + a * .70, H * .165], [X, H * .09], [X - a * .74, H * .175], [X - a, cy - H * .08], [X - a * .72, cy + H * .17]];
-      pts.push([-300, H * .84], [-80, H * .90], [L - a * .1, H * .86], ...one(L), [L + a * .35, H * .86], [x0 + 40, H - 56], [cx, H - 46], [x1 - 10, H - 56], [R - a * .15, H * .86], ...one(R), [R + a * .15, H * .82]); rest = pts.length + 1; pts.push([R + a * .75, H * .885], [R + a * 1.1, H * .90], [W + 80, H * .91], [W + 300, H * .88]);
-    } else if (step === 3) { // one wide loop with the words inside it
-      pts.push([W + 300, H * .46], [W + 60, H * .60], [R - 10, H * .79], ...arc(cx, cy, W * .418, H * .44, .175, .985), [R + L * .28, H * .66], [R + L * .14, H * .80], [R - L * .08, H * .905], [R - L * .45, H + 70]); rest = pts.length - 1; pts.push([R - L * .72, H + 220], [R - L * .85, H + 340]);
-    } else { // one long line that carries the words
-      pts.push([-280, H * .10], [-60, H * .24], [L * .62, H * .52], [x0 - 46, y1 + 26], [cx, H - 46], [x1 + 46, y1 + 26], [R + L * .22, H * .56], [R + L * .50, H * .26]); rest = pts.length - 1; pts.push([R + L * .55, H * .06], [R + L * .45, -280]);
-    }
-    // each figure starts on the side the one before leaves first, so two of them never pile up on the way
-    return { pts: step === 1 || step === 2 ? pts.map(p => [W - p[0], p[1]]) : pts, rest, soft: 34 };
-  },
-};
-
-// Everything the ribbon can ever do in this window: positions and half widths along the whole journey.
+// Positions and half widths along the whole way: one big clockwise turn around the place where the R will
+// be. Down the right side, along the bottom, up the left and into the arm, and the bowl turns the same way.
 class Track {
-  constructor(name, box, place, from) { // from: set when setup is skipped, so the way to the R starts there
-    const { W, H } = box, wide = box.half; this.pieces = []; const C = [], S = [], P = []; // C: x, y, height, in the R. S: half width as a vector, and which piece
-    const lead = (a, b) => { // outside the window, from one edge round to the next
-      const m = 420, rim = p => { const o = [clamp(p[0], -m, W + m), clamp(p[1], -m, H + m)], g = [o[0] + m, W + m - o[0], o[1] + m, H + m - o[1]], k = g.indexOf(Math.min(...g)); if (k < 2) o[0] = k ? W + m : -m; else o[1] = k > 2 ? H + m : -m; return o; };
-      const per = 2 * (W + H + 4 * m), w = W + 2 * m, h = H + 2 * m, pos = p => { const x = p[0] + m, y = p[1] + m; return y <= .01 ? x : x >= w - .01 ? w + y : y >= h - .01 ? w + h + w - x : 2 * w + h + h - y; };
-      const at = t => { t = ((t % per) + per) % per; return t < w ? [t - m, -m] : t < w + h ? [W + m, t - w - m] : t < 2 * w + h ? [W + m - (t - w - h), H + m] : [-m, H + m - (t - 2 * w - h)]; };
-      const p = rim(a), q = rim(b), s = pos(p); let d = pos(q) - s; if (d > per / 2) d -= per; if (d < -per / 2) d += per;
-      return Array.from({ length: 120 }, (_, i) => i < 12 ? [0, 1].map(k => mix(a[k], p[k], i / 12)) : i > 107 ? [0, 1].map(k => mix(q[k], b[k], (i - 107) / 12)) : at(s + d * (i - 12) / 95));
-    };
-    const add = (p, z, half, k, inR, bank) => {
-      const s0 = C.length / 4; let th = 0, lastT = null, fit = null;
-      if (k < 5 && p.length > 200) { // where a bend is tight the ribbon slims, so its inside edge never folds
-        const G = 8, m = Math.ceil(p.length / G), raw = Array.from({ length: m }, (_, i) => { i = clamp(i * G, 12, p.length - 13); const a = Math.atan2(p[i][1] - p[i - 12][1], p[i][0] - p[i - 12][0]); let d = Math.abs(Math.atan2(p[i + 12][1] - p[i][1], p[i + 12][0] - p[i][0]) - a); if (d > Math.PI) d = TAU - d; return Math.min(1, .56 * 12 * DS / Math.max(d, 1e-4) / half(i)); });
-        const low = raw.map((_, i) => Math.min(...raw.slice(Math.max(0, i - 4), i + 5))); fit = low.map((_, i) => { let t = 0, c = 0; for (let e = -5; e <= 5; e++) { t += low[clamp(i + e, 0, m - 1)]; c++; } return t / c; });
-      }
-      for (let i = 0; i < p.length; i++) {
-        const a = p[Math.max(0, i - 3)], b = p[Math.min(p.length - 1, i + 3)]; let t = Math.atan2(b[1] - a[1], b[0] - a[0]); if (lastT !== null) { while (t - lastT > Math.PI) t -= TAU; while (t - lastT < -Math.PI) t += TAU; } lastT = th = t;
-        const f = bank(i) * Math.sin(th - 5.3), h = half(i) * (fit ? mix(fit[i >> 3], fit[Math.min(fit.length - 1, (i >> 3) + 1)], (i & 7) / 8) : 1); // tilts as it turns: wide here, slim there, never edge-on
-        C.push(p[i][0], p[i][1], z[i], inR); S.push(Math.sin(th) * Math.cos(f) * h, -Math.cos(th) * Math.cos(f) * h, Math.sin(f) * h, k + (fit ? .98 * smooth(fit[i >> 3], .55, 1) : .98)); // and how much slack it has there: none in a tight bend
-      }
-      return s0;
-    };
-    const list = from === undefined ? [0, 1, 2, 3, 4] : Array.from({ length: from + 1 }, (_, i) => i); let end = null;
-    const join = first => { if (end) add(lead(end, first), new Float32Array(120), () => wide, P.length - 1, 0, () => 0); };
-    for (const k of list) {
-      const f = FIGURES[name](k, box), p = curve(f.pts, f.soft), { z, crossings } = heights(p, box.half * 1.35 + 20); join(p[0]); P.push(k);
-      const s0 = add(p, z, box.tiny ? i => mix(wide, 7, smooth(p[i][1], box.y1 === undefined || name === 'side' ? 1e6 : box.y0 - 90, box.y0)) : () => wide, k, 0, () => 1.12), mark = f.pts[f.rest]; let upto = 0; for (let i = 1; i <= f.rest; i++) upto += near(f.pts[i], f.pts[i - 1]); let all = upto; for (let i = f.rest + 1; i < f.pts.length; i++) all += near(f.pts[i], f.pts[i - 1]);
-      let best = 0, dist = 1e9; p.forEach((q, i) => { const d = near(q, mark) + Math.abs(i / p.length - upto / all) * 600; if (d < dist) { dist = d; best = i; } });
-      this.pieces[k] = { a: s0 * DS, head: (s0 + best) * DS, b: (s0 + p.length - 1) * DS, crossings: crossings.map(c => [c[0] + s0, c[1] + s0]) }; end = p[p.length - 1];
+  constructor({ W, H, narrow, half }, { x, y, s }) {
+    const C = [], S = [], X = v => x + (v - 256) * s, Y = v => y + (v - 256) * s, ay = Y(136.5), ax = X(ARM), g = ax, h = 36.5 * s; // C: x, y, height, in the R. S: half width as a vector
+    // the last stretch into the arm, unchanged since the ending was approved
+    const way = curve(Array.from({ length: 16 }, (_, i) => { const x = mix(-240, ax, i / 15); return [x, ay + H * .20 * (1 - smooth(x, -g * .22, g * .80))]; }), narrow ? 12 : 30);
+    let L = way.length - 1; way.forEach((q, i) => { const k = smooth(i, L - 70, L); q[1] = mix(q[1], ay, k); });
+    way[L] = [ax, ay]; { let l = 0; for (let i = 1; i <= L; i++) l += near(way[i], way[i - 1]); const e = resample(way, l / Math.round(l / DS) * .999999); way.length = 0; way.push(...e.slice(0, Math.round(l / DS))); L = way.length - 1; }
+    if (narrow) for (const q of way) if (q[0] > ax * .7) q[1] = ay; // little room: the turn itself lands level on the arm
+    // the sweep that leads to it
+    const join = way.findIndex(q => q[0] >= ax * (narrow ? .95 : .56));
+    const at = ([a, b]) => [a * W, b * H], pts = [[W * .70, -1900], ...(narrow
+      ? [[.80, -.5], [.90, -.1], [.935, .18], [.945, .44], [.90, .66], [.72, .775], [.48, .80], ...[-66, -44, -22, 0, 22, 44, 63, 78].map(d => { const t = d / 180 * Math.PI, mid = (ay / H + .80) / 2; return [mix(ax * .86 / W, .062, Math.cos(t)), mid - (mid - ay / H) * Math.sin(t)]; })]
+      : [[.81, -.70], [.885, -.20], [.935, .14], [.945, .44], [.905, .70], [.79, .85], [.60, .91], [.39, .90], [.205, .835], [.105, .715], [.088, .575], [.148, .472]]).map(at), ...(narrow ? [.4, .9] : [0, .2, .4]).map(k => way[Math.round(mix(join, L, k))])];
+    let sweep = curve(pts, narrow ? 14 : 34), cut = 0, best = 1e9; const M = narrow ? 14 : 60; sweep.forEach((q, i) => { const d = near(q, way[join]); if (i > sweep.length / 2 && d < best) { best = d; cut = i; } });
+    sweep = sweep.slice(0, cut); for (let i = 1; i <= M; i++) { const q = sweep[cut - i], v = way[join - i], k = smooth(M - i, 0, M); q[0] = mix(q[0], v[0], k); q[1] = mix(q[1], v[1], k); }
+    const n = sweep.length, p = [...sweep, ...way.slice(join)], wayAt = i => i - n + join;
+    if (narrow) for (let pass = 0; pass < 2; pass++) { const q = p.map(v => v.slice()), m = p.length - 1, get = i => i <= m ? q[i] : [ax + (i - m) * DS, ay]; for (let i = n - 90; i < m; i++) { const k = Math.min(5, (i - n + 90) >> 2); let X = 0, Y = 0; for (let e = -k; e <= k; e++) { const v = get(i + e); X += v[0]; Y += v[1]; } p[i] = [X / (2 * k + 1), Y / (2 * k + 1)]; } } // little room there: round the join
+    // where a bend is tight the ribbon slims, so its inside edge never folds
+    const G = 8, m = Math.ceil(p.length / G), raw = Array.from({ length: m }, (_, i) => { i = clamp(i * G, 12, p.length - 13); const a = Math.atan2(p[i][1] - p[i - 12][1], p[i][0] - p[i - 12][0]); let d = Math.abs(Math.atan2(p[i + 12][1] - p[i][1], p[i + 12][0] - p[i][0]) - a); if (d > Math.PI) d = TAU - d; return Math.min(1, .56 * 12 * DS / Math.max(d, 1e-4) / half); });
+    const low = raw.map((_, i) => Math.min(...raw.slice(Math.max(0, i - 4), i + 5))), fit = low.map((_, i) => { let t = 0, c = 0; for (let e = -5; e <= 5; e++) { t += low[clamp(i + e, 0, m - 1)]; c++; } return t / c; });
+    let last = null;
+    for (let i = 0; i < p.length; i++) {
+      const a = p[Math.max(0, i - 3)], b = p[Math.min(p.length - 1, i + 3)]; let th = Math.atan2(b[1] - a[1], b[0] - a[0]); if (last !== null) { while (th - last > Math.PI) th -= TAU; while (th - last < -Math.PI) th += TAU; } last = th;
+      const j = wayAt(i), on = smooth(i, n - 160, n), slim = mix(mix(fit[i >> 3], fit[Math.min(m - 1, (i >> 3) + 1)], (i & 7) / 8), 1, on);
+      const f = mix(1, .5 * (1 - smooth(j, L * .35, L * .92)), on) * Math.sin(th - 5.3), w = mix(half, h, smooth(j, L * .25, L)) * slim; // tilts as it turns: wide here, slim there, never edge-on
+      C.push(p[i][0], p[i][1], 26 * s + 4 + 70 * (1 - smooth(i, n * .45, n)), 0); S.push(Math.sin(th) * Math.cos(f) * w, -Math.cos(th) * Math.cos(f) * w, Math.sin(f) * w, 0);
     }
-    { // the last run: in from the left, and straight into the arm of the R
-      const { x, y, s } = place, X = v => x + (v - 256) * s, Y = v => y + (v - 256) * s, ay = Y(136.5), ax = X(ARM), g = ax, h = 36.5 * s;
-      const way = curve(Array.from({ length: 16 }, (_, i) => { const x = mix(-240, ax, i / 15); return [x, ay + H * .20 * (1 - smooth(x, -g * .22, g * .80))]; }), box.narrow ? 12 : 30);
-      let L = way.length - 1; way.forEach((q, i) => { const k = smooth(i, L - 70, L); q[1] = mix(q[1], ay, k); });
-      way[L] = [ax, ay]; { let l = 0; for (let i = 1; i <= L; i++) l += near(way[i], way[i - 1]); const e = resample(way, l / Math.round(l / DS) * .999999); way.length = 0; way.push(...e.slice(0, Math.round(l / DS))); L = way.length - 1; } join(way[0]); // even steps, right up to the arm
-      const s0 = add(way, new Float32Array(way.length).fill(26 * s + 4), i => mix(wide, h, smooth(i, L * .25, L)), 5, 0, i => .5 * (1 - smooth(i, L * .35, L * .92)));
-      const from = C.length / 4; // now the rails, with a sample exactly on the fold
-      const walk = (u0, u1) => { const n = Math.round((u1 - u0) * s / DS); let k = 1; for (let i = 0; i < n; i++) { const u = mix(u0, u1, i / n); while (RAILS.len[k] < u) k++; const f = (u - RAILS.len[k - 1]) / (RAILS.len[k] - RAILS.len[k - 1]), v = (Q, e) => mix(Q[k - 1][e], Q[k][e], f), A = [v(RAILS.A, 0), v(RAILS.A, 1)], B = [v(RAILS.B, 0), v(RAILS.B, 1)];
-        C.push(X((A[0] + B[0]) / 2), Y((A[1] + B[1]) / 2), mix(RAILS.Z[k - 1], RAILS.Z[k], f) * s + 4, u < 170 ? smooth((A[0] - 140) / 100) : 1); S.push((A[0] - B[0]) / 2 * s, (A[1] - B[1]) / 2 * s, 0, 5); } };
-      walk(0, RAILS.fold); walk(RAILS.fold, RAILS.total); const last = C.length / 4 - 1; { const A = RAILS.A[RAILS.A.length - 1], B = RAILS.B[RAILS.B.length - 1]; C.push(X((A[0] + B[0]) / 2), Y((A[1] + B[1]) / 2), 10 * s + 4, 1); S.push((A[0] - B[0]) / 2 * s, (A[1] - B[1]) / 2 * s, 0, 5); }
-      this.pieces[5] = { a: s0 * DS, tail: from * DS, head: (last + 1) * DS, b: (last + 1) * DS, crossings: [] };
-    }
-    this.C = new Float32Array(C); this.S = new Float32Array(S); this.n = C.length / 4; this.unit = place.s; this.capHead = 73.6 * place.s; this.capTail = 73 * place.s; this.pace(W, H, wide);
+    this.arm = C.length / 4 * DS; // where the R begins
+    const walk = (u0, u1) => { const n = Math.round((u1 - u0) * s / DS); let k = 1; for (let i = 0; i < n; i++) { const u = mix(u0, u1, i / n); while (RAILS.len[k] < u) k++; const f = (u - RAILS.len[k - 1]) / (RAILS.len[k] - RAILS.len[k - 1]), v = (Q, e) => mix(Q[k - 1][e], Q[k][e], f), A = [v(RAILS.A, 0), v(RAILS.A, 1)], B = [v(RAILS.B, 0), v(RAILS.B, 1)];
+      C.push(X((A[0] + B[0]) / 2), Y((A[1] + B[1]) / 2), mix(RAILS.Z[k - 1], RAILS.Z[k], f) * s + 4, u < 170 ? smooth((A[0] - 140) / 100) : 1); S.push((A[0] - B[0]) / 2 * s, (A[1] - B[1]) / 2 * s, 0, 0); } };
+    walk(0, RAILS.fold); walk(RAILS.fold, RAILS.total); { const A = RAILS.A[RAILS.A.length - 1], B = RAILS.B[RAILS.B.length - 1]; C.push(X((A[0] + B[0]) / 2), Y((A[1] + B[1]) / 2), 10 * s + 4, 1); S.push((A[0] - B[0]) / 2 * s, (A[1] - B[1]) / 2 * s, 0, 0); }
+    this.C = new Float32Array(C); this.S = new Float32Array(S); this.n = C.length / 4; this.end = (this.n - 1) * DS; this.join = n * DS;
+    let door = 0; while (C[door * 4 + 1] < -half * 2) door++; this.door = door * DS; // where it comes into view
+    // how far the front and the end still had to go in the approved ending, which sets its pace
+    this.goHead = narrow ? 1410 + 1.51 * (W - 374) : 2514 + .472 * (W - 1280) + 1.245 * (H - 800);
+    this.goTail = narrow ? 2886 + 1.75 * (W - 374) : 3696 + .972 * (W - 1280) + 1.05 * (H - 800);
   }
-  // Time runs slower where the track bends and a little faster where nobody sees it.
-  pace(W, H, half) {
-    const C = this.C, n = this.n, raw = new Float32Array(n), q = 12; this.tau = new Float64Array(n); this.rho = new Float32Array(n);
-    for (let i = 0; i < n; i++) {
-      const a = Math.max(0, i - q) * 4, b = i * 4, c = Math.min(n - 1, i + q) * 4, x = C[b], y = C[b + 1]; let d = Math.abs(Math.atan2(C[c + 1] - y, C[c] - x) - Math.atan2(y - C[a + 1], x - C[a])); if (d > Math.PI) d = TAU - d;
-      raw[i] = x < -60 || y < -60 || x > W + 60 || y > H + 60 ? .62 : 1 + 1.15 * Math.min(1, d / (q * DS) * half * 2.6);
-    }
-    let run = 0; const w = 70, sum = new Float64Array(n + 1); for (let i = 0; i < n; i++) sum[i + 1] = sum[i] + raw[i];
-    for (let i = 0; i < n; i++) { const a = Math.max(0, i - w), b = Math.min(n, i + w + 1); this.rho[i] = (sum[b] - sum[a]) / (b - a); this.tau[i] = run; run += this.rho[i] * DS; }
-  }
-  rate(s) { return this.rho[clamp(Math.round(s / DS), 0, this.n - 1)]; }
-  toTau(s) { const x = clamp(s / DS, 0, this.n - 1.001), i = Math.floor(x); return mix(this.tau[i], this.tau[i + 1], x - i); }
-  toPlace(t) { let a = 0, b = this.n - 1; while (b - a > 1) { const m = (a + b) >> 1; if (this.tau[m] <= t) a = m; else b = m; } return (a + (t - this.tau[a]) / (this.tau[b] - this.tau[a])) * DS; }
-  rest(step) { const p = this.pieces[step]; return { head: p.head, tail: p.tail ?? p.a }; }
 }
 
-// The ribbon: a head, a tail, and how both get to where the step wants them.
-const DRIFT = 84, DRIFT_MS = 7000;
+// The run: a front and an end. From just before the front reaches the R this is the approved ending,
+// number for number; before that the ribbon comes in from outside and joins it at the same speed.
+const RUN = 1500;
 class Ribbon {
-  constructor() { this.head = this.tail = 0; this.vh = this.vt = 0; this.t = this.total = 0; this.base = [124, 34, 124, 34, 124, 0]; this.loose(); this.old = 0; }
-  loose() { this.lag = this.vlag = this.sway = this.vsway = this.rush = 0; } // how the cloth trails, swings, and hurries
-  jump(step) { const r = this.track.rest(step); this.head = r.head; this.tail = r.tail; this.vh = this.vt = 0; this.t = this.total = 0; this.loose(); this.old = step === 5 ? 1 : 0; this.land = step === 5 ? 1 : 0; }
-  go(step, ms, drift) { // from wherever it is, at whatever speed it has
-    const r = this.track.rest(step), d = drift ? DRIFT * Math.sign(r.head - this.head || 1) : 0, v = 3 * d / DRIFT_MS;
-    this.step = step; this.t = 0; this.ms = ms; this.soft = drift; this.from = this.head; this.total = ms + (drift ? DRIFT_MS : 0); this.d = d; this.land = 0;
-    const slow = step < 5, k = this.track; // the way into the R keeps its own even pace
-    const plan = (p0, v0, p1, T) => { if (slow) { v0 *= k.rate(p0); p0 = k.toTau(p0); p1 = k.toTau(p1); } return { p0, v0, p1: p1 - d, v1: v, a0: (slow ? 6 : 9) * (p1 - d - p0) / T / T, T, to: p1, slow }; };
-    this.H = plan(this.head, this.vh, r.head, step === 5 ? ms * .84 : ms * .97); this.B = plan(this.tail, this.vt, r.tail, ms);
+  constructor(track) {
+    this.track = track; this.t = 0; this.land = 0; this.head = track.door; this.tail = 0;
+    const H = { to: track.end, go: track.goHead, T: RUN * .84 }, B = { to: track.arm, go: track.goTail, T: RUN }, want = track.join - 30;
+    let a = 0, b = H.T; for (let i = 0; i < 40; i++) { const m = (a + b) / 2; if (this.old(H, m)[0] < want) a = m; else b = m; }
+    this.meet = a; this.H = H; this.B = B; const v = this.old(H, a); this.extra = Math.max(0, 16 * Math.round(((v[0] - track.door) / (.70 * v[1]) - a) / 16)); this.ms = this.extra + RUN; this.h = this.lead(track.door, Math.max(.2, 2 * (v[0] - track.door) / (this.extra + a) - v[1]), v); // it only ever gets faster
+    this.b = this.lead(0, 0, this.old(B, a));
   }
-  at(q, t) { // quintic: position and speed run on smoothly from what came before
-    if (t >= q.T) { const x = clamp((t - q.T) / DRIFT_MS); return this.d ? [q.to - this.d * Math.pow(1 - x, 3), 3 * this.d / DRIFT_MS * (1 - x) * (1 - x)] : [q.to, 0]; }
-    const T = q.T, x = t / T, D = q.p1 - q.p0, a = q.v0 * T, b = q.v1 * T, c = q.a0 * T * T, x2 = x * x, x3 = x2 * x, x4 = x3 * x, x5 = x4 * x;
-    const k3 = 10 * D - 6 * a - 4 * b - 1.5 * c, k4 = -15 * D + 8 * a + 7 * b + 1.5 * c, k5 = 6 * D - 3 * a - 3 * b - .5 * c;
-    return [q.p0 + a * x + c / 2 * x2 + k3 * x3 + k4 * x4 + k5 * x5, (a + c * x + 3 * k3 * x2 + 4 * k4 * x3 + 5 * k5 * x4) / T];
-  }
+  old(q, t) { const x = Math.min(1, t / q.T), D = q.go; return [q.to - D * (1 - (4.5 - (3.5 + (1.5 - 1.5 * x) * x) * x) * x * x), D * x * (9 - (10.5 + (6 - 7.5 * x) * x) * x) / q.T, D * (9 - (21 + (18 - 30 * x) * x) * x) / q.T / q.T]; }
+  lead(p0, v0, [p1, v1, a1]) { const T = this.extra + this.meet, D = p1 - p0, a = v0 * T, b = v1 * T, e = a1 * T * T; return x => p0 + a * x + (10 * D - 6 * a - 4 * b + .5 * e) * x ** 3 + (-15 * D + 8 * a + 7 * b - e) * x ** 4 + (6 * D - 3 * a - 3 * b + .5 * e) * x ** 5; }
   advance(ms) {
-    if (this.t >= this.total) return false;
-    this.t = Math.min(this.total, this.t + ms); const max = (this.track.n - 1) * DS;
-    const put = q => { const [p, v] = this.at(q, this.t); if (!q.slow) return [p, v]; const s = this.track.toPlace(p); return [s, v / this.track.rate(s)]; }, before = this.vh;
-    [this.head, this.vh] = put(this.H); [this.tail, this.vt] = put(this.B); this.follow(ms, before); this.tail = clamp(this.tail, 0, max); this.head = clamp(this.head, this.tail + 2, max);
-    const target = [124, 34, 124, 34, 124, 0]; if (this.skipped !== undefined) for (let k = 0; k <= this.skipped; k++) target[k] = (this.skipped - k) % 2 ? 34 : 124;
-    this.base = this.base.map((b, k) => mix(b, target[k], 1 - Math.exp(-ms / 90)));
-    const busy = this.t < this.total; if (!busy) { this.vh = this.vt = 0; this.loose(); if (this.step === 5) this.land = 1; }
-    return busy;
-  }
-  follow(ms, before) { // the twist trails the path a little, a loose end swings on when the ribbon slows, and both settle
-    if (this.step === 5) { const r = this.track.pieces[5], a = Math.min(this.from, r.tail - 1); this.old = smooth(this.head, a, r.tail); }
-    else this.old = this.old < .004 ? 0 : this.old * Math.exp(-ms / 160);
-    if (!this.soft && this.step < 5) return;
-    const push = clamp((this.vh - before) / ms, -.02, .02), n = Math.max(1, Math.ceil(ms / 8)), h = ms / n, want = 60 * Math.tanh(this.vh / 2.4);
-    for (let i = 0; i < n; i++) {
-      this.vlag += (3.0e-5 * (want - this.lag) - 6.2e-3 * this.vlag) * h; this.lag += this.vlag * h;
-      this.vsway += (-2.6e-5 * this.sway - 3.0e-3 * this.vsway - .010 * push) * h; this.sway += this.vsway * h;
-    }
-    this.rush += (Math.min(1, Math.abs(this.vh) / 1.6) - this.rush) * (1 - Math.exp(-ms / 140));
+    if (this.t >= this.ms) return false;
+    this.t = Math.min(this.ms, this.t + ms); const t = this.t - this.extra, x = this.t / (this.extra + this.meet), max = (this.track.n - 1) * DS;
+    this.head = x < 1 ? this.h(x) : this.old(this.H, t)[0]; this.tail = x < 1 ? this.b(x) : this.old(this.B, t)[0];
+    this.tail = clamp(this.tail, 0, max); this.head = clamp(this.head, this.tail + 2, max);
+    if (this.t >= this.ms) this.land = 1;
+    return !this.land;
   }
 }
-
 // ---- drawing -----------------------------------------------------------------------------------
-// The track is sent to the graphics card once per window size. After that a frame is a handful of numbers.
+// The track is sent to the graphics card once, before the ending. After that a frame is a handful of numbers.
 const LIGHT = '-.46,-.62,.78', SLIDE = '.44,.60', K = 1600, CAP = 48;
 const COMMON = `#version 300 es
 precision highp float; precision highp int; precision highp sampler2DShadow;
 `;
-const PLACE = `uniform highp sampler2D uTrack; uniform vec2 uView; uniform int uN; uniform float uHead, uTail, uUnit, uLand, uBase[6]; uniform vec4 uLoose; uniform vec4 uCloth[4]; // uLoose: twist lag, swing, hurry, old look (1 on the way into the R)
+const PLACE = `uniform highp sampler2D uTrack; uniform vec2 uView; uniform int uN; uniform float uHead, uTail, uUnit, uLand;
 vec4 px(int i, int f){ i = clamp(i, 0, uN - 1); return texelFetch(uTrack, ivec2(i & 2047, (i >> 11) * 2 + f), 0); }
-void sec(float s, out vec4 c, out vec4 h){ float x = clamp(s / ${DS}., 0., float(uN) - 1.001); int i = int(x); float f = x - float(i); vec4 a = px(i, 1), b = px(i + 1, 1); c = mix(px(i, 0), px(i + 1, 0), f); h = vec4(mix(a.xyz, b.xyz, f), a.w); c.z += uBase[int(a.w)]; }
-// the same, as cloth: the twist trails behind, the cloth twists a little by itself, and a loose end swings
-void cloth(float s, out vec4 c, out vec4 h){
-  sec(s, c, h); float on = (1. - uLoose.w) * (1. - c.w); if (on <= 0.) return;
-  vec4 c2, h2; sec(s - uLoose.x, c2, h2); float w = length(h.xyz), free = fract(h.w); w *= mix(.86, 1., free); float u = (uHead - s) / uCloth[3].x, z = clamp(mix(h.z / w, h2.z / length(h2.xyz), .8), -.99, .99);
-  float a = asin(z) + free * uCloth[2].w * (.7 * sin(u * .33 + 1.) + .5 * sin(u * .149 + 2.6)); a /= pow(1. + pow(abs(a) / 1.10, 6.), 1. / 6.); // never quite edge-on, and it eases into that
-  vec2 d = normalize(h.xy); h.xyz = mix(h.xyz, vec3(d * cos(a), sin(a)) * w, on);
-  float e = max(0., 1. - (uHead - s) / (uCloth[3].x * 9.)), f = max(0., 1. - (s - uTail) / (uCloth[3].x * 9.));
-  c.xy += d * uCloth[2].z * uCloth[3].x / 26. * on * (e * e * uLoose.y + f * f * (uLoose.y * .6 + .5 * uLoose.z * sin(s / 70.)));
-}
+void sec(float s, out vec4 c, out vec4 h){ float x = clamp(s / ${DS}., 0., float(uN) - 1.001); int i = int(x); float f = x - float(i); vec4 a = px(i, 1), b = px(i + 1, 1); c = mix(px(i, 0), px(i + 1, 0), f); h = vec4(mix(a.xyz, b.xyz, f), a.w); }
 vec4 clip(vec2 q, float z){ vec2 c = q / uView * 2. - 1.; return vec4(c.x, -c.y, -z / 1000., 1.); }
 // where along the track vertex j sits, and how the two ends are cut (the arm and the foot of the R)
 float along(int j, out float lo, out float hi){
@@ -587,12 +466,10 @@ float along(int j, out float lo, out float hi){
 }
 `;
 const BAND_VS = COMMON + PLACE + `
-uniform vec3 uEnd; out float vV, vM, vH, vIn; out vec3 vP, vT, vW; out vec2 vUv; out float vBend;
+uniform vec3 uEnd; out float vV, vM, vH, vIn; out vec3 vP, vT, vW; out vec2 vUv;
 void main(){
-  float lo, hi, s = along(gl_VertexID >> 1, lo, hi); vec4 c, h, a, b, q; cloth(s, c, h); cloth(s - 7., a, q); cloth(s + 7., b, q);
+  float lo, hi, s = along(gl_VertexID >> 1, lo, hi); vec4 c, h, a, b, q; sec(s, c, h); sec(s - 7., a, q); sec(s + 7., b, q);
   vV = 1. - 2. * ((gl_VertexID & 1) == 0 ? lo : hi); vH = length(h.xyz); vec3 g = h.xyz; if (uLand > .999) g *= 1. + .6 * uUnit / vH;
-  float u = (uHead - s) / uCloth[3].x; g *= 1. + (1. - uLoose.w) * (1. - c.w) * uCloth[3].y * fract(h.w) * 1.25 * (sin(u * .62 + vV * 1.7) + .3 * sin(u * 1.17 - vV * 1.2)); // the two edges are slack, each in its own way
-  vec2 e1 = c.xy - a.xy, e2 = b.xy - c.xy; vBend = (e1.x * e2.y - e1.y * e2.x) / max(dot(e1, e1), 1.) / 7. * vH * sign(e1.x * h.y - e1.y * h.x); // how sharply it turns, and to which edge
   vP = c.xyz + g * vV; vT = b.xyz - a.xyz; vW = h.xyz; vM = uHead - s; vIn = c.w; vUv = ((vP.xy - uEnd.xy) / uEnd.z + 256.) / 512.;
 #ifdef CASTER
   gl_Position = clip(vP.xy + vec2(${SLIDE}) * vP.z, vP.z);
@@ -601,57 +478,19 @@ void main(){
 #endif
 }`;
 const BAND_FS = COMMON + `
-in float vV, vM, vH, vIn, vBend; in vec3 vP, vT, vW; in vec2 vUv;
+in float vV, vM, vH, vIn; in vec3 vP, vT, vW; in vec2 vUv;
 #ifdef CASTER
 void main(){}
 #else
-uniform vec3 uRamp[8]; uniform sampler2D uArt; uniform sampler2DShadow uMap; uniform vec2 uView; uniform float uFull, uLand, uDim; uniform vec4 uLoose, uCloth[4], uTint; out vec4 o;
+uniform vec3 uRamp[8]; uniform sampler2D uArt; uniform sampler2DShadow uMap; uniform vec2 uView; uniform float uLand, uDim; out vec4 o;
 float lit(vec3 P, float lift, float soft){
   vec2 m = (P.xy + vec2(${SLIDE}) * P.z) / uView; m.y = 1. - m.y;
   float zz = .5 - (P.z + lift) / 2000., s = 0.; vec2 px = soft / uView;
   for (int k = 0; k < 12; k++){ float a = float(k) * 2.39996, r = sqrt((float(k) + .5) / 12.); s += texture(uMap, vec3(m + px * r * vec2(cos(a), sin(a)), zz)); }
-  return mix(1., s / 12., uFull);
+  return s / 12.;
 }
 vec3 ramp(float x){ x = clamp(x, 0., 1.) * 7.; int i = int(min(floor(x), 6.)); return mix(uRamp[i], uRamp[i + 1], smoothstep(0., 1., x - float(i))); }
-// a smooth grey for a brightness: no steps between the greys, or it looks like metal
-vec3 grey(float x){ x = clamp(x, 0., 1.) * 7.; int i = int(min(floor(x), 6.)); float f = x - float(i); vec3 a = uRamp[max(i - 1, 0)], b = uRamp[i], c = uRamp[i + 1], d = uRamp[min(i + 2, 7)];
-  return max(vec3(0.), b + .5 * f * (c - a + f * (2. * a - 5. * b + 4. * c - d + f * (3. * (b - c) + d - a)))); }
-float shade(vec3 P, float lift, float soft){ // the same shadow, softer, with its samples turned a little from pixel to pixel so it has no bands
-  vec2 m = (P.xy + vec2(${SLIDE}) * P.z) / uView; m.y = 1. - m.y; float zz = .5 - (P.z + lift) / 2000., s = 0., t = 6.283 * fract(52.98 * fract(dot(gl_FragCoord.xy, vec2(.0671, .00584)))); vec2 px = soft / uView;
-  for (int k = 0; k < 16; k++){ float a = float(k) * 2.39996 + t, r = sqrt((float(k) + .5) / 16.); s += texture(uMap, vec3(m + px * r * vec2(cos(a), sin(a)), zz)); }
-  return mix(1., s / 16., uFull); }
-float hash(vec2 p){ p = fract(p * vec2(.1031, .1030)); p += dot(p, p.yx + 33.33); return fract((p.x + p.y) * p.x); }
-float weave(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f); return mix(mix(hash(i), hash(i + vec2(1., 0.)), f.x), mix(hash(i + vec2(0., 1.)), hash(i + 1.), f.x), f.y); }
-vec3 satin(){
-  vec3 T = normalize(vT + vec3(1e-4, 0., 0.)), W = normalize(vW - T * dot(vW, T)), n = cross(T, W); if (n.z < 0.) n = -n;
-  // Folds that belong to the cloth and travel with it. Only their slopes along (x) and across (y) are needed.
-  // Each fold is steeper on one side, and lies slanted across the ribbon.
-  float u = vM / uCloth[3].x, v = vV, p1 = u * .40 + v * 1.15 * sin(u * .087 + .9) + 2.1 * sin(u * .13), p2 = u * .21 - v * (1.1 + .6 * sin(u * .061)) + 2. + 1.3 * sin(u * .097 + 1.), p3 = u * 1.25 + v * 1.9 + 1.9 * sin(u * .31);
-  vec2 g = uCloth[0].x * vec2(1., .55) * cos(p1 + .55 * sin(p1)) * (.68 + .32 * sin(u * .173 + 2.)) + uCloth[0].y * vec2(.25, -1.) * cos(p2 + .5 * sin(p2)) + uCloth[0].z * vec2(.9, 1.) * cos(p3) * (.25 + .75 * v * v);
-  float gather = clamp(vBend * 1.6, -1., 1.), inner = max(0., v * gather); if (uFull > .5) g.x += .16 * inner * inner * sin(u * 3.4 + 2. * sin(u * .5)); // tiny gathers on the inside of a tight bend
-  g.y -= uCloth[0].w * v * (.62 + .38 * sin(u * .19 + .7)); // curls over at its edges
-  vec3 F = normalize(vec3(n.xy * .72, n.z)), N = normalize(F - T * g.x - W * g.y);
-  vec3 L = normalize(vec3(${LIGHT})), H = normalize(L + vec3(0., 0., 1.)), H2 = normalize(vec3(.40, .30, .87));
-  // the shine of long threads: brightest where they lie across the light, whichever way the ribbon runs
-  float th = .55 * dot(T, H) + g.x, nh = max(dot(N, H), 0.), a = uCloth[1].w, broad = exp(-th * th / (a * a)) * smoothstep(.40, 1., nh), small = exp(-th * th / (a * a * .14)) * smoothstep(.70, 1., nh);
-  float t2 = .55 * dot(T, H2) - g.x, fill = exp(-t2 * t2 / (a * a * .8)) * smoothstep(.55, 1., dot(N, H2)), woven = smoothstep(.80, 1.02, abs(v)); // towards the edge it is woven tighter, and shines less
-  broad *= 1. - .55 * woven; small *= 1. - woven;
-#ifdef PLAIN
-  float l = 1., thr = 0.; // simple graphics: no shadows, no threads
-#else
-  float l = shade(vP, 16. + 12. * length(n.xy) / max(n.z, .3), 15.);
-  // threads: long along the ribbon, thin across it; they blur away when it hurries
-  float px = max(fwidth(vV * vH), 1e-3), thr = (weave(vec2(vM / 1.7, vV * vH / .75)) + .6 * weave(vec2(vM * .9 + vV * vH * .6, vV * vH * .9 - vM * .6)) - .8) * uCloth[2].y * (1. - .85 * uLoose.z) * clamp(1.25 / px, 0., 1.);
-#endif
-  float x = uCloth[1].x + uCloth[3].w + uCloth[1].y * smoothstep(-.35, 1.05, dot(N, L)) + uCloth[1].z * broad * (1. + 1.6 * thr) + uCloth[2].x * small + .10 * fill;
-  float turn = 1. - max(N.z, 0.), edge = smoothstep(.55, 1., abs(v)); x += uCloth[3].z * turn * turn * (1. + edge); // a faint glow where it turns away
-  x += thr * .5; x = x < .72 ? x : .72 + .26 * (1. - exp(-(x - .72) / .26)); // true white is rare
-  x *= mix(.52, 1., l);
-  vec3 col = grey(x); col = mix(col, uTint.rgb * (.25 + 1.1 * x), uTint.a * smoothstep(.45, .95, fill) * smoothstep(-.35, .75, sin(u * .118 + 4.)) * (1. - .6 * broad) * l); // one coloured light, on some folds only
-  return pow(col, vec3(1. / 2.2));
-}
-// the look on the way into the R, as it was
-vec3 icon(){
+void main(){
   vec3 T = normalize(vT + vec3(1e-4, 0., 0.)), W = normalize(vW - T * dot(vW, T)), n = cross(T, W); n *= n.z < 0. ? -1. : 1.;
   // a slight roll across the width, and soft ripples that belong to the ribbon and travel with it
   n = normalize(n + W * vV * .07 + T * (.17 * sin(vM / 88.) + .11 * sin(vM / 37. + 1.3)));
@@ -659,14 +498,7 @@ vec3 icon(){
   float th = dot(T, H), sheen = pow(sqrt(max(0., 1. - th * th)), 12.) * smoothstep(.55, 1., dot(n, H)), l = lit(vP, 5. + 9. * length(n.xy) / max(n.z, .2), 9.);
   float x = (.16 + .66 * smoothstep(-.10, 1., dot(n, L)) + .30 * sheen) * mix(.40, 1., l);
   float edge = smoothstep(vH - 1.7, vH - .6, abs(vV) * vH);
-  return pow(ramp(x + edge * .14 * l), vec3(1. / 2.2));
-}
-void main(){
-#ifdef SATIN
-  vec3 col = satin();
-#else
-  float old = uLoose.w; vec3 col = old >= 1. ? icon() : old <= 0. ? satin() : mix(satin(), icon(), old);
-#endif
+  vec3 col = pow(ramp(x + edge * .14 * l), vec3(1. / 2.2));
   // inside the R the ribbon wears the icon's own drawing, so it lands as the icon and not as a likeness
   vec4 art = texture(uArt, vUv); art.rgb *= uDim; float k = max(vIn, uLand);
   o = uLand > .999 || vIn > .999 ? art : vec4(mix(col, art.rgb + col * (1. - art.a), k), 1.);
@@ -676,7 +508,7 @@ void main(){
 const SOFT_VS = COMMON + PLACE + `
 out float vD, vR, vB, vZ, vE;
 void main(){
-  float lo, hi, s = along(gl_VertexID >> 1, lo, hi), side = (gl_VertexID & 1) == 0 ? -1. : 1.; vec4 c, h, a, b, q; cloth(s, c, h); cloth(s - 7., a, q); cloth(s + 7., b, q);
+  float lo, hi, s = along(gl_VertexID >> 1, lo, hi), side = (gl_VertexID & 1) == 0 ? -1. : 1.; vec4 c, h, a, b, q; sec(s, c, h); sec(s - 7., a, q); sec(s + 7., b, q);
   vec2 d = b.xy - a.xy; d /= max(length(d), 1e-4); vec2 n = vec2(-d.y, d.x);
   vR = max(1., abs(dot(h.xy, n))); vZ = c.z; vB = 3. + max(vZ, 0.) * .30; vD = side * (vR + vB); vE = min(s - uTail, uHead - s) / (vB + vR);
   gl_Position = clip(c.xy + vec2(${SLIDE}) * c.z + n * vD, 0.);
@@ -690,15 +522,15 @@ class Painter {
   constructor() {
     const gl = this.gl = canvas.getContext('webgl2', { alpha: true, antialias: true, premultipliedAlpha: true, powerPreference: 'low-power' });
     if (!gl) throw 0;
-    this.p = { band: this.make(BAND_VS, BAND_FS), map: this.make(BAND_VS, BAND_FS, 'CASTER'), satin: this.make(BAND_VS, BAND_FS, 'SATIN'), plain: this.make(BAND_VS, BAND_FS, 'SATIN\n#define PLAIN'), soft: this.make(SOFT_VS, SOFT_FS), quad: this.make(QUAD_VS, QUAD_FS) };
+    this.p = { band: this.make(BAND_VS, BAND_FS), map: this.make(BAND_VS, BAND_FS, 1), soft: this.make(SOFT_VS, SOFT_FS), quad: this.make(QUAD_VS, QUAD_FS) };
     gl.bindVertexArray(gl.createVertexArray());
     this.map = gl.createTexture(); this.mapFb = gl.createFramebuffer(); this.blur = gl.createTexture(); this.blurFb = gl.createFramebuffer(); this.art = gl.createTexture();
     this.setArt(new Uint8Array(4), 1);
   }
-  make(vs, fs, only) {
+  make(vs, fs, caster) {
     const gl = this.gl, p = gl.createProgram();
     for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
-      const s = gl.createShader(type); gl.shaderSource(s, only ? src.replace('300 es\n', `300 es\n#define ${only}\n`) : src); gl.compileShader(s);
+      const s = gl.createShader(type); gl.shaderSource(s, caster ? src.replace('300 es\n', '300 es\n#define CASTER\n') : src); gl.compileShader(s);
       if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); gl.attachShader(p, s);
     }
     gl.linkProgram(p); if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
@@ -729,181 +561,152 @@ class Painter {
     gl.bindTexture(gl.TEXTURE_2D, this.blur); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, this.bw, this.bh, 0, gl.RGBA, gl.UNSIGNED_BYTE, null); clampTex();
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.blurFb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.blur, 0); gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
-  draw(r, look, place, full, m, violet, half) {
+  draw(r, look, place) {
     const gl = this.gl, ink = look.ribbon.flatMap(lin); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.track);
-    const soft = r.land === 1 ? 1 : r.step === 5 ? smooth(90 - (r.track.rest(5).tail - r.tail), 0, 90) * .99 : 0;
+    const soft = r.land === 1 ? 1 : smooth(90 - (r.track.arm - r.tail), 0, 90) * .99;
     const run = ({ p, u }) => {
       gl.useProgram(p); gl.uniform1i(u.uTrack, 0); gl.uniform1i(u.uMap, 1); gl.uniform1i(u.uArt, 2); gl.uniform2f(u.uView, this.w, this.h); gl.uniform1i(u.uN, r.track.n); gl.uniform1f(u.uHead, r.head); gl.uniform1f(u.uTail, r.tail);
-      gl.uniform1f(u.uUnit, place.s); gl.uniform1f(u.uLand, soft); gl.uniform1fv(u.uBase, r.base); gl.uniform3f(u.uEnd, place.x, place.y, place.s); gl.uniform1f(u.uFull, full ? 1 : 0); gl.uniform1f(u.uDim, look.dim);
-      gl.uniform4f(u.uLoose, r.lag, Math.tanh(r.sway), r.rush, r.old); gl.uniform4fv(u.uCloth, [m.long, m.mid, m.small, m.cup, m.floor, m.light, m.sheen, m.wide, m.glint, m.thread, m.sway, m.twist, half, m.slack, m.rim, look.lift]); if (u.uTint) gl.uniform4f(u.uTint, ...lin(VIOLET), violet ? look.violet : 0); if (u.uRamp) gl.uniform3fv(u.uRamp, ink);
+      gl.uniform1f(u.uUnit, place.s); gl.uniform1f(u.uLand, soft); gl.uniform3f(u.uEnd, place.x, place.y, place.s); gl.uniform1f(u.uDim, look.dim); if (u.uRamp) gl.uniform3fv(u.uRamp, ink);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, K * 2);
     };
     gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, null);
-    if (full) {
+    {
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.mapFb); gl.viewport(0, 0, this.mw, this.mh); gl.enable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.clear(gl.DEPTH_BUFFER_BIT); run(this.p.map);
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.blurFb); gl.viewport(0, 0, this.bw, this.bh); gl.disable(gl.DEPTH_TEST); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
       gl.enable(gl.BLEND); gl.blendEquation(gl.MAX); gl.blendFunc(gl.ONE, gl.ONE); run(this.p.soft); gl.blendEquation(gl.FUNC_ADD); gl.disable(gl.BLEND);
     }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, canvas.width, canvas.height); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    if (full) { const q = this.p.quad; gl.useProgram(q.p); gl.bindTexture(gl.TEXTURE_2D, this.blur); gl.uniform1i(q.u.uTex, 1); gl.uniform3fv(q.u.uTint, lin(look.shadow).map(c => Math.pow(c, 1 / 2.2))); gl.uniform1f(q.u.uAmt, look.shade); gl.drawArrays(gl.TRIANGLES, 0, 3); }
+    { const q = this.p.quad; gl.useProgram(q.p); gl.bindTexture(gl.TEXTURE_2D, this.blur); gl.uniform1i(q.u.uTex, 1); gl.uniform3fv(q.u.uTint, lin(look.shadow).map(c => Math.pow(c, 1 / 2.2))); gl.uniform1f(q.u.uAmt, look.shade); gl.drawArrays(gl.TRIANGLES, 0, 3); }
     gl.enable(gl.DEPTH_TEST); gl.bindTexture(gl.TEXTURE_2D, this.map); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    run(r.old > 0 ? this.p.band : full ? this.p.satin : this.p.plain); // each look on its own, so a slow computer never works out both
-    gl.disable(gl.BLEND);
+    run(this.p.band); gl.disable(gl.BLEND);
   }
 }
-// No WebGL: a plain line on a 2D canvas, still pictures only.
-class PlainPainter {
-  constructor() { this.c = canvas.getContext('2d'); this.plain = true; }
-  setArt() {} setTrack() {}
-  resize(w, h, r) { canvas.width = w * r; canvas.height = h * r; this.r = r; }
-  draw(r, look) {
-    const c = this.c, { C, S } = r.track, dots = []; c.setTransform(this.r, 0, 0, this.r, 0, 0); c.clearRect(0, 0, canvas.width, canvas.height); c.lineJoin = 'round';
-    for (let i = Math.ceil(r.tail / DS); i < r.head / DS; i += 3) dots.push([C[i * 4], C[i * 4 + 1], C[i * 4 + 2], Math.hypot(S[i * 4], S[i * 4 + 1])]);
-    const runs = []; for (let i = 0; i + 1 < dots.length; i += 8) runs.push(dots.slice(i, i + 10)); runs.sort((a, b) => a[0][2] - b[0][2]);
-    for (const q of runs) for (const [w, col] of [[4, look.ribbon[1]], [0, look.ribbon[5]]]) { c.lineWidth = 2 * q[0][3] + w; c.strokeStyle = col; c.beginPath(); q.forEach(d => c.lineTo(d[0], d[1])); c.stroke(); }
-  }
-}
-
 // ---- the page ----------------------------------------------------------------------------------
-const ask = new URLSearchParams(location.hash.slice(1)), dark = matchMedia('(prefers-color-scheme: dark)');
-const S = { dir: ask.get('dir') || 'round', theme: ask.get('theme') || 'dark', step: +(ask.get('step') || 0), calm: ask.has('calm') || matchMedia('(prefers-reduced-motion: reduce)').matches, simple: ask.has('simple'), satin: ask.get('satin') || 'silk', violet: ask.has('violet') };
-const ribbon = new Ribbon(), mark = $('mark'), browser = $('browser');
-let paint, place, raf = 0, last = 0, ending = [], landed = null; const stats = window.ravelMock = { frames: 0, cpu: [], speed: +(ask.get('speed') || 1) };
-const TIME = { intro: 3200, next: 3000, back: 2500, end: 1500, skip: 1300 };
+const ask = new URLSearchParams(location.hash.slice(1)), pc = matchMedia('(prefers-color-scheme: dark)');
+const S = { sys: ask.get('theme') || 'dark', look: ask.get('look') || 'auto', step: +(ask.get('step') || 0), calm: ask.has('calm') || matchMedia('(prefers-reduced-motion: reduce)').matches };
+const shell = $('shell'), mark = $('mark'), browser = $('browser'), theme = () => S.look === 'auto' ? S.sys : S.look;
+let paint, ribbon, place, raf = 0, last = 0, ending = [], busy = false; const stats = window.ravelMock = { frames: 0, cpu: [], speed: +(ask.get('speed') || 1) };
 
-try { paint = new Painter(); } catch (e) { if (e) console.error(e); paint = new PlainPainter(); }
+function endPlace() { // where the finished icon lands: the middle of the page, where the words were
+  const W = win.clientWidth, H = win.clientHeight, narrow = W < 1080, c = $('homemark').getBoundingClientRect(), w = win.getBoundingClientRect(), d = narrow ? W * .5 : H * .52;
+  return { d, s: d / 512, x: narrow ? W / 2 : 314 + (W - 320) / 2, y: H * .47, home: { x: c.left - w.left, y: c.top - w.top, d: c.width } };
+}
+function render() { const t = performance.now(); paint.draw(ribbon, PALETTE[theme()], place); stats.frames++; stats.cpu.push(performance.now() - t); }
+const say = t => { $('state').textContent = t; };
 
-function endPlace() { // where the finished icon lands, and where its small copy rests on the first start page
-  const W = win.clientWidth, H = win.clientHeight, narrow = W < 1080, c = $('homemark').getBoundingClientRect(), w = win.getBoundingClientRect();
-  const home = { x: c.left - w.left, y: c.top - w.top, d: c.width };
-  if (S.dir === 'side') { const d = narrow ? 250 : Math.min(W * .37, H * .60); return { d, s: d / 512, x: narrow ? W / 2 : W * .745, y: narrow ? H * .36 : H * .5, home }; }
-  const d = narrow ? W * .5 : H * .52; return { d, s: d / 512, x: narrow ? W / 2 : 314 + (W - 320) / 2, y: H * .47, home };
+// ---- the ending: the words leave, the ribbon forms the R, the real icon takes its place, the browser opens out of it ----
+function ready() {
+  const W = win.clientWidth, H = win.clientHeight, narrow = W < 1080; place = endPlace();
+  canvas.style.width = W + 'px'; canvas.style.height = H + 'px'; paint.resize(W, H, Math.min(devicePixelRatio || 1, 2));
+  ribbon = new Ribbon(new Track({ W, H, narrow, half: W < 560 ? 12 : narrow ? 14 : clamp(W * .0205, 18, 28) }, place)); paint.setTrack(ribbon.track);
 }
-function box() { // the free space around the words
-  const W = win.clientWidth, H = win.clientHeight, narrow = W < 1080, tiny = W < 560, s = $('setup'), half = tiny ? 12 : narrow ? 14 : clamp(W * .0205, 18, 28), l = s.offsetLeft, t = s.offsetTop, r = l + s.offsetWidth, d = t + s.offsetHeight;
-  return S.dir === 'side' ? { W, H, narrow, tiny, half, x0: r + 46, x1: W, y1: t - 16 } : { W, H, narrow, tiny, half, x0: l, x1: r, y0: t, y1: d };
+function away() { // the setup screen fades out
+  shell.inert = true; ending.push(shell.animate([{ opacity: 1 }, { opacity: 0 }], { duration: S.calm ? 150 : 220, fill: 'both', easing: 'ease-out' }));
 }
-let free;
-function lay(from) { ribbon.track = new Track(S.dir, free, place, from); ribbon.skipped = from; paint.setTrack(ribbon.track); }
-function layout() {
-  const W = win.clientWidth, H = win.clientHeight; if (!W) return;
-  canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
-  if (S.step !== 5 || !free) { const h = $('setup').style; if (S.step === 5) h.display = 'flex'; free = box(); h.display = ''; }
-  finish(); paint.resize(W, H, Math.min(devicePixelRatio || 1, S.simple ? 1 : 2)); place = endPlace(); lay(); ribbon.jump(S.step); render();
+function end() {
+  busy = true; browser.style.clipPath = 'inset(50%)'; $('homemark').style.visibility = 'hidden'; away();
+  if (S.calm || !paint) return still();
+  ready(); canvas.style.visibility = 'visible'; say('Drawing the ribbon'); last = 0; raf = requestAnimationFrame(tick);
 }
-function render() {
-  if (S.step === 5 && !ending.busy) return;
-  const t = performance.now(); paint.draw(ribbon, PALETTE[S.theme], place, !S.simple, SATIN[S.satin], S.violet, free.half); stats.frames++; stats.cpu.push(performance.now() - t); if (stats.cpu.length > 600) stats.cpu.shift();
-}
-const say = t => { $('state').textContent = 'Ribbon: ' + t; };
 function tick(now) {
-  raf = 0; const ms = Math.min(100, last ? now - last : 16) * stats.speed; last = now;
-  const busy = ribbon.advance(ms); render(); if (busy && ribbon.t > ribbon.ms) say('drifting');
-  if (busy) raf = requestAnimationFrame(tick); else { last = 0; say('still'); if (landed) { const f = landed; landed = null; f(); } }
+  raf = 0; const more = ribbon.advance(Math.min(100, last ? now - last : 16) * stats.speed); last = now; render();
+  if (more) raf = requestAnimationFrame(tick); else openOut();
 }
-function play() { last = 0; say('moving'); if (!raf) raf = requestAnimationFrame(tick); }
-function settle() { // out of sight: stop now, and be at rest when the window comes back
-  if (raf) cancelAnimationFrame(raf); raf = 0; if (S.step === 5) finish(); else { ribbon.jump(S.step); render(); say('still'); }
-}
-
-// The hand-over: the ribbon lands on the icon, the real icon takes its place, and the browser opens out of it.
-function handover(quick) {
-  ending.busy = true; browser.style.clipPath = 'inset(50%)'; mark.style.cssText = 'opacity:0';
-  landed = () => openOut(quick ? .7 : 1); ribbon.go(5, quick ? TIME.skip : TIME.end); play();
-}
-function openOut(k) {
+function openOut() {
   const { x, y, d, home } = place, W = win.clientWidth, H = win.clientHeight, e = d * 16 / 512, r = d * .235;
-  mark.style.cssText = `left:${x - d / 2}px;top:${y - d / 2}px;width:${d}px;height:${d}px`;
+  mark.style.cssText = `display:block;left:${x - d / 2}px;top:${y - d / 2}px;width:${d}px;height:${d}px`;
   const small = `translate(${home.x + home.d / 2 - x}px,${home.y + home.d / 2 - y}px) scale(${home.d / d})`, ease = 'cubic-bezier(.32,.72,0,1)';
-  const box = `inset(${y - d / 2 + e}px ${W - x - d / 2 + e}px ${H - y - d / 2 + e}px ${x - d / 2 + e}px round ${r}px)`;
-  const wait = 320 * k, go = 580 * k;
-  ending.push(mark.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 170 * k, fill: 'both', easing: 'ease-out' }));
+  const box = `inset(${y - d / 2 + e}px ${W - x - d / 2 + e}px ${H - y - d / 2 + e}px ${x - d / 2 + e}px round ${r}px)`, wait = 320, go = 580;
+  ending.push(mark.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 170, fill: 'both', easing: 'ease-out' }));
   ending.push(mark.animate([{ transform: 'none' }, { transform: small }], { duration: go, delay: wait, fill: 'both', easing: ease }));
-  const open = browser.animate([{ clipPath: box }, { clipPath: 'inset(0px 0px 0px 0px round 12px)' }], { duration: go, delay: wait, fill: 'both', easing: ease }); ending.push(open);
+  const open = browser.animate([{ clipPath: box }, { clipPath: 'inset(0px 0px 0px 0px round 12px)' }], { duration: go, delay: wait, fill: 'forwards', easing: ease }); ending.push(open);
+  after(open);
+}
+function still() { // reduced motion, or no graphics card: the icon fades in, then the browser does
+  place = endPlace(); const { x, y, d } = place; say('The icon fades in');
+  mark.style.cssText = `display:block;left:${x - d / 2}px;top:${y - d / 2}px;width:${d}px;height:${d}px`; browser.style.clipPath = ''; $('homemark').style.visibility = '';
+  ending.push(mark.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 150, delay: 150, fill: 'both', easing: 'ease-out' }));
+  ending.push(mark.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 150, delay: 1100, fill: 'forwards', easing: 'ease-out' }));
+  const open = browser.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 150, delay: 1100, fill: 'both', easing: 'ease-out' }); ending.push(open); after(open);
+}
+function after(open) {
   if (ask.has('hold')) { ending.forEach(a => { a.pause(); a.currentTime = +ask.get('hold'); }); return; }
   open.finished.then(finish, () => {});
 }
 function finish() { // also what any key or click does: the browser is usable at once
-  if (raf) cancelAnimationFrame(raf); raf = 0; last = 0; landed = null; ending.forEach(a => a.cancel()); ending = []; browser.style.clipPath = ''; mark.style.cssText = 'display:none';
-  say('still');
-  canvas.style.visibility = S.step === 5 ? 'hidden' : ''; $('homemark').style.visibility = '';
+  if (raf) cancelAnimationFrame(raf); raf = 0; busy = false; ending.forEach(a => a.cancel()); ending = [];
+  browser.style.clipPath = ''; mark.style.cssText = ''; canvas.style.visibility = ''; $('homemark').style.visibility = ''; shell.inert = false; shell.style.display = S.step === 5 ? 'none' : ''; say('Nothing is being drawn');
 }
 
-const NEXT = ['Start', 'Next', 'Next', 'Next', 'Start browsing'];
+// ---- the steps ----
+const pick = n => document.querySelector(`[name=${n}]:checked`).value, seen = new Set();
 function show() {
-  Object.assign(win.dataset, S); win.classList.toggle('calm', S.calm); browser.inert = S.step !== 5; browser.setAttribute('aria-hidden', S.step !== 5);
+  win.dataset.theme = theme(); win.dataset.step = S.step; win.classList.toggle('calm', S.calm); browser.inert = S.step !== 5; browser.setAttribute('aria-hidden', S.step !== 5);
   document.querySelectorAll('.step').forEach(el => { const on = +el.dataset.i === Math.min(S.step, 4); el.classList.toggle('in', on); el.hidden = !on; });
-  $('count').textContent = S.step ? `${Math.min(S.step, 4)} of 4` : ''; $('back').hidden = !S.step; $('notnow').hidden = !S.step; words();
-  for (const [n, v] of [['dir', S.dir], ['theme', S.theme], ['satin', S.satin]]) document.querySelector(`.bench [name=${n}][value=${v}]`).checked = true;
-  $('calm').checked = S.calm; $('simple').checked = S.simple; $('violet').checked = S.violet;
+  $('count').textContent = `${Math.min(Math.max(S.step, 1), 4)} of 4`; $('back').hidden = !S.step; $('notnow').hidden = !S.step;
+  if (S.step && S.step < 5) seen.add(S.step); words();
+  document.querySelector(`.bench [name=sys][value=${S.sys}]`).checked = true; document.querySelector(`[name=look][value=${S.look}]`).checked = true; $('calm').checked = S.calm;
 }
-const pick = n => document.querySelector(`[name=${n}]:checked`).value;
-function words() {
-  const from = pick('from'), box = pick('box'), ai = pick('ai') === 'on';
-  $('next').textContent = S.step === 2 && from ? `Bring from ${from}` : NEXT[Math.min(S.step, 4)];
-  $('own').hidden = pick('engine') !== 'Custom'; $('importnote').hidden = !from; $('importnote').textContent = from === 'Ardia' ? 'Your Ardia bookmarks and tabs are on their way into the sidebar.' : `Your ${from} bookmarks are on their way into the sidebar.`;
-  $('brought').hidden = !from; $('folder').textContent = `From ${from}`; $('levels').hidden = !ai;
-  $('ainote').textContent = ai ? 'It works in a separate Space of its own, signed out. It never sees your tabs.' : "Off means off: nothing outside Ravel can see or touch your tabs.";
+function words() { // what was picked shows at once: on the button, in the list, and later in the browser
+  const from = pick('from'), box = pick('box'), ai = pick('ai');
+  $('next').textContent = S.step === 2 && from ? `Bring from ${from}` : S.step === 0 ? 'Start' : S.step >= 4 ? 'Start browsing' : 'Next';
+  const said = { 1: `${{ auto: 'Same as my computer', dark: 'Dark', light: 'Light' }[S.look]}, ${pick('engine') === 'Custom' ? 'custom search' : pick('engine')}`, 2: from ? `From ${from}` : 'Start fresh', 3: box || "Ravel's own box, Ctrl+K", 4: { off: 'Off', look: 'Look only', act: 'Look and act' }[ai] };
+  document.querySelectorAll('.guide [data-to]').forEach(b => { const k = +b.dataset.to; b.toggleAttribute('aria-current', k === S.step); if (k === S.step) b.setAttribute('aria-current', 'step'); b.lastChild.textContent = seen.has(k) ? said[k] : ''; });
+  $('own').hidden = pick('engine') !== 'Custom'; $('brought').hidden = !from; $('folder').textContent = `From ${from}`; $('ainote').hidden = ai === 'off';
   $('hello').innerHTML = box ? `You're all set. Open ${box} to find anything.` : `You're all set. Press <kbd>Ctrl+K</kbd> to find anything.`;
 }
-function goto(step, quick) {
-  const from = S.step; if (step === from || step < 0 || step > 5) return;
-  if (from === 5) finish(); S.step = step; canvas.style.visibility = ''; show(); $('steps').scrollTop = 0;
-  const still = S.calm || paint.plain;
-  if (step === 5) { $('say').textContent = 'Ravel is ready.'; if (still) return finish(); place = endPlace(); $('homemark').style.visibility = 'hidden'; lay(from < 4 ? from : undefined); handover(quick); return; }
-  if (still) { ribbon.jump(step); render(); } else { ribbon.go(step, (step < from ? TIME.back : TIME.next), !S.simple); play(); }
-  document.querySelector('.step.in h2').focus({ preventScroll: true });
+function goto(step) {
+  if (step === S.step || step < 0 || step > 5) return;
+  if (S.step === 5) finish(); if (step === 5) { S.step = 5; win.dataset.step = 5; browser.inert = false; browser.setAttribute('aria-hidden', false); words(); $('say').textContent = 'Ravel is ready.'; return end(); }
+  S.step = step; show(); $('steps').scrollTop = 0; document.querySelector('.step.in h2').focus({ preventScroll: true });
 }
 function restart() {
-  finish(); S.step = 0; document.querySelectorAll('.setup input').forEach(i => { i.type === 'text' ? i.value = '' : i.checked = i.defaultChecked; }); $('more').hidden = true; $('morebtn').hidden = false; show(); canvas.style.visibility = ''; layout();
-  if (!S.calm && !paint.plain) { ribbon.head = 2; ribbon.tail = 0; ribbon.go(0, TIME.intro, !S.simple); play(); }
+  S.step = 0; S.look = 'auto'; seen.clear(); finish(); document.querySelectorAll('.setup input').forEach(i => { i.type === 'text' ? i.value = '' : i.checked = i.defaultChecked; }); $('more').hidden = true; $('morebtn').hidden = false; show();
 }
+let tint; function recolour() { shell.classList.add('tint'); clearTimeout(tint); tint = setTimeout(() => shell.classList.remove('tint'), 260); show0(); }
+function show0() { win.dataset.theme = theme(); words(); if (busy && ribbon) render(); }
 
-const forget = { 1: ['look', 'engine'], 2: ['from'], 3: ['box'], 4: ['ai', 'level'] };
+const forget = { 1: ['look', 'engine'], 2: ['from'], 3: ['box'], 4: ['ai'] };
 $('next').onclick = () => goto(S.step + 1);
 $('back').onclick = () => goto(S.step - 1);
-$('notnow').onclick = () => { for (const n of forget[S.step] || []) document.querySelectorAll(`[name=${n}]`).forEach(i => { i.checked = i.defaultChecked; }); goto(S.step + 1); };
-$('skipall').onclick = () => goto(5, true);
+$('notnow').onclick = () => { for (const n of forget[S.step] || []) document.querySelectorAll(`[name=${n}]`).forEach(i => { i.checked = i.defaultChecked; }); if (S.step === 1) { S.look = 'auto'; recolour(); } goto(S.step + 1); };
+document.querySelectorAll('.skip').forEach(b => { b.onclick = () => goto(5); });
+$('guide').addEventListener('click', e => { const b = e.target.closest('[data-to]'); if (b) goto(+b.dataset.to); });
 $('morebtn').onclick = () => { $('more').hidden = false; $('morebtn').hidden = true; $('more').querySelector('input').focus(); };
 $('again').onclick = restart;
-win.addEventListener('pointerdown', () => { if (S.step === 5 && ending.busy) finish(); });
-document.addEventListener('visibilitychange', () => { if (document.hidden) settle(); });
-new IntersectionObserver(e => { if (!e[e.length - 1].isIntersecting && (raf || ending.busy)) settle(); }).observe(win);
+$('replay').onclick = () => { if (S.step === 5) restart(); S.step = 4; show(); goto(5); };
+win.addEventListener('pointerdown', () => { if (busy) finish(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden && busy) finish(); });
+new IntersectionObserver(e => { if (!e[e.length - 1].isIntersecting && busy) finish(); }).observe(win);
 addEventListener('keydown', e => {
-  if (S.step === 5 && ending.busy) finish();
+  if (busy) finish();
   else if (e.key === 'Enter' && S.step < 5 && e.target.closest('.setup') && !e.target.closest('button')) { e.preventDefault(); goto(S.step + 1); }
 });
-$('setup').addEventListener('change', e => { if (e.target.name === 'look') { S.theme = e.target.value === 'auto' ? (dark.matches ? 'dark' : 'light') : e.target.value; show(); render(); } words(); if (e.target.value === 'Custom') $('ownurl').focus(); });
-document.querySelectorAll('.bench [name=theme]').forEach(i => i.onchange = () => { S.theme = i.value; show(); render(); });
-document.querySelectorAll('.bench [name=dir]').forEach(i => i.onchange = () => { finish(); S.dir = i.value; S.step === 5 ? restart() : (show(), layout()); });
-document.querySelectorAll('.bench [name=satin]').forEach(i => i.onchange = () => { S.satin = i.value; show(); render(); });
-$('violet').onchange = e => { S.violet = e.target.checked; show(); render(); };
-$('calm').onchange = e => { S.calm = e.target.checked; show(); layout(); };
-$('simple').onchange = e => { S.simple = e.target.checked; show(); layout(); };
+$('setup').addEventListener('change', e => { if (e.target.name === 'look') { S.look = e.target.value; recolour(); } words(); if (e.target.value === 'Custom') $('ownurl').focus(); });
+document.querySelectorAll('.bench [name=sys]').forEach(i => { i.onchange = () => { S.sys = i.value; recolour(); }; });
+$('calm').onchange = e => { S.calm = e.target.checked; if (busy) finish(); win.classList.toggle('calm', S.calm); };
 
 // The icon's own drawing, with the plate left out, is what the ribbon turns into as it lands.
 function loadArt() {
   const svg = new DOMParser().parseFromString(atob($('icon').textContent.trim()), 'image/svg+xml'), root = svg.documentElement;
   [...root.children].forEach(n => { if (n.tagName === 'path') n.remove(); }); const g = root.querySelector('g[clip-path]'); [...g.children].forEach(n => { if (n.tagName === 'g') n.remove(); });
   root.setAttribute('width', 1024); root.setAttribute('height', 1024);
-  const img = new Image(); img.src = 'data:image/svg+xml;base64,' + btoa(new XMLSerializer().serializeToString(root)); return img.decode().then(() => { paint.setArt(img); });
+  const img = new Image(); img.src = 'data:image/svg+xml;base64,' + btoa(new XMLSerializer().serializeToString(root)); return img.decode().then(() => { if (paint) paint.setArt(img); });
 }
-function reset() { try { paint = new Painter(); loadArt().then(layout); } catch { /* keep the last picture */ } }
-canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); if (raf) cancelAnimationFrame(raf); raf = 0; });
-canvas.addEventListener('webglcontextrestored', reset);
+const start = () => { try { paint = ask.has('nogl') ? null : new Painter(); } catch (e) { if (e) console.error(e); paint = null; } return loadArt(); };
+canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); paint = null; if (busy) finish(); });
+canvas.addEventListener('webglcontextrestored', start);
 
 document.documentElement.style.setProperty('--icon', `url(data:image/svg+xml;base64,${$('icon').textContent.trim()})`);
-show();
-loadArt().then(() => {
-  layout(); let size = win.clientWidth + 'x' + win.clientHeight;
-  new ResizeObserver(() => { const s = win.clientWidth + 'x' + win.clientHeight; if (s !== size) { size = s; layout(); } }).observe(win);
-  const n = +(ask.get('to') ?? -1); // for stills: to=<step>&at=<ms>, and hold=<ms> into the hand-over
-  if (n >= 0) {
-    const from = +(ask.get('from') ?? n - 1); if (from < 0) { ribbon.head = 2; ribbon.tail = 0; } else { S.step = from; show(); layout(); }
-    if (n === 5) { S.step = 5; show(); place = endPlace(); $('homemark').style.visibility = 'hidden'; ending.busy = true; browser.style.clipPath = 'inset(50%)'; if (from < 4) lay(from); canvas.style.visibility = ''; }
-    S.step = n; if (n < 5) show(); ribbon.go(n, n === 5 ? (from < 4 ? TIME.skip : TIME.end) : from < 0 ? TIME.intro : from > n ? TIME.back : TIME.next, n < 5);
-    const at = +(ask.get('at') || 0); for (let t = 0; t < at; t += 16) ribbon.advance(Math.min(16, at - t)); render(); if (ask.has('hold')) openOut(1);
-  } else if (!ask.has('step') && !S.calm && !paint.plain) restart();
+for (let k = 1; k <= Math.min(S.step, 4); k++) seen.add(k);
+show(); if (S.step === 5) finish();
+start().then(() => {
+  let size = win.clientWidth + 'x' + win.clientHeight;
+  new ResizeObserver(() => { const s = win.clientWidth + 'x' + win.clientHeight; if (s !== size) { size = s; if (busy) finish(); } }).observe(win);
+  if (ask.has('at')) { // for stills: at=<ms> into the ending, and hold=<ms> into the hand-over
+    S.step = 4; show(); S.step = 5; win.dataset.step = 5; busy = true; browser.style.clipPath = 'inset(50%)'; $('homemark').style.visibility = 'hidden'; shell.style.display = 'none';
+    if (S.calm) still(); else { ready(); canvas.style.visibility = 'visible'; const at = +ask.get('at'); for (let t = 0; t < at; t += 16) ribbon.advance(Math.min(16, at - t)); render(); if (ask.has('hold')) openOut(); }
+  }
   document.documentElement.dataset.ready = 1;
 });
 </script>
