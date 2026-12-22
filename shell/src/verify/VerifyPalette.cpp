@@ -1,6 +1,7 @@
 #include "verify/VerifyGates.h"
 
 #include "config/RavelConfig.h"
+#include "engine/ErrorPage.h"
 #include "engine/RavelWebViewItem.h"
 #include "model/HistoryStore.h"
 #include "model/TabManager.h"
@@ -1908,6 +1909,19 @@ bool runVerifyPalette(VerifyContext& ctx)
                     QString const histId = QStringLiteral("history:%1").arg(Ravel::HistoryStore::stableIdForUrl(histUrl));
                     provider->setHistoryStoreForTesting(historyStore);
 
+                    // How long the list and its tips may take is part of what is checked here, so those limits stay short.
+                    // They only leave out the time this program got no CPU (RAV-240).
+                    auto waitOwn = [](auto&& pred, qint64 limitMs) -> bool {
+                        UnstarvedTimer t;
+                        do {
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                            if (pred())
+                                return true;
+                            QThread::msleep(5);
+                        } while (t.elapsed() < limitMs);
+                        return false;
+                    };
+
                     // Make sure tabs are ordered with our seeded tabs at the top (oldest first -> newest last).
                     tabMgr->activateTab(tabWork);
                     tabMgr->activateTab(tabFrzPin);
@@ -1915,20 +1929,19 @@ bool runVerifyPalette(VerifyContext& ctx)
                     tabMgr->activateTab(tabEss);
                     tabMgr->activateTab(tabPin);
                     tabMgr->activateTab(tabCur);
-                    // These sites exist nowhere, so each page ends on the "can't reach" page, which gives its
-                    // tab a new title and with it another place in the list. Wait until that is over: a row
+                    // These sites exist nowhere, so each page ends on the "can't reach" page. Wait until all of
+                    // them have: while they load, what the rows say and where they are can still change, and a row
                     // that moves between finding it and pointing at it isn't what this step checks (RAV-240).
                     bool const pagesSettled = waitFor([&]() {
                         for (int const id : { tabCur, tabPin, tabEss, tabUnl, tabFrzPin, tabWork }) {
-                            auto const* tab = tabMgr->tabById(id);
                             auto* view = tabMgr->webViewForTab(id);
-                            if (!tab || !view || view->isLoading() || !tab->title.contains(QStringLiteral("reach")))
+                            if (!view || view->isLoading() || !showsErrorPage(view))
                                 return false;
                         }
                         return true;
                     }, 30000);
                     if (!pagesSettled)
-                        std::cerr << "ravel-shell: verify-palette: the pages of step 11 still load after 30 s, going on\n";
+                        fails << QStringLiteral("pages-still-loading-after-30s");
                     // Put unloaded and frozen-pinned tabs to sleep AFTER activating for MRU ordering,
                     // because activateTab wakes the tab.
                     tabMgr->unloadTab(tabUnl);
@@ -1942,7 +1955,8 @@ bool runVerifyPalette(VerifyContext& ctx)
                     waitFor([&]() { return paletteObj->property("isOpen").toBool() && palInput && palInput->hasActiveFocus(); }, 1500);
                     pumpFor(220);
                     QMetaObject::invokeMethod(paletteObj, "setQueryText", Q_ARG(QVariant, QStringLiteral("rav136")));
-                    pumpFor(220);
+                    UnstarvedTimer const sinceFirstQuery;
+                    waitOwn([&]() { return sinceFirstQuery.elapsed() >= 220; }, 1000);
 
                     QString const idCur = QStringLiteral("tab:%1").arg(tabCur);
                     QString const idPin = QStringLiteral("tab:%1").arg(tabPin);
@@ -1950,13 +1964,6 @@ bool runVerifyPalette(VerifyContext& ctx)
                     QString const idUnl = QStringLiteral("tab:%1").arg(tabUnl);
                     QString const idFrzPin = QStringLiteral("tab:%1").arg(tabFrzPin);
                     QString const idWork = QStringLiteral("tab:%1").arg(tabWork);
-                    waitFor([&]() {
-                        for (QString const& id : { idCur, idPin, idEss, idUnl, idFrzPin, idWork, histId, archListId }) {
-                            if (rowIndexById(id) < 0)
-                                return false;
-                        }
-                        return true;
-                    }, 5000);
 
                     struct RowExpect {
                         QString id;
@@ -2103,17 +2110,25 @@ bool runVerifyPalette(VerifyContext& ctx)
                             QHoverEvent hv(QEvent::HoverMove, p, p, p, Qt::NoModifier);
                             QCoreApplication::sendEvent(quickWin, &hv);
                         };
-                        // The text of the tip on screen; empty while there is none.
-                        auto tipOnScreen = [&]() -> QString {
-                            if (!sharedTip->property("visible").toBool())
-                                return {};
+                        auto tipVisible = [&]() { return sharedTip->property("visible").toBool(); };
+                        auto tipText = [&]() -> QString {
                             auto* tipContent = qobject_cast<QQuickItem*>(sharedTip->property("contentItem").value<QObject*>());
                             auto* tipLabel = findVisualIn(tipContent, QStringLiteral("ravelToolTipLabel"));
                             return tipLabel ? tipLabel->property("text").toString() : QString();
                         };
+                        constexpr qint64 kTipGoneMs = 120;
+                        qint64 slowestTipMs = 0;
+                        qint64 slowestGoneMs = 0;
                         auto hoverSlotAndCheckTip = [&](QString const& targetId, QString const& slotName, QString const& wantText, QString const& tag) {
                             movePtr(QPointF(4.0, 4.0));
                             pumpFor(40);
+                            // The tip of the slot before must be gone first, and soon; then the next one to show
+                            // is this slot's own.
+                            UnstarvedTimer sinceLeft;
+                            bool const gone = waitOwn([&]() { return !tipVisible(); }, kTipGoneMs);
+                            slowestGoneMs = qMax(slowestGoneMs, sinceLeft.elapsed());
+                            if (!gone)
+                                fails << QStringLiteral("tipStays-%1('%2')").arg(tag, tipText());
                             QQuickItem* row = findRowById(targetId);
                             QQuickItem* slot = findVisualIn(row, slotName);
                             if (!row || !slot) {
@@ -2125,9 +2140,11 @@ bool runVerifyPalette(VerifyContext& ctx)
                             movePtr(pt + QPointF(-4.0, 0.0));
                             pumpFor(20);
                             movePtr(pt);
-                            // The tip of the slot before may still be up, so wait for this slot's own text.
-                            bool const shown = waitFor([&]() { return tipOnScreen() == wantText; }, 5000);
-                            QString const gotText = tipOnScreen();
+                            UnstarvedTimer sinceHover;
+                            bool const shown = waitOwn(tipVisible, 900);
+                            slowestTipMs = qMax(slowestTipMs, sinceHover.elapsed());
+                            waitOwn([&]() { return tipText() == wantText; }, 30);
+                            QString const gotText = tipText();
                             if (!shown || gotText != wantText)
                                 fails << QStringLiteral("liveTip-%1(shown=%2,got='%3',want='%4')").arg(tag).arg(shown).arg(gotText, wantText);
                         };
@@ -2137,6 +2154,8 @@ bool runVerifyPalette(VerifyContext& ctx)
                         hoverSlotAndCheckTip(idWork, QStringLiteral("paletteSpaceSlot"), QStringLiteral("In Work"), QStringLiteral("work-dot"));
                         movePtr(QPointF(4.0, 4.0));
                         pumpFor(40);
+
+                        std::cout << "  11 tips: shown within " << slowestTipMs << " ms, gone within " << slowestGoneMs << " ms\n";
 
                         // Nit (a): Pointer resting inside row 3's Space slot on open keeps sel=0; a 3 px wiggle inside the slot selects row 3 and shows its tooltip.
                         int const wiggleTargetIdx = 3;
@@ -2157,12 +2176,8 @@ bool runVerifyPalette(VerifyContext& ctx)
                             waitFor([&]() { return paletteObj->property("isOpen").toBool() && palInput && palInput->hasActiveFocus(); }, 1500);
                             pumpFor(180);
                             QMetaObject::invokeMethod(paletteObj, "setQueryText", Q_ARG(QVariant, QStringLiteral("rav136")));
-                            pumpFor(240);
-                            waitFor([&]() {
-                                QQuickItem* row = nullptr;
-                                QMetaObject::invokeMethod(palList, "itemAtIndex", Q_RETURN_ARG(QQuickItem*, row), Q_ARG(int, wiggleTargetIdx));
-                                return findVisualIn(row, QStringLiteral("paletteSpaceSlot")) != nullptr;
-                            }, 5000);
+                            UnstarvedTimer const sinceQuery;
+                            waitOwn([&]() { return sinceQuery.elapsed() >= 240; }, 1000);
                             if (paletteObj->property("selectedIndex").toInt() != 0)
                                 fails << QStringLiteral("slotWiggle-rest-sel=%1").arg(paletteObj->property("selectedIndex").toInt());
                             QQuickItem* liveRow = nullptr;
@@ -2174,17 +2189,15 @@ bool runVerifyPalette(VerifyContext& ctx)
                                 fails << QStringLiteral("slotWiggle-rest-slotHovered=1");
                             }
                             movePtr(wPt + QPointF(3.0, 0.0));
+                            bool const wShown = waitOwn(tipVisible, 900);
+                            pumpFor(40);
                             // The tip must be the one of the row that is under the pointer now, not of the row that
                             // was there before the palette closed: the list may have a new order since (RAV-240).
-                            QString wWantTip;
-                            bool const wShown = waitFor([&]() {
-                                liveRow = nullptr;
-                                QMetaObject::invokeMethod(palList, "itemAtIndex", Q_RETURN_ARG(QQuickItem*, liveRow), Q_ARG(int, wiggleTargetIdx));
-                                liveSlot = findVisualIn(liveRow, QStringLiteral("paletteSpaceSlot"));
-                                wWantTip = liveSlot ? liveSlot->property("tooltipText").toString() : QString();
-                                return !wWantTip.isEmpty() && tipOnScreen() == wWantTip;
-                            }, 5000);
-                            QString const wGotTip = tipOnScreen();
+                            liveRow = nullptr;
+                            QMetaObject::invokeMethod(palList, "itemAtIndex", Q_RETURN_ARG(QQuickItem*, liveRow), Q_ARG(int, wiggleTargetIdx));
+                            liveSlot = findVisualIn(liveRow, QStringLiteral("paletteSpaceSlot"));
+                            QString const wWantTip = liveSlot ? liveSlot->property("tooltipText").toString() : QStringLiteral("<no row>");
+                            QString const wGotTip = tipText();
                             bool const liveHovered = liveSlot ? liveSlot->property("slotHovered").toBool() : false;
                             if (paletteObj->property("selectedIndex").toInt() != wiggleTargetIdx || !liveHovered || !wShown || wGotTip != wWantTip) {
                                 QPointF const livePt = liveSlot ? liveSlot->mapToScene(QPointF(liveSlot->width() / 2.0, liveSlot->height() / 2.0)) : QPointF(-1, -1);
