@@ -528,6 +528,7 @@ set(RAVEL_TABMANAGER_SOURCES
 # RAV-221: RavelWebViewItem and its partial implementation files (shared by ravel-shell and test targets).
 set(RAVEL_WEBVIEWITEM_SOURCES
     src/engine/RavelWebViewItem.h
+    src/engine/RavelPageView.h
     src/engine/RavelWebViewItem.cpp
 )
 
