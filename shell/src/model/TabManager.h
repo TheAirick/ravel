@@ -420,7 +420,11 @@ public:
     QString defaultSharedWorkspaceId() const;
     bool isTabSandboxedSession(TabEntry const& tab) const;
     Q_INVOKABLE bool hasAnySandboxedSpace() const;
+    // Starts a new private session. Every page of the old one moves to it, in tabs and in Mini Ravel, or
+    // goes if its Space has none any more.
     Q_INVOKABLE void clearSandbox();
+    // RAV-130: the agents' logins can only be kept while no other Space uses the private session.
+    Q_INVOKABLE bool hasSandboxedSpaceBesidesAutomation() const;
     bool isStructureChangeActiveTabOnly() const { return m_structureChangeActiveTabOnly; }
 
     // Session-jar boundary helpers (RAV-47 §2.1)
@@ -993,6 +997,8 @@ signals:
     void miniRavelTabLeft(int tabId, QString const& how);
     // The page in Mini Ravel needs the user (Leave site question, or the user asked for it again).
     void miniRavelRaiseRequested();
+    // Mini Ravel's own page is in a session its Space doesn't use any more (RAV-130).
+    void miniRavelPageMustClose();
     void tabUnloaded(int tabId);
     void windowCloseApproved();
     void windowCloseCancelled();
@@ -1026,6 +1032,8 @@ signals:
     void sessionBoundaryUnloaded(int tabId, bool fromSandboxed);
     // RAV-54: Clear Sandbox replaced the private session; PrivateSessionKeeper drops the old one.
     void privateSessionReset();
+    // RAV-130: a settings change arrived and no tab has moved to its new session yet.
+    void loginsPolicyAboutToApply();
     void sessionNoticeChanged();
     void sessionWriteProtectedChanged();
     // RAV-81: emitted when session.json is saved so SessionCookiesStore stays in step.

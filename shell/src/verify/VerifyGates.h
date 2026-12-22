@@ -10,6 +10,9 @@ struct VerifyContext;
 
 QString defaultRenderCheckUrl(QString const& initialUrl, bool renderCheck, bool verifyHtmlFullscreen, bool verifyUnload, bool verifyMediaMpris);
 bool sessionCookiesRestartSandboxOk(QString* why = nullptr);
+bool agentLoginsSandboxOk(QString* why = nullptr);
+void runVerifyAgentLoginsPhase(QQmlApplicationEngine& engine, QString const& phase, QString const& fixtureBase);
+int runVerifyAgentLogins();
 void runVerifySessionCookiesPhase(QQmlApplicationEngine& engine, QString const& phase, QString const& fixtureBase);
 
 // Return false to abort main() with exit code 1 before app.exec().

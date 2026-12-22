@@ -14,6 +14,7 @@ pkgbase = ravel-browser-bin
 	depends = libpulse
 	depends = libva
 	depends = libxkbcommon
+	depends = openssl
 	depends = qt6-base
 	depends = qt6-declarative
 	depends = qt6-svg

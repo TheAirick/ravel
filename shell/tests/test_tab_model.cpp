@@ -5226,11 +5226,12 @@ void test_rav42_background_agent_tabs_and_guards()
     }
     check(!foundAgentInSession, "RAV-42: agentOpened tabs are excluded from session save");
 
-    int const closedBefore = tm.closedTabCount();
     check(tm.closeTab(popupTab), "RAV-42: closeTab closes background agent popup");
-    check(tm.closedTabCount() == closedBefore && tm.closedTabsForWorkspace(autoId, 10).isEmpty(),
-        "RAV-146: private-session agent tab in shared Automation Space skips m_closedTabs");
+    check(tm.closedTabsForWorkspace(autoId, 10).isEmpty() && tm.closedTabsForWorkspace(personalId, 10).isEmpty(),
+        "RAV-146: a closed agent tab with separate logins is never listed");
     cfg.setSpaceAutomationAllowAuth(autoId, true);
+    check(tm.closedTabsForWorkspace(autoId, 10).isEmpty(),
+        "RAV-130: it stays unlisted once the Automation Space shares the person's logins");
     int const sharedPopupTab = tm.createAgentTab(autoId, QStringLiteral("https://shared-popup.example.com"));
     check(tm.closeTab(sharedPopupTab), "RAV-146: closeTab closes non-private agent tab");
     check(!tm.closedTabsForWorkspace(autoId, 10).isEmpty()
@@ -5283,9 +5284,9 @@ void test_rav42_background_agent_tabs_and_guards()
                 && s2Tm.isTabInSandboxedSpace(s2AgentTab),
             "RAV-49 S2: agent tab created in Automation Space with allow_agent_auth=false starts sandboxed immediately");
         check(s2UserAutoRow >= 0
-                && !s2Tm.data(s2Tm.index(s2UserAutoRow, 0), TabManager::WorkspaceSandboxedRole).toBool()
-                && !s2Tm.isTabInSandboxedSpace(s2UserAutoTab),
-            "RAV-49 S2: user tab in shared Automation Space stays non-sandboxed when allow_agent_auth=false");
+                && s2Tm.data(s2Tm.index(s2UserAutoRow, 0), TabManager::WorkspaceSandboxedRole).toBool()
+                && s2Tm.isTabInSandboxedSpace(s2UserAutoTab),
+            "RAV-130: a tab the person opens in the Automation Space uses the agents' logins too, never the person's");
         check(s2PersonalRow >= 0
                 && !s2Tm.data(s2Tm.index(s2PersonalRow, 0), TabManager::WorkspaceSandboxedRole).toBool(),
             "RAV-49 S2: Personal Space tab stays non-sandboxed");
@@ -5439,7 +5440,8 @@ void test_rav146_left_for_user_tabs()
             && restored.tabById(ephTab) == nullptr,
         "RAV-146: left tabs persist asleep across restart while ephemeral agent tabs drop");
 
-    // 3. Selecting a left tab claims it as an ordinary saved tab (and unloads on sandbox boundary flip).
+    // 3. Selecting a left tab claims it as an ordinary saved tab. RAV-130: it keeps the Automation Space's
+    // logins, so a person who signs in there signs in the agents.
     cfg.setSpaceAutomationAllowAuth(autoId, false);
     RavelWebViewItem fakeLeftView;
     fakeLeftView.setDeferredLoad(false);
@@ -5453,8 +5455,8 @@ void test_rav146_left_for_user_tabs()
     auto const* claimed = tm.tabById(leftTab);
     check(claimed && !claimed->leftForUser && claimed->leftByAgent.isEmpty()
             && !claimed->agentOpened && !claimed->isMuted && claimed->agentTakenOver
-            && !tm.isTabSandboxedSession(*claimed) && !fakeLeftView.privateSession(),
-        "RAV-146: selecting left tab clears marker, agentOpened, mute, locks agent out, and syncs session jar");
+            && tm.isTabSandboxedSession(*claimed) && fakeLeftView.privateSession() && boundaryUnloads == 0,
+        "RAV-146: selecting left tab clears marker, agentOpened, mute, locks agent out, and keeps its logins");
     tm.detachWebView(leftTab, &fakeLeftView);
     QJsonObject const savedClaimed = tm.serializeSessionToJson();
     bool savedNormal = false;
@@ -5513,14 +5515,17 @@ void test_rav146_left_for_user_tabs()
     cfg.setSpaceAutomationAllowAuth(autoId, false);
     int const privAgent = tm.createAgentTab(autoId, QStringLiteral("https://private-agent.example/secret"));
     tm.closeTabFromAgent(privAgent);
-    check(tm.closedTabsForWorkspace(autoId, 10).isEmpty() && tm.closedTabCount() == 0,
-        "RAV-146: closed private-session agent tab in shared Space never leaks to Recently closed");
+    bool const unlistedInOwnSpace = tm.closedTabsForWorkspace(autoId, 10).isEmpty();
+    cfg.setSpaceAutomationAllowAuth(autoId, true);
+    check(unlistedInOwnSpace && tm.closedTabsForWorkspace(autoId, 10).isEmpty()
+            && tm.closedTabsForWorkspace(personalId, 10).isEmpty() && tm.reopenLastClosedTab() < 0,
+        "RAV-146: a closed agent tab with separate logins never reaches Recently closed or a shared reopen");
+    cfg.setSpaceAutomationAllowAuth(autoId, false);
 
     int const sbAgent = tm.createAgentTab(sandboxId, QStringLiteral("https://sandbox-agent.example/secret"));
     tm.closeTabFromAgent(sbAgent);
     check(tm.closedTabsForWorkspace(sandboxId, 10).isEmpty(),
         "RAV-146: closed sandboxed-Space agent tab never leaks to closedTabsForWorkspace");
-    Q_UNUSED(boundaryUnloads);
 }
 
 void test_rav176_left_for_user_any_space()

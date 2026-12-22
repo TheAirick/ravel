@@ -674,6 +674,10 @@ Window {
             peekWin._openingInSpace = false
             peekWin.completeDismissPeek(false, how === "shown")
         }
+        function onMiniRavelPageMustClose() {
+            if (!peekWin.hostingTab && peekWin.peekActive)
+                peekWin.completeDismissPeek(false, false)
+        }
         function onMiniRavelRaiseRequested() {
             peekWin.raise()
             peekWin.requestActivate()

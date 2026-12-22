@@ -148,6 +148,9 @@ public:
     static QString originFromUrl(QString const& rawUrl);
     static QString sharedTextVisibilityJs();
     static QString sharedCaptchaDetectJs();
+    // ravelSignInState(R, pageText): "login" (a password is asked for), "code" (a one-time code) or
+    // "none". Needs sharedTextVisibilityJs().
+    static QString sharedSignInDetectJs();
 
     static QJsonObject buildUntrustedMeta(
         QString const& urlOrOrigin,
@@ -171,6 +174,7 @@ public:
         QString const& message = QString());
 
     static void attachVisibleCaptchaNotice(QJsonObject& res, bool attentionRequested);
+    static void attachSignInNotice(QJsonObject& res, bool attentionRequested);
 
     static QJsonObject buildSuccessJson(
         QString const& space,

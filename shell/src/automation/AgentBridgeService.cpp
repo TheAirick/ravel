@@ -684,6 +684,8 @@ QString buildSnapshotScript(int maxElements, bool interactiveOnly, QString const
     }
 
     ravelCountHiddenTextElements(document.body || document.documentElement);
+    const textRoot = R.apply(R.docBody, document, []);
+    const pageText = textRoot && typeof textRoot.innerText === 'string' ? textRoot.innerText : '';
 
     return R.jsonStringify({
         ok: true,
@@ -692,13 +694,15 @@ QString buildSnapshotScript(int maxElements, bool interactiveOnly, QString const
         elements,
         truncated,
         hidden_text_filtered: __hiddenFiltered,
-        captcha_state: captcha.state
+        captcha_state: captcha.state,
+        sign_in_state: ravelSignInState(R, pageText)
     });
     });
 })()
 )RAVEL_JS")
         .arg(maxElements)
-        .arg(interactiveOnly ? QStringLiteral("true") : QStringLiteral("false"), jsQuote(expectedHost), sharedCaptchaAndHostCheckJs());
+        .arg(interactiveOnly ? QStringLiteral("true") : QStringLiteral("false"), jsQuote(expectedHost),
+            sharedCaptchaAndHostCheckJs() + AuthReadPolicy::sharedSignInDetectJs());
 }
 
 QString buildClickScript(QString const& refId, QString const& selector, QString const& expectedHost)
@@ -1865,11 +1869,40 @@ void AgentBridgeService::removeTabFromLiveOrder(int tabId)
 
 bool AgentBridgeService::requestCaptchaAttentionForSpace(QString const& spaceId, int tabId)
 {
+    return requestAttentionForSpace(spaceId, tabId, QStringLiteral("captcha"));
+}
+
+bool AgentBridgeService::requestSignInAttention(ResolvedTarget const& target)
+{
+    return RavelConfig::isAutomationSpaceKey(target.spaceId)
+        && requestAttentionForSpace(target.spaceId, target.tabId, QStringLiteral("login"));
+}
+
+QJsonObject AgentBridgeService::buildSignInRequiredJson(ResolvedTarget const& target)
+{
+    QJsonObject res = AuthReadPolicy::buildNeedsAttentionJson(
+        QStringLiteral("login_required"), target.spaceName, target.tabUrl, target.tabUrl, false);
+    if (requestSignInAttention(target))
+        res.insert(QStringLiteral("attention_requested"), true);
+    return res;
+}
+
+void AgentBridgeService::addSignInNotice(
+    QJsonObject& res, ResolvedTarget const& target, QString const& url, QString const& signInState)
+{
+    if (!RavelConfig::isAutomationSpaceKey(target.spaceId))
+        return;
+    if (signInState == QStringLiteral("login") || signInState == QStringLiteral("code") || AuthReadPolicy::isLoginOrSsoUrl(url))
+        AuthReadPolicy::attachSignInNotice(res, requestSignInAttention(target));
+}
+
+bool AgentBridgeService::requestAttentionForSpace(QString const& spaceId, int tabId, QString const& reason)
+{
     if (!m_tabManager || spaceId.isEmpty() || m_tabManager->activeWorkspaceId() == spaceId)
         return false;
     if (tabId >= 0)
         m_tabManager->setWorkspaceLastActiveTab(spaceId, tabId);
-    m_tabManager->setSpaceAttention(spaceId, QStringLiteral("captcha"));
+    m_tabManager->setSpaceAttention(spaceId, reason);
     return true;
 }
 
@@ -4252,6 +4285,8 @@ void AgentBridgeService::handleRead(QJsonObject const& cmdObj, CompletionCallbac
                     if (captchaState == QStringLiteral("widget")) {
                         bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                         AuthReadPolicy::attachVisibleCaptchaNotice(res, attn);
+                    } else {
+                        safeThis->addSignInNotice(res, target, recheck.normalizedUrl, obj.value(QStringLiteral("sign_in_state")).toString());
                     }
                     safeThis->finishOpById(opId, res);
                         });
@@ -4389,6 +4424,8 @@ void AgentBridgeService::handleSnapshot(QJsonObject const& cmdObj, CompletionCal
             if (obj.value(QStringLiteral("captcha_state")).toString() == QStringLiteral("widget")) {
                 bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                 AuthReadPolicy::attachVisibleCaptchaNotice(res, attn);
+            } else {
+                safeThis->addSignInNotice(res, target, recheck.normalizedUrl, obj.value(QStringLiteral("sign_in_state")).toString());
             }
             safeThis->finishOpById(opId, res);
                 });
@@ -4869,8 +4906,7 @@ void AgentBridgeService::handleClick(QJsonObject const& cmdObj, CompletionCallba
     }
 
     if (AuthReadPolicy::isLoginOrSsoUrl(target.tabUrl)) {
-        callback(AuthReadPolicy::buildNeedsAttentionJson(
-            QStringLiteral("login_required"), target.spaceName, target.tabUrl, target.tabUrl, false));
+        callback(buildSignInRequiredJson(target));
         return;
     }
 
@@ -5084,8 +5120,7 @@ void AgentBridgeService::handleUpload(QJsonObject const& cmdObj, CompletionCallb
     }
 
     if (AuthReadPolicy::isLoginOrSsoUrl(target.tabUrl)) {
-        callback(AuthReadPolicy::buildNeedsAttentionJson(
-            QStringLiteral("login_required"), target.spaceName, target.tabUrl, target.tabUrl, false));
+        callback(buildSignInRequiredJson(target));
         return;
     }
 
@@ -5470,8 +5505,7 @@ void AgentBridgeService::handleFill(QJsonObject const& cmdObj, CompletionCallbac
         return;
     }
     if (AuthReadPolicy::isLoginOrSsoUrl(target.tabUrl)) {
-        callback(AuthReadPolicy::buildNeedsAttentionJson(
-            QStringLiteral("login_required"), target.spaceName, target.tabUrl, target.tabUrl, false));
+        callback(buildSignInRequiredJson(target));
         return;
     }
 
@@ -5639,8 +5673,7 @@ void AgentBridgeService::handleType(QJsonObject const& cmdObj, CompletionCallbac
         return;
     }
     if (AuthReadPolicy::isLoginOrSsoUrl(target.tabUrl)) {
-        callback(AuthReadPolicy::buildNeedsAttentionJson(
-            QStringLiteral("login_required"), target.spaceName, target.tabUrl, target.tabUrl, false));
+        callback(buildSignInRequiredJson(target));
         return;
     }
 

@@ -864,7 +864,7 @@ CredentialManager::FillOutcome TabManager::fillAutofillCredential(
         return CredentialManager::FillOutcome::Failed;
     }
     if (isTabSandboxedSession(*entry)) {
-        detailOut = QStringLiteral("Saved logins are off in Sandboxed Spaces.");
+        detailOut = QStringLiteral("Your saved logins are off in this Space.");
         return CredentialManager::FillOutcome::AbortedOriginMismatch;
     }
     if (m_activeTabId != tabId) {

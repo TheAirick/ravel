@@ -1406,7 +1406,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "ravel_open_tab",
-            "description": "Open a new live tab in an agent-allowed Space (defaults to Automation). In the Automation Space, Read-only access is enough to open, read, navigate, wait on, leave, and close your own tabs; clicking and typing still require Full access. When \"Let agents browse public websites\" is on and Logins is Sandboxed (or Off in the Automation Space), any public http:// or https:// website opens with no Allowed websites entry needed (local/private addresses are always blocked, by name and DNS). Allowed websites only gates signed-in tabs (Share saved logins). Pass leave_for_user: true to keep this tab for the person to look at later: it stays, asleep, until they open, move, or close it. Runs in the background; never switches the user's Space or takes their focus.",
+            "description": "Open a new live tab in an agent-allowed Space (defaults to Automation). In the Automation Space, Read-only access is enough to open, read, navigate, wait on, leave, and close your own tabs; clicking and typing still require Full access. When \"Let agents browse public websites\" is on and Logins is Sandboxed (or, in the Automation Space, anything but Share saved logins), any public http:// or https:// website opens with no Allowed websites entry needed (local/private addresses are always blocked, by name and DNS). Allowed websites only gates signed-in tabs (Share saved logins). Pass leave_for_user: true to keep this tab for the person to look at later: it stays, asleep, until they open, move, or close it. Runs in the background; never switches the user's Space or takes their focus.",
             "annotations": {
                 "readOnlyHint": false,
                 "destructiveHint": false,
@@ -1460,7 +1460,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "ravel_navigate",
-            "description": "Navigate an existing tab in an agent-allowed Space. In the Automation Space, Read-only access allows navigating tabs you opened yourself (clicking and typing still require Full access). When \"Let agents browse public websites\" is on and Logins is Sandboxed (or Off in the Automation Space), any public http:// or https:// website works with no Allowed websites entry needed (local/private addresses are always blocked, by name and DNS). Runs in the background; never switches the user's Space or takes their focus.",
+            "description": "Navigate an existing tab in an agent-allowed Space. In the Automation Space, Read-only access allows navigating tabs you opened yourself (clicking and typing still require Full access). When \"Let agents browse public websites\" is on and Logins is Sandboxed (or, in the Automation Space, anything but Share saved logins), any public http:// or https:// website works with no Allowed websites entry needed (local/private addresses are always blocked, by name and DNS). Runs in the background; never switches the user's Space or takes their focus.",
             "annotations": {
                 "readOnlyHint": false,
                 "destructiveHint": false,

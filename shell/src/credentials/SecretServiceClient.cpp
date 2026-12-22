@@ -39,11 +39,46 @@ namespace {
 
 #ifdef RAVEL_HAS_QT_DBUS
 
+// org.freedesktop.Secret `Secret` struct: (oayays).
+struct DbusSecret {
+    QDBusObjectPath session;
+    QByteArray parameters;
+    QByteArray value;
+    QString contentType;
+};
+
+QDBusArgument& operator<<(QDBusArgument& arg, DbusSecret const& secret)
+{
+    arg.beginStructure();
+    arg << secret.session << secret.parameters << secret.value << secret.contentType;
+    arg.endStructure();
+    return arg;
+}
+
+QDBusArgument const& operator>>(QDBusArgument const& arg, DbusSecret& secret)
+{
+    arg.beginStructure();
+    arg >> secret.session >> secret.parameters >> secret.value >> secret.contentType;
+    arg.endStructure();
+    return arg;
+}
+
+}
+
+}
+
+Q_DECLARE_METATYPE(Ravel::DbusSecret)
+
+namespace Ravel {
+
+namespace {
+
 void ensureSecretServiceDbusMetaTypes()
 {
     static std::once_flag s_flag;
     std::call_once(s_flag, []() {
         qDBusRegisterMetaType<QMap<QString, QString>>();
+        qDBusRegisterMetaType<DbusSecret>();
     });
 }
 
@@ -318,6 +353,216 @@ public:
         secureWipeByteArray(value);
         return true;
     }
+
+    SecretStoreStatus defaultKeyringStatus() override
+    {
+        ensureSecretServiceDbusMetaTypes();
+        ScopedPrivateSessionBus scoped;
+        QString path;
+        return defaultKeyring(scoped, path);
+    }
+
+    SecretStoreStatus readOwnSecret(QMap<QString, QString> const& attributes, QByteArray& secretOut) override
+    {
+        secureWipeByteArray(secretOut);
+        ensureSecretServiceDbusMetaTypes();
+        ScopedPrivateSessionBus scoped;
+        QStringList unlocked;
+        QStringList locked;
+        if (auto const status = findOwnItems(scoped, attributes, unlocked, locked); status != SecretStoreStatus::Ok)
+            return status;
+        if (unlocked.isEmpty()) {
+            if (!locked.isEmpty())
+                return SecretStoreStatus::Locked;
+            // Some keyrings list nothing while they are locked, so an item that seems missing only
+            // counts as missing once the default keyring is known to be open.
+            QString path;
+            auto const keyring = defaultKeyring(scoped, path);
+            return keyring == SecretStoreStatus::Ok ? SecretStoreStatus::NotFound : keyring;
+        }
+        if (m_cancelled.load())
+            return SecretStoreStatus::Failed;
+        bool wasLocked = false;
+        QString error;
+        if (fetchSingleItemSecret(unlocked.first(), secretOut, wasLocked, error))
+            return SecretStoreStatus::Ok;
+        return wasLocked ? SecretStoreStatus::Locked : SecretStoreStatus::Failed;
+    }
+
+    SecretStoreStatus storeOwnSecret(
+        QString const& label,
+        QMap<QString, QString> const& attributes,
+        QByteArray const& secret) override
+    {
+        if (!isOwnAttributes(attributes) || secret.isEmpty())
+            return SecretStoreStatus::Failed;
+        ensureSecretServiceDbusMetaTypes();
+        ScopedPrivateSessionBus scoped;
+        QString keyringPath;
+        if (auto const status = defaultKeyring(scoped, keyringPath); status != SecretStoreStatus::Ok)
+            return status;
+
+        QDBusMessage reply;
+        if (auto const status = call(scoped, kServicePath, QStringLiteral("org.freedesktop.Secret.Service"),
+                QStringLiteral("OpenSession"),
+                { QStringLiteral("plain"), QVariant::fromValue(QDBusVariant(QString())) }, reply);
+            status != SecretStoreStatus::Ok)
+            return status;
+        QDBusObjectPath const session = reply.arguments().size() >= 2
+            ? reply.arguments().at(1).value<QDBusObjectPath>()
+            : QDBusObjectPath();
+        if (session.path().isEmpty())
+            return SecretStoreStatus::Failed;
+
+        // The keyring closes the session when this private connection goes away.
+        QVariantMap const properties {
+            { QStringLiteral("org.freedesktop.Secret.Item.Label"), label },
+            { QStringLiteral("org.freedesktop.Secret.Item.Attributes"), QVariant::fromValue(attributes) },
+        };
+        DbusSecret const payload { session, {}, secret, QStringLiteral("text/plain; charset=utf8") };
+        if (auto const status = call(scoped, keyringPath, QStringLiteral("org.freedesktop.Secret.Collection"),
+                QStringLiteral("CreateItem"),
+                { properties, QVariant::fromValue(payload), true }, reply);
+            status != SecretStoreStatus::Ok)
+            return status;
+        if (reply.arguments().size() < 2)
+            return SecretStoreStatus::Failed;
+        return dismissPrompt(scoped, reply.arguments().at(1).value<QDBusObjectPath>().path());
+    }
+
+    SecretStoreStatus deleteOwnSecrets(QMap<QString, QString> const& attributes) override
+    {
+        ensureSecretServiceDbusMetaTypes();
+        ScopedPrivateSessionBus scoped;
+        QStringList unlocked;
+        QStringList locked;
+        if (auto const status = findOwnItems(scoped, attributes, unlocked, locked); status != SecretStoreStatus::Ok)
+            return status;
+        if (unlocked.isEmpty() && locked.isEmpty()) {
+            // As in readOwnSecret: a locked keyring may list nothing.
+            QString path;
+            return defaultKeyring(scoped, path);
+        }
+        SecretStoreStatus worst = locked.isEmpty() ? SecretStoreStatus::Ok : SecretStoreStatus::Locked;
+        for (QString const& path : unlocked) {
+            QDBusMessage reply;
+            auto status = call(scoped, path, QStringLiteral("org.freedesktop.Secret.Item"), QStringLiteral("Delete"), {}, reply);
+            if (status == SecretStoreStatus::Ok && !reply.arguments().isEmpty())
+                status = dismissPrompt(scoped, reply.arguments().first().value<QDBusObjectPath>().path());
+            if (status != SecretStoreStatus::Ok)
+                worst = status;
+        }
+        return worst;
+    }
+
+    void cancel() override { m_cancelled.store(true); }
+
+private:
+    static inline QString const kServicePath = QStringLiteral("/org/freedesktop/secrets");
+
+    static bool isOwnAttributes(QMap<QString, QString> const& attributes)
+    {
+        return attributes.value(QString::fromLatin1(kOwnAppAttribute)) == QLatin1String(kOwnAppName);
+    }
+
+    SecretStoreStatus call(
+        ScopedPrivateSessionBus& scoped,
+        QString const& path,
+        QString const& interface,
+        QString const& method,
+        QVariantList const& arguments,
+        QDBusMessage& replyOut)
+    {
+        if (m_cancelled.load())
+            return SecretStoreStatus::Failed;
+        if (!scoped.isConnected())
+            return SecretStoreStatus::Unavailable;
+        QDBusMessage message = QDBusMessage::createMethodCall(
+            QStringLiteral("org.freedesktop.secrets"), path, interface, method);
+        message.setArguments(arguments);
+        // Never let the keyring ask for a password on Ravel's behalf.
+        message.setInteractiveAuthorizationAllowed(false);
+        replyOut = scoped.bus.call(message, QDBus::Block, kDbusTimeoutMs);
+        if (replyOut.type() != QDBusMessage::ErrorMessage)
+            return SecretStoreStatus::Ok;
+        QString const name = replyOut.errorName();
+        if (name.endsWith(QStringLiteral(".IsLocked")))
+            return SecretStoreStatus::Locked;
+        switch (QDBusError(replyOut).type()) {
+        case QDBusError::ServiceUnknown:
+        case QDBusError::Disconnected:
+        case QDBusError::NoServer:
+            return SecretStoreStatus::Unavailable;
+        case QDBusError::NoReply:
+        case QDBusError::Timeout:
+        case QDBusError::TimedOut:
+            return SecretStoreStatus::NoReply;
+        default:
+            break;
+        }
+        // The service could not be started on demand.
+        if (name.startsWith(QStringLiteral("org.freedesktop.DBus.Error.Spawn"))
+            || name == QStringLiteral("org.freedesktop.DBus.Error.NameHasNoOwner"))
+            return SecretStoreStatus::Unavailable;
+        return SecretStoreStatus::Failed;
+    }
+
+    SecretStoreStatus defaultKeyring(ScopedPrivateSessionBus& scoped, QString& pathOut)
+    {
+        QDBusMessage reply;
+        if (auto const status = call(scoped, kServicePath, QStringLiteral("org.freedesktop.Secret.Service"),
+                QStringLiteral("ReadAlias"), { QStringLiteral("default") }, reply);
+            status != SecretStoreStatus::Ok)
+            return status;
+        pathOut = reply.arguments().isEmpty() ? QString() : reply.arguments().first().value<QDBusObjectPath>().path();
+        if (!isValidSecretServiceObjectPath(pathOut))
+            return SecretStoreStatus::Unavailable; // "/" = no default keyring has been made yet
+        if (auto const status = call(scoped, pathOut, QStringLiteral("org.freedesktop.DBus.Properties"),
+                QStringLiteral("Get"),
+                { QStringLiteral("org.freedesktop.Secret.Collection"), QStringLiteral("Locked") }, reply);
+            status != SecretStoreStatus::Ok)
+            return status;
+        bool const isLocked = !reply.arguments().isEmpty()
+            && reply.arguments().first().value<QDBusVariant>().variant().toBool();
+        return isLocked ? SecretStoreStatus::Locked : SecretStoreStatus::Ok;
+    }
+
+    SecretStoreStatus findOwnItems(
+        ScopedPrivateSessionBus& scoped,
+        QMap<QString, QString> const& attributes,
+        QStringList& unlockedOut,
+        QStringList& lockedOut)
+    {
+        if (!isOwnAttributes(attributes))
+            return SecretStoreStatus::Failed;
+        QDBusMessage reply;
+        if (auto const status = call(scoped, kServicePath, QStringLiteral("org.freedesktop.Secret.Service"),
+                QStringLiteral("SearchItems"), { QVariant::fromValue(attributes) }, reply);
+            status != SecretStoreStatus::Ok)
+            return status;
+        if (reply.arguments().size() < 2)
+            return SecretStoreStatus::Failed;
+        auto validPaths = [](QVariant const& arg) {
+            QStringList paths = unpackObjectPathArray(arg);
+            paths.removeIf([](QString const& path) { return !isValidSecretServiceObjectPath(path); });
+            return paths;
+        };
+        unlockedOut = validPaths(reply.arguments().at(0));
+        lockedOut = validPaths(reply.arguments().at(1));
+        return SecretStoreStatus::Ok;
+    }
+
+    // A prompt means the keyring wants the person to unlock it first. Never show it.
+    SecretStoreStatus dismissPrompt(ScopedPrivateSessionBus& scoped, QString const& promptPath)
+    {
+        if (promptPath.isEmpty() || promptPath == QStringLiteral("/"))
+            return SecretStoreStatus::Ok;
+        QDBusMessage reply;
+        (void)call(scoped, promptPath, QStringLiteral("org.freedesktop.Secret.Prompt"), QStringLiteral("Dismiss"), {}, reply);
+        return SecretStoreStatus::Locked;
+    }
+
+    std::atomic<bool> m_cancelled { false };
 };
 
 #else

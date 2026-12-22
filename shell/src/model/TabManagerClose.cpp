@@ -1012,13 +1012,10 @@ bool TabManager::closeTabInternal(int tabId, bool quiet)
     {
         TabEntry const& closing = m_tabs.at(row);
         QString const trimmedUrl = closing.url.trimmed();
-        // RAV-42 §1.2 & RAV-67 & RAV-146: Keep closed agent tabs in Recently closed unless the tab
-        // ran in a logged-out private session inside a shared Space (no sandboxed Space to reopen
-        // into, and private tabs must not leak into non-private history/lists).
+        // RAV-42 §1.2 & RAV-67 & RAV-146: Closed agent tabs can be reopened too. One that ran with
+        // separate logins is marked, so it is never listed and only reopens in a Space with those logins.
         bool const closingSandboxed = isTabSandboxedSession(closing);
-        bool const skipPrivateAgentClose = closing.agentOpened && closingSandboxed && !isWorkspaceSandboxed(closing.workspaceId);
-        if (!skipPrivateAgentClose
-            && !closing.isDraftTab
+        if (!closing.isDraftTab
             && closing.internalPage.isEmpty()
             && !trimmedUrl.isEmpty()
             && !isInternalUrl(trimmedUrl)

@@ -15,6 +15,8 @@
 #include "config/UpdateWatcher.h"
 #include "importer/BrowserImportService.h"
 #include "importer/ImportSafety.h"
+#include "credentials/SecretServiceClient.h"
+#include "engine/AgentSessionGate.h"
 #include "engine/ContentBlockerBridge.h"
 #include "engine/ContentBlockerVerify.h"
 #include "engine/CrashDiagnostics.h"
@@ -46,6 +48,7 @@
 #include "model/DownloadsManager.h"
 #include "model/HistoryStore.h"
 #include "model/PeekGeometryStore.h"
+#include "model/AgentSessionStore.h"
 #include "model/SessionCookiesStore.h"
 #include "model/SessionStore.h"
 #include "model/OpenFileLimit.h"
@@ -516,6 +519,17 @@ int main(int argc, char* argv[])
     const QCommandLineOption verifyPrivateSessionOption(
         QStringLiteral("verify-private-session"),
         QStringLiteral("Verify RAV-54 Step A: a Sandboxed login survives unloading every Sandboxed tab (read --auth still sends the cookie), and no private session is held without a Sandboxed Space."));
+    const QCommandLineOption verifyAgentLoginsOption(
+        QStringLiteral("verify-agent-logins"),
+        QStringLiteral("Verify RAV-130: the Automation Space's own logins come back after a restart and a crash, encrypted, and stay apart from the person's; sign-out, Private, a missing, locked or hanging keyring and a damaged file. Uses a fake keyring on a private D-Bus."));
+    const QCommandLineOption verifyAgentLoginsPhaseOption(
+        QStringLiteral("verify-agent-logins-phase"),
+        QStringLiteral("Internal: one child shell of --verify-agent-logins. Refuses to run outside RAVEL_VERIFY_AGENT_LOGINS_SANDBOX."),
+        QStringLiteral("phase"));
+    const QCommandLineOption verifyAgentLoginsFixtureOption(
+        QStringLiteral("verify-agent-logins-fixture"),
+        QStringLiteral("Internal: the local login server of --verify-agent-logins."),
+        QStringLiteral("url"));
     const QCommandLineOption verifySessionCookiesOption(
         QStringLiteral("verify-session-cookies"),
         QStringLiteral("Verify RAV-81 session-only cookies survive restart when restoring tabs, stay isolated from Sandboxed Spaces, drop on --reset-session, and survive SIGKILL after a session save."));
@@ -666,6 +680,9 @@ int main(int argc, char* argv[])
     parser.addOption(verifyAuthReadOption);
     parser.addOption(verifyScreenShareOption);
     parser.addOption(verifyPrivateSessionOption);
+    parser.addOption(verifyAgentLoginsOption);
+    parser.addOption(verifyAgentLoginsPhaseOption);
+    parser.addOption(verifyAgentLoginsFixtureOption);
     parser.addOption(verifySessionCookiesOption);
     parser.addOption(verifySessionCookiesPhaseOption);
     parser.addOption(verifySessionCookiesFixtureOption);
@@ -763,6 +780,18 @@ int main(int argc, char* argv[])
     const bool verifyAuthRead = parser.isSet(verifyAuthReadOption);
     const bool verifyScreenShare = parser.isSet(verifyScreenShareOption);
     const bool verifyPrivateSession = parser.isSet(verifyPrivateSessionOption);
+    // Runs only child shells, each in a throwaway sandbox, so it needs no window of its own.
+    if (parser.isSet(verifyAgentLoginsOption))
+        return Ravel::runVerifyAgentLogins();
+    const QString verifyAgentLoginsPhase = parser.value(verifyAgentLoginsPhaseOption).trimmed();
+    const QString verifyAgentLoginsFixture = parser.value(verifyAgentLoginsFixtureOption).trimmed();
+    if (!verifyAgentLoginsPhase.isEmpty()) {
+        QString why;
+        if (!Ravel::agentLoginsSandboxOk(&why)) {
+            std::cerr << "ravel-shell: refusing --verify-agent-logins-phase: " << why.toStdString() << "\n";
+            return 2;
+        }
+    }
     const bool verifySessionCookies = parser.isSet(verifySessionCookiesOption);
     const QString verifySessionCookiesPhase = parser.value(verifySessionCookiesPhaseOption).trimmed();
     const QString verifySessionCookiesFixture = parser.value(verifySessionCookiesFixtureOption).trimmed();
@@ -1232,6 +1261,7 @@ int main(int argc, char* argv[])
         Ravel::ContentBlockerBridge::setStartupPolicyPending(false);
     } };
     QString sessionCookiesSnapshotPath;
+    QString agentSessionPath;
     int sigtermHandlerId = 0;
     int sigintHandlerId = 0;
     if (!smokeTest) {
@@ -1323,6 +1353,11 @@ int main(int argc, char* argv[])
             } else {
                 Ravel::SessionCookiesStore::removeSnapshot(sessionCookiesSnapshotPath);
             }
+        }
+        // RAV-130: pages in the Automation Space wait until the agents' saved logins are unlocked.
+        if (sessionPersistenceEnabled) {
+            agentSessionPath = Ravel::AgentSessionStore::defaultFilePath();
+            Ravel::AgentSessionGate::setPending(Ravel::AgentSessionStore::hasLoginsToLoad(*config, agentSessionPath));
         }
         blockerState->lastAppliedPrivacy = config->privacySettings();
         webApp->set_filter_list_updates_allowed(blockerState->lastAppliedPrivacy.updateListsDaily);
@@ -1863,6 +1898,13 @@ int main(int argc, char* argv[])
                 sessionCookiesStore.setPersistenceEnabled(true);
                 sessionCookiesStore.bindTabManager(tabMgr);
             }
+            if (webApp) {
+                auto* agentSession = Ravel::AgentSessionStore::instance();
+                QObject::connect(agentSession, &Ravel::AgentSessionStore::readyForPages,
+                    &authReadService, &Ravel::AuthReadService::flushPendingStartupReads);
+                QObject::connect(&app, &QCoreApplication::aboutToQuit, agentSession, &Ravel::AgentSessionStore::shutdown);
+                agentSession->start(config, tabMgr, agentSessionPath, Ravel::SecretServiceClient::createDefault());
+            }
         }
         QObject::connect(&app, &QCoreApplication::aboutToQuit, &privateSessionKeeper, &Ravel::PrivateSessionKeeper::shutdown);
         if (sessionPersistenceEnabled && !sessionCookiesSnapshotPath.isEmpty()) {
@@ -2105,6 +2147,12 @@ int main(int argc, char* argv[])
             { verifyAuthRead, true, Ravel::runVerifyAuthRead },
             { verifyPrivateSession, true, Ravel::runVerifyPrivateSession },
             { verifyScreenShare, false, Ravel::runVerifyScreenShare },
+            { !verifyAgentLoginsPhase.isEmpty(), false, [&](Ravel::VerifyContext&) {
+                QTimer::singleShot(100, &app, [&]() {
+                    Ravel::runVerifyAgentLoginsPhase(engine, verifyAgentLoginsPhase, verifyAgentLoginsFixture);
+                });
+                return true;
+            } },
             { verifySessionCookies, false, Ravel::runVerifySessionCookies },
             { !verifySessionCookies && !verifySessionCookiesPhase.isEmpty(), false, [&](Ravel::VerifyContext&) {
                 QTimer::singleShot(100, &app, [&]() {

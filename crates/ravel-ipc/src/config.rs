@@ -1467,7 +1467,12 @@ impl RavelConfig {
             }
         }
         self.automation.upload_folders = normalized_upload_folders;
-        for policy in self.automation.spaces.values_mut() {
+        for (key, policy) in &mut self.automation.spaces {
+            if policy.logins == Some(AutomationLogins::Own) && key != AUTOMATION_SPACE_KEY {
+                return Err(ConfigError::Validation(format!(
+                    "automation.spaces.{key}.logins 'own' only works for the Automation Space for now"
+                )));
+            }
             let mut normalized_domains = Vec::with_capacity(policy.allowed_domains.len());
             for raw in &policy.allowed_domains {
                 let clean = normalize_automation_domain(raw)?;
@@ -1497,6 +1502,8 @@ impl RavelConfig {
     pub fn effective_space_automation(&self, space_id_or_name: &str) -> EffectiveSpaceAutomation {
         let exact_key = normalize_space_automation_key(space_id_or_name).ok();
         let slug_key = slugify_space_name(space_id_or_name);
+        let is_automation_space =
+            exact_key.as_deref() == Some(AUTOMATION_SPACE_KEY) || slug_key == AUTOMATION_SPACE_KEY;
         let policy = exact_key
             .as_deref()
             .and_then(|k| self.automation.spaces.get(k))
@@ -1511,12 +1518,21 @@ impl RavelConfig {
         match policy {
             Some(space_cfg) => {
                 let trust = space_cfg.trust.unwrap_or(self.automation.default_trust);
-                let logins = space_cfg.logins.unwrap_or_default();
+                let configured_logins = space_cfg.logins.unwrap_or_default();
+                // RAV-130: the Automation Space has logins of its own unless the person shares theirs.
+                let logins = if is_automation_space
+                    && configured_logins == AutomationLogins::Shared
+                    && !space_cfg.allow_agent_auth
+                {
+                    AutomationLogins::Own
+                } else {
+                    configured_logins
+                };
                 EffectiveSpaceAutomation {
                     trust,
                     allow_agent_auth: self.automation.enabled
                         && trust != AutomationTrust::Off
-                        && (logins == AutomationLogins::Sandboxed || space_cfg.allow_agent_auth),
+                        && (logins.is_separate() || space_cfg.allow_agent_auth),
                     configured_allow_agent_auth: space_cfg.allow_agent_auth,
                     allowed_domains: space_cfg.allowed_domains.clone(),
                     logins,
@@ -1531,7 +1547,11 @@ impl RavelConfig {
                 allow_agent_auth: false,
                 configured_allow_agent_auth: false,
                 allowed_domains: Vec::new(),
-                logins: AutomationLogins::Shared,
+                logins: if is_automation_space {
+                    AutomationLogins::Own
+                } else {
+                    AutomationLogins::Shared
+                },
                 public_web: false,
                 has_explicit_policy: false,
             },
@@ -2597,6 +2617,7 @@ impl EffectiveSpaceAutomation {
     #[must_use]
     pub const fn effective_logins_str(&self) -> &'static str {
         match self.logins {
+            AutomationLogins::Own => "own",
             AutomationLogins::Sandboxed => "sandboxed",
             AutomationLogins::Shared => {
                 if self.configured_allow_agent_auth {
@@ -2609,6 +2630,9 @@ impl EffectiveSpaceAutomation {
     }
 }
 
+/// Space ID of the dedicated Automation Space.
+pub const AUTOMATION_SPACE_KEY: &str = "automation";
+
 /// Per-Space login/cookie isolation mode (`[automation.spaces.<id>] logins`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -2616,6 +2640,8 @@ pub enum AutomationLogins {
     #[default]
     Shared,
     Sandboxed,
+    /// The Space's own logins, kept between restarts (RAV-130; the Automation Space only for now).
+    Own,
 }
 
 impl AutomationLogins {
@@ -2624,7 +2650,14 @@ impl AutomationLogins {
         match self {
             Self::Shared => "shared",
             Self::Sandboxed => "sandboxed",
+            Self::Own => "own",
         }
+    }
+
+    /// True when the Space's pages never use the person's own logins.
+    #[must_use]
+    pub const fn is_separate(self) -> bool {
+        matches!(self, Self::Sandboxed | Self::Own)
     }
 }
 
@@ -3980,6 +4013,44 @@ mod tests {
                 "must reject {label} strictly"
             );
         }
+    }
+
+    #[test]
+    fn automation_space_has_its_own_kept_logins_unless_shared_or_private() {
+        let logins = |body: &str| {
+            RavelConfig::from_toml_str(&format!("[automation]\nenabled = true\n{body}"))
+                .expect("config parses")
+                .effective_space_automation("automation")
+                .effective_logins_str()
+        };
+        assert_eq!(logins(""), "own");
+        let section = "[automation.spaces.automation]\ntrust = \"read-only\"\n";
+        assert_eq!(logins(section), "own");
+        assert_eq!(logins(&format!("{section}logins = \"own\"\n")), "own");
+        assert_eq!(
+            logins(&format!(
+                "{section}logins = \"own\"\nallow_agent_auth = true\n"
+            )),
+            "own",
+            "an explicit choice of its own logins never uses the person's"
+        );
+        assert_eq!(
+            logins(&format!("{section}logins = \"shared\"\n")),
+            "own",
+            "without allow_agent_auth nothing is shared"
+        );
+        assert_eq!(
+            logins(&format!("{section}logins = \"sandboxed\"\n")),
+            "sandboxed"
+        );
+        assert_eq!(
+            logins(&format!("{section}allow_agent_auth = true\n")),
+            "shared"
+        );
+        assert!(
+            RavelConfig::from_toml_str("[automation.spaces.work]\nlogins = \"own\"\n").is_err(),
+            "other Spaces can't keep their own logins yet"
+        );
     }
 
     #[test]

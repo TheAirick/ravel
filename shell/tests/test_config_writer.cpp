@@ -1241,15 +1241,20 @@ void testStartPageConfig()
 void testSpaceLoginsConfig()
 {
     RavelConfig defCfg(false);
-    expect(defCfg.spaceLoginsMode(QStringLiteral("automation")) == QStringLiteral("shared"),
+    expect(defCfg.spaceLoginsMode(QStringLiteral("default")) == QStringLiteral("shared")
+            && !defCfg.spaceKeepsLogins(QStringLiteral("default")),
         QStringLiteral("spaceLoginsMode defaults to shared"));
+    expect(defCfg.spaceLoginsMode(QStringLiteral("automation")) == QStringLiteral("sandboxed")
+            && defCfg.spaceKeepsLogins(QStringLiteral("automation"))
+            && defCfg.spaceEffectiveLoginsMode(QStringLiteral("automation")) == QStringLiteral("own"),
+        QStringLiteral("RAV-130: the Automation Space has its own logins, kept, unless the person chose otherwise"));
 
     RavelConfig badCfg(false);
     expect(!badCfg.loadFromTomlStrings(QStringLiteral("[automation.spaces.automation]\nlogins = \"private\"\n")),
         QStringLiteral("invalid logins value fails whole config strictly"));
     expect(badCfg.loadFromTomlStrings(QStringLiteral("[automation.spaces.automation]\nlogin_mode = \"sandboxed\"\n"))
             && badCfg.configWarnings() == QStringList { QStringLiteral("automation.spaces.automation.login_mode") }
-            && badCfg.spaceLoginsMode(QStringLiteral("automation")) == QStringLiteral("shared"),
+            && badCfg.spaceEffectiveLoginsMode(QStringLiteral("automation")) == QStringLiteral("own"),
         QStringLiteral("unknown field in automation.spaces ignored with a warning (RAV-6)"));
 
     QTemporaryDir tmp;
@@ -1277,8 +1282,8 @@ void testSpaceLoginsConfig()
     cfg.flushPendingWrites();
     expect(cfg.spaceLoginsMode(QStringLiteral("agent_space")) == QStringLiteral("sandboxed"),
         QStringLiteral("migrated Space retains logins = sandboxed"));
-    expect(cfg.spaceLoginsMode(QStringLiteral("automation")) == QStringLiteral("shared"),
-        QStringLiteral("old Space key reverts to default shared after migration"));
+    expect(cfg.spaceEffectiveLoginsMode(QStringLiteral("automation")) == QStringLiteral("own"),
+        QStringLiteral("old Space key reverts to its default after migration"));
 
     cfg.resetKey(QStringLiteral("automation.spaces.agent_space"), QStringLiteral("logins"));
     expect(cfg.spaceLoginsMode(QStringLiteral("agent_space")) == QStringLiteral("shared"),
@@ -1289,6 +1294,30 @@ void testSpaceLoginsConfig()
     cfg.flushPendingWrites();
     expect(cfg.spaceLoginsMode(QStringLiteral("agent_space")) == QStringLiteral("shared"),
         QStringLiteral("resetCategory(automation) clears logins back to shared"));
+
+    // RAV-130: "Its own, kept", Private and Share for the Automation Space; "own" is only for that Space.
+    cfg.setSpaceLoginsMode(QStringLiteral("automation"), QStringLiteral("sandboxed"));
+    expect(cfg.spaceEffectiveLoginsMode(QStringLiteral("automation")) == QStringLiteral("sandboxed")
+            && !cfg.spaceKeepsLogins(QStringLiteral("automation")),
+        QStringLiteral("RAV-130: Private is not kept"));
+    cfg.setSpaceLoginsMode(QStringLiteral("automation"), QStringLiteral("own"));
+    cfg.setSpaceLoginsMode(QStringLiteral("agent_space"), QStringLiteral("own"));
+    cfg.flushPendingWrites();
+    RavelConfig own(false);
+    own.loadFromPaths(cfgPath, themePath, false);
+    expect(own.lastConfigValid() && own.spaceEffectiveLoginsMode(QStringLiteral("automation")) == QStringLiteral("own")
+            && own.spaceKeepsLogins(QStringLiteral("automation")),
+        QStringLiteral("RAV-130: logins = own round-trips from disk"));
+    expect(!own.spaceKeepsLogins(QStringLiteral("agent_space"))
+            && own.spaceLoginsMode(QStringLiteral("agent_space")) == QStringLiteral("shared"),
+        QStringLiteral("RAV-130: another Space can't be set to own yet"));
+    cfg.setSpaceLoginsMode(QStringLiteral("automation"), QStringLiteral("shared"));
+    expect(cfg.spaceEffectiveLoginsMode(QStringLiteral("automation")) == QStringLiteral("own"),
+        QStringLiteral("RAV-130: shared without permission for agents never means the person's logins"));
+    cfg.setSpaceAutomationAllowAuth(QStringLiteral("automation"), true);
+    expect(cfg.spaceEffectiveLoginsMode(QStringLiteral("automation")) == QStringLiteral("shared")
+            && cfg.spaceLoginsMode(QStringLiteral("automation")) == QStringLiteral("shared"),
+        QStringLiteral("RAV-130: Share saved logins still works when the person picks it"));
 }
 
 void testReaderConfig()
@@ -1581,11 +1610,11 @@ void testAutomationSpaceLoginsOffMigration()
     cfg.setPersistenceEnabled(true);
     expect(cfg.migrateAutomationSpaceLoginsOffOnce(migPath),
         QStringLiteral("RAV-49: first migration returns true when Automation Space was Share"));
-    expect(cfg.spaceEffectiveLoginsMode(QStringLiteral("automation")) == QStringLiteral("off")
+    expect(cfg.spaceEffectiveLoginsMode(QStringLiteral("automation")) == QStringLiteral("own")
             && !cfg.spaceAutomationAllowAuth(QStringLiteral("automation"))
             && cfg.spaceAutomationTrust(QStringLiteral("automation")) == QStringLiteral("full-control")
             && cfg.spaceAutomationAllowedDomains(QStringLiteral("automation")) == QStringList { QStringLiteral("example.com") },
-        QStringLiteral("RAV-49: Automation Space switched to Off while keeping trust and allowed domains"));
+        QStringLiteral("RAV-49: Automation Space stops sharing while keeping trust and allowed domains"));
     expect(cfg.spaceEffectiveLoginsMode(QStringLiteral("default")) == QStringLiteral("shared")
             && cfg.spaceAutomationAllowAuth(QStringLiteral("default"))
             && cfg.spaceEffectiveLoginsMode(QStringLiteral("test")) == QStringLiteral("shared")

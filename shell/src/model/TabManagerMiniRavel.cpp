@@ -160,7 +160,7 @@ bool TabManager::isTabInPrivateSession(int tabId) const
 
 int TabManager::adoptMiniRavelPage(RavelWebViewItem* view, QString const& workspaceId)
 {
-    if (!view || !view->canHandOverPage() || !spaceSharesLogins(workspaceId, view->isPageViewPrivate()))
+    if (!view || !view->canHandOverPage() || view->isInReplacedSession() || !spaceSharesLogins(workspaceId, view->isPageViewPrivate()))
         return -1;
     QString const url = view->url();
     int newId = -1;
