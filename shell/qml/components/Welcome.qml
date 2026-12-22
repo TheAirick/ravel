@@ -132,7 +132,7 @@ T.Popup {
             if (RavelConfig.paletteEnabled !== before.box)
                 RavelConfig.setPaletteEnabled(before.box)
         } else if (step === 4) {
-            putAiBack(before.ai)
+            putAiBack(noMoreThanShown(before.ai))
         }
         next()
     }
@@ -421,6 +421,19 @@ T.Popup {
     function aiNow() {
         return { on: RavelConfig.automationEnabled, space: RavelConfig.automationSpaceEnabled,
             trust: RavelConfig.spaceAutomationTrust(aiSpace), web: RavelConfig.spaceWebMode(aiSpace) }
+    }
+    // "Not now" goes back to what was there, but a helper never ends up with more than the screen shows
+    // (RAV-245): what is off stays off, and "look" doesn't turn back into "act".
+    function noMoreThanShown(was) {
+        var now = aiNow()
+        if (!was.on || !now.on)
+            return Object.assign({}, was, { on: false })
+        var rank = trust => ["off", "read-only", "full-control"].indexOf(trust || RavelConfig.automationDefaultTrust)
+        return Object.assign({}, was, {
+            space: was.space && now.space,
+            trust: rank(was.trust) > rank(now.trust) ? now.trust : was.trust,
+            web: was.web === "public" && now.web !== "public" ? now.web : was.web
+        })
     }
     function putAiBack(to) {
         RavelConfig.setAutomationRights(aiSpace, to)
