@@ -1217,8 +1217,10 @@ bool TabManager::maybeRouteCrossSiteLinkToPeek(
     QString const& targetUrl,
     RavelWebViewItem::LinkNavigation navigation)
 {
-    // Links in a page that is already in Mini Ravel stay in it, as for pages that started there.
-    if (isTabInMiniRavel(sourceTabId))
+    // Links in a page that is already in Mini Ravel stay in it, as for pages that started there. Not in
+    // an Essential, which never leaves its own page (RAV-210): Mini Ravel puts it back in its tile
+    // before it shows the link.
+    if (auto const* shown = tabById(sourceTabId); shown && isTabInMiniRavel(sourceTabId) && !shown->isEssential)
         return false;
     if (sourceTabId < 0 || isInternalUrl(targetUrl) || is_blocked_about_webui_url(targetUrl, /*hasCertificateWarning=*/false))
         return false;
