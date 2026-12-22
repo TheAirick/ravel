@@ -31,6 +31,15 @@ constexpr auto kLocalStorage = WebView::StorageEndpointType::LocalStorage;
 QString const kAutomationSpaceId = QStringLiteral("automation");
 QString const kFileName = QStringLiteral("agent-session.bin");
 QString const kSetAsidePrefix = QStringLiteral("agent-session.unreadable-");
+// Ids (not secret) of keys whose files are gone. The keyring may not answer when a file is deleted, so
+// they are tried again at the next start.
+QString const kOldKeysName = QStringLiteral("agent-session.old-keys");
+
+QByteArray readAll(QString const& path)
+{
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) && file.size() <= AgentSessionFile::kMaxFileBytes * 2 ? file.readAll() : QByteArray();
+}
 
 }
 
@@ -88,7 +97,7 @@ QMap<QString, QString> AgentSessionStore::keyAttributes(QByteArray const& keyId)
 bool AgentSessionStore::hasLoginsToLoad(RavelConfig const& config, QString const& filePath)
 {
     return !filePath.isEmpty() && config.automationEnabled() && config.automationSpaceEnabled()
-        && config.spaceKeepsLogins(kAutomationSpaceId) && QFileInfo::exists(filePath);
+        && config.spaceKeepsLogins(kAutomationSpaceId) && (QFileInfo::exists(filePath) || !setAsideFiles(filePath).isEmpty());
 }
 
 void AgentSessionStore::start(
@@ -223,20 +232,22 @@ void AgentSessionStore::enterMode(Mode next)
         letPagesLoad();
         return;
     case Mode::Private:
+    {
         // Wiped when Ravel closes: nothing from before stays on disk either.
-        deleteSaved();
+        bool const deleted = deleteSaved();
         if (m_sessionMayBeMixed && previous != Mode::NotStarted)
             replaceSession();
-        setState(QStringLiteral("private"));
+        setState(deleted ? QStringLiteral("private") : QStringLiteral("not-deleted"));
         letPagesLoad();
         return;
+    }
     case Mode::Keep:
         if (m_filePath.isEmpty()) {
             setState(QStringLiteral("not-saving"));
             letPagesLoad();
             return;
         }
-        if (QFileInfo::exists(m_filePath))
+        if (hasSavedLogins())
             AgentSessionGate::setPending(true);
         if (m_sessionMayBeMixed)
             replaceSession();
@@ -252,15 +263,26 @@ void AgentSessionStore::setState(QString const& state)
     emit stateChanged();
 }
 
+bool AgentSessionStore::hasSavedLogins() const
+{
+    return !m_filePath.isEmpty() && (QFileInfo::exists(m_filePath) || !setAsideFiles(m_filePath).isEmpty());
+}
+
 bool AgentSessionStore::canTryAgain() const
 {
+    if (m_state == QStringLiteral("not-deleted"))
+        return true;
     return m_mode == Mode::Keep && !m_loaded && !m_filePath.isEmpty() && m_state != QStringLiteral("loading");
 }
 
 void AgentSessionStore::tryAgain()
 {
-    if (canTryAgain())
+    if (!canTryAgain())
+        return;
+    if (m_mode == Mode::Keep)
         startLoading();
+    else if (deleteSaved())
+        setState(QStringLiteral("private"));
 }
 
 void AgentSessionStore::letPagesLoad()
@@ -389,6 +411,7 @@ void AgentSessionStore::startLoading()
     setState(QStringLiteral("loading"));
     m_loadDeadline.start();
     enqueue({ .type = Job::Type::Load, .id = ++m_loadId, .contents = {} });
+    enqueue({ .type = Job::Type::DeleteOldKeys, .contents = {} });
 }
 
 void AgentSessionStore::finishLoading(quint64 id, LoadResult result)
@@ -475,13 +498,30 @@ void AgentSessionStore::onSaveFinished(quint64 generation, LoadStatus status)
 
 // ---- Signing out ----
 
-QStringList AgentSessionStore::setAsideFiles() const
+QStringList AgentSessionStore::setAsideFiles(QString const& filePath)
 {
-    QDir const dir = QFileInfo(m_filePath).dir();
+    QDir const dir = QFileInfo(filePath).dir();
     QStringList paths;
     for (QString const& name : dir.entryList({ kSetAsidePrefix + QStringLiteral("*.bin") }, QDir::Files, QDir::Name | QDir::Reversed))
         paths.append(dir.filePath(name));
     return paths;
+}
+
+QString AgentSessionStore::oldKeysPath(QString const& filePath)
+{
+    return QFileInfo(filePath).dir().filePath(kOldKeysName);
+}
+
+void AgentSessionStore::listOldKeys(QList<QByteArray> const& keyIds) const
+{
+    QByteArray list = readAll(oldKeysPath(m_filePath));
+    qsizetype const before = list.size();
+    for (QByteArray const& keyId : keyIds) {
+        if (QByteArray const line = keyId.toHex() + '\n'; !keyId.isEmpty() && !list.contains(line))
+            list += line;
+    }
+    if (list.size() != before)
+        SessionStore::saveBytesToFile(oldKeysPath(m_filePath), list, nullptr, SessionStore::DirSync::Yes);
 }
 
 bool AgentSessionStore::deleteSaved()
@@ -489,25 +529,27 @@ bool AgentSessionStore::deleteSaved()
     if (m_filePath.isEmpty())
         return true;
     bool ok = true;
-    bool hadFile = false;
     {
         // From here on a save that was already under way writes nothing.
         std::lock_guard lock(m_fileMutex);
         ++m_generation;
-        QStringList paths = setAsideFiles();
-        paths.prepend(m_filePath);
-        for (QString const& path : paths) {
-            if (!QFileInfo::exists(path))
-                continue;
-            hadFile = true;
+        QStringList paths = setAsideFiles(m_filePath);
+        if (QFileInfo::exists(m_filePath))
+            paths.prepend(m_filePath);
+        // Which keys go is written down before the files that name them are gone. Only this profile's:
+        // another one may use the same keyring.
+        QList<QByteArray> keyIds;
+        for (QString const& path : std::as_const(paths))
+            keyIds.append(AgentSessionFile::keyIdOf(readAll(path)).value_or(QByteArray()));
+        listOldKeys(keyIds);
+        for (QString const& path : std::as_const(paths))
             ok = QFile::remove(path) && ok;
-        }
     }
     m_hasQueued = false;
     m_lastQueued = {};
     m_previousUnreadable = false;
-    if (hadFile || m_mode == Mode::Keep)
-        enqueue({ .type = Job::Type::DeleteKeys, .contents = {} });
+    if (m_mode == Mode::Keep || QFileInfo::exists(oldKeysPath(m_filePath)))
+        enqueue({ .type = Job::Type::DropKey, .contents = {} });
     return ok;
 }
 
@@ -573,10 +615,12 @@ void AgentSessionStore::run()
             QMetaObject::invokeMethod(this, [this, generation = job.id, status]() { onSaveFinished(generation, status); }, Qt::QueuedConnection);
             break;
         }
-        case Job::Type::DeleteKeys:
-            // If this fails the key stays behind, but it opens nothing any more.
-            (void)m_keyring->deleteOwnSecrets(keyAttributes());
-            [[fallthrough]];
+        case Job::Type::DeleteOldKeys:
+            deleteOldKeys();
+            break;
+        case Job::Type::DropKey:
+            dropKey();
+            break;
         case Job::Type::ForgetKey:
             secureWipeByteArray(m_key);
             m_keyId.clear();
@@ -590,6 +634,51 @@ void AgentSessionStore::run()
         m_idle.notify_all();
     }
     secureWipeByteArray(m_key);
+}
+
+void AgentSessionStore::dropKey()
+{
+    {
+        std::lock_guard lock(m_fileMutex);
+        listOldKeys({ m_keyId });
+    }
+    secureWipeByteArray(m_key);
+    m_keyId.clear();
+    deleteOldKeys();
+}
+
+void AgentSessionStore::deleteOldKeys()
+{
+    QString const path = oldKeysPath(m_filePath);
+    QByteArray list;
+    {
+        std::lock_guard lock(m_fileMutex);
+        list = readAll(path);
+    }
+    QList<QByteArray> gone;
+    for (QByteArray const& line : list.split('\n')) {
+        if (line.isEmpty())
+            continue;
+        QByteArray const keyId = QByteArray::fromHex(line);
+        SecretStoreStatus const status = keyId.size() == AgentSessionFile::kKeyIdBytes && keyId != m_keyId
+            ? m_keyring->deleteOwnSecrets(keyAttributes(keyId))
+            : SecretStoreStatus::Ok;
+        if (status != SecretStoreStatus::Ok)
+            break; // the keyring is locked or gone: the next start tries again
+        gone.append(line);
+    }
+    if (gone.isEmpty())
+        return;
+    std::lock_guard lock(m_fileMutex);
+    QByteArray left;
+    for (QByteArray const& line : readAll(path).split('\n')) {
+        if (!line.isEmpty() && !gone.contains(line))
+            left += line + '\n';
+    }
+    if (left.isEmpty())
+        QFile::remove(path);
+    else
+        SessionStore::saveBytesToFile(path, left);
 }
 
 AgentSessionStore::LoadStatus AgentSessionStore::fromKeyring(SecretStoreStatus status)
@@ -613,12 +702,7 @@ AgentSessionStore::LoadStatus AgentSessionStore::fromKeyring(SecretStoreStatus s
 bool AgentSessionStore::setAside(QString const& path) const
 {
     QString const stamp = QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMdd-HHmmss-zzz"));
-    if (!QFile::rename(path, QFileInfo(path).dir().filePath(kSetAsidePrefix + stamp + QStringLiteral(".bin"))))
-        return false;
-    QStringList const files = setAsideFiles();
-    for (qsizetype i = kMaxSetAsideFiles; i < files.size(); ++i)
-        QFile::remove(files.at(i));
-    return true;
+    return QFile::rename(path, QFileInfo(path).dir().filePath(kSetAsidePrefix + stamp + QStringLiteral(".bin")));
 }
 
 AgentSessionStore::LoadResult AgentSessionStore::load()
@@ -626,17 +710,19 @@ AgentSessionStore::LoadResult AgentSessionStore::load()
     LoadResult result;
     secureWipeByteArray(m_key);
     m_keyId.clear();
+    m_openedSetAside.clear();
 
-    bool const hadFile = QFileInfo::exists(m_filePath);
-    if (!hadFile) {
+    // Files set aside earlier are tried every time, also next to a current one or without any: people
+    // who switch between desktops with different keyrings get them back.
+    QStringList candidates = setAsideFiles(m_filePath);
+    if (QFileInfo::exists(m_filePath))
+        candidates.prepend(m_filePath);
+    if (candidates.isEmpty()) {
         result.status = fromKeyring(m_keyring->defaultKeyringStatus());
         return result;
     }
 
-    // The saved file first. If its key is gone or it is damaged, one set aside earlier may open: that
-    // happens to people who switch between desktops with different keyrings.
-    QStringList candidates = setAsideFiles();
-    candidates.prepend(m_filePath);
+    bool currentOpened = false;
     for (QString const& path : candidates) {
         bool const isCurrent = path == m_filePath;
         QFile file(path);
@@ -657,6 +743,8 @@ AgentSessionStore::LoadResult AgentSessionStore::load()
         if (status == SecretStoreStatus::NotFound)
             continue;
         if (status != SecretStoreStatus::Ok) {
+            if (!m_key.isEmpty())
+                continue;
             // Can't tell now. Leave everything as it is.
             result.status = fromKeyring(status);
             return result;
@@ -664,25 +752,36 @@ AgentSessionStore::LoadResult AgentSessionStore::load()
         QByteArray key = QByteArray::fromBase64(encodedKey);
         secureWipeByteArray(encodedKey);
         auto plaintext = AgentSessionFile::open(sealed, key);
-        bool const opened = plaintext.has_value() && AgentSessionFile::decodeContents(*plaintext, result.contents);
+        AgentSessionFile::Contents contents;
+        bool const opened = plaintext.has_value() && AgentSessionFile::decodeContents(*plaintext, contents);
         if (plaintext.has_value())
             secureWipeByteArray(*plaintext);
         if (!opened) {
             secureWipeByteArray(key);
-            result.contents = {};
             continue;
         }
-        m_key = std::move(key);
-        m_keyId = *keyId;
         if (isCurrent)
-            return result;
-        break;
+            currentOpened = true;
+        else
+            m_openedSetAside.append(path);
+        // The newest that opens is saved again under its own key; older ones add what it lacks.
+        if (m_key.isEmpty()) {
+            m_key = std::move(key);
+            m_keyId = *keyId;
+            result.contents = std::move(contents);
+        } else {
+            secureWipeByteArray(key);
+            result.contents.addMissingSites(contents);
+        }
     }
+    if (currentOpened)
+        return result;
 
     // The current file did not open. Keep it, out of the way, and never write over it.
     std::lock_guard lock(m_fileMutex);
     if (QFileInfo::exists(m_filePath) && !setAside(m_filePath)) {
         result.contents = {};
+        m_openedSetAside.clear();
         secureWipeByteArray(m_key);
         m_keyId.clear();
         result.status = LoadStatus::FileError;
@@ -735,11 +834,20 @@ AgentSessionStore::LoadStatus AgentSessionStore::save(quint64 generation, AgentS
 
     std::lock_guard lock(m_fileMutex);
     if (generation != m_generation.load())
-        return LoadStatus::Ok; // signed out meanwhile
+        return LoadStatus::Ok; // signed out meanwhile; the key goes with the job behind this one
     QString error;
     if (sealed.isEmpty() || !SessionStore::saveBytesToFile(m_filePath, sealed, &error, SessionStore::DirSync::Yes)) {
-        std::cerr << "ravel-shell: could not save the agents' logins (" << error.toStdString() << ")\n";
+        // It is tried again every few seconds; once in the log is enough.
+        if (!std::exchange(m_saveFailureLogged, true))
+            std::cerr << "ravel-shell: could not save the agents' logins (" << error.toStdString() << ")\n";
         return LoadStatus::FileError;
+    }
+    m_saveFailureLogged = false;
+    // What was opened from set-aside files is in the current one now, under its key.
+    for (QString const& path : std::exchange(m_openedSetAside, {})) {
+        if (auto const keyId = AgentSessionFile::keyIdOf(readAll(path)); keyId.has_value() && *keyId != m_keyId)
+            listOldKeys({ *keyId });
+        QFile::remove(path);
     }
     return LoadStatus::Ok;
 }

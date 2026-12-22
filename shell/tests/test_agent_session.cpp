@@ -107,6 +107,25 @@ void testFile()
     expect(readLater.sameAs(contents), "only reading a cookie is no change");
     readLater.cookies[0].persistent = false;
     expect(!readLater.sameAs(contents), "a lasting cookie turned session-only is a change");
+
+    auto cookieFor = [](QString const& domain, QString const& name) {
+        SessionCookieRecord record;
+        record.name = name;
+        record.value = QStringLiteral("v");
+        record.domain = domain;
+        return record;
+    };
+    Contents newer;
+    newer.cookies = { cookieFor(QStringLiteral("example.com"), QStringLiteral("new")) };
+    newer.localStorage = { { QStringLiteral("https://shop.test"), {} } };
+    Contents older;
+    older.cookies = { cookieFor(QStringLiteral("www.example.com"), QStringLiteral("old")), cookieFor(QStringLiteral("shop.test"), QStringLiteral("old")),
+        cookieFor(QStringLiteral("notexample.com"), QStringLiteral("old")) };
+    older.localStorage = { { QStringLiteral("https://www.example.com"), {} }, { QStringLiteral("https://notexample.com"), {} } };
+    newer.addMissingSites(older);
+    expect(newer.cookies.size() == 2 && newer.cookies.at(1).domain == QStringLiteral("notexample.com") && newer.localStorage.size() == 2
+            && newer.localStorage.at(1).storageKey == QStringLiteral("https://notexample.com"),
+        "older logins only fill in sites the newer ones don't have, whole sites at a time");
 }
 
 void testKeyring(FakeSecretService& keyring)
@@ -141,6 +160,7 @@ void testKeyring(FakeSecretService& keyring)
     expect(client->storeOwnSecret(QStringLiteral("x"), attributes, "eA==") == SecretStoreStatus::Locked, "nothing is stored in a locked keyring");
     keyring.setMode(Mode::LockedAndSilent);
     expect(client->readOwnSecret(attributes, secret) == SecretStoreStatus::Locked, "a locked keyring that lists nothing isn't taken for a missing key");
+    expect(client->deleteOwnSecrets(attributes) == SecretStoreStatus::Locked, "nor for a deleted one");
     keyring.setMode(Mode::AsksBeforeWriting);
     keyring.takeCalls();
     expect(client->storeOwnSecret(QStringLiteral("x"), attributes, "eA==") == SecretStoreStatus::Locked, "a keyring that wants to ask counts as locked");

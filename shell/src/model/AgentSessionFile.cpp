@@ -4,6 +4,8 @@
 
 #include <QDataStream>
 #include <QIODevice>
+#include <QStringList>
+#include <QUrl>
 
 #include <algorithm>
 #include <cerrno>
@@ -53,6 +55,31 @@ bool Contents::sameAs(Contents const& other) const
 {
     return localStorage == other.localStorage
         && SessionCookiesStore::sameSnapshotContent(cookies, other.cookies);
+}
+
+void Contents::addMissingSites(Contents const& older)
+{
+    // By whole site, parent and sub-domains included: half of one login and half of another is neither.
+    auto const sameSite = [](QString const& a, QString const& b) {
+        return a == b || a.endsWith(QLatin1Char('.') + b) || b.endsWith(QLatin1Char('.') + a);
+    };
+    auto const hostOf = [](SiteStorage const& site) { return QUrl(site.storageKey).host(); };
+    QStringList known;
+    for (auto const& cookie : std::as_const(cookies))
+        known.append(cookie.domain);
+    for (auto const& site : std::as_const(localStorage))
+        known.append(hostOf(site));
+    auto const isKnown = [&](QString const& host) {
+        return std::any_of(known.cbegin(), known.cend(), [&](QString const& other) { return sameSite(host, other); });
+    };
+    for (auto const& cookie : older.cookies) {
+        if (!isKnown(cookie.domain))
+            cookies.append(cookie);
+    }
+    for (auto const& site : older.localStorage) {
+        if (!isKnown(hostOf(site)))
+            localStorage.append(site);
+    }
 }
 
 QByteArray randomBytes(int count)

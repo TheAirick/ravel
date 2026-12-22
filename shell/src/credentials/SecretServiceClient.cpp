@@ -438,6 +438,11 @@ public:
         QStringList locked;
         if (auto const status = findOwnItems(scoped, attributes, unlocked, locked); status != SecretStoreStatus::Ok)
             return status;
+        if (unlocked.isEmpty() && locked.isEmpty()) {
+            // As in readOwnSecret: a locked keyring may list nothing.
+            QString path;
+            return defaultKeyring(scoped, path);
+        }
         SecretStoreStatus worst = locked.isEmpty() ? SecretStoreStatus::Ok : SecretStoreStatus::Locked;
         for (QString const& path : unlocked) {
             QDBusMessage reply;

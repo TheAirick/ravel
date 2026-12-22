@@ -44,6 +44,8 @@ class TabManager;
 //     one: the agents' logins are saved, taken out of memory, and come back when none is left.
 //   - When the Automation Space stops using the private set, that set is replaced, so no other Space
 //     ever gets it.
+//   - A file that can't be opened is set aside and tried again at every start, until it opens or the
+//     person signs the agents out.
 //   - Without an open keyring nothing is written and the logins are wiped at exit, as before.
 //   - With local automation off, nothing is read, unlocked or changed.
 //   - Cookie names, values and sites never reach a log, the CLI or MCP.
@@ -55,18 +57,20 @@ class AgentSessionStore : public QObject {
     // "off" (automation is off), "shared" (the Space uses the person's logins), "private",
     // "loading", "kept", or why nothing is kept: "no-keyring", "locked", "no-answer",
     // "keyring-error", "file-error", "other-space" (a Space is Sandboxed), "not-saving" (this run
-    // saves nothing at all).
+    // saves nothing at all). "not-deleted": the logins are private now, but the saved ones could not
+    // be deleted.
     Q_PROPERTY(QString state READ state NOTIFY stateChanged)
     // The saved logins could not be opened this time; they were set aside and agents start fresh.
     Q_PROPERTY(bool previousUnreadable READ previousUnreadable NOTIFY stateChanged)
     Q_PROPERTY(bool canTryAgain READ canTryAgain NOTIFY stateChanged)
+    // There are saved logins on disk, whatever the Automation Space uses now.
+    Q_PROPERTY(bool hasSavedLogins READ hasSavedLogins NOTIFY stateChanged)
 
 public:
     static constexpr int kDebounceMs = 1500;
     static constexpr int kRefreshIntervalMs = 5000;
     static constexpr int kLoadDeadlineMs = 8000;
     static constexpr int kQuitWaitMs = 4000;
-    static constexpr int kMaxSetAsideFiles = 3;
 
     explicit AgentSessionStore(bool standaloneForTesting, QObject* parent = nullptr);
     ~AgentSessionStore() override;
@@ -91,11 +95,12 @@ public:
     QString state() const { return m_state; }
     bool previousUnreadable() const { return m_previousUnreadable; }
     bool canTryAgain() const;
+    bool hasSavedLogins() const;
 
     // Signs the agents out everywhere: deletes the saved logins and their key, empties the live
     // session and reloads its pages. False if the saved file could not be deleted.
     Q_INVOKABLE bool signOutAgents();
-    // After the person unlocked or started their keyring.
+    // After the person unlocked or started their keyring, or to delete what could not be deleted.
     Q_INVOKABLE void tryAgain();
 
     void saveSoon();
@@ -135,8 +140,9 @@ private:
         enum class Type {
             Load,
             Save,
-            DeleteKeys,
-            ForgetKey,
+            DeleteOldKeys, // the keys in the list of old keys
+            DropKey, // the key in use too
+            ForgetKey, // only from memory
         } type;
         quint64 id { 0 }; // Load: which load; Save: which sign-out generation it belongs to
         AgentSessionFile::Contents contents;
@@ -169,7 +175,14 @@ private:
     LoadStatus makeKey();
     static LoadStatus fromKeyring(SecretStoreStatus status);
 
-    QStringList setAsideFiles() const;
+    void dropKey();
+    void deleteOldKeys();
+    // Adds to the list of keys to delete. m_fileMutex must be held.
+    void listOldKeys(QList<QByteArray> const& keyIds) const;
+
+    // Newest first.
+    static QStringList setAsideFiles(QString const& filePath);
+    static QString oldKeysPath(QString const& filePath);
     bool setAside(QString const& path) const;
 
     bool m_started { false };
@@ -215,6 +228,9 @@ private:
     // Worker thread only.
     QByteArray m_key;
     QByteArray m_keyId;
+    // Set-aside files that opened; they go once their logins are in the current file.
+    QStringList m_openedSetAside;
+    bool m_saveFailureLogged { false };
 };
 
 }

@@ -41,6 +41,8 @@ struct Contents {
     bool isEmpty() const { return cookies.isEmpty() && localStorage.isEmpty(); }
     // Ignores when cookies were last read, like SessionCookiesStore.
     bool sameAs(Contents const& other) const;
+    // Adds what `older` has for sites these contents know nothing about.
+    void addMissingSites(Contents const& older);
 };
 
 // Empty if the system has no randomness to give.
