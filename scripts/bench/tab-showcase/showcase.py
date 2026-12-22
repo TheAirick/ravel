@@ -201,11 +201,16 @@ class Run:
             r = subprocess.run(["systemctl", "--user", "is-system-running"], capture_output=True, text=True,
                                timeout=30, check=False)
             state = r.stdout.strip()
-            if bus.exists() and state in ("running", "degraded"):
+            # The bus only starts when something first uses it, and the service manager joins it a moment
+            # later. Ravel asks once, at start, whether the manager is on the bus: as the bus's first user (a VM
+            # that has just booted) it is told no and never freezes a tab. A desktop's bus has long been in use.
+            on_bus = subprocess.run(["busctl", "--user", "status", "org.freedesktop.systemd1"], capture_output=True,
+                                    timeout=30, check=False).returncode == 0
+            if bus.exists() and on_bus and state in ("running", "degraded"):
                 break
             if time.monotonic() > deadline:
                 raise RuntimeError(f"no user session after {timeout:.0f} s (systemd --user: {state or 'no answer'}, "
-                                   f"bus {'there' if bus.exists() else 'missing'})")
+                                   f"bus {'there' if bus.exists() else 'missing'}, manager on the bus: {on_bus})")
             time.sleep(5)
         self.results["run_info"]["user_session"] = {"systemd_user": state, "bus": str(bus)}
 
