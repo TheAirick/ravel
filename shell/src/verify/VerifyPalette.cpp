@@ -190,8 +190,7 @@ QStringList checkTypedAddresses(QObject* root, TabManager* tabs, QObject* palett
     int const openTab = tabs->createTab(QStringLiteral("https://open.ravel.test/page"), false, -1, true);
     auto card = [&]() { return palette->findChild<QQuickItem*>(QStringLiteral("commandPaletteCard")); };
 
-    // A History row for the shop's front page, whatever its title: the visits below can't load, and
-    // each one renames the page's History entry once it has failed.
+    // A History row for the shop's front page, in any spelling of its address.
     auto isShopHistory = [&](QVariantList const& all, int i) {
         for (QString const& url : { QStringLiteral("https://www.shop.ravel.test/"), QStringLiteral("https://shop.ravel.test/"),
                  QStringLiteral("https://shop.ravel.test") }) {

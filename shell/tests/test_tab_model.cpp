@@ -7684,6 +7684,47 @@ void test_qml_singleton_members_exist()
 // shell reads these valid TOML spellings the way raveld does.
 // RAV-57: an archived tab from a Sandboxed Space remembers it, across a session save and load,
 // so palette.sock keeps it hidden even if its Space later goes away or stops being Sandboxed.
+// RAV-239: tabs, archived tabs and shortcuts saved while an error page showed get their site's name back.
+void test_saved_error_page_names_are_cleared()
+{
+    Ravel::TabManager tabs;
+    QString const cant = QStringLiteral(u"Can\u2019t reach ");
+    auto item = [](QString const& url, QString const& title) {
+        return QJsonObject { { QStringLiteral("url"), url }, { QStringLiteral("title"), title } };
+    };
+    auto tab = [&](int id, QString const& url, QString const& title) {
+        QJsonObject out = item(url, title);
+        out.insert(QStringLiteral("id"), id);
+        out.insert(QStringLiteral("workspaceId"), QStringLiteral("default"));
+        return out;
+    };
+    QJsonObject archived = item(QStringLiteral("https://old.example/a"), cant + QStringLiteral("old.example"));
+    archived.insert(QStringLiteral("archiveId"), QStringLiteral("archive-1"));
+    QJsonObject space { { QStringLiteral("id"), QStringLiteral("default") }, { QStringLiteral("name"), QStringLiteral("Personal") },
+        { QStringLiteral("startPageShortcuts"), QJsonArray { item(QStringLiteral("https://short.example/"), cant + QStringLiteral("short.example")) } } };
+    QJsonObject const session {
+        { QStringLiteral("version"), tabs.serializeSessionToJson().value(QStringLiteral("version")) },
+        { QStringLiteral("workspaces"), QJsonArray { space } },
+        { QStringLiteral("tabs"), QJsonArray {
+            tab(1, QStringLiteral("https://down.example/page"), cant + QStringLiteral("down.example")),
+            tab(2, QStringLiteral("https://blog.example/post"), cant + QStringLiteral("down.example")),
+            tab(3, QStringLiteral("https://fine.example/"), QStringLiteral("Fine")) } },
+        { QStringLiteral("archivedTabs"), QJsonArray { archived } },
+    };
+    bool const restored = tabs.restoreSessionFromJson(session);
+    auto const* down = tabs.tabById(1);
+    auto const* blog = tabs.tabById(2);
+    auto const* fine = tabs.tabById(3);
+    check(restored && down && down->title == QStringLiteral("down.example"), "RAV-239: a tab saved as an error page is called by its site");
+    check(blog && blog->title == cant + QStringLiteral("down.example") && fine && fine->title == QStringLiteral("Fine"),
+        "RAV-239: other saved names are left alone");
+    check(tabs.archivedTabs().value(0).toMap().value(QStringLiteral("title")).toString() == QStringLiteral("old.example"),
+        "RAV-239: so is an archived tab");
+    check(tabs.startPageShortcutsForWorkspace(QStringLiteral("default")).value(0).toMap().value(QStringLiteral("title")).toString()
+            == QStringLiteral("short.example"),
+        "RAV-239: and a start page shortcut");
+}
+
 void test_archived_sandboxed_tabs_remember_it()
 {
     QTemporaryDir tmp;
@@ -13647,6 +13688,7 @@ int main(int argc, char* argv[])
     test_tab_creation_switching_and_closing();
     test_config_reads_toml_like_raveld();
     test_archived_sandboxed_tabs_remember_it();
+    test_saved_error_page_names_are_cleared();
     test_middle_click_smart_placement();
     test_tab_groups_crud_and_utilities();
     test_today_clear_sort_and_tidy();

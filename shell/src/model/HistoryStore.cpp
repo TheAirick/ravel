@@ -1,7 +1,9 @@
 #include "model/HistoryStore.h"
 
 #include "config/RavelConfig.h"
+#include "engine/ErrorPage.h"
 #include "engine/RavelWebViewItem.h"
+#include "model/ErrorPageTitle.h"
 #include "model/SessionStore.h"
 #include "model/TabManager.h"
 #include "model/TextMatch.h"
@@ -14,6 +16,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QJSEngine>
+#include <QSet>
 #include <QStandardPaths>
 #include <QUrl>
 
@@ -521,6 +524,9 @@ void HistoryStore::loadFromJsonObject(QJsonObject const& root)
             HistoryEntry& prev = loaded[seenIt.value()];
             prev.visitCount += visitCount;
             prev.visitedAtMs = std::max(prev.visitedAtMs, visitedAt);
+            if (QString const other = obj.value(QStringLiteral("title")).toString().trimmed();
+                !other.isEmpty() && isErrorPageTitle(prev.title, url) && !isErrorPageTitle(other, url))
+                prev.title = other;
             continue;
         }
 
@@ -538,6 +544,23 @@ void HistoryStore::loadFromJsonObject(QJsonObject const& root)
         loaded.append(std::move(e));
         if (loaded.size() >= kMaxEntries)
             break;
+    }
+
+    // RAV-239: until Dec 2026 a visit that failed was saved as "Can't reach ...", and could rename a page
+    // that had loaded before. An entry seen only once, on a site that never loaded anything (no icon, no page
+    // with a name of its own), never was a page. Any other may have been, so it stays, under its site's name.
+    QSet<QString> reachedHosts;
+    for (HistoryEntry const& e : std::as_const(loaded)) {
+        if (!isErrorPageTitle(e.title, e.url))
+            reachedHosts.insert(displayHostForUrl(e.url));
+    }
+    loaded.removeIf([&](HistoryEntry const& e) {
+        return e.visitCount == 1 && e.faviconSource.isEmpty() && isErrorPageTitle(e.title, e.url)
+            && !reachedHosts.contains(displayHostForUrl(e.url));
+    });
+    for (HistoryEntry& e : loaded) {
+        if (isErrorPageTitle(e.title, e.url))
+            e.title = displayHostForUrl(e.url);
     }
 
     m_entries = std::move(loaded);
@@ -867,7 +890,8 @@ void HistoryStore::attachToWebView(int tabId, RavelWebViewItem* view)
     QPointer<RavelWebViewItem> safeView(view);
 
     auto recordLoadedPage = [this, tabId, safeView](QString const& loadedUrl) {
-        if (!safeView || safeView->privateSession())
+        // A visit that failed isn't one (RAV-239). Nor does its page name the site, or have its icon.
+        if (!safeView || safeView->privateSession() || showsErrorPage(safeView))
             return;
         QString wsId;
         if (m_tabManager) {
@@ -884,13 +908,14 @@ void HistoryStore::attachToWebView(int tabId, RavelWebViewItem* view)
     conns.append(connect(view, &RavelWebViewItem::pageAdopted, this, recordLoadedPage));
 
     conns.append(connect(view, &RavelWebViewItem::titleChanged, this, [this, safeView]() {
-        if (!safeView || safeView->privateSession())
+        if (!safeView || safeView->privateSession() || showsErrorPage(safeView))
             return;
-        updateMetadataForUrl(safeView->url(), safeView->title(), QString());
+        // The next page's title arrives before the view's own address changes.
+        updateMetadataForUrl(shownPageUrl(safeView), safeView->title(), QString());
     }));
 
     conns.append(connect(view, &RavelWebViewItem::faviconSourceChanged, this, [this, safeView]() {
-        if (!safeView || safeView->privateSession())
+        if (!safeView || safeView->privateSession() || showsErrorPage(safeView))
             return;
         updateMetadataForUrl(safeView->url(), QString(), safeView->faviconSource());
     }));
