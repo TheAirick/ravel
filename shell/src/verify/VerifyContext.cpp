@@ -153,6 +153,17 @@ ThreadTimes threadTimes()
     return fields.size() >= 2 ? ThreadTimes { fields.at(0).toLongLong(), fields.at(1).toLongLong() } : ThreadTimes {};
 }
 
+// How long at least one program on this PC has been queuing for a CPU, since it started, in microseconds.
+qint64 cpuPressureUs()
+{
+    QFile file(QStringLiteral("/proc/pressure/cpu"));
+    if (!file.open(QIODevice::ReadOnly))
+        return 0;
+    QByteArray const some = file.readLine();
+    qsizetype const at = some.indexOf("total=");
+    return at < 0 ? 0 : some.mid(at + 6).trimmed().toLongLong();
+}
+
 }
 
 void UnstarvedTimer::restart()
@@ -160,13 +171,44 @@ void UnstarvedTimer::restart()
     ThreadTimes const now = threadTimes();
     m_waitedNsAtStart = now.waitedNs;
     m_ranNsAtStart = now.ranNs;
+    m_pressureUsAtStart = cpuPressureUs();
     m_wall.start();
 }
 
-qint64 UnstarvedTimer::starved() const { return (threadTimes().waitedNs - m_waitedNsAtStart) / 1000000; }
+UnstarvedTimer::Reading UnstarvedTimer::read() const
+{
+    qint64 const wallMs = m_wall.elapsed();
+    ThreadTimes const now = threadTimes();
+    Reading r;
+    r.starvedMs = (now.waitedNs - m_waitedNsAtStart) / 1000000;
+    r.workedMs = (now.ranNs - m_ranNsAtStart) / 1000000;
+    r.ms = qMax<qint64>(0, wallMs - r.starvedMs);
+    r.waitedMs = qMax<qint64>(0, r.ms - r.workedMs);
+    r.pcWasBusy = cpuPressureUs() - m_pressureUsAtStart > wallMs * 1000 / 20;
+    return r;
+}
 
-qint64 UnstarvedTimer::worked() const { return (threadTimes().ranNs - m_ranNsAtStart) / 1000000; }
-
-qint64 UnstarvedTimer::elapsed() const { return qMax<qint64>(0, m_wall.elapsed() - starved()); }
+TimeLimitResult checkTimeLimit(qint64 limitMs, std::function<UnstarvedTimer::Reading()> const& pass)
+{
+    TimeLimitResult result;
+    auto measure = [&]() {
+        UnstarvedTimer::Reading const r = pass();
+        result.log += QStringLiteral("%1%2 ms (%3 waiting, %4 work; %5 without a CPU, PC %6)")
+                          .arg(result.log.isEmpty() ? QString() : QStringLiteral(", "))
+                          .arg(r.ms).arg(r.waitedMs).arg(r.workedMs).arg(r.starvedMs)
+                          .arg(r.pcWasBusy ? QStringLiteral("busy") : QStringLiteral("quiet"));
+        return r;
+    };
+    UnstarvedTimer::Reading const first = measure();
+    result.ok = first.ms < limitMs;
+    if (!result.ok && first.pcWasBusy && first.waitedMs < limitMs) {
+        result.log += QStringLiteral(", over the limit on a busy PC, so twice more");
+        bool const second = measure().ms < limitMs;
+        bool const third = measure().ms < limitMs;
+        result.ok = second && third;
+    }
+    result.log += QStringLiteral("; limit %1 ms").arg(limitMs);
+    return result;
+}
 
 } // namespace Ravel

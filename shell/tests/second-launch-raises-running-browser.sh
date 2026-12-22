@@ -9,9 +9,11 @@
 #   exit 0 = pass, 1 = fail, 2 = could not run the check
 #
 # A busy PC can keep the processes from running for seconds, and that says nothing about Ravel (RAV-235).
-# So the launches wait for the answer itself (RAVEL_TEST_HANDOFF_WAIT_MS, test builds only), and the time
-# limits here leave out the time the two processes were ready to run but got no CPU
-# (/proc/<pid>/schedstat). On a quiet PC that is nothing, and the limits are the plain ones.
+# So here a launch doesn't give up when a running browser hasn't answered after 1 s, but waits for the answer
+# and logs how long it took (RAVEL_TEST_HANDOFF_WAIT_MS; needs a shell built with RAVEL_BUILD_TESTS). This
+# script then holds that time to the same 1 s. The time limits leave out the time the two processes were
+# ready to run but got no CPU (/proc/<pid>/schedstat); on a quiet PC that is nothing. How long a launch waits
+# for a browser that is still starting is not touched: that is the shipped 10 s.
 #
 # Safety: every HOME/XDG directory is a fresh mktemp directory, D-Bus/Wayland/X are unset and
 # Qt runs offscreen, so nothing touches the user's real browser, profile, sockets or cgroups.
@@ -56,14 +58,43 @@ for _ in $(seq 1 240); do
   sleep 0.25
 done
 [ -S "$T/run/ravel/shell-handoff.sock" ] || { echo "first instance never opened its handoff socket"; exit 2; }
-# The socket opens early in the start; this part is about a browser that is up. Once the engine's answer
-# about this PC's graphics is saved, the browser's own loop runs and its start is over (part 2 is about
-# launches during the start). A probe that fails saves nothing: go on after 30 s.
+# The socket opens early in the start; this part is about a browser that is up (part 2 is about launches
+# during the start). First the engine saves what it found out about this PC's graphics, and may restart its
+# drawing process for it. Then the browser is up once it has answered at once for a whole second: a question
+# it always refuses, every 0.1 s, each answered within 0.25 s. If that takes over 30 s, go on and say so: a
+# browser that is always slow to answer must fail the 1 s limit below, not wait here.
+facts="$T/data/ravel/profile/cache/SystemFacts.json"
 for _ in $(seq 1 120); do
-  [ -n "$(find "$T/cache" -name SystemFacts.json 2>/dev/null)" ] && break
+  [ -f "$facts" ] && break
   kill -0 "$A_PID" 2>/dev/null || { echo "first instance exited early:"; tail -20 "$T/a.log"; exit 2; }
   sleep 0.25
 done
+[ -f "$facts" ] || echo "NOTE: no answer from the engine's graphics probe after 30 s, going on without it"
+command -v python3 >/dev/null || { echo "python3 is needed to ask the first instance whether it is up"; exit 2; }
+python3 - "$T/run/ravel/shell-handoff.sock" <<'PY'
+import socket, sys, time
+start, quick_since = time.monotonic(), None
+while time.monotonic() - start < 30:
+    asked = time.monotonic()
+    try:
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(30)
+            s.connect(sys.argv[1])
+            s.sendall(b'{"action":"are-you-up"}\n')
+            answered = bool(s.recv(4096))
+    except OSError:
+        answered = False
+    now = time.monotonic()
+    if not answered or now - asked > 0.25:
+        quick_since = None
+    elif quick_since is None:
+        quick_since = asked
+    elif now - quick_since >= 1:
+        print(f"the first browser is up: it answered at once for a second, {now - start:.1f} s after its graphics probe")
+        sys.exit(0)
+    time.sleep(0.1)
+print("NOTE: the first browser didn't answer at once for a whole second within 30 s, going on anyway")
+PY
 
 # The second launch, exactly what a dock icon or `Exec=ravel-shell %u` with no URL runs.
 fail() { echo "FAIL: $*"; echo "--- second launch:"; tail -5 "$T/b.log"; echo "--- running browser:"; tail -10 "$T/a.log"; exit 1; }
@@ -87,9 +118,10 @@ own=$((elapsed - a_starved - b_starved))
 [ "$rc" -eq 0 ] || fail "the second launch exited with rc=$rc (expected 0)"
 grep -q "Ravel is already running; brought its window forward" "$T/b.log" || fail "the second launch didn't hand over to the running browser"
 [ "$own" -le 5000 ] || fail "the second launch took ${own} ms of its own to hand off (expected a few hundred)"
-# A launch gives the running browser 1 s to answer (a shipped build has no answer time in its log and gave up by itself).
+# A launch gives the running browser 1 s to answer. The logged time has the launch's own wait for a CPU taken off.
 answer=$(answer_ms "$T/b.log")
-[ $((${answer:-0} - a_starved - b_starved)) -le 1000 ] || fail "the running browser took ${answer} ms to answer, starved for only $((a_starved + b_starved)) ms (limit: 1000 ms of its own)"
+[ -n "$answer" ] || fail "the second launch didn't log how long the answer took (is this shell built with RAVEL_BUILD_TESTS?)"
+[ $((answer - a_starved)) -le 1000 ] || fail "the running browser took ${answer} ms to answer, and was without a CPU for only ${a_starved} ms of it (limit: 1000 ms of its own)"
 kill -0 "$A_PID" 2>/dev/null || fail "the running browser exited"
 for _ in $(seq 1 40); do
   grep -q "a second launch raised this window" "$T/a.log" && break
@@ -97,7 +129,7 @@ for _ in $(seq 1 40); do
 done
 grep -q "a second launch raised this window" "$T/a.log" || fail "the running browser never got the raise request"
 [ -S "$T/run/ravel/shell-handoff.sock" ] || fail "the running browser lost its handoff socket"
-echo "PASS: second launch with no URL raised the running browser and exited 0 after ${elapsed} ms (answered after ${answer:-?} ms; starved: browser ${a_starved} ms, launch ${b_starved} ms)"
+echo "PASS: second launch with no URL raised the running browser and exited 0 after ${elapsed} ms (answered after ${answer} ms; starved: browser ${a_starved} ms, launch ${b_starved} ms)"
 
 # Part 2: two launches at once, each round on a fresh profile.
 round=0
@@ -132,7 +164,9 @@ for gap in 0 0 0.05 0.1 0.2; do
   [ $((elapsed - starved)) -le 10000 ] || rfail "handing over took ${elapsed} ms, starved for only ${starved} ms (limit: 10 s of their own)"
   answer=$(answer_ms "$elog")
   if grep -q "Ravel is already running; brought its window forward" "$elog"; then
-    [ $((${answer:-0} - starved)) -le 1000 ] || rfail "the running browser took ${answer} ms to answer, starved for only ${starved} ms (limit: 1000 ms of its own)"
+    if [ "$survivor" = "$ONE" ]; then kept_starved=$one_starved; else kept_starved=$two_starved; fi
+    [ -n "$answer" ] || rfail "the launch didn't log how long the answer took (is this shell built with RAVEL_BUILD_TESTS?)"
+    [ $((answer - kept_starved)) -le 1000 ] || rfail "the running browser took ${answer} ms to answer, and was without a CPU for only ${kept_starved} ms (limit: 1000 ms of its own)"
   fi
   for _ in $(seq 1 40); do grep -q "a second launch raised this window" "$slog" && break; sleep 0.25; done
   grep -q "a second launch raised this window" "$slog" || rfail "the running browser never got the raise request"

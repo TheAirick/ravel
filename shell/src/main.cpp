@@ -1072,17 +1072,13 @@ int main(int argc, char* argv[])
         }
     }
 
-    // How long to wait for a running shell to answer, and for one that is still starting to be up.
     int answerWaitMs = Ravel::ShellHandoff::kDefaultClientTimeoutMs;
-    int startWaitMs = 10000;
-    bool reportAnswerTime = false;
 #ifdef RAVEL_TIMING_FAULT_INJECTION
-    // RAV-235: the second-launch test measures these times itself and takes off what the PC was too
+    // RAV-235: the second-launch test measures the answer time itself and takes off what the PC was too
     // busy for, so there a launch waits for the answer itself. Only in test builds.
-    if (int const testWaitMs = qEnvironmentVariableIntValue("RAVEL_TEST_HANDOFF_WAIT_MS"); testWaitMs > 0) {
-        answerWaitMs = startWaitMs = testWaitMs;
-        reportAnswerTime = true;
-    }
+    int const testAnswerWaitMs = qEnvironmentVariableIntValue("RAVEL_TEST_HANDOFF_WAIT_MS");
+    if (testAnswerWaitMs > 0)
+        answerWaitMs = testAnswerWaitMs;
 #endif
 
     // What this launch asks a running shell to do: open (or Peek) its link, else bring the window
@@ -1097,14 +1093,16 @@ int main(int argc, char* argv[])
             return Ravel::ShellHandoff::sendRequest(handoffSocketPath,
                 wantPeekAction ? QStringLiteral("peek") : QStringLiteral("open"), targetUrl, outErr, answerWaitMs);
         }
-        auto const asked = std::chrono::steady_clock::now();
+#ifdef RAVEL_TIMING_FAULT_INJECTION
+        Ravel::UnstarvedTimer const asked;
+#endif
         auto status = Ravel::ShellHandoff::sendRequest(handoffSocketPath, QStringLiteral("raise"), QString(), outErr, answerWaitMs);
         if (status == Ravel::ShellHandoff::SendStatus::Rejected)
             status = Ravel::ShellHandoff::sendRequest(handoffSocketPath, QStringLiteral("open"), QString(), outErr, answerWaitMs);
-        if (reportAnswerTime && status == Ravel::ShellHandoff::SendStatus::Accepted) {
-            std::cerr << "ravel-shell: handoff: answered after "
-                      << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - asked).count() << " ms\n";
-        }
+#ifdef RAVEL_TIMING_FAULT_INJECTION
+        if (testAnswerWaitMs > 0 && status == Ravel::ShellHandoff::SendStatus::Accepted)
+            std::cerr << "ravel-shell: handoff: answered after " << asked.elapsed() << " ms\n";
+#endif
         return status;
     };
     bool const launchWantsOwnStart = resetSession || showOnboarding || exerciseHoverOverlay;
@@ -1141,7 +1139,7 @@ int main(int argc, char* argv[])
                 std::cerr << "ravel-shell: Ravel is already running on this profile; close it first\n";
                 return 1;
             }
-            auto const deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(startWaitMs);
+            auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
             while (instanceLockFd < 0) {
                 QString handoffErr;
                 auto const status = requestRunningInstance(&handoffErr);
@@ -1154,7 +1152,7 @@ int main(int argc, char* argv[])
                     return 1;
                 }
                 if (std::chrono::steady_clock::now() >= deadline) {
-                    std::cerr << "ravel-shell: another Ravel is starting on this profile but did not answer within " << startWaitMs / 1000 << " s; "
+                    std::cerr << "ravel-shell: another Ravel is starting on this profile but did not answer within 10 s; "
                                  "not starting a second copy\n";
                     return 1;
                 }

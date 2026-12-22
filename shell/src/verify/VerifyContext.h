@@ -134,20 +134,42 @@ RavelWebViewItem* locateActiveWebView(QObject* rootObj);
 void waitForEnginePlatformFeatures();
 
 // A stopwatch that leaves out the time the thread using it was ready to run but got no CPU, because
-// other programs had it (RAV-235). On a quiet PC it is an ordinary stopwatch. On a busy one it still
-// counts everything Ravel does or waits for itself, so a time limit measured with it means the same there.
+// others had it (RAV-235). On a quiet PC it is an ordinary stopwatch. On a busy one it still counts
+// everything the thread does or waits for itself.
 class UnstarvedTimer {
 public:
+    struct Reading {
+        qint64 ms { 0 };        // the time that counts: working and waiting
+        qint64 workedMs { 0 };  // CPU time the thread used
+        qint64 waitedMs { 0 };  // it slept: for a timer, an animation, somebody else's answer
+        qint64 starvedMs { 0 }; // left out: ready to run, but without a CPU
+        // Some program on this PC had to queue for a CPU for 5% of the time or more. While cores are
+        // shared like that, the same work takes more CPU time than it needs.
+        bool pcWasBusy { false };
+    };
+
     UnstarvedTimer() { restart(); }
     void restart();
-    qint64 elapsed() const;
-    qint64 starved() const;
-    qint64 worked() const; // the CPU time the thread has used
+    Reading read() const;
+    qint64 elapsed() const { return read().ms; }
 
 private:
     QElapsedTimer m_wall;
-    qint64 m_waitedNsAtStart { 0 };
     qint64 m_ranNsAtStart { 0 };
+    qint64 m_waitedNsAtStart { 0 };
+    qint64 m_pressureUsAtStart { 0 };
 };
+
+// Checks a time limit so that a busy PC can't fail it by luck and a slow Ravel can't pass it (RAV-235).
+// `pass` does the thing once, from the same start every time, and says how long it took.
+//
+// Over the limit is a failure at once if the PC was quiet, or if waiting alone reached the limit: a wait
+// doesn't get longer on a busy PC. What is left is work that took long while cores were shared, and one look
+// can't tell that from a slow Ravel. Then it is done twice more, and both must be under the limit.
+struct TimeLimitResult {
+    bool ok { false };
+    QString log; // every time that was measured, and why there was more than one
+};
+TimeLimitResult checkTimeLimit(qint64 limitMs, std::function<UnstarvedTimer::Reading()> const& pass);
 
 } // namespace Ravel
