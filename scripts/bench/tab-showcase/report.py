@@ -30,16 +30,19 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-ORDER = ["ravel", "ravel-aggressive", "chromium", "firefox", "helium", "zen"]
+ORDER = ["ravel", "ravel-aggressive", "ravel-as-installed", "chromium", "firefox", "helium", "zen"]
 NAMES = {"ravel": "Ravel (default sleep)", "ravel-aggressive": "Ravel (most aggressive sleep)",
+         "ravel-as-installed": "Ravel (as installed, ad blocker on)",
          "chromium": "Chromium (Memory Saver: Maximum)", "firefox": "Firefox (tab unloading on)",
          "helium": "Helium (Memory Saver: Maximum)", "zen": "Zen (tab unloading on)"}
-SHORT = {"ravel": "Ravel", "ravel-aggressive": "Ravel, aggressive", "chromium": "Chromium", "firefox": "Firefox",
+SHORT = {"ravel": "Ravel", "ravel-aggressive": "Ravel, aggressive", "ravel-as-installed": "Ravel, as installed", "chromium": "Chromium", "firefox": "Firefox",
          "helium": "Helium", "zen": "Zen"}
 # Categorical slots in fixed order (validated reference palette, light surface): blue, orange, aqua, yellow.
 COLOR = {"ravel": "#257de0", "chromium": "#f47230", "firefox": "#00b894", "ravel-aggressive": "#f2a600",
+         "ravel-as-installed": "#257de0",
          # The PC run (Helium, Zen) is charted on its own: Chromium's and Firefox's slots by engine family.
          "helium": "#f47230", "zen": "#00b894"}
 TEXT, TEXT2, GRID = "#191919", "#666666", "#e6e6e6"
@@ -96,7 +99,7 @@ def chart_over_time(data: dict, out: Path, n, skip: frozenset = frozenset()) -> 
             if t is None or v is None:
                 continue
             xs.append(t / 60)
-            ys.append(v / 1024)
+            ys.append((v + (fnum(r.get("swap_pss_mb")) or 0)) / 1024)
         if not xs:
             continue
         ax.plot(xs, ys, color="#bbbbbb" if b in skip else COLOR[b], linewidth=2, solid_capstyle="round",
@@ -114,7 +117,7 @@ def chart_over_time(data: dict, out: Path, n, skip: frozenset = frozenset()) -> 
                     fontsize=10, color=TEXT)
         ax.plot([x], [y], marker="o", markersize=5, color="#bbbbbb" if b in skip else COLOR[b])
     ax.set_xlabel("minutes since the browser started", color=TEXT2)
-    ax.set_ylabel("memory, all processes (PSS, GB)", color=TEXT2)
+    ax.set_ylabel("memory, all processes, swapped-out memory counted (GB)", color=TEXT2)
     ax.set_ylim(bottom=0)
     ax.set_title(f"Memory with {n} sites open, over time", loc="left", color=TEXT, fontsize=14, pad=14)
     ax.margins(x=0.02)
@@ -133,13 +136,14 @@ def chart_final(data: dict, out: Path, n, skip: frozenset = frozenset()) -> None
     ax.grid(axis="x", color=GRID, linewidth=0.8)
     ax.grid(axis="y", visible=False)
     labels = [NAMES[b] + ("\n(not comparable)" if b in skip else "") for b, _ in rows][::-1]
-    vals = [f["pss_mb"] / 1024 for _, f in rows][::-1]
+    total = lambda f: ((f.get("pss_mb_last") or f["pss_mb"]) + (f.get("swap_pss_mb") or 0)) / 1024  # noqa: E731
+    vals = [total(f) for _, f in rows][::-1]
     cols = ["#cccccc" if b in skip else COLOR[b] for b, _ in rows][::-1]
     bars = ax.barh(labels, vals, color=cols, height=0.55)
     for bar, (_b, f) in zip(bars, rows[::-1]):
-        ax.annotate(f"{f['pss_mb'] / 1024:.2f} GB", xy=(bar.get_width(), bar.get_y() + bar.get_height() / 2),
+        ax.annotate(f"{total(f):.2f} GB", xy=(bar.get_width(), bar.get_y() + bar.get_height() / 2),
                     xytext=(6, 0), textcoords="offset points", va="center", fontsize=10, color=TEXT)
-    ax.set_xlabel("memory after the idle time, all processes (PSS, GB)", color=TEXT2)
+    ax.set_xlabel("memory after the idle time, all processes, swapped-out memory counted (GB)", color=TEXT2)
     ax.set_title(f"Final memory with {n} sites open", loc="left", color=TEXT, fontsize=14, pad=12)
     ax.set_xlim(0, max(vals) * 1.18 if vals else 1)
     for ext in ("png", "svg"):
@@ -252,7 +256,8 @@ def hero(data: dict, summ: dict, out: Path, skip: frozenset = frozenset()) -> No
 
 
 # Each browser's tab-sleeping setting, as the summary card states it.
-SETTING = {"ravel": "defaults: freeze after 2 min, unload after 30 min",
+SETTING = {"ravel": "defaults: freeze after 2 min, unload after 15 min or sooner",
+           "ravel-as-installed": "defaults, with ad, tracker and cookie-banner blocking on",
            "ravel-aggressive": "most aggressive: set to freeze after 30 s, unload after 15 min",
            "chromium": "Memory Saver Maximum: discard after 2 h unused",
            "firefox": "tab unloading on (unloads only when memory runs low)",
@@ -260,7 +265,7 @@ SETTING = {"ravel": "defaults: freeze after 2 min, unload after 30 min",
            "zen": "tab unloading on (unloads only when memory runs low)"}
 
 
-def summary_card(groups: list[tuple[str, dict, dict]], out: Path, bg_min) -> None:
+def summary_card(groups: list[tuple[str, dict, dict]], out: Path, bg_min, n_sites=100) -> None:
     """One screenshot-friendly image: every browser's numbers side by side, one block per machine.
 
     Each group is (title, summary, flags): a flagged browser is greyed out with the flag's text, for a
@@ -274,7 +279,7 @@ def summary_card(groups: list[tuple[str, dict, dict]], out: Path, bg_min) -> Non
     H = 150 + len(groups) * 160 + rows * row_h + 110
     img = Image.new("RGB", (W, H), "white")
     d = ImageDraw.Draw(img)
-    d.text((pad, 36), "100 real sites open, then left alone: memory, CPU and waking", fill=TEXT, font=font(34))
+    d.text((pad, 36), f"{n_sites} real sites open, then left alone: memory, CPU and waking", fill=TEXT, font=font(34))
     d.text((pad, 86), "Lower is better for memory, CPU and wake time. Memory is PSS summed over every browser process; "
            "\"+ swapped\" is memory the kernel moved to zram, which still exists.", fill=TEXT2, font=font(17, bold=False))
     y = 140
@@ -309,7 +314,7 @@ def summary_card(groups: list[tuple[str, dict, dict]], out: Path, bg_min) -> Non
             if r.get("total_rest_gb") is not None:
                 sw = r["total_rest_gb"] - (r.get("pss_last_gb") or 0)
                 rest = gb(r["total_rest_gb"]) + (f" ({r['pss_last_gb']:.2f} + {sw:.2f} sw.)" if sw >= 0.005 else "")
-            cells = [f"{r.get('sites_opened', 0)} of 100", peak, rest,
+            cells = [f"{r.get('sites_opened', 0)} of {n_sites}", peak, rest,
                      "–" if cpu is None else (f"{cpu:.3f}%" if cpu < 10 else f"{cpu:.1f}%"), "not measured" if wake is None else f"{wake:,.0f} ms", back]
             x = pad + name_w
             for (c, w), v in zip(cols, cells):
@@ -326,7 +331,7 @@ def summary_card(groups: list[tuple[str, dict, dict]], out: Path, bg_min) -> Non
             y += 50
         y += 36
     d.text((pad, H - 80), "Background CPU: % of one core over the last 5 idle minutes. Wake: switch to the first painted frame "
-           "of a sleeping tab. Back where left: scroll, video time and typed text checked after waking.",
+           "of a sleeping tab. Back where left: pictures before and after compared, the same for every browser.",
            fill=TEXT2, font=font(15, bold=False))
     d.text((pad, H - 52), "Every browser drew with software rendering in its own virtual display. Full method and tables: "
            "results.md and the README beside this image.", fill=TEXT2, font=font(15, bold=False))
@@ -378,6 +383,59 @@ def wake_state(results: dict, w: dict) -> str:
             "?": "unknown"}.get(st, st)
 
 
+def place_shift(left: Path, woken: Path) -> tuple[float, int, float] | None:
+    """Did the page come back at the same place? Slides the picture taken after waking up and down over the
+    one taken before sleep and returns (best match, its offset in picture pixels, match at offset 0), where a
+    match is the correlation of the two (1 = identical, 0 = unrelated)."""
+    if not left.exists() or not woken.exists():
+        return None
+    a, b = (np.asarray(Image.open(p).convert("L"), dtype=np.float32)[:, ::4] for p in (left, woken))
+    if a.shape != b.shape:
+        return None
+
+    def match(x, y):
+        x, y = x - x.mean(), y - y.mean()
+        d = float(np.sqrt((x * x).sum() * (y * y).sum()))
+        return float((x * y).sum()) / d if d > 1e-3 else 0.0
+    h, best = a.shape[0], (-2.0, 0)
+    for off in range(-int(h * 0.8), int(h * 0.8) + 1):
+        m = match(a[off:], b[:h - off]) if off >= 0 else match(a[:h + off], b[-off:])
+        if m > best[0]:
+            best = (m, off)
+    return round(best[0], 2), best[1], round(match(a, b), 2)
+
+
+def judge_places(d: dict) -> None:
+    """Fill each wake's "back", the same way for every browser. Tabs that were only scrolled are judged from
+    the two pictures (same place: best match within 3 pixels of no offset, and a match of at least 0.7). The
+    probe page reports itself. The video and the typed text on real sites can't be told from a correlation:
+    a person looks at the two pictures and writes the answer in by_eye.json ({"youtube": "yes", ...})."""
+    eye = json.loads((d["dir"] / "by_eye.json").read_text()) if (d["dir"] / "by_eye.json").exists() else {}
+    for w in d["wakes"]:
+        shots = d["dir"] / "shots"
+        p = place_shift(shots / f"left-{w['key']}.png", shots / f"woken-{w['key']}.png")
+        w["pic_match"], w["pic_offset"], w["pic_match_at_0"] = p or ("", "", "")
+        if w["key"] == "probe":
+            w["back"], w["back_how"] = {"True": "yes", "False": "no"}.get(w.get("kept"), "can't tell"), "page's own report"
+        elif w["key"] in eye:
+            w["back"], w["back_how"] = eye[w["key"]], "pictures, by eye"
+        elif w.get("action") == "scroll" and p:
+            w["back"], w["back_how"] = "yes" if abs(p[1]) <= 3 and p[2] >= 0.7 else "no", "pictures, compared"
+        else:
+            w["back"], w["back_how"] = "can't tell", "-"
+
+
+def other_load(samples: list[dict], phases: tuple) -> dict:
+    """CPU the rest of the machine used meanwhile (another build), % of one core."""
+    xs = [(fnum(x.get("other_cpu_pct")), x.get("other_top", "")) for x in samples if x.get("phase") in phases]
+    xs = [x for x in xs if x[0] is not None]
+    if not xs:
+        return {}
+    top = max(xs)
+    return {"median": round(statistics.median(x[0] for x in xs), 1), "max": top[0], "max_top": top[1],
+            "samples_over_100": sum(1 for x in xs if x[0] > 100), "samples": len(xs)}
+
+
 def run_info(d: dict) -> dict:
     """Harness and build of a run: results.json's run_info, else run_info.json beside it (reconstructed
     after the fact for runs made before the harness recorded it)."""
@@ -421,7 +479,7 @@ def summarise(data: dict) -> dict:
         wakes = d["wakes"]
         fc = [fnum(w.get("first_content_ms")) for w in wakes]
         st = [fnum(w.get("settled_ms")) for w in wakes]
-        kept = [w.get("kept") for w in wakes]
+        kept = [{"yes": "True", "no": "False"}.get(w.get("back"), w.get("back")) for w in wakes]
         opened = d["opened"]
         samples = d["samples"]
         peak = max(samples, key=lambda x: fnum(x["pss_mb"], 0) + fnum(x["swap_pss_mb"], 0), default={})
@@ -451,6 +509,9 @@ def summarise(data: dict) -> dict:
             "max_frozen": max((int(fnum(x.get("frozen"), 0)) for x in samples), default=0),
             "freezer_off": b.startswith("ravel") and not any("tab-process" in c for c in r.get("cgroups_counted") or [])
                            and bool(r.get("cgroups_counted")),
+            "other_load_idle": other_load(samples, ("idle",)),
+            "other_load_run": other_load(samples, ("open", "use", "background", "idle", "wake")),
+            "decoys": (r.get("run_info") or {}).get("decoys"),
             "guard_waits": sum(1 for e in d.get("events", []) if e.get("event") == "memory_guard_wait"),
             "harness": info.get("harness", "unknown"), "build": info.get("build", "-"),
             "run_info_reconstructed": bool(info.get("reconstructed")),
@@ -507,6 +568,12 @@ def results_md(data: dict, s: dict, args) -> str:
         ("Wake, until the page settles, median (ms)", lambda x: fmt(x["wake_settled_median_ms"], 0)),
         ("Woken tabs back where they were left (yes / no / can't tell)",
          lambda x: f"{x['kept_true']} / {x['kept_false']} / {x['kept_unknown']}"),
+        ("Decoys on the probe page (ad script / tracker / cookie banner)",
+         lambda x: " / ".join(x["decoys"].values()) if x.get("decoys") else "not recorded"),
+        ("Other programs' CPU, idle window: median, highest (% of one core)",
+         lambda x: f"{x['other_load_idle']['median']}, {x['other_load_idle']['max']}" if x.get("other_load_idle") else "not recorded"),
+        ("Other programs' CPU, whole run: median, highest (% of one core)",
+         lambda x: f"{x['other_load_run']['median']}, {x['other_load_run']['max']}" if x.get("other_load_run") else "not recorded"),
         ("Sites blank after opening (of those opened)", lambda x: f"{x['sites_blank']} of {x['sites_opened']}"),
         ("Version", lambda x: x["version"]),
         ("Harness commit, Ravel commit", lambda x: f"{x['harness']}, {x['build']}" + (" (reconstructed)" if x.get("run_info_reconstructed") else "")),
@@ -520,15 +587,15 @@ def results_md(data: dict, s: dict, args) -> str:
     for b in bs:
         L.append(f"### {NAMES[b]}\n")
         L.append("| Tab | Action | State before | Action worked | First paint (ms) | Settled (ms) | Same view | "
-                 "Scroll kept | Video time kept | Typed text kept | Back where left |")
+                 "Picture offset (match) | Scroll, video, text by page script | Back where left | How |")
         L.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
         for w in data[b]["wakes"]:
             yn = {"True": "yes", "False": "**no**"}
-            kept = yn.get(w.get("kept"), "can't tell")
+            kept = {"no": "**no**"}.get(w.get("back"), w.get("back"))
             parts = [yn.get(w.get(k), "–") for k in ("kept_scroll", "kept_video", "kept_type")]
             L.append(f"| {w['key']} | {w['action']} | {wake_state(data[b]['results'], w)} | {w['action_ok']} | "
                      f"{fmt(w.get('first_content_ms'))} | {fmt(w.get('settled_ms'))} | {fmt(w.get('same_view'), 2)} | "
-                     + " | ".join(parts) + f" | {kept} |")
+                     + f"{w.get('pic_offset')} ({w.get('pic_match_at_0')}) | " + ", ".join(parts) + f" | {kept} | {w.get('back_how')} |")
         L.append("")
     L.append("## Where the idle CPU went\n")
     L.append(f"CPU seconds in the {args.idle_min}-minute idle window, by process name (processes alive at both ends).\n")
@@ -565,6 +632,8 @@ def main() -> int:
     a = p.parse_args()
     a.sites_count = sum(1 for line in Path(a.sites).read_text().splitlines() if line.strip() and not line.startswith("#"))
     data = load(a.cache)
+    for d in data.values():
+        judge_places(d)
     if not data:
         print("report: no results in", a.cache)
         return 1
@@ -575,7 +644,7 @@ def main() -> int:
     for b, d in data.items():
         raw = a.out / "raw" / b
         raw.mkdir(parents=True, exist_ok=True)
-        for n in ("results.json", "run_info.json", "samples.csv", "opened.csv", "wakes.csv", "events.jsonl", "beacons.jsonl"):
+        for n in ("results.json", "run_info.json", "samples.csv", "opened.csv", "wakes.csv", "events.jsonl", "beacons.jsonl", "by_eye.json"):
             if (d["dir"] / n).exists():
                 shutil.copy2(d["dir"] / n, raw / n)
         contact_sheet(d, b, a.out)
@@ -607,7 +676,7 @@ def main() -> int:
     if a.pc_summary and a.pc_summary.exists():
         groups.append(("Erik's PC (real hardware): 16 cores, 30 GB, his own session running beside it",
                        json.loads(a.pc_summary.read_text()), flags(a.pc_flag)))
-    summary_card(groups, a.out, a.background_min)
+    summary_card(groups, a.out, a.background_min, a.sites_count if isinstance(a.sites_count, int) else n_open)
     print(json.dumps(s, indent=1))
     return 0
 
