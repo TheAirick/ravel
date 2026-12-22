@@ -1,4 +1,5 @@
 #include "importer/ProfileSnapshot.h"
+#include "config/PrivateFolders.h"
 
 #include <QDir>
 #include <QFile>
@@ -287,7 +288,7 @@ FirefoxSnapshot snapshotFirefoxPlaces(
     QString baseTemplate;
     if (!env.cacheHome.isEmpty()) {
         QString const cacheRavel = QDir(env.cacheHome).filePath(QStringLiteral("ravel"));
-        if (QDir().mkpath(cacheRavel))
+        if (makePrivateFolder(cacheRavel))
             baseTemplate = QDir(cacheRavel).filePath(QStringLiteral("import-snapshot-XXXXXX"));
     }
     if (baseTemplate.isEmpty())

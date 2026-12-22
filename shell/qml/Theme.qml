@@ -173,7 +173,7 @@ QtObject {
     }
 
     // ---- typography (§0.2 & §2.12) ----
-    readonly property string fontFamily: RavelConfig.fontFamily
+    readonly property string fontFamily: RavelConfig.uiFontFamily
     readonly property int fontBody: pick(12, 13, 14)
     readonly property int fontSmall: pick(10, 11, 12)
     readonly property int fontWeightRegular: Font.Normal

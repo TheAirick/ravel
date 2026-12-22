@@ -1,4 +1,5 @@
 #include "config/AppIconOverride.h"
+#include "config/PrivateFolders.h"
 
 #include <QBuffer>
 #include <QCoreApplication>
@@ -186,7 +187,7 @@ bool saveManifest(QString const& stateHome, OverrideManifest const& manifest, QS
     }
 
     QString const dirPath = QFileInfo(path).absolutePath();
-    if (!QDir().mkpath(dirPath)) {
+    if (!makePrivateFolder(dirPath)) {
         errOut = QStringLiteral("Failed to create state directory");
         return false;
     }
@@ -693,7 +694,7 @@ AppIconOverrideResult AppIconOverride::reconcile(AppIconOverrideRequest const& r
 
     // Open base dataHome / icons / hicolor
     if (wantOverride) {
-        if (!QDir().mkpath(dataHome)) {
+        if (!makePrivateFolder(dataHome)) {
             result.status = QStringLiteral("error");
             result.errorReason = QStringLiteral("Failed to create data directory");
             return result;

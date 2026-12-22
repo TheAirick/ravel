@@ -13,7 +13,7 @@ pkgrel=1
 pkgdesc="Standalone Linux web browser on the upstream Ladybird engine (prebuilt binary)"
 arch=('x86_64')
 url="https://ravelbrowser.com"
-license=('BSD-2-Clause')
+license=('BSD-2-Clause' 'OFL-1.1')
 provides=('ravel-browser')
 # Both Ravel and the unrelated GNOME viewer (AUR ravel-bin / ravel-git, which provide ravel)
 # install /usr/bin/ravel, as did Ravel's own earlier manual/source packages named ravel.
