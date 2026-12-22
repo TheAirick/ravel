@@ -562,6 +562,7 @@ set(RAVEL_CONFIG_SOURCES
     src/config/RavelConfigReset.cpp
     src/config/RavelConfigSave.cpp
     src/config/RavelConfigSites.cpp
+    src/config/RavelConfigSleep.cpp
     src/config/RavelConfigTabs.cpp
 )
 
