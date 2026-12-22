@@ -635,7 +635,7 @@ pub fn validate_auth_http_url(raw: &str) -> Result<(String, String), String> {
     let host_raw = if authority.starts_with('[') {
         return Err("IPv6 bracket hosts are not supported in allowlist matching".to_owned());
     } else if let Some((h, port)) = authority.split_once(':') {
-        if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+        if !crate::protocol::is_possible_port(port) {
             return Err("URL contains an invalid port".to_owned());
         }
         h
@@ -3855,6 +3855,9 @@ mod tests {
             "javascript:alert(1)",
             "https://user:pass@netflix.com/browse",
             "https://netflix.com@evil.com/",
+            "https://netflix.com:99999/",
+            "https://netflix.com:0/",
+            "http://localhost:65536/",
             "ftp://netflix.com/",
             "",
         ] {

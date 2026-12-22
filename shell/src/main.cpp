@@ -2295,8 +2295,15 @@ int main(int argc, char* argv[])
                 return true;
             } },
         };
+        auto const willRun = [&](VerifyDispatchEntry const& entry) {
+            return entry.enabled && (!entry.requireRootObject || !engine.rootObjects().isEmpty());
+        };
+        // Every gate that may click or type waits here, so none can forget to (RAV-230). The smoke test does
+        // neither, and the render check waits itself, because it has to listen before its page loads.
+        if (!smokeTest && !renderCheck && std::any_of(verifyDispatch.begin(), verifyDispatch.end(), willRun))
+            Ravel::waitForEnginePlatformFeatures();
         for (auto const& entry : verifyDispatch) {
-            if (entry.enabled && (!entry.requireRootObject || !engine.rootObjects().isEmpty())) {
+            if (willRun(entry)) {
                 if (!entry.run(verifyCtx))
                     return 1;
             }

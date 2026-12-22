@@ -288,9 +288,9 @@ RavelWebViewItem* waitForPage(TabManager* tabs, int tabId, QString const& urlPar
     RavelWebViewItem* view = nullptr;
     Harness::pumpUntil([&]() {
         view = tabs->webViewForTab(tabId);
-        return view && view->webContentPid() > 1 && !view->isLoading() && view->url().contains(urlPart);
+        return view && view->webContentPid() > 1 && !view->isLoading() && view->committedUrl().contains(urlPart);
     }, timeoutMs);
-    return (view && view->webContentPid() > 1 && view->url().contains(urlPart)) ? view : nullptr;
+    return (view && view->webContentPid() > 1 && view->committedUrl().contains(urlPart)) ? view : nullptr;
 }
 
 // The state the fixture checks read back (and that the restore must bring back).

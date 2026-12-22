@@ -235,7 +235,7 @@ bool runVerifyReader(VerifyContext& ctx)
                             ++tab1LoadFinishedCount;
                         }));
                     }
-                    return v && v->hasLivePageView() && v->url() == articleUrl && !v->isLoading();
+                    return v && v->hasLivePageView() && v->committedUrl() == articleUrl && !v->isLoading();
                 }, 12000);
                 waitMs(120);
                 QString const probeJson = evalJsSync(tab1View,
@@ -482,7 +482,7 @@ bool runVerifyReader(VerifyContext& ctx)
                 int const tab2 = tabMgr->createTab(article2Url, true);
                 waitUntil([&]() {
                     auto* v = tabMgr->webViewForTab(tab2);
-                    return v && v->hasLivePageView() && v->url() == article2Url && !v->isLoading();
+                    return v && v->hasLivePageView() && v->committedUrl() == article2Url && !v->isLoading();
                 }, 12000);
                 bool const tab2Off = waitUntil([&]() {
                     return tabMgr->activeReaderState() == QStringLiteral("off")
@@ -541,7 +541,7 @@ bool runVerifyReader(VerifyContext& ctx)
                 bool const navExited = waitUntil([&]() {
                     return !tabMgr->activeReaderOn()
                         && lastExitCause == QStringLiteral("navigation")
-                        && tab1View && tab1View->url() == article2Url && !tab1View->isLoading();
+                        && tab1View && tab1View->committedUrl() == article2Url && !tab1View->isLoading();
                 }, 8000);
                 bool const navRefocusedWeb = (quickWin->activeFocusItem() == tab1View);
                 reportStep(QStringLiteral("11.shortcut-and-navigation-exit"),
@@ -569,7 +569,7 @@ bool runVerifyReader(VerifyContext& ctx)
                 // Step 13: Non-article (/reader-app) -> returns to off, readerUnavailable("not-article"), toast & Site Controls subtitle
                 tabMgr->navigateActive(appUrl);
                 waitUntil([&]() {
-                    return tab1View && tab1View->url() == appUrl && !tab1View->isLoading();
+                    return tab1View && tab1View->committedUrl() == appUrl && !tab1View->isLoading();
                 }, 8000);
                 waitMs(80);
                 lastUnavailReason.clear();
@@ -613,7 +613,7 @@ bool runVerifyReader(VerifyContext& ctx)
                 int const hugeTab = tabMgr->createTab(hugeUrl, true);
                 waitUntil([&]() {
                     auto* v = tabMgr->webViewForTab(hugeTab);
-                    return v && v->hasLivePageView() && v->url() == hugeUrl && !v->isLoading();
+                    return v && v->hasLivePageView() && v->committedUrl() == hugeUrl && !v->isLoading();
                 }, 15000);
                 waitMs(80);
                 QElapsedTimer hugeTimer;

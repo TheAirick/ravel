@@ -1158,6 +1158,7 @@ pub fn validate_url(raw: &str) -> Result<String, UrlValidationError> {
                 reason: "expected a valid host without spaces".to_owned(),
             });
         }
+        check_port(raw, host)?;
         return Ok(trimmed.to_owned());
     }
 
@@ -1178,6 +1179,7 @@ pub fn validate_url(raw: &str) -> Result<String, UrlValidationError> {
 
     // Bare host / localhost ergonomics (matches shell/src/engine/StringUtils.h).
     let host_part = trimmed.split(['/', '?', '#']).next().unwrap_or("");
+    check_port(raw, host_part)?;
     let host_only = host_part
         .split_once(':')
         .map_or(host_part, |(host, _)| host);
@@ -1197,6 +1199,34 @@ pub fn validate_url(raw: &str) -> Result<String, UrlValidationError> {
         reason: "expected a valid http://, https://, data:, file://, about:, or hostname URL"
             .to_owned(),
     })
+}
+
+/// Refuses a port that no site can have. The browser would not open such an address, so an
+/// agent must hear that instead of "opened".
+///
+/// `authority` is the part between the scheme and the path: `user@host:port`, `[::1]:port`.
+/// An empty port (`example.com:`) is the scheme's own one, as in the URL standard.
+fn check_port(raw: &str, authority: &str) -> Result<(), UrlValidationError> {
+    let host_and_port = authority.rsplit('@').next().unwrap_or(authority);
+    let after_host = match host_and_port.rsplit_once(']') {
+        Some((_, rest)) => rest,
+        None => host_and_port,
+    };
+    let Some((_, port)) = after_host.split_once(':') else {
+        return Ok(());
+    };
+    if port.is_empty() || is_possible_port(port) {
+        return Ok(());
+    }
+    Err(UrlValidationError {
+        url: raw.to_owned(),
+        reason: "the port must be a number from 1 to 65535".to_owned(),
+    })
+}
+
+/// Whether `port` is written in digits only and names a port a site can have (1 to 65535).
+pub(crate) fn is_possible_port(port: &str) -> bool {
+    port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok_and(|n| n != 0)
 }
 
 /// Validates and normalizes a URL for a visible Ravel window.
@@ -1546,6 +1576,46 @@ mod tests {
             "https://example.com/\nnewline",
         ] {
             assert!(validate_url(bad).is_err(), "expected error for '{bad}'");
+        }
+    }
+
+    #[test]
+    fn impossible_ports_are_refused() {
+        for bad in [
+            "http://example.com:99999/",
+            "https://example.com:65536",
+            "http://example.com:0/",
+            "http://example.com:-1/",
+            "http://example.com:+80/",
+            "http://example.com:80a/",
+            "http://example.com:99999999999999999999/",
+            "http://user:pass@example.com:99999/",
+            "http://[::1]:99999/",
+            "example.com:99999/docs",
+            "localhost:99999",
+            "[::1]:99999",
+        ] {
+            for err in [
+                validate_url(bad).expect_err(bad),
+                validate_visible_url(bad).expect_err(bad),
+            ] {
+                assert!(err.reason.contains("1 to 65535"), "{bad}: {err}");
+            }
+        }
+        for good in [
+            "http://example.com:1/",
+            "http://example.com:65535/",
+            "http://example.com:00080/",
+            "http://example.com:/",
+            "http://user:99999@example.com/",
+            "http://[::1]:8080/",
+            "http://[::1]/",
+            "http://example.com/a:99999",
+            "http://example.com?to=other.example:99999",
+            "localhost:8080/health",
+            "[::1]:8080",
+        ] {
+            assert!(validate_visible_url(good).is_ok(), "{good}");
         }
     }
 

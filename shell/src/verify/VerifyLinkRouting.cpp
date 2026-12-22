@@ -767,7 +767,6 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
             return;
         }
 
-        waitForEnginePlatformFeatures();
         LinkRoutingHttpServer server;
         if (!server.start()) {
             std::cerr << "FAIL verify-link-routing: failed to start loopback HTTP server\n";
