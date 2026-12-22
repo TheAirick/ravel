@@ -189,13 +189,25 @@ QStringList checkTypedAddresses(QObject* root, TabManager* tabs, QObject* palett
     int const openTab = tabs->createTab(QStringLiteral("https://open.ravel.test/page"), false, -1, true);
     auto card = [&]() { return palette->findChild<QQuickItem*>(QStringLiteral("commandPaletteCard")); };
 
+    // A History row for the shop's front page, whatever its title: the visits below can't load, and
+    // each one renames the page's History entry once it has failed.
+    auto isShopHistory = [&](QVariantList const& all, int i) {
+        for (QString const& url : { QStringLiteral("https://www.shop.ravel.test/"), QStringLiteral("https://shop.ravel.test/"),
+                 QStringLiteral("https://shop.ravel.test") }) {
+            QString const id = field(all, i, "id");
+            if (id == QStringLiteral("history:") + url || id == QStringLiteral("history:") + HistoryStore::stableIdForUrl(url))
+                return true;
+        }
+        return false;
+    };
+
     // Palette: Go to is highlighted and Enter goes there in a tab of its own.
     openPalette();
     type(QStringLiteral("shop.ravel.test"));
     QVariantList got = rows(palette, "results");
     expect(field(got, 0, "title") == QStringLiteral("Go to shop.ravel.test") && field(got, 1, "id") == QStringLiteral("search:web"),
         QStringLiteral("palette-rows[%1 | %2]").arg(field(got, 0, "title"), field(got, 1, "title")));
-    expect(field(got, 2, "title") == QStringLiteral("The Shop"), QStringLiteral("palette-exact-history[%1]").arg(field(got, 2, "title")));
+    expect(isShopHistory(got, 2), QStringLiteral("palette-exact-history[%1]").arg(field(got, 2, "id")));
     bool scattered = false;
     for (int i = 0; i < got.size(); ++i)
         scattered = scattered || field(got, i, "title") == signIn;
@@ -287,8 +299,8 @@ QStringList checkTypedAddresses(QObject* root, TabManager* tabs, QObject* palett
     auto checkSuggestions = [&](QString const& place, QVariantList const& address, QVariantList const& unclear) {
         expect(field(address, 0, "title") == QStringLiteral("Go to shop.ravel.test")
                 && field(address, 1, "kind") == QStringLiteral("search")
-                && field(address, 2, "title") == QStringLiteral("The Shop"),
-            QStringLiteral("%1-rows[%2 | %3 | %4]").arg(place, field(address, 0, "title"), field(address, 1, "kind"), field(address, 2, "title")));
+                && isShopHistory(address, 2),
+            QStringLiteral("%1-rows[%2 | %3 | %4]").arg(place, field(address, 0, "title"), field(address, 1, "kind"), field(address, 2, "id")));
         for (int i = 0; i < address.size(); ++i)
             expect(field(address, i, "title") != signIn, place + QStringLiteral("-scattered-match"));
         expect(field(unclear, 0, "kind") == QStringLiteral("search") && field(unclear, 1, "title") == QStringLiteral("Go to ravel223.txt"),
@@ -302,6 +314,21 @@ QStringList checkTypedAddresses(QObject* root, TabManager* tabs, QObject* palett
         pump(60);
     };
     openBox();
+    // Browser, file and script text keeps its one plain row, handed on as it was typed.
+    for (auto const& [text, kind] : QList<std::pair<QString, QString>> {
+             { QStringLiteral("file:///ravel223"), QStringLiteral("navigate") },
+             { QStringLiteral("ravel://settings"), QStringLiteral("navigate") },
+             { QStringLiteral("data:text/html,ravel223"), QStringLiteral("search") },
+             { QStringLiteral("about:blank"), QStringLiteral("search") },
+             { QStringLiteral("javascript:alert(223)"), QStringLiteral("search") } }) {
+        type(text);
+        QVariantList const written = rows(palette, "results");
+        bool goTo = false;
+        for (int i = 0; i < written.size(); ++i)
+            goTo = goTo || field(written, i, "title").startsWith(QStringLiteral("Go to"));
+        expect(!goTo && field(written, 0, "title") == text && field(written, 0, "commitTarget") == text && field(written, 0, "kind") == kind,
+            QStringLiteral("box-written[%1 -> %2 %3]").arg(text, field(written, 0, "kind"), field(written, 0, "title")));
+    }
     type(QStringLiteral("ravel223.txt"));
     QVariantList const boxUnclear = rows(palette, "results");
     type(QStringLiteral("shop.ravel.test"));

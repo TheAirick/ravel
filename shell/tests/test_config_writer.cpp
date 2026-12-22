@@ -1092,6 +1092,13 @@ void testSearchConfigAndAddressResolution()
              { QStringLiteral("[1:2]"), QStringLiteral("https://kagi.com/search?q=%5B1%3A2%5D") },
              { QStringLiteral("https://"), QStringLiteral("https://kagi.com/search?q=https%3A%2F%2F") },
              { QStringLiteral("someone@example.com"), QStringLiteral("https://kagi.com/search?q=someone%40example.com") },
+             // Written out in the address bar, these open as they always did; a script never does.
+             { QStringLiteral("file:///etc/hosts"), QStringLiteral("file:///etc/hosts") },
+             { QStringLiteral("data:text/html,hi"), QStringLiteral("data:text/html,hi") },
+             { QStringLiteral("ravel://settings"), QStringLiteral("ravel://settings") },
+             { QStringLiteral("about:blank"), QStringLiteral("about:blank") },
+             { QStringLiteral("about:settings"), QStringLiteral("ravel://settings") },
+             { QStringLiteral("javascript:alert(1)"), QStringLiteral("https://kagi.com/search?q=javascript%3Aalert%281%29") },
          }) {
         expect(RavelConfig::resolveAddressInput(typed, kagi) == want,
             QStringLiteral("RAV-223: '%1' opens %2 (got %3)").arg(typed, want, RavelConfig::resolveAddressInput(typed, kagi)));

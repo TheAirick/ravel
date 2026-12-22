@@ -1,6 +1,7 @@
 #include "config/RavelConfig.h"
 #include "model/HistoryStore.h"
 #include "model/TabManager.h"
+#include "model/TextMatch.h"
 #include "palette/LauncherDiscovery.h"
 #include "palette/PaletteProvider.h"
 #include "palette/PaletteServer.h"
@@ -1343,6 +1344,31 @@ void testTypedAddressIsFirstRow()
         expect(!hasGoTo && rowIds(rows).contains(QStringLiteral("search:web")),
             QStringLiteral("RAV-223: '%1' is a search, with no Go to row (got %2)").arg(text, rowIds(rows).join(QLatin1Char(' '))));
     }
+    // Written-out browser and file addresses, and scripts, are never offered: the palette searches.
+    for (QString const& text : {
+             QStringLiteral("file:///etc/passwd"), QStringLiteral("data:text/html,<b>hi</b>"), QStringLiteral("ravel://settings"),
+             QStringLiteral("about:blank"), QStringLiteral("about:settings"), QStringLiteral("javascript:alert(1)"),
+             QStringLiteral("FILE:///etc/passwd"), QStringLiteral("chrome://settings") }) {
+        QVariantList const rows = rowsFor(text);
+        expect(rows.size() == 1 && rowText(rows, 0, "id") == QStringLiteral("search:web")
+                && provider.buildGoToItem(text).isEmpty() && provider.openTabItemForAddress(text).isEmpty(),
+            QStringLiteral("RAV-223: '%1' gets the search row only (got %2)").arg(text, rowIds(rows).join(QLatin1Char(' '))));
+    }
+    // A long site name always shows its ending, which says whose site it is.
+    QString const fake = QStringLiteral("paypal.com.secure.login.account.verify.session.customer.support.evil.com");
+    QString const longPath = QStringLiteral("/a-very-long-page-name-that-does-not-fit-in-the-row-at-all/index");
+    for (QString const& text : { fake, fake + longPath, QStringLiteral("https://") + fake + QStringLiteral(":8443/?next=paypal.com") }) {
+        QString const title = rowText(rowsFor(text), 0, "title");
+        expect(title.startsWith(QStringLiteral("Go to \u2026")) && title.contains(QStringLiteral(".support.evil.com"))
+                && !title.contains(QStringLiteral("paypal.com.")) && title.size() <= 66,
+            QStringLiteral("RAV-223: a long site name keeps its ending (got '%1')").arg(title));
+    }
+    QString const longPage = rowText(rowsFor(QStringLiteral("theverge.com") + longPath), 0, "title");
+    expect(longPage.startsWith(QStringLiteral("Go to theverge.com/a-very")) && longPage.endsWith(QChar(0x2026)) && longPage.size() <= 66,
+        QStringLiteral("RAV-223: a long page is cut at its end (got '%1')").arg(longPage));
+    QString const longForeign = rowText(rowsFor(QStringLiteral("\u043F\u0440\u0438\u043C\u0435\u0440.").repeated(9) + QStringLiteral("evil.com")), 0, "subtitle");
+    expect(longForeign.contains(QStringLiteral(".evil.com \u00B7 ")) && longForeign.startsWith(QChar(0x2026)),
+        QStringLiteral("RAV-223: so does its plain spelling (got '%1')").arg(longForeign));
     // Unclear: search first, Go to second.
     for (QString const& text : { QStringLiteral("file.txt"), QStringLiteral("node.js"), QStringLiteral("main.cpp") }) {
         QVariantList const rows = rowsFor(text);
@@ -1429,6 +1455,24 @@ void testTextMatching()
         expect(score(c.query, QString::fromUtf8(c.text)) == 0,
             QStringLiteral("RAV-223: '%1' is not a match for '%2' (got %3)")
                 .arg(QString::fromUtf8(c.query), QString::fromUtf8(c.text)).arg(score(c.query, QString::fromUtf8(c.text))));
+    }
+    // Letters whose lower case is unusual. The typed text goes in as it was typed.
+    for (Case const& c : {
+             Case { "\u0130stanbul", "\u0130stanbul" },
+             Case { "istanbul", "\u0130stanbul gezi rehberi" },
+             Case { "\u0130stanbul", "\u0130stanbul gezi rehberi" },
+             Case { "\u0130stanbul", "Hotels in istanbul" },
+             Case { "gezi \u0130stanbul", "\u0130stanbul gezi rehberi" },
+             Case { "\u0130\u015F", "\u0130\u015F ilanlar\u0131" },
+             Case { "ilanlar\u0131", "\u0130\u015F ilanlar\u0131" },
+             Case { "stra\u00DFe", "Lange Stra\u00DFe 5" },
+             Case { "STRA\u00DFE", "Lange Stra\u00DFe 5" },
+             Case { "\u00E9cole", "\u00C9cole de musique" },
+             Case { "\u00C9COLE", "\u00E9cole de musique" },
+         }) {
+        int const got = Ravel::TypedMatcher(QString::fromUtf8(c.query), QString()).scoreText(QString::fromUtf8(c.text));
+        expect(got >= 480, QStringLiteral("RAV-223: '%1' finds '%2' (got %3)")
+                .arg(QString::fromUtf8(c.query), QString::fromUtf8(c.text)).arg(got));
     }
     expect(score("c#", QStringLiteral("What is C#?")) > 0, QStringLiteral("RAV-223: # in a normal title is kept"));
 }

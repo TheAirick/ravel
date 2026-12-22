@@ -262,18 +262,22 @@ public:
     // RAV-223: the one rule for what typed text means, used by the address bar, the command palette,
     // the address box, the start page and Mini Ravel. Enter goes to an Address and searches for the
     // rest; Unclear text ("file.txt") could be an address, so "Go to" is offered after the search.
+    // InternalAddress is written-out file:, data:, ravel: or about: text: it opens from the address
+    // bar, but is never offered as a place to go to.
     enum class TypedTextKind {
         Search,
         Unclear,
         Address,
+        InternalAddress,
     };
     struct TypedText {
         TypedTextKind kind { TypedTextKind::Search };
         QString url; // where the text leads as an address; empty for Search
     };
     static TypedText judgeTypedText(QString const& rawInput);
-    // "Go to theverge.com" for a judgeTypedText() address. `plainName`, when given, gets the site's
-    // plain (xn--) spelling if the label shows it in another alphabet, else nothing.
+    // "Go to theverge.com" for a judgeTypedText() address. A long site name loses its start, never its
+    // ending, which says whose site it is. `plainName`, when given, gets the site's plain (xn--)
+    // spelling if the label shows it in another alphabet, else nothing.
     static QString goToAddressLabel(QString const& url, int maxChars = 60, QString* plainName = nullptr);
     static QString resolveAddressInput(QString const& rawInput, QString const& searchTemplate);
 

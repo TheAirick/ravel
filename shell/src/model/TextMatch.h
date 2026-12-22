@@ -180,9 +180,13 @@ inline QChar lower_char(QChar ch)
     ushort const u = ch.unicode();
     if (u < 0x80)
         return (u >= 'A' && u <= 'Z') ? QChar(static_cast<char16_t>(u + 32)) : ch;
+    // Its lower case is two characters long ("i" and a dot), which QChar can't give.
+    if (u == 0x0130)
+        return QLatin1Char('i');
     return ch.toLower();
 }
 
+// How both the typed text and what it is compared with are lowered, so they always agree.
 inline QString lower_same_length(QString const& text)
 {
     QString out = text;
@@ -191,28 +195,34 @@ inline QString lower_same_length(QString const& text)
     return out;
 }
 
-// Every kind of match for a single typed word needs its letters in order, so most of a long History
-// is ruled out by this alone.
+// Every kind of match needs the letters of each typed word in order, so most of a long History is
+// ruled out by this alone.
 inline bool holds_letters_in_order(QString const& queryLower, QString const& text)
 {
-    qsizetype found = 0;
-    for (qsizetype i = 0; i < text.size() && found < queryLower.size(); ++i) {
-        if (lower_char(text.at(i)) == queryLower.at(found))
-            ++found;
+    qsizetype i = 0;
+    for (QChar const wanted : queryLower) {
+        if (wanted.isSpace()) {
+            i = 0; // the next word may be anywhere
+            continue;
+        }
+        while (i < text.size() && lower_char(text.at(i)) != wanted)
+            ++i;
+        if (i++ >= text.size())
+            return false;
     }
-    return found == queryLower.size();
+    return true;
 }
 
 }
 
-// 0 when `queryLower` (trimmed, lower case) doesn't match, else higher for a better match:
+// 0 when `queryLower` (trimmed, lowered by lower_same_length()) doesn't match, else higher for a better match:
 // whole text > its start > start of a word > every typed word > inside a word > word starts.
 inline int score_text_match(QString const& queryLower, QString const& candidate)
 {
     using namespace TextMatchDetail;
     if (queryLower.isEmpty() || candidate.isEmpty())
         return 0;
-    if (!queryLower.contains(QLatin1Char(' ')) && !holds_letters_in_order(queryLower, candidate))
+    if (!holds_letters_in_order(queryLower, candidate))
         return 0;
 
     bool isAddress = false;
@@ -293,7 +303,7 @@ public:
     static constexpr int kSameAddress = 1300;
 
     TypedMatcher(QString const& typed, QString const& typedUrl)
-        : m_text(typed.trimmed().toLower())
+        : m_text(TextMatchDetail::lower_same_length(typed.trimmed()))
     {
         m_exactKey = address_key(typedUrl, /*withQuery=*/true);
         if (m_exactKey.isEmpty())
@@ -338,8 +348,11 @@ private:
     // Cheap test before parsing: History can hold thousands of addresses.
     bool mightBeOnSite(QString const& url) const
     {
-        return m_site.startsWith(QStringLiteral("xn--")) || m_site.contains(QStringLiteral(".xn--"))
-            || url.contains(m_site, Qt::CaseInsensitive);
+        if (url.contains(m_site, Qt::CaseInsensitive))
+            return true;
+        // A name in another alphabet can also be written out in it.
+        return m_site.contains(QStringLiteral("xn--"))
+            && std::any_of(url.cbegin(), url.cend(), [](QChar ch) { return ch.unicode() >= 0x80; });
     }
 
     QString m_text;

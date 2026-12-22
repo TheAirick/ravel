@@ -685,7 +685,7 @@ QVariantMap PaletteProvider::buildWebSearchItem(QString const& query) const
 QVariantMap PaletteProvider::buildGoToItem(QString const& query) const
 {
     RavelConfig::TypedText const typed = RavelConfig::judgeTypedText(query);
-    if (typed.kind == RavelConfig::TypedTextKind::Search)
+    if (typed.kind != RavelConfig::TypedTextKind::Address && typed.kind != RavelConfig::TypedTextKind::Unclear)
         return {};
     QString plainName;
     QString const title = RavelConfig::goToAddressLabel(typed.url, 60, &plainName);

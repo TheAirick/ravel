@@ -4349,6 +4349,7 @@ RavelConfig::TypedText RavelConfig::judgeTypedText(QString const& rawInput)
             return {};
     }
     auto address = [](QString const& url) { return TypedText { TypedTextKind::Address, url }; };
+    auto internal = [](QString const& url) { return TypedText { TypedTextKind::InternalAddress, url }; };
 
     // Internal Ravel/about pages and written-out web/file/data addresses go there unchanged,
     // except about:settings (RAV-98 S3), which always maps to Ravel's own ravel://settings.
@@ -4359,8 +4360,8 @@ RavelConfig::TypedText RavelConfig::judgeTypedText(QString const& rawInput)
         || lower.startsWith(QStringLiteral("about:settings#"))) {
         QString const suffix = trimmed.mid(QStringLiteral("about:settings").size());
         if (suffix.startsWith(QLatin1Char('?')))
-            return address(QStringLiteral("ravel://settings"));
-        return address(QStringLiteral("ravel://settings") + suffix);
+            return internal(QStringLiteral("ravel://settings"));
+        return internal(QStringLiteral("ravel://settings") + suffix);
     }
     for (QLatin1StringView const web : { QLatin1StringView("https://"), QLatin1StringView("http://") }) {
         if (lower.startsWith(web)) // A scheme with nothing behind it leads nowhere.
@@ -4371,7 +4372,7 @@ RavelConfig::TypedText RavelConfig::judgeTypedText(QString const& rawInput)
         || lower.startsWith(QStringLiteral("chrome://settings"))
         || lower.startsWith(QStringLiteral("file://"))
         || lower.startsWith(QStringLiteral("data:"))) {
-        return address(trimmed);
+        return internal(trimmed);
     }
 
     // The site part ends at the first '/', '?', or '#'.
@@ -4425,6 +4426,39 @@ RavelConfig::TypedText RavelConfig::judgeTypedText(QString const& rawInput)
     return written || has_real_ending(host) ? address(url) : TypedText { TypedTextKind::Unclear, url };
 }
 
+namespace {
+
+// Shortens a display_address(). The path goes first; a site name that is still too long loses its
+// start, so "paypal.com.….evil.com" can't pass for paypal.com.
+QString shorten_address(QString const& address, int maxChars)
+{
+    QString const display = RavelConfig::normalizeSearchQuery(address, 4096); // drops invisible characters
+    if (display.size() <= maxChars)
+        return display;
+    // Leaves room for the row to be narrower than the label.
+    qsizetype const maxSite = maxChars * 2 / 3;
+    qsizetype siteEnd = 0;
+    while (siteEnd < display.size() && !QStringLiteral("/?#").contains(display.at(siteEnd)))
+        ++siteEnd;
+    QString site = display.left(siteEnd);
+    if (site.size() > maxSite) {
+        site = site.right(maxSite - 1);
+        if (site.front().isLowSurrogate())
+            site.remove(0, 1);
+        site.prepend(QChar(0x2026));
+    }
+    QString out = site + display.mid(siteEnd);
+    if (out.size() > maxChars) {
+        out.truncate(maxChars - 1);
+        if (out.back().isHighSurrogate())
+            out.chop(1);
+        out.append(QChar(0x2026));
+    }
+    return out;
+}
+
+}
+
 QString RavelConfig::goToAddressLabel(QString const& url, int maxChars, QString* plainName)
 {
     if (plainName)
@@ -4437,15 +4471,15 @@ QString RavelConfig::goToAddressLabel(QString const& url, int maxChars, QString*
         QString const shown = url.contains(plain, Qt::CaseInsensitive) ? plain : parsed.host(QUrl::PrettyDecoded);
         display = display_address(parsed, shown);
         if (plainName && shown != plain && plain.contains(QStringLiteral("xn--")))
-            *plainName = plain;
+            *plainName = shorten_address(plain, maxChars);
     }
-    return QStringLiteral("Go to %1").arg(shortenForLabel(display, maxChars));
+    return QStringLiteral("Go to %1").arg(shorten_address(display, maxChars));
 }
 
 QString RavelConfig::resolveAddressInput(QString const& rawInput, QString const& searchTemplate)
 {
     TypedText const typed = judgeTypedText(rawInput);
-    if (typed.kind == TypedTextKind::Address)
+    if (typed.kind == TypedTextKind::Address || typed.kind == TypedTextKind::InternalAddress)
         return typed.url;
     QString query = rawInput.trimmed();
     if (query.startsWith(QLatin1Char('?')))
