@@ -23,7 +23,7 @@ Erik chose **A, around the words**, and the ending stays exactly as it is. B is 
 
 - **It moves like a train.** The whole journey is one fixed track. The front leads, the rest follows, and the ribbon never slides sideways or changes shape.
 - **Next** and **Not now** send it on. **Back** runs the same track in reverse. **Skip setup** goes straight to the ending. Buttons work at once, even while it is moving.
-- **It never crosses words or buttons.** The closest it came in my checks was 13 pixels, at eight window widths from phone to full size. On a phone it slims to pass beside the words.
+- **It never crosses words or buttons.** The closest it came in my checks was 13 pixels, at seven window widths from a 390-pixel phone to full size, and 9 pixels on a very narrow 360-pixel phone. On a phone it slims to pass beside the words.
 - **The ending.** The ribbon runs into the R in one go, tail last, and lands on the real, unchanged icon. The browser opens out of it. This takes about 2.5 seconds, less after Skip setup, and any key or click ends it.
 - **Staying on a step.** It drifts gently, rests about 8 seconds after arriving, and then nothing is drawn. It stops at once when the window is hidden.
 - **Reduced motion.** One still picture per step, then the browser simply appears.
