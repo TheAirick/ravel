@@ -14,12 +14,22 @@
 </p>
 
 <p>
-  <a href="https://ravelbrowser.com">Website</a> •
   <a href="#visual-tour">Visual Tour</a> •
   <a href="#features">Features</a> •
   <a href="#install">Install</a> •
   <a href="#architecture--development">Architecture</a>
 </p>
+
+</div>
+
+> [!WARNING]
+> **Ravel is a very early preview.** It is made by one person with AI helpers and updated often. Things will break. Please keep another browser installed, and don't rely on Ravel for anything critical yet.
+>
+> **Found a problem?** [Open a GitHub issue](https://github.com/TheAirick/ravel/issues/new/choose) and tell us what happened. If a page crashed, go to **Settings > About > Crash log**, press **Copy**, and paste it into the issue. (No crash log there? Your version is older than that feature. Please report the problem anyway.) Ravel keeps the log on your computer and never sends it anywhere. It can name sites you visited, so read it before you share it and remove anything private.
+>
+> **Found a security problem?** Please don't open a public issue. See [SECURITY.md](SECURITY.md).
+
+<div align="center">
 
 <br />
 
