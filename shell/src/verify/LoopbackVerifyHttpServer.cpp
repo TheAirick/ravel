@@ -381,6 +381,24 @@ void LoopbackVerifyHttpServer::runLoop()
                     + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
                     + QByteArrayLiteral("\r\n\r\n")
                     + bodyBytes;
+            } else if (req.startsWith("GET /screen-share")) {
+                // --verify-screen-share: asks for the screen once while loading and once per click.
+                QByteArray const bodyBytes = QByteArrayLiteral(R"html(<!DOCTYPE html><html><head><meta charset="utf-8"><title>Screen Share Probe</title>
+<style>html,body{margin:0;height:100%;overflow:hidden}</style></head><body><script>
+window.clicks = 0; window.answers = 0; window.onLoad = "pending"; window.onClick = "none"; window.granted = "none";
+async function ask() {
+    try {
+        const stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+        window.granted = stream.getVideoTracks().map(t => t.label).join() || "stream";
+        return "granted";
+    } catch (e) { return e.name; }
+}
+ask().then(r => window.onLoad = r);
+document.addEventListener("click", () => { window.clicks++; ask().then(r => { window.onClick = r; window.answers++; }); });
+</script></body></html>)html");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
+                                         "Cache-Control: no-store\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(bodyBytes.size()) + QByteArrayLiteral("\r\n\r\n") + bodyBytes;
             } else if (req.startsWith("GET /rav54-set ") || req.startsWith("GET /rav54-who ")) {
                 // RAV-54 --verify-private-session: /rav54-set stores an HttpOnly login cookie; /rav54-who
                 // says whether the request carried it (checked server-side, so JS can't fake it).

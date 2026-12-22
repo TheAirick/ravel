@@ -79,6 +79,8 @@ nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-download-flood
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-content-blocker
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-before-unload
+# RAV-59: a page never gets the screen unless the person is asked (no dialog can open during this gate)
+nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-screen-share
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-peek
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-mini-ravel-move
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-link-routing

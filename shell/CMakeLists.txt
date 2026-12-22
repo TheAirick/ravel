@@ -466,6 +466,7 @@ set(RAVEL_VERIFY_SOURCES
     src/verify/VerifyMiniRavelMove.cpp
     src/verify/VerifyPopouts.cpp
     src/verify/VerifyPrivateSession.cpp
+    src/verify/VerifyScreenShare.cpp
     src/verify/VerifyReader.cpp
     src/verify/VerifyRenderCheck.cpp
     src/verify/VerifyRicingOnboarding.cpp
