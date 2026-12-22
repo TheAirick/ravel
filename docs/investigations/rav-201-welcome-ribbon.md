@@ -130,7 +130,7 @@ To look at it by hand, use `--ribbon-test` instead. That opens a window; the key
 
 - `ravel-welcome-ribbon-tests`: tracks at 8 window sizes, over and under, motion, the ending and the still pictures.
 - `ravel-shell --verify-ribbon`: motion, rest, hidden, covered during the ending, reduced motion, no graphics card, resize, scale, screens of 30, 60, 120 and 144 Hz, and slow computers.
-- `scripts/ribbon-drawing-check.sh`: the same with the real shaders, on software OpenGL in an invisible window system. It compares what they draw with the pictures the processor draws, and fails if the ribbon, or only its shadow on itself, is missing. It is also a step of the cloud test.
+- `scripts/ribbon-drawing-check.sh`: the same with the real shaders, on software OpenGL in an invisible window system. It compares what they draw with the pictures the processor draws, and fails if the ribbon, or only its shadow on itself, is missing. It is also a step of the cloud test. It waits for what really happens to the window, so it also holds on a busy PC: when the window system is slow, Qt says the window is covered, the ribbon rightly comes to rest, and the check watches that part again (the log then says "again").
 - `ravel-shell --ribbon-shots=<folder>,1280x800,2` saves our pictures. The tool that took the mockup's pictures and compared them is not in the repository, so the 44-moment comparison above was done once and can't be repeated from here.
 
 **Qt 6.8**, the oldest we support: the ribbon's own sources, screens and shaders were built with Qt 6.8.3, and the tests and `--verify-ribbon` pass there. The rest of Ravel was not built with 6.8.

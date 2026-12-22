@@ -27,12 +27,16 @@
 #include <QTransform>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <condition_variable>
 #include <csignal>
 #include <ctime>
 #include <functional>
 #include <iostream>
 #include <memory>
+#include <mutex>
+#include <thread>
 
 namespace Ravel {
 
@@ -526,13 +530,111 @@ Apart apart(QImage const& grabbed, QImage const& picture, QPointF at, QColor con
     return { sum / std::max(1.0, all), 100 * clearly / std::max(1.0, all) };
 }
 
+// What really happens to the window: the frames that reach the screen, and being covered. The checks
+// wait for these, not for a time that is too short on a busy computer.
+class Watch : public QObject {
+public:
+    explicit Watch(QQuickWindow* window)
+        : m_window(window)
+    {
+        // Straight from the render thread, in the order it works in.
+        connect(window, &QQuickWindow::afterSynchronizing, this, [this] { m_taken = m_asked.load(); }, Qt::DirectConnection);
+        connect(window, &QQuickWindow::frameSwapped, this, [this] { m_drawn = m_taken.load(); ++frames; }, Qt::DirectConnection);
+        window->installEventFilter(this); // before the ribbon and Qt Quick hear of it
+    }
+    // Asks for one frame and waits for it. Every frame asked for earlier is on the screen by then.
+    bool drawOne()
+    {
+        int const mine = ++m_asked;
+        m_window->update();
+        return until([&] { return m_drawn >= mine; });
+    }
+    // Draws until frames bring no others with them. After a change there is always a second one: the
+    // soft shadow is a picture of its own, and Qt draws the window again once that has changed.
+    void drawAll()
+    {
+        for (int i = 0, alone = 0; i < 20 && alone < 2; ++i) {
+            int const before = frames;
+            if (!drawOne())
+                return;
+            alone = frames == before + 1 ? alone + 1 : 0;
+        }
+    }
+    std::atomic<int> frames { 0 };
+    int exposes { 0 }, covered { 0 };
+    std::function<void()> whenCovered;
+
+private:
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        if (event->type() == QEvent::Expose) {
+            ++exposes;
+            if (!m_window->isExposed()) {
+                ++covered;
+                if (whenCovered)
+                    whenCovered();
+            }
+        }
+        return QObject::eventFilter(watched, event);
+    }
+    QQuickWindow* m_window;
+    std::atomic<int> m_asked { 0 }, m_taken { 0 }, m_drawn { 0 };
+};
+
+// Stops the check's own compositor for as long as this lives, or until goOn(). A thread of its own
+// lets it go on after 5 s whatever happens: this thread or Qt's render thread may be waiting for it.
+class StoppedCompositor {
+public:
+    explicit StoppedCompositor(pid_t pid)
+    {
+        ::kill(pid, SIGSTOP);
+        m_thread = std::thread([this, pid] {
+            std::unique_lock lock(m_mutex);
+            m_wake.wait_for(lock, std::chrono::seconds(5), [this] { return m_goOn; });
+            ::kill(pid, SIGCONT);
+        });
+    }
+    ~StoppedCompositor()
+    {
+        goOn();
+        m_thread.join();
+    }
+    void goOn()
+    {
+        {
+            std::lock_guard const lock(m_mutex);
+            m_goOn = true;
+        }
+        m_wake.notify_one();
+    }
+
+private:
+    std::mutex m_mutex;
+    std::condition_variable m_wake;
+    bool m_goOn { false };
+    std::thread m_thread;
+};
+
 // `drawing`: the shaders must run too, so a computer without OpenGL or Vulkan fails.
 int verify(QGuiApplication& app, QQmlEngine& engine, bool drawing)
 {
     int failed = 0;
-    auto check = [&](bool ok, char const* name, QString const& detail = {}) {
-        (ok ? std::cout : std::cerr) << (ok ? "PASS " : "FAIL ") << name << (detail.isEmpty() ? std::string() : " (" + detail.toStdString() + ")") << '\n';
-        failed += !ok;
+    struct Result {
+        bool ok;
+        std::string name, detail;
+    };
+    std::vector<Result> results;
+    bool inPart = false;
+    auto report = [&] {
+        for (auto const& [ok, name, detail] : std::exchange(results, {})) {
+            (ok ? std::cout : std::cerr) << (ok ? "PASS " : "FAIL ") << name << (detail.empty() ? "" : " (" + detail + ")") << std::endl;
+            failed += !ok;
+        }
+    };
+    auto check = [&](bool ok, std::string const& name, QString const& detail = {}) {
+        results.push_back({ ok, name, detail.toStdString() });
+        if (!inPart)
+            report();
     };
     int qmlProblems = 0;
     QObject::connect(&engine, &QQmlEngine::warnings, &engine, [&](QList<QQmlError> const& list) {
@@ -547,24 +649,68 @@ int verify(QGuiApplication& app, QQmlEngine& engine, bool drawing)
         return 1;
     }
     RibbonItem& ribbon = *s.ribbon;
-    int frames = 0;
-    QObject::connect(s.window, &QQuickWindow::frameSwapped, s.window, [&] { ++frames; });
+    Watch watch(s.window);
+    auto& frames = watch.frames;
     auto call = [&](char const* name, auto... args) {
         if (!QMetaObject::invokeMethod(s.welcome, name, args...))
             check(false, "the-screen-has-this-function", QString::fromLatin1(name));
     };
     auto phase = [&] { return s.welcome->property("phase").toString(); };
-    auto quiet = [&](int ms) { // frames drawn in this time, once things have calmed down
-        until([&] { return !ribbon.isBusy(); });
-        for (int i = 0; i < 20; ++i) { // a slow computer may still be finishing the last one
-            frames = 0;
-            wait(120);
-            if (frames == 0)
+    // Whether ribbon and window are ready: the track is for this window, and nothing is on its way.
+    auto ready = [&] { return ribbon.track() && !ribbon.isBusy() && ribbon.track()->layout().window == ribbon.size() && ribbon.size() == QSizeF(s.window->size()); };
+    // A slow or paused window system covers the window for a moment, even at rest. The ribbon then ends
+    // its run and Qt draws a frame afterwards, both as they should. So what was being watched is watched
+    // again, from its start.
+    auto const again = [] { std::cout << "again: the window was covered for a moment" << std::endl; };
+    int const tries = 20;
+    auto part = [&](auto const& run) {
+        inPart = true;
+        for (int i = 1;; ++i) {
+            results.clear();
+            until([&] { return s.window->isExposed(); });
+            int const covered = watch.covered;
+            run();
+            if (watch.covered == covered || i == tries)
                 break;
+            again();
         }
+        inPart = false;
+        report();
+    };
+    // At rest on a step, as on a computer that keeps up.
+    auto begin = [&](int step, bool byHand) {
+        ribbon.setClockByHand(byHand);
+        ribbon.assumeRefresh(0);
+        ribbon.assumeScale(0);
+        ribbon.assumeDetail(RibbonItem::Detail::Full);
+        s.window->resize(1280, 800);
+        call("showAt", Q_ARG(int, step));
+        until(ready);
+    };
+    auto quiet = [&](int ms) { // frames drawn in this time, once everything asked for is on the screen
+        for (int i = 1;; ++i) {
+            until([&] { return !ribbon.isBusy(); });
+            if (s.window->isVisible())
+                until([&] { return s.window->isExposed(); });
+            int const exposes = watch.exposes; // from here on: being covered brings frames of its own
+            if (s.window->isVisible())
+                watch.drawAll();
+            frames = 0;
+            wait(ms);
+            if (watch.exposes == exposes || i == tries)
+                return frames.load();
+            again();
+        }
+    };
+    // Frames drawn after this, which must draw something. More than a few would be movement.
+    auto framesAfter = [&](auto const& change) {
+        watch.drawAll();
         frames = 0;
-        wait(ms);
-        return frames;
+        change();
+        until([&] { return !ribbon.isBusy(); });
+        until([&] { return frames > 0; });
+        wait(100);
+        return frames.load();
     };
     // Real time while a run is watched; the clock is moved on by hand where only the end matters.
     auto finishRun = [&] {
@@ -582,29 +728,29 @@ int verify(QGuiApplication& app, QQmlEngine& engine, bool drawing)
     if (noCard) {
         check(until([&] { return ribbon.hasStillPicture() && !ribbon.isBusy(); }), "no-card.still-picture");
         check(ribbon.stillsOnly(), "no-card.stills-only");
-        QImage before;
-        bool allThere = true, allDiffer = true;
-        int most = 0;
-        for (int step = 0; step < 5; ++step) {
+        part([&] {
+            QImage before;
+            bool allThere = true, allDiffer = true;
+            int most = 0, fewest = 99;
+            call("showAt", Q_ARG(int, 4));
             until([&] { return !ribbon.isBusy(); });
-            wait(60);
-            frames = 0;
-            call("goTo", Q_ARG(int, step));
-            until([&] { return !ribbon.isBusy(); });
-            wait(150);
-            most = std::max(most, frames);
-            QImage const now = s.window->grabWindow();
-            QColor const corner = now.pixelColor(2, now.height() / 2);
-            bool drawn = false;
-            for (int y = 0; y < now.height() && !drawn; y += 4)
-                for (int x = 0; x < now.width() && !drawn; x += 4)
-                    drawn = (x < 380 || x > 900) && now.pixelColor(x, y).lightness() > corner.lightness() + 120;
-            allThere = allThere && drawn;
-            allDiffer = allDiffer && now != before;
-            before = now;
-        }
-        check(allThere && allDiffer, "no-card.a-picture-per-step");
-        check(most >= 1 && most <= 4, "no-card.no-movement", QStringLiteral("at most %1 frames per step").arg(most));
+            for (int step = 0; step < 5; ++step) {
+                int const drawnFrames = framesAfter([&] { call("goTo", Q_ARG(int, step)); });
+                most = std::max(most, drawnFrames);
+                fewest = std::min(fewest, drawnFrames);
+                QImage const now = s.window->grabWindow();
+                QColor const corner = now.pixelColor(2, now.height() / 2);
+                bool drawn = false;
+                for (int y = 0; y < now.height() && !drawn; y += 4)
+                    for (int x = 0; x < now.width() && !drawn; x += 4)
+                        drawn = (x < 380 || x > 900) && now.pixelColor(x, y).lightness() > corner.lightness() + 120;
+                allThere = allThere && drawn;
+                allDiffer = allDiffer && now != before;
+                before = now;
+            }
+            check(allThere && allDiffer, "no-card.a-picture-per-step");
+            check(fewest >= 1 && most <= 4, "no-card.no-movement", QStringLiteral("%1 to %2 frames per step").arg(fewest).arg(most));
+        });
         int const idle = quiet(400);
         check(idle == 0, "no-card.nothing-drawn", QStringLiteral("%1 frames in 400 ms").arg(idle));
         call("end", Q_ARG(bool, false));
@@ -621,25 +767,28 @@ int verify(QGuiApplication& app, QQmlEngine& engine, bool drawing)
     until([&] { return ribbon.track() && !ribbon.isBusy(); });
 
     // 3. Movement: many frames, always forward, then rest and nothing drawn.
-    frames = 0;
-    call("enter");
-    check(until([&] { return ribbon.state() == RibbonItem::State::Moving; }), "motion.starts");
-    double last = ribbon.motion().head(), biggest = 0;
-    bool forward = true;
-    QMetaObject::Connection const watch = QObject::connect(&ribbon, &RibbonItem::moved, &ribbon, [&] {
-        double const now = ribbon.motion().head();
-        forward = forward && now >= last - 1e-6;
-        biggest = std::max(biggest, now - last);
-        last = now;
+    part([&] {
+        begin(0, false);
+        call("enter");
+        check(until([&] { return ribbon.state() == RibbonItem::State::Moving; }), "motion.starts");
+        frames = 0;
+        double last = ribbon.motion().head(), biggest = 0;
+        bool forward = true;
+        QMetaObject::Connection const watching = QObject::connect(&ribbon, &RibbonItem::moved, &ribbon, [&] {
+            double const now = ribbon.motion().head();
+            forward = forward && now >= last - 1e-6;
+            biggest = std::max(biggest, now - last);
+            last = now;
+        });
+        wait(700);
+        until([&] { return frames >= 10 || !ribbon.motion().isMoving(); });
+        QObject::disconnect(watching);
+        check(frames >= 10 && ribbon.motion().isMoving(), "motion.draws-while-moving", QStringLiteral("%1 frames").arg(frames.load()));
+        check(forward && last > 200, "motion.only-forward", QStringLiteral("front at %1 px, biggest step %2 px").arg(last, 0, 'f', 0).arg(biggest, 0, 'f', 0));
+        finishRun();
+        check(ribbon.state() == RibbonItem::State::Still && !ribbon.motion().isMoving(), "rest.arrives");
+        check(std::abs(ribbon.motion().head() - ribbon.track()->piece(0)->head) < .01, "rest.exact-place");
     });
-    wait(700);
-    QObject::disconnect(watch);
-    int const moving = frames;
-    check(moving >= 10, "motion.draws-while-moving", QStringLiteral("%1 frames in 700 ms").arg(moving));
-    check(forward && last > 200, "motion.only-forward", QStringLiteral("front at %1 px, biggest step %2 px").arg(last, 0, 'f', 0).arg(biggest, 0, 'f', 0));
-    finishRun();
-    check(ribbon.state() == RibbonItem::State::Still && !ribbon.motion().isMoving(), "rest.arrives");
-    check(std::abs(ribbon.motion().head() - ribbon.track()->piece(0)->head) < .01, "rest.exact-place");
     int const resting = quiet(1000);
     check(resting == 0, "rest.nothing-drawn", QStringLiteral("%1 frames in 1000 ms").arg(resting));
 
@@ -651,250 +800,280 @@ int verify(QGuiApplication& app, QQmlEngine& engine, bool drawing)
         double const moved = ribbon.motion().head() - place;
         return std::abs(moved - speed) + std::abs(ribbon.motion().headSpeed() - speed);
     };
-    ribbon.setClockByHand(true);
-    ribbon.goTo(1);
-    for (int i = 0; i < 60; ++i)
-        ribbon.step(16);
-    double const turn = jumpAt(0), again = jumpAt(2);
-    check(turn < .2 && again < .2, "interrupt.no-jump", QStringLiteral("%1 and %2 px").arg(turn, 0, 'f', 3).arg(again, 0, 'f', 3));
-    for (int i = 0; i < 2000 && ribbon.motion().isMoving(); ++i)
-        ribbon.step(16);
-    double const at2 = ribbon.motion().head();
-    ribbon.goTo(1);
-    bool backwards = true;
-    double spot = at2;
-    while (ribbon.motion().isMoving()) {
-        ribbon.step(16);
-        backwards = backwards && ribbon.motion().head() <= spot + 1e-6;
-        spot = ribbon.motion().head();
-    }
-    check(backwards && ribbon.step() == 1, "back.same-track-in-reverse");
+    part([&] {
+        begin(0, true);
+        ribbon.goTo(1);
+        for (int i = 0; i < 60; ++i)
+            ribbon.step(16);
+        double const turn = jumpAt(0), again = jumpAt(2);
+        check(turn < .2 && again < .2, "interrupt.no-jump", QStringLiteral("%1 and %2 px").arg(turn, 0, 'f', 3).arg(again, 0, 'f', 3));
+        for (int i = 0; i < 2000 && ribbon.motion().isMoving(); ++i)
+            ribbon.step(16);
+        double const at2 = ribbon.motion().head();
+        ribbon.goTo(1);
+        bool backwards = true;
+        double spot = at2;
+        while (ribbon.motion().isMoving()) {
+            ribbon.step(16);
+            backwards = backwards && ribbon.motion().head() <= spot + 1e-6;
+            spot = ribbon.motion().head();
+        }
+        check(backwards && ribbon.step() == 1, "back.same-track-in-reverse");
+    });
 
     // 5. A resize in the middle of a run: the same part of the way, at the same speed.
-    ribbon.goTo(2);
-    for (int i = 0; i < 50; ++i)
-        ribbon.step(16);
-    auto old = ribbon.track();
-    double const oldHead = ribbon.motion().head(), oldSpeed = ribbon.motion().headSpeed();
-    s.window->resize(1440, 860);
-    check(until([&] { return ribbon.track() != old && !ribbon.isBusy(); }), "resize.new-track");
-    double slope = 1;
-    double const expected = old->mapTo(*ribbon.track(), oldHead, &slope);
-    check(std::abs(ribbon.motion().head() - expected) < .5 && std::abs(ribbon.motion().headSpeed() - oldSpeed * slope) < .01 && ribbon.motion().isMoving(),
-        "resize.no-jump", QStringLiteral("off by %1 px").arg(ribbon.motion().head() - expected, 0, 'f', 3));
-    // The same window on a 1.5x and then a 2x screen: a sharper icon drawing, and the ribbon doesn't notice.
-    double const headThen = ribbon.motion().head(), speedThen = ribbon.motion().headSpeed();
-    int const markThen = ribbon.markImage().width();
-    bool sharper = true;
-    for (double const scale : { 1.5, 2.0 }) {
-        ribbon.assumeScale(scale);
-        sharper = sharper && until([&] { return std::abs(ribbon.markImage().width() - markThen * scale) < 2; });
-    }
-    check(sharper && ribbon.motion().head() == headThen && ribbon.motion().headSpeed() == speedThen && ribbon.motion().isMoving(), "scale.no-jump");
-    for (int i = 0; i < 2000 && ribbon.motion().isMoving(); ++i)
-        ribbon.step(16);
-    check(std::abs(ribbon.motion().head() - ribbon.track()->piece(2)->head) < .01, "resize.still-arrives");
-    ribbon.assumeScale(0);
-    s.window->resize(1280, 800); // and at rest
-    old = ribbon.track();
-    check(until([&] { return ribbon.track() != old && !ribbon.isBusy(); }) && std::abs(ribbon.motion().head() - ribbon.track()->piece(2)->head) < .01, "resize.at-rest");
-    ribbon.setClockByHand(false);
+    part([&] {
+        begin(1, true);
+        ribbon.goTo(2);
+        for (int i = 0; i < 50; ++i)
+            ribbon.step(16);
+        auto old = ribbon.track();
+        double const oldHead = ribbon.motion().head(), oldSpeed = ribbon.motion().headSpeed();
+        s.window->resize(1440, 860);
+        check(until([&] { return ribbon.track() != old && !ribbon.isBusy(); }), "resize.new-track");
+        double slope = 1;
+        double const expected = old->mapTo(*ribbon.track(), oldHead, &slope);
+        check(std::abs(ribbon.motion().head() - expected) < .5 && std::abs(ribbon.motion().headSpeed() - oldSpeed * slope) < .01 && ribbon.motion().isMoving(),
+            "resize.no-jump", QStringLiteral("off by %1 px").arg(ribbon.motion().head() - expected, 0, 'f', 3));
+        // The same window on a 1.5x and then a 2x screen: a sharper icon drawing, and the ribbon doesn't notice.
+        double const headThen = ribbon.motion().head(), speedThen = ribbon.motion().headSpeed();
+        int const markThen = ribbon.markImage().width();
+        bool sharper = true;
+        for (double const scale : { 1.5, 2.0 }) {
+            ribbon.assumeScale(scale);
+            sharper = sharper && until([&] { return std::abs(ribbon.markImage().width() - markThen * scale) < 2; });
+        }
+        check(sharper && ribbon.motion().head() == headThen && ribbon.motion().headSpeed() == speedThen && ribbon.motion().isMoving(), "scale.no-jump");
+        for (int i = 0; i < 2000 && ribbon.motion().isMoving(); ++i)
+            ribbon.step(16);
+        check(std::abs(ribbon.motion().head() - ribbon.track()->piece(2)->head) < .01, "resize.still-arrives");
+        ribbon.assumeScale(0);
+        until(ready);
+        s.window->resize(1280, 800); // and at rest
+        old = ribbon.track();
+        check(until([&] { return ribbon.track() != old && !ribbon.isBusy(); }) && std::abs(ribbon.motion().head() - ribbon.track()->piece(2)->head) < .01, "resize.at-rest");
+    });
 
     // 6. The ending: lands exactly on the icon, the real icon takes over, the browser opens.
-    call("end", Q_ARG(bool, true));
-    check(until([&] { return phase() == QStringLiteral("opening"); }, 6000), "ending.lands");
-    check(ribbon.motion().hasLanded(), "ending.is-the-icon");
-    check(until([&] { return phase() == QStringLiteral("done"); }, 4000), "ending.browser-opens");
+    part([&] {
+        begin(2, false);
+        call("end", Q_ARG(bool, true));
+        check(until([&] { return phase() == QStringLiteral("opening"); }, 6000), "ending.lands");
+        check(ribbon.motion().hasLanded(), "ending.is-the-icon");
+        check(until([&] { return phase() == QStringLiteral("done"); }, 4000), "ending.browser-opens");
+    });
     int const done = quiet(500);
     check(done == 0, "ending.nothing-drawn-after", QStringLiteral("%1 frames in 500 ms").arg(done));
-    call("showAt", Q_ARG(int, 3));
-    until([&] { return !ribbon.isBusy(); });
-    call("end", Q_ARG(bool, false));
-    wait(200);
-    call("finish");
-    check(phase() == QStringLiteral("done") && !ribbon.motion().isMoving(), "ending.any-key-ends-it");
+    part([&] {
+        begin(3, true);
+        call("end", Q_ARG(bool, false));
+        until([&] { return ribbon.motion().isMoving(); });
+        ribbon.step(200);
+        call("finish");
+        check(phase() == QStringLiteral("done") && !ribbon.motion().isMoving(), "ending.any-key-ends-it");
+    });
 
     // The short way to the R lacks the later figures: the full track must be back before they are shown.
     auto restsOn = [&](int step) {
         auto const piece = ribbon.track()->piece(step);
         return ribbon.step() == step && !ribbon.motion().isMoving() && piece && std::abs(ribbon.motion().head() - piece->head) < .01;
     };
-    bool shown = true, travels = true;
-    for (int const later : { 3, 4, 2 }) {
-        call("showAt", Q_ARG(int, 1));
-        until([&] { return !ribbon.isBusy(); });
+    part([&] {
+        begin(1, true);
+        bool shown = true;
+        for (int const later : { 3, 4, 2 }) {
+            call("showAt", Q_ARG(int, 1));
+            until([&] { return !ribbon.isBusy(); });
+            call("end", Q_ARG(bool, true));
+            shown = shown && until([&] { return ribbon.track()->skippedFrom() == 1; });
+            call("showAt", Q_ARG(int, later));
+            shown = shown && ribbon.step() == later;
+            until([&] { return !ribbon.isBusy(); });
+            shown = shown && !ribbon.track()->skippedFrom() && restsOn(later);
+        }
+        check(shown, "ending.a-step-shown-after-skipping");
+    });
+    part([&] {
+        begin(1, true);
         call("end", Q_ARG(bool, true));
-        shown = shown && until([&] { return ribbon.track()->skippedFrom() == 1; });
-        call("showAt", Q_ARG(int, later));
-        shown = shown && ribbon.step() == later;
-        until([&] { return !ribbon.isBusy(); });
-        shown = shown && !ribbon.track()->skippedFrom() && restsOn(later);
-    }
-    check(shown, "ending.a-step-shown-after-skipping");
-    call("showAt", Q_ARG(int, 1));
-    until([&] { return !ribbon.isBusy(); });
-    call("end", Q_ARG(bool, true));
-    until([&] { return ribbon.track()->skippedFrom() == 1; });
-    call("showAt", Q_ARG(int, 3));
-    call("goTo", Q_ARG(int, 2)); // at once, before the track is back
-    travels = until([&] { return ribbon.motion().isMoving() && !ribbon.track()->skippedFrom(); });
-    travels = travels && ribbon.motion().head() > ribbon.track()->piece(2)->head + 100;
-    finishRun();
-    check(travels && restsOn(2), "ending.on-from-a-step-shown-after-skipping");
+        until([&] { return ribbon.track()->skippedFrom() == 1; });
+        call("showAt", Q_ARG(int, 3));
+        call("goTo", Q_ARG(int, 2)); // at once, before the track is back
+        bool travels = until([&] { return ribbon.motion().isMoving() && !ribbon.track()->skippedFrom(); });
+        travels = travels && ribbon.motion().head() > ribbon.track()->piece(2)->head + 100;
+        finishRun();
+        check(travels && restsOn(2), "ending.on-from-a-step-shown-after-skipping");
+    });
 
     // Covered in the middle of the run into the icon (settle() is what a covered window calls): the
     // ending goes on by itself, or the browser would stay hidden until a key or click.
-    ribbon.setClockByHand(true);
-    for (int const ms : { 50, 400, 1000 }) {
-        call("showAt", Q_ARG(int, 4));
-        until([&] { return !ribbon.isBusy(); });
-        call("end", Q_ARG(bool, false));
-        until([&] { return ribbon.motion().isMoving(); });
-        for (int t = 0; t < ms; t += 10)
-            ribbon.step(10);
-        bool const landing = phase() == QStringLiteral("landing");
-        ribbon.settle();
-        bool const done = until([&] { return phase() == QStringLiteral("done"); }, 3000);
-        check(landing && done, "ending.goes-on-when-covered", QStringLiteral("after %1 ms: %2").arg(ms).arg(phase()));
-    }
-    ribbon.setClockByHand(false);
+    part([&] {
+        for (int const ms : { 50, 400, 1000 }) {
+            begin(4, true);
+            call("end", Q_ARG(bool, false));
+            until([&] { return ribbon.motion().isMoving(); });
+            for (int t = 0; t < ms; t += 10)
+                ribbon.step(10);
+            bool const landing = phase() == QStringLiteral("landing");
+            ribbon.settle();
+            bool const done = until([&] { return phase() == QStringLiteral("done"); }, 3000);
+            check(landing && done, "ending.goes-on-when-covered", QStringLiteral("after %1 ms: %2").arg(ms).arg(phase()));
+        }
+    });
     if (int const compositor = qEnvironmentVariableIntValue("RAVEL_TEST_COMPOSITOR_PID")) {
-        // The same for real: with the compositor stopped, Qt is told the window can't be seen.
-        call("showAt", Q_ARG(int, 4));
-        until([&] { return !ribbon.isBusy(); });
-        call("end", Q_ARG(bool, false));
-        until([&] { return ribbon.motion().isMoving(); });
-        wait(300);
-        ::kill(compositor, SIGSTOP);
-        bool const covered = until([&] { return !s.window->isExposed(); }, 2000);
-        ::kill(compositor, SIGCONT);
-        bool const done = until([&] { return phase() == QStringLiteral("done"); }, 4000);
-        check(covered && done, "ending.goes-on-when-really-covered", QStringLiteral("%1, %2").arg(covered ? "covered" : "never covered", phase()));
+        // The same for real: with the compositor stopped, Qt is told the window can't be seen. The
+        // compositor goes on at that very moment, before Qt waits for a frame that may still need it.
+        bool landing = false;
+        for (int i = 0; i < tries && !landing; ++i) { // or it was covered before the run, by itself
+            begin(4, false);
+            call("end", Q_ARG(bool, false));
+            until([&] { return ribbon.motion().isMoving(); });
+            frames = 0;
+            until([&] { return frames >= 3 || !ribbon.motion().isMoving(); });
+            StoppedCompositor stopped(compositor);
+            int const covered = watch.covered;
+            watch.whenCovered = [&] {
+                landing = phase() == QStringLiteral("landing") && ribbon.motion().isMoving();
+                stopped.goOn();
+            };
+            until([&] { return watch.covered > covered; });
+            watch.whenCovered = {};
+        }
+        bool const done = until([&] { return phase() == QStringLiteral("done"); });
+        check(landing && done, "ending.goes-on-when-really-covered", QStringLiteral("%1, %2").arg(landing ? "covered" : "never covered on the way", phase()));
     }
 
     // 7. Out of sight.
-    call("showAt", Q_ARG(int, 0));
-    until([&] { return !ribbon.isBusy(); });
-    call("goTo", Q_ARG(int, 1));
-    wait(300);
-    check(ribbon.motion().isMoving(), "hidden.was-moving");
+    part([&] {
+        begin(0, false);
+        frames = 0;
+        call("goTo", Q_ARG(int, 1));
+        until([&] { return ribbon.motion().isMoving(); });
+        until([&] { return frames >= 3 || !ribbon.motion().isMoving(); });
+        check(ribbon.motion().isMoving(), "hidden.was-moving");
+    });
     s.window->hide();
-    wait(150);
+    until([&] { return !ribbon.motion().isMoving(); });
     quint64 const ticks = ribbon.ticks();
     int const hiddenFrames = quiet(500);
     check(hiddenFrames == 0 && ribbon.ticks() == ticks && !ribbon.motion().isMoving(), "hidden.nothing-drawn", QStringLiteral("%1 frames in 500 ms").arg(hiddenFrames));
     s.window->show();
     until([&] { return s.window->isExposed(); });
-    wait(200);
+    watch.drawOne();
     check(ribbon.step() == 1 && ribbon.state() == RibbonItem::State::Still, "hidden.at-rest-when-back");
 
     // 8. Reduced motion: one still picture per step.
-    s.object->setProperty("calm", true);
-    int most = 0, fewest = 99;
-    bool moved = false;
-    for (int step = 0; step < 5; ++step) {
-        quiet(1);
-        frames = 0;
-        call("goTo", Q_ARG(int, step));
-        moved = moved || ribbon.motion().isMoving();
-        wait(200);
-        most = std::max(most, frames);
-        if (step > 0) // the first one is where it already was
-            fewest = std::min(fewest, frames);
-    }
-    check(!moved && fewest >= 1 && most <= 3, "reduced-motion.still-pictures", QStringLiteral("%1 to %2 frames per step").arg(fewest).arg(most));
+    part([&] {
+        s.object->setProperty("calm", false);
+        begin(4, false);
+        s.object->setProperty("calm", true);
+        int most = 0, fewest = 99;
+        bool moved = false;
+        for (int step = 0; step < 5; ++step) {
+            int const drawnFrames = framesAfter([&] {
+                call("goTo", Q_ARG(int, step));
+                moved = moved || ribbon.motion().isMoving();
+            });
+            most = std::max(most, drawnFrames);
+            fewest = std::min(fewest, drawnFrames);
+        }
+        check(!moved && fewest >= 1 && most <= 3, "reduced-motion.still-pictures", QStringLiteral("%1 to %2 frames per step").arg(fewest).arg(most));
+    });
     int const calm = quiet(500);
     check(calm == 0, "reduced-motion.nothing-drawn", QStringLiteral("%1 frames in 500 ms").arg(calm));
     s.object->setProperty("calm", false);
 
     // 9. Slow is judged by the screen: its own pace is never slow, and frames that miss it are.
-    ribbon.setClockByHand(true);
     auto runWith = [&](double hz, double ms) {
+        begin(0, true);
         ribbon.assumeRefresh(hz);
-        ribbon.assumeDetail(RibbonItem::Detail::Full);
-        call("showAt", Q_ARG(int, 0));
         call("goTo", Q_ARG(int, 1));
         until([&] { return ribbon.motion().isMoving(); });
         for (int i = 0; i < 60; ++i)
             ribbon.noteFrameTime(ms * (i % 2 ? 1.05 : .95)); // never exactly even
         return ribbon.detail();
     };
-    for (double const hz : { 30.0, 60.0, 120.0, 144.0 }) {
-        double const own = 1000 / hz;
-        bool const steady = runWith(hz, own) == RibbonItem::Detail::Full && (hz <= 60 || runWith(hz, 1000 / 60.0) == RibbonItem::Detail::Full);
-        check(steady, "weak.not-at-the-screens-own-pace", QStringLiteral("%1 Hz").arg(hz));
-        double const slow = std::max(2 * own, 33.3);
-        check(runWith(hz, slow) == RibbonItem::Detail::Stills, "weak.slow-for-the-screen", QStringLiteral("%1 Hz, a frame every %2 ms").arg(hz).arg(slow, 0, 'f', 1));
-    }
-    ribbon.assumeRefresh(0);
+    part([&] {
+        for (double const hz : { 30.0, 60.0, 120.0, 144.0 }) {
+            double const own = 1000 / hz;
+            bool const steady = runWith(hz, own) == RibbonItem::Detail::Full && (hz <= 60 || runWith(hz, 1000 / 60.0) == RibbonItem::Detail::Full);
+            check(steady, "weak.not-at-the-screens-own-pace", QStringLiteral("%1 Hz").arg(hz));
+            double const slow = std::max(2 * own, 33.3);
+            check(runWith(hz, slow) == RibbonItem::Detail::Stills, "weak.slow-for-the-screen", QStringLiteral("%1 Hz, a frame every %2 ms").arg(hz).arg(slow, 0, 'f', 1));
+        }
+    });
     // And the frames that are really drawn are the ones that count.
-    ribbon.assumeDetail(RibbonItem::Detail::Full);
-    call("showAt", Q_ARG(int, 0));
-    ribbon.setClockByHand(false);
-    call("goTo", Q_ARG(int, 1));
-    QMetaObject::Connection const drag = QObject::connect(s.window, &QQuickWindow::afterAnimating, &ribbon, [] { QThread::msleep(60); });
-    check(until([&] { return ribbon.detail() != RibbonItem::Detail::Full; }, 4000), "weak.counts-real-frames");
-    QObject::disconnect(drag);
+    part([&] {
+        begin(0, false);
+        call("goTo", Q_ARG(int, 1));
+        until([&] { return ribbon.motion().isMoving(); });
+        QMetaObject::Connection const drag = QObject::connect(s.window, &QQuickWindow::afterAnimating, &ribbon, [] { QThread::msleep(60); });
+        until([&] { return ribbon.detail() != RibbonItem::Detail::Full || !ribbon.motion().isMoving(); });
+        QObject::disconnect(drag);
+        check(ribbon.detail() != RibbonItem::Detail::Full, "weak.counts-real-frames");
+    });
 
     // 10. Late frames: drift and shadows go first, then sharpness while moving, then movement.
-    std::cout << "so far this computer kept: " << QVariant::fromValue(ribbon.detail()).toString().toStdString() << '\n';
-    ribbon.setClockByHand(true); // from here on only the frame times given below count
-    ribbon.assumeDetail(RibbonItem::Detail::Full);
-    call("showAt", Q_ARG(int, 0));
-    call("goTo", Q_ARG(int, 1));
-    until([&] { return ribbon.motion().isMoving(); });
-    for (int i = 0; i < 40; ++i)
-        ribbon.noteFrameTime(i % 6 ? 16.7 : 60);
-    check(ribbon.detail() == RibbonItem::Detail::Full && ribbon.mesh().vertices.size() == RibbonMesh::Sections * 2, "weak.a-hiccup-is-fine");
-    auto late = [&] {
-        for (int i = 0; i < 8; ++i)
-            ribbon.noteFrameTime(40);
-    };
-    late();
-    for (int i = 0; i < 30; ++i)
-        ribbon.step(16);
-    check(ribbon.detail() == RibbonItem::Detail::NoDriftOrShadows && ribbon.shadows() == 0 && !ribbon.simpler() && ribbon.motion().isMoving(), "weak.first-drift-and-shadows");
-    late();
-    check(ribbon.detail() == RibbonItem::Detail::SimplerWhileMoving && ribbon.simpler() && ribbon.motion().isMoving(), "weak.then-sharpness", QStringLiteral("%1 points instead of %2").arg(ribbon.mesh().vertices.size()).arg(RibbonMesh::Sections * 2));
-    for (int i = 0; i < 400 && ribbon.motion().isMoving(); ++i)
-        ribbon.step(16);
-    check(!ribbon.motion().isMoving() && !ribbon.simpler(), "weak.sharp-at-rest-no-drift");
-    late();
-    ribbon.goTo(2);
-    check(ribbon.detail() == RibbonItem::Detail::Stills && !ribbon.motion().isMoving() && ribbon.shadows() == 1, "weak.then-still-pictures");
+    part([&] {
+        begin(0, true); // only the frame times given here count
+        call("goTo", Q_ARG(int, 1));
+        until([&] { return ribbon.motion().isMoving(); });
+        for (int i = 0; i < 40; ++i)
+            ribbon.noteFrameTime(i % 6 ? 16.7 : 60);
+        check(ribbon.detail() == RibbonItem::Detail::Full && ribbon.mesh().vertices.size() == RibbonMesh::Sections * 2, "weak.a-hiccup-is-fine");
+        auto late = [&] {
+            for (int i = 0; i < 8; ++i)
+                ribbon.noteFrameTime(40);
+        };
+        late();
+        for (int i = 0; i < 30; ++i)
+            ribbon.step(16);
+        check(ribbon.detail() == RibbonItem::Detail::NoDriftOrShadows && ribbon.shadows() == 0 && !ribbon.simpler() && ribbon.motion().isMoving(), "weak.first-drift-and-shadows");
+        late();
+        check(ribbon.detail() == RibbonItem::Detail::SimplerWhileMoving && ribbon.simpler() && ribbon.motion().isMoving(), "weak.then-sharpness", QStringLiteral("%1 points instead of %2").arg(ribbon.mesh().vertices.size()).arg(RibbonMesh::Sections * 2));
+        for (int i = 0; i < 400 && ribbon.motion().isMoving(); ++i)
+            ribbon.step(16);
+        check(!ribbon.motion().isMoving() && !ribbon.simpler(), "weak.sharp-at-rest-no-drift");
+        late();
+        ribbon.goTo(2);
+        check(ribbon.detail() == RibbonItem::Detail::Stills && !ribbon.motion().isMoving() && ribbon.shadows() == 1, "weak.then-still-pictures");
+    });
 
     // 11. What the graphics path really draws, next to the pictures the processor draws.
     if (QSGRendererInterface::isApiRhiBased(s.window->rendererInterface()->graphicsApi())) {
-        ribbon.assumeDetail(RibbonItem::Detail::Full);
         s.object->setProperty("plain", true);
-        until([&] { return !ribbon.isBusy(); });
         double const scale = s.window->effectiveDevicePixelRatio();
         auto compare = [&](std::string const& name) {
-            wait(150);
+            watch.drawAll();
             RibbonMesh mesh;
             mesh.build(*ribbon.track(), ribbon.motion(), true);
             QImage const grabbed = s.window->grabWindow();
             QImage still = ribbonStill(mesh, ribbon.look(), ribbon.size(), (ribbon.size() * scale).toSize());
             still.setDevicePixelRatio(1);
             Apart const d = apart(grabbed, still, {}, s.window->color(), false);
-            check(d.mean < .5 && d.clearly < .1, name.c_str(), QStringLiteral("%1 of 255 apart, %2% clearly").arg(d.mean, 0, 'f', 2).arg(d.clearly, 0, 'f', 2));
+            check(grabbed.size() == still.size() && d.mean < .5 && d.clearly < .1, name, QStringLiteral("%1 of 255 apart, %2% clearly").arg(d.mean, 0, 'f', 2).arg(d.clearly, 0, 'f', 2));
         };
         for (int step = 0; step < 5; ++step) {
-            call("showAt", Q_ARG(int, step));
-            until([&] { return !ribbon.isBusy(); });
-            compare("drawing.step-" + std::to_string(step));
+            part([&] {
+                begin(step, true);
+                compare("drawing.step-" + std::to_string(step));
+            });
         }
-        call("showAt", Q_ARG(int, 1));
-        ribbon.goTo(2);
-        until([&] { return ribbon.motion().isMoving(); });
-        for (int t = 0; t < 700; t += 10)
-            ribbon.step(10);
-        compare("drawing.on-the-way");
-        ribbon.showAt(RibbonTrack::Ending);
-        until([&] { return !ribbon.isBusy(); });
-        wait(150);
-        Apart const d = apart(s.window->grabWindow(), ribbon.markImage(), ribbon.markRect().topLeft() * scale, s.window->color(), true);
-        check(d.mean < 2, "drawing.lands-as-the-icon", QStringLiteral("%1 of 255 apart").arg(d.mean, 0, 'f', 2));
+        part([&] {
+            begin(1, true);
+            ribbon.goTo(2);
+            until([&] { return ribbon.motion().isMoving(); });
+            for (int t = 0; t < 700; t += 10)
+                ribbon.step(10);
+            compare("drawing.on-the-way");
+        });
+        part([&] {
+            begin(RibbonTrack::Ending, true);
+            watch.drawAll();
+            QImage const grabbed = s.window->grabWindow();
+            Apart const d = apart(grabbed, ribbon.markImage(), ribbon.markRect().topLeft() * scale, s.window->color(), true);
+            check(!grabbed.isNull() && d.mean < 2, "drawing.lands-as-the-icon", QStringLiteral("%1 of 255 apart").arg(d.mean, 0, 'f', 2));
+        });
     } else if (drawing) {
         check(false, "drawing.shaders-run", QStringLiteral("no OpenGL or Vulkan here"));
     } else {
