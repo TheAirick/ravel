@@ -50,7 +50,7 @@ RefPtr<WebView::RequestServerInstance> networkProcessFor(WebView::BrowsingSessio
         site = URL::Site::serialize_for_partitioning(url.origin());
     RefPtr<WebView::RequestServerInstance> found;
     manager.for_each_instance([&](WebView::RequestServerInstance& instance) {
-        if (instance.is_retired() || &instance.session() != &session || instance.site() != site)
+        if (instance.is_retired() || instance.session() != &session || instance.site() != site)
             return IterationDecision::Continue;
         found = instance;
         return IterationDecision::Break;

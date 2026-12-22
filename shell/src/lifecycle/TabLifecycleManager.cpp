@@ -1362,7 +1362,7 @@ quint32 TabLifecycleManager::keptAwakeBlockers(TabEntry const& tab) const
     if (!tab.isLoaded)
         return DiscardBlocker::None;
     quint32 mask = DiscardBlocker::CapturingAudio | DiscardBlocker::CapturingVideo
-        | DiscardBlocker::UsingLocation | DiscardBlocker::OwnsAView;
+        | DiscardBlocker::SharingDisplay | DiscardBlocker::UsingLocation | DiscardBlocker::OwnsAView;
     auto* cfg = effectiveConfig();
     if (!cfg || cfg->lifecycleExemptAudio())
         mask |= DiscardBlocker::PlayingAudio;
@@ -2048,6 +2048,8 @@ QString TabLifecycleManager::keptAwakeReason(int tabId) const
         return QStringLiteral("camera");
     if (kept & DiscardBlocker::CapturingAudio)
         return QStringLiteral("microphone");
+    if (kept & DiscardBlocker::SharingDisplay)
+        return QStringLiteral("sharing your screen");
     if (kept & DiscardBlocker::UsingLocation)
         return QStringLiteral("location");
     if (kept & DiscardBlocker::OwnsAView)

@@ -83,4 +83,5 @@ download observer is too late: the files are already finished.
 
 ### Version
 
-Ladybird master `4cf925a8d40b` (2026-12-16), Linux.
+Ladybird master `a50b56e4906b` (2026-12-22), Linux. (First seen on `4cf925a8d40b`, 2026-12-16; the
+download rework of 2026-12-21 didn't change it.)

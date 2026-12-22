@@ -97,28 +97,38 @@ void PrivateSessionKeeper::refresh()
 {
     m_refreshQueued = false;
     if (m_shutdown || !WebView::Application::is_initialized()) {
-        m_session = nullptr;
+        hold(nullptr);
         return;
     }
 
     if (!shouldHold(currentInputs())) {
-        // Upstream destroys the session once nothing else uses it.
-        m_session = nullptr;
+        // Upstream ends the session once no view uses it either.
+        hold(nullptr);
         return;
     }
 
     // Returns the current private session, or starts one if there is none (no process is launched).
     // If a reset replaced the one we held, this moves us to the new one.
-    auto current = WebView::Application::session_for_new_view(WebView::IsPrivate::Yes);
-    if (current.ptr() != m_session.ptr())
-        m_session = current;
+    hold(WebView::Application::session_for_new_view(WebView::IsPrivate::Yes));
+}
+
+void PrivateSessionKeeper::hold(RefPtr<WebView::BrowsingSession> session)
+{
+    if (session == m_session)
+        return;
+    if (session)
+        session->add_browsing_owner();
+    // Owning no session before telling upstream: ending one runs its observers.
+    auto previous = exchange(m_session, move(session));
+    if (previous)
+        previous->remove_browsing_owner();
 }
 
 void PrivateSessionKeeper::onPrivateSessionReset()
 {
     // The old jar was just cleared on purpose; never keep it alive. Pick up a fresh one right away
     // (when still wanted) so views recreated next share it.
-    m_session = nullptr;
+    hold(nullptr);
     refresh();
 }
 
@@ -126,7 +136,7 @@ void PrivateSessionKeeper::shutdown()
 {
     m_shutdown = true;
     m_refreshQueued = false;
-    m_session = nullptr;
+    hold(nullptr);
 }
 
 u64 PrivateSessionKeeper::heldSessionId() const
@@ -143,15 +153,13 @@ bool PrivateSessionKeeper::privateSessionExists()
 {
     if (!WebView::Application::is_initialized())
         return false;
-    // The default session is never private, so this is true exactly when upstream has a current
-    // private session.
-    return WebView::Application::the().another_private_session_is_current(WebView::Application::default_session());
+    return !WebView::Application::private_session_if_open().is_null();
 }
 
 bool PrivateSessionKeeper::holdsCurrentPrivateSession() const
 {
-    return m_session && privateSessionExists()
-        && !WebView::Application::the().another_private_session_is_current(*m_session);
+    return m_session && WebView::Application::is_initialized()
+        && WebView::Application::private_session_if_open() == m_session;
 }
 
 }
