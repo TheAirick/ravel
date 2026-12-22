@@ -84,6 +84,8 @@ nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-unload
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-html-fullscreen
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-ribbon
+# RAV-201: the same with the ribbon's real shaders, on software OpenGL in a private, invisible Weston
+nix develop --command scripts/ribbon-drawing-check.sh
 # RAV-101 honest timing budgets:
 # - --verify-motion steps budget scenarios at fixed 120 Hz (kFrameMs) and measures GUI-thread CPU
 #   time (CLOCK_THREAD_CPUTIME_ID across animation tick + polish + sync under QSG_RENDER_LOOP=basic;
@@ -129,7 +131,7 @@ a runtime CPUID check), every C++ test binary (`ravel-*-tests`, including `ravel
 when present), the packaged `--smoke-test`, every `ravel-shell --verify-*` gate and every
 `python3 scripts/*.py` check listed in §4 (read from the commit under test, so a new gate needs no
 script change), `--verify-resume` on the tests-on shell, `--render-check=<local page>` with
-`--verify-frosted-peek`, `--verify-media-mpris` on a private D-Bus, and `cargo test --workspace`.
+`--verify-frosted-peek`, `scripts/ribbon-drawing-check.sh`, `--verify-media-mpris` on a private D-Bus, and `cargo test --workspace`.
 It prints one
 results table, naming the failing checks of any failed step, and exits non-zero if any step failed.
 

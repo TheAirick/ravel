@@ -8,6 +8,7 @@
 #     AGENTS.md section 4 (read from the commit under test);
 #   - --verify-resume, which needs the tests-on shell;
 #   - --render-check=<local page> with --verify-frosted-peek;
+#   - scripts/ribbon-drawing-check.sh: the welcome ribbon's shaders on software OpenGL;
 #   - --verify-media-mpris on a throwaway private D-Bus (never the host session bus);
 #   - cargo test --workspace inside `nix develop`.
 # It prints one results table and exits non-zero if anything failed.
@@ -257,6 +258,17 @@ RENDER_PAGE='data:text/html;charset=utf-8,%3Ctitle%3ERavel%20render%20check%3C/t
 EXTRA_ENV="$SHELL_ENV" STEP_TIMEOUT=300 \
   step "--verify-frosted-peek (render)" "$LOGS/verify-frosted-peek.log" \
   sandbox_run "$LOGS/verify-frosted-peek.log" "$RAVEL/bin/ravel-shell" "--render-check=$RENDER_PAGE" --verify-frosted-peek
+
+# The welcome ribbon's shaders (RAV-201): the offscreen gates draw in software and never run them.
+WESTON=$(nix build --no-link --print-out-paths --inputs-from . nixpkgs#weston 2>/dev/null | head -n 1)
+MESA=$(nix build --no-link --print-out-paths --inputs-from . nixpkgs#mesa 2>/dev/null | head -n 1)
+if [ -n "$WESTON" ] && [ -n "$MESA" ]; then
+  EXTRA_ENV="$SHELL_ENV WESTON=$WESTON MESA=$MESA" STEP_TIMEOUT=300 \
+    step "ribbon-drawing-check.sh (software OpenGL)" "$LOGS/ribbon-drawing.log" \
+    sandbox_run "$LOGS/ribbon-drawing.log" scripts/ribbon-drawing-check.sh "$RAVEL/bin/ravel-shell"
+else
+  record "ribbon-drawing-check.sh (software OpenGL)" FAIL 0 "no nixpkgs#weston or nixpkgs#mesa"
+fi
 
 # --verify-media-mpris registers org.mpris.MediaPlayer2.ravel on the session bus, so it runs
 # only on a throwaway private D-Bus (and without RAVEL_DISABLE_MPRIS=1).
