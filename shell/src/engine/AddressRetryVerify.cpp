@@ -208,11 +208,13 @@ void AddressRetryFixtureServer::lookupLoop()
             uint32_t const address = htonl(answer == Answer::Right ? kWebAddress
                     : answer == Answer::Refused                    ? kRefusedAddress
                                                                    : kSilentAddress);
-            reply += QByteArray::fromHex("c00c00010001" "0000003c" "0004");
+            reply += QByteArray::fromHex("c00c00010001" "00000e10" "0004");
             reply += QByteArray(reinterpret_cast<char const*>(&address), 4);
         } else {
-            // SOA of the root, all of whose times are 60 s: how long "no such name" may be remembered.
-            reply += QByteArray::fromHex("0000060001" "0000003c" "0016" "0000" "00000001" "0000003c" "0000003c" "0000003c" "0000003c");
+            // SOA of the root: "no such name" may be remembered for 60 s, "no IPv6 address" for an hour.
+            QByteArray const seconds = QByteArray::fromHex(missing ? "0000003c" : "00000e10");
+            reply += QByteArray::fromHex("0000060001") + seconds + QByteArray::fromHex("0016" "0000" "00000001")
+                + seconds + seconds + seconds + seconds;
         }
         ::sendto(m_lookupFd, reply.constData(), static_cast<size_t>(reply.size()), 0, reinterpret_cast<sockaddr*>(&from), fromLen);
     }
@@ -523,40 +525,47 @@ void runAddressRetryVerify(QQmlApplicationEngine& engine, AddressRetryFixtureSer
 
     // ---- 2d. Agents never cause an extra lookup, not even right after the person's own click ----
     {
-        QString const site = host("agent");
-        bool failed = remembersFailure(site);
-        int const personsTab = tabs->activeTabId();
-        auto* view = active();
-        QStringList fresh;
+        QStringList saw;
         bool none = true;
-        auto agent = [&](char const* what, std::function<void()> const& act, std::function<RavelWebViewItem*()> const& shown) {
+        // `act` starts on the error page of its own site and returns the page it sent there.
+        auto agent = [&](char const* what, std::function<RavelWebViewItem*(QString const& site)> const& act) {
+            QString const site = host(what);
+            bool const failed = remembersFailure(site);
             quint64 const before = freshLookups();
-            quint64 const generation = shown() ? shown()->navigationGeneration() : 0;
-            act();
-            failed = Harness::pumpUntil([&] { return shown() && shown()->navigationGeneration() != generation && showsError(shown(), site); }, kPromptMs) && failed;
-            none = none && freshLookups() == before;
-            fresh.append(QStringLiteral("%1=%2").arg(QLatin1String(what)).arg(freshLookups() - before));
+            quint64 const generation = active()->navigationGeneration();
+            auto* const errorPage = active();
+            auto* const view = act(site);
+            bool const failedAgain = Harness::pumpUntil([&] {
+                return view && (view != errorPage || view->navigationGeneration() != generation) && showsError(view, site);
+            }, kPromptMs);
+            quint64 const fresh = freshLookups() - before;
+            none = none && failed && failedAgain && fresh == 0;
+            saw.append(QStringLiteral("%1: errorShown=%2 fresh=%3").arg(QLatin1String(what)).arg(failedAgain).arg(fresh));
         };
-        int agentTab = -1;
-        agent("opensTab", [&] { agentTab = tabs->createAgentTab(tabs->activeWorkspaceId(), server.url(site)); }, [&] { return tabs->webViewForTab(agentTab); });
-        agent("opensAddress", [&] { view->loadUrlFromAgent(server.url(site)); }, [&] { return view; });
-        agent("opensAddressInPersonsTab", [&] { view->loadUrl(server.url(site)); }, [&] { return view; });
-        tabs->activateTab(personsTab);
-        Harness::pumpMs(200);
-        QPointF const button = tryAgainButton(view);
-        agent("clicksTryAgain", [&] {
-            view->sendSyntheticClickForTesting(5, 5, Qt::LeftButton, Qt::NoModifier);
+        auto personClicks = [&] {
+            active()->sendSyntheticClickForTesting(5, 5, Qt::LeftButton, Qt::NoModifier);
             Harness::pumpMs(100);
-            view->sendAgentPointerClickCss(button.x(), button.y());
-        }, [&] { return view; });
-        open(QStringLiteral("/link?") + server.url(site));
-        view = active();
-        agent("clicksLink", [&] {
-            view->sendSyntheticClickForTesting(5, 5, Qt::LeftButton, Qt::NoModifier);
-            Harness::pumpMs(100);
-            view->sendAgentPointerClickCss(200, 200);
-        }, [&] { return view; });
-        h.step(QStringLiteral("2d.agents-ask-nothing"), failed && none, QStringLiteral("errorShown=%1 fresh: %2").arg(failed).arg(fresh.join(QLatin1Char(' '))));
+        };
+        agent("agent-tab", [&](QString const& site) {
+            int const tab = tabs->createAgentTab(tabs->activeWorkspaceId(), server.url(site));
+            Harness::pumpUntil([&] { return tabs->webViewForTab(tab) != nullptr; }, 3000);
+            return tabs->webViewForTab(tab);
+        });
+        agent("agent-address", [&](QString const& site) { active()->loadUrlFromAgent(server.url(site)); return active(); });
+        agent("agent-address-in-persons-tab", [&](QString const& site) { active()->loadUrl(server.url(site)); return active(); });
+        agent("agent-try-again", [&](QString const&) {
+            QPointF const button = tryAgainButton(active());
+            personClicks();
+            active()->sendAgentPointerClickCss(button.x(), button.y());
+            return active();
+        });
+        agent("agent-link", [&](QString const& site) {
+            open(QStringLiteral("/link?") + server.url(site));
+            personClicks();
+            active()->sendAgentPointerClickCss(200, 200);
+            return active();
+        });
+        h.step(QStringLiteral("2d.agents-ask-nothing"), none, saw.join(QStringLiteral("; ")));
     }
 
     // ---- 3. A wrong address that never answers: no error page yet, but the person tries again ----
