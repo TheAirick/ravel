@@ -226,35 +226,49 @@ bool TabManager::hasSandboxedSpaceBesidesAutomation() const
 
 void TabManager::clearSandbox()
 {
-    replacePrivateSession(/*automationTabsOnly=*/false);
-}
-
-void TabManager::replaceAutomationSession()
-{
-    replacePrivateSession(/*automationTabsOnly=*/true);
-}
-
-void TabManager::replacePrivateSession(bool automationTabsOnly)
-{
     if (WebView::Application::is_initialized())
         RavelWebApplication::the().reset_private_browsing_session();
     // RAV-54: let PrivateSessionKeeper drop the wiped jar before the views below are recreated.
     emit privateSessionReset();
-    QList<int> unloadedBoundaryIds;
+
+    bool const automationSpaceShown = isAutomationSpaceEffectivelyEnabled();
+    QList<int> toUnload;
+    QList<QPointer<RavelWebViewItem>> toReload;
+    QSet<RavelWebViewItem const*> tabViews;
     for (auto const& tab : m_tabs) {
-        if (tab.isEssential || !tab.internalPage.isEmpty())
+        if (tab.webView)
+            tabViews.insert(tab.webView);
+        // A tab whose Space changes its logins right now moves (or has yet to move) by itself.
+        if (tab.isEssential || !tab.internalPage.isEmpty() || !isTabSandboxedSession(tab))
             continue;
-        if (!isTabSandboxedSession(tab) || (automationTabsOnly && !isAutomationWorkspace(tab.workspaceId)))
-            continue;
-        if (!tab.isLoaded && tab.discardSnapshot.has_value()) {
-            unloadedBoundaryIds.append(tab.id);
-            continue;
-        }
-        if (tab.webView && tab.webView->hasLivePageView())
-            tab.webView->recreatePageView();
+        bool const spaceGone = !automationSpaceShown && isAutomationWorkspace(tab.workspaceId);
+        if (tab.isLoaded ? spaceGone : tab.discardSnapshot.has_value())
+            toUnload.append(tab.id);
+        else if (tab.webView && tab.webView->hasLivePageView() && tab.webView->isPageViewPrivate())
+            toReload.append(tab.webView);
     }
-    for (int tid : unloadedBoundaryIds)
-        unloadForSessionBoundary(tid);
+    // Pages that belong to no tab: Mini Ravel's.
+    bool closeMiniRavelPage = false;
+    for (auto* view : RavelWebViewRegistry::instance()->views()) {
+        if (tabViews.contains(view) || !view->hasLivePageView() || !view->isPageViewPrivate())
+            continue;
+        QString const spaceId = resolvedPeekWorkspaceId();
+        if (isPeekWebView(view) && (!isWorkspaceSandboxed(spaceId) || (!automationSpaceShown && isAutomationWorkspace(spaceId))))
+            closeMiniRavelPage = true;
+        else
+            toReload.append(view);
+    }
+    for (int tabId : toUnload)
+        unloadForSessionBoundary(tabId);
+    for (auto const& view : toReload) {
+        if (view)
+            view->recreatePageView();
+    }
+    if (closeMiniRavelPage) {
+        emit miniRavelPageMustClose();
+        if (m_peekWebView && m_peekWebView->isPageViewPrivate())
+            m_peekWebView->unloadPageView();
+    }
 }
 
 QString TabManager::sessionJarForWorkspace(QString const& workspaceId) const

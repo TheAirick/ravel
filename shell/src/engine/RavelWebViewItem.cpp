@@ -1868,6 +1868,16 @@ bool RavelWebViewItem::isPageViewPrivate() const
     return m_privateSession;
 }
 
+static bool isInCurrentSession(RavelPageView const& page)
+{
+    return page.is_private() == WebView::IsPrivate::No || WebView::Application::private_session_if_open().ptr() == &page.session();
+}
+
+bool RavelWebViewItem::isInReplacedSession() const
+{
+    return m_pageView && !isInCurrentSession(*m_pageView);
+}
+
 void RavelWebViewItem::recreatePageView()
 {
     if (!m_pageView)
@@ -3125,7 +3135,8 @@ void RavelWebViewItem::ensurePageView()
     if (s_pendingAdoptedPageView) {
         bool const adoptedMatchesPrivacy = (!s_pendingAdoptedIsPrivate.has_value()
                                                || *s_pendingAdoptedIsPrivate == m_privateSession)
-            && ((s_pendingAdoptedPageView->is_private() == WebView::IsPrivate::Yes) == m_privateSession);
+            && ((s_pendingAdoptedPageView->is_private() == WebView::IsPrivate::Yes) == m_privateSession)
+            && isInCurrentSession(*s_pendingAdoptedPageView);
         if (!adoptedMatchesPrivacy) {
             // Never show a page in the other session. A handed-over one stays pending: handPageOver
             // gives it back to the view it came from.

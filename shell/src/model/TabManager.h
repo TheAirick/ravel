@@ -420,12 +420,11 @@ public:
     QString defaultSharedWorkspaceId() const;
     bool isTabSandboxedSession(TabEntry const& tab) const;
     Q_INVOKABLE bool hasAnySandboxedSpace() const;
+    // Starts a new private session. Every page of the old one moves to it, in tabs and in Mini Ravel, or
+    // goes if its Space has none any more.
     Q_INVOKABLE void clearSandbox();
     // RAV-130: the agents' logins can only be kept while no other Space uses the private session.
     Q_INVOKABLE bool hasSandboxedSpaceBesidesAutomation() const;
-    // Starts a new private session for the Automation Space's tabs; other Spaces' tabs are left as they
-    // are (they are about to change session themselves, or have none).
-    void replaceAutomationSession();
     bool isStructureChangeActiveTabOnly() const { return m_structureChangeActiveTabOnly; }
 
     // Session-jar boundary helpers (RAV-47 §2.1)
@@ -995,6 +994,8 @@ signals:
     void miniRavelTabLeft(int tabId, QString const& how);
     // The page in Mini Ravel needs the user (Leave site question, or the user asked for it again).
     void miniRavelRaiseRequested();
+    // Mini Ravel's own page is in a session its Space doesn't use any more (RAV-130).
+    void miniRavelPageMustClose();
     void tabUnloaded(int tabId);
     void windowCloseApproved();
     void windowCloseCancelled();
@@ -1163,7 +1164,6 @@ private:
     // Activates a tab in the Space on screen (or enters resting Start Page) instead of the
     // active one, which is leaving the screen; `leaving` are never picked (RAV-56 / RAV-67).
     void activateFallbackOnScreen(QSet<int> const& leaving = {}, bool quiet = false);
-    void replacePrivateSession(bool automationTabsOnly);
     void unloadForSessionBoundary(int tabId);
     bool sameSpaceOrEssentialSource(TabEntry const& dragged, QString const& targetWs) const;
     QString createGroupInWorkspace(

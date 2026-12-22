@@ -317,7 +317,7 @@ void AgentSessionStore::replaceSession()
     if (!m_tabManager)
         return;
     m_replacingSession = true;
-    m_tabManager->replaceAutomationSession();
+    m_tabManager->clearSandbox();
     m_replacingSession = false;
 }
 
