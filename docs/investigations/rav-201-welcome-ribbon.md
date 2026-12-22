@@ -51,37 +51,37 @@ If 8 of the last 12 frames took longer than 25 ms, one thing is given up, in the
 2. Sharpness while moving: 600 pieces instead of 1,600. It looks the same but for a few edge pixels.
 3. Movement: one still picture per step.
 
-**A change from the plan:** step 2 was going to be a lower resolution. I built that and measured it, and it was *slower* (18 ms against 10 ms at 2560x1440), because the low-resolution picture has to be laid over the whole window. The simpler shape does save, but only a little, and only processor time.
+**A change from the plan:** step 2 was going to be a lower resolution. I built that and measured it, and it was *slower* (18 ms against 10 ms at 2560x1440, on a busy PC), because the low-resolution picture has to be laid over the whole window. The simpler shape does save, but only a little, and only processor time.
 
 With no graphics card it goes straight to the still pictures, drawn on a background thread. They look the same as the graphics card's.
 
 ## Numbers
 
-**These are from a processor pretending to be a graphics card** (llvmpipe, 8 shared cores, a busy computer). Use the graphics column only to compare rows. Times are ms per frame, middle / slowest 5%.
+**These are from a processor pretending to be a graphics card** (llvmpipe, 8 shared cores). Use the graphics column only to compare rows. Times are ms per frame, middle / slowest 5%, from the real Ravel program on a fairly quiet PC.
 
 | Window | What | Processor | Graphics (pretend) |
 | --- | --- | --- | --- |
-| 1280x800 | the same window, no ribbon | 0.08 / 0.11 | 4.0 / 10.0 |
-| | first way in | 1.06 / 1.22 | 10.9 / 24.8 |
-| | into the icon | 0.91 / 1.06 | 11.6 / 21.0 |
-| | no drift or shadows | 0.48 / 0.58 | 4.1 / 9.0 |
-| | simpler while moving | 0.26 / 0.29 | 4.0 / 10.0 |
-| 2560x1440 | the same window, no ribbon | 0.11 / 0.14 | 6.0 / 12.0 |
-| | first way in | 1.20 / 1.33 | 21.0 / 32.0 |
-| | into the icon | 1.24 / 1.52 | 25.2 / 37.0 |
-| | no drift or shadows | 0.51 / 0.58 | 7.3 / 12.2 |
-| | simpler while moving | 0.32 / 0.38 | 6.7 / 15.1 |
-| 3440x1440 | the same window, no ribbon | 0.15 / 0.18 | 7.0 / 12.0 |
-| | first way in | 1.31 / 1.57 | 29.0 / 41.0 |
-| | into the icon | 1.27 / 1.47 | 29.0 / 39.0 |
-| | no drift or shadows | 0.63 / 0.88 | 10.7 / 16.0 |
-| | simpler while moving | 0.34 / 0.41 | 8.0 / 13.0 |
+| 1280x800 | the same window, no ribbon | 0.05 / 0.07 | 0.5 / 1.2 |
+| | first way in | 0.94 / 1.07 | 4.3 / 6.9 |
+| | into the icon | 0.81 / 0.97 | 3.5 / 3.9 |
+| | no drift or shadows | 0.45 / 0.55 | 1.9 / 2.3 |
+| | simpler while moving | 0.21 / 0.26 | 1.2 / 1.5 |
+| 2560x1440 | the same window, no ribbon | 0.07 / 0.08 | 1.8 / 2.1 |
+| | first way in | 1.04 / 1.18 | 8.3 / 11.5 |
+| | into the icon | 1.03 / 1.17 | 8.7 / 12.9 |
+| | no drift or shadows | 0.45 / 0.53 | 3.1 / 3.6 |
+| | simpler while moving | 0.24 / 0.31 | 2.8 / 3.4 |
+| 3440x1440 | the same window, no ribbon | 0.08 / 0.11 | 2.1 / 2.4 |
+| | first way in | 1.08 / 1.21 | 9.8 / 11.8 |
+| | into the icon | 1.07 / 1.24 | 9.3 / 12.3 |
+| | no drift or shadows | 0.47 / 0.56 | 4.2 / 7.3 |
+| | simpler while moving | 0.25 / 0.32 | 3.5 / 5.4 |
 
-Processor time is inside the plan's 2 ms.
+Processor time is inside the plan's 2 ms. With other builds running on the same PC, processor times rose to at most 2 ms and the pretend graphics times roughly tripled; the order of the rows stayed the same.
 
-**Starting up.** The window's first frame comes first; the ribbon starts after it. The track takes 3 to 17 ms on a background thread. The first ribbon frame was slow here (170 to 200 ms), while the shaders were being prepared. That is after the window is already there, and the ribbon is then still outside it. A still picture takes 70 to 300 ms, also in the background.
+**Starting up.** The window's first frame comes first; the ribbon starts after it. The track takes 3 to 4 ms on a background thread (up to 17 ms on a busy PC). The first ribbon frame is slow while the shaders are being prepared: 127 ms the first time here, 24 to 41 ms after that, and up to 200 ms on a busy PC. The window is already there by then, and the ribbon is still outside it. A still picture takes 70 to 300 ms, also in the background.
 
-**Memory.** Graphics memory, calculated from the picture sizes: 10, 35 and 46 MB at the three sizes, only while the welcome is open. The whole test program grew by 77, 116 and 132 MB here. That includes the pretend graphics card's own memory, so it is an upper limit.
+**Memory.** Graphics memory, calculated from the picture sizes: 10, 35 and 46 MB at the three sizes, only while the welcome is open. The whole test program grew by about 70 MB at each size. That includes the pretend graphics card's own memory, so it is an upper limit.
 
 ## Not measured
 
