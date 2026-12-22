@@ -131,15 +131,15 @@ pub fn check_public_web_url(raw: &str) -> Result<PublicWebTarget, PublicWebError
         Some((h, p)) => {
             if p.is_empty() || p.len() > 5 || !p.bytes().all(|b| b.is_ascii_digit()) {
                 return Err(PublicWebError::InvalidUrl(
-                    "URL has an invalid port".to_owned(),
+                    crate::protocol::IMPOSSIBLE_PORT.to_owned(),
                 ));
             }
-            let port: u32 = p
-                .parse()
-                .map_err(|_| PublicWebError::InvalidUrl("URL has an invalid port".to_owned()))?;
+            let port: u32 = p.parse().map_err(|_| {
+                PublicWebError::InvalidUrl(crate::protocol::IMPOSSIBLE_PORT.to_owned())
+            })?;
             if port == 0 || port > u32::from(u16::MAX) {
                 return Err(PublicWebError::InvalidUrl(
-                    "URL has an invalid port".to_owned(),
+                    crate::protocol::IMPOSSIBLE_PORT.to_owned(),
                 ));
             }
             (h, port as u16)

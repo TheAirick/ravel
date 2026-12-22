@@ -1158,7 +1158,8 @@ pub fn validate_url(raw: &str) -> Result<String, UrlValidationError> {
                 reason: "expected a valid host without spaces".to_owned(),
             });
         }
-        check_port(raw, host)?;
+        // Browsers read a backslash as a slash, so the port ends there too.
+        check_port(raw, host.split('\\').next().unwrap_or(host))?;
         return Ok(trimmed.to_owned());
     }
 
@@ -1179,7 +1180,6 @@ pub fn validate_url(raw: &str) -> Result<String, UrlValidationError> {
 
     // Bare host / localhost ergonomics (matches shell/src/engine/StringUtils.h).
     let host_part = trimmed.split(['/', '?', '#']).next().unwrap_or("");
-    check_port(raw, host_part)?;
     let host_only = host_part
         .split_once(':')
         .map_or(host_part, |(host, _)| host);
@@ -1187,10 +1187,12 @@ pub fn validate_url(raw: &str) -> Result<String, UrlValidationError> {
         || host_only == "127.0.0.1"
         || host_part.starts_with("[::1]")
     {
+        check_port(raw, host_part)?;
         return Ok(format!("http://{trimmed}"));
     }
 
     if host_only.contains('.') && !host_only.starts_with('.') && !host_only.ends_with('.') {
+        check_port(raw, host_part)?;
         return Ok(format!("https://{trimmed}"));
     }
 
@@ -1200,6 +1202,9 @@ pub fn validate_url(raw: &str) -> Result<String, UrlValidationError> {
             .to_owned(),
     })
 }
+
+/// What people and agents are told about a port no site can have, wherever an address is given.
+pub(crate) const IMPOSSIBLE_PORT: &str = "the port must be a number from 1 to 65535";
 
 /// Refuses a port that no site can have. The browser would not open such an address, so an
 /// agent must hear that instead of "opened".
@@ -1220,7 +1225,7 @@ fn check_port(raw: &str, authority: &str) -> Result<(), UrlValidationError> {
     }
     Err(UrlValidationError {
         url: raw.to_owned(),
-        reason: "the port must be a number from 1 to 65535".to_owned(),
+        reason: IMPOSSIBLE_PORT.to_owned(),
     })
 }
 
@@ -1602,7 +1607,20 @@ mod tests {
                 assert!(err.reason.contains("1 to 65535"), "{bad}: {err}");
             }
         }
+        // No host, so no port either: these are refused, but not for their port.
+        for other in [
+            "mailto:bob",
+            "mailto:bob@example.com",
+            "chrome:settings",
+            "ravel:settings",
+            "view-source:x",
+            "blob:x",
+        ] {
+            let err = validate_url(other).expect_err(other);
+            assert!(!err.reason.contains("port"), "{other}: {err}");
+        }
         for good in [
+            "http://example.com:80\\a",
             "http://example.com:1/",
             "http://example.com:65535/",
             "http://example.com:00080/",

@@ -636,7 +636,7 @@ pub fn validate_auth_http_url(raw: &str) -> Result<(String, String), String> {
         return Err("IPv6 bracket hosts are not supported in allowlist matching".to_owned());
     } else if let Some((h, port)) = authority.split_once(':') {
         if !crate::protocol::is_possible_port(port) {
-            return Err("URL contains an invalid port".to_owned());
+            return Err(crate::protocol::IMPOSSIBLE_PORT.to_owned());
         }
         h
     } else {
@@ -3864,6 +3864,15 @@ mod tests {
             assert!(
                 validate_auth_http_url(bad_url).is_err(),
                 "must reject invalid auth URL '{bad_url}'"
+            );
+        }
+        for bad_port in ["https://netflix.com:99999/", "http://localhost:0/"] {
+            let reason = validate_auth_http_url(bad_port).unwrap_err();
+            assert!(reason.contains("1 to 65535"), "{bad_port}: {reason}");
+            let public = crate::public_web::check_public_web_url(bad_port).unwrap_err();
+            assert!(
+                public.message().contains("1 to 65535"),
+                "{bad_port}: {public}"
             );
         }
 
