@@ -3005,7 +3005,9 @@ Item {
             } else if (actionId === "open-in-mini-ravel") {
                 sidebarList.moveSettingsToPeekRequested(targetTabId)
             } else if (actionId === "open-in-peek") {
-                sidebarList.tabManager.openInPeekFromSource(targetUrl, targetUrl.length === 0, targetTabId)
+                // The live page moves; only a tab without one of its own (such as a blank tab) opens by address.
+                if (!sidebarList.tabManager.requestMoveTabToMiniRavel(targetTabId))
+                    sidebarList.tabManager.openInPeekFromSource(targetUrl, targetUrl.length === 0, targetTabId)
             } else if (actionId === "open-in-fallback") {
                 FallbackLauncher.openInFallback(targetUrl)
             } else if (actionId === "toggle-fallback-domain") {

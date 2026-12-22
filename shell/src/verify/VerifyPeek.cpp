@@ -7,6 +7,7 @@
 #include "model/TabManager.h"
 #include "verify/VerifyContext.h"
 
+#include <QElapsedTimer>
 #include <QApplication>
 #include <QCoreApplication>
 #include <QFile>
@@ -297,8 +298,13 @@ struct VerifyPeekState final : std::enable_shared_from_this<VerifyPeekState> {
                         "promoteToSpace",
                         Q_RETURN_ARG(QVariant, createdTabVar),
                         Q_ARG(QVariant, tabMgr->activeWorkspaceId()));
-                    QCoreApplication::processEvents();
-                    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+                    // Mini Ravel eases out once the page has moved (RAV-192).
+                    QElapsedTimer easeOut;
+                    easeOut.start();
+                    do {
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+                    } while (peekWin->isVisible() && easeOut.elapsed() < 3000);
                     QCoreApplication::processEvents();
                     peekPromotedTabId = createdTabVar.toInt();
                     auto const* promotedTab = tabMgr->tabById(peekPromotedTabId);

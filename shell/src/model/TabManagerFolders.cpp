@@ -19,6 +19,7 @@ void TabManager::setTabPinned(int tabId, bool pinned)
     int const row = findIndexById(tabId);
     if (row < 0)
         return;
+    settleMiniRavelTab(tabId);
 
     if (m_tabs.at(row).isEssential) {
         // B6: unload before crossing Shared (Essential) -> Sandboxed Space jar.
@@ -121,6 +122,7 @@ void TabManager::setTabGroup(int tabId, QString const& groupId)
     int row = findIndexById(tabId);
     if (row < 0)
         return;
+    settleMiniRavelTab(tabId);
 
     TabGroupEntry const* grp = nullptr;
     if (!groupId.isEmpty()) {
@@ -239,6 +241,7 @@ bool TabManager::moveTabToPinned(int tabId, int targetIndex, QString const& work
 
     if (!workspaceById(targetWs))
         return false;
+    settleMiniRavelTab(tabId);
     if (!wasEssential && targetWs != m_tabs.at(row).workspaceId)
         return false;
 
@@ -305,6 +308,7 @@ bool TabManager::moveTabToToday(int tabId, int targetIndex, QString const& works
 
     if (!workspaceById(targetWs))
         return false;
+    settleMiniRavelTab(tabId);
     if (!wasEssential && targetWs != m_tabs.at(row).workspaceId)
         return false;
 
@@ -701,6 +705,16 @@ bool TabManager::setGroupPinned(QString const& groupId, bool pinned)
             affectedGroupIds.insert(candidate.id);
     }
 
+    // RAV-192: pinning changes whether the row stays while its page is in Mini Ravel, so the page
+    // comes back to its row first.
+    if (auto const* hosted = tabById(m_miniRavelTabId);
+        hosted && affectedGroupIds.contains(hosted->groupId) && hosted->isPinned != pinned) {
+        returnMiniRavelTabQuietly();
+        grp = mutableGroupById(groupId);
+        if (!grp)
+            return false;
+    }
+
     if (!grp->parentGroupId.isEmpty()) {
         if (auto const* parent = groupById(grp->parentGroupId); parent && parent->isPinned != pinned)
             grp->parentGroupId.clear();
@@ -741,6 +755,16 @@ bool TabManager::closeGroup(QString const& groupId)
             closingGroups.insert(g.id);
     }
 
+    // RAV-192: a tab away in Mini Ravel isn't in the folder the user sees, so closing the folder
+    // doesn't close the page they are using. Its spot moves up to the folder around it, or to none.
+    if (int const awayRow = findIndexById(m_miniRavelTabId); awayRow >= 0
+        && m_tabs.at(awayRow).awayInMiniRavel() && closingGroups.contains(m_tabs.at(awayRow).groupId)) {
+        auto const* closing = groupById(groupId);
+        QString const around = closing ? closing->parentGroupId : QString();
+        m_tabs[awayRow].groupId = groupById(around) ? around : QString();
+        emitRowDataChanged(awayRow, { GroupIdRole });
+    }
+
     m_groups.erase(
         std::remove_if(m_groups.begin(), m_groups.end(), [&](TabGroupEntry const& g) {
             return closingGroups.contains(g.id);
@@ -767,6 +791,8 @@ bool TabManager::closeGroup(QString const& groupId)
             removeTabFromSplitInternal(tabId);
         if (!m_tabs.at(row).stackId.isEmpty())
             removeTabFromStackInternal(tabId, /*insertBesideInEssentials=*/false);
+        if (isTabInMiniRavel(tabId))
+            endMiniRavelHosting(QStringLiteral("closed"));
         disconnectTabConnections(m_tabs[row]);
         if (m_tabs[row].webView)
             m_tabs[row].webView->shutdown();
@@ -811,7 +837,7 @@ bool TabManager::requestCloseGroup(QString const& groupId)
 
     QVector<int> candidateIds;
     for (auto const& tab : m_tabs) {
-        if (closingGroups.contains(tab.groupId))
+        if (closingGroups.contains(tab.groupId) && !tab.awayInMiniRavel())
             candidateIds.append(tab.id);
     }
 

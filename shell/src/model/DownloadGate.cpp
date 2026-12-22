@@ -4,6 +4,7 @@
 #include <QUrl>
 
 #include <algorithm>
+#include <utility>
 
 namespace Ravel {
 
@@ -90,6 +91,22 @@ QVector<DownloadGate::HeldDownload> DownloadGate::removeView(int viewKey)
     QVector<HeldDownload> dropped = it->held;
     m_views.erase(it);
     return dropped;
+}
+
+bool DownloadGate::movePage(int fromKey, int toKey)
+{
+    auto from = m_views.find(fromKey);
+    auto to = m_views.find(toKey);
+    if (fromKey == toKey || from == m_views.end() || to == m_views.end() || from->isPrivate != to->isPrivate)
+        return false;
+    ViewState moved = std::exchange(*from, ViewState {});
+    from->tabId = moved.tabId;
+    from->isPrivate = moved.isPrivate;
+    from->agentForTesting = moved.agentForTesting;
+    moved.tabId = to->tabId;
+    moved.agentForTesting = to->agentForTesting;
+    *to = std::move(moved);
+    return true;
 }
 
 void DownloadGate::setViewTabId(int viewKey, int tabId)

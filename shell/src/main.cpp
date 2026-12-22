@@ -565,6 +565,9 @@ int main(int argc, char* argv[])
     const QCommandLineOption verifyBeforeUnloadOption(
         QStringLiteral("verify-before-unload"),
         QStringLiteral("Verify RAV-73 beforeunload prompts (Leave/Stay), pagehide beacon delivery, sleep/unload bypass, Automation Space prompt focus, hung-page close timeout, and multi-tab quit preflight/drain. Screenshots to $RAVEL_BEFORE_UNLOAD_SHOT_DIR."));
+    const QCommandLineOption verifyMiniRavelMoveOption(
+        QStringLiteral("verify-mini-ravel-move"),
+        QStringLiteral("Verify RAV-192: a tab's live page moves into Mini Ravel and back without a copy or a reload, keeps its spot, and never crosses into different logins. Animation frames to $RAVEL_MINI_RAVEL_FRAMES_DIR."));
     const QCommandLineOption verifySpaceOrganizerOption(
         QStringLiteral("verify-space-organizer"),
         QStringLiteral("Verify RAV-47 Move to Space menus, Space-dot drops, folder dragging, session-jar cookie boundary isolation, and side-by-side Space Organizer column."));
@@ -666,6 +669,7 @@ int main(int argc, char* argv[])
     parser.addOption(verifyContentBlockerOption);
     parser.addOption(verifyBeforeUnloadOption);
     parser.addOption(verifyAddressRetryOption);
+    parser.addOption(verifyMiniRavelMoveOption);
     parser.addOption(readmeShotsOption);
     parser.addOption(verifyMotionOption);
     parser.addOption(recordMotionOption);
@@ -789,6 +793,7 @@ int main(int argc, char* argv[])
     const bool verifyContentBlocker = parser.isSet(verifyContentBlockerOption);
     const bool verifyBeforeUnload = parser.isSet(verifyBeforeUnloadOption);
     const bool verifyAddressRetry = parser.isSet(verifyAddressRetryOption);
+    const bool verifyMiniRavelMove = parser.isSet(verifyMiniRavelMoveOption);
     const bool readmeShots = parser.isSet(readmeShotsOption);
     const QString readmeShotsDir = parser.value(readmeShotsOption).trimmed();
     const bool verifyMotion = parser.isSet(verifyMotionOption);
@@ -812,7 +817,7 @@ int main(int argc, char* argv[])
     const bool anyVerifyFlag = exerciseHoverOverlay || verifyRoundedCorners || verifyFrostedPeek
         || verifyHtmlFullscreen || verifyUnload || verifyMediaMpris || verifyPeek || verifyThemeSync
         || verifySettings || verifyLifecycle || verifyResume || verifyMediaWake || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions
-        || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || verifyAddressRetry
+        || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || verifyAddressRetry || verifyMiniRavelMove
         || readmeShots || motionHarness;
     const bool headlessAny = parser.isSet(headlessCheckOption)
         || parser.isSet(headlessReadOption)
@@ -857,7 +862,7 @@ int main(int argc, char* argv[])
     QString verifySandboxThemePath;
     QString verifySandboxSessionPath;
     QString verifySandboxDownloadsDir;
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifyMediaWake || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || verifyAddressRetry || readmeShots || motionHarness) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifyMediaWake || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || verifyAddressRetry || verifyMiniRavelMove || readmeShots || motionHarness) {
         verifyConfigSandboxDir.emplace(QDir::tempPath() + QStringLiteral("/rav-vs-XXXXXX"));
         if (!verifyConfigSandboxDir->isValid()) {
             std::cerr << "ravel-shell: failed to create temporary sandbox dir for verification\n";
@@ -899,7 +904,7 @@ int main(int argc, char* argv[])
     }
 
     auto* config = Ravel::RavelConfig::instance();
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifyMediaWake || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || verifyAddressRetry || readmeShots || motionHarness) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifyMediaWake || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || verifyAddressRetry || verifyMiniRavelMove || readmeShots || motionHarness) {
         config->loadFromPaths(verifySandboxConfigPath, verifySandboxThemePath, /*watchFiles=*/true);
         config->setPersistenceEnabled(true);
     } else {
@@ -1088,7 +1093,7 @@ int main(int argc, char* argv[])
     }
 
     const bool startInPeekMode = !smokeTest && !renderCheck && !printGraphicsInfo
-        && !verifySettings && !verifyLifecycle && !verifyResume && !verifyMediaWake && !verifySleepUi && !verifyMediaSpaces && !verifyResumeLive && !verifyPalette && !verifyIcons && !verifyPopouts && !verifyZoom && !verifyGlass && !verifyTileFolders && !verifyImport && !verifyReader && !verifySpaceOrganizer && !verifyLinkRouting && !verifyStartPage && !verifyCrash && !verifySelect && !verifyDownloadFlood && !verifyContentBlocker && !verifyBeforeUnload && !verifyAddressRetry && !verifySessionCookies && !readmeShots && !motionHarness
+        && !verifySettings && !verifyLifecycle && !verifyResume && !verifyMediaWake && !verifySleepUi && !verifyMediaSpaces && !verifyResumeLive && !verifyPalette && !verifyIcons && !verifyPopouts && !verifyZoom && !verifyGlass && !verifyTileFolders && !verifyImport && !verifyReader && !verifySpaceOrganizer && !verifyLinkRouting && !verifyStartPage && !verifyCrash && !verifySelect && !verifyDownloadFlood && !verifyContentBlocker && !verifyBeforeUnload && !verifyAddressRetry && !verifyMiniRavelMove && !verifySessionCookies && !readmeShots && !motionHarness
         && ((peekFlag && config->peekEnabled()) || verifyPeek);
     Ravel::GlassBridge::configureAlphaBuffer(config->glassMode());
     config->setStartupAlphaBuffer(config->glassMode().compare(QStringLiteral("off"), Qt::CaseInsensitive) != 0);
@@ -1919,10 +1924,13 @@ int main(int argc, char* argv[])
             if (auto* peekWin = rootWindow->findChild<QQuickWindow*>(QStringLiteral("peekWindow"))) {
                 QPointer<QQuickWindow> safePeekWin(peekWin);
                 QPointer<QQuickItem> safePeekCanvas(peekWin->findChild<QQuickItem*>(QStringLiteral("peekCanvasContainer")));
-                auto syncPeekBlur = [&peekGlassBridge, safePeekWin, safePeekCanvas, config]() {
+                QPointer<QQuickItem> safePeekFrame(peekWin->findChild<QQuickItem*>(QStringLiteral("peekWindowFrame")));
+                auto syncPeekBlur = [&peekGlassBridge, safePeekWin, safePeekCanvas, safePeekFrame, config]() {
                     if (!safePeekWin)
                         return;
-                    if (!safePeekWin->isVisible()) {
+                    // The compositor's blur can't fade, so it goes once Mini Ravel is mostly faded out
+                    // instead of leaving a blurred shape behind (RAV-192).
+                    if (!safePeekWin->isVisible() || (safePeekFrame && safePeekFrame->opacity() < 0.5)) {
                         peekGlassBridge.clearBlurRegion();
                         return;
                     }
@@ -1940,6 +1948,8 @@ int main(int argc, char* argv[])
                 QObject::connect(peekWin, &QWindow::heightChanged, &peekGlassBridge, syncPeekBlur);
                 QObject::connect(peekWin, &QWindow::visibleChanged, &peekGlassBridge, syncPeekBlur);
                 QObject::connect(config, &Ravel::RavelConfig::configChanged, &peekGlassBridge, syncPeekBlur);
+                if (safePeekFrame)
+                    QObject::connect(safePeekFrame, &QQuickItem::opacityChanged, &peekGlassBridge, syncPeekBlur);
                 if (safePeekCanvas) {
                     QObject::connect(safePeekCanvas, &QQuickItem::xChanged, &peekGlassBridge, syncPeekBlur);
                     QObject::connect(safePeekCanvas, &QQuickItem::yChanged, &peekGlassBridge, syncPeekBlur);
@@ -2088,6 +2098,7 @@ int main(int argc, char* argv[])
             { verifyReader, true, Ravel::runVerifyReader },
             { verifySpaceOrganizer, true, Ravel::runVerifySpaceOrganizer },
             { verifyLinkRouting, true, Ravel::runVerifyLinkRouting },
+            { verifyMiniRavelMove, true, Ravel::runVerifyMiniRavelMove },
             { verifyResume, false, [&](Ravel::VerifyContext&) {
                 QTimer::singleShot(0, &app, [&]() {
                     Ravel::runSmartResumeVerify(engine, resumeServerA, resumeServerB.baseUrl(), resumeServerC.baseUrl());
@@ -2201,7 +2212,7 @@ int main(int argc, char* argv[])
         paletteServer.stop();
         shellHandoff.stop();
 
-        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle || verifySleepUi || verifyMediaSpaces || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || verifyAddressRetry || motionHarness) && !qmlWarnings.isEmpty()) {
+        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle || verifySleepUi || verifyMediaSpaces || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || verifyAddressRetry || verifyMiniRavelMove || motionHarness) && !qmlWarnings.isEmpty()) {
             std::cerr << "ravel-shell: encountered " << qmlWarnings.size()
                       << " QML warning(s) during event loop\n";
             exitCode = 1;

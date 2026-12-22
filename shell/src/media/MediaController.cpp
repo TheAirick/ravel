@@ -918,6 +918,11 @@ void MediaController::connectTabManagerSignals()
     m_tabManagerConns.append(connect(m_tabManager, &TabManager::activeTabChanged, this, &MediaController::handleActiveTabChanged));
     m_tabManagerConns.append(connect(m_tabManager, &TabManager::tabClosed, this, &MediaController::handleTabClosed));
     m_tabManagerConns.append(connect(m_tabManager, &TabManager::tabUnloaded, this, &MediaController::handleTabUnloaded));
+    // RAV-192: Mini Ravel borrows the tab's own view, so Picture-in-Picture gives it back first.
+    m_tabManagerConns.append(connect(m_tabManager, &TabManager::miniRavelHostingStarting, this, [this](int tabId) {
+        if (m_pipActive && m_pipTabId == tabId)
+            exitPip(false);
+    }));
     m_tabManagerConns.append(connect(m_tabManager, &TabManager::tabWebViewAttached, this, &MediaController::attachToWebView));
     m_tabManagerConns.append(connect(m_tabManager, &QAbstractItemModel::dataChanged, this, &MediaController::handleTabDataChanged));
     // A tab that freezes leaves the poll at once; one that thaws while playing rejoins it.
@@ -1364,7 +1369,8 @@ void MediaController::handleActiveTabChanged()
         bool const tabMuted = oldTab
             && (oldTab->isMuted || (oldTab->webView && oldTab->webView->isMuted()));
         // RAV-42 §1.4 G6: Never trigger Auto-PiP for agent-opened or agent-active tabs.
-        if (oldTab && oldTab->isLoaded && !oldTab->agentOpened && !oldTab->agentActive && !tabMuted) {
+        // Nor for a tab that moved into Mini Ravel: its video is already in a window of its own.
+        if (oldTab && oldTab->isLoaded && !oldTab->inMiniRavel && !oldTab->agentOpened && !oldTab->agentActive && !tabMuted) {
             auto it = m_tabStates.constFind(oldId);
             if (it != m_tabStates.constEnd()
                 && it->autoPipEligible
@@ -3786,7 +3792,8 @@ bool MediaController::enterPipInternal(int tabId, bool openedByAuto)
     }
 
     auto const* tab = m_tabManager->tabById(targetTabId);
-    if (!tab)
+    // A page in Mini Ravel already floats in a window of its own (RAV-192).
+    if (!tab || tab->inMiniRavel)
         return false;
     // RAV-30: PiP on a sleeping media tab wakes it the same way as Play and plays it inside PiP,
     // from where it was.

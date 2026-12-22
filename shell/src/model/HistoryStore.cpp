@@ -839,7 +839,7 @@ void HistoryStore::attachToWebView(int tabId, RavelWebViewItem* view)
     QVector<QMetaObject::Connection> conns;
     QPointer<RavelWebViewItem> safeView(view);
 
-    conns.append(connect(view, &RavelWebViewItem::loadFinished, this, [this, tabId, safeView](QString const& loadedUrl) {
+    auto recordLoadedPage = [this, tabId, safeView](QString const& loadedUrl) {
         if (!safeView || safeView->privateSession())
             return;
         QString wsId;
@@ -851,7 +851,10 @@ void HistoryStore::attachToWebView(int tabId, RavelWebViewItem* view)
             }
         }
         recordVisit(loadedUrl, safeView->title(), safeView->faviconSource(), wsId);
-    }));
+    };
+    conns.append(connect(view, &RavelWebViewItem::loadFinished, this, recordLoadedPage));
+    // A page that started in Mini Ravel counts as a visit when it becomes a tab.
+    conns.append(connect(view, &RavelWebViewItem::pageAdopted, this, recordLoadedPage));
 
     conns.append(connect(view, &RavelWebViewItem::titleChanged, this, [this, safeView]() {
         if (!safeView || safeView->privateSession())

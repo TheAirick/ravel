@@ -116,7 +116,7 @@ private:
     QPointer<TabManager> m_tabManager;
     QPointer<RavelConfig> m_configOverride;
     QMetaObject::Connection m_configConn;
-    QHash<RavelWebViewItem*, QMetaObject::Connection> m_viewLoadConnections;
+    QHash<RavelWebViewItem*, QVector<QMetaObject::Connection>> m_viewLoadConnections;
     QHash<RavelWebViewItem*, quint64> m_jsAppliedGeneration;
     QSet<RavelWebViewItem*> m_viewsWithBoostCss;
 

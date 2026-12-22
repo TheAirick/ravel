@@ -227,6 +227,19 @@ QtObject {
     readonly property int loadHandoff: ms(180)
     readonly property int peekGrow: ms(205)
 
+    // RAV-192: a page moving into Mini Ravel and back. Each window only moves its own content (Mini
+    // Ravel can't be placed relative to the main window). Under Reduced both only fade.
+    readonly property int miniRavelIn: popoutIn                     // emilEaseOut
+    readonly property int miniRavelFadeIn: fade(180)
+    readonly property int miniRavelOut: popoutOut                   // leaveCurve
+    readonly property int miniRavelFadeOut: fade(120)
+    readonly property real miniRavelScale: 0.96
+    readonly property int pageSettle: peekGrow                      // drawerCurve
+    readonly property int pageSettleFade: fade(205)
+    readonly property real pageSettleScale: 0.985
+    readonly property real pageSettleOpacity: 0.6                   // never from 0: no blank pane
+    readonly property int pageFrameWait: 80                         // longest wait for the page's first frame at its new size
+
     // RAV-62 sidebar media player: the funnel, the stack and the strip's media dot (design §6).
     readonly property int mediaFunnelMouth: quick              // emilEaseOut grow, easeInOutCurve close
     readonly property int mediaFunnelNeckDelay: rowFadeDelay

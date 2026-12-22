@@ -555,11 +555,13 @@ void SessionCookiesStore::attachToWebView(int tabId, RavelWebViewItem* view)
 
     QVector<QMetaObject::Connection> conns;
     QPointer<RavelWebViewItem> safeView(view);
-    conns.append(connect(view, &RavelWebViewItem::loadFinished, this, [this, safeView](QString const&) {
+    auto saveAfterLoad = [this, safeView](QString const&) {
         if (!safeView || safeView->privateSession())
             return;
         scheduleSave();
-    }));
+    };
+    conns.append(connect(view, &RavelWebViewItem::loadFinished, this, saveAfterLoad));
+    conns.append(connect(view, &RavelWebViewItem::pageAdopted, this, saveAfterLoad));
     conns.append(connect(view, &RavelWebViewItem::userInteracted, this, [this, safeView]() {
         if (!safeView || safeView->privateSession())
             return;

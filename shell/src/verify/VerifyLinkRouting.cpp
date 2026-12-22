@@ -1617,7 +1617,8 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
                 && !routeBTitle.contains(QStringLiteral("rav113=normal_secret"));
             dismissPeek();
 
-            // (c) Sidebar tab context menu route: open-in-peek uses targetTabId's Space even when another Space is active.
+            // (c) Sidebar tab context menu route: the tab's own live page moves into Mini Ravel (RAV-192) and keeps
+            // its Space and private session even when another Space is active.
             auto* sidebarList = rootObj->findChild<QObject*>(QStringLiteral("sidebarList"));
             auto* tabCtxMenu = sidebarList
                 ? sidebarList->findChild<QObject*>(QStringLiteral("tabContextMenu"))
@@ -1626,8 +1627,11 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
             bool routeCPriv = false;
             QString routeCSpace;
             QString routeCTitle;
+            bool routeCSamePage = false;
             if (tabCtxMenu) {
-                tabCtxMenu->setProperty("targetTabId", sbTab);
+                int const cookieTab = tabMgr->createTabInWorkspace(sbWs, localBase + QStringLiteral("/read-cookie"), true);
+                auto* cookieView = loadAndReady(cookieTab, localBase + QStringLiteral("/read-cookie"));
+                tabCtxMenu->setProperty("targetTabId", cookieTab);
                 tabCtxMenu->setProperty("targetUrl", localBase + QStringLiteral("/read-cookie"));
                 tabMgr->switchWorkspace(QStringLiteral("default"));
                 pumpMs(80);
@@ -1641,10 +1645,11 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
                 }, 6000);
                 auto* pvC = peekWebView();
                 routeCPriv = pvC && pvC->isPageViewPrivate();
+                routeCSamePage = cookieView && pvC == cookieView;
                 routeCSpace = peekWin->property("sourceWorkspaceId").toString();
                 routeCTitle = pvC ? pvC->title() : QString();
             }
-            bool const routeCOk = tabCtxMenu != nullptr && routeCLoaded && routeCPriv
+            bool const routeCOk = tabCtxMenu != nullptr && routeCLoaded && routeCPriv && routeCSamePage
                 && routeCSpace == sbWs
                 && routeCTitle.contains(QStringLiteral("rav120=sandbox_only"))
                 && !routeCTitle.contains(QStringLiteral("rav113=normal_secret"));
@@ -1652,10 +1657,10 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
 
             check(routeAOk && routeBOk && routeCOk,
                 QStringLiteral("26.other-peek-routes-keep-sandboxed-session"),
-                QStringLiteral("a(flags=%1 load=%2 priv=%3 title=%4) b(load=%5 priv=%6 space=%7 title=%8) c(menu=%9 load=%10 priv=%11 space=%12 title=%13)")
+                QStringLiteral("a(flags=%1 load=%2 priv=%3 title=%4) b(load=%5 priv=%6 space=%7 title=%8) c(menu=%9 load=%10 priv=%11 space=%12 title=%13 samePage=%14)")
                     .arg(routeAFlagsOk).arg(routeALoaded).arg(routeAPriv).arg(routeATitle)
                     .arg(routeBLoaded).arg(routeBPriv).arg(routeBSpace, routeBTitle)
-                    .arg(tabCtxMenu != nullptr).arg(routeCLoaded).arg(routeCPriv).arg(routeCSpace, routeCTitle));
+                    .arg(tabCtxMenu != nullptr).arg(routeCLoaded).arg(routeCPriv).arg(routeCSpace, routeCTitle).arg(routeCSamePage));
 
             // 27. RAV-120 review: Middle-click, Ctrl+click, and window.open pop-ups from a Sandboxed
             // Mini Ravel after the main window switched to an ordinary Space must stay in Mini Ravel's

@@ -463,6 +463,7 @@ set(RAVEL_VERIFY_SOURCES
     src/verify/VerifyLinkRouting.cpp
     src/verify/VerifyPalette.cpp
     src/verify/VerifyPeek.cpp
+    src/verify/VerifyMiniRavelMove.cpp
     src/verify/VerifyPopouts.cpp
     src/verify/VerifyPrivateSession.cpp
     src/verify/VerifyReader.cpp
@@ -490,6 +491,7 @@ set(RAVEL_TABMANAGER_SOURCES
     src/model/TabManagerReader.cpp
     src/model/TabManagerSession.cpp
     src/model/TabManagerSettings.cpp
+    src/model/TabManagerMiniRavel.cpp
     src/model/TabManagerSleep.cpp
     src/model/TabManagerSpaces.cpp
     src/model/TabManagerSplit.cpp

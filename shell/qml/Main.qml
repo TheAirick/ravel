@@ -882,6 +882,13 @@ Window {
         onOpenInPeekForSpaceRequested: function(url, focusUrl, workspaceId, isPrivate) {
             root.openPeekWindowForSpace(url, focusUrl, workspaceId, isPrivate)
         }
+        onMoveTabToMiniRavelRequested: function(tabId) {
+            // With Mini Ravel switched off, the page just shows in its own tab.
+            if (RavelConfig.peekEnabled)
+                peekWindow.openTab(tabId)
+            else
+                tabManager.activateTab(tabId)
+        }
         onInternalPageFocusRequested: function(tabId) {
             Qt.callLater(function() { webCanvas.focusInternalPage(tabId) })
         }
@@ -1026,6 +1033,9 @@ Window {
         mainWindow: root
         mainWindowClosing: root.mainWindowClosing
         standaloneMode: root.startInPeekMode
+        onPageMovedToTab: function(tabId) {
+            webCanvas.settlePageIn(tabId)
+        }
     }
 
     onClosing: function(close) {
@@ -1220,6 +1230,9 @@ Window {
                 pipCornerRadius: pipWindow.effectiveCornerRadius
                 pipTransitionExiting: pipWindow.pipTransitionExiting
                 pipTransitionTabId: pipWindow.transitionPipTabId
+                miniRavelHost: peekWindow.tabPageHost
+                miniRavelOverlayCovered: peekWindow.pageCovered
+                miniRavelInputBlocked: peekWindow.pageInputBlocked
                 inset: chromeHost && chromeHost.effectiveInset !== undefined ? Number(chromeHost.effectiveInset) : root.fallbackInset
                 cornerRadius: chromeHost && chromeHost.effectiveRadius !== undefined ? Number(chromeHost.effectiveRadius) : root.fallbackRadius
                 rimVisible: chromeHost && chromeHost.canvasRimVisible !== undefined ? Boolean(chromeHost.canvasRimVisible) : (!root.isZeroChrome && !root.isAnyFullscreen)
