@@ -591,17 +591,41 @@ void Welcome::rights()
 
     // Someone's own rights, seen again: exactly theirs, to the letter.
     QByteArray const own = "[automation]\nenabled = true\n\n[automation.spaces.automation]\ntrust = \"read-only\"\nallowed_domains = [\"wiki.example\"]\n";
-    for (char const* order : { "act not-now", "act off not-now", "act close not-now", "look close act not-now" }) {
+    for (char const* order : { "act not-now", "act close not-now", "look close act not-now" }) {
         fresh(own);
         ok = walk(QString::fromUtf8(order));
         config->flushPendingWrites();
         check(ok && read(configPath()) == own, QStringLiteral("rights.own-") + QString::fromUtf8(order).replace(u' ', u'-'), QString::fromUtf8(read(configPath())).simplified());
     }
-    for (char const* order : { "act off start", "act close off start" }) {
+    for (char const* order : { "act off start", "act close off start", "act off not-now" }) {
         fresh(own);
         ok = walk(QString::fromUtf8(order));
         config->flushPendingWrites();
         check(ok && read(configPath()) == QByteArray(own).replace("enabled = true", "enabled = false"), QStringLiteral("rights.own-") + QString::fromUtf8(order).replace(u' ', u'-'),
+            QString::fromUtf8(read(configPath())).simplified());
+    }
+
+    // RAV-245: "Not now" goes back to what was there, but never to more than the screen shows.
+    QByteArray const full = QByteArray(own).replace("read-only", "full-control"), fullWeb = full + "web = \"public\"\n";
+    struct Less {
+        QByteArray was;
+        char const* order;
+        QByteArray left;
+    };
+    for (Less const& less : {
+             Less { full, "look not-now", own },
+             Less { full, "look close not-now", own },
+             Less { fullWeb, "look close not-now", own + "web = \"public\"\n" },
+             Less { full, "act not-now", full },
+             Less { full, "off not-now", QByteArray(full).replace("enabled = true", "enabled = false") },
+             Less { full, "look off close not-now", QByteArray(full).replace("enabled = true", "enabled = false") },
+             Less { full, "look off start", QByteArray(full).replace("enabled = true", "enabled = false") },
+         }) {
+        fresh(less.was);
+        ok = walk(QString::fromUtf8(less.order));
+        config->flushPendingWrites();
+        check(ok && read(configPath()) == less.left,
+            QStringLiteral("rights.no-more-than-shown-%1%2").arg(QString::fromUtf8(less.order).replace(u' ', u'-'), less.was == fullWeb ? QStringLiteral("-web") : QString()),
             QString::fromUtf8(read(configPath())).simplified());
     }
 

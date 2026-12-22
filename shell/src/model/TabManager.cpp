@@ -2314,6 +2314,7 @@ void TabManager::navigateActive(QString const& rawUrl)
         tab.explicitlyUnloaded = false;
         QString const host = displayHostForUrl(resolvedUrl);
         tab.title = host.isEmpty() ? resolvedUrl : host;
+        tab.titleUrl.clear();
         emitRowDataChanged(activeRow, {
             InternalPageRole,
             InitialUrlRole,
@@ -2359,8 +2360,10 @@ void TabManager::navigateActive(QString const& rawUrl)
         m_tabs[row].url = resolvedUrl;
         m_tabs[row].initialUrl = resolvedUrl;
         QString const host = displayHostForUrl(resolvedUrl);
-        if (!host.isEmpty())
+        if (!host.isEmpty()) {
             m_tabs[row].title = host;
+            m_tabs[row].titleUrl.clear();
+        }
         QList<int> changedRoles { UrlRole, InitialUrlRole, TitleRole };
         if (clearedFavicon)
             changedRoles.append(FaviconSourceRole);

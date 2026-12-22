@@ -19,6 +19,27 @@ QtObject {
     readonly property color ink: dark ? "#FFFFFF" : "#000000"
     function inkA(a: real): color { return Qt.rgba(ink.r, ink.g, ink.b, a) }
     function withA(c: color, a: real): color { return Qt.rgba(c.r, c.g, c.b, a) }
+    // `top` as it looks painted over the solid color `below`.
+    function over(top: color, below: color): color {
+        return Qt.rgba(top.r * top.a + below.r * (1 - top.a), top.g * top.a + below.g * (1 - top.a),
+            top.b * top.a + below.b * (1 - top.a), 1)
+    }
+    function luminance(c: color): real {
+        var linear = v => v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)
+        return 0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+    }
+    // `tone` for words on the solid color `below`: as it is if it stands out by 4.5 to 1, else moved
+    // toward the ink until it does (RAV-247).
+    function readable(tone: color, below: color): color {
+        var ground = luminance(below), words = tone
+        for (var step = 0; step <= 20; ++step) {
+            words = over(withA(ink, step / 20), tone)
+            var l = luminance(words)
+            if ((Math.max(l, ground) + 0.05) / (Math.min(l, ground) + 0.05) >= 4.6)
+                break
+        }
+        return words
+    }
 
     // ---- surface & color tokens (§2.12) ----
     readonly property color glass: withA(RavelConfig.glassColor, glassOn ? RavelConfig.glassOpacity : 1.0)
@@ -110,6 +131,8 @@ QtObject {
     readonly property color settingsInfoFill: withA(workspaceAccent, 0.08)
     readonly property color settingsInfoStroke: withA(workspaceAccent, 0.25)
     readonly property color settingsWarningTone: "#E0AF68"
+    // Words on an amber note's button: at least 4.5 to 1, also under the pointer (RAV-242).
+    readonly property color settingsWarningText: dark ? "#EBC58D" : "#7A4B00"
     readonly property color settingsWarningFill: withA(settingsWarningTone, 0.10)
     readonly property color settingsWarningStroke: withA(settingsWarningTone, 0.35)
     readonly property color settingsDangerFill: withA(danger, 0.10)

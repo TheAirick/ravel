@@ -5,9 +5,11 @@
 #include "credentials/CredentialManager.h"
 #include "credentials/CredentialMatcher.h"
 #include "engine/RavelWebApplication.h"
+#include "engine/ErrorPage.h"
 #include "engine/RavelWebViewItem.h"
 #include "engine/StringUtils.h"
 #include "model/DownloadGuard.h"
+#include "model/ErrorPageTitle.h"
 #include "model/UrlDisplayParts.h"
 
 #include <LibWebCommon/ContentSecurityPolicy/Directives/NavigationType.h>
@@ -83,9 +85,7 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
         int const row = findIndexById(tabId);
         if (row < 0)
             return;
-        QString const t = view->title().isEmpty()
-            ? (view->url().isEmpty() ? QStringLiteral("New Tab") : displayHostForUrl(view->url()))
-            : view->title();
+        QString const t = titleFromWebView(m_tabs[row], view);
         if (m_tabs[row].title != t) {
             m_tabs[row].title = t;
             emitRowDataChanged(row, { TitleRole });
@@ -103,6 +103,8 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
             QString const prevUrl = m_tabs[row].url;
             QString const nextUrl = view->url();
             m_tabs[row].url = nextUrl;
+            if (m_tabs[row].titleUrl.isEmpty())
+                m_tabs[row].titleUrl = prevUrl.isEmpty() ? QStringLiteral("about:blank") : prevUrl;
             bool clearedFavicon = false;
             if (!m_tabs[row].faviconSource.isEmpty()
                 && !prevUrl.isEmpty()
@@ -193,7 +195,8 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
 
     connectProp(&RavelWebViewItem::faviconSourceChanged, [this, tabId, view]() {
         int const row = findIndexById(tabId);
-        if (row < 0)
+        // An error page has no icon; the tab keeps the one it had (RAV-239). On another site, urlChanged clears it.
+        if (row < 0 || showsErrorPage(view))
             return;
         if (m_tabs[row].faviconSource != view->faviconSource()) {
             m_tabs[row].faviconSource = view->faviconSource();
@@ -395,6 +398,34 @@ void TabManager::detachWebView(int tabId, RavelWebViewItem* view)
     }
 }
 
+// The name a tab gets from its page. An error page ("Can't reach ...") doesn't name anything (RAV-239): a tab
+// still on the page it is named after keeps its name, and any other is called by its site.
+QString TabManager::titleFromWebView(TabEntry& tab, RavelWebViewItem const* view)
+{
+    QString const page = shownPageUrl(view);
+    if (showsErrorPage(view) || isErrorPageTitle(view->title(), view->url())) {
+        auto const samePage = [](QString const& a, QString const& b) {
+            auto const plain = [](QString const& url) {
+                QUrl parsed(stripUrlFragment(url));
+                if (parsed.path().isEmpty())
+                    parsed.setPath(QStringLiteral("/"));
+                return parsed.toString(QUrl::FullyEncoded);
+            };
+            return a == b || plain(a) == plain(b);
+        };
+        if (!tab.title.isEmpty() && samePage(tab.titleUrl.isEmpty() ? tab.url : tab.titleUrl, page))
+            return tab.title;
+        tab.titleUrl = page;
+        QString const host = displayHostForUrl(page);
+        return host.isEmpty() ? page : host;
+    }
+    if (page != QStringLiteral("about:blank")) // a new view's first, empty page
+        tab.titleUrl = page;
+    if (!view->title().isEmpty())
+        return view->title();
+    return view->url().isEmpty() ? QStringLiteral("New Tab") : displayHostForUrl(view->url());
+}
+
 void TabManager::syncTabFromWebView(int tabId, RavelWebViewItem* view)
 {
     int const row = findIndexById(tabId);
@@ -404,7 +435,7 @@ void TabManager::syncTabFromWebView(int tabId, RavelWebViewItem* view)
     auto& tab = m_tabs[row];
     QString const prevUrl = tab.url;
     if (!view->title().isEmpty())
-        tab.title = view->title();
+        tab.title = titleFromWebView(tab, view);
     if (!view->url().isEmpty())
         tab.url = view->url();
     tab.isLoading = view->isLoading();

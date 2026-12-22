@@ -29,6 +29,9 @@ Item {
     readonly property string itemAccent: String(modelData && modelData.workspaceAccent || "")
     readonly property string itemShortcut: String(modelData && modelData.shortcut || "")
     readonly property string itemFavicon: String(modelData && modelData.favicon || "")
+    // "Go to" rows: the site it goes to, as the title names it, and its plain spelling in the subtitle.
+    readonly property string itemSite: String(modelData && modelData.site || "")
+    readonly property string itemPlainName: String(modelData && modelData.plainName || "")
     readonly property string itemRightHint: String(modelData && modelData.rightHint || "")
     readonly property var itemBadges: (modelData && modelData.badges) ? modelData.badges : []
 
@@ -114,6 +117,29 @@ Item {
         if (!isSelected || selectedMeaningsText.length === 0)
             return base
         return base.length > 0 ? (base + " \u00B7 " + selectedMeaningsText) : selectedMeaningsText
+    }
+
+    // The end of a site's name says whose site it is, so where the row is too narrow the name loses its
+    // start, never its end (RAV-244).
+    function keepSiteEnd(text, site, metrics, room) {
+        var at = site.length > 0 ? text.indexOf(site) : -1
+        if (at < 0 || room <= 0)
+            return text
+        var before = text.substring(0, at)
+        var more = text.length > at + site.length ? "\u2026" : ""
+        if (Math.ceil(metrics.advanceWidth(before + site + more)) <= room)
+            return text
+        return before + metrics.elidedText(site.replace(/^\u2026/, ""), Text.ElideLeft, Math.floor(room - metrics.advanceWidth(before)) - 1)
+    }
+
+    FontMetrics {
+        id: titleMetrics
+        font: titleText.font
+    }
+
+    FontMetrics {
+        id: subtitleMetrics
+        font: subBaseText.font
     }
 
     height: Theme.glassRowHTwoLine
@@ -235,7 +261,7 @@ Item {
                         id: titleText
                         objectName: "paletteRowTitle"
                         width: parent.width
-                        text: rowItem.itemTitle
+                        text: rowItem.keepSiteEnd(rowItem.itemTitle, rowItem.itemSite, titleMetrics, width)
                         color: rowItem.isSelected
                             ? Theme.textActive
                             : (rowItem.isDimmedAsleep ? Theme.textSecondary : Theme.textPrimary)
@@ -258,7 +284,7 @@ Item {
                             id: subBaseText
                             objectName: "paletteRowSubtitleBase"
                             visible: rowItem.itemSubtitle.length > 0
-                            text: rowItem.itemSubtitle
+                            text: rowItem.keepSiteEnd(rowItem.itemSubtitle, rowItem.itemPlainName, subtitleMetrics, subRow.width)
                             color: Theme.textTertiary
                             font.family: Theme.fontFamily
                             font.pixelSize: Theme.fontSmall
