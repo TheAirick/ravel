@@ -1,5 +1,7 @@
 # RAV-201: the welcome ribbon by itself, in Qt
 
+> Kept as a record. RAV-182 built the welcome with only the ending of this ribbon; the five steps, the stills, the test screen and `--verify-ribbon` below are gone. The ending is now checked by `--verify-welcome` and `scripts/ribbon-drawing-check.sh`.
+
 **Answer: yes, build the full welcome this way.** The ribbon looks like the mockup, moves like it and ends as the real icon. It never holds up the window, and it draws nothing when it rests. On the graphics card in Erik's PC it takes about 0.1 ms per frame at the largest size (0.13 ms for the slowest 5%), against a budget of 3 ms. A weak laptop still has to be measured first.
 
 Nothing a person can reach has changed. The welcome is untouched, and the ribbon opens only with a developer flag.

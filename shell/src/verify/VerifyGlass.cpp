@@ -1,6 +1,5 @@
 #include "verify/VerifyGates.h"
 
-#include "config/OnboardingManager.h"
 #include "config/RavelConfig.h"
 #include "engine/RavelWebViewItem.h"
 #include "model/DownloadsManager.h"
@@ -1382,7 +1381,6 @@ Item {
                 { 15, "Command palette",            "commandPalette",                       false, "panel", false, false, rowH2, false },
                 { 16, "History popover",            "historyPopover",                       false, "panel", false, false, rowH2, false },
                 { 17, "Find bar",                   "findBar",                              false, "card",  false, false, 0,     false },
-                { 18, "Onboarding wizard",          "onboardingWizard",                     false, "panel", false, false, 0,     false },
                 { 19, "Settings dropdown",          "settingsControl_search_engine_popup",  false, "card",  false, false, rowH,  false },
                 { 20, "Start page suggestions",     "startPageSuggestions",                 false, "card",  false, false, rowH2, false },
                 { 21, "Start page add shortcut",    "startPageAddShortcutPopup",            false, "card",  false, false, 0,     false },

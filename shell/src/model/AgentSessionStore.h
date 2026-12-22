@@ -65,8 +65,10 @@ class AgentSessionStore : public QObject {
     Q_PROPERTY(bool canTryAgain READ canTryAgain NOTIFY stateChanged)
     // There are saved logins on disk, whatever the Automation Space uses now.
     Q_PROPERTY(bool hasSavedLogins READ hasSavedLogins NOTIFY stateChanged)
-    // What Settings says while agents and a Sandboxed Space use the same logins; empty while they don't.
+    // What Settings and the welcome say while agents and a Sandboxed Space use the same logins, and
+    // about switching AI off then; empty while they don't.
     Q_PROPERTY(QString sharedLoginsText READ sharedLoginsText NOTIFY stateChanged)
+    Q_PROPERTY(QString switchOffText READ switchOffText NOTIFY stateChanged)
 
 public:
     static constexpr int kDebounceMs = 1500;
@@ -100,6 +102,10 @@ public:
     bool canTryAgain() const;
     bool hasSavedLogins() const;
     QString sharedLoginsText() const;
+    QString switchOffText() const;
+    // What both say about the agents' logins otherwise. `mode` is the Automation Space's
+    // spaceEffectiveLoginsMode(); empty when it uses the person's logins. "Here" is that Space.
+    Q_INVOKABLE static QString ownLoginsText(QString const& mode, QString const& state);
 
     // Signs the agents out everywhere: deletes the saved logins and their key, empties the live
     // session and reloads its pages. False if the saved file could not be deleted.

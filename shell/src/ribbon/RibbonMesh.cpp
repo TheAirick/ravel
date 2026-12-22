@@ -25,10 +25,9 @@ struct Section {
 // The track at any place between two samples.
 class Reader {
 public:
-    Reader(RibbonTrack const& track, std::array<float, 6> const& lifts)
+    explicit Reader(RibbonTrack const& track)
         : m_samples(track.samples().data())
         , m_last(static_cast<float>(track.samples().size()) - 1.001f)
-        , m_lifts(lifts)
     {
     }
     Section at(float s) const
@@ -38,31 +37,29 @@ public:
         float const f = x - i;
         auto const &a = m_samples[i], &b = m_samples[i + 1];
         auto m = [f](float p, float q) { return p + (q - p) * f; };
-        return { { m(a.x, b.x), m(a.y, b.y), m(a.z, b.z) + m_lifts[static_cast<size_t>(a.piece)] },
+        return { { m(a.x, b.x), m(a.y, b.y), m(a.z, b.z) },
             { m(a.wx, b.wx), m(a.wy, b.wy), m(a.wz, b.wz) }, m(a.inMark, b.inMark) };
     }
 
 private:
     RibbonTrack::Sample const* m_samples;
     float m_last;
-    std::array<float, 6> const& m_lifts;
 };
 
 }
 
-void RibbonMesh::build(RibbonTrack const& track, RibbonMotion const& motion, bool withShadow, int sections)
+void RibbonMesh::build(RibbonTrack const& track, RibbonMotion const& motion)
 {
-    constexpr int Cap = CapSections;
-    int const K = sections;
+    constexpr int Cap = CapSections, K = Sections;
     vertices.resize(static_cast<size_t>(K) * 2);
     indices.clear();
     shadowVertices.clear();
-    landing = motion.landing(track);
+    landing = motion.landing();
     trackLength = static_cast<float>(std::max(1.0, track.length()));
     if (track.isEmpty())
         return;
 
-    Reader const read(track, motion.lifts());
+    Reader const read(track);
     float const head = static_cast<float>(motion.head()), tail = static_cast<float>(motion.tail()), length = head - tail;
     bool const landed = motion.hasLanded();
     float const unit = static_cast<float>(track.unit());
@@ -125,7 +122,8 @@ void RibbonMesh::build(RibbonTrack const& track, RibbonMotion const& motion, boo
 
         bool const seen = c.middle.x > -2 * half && c.middle.x < W + 2 * half && c.middle.y > -2 * half && c.middle.y < H + 2 * half;
         bool const hidden = s > track.hiddenBegin() && s < track.hiddenEnd(); // behind the front of the R
-        if (j > 0 && (seen || previousSeen) && !(hidden && previousHidden))
+        // Always one piece, seen or not: it readies the graphics card before the ribbon sets off.
+        if (j == 1 || (j > 1 && (seen || previousSeen) && !(hidden && previousHidden)))
             m_order.push_back({ previousZ + c.middle.z, static_cast<uint16_t>(j - 1) });
         previousZ = c.middle.z;
         previousSeen = seen;
@@ -141,8 +139,6 @@ void RibbonMesh::build(RibbonTrack const& track, RibbonMotion const& motion, boo
             indices.push_back(static_cast<uint16_t>(a + k));
     }
 
-    if (!withShadow)
-        return;
     shadowVertices.resize(ShadowSections * 2);
     for (int j = 0; j < ShadowSections; ++j) {
         float const s = tail + length * float(j) / (ShadowSections - 1);

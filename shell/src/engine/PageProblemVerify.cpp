@@ -1,6 +1,5 @@
 #include "engine/PageProblemVerify.h"
 
-#include "config/OnboardingManager.h"
 #include "config/RavelConfig.h"
 #include "engine/CrashDiagnostics.h"
 #include "engine/CrashLogStore.h"
@@ -1120,7 +1119,7 @@ void runPageProblemVerify(QQmlApplicationEngine& engine, PageProblemFixtureServe
     }
 
     // Review screenshots for RAV-56 bug 8 (dark-mode popover opacity): the command palette, find
-    // bar, history popover and onboarding over a bright page, in dark mode.
+    // bar and history popover over a bright page, in dark mode.
     if (QString const popoverDir = qEnvironmentVariable("RAVEL_POPOVER_SHOT_DIR"); !popoverDir.isEmpty()) {
         QDir().mkpath(popoverDir);
         config->setThemeMode(QStringLiteral("dark"));
@@ -1146,7 +1145,6 @@ void runPageProblemVerify(QQmlApplicationEngine& engine, PageProblemFixtureServe
         };
         QObject* palette = root->findChild<QObject*>(QStringLiteral("commandPalette"));
         QObject* history = root->findChild<QObject*>(QStringLiteral("historyPopover"));
-        QObject* onboarding = root->findChild<QObject*>(QStringLiteral("onboardingWizard"));
         QQuickItem* canvas = findItem(window->contentItem(), QStringLiteral("webCanvasFrame"));
         if (palette)
             shootPopup(QStringLiteral("dark-command-palette"), [&] { QMetaObject::invokeMethod(palette, "openPalette"); },
@@ -1157,12 +1155,8 @@ void runPageProblemVerify(QQmlApplicationEngine& engine, PageProblemFixtureServe
         if (history)
             shootPopup(QStringLiteral("dark-history-popover"), [&] { QMetaObject::invokeMethod(history, "openHistory"); },
                 [&] { QMetaObject::invokeMethod(history, "close"); });
-        if (onboarding)
-            shootPopup(QStringLiteral("dark-onboarding"), [&] { OnboardingManager::instance()->openWizard(); },
-                [&] { QMetaObject::invokeMethod(onboarding, "close"); });
         std::cout << "ravel-shell: verify-crash: popover screenshots in " << popoverDir.toStdString()
-                  << " (palette=" << (palette != nullptr) << " find=" << (canvas != nullptr) << " history=" << (history != nullptr)
-                  << " onboarding=" << (onboarding != nullptr) << ")\n";
+                  << " (palette=" << (palette != nullptr) << " find=" << (canvas != nullptr) << " history=" << (history != nullptr) << ")\n";
     }
 
     h.step(QStringLiteral("12.no-qml-warnings"), qmlWarnings.isEmpty(), QStringLiteral("%1 warning(s)").arg(qmlWarnings.size()));

@@ -5313,6 +5313,54 @@ bool RavelConfig::removeSpaceAutomationPolicy(QString const& spaceKey)
     return true;
 }
 
+QVariantMap RavelConfig::automationRights(QString const& spaceKey) const
+{
+    QVariantMap rights {
+        { QStringLiteral("on"), m_state.automationEnabled },
+        { QStringLiteral("space"), m_state.automationSpaceEnabled },
+    };
+    if (auto const policy = rawSpaceAutomationPolicy(spaceKey)) {
+        rights.insert(QStringLiteral("own"), true);
+        if (policy->trust)
+            rights.insert(QStringLiteral("trust"), *policy->trust);
+        if (policy->web)
+            rights.insert(QStringLiteral("web"), *policy->web);
+    }
+    return rights;
+}
+
+void RavelConfig::setAutomationRights(QString const& spaceKey, QVariantMap const& rights)
+{
+    bool keyOk = false;
+    QString const cleanKey = normalizeSpaceAutomationKey(spaceKey, &keyOk);
+    if (!keyOk)
+        return;
+    bool const on = rights.value(QStringLiteral("on")).toBool();
+    if (!on)
+        setAutomationEnabled(false);
+    setAutomationSpaceEnabled(rights.value(QStringLiteral("space"), true).toBool());
+
+    QString const trust = rights.value(QStringLiteral("trust")).toString();
+    QString const web = rights.value(QStringLiteral("web")).toString();
+    QString const section = QStringLiteral("automation.spaces.") + cleanKey;
+    auto const now = rawSpaceAutomationPolicy(cleanKey);
+    if (isValidAutomationTrust(trust))
+        setSpaceAutomationTrust(cleanKey, trust);
+    else if (now && now->trust)
+        commitSetting(section, QStringLiteral("trust"), ConfigTomlValue::remove(), [cleanKey](ConfigState& s) { s.automationSpaces[cleanKey].trust.reset(); });
+    if (isValidWebMode(web))
+        setSpaceWebMode(cleanKey, web);
+    else if (now && now->web)
+        commitSetting(section, QStringLiteral("web"), ConfigTomlValue::remove(), [cleanKey](ConfigState& s) { s.automationSpaces[cleanKey].web.reset(); });
+    // No entry of its own before, and nothing else in it now: Ravel's defaults apply again.
+    if (!rights.value(QStringLiteral("own")).toBool() && rawSpaceAutomationPolicy(cleanKey) == SpaceAutomationPolicy {})
+        removeSpaceAutomationPolicy(cleanKey);
+
+    // Only now the switch that lets a helper in.
+    if (on)
+        setAutomationEnabled(true);
+}
+
 bool RavelConfig::migrateSpaceAutomationPolicy(QString const& fromSpaceKey, QString const& toSpaceKey)
 {
     bool fromOk = false;

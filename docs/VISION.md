@@ -100,13 +100,16 @@ Rather than blocking v1 on a heavy JS extension runtime:
 
 ---
 
-## 5. First-Run Onboarding Wizard (~30 Seconds, Skippable)
+## 5. The Welcome (First Run, Skippable)
 
-1. **Launcher Palette:** Auto-detects installed Linux launchers → pick OS palette or keep built-in command palette.
-2. **Layout & Theme:** Pick chrome preset (Sidebar / Compact / Top Bar / Zero-Chrome) + desktop theme sync or standalone theme.
-3. **Passwords & Autofill:** Auto-detects 1Password (`op`), KeePassXC, Bitwarden (`rbw`), `pass`, or Secret Service.
-4. **Automation:** Choose `Off (Pure Browser)` | `CLI / Scripts` | `Agent Ready` (with per-Workspace trust).
-5. **Fallback Engine (Optional):** Auto-detects an installed fallback browser for DRM/escape-hatch domains.
+Four quick choices (RAV-182), each saved as it is made and each changeable later in Settings:
+
+1. **Look and search:** match the computer, dark or light, and the search engine.
+2. **Bookmarks:** copy them from a browser found on this computer, or start fresh.
+3. **One shortcut:** Ravel's own box (`Ctrl+K`), or an installed launcher, connected on the spot.
+4. **AI:** off by default, look only, or look and act, in a separate signed-out Space.
+
+Then a ribbon folds into the Ravel icon and the browser opens out of it. Passwords, the fallback browser and the browser layout keep their defaults and live in Settings.
 
 ---
 
@@ -152,5 +155,5 @@ flowchart TB
 - **Phase 0 — Foundation & Proof of Concept:** Repo layout, Nix dev shell, pinned upstream Ladybird (`LibWebView`), decoupled Rust workspace + minimal Qt Quick/QML shell, Wayland rendering, offscreen `WebContent`, and basic opt-in Unix socket control (`open`, `read`, `snapshot`).
 - **Phase 1 — Core Browser + Escape Hatch:** Collapsible sidebar, Workspaces (isolated cookies), Essentials & Pinned Tabs, Split View, Peek Window, declarative `~/.config/ravel/` hot-reload, and per-domain Fallback escape hatch.
 - **Phase 2 — Linux Superpowers:** Two-stage `cgroup.freeze` + PSI 0-RAM discard, Palette Provider API, declarative right-click Context Actions, and native Credential Providers (1Password `op` + Secret Service).
-- **Phase 3 — Automation Bridge, Ricing & Polish:** Full opt-in Unix socket/CLI automation (authenticated headless mode, per-Workspace trust + visual rim), Zero-Chrome mode, custom QML chrome loading, Site Boosts, PipeWire per-tab audio, and Onboarding Wizard.
+- **Phase 3 — Automation Bridge, Ricing & Polish:** Full opt-in Unix socket/CLI automation (authenticated headless mode, per-Workspace trust + visual rim), Zero-Chrome mode, custom QML chrome loading, Site Boosts, PipeWire per-tab audio, and a short welcome.
 - **Phase 4 — Packaging & Launch:** Nix flake + Home-Manager module, AUR/Omarchy package, Flatpak, optional distro integration packs.

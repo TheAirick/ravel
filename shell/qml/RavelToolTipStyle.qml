@@ -12,7 +12,7 @@ QtObject {
 
     // Stack strictly above every in-window Popup / Overlay card (SiteControlPopover z=112,
     // TabHoverPopover z=111, PopoverCard z=100/105, AutofillPopup z=102, CommandPalette z=220,
-    // OnboardingWizard z=240, ChromeHost z=20..32) and above QQuickOverlay's own default z (1000001).
+    // the welcome z=240, ChromeHost z=20..32) and above QQuickOverlay's own default z (1000001).
     readonly property real tooltipZ: 2000000
 
     // Splits an explicit shortcut suffix separated by "\t" or double-space "  " so shortcut hints

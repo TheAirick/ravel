@@ -1077,7 +1077,6 @@ void test_hover_overlay_and_qml_policy()
                  "MicroSplitGlyph",
                  "MiniMediaPlayer",
                  "NewTabRow",
-                 "OnboardingWizard",
                  "PageProblemCard",
                  "PaletteResultRow",
                  "PeekWindow",

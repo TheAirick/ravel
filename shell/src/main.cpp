@@ -40,7 +40,6 @@
 #include "engine/PageProblemVerify.h"
 #include "engine/SelectDropdownVerify.h"
 #include "lifecycle/TabLifecycleManager.h"
-#include "ribbon/RibbonTestScreen.h"
 #include "rules/RulesManager.h"
 #include "media/MediaController.h"
 #include "media/MprisService.h"
@@ -56,6 +55,7 @@
 #include "model/SitePrefsStore.h"
 #include "model/StartPageVerify.h"
 #include "model/TabManager.h"
+#include "palette/LauncherHookup.h"
 #include "palette/PaletteProvider.h"
 #include "palette/PaletteServer.h"
 #include "verify/LoopbackVerifyHttpServer.h"
@@ -377,11 +377,11 @@ int main(int argc, char* argv[])
     // engine's VERIFY / panic message without touching disk or enabling telemetry.
     Ravel::CrashDiagnostics::installStderrCapture();
 
-    // RAV-53 §5.2/§5.3: the motion harness drives the animation clock itself, which needs the
+    // RAV-53 §5.2/§5.3: the motion harness and --verify-welcome drive the animation clock, which needs the
     // basic (GUI-thread) render loop. Must be set before the application starts.
     for (int i = 1; i < argc; ++i) {
         std::string_view const arg(argv[i] ? argv[i] : "");
-        if (arg == "--verify-motion" || arg == "--record-motion" || arg.starts_with("--record-motion=")) {
+        if (arg == "--verify-motion" || arg == "--verify-welcome" || arg == "--record-motion" || arg.starts_with("--record-motion=")) {
             qputenv("QSG_RENDER_LOOP", "basic");
             break;
         }
@@ -398,10 +398,6 @@ int main(int argc, char* argv[])
     QGuiApplication::setOrganizationDomain(QStringLiteral("ravelbrowser.com"));
     QGuiApplication::setApplicationVersion(Ravel::BuildInfo::cliVersion());
     QGuiApplication::setDesktopFileName(QStringLiteral("com.ravelbrowser.ravel"));
-
-    // RAV-201: the welcome ribbon by itself, for developers. Before any config, profile or engine.
-    if (auto const ribbonExit = Ravel::runRibbonTestScreen(app, argc, argv))
-        return *ribbonExit;
 
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral("Ravel — Composed for Linux"));
@@ -547,9 +543,12 @@ int main(int argc, char* argv[])
     const QCommandLineOption verifyClipboardOption(
         QStringLiteral("verify-clipboard"),
         QStringLiteral("Verify end-to-end Ladybird web copy/paste round-trip (Gmail -> Netflix OTP input & onpaste listener, external-to-web paste, Ctrl+X cut, Ctrl+Shift+V plain-text paste, and editable context menu)."));
+    const QCommandLineOption verifyWelcomeOption(
+        QStringLiteral("verify-welcome"),
+        QStringLiteral("Verify RAV-182: the welcome, every choice really applied, every way through and out of it, and its ending."));
     const QCommandLineOption verifyRicingOnboardingOption(
         QStringLiteral("verify-ricing-onboarding"),
-        QStringLiteral("Verify RAV-12 Site Boosts hot-reload & JS opt-in, Vim link hints f/F + editable/URL guards, 5-step skippable Onboarding Wizard with read-only config tolerance, and strict isolation."));
+        QStringLiteral("Verify RAV-12 Site Boosts hot-reload & JS opt-in, Vim link hints f/F + editable/URL guards, the welcome with read-only config tolerance, and strict isolation."));
     const QCommandLineOption verifyPopoutsOption(
         QStringLiteral("verify-popouts"),
         QStringLiteral("Verify RAV-40 URL pill hover reveal, sidebar-adjacent frosted Site Controls card, concentric corner nesting, and sidebar tab hover quick-action card."));
@@ -620,7 +619,7 @@ int main(int argc, char* argv[])
         QStringLiteral("dir"));
     const QCommandLineOption showOnboardingOption(
         QStringLiteral("show-onboarding"),
-        QStringLiteral("Open the First-Run Onboarding Wizard on launch."));
+        QStringLiteral("Show the welcome on launch."));
     const QCommandLineOption peekOption(
         QStringLiteral("peek"),
         QStringLiteral("Open optional [url] (or focused empty URL bar) in a floating Mini Ravel window (forwarding to an existing running instance if available)."));
@@ -689,6 +688,7 @@ int main(int argc, char* argv[])
     parser.addOption(verifyAgentBridgeOption);
     parser.addOption(verifyClipboardOption);
     parser.addOption(verifyRicingOnboardingOption);
+    parser.addOption(verifyWelcomeOption);
     parser.addOption(verifyPopoutsOption);
     parser.addOption(verifyZoomOption);
     parser.addOption(verifyZoomPhaseOption);
@@ -813,6 +813,7 @@ int main(int argc, char* argv[])
     }
     const bool verifyAgentBridge = parser.isSet(verifyAgentBridgeOption);
     const bool verifyClipboard = parser.isSet(verifyClipboardOption);
+    const bool verifyWelcome = parser.isSet(verifyWelcomeOption);
     const bool verifyRicingOnboarding = parser.isSet(verifyRicingOnboardingOption);
     const bool verifyPopouts = parser.isSet(verifyPopoutsOption);
     const bool verifyZoom = parser.isSet(verifyZoomOption);
@@ -867,7 +868,7 @@ int main(int argc, char* argv[])
     const bool anyVerifyFlag = exerciseHoverOverlay || verifyRoundedCorners || verifyFrostedPeek
         || verifyHtmlFullscreen || verifyUnload || verifyMediaMpris || verifyPeek || verifyThemeSync
         || verifySettings || verifyLifecycle || verifyResume || verifyMediaWake || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions
-        || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyScreenShare || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || verifyAddressRetry || verifyMiniRavelMove
+        || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyScreenShare || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyWelcome || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || verifyAddressRetry || verifyMiniRavelMove
         || readmeShots || motionHarness;
     const bool headlessAny = parser.isSet(headlessCheckOption)
         || parser.isSet(headlessReadOption)
@@ -912,7 +913,7 @@ int main(int argc, char* argv[])
     QString verifySandboxThemePath;
     QString verifySandboxSessionPath;
     QString verifySandboxDownloadsDir;
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifyMediaWake || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyScreenShare || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || verifyAddressRetry || verifyMiniRavelMove || readmeShots || motionHarness) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifyMediaWake || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyScreenShare || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyWelcome || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || verifyAddressRetry || verifyMiniRavelMove || readmeShots || motionHarness) {
         verifyConfigSandboxDir.emplace(QDir::tempPath() + QStringLiteral("/rav-vs-XXXXXX"));
         if (!verifyConfigSandboxDir->isValid()) {
             std::cerr << "ravel-shell: failed to create temporary sandbox dir for verification\n";
@@ -935,7 +936,7 @@ int main(int argc, char* argv[])
         qputenv("XDG_DATA_HOME", QFile::encodeName(dataHome));
         qputenv("RAVEL_DOWNLOADS_DIR", QFile::encodeName(verifySandboxDownloadsDir));
         qputenv("RAVEL_TEST_SANDBOX", "1");
-        if (verifyImport) {
+        if (verifyImport || verifyWelcome) {
             qputenv("HOME", QFile::encodeName(sandboxHome));
             qputenv("XDG_CACHE_HOME", QFile::encodeName(sandboxCache));
         }
@@ -957,7 +958,7 @@ int main(int argc, char* argv[])
         Ravel::makeMissingBaseFolders();
 
     auto* config = Ravel::RavelConfig::instance();
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifyMediaWake || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyScreenShare || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || verifyAddressRetry || verifyMiniRavelMove || readmeShots || motionHarness) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifyMediaWake || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyScreenShare || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyWelcome || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || verifyAddressRetry || verifyMiniRavelMove || readmeShots || motionHarness) {
         config->loadFromPaths(verifySandboxConfigPath, verifySandboxThemePath, /*watchFiles=*/true);
         config->setPersistenceEnabled(true);
     } else {
@@ -965,6 +966,9 @@ int main(int argc, char* argv[])
         if (sessionPersistenceEnabled)
             config->migrateAutomationSpaceLoginsOffOnce(Ravel::RavelConfig::defaultMigrationStatePath());
     }
+
+    Ravel::OnboardingManager::instance()->setPersistenceEnabled(sessionPersistenceEnabled || verifyConfigSandboxDir.has_value());
+    Ravel::LauncherHookup::setLaunchWrapper(launchWrapperBinary);
 
     // RAV-148: Load local crash log from $XDG_DATA_HOME/ravel/crash-log.json (never touches live
     // user data during smoke tests, temporary profiles, or RAVEL_NO_SESSION=1).
@@ -1690,6 +1694,7 @@ int main(int argc, char* argv[])
         bool const autoShowOnboarding = showOnboarding
             || (sessionPersistenceEnabled
                 && !startInPeekMode
+                && verifyZoomPhase.isEmpty()
                 && Ravel::OnboardingManager::instance()->shouldAutoShow());
         initialProps.insert(QStringLiteral("initialShowOnboarding"), autoShowOnboarding);
         engine.setInitialProperties(initialProps);
@@ -2163,6 +2168,7 @@ int main(int argc, char* argv[])
             { verifyAgentBridge, true, Ravel::runVerifyAgentBridge },
             { verifyClipboard, true, Ravel::runVerifyClipboard },
             { verifyRicingOnboarding, true, Ravel::runVerifyRicingOnboarding },
+            { verifyWelcome, true, Ravel::runVerifyWelcome },
             { verifyPopouts, true, Ravel::runVerifyPopouts },
             { verifyZoom, true, Ravel::runVerifyZoom },
             { !verifyZoom && !verifyZoomPhase.isEmpty(), false, [&](Ravel::VerifyContext&) {
@@ -2291,7 +2297,7 @@ int main(int argc, char* argv[])
         paletteServer.stop();
         shellHandoff.stop();
 
-        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle || verifySleepUi || verifyMediaSpaces || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyScreenShare || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || verifyAddressRetry || verifyMiniRavelMove || motionHarness) && !qmlWarnings.isEmpty()) {
+        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle || verifySleepUi || verifyMediaSpaces || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyScreenShare || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyWelcome || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || verifyAddressRetry || verifyMiniRavelMove || motionHarness) && !qmlWarnings.isEmpty()) {
             std::cerr << "ravel-shell: encountered " << qmlWarnings.size()
                       << " QML warning(s) during event loop\n";
             exitCode = 1;

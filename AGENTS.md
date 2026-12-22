@@ -94,8 +94,8 @@ nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-link-routing
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-unload
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-html-fullscreen
-nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-ribbon
-# RAV-201: the same with the ribbon's real shaders, on software OpenGL in a private, invisible Weston
+nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-welcome
+# RAV-182: the welcome's ending with the ribbon's real shaders, on software OpenGL in a private, invisible Weston
 nix develop --command scripts/ribbon-drawing-check.sh
 # RAV-101 honest timing budgets:
 # - --verify-motion steps budget scenarios at fixed 120 Hz (kFrameMs) and measures GUI-thread CPU

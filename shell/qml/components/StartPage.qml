@@ -18,6 +18,10 @@ Item {
     property bool compact: false
     property bool searchBoxOnlyMode: false
     property bool searchBoxPopupOpen: false
+    property bool afterSetup: false          // RAV-182: the welcome has just ended here
+    property bool iconTravels: false         // ... and is still bringing the icon
+    readonly property bool showsSetupDone: afterSetup && !compact && !searchBoxHintOnly
+    readonly property alias finishedIcon: setupIcon
     property real cornerRadius: 0
     property bool isPrivate: Boolean(tabManager && tabManager.isWorkspaceSandboxed(tabManager.activeWorkspaceId))
     // Parked ricing hook: future background-image support with 55% dark/light readability veil.
@@ -55,8 +59,11 @@ Item {
     readonly property bool showsRecentlyClosed: !compact && !searchBoxHintOnly && !isPrivate && layoutMode === "full" && recentClosed.length > 0
     readonly property real _searchColWidth: Math.min(startPage.compact ? 440 : 560, Math.max(260, startPage.width - 48))
     readonly property real _searchColX: Math.round((startPage.width - _searchColWidth) * 0.5)
-    readonly property real _centerFrameY: Math.max(startPage.compact ? 24 : 48, Math.round(startPage.height * 0.23))
-    readonly property real searchSlotOffsetY: startPage.compact ? 4 : (spaceLabelRow.implicitHeight > 0 ? spaceLabelRow.implicitHeight + 14 : 30)
+    readonly property real _centerFrameY: showsSetupDone
+        ? Math.max(24, Math.round((startPage.height - 212) / 2))
+        : Math.max(startPage.compact ? 24 : 48, Math.round(startPage.height * 0.23))
+    readonly property real searchSlotOffsetY: (startPage.compact ? 4 : (spaceLabelRow.implicitHeight > 0 ? spaceLabelRow.implicitHeight + 14 : 30))
+        + (showsSetupDone ? setupIcon.height + 24 : 0)
     readonly property rect searchFieldRect: Qt.rect(_searchColX, _centerFrameY + searchSlotOffsetY, _searchColWidth, startPage.compact ? 44 : 48)
 
     signal urlSubmitted(string rawUrl)
@@ -438,6 +445,20 @@ Item {
                 width: parent.width
                 spacing: 0
 
+                // 0. Right after the welcome: the icon it ended in
+                Image {
+                    id: setupIcon
+                    objectName: "startPageSetupIcon"
+                    visible: startPage.showsSetupDone
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: 64
+                    height: 64
+                    opacity: startPage.iconTravels ? 0 : 1
+                    source: visible ? "qrc:/qt/qml/Ravel/Shell/icons/ravel.svg" : ""
+                    sourceSize: Qt.size(64 * Screen.devicePixelRatio, 64 * Screen.devicePixelRatio)
+                }
+                Item { width: 1; height: 24; visible: startPage.showsSetupDone }
+
                 // 1. Calm Space identity
                 Row {
                     id: spaceLabelRow
@@ -483,6 +504,45 @@ Item {
                     width: parent.width
                     height: startPage.compact ? 44 : 48
                 }
+
+            Row {
+                id: setupLine
+                objectName: "startPageSetupLine"
+                readonly property bool ownBox: RavelConfig.effectivePaletteProvider === "builtin"
+                visible: startPage.showsSetupDone && RavelConfig.paletteEnabled
+                anchors.horizontalCenter: parent.horizontalCenter
+                topPadding: 18
+                spacing: 5
+                Repeater {
+                    model: setupLine.ownBox
+                        ? [qsTr("You're all set. Press"), RavelConfig.paletteShortcut, qsTr("to find anything.")]
+                        : [qsTr("You're all set. Open %1 to find anything.").arg(
+                            startPage.paletteProvider.displayNameForProvider(RavelConfig.effectivePaletteProvider).replace(/ \(.*\)$/, ""))]
+                    Text {
+                        required property string modelData
+                        required property int index
+                        readonly property bool key: index === 1
+                        text: modelData
+                        color: key ? Theme.textPrimary : Theme.textSecondary
+                        leftPadding: key ? 6 : 0
+                        rightPadding: leftPadding
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontBody
+                        font.hintingPreference: Font.PreferNoHinting
+                        textFormat: Text.PlainText
+                        Rectangle {
+                            visible: parent.key
+                            anchors.fill: parent
+                            anchors.topMargin: -1
+                            anchors.bottomMargin: -1
+                            radius: 5
+                            color: "transparent"
+                            border.width: 1
+                            border.color: Theme.inkA(.22)
+                        }
+                    }
+                }
+            }
 
             // 3. Shortcuts row / grid (Essentials, Custom, or Both)
             Item {

@@ -95,7 +95,7 @@ void RibbonShader::updateSampledImage(RenderState& state, int binding, QSGTextur
     auto* m = static_cast<RibbonMaterial*>(now);
     QSGTexture* t = binding == 1 && m->heights ? m->heights->texture() : nullptr;
     if (!t)
-        t = m->mark.get(); // never read when there are no shadows, but something must be bound
+        t = m->mark.get(); // never read without the heights, but something must be bound
     if (!t)
         return;
     t->setFiltering(binding == 1 ? QSGTexture::Nearest : QSGTexture::Linear);
@@ -128,7 +128,7 @@ QSGGeometry::AttributeSet const& shadowAttributes()
     return set;
 }
 
-// The transform fits the track to the item while a track for a new window size is still being made.
+// The transform fits the road to the item while a road for a new window size is still being made.
 class RibbonNode final : public QSGTransformNode {
 public:
     explicit RibbonNode(Part part)
@@ -235,7 +235,7 @@ QSGNode* RibbonLayer::updatePaintNode(QSGNode* old, UpdatePaintNodeData*)
     auto const ramp = ribbonRamp(look);
     for (size_t i = 0; i < ramp.size(); ++i)
         std::memcpy(u.ramp[i], ramp[i].data(), sizeof(float) * 3);
-    QRectF const mark = m_ribbon->markRect();
+    QRectF const mark = m_ribbon->track()->layout().mark;
     u.mark[0] = static_cast<float>(mark.center().x());
     u.mark[1] = static_cast<float>(mark.center().y());
     u.mark[2] = static_cast<float>(mark.width());
@@ -256,7 +256,7 @@ QSGNode* RibbonLayer::updatePaintNode(QSGNode* old, UpdatePaintNodeData*)
             m.markKey = image.cacheKey();
         }
         m.heights = m_heights && m_heights->isTextureProvider() ? m_heights->textureProvider() : nullptr;
-        u.shadows = m.heights ? static_cast<float>(m_ribbon->shadows()) : 0;
+        u.shadows = m.heights ? 1.f : 0.f;
     }
     node->shape.markDirty(QSGNode::DirtyGeometry | QSGNode::DirtyMaterial);
     return node;

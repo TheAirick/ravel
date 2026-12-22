@@ -10,6 +10,9 @@ namespace Ravel {
 struct ImportPlanOptions {
     bool includeEssentials { true };
     bool includeOpenTabs { true };
+    // When set, what sits on the old browser's bookmarks bar goes into one folder of this name instead
+    // of loose into the Space (the welcome's "From Firefox"). Not for Ardia's own tabs.
+    QString toolbarFolder {};
 };
 
 // Maps a parsed ImportTree into a flat 2-level ImportPlan (folders + items)

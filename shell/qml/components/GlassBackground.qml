@@ -9,7 +9,7 @@ import Ravel.Shell
 Item {
     id: glassRoot
 
-    // "card" (menus/dropdowns/pop-outs, 12/28/6), "panel" (palette/history/onboarding, 18/40/12),
+    // "card" (menus/dropdowns/pop-outs, 12/28/6), "panel" (palette/history, 18/40/12),
     // or "tip" (tooltips/pills/chips, 7/14/3).
     property string size: "card"
     // Optional shadow tier override (empty follows `size`).

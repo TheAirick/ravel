@@ -680,8 +680,12 @@ public:
     Q_INVOKABLE void setSpaceAutomationAllowedDomains(QString const& spaceKey, QStringList const& domains);
     Q_INVOKABLE void configureAutomationSpaceDefaults(QString const& spaceKey);
     Q_INVOKABLE bool removeSpaceAutomationPolicy(QString const& spaceKey);
+    // RAV-182: the switches and what helpers may do in one Space, as they are set now, to be put back
+    // later. What was not set at all is not set afterwards either.
+    Q_INVOKABLE QVariantMap automationRights(QString const& spaceKey) const;
+    Q_INVOKABLE void setAutomationRights(QString const& spaceKey, QVariantMap const& rights);
     Q_INVOKABLE bool migrateSpaceAutomationPolicy(QString const& fromSpaceKey, QString const& toSpaceKey);
-    QStringList configuredAutomationSpaceKeys() const;
+    Q_INVOKABLE QStringList configuredAutomationSpaceKeys() const;
     std::optional<SpaceAutomationPolicy> rawSpaceAutomationPolicy(QString const& spaceKey, QString const& spaceName = QString()) const;
 
     QString configFilePath() const { return m_configPath; }
@@ -702,6 +706,8 @@ public:
     Q_INVOKABLE void resetKey(QString const& section, QString const& key);
     Q_INVOKABLE void resetCategory(QString const& category);
     Q_INVOKABLE void flushPendingWrites();
+    // After flushPendingWrites(): config.toml could not be written, so what is set is not on disk.
+    Q_INVOKABLE bool hasUnsavedChanges() const { return !m_pendingEdits.isEmpty(); }
     Q_INVOKABLE bool openConfigFile();
     Q_INVOKABLE bool openConfigFolder();
     Q_INVOKABLE bool openThemeFile();

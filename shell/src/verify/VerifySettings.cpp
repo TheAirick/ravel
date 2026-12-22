@@ -5,7 +5,6 @@
 #include "config/BrowserDiscovery.h"
 #include "config/BuildInfo.h"
 #include "config/FallbackLauncher.h"
-#include "config/OnboardingManager.h"
 #include "config/RavelConfig.h"
 #include "config/UpdateWatcher.h"
 #include "engine/CrashLogStore.h"
@@ -2030,55 +2029,29 @@ bool runVerifySettings(VerifyContext& ctx)
                         && !QFileInfo::exists(sandboxManifest)
                         && iconMgr->desktopStatus() == QStringLiteral("off");
 
-                    // (f) Onboarding Image.source equals AppIconManager.iconSource (.../variants/ravel-vapor-256.png)
-                    Ravel::OnboardingManager::instance()->openWizard();
-                    pumpMs(60);
-                    QObject* onboardingImg = nullptr;
-                    auto* wizardObj = rootObj->findChild<QObject*>(QStringLiteral("onboardingWizard"));
-                    if (wizardObj) {
-                        onboardingImg = wizardObj->findChild<QObject*>(QStringLiteral("onboardingAppIcon"));
-                        if (!onboardingImg) {
-                            if (auto* wizardContent = wizardObj->property("contentItem").value<QQuickItem*>())
-                                onboardingImg = findQuickItem(wizardContent, QStringLiteral("onboardingAppIcon"));
-                        }
-                        if (!onboardingImg) {
-                            if (auto* popupItem = wizardObj->property("popupItem").value<QQuickItem*>())
-                                onboardingImg = findQuickItem(popupItem, QStringLiteral("onboardingAppIcon"));
-                        }
-                    }
-                    if (!onboardingImg)
-                        onboardingImg = findQuickItem(rootWindow->contentItem(), QStringLiteral("onboardingAppIcon"));
-                    QUrl const onboardingSrc = onboardingImg ? onboardingImg->property("source").toUrl() : QUrl();
-                    bool const step17f = onboardingImg != nullptr
-                        && onboardingSrc == iconMgr->iconSource()
-                        && onboardingSrc.toString().endsWith(QStringLiteral("/variants/ravel-vapor-256.png"));
-                    Ravel::OnboardingManager::instance()->skipWizard();
-                    pumpMs(40);
-
-                    // (g) Real-home snapshots unchanged & zero QML warnings
+                    // (f) Real-home snapshots unchanged & zero QML warnings
                     auto snapshotUnchanged = [](QString const& p, bool existedBefore, qint64 mtimeBefore) -> bool {
                         QFileInfo const fi(p);
                         bool const existedAfter = fi.exists();
                         qint64 const mtimeAfter = existedAfter ? fi.lastModified().toMSecsSinceEpoch() : -1;
                         return existedAfter == existedBefore && mtimeAfter == mtimeBefore;
                     };
-                    bool const step17g = snapshotUnchanged(realUserHicolorDir, realUserHicolorExistedBefore, realUserHicolorMtimeBefore)
+                    bool const step17f = snapshotUnchanged(realUserHicolorDir, realUserHicolorExistedBefore, realUserHicolorMtimeBefore)
                         && snapshotUnchanged(realUserScalableIcon, realUserScalableExistedBefore, realUserScalableMtimeBefore)
                         && snapshotUnchanged(realUserAppIconManifest, realUserAppIconManifestExistedBefore, realUserAppIconManifestMtimeBefore)
                         && qmlWarnings.isEmpty();
 
-                    bool const step17Ok = step17a && step17b && step17c && step17d && step17e && step17f && step17g;
+                    bool const step17Ok = step17a && step17b && step17c && step17d && step17e && step17f;
                     reportStep(
                         QStringLiteral("17.app-icon"),
                         step17Ok,
-                        QStringLiteral("a=%1 b=%2 c=%3 d=%4 e=%5 f=%6 g=%7 warnings=%8")
+                        QStringLiteral("a=%1 b=%2 c=%3 d=%4 e=%5 f=%6 warnings=%7")
                             .arg(step17a ? "true" : "false")
                             .arg(step17b ? "true" : "false")
                             .arg(step17c ? "true" : "false")
                             .arg(step17d ? "true" : "false")
                             .arg(step17e ? "true" : "false")
                             .arg(step17f ? "true" : "false")
-                            .arg(step17g ? "true" : "false")
                             .arg(qmlWarnings.size()));
                 }
 

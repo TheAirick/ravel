@@ -674,7 +674,7 @@ Window {
     }
 
     function hasBlockingOverlayForPageFocus() {
-        if (onboardingWizard.isOpen || commandPalette.isOpen || historyPopover.isOpen)
+        if (OnboardingManager.open || commandPalette.isOpen || historyPopover.isOpen)
             return true
         if (webCanvas.findBarOpen || webCanvas.webContextMenuOpen
                 || webCanvas.autofillPopupOpen || webCanvas.selectPopupOpen)
@@ -741,8 +741,6 @@ Window {
             return true
         if (webCanvas.beforeUnloadBarVisible)
             return true
-        if (onboardingWizard.isOpen)
-            return true
         if (VimHintController.active)
             return true
         if (webCanvas.autofillPopupOpen)
@@ -793,11 +791,6 @@ Window {
         }
         if (webCanvas.beforeUnloadBarVisible && tabManager && tabManager.activeWebView) {
             tabManager.activeWebView.answerBeforeUnload(false)
-            return
-        }
-        if (onboardingWizard.isOpen) {
-            onboardingWizard.skipWizard()
-            tabManager.focusActiveWebView()
             return
         }
         if (VimHintController.active) {
@@ -1163,7 +1156,7 @@ Window {
             tabManager.clearSessionNotice()
         }
         if (root.initialShowOnboarding)
-            OnboardingManager.openWizard()
+            OnboardingManager.show()
     }
 
     // Global keyboard shortcuts active in ALL chrome modes ("sidebar" and "none", §6.1 & §6.3)
@@ -1183,6 +1176,7 @@ Window {
         objectName: "windowContentLayer"
         anchors.fill: parent
         z: 0
+        opacity: welcomeLoader.item && welcomeLoader.item.coversBrowser ? 0 : 1 // not drawn under the welcome
 
         // Backdrop + persistent WebCanvasFrame layer captured by ChromeHost overlays
         // (floating peek sidebar & ZeroChromeCommandBar) without self-recursion.
@@ -1242,7 +1236,8 @@ Window {
                 resizeThrottleActive: chromeHost && chromeHost.sidebarResizing !== undefined ? Boolean(chromeHost.sidebarResizing) : false
                 sidebarPeeking: root.sidebarPeeking
                 sidebarHasOpenOverlay: chromeHost && chromeHost.canvasHasOpenOverlay !== undefined ? Boolean(chromeHost.canvasHasOpenOverlay) : false
-                externalOverlayOpen: commandPalette.isOpen || historyPopover.isOpen || onboardingWizard.isOpen
+                externalOverlayOpen: commandPalette.isOpen || historyPopover.isOpen || OnboardingManager.open
+                welcomeIconTravels: Boolean(welcomeLoader.item && welcomeLoader.item.iconTravels)
                 zoomIndicatorVisible: zoomIndicator.visible
                 onMoveSettingsToPeekRequested: function(tid) {
                     root.moveSettingsToPeek(tid)
@@ -1428,7 +1423,7 @@ Window {
             Binding {
                 target: chromeHostLoader.item
                 property: "externalOverlayOpen"
-                value: commandPalette.isOpen || historyPopover.isOpen || onboardingWizard.isOpen
+                value: commandPalette.isOpen || historyPopover.isOpen || OnboardingManager.open
                 when: chromeHostLoader.item !== null && chromeHostLoader.item.externalOverlayOpen !== undefined
             }
         }
@@ -1695,15 +1690,19 @@ Window {
         onClosed: tabManager.focusActiveWebView()
     }
 
-    // 30-second skippable First-Run Onboarding Wizard (RAV-12).
-    OnboardingWizard {
-        id: onboardingWizard
-        objectName: "onboardingWizard"
-        parent: root.contentItem
-        tabManager: tabManager
-        backdropSourceItem: windowContentLayer
-        onOpenSettingsRequested: function(sec) { root.openSettings(sec) }
-        onClosed: tabManager.focusActiveWebView()
+    // The welcome (RAV-182): over everything on a first run, and from Settings.
+    Loader {
+        id: welcomeLoader
+        objectName: "welcomeLoader"
+        readonly property bool wanted: OnboardingManager.open
+        onWantedChanged: {
+            if (wanted) { // by address, so that a normal start doesn't even read the file
+                setSource("components/Welcome.qml", { tabManager: tabManager, targetWindow: root, startPage: webCanvas.startPageItem })
+            } else {
+                source = ""
+                tabManager.focusActiveWebView()
+            }
+        }
     }
 
     Connections {

@@ -35,6 +35,8 @@ Item {
     property bool sidebarPeeking: false
     property bool sidebarHasOpenOverlay: false
     property bool externalOverlayOpen: false
+    property bool welcomeIconTravels: false // the welcome's ending draws the start page's icon itself
+    readonly property alias startPageItem: mainStartPage
     property bool zoomIndicatorVisible: false
     property bool splitResizing: false
     readonly property bool webContextMenuOpen: webContextMenu.visible
@@ -1868,6 +1870,8 @@ Item {
     }
 
     function computeStartPageSearchRect() {
+        if (mainStartPage.visible && mainStartPage.showsSetupDone)
+            return mainStartPage.searchFieldRect
         var w = Math.min(560, Math.max(260, canvasFrame.width - 48))
         var sx = Math.round((canvasFrame.width - w) * 0.5)
         var headerOffset = mainStartPage ? mainStartPage.searchSlotOffsetY : 32
@@ -1890,6 +1894,9 @@ Item {
         startPageController: canvasFrame.startPageController
         searchBoxOnlyMode: RavelConfig.newTabPage === "search-box"
         searchBoxPopupOpen: canvasFrame.externalOverlayOpen
+        afterSetup: OnboardingManager.justFinished
+        iconTravels: canvasFrame.welcomeIconTravels
+        onVisibleChanged: if (!visible) OnboardingManager.justFinished = false
         cornerRadius: canvasFrame.cornerRadius
 
         readonly property string _spState: canvasFrame.startPageController
