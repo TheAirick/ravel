@@ -3,7 +3,9 @@
 #include <QObject>
 #include <QQmlEngine>
 #include <QString>
+#include <QStringList>
 #include <QVariantList>
+#include <QVariantMap>
 
 #include <optional>
 
@@ -24,11 +26,15 @@ class OnboardingManager : public QObject {
     Q_PROPERTY(bool completed READ isCompleted NOTIFY completedChanged)
     // Opened by someone who has used Ravel before, not on a first run.
     Q_PROPERTY(bool again READ isAgain NOTIFY openChanged)
-    // Where it was left: 0 (the first screen) to 4, which steps were seen, and the browser the
-    // bookmarks came from.
+    // Where it was left: 0 (the first screen) to 4, which steps were seen, the browsers bookmarks were
+    // brought from, and the launcher this welcome connected.
     Q_PROPERTY(int step READ step NOTIFY progressChanged)
     Q_PROPERTY(QVariantList seen READ seen NOTIFY progressChanged)
-    Q_PROPERTY(QString broughtFrom READ broughtFrom NOTIFY progressChanged)
+    Q_PROPERTY(QStringList broughtFrom READ broughtFrom NOTIFY progressChanged)
+    Q_PROPERTY(QString connected READ connected NOTIFY progressChanged)
+    // What was set before the welcome changed anything, for "Not now" and "Keep AI off". Kept on disk
+    // until the welcome is finished, so that closing Ravel halfway, or a crash, doesn't lose it.
+    Q_PROPERTY(QVariantMap before READ before NOTIFY progressChanged)
     // The start page wears the icon and one line about the shortcut, until it is left.
     Q_PROPERTY(bool justFinished READ justFinished WRITE setJustFinished NOTIFY justFinishedChanged)
 
@@ -49,13 +55,16 @@ public:
     bool isAgain() const { return m_again; }
     int step() const { return m_step; }
     QVariantList seen() const { return m_seen; }
-    QString broughtFrom() const { return m_broughtFrom; }
+    QStringList broughtFrom() const { return m_broughtFrom; }
+    QString connected() const { return m_connected; }
+    QVariantMap before() const { return m_before; }
     bool justFinished() const { return m_justFinished; }
     void setJustFinished(bool justFinished);
     QString stateFilePath() const;
 
     Q_INVOKABLE void show(); // from the start when it was finished before, else where it was left
-    Q_INVOKABLE bool saveProgress(int step, QVariantList const& seen, QString const& broughtFrom);
+    Q_INVOKABLE void keepBefore(QVariantMap const& before); // written by the next saveProgress
+    Q_INVOKABLE bool saveProgress(int step, QVariantList const& seen, QStringList const& broughtFrom, QString const& connected);
     Q_INVOKABLE bool complete(); // finished or skipped: never by itself again
     Q_INVOKABLE void close();
     bool shouldAutoShow() const;
@@ -84,7 +93,9 @@ private:
     bool m_persistenceEnabled { true };
     int m_step { 0 };
     QVariantList m_seen;
-    QString m_broughtFrom;
+    QStringList m_broughtFrom;
+    QString m_connected;
+    QVariantMap m_before;
 
     std::optional<QString> m_statePathOverride;
     std::optional<QString> m_configPathOverride;

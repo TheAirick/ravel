@@ -655,8 +655,12 @@ public:
     Q_INVOKABLE void setSpaceAutomationAllowedDomains(QString const& spaceKey, QStringList const& domains);
     Q_INVOKABLE void configureAutomationSpaceDefaults(QString const& spaceKey);
     Q_INVOKABLE bool removeSpaceAutomationPolicy(QString const& spaceKey);
+    // RAV-182: the switches and what helpers may do in one Space, as they are set now, to be put back
+    // later. What was not set at all is not set afterwards either.
+    Q_INVOKABLE QVariantMap automationRights(QString const& spaceKey) const;
+    Q_INVOKABLE void setAutomationRights(QString const& spaceKey, QVariantMap const& rights);
     Q_INVOKABLE bool migrateSpaceAutomationPolicy(QString const& fromSpaceKey, QString const& toSpaceKey);
-    QStringList configuredAutomationSpaceKeys() const;
+    Q_INVOKABLE QStringList configuredAutomationSpaceKeys() const;
     std::optional<SpaceAutomationPolicy> rawSpaceAutomationPolicy(QString const& spaceKey, QString const& spaceName = QString()) const;
 
     QString configFilePath() const { return m_configPath; }

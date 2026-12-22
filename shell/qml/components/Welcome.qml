@@ -24,8 +24,8 @@ T.Popup {
     property string problem: ""              // why this step can't be left yet
     property int wanted: 0
 
-    // "Not now" goes back to these: what was set when someone opened the welcome again, or Ravel's own
-    // choices when a first run goes on where it was left.
+    // "Not now" goes back to these: what was set before the welcome changed anything, also when it was
+    // closed halfway since.
     property var before: ({})
 
     parent: targetWindow.contentItem
@@ -42,19 +42,33 @@ T.Popup {
     visible: true
 
     Component.onCompleted: {
-        var goesOn = !OnboardingManager.again && OnboardingManager.seen.length > 0
-        before = goesOn
-            ? { look: "system", engine: "duckduckgo", url: RavelConfig.searchCustomUrl, provider: "builtin", box: true, ai: { on: false } }
-            : { look: RavelConfig.themeMode, engine: RavelConfig.searchEngine, url: RavelConfig.searchCustomUrl,
-                provider: RavelConfig.paletteProvider, box: RavelConfig.paletteEnabled, ai: aiNow() }
-        if (goesOn && RavelConfig.paletteProvider !== "builtin")
-            toConnect = RavelConfig.paletteProvider
+        var kept = OnboardingManager.before
+        before = { look: RavelConfig.themeMode, engine: RavelConfig.searchEngine, url: RavelConfig.searchCustomUrl,
+            provider: RavelConfig.paletteProvider, box: RavelConfig.paletteEnabled, ai: RavelConfig.automationRights(aiSpace) }
+        if (!OnboardingManager.again && OnboardingManager.seen.length > 0) { // goes on where it was left
+            var ravels = { look: "system", engine: "duckduckgo", provider: "builtin", box: true, ai: { on: false, space: true } }
+            before = Object.assign({}, before, ravels, kept)
+            if (RavelConfig.paletteProvider !== "builtin" && RavelConfig.paletteProvider !== OnboardingManager.connected)
+                toConnect = RavelConfig.paletteProvider
+        } else if (kept.ai && (ai === "look" || ai === "act")) {
+            before.ai = kept.ai // an earlier second look was closed after picking this
+        }
+        // A second look that changes nothing leaves nothing behind.
+        OnboardingManager.keepBefore(OnboardingManager.again ? {} : before)
         seen = OnboardingManager.seen
-        broughtFrom = OnboardingManager.broughtFrom
+        stays = OnboardingManager.broughtFrom
+        connectedHere = OnboardingManager.connected
         PaletteProvider.refreshLaunchers()
         arrive(OnboardingManager.step)
     }
-    Component.onDestruction: BrowserImportService.setToolbarFolder("")
+    Component.onDestruction: {
+        BrowserImportService.setToolbarFolder("")
+        if (importBefore) { // Settings > Import may be open underneath
+            BrowserImportService.setTarget(importBefore.space, importBefore.mode)
+            if (importBefore.source !== "")
+                BrowserImportService.previewSource(importBefore.source)
+        }
+    }
 
     // ---- going from step to step ----
 
@@ -93,7 +107,11 @@ T.Popup {
             arrive(to)
     }
     function next() { go(step + 1) }
-    function skip() { go(5) }
+    function skip() {
+        if (busy !== "")
+            wanted = 5 // as soon as that is done
+        go(5)
+    }
     function notNow() {
         if (busy !== "")
             return
@@ -114,8 +132,7 @@ T.Popup {
             if (RavelConfig.paletteEnabled !== before.box)
                 RavelConfig.setPaletteEnabled(before.box)
         } else if (step === 4) {
-            if (JSON.stringify(aiNow()) !== JSON.stringify(before.ai) && (before.ai.on || RavelConfig.automationEnabled))
-                setAi(before.ai)
+            putAiBack(before.ai)
         }
         next()
     }
@@ -131,10 +148,13 @@ T.Popup {
         ending.begin()
     }
 
+    function saveNow() {
+        OnboardingManager.saveProgress(step, seen, brought, connectedHere)
+    }
     Timer {
         id: saveSoon // after the step is on screen
         interval: 300
-        onTriggered: OnboardingManager.saveProgress(welcome.step, welcome.seen, welcome.broughtFrom)
+        onTriggered: welcome.saveNow()
     }
 
     // ---- 1: look and search ----
@@ -173,14 +193,23 @@ T.Popup {
     property bool looking: true
     property string from: ""         // the one picked
     property string copied: ""       // the one whose bookmarks are in Ravel
-    property string broughtFrom: ""  // its name
+    property var stays: []           // names of the ones brought before Ravel was closed halfway: they stay
+    readonly property var brought: copied !== "" ? stays.concat([nameOf(copied)]) : stays
     property bool copyWhenRead: false
+    property var importBefore: null  // what Settings had picked to import, and where to
+    property string intoSpace: ""    // the Space they go to, when that isn't the one on screen
 
     function lookForBrowsers() {
         if (toRead !== null)
             return
         toRead = []
-        BrowserImportService.setTarget("current", "pinned")
+        var was = BrowserImportService.target()
+        importBefore = { space: was[0], mode: was[1], source: String(BrowserImportService.preview.sourceId || "") }
+        // Sandboxed Spaces and the helper's own take no bookmarks.
+        var spaces = BrowserImportService.eligibleTargetSpaces()
+        var here = spaces.length === 0 || spaces.some(s => s.isActive)
+        intoSpace = here ? "" : spaces[0].name
+        BrowserImportService.setTarget(spaces.length === 0 ? "new" : here ? "current" : spaces[0].id, "pinned")
         BrowserImportService.refreshSources()
     }
     function nameOf(id) {
@@ -215,24 +244,26 @@ T.Popup {
         var detail = parts.length > 0 ? qsTr("%1 and %2").arg(parts.join(", ")).arg(last) : last
         if (p.truncated)
             detail = qsTr("%1 (Ravel brings the first 2,000)").arg(detail)
-        browsers = browsers.concat([{ id: readingNow, name: sourceNames[readingNow], detail: detail }])
-        if (from === "" && copied === "" && broughtFrom !== "" && sourceNames[readingNow] === broughtFrom)
-            from = copied = readingNow // brought before the welcome was closed halfway
+        if (stays.indexOf(sourceNames[readingNow]) < 0)
+            browsers = browsers.concat([{ id: readingNow, name: sourceNames[readingNow], detail: detail }])
     }
     property var sourceNames: ({})
 
     function bring() {
         if (copied !== "") {
-            if (BrowserImportService.undoLastImport()) {
-                copied = ""
-                broughtFrom = ""
-            } else if (from === "") {
-                from = copied // brought before Ravel was last closed: it stays
-            }
+            var still = brought
+            copied = ""
+            if (!BrowserImportService.undoLastImport())
+                stays = still
+            saveNow()
         }
-        if (from === copied) {
+        if (from === "") {
             arrive(wanted)
             return
+        }
+        if (readingNow !== "") { // this one goes first; the other is read again afterwards
+            toRead = [{ id: readingNow }].concat(toRead)
+            readingNow = ""
         }
         busy = qsTr("Bringing them…")
         copyWhenRead = true
@@ -245,8 +276,8 @@ T.Popup {
     function copyNow(p) {
         copyWhenRead = false
         var name = nameOf(from)
-        var ok = String(p.error || "").length === 0
-        if (ok) {
+        var readable = String(p.error || "").length === 0, ok = readable
+        if (readable) {
             BrowserImportService.setToolbarFolder(qsTr("From %1").arg(name))
             BrowserImportService.importSelected()
             BrowserImportService.setToolbarFolder("")
@@ -255,11 +286,12 @@ T.Popup {
         busy = ""
         if (ok) {
             copied = from
-            broughtFrom = name
+            saveNow()
             arrive(wanted)
         } else {
             from = ""
-            problem = qsTr("Ravel couldn't read the bookmarks from %1, so nothing was copied.").arg(name)
+            problem = (readable ? qsTr("Ravel couldn't add the bookmarks from %1, so nothing was copied.")
+                : qsTr("Ravel couldn't read the bookmarks from %1, so nothing was copied.")).arg(name)
         }
         if (looking)
             readNext()
@@ -305,9 +337,11 @@ T.Popup {
         if (id === "runic")
             return qsTr("Already on this computer. Your usual shortcut finds Ravel's tabs too.")
         if (id === "krunner")
-            return qsTr("Already on this computer. It finds Ravel's tabs too, after your next login.")
+            return qsTr("Already on this computer. It finds Ravel's tabs too, after your next login. It needs python3-dbus.")
         if (id === "walker")
             return qsTr("Already on this computer. It gets a Ravel menu with your tabs, after your next login.")
+        if (id === "vicinae")
+            return qsTr("Already on this computer. Run “Reload Script Directories” in it once, then pick “Ravel Tabs”.")
         return qsTr("Already on this computer. Pick “Ravel Tabs” in it to find your tabs.")
     }
     function pickBox(id) {
@@ -336,12 +370,20 @@ T.Popup {
             welcome.toConnect = ""
             welcome.busy = ""
             if (ok) {
-                if (changed)
+                if (changed) {
                     welcome.connectedHere = launcher
+                    welcome.saveNow()
+                }
                 welcome.arrive(welcome.wanted)
             } else {
-                RavelConfig.setPaletteProvider("builtin")
-                welcome.problem = qsTr("Ravel couldn't connect to %1, so its own box stays on.").arg(welcome.boxName(launcher))
+                var was = welcome.before
+                RavelConfig.setPaletteProvider(was.provider)
+                RavelConfig.setPaletteEnabled(was.box)
+                if (welcome.wanted > 4) // on the way out
+                    welcome.arrive(welcome.wanted)
+                else
+                    welcome.problem = (was.provider === "builtin" && was.box ? qsTr("Ravel couldn't connect to %1, so its own box stays on.")
+                        : qsTr("Ravel couldn't connect to %1, so everything stays as it was.")).arg(welcome.boxName(launcher))
             }
         }
     }
@@ -360,31 +402,40 @@ T.Popup {
     // Only said when it is so: Settings can let a helper into other Spaces, or use your logins.
     readonly property bool aiKeepsToItself: {
         var a = RavelConfig.automationRevision
-        return RavelConfig.spaceEffectiveLoginsMode(aiSpace) !== "shared"
-            && BrowserImportService.eligibleTargetSpaces().every(s => RavelConfig.spaceAutomationTrust(s.id, s.name) === "off")
+        return RavelConfig.spaceEffectiveLoginsMode(aiSpace) !== "shared" && RavelConfig.automationDefaultTrust === "off"
+            && RavelConfig.configuredAutomationSpaceKeys().every(id => id === aiSpace || tabManager.workspaceNameForId(id) === ""
+                || RavelConfig.spaceAutomationTrust(id) === "off")
     }
     function aiNow() {
         return { on: RavelConfig.automationEnabled, space: RavelConfig.automationSpaceEnabled,
             trust: RavelConfig.spaceAutomationTrust(aiSpace), web: RavelConfig.spaceWebMode(aiSpace) }
     }
-    function setAi(to) {
-        if (!to.on) {
-            RavelConfig.setAutomationEnabled(false)
-            if (to.trust === undefined)
-                return
-        }
-        // What it may do first, and only then the switch that lets it in.
-        RavelConfig.setAutomationSpaceEnabled(to.space)
-        RavelConfig.setSpaceAutomationTrust(aiSpace, to.trust)
-        RavelConfig.setSpaceWebMode(aiSpace, to.web)
-        if (to.on) {
-            RavelConfig.setAutomationEnabled(true)
-            if (to.space)
-                tabManager.ensureAutomationSpace()
-        }
+    function putAiBack(to) {
+        RavelConfig.setAutomationRights(aiSpace, to)
+        if (to.on && to.space)
+            tabManager.ensureAutomationSpace()
     }
     function pickAi(level) {
-        setAi(level === "off" ? { on: false } : { on: true, space: true, trust: level === "look" ? "read-only" : "full-control", web: "public" })
+        // What was there goes to disk before anything changes, so that it can always be put back.
+        OnboardingManager.keepBefore(before)
+        saveNow()
+        if (level === "off") { // no more rights than before, for when AI is switched on in Settings one day
+            putAiBack(Object.assign({}, before.ai, { on: false }))
+            return
+        }
+        // What it may do first, and only then the switch that lets it in.
+        RavelConfig.setAutomationSpaceEnabled(true)
+        RavelConfig.setSpaceAutomationTrust(aiSpace, level === "look" ? "read-only" : "full-control")
+        RavelConfig.setSpaceWebMode(aiSpace, "public")
+        RavelConfig.setAutomationEnabled(true)
+        tabManager.ensureAutomationSpace()
+    }
+    readonly property string uploads: {
+        var f = RavelConfig.automationUploadFolders
+        return f.length === 0 ? qsTr("My helper can also click and type.")
+            : f.length === 2 && f.indexOf("~/Pictures") >= 0 && f.indexOf("~/Downloads") >= 0
+                ? qsTr("My helper can also click, type, and upload files from Pictures and Downloads.")
+            : qsTr("My helper can also click, type, and upload files from the folders you picked in Settings.")
     }
 
     // ---- what the list says ----
@@ -397,8 +448,10 @@ T.Popup {
             var e = engines.filter(x => x.id === engine)[0]
             return qsTr("%1, %2").arg(look).arg(engine === "custom" ? qsTr("custom search") : e ? e.name : engine)
         }
-        if (k === 2)
-            return from !== "" ? qsTr("From %1").arg(nameOf(from)) : broughtFrom !== "" ? qsTr("From %1").arg(broughtFrom) : qsTr("Start fresh")
+        if (k === 2) {
+            var all = from !== "" ? stays.concat([nameOf(from)]) : stays
+            return all.length > 0 ? qsTr("From %1").arg(all.join(", ")) : qsTr("Start fresh")
+        }
         if (k === 3)
             return RavelConfig.paletteProvider === "builtin" ? qsTr("Ravel's own box, %1").arg(RavelConfig.paletteShortcut) : boxName(RavelConfig.effectivePaletteProvider)
         return ai === "off" ? qsTr("Off") : ai === "look" ? qsTr("Look only") : ai === "act" ? qsTr("Look and act") : qsTr("Set in Settings")
@@ -424,8 +477,8 @@ T.Popup {
     contentItem: FocusScope {
         focus: true
         Keys.onEscapePressed: welcome.skip()
-        Keys.onReturnPressed: welcome.next()
-        Keys.onEnterPressed: welcome.next()
+        Keys.onReturnPressed: event => { if (!event.isAutoRepeat) welcome.next() }
+        Keys.onEnterPressed: event => { if (!event.isAutoRepeat) welcome.next() }
 
         WelcomeEnding {
             id: ending
@@ -790,6 +843,9 @@ T.Popup {
     Component {
         id: hello
         Column {
+            Accessible.role: Accessible.Heading
+            Accessible.name: qsTr("Welcome to Ravel")
+            Accessible.description: words.text
             Words {
                 readonly property int size: Math.max(56, Math.min(112, Math.round(welcome.width * .082)))
                 x: -.045 * size
@@ -801,10 +857,9 @@ T.Popup {
                 font.letterSpacing: -.077 * size
                 lineHeight: size
                 lineHeightMode: Text.FixedHeight
-                Accessible.role: Accessible.Heading
-                Accessible.name: text
             }
             Words {
+                id: words
                 width: Math.min(parent.width, 529)
                 text: qsTr("A calm browser for Linux. Let's set up a few things first: four quick choices, and you can skip any of them.")
                 color: Theme.textSecondary
@@ -1018,7 +1073,9 @@ T.Popup {
         Step {
             title: qsTr("Bring your bookmarks?")
             about: welcome.browsers.length > 0 ? qsTr("Ravel found these browsers on this computer. It makes a copy, so nothing changes in the old one.")
+                    + (welcome.intoSpace !== "" ? " " + qsTr("The copy goes into your Space “%1”.").arg(welcome.intoSpace) : "")
                 : welcome.looking ? qsTr("Looking for other browsers on this computer…")
+                : welcome.stays.length > 0 ? qsTr("Ravel found no bookmarks in any other browser on this computer.")
                 : qsTr("Ravel found no bookmarks from other browsers on this computer.")
             Rows {
                 Accessible.role: Accessible.Grouping
@@ -1042,8 +1099,9 @@ T.Popup {
                 WelcomeRow {
                     objectName: "welcomeFrom_"
                     iconName: "plus"
-                    text: qsTr("Start fresh")
-                    detail: qsTr("You can bring them in any time from Settings")
+                    text: welcome.stays.length > 0 ? qsTr("Nothing more") : qsTr("Start fresh")
+                    detail: welcome.stays.length > 0 ? qsTr("The bookmarks from %1 are already in Ravel").arg(welcome.stays.join(", "))
+                        : qsTr("You can bring them in any time from Settings")
                     chosen: welcome.from === ""
                     onPicked: {
                         welcome.problem = ""
@@ -1122,7 +1180,7 @@ T.Popup {
                     objectName: "welcomeAi_act"
                     iconName: "keyboard-shortcuts"
                     text: qsTr("Look and act")
-                    detail: qsTr("My helper can also click, type, and upload files from Pictures and Downloads.")
+                    detail: welcome.uploads
                     chosen: welcome.ai === "act"
                     onPicked: welcome.pickAi("act")
                     onAdvance: welcome.next()

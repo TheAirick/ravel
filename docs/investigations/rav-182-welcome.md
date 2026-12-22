@@ -27,30 +27,37 @@ What still differs:
 | --- | --- | --- |
 | Keep AI off | Nothing outside Ravel can see or touch your tabs. | Nothing outside Ravel can read your pages, click or type. |
 | Look and act | My helper can also click and type. | My helper can also click, type, and upload files from Pictures and Downloads. |
-| KRunner | Your usual shortcut finds Ravel's tabs too. | It finds Ravel's tabs too, after your next login. |
+| KRunner | Your usual shortcut finds Ravel's tabs too. | It finds Ravel's tabs too, after your next login. It needs python3-dbus. |
 | Walker | (the same line) | It gets a Ravel menu with your tabs, after your next login. |
+| Vicinae | (the same line) | Run "Reload Script Directories" in it once, then pick "Ravel Tabs". |
 | Other launchers | (the same line) | Pick "Ravel Tabs" in it to find your tabs. |
 
-Runic's palette keeps the mockup's line, which is true for it.
+Runic's palette keeps the mockup's line, which is true for it. If the folders a helper may upload from were changed in Settings, "Look and act" no longer names Pictures and Downloads.
 
 "Keep AI off" changed because Ravel's launcher connection, which is a separate switch, can list the titles of open tabs to programs on the same computer.
 
-New lines the mockup had no case for: looking for browsers, no bookmarks found, bookmarks that can't be read, a launcher that can't be connected, a search address that is missing or has no `%s`, a settings file that can't be changed, and, in the AI step, rights that were already set up differently in Settings. A browser with pinned tabs says how many.
+New lines the mockup had no case for: looking for browsers, no bookmarks found, bookmarks that can't be read, a launcher that can't be connected, a search address that is missing or has no `%s`, a settings file that can't be changed, bookmarks already brought before Ravel was closed halfway ("Nothing more" instead of "Start fresh"), the Space a copy goes into when it is not the one on screen, and, in the AI step, rights that were already set up differently in Settings. A browser with pinned tabs says how many.
+
+One thing the mockup doesn't show: **Escape does the same as "Skip setup"**, on every screen.
 
 ## What each AI choice sets
 
 | Choice | Automation | The helper's own Space | Websites there | Signed in |
 | --- | --- | --- | --- | --- |
-| Keep AI off | off | as it was | as it was | no |
+| Keep AI off | off | as it was before the welcome | as it was before the welcome | no change |
 | Look only | on | read-only | any public site | no |
 | Look and act | on | full control | any public site | no |
 
-No other Space is touched, and Essentials stay invisible to helpers whatever is picked. If Settings already lets a helper into other Spaces, or gives it your logins, the note under the choices says so instead of promising a separate, signed-out Space.
+No other Space is touched, and Essentials stay invisible to helpers whatever is picked. **"Keep AI off" and "Not now" put back exactly what was there before the welcome**, whatever was picked in between, and also when Ravel was closed or crashed halfway. So switching AI on in Settings later gives the least again: read-only, and only sites you allow. What was there is written to disk before the first change and forgotten once the welcome is finished. Until the review, both could leave full control and all public sites behind.
+
+If Settings already lets a helper into other Spaces, Sandboxed ones too, or gives it your logins, the note under the choices says so instead of promising a separate, signed-out Space.
 
 ## How it behaves
 
 - **Closing halfway:** it comes back at the same step with every choice kept, including a launcher picked but not connected yet.
-- **Back:** bookmarks are not copied twice. "Start fresh" after a copy takes the copy out again. Another launcher disconnects the first one, but only if this welcome connected it.
+- **Back:** bookmarks are not copied twice. "Start fresh" after a copy takes the copy out again. After closing halfway Ravel can't take that earlier copy out any more, so the step says those bookmarks are already there. Another launcher disconnects the first one, but only if this welcome connected it, also after closing halfway.
+- **A launcher that can't be connected:** the one you had before stays.
+- **Settings → Import** keeps its own choice of Space while the welcome is open. From a Sandboxed Space the copy goes into a regular one, and the step names it.
 - **Not now** goes back to Ravel's own choice, or to what was set before if the welcome was opened again.
 - **People who already use Ravel** never see it by itself. "Show the welcome again" is at the foot of the first part of Settings → Appearance, and in the app menu. Looking at it again writes nothing until something is picked.
 - **Left out of the welcome, in Settings as before:** passwords, the backup browser and the browser layout. The check opens each one there.
@@ -77,12 +84,11 @@ The welcome comes up sooner because it is simpler to draw than the browser, whic
 
 ## Checks
 
-- `--verify-welcome` (84 checks, offscreen): every step, Back, Not now, Skip setup from every screen, Escape, closing at every step, keyboard only, five window sizes, dark, light and reduced motion, no graphics card. Each choice is read back from the settings file, the copied bookmarks from the sidebar, and the launcher from what the `ravel` command was asked.
+- `--verify-welcome` (122 checks, offscreen): every step, Back, Not now, Skip setup from every screen, Escape, closing at every step, keyboard only, five window sizes, dark, light and reduced motion, no graphics card. Each choice is read back from the settings file, the copied bookmarks from the sidebar, and the launcher from what the `ravel` command was asked. After the review it also goes through 22 orders of AI picks, with and without closing in between, and compares the rights left behind, and what switching AI on in Settings gives afterwards, with a profile that never saw the welcome. With the old behaviour put back, 15 of the new checks fail.
 - `scripts/ribbon-drawing-check.sh`: the ending with its real shaders: drawn at 10 of 10 moments, lands exactly on the icon, turns into the plain icon when frames are slow, and ends when the window is covered.
 - `ravel-welcome-ribbon-tests`: the ribbon's path at ten window sizes.
-- All 34 C++ test programs, the known-bugs run (3,000 rounds), 232 Rust tests, formatting, lint, the flake check and the release-note checks pass.
-- Of the 38 `ravel-shell` checks in `AGENTS.md`, 37 pass. Some needed a second run by themselves, because other work kept this PC busy: address retry, link routing, agent bridge, lifecycle and motion.
-- **The 38th, `--verify-before-unload`, passes only sometimes on this branch:** 4 of 18 runs. It loses a closing page's last message, which main has since repaired in the check itself (RAV-106). With main's version of the check on this branch's code, 4 of 4 runs passed. This branch gets it when it takes in the newer main.
+- All 34 C++ test programs, the known-bugs run (3,000 rounds), 234 Rust tests, formatting, lint, the flake check and the release-note checks pass.
+- All 39 `ravel-shell` checks in `AGENTS.md` pass on the Ladybird of December 22, each on its first run. `--verify-before-unload`, which passed only sometimes before, passes 6 of 6 with the version that came in from main.
 
 ## Not verified
 
@@ -91,4 +97,14 @@ The welcome comes up sooner because it is simpler to draw than the browser, whic
 - **Screen readers.** Every control has a name and a role; no reader was run.
 - **Bigger text, other languages, and more than one screen scale.**
 - **Another machine.** The cloud run follows the review.
-- **The newest main.** Main moved to the Ladybird of December 22 while this was built. The branch has main up to RAV-194 and RAV-195, and everything above was run on that.
+- **A real crash of the whole program halfway.** The check closes the welcome and reads the settings and the record from disk again, and makes sure the record is written before the first change. It doesn't kill the process.
+
+## The review, and what was left as it is
+
+The must-fix, the five should-fix items and these small ones are done: Enter held down counts once, one Escape is enough while a launcher takes its time, the first screen is read out, upload folders and Sandboxed Spaces are named truthfully, KRunner and Vicinae say what they need, and Escape is in the list above.
+
+Left as it is:
+
+- **Bookmarks brought before closing halfway can't be taken out again by the welcome.** Ravel only remembers how to undo a copy while it runs. The step now says they are already there instead of claiming a fresh start.
+- **Escape while a launcher takes its time** still waits for the answer, 5 seconds at most, so that a failed connection can be put right first.
+- **An empty Automation Space** can stay behind after picking AI and changing one's mind. It is hidden while AI is off, and Settings makes the same one.

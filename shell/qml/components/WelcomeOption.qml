@@ -35,8 +35,8 @@ T.AbstractButton {
     Keys.onDownPressed: move(1)
     Keys.onLeftPressed: move(-1)
     Keys.onUpPressed: move(-1)
-    Keys.onReturnPressed: advance()
-    Keys.onEnterPressed: advance()
+    Keys.onReturnPressed: event => { if (!event.isAutoRepeat) advance() }
+    Keys.onEnterPressed: event => { if (!event.isAutoRepeat) advance() }
     Accessible.role: Accessible.RadioButton
     Accessible.name: text
     Accessible.checkable: true

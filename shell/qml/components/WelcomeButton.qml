@@ -16,8 +16,8 @@ T.AbstractButton {
     focusPolicy: Qt.StrongFocus
     scale: down ? Motion.pressScaleControl : 1
     HoverHandler { cursorShape: Qt.PointingHandCursor }
-    Keys.onReturnPressed: click()
-    Keys.onEnterPressed: click()
+    Keys.onReturnPressed: event => { if (!event.isAutoRepeat) click() }
+    Keys.onEnterPressed: event => { if (!event.isAutoRepeat) click() }
     Accessible.role: Accessible.Button
     Accessible.name: text
 

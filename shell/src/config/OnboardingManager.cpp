@@ -23,6 +23,7 @@ namespace {
 
 constexpr qint64 kMaxOnboardingStateBytes = 16 * 1024;
 constexpr int kMaxNameChars = 80;
+constexpr int kMaxNames = 20;
 
 }
 
@@ -73,13 +74,16 @@ bool OnboardingManager::reloadStateFromDisk()
     bool completed = false, unfinished = false;
     int step = 0;
     QVariantList seen;
-    QString from;
+    QStringList from;
+    QString connected;
+    QVariantMap before;
     ReadFileResult const read = readRegularFileUtf8(stateFilePath(), kMaxOnboardingStateBytes);
     if (read.status == ReadFileStatus::Ok) {
         QJsonObject const obj = QJsonDocument::fromJson(read.rawBytes).object();
         if (obj.value(QStringLiteral("version")).toInt(0) >= kOnboardingSchemaVersion) {
             completed = obj.value(QStringLiteral("completed")).toBool(false);
             unfinished = !completed && obj.contains(QStringLiteral("step"));
+            before = obj.value(QStringLiteral("before")).toObject().toVariantMap();
         }
         if (unfinished) {
             step = std::clamp(obj.value(QStringLiteral("step")).toInt(0), 0, kLastStep);
@@ -87,13 +91,19 @@ bool OnboardingManager::reloadStateFromDisk()
                 if (obj.value(QStringLiteral("seen")).toArray().contains(k))
                     seen.append(k);
             }
-            from = obj.value(QStringLiteral("brought_from")).toString().left(kMaxNameChars);
+            for (QJsonValue const name : obj.value(QStringLiteral("brought_from")).toArray()) {
+                if (from.size() < kMaxNames && !name.toString().isEmpty())
+                    from.append(name.toString().left(kMaxNameChars));
+            }
+            connected = obj.value(QStringLiteral("connected")).toString().left(kMaxNameChars);
         }
     }
     m_unfinished = unfinished;
     m_step = step;
     m_seen = seen;
     m_broughtFrom = from;
+    m_connected = connected;
+    m_before = before;
     emit progressChanged();
     if (m_completed != completed) {
         m_completed = completed;
@@ -122,6 +132,7 @@ void OnboardingManager::show()
         m_step = 0;
         m_seen.clear();
         m_broughtFrom.clear();
+        m_connected.clear();
         emit progressChanged();
     }
     setJustFinished(false);
@@ -129,25 +140,33 @@ void OnboardingManager::show()
     emit openChanged();
 }
 
-bool OnboardingManager::saveProgress(int step, QVariantList const& seen, QString const& broughtFrom)
+void OnboardingManager::keepBefore(QVariantMap const& before)
+{
+    m_before = before;
+    emit progressChanged();
+}
+
+bool OnboardingManager::saveProgress(int step, QVariantList const& seen, QStringList const& broughtFrom, QString const& connected)
 {
     m_step = std::clamp(step, 0, kLastStep);
     m_seen = seen;
-    m_broughtFrom = broughtFrom.left(kMaxNameChars);
+    m_broughtFrom = broughtFrom;
+    m_connected = connected;
     emit progressChanged();
-    if (m_again) // looking at it again: nothing to come back to
-        return true;
+    if (m_again) // looking at it again: no place to come back to, but maybe something to put back
+        return m_before.isEmpty() || writeState();
     m_unfinished = true;
     return writeState();
 }
 
 bool OnboardingManager::complete()
 {
-    if (m_completed)
-        return true;
-    m_completed = true;
+    m_before.clear(); // from here on, what is set is what they chose
     m_unfinished = false;
-    emit completedChanged();
+    if (!m_completed) {
+        m_completed = true;
+        emit completedChanged();
+    }
     return writeState();
 }
 
@@ -181,11 +200,14 @@ bool OnboardingManager::writeState() const
         { QStringLiteral("completed"), m_completed },
         { QStringLiteral("version"), kOnboardingSchemaVersion },
     };
-    if (!m_completed) {
+    if (m_unfinished) {
         obj.insert(QStringLiteral("step"), m_step);
         obj.insert(QStringLiteral("seen"), QJsonArray::fromVariantList(m_seen));
-        obj.insert(QStringLiteral("brought_from"), m_broughtFrom);
+        obj.insert(QStringLiteral("brought_from"), QJsonArray::fromStringList(m_broughtFrom));
+        obj.insert(QStringLiteral("connected"), m_connected);
     }
+    if (!m_before.isEmpty())
+        obj.insert(QStringLiteral("before"), QJsonObject::fromVariantMap(m_before));
     QByteArray const jsonBytes = QJsonDocument(obj).toJson(QJsonDocument::Compact) + '\n';
 
     QSaveFile sf(path);

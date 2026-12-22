@@ -170,6 +170,14 @@ struct Welcome {
         QCoreApplication::sendEvent(window, &up);
         QCoreApplication::processEvents();
     }
+    void hold(int key, int times)
+    {
+        for (int i = 0; i < times; ++i) {
+            QKeyEvent again(QEvent::KeyPress, key, {}, QString(), true);
+            QCoreApplication::sendEvent(window, &again);
+            wait(20);
+        }
+    }
     void type(QString const& words)
     {
         for (QChar const c : words)
@@ -217,6 +225,9 @@ struct Welcome {
     {
         closeWelcome();
         while (import->undoLastImport()) { }
+        for (auto const groups = tabs->groups(); auto const& g : groups) // brought before a restart
+            if (g.name.startsWith(QStringLiteral("From ")))
+                tabs->closeGroup(g.id);
         config->flushPendingWrites();
         QFile::remove(configPath());
         QFile::remove(statePath());
@@ -295,6 +306,8 @@ struct Welcome {
     }
 
     void paths();
+    void rights();
+    void mending();
     void settings();
     void looks();
     void endings();
@@ -399,7 +412,7 @@ void Welcome::paths()
 
     // A launcher that can't be connected: say so, stay, and keep Ravel's own box.
     fresh();
-    qputenv("RAVEL_TEST_HOOKUP_FAILS", "1");
+    qputenv("RAVEL_TEST_HOOKUP_FAILS", "0");
     ok = openAt(3) && click("welcomeBox_walker") && click("welcomeNext") && until([&] { return !text("welcomeProblem").isEmpty(); });
     qunsetenv("RAVEL_TEST_HOOKUP_FAILS");
     check(ok && step() == 3 && chosen("welcomeBox_builtin") && onDisk()->paletteProvider() == QStringLiteral("builtin") && config->builtinPaletteActive(),
@@ -508,6 +521,184 @@ void Welcome::paths()
     ok = ok && config->automationEnabled() && config->spaceAutomationTrust(space) == QStringLiteral("read-only");
     press(Qt::Key_Return);
     check(ok && ended(), QStringLiteral("keyboard.to-the-end"));
+}
+
+// ---- AI: no pick may leave more rights behind than there were ---------------------------------------
+
+void Welcome::rights()
+{
+    QString const space = QStringLiteral("automation");
+    auto told = [&](RavelConfig const& c) {
+        auto const p = c.rawSpaceAutomationPolicy(space);
+        return QStringLiteral("AI %1, Space %2, trust %3, web %4%5").arg(c.automationEnabled() ? u"on" : u"off", c.automationSpaceEnabled() ? u"on" : u"off",
+            p && p->trust ? *p->trust : QStringLiteral("unset"), p && p->web ? *p->web : QStringLiteral("unset"), p ? QString() : QStringLiteral(", no entry"));
+    };
+    auto switchOnInSettings = [&] {
+        config->setAutomationEnabled(true);
+        tabs->ensureAutomationSpace();
+    };
+    // Picks in this order; "close" closes Ravel at once and goes on where it was.
+    auto walk = [&](QString const& order) {
+        bool ok = openAt(4);
+        for (QString const& word : order.split(u' ')) {
+            if (word == QStringLiteral("close")) {
+                restart();
+                ok = ok && openAt(4);
+            } else if (word == QStringLiteral("not-now") || word == QStringLiteral("start")) {
+                ok = ok && click(word == QStringLiteral("start") ? "welcomeNext" : "welcomeNotNow") && ended();
+            } else {
+                ok = ok && click(qPrintable(QStringLiteral("welcomeAi_") + word)) && chosen(qPrintable(QStringLiteral("welcomeAi_") + word));
+            }
+        }
+        return ok;
+    };
+
+    fresh();
+    QString const untouched = told(*onDisk());
+    switchOnInSettings();
+    QString const usual = told(*onDisk());
+    check(config->spaceAutomationTrust(space) == QStringLiteral("read-only") && config->spaceWebMode(space) == QStringLiteral("allowed-only"),
+        QStringLiteral("rights.settings-alone-gives-the-least"), usual);
+
+    for (char const* order : { "off start", "look off start", "act off start", "look act off start", "act look off start", "act off act off start",
+             "look not-now", "act not-now", "act off not-now", "act off act not-now",
+             "act close off start", "act close not-now", "look close act close off start", "look close act close not-now", "act off close not-now", "act close close not-now" }) {
+        fresh();
+        bool const ok = walk(QString::fromUtf8(order));
+        QString const left = told(*onDisk());
+        restart();
+        switchOnInSettings();
+        QString const later = told(*onDisk());
+        check(ok && left == untouched && later == usual && !read(statePath()).contains("before"),
+            QStringLiteral("rights.") + QString::fromUtf8(order).replace(u' ', u'-'), left + QStringLiteral("; switched on later: ") + later);
+    }
+
+    fresh();
+    bool ok = openAt(4) && click("welcomeAi_act");
+    QByteArray const kept = read(statePath()), written = read(configPath());
+    check(ok && kept.contains("\"before\"") && !written.contains("full-control"), QStringLiteral("rights.kept-on-disk-before-anything-changes"));
+    restart();
+    ok = open() && step() == 4 && chosen("welcomeAi_act") && click("welcomeNext") && ended();
+    auto disk = onDisk();
+    check(ok && disk->automationEnabled() && disk->spaceAutomationTrust(space) == QStringLiteral("full-control"), QStringLiteral("rights.a-pick-survives-closing"), told(*disk));
+
+    // Someone's own rights, seen again: exactly theirs, to the letter.
+    QByteArray const own = "[automation]\nenabled = true\n\n[automation.spaces.automation]\ntrust = \"read-only\"\nallowed_domains = [\"wiki.example\"]\n";
+    for (char const* order : { "act not-now", "act off not-now", "act close not-now", "look close act not-now" }) {
+        fresh(own);
+        ok = walk(QString::fromUtf8(order));
+        config->flushPendingWrites();
+        check(ok && read(configPath()) == own, QStringLiteral("rights.own-") + QString::fromUtf8(order).replace(u' ', u'-'), QString::fromUtf8(read(configPath())).simplified());
+    }
+    for (char const* order : { "act off start", "act close off start" }) {
+        fresh(own);
+        ok = walk(QString::fromUtf8(order));
+        config->flushPendingWrites();
+        check(ok && read(configPath()) == QByteArray(own).replace("enabled = true", "enabled = false"), QStringLiteral("rights.own-") + QString::fromUtf8(order).replace(u' ', u'-'),
+            QString::fromUtf8(read(configPath())).simplified());
+    }
+
+    // What it says is so: other folders to upload from, other Spaces a helper may see.
+    fresh();
+    config->setAutomationUploadFolders({ QStringLiteral("~/Documents") });
+    QString const quiet = tabs->createWorkspace(QStringLiteral("Quiet"));
+    config->setSpaceLoginsMode(quiet, QStringLiteral("sandboxed"));
+    ok = openAt(4) && click("welcomeAi_look");
+    check(ok && !text("welcomeAi_act", "detail").contains(QStringLiteral("Pictures")) && text("welcomeAiNote").contains(QStringLiteral("never sees your tabs")),
+        QStringLiteral("rights.names-other-upload-folders"), text("welcomeAi_act", "detail"));
+    config->setSpaceAutomationTrust(quiet, QStringLiteral("read-only"));
+    check(!text("welcomeAiNote").contains(QStringLiteral("never")), QStringLiteral("rights.says-when-a-helper-sees-another-space"), text("welcomeAiNote"));
+    closeWelcome();
+    tabs->deleteWorkspace(quiet);
+}
+
+// ---- things that go wrong, or happen at an awkward moment --------------------------------------------
+
+void Welcome::mending()
+{
+    QStringList const more { root + QStringLiteral("/config/BraveSoftware/Brave-Browser"), root + QStringLiteral("/config/vivaldi") };
+    for (QString const& folder : more) {
+        QByteArray marks = read(root + QStringLiteral("/config/google-chrome/Default/Bookmarks"));
+        write(folder + QStringLiteral("/Default/Bookmarks"), marks.replace(".example", folder.endsWith(u'i') ? ".vivaldi.example" : ".brave.example"));
+    }
+    auto allRead = [&] { return until([&] { return !get("looking").toBool(); }, 10000); };
+
+    // Picked while the other browsers are still being read.
+    fresh();
+    import->setWorkerHookForTesting([] { std::this_thread::sleep_for(std::chrono::milliseconds(250)); });
+    bool ok = openAt(2) && until([&] { return item("welcomeFrom_Google Chrome"); }, 10000) && click("welcomeFrom_Google Chrome");
+    bool const early = get("looking").toBool() && !item("welcomeFrom_Vivaldi");
+    ok = ok && clickTo("welcomeNext", 3) && broughtFolders() == QStringList { QStringLiteral("From Google Chrome") } && clickTo("welcomeBack", 2) && allRead();
+    import->setWorkerHookForTesting({});
+    check(ok && early && chosen("welcomeFrom_Google Chrome") && item("welcomeFrom_Brave") && item("welcomeFrom_Vivaldi") && get("browsers").toList().size() == 3,
+        QStringLiteral("bookmarks.picking-early-loses-none"), QStringLiteral("%1 in the list, picked %2").arg(get("browsers").toList().size()).arg(early ? u"early" : u"too late"));
+
+    // Brought before Ravel was closed: that can't be taken out again, and it says so.
+    fresh();
+    ok = openAt(2) && allRead() && click("welcomeFrom_Google Chrome") && clickTo("welcomeNext", 3);
+    wait(400);
+    restart();
+    ok = ok && open() && step() == 3 && clickTo("welcomeBack", 2) && allRead();
+    check(ok && !item("welcomeFrom_Google Chrome") && item("welcomeFrom_Brave") && chosen("welcomeFrom_") && text("welcomeFrom_") == QStringLiteral("Nothing more"),
+        QStringLiteral("bookmarks.says-what-is-already-here"), text("welcomeFrom_", "detail"));
+    ok = click("welcomeFrom_Brave") && clickTo("welcomeNext", 3) && broughtFolders().size() == 2 && answers().contains(QStringLiteral("From Google Chrome, Brave"));
+    check(ok, QStringLiteral("bookmarks.a-second-browser-after-a-restart"), answers());
+    ok = clickTo("welcomeBack", 2) && click("welcomeFrom_") && clickTo("welcomeNext", 3) && broughtFolders() == QStringList { QStringLiteral("From Google Chrome") };
+    check(ok && answers().contains(QStringLiteral("From Google Chrome |")), QStringLiteral("bookmarks.never-says-start-fresh-when-some-stay"), answers());
+    for (QString const& folder : more)
+        QDir(folder).removeRecursively();
+
+    // On a Sandboxed Space, and with Settings > Import open underneath.
+    fresh();
+    QString const home = tabs->activeWorkspaceId(), quiet = tabs->createWorkspace(QStringLiteral("Quiet"));
+    config->setSpaceLoginsMode(quiet, QStringLiteral("sandboxed"));
+    tabs->switchWorkspace(quiet);
+    import->setTarget(QStringLiteral("new"), QStringLiteral("today"));
+    ok = tabs->activeWorkspaceId() == quiet && openAt(2) && allRead() && get("intoSpace").toString() == tabs->workspaceNameForId(home) && click("welcomeFrom_Google Chrome")
+        && clickTo("welcomeNext", 3);
+    check(ok && broughtFolders().size() == 1 && std::ranges::none_of(tabs->groups(), [&](auto const& g) { return g.workspaceId == quiet; }),
+        QStringLiteral("bookmarks.from-a-sandboxed-space-go-to-a-regular-one"), get("intoSpace").toString());
+    closeWelcome();
+    check(import->target() == QStringList { QStringLiteral("new"), QStringLiteral("today") }, QStringLiteral("bookmarks.settings-import-keeps-its-own-target"), import->target().join(u','));
+    import->setTarget(QStringLiteral("new"), QStringLiteral("pinned"));
+    tabs->switchWorkspace(home);
+    tabs->deleteWorkspace(quiet);
+
+    // The launcher someone had stays when another can't be connected.
+    fresh("[palette]\nprovider = \"fuzzel\"\n");
+    qputenv("RAVEL_TEST_HOOKUP_FAILS", "0");
+    ok = config->paletteProvider() == QStringLiteral("fuzzel") && openAt(3) && click("welcomeBox_walker") && click("welcomeNext") && until([&] { return !text("welcomeProblem").isEmpty(); });
+    check(ok && chosen("welcomeBox_fuzzel") && onDisk()->paletteProvider() == QStringLiteral("fuzzel"), QStringLiteral("launcher.a-failure-keeps-your-earlier-one"), text("welcomeProblem"));
+
+    // Escape while one takes its time: out, as soon as that is over.
+    fresh();
+    qputenv("RAVEL_TEST_HOOKUP_FAILS", "1");
+    ok = openAt(3) && click("welcomeBox_walker") && click("welcomeNext") && !get("busy").toString().isEmpty();
+    press(Qt::Key_Escape);
+    qunsetenv("RAVEL_TEST_HOOKUP_FAILS");
+    check(ok && ended() && onDisk()->paletteProvider() == QStringLiteral("builtin"), QStringLiteral("launcher.one-escape-is-enough"));
+
+    // One connected before Ravel was closed halfway is let go when another is picked.
+    fresh();
+    ok = openAt(3) && click("welcomeBox_fuzzel") && clickTo("welcomeNext", 4);
+    wait(400);
+    restart();
+    ok = ok && open() && step() == 4 && clickTo("welcomeBack", 3) && click("welcomeBox_walker") && clickTo("welcomeNext", 4);
+    check(ok && read(hookupLog) == "--json launchers connect fuzzel\n--json launchers disconnect fuzzel\n--json launchers connect walker\n",
+        QStringLiteral("launcher.replaced-after-a-restart-too"), QString::fromUtf8(read(hookupLog)).simplified());
+
+    // Enter held down is one press.
+    fresh();
+    ok = open();
+    press(Qt::Key_Return);
+    hold(Qt::Key_Return, 15);
+    check(ok && step() == 1, QStringLiteral("keyboard.holding-enter-is-one-step"));
+
+    fresh();
+    ok = open() && until([&] { return window->activeFocusItem() && window->activeFocusItem()->parentItem(); });
+    auto* a = QAccessible::queryAccessibleInterface(window->activeFocusItem());
+    check(ok && a && a->role() == QAccessible::Heading && a->text(QAccessible::Name) == QStringLiteral("Welcome to Ravel"), QStringLiteral("first.is-read-out"),
+        a ? a->text(QAccessible::Name) : QString());
 }
 
 // ---- someone who has used Ravel before, and what left the welcome ------------------------------------
@@ -884,7 +1075,7 @@ bool runVerifyWelcome(VerifyContext& ctx)
         QString const bin = w.root + QStringLiteral("/bin");
         for (char const* name : { "walker", "fuzzel" })
             write(bin + QLatin1Char('/') + QString::fromUtf8(name), "#!/bin/sh\nexit 0\n", true);
-        write(bin + QStringLiteral("/ravel"), "#!/bin/sh\n[ -z \"$RAVEL_TEST_HOOKUP_FAILS\" ] || exit 1\necho \"$*\" >> '" + w.hookupLog.toUtf8() + "'\necho '{\"changed\":true}'\n", true);
+        write(bin + QStringLiteral("/ravel"), "#!/bin/sh\n[ -z \"$RAVEL_TEST_HOOKUP_FAILS\" ] || { sleep \"$RAVEL_TEST_HOOKUP_FAILS\"; exit 1; }\necho \"$*\" >> '" + w.hookupLog.toUtf8() + "'\necho '{\"changed\":true}'\n", true);
         qputenv("RAVEL_BIN", QFile::encodeName(bin + QStringLiteral("/ravel")));
         PaletteProvider::instance()->setLauncherSearchDirsForTesting({ bin }, {});
         w.window->requestActivate();
@@ -897,6 +1088,8 @@ bool runVerifyWelcome(VerifyContext& ctx)
             w.endings();
         } else {
             w.paths();
+            w.rights();
+            w.mending();
             w.settings();
             w.looks();
             w.endings();

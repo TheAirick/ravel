@@ -468,14 +468,14 @@ void testOnboardingPersistenceAndReadOnlyConfig()
     half.setPathsForTesting(halfPath, cfgPath, sessionPath);
     half.show();
     expect(half.isOpen() && half.step() == 0, QStringLiteral("a first run starts at the first screen"));
-    expect(half.saveProgress(3, { 1, 2, 3 }, QStringLiteral("Firefox")), QStringLiteral("progress is saved"));
+    expect(half.saveProgress(3, { 1, 2, 3 }, { QStringLiteral("Firefox") }, QStringLiteral("fuzzel")), QStringLiteral("progress is saved"));
     writeFile(cfgPath, "[theme]\nmode = \"dark\"\n");
     writeFile(sessionPath, "{\"version\":1}\n");
     OnboardingManager resumed(nullptr);
     resumed.setPathsForTesting(halfPath, cfgPath, sessionPath);
     expect(resumed.shouldAutoShow(), QStringLiteral("a welcome closed halfway comes back"));
     resumed.show();
-    expect(resumed.step() == 3 && resumed.seen().size() == 3 && resumed.broughtFrom() == QStringLiteral("Firefox"),
+    expect(resumed.step() == 3 && resumed.seen().size() == 3 && resumed.broughtFrom() == QStringList { QStringLiteral("Firefox") } && resumed.connected() == QStringLiteral("fuzzel"),
         QStringLiteral("it goes on where it was left"));
     expect(resumed.complete() && !resumed.shouldAutoShow(), QStringLiteral("once finished it stays away"));
 
@@ -483,17 +483,27 @@ void testOnboardingPersistenceAndReadOnlyConfig()
     resumed.close();
     resumed.show();
     expect(resumed.isOpen() && resumed.step() == 0 && resumed.seen().isEmpty(), QStringLiteral("shown again, it starts at the beginning"));
-    resumed.saveProgress(2, { 1, 2 }, QString());
+    resumed.saveProgress(2, { 1, 2 }, {}, {});
     OnboardingManager later(nullptr);
     later.setPathsForTesting(halfPath, tmp.filePath(QStringLiteral("none.toml")), tmp.filePath(QStringLiteral("none.json")));
     expect(later.isCompleted() && !later.shouldAutoShow(), QStringLiteral("a second look closed halfway doesn't come back by itself"));
+
+    // What was set before stays on disk until it is finished, without bringing a second look back.
+    resumed.keepBefore({ { QStringLiteral("ai"), QVariantMap { { QStringLiteral("on"), false } } } });
+    expect(resumed.saveProgress(4, { 4 }, {}, {}), QStringLiteral("what was set before is saved"));
+    later.reloadStateFromDisk();
+    expect(later.isCompleted() && !later.shouldAutoShow() && later.before().value(QStringLiteral("ai")).toMap().contains(QStringLiteral("on")),
+        QStringLiteral("what was set before outlives a closed second look"));
+    resumed.complete();
+    later.reloadStateFromDisk();
+    expect(later.isCompleted() && later.before().isEmpty(), QStringLiteral("once finished, nothing is left to put back"));
 
     // An existing user without a record opens it: it is a second look, and leaves none.
     QString const nonePath = tmp.filePath(QStringLiteral("none/onboarding.json"));
     OnboardingManager existing(nullptr);
     existing.setPathsForTesting(nonePath, cfgPath, sessionPath);
     existing.show();
-    existing.saveProgress(2, { 1, 2 }, QString());
+    existing.saveProgress(2, { 1, 2 }, {}, {});
     expect(existing.isAgain() && !QFileInfo::exists(nonePath) && !existing.shouldAutoShow(),
         QStringLiteral("an existing user's second look closed halfway doesn't come back either"));
 

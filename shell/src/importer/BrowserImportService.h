@@ -59,6 +59,7 @@ public:
     Q_INVOKABLE void refreshSources();
     Q_INVOKABLE void previewSource(QString const& sourceId);
     Q_INVOKABLE void setTarget(QString const& spaceChoice, QString const& mode);
+    Q_INVOKABLE QStringList target() const { return { m_targetSpaceChoice, m_importMode }; } // for setTarget
     Q_INVOKABLE void setIncludeEssentials(bool include);
     Q_INVOKABLE void setIncludeOpenTabs(bool include);
     // Collect the bookmarks bar in one folder; empty puts it loose into the Space, as Settings does.
