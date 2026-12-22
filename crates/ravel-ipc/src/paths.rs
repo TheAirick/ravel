@@ -117,7 +117,8 @@ pub fn resolve_automation_socket_path_from(
 }
 
 /// Resolves the Ravel config file path (`$XDG_CONFIG_HOME/ravel/config.toml`
-/// or `$HOME/.config/ravel/config.toml`).
+/// or `$HOME/.config/ravel/config.toml`). A relative `XDG_CONFIG_HOME` is ignored, as the XDG
+/// Base Directory rules say and as the browser does.
 pub fn resolve_config_path() -> Result<PathBuf, PathError> {
     let xdg_config_home = env::var_os("XDG_CONFIG_HOME");
     let home = env::var_os("HOME");
@@ -129,7 +130,7 @@ pub fn resolve_config_path_from(
     xdg_config_home: Option<&OsStr>,
     home: Option<&OsStr>,
 ) -> Result<PathBuf, PathError> {
-    if let Some(config_home) = non_empty_path(xdg_config_home) {
+    if let Some(config_home) = non_empty_path(xdg_config_home).filter(|p| p.is_absolute()) {
         return Ok(config_home.join(APP_DIR_NAME).join(CONFIG_FILE_NAME));
     }
 
@@ -321,6 +322,22 @@ mod tests {
             resolve_socket_path_from(Some(OsStr::new("   "))),
             Err(PathError::MissingRuntimeDir)
         ));
+    }
+
+    #[test]
+    fn ignores_a_relative_xdg_config_home() {
+        let home = Some(OsStr::new("/home/me"));
+        let resolve = |config: &str| {
+            resolve_config_path_from(Some(OsStr::new(config)), home).expect("should resolve")
+        };
+        for relative in ["some/folder", "./config", "../config", "~/.config"] {
+            assert_eq!(
+                resolve(relative),
+                PathBuf::from("/home/me/.config/ravel/config.toml"),
+                "{relative}"
+            );
+        }
+        assert_eq!(resolve("/cfg"), PathBuf::from("/cfg/ravel/config.toml"));
     }
 
     #[test]

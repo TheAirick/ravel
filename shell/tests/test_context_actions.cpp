@@ -1244,6 +1244,38 @@ void expectHostEnvironment(QString const& dumpPath, QString const& how)
         QStringLiteral("%1: host program still gets the rest of the environment").arg(how));
 }
 
+// RAV-224: folder variables that aren't full paths don't count for Ravel, but stay the user's own.
+void testRelativeXdgFoldersAreIgnored()
+{
+    QList<QByteArray> const names { "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME" };
+    QList<std::pair<bool, QByteArray>> before;
+    for (QByteArray const& name : names)
+        before.append({ qEnvironmentVariableIsSet(name.constData()), qgetenv(name.constData()) });
+
+    qputenv("XDG_CONFIG_HOME", "/full/path");
+    qputenv("XDG_DATA_HOME", "some/folder");
+    qputenv("XDG_STATE_HOME", "./state");
+    qunsetenv("XDG_CACHE_HOME");
+    HostEnvironment::ignoreRelativeXdgFolders();
+    expect(qgetenv("XDG_CONFIG_HOME") == "/full/path", QStringLiteral("RAV-224: a full path is kept"));
+    expect(!qEnvironmentVariableIsSet("XDG_DATA_HOME") && !qEnvironmentVariableIsSet("XDG_STATE_HOME") && !qEnvironmentVariableIsSet("XDG_CACHE_HOME"),
+        QStringLiteral("RAV-224: relative folders are ignored"));
+    QProcessEnvironment const host = HostEnvironment::forHostPrograms();
+    expect(host.value(QStringLiteral("XDG_CONFIG_HOME")) == QStringLiteral("/full/path")
+            && host.value(QStringLiteral("XDG_DATA_HOME")) == QStringLiteral("some/folder")
+            && host.value(QStringLiteral("XDG_STATE_HOME")) == QStringLiteral("./state")
+            && !host.contains(QStringLiteral("XDG_CACHE_HOME")),
+        QStringLiteral("RAV-224: programs Ravel starts get the user's own values"));
+
+    HostEnvironment::resetForTesting();
+    for (qsizetype i = 0; i < names.size(); ++i) {
+        if (before[i].first)
+            qputenv(names[i].constData(), before[i].second);
+        else
+            qunsetenv(names[i].constData());
+    }
+}
+
 void testHostProgramsGetHostEnvironment()
 {
     QTemporaryDir tmp;
@@ -1825,6 +1857,7 @@ int main(int argc, char** argv)
     testArgvNonShellInjectionAndStdinJsonDelivery();
     testUnixSocketPayloadDelivery();
     testEmbeddedMetadataSanitizationAndTruncation();
+    testRelativeXdgFoldersAreIgnored();
     testHostProgramsGetHostEnvironment();
     testOpenUrlFallsBackWithoutQtsLauncher();
     testEverySpawnPathUsesHostEnvironment();
