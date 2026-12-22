@@ -75,11 +75,6 @@ void FailedHostLookups::noteLoaded(WebView::BrowsingSession const& session, URL:
         notes().erase(keyFor(session, url));
 }
 
-bool FailedHostLookups::anyNoted()
-{
-    return !notes().empty();
-}
-
 bool FailedHostLookups::isNoted(WebView::BrowsingSession const& session, URL::URL const& url)
 {
     return !notes().empty() && hasLookedUpHost(url) && notes().contains(keyFor(session, url));

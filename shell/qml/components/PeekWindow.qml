@@ -359,18 +359,20 @@ Window {
         peekWin.internalSection = ""
         peekWin.targetUrl = resolved
         if (wasInternalOrStart) {
+            if (peekWin.tabManager)
+                peekWin.tabManager.expectPeekLoadAskedByPerson()
             peekWin._launchInitialUrl = resolved
             Qt.callLater(function() {
                 if (peekWin.activeWebView) {
                     if (peekWin.activeWebView.url !== resolved)
-                        peekWin.activeWebView.loadUrl(resolved)
+                        peekWin.activeWebView.loadUrlFromPerson(resolved)
                     peekWin.activeWebView.forceActiveFocus()
                 }
             })
             return
         }
         if (peekWin.activeWebView) {
-            peekWin.activeWebView.loadUrl(resolved)
+            peekWin.activeWebView.loadUrlFromPerson(resolved)
             peekWin.activeWebView.forceActiveFocus()
         }
     }

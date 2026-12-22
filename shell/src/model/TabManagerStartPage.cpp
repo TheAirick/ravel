@@ -206,6 +206,7 @@ int TabManager::commitDraft(QString const& rawUrl)
 
     CreateTabOptions opts;
     opts.url = resolvedUrl;
+    opts.askedByPerson = true;
     opts.activate = true;
     opts.insertIndex = newTabInsertIndexForWorkspace(m_currentWorkspaceId);
     opts.skipStartPage = true;

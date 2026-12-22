@@ -15,6 +15,9 @@ namespace Ravel {
 // up). Until that runs out, every new try fails at once without asking the network. So Ravel notes
 // which hosts failed to load, and asks for their address afresh before the person's next try.
 //
+// Only what the person does in Ravel itself may depend on the notes (a typed address, a search). What a
+// page starts never does: the page could tell from it which sites failed for this person.
+//
 // Only a noted host is ever looked up here, only that host's remembered address is replaced, and
 // notes stay within their own browsing session (Sandboxed Spaces never see the others'). GUI thread only.
 class FailedHostLookups {
@@ -23,7 +26,6 @@ public:
     static void noteFailed(WebView::BrowsingSession const&, URL::URL const& url);
     static void noteLoaded(WebView::BrowsingSession const&, URL::URL const& url);
 
-    static bool anyNoted();
     static bool isNoted(WebView::BrowsingSession const&, URL::URL const& url);
 
     // Looks the host up again, past what the engine remembers, and puts the answer in its place.

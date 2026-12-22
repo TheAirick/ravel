@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QByteArrayList>
 #include <QHash>
 #include <QList>
 #include <QString>
@@ -35,13 +36,15 @@ public:
     void stop();
 
     uint16_t lookupPort() const { return m_lookupPort; }
-    // `path` starts with '/'. /page is a plain page, /link?URL links all over the page to URL,
-    // /jump?URL goes to URL by itself.
+    // `path` starts with '/'. /page is a plain page; /link?URL links nearly all over the page to URL, /newtab
+    // does so into a new tab, /unsaved asks before it is left, /watch reports what it sees of being
+    // left (takeLog); /popup?URL opens URL in a window on a click; /jump?URL goes to URL by itself.
     QString url(QString const& host, QString const& path = QStringLiteral("/page")) const;
 
     void setAnswer(QString const& host, Answer);
     // How often the engine asked for the host's IPv4 address.
     int lookups(QString const& host) const;
+    QByteArrayList takeLog();
 
 private:
     void lookupLoop();
@@ -59,11 +62,13 @@ private:
     mutable std::mutex m_mutex;
     QHash<QByteArray, Answer> m_answers;
     QHash<QByteArray, int> m_lookups;
+    QByteArrayList m_log;
 };
 
-// --verify-address-retry: after "Can't reach <site>", every new try by the person asks the network for
-// the address again instead of failing on the remembered answer; a missing site still fails promptly;
-// normal pages, and pages acting by themselves, cause no extra lookups.
+// --verify-address-retry: after "Can't reach <site>", each new try the person makes in Ravel itself
+// (Try again, reload, a typed address, a search) asks the network for the address again instead of
+// failing on the remembered answer; a missing site still fails promptly; pages, their links and agents
+// cause no extra lookups, and a page can't tell which sites failed before.
 void runAddressRetryVerify(QQmlApplicationEngine& engine, AddressRetryFixtureServer& server, QList<QQmlError> const& qmlWarnings);
 
 }

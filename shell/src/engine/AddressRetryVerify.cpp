@@ -10,12 +10,14 @@
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QJSValue>
+#include <QPointF>
 #include <QQmlApplicationEngine>
 #include <QQmlError>
-#include <QQuickItem>
 #include <QQuickWindow>
 #include <QThread>
 
+#include <algorithm>
 #include <arpa/inet.h>
 #include <functional>
 #include <iostream>
@@ -24,6 +26,7 @@
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <utility>
 
 namespace Ravel {
 
@@ -85,17 +88,6 @@ struct Harness {
     }
 };
 
-RavelWebViewItem* shownWebView(QQuickItem* item)
-{
-    if (auto* view = qobject_cast<RavelWebViewItem*>(item); view && !view->url().isEmpty())
-        return view;
-    for (auto* child : item->childItems()) {
-        if (auto* view = shownWebView(child))
-            return view;
-    }
-    return nullptr;
-}
-
 bool showsPage(RavelWebViewItem const* view, QString const& host)
 {
     return view && !view->isLoading() && view->url().contains(host) && view->title() == QStringLiteral("Page at ") + host;
@@ -151,6 +143,12 @@ void AddressRetryFixtureServer::setAnswer(QString const& host, Answer answer)
 {
     std::lock_guard const lock(m_mutex);
     m_answers.insert(host.toUtf8(), answer);
+}
+
+QByteArrayList AddressRetryFixtureServer::takeLog()
+{
+    std::lock_guard const lock(m_mutex);
+    return std::exchange(m_log, {});
 }
 
 int AddressRetryFixtureServer::lookups(QString const& host) const
@@ -252,8 +250,23 @@ void AddressRetryFixtureServer::serveWeb(int fd)
     QByteArray const argument = target.mid(path.size() + 1);
 
     QByteArray body = "<!doctype html><meta charset=utf-8><script>document.title='Page at '+location.hostname</script>";
-    if (path == "/link")
-        body += "<a href='" + argument + "' style='position:fixed;inset:0;background:#dbeafe'>link</a>";
+    QByteArray const linkAllOver = "href='" + argument + "' style='position:fixed;inset:50px 0 0;background:#dbeafe'>link</a>";
+    if (path == "/log") {
+        std::lock_guard const lock(m_mutex);
+        m_log.append(argument);
+    } else if (path == "/link")
+        body += "<a " + linkAllOver;
+    else if (path == "/newtab")
+        body += "<a target=_blank rel=opener " + linkAllOver;
+    else if (path == "/popup")
+        body += "<script>onclick=()=>window.open('" + argument + "','_blank','width=500,height=400')</script>";
+    else if (path == "/unsaved")
+        body += "<script>addEventListener('beforeunload',e=>{e.preventDefault();e.returnValue='x'})</script><a " + linkAllOver;
+    else if (path == "/watch")
+        body += "<script>let n=0;const log=m=>navigator.sendBeacon('/log?'+(++n)+m);"
+                "addEventListener('beforeunload',()=>log('beforeunload'));addEventListener('pagehide',()=>log('pagehide'));"
+                "if(window.navigation){navigation.addEventListener('navigate',e=>{log('navigate');e.signal.addEventListener('abort',()=>log('abort'))});"
+                "navigation.addEventListener('navigateerror',()=>log('navigateerror'))}</script><a " + linkAllOver;
     else if (path == "/jump")
         body += "<script>setTimeout(()=>{location.href='" + argument + "'},50)</script>";
     else
@@ -321,6 +334,31 @@ void runAddressRetryVerify(QQmlApplicationEngine& engine, AddressRetryFixtureSer
             QStringLiteral("failedFirst=%1 worksOnNextTry=%2 took=%3ms asked=%4 fresh=%5 title=%6")
                 .arg(failed).arg(works).arg(ms).arg(asked).arg(freshLookups() - freshBefore).arg(view() ? view()->title() : QString()));
     };
+    auto peekView = [&] { return peekWindow->property("activeWebView").value<RavelWebViewItem*>(); };
+    auto open = [&](QString const& path) {
+        tabs->createTab(server.url(good, path), true);
+        bool const opened = Harness::pumpUntil([&] { return showsPage(active(), good); }, 15000);
+        if (!opened)
+            std::cerr << "ravel-shell: verify-address-retry didn't open " << path.toStdString() << ": "
+                      << (active() ? active()->title() : QStringLiteral("no page")).toStdString() << "\n";
+        Harness::pumpMs(200);
+        return opened;
+    };
+    // The error page's own button.
+    auto tryAgainButton = [&](RavelWebViewItem* view) {
+        QString where;
+        if (view)
+            view->evaluateJavaScript(QStringLiteral("(()=>{const r=document.getElementById('try-again').getBoundingClientRect();return (r.x+r.width/2)+','+(r.y+r.height/2)})()"),
+                [&where](QString const& result) { where = result; });
+        Harness::pumpUntil([&] { return !where.isEmpty(); }, 3000);
+        QStringList const xy = where.remove(QLatin1Char('"')).split(QLatin1Char(','));
+        return xy.size() == 2 ? QPointF(xy[0].toDouble(), xy[1].toDouble()) : QPointF(-1, -1);
+    };
+    auto clickTryAgain = [&](RavelWebViewItem* view) {
+        QPointF const at = tryAgainButton(view);
+        if (view && at.x() >= 0)
+            view->sendSyntheticClickForTesting(at.x(), at.y(), Qt::LeftButton, Qt::NoModifier);
+    };
     auto clickMiddle = [&](RavelWebViewItem* view) {
         if (view)
             view->sendSyntheticClickForTesting(view->width() / 2, view->height() / 2, Qt::LeftButton, Qt::NoModifier);
@@ -328,34 +366,13 @@ void runAddressRetryVerify(QQmlApplicationEngine& engine, AddressRetryFixtureSer
 
     recovers("address-bar", [&](QString const& site) { tabs->navigateActive(server.url(site)); }, active);
     recovers("reload", [&](QString const&) { tabs->reload(); }, active);
-    recovers("other-tab", [&](QString const& site) { tabs->createTab(server.url(site), true); }, active);
-    recovers("try-again-button", [&](QString const&) {
-        // The error page puts the focus on its button; click where it is.
-        auto* view = active();
-        QString where;
-        view->evaluateJavaScript(QStringLiteral("(()=>{const r=document.getElementById('try-again').getBoundingClientRect();return (r.x+r.width/2)+','+(r.y+r.height/2)})()"),
-            [&where](QString const& result) { where = result; });
-        Harness::pumpUntil([&] { return !where.isEmpty(); }, 3000);
-        QStringList const xy = where.remove(QLatin1Char('"')).split(QLatin1Char(','));
-        if (xy.size() == 2)
-            view->sendSyntheticClickForTesting(xy[0].toDouble(), xy[1].toDouble(), Qt::LeftButton, Qt::NoModifier);
-    }, active);
-    recovers("link", [&](QString const& site) {
-        tabs->navigateActive(server.url(good, QStringLiteral("/link?") + server.url(site)));
-        Harness::pumpUntil([&] { return showsPage(active(), good); }, kPromptMs);
-        Harness::pumpMs(200);
-        clickMiddle(active());
-    }, active);
-    recovers("back", [&](QString const&) {
-        tabs->navigateActive(server.url(good));
-        Harness::pumpUntil([&] { return showsPage(active(), good); }, kPromptMs);
-        tabs->goBack();
-    }, active);
-    recovers("mini-ravel", [&](QString const& site) {
-        tabs->requestOpenInPeekForSpace(server.url(site), false, tabs->activeWorkspaceId(), false);
-    }, [&]() -> RavelWebViewItem* {
-        return shownWebView(peekWindow->contentItem());
-    });
+    recovers("new-tab-address", [&](QString const& site) { tabs->commitDraft(server.url(site)); }, active);
+    recovers("try-again-button", [&](QString const&) { clickTryAgain(active()); }, active);
+    recovers("mini-ravel-address", [&](QString const& site) {
+        tabs->requestOpenInPeekForSpace(server.url(good), false, tabs->activeWorkspaceId(), false);
+        Harness::pumpUntil([&] { return showsPage(peekView(), good); }, kPromptMs);
+        QMetaObject::invokeMethod(peekWindow, "navigateTo", Q_ARG(QVariant, server.url(site)));
+    }, peekView);
     recovers("wrong-address", [&](QString const& site) { tabs->navigateActive(server.url(site)); }, active, Answer::Refused);
 
     // Searches with the default engine: each one asks again. (Its real address is never contacted: the
@@ -363,22 +380,183 @@ void runAddressRetryVerify(QQmlApplicationEngine& engine, AddressRetryFixtureSer
     {
         QString const site = QStringLiteral("duckduckgo.com");
         config->setSearchEngine(QStringLiteral("duckduckgo"));
-        bool failed = true;
-        QList<int> asked;
-        for (int i = 0; i < 4; ++i) {
-            if (i == 3)
-                server.setAnswer(site, Answer::Right);
+        auto* palette = root->findChild<QObject*>(QStringLiteral("commandPalette"));
+        auto fromPalette = [&](QString const& words, bool newTab) {
+            if (!palette)
+                return;
+            QMetaObject::invokeMethod(palette, "openPalette");
+            QMetaObject::invokeMethod(palette, "setQueryText", Q_ARG(QVariant, words));
+            int row = -1;
+            Harness::pumpUntil([&] {
+                QVariant results = palette->property("results");
+                if (results.canConvert<QJSValue>())
+                    results = results.value<QJSValue>().toVariant();
+                auto const list = results.toList();
+                for (int i = 0; i < list.size() && row < 0; ++i) {
+                    if (list[i].toMap().value(QStringLiteral("id")).toString() == QStringLiteral("search:web"))
+                        row = i;
+                }
+                return row >= 0;
+            }, 3000);
+            QMetaObject::invokeMethod(palette, "executeIndexWithOptions", Q_ARG(QVariant, row), Q_ARG(QVariant, newTab));
+        };
+        struct Search {
+            char const* from;
+            std::function<void(QString const&)> run;
+            std::function<RavelWebViewItem*()> view;
+        };
+        QStringList seen;
+        bool allGood = true;
+        for (auto const& search : std::initializer_list<Search> {
+                 { "start page", [&](QString const& words) { tabs->commitDraft(words); }, active },
+                 { "start page", [&](QString const& words) { tabs->commitDraft(words); }, active },
+                 { "address bar", [&](QString const& words) { tabs->navigateActive(words); }, active },
+                 { "palette, new tab", [&](QString const& words) { fromPalette(words, true); }, active },
+                 { "palette, Mini Ravel", [&](QString const& words) { fromPalette(words, false); }, peekView },
+             }) {
+            QString const words = QStringLiteral("linux browser %1").arg(seen.size());
             int const before = server.lookups(site);
-            quint64 const generation = i > 1 ? active()->navigationGeneration() : 0;
-            QString const words = QStringLiteral("linux browser %1").arg(i);
-            i > 1 ? tabs->navigateActive(words) : void(tabs->commitDraft(words));
-            Harness::pumpUntil([&] { return server.lookups(site) > before; }, kPromptMs);
-            failed = Harness::pumpUntil([&] { return active() && (i <= 1 || active()->navigationGeneration() > generation) && showsError(active(), site); }, kPromptMs) && failed;
+            search.run(words);
+            bool const failed = Harness::pumpUntil([&] {
+                return search.view() && search.view()->url().contains(QString::number(seen.size())) && showsError(search.view(), site);
+            }, kPromptMs);
             Harness::pumpMs(100);
-            asked.append(server.lookups(site) - before);
+            int const asked = server.lookups(site) - before;
+            allGood = allGood && failed && asked == 1;
+            seen.append(QStringLiteral("%1: errorShown=%2 asked=%3").arg(QLatin1String(search.from)).arg(failed).arg(asked));
         }
-        h.step(QStringLiteral("2.search"), failed && asked == QList<int> { 1, 1, 1, 1 },
-            QStringLiteral("errorShown=%1 askedPerSearch=%2,%3,%4,%5").arg(failed).arg(asked[0]).arg(asked[1]).arg(asked[2]).arg(asked[3]));
+        QMetaObject::invokeMethod(peekWindow, "dismissPeek");
+        Harness::pumpMs(300);
+        h.step(QStringLiteral("2.search"), allGood, seen.join(QStringLiteral("; ")));
+    }
+
+    // ---- 2b. Links in pages and Back go ahead as they are, so a page can't tell; Try again then works ----
+    auto remembersFailure = [&](QString const& site) {
+        tabs->createTab(server.url(site), true);
+        bool const failed = Harness::pumpUntil([&] { return showsError(active(), site); }, 15000);
+        server.setAnswer(site, Answer::Right);
+        return failed;
+    };
+    auto thenTryAgain = [&](char const* name, std::function<void(QString const& site)> const& go, std::function<RavelWebViewItem*()> const& view) {
+        // A new-tab link to another site would open in Mini Ravel.
+        QString const site = QLatin1String(name) == QLatin1String("link-new-tab") ? QStringLiteral("login.") + good : host(name);
+        bool const failed = remembersFailure(site);
+        quint64 const freshBefore = freshLookups();
+        go(site);
+        bool const failedAgain = Harness::pumpUntil([&] { return showsError(view(), site); }, 9000);
+        quint64 const byLink = freshLookups() - freshBefore;
+        clickTryAgain(view());
+        bool const works = Harness::pumpUntil([&] { return showsPage(view(), site); }, kPromptMs);
+        h.step(QStringLiteral("2b.%1").arg(QLatin1String(name)), failed && failedAgain && byLink == 0 && works && freshLookups() - freshBefore == 1,
+            QStringLiteral("failedFirst=%1 errorShownAgain=%2 freshByItself=%3 tryAgainWorks=%4 title=%5")
+                .arg(failed).arg(failedAgain).arg(byLink).arg(works).arg(view() ? view()->title() : QString()));
+    };
+    auto followLink = [&](char const* kind) {
+        return [&, kind](QString const& site) {
+            open(QStringLiteral("/%1?%2").arg(QLatin1String(kind), server.url(site)));
+            clickMiddle(active());
+        };
+    };
+    thenTryAgain("link", followLink("link"), active);
+    thenTryAgain("link-new-tab", followLink("newtab"), active);
+    thenTryAgain("link-pop-up", followLink("popup"), active);
+    config->setPeekTabLinks(QStringLiteral("peek"));
+    thenTryAgain("link-mini-ravel", followLink("link"), peekView);
+    config->setPeekTabLinks(QStringLiteral("normal"));
+    QMetaObject::invokeMethod(peekWindow, "dismissPeek");
+    Harness::pumpMs(300);
+    thenTryAgain("back", [&](QString const&) {
+        tabs->navigateActive(server.url(good));
+        Harness::pumpUntil([&] { return showsPage(active(), good); }, kPromptMs);
+        tabs->goBack();
+    }, active);
+
+    // ---- 2c. The page being left sees the same for a site that failed before as for any other ----
+    {
+        QStringList saw, questions;
+        for (bool failedBefore : { false, true }) {
+            QString const site = host(failedBefore ? "seen" : "unseen");
+            if (failedBefore)
+                remembersFailure(site);
+            server.setAnswer(site, Answer::Right);
+            open(QStringLiteral("/watch?") + server.url(site));
+            server.takeLog();
+            clickMiddle(active());
+            Harness::pumpUntil([&] { return showsPage(active(), site) || showsError(active(), site); }, kPromptMs);
+            Harness::pumpMs(500);
+            auto log = server.takeLog();
+            std::sort(log.begin(), log.end()); // numbered by the page; they may arrive in another order
+            saw.append(QString::fromUtf8(log.join(' ')));
+
+            // "Leave this page?" for a link, then for an address typed over the page.
+            for (bool typed : { false, true }) {
+                QString const next = host(failedBefore ? (typed ? "seen-typed" : "seen-link") : (typed ? "unseen-typed" : "unseen-link"));
+                if (failedBefore)
+                    remembersFailure(next);
+                server.setAnswer(next, Answer::Right);
+                open(QStringLiteral("/unsaved?") + server.url(next));
+                auto* view = active();
+                if (typed)
+                    view->sendSyntheticClickForTesting(5, 5, Qt::LeftButton, Qt::NoModifier); // a page nobody touched doesn't ask
+                Harness::pumpMs(200);
+                int asked = 0;
+                auto const connection = QObject::connect(view, &RavelWebViewItem::beforeUnloadRequested, view, [&] { ++asked; });
+                if (typed)
+                    tabs->navigateActive(server.url(next));
+                else
+                    clickMiddle(view);
+                Harness::pumpUntil([&] {
+                    if (view->beforeUnloadPending())
+                        view->answerBeforeUnload(true);
+                    return showsPage(view, next) || showsError(view, next);
+                }, kPromptMs);
+                Harness::pumpMs(300);
+                QObject::disconnect(connection);
+                questions.append(QString::number(asked));
+            }
+        }
+        h.step(QStringLiteral("2c.page-sees-no-difference"), saw[0] == saw[1] && saw[0].contains(QStringLiteral("beforeunload")),
+            QStringLiteral("otherSite=[%1] failedBefore=[%2]").arg(saw[0], saw[1]));
+        h.step(QStringLiteral("2c.leave-this-page-asked-once"), questions[0] == QStringLiteral("1") && questions[2] == QStringLiteral("1") && questions[1] == questions[3],
+            QStringLiteral("link=%1 typed=%2; failed before: link=%3 typed=%4").arg(questions[0], questions[1], questions[2], questions[3]));
+    }
+
+    // ---- 2d. Agents never cause an extra lookup, not even right after the person's own click ----
+    {
+        QString const site = host("agent");
+        bool failed = remembersFailure(site);
+        int const personsTab = tabs->activeTabId();
+        auto* view = active();
+        QStringList fresh;
+        bool none = true;
+        auto agent = [&](char const* what, std::function<void()> const& act, std::function<RavelWebViewItem*()> const& shown) {
+            quint64 const before = freshLookups();
+            quint64 const generation = shown() ? shown()->navigationGeneration() : 0;
+            act();
+            failed = Harness::pumpUntil([&] { return shown() && shown()->navigationGeneration() != generation && showsError(shown(), site); }, kPromptMs) && failed;
+            none = none && freshLookups() == before;
+            fresh.append(QStringLiteral("%1=%2").arg(QLatin1String(what)).arg(freshLookups() - before));
+        };
+        int agentTab = -1;
+        agent("opensTab", [&] { agentTab = tabs->createAgentTab(tabs->activeWorkspaceId(), server.url(site)); }, [&] { return tabs->webViewForTab(agentTab); });
+        agent("opensAddress", [&] { view->loadUrlFromAgent(server.url(site)); }, [&] { return view; });
+        agent("opensAddressInPersonsTab", [&] { view->loadUrl(server.url(site)); }, [&] { return view; });
+        tabs->activateTab(personsTab);
+        Harness::pumpMs(200);
+        QPointF const button = tryAgainButton(view);
+        agent("clicksTryAgain", [&] {
+            view->sendSyntheticClickForTesting(5, 5, Qt::LeftButton, Qt::NoModifier);
+            Harness::pumpMs(100);
+            view->sendAgentPointerClickCss(button.x(), button.y());
+        }, [&] { return view; });
+        open(QStringLiteral("/link?") + server.url(site));
+        view = active();
+        agent("clicksLink", [&] {
+            view->sendSyntheticClickForTesting(5, 5, Qt::LeftButton, Qt::NoModifier);
+            Harness::pumpMs(100);
+            view->sendAgentPointerClickCss(200, 200);
+        }, [&] { return view; });
+        h.step(QStringLiteral("2d.agents-ask-nothing"), failed && none, QStringLiteral("errorShown=%1 fresh: %2").arg(failed).arg(fresh.join(QLatin1Char(' '))));
     }
 
     // ---- 3. A wrong address that never answers: no error page yet, but the person tries again ----

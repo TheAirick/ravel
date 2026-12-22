@@ -183,7 +183,11 @@ def check(ravel, engine, template, out):
             second = session.launch(QUERIES[1])
             page, tab = session.page(1, started, before)
             rows.append(session.finish(engine, page, tab))
-            second.wait(10)
+            try:
+                second.wait(10)
+            except subprocess.TimeoutExpired:
+                os.killpg(second.pid, signal.SIGKILL)  # should have handed over and quit
+                second.wait()
         return engine, rows
     finally:
         session.close()

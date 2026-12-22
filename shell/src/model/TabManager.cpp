@@ -985,6 +985,8 @@ int TabManager::createTabInternal(CreateTabOptions const& opts)
         emitRowDataChanged(prevActiveRow, { IsActiveRole, LifecycleStateRole });
     }
 
+    if (opts.askedByPerson)
+        RavelWebViewItem::expectLoadAskedByPerson(entry.id);
     beginInsertRows(QModelIndex(), row, row);
     m_tabs.insert(row, entry);
     endInsertRows();
@@ -1047,9 +1049,10 @@ int TabManager::createTabInternal(CreateTabOptions const& opts)
     return entry.id;
 }
 
-int TabManager::createTab(QString const& url, bool activate, int insertIndex, bool skipStartPage)
+int TabManager::createTab(QString const& url, bool activate, int insertIndex, bool skipStartPage, bool askedByPerson)
 {
     CreateTabOptions opts;
+    opts.askedByPerson = askedByPerson;
     opts.url = url;
     opts.activate = activate;
     opts.insertIndex = insertIndex;
@@ -1104,11 +1107,19 @@ void TabManager::requestOpenInPeekForSpace(
     bool focusUrl,
     QString const& workspaceId,
     bool isPrivate,
-    bool fromEssential)
+    bool fromEssential,
+    bool askedByPerson)
 {
     RavelWebViewItem::setPendingPeekNavigation(url, nullptr, isPrivate);
+    if (askedByPerson)
+        expectPeekLoadAskedByPerson();
     m_pendingPeekFromEssential = fromEssential;
     emit openInPeekForSpaceRequested(url, focusUrl, workspaceId, isPrivate);
+}
+
+void TabManager::expectPeekLoadAskedByPerson()
+{
+    RavelWebViewItem::expectLoadAskedByPerson(-1);
 }
 
 void TabManager::openLinkInPeek(
@@ -1354,7 +1365,7 @@ int TabManager::computeSpawnInsertIndex(
     return insertAt;
 }
 
-int TabManager::openUrlFromSource(QString const& url, bool activate, int sourceTabId, bool skipStartPage)
+int TabManager::openUrlFromSource(QString const& url, bool activate, int sourceTabId, bool skipStartPage, bool askedByPerson)
 {
     if (isInternalUrl(url))
         return -1;
@@ -1395,7 +1406,7 @@ int TabManager::openUrlFromSource(QString const& url, bool activate, int sourceT
             && !trimmed.isEmpty()
             && !is_blocked_about_webui_url(trimmed, /*hasCertificateWarning=*/false)
             && cfg && cfg->peekEnabled()) {
-            requestOpenInPeekForSpace(trimmed, false, QString(), false);
+            requestOpenInPeekForSpace(trimmed, false, QString(), false, false, askedByPerson);
         }
         return -1;
     }
@@ -1417,6 +1428,7 @@ int TabManager::openUrlFromSource(QString const& url, bool activate, int sourceT
     opts.workspaceId = workspaceId;
     opts.spawnedFromTabId = spawnedFrom;
     opts.recentlySpawned = !activate && !backgroundAgentSpawn;
+    opts.askedByPerson = askedByPerson;
     opts.agentOpened = backgroundAgentSpawn;
     opts.isMuted = backgroundAgentSpawn;
     int const newTabId = createTabInternal(opts);
@@ -2263,6 +2275,8 @@ void TabManager::navigateActive(QString const& rawUrl)
     }
     if (auto const* active = tabById(m_activeTabId); active && active->isDraftTab)
         promoteDraftTab(m_activeTabId);
+    // Only Ravel's own address bars, palette and Reader come here, never a page.
+    RavelWebViewItem::expectLoadAskedByPerson(m_activeTabId);
     int const activeRow = activeIndex();
     if (activeRow >= 0 && !m_tabs[activeRow].internalPage.isEmpty()) {
         TabEntry& tab = m_tabs[activeRow];
@@ -2305,7 +2319,7 @@ void TabManager::navigateActive(QString const& rawUrl)
     if (auto* view = activeWebView()) {
         if (view->deferredLoad())
             view->setDeferredLoad(false);
-        view->loadUrl(resolvedUrl);
+        view->loadUrlFromPerson(resolvedUrl); // waking the tab may have used up the mark
         return;
     }
     int const row = activeIndex();

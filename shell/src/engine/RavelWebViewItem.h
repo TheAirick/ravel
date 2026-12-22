@@ -281,6 +281,8 @@ public:
     String pageViewHandle() const;
     bool recentClickHadCtrlOrMiddleModifier() const;
     bool recentUserGestureForLinkRouting() const;
+    // Whether the person clicked or pressed Enter or Space here just before the latest load started.
+    bool loadStartFollowsPersonInput() const { return m_loadStartFollowsPersonInput; }
     void consumeRecentUserGestureForLinkRouting();
     bool recentAutomationInput() const;
     static void setPendingParentTraversable(
@@ -323,6 +325,11 @@ public:
     void setInitialUrl(QString const& url);
 
     Q_INVOKABLE void loadUrl(QString const& url);
+    // RAV-193: the person typed or picked this address in Ravel itself, not in a page. Only such a load
+    // has the address of a site that failed before looked up afresh.
+    Q_INVOKABLE void loadUrlFromPerson(QString const& url);
+    // The same for a tab whose view may not exist yet: its next load, whatever starts it. -1: Mini Ravel.
+    static void expectLoadAskedByPerson(int tabId);
     void loadUrlFromAgent(QString const& url);
     void flushPendingStartupNavigation();
     Q_INVOKABLE void loadHtml(QString const& html);
@@ -626,8 +633,6 @@ private:
     void dispatchInitialOrPendingNavigation();
     void setStartupNavigationHeld(bool held);
     void setLoadHeldForLookup(bool held);
-    void notePersonInput();
-    void traverseHistoryWithFreshLookup(int delta);
     void initWaylandPageSurface();
     void destroyWaylandPageSurface();
     void hideWaylandPageSurface();
@@ -794,6 +799,7 @@ private:
     bool m_hasDispatchedInitialNavigation { false };
     bool m_userInteractedSinceLoadStart { false };
     bool m_startupNavigationHeld { false };
+    bool m_loadStartFollowsPersonInput { false };
     bool m_loadHeldForLookup { false }; // RAV-193: a retry waits for a fresh address lookup
     QString m_presentationMode { QStringLiteral("none") };
     int m_tabId { -1 };

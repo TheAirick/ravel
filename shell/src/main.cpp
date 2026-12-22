@@ -561,7 +561,7 @@ int main(int argc, char* argv[])
         QStringLiteral("dir"));
     const QCommandLineOption verifyAddressRetryOption(
         QStringLiteral("verify-address-retry"),
-        QStringLiteral("Verify RAV-193: after a site's address wasn't found, every new try by the person (address bar, reload, Try again, link, back, search, another tab, Mini Ravel) asks the network again; a missing site still fails promptly; normal pages and pages acting alone cause no extra lookups. Uses a local lookup server."));
+        QStringLiteral("Verify RAV-193: after a site's address wasn't found, each new try the person makes in Ravel itself (Try again, reload, address bar, start page, search, Mini Ravel's address bar) asks the network again; a missing site still fails promptly; pages, their links and agents cause no extra lookups, and a page can't tell which sites failed. Uses a local lookup server."));
     const QCommandLineOption verifyBeforeUnloadOption(
         QStringLiteral("verify-before-unload"),
         QStringLiteral("Verify RAV-73 beforeunload prompts (Leave/Stay), pagehide beacon delivery, sleep/unload bypass, Automation Space prompt focus, hung-page close timeout, and multi-tab quit preflight/drain. Screenshots to $RAVEL_BEFORE_UNLOAD_SHOT_DIR."));
