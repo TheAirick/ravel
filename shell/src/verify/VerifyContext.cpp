@@ -9,6 +9,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QFile>
 #include <QFileInfo>
 #include <QObject>
 #include <QStringList>
@@ -134,5 +135,38 @@ void waitForEnginePlatformFeatures()
         QThread::msleep(5);
     }
 }
+
+namespace {
+
+struct ThreadTimes {
+    qint64 ranNs { 0 };
+    qint64 waitedNs { 0 }; // ready to run, but other programs had the CPU
+};
+
+// Since this thread started; zeros if the kernel doesn't say.
+ThreadTimes threadTimes()
+{
+    QFile file(QStringLiteral("/proc/thread-self/schedstat"));
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+    QList<QByteArray> const fields = file.readAll().simplified().split(' ');
+    return fields.size() >= 2 ? ThreadTimes { fields.at(0).toLongLong(), fields.at(1).toLongLong() } : ThreadTimes {};
+}
+
+}
+
+void UnstarvedTimer::restart()
+{
+    ThreadTimes const now = threadTimes();
+    m_waitedNsAtStart = now.waitedNs;
+    m_ranNsAtStart = now.ranNs;
+    m_wall.start();
+}
+
+qint64 UnstarvedTimer::starved() const { return (threadTimes().waitedNs - m_waitedNsAtStart) / 1000000; }
+
+qint64 UnstarvedTimer::worked() const { return (threadTimes().ranNs - m_ranNsAtStart) / 1000000; }
+
+qint64 UnstarvedTimer::elapsed() const { return qMax<qint64>(0, m_wall.elapsed() - starved()); }
 
 } // namespace Ravel

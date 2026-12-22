@@ -134,9 +134,9 @@ bool runVerifySettings(VerifyContext& ctx)
                     }
                 };
 
+                // The limits leave out the time other programs kept this one from running (RAV-235).
                 auto pumpUntil = [](std::function<bool()> const& pred, int timeoutMs = 1200) -> bool {
-                    QElapsedTimer t;
-                    t.start();
+                    UnstarvedTimer t;
                     while (t.elapsed() < timeoutMs) {
                         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
                         if (pred())
@@ -2188,6 +2188,8 @@ bool runVerifySettings(VerifyContext& ctx)
                         tabMgr->goBack(); // the sidebar / Alt+Left path
                         settle(QStringLiteral("appearance"));
                         bool const back1 = page->property("activeCategory").toString() == QStringLiteral("appearance");
+                        // The page scrolls back once it has laid out again.
+                        pumpUntil([&]() { return flick && std::abs(flick->property("contentY").toReal() - wantY) < 2.0; }, 1200);
                         pumpMs(40);
                         qreal const restoredY = flick ? flick->property("contentY").toReal() : -1.0;
                         qreal const savedY = tabMgr->settingsViewState(freshTab).value(QStringLiteral("scrollY")).toReal();
@@ -2562,6 +2564,7 @@ bool runVerifySettings(VerifyContext& ctx)
                         pumpUntil([&]() { return page->property("currentPath").toString() == route; }, 800);
                         pumpMs(80);
                     };
+                    constexpr qint64 kHighlightHoldMs = 700; // how long a jump's highlight stays before it fades
 
                     if (!page) {
                         fail19(QStringLiteral("no settings page"));
@@ -2695,10 +2698,21 @@ bool runVerifySettings(VerifyContext& ctx)
                         }
                         if (!enterFocused)
                             fail19(QStringLiteral("search field could not take focus for Enter"));
+                        // The highlight is only there for a moment, so look for it while the page settles, not
+                        // after a fixed pause: on a busy PC it can be over by then (RAV-235).
+                        auto const closeButtonRow = [&]() {
+                            return findQuickItem(findQuickItem(page, QStringLiteral("settingsCategory_tabs")), QStringLiteral("settingsRow_tabs_close_button_behavior"));
+                        };
+                        bool const lit = pumpUntil([&]() {
+                            auto* target = closeButtonRow();
+                            return target && target->property("highlighted").toBool();
+                        }, 1200);
+                        QElapsedTimer litFor;
+                        litFor.start();
                         settleOn(QStringLiteral("tabs"));
                         pumpMs(400);
                         auto* flick = findQuickItem(page, QStringLiteral("settingsContentFlickable"));
-                        auto* row = findQuickItem(findQuickItem(page, QStringLiteral("settingsCategory_tabs")), QStringLiteral("settingsRow_tabs_close_button_behavior"));
+                        auto* row = closeButtonRow();
                         bool inView = false;
                         auto* headerItem = findQuickItem(page, QStringLiteral("settingsHeader"));
                         qreal const headerH = headerItem ? headerItem->height() : 52.0;
@@ -2706,7 +2720,7 @@ bool runVerifySettings(VerifyContext& ctx)
                             QPointF const tl = row->mapToItem(flick, QPointF(0, 0));
                             inView = tl.y() >= headerH - 0.5 && tl.y() + row->height() <= flick->height() + 0.5;
                         }
-                        bool const highlighted = row && row->property("highlighted").toBool();
+                        bool const highlighted = lit && row && (row->property("highlighted").toBool() || litFor.elapsed() >= kHighlightHoldMs);
                         auto* ctrl = findQuickItem(page, QStringLiteral("settingsControl_tabs_close_button_behavior"));
                         bool focused = false;
                         if (ctrl && rootWindow->activeFocusItem()) {
@@ -2812,13 +2826,12 @@ bool runVerifySettings(VerifyContext& ctx)
                         int const warnBefore = qmlWarnings.size();
                         int const deepTab = tabMgr->createTab(QStringLiteral("ravel://settings/appearance#theme-glass-opacity"), true);
                         QQuickItem* deepPage = nullptr;
-                        pumpUntil([&]() {
+                        bool const deepHighlighted = pumpUntil([&]() {
                             deepPage = findQuickItem(rootWindow->contentItem(), QStringLiteral("settingsPage_%1").arg(deepTab));
-                            return deepPage && deepPage->isVisible();
-                        }, 800);
-                        pumpMs(200);
-                        auto* opacityRow = deepPage ? findQuickItem(deepPage, QStringLiteral("settingsRow_theme_glass_opacity")) : nullptr;
-                        bool const deepHighlighted = opacityRow && opacityRow->property("highlighted").toBool();
+                            auto* opacityRow = deepPage && deepPage->isVisible() ? findQuickItem(deepPage, QStringLiteral("settingsRow_theme_glass_opacity")) : nullptr;
+                            return opacityRow && opacityRow->property("highlighted").toBool();
+                        }, 1000);
+                        pumpMs(200); // time for a warning to show up
                         tabMgr->closeTab(deepTab);
                         if (!deepHighlighted || qmlWarnings.size() != warnBefore)
                             fail19(QStringLiteral("deep link highlight=%1 warnings=%2").arg(deepHighlighted).arg(qmlWarnings.size() - warnBefore));
@@ -2830,14 +2843,25 @@ bool runVerifySettings(VerifyContext& ctx)
                         tabMgr->activateTab(searchTab);
                         QMetaObject::invokeMethod(page, "setSearchText", Q_ARG(QVariant, QStringLiteral("close")));
                         pumpMs(20);
+                        // Instant means: the first time the highlight can be seen, it and the page are already
+                        // fully there, and that is soon. An animation would be caught part of the way. The limits are
+                        // apart for waiting (timers, animations) and for work, which a busy PC makes slower.
+                        UnstarvedTimer jumpTimer;
                         callPage("activateResult", 0);
-                        pumpMs(60);
-                        auto* rowR = findQuickItem(findQuickItem(page, QStringLiteral("settingsCategory_tabs")), QStringLiteral("settingsRow_tabs_close_button_behavior"));
-                        bool const reducedOk = rowR && rowR->property("highlighted").toBool()
-                            && std::abs(rowR->property("hitOpacity").toReal() - 1.0) < 0.01
-                            && page->property("pageTransitionOpacity").toReal() > 0.99;
-                        if (!reducedOk)
-                            fail19(QStringLiteral("reduced-motion jump not instant"));
+                        bool const seenR = pumpUntil([&]() {
+                            auto* target = closeButtonRow();
+                            return target && target->property("highlighted").toBool();
+                        }, 1200);
+                        qint64 const jumpWorkMs = jumpTimer.worked();
+                        qint64 const jumpWaitMs = jumpTimer.elapsed() - jumpWorkMs;
+                        qint64 const jumpStarvedMs = jumpTimer.starved();
+                        auto* rowR = closeButtonRow();
+                        qreal const hitR = rowR ? rowR->property("hitOpacity").toReal() : 0.0;
+                        qreal const pageR = page->property("pageTransitionOpacity").toReal();
+                        std::cout << "  19 reduced-motion jump: " << jumpWaitMs << " ms of waiting, " << jumpWorkMs << " ms of work (starved " << jumpStarvedMs << " ms)\n";
+                        if (!(seenR && std::abs(hitR - 1.0) < 0.01 && pageR > 0.99 && jumpWaitMs < 60 && jumpWorkMs < 150))
+                            fail19(QStringLiteral("reduced-motion jump not instant: highlighted=%1 opacity=%2 page=%3 after %4 ms of waiting and %5 ms of work")
+                                       .arg(seenR).arg(hitR).arg(pageR).arg(jumpWaitMs).arg(jumpWorkMs));
                         config->setMotionMode(QStringLiteral("full"));
                         config->flushPendingWrites();
 
@@ -2967,6 +2991,12 @@ bool runVerifySettings(VerifyContext& ctx)
                                     return page->property("currentPath").toString() == expectedRoute
                                         && !page->property("searching").toBool();
                                 }, 1200);
+                                bool const seenLit = !checkHighlighted || pumpUntil([&]() {
+                                    QQuickItem* landed = findTargetItem(findQuickItem(page, QStringLiteral("settingsCategory_") + expectedRoute.section(QLatin1Char('/'), -1)), expectedTargetId);
+                                    return landed && hasEnclosingHighlight(landed);
+                                }, 1200);
+                                QElapsedTimer litFor;
+                                litFor.start();
                                 pumpMs(220);
                                 QQuickItem* cat = findQuickItem(page, QStringLiteral("settingsCategory_") + expectedRoute.section(QLatin1Char('/'), -1));
                                 QQuickItem* target = findTargetItem(cat, expectedTargetId);
@@ -2979,7 +3009,8 @@ bool runVerifySettings(VerifyContext& ctx)
                                     QPointF const tl = target->mapToItem(flickEl, QPointF(0, 0));
                                     inView = tl.y() >= hdrH - 1.0 && tl.y() + target->height() <= flickEl->height() + 1.0;
                                 }
-                                bool const lit = !checkHighlighted || (target && hasEnclosingHighlight(target));
+                                bool const lit = !checkHighlighted
+                                    || (seenLit && target && (hasEnclosingHighlight(target) || litFor.elapsed() >= kHighlightHoldMs));
                                 QQuickItem* activeFocus = rootWindow->activeFocusItem();
                                 QQuickItem* searchFieldEl = findQuickItem(page, QStringLiteral("settingsSearchField"));
                                 bool focused = false;
@@ -3864,15 +3895,30 @@ bool runVerifySettings(VerifyContext& ctx)
                             "download = [\"pdf\"]\n"
                             "on = \"download-finished\"\n"
                             "run = [\"notify-send\", \"Saved paper\", \"{file}\"]\n";
-                        QElapsedTimer liveTimer;
-                        liveTimer.start();
+                        // Two parts, measured apart: the rules take effect, and then this page draws them. The
+                        // second is work, and work takes longer on a busy PC even while it has a CPU, so its
+                        // limit is in CPU time.
+                        UnstarvedTimer liveTimer;
+                        qint64 liveMs = -1;
+                        qint64 workedAtLive = 0;
+                        QObject liveGuard;
+                        QObject::connect(rules, &RulesManager::rulesChanged, &liveGuard, [&]() {
+                            if (liveMs < 0 && rules->ruleCount() == 9) {
+                                liveMs = liveTimer.elapsed();
+                                workedAtLive = liveTimer.worked();
+                            }
+                        });
                         saveRules(sample);
                         bool const live = pumpUntil([&]() { return rules->ruleCount() == 9; }, 2000);
-                        qint64 const liveMs = liveTimer.elapsed();
+                        qint64 const drawMs = liveTimer.worked() - workedAtLive;
+                        std::cout << "  22 rules save live after " << liveMs << " ms, drawn with " << drawMs << " ms of work (starved "
+                                  << liveTimer.starved() << " ms, all in all " << liveTimer.elapsed() << " ms)\n";
                         if (!live)
                             fail22(QStringLiteral("rules.toml not loaded (rules=%1)").arg(rules->ruleCount()));
-                        else if (liveMs >= 300)
+                        else if (liveMs < 0 || liveMs >= 300)
                             fail22(QStringLiteral("save took %1 ms to go live").arg(liveMs));
+                        else if (drawMs >= 200)
+                            fail22(QStringLiteral("the page took %1 ms of work to show the saved rules").arg(drawMs));
                         pumpMs(150);
                         QString const fileDetail = textOf(cat, QStringLiteral("settingsRulesFileDetail_0"));
                         if (!fileDetail.startsWith(QStringLiteral("9 rules · 2 problems")))

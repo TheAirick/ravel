@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QElapsedTimer>
 #include <QList>
 #include <QString>
 #include <QVector>
@@ -130,5 +131,22 @@ RavelWebViewItem* locateActiveWebView(QObject* rootObj);
 // 4 s startup deadline: the Compositor starts without its answer and is replaced when the answer comes,
 // and a click on its way through the old one is lost (RAV-214).
 void waitForEnginePlatformFeatures();
+
+// A stopwatch that leaves out the time the thread using it was ready to run but got no CPU, because
+// other programs had it (RAV-235). On a quiet PC it is an ordinary stopwatch. On a busy one it still
+// counts everything Ravel does or waits for itself, so a time limit measured with it means the same there.
+class UnstarvedTimer {
+public:
+    UnstarvedTimer() { restart(); }
+    void restart();
+    qint64 elapsed() const;
+    qint64 starved() const;
+    qint64 worked() const; // the CPU time the thread has used
+
+private:
+    QElapsedTimer m_wall;
+    qint64 m_waitedNsAtStart { 0 };
+    qint64 m_ranNsAtStart { 0 };
+};
 
 } // namespace Ravel
