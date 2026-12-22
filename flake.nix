@@ -394,6 +394,8 @@
             else
               throw "Unsupported pins/ladybird.json strategy: ${ladybirdPin.strategy}";
 
+          # packaging/scripts/make-ladybird-sdk.sh is the same recipe for builds without Nix (AUR,
+          # Flatpak). Change both; scripts/test_ladybird_sdk_scripts.py compares what they make.
           ladybirdSdk =
             pkgs.runCommand "ravel-ladybird-sdk-${ladybirdPin.version}"
               {
