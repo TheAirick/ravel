@@ -535,6 +535,7 @@ set(RAVEL_WEBVIEWITEM_SOURCES
     src/engine/RavelWebViewItemLinks.cpp
     src/engine/RavelWebViewItemNavigation.cpp
     src/engine/RavelWebViewItemPage.cpp
+    src/engine/RavelWebViewItemProblems.cpp
 )
 
 qt_add_executable(ravel-shell
