@@ -18,6 +18,11 @@ Rectangle {
         ? Theme.danger
         : (variant === "warning" ? Theme.settingsWarningTone : Theme.workspaceAccent)
 
+    // The words on the button. What is behind them stands out least on a card, with the pointer on the button.
+    readonly property color wordTone: variant === "warning" ? Theme.settingsWarningText
+        : Theme.readable(accentTone, Theme.over(Theme.withA(accentTone, 0.24),
+            Theme.over(color, Theme.over(Theme.settingsCardFill, Theme.settingsPageBg))))
+
     implicitHeight: Math.max(38, bannerRow.implicitHeight + 18)
     height: implicitHeight
     radius: 10
@@ -74,7 +79,7 @@ Rectangle {
                 id: primaryBtnTxt
                 anchors.centerIn: parent
                 text: banner.actionLabel
-                color: banner.variant === "warning" ? Theme.settingsWarningText : banner.accentTone
+                color: banner.wordTone
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSmall
                 font.weight: Theme.fontWeightSemiBold

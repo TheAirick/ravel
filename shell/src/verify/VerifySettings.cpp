@@ -879,7 +879,7 @@ bool runVerifySettings(VerifyContext& ctx)
                     }
                 }
 
-                // ---- Step 2e (RAV-242): the button on an amber note reads clearly, light and dark, also under the pointer ----
+                // ---- Step 2e (RAV-242, RAV-247): the button on a note reads clearly, light and dark, also under the pointer ----
                 {
                     QQmlComponent component(&engine);
                     component.setData(R"(
@@ -897,7 +897,7 @@ bool runVerifySettings(VerifyContext& ctx)
                                 SettingsBanner { id: note; x: 10; y: 10; width: 580; variant: "warning"; text: "Not kept right now."; actionLabel: "Try again" }
                             }
                         }
-                    )", QUrl(QStringLiteral("qrc:/ravel-verify-amber-note.qml")));
+                    )", QUrl(QStringLiteral("qrc:/ravel-verify-note.qml")));
                     std::unique_ptr<QObject> const made(component.create());
                     auto* const page = qobject_cast<QQuickItem*>(made.get());
                     auto* const note = page ? page->property("note").value<QQuickItem*>() : nullptr;
@@ -916,39 +916,61 @@ bool runVerifySettings(VerifyContext& ctx)
                         QCoreApplication::sendEvent(rootWindow, &move);
                         pumpMs(60);
                     };
-                    bool ok = label != nullptr;
-                    QStringList measured;
+                    // Every look of one note: on the page and on a card, without and with the pointer on its button.
+                    auto measure = [&](QString const& mode, bool& ok) {
+                        QStringList measured;
+                        for (bool const onCard : { false, true }) {
+                            page->setProperty("onCard", onCard);
+                            QColor idle;
+                            for (bool const hovered : { false, true }) {
+                                movePointer(hovered ? button->mapToScene(QPointF(button->width() / 2, button->height() / 2)) : page->mapToScene(QPointF(5, 5)));
+                                QColor const own = button->property("color").value<QColor>();
+                                if (hovered)
+                                    ok = ok && own != idle;
+                                else
+                                    idle = own;
+                                QColor fill = page->property("color").value<QColor>();
+                                for (QColor const& top : { page->property("cardFill").value<QColor>(), note->property("color").value<QColor>(), own })
+                                    fill = over(top, fill);
+                                double const a = FaviconPalette::relativeLuminance(fill), b = FaviconPalette::relativeLuminance(label->property("color").value<QColor>());
+                                double const contrast = (std::max(a, b) + 0.05) / (std::min(a, b) + 0.05);
+                                ok = ok && contrast >= 4.5;
+                                measured.append(QStringLiteral("%1%2%3 %4").arg(mode, onCard ? QStringLiteral(" card") : QString(), hovered ? QStringLiteral(" hover") : QString()).arg(contrast, 0, 'f', 2));
+                            }
+                        }
+                        return measured;
+                    };
+                    bool amberOk = label != nullptr, redOk = amberOk, blueOk = amberOk;
+                    QStringList amber, red, blue;
                     if (label) {
                         page->setParentItem(rootWindow->contentItem());
                         QString const modeBefore = config->themeMode();
+                        WorkspaceEntry const space = *tabMgr->workspaceById(tabMgr->activeWorkspaceId());
                         for (QString const& mode : { QStringLiteral("light"), QStringLiteral("dark") }) {
                             config->setThemeMode(mode);
                             pumpMs(250);
-                            for (bool const onCard : { false, true }) {
-                                page->setProperty("onCard", onCard);
-                                QColor idle;
-                                for (bool const hovered : { false, true }) {
-                                    movePointer(hovered ? button->mapToScene(QPointF(button->width() / 2, button->height() / 2)) : page->mapToScene(QPointF(5, 5)));
-                                    QColor const own = button->property("color").value<QColor>();
-                                    if (hovered)
-                                        ok = ok && own != idle;
-                                    else
-                                        idle = own;
-                                    QColor fill = page->property("color").value<QColor>();
-                                    for (QColor const& top : { page->property("cardFill").value<QColor>(), note->property("color").value<QColor>(), own })
-                                        fill = over(top, fill);
-                                    double const a = FaviconPalette::relativeLuminance(fill), b = FaviconPalette::relativeLuminance(label->property("color").value<QColor>());
-                                    double const contrast = (std::max(a, b) + 0.05) / (std::min(a, b) + 0.05);
-                                    ok = ok && contrast >= 4.5;
-                                    measured.append(QStringLiteral("%1%2%3 %4").arg(mode, onCard ? QStringLiteral(" card") : QString(), hovered ? QStringLiteral(" hover") : QString()).arg(contrast, 0, 'f', 2));
-                                }
+                            note->setProperty("variant", QStringLiteral("warning"));
+                            amber += measure(mode, amberOk);
+                            note->setProperty("variant", QStringLiteral("danger"));
+                            red += measure(mode, redOk);
+                            // The blue note has the Space's color: the ones Ravel offers, and the hardest to read on.
+                            note->setProperty("variant", QStringLiteral("info"));
+                            for (char const* color : { "#7AA2F7", "#9ECE6A", "#E0AF68", "#F7768E", "#BB9AF7", "#7DCFFF", "#FFFFFF", "#000000", "#808080" }) {
+                                tabMgr->updateWorkspace(space.id, space.name, space.icon, QColor(QLatin1StringView(color)));
+                                pumpMs(30);
+                                blueOk = blueOk && note->property("accentTone").value<QColor>() == QColor(QLatin1StringView(color));
+                                blue += measure(mode + QLatin1Char(' ') + QLatin1StringView(color), blueOk);
                             }
+                            tabMgr->updateWorkspace(space.id, space.name, space.icon, space.accent);
                         }
                         config->setThemeMode(modeBefore);
                         page->setParentItem(nullptr);
                         movePointer(QPointF(3, 3));
                     }
-                    reportStep(QStringLiteral("2e.amber-note-button-contrast"), ok, measured.isEmpty() ? component.errorString() : measured.join(QStringLiteral(", ")));
+                    QString const error = component.errorString();
+                    reportStep(QStringLiteral("2e.amber-note-button-contrast"), amberOk, error + amber.join(QStringLiteral(", ")));
+                    reportStep(QStringLiteral("2e.red-note-button-contrast"), redOk, error + red.join(QStringLiteral(", ")));
+                    reportStep(QStringLiteral("2e.blue-note-button-contrast"), blueOk, error + blue.join(QStringLiteral(", ")));
                 }
 
                 // ---- Step 3: Dark & Light PNG grabs + token color verification ----
