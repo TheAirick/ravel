@@ -42,6 +42,8 @@ class TabManager;
 //   - It only ever reads and fills the private set. The person's set is never touched.
 //   - The private set is shared with every Sandboxed Space, so nothing is kept while the person has
 //     one: the agents' logins are saved, taken out of memory, and come back when none is left.
+//   - When the Automation Space stops using the private set, that set is replaced, so no other Space
+//     ever gets it.
 //   - Without an open keyring nothing is written and the logins are wiped at exit, as before.
 //   - With local automation off, nothing is read, unlocked or changed.
 //   - Cookie names, values and sites never reach a log, the CLI or MCP.

@@ -209,6 +209,9 @@ void AgentSessionStore::enterMode(Mode next)
     case Mode::Off:
     case Mode::Shared:
         detachFromSession();
+        // Or the next Space that becomes Sandboxed would get the agents' logins.
+        if (wasSeparate)
+            replaceSession();
         setState(next == Mode::Shared ? QStringLiteral("shared") : QStringLiteral("off"));
         letPagesLoad();
         return;
