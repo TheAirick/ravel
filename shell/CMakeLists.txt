@@ -530,6 +530,7 @@ set(RAVEL_WEBVIEWITEM_SOURCES
     src/engine/RavelWebViewItem.h
     src/engine/RavelPageView.h
     src/engine/RavelWebViewItem.cpp
+    src/engine/RavelWebViewItemInternal.h
 )
 
 qt_add_executable(ravel-shell

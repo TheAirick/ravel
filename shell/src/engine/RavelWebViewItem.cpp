@@ -9,6 +9,7 @@
 #include "HoverOverlayRenderer.h"
 #include "RavelPageView.h"
 #include "RavelWebApplication.h"
+#include "RavelWebViewItemInternal.h"
 #include "RoundedWebViewNode.h"
 #include "StringUtils.h"
 #include "WaylandGpu.h"
@@ -110,6 +111,8 @@
 #endif
 
 namespace Ravel {
+
+using namespace RavelWebViewItemInternal;
 
 namespace {
 
@@ -288,25 +291,7 @@ Web::UIEvents::KeyCode to_web_keycode(QKeyEvent const& event)
     return Web::UIEvents::Key_Invalid;
 }
 
-#ifdef RAVEL_SCROLL_BENCH
-double scroll_bench_trace_ms()
-{
-    using namespace std::chrono;
-    return duration<double, std::milli>(steady_clock::now().time_since_epoch()).count();
 }
-#endif
-
-}
-
-struct RavelWebViewItem::RenderSideState {
-    std::mutex mutex;
-    std::weak_ptr<DmaBufTextureImporter> importer;
-    std::atomic<bool> alive { true };
-    // Only read/written on the GUI thread! Render-thread callbacks post to QCoreApplication::instance()
-    // capturing std::shared_ptr<RenderSideState> by value and never touch these pointers off the GUI thread.
-    QPointer<RavelWebViewItem> owner;
-    QPointer<QQuickWindow> window;
-};
 
 void RavelWebViewItem::postQtDmaBufReleasesToGui(
     std::shared_ptr<RenderSideState> state,
@@ -425,6 +410,10 @@ std::unordered_map<quint64, std::unique_ptr<DetachedClosingView>>& detachedClosi
     return s_views;
 }
 
+}
+
+namespace RavelWebViewItemInternal {
+
 void clearAllPageViewCallbacks(RavelPageView& view)
 {
     view.discard_bridge().setOnReadyToDiscard({});
@@ -462,6 +451,10 @@ void clearAllPageViewCallbacks(RavelPageView& view)
     view.on_close_select_dropdown = nullptr;
     view.on_request_file_picker = nullptr;
 }
+
+} // namespace RavelWebViewItemInternal
+
+namespace {
 
 void releaseDetachedClosingEntry(std::unique_ptr<DetachedClosingView> entry)
 {
@@ -563,8 +556,17 @@ void enqueueDetachedCleanClose(OwnPtr<RavelPageView> view, int timeoutMs)
 
 WebView::CanonicalTraversable* s_pendingParentTraversable = nullptr;
 std::optional<bool> s_pendingParentIsPrivate;
+
+}
+
+namespace RavelWebViewItemInternal {
+
 OwnPtr<RavelPageView> s_pendingAdoptedPageView;
 std::optional<bool> s_pendingAdoptedIsPrivate;
+
+} // namespace RavelWebViewItemInternal
+
+namespace {
 
 // RAV-192: what a view knows about its page beyond what the page can tell its next view.
 struct PageHandover {
@@ -604,13 +606,16 @@ struct InspectedNavigation {
     Optional<Web::HTML::PreparedNavigationDescriptor> retry;
 };
 
-struct PendingPeekNavigation {
-    QString url;
-    RavelWebViewItem::LinkNavigation navigation;
-    bool isPrivate { false };
-    quint64 generation { 0 };
-};
+}
+
+namespace RavelWebViewItemInternal {
+
 PendingPeekNavigation s_pendingPeekNavigation;
+
+} // namespace RavelWebViewItemInternal
+
+namespace {
+
 // RAV-193: tabs (-1: Mini Ravel) whose next load the person asked for in Ravel itself.
 QSet<int> s_loadsAskedByPerson;
 int s_liveLinkNavigations = 0;
