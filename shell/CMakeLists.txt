@@ -554,6 +554,7 @@ set(RAVEL_CONFIG_SOURCES
     src/config/RavelConfig.h
     src/config/RavelConfig.cpp
     src/config/RavelConfigAddressBar.cpp
+    src/config/RavelConfigAutomation.cpp
     src/config/RavelConfigInternal.h
     src/config/RavelConfigLoad.cpp
     src/config/RavelConfigRead.cpp
