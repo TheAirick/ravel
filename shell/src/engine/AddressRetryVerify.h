@@ -74,8 +74,8 @@ private:
 // (Try again, reload, a typed address, a search) asks the network for the address again instead of
 // failing on the remembered answer; a missing site still fails promptly; pages, their links and agents
 // cause no extra lookups, and a page can't tell which sites failed before. A failed visit also leaves
-// History and every saved name and icon alone (RAV-239), and a page without a name yet leaves its known
-// one (RAV-250).
+// History and every saved name and icon alone (RAV-239), a page without a name yet leaves its known one
+// (RAV-250), and a web app that moved to another of its pages keeps its name (RAV-251).
 void runAddressRetryVerify(QQmlApplicationEngine& engine, AddressRetryFixtureServer& server, QList<QQmlError> const& qmlWarnings);
 
 }

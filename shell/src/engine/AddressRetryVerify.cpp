@@ -318,6 +318,39 @@ void checkFailedVisitsChangeNothing(Harness& h, TabManager& tabs, AddressRetryFi
         h.step(QStringLiteral("9h.new-name-wins"), ok && renamed, QStringLiteral("loaded=%1 name=%2").arg(ok).arg(entryName()));
     }
 
+    // RAV-251: a web app with one name for all its pages, moved to another of them, then a reload that fails.
+    for (QString const& kind : { QStringLiteral("tab"), QStringLiteral("pinned"), QStringLiteral("essential") }) {
+        QString const site = QStringLiteral("names-app-%1.example").arg(kind);
+        QString const dead = QStringLiteral("names-app-dead-%1.example").arg(kind);
+        QString const name = QStringLiteral("Page at ") + site;
+        int const tab = openWithIcon(site);
+        if (kind == QStringLiteral("pinned"))
+            tabs.setTabPinned(tab, true);
+        else if (kind == QStringLiteral("essential"))
+            tabs.setTabEssential(tab, true);
+        auto move = [&](QString const& view) {
+            active()->evaluateJavaScript(QStringLiteral("history.pushState({},'','?view=%1')").arg(view), nullptr);
+            return Harness::pumpUntil([&] { return tabs.tabById(tab)->url.endsWith(QStringLiteral("?view=") + view); }, 5000);
+        };
+        bool const moved = move(QStringLiteral("2")) && move(QStringLiteral("3"));
+        server.setDown(site, true);
+        tabs.reload();
+        bool const failed = fails(site);
+        Harness::pumpMs(200);
+        QString const whileDown = nameOf(tab);
+        server.setDown(site, false);
+        tabs.reload();
+        bool const again = works(site) && nameOf(tab) == name;
+        // Another site's failure is never called by the app's name, also right after the app moved.
+        bool const movedAgain = move(QStringLiteral("4"));
+        tabs.navigateActive(server.url(dead));
+        bool const otherFailed = fails(dead);
+        Harness::pumpMs(200);
+        h.step(QStringLiteral("9i.web-app-%1-keeps-its-name").arg(kind),
+            moved && failed && whileDown == name && again && movedAgain && otherFailed && nameOf(tab) == dead,
+            QStringLiteral("moved=%1 errorShown=%2 name=%3 worksAgain=%4 otherSite=%5").arg(moved && movedAgain).arg(failed && otherFailed).arg(whileDown).arg(again).arg(nameOf(tab)));
+    }
+
     // Quit while an error shows, start again with the site still down.
     {
         QString const site = QStringLiteral("names-restart.example");
