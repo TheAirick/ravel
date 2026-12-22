@@ -227,6 +227,10 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                 config->setSpaceAutomationTrust(fullSpaceId, QStringLiteral("full-control"));
                 config->setSpaceAutomationAllowAuth(fullSpaceId, true);
                 config->addSpaceAutomationDomain(fullSpaceId, QStringLiteral("127.0.0.1"));
+                // This PC's memory must not decide the result: when it runs low, Ravel unloads the largest sleeping
+                // tab, which may be the one a step has just put to sleep. --verify-lifecycle tests that feature.
+                config->setLifecyclePsiDiscard(false);
+                config->setLifecycleMemoryBudget(QStringLiteral("off"));
                 config->setAutomationEnabled(true);
                 config->flushPendingWrites();
                 QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
@@ -4831,8 +4835,13 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
 
                     // Non-agentOpened discarded tab in Automation Space (with allow_agent_auth=true)
                     // wakes quietly via plain GET instead of returning tab_not_loaded.
+                    // The change itself reloads the agent's open tab in its new session: let that visit land first,
+                    // or it is counted as the sleeping tab's.
                     config->setSpaceAutomationAllowAuth(autoId, true);
                     config->flushPendingWrites();
+                    bool const sessionReloaded = waitUntil([&]() {
+                        return verifyPeekHttpServer.rav151StoreHits() == hitsAfterCrashWake + 1;
+                    }, 8000);
                     int const autoNonAgentTabId = tabMgr->createTabInWorkspace(autoId, storeUrl, false);
                     bool const autoNonAgentLoaded = waitTabReady(autoNonAgentTabId, QStringLiteral("/rav151-store"));
                     int const hitsBeforeAutoNonAgent = verifyPeekHttpServer.rav151StoreHits();
@@ -4846,7 +4855,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         { QStringLiteral("tab_id"), autoNonAgentTabId },
                     });
                     int const hitsAfterAutoNonAgent = verifyPeekHttpServer.rav151StoreHits();
-                    bool const autoNonAgentOk = autoNonAgentUnloaded
+                    bool const autoNonAgentOk = sessionReloaded && autoNonAgentUnloaded
                         && autoNonAgentRead.value(QStringLiteral("ok")).toBool(false)
                         && autoNonAgentRead.value(QStringLiteral("woke")).toBool(false)
                         && autoNonAgentRead.value(QStringLiteral("text")).toString().contains(QStringLiteral("RAV151-STORE-BODY"))
@@ -4881,7 +4890,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     reportStep(
                         QStringLiteral("22b.rav151-discarded-and-crashed-agent-tab"),
                         discReadOk,
-                        QStringLiteral("unloaded=%1 ok=%2 woke=%3 hits=%4->%5->%6 draft=%7 plainOk=%8 plainHits=%9->%10 crashWake=%11(crashed=%12,reason=%13,hits=%14->%15) autoNonAgent=%16(reason=%17) quiet=%18 priv=%19")
+                        QStringLiteral("unloaded=%1 ok=%2 woke=%3 hits=%4->%5->%6 draft=%7 plainOk=%8 plainHits=%9->%10 crashWake=%11(crashed=%12,reason=%13,hits=%14->%15) autoNonAgent=%16(sessionReloaded=%26,loaded=%20,unloaded=%21,ok=%22,woke=%23,hits=%24->%25,reason=%17) quiet=%18 priv=%19")
                             .arg(discUnloaded ? "true" : "false")
                             .arg(discRead.value(QStringLiteral("ok")).toBool(false) ? "true" : "false")
                             .arg(discRead.value(QStringLiteral("woke")).toBool(false) ? "true" : "false")
@@ -4900,7 +4909,14 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             .arg(autoNonAgentOk ? "true" : "false")
                             .arg(autoNonAgentRead.value(QStringLiteral("reason")).toString())
                             .arg((tabMgr->activeWorkspaceId() == personalId && tabMgr->activeTabId() == personalTabId) ? "true" : "false")
-                            .arg((discAfterView && discAfterView->isPageViewPrivate()) ? "true" : "false"));
+                            .arg((discAfterView && discAfterView->isPageViewPrivate()) ? "true" : "false")
+                            .arg(autoNonAgentLoaded ? "true" : "false")
+                            .arg(autoNonAgentUnloaded ? "true" : "false")
+                            .arg(autoNonAgentRead.value(QStringLiteral("ok")).toBool(false) ? "true" : "false")
+                            .arg(autoNonAgentRead.value(QStringLiteral("woke")).toBool(false) ? "true" : "false")
+                            .arg(hitsBeforeAutoNonAgent)
+                            .arg(hitsAfterAutoNonAgent)
+                            .arg(sessionReloaded ? "true" : "false"));
 
                     // 22c — Erik's POST rule + wake failure plain message:
                     // A discarded POST result reloads via plain GET (never re-POST), and a wake
