@@ -1196,6 +1196,7 @@ add_executable(ravel-presentation-tests
     src/automation/UploadPolicy.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
+    src/engine/FailedHostLookups.cpp
     src/model/DownloadGate.h
     src/model/DownloadGate.cpp
     src/model/DownloadGuard.h
@@ -1455,6 +1456,7 @@ add_executable(ravel-tabmodel-tests
     src/automation/UploadPolicy.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
+    src/engine/FailedHostLookups.cpp
     src/model/DownloadGate.h
     src/model/DownloadGate.cpp
     src/model/DownloadGuard.h
@@ -1852,6 +1854,7 @@ add_executable(ravel-lifecycle-tests
     src/automation/UploadPolicy.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
+    src/engine/FailedHostLookups.cpp
     src/model/DownloadGate.h
     src/model/DownloadGate.cpp
     src/model/DownloadGuard.h
@@ -2067,6 +2070,7 @@ add_executable(ravel-palette-tests
     src/automation/UploadPolicy.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
+    src/engine/FailedHostLookups.cpp
     src/model/DownloadGate.h
     src/model/DownloadGate.cpp
     src/model/DownloadGuard.h
@@ -2393,6 +2397,7 @@ add_executable(ravel-essentials-tests
     src/automation/UploadPolicy.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
+    src/engine/FailedHostLookups.cpp
     src/model/DownloadGate.h
     src/model/DownloadGate.cpp
     src/model/DownloadGuard.h
@@ -2658,6 +2663,7 @@ add_executable(ravel-boosts-vim-tests
     src/automation/UploadPolicy.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
+    src/engine/FailedHostLookups.cpp
     src/model/DownloadGate.h
     src/model/DownloadGate.cpp
     src/model/DownloadGuard.h
