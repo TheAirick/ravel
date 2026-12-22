@@ -13,8 +13,11 @@ Column {
     property var tabManager: null
     property bool confirmReset: false
     property bool confirmClearSandbox: false
+    // One of the person's own Spaces is Sandboxed.
+    property bool ownSandboxedSpace: false
 
     function refreshSandboxState() {
+        ownSandboxedSpace = Boolean(tabManager && tabManager.hasSandboxedSpaceBesidesAutomation())
         if (!tabManager || !tabManager.hasAnySandboxedSpace())
             confirmClearSandbox = false
     }
@@ -86,9 +89,11 @@ Column {
         SettingsRow {
             objectName: "settingsRow_automation_enabled"
             title: qsTr("Allow local scripts & assistants")
-            subtitle: RavelConfig.configEditable
-                ? qsTr("Off by default. Turn this on to let local scripts or desktop assistants read pages from spaces you choose.")
-                : qsTr("Off while config.toml has an error. Fix the file to turn this on.")
+            subtitle: !RavelConfig.configEditable
+                ? qsTr("Off while config.toml has an error. Fix the file to turn this on.")
+                : AgentSessionStore.sharedLoginsText.length > 0
+                ? qsTr("Local scripts and assistants can read pages from spaces you choose. Turning this off also signs you out in your Sandboxed Spaces.")
+                : qsTr("Off by default. Turn this on to let local scripts or desktop assistants read pages from spaces you choose.")
             stacked: automationRoot.stacked
             showDivider: false
             clickableRow: true
@@ -559,9 +564,12 @@ Column {
                     objectName: "settingsRow_space_sign_out_" + spaceCard.workspaceId
                     visible: spaceCard.showsSignOut
                     title: qsTr("Sign out agents")
-                    subtitle: spaceCard.sharedLoginsText.length > 0
-                        ? qsTr("Signs agents out of every website and deletes their saved logins. Your Sandboxed Spaces are signed out too.")
-                        : qsTr("Signs agents out of every website and deletes their saved logins. Your own logins stay as they are.")
+                    subtitle: (spaceCard.showsAgentLogins
+                            ? qsTr("Signs agents out of every website and deletes their saved logins.")
+                            : qsTr("Deletes the saved logins agents had of their own.")) + " "
+                        + (automationRoot.ownSandboxedSpace
+                            ? qsTr("Your Sandboxed Spaces are signed out too.")
+                            : qsTr("Your own logins stay as they are."))
                     captionActionLabel: spaceCard.confirmSignOut ? "" : qsTr("Sign out agents\u2026")
                     stacked: automationRoot.stacked
                     rowEnabled: spaceCard.spaceInteractive && spaceCard.spaceAccessActive
@@ -587,7 +595,7 @@ Column {
                         anchors.verticalCenter: parent.verticalCenter
                         variant: spaceCard.confirmSignOut ? "warning" : (spaceCard.signOutResult === "failed" ? "danger" : "info")
                         text: spaceCard.confirmSignOut
-                            ? (automationRoot.tabManager && automationRoot.tabManager.hasSandboxedSpaceBesidesAutomation()
+                            ? (automationRoot.ownSandboxedSpace
                                 ? qsTr("Agents will have to sign in to their accounts again. This also signs out your Sandboxed Spaces, and their open tabs reload.")
                                 : qsTr("Agents will have to sign in to their accounts again. Open tabs in %1 reload.").arg(spaceCard.name))
                             : (spaceCard.signOutResult === "failed"
