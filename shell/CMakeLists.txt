@@ -525,6 +525,12 @@ set(RAVEL_TABMANAGER_SOURCES
     src/model/TabManagerWebView.cpp
 )
 
+# RAV-221: RavelWebViewItem and its partial implementation files (shared by ravel-shell and test targets).
+set(RAVEL_WEBVIEWITEM_SOURCES
+    src/engine/RavelWebViewItem.h
+    src/engine/RavelWebViewItem.cpp
+)
+
 qt_add_executable(ravel-shell
     src/main.cpp
     ${RAVEL_VERIFY_SOURCES}
@@ -634,8 +640,7 @@ qt_add_qml_module(ravel-shell
         src/engine/CrashDiagnostics.cpp
         src/engine/CrashLogStore.h
         src/engine/CrashLogStore.cpp
-        src/engine/RavelWebViewItem.h
-        src/engine/RavelWebViewItem.cpp
+        ${RAVEL_WEBVIEWITEM_SOURCES}
         src/model/DownloadGate.h
         src/model/DownloadGate.cpp
         src/model/DownloadGuard.h
@@ -1262,8 +1267,7 @@ add_executable(ravel-presentation-tests
     src/engine/CrashLogStore.cpp
     src/automation/UploadPolicy.h
     src/automation/UploadPolicy.cpp
-    src/engine/RavelWebViewItem.h
-    src/engine/RavelWebViewItem.cpp
+    ${RAVEL_WEBVIEWITEM_SOURCES}
     src/engine/FailedHostLookups.cpp
     src/model/DownloadGate.h
     src/model/DownloadGate.cpp
@@ -1527,8 +1531,7 @@ add_executable(ravel-tabmodel-tests
     src/engine/CrashLogStore.cpp
     src/automation/UploadPolicy.h
     src/automation/UploadPolicy.cpp
-    src/engine/RavelWebViewItem.h
-    src/engine/RavelWebViewItem.cpp
+    ${RAVEL_WEBVIEWITEM_SOURCES}
     src/engine/FailedHostLookups.cpp
     src/model/DownloadGate.h
     src/model/DownloadGate.cpp
@@ -1930,8 +1933,7 @@ add_executable(ravel-lifecycle-tests
     src/engine/CrashLogStore.cpp
     src/automation/UploadPolicy.h
     src/automation/UploadPolicy.cpp
-    src/engine/RavelWebViewItem.h
-    src/engine/RavelWebViewItem.cpp
+    ${RAVEL_WEBVIEWITEM_SOURCES}
     src/engine/FailedHostLookups.cpp
     src/model/DownloadGate.h
     src/model/DownloadGate.cpp
@@ -2146,8 +2148,7 @@ add_executable(ravel-palette-tests
     src/engine/CrashLogStore.cpp
     src/automation/UploadPolicy.h
     src/automation/UploadPolicy.cpp
-    src/engine/RavelWebViewItem.h
-    src/engine/RavelWebViewItem.cpp
+    ${RAVEL_WEBVIEWITEM_SOURCES}
     src/engine/FailedHostLookups.cpp
     src/model/DownloadGate.h
     src/model/DownloadGate.cpp
@@ -2473,8 +2474,7 @@ add_executable(ravel-essentials-tests
     src/engine/CrashLogStore.cpp
     src/automation/UploadPolicy.h
     src/automation/UploadPolicy.cpp
-    src/engine/RavelWebViewItem.h
-    src/engine/RavelWebViewItem.cpp
+    ${RAVEL_WEBVIEWITEM_SOURCES}
     src/engine/FailedHostLookups.cpp
     src/model/DownloadGate.h
     src/model/DownloadGate.cpp
@@ -2739,8 +2739,7 @@ add_executable(ravel-boosts-vim-tests
     src/engine/CrashLogStore.cpp
     src/automation/UploadPolicy.h
     src/automation/UploadPolicy.cpp
-    src/engine/RavelWebViewItem.h
-    src/engine/RavelWebViewItem.cpp
+    ${RAVEL_WEBVIEWITEM_SOURCES}
     src/engine/FailedHostLookups.cpp
     src/model/DownloadGate.h
     src/model/DownloadGate.cpp
