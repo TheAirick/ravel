@@ -4,6 +4,41 @@ Every Ravel build, newest first, in plain words. Each build names the Ladybird
 engine it was built with, and a build with a newer engine starts with highlights
 from the Ladybird team's work on it.
 
+## 0.1.0-nightly.11 · December 22, 2026 · Ladybird engine of December 22, 2026
+
+### Engine: Ladybird of December 22, 2026
+
+Highlights from the Ladybird team's work on the engine:
+
+- Pages can now ask to share your screen. Your desktop's own dialog asks you first, every time.
+- Many common script operations run faster, on sites from web mail to online editors.
+- Ladybird has its own memory manager now, built to give unused memory back to your computer.
+- Japanese and Chinese pages show emphasis marks and upright numbers in vertical text.
+- Downloaded files get the same names as in other browsers.
+- HDR photos show the right brightness on ordinary screens.
+
+### New
+
+- **Tabs move into Mini Ravel and back without reloading.** Your scroll position, typed text and playing video come along, and the tab returns to its old spot instead of leaving a copy. Pages that start in Mini Ravel become tabs the same way, except in Spaces with separate logins, where they load fresh.
+
+### Fixed
+
+- **Pictures in Reddit comments now open in Mini Ravel as the picture, not as the comment again.** Links that open in Mini Ravel now tell the new site which site you came from, as they do in a normal tab, so sites that check it show what you clicked. Links that ask to keep that private still do.
+- **Trying a site again after "Can't reach" now really tries again.** If your network wasn't ready the first time, such as right after starting your PC, a site could keep failing for up to a minute. Now Try again, reload, a new search or typing the address checks the network again.
+- **Ravel saves your settings on a brand-new Linux account.** If your account had no settings folder yet, Ravel called its config read-only and forgot your welcome choices when you closed it. It now makes the folders it needs, readable only by you.
+- **Ravel's menus, tabs and settings no longer look like a typewriter on some systems.** Ravel now brings its own interface font, Inter, so it looks right without installing anything. A font you set yourself still wins, and web pages keep their own fonts.
+- **The ready-made downloads show their real version instead of calling themselves a test build.** The portable download and the command-line tools in the Arch package wrongly said they were test builds.
+- **Ravel no longer crashes now and then in the last moment of quitting.** The part that collects crash details kept working while Ravel was already shutting down. It now stops first, and real crashes are still recorded.
+- **Enter works in the search field Mini Ravel shows before it has a page.** It opens the address or searches for what you typed; before, nothing happened.
+- **Typing a site's address and pressing Enter always goes to that site.** The command palette could open an old page from your history instead. Now "Go to" is the first row there, in the address box and on the start page, with search right below, and letters scattered through a long address no longer count as a match.
+
+### Smaller
+
+- **Closing your last Sandboxed tab takes finished Sandboxed downloads off the list.** It also signs you out of Sandboxed sites right away, even during a download, which stays listed until it is done. The files stay where you saved them, and with assistant access on, a Sandboxed Space keeps both its list and its logins.
+- **Agents are told when Ravel can't open an address in a visible window.** Visible windows only open web addresses, but asking for a local file or a page written into the address itself used to be reported as opened while the window closed again at once. Now the reason comes back instead.
+- **On a new account, a Boost file you add by hand shows up right away.** Ravel only noticed it after a restart if its settings folder didn't exist yet.
+- **Ravel starts even if your system names one of its folders without a full path.** It ignores such a setting, as Linux rules ask, and uses the usual folder. Settings and tabs already saved in the other folder stay there but aren't read; run from a terminal, Ravel names the setting, the reason and the folder it uses.
+
 ## 0.1.0-nightly.10 · December 21, 2026 · Ladybird engine of December 20, 2026
 
 ### New
