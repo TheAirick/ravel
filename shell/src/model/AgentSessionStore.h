@@ -66,9 +66,14 @@ class AgentSessionStore : public QObject {
     // There are saved logins on disk, whatever the Automation Space uses now.
     Q_PROPERTY(bool hasSavedLogins READ hasSavedLogins NOTIFY stateChanged)
     // What Settings and the welcome say while agents and a Sandboxed Space use the same logins, and
-    // about switching AI off then; empty while they don't.
+    // about switching AI off (or hiding the Automation Space) then; empty while they don't.
     Q_PROPERTY(QString sharedLoginsText READ sharedLoginsText NOTIFY stateChanged)
     Q_PROPERTY(QString switchOffText READ switchOffText NOTIFY stateChanged)
+    // RAV-243: the same warning for the other settings that end the person's Sandboxed logins: another
+    // choice of agents' logins, AI on, and the Automation Space shown. Empty where nothing happens.
+    Q_PROPERTY(QString changeLoginsText READ changeLoginsText NOTIFY stateChanged)
+    Q_PROPERTY(QString aiOnText READ aiOnText NOTIFY stateChanged)
+    Q_PROPERTY(QString showSpaceText READ showSpaceText NOTIFY stateChanged)
 
 public:
     static constexpr int kDebounceMs = 1500;
@@ -103,6 +108,9 @@ public:
     bool hasSavedLogins() const;
     QString sharedLoginsText() const;
     QString switchOffText() const;
+    QString changeLoginsText() const;
+    QString aiOnText() const;
+    QString showSpaceText() const;
     // What both say about the agents' logins otherwise. `mode` is the Automation Space's
     // spaceEffectiveLoginsMode(); empty when it uses the person's logins. "Here" is that Space.
     Q_INVOKABLE static QString ownLoginsText(QString const& mode, QString const& state);
@@ -207,6 +215,16 @@ private:
     // A Sandboxed Space may have used the private session since it was last replaced.
     bool m_sessionMayBeMixed { false };
     bool m_sharesLogins { false };
+    // Which setting would replace the private session while a Sandboxed Space uses it, besides the ones
+    // that do whenever m_sharesLogins.
+    enum class AlsoSignsOut {
+        Nothing,
+        PickingPrivate,
+        AiOn,
+        ShowingSpace,
+    };
+    AlsoSignsOut wantedAlsoSignsOut(Mode mode, bool otherSpaceSandboxed) const;
+    AlsoSignsOut m_alsoSignsOut { AlsoSignsOut::Nothing };
     bool m_previousUnreadable { false };
     QString m_state { QStringLiteral("off") };
     QString m_filePath;

@@ -10,6 +10,8 @@ Item {
 
     property string title: ""
     property string subtitle: ""
+    // Help is two lines at most, except where cutting it off would hide a warning.
+    property bool subtitleInFull: false
     property string caption: ""
     property bool captionDanger: false
     property string captionActionLabel: ""
@@ -232,7 +234,7 @@ Item {
                 font.weight: Theme.fontWeightRegular
                 font.hintingPreference: Font.PreferNoHinting
                 wrapMode: Text.WordWrap
-                maximumLineCount: 2
+                maximumLineCount: rowRoot.subtitleInFull ? 20 : 2
                 elide: Text.ElideRight
             }
 
@@ -339,7 +341,7 @@ Item {
                 font.weight: Theme.fontWeightRegular
                 font.hintingPreference: Font.PreferNoHinting
                 wrapMode: Text.WordWrap
-                maximumLineCount: 2
+                maximumLineCount: rowRoot.subtitleInFull ? 20 : 2
                 elide: Text.ElideRight
             }
 
