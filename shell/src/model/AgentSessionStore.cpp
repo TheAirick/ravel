@@ -180,6 +180,8 @@ void AgentSessionStore::refresh()
         bool const otherSpaceSandboxed = m_tabManager && m_tabManager->hasSandboxedSpaceBesidesAutomation();
         Mode const next = wantedMode();
         bool const wasMixed = m_sessionMayBeMixed;
+        bool const sharesLogins = otherSpaceSandboxed && (next == Mode::OtherSpace || next == Mode::Private);
+        bool const sharingChanged = std::exchange(m_sharesLogins, sharesLogins) != sharesLogins;
         m_sessionMayBeMixed = m_sessionMayBeMixed || otherSpaceSandboxed;
         if (next != m_mode)
             enterMode(next);
@@ -192,8 +194,22 @@ void AgentSessionStore::refresh()
         // So a later change to "kept" knows which sites have local storage.
         if (next == Mode::Private && !otherSpaceSandboxed)
             attachToSession();
+        if (sharingChanged)
+            emit stateChanged();
     } while (m_refreshAgain);
     m_refreshing = false;
+}
+
+// While a Space of the person's is Sandboxed, agents and that Space use the same logins, both ways:
+// Ladybird has one private session. Erik decided on Dec 22 2026 that this is fine for now, as long as
+// Settings says so (RAV-130). The rule and its words are only here: to keep agents out after all, leave
+// their pages waiting (AgentSessionGate) in enterMode()'s OtherSpace and Private cases while
+// m_sharesLogins, and say so here.
+QString AgentSessionStore::sharedLoginsText() const
+{
+    return m_sharesLogins
+        ? tr("Agents and your Sandboxed Spaces use the same logins: signing in to a site in one signs in the other too. Your other Spaces and Essentials are never part of this.")
+        : QString();
 }
 
 void AgentSessionStore::enterMode(Mode next)

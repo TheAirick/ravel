@@ -162,7 +162,7 @@ allow_agent_auth = false
 upload_folders = ["~/Pictures", "~/Downloads"]
 
 # Which logins agents have in the Automation Space:
-#   "own"       their own, never yours, and kept after Ravel closes (default; needs a system keyring)
+#   "own"       their own, apart from your normal Spaces, and kept after Ravel closes (default; needs a system keyring)
 #   "sandboxed" their own, wiped when Ravel closes ("Private" in Settings)
 #   "shared"    yours, only on allowed_domains, and only with allow_agent_auth = true
 # [automation.spaces.automation]

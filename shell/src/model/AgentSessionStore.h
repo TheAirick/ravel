@@ -65,6 +65,8 @@ class AgentSessionStore : public QObject {
     Q_PROPERTY(bool canTryAgain READ canTryAgain NOTIFY stateChanged)
     // There are saved logins on disk, whatever the Automation Space uses now.
     Q_PROPERTY(bool hasSavedLogins READ hasSavedLogins NOTIFY stateChanged)
+    // What Settings says while agents and a Sandboxed Space use the same logins; empty while they don't.
+    Q_PROPERTY(QString sharedLoginsText READ sharedLoginsText NOTIFY stateChanged)
 
 public:
     static constexpr int kDebounceMs = 1500;
@@ -96,6 +98,7 @@ public:
     bool previousUnreadable() const { return m_previousUnreadable; }
     bool canTryAgain() const;
     bool hasSavedLogins() const;
+    QString sharedLoginsText() const;
 
     // Signs the agents out everywhere: deletes the saved logins and their key, empties the live
     // session and reloads its pages. False if the saved file could not be deleted.
@@ -194,6 +197,7 @@ private:
     bool m_replacingSession { false };
     // A Sandboxed Space may have used the private session since it was last replaced.
     bool m_sessionMayBeMixed { false };
+    bool m_sharesLogins { false };
     bool m_previousUnreadable { false };
     QString m_state { QStringLiteral("off") };
     QString m_filePath;
