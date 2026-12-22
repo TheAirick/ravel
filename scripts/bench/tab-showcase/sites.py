@@ -42,7 +42,7 @@ def domains(sites: list[dict]) -> list[str]:
     for s in sites:
         host = s["url"].split("/")[2]
         parts = host.split(".")
-        n = 3 if len(parts) >= 3 and parts[-2] in ("co", "com", "go") and len(parts[-1]) == 2 else 2
+        n = 3 if len(parts) >= 3 and parts[-2] in ("co", "com", "go", "net", "org", "gov", "edu", "ac", "or", "ne") and len(parts[-1]) == 2 else 2
         out.add(".".join(parts[-n:]))
     return sorted(out)
 

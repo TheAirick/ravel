@@ -496,14 +496,22 @@ class Run:
             self.d.prepare(self.purls["home"], urls, doms)
 
     def ravel_fonts_conf(self) -> str:
-        if not self.a.ravel:
-            return ""
-        try:
-            data = (Path(self.a.ravel) / "bin" / "ravel-shell").read_bytes()
-        except OSError:
-            return ""
-        m = re.search(rb"/nix/store/[a-z0-9]{32}-fonts\.conf", data)
-        return m.group(0).decode() if m else ""
+        """The fonts.conf path inside Ravel's launcher. The package's bin/ravel-shell may be a wrapper around
+        another wrapper (nightly builds add one for the version), so follow the chain."""
+        path, seen = Path(self.a.ravel) / "bin" / "ravel-shell", set()
+        while path not in seen and len(seen) < 5:
+            seen.add(path)
+            try:
+                data = path.read_bytes()
+            except OSError:
+                break
+            m = re.search(rb"/nix/store/[a-z0-9]{32}-fonts\.conf", data)
+            if m:
+                return m.group(0).decode()
+            nxt = [Path(x.decode()) for x in re.findall(rb"/nix/store/[a-z0-9]{32}-[A-Za-z0-9._+-]+/bin/ravel-shell", data)]
+            path = next((p for p in nxt if p not in seen), path)
+        # Without it Chromium and Firefox find no font at all on Debian: not the same pages, and a crash.
+        raise RuntimeError(f"no fonts.conf found in {self.a.ravel}/bin/ravel-shell: every browser must get the same fonts")
 
     def start_browser(self) -> None:
         self.phase = "start"
@@ -584,11 +592,24 @@ class Run:
                 if n == 0:
                     raise RuntimeError("Ravel created no ravel-tab-process scopes after 3 sites: its tab freezer is off "
                                        "(no user D-Bus/systemd session when it started?)")
+        self.check_blocking()
         with open(self.out / "opened.csv", "w", newline="") as f:
             w = csv.DictWriter(f, list(rows[0].keys()))
             w.writeheader()
             w.writerows(rows)
         self.opened = rows
+
+    def check_blocking(self) -> None:
+        """What became of the probe page's decoys: no browser in the comparison may block anything (only
+        ravel-as-installed, whose blocker is on, should). Recorded, and fatal when it is not as meant."""
+        got = (self.probe.last("probe") or {}).get("decoys") or {}
+        self.results["run_info"]["decoys"] = got
+        self.event("decoys", **got)
+        log(f"content blocking check: {got}")
+        blocked = [k for k, v in got.items() if v in ("blocked", "hidden")]
+        want = 3 if self.a.browser == "ravel-as-installed" else 0
+        if not got or len(blocked) != want:
+            raise RuntimeError(f"content blocking is not as meant for {self.a.browser}: {got or 'the probe page did not report'}")
 
     def use_tabs(self) -> None:
         self.phase = "use"
@@ -862,7 +883,7 @@ class StoppedError(Exception):
 
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--browser", required=True, choices=["ravel", "ravel-aggressive", "chromium", "firefox", "helium"])
+    p.add_argument("--browser", required=True, choices=["ravel", "ravel-aggressive", "ravel-as-installed", "chromium", "firefox", "helium"])
     p.add_argument("--helium-bin", default="", help="Helium's executable (--browser helium)")
     p.add_argument("--zen-app", default="", help=argparse.SUPPRESS)  # accepted and ignored (Zen was left out)
     p.add_argument("--tools-dir", required=True, help="directory with chromium, firefox, xvfb links")

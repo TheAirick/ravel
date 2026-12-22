@@ -7,7 +7,9 @@
 #   scripts/bench/tab-showcase/run.sh --report-only         # charts and tables from fetched results
 #
 # Options:
-#   --browsers LIST     comma-separated, run in this order (default ravel,chromium,firefox,ravel-aggressive)
+#   --browsers LIST     comma-separated, run in this order (default ravel,chromium,firefox,ravel-aggressive).
+#                       ravel-as-installed keeps Ravel's ad blocker on: give it a --date of its own, since
+#                       it is no comparison with browsers that run without one
 #   --sites FILE        site list (default sites-100.tsv next to this script; sites-300.tsv for the big run)
 #   --rev REV           Ravel commit to build and measure (default a6adec2, the RAV-48 sleeping-tab fixes)
 #   --background-min N  minutes every browser is left alone after the tabs are used (default 130:
@@ -92,7 +94,7 @@ while [ $# -gt 0 ]; do
     --key) KEY_ARG=$2; shift 2 ;;
     --ravel-store) RAVEL_STORE=$2; shift 2 ;;
     --allow-mixed-harness) ALLOW_MIXED=1; shift ;;
-    -h|--help) sed -n '2,42p' "$0" | sed 's/^# \{0,1\}//'; return 0 ;;
+    -h|--help) sed -n '2,44p' "$0" | sed 's/^# \{0,1\}//'; return 0 ;;
     *) echo "tab-showcase: unknown argument: $1" >&2; return 2 ;;
   esac
 done
@@ -110,7 +112,7 @@ if [ -n "$HOST_ARG" ] && [ -z "$RAVEL_STORE" ] && [ "$REPORT_ONLY" = 0 ]; then
 fi
 case "$DATE" in *[!A-Za-z0-9._-]*|'') echo "tab-showcase: bad --date '$DATE'" >&2; return 2 ;; esac
 for b in ${BROWSERS//,/ }; do
-  case "$b" in ravel|ravel-aggressive|chromium|firefox) ;; *) echo "tab-showcase: unknown browser $b" >&2; return 2 ;; esac
+  case "$b" in ravel|ravel-aggressive|ravel-as-installed|chromium|firefox) ;; *) echo "tab-showcase: unknown browser $b" >&2; return 2 ;; esac
 done
 [ -r "$SITES" ] || { echo "tab-showcase: no site list $SITES" >&2; return 2; }
 CACHE=${RAVEL_SHOWCASE_CACHE:-$HOME/.cache/ravel/tab-showcase}/$DATE
