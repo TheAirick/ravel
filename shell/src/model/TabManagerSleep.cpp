@@ -268,6 +268,7 @@ bool TabManager::unloadTab(int tabId)
     if (row < 0 || !canUnloadEntry(m_tabs[row]))
         return false;
 
+    settleMiniRavelTab(tabId);
     cancelPendingTabCloseTimer(tabId);
     notifyBeforeTabWake(tabId);
     exitTabHtmlFullscreen(tabId);

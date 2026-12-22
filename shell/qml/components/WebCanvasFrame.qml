@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Window
 import Ravel.Shell
 
 // Inset web canvas hosting the live multi-tab RavelWebViewItem stack & Multi-Pane Split View (§1.1, §1.6, RAV-29).
@@ -14,6 +15,16 @@ Item {
     property real pipCornerRadius: RavelConfig.tilingDesktop ? 0 : 12
     property bool pipTransitionExiting: false
     property int pipTransitionTabId: -1
+    // RAV-192: where a tab's own web view is shown while its page is in Mini Ravel.
+    property Item miniRavelHost: null
+    property bool miniRavelOverlayCovered: false
+    property bool miniRavelInputBlocked: false
+    property real miniRavelCornerRadius: Theme.canvasRadius
+    // The page that just came back from Mini Ravel settles into its pane.
+    property int settlingTabId: -1
+    property real settleScale: 1.0
+    property real settleOpacity: 1.0
+    property Item _settlingView: null
     property real inset: Theme.canvasInset
     property real cornerRadius: Theme.canvasRadius
     property bool rimVisible: true
@@ -49,6 +60,69 @@ Item {
     readonly property bool downloadNoticeVisible: !canvasFrame.downloadPromptVisible && Number(canvasFrame.downloadPrompt.notice) > 0
 
     signal searchBoxRequested()
+
+    function settlePageIn(tabId) {
+        pageSettleAnim.stop()
+        pageSettleWaitTimer.stop()
+        canvasFrame._settlingView = null
+        if (tabId < 0 || Motion.pageSettleFade <= 0) {
+            canvasFrame.settlingTabId = -1
+            return
+        }
+        canvasFrame.settleScale = Motion.reducedMotion ? 1.0 : Motion.pageSettleScale
+        canvasFrame.settleOpacity = Motion.pageSettleOpacity
+        canvasFrame.settlingTabId = tabId
+        canvasFrame._settlingView = canvasFrame.tabManager ? canvasFrame.tabManager.activeWebView : null
+        pageSettleWaitTimer.restart()
+    }
+
+    function _startPageSettle() {
+        if (canvasFrame.settlingTabId < 0 || pageSettleAnim.running)
+            return
+        pageSettleWaitTimer.stop()
+        canvasFrame._settlingView = null
+        pageSettleAnim.restart()
+    }
+
+    Connections {
+        target: canvasFrame._settlingView
+        ignoreUnknownSignals: true
+        // Starts once the page is drawn at its pane's width, not while it still has Mini Ravel's.
+        function onFramePainted(frameWidth, frameHeight) {
+            var view = canvasFrame._settlingView
+            if (view && view.frameFitsView(frameWidth, frameHeight))
+                canvasFrame._startPageSettle()
+        }
+    }
+
+    Timer {
+        id: pageSettleWaitTimer
+        interval: Motion.pageFrameWait
+        repeat: false
+        onTriggered: canvasFrame._startPageSettle()
+    }
+
+    ParallelAnimation {
+        id: pageSettleAnim
+        objectName: "pageSettleAnimation"
+        NumberAnimation {
+            target: canvasFrame
+            property: "settleScale"
+            to: 1.0
+            duration: Motion.pageSettle
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: Motion.drawerCurve
+        }
+        NumberAnimation {
+            target: canvasFrame
+            property: "settleOpacity"
+            to: 1.0
+            duration: Motion.pageSettleFade
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: Motion.easeOutCurve
+        }
+        onFinished: canvasFrame.settlingTabId = -1
+    }
 
     function focusStartPageSearch(selectText) {
         if (mainStartPage && mainStartPage.focusSearch)
@@ -667,7 +741,7 @@ Item {
                 property bool pipPlaceholderEverShown: false
                 property bool agentChromeEverShown: false
                 property bool problemCardEverShown: false
-                property bool reparentingPip: false
+                property bool reparentingView: false
                 readonly property bool pageProblem: Boolean(paneBody.webViewItem
                     && (paneBody.webViewItem.crashed || paneBody.webViewItem.unresponsive))
                 onPageProblemChanged: {
@@ -707,7 +781,14 @@ Item {
                     && tabSlot.agentActive
                     && tabSlot.internalPage === "")
 
-                readonly property bool isInPip: Boolean(tabSlot && (
+                // RAV-192: this tab's page is showing in Mini Ravel, which borrows the view itself.
+                readonly property bool isInMiniRavel: Boolean(tabSlot && tabSlot.inMiniRavel && canvasFrame.miniRavelHost)
+                readonly property bool settling: Boolean(tabSlot && canvasFrame.settlingTabId === tabSlot.tabId)
+                // The other window's item this view is shown in, or null when it is in its own pane.
+                readonly property Item borrowedBy: isInMiniRavel ? canvasFrame.miniRavelHost
+                    : (isInPip ? canvasFrame.pipVideoHost : null)
+
+                readonly property bool isInPip: Boolean(tabSlot && !isInMiniRavel && (
                     (canvasFrame.mediaController !== null
                         && canvasFrame.mediaController.pipActive
                         && canvasFrame.mediaController.pipTabId === tabSlot.tabId)
@@ -720,8 +801,8 @@ Item {
                 onIsInPipChanged: {
                     if (isInPip)
                         pipPlaceholderEverShown = true
-                    syncPipHosting()
                 }
+                onBorrowedByChanged: syncViewHost()
 
                 Component.onCompleted: {
                     if (tabSlot && tabSlot.paneVisible && tabSlot.internalPage.length > 0)
@@ -734,19 +815,16 @@ Item {
                         readerOverlayActive = true
                 }
 
-                function syncPipHosting() {
+                function syncViewHost() {
                     var view = paneBody.webViewItem
                     if (!view)
                         return
-                    reparentingPip = true
-                    if (paneBody.isInPip && canvasFrame.pipVideoHost !== null) {
-                        if (view.parent !== canvasFrame.pipVideoHost)
-                            view.parent = canvasFrame.pipVideoHost
-                    } else {
-                        if (view.parent !== webViewLoader)
-                            view.parent = webViewLoader
-                    }
-                    reparentingPip = false
+                    var host = paneBody.borrowedBy !== null ? paneBody.borrowedBy : webViewLoader
+                    if (view.parent === host)
+                        return
+                    reparentingView = true
+                    view.parent = host
+                    reparentingView = false
                 }
 
                 Component.onDestruction: {
@@ -761,13 +839,6 @@ Item {
                     function onPaneVisibleChanged() {
                         if (paneBody.tabSlot && paneBody.tabSlot.paneVisible && paneBody.tabSlot.internalPage.length > 0)
                             paneBody.internalEverShown = true
-                    }
-                }
-
-                Connections {
-                    target: canvasFrame
-                    function onPipVideoHostChanged() {
-                        paneBody.syncPipHosting()
                     }
                 }
 
@@ -795,9 +866,16 @@ Item {
                         && !paneBody.isDraftSplitPane
                         && paneBody.tabSlot.internalPage === ""
                         && (paneBody.tabSlot.isLoaded || paneBody.tabSlot.everLoaded))
-                    opacity: (paneBody.readerCoversWebView && !paneBody.isInPip) ? 0.0 : 1.0
+                    opacity: (paneBody.readerCoversWebView && !paneBody.isInPip) ? 0.0
+                        : (paneBody.settling ? canvasFrame.settleOpacity : 1.0)
+                    transform: Scale {
+                        origin.x: paneBody.width * 0.5
+                        origin.y: paneBody.height * 0.5
+                        xScale: paneBody.settling ? canvasFrame.settleScale : 1.0
+                        yScale: xScale
+                    }
                     onLoaded: {
-                        paneBody.syncPipHosting()
+                        paneBody.syncViewHost()
                         if (paneBody.tabSlot && paneBody.tabSlot.isActive
                                 && canvasFrame.tabManager
                                 && canvasFrame.tabManager.startPageState === "handoff"
@@ -814,12 +892,8 @@ Item {
                             objectName: (paneBody.tabSlot && paneBody.tabSlot.isActive) ? "webView" : ("webView_" + (paneBody.tabSlot ? paneBody.tabSlot.tabId : -1))
                             x: 0
                             y: 0
-                            width: (paneBody.isInPip && canvasFrame.pipVideoHost !== null)
-                                ? canvasFrame.pipVideoHost.width
-                                : paneBody.width
-                            height: (paneBody.isInPip && canvasFrame.pipVideoHost !== null)
-                                ? canvasFrame.pipVideoHost.height
-                                : paneBody.height
+                            width: paneBody.borrowedBy !== null ? paneBody.borrowedBy.width : paneBody.width
+                            height: paneBody.borrowedBy !== null ? paneBody.borrowedBy.height : paneBody.height
                             tabId: paneBody.tabSlot ? paneBody.tabSlot.tabId : -1
                             workspaceProfileKey: paneBody.tabSlot ? paneBody.tabSlot.workspaceProfileKey : ""
                             workspaceId: paneBody.tabSlot ? paneBody.tabSlot.workspaceId : ""
@@ -830,17 +904,19 @@ Item {
                                 && paneBody.tabSlot.agentActive
                                 && paneBody.tabSlot.agentLive
                                 && !paneBody.tabSlot.agentPaused
-                                && !paneBody.tabSlot.paneVisible)
+                                && !paneBody.tabSlot.paneVisible
+                                && !paneBody.isInMiniRavel)
                             initialUrl: paneBody.tabSlot ? paneBody.tabSlot.initialUrl : ""
                             skipInitialStartPage: paneBody.tabSlot ? paneBody.tabSlot.skipStartPage : false
                             deferredLoad: paneBody.tabSlot ? !paneBody.tabSlot.isLoaded : true
                             pipHosted: paneBody.isInPip
-                            visible: Boolean(paneBody.tabSlot && (paneBody.tabSlot.paneVisible || paneBody.isInPip))
-                            viewportLocked: paneBody.reparentingPip || (canvasFrame.viewportLocked && !paneBody.isInPip)
-                            resizeThrottleActive: (canvasFrame.resizeThrottleActive || canvasFrame.splitResizing) && !paneBody.isInPip
+                            visible: Boolean(paneBody.tabSlot && (paneBody.tabSlot.paneVisible || paneBody.borrowedBy !== null))
+                            viewportLocked: paneBody.reparentingView || (canvasFrame.viewportLocked && paneBody.borrowedBy === null)
+                            resizeThrottleActive: (canvasFrame.resizeThrottleActive || canvasFrame.splitResizing) && paneBody.borrowedBy === null
                             edgeFillColor: Theme.canvasBackdrop
-                            cornerRadius: paneBody.isInPip ? canvasFrame.pipCornerRadius : canvasFrame.cornerRadius
-                            vimInputBlocked: canvasFrame.sidebarPeeking
+                            cornerRadius: paneBody.isInMiniRavel ? canvasFrame.miniRavelCornerRadius
+                                : (paneBody.isInPip ? canvasFrame.pipCornerRadius : canvasFrame.cornerRadius)
+                            vimInputBlocked: paneBody.isInMiniRavel ? canvasFrame.miniRavelInputBlocked : (canvasFrame.sidebarPeeking
                                 || canvasFrame.sidebarHasOpenOverlay
                                 || canvasFrame.externalOverlayOpen
                                 || canvasFrame.webContextMenuOpen
@@ -852,8 +928,10 @@ Item {
                                 || canvasFrame.downloadPromptVisible
                                 || canvasFrame.downloadNoticeVisible
                                 || paneBody.readerOn
-                                || paneBody.readerOverlayActive
-                            overlayCovered: (paneBody.isInPip
+                                || paneBody.readerOverlayActive)
+                            overlayCovered: (paneBody.isInMiniRavel
+                                    ? canvasFrame.miniRavelOverlayCovered
+                                    : paneBody.isInPip
                                     ? canvasFrame.pipControlsVisible
                                     : (canvasFrame.sidebarPeeking
                                         || canvasFrame.sidebarHasOpenOverlay
@@ -877,17 +955,24 @@ Item {
                                         || tabWebView.unresponsive))
                                 && tabWebView.usesWaylandSubsurface
 
+                            // While the page is in Mini Ravel, that window shows its menus and lists.
                             onContextMenuRequested: function(ctx) {
+                                if (paneBody.isInMiniRavel)
+                                    return
                                 if (autofillPopup.visible)
                                     autofillPopup.closeInternally()
                                 canvasFrame.openWebContextMenu(tabWebView, ctx)
                             }
 
                             // A <select>'s list (or an <input list>'s suggestions) the page asks for.
-                            onSelectDropdownChanged: selectPopup.syncFromView(tabWebView)
+                            onSelectDropdownChanged: {
+                                if (!paneBody.isInMiniRavel)
+                                    selectPopup.syncFromView(tabWebView)
+                            }
 
                             onAutofillFieldDetected: function(ctx) {
-                                canvasFrame.handleAutofillFieldDetected(tabWebView, ctx)
+                                if (!paneBody.isInMiniRavel)
+                                    canvasFrame.handleAutofillFieldDetected(tabWebView, ctx)
                             }
 
                             onInlineAutofillDismissRequested: {
@@ -1110,7 +1195,7 @@ Item {
                             objectName: "pageProblemCard_" + (paneBody.tabSlot ? paneBody.tabSlot.tabId : -1)
                             webView: paneBody.webViewItem
                             cornerRadius: canvasFrame.cornerRadius
-                            visible: (showing || opacity > 0.01) && !paneBody.isInPip
+                            visible: (showing || opacity > 0.01) && paneBody.borrowedBy === null
                         }
                     }
                 }
@@ -1450,6 +1535,7 @@ Item {
                 required property int paneIndex
                 required property string readerState
                 required property bool readerOn
+                required property bool inMiniRavel
 
                 readonly property bool paneVisible: paneIndex >= 0
                 // True one-way latches (initialized to false, latched imperatively so discarding

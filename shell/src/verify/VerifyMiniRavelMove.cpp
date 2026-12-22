@@ -1,0 +1,984 @@
+// RAV-192: --verify-mini-ravel-move. A tab's live page moves into Mini Ravel and back with no copy
+// and no reload. Uses only the UI's own entry points and long-standing APIs, so the same file also
+// builds against the shell from before the change (where it fails).
+#include "verify/VerifyGates.h"
+
+#include "automation/AgentBridgeService.h"
+#include "config/RavelConfig.h"
+#include "engine/RavelWebViewItem.h"
+#include "model/SidebarListModel.h"
+#include "model/TabManager.h"
+#include "motion/FixedStepAnimationDriver.h"
+#include "verify/VerifyContext.h"
+
+#include <QApplication>
+#include <QCoreApplication>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QImage>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QPainter>
+#include <QMouseEvent>
+#include <QPointer>
+#include <QQmlApplicationEngine>
+#include <QQmlEngine>
+#include <QQmlError>
+#include <QQuickItem>
+#include <QQuickWindow>
+#include <QRegularExpression>
+#include <QThread>
+#include <QTimer>
+
+#include <algorithm>
+#include <arpa/inet.h>
+#include <atomic>
+#include <cmath>
+#include <ctime>
+#include <functional>
+#include <iostream>
+#include <memory>
+#include <mutex>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <thread>
+#include <unistd.h>
+
+namespace Ravel {
+
+namespace {
+
+// A tall page with a counter, a field, a looping muted video and a unique birth mark. `quiet` leaves
+// out everything that repaints by itself (for the animation frames).
+QByteArray fixturePage(QByteArray const& id, bool asksToLeave, bool quiet)
+{
+    QByteArray html = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Page " + id + "</title><style>"
+        "html,body{margin:0;background:#e8eefc;color:#1e293b;font:16px/1.6 sans-serif}"
+        "header{background:#3b5bdb;color:#fff;padding:28px 40px;font-size:26px}"
+        "main{padding:24px 40px}.row{height:96px;margin:0 0 14px;border-radius:10px;background:#c7d2fe}"
+        ".row:nth-child(3n){background:#fcd34d}.row:nth-child(3n+1){background:#86efac}"
+        "input{font:16px sans-serif;padding:8px;width:320px}</style></head><body><header>Page " + id + "</header><main>"
+        "<p><input id=\"t\" placeholder=\"Type here\"></p>";
+    if (!quiet)
+        html += "<video id=\"v\" src=\"/clip.webm\" muted loop autoplay playsinline width=\"160\" height=\"90\"></video>";
+    for (int i = 0; i < 40; ++i)
+        html += "<div class=\"row\"></div>";
+    html += "</main><script>window.__born=String(Math.random());window.__n=0;window.__hidden=0;window.__page='" + id + "';";
+    if (!quiet)
+        html += "setInterval(function(){window.__n++;},40);";
+    html += "document.addEventListener('visibilitychange',function(){if(document.hidden)window.__hidden++;});";
+    if (asksToLeave)
+        html += "window.addEventListener('beforeunload',function(e){e.preventDefault();e.returnValue='x';});";
+    html += "window.__clicks=0;document.addEventListener('click',function(){window.__clicks++;});"
+        "window.__state=function(){var v=document.getElementById('v');return JSON.stringify({page:window.__page,born:window.__born,"
+        "n:window.__n,hidden:window.__hidden,text:document.getElementById('t').value,y:Math.round(window.scrollY),"
+        "hist:history.length,playing:v?(!v.paused&&v.readyState>1):false,time:v?v.currentTime:0,playError:window.__playError||'',cookie:document.cookie});};"
+        "</script></body></html>";
+    return html;
+}
+
+class FixtureServer final {
+public:
+    ~FixtureServer() { stop(); }
+
+    bool start()
+    {
+        QFile clip(QStringLiteral(":/ravel/verify/resume-fixture.webm"));
+        if (clip.open(QIODevice::ReadOnly))
+            m_clip = clip.readAll();
+        m_fd = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        sockaddr_in addr {};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        socklen_t len = sizeof(addr);
+        if (m_fd < 0 || ::bind(m_fd, reinterpret_cast<sockaddr const*>(&addr), sizeof(addr)) != 0
+            || ::getsockname(m_fd, reinterpret_cast<sockaddr*>(&addr), &len) != 0 || ::listen(m_fd, 64) != 0)
+            return false;
+        m_port = ntohs(addr.sin_port);
+        m_thread = std::thread([this]() { run(); });
+        return true;
+    }
+
+    void stop()
+    {
+        m_stop = true;
+        if (m_thread.joinable())
+            m_thread.join();
+        if (m_fd >= 0)
+            ::close(m_fd);
+        m_fd = -1;
+    }
+
+    QString url(QString const& id, QString const& kind = QStringLiteral("page")) const
+    {
+        return QStringLiteral("http://127.0.0.1:%1/%2?id=%3").arg(m_port).arg(kind, id);
+    }
+
+    // How often the page itself was asked for.
+    int loads(QString const& id) const
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return static_cast<int>(m_pageLoads.count(id));
+    }
+
+private:
+    void run()
+    {
+        while (!m_stop) {
+            pollfd p { m_fd, POLLIN, 0 };
+            if (::poll(&p, 1, 50) <= 0)
+                continue;
+            int const c = ::accept(m_fd, nullptr, nullptr);
+            if (c >= 0) {
+                serve(c);
+                ::close(c);
+            }
+        }
+    }
+
+    void serve(int c)
+    {
+        QByteArray req;
+        QElapsedTimer t;
+        t.start();
+        while (t.elapsed() < 2000 && !req.contains("\r\n\r\n")) {
+            pollfd p { c, POLLIN, 0 };
+            if (::poll(&p, 1, 100) <= 0)
+                continue;
+            char buf[4096];
+            ssize_t const n = ::recv(c, buf, sizeof(buf), 0);
+            if (n <= 0)
+                break;
+            req.append(buf, n);
+        }
+        QByteArray const target = req.left(req.indexOf('\n')).trimmed().split(' ').value(1);
+        QByteArray const path = target.split('?').value(0);
+        QByteArray const id = target.mid(target.indexOf("id=") + 3);
+        QByteArray body;
+        QByteArray extra;
+        QByteArray type = "text/html; charset=utf-8";
+        QByteArray status = "200 OK";
+        if (path == "/page" || path == "/ask" || path == "/quiet") {
+            {
+                std::lock_guard<std::mutex> lock(m_mutex);
+                m_pageLoads.append(QString::fromLatin1(id));
+            }
+            body = fixturePage(id, path == "/ask", path == "/quiet");
+        } else if (path == "/clip.webm") {
+            // The media loader asks for ranges.
+            qsizetype from = 0;
+            qsizetype const at = req.toLower().indexOf("range: bytes=");
+            if (at >= 0)
+                from = req.mid(at + 13, req.indexOf('-', at + 13) - at - 13).toLongLong();
+            body = m_clip.mid(from);
+            type = "video/webm";
+            extra = "Accept-Ranges: bytes\r\n";
+            if (at >= 0) {
+                status = "206 Partial Content";
+                extra += "Content-Range: bytes " + QByteArray::number(from) + "-" + QByteArray::number(m_clip.size() - 1) + "/"
+                    + QByteArray::number(m_clip.size()) + "\r\n";
+            }
+        } else {
+            body = "none";
+        }
+        QByteArray out = "HTTP/1.1 " + status + "\r\nContent-Type: " + type + "\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: "
+            + QByteArray::number(body.size()) + "\r\n" + extra + "\r\n" + body;
+        qsizetype sent = 0;
+        while (sent < out.size()) {
+            ssize_t const n = ::send(c, out.constData() + sent, static_cast<size_t>(out.size() - sent), MSG_NOSIGNAL);
+            if (n <= 0)
+                break;
+            sent += n;
+        }
+    }
+
+    int m_fd { -1 };
+    uint16_t m_port { 0 };
+    std::atomic<bool> m_stop { false };
+    std::thread m_thread;
+    mutable std::mutex m_mutex;
+    QStringList m_pageLoads;
+    QByteArray m_clip;
+};
+
+double threadCpuMs()
+{
+    timespec ts {};
+    ::clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+    return static_cast<double>(ts.tv_sec) * 1000.0 + static_cast<double>(ts.tv_nsec) / 1.0e6;
+}
+
+double percentile(QVector<double> v, double p)
+{
+    if (v.isEmpty())
+        return 0.0;
+    std::sort(v.begin(), v.end());
+    auto const at = static_cast<qsizetype>(std::ceil(p * static_cast<double>(v.size()))) - 1;
+    return v[std::clamp<qsizetype>(at, 0, v.size() - 1)];
+}
+
+struct Gate {
+    QQuickWindow* window { nullptr };
+    QQuickWindow* mini { nullptr };
+    TabManager* tabs { nullptr };
+    FixtureServer server;
+    int failures { 0 };
+    int passes { 0 };
+
+    void check(bool ok, QString const& name, QString const& detail = {})
+    {
+        ok ? ++passes : ++failures;
+        auto& out = ok ? std::cout : std::cerr;
+        out << "ravel-shell: verify-mini-ravel-move [" << name.toStdString() << "] " << (ok ? "PASS" : "FAIL");
+        if (!detail.isEmpty())
+            out << " (" << detail.toStdString() << ")";
+        out << "\n" << std::flush;
+    }
+
+    static bool waitUntil(std::function<bool()> const& pred, int ms)
+    {
+        QElapsedTimer t;
+        t.start();
+        while (t.elapsed() < ms) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            if (pred())
+                return true;
+            QThread::msleep(3);
+        }
+        return pred();
+    }
+    static void pumpMs(int ms)
+    {
+        waitUntil([]() { return false; }, ms);
+    }
+
+    static QString js(RavelWebViewItem* view, QString const& script, int ms = 3000)
+    {
+        if (!view)
+            return {};
+        auto done = std::make_shared<bool>(false);
+        auto out = std::make_shared<QString>();
+        view->evaluateJavaScript(script, [done, out](QString const& r) {
+            *out = r;
+            *done = true;
+        });
+        waitUntil([&]() { return *done; }, ms);
+        return *out;
+    }
+
+    static QJsonObject state(RavelWebViewItem* view)
+    {
+        QString raw = js(view, QStringLiteral("window.__state ? window.__state() : '{}'"));
+        QJsonDocument doc = QJsonDocument::fromJson(raw.toUtf8());
+        if (!doc.isObject() && raw.startsWith(QLatin1Char('"'))) // a quoted string result
+            doc = QJsonDocument::fromJson(QJsonDocument::fromJson("[" + raw.toUtf8() + "]").array().at(0).toString().toUtf8());
+        return doc.object();
+    }
+
+    // The page Mini Ravel's window shows, whoever owns the view.
+    RavelWebViewItem* miniView() const
+    {
+        if (!mini || !mini->isVisible() || !mini->property("peekActive").toBool())
+            return nullptr;
+        std::function<RavelWebViewItem*(QQuickItem*)> find = [&](QQuickItem* item) -> RavelWebViewItem* {
+            if (auto* v = qobject_cast<RavelWebViewItem*>(item))
+                return v;
+            for (QQuickItem* child : item->childItems())
+                if (auto* v = find(child))
+                    return v;
+            return nullptr;
+        };
+        return find(mini->contentItem());
+    }
+
+    bool ready(RavelWebViewItem* view, QString const& id, int ms = 12000)
+    {
+        QPointer<RavelWebViewItem> safe(view);
+        return waitUntil([&]() {
+            return safe && safe->hasLivePage() && !safe->isLoading()
+                && js(safe, QStringLiteral("String(window.__page||'')"), 800).remove(QLatin1Char('"')) == id;
+        }, ms);
+    }
+
+    int openTab(QString const& id, QString const& ws = {}, QString const& kind = QStringLiteral("page"), bool activate = true)
+    {
+        int const tab = tabs->createTabInWorkspace(ws.isEmpty() ? tabs->currentWorkspaceId() : ws, server.url(id, kind), activate);
+        waitUntil([&]() { return tabs->webViewForTab(tab) != nullptr; }, 3000);
+        ready(tabs->webViewForTab(tab), id);
+        return tab;
+    }
+
+    void setUpPage(RavelWebViewItem* view, QString const& text)
+    {
+        js(view, QStringLiteral("(function(){document.getElementById('t').value='%1';window.scrollTo(0,900);"
+            "var v=document.getElementById('v');if(v&&v.paused)v.play().catch(function(e){window.__playError=String(e);});return 'ok';})()").arg(text));
+        check(waitUntil([&]() {
+            QJsonObject const s = state(view);
+            return s.value(QStringLiteral("y")).toInt() == 900 && s.value(QStringLiteral("text")).toString() == text;
+        }, 3000), QStringLiteral("fixture-typed-and-scrolled"), QString::fromUtf8(QJsonDocument(state(view)).toJson(QJsonDocument::Compact)));
+    }
+
+    // Right-click > Open in Mini Ravel, through the menu's own handler.
+    void menuOpenInMini(int tabId)
+    {
+        auto const* tab = tabs->tabById(tabId);
+        QObject* menu = window->findChild<QObject*>(
+            tab && tab->isEssential ? QStringLiteral("essentialTileContextMenu") : QStringLiteral("tabContextMenu"));
+        if (!tab || !menu) {
+            check(false, QStringLiteral("menu-found"), QString::number(tabId));
+            return;
+        }
+        menu->setProperty("targetTabId", tabId);
+        menu->setProperty("targetStackId", QString());
+        menu->setProperty("targetUrl", tab->url);
+        QMetaObject::invokeMethod(menu, "menuItemTriggered", Q_ARG(QString, QStringLiteral("open-in-peek")));
+        waitUntil([&]() { return miniView() != nullptr; }, 3000);
+    }
+
+    int openInSpace(QString const& ws)
+    {
+        QVariant ret;
+        QMetaObject::invokeMethod(mini, "promoteToSpace", Q_RETURN_ARG(QVariant, ret), Q_ARG(QVariant, ws));
+        waitUntil([&]() { return !mini->isVisible(); }, 2500);
+        return ret.toInt();
+    }
+
+    void closeMini()
+    {
+        QMetaObject::invokeMethod(mini, "dismissPeek");
+        pumpMs(50);
+    }
+
+    int urlCount(QString const& id) const
+    {
+        QVector<TabEntry> const all = tabs->tabs();
+        return static_cast<int>(std::count_if(all.begin(), all.end(), [&](TabEntry const& t) {
+            return t.url.endsWith(QStringLiteral("id=") + id);
+        }));
+    }
+
+    // Rows of the sidebar list on screen: "tab:<id>" and "group:<id>" in order.
+    QStringList rows() const
+    {
+        QStringList out;
+        SidebarListModel* model = nullptr;
+        for (auto* m : window->findChildren<SidebarListModel*>())
+            if (m->objectName() == QStringLiteral("sidebarListModel") && m->effectiveWorkspaceId() == tabs->currentWorkspaceId())
+                model = m;
+        for (int i = 0; model && i < model->rowCount(); ++i)
+            out << model->data(model->index(i, 0), SidebarListModel::RowKeyRole).toString();
+        return out;
+    }
+    bool hasRow(int tabId) const
+    {
+        QString const id = QString::number(tabId);
+        QStringList const all = rows();
+        return std::any_of(all.begin(), all.end(), [&](QString const& key) { return key.section(QLatin1Char(':'), -1) == id; });
+    }
+
+    // Same page: same engine view, same document, nothing asked of the server again, never hidden.
+    bool samePage(RavelWebViewItem* view, quint64 engineId, QJsonObject const& before, int loadsBefore, QString const& id, QString* why)
+    {
+        QJsonObject const now = state(view);
+        bool const ok = view && static_cast<quint64>(view->engineViewId()) == engineId
+            && now.value(QStringLiteral("born")) == before.value(QStringLiteral("born")) && !now.isEmpty()
+            && now.value(QStringLiteral("n")).toInt() >= before.value(QStringLiteral("n")).toInt()
+            && now.value(QStringLiteral("text")) == before.value(QStringLiteral("text"))
+            && now.value(QStringLiteral("y")).toInt() == before.value(QStringLiteral("y")).toInt()
+            && now.value(QStringLiteral("hist")) == before.value(QStringLiteral("hist"))
+            && now.value(QStringLiteral("hidden")).toInt() == before.value(QStringLiteral("hidden")).toInt()
+            && now.value(QStringLiteral("playing")) == before.value(QStringLiteral("playing"))
+            && server.loads(id) == loadsBefore;
+        *why = QStringLiteral("engine %1 -> %2, loads %3 -> %4, before %5 now %6")
+                   .arg(engineId).arg(view ? static_cast<quint64>(view->engineViewId()) : 0).arg(loadsBefore).arg(server.loads(id))
+                   .arg(QString::fromUtf8(QJsonDocument(before).toJson(QJsonDocument::Compact)),
+                       QString::fromUtf8(QJsonDocument(now).toJson(QJsonDocument::Compact)));
+        return ok;
+    }
+};
+
+// ---- Cases ----
+
+void looseTabCase(Gate& g)
+{
+    int const first = g.openTab(QStringLiteral("a1"));
+    int const tab = g.openTab(QStringLiteral("a2"));
+    int const last = g.openTab(QStringLiteral("a3"));
+    g.tabs->activateTab(tab);
+    auto* view = g.tabs->webViewForTab(tab);
+    // A second page in the same tab, so there is history to go back through.
+    view->loadUrl(g.server.url(QStringLiteral("a2b")));
+    g.ready(view, QStringLiteral("a2b"));
+    g.setUpPage(view, QStringLiteral("draft words"));
+    view->setZoomLevel(1.25);
+    g.tabs->setTabMuted(tab, true);
+    Gate::pumpMs(300);
+    g.setUpPage(view, QStringLiteral("draft words"));
+    Gate::waitUntil([&]() { return Gate::state(view).value(QStringLiteral("playing")).toBool(); }, 4000);
+
+    auto const engineId = static_cast<quint64>(view->engineViewId());
+    QJsonObject const before = Gate::state(view);
+    int const loads = g.server.loads(QStringLiteral("a2b"));
+    qsizetype const tabCount = g.tabs->tabs().size();
+    QStringList const rowsBefore = g.rows();
+
+    g.menuOpenInMini(tab);
+    Gate::pumpMs(400);
+    auto* inMini = g.miniView();
+    QString why;
+    bool const sameOut = g.samePage(inMini, engineId, before, loads, QStringLiteral("a2b"), &why);
+    g.check(before.value(QStringLiteral("playing")).toBool(), QStringLiteral("1.fixture-video-plays"));
+    g.check(sameOut, QStringLiteral("2.tab-to-mini-ravel-is-the-same-live-page"), why);
+    g.check(inMini && inMini->isMuted() && std::abs(inMini->zoomLevel() - 1.25) < 0.001 && inMini->canGoBack(),
+        QStringLiteral("3.mute-zoom-and-history-come-along"));
+    g.check(!g.hasRow(tab) && g.hasRow(first) && g.hasRow(last) && g.tabs->tabs().size() == tabCount
+            && g.urlCount(QStringLiteral("a2b")) == 1 && g.tabs->activeTabId() != tab,
+        QStringLiteral("4.row-leaves-the-sidebar-and-nothing-is-copied"), g.rows().join(QLatin1Char(' ')));
+    g.check(inMini && inMini->width() > 100 && std::abs(inMini->width() - (g.mini->width() - 12)) <= 1,
+        QStringLiteral("5.page-fills-mini-ravel"), inMini ? QString::number(inMini->width()) : QString());
+
+    int const back = g.openInSpace(g.tabs->currentWorkspaceId());
+    Gate::pumpMs(400);
+    auto* inTab = g.tabs->webViewForTab(back);
+    bool const sameBack = g.samePage(inTab, engineId, before, loads, QStringLiteral("a2b"), &why);
+    g.check(sameBack, QStringLiteral("6.mini-ravel-to-tab-is-the-same-live-page"), why);
+    g.check(back == tab && g.rows() == rowsBefore && g.tabs->tabs().size() == tabCount && g.tabs->activeTabId() == tab,
+        QStringLiteral("7.back-in-its-own-spot-without-a-copy"),
+        g.rows().join(QLatin1Char(' ')) + QStringLiteral(" was ") + rowsBefore.join(QLatin1Char(' ')));
+    g.check(inTab && inTab->isMuted() && std::abs(inTab->zoomLevel() - 1.25) < 0.001 && inTab->canGoBack()
+            && !g.mini->isVisible() && g.miniView() == nullptr,
+        QStringLiteral("8.mute-zoom-and-history-come-back"));
+}
+
+void folderCase(Gate& g)
+{
+    QString const folder = g.tabs->createGroup(QStringLiteral("Reading"), false, QColor(), QString());
+    QList<int> kids;
+    for (QString const& id : { QStringLiteral("f1"), QStringLiteral("f2"), QStringLiteral("f3") }) {
+        kids << g.tabs->createTabInGroup(folder, g.server.url(id), true);
+        Gate::waitUntil([&]() { return g.tabs->webViewForTab(kids.last()) != nullptr; }, 3000);
+        g.ready(g.tabs->webViewForTab(kids.last()), id);
+    }
+    g.tabs->setGroupExpanded(folder, true);
+    Gate::pumpMs(100);
+    auto* view = g.tabs->webViewForTab(kids[1]);
+    auto const engineId = static_cast<quint64>(view->engineViewId());
+    QStringList const rowsBefore = g.rows();
+    // From behind another tab: its page is not on screen when it is picked.
+    g.menuOpenInMini(kids[1]);
+    Gate::pumpMs(300);
+    bool const out = g.miniView() && static_cast<quint64>(g.miniView()->engineViewId()) == engineId && !g.hasRow(kids[1]);
+    // Its neighbour above goes away meanwhile.
+    g.tabs->closeTab(kids[0]);
+    Gate::pumpMs(50);
+    int const back = g.openInSpace(g.tabs->currentWorkspaceId());
+    Gate::pumpMs(200);
+    QStringList want = rowsBefore;
+    want.removeIf([&](QString const& key) { return key.section(QLatin1Char(':'), -1) == QString::number(kids[0]); });
+    auto const* entry = g.tabs->tabById(kids[1]);
+    g.check(out && back == kids[1] && entry && entry->groupId == folder && g.rows() == want
+            && g.server.loads(QStringLiteral("f2")) == 1,
+        QStringLiteral("9.folder-tab-returns-to-its-folder-and-place"),
+        g.rows().join(QLatin1Char(' ')) + QStringLiteral(" want ") + want.join(QLatin1Char(' ')));
+}
+
+void savedSpotCase(Gate& g, bool essential, AgentBridgeService* bridge)
+{
+    QString const id = essential ? QStringLiteral("ess") : QStringLiteral("pin");
+    QString const tag = essential ? QStringLiteral("essential") : QStringLiteral("pinned");
+    int const no = essential ? 14 : 10;
+    int const tab = g.openTab(id);
+    int const other = g.openTab(id + QStringLiteral("x"));
+    essential ? g.tabs->setTabEssential(tab, true) : g.tabs->setTabPinned(tab, true);
+    Gate::pumpMs(150);
+    g.tabs->activateTab(tab);
+    Gate::pumpMs(150);
+    auto* view = g.tabs->webViewForTab(tab);
+    if (!g.ready(view, id)) {
+        g.check(false, QStringLiteral("%1.%2-ready").arg(no).arg(tag));
+        return;
+    }
+    g.setUpPage(view, QStringLiteral("kept"));
+    auto const engineId = static_cast<quint64>(view->engineViewId());
+    int const loads = g.server.loads(id);
+    QJsonObject const before = Gate::state(view);
+    QStringList const rowsBefore = g.rows();
+    auto spotKept = [&]() {
+        auto const* entry = g.tabs->tabById(tab);
+        return entry && entry->isEssential == essential && entry->isPinned == !essential && g.urlCount(id) == 1 && g.rows() == rowsBefore;
+    };
+
+    g.menuOpenInMini(tab);
+    Gate::pumpMs(250);
+    QString why;
+    g.check(g.samePage(g.miniView(), engineId, before, loads, id, &why) && spotKept(),
+        QStringLiteral("%1.%2-spot-stays-while-its-page-is-out").arg(no).arg(tag), why);
+
+    if (essential && bridge) {
+        QJsonObject reply;
+        bool done = false;
+        auto shared = std::make_shared<std::pair<QJsonObject, bool>>();
+        bridge->handleCommand(QStringLiteral("tabs"), QJsonObject { { QStringLiteral("type"), QStringLiteral("tabs") } },
+            [shared](QJsonObject const& r) { *shared = { r, true }; });
+        Gate::waitUntil([&]() { return shared->second; }, 4000);
+        reply = shared->first;
+        done = shared->second;
+        bool listed = false;
+        for (QJsonValue const& v : reply.value(QStringLiteral("tabs")).toArray())
+            listed = listed || v.toObject().value(QStringLiteral("tab_id")).toInt() == tab
+                || v.toObject().value(QStringLiteral("id")).toInt() == tab;
+        auto snap = std::make_shared<std::pair<QJsonObject, bool>>();
+        bridge->handleCommand(QStringLiteral("snapshot"),
+            QJsonObject { { QStringLiteral("type"), QStringLiteral("snapshot") }, { QStringLiteral("tab_id"), tab } },
+            [snap](QJsonObject const& r) { *snap = { r, true }; });
+        Gate::waitUntil([&]() { return snap->second; }, 6000);
+        g.check(done && reply.value(QStringLiteral("status")).toString() == QStringLiteral("ok")
+                && !reply.value(QStringLiteral("tabs")).toArray().isEmpty() && !listed && snap->second
+                && snap->first.value(QStringLiteral("status")).toString() != QStringLiteral("ok"),
+            QStringLiteral("17.essential-in-mini-ravel-stays-hidden-from-agents"),
+            QString::fromUtf8(QJsonDocument(snap->first).toJson(QJsonDocument::Compact)).left(200));
+    }
+
+    g.tabs->activateTab(tab); // clicking the row or tile
+    Gate::waitUntil([&]() { return !g.mini->isVisible(); }, 2500);
+    Gate::pumpMs(200);
+    g.check(g.samePage(g.tabs->webViewForTab(tab), engineId, before, loads, id, &why) && spotKept()
+            && !g.mini->isVisible() && g.tabs->activeTabId() == tab,
+        QStringLiteral("%1.clicking-the-%2-spot-brings-the-page-back").arg(no + 1).arg(tag), why);
+
+    // Closing Mini Ravel keeps the saved spot and its page.
+    g.menuOpenInMini(tab);
+    Gate::pumpMs(200);
+    g.closeMini();
+    Gate::waitUntil([&]() { return !g.mini->isVisible(); }, 2500);
+    auto* kept = g.tabs->webViewForTab(tab);
+    g.check(kept && kept->hasLivePage() && static_cast<quint64>(kept->engineViewId()) == engineId && spotKept()
+            && g.server.loads(id) == loads,
+        QStringLiteral("%1.closing-mini-ravel-keeps-the-%2-page").arg(no + 2).arg(tag));
+    g.tabs->activateTab(other);
+}
+
+void bornInMiniCase(Gate& g, QString const& id, QString const& ws, bool expectLive, QString const& name)
+{
+    qsizetype const count = g.tabs->tabs().size();
+    QMetaObject::invokeMethod(g.mini, "openPeek", Q_ARG(QVariant, g.server.url(id)), Q_ARG(QVariant, false));
+    Gate::waitUntil([&]() { return g.miniView() != nullptr; }, 3000);
+    auto* view = g.miniView();
+    if (!g.ready(view, id)) {
+        g.check(false, name + QStringLiteral("-ready"));
+        return;
+    }
+    g.setUpPage(view, QStringLiteral("typed here"));
+    view->setZoomLevel(1.1);
+    view->setMuted(true);
+    Gate::pumpMs(250);
+    g.setUpPage(view, QStringLiteral("typed here"));
+    auto const engineId = static_cast<quint64>(view->engineViewId());
+    int const loads = g.server.loads(id);
+    Gate::waitUntil([&]() { return Gate::state(view).value(QStringLiteral("playing")).toBool(); }, 4000);
+    QJsonObject const before = Gate::state(view);
+    int const tab = g.openInSpace(ws);
+    Gate::waitUntil([&]() { return g.tabs->webViewForTab(tab) != nullptr; }, 3000);
+    auto* inTab = g.tabs->webViewForTab(tab);
+    QString why;
+    auto const* entry = g.tabs->tabById(tab);
+    bool const placed = entry && entry->workspaceId == ws && g.tabs->activeTabId() == tab
+        && g.tabs->currentWorkspaceId() == ws && g.tabs->tabs().size() == count + 1;
+    if (expectLive) {
+        Gate::pumpMs(300);
+        g.check(g.samePage(inTab, engineId, before, loads, id, &why) && placed && inTab->isMuted()
+                && std::abs(inTab->zoomLevel() - 1.1) < 0.001 && inTab->title() == QStringLiteral("Page ") + id
+                && entry->title == QStringLiteral("Page ") + id,
+            name, QStringLiteral("placed=%1 muted=%2 zoom=%3 title=%4 | ").arg(placed).arg(inTab ? inTab->isMuted() : false)
+                      .arg(inTab ? inTab->zoomLevel() : 0).arg(entry ? entry->title : QString()) + why);
+        return;
+    }
+    bool const loaded = g.ready(inTab, id);
+    QJsonObject const now = Gate::state(inTab);
+    g.check(loaded && placed && now.value(QStringLiteral("born")) != before.value(QStringLiteral("born"))
+            && g.server.loads(id) == loads + 1 && inTab->isPageViewPrivate() == g.tabs->isWorkspaceSandboxed(ws)
+            && !now.value(QStringLiteral("cookie")).toString().contains(QStringLiteral("login")),
+        name, QString::fromUtf8(QJsonDocument(now).toJson(QJsonDocument::Compact)));
+}
+
+void loginsCase(Gate& g)
+{
+    QString const home = g.tabs->currentWorkspaceId();
+    QString const twin = g.tabs->createWorkspace(QStringLiteral("Work"), QString(), QColor(QStringLiteral("#7AA2F7")));
+    QString const sandbox = g.tabs->createWorkspace(QStringLiteral("Test Box"), QString(), QColor(QStringLiteral("#F7768E")));
+    RavelConfig::instance()->setSpaceLoginsMode(sandbox, QStringLiteral("sandboxed"));
+    Gate::pumpMs(200);
+    g.tabs->switchWorkspace(home);
+    bornInMiniCase(g, QStringLiteral("m2"), twin, true, QStringLiteral("19.started-in-mini-ravel-moves-live-to-another-space"));
+    g.tabs->switchWorkspace(home);
+
+    // Signed in here (a cookie), then opened in a Sandboxed Space.
+    int const tab = g.openTab(QStringLiteral("s1"), home);
+    auto* view = g.tabs->webViewForTab(tab);
+    Gate::js(view, QStringLiteral("(document.cookie='login=secret; path=/','ok')"));
+    auto const engineId = static_cast<quint64>(view->engineViewId());
+    g.menuOpenInMini(tab);
+    int const moved = g.openInSpace(sandbox);
+    Gate::waitUntil([&]() { return g.tabs->webViewForTab(moved) && g.tabs->webViewForTab(moved)->hasLivePage(); }, 5000);
+    auto* fresh = g.tabs->webViewForTab(moved);
+    bool ok = g.ready(fresh, QStringLiteral("s1"));
+    QJsonObject now = Gate::state(fresh);
+    g.check(ok && fresh->isPageViewPrivate() && static_cast<quint64>(fresh->engineViewId()) != engineId
+            && now.value(QStringLiteral("cookie")).toString().isEmpty() && g.server.loads(QStringLiteral("s1")) == 2
+            && g.urlCount(QStringLiteral("s1")) == 1 && g.tabs->tabById(moved)->workspaceId == sandbox,
+        QStringLiteral("20.different-logins-load-fresh-signed-out"), QString::fromUtf8(QJsonDocument(now).toJson(QJsonDocument::Compact)));
+
+    // And the other way round.
+    auto const sandboxId = static_cast<quint64>(fresh ? fresh->engineViewId() : 0);
+    Gate::js(fresh, QStringLiteral("(document.cookie='boxed=1; path=/','ok')"));
+    g.menuOpenInMini(moved);
+    bool const stillPrivate = g.miniView() && g.miniView()->isPageViewPrivate();
+    int const out = g.openInSpace(home);
+    Gate::waitUntil([&]() { return g.tabs->webViewForTab(out) && g.tabs->webViewForTab(out)->hasLivePage(); }, 5000);
+    auto* normal = g.tabs->webViewForTab(out);
+    ok = g.ready(normal, QStringLiteral("s1"));
+    now = Gate::state(normal);
+    g.check(ok && stillPrivate && !normal->isPageViewPrivate() && static_cast<quint64>(normal->engineViewId()) != sandboxId
+            && !now.value(QStringLiteral("cookie")).toString().contains(QStringLiteral("boxed"))
+            && g.urlCount(QStringLiteral("s1")) == 1,
+        QStringLiteral("21.sandboxed-page-never-enters-a-signed-in-space"), QString::fromUtf8(QJsonDocument(now).toJson(QJsonDocument::Compact)));
+    Gate::js(normal, QStringLiteral("(document.cookie='login=; path=/; max-age=0','ok')"));
+
+    g.tabs->switchWorkspace(home);
+    bornInMiniCase(g, QStringLiteral("m3"), sandbox, false, QStringLiteral("22.started-in-mini-ravel-loads-fresh-in-a-sandboxed-space"));
+    g.tabs->switchWorkspace(home);
+}
+
+void closeCase(Gate& g)
+{
+    QString const folder = g.tabs->createGroup(QStringLiteral("Later"), false, QColor(), QString());
+    int const a = g.tabs->createTabInGroup(folder, g.server.url(QStringLiteral("c1")), true);
+    g.ready(g.tabs->webViewForTab(a), QStringLiteral("c1"));
+    int const b = g.tabs->createTabInGroup(folder, g.server.url(QStringLiteral("c2")), true);
+    g.ready(g.tabs->webViewForTab(b), QStringLiteral("c2"));
+    int const c = g.tabs->createTabInGroup(folder, g.server.url(QStringLiteral("c3")), true);
+    g.ready(g.tabs->webViewForTab(c), QStringLiteral("c3"));
+    g.tabs->setGroupExpanded(folder, true);
+    Gate::pumpMs(100);
+    qsizetype const place = g.rows().indexOf(QRegularExpression(QStringLiteral(".*:%1$").arg(b)));
+    qsizetype const count = g.tabs->tabs().size();
+    g.menuOpenInMini(b);
+    Gate::pumpMs(100);
+    g.closeMini();
+    Gate::waitUntil([&]() { return !g.mini->isVisible() && !g.tabs->tabById(b); }, 4000);
+    bool const closed = !g.mini->isVisible() && !g.tabs->tabById(b) && g.tabs->tabs().size() == count - 1
+        && g.urlCount(QStringLiteral("c2")) == 0;
+    int const again = g.tabs->reopenLastClosedTab();
+    Gate::pumpMs(150);
+    auto const* entry = g.tabs->tabById(again);
+    g.check(closed && entry && entry->url.endsWith(QStringLiteral("id=c2")) && entry->groupId == folder
+            && g.rows().indexOf(QRegularExpression(QStringLiteral(".*:%1$").arg(again))) == place,
+        QStringLiteral("23.closing-mini-ravel-closes-the-tab-and-reopen-restores-its-spot"),
+        QStringLiteral("closed=%1 place %2 rows %3").arg(closed).arg(place).arg(g.rows().join(QLatin1Char(' '))));
+
+    // A page with unsaved changes still asks.
+    int const ask = g.openTab(QStringLiteral("q1"), {}, QStringLiteral("ask"));
+    auto* view = g.tabs->webViewForTab(ask);
+    QPointF const at = view->mapToScene(QPointF(view->width() * 0.5, view->height() * 0.7));
+    for (int i = 0; i < 5 && Gate::js(view, QStringLiteral("String(window.__clicks)")).remove(QLatin1Char('"')).toInt() < 1; ++i) {
+        QMouseEvent press(QEvent::MouseButtonPress, at, at, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent release(QEvent::MouseButtonRelease, at, at, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(g.window, &press);
+        QCoreApplication::sendEvent(g.window, &release);
+        Gate::pumpMs(150);
+    }
+    g.menuOpenInMini(ask);
+    Gate::pumpMs(150);
+    auto bar = [&]() { return g.mini->findChild<QQuickItem*>(QStringLiteral("peekBeforeUnloadBar")); };
+    auto asked = [&]() { return bar() && bar()->isVisible(); };
+    g.closeMini();
+    bool const askedOnce = Gate::waitUntil(asked, 5000);
+    if (askedOnce)
+        QMetaObject::invokeMethod(bar(), "denyClicked");
+    Gate::pumpMs(200);
+    bool const stayed = g.mini->isVisible() && g.tabs->tabById(ask) && g.miniView();
+    g.closeMini();
+    bool const askedTwice = Gate::waitUntil(asked, 5000);
+    if (askedTwice)
+        QMetaObject::invokeMethod(bar(), "allowClicked");
+    bool const left = Gate::waitUntil([&]() { return !g.mini->isVisible() && !g.tabs->tabById(ask); }, 6000);
+    g.check(askedOnce && stayed && askedTwice && left, QStringLiteral("24.leave-site-question-still-applies"),
+        QStringLiteral("asked=%1 stayed=%2 again=%3 left=%4").arg(askedOnce).arg(stayed).arg(askedTwice).arg(left));
+}
+
+void replaceAndRestartCase(Gate& g)
+{
+    int const tab = g.openTab(QStringLiteral("r1"));
+    int const after = g.openTab(QStringLiteral("r2"));
+    Q_UNUSED(after);
+    QStringList const rowsBefore = g.rows();
+    auto const engineId = static_cast<quint64>(g.tabs->webViewForTab(tab)->engineViewId());
+    g.menuOpenInMini(tab);
+    Gate::pumpMs(150);
+    bool const out = !g.hasRow(tab) && g.miniView();
+
+    // What a crash or a quit right now would leave behind: session.json as written from this state.
+    QJsonObject const saved = g.tabs->serializeSessionToJson();
+    TabManager next;
+    bool const restored = next.restoreSessionFromJson(saved, /*deferAllTabs=*/true);
+    QStringList was;
+    QStringList now;
+    for (TabEntry const& t : g.tabs->tabs())
+        was << t.url + QLatin1Char('|') + t.workspaceId + QLatin1Char('|') + t.groupId;
+    int const inMini = tab;
+    bool visibleAgain = false;
+    for (TabEntry const& t : next.tabs()) {
+        now << t.url + QLatin1Char('|') + t.workspaceId + QLatin1Char('|') + t.groupId;
+        if (t.url.endsWith(QStringLiteral("id=r1")))
+            visibleAgain = next.isTabVisibleInSidebar(t.id);
+    }
+    g.check(out && restored && was == now && visibleAgain && g.tabs->tabById(inMini),
+        QStringLiteral("25.after-a-crash-or-quit-the-tab-is-back-in-its-spot"),
+        QStringLiteral("out=%1 restored=%2 same=%3 visible=%4").arg(out).arg(restored).arg(was == now).arg(visibleAgain));
+
+    // Something else opens in Mini Ravel: the tab's page goes home, alive.
+    QMetaObject::invokeMethod(g.mini, "openPeek", Q_ARG(QVariant, g.server.url(QStringLiteral("r3"))), Q_ARG(QVariant, false));
+    Gate::waitUntil([&]() { return g.miniView() && g.miniView()->url().endsWith(QStringLiteral("id=r3")); }, 5000);
+    auto* home = g.tabs->webViewForTab(tab);
+    g.check(out && g.rows() == rowsBefore && home && home->hasLivePage() && static_cast<quint64>(home->engineViewId()) == engineId
+            && g.server.loads(QStringLiteral("r1")) == 1 && g.miniView() && g.miniView() != home,
+        QStringLiteral("26.another-page-in-mini-ravel-sends-the-tab-home"), g.rows().join(QLatin1Char(' ')));
+    g.closeMini();
+    Gate::waitUntil([&]() { return !g.mini->isVisible(); }, 3000);
+}
+
+// Both moves at a fixed 120 Hz clock: no blank frame, and each frame's GUI-thread cost (animation
+// step + polish + sync, as --verify-motion measures it). Frames go to $RAVEL_MINI_RAVEL_FRAMES_DIR.
+void animationCase(Gate& g, QQmlApplicationEngine& engine)
+{
+    QString const framesDir = qEnvironmentVariable("RAVEL_MINI_RAVEL_FRAMES_DIR").trimmed();
+    int const other = g.openTab(QStringLiteral("z1"), {}, QStringLiteral("quiet"));
+    int const tab = g.openTab(QStringLiteral("z2"), {}, QStringLiteral("quiet"));
+    // The neighbour that fills the main window next has to have drawn once: any switch to a tab that never
+    // has (this move or a plain click) shows the empty pane until its first frame.
+    for (int const id : { other, tab }) {
+        g.tabs->activateTab(id);
+        Gate::waitUntil([&]() {
+            auto* v = g.tabs->webViewForTab(id);
+            return v && v->hasFrame() && v->frameFitsView(v->width(), v->height());
+        }, 5000);
+        Gate::pumpMs(100);
+    }
+    Gate::pumpMs(400);
+
+    FixedStepAnimationDriver driver;
+    driver.install();
+    struct Run {
+        QVector<double> cpu;
+        int frames { 0 };
+        int blank { 0 };
+        QStringList csv;
+    };
+    // The fixture page is never dark or white in its middle: a blank pane would be.
+    auto pageShows = [](QImage const& img, QQuickItem* area) {
+        if (img.isNull() || !area)
+            return false;
+        qreal const dpr = img.devicePixelRatio();
+        QRectF const r = area->mapRectToScene(area->boundingRect());
+        int coloured = 0;
+        int seen = 0;
+        for (int y = 1; y < 10; ++y) {
+            for (int x = 1; x < 10; ++x) {
+                QPoint const p(static_cast<int>((r.x() + r.width() * x / 10.0) * dpr), static_cast<int>((r.y() + r.height() * y / 10.0) * dpr));
+                if (!img.rect().contains(p))
+                    continue;
+                ++seen;
+                QColor const c = img.pixelColor(p);
+                if (c.alpha() > 0 && std::max({ c.red(), c.green(), c.blue() }) - std::min({ c.red(), c.green(), c.blue() }) > 12)
+                    ++coloured;
+            }
+        }
+        return seen > 0 && coloured * 3 > seen;
+    };
+    auto* canvas = g.window->findChild<QQuickItem*>(QStringLiteral("webCanvasFrame"));
+    auto* miniCanvas = g.mini->findChild<QQuickItem*>(QStringLiteral("peekCanvasContainer"));
+    auto run = [&](QString const& name, std::function<void()> const& act, int ms, bool save) {
+        Run r;
+        if (auto* e = qmlEngine(g.window))
+            e->collectGarbage();
+        Q_UNUSED(engine);
+        for (int i = 0; i < 20; ++i) {
+            driver.step();
+            Gate::pumpMs(2);
+        }
+        double syncAt = -1;
+        QMetaObject::Connection const c1 = QObject::connect(g.window, &QQuickWindow::afterSynchronizing, g.window, [&]() { syncAt = threadCpuMs(); }, Qt::DirectConnection);
+        QMetaObject::Connection const c2 = QObject::connect(g.mini, &QQuickWindow::afterSynchronizing, g.mini, [&]() { syncAt = threadCpuMs(); }, Qt::DirectConnection);
+        act();
+        QCoreApplication::processEvents();
+        int const steps = static_cast<int>(ms * 120 / 1000);
+        for (int i = 0; i < steps; ++i) {
+            // Give the page's process real time to draw, as it would have at 120 Hz.
+            QElapsedTimer real;
+            real.start();
+            while (real.elapsed() < 8)
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 2);
+            double const t0 = threadCpuMs();
+            driver.step();
+            double cost = threadCpuMs() - t0;
+            syncAt = -1;
+            double const m0 = threadCpuMs();
+            QImage const mainImg = g.window->grabWindow();
+            cost += (syncAt >= m0 ? syncAt : threadCpuMs()) - m0;
+            QImage miniImg;
+            bool const miniOn = g.mini->isVisible();
+            if (miniOn) {
+                syncAt = -1;
+                double const p0 = threadCpuMs();
+                miniImg = g.mini->grabWindow();
+                cost += (syncAt >= p0 ? syncAt : threadCpuMs()) - p0;
+            }
+            r.cpu << cost;
+            ++r.frames;
+            double const card = miniOn ? g.mini->property("cardOpacity").toDouble() : 0.0;
+            bool const mainOk = pageShows(mainImg, canvas);
+            bool const miniOk = !miniOn || card < 0.35 || pageShows(miniImg, miniCanvas);
+            if (!mainOk || !miniOk)
+                ++r.blank;
+            r.csv << QStringLiteral("%1,%2,%3,%4,%5,%6,%7,%8")
+                         .arg(i).arg(i * 1000.0 / 120.0, 0, 'f', 1).arg(cost, 0, 'f', 3).arg(card, 0, 'f', 3)
+                         .arg(g.mini->property("cardScale").toDouble(), 0, 'f', 4)
+                         .arg(canvas ? canvas->property("settleOpacity").toDouble() : 1.0, 0, 'f', 3)
+                         .arg(canvas ? canvas->property("settleScale").toDouble() : 1.0, 0, 'f', 4)
+                         .arg(QStringLiteral("%1/%2").arg(mainOk).arg(miniOk));
+            if (save && !framesDir.isEmpty()) {
+                QImage both(mainImg.width() + 24 + g.mini->width(), std::max(mainImg.height(), g.mini->height()), QImage::Format_RGB32);
+                both.fill(QColor(QStringLiteral("#26293a")));
+                QPainter p(&both);
+                p.drawImage(0, 0, mainImg);
+                if (miniOn)
+                    p.drawImage(mainImg.width() + 24, 0, miniImg);
+                p.end();
+                QDir().mkpath(QDir(framesDir).filePath(name));
+                both.save(QDir(framesDir).filePath(QStringLiteral("%1/%2.png").arg(name).arg(i, 3, 10, QLatin1Char('0'))));
+            }
+        }
+        QObject::disconnect(c1);
+        QObject::disconnect(c2);
+        if (save && !framesDir.isEmpty()) {
+            QFile f(QDir(framesDir).filePath(name + QStringLiteral(".csv")));
+            if (f.open(QIODevice::WriteOnly))
+                f.write("frame,ms,gui_cpu_ms,mini_opacity,mini_scale,page_opacity,page_scale,main_ok/mini_ok\n" + r.csv.join(QLatin1Char('\n')).toUtf8() + "\n");
+        }
+        return r;
+    };
+
+    auto outMove = [&]() { g.menuOpenInMini(tab); };
+    auto backMove = [&]() {
+        QVariant ret;
+        QMetaObject::invokeMethod(g.mini, "promoteToSpace", Q_RETURN_ARG(QVariant, ret), Q_ARG(QVariant, g.tabs->currentWorkspaceId()));
+    };
+    Run out;
+    Run back;
+    QVector<double> outMax;
+    QVector<double> backMax;
+    for (int i = 0; i < 4; ++i) { // the first pair warms up
+        Run const o = run(QStringLiteral("out"), outMove, 420, i == 1);
+        Run const b = run(QStringLiteral("back"), backMove, 420, i == 1);
+        out.blank += o.blank;
+        back.blank += b.blank;
+        for (Run const* r : { &o, &b })
+            for (QString const& line : r->csv)
+                if (!line.endsWith(QStringLiteral("1/1")))
+                    std::cerr << "ravel-shell: verify-mini-ravel-move blank in run " << i << (r == &o ? " out: " : " back: ") << line.toStdString() << "\n";
+        if (i == 0)
+            continue;
+        out.cpu += o.cpu;
+        back.cpu += b.cpu;
+        out.frames += o.frames;
+        back.frames += b.frames;
+        outMax << *std::max_element(o.cpu.begin(), o.cpu.end());
+        backMax << *std::max_element(b.cpu.begin(), b.cpu.end());
+    }
+    driver.uninstall();
+    bool const settled = !g.mini->isVisible() && g.mini->property("cardOpacity").toDouble() == 1.0
+        && canvas && canvas->property("settleOpacity").toDouble() == 1.0 && g.tabs->activeTabId() == tab
+        && g.server.loads(QStringLiteral("z2")) == 1;
+    g.check(settled && out.blank == 0, QStringLiteral("27.no-blank-frame-on-the-way-out"), QStringLiteral("%1 blank, settled=%2").arg(out.blank).arg(settled));
+    g.check(settled && back.blank == 0, QStringLiteral("28.no-blank-frame-on-the-way-back"), QStringLiteral("%1 blank").arg(back.blank));
+    auto budget = [&](QString const& name, Run const& r, QVector<double> const& maxes) {
+        double const p95 = percentile(r.cpu, 0.95);
+        double const top = percentile(maxes, 0.5);
+        g.check(p95 <= 4.0 && top <= 8.3, name,
+            QStringLiteral("%1 frames, both windows: p50 %2 ms, p95 %3 ms (limit 4.0), median of the runs' slowest %4 ms (limit 8.3, one 120 Hz frame)")
+                .arg(r.frames).arg(percentile(r.cpu, 0.5), 0, 'f', 2).arg(p95, 0, 'f', 2).arg(top, 0, 'f', 2));
+    };
+    budget(QStringLiteral("budget mini-ravel-out"), out, outMax);
+    budget(QStringLiteral("budget mini-ravel-back"), back, backMax);
+}
+
+} // namespace
+
+bool runVerifyMiniRavelMove(VerifyContext& ctx)
+{
+    auto gate = std::make_shared<Gate>();
+    auto* engine = ctx.engine;
+    auto* warnings = ctx.qmlWarnings;
+    auto* bridge = ctx.agentBridgeService;
+    QObject* root = engine->rootObjects().isEmpty() ? nullptr : engine->rootObjects().first();
+    gate->window = qobject_cast<QQuickWindow*>(root);
+    gate->mini = root ? root->findChild<QQuickWindow*>(QStringLiteral("peekWindow")) : nullptr;
+    gate->tabs = root ? root->findChild<TabManager*>(QStringLiteral("tabManager")) : nullptr;
+    if (!gate->window || !gate->mini || !gate->tabs || !gate->server.start()) {
+        std::cerr << "ravel-shell: verify-mini-ravel-move FAILED: missing window, Mini Ravel, tabs or fixture server\n";
+        return false;
+    }
+    QTimer::singleShot(200, ctx.app, [gate, engine, warnings, bridge]() {
+        Gate& g = *gate;
+        auto* config = RavelConfig::instance();
+        QString const home = g.tabs->currentWorkspaceId();
+        config->setSpaceAutomationTrust(home, QStringLiteral("full-control"));
+        config->setSpaceAutomationAllowAuth(home, true);
+        config->addSpaceAutomationDomain(home, QStringLiteral("127.0.0.1"));
+        config->setAutomationEnabled(true);
+
+        QString const only = qEnvironmentVariable("RAVEL_MINI_RAVEL_ONLY");
+        auto wants = [&](char const* name) { return only.isEmpty() || only.split(QLatin1Char(',')).contains(QLatin1String(name)); };
+        if (wants("loose"))
+            looseTabCase(g);
+        if (wants("folder"))
+            folderCase(g);
+        if (wants("pinned"))
+            savedSpotCase(g, false, nullptr);
+        if (wants("essential"))
+            savedSpotCase(g, true, bridge);
+        if (wants("born"))
+            bornInMiniCase(g, QStringLiteral("m1"), home, true, QStringLiteral("18.started-in-mini-ravel-moves-live-into-a-tab"));
+        if (wants("logins"))
+            loginsCase(g);
+        if (wants("close"))
+            closeCase(g);
+        if (wants("restart"))
+            replaceAndRestartCase(g);
+        if (wants("motion"))
+            animationCase(g, *engine);
+        g.check(warnings->isEmpty(), QStringLiteral("31.no-qml-warnings"), warnings->isEmpty() ? QString() : warnings->first().toString());
+
+        if (wants("quit")) {
+            // Quitting with a tab in Mini Ravel: Ravel closes and the tab is still there to be saved.
+            int const tab = g.openTab(QStringLiteral("e1"));
+            g.menuOpenInMini(tab);
+            bool const out = !g.hasRow(tab) && g.miniView();
+            g.window->close();
+            Gate::waitUntil([&]() { return !g.window->isVisible(); }, 4000);
+            auto const* entry = g.tabs->tabById(tab);
+            g.check(out && !g.window->isVisible() && !g.mini->isVisible() && entry && g.tabs->isTabVisibleInSidebar(tab),
+                QStringLiteral("32.quitting-keeps-the-tab"));
+        }
+        std::cout << "ravel-shell: verify-mini-ravel-move summary: passes=" << g.passes << " failures=" << g.failures << "\n" << std::flush;
+        g.server.stop();
+        QCoreApplication::exit(g.failures == 0 ? 0 : 1);
+    });
+    return true;
+}
+
+} // namespace Ravel

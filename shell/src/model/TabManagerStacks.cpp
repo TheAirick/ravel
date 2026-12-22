@@ -90,6 +90,7 @@ void TabManager::setTabEssential(int tabId, bool essential)
     if (row < 0 || m_tabs.at(row).isEssential == essential)
         return;
 
+    settleMiniRavelTab(tabId);
     // B6: Essentials always run in the Shared jar; unload before crossing Sandboxed <-> Essential.
     SessionJar const beforeJar = jarForTab(m_tabs.at(row));
     SessionJar const afterJar = essential ? SessionJar::Shared : jarFor(m_currentWorkspaceId, false);
@@ -231,6 +232,8 @@ QString TabManager::stackTabs(int targetTabId, int draggedTabId)
 
     if (!bothEssential && !bothPinnedSameSpace)
         return {};
+    settleMiniRavelTab(targetTabId);
+    settleMiniRavelTab(draggedTabId);
 
     // Cleanly unsplit either tab first so Stacks and Split Groups never conflict (RAV-29).
     QString const activeSplitBefore = activeSplitGroupId();
@@ -470,6 +473,8 @@ bool TabManager::closeStack(QString const& stackId)
     for (int idx = static_cast<int>(memberRows.size()) - 1; idx >= 0; --idx) {
         int const row = memberRows.at(idx);
         int const tabId = m_tabs.at(row).id;
+        if (isTabInMiniRavel(tabId))
+            endMiniRavelHosting(QStringLiteral("closed"));
         disconnectTabConnections(m_tabs[row]);
         if (m_tabs[row].webView)
             m_tabs[row].webView->shutdown();

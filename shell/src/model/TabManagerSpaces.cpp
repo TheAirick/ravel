@@ -748,7 +748,10 @@ QVariantMap TabManager::applyWorkspaceMove(
         }
     }
 
-    // Step 3: Exit transient state.
+    // Step 3: Exit transient state. A page in Mini Ravel only stays there while it is on its way to
+    // the main window with the same logins (RAV-192).
+    if (unitTabSet.contains(m_miniRavelTabId) && (crossing || !activateOption))
+        returnMiniRavelTabQuietly();
     for (int tid : unit.tabIds)
         exitTabHtmlFullscreen(tid);
     if (unitTabSet.contains(m_hoveredPaneTabId))
@@ -1150,6 +1153,11 @@ QVariantMap TabManager::applyWorkspaceMove(
 
     // Step 10: Optional activate ("Move & go").
     if (activateOption) {
+        if (!unit.tabIds.isEmpty() && isTabInMiniRavel(unit.tabIds.first())) {
+            // Land on the page itself, not on another tab of the Space first.
+            unregisterWindowActiveTab(QStringLiteral("mini-ravel"));
+            setWorkspaceLastActiveTab(dest, unit.tabIds.first());
+        }
         switchWorkspace(dest);
         if (!unit.tabIds.isEmpty())
             activateTab(unit.tabIds.first());
@@ -1855,6 +1863,8 @@ bool TabManager::deleteWorkspace(QString const& id)
     for (int idx = static_cast<int>(rowsToRemove.size()) - 1; idx >= 0; --idx) {
         int const row = rowsToRemove.at(idx);
         int const tabId = m_tabs.at(row).id;
+        if (isTabInMiniRavel(tabId))
+            endMiniRavelHosting(QStringLiteral("closed"));
         disconnectTabConnections(m_tabs[row]);
         if (m_tabs[row].webView)
             m_tabs[row].webView->shutdown();
@@ -2121,7 +2131,7 @@ int TabManager::workspaceTodayCount(QString const& workspaceId) const
 {
     int count = 0;
     for (auto const& tab : m_tabs) {
-        if (!tab.isEssential && tab.workspaceId == workspaceId && !tab.isPinned)
+        if (!tab.isEssential && tab.workspaceId == workspaceId && !tab.isPinned && !tab.awayInMiniRavel())
             ++count;
     }
     return count;

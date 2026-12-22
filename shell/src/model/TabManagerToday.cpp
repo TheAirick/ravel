@@ -83,7 +83,7 @@ void TabManager::computeArchiveWarning(
 
 bool TabManager::isProtectedFromAutoArchive(TabEntry const& tab, QString const& activeSplitId) const
 {
-    if (tab.id == m_activeTabId || tab.isAudible || tab.isInPip || tab.agentActive || tab.agentBusy || tab.leftForUser)
+    if (tab.id == m_activeTabId || tab.isAudible || tab.isInPip || tab.inMiniRavel || tab.agentActive || tab.agentBusy || tab.leftForUser)
         return true;
     if (m_pendingTabCloses.contains(tab.id))
         return true;
@@ -402,7 +402,7 @@ bool TabManager::requestClearTodayTabs()
     for (auto const& tab : m_tabs) {
         if (tab.isEssential || tab.workspaceId != m_currentWorkspaceId || tab.isPinned)
             continue;
-        if (tab.id == m_activeTabId || tab.isAudible)
+        if (tab.id == m_activeTabId || tab.isAudible || tab.inMiniRavel)
             continue;
         if (!activeSplitId.isEmpty() && tab.splitGroupId == activeSplitId)
             continue;
@@ -437,7 +437,7 @@ int TabManager::clearTodayTabsByIds(QSet<int> const* onlyTabIds, int restoreActi
                 continue;
         } else {
             // Safe Clear: never wipe the currently active tab, its split siblings, or an audible tab!
-            if (tab.id == m_activeTabId || tab.isAudible)
+            if (tab.id == m_activeTabId || tab.isAudible || tab.inMiniRavel)
                 continue;
             if (!activeSplitId.isEmpty() && tab.splitGroupId == activeSplitId)
                 continue;
@@ -649,7 +649,7 @@ int TabManager::tidyTodayTabs()
             continue;
         snapshot.tabBackups.append(TidyTabBackup { tab.id, tab.isPinned, tab.groupId, i });
         bool const hasValidGroup = !tab.groupId.isEmpty() && groupById(tab.groupId) != nullptr;
-        if (!hasValidGroup && tab.splitGroupId.isEmpty() && !tab.leftForUser)
+        if (!hasValidGroup && tab.splitGroupId.isEmpty() && !tab.leftForUser && !tab.inMiniRavel)
             ungroupedIds.append(tab.id);
     }
 

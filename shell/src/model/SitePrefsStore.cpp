@@ -460,6 +460,8 @@ void SitePrefsStore::applyHostZoomToView(int tabId, RavelWebViewItem* view, QStr
         return;
     if (!liveCommittedMismatch)
         m_lastAppliedZoomHost.insert(tabId, hostKey);
+    if (view->zoomCameWithPage())
+        return;
     double const desired = zoomForUrlInSession(url, view->privateSession());
     if (std::abs(view->zoomLevel() - desired) >= 0.005)
         view->applySavedZoomLevel(desired, url);

@@ -471,8 +471,10 @@ Item {
                     gridRoot.closeStackPopoverRequested()
                 gridRoot.tabManager.requestCloseStack(targetStackId)
             } else if (actionId === "open-in-peek" && targetTabId >= 0) {
-                var openUrl = targetUrl.length > 0 ? targetUrl : gridRoot.urlForEssentialTab(targetTabId)
-                gridRoot.tabManager.openInPeekFromSource(openUrl, openUrl.length === 0, targetTabId)
+                if (!gridRoot.tabManager.requestMoveTabToMiniRavel(targetTabId)) {
+                    var openUrl = targetUrl.length > 0 ? targetUrl : gridRoot.urlForEssentialTab(targetTabId)
+                    gridRoot.tabManager.openInPeekFromSource(openUrl, openUrl.length === 0, targetTabId)
+                }
             } else if (actionId === "remove-essential" && targetTabId >= 0) {
                 gridRoot.tabManager.setTabEssential(targetTabId, false)
             } else if (actionId.indexOf("move-space:") === 0 && targetTabId >= 0) {

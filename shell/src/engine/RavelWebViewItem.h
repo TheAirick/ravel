@@ -246,6 +246,15 @@ public:
     // Whether unloading this tab would let at least one process exit (so memory really comes back).
     bool discardingEndsAProcess() const;
     Q_INVOKABLE void unloadPageView();
+    // RAV-192: gives this view's live page to the view `makeReceiver` creates (a new tab's), so a
+    // page that started in Mini Ravel becomes a tab without reloading. The receiver must use the
+    // same session; if nothing takes the page it comes straight back here and this returns false.
+    Q_INVOKABLE bool canHandOverPage() const;
+    // The page brought its zoom from Mini Ravel: the site's saved zoom waits until it navigates.
+    bool zoomCameWithPage() const { return m_zoomCameWithPage; }
+    // Whether a painted frame is at this view's own size (not still the size of the window the page left).
+    Q_INVOKABLE bool frameFitsView(int frameWidth, int frameHeight) const;
+    static bool handPageOver(RavelWebViewItem& from, std::function<void()> const& makeReceiver);
     void captureDiscardSnapshot(std::function<void(DiscardSnapshot)> callback, int timeoutMs = 250);
     void applyDiscardMediaGuard(DiscardSnapshot const& snapshot, bool allowAutoResumePlaying = false);
     void applyDiscardSnapshot(DiscardSnapshot const& snapshot, bool allowAutoResumePlaying = false);
@@ -614,6 +623,7 @@ private:
     void dispatchInitialOrPendingNavigation();
     void setStartupNavigationHeld(bool held);
     void initWaylandPageSurface();
+    void unloadPageViewInternal(OwnPtr<RavelPageView>* handover);
     void destroyWaylandPageSurface();
     void hideWaylandPageSurface();
     void syncHoverOverlay();
@@ -941,6 +951,7 @@ private:
     bool m_hasAppliedColorScheme { false };
     QPointer<QQuickWindow> m_lastWindow;
     double m_zoomLevel { kDefaultZoomLevel };
+    bool m_zoomCameWithPage { false };
     bool m_syncingEngineZoom { false };
     bool m_inShellZoomCall { false };
     bool m_applyingSavedZoom { false };

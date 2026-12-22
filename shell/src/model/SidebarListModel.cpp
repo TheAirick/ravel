@@ -488,7 +488,8 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
     // Index non-Essential tabs in this workspace by their valid groupId.
     QHash<QString, QVector<TabEntry const*>> tabsByGroup;
     for (auto const& tab : allTabs) {
-        if (tab.isEssential || tab.workspaceId != workspaceId)
+        // RAV-192: an ordinary tab's row is away while its page is in Mini Ravel.
+        if (tab.isEssential || tab.workspaceId != workspaceId || tab.awayInMiniRavel())
             continue;
         if (!tab.groupId.isEmpty() && groupMap.contains(tab.groupId))
             tabsByGroup[tab.groupId].append(&tab);
@@ -969,7 +970,8 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
                 }
             }
 
-            appendTabOrStack(tab, 0, /*isPeek=*/false, emittedStacks);
+            if (!tab.awayInMiniRavel())
+                appendTabOrStack(tab, 0, /*isPeek=*/false, emittedStacks);
         }
 
         for (auto const& grp : allGroups) {

@@ -879,6 +879,32 @@ WebView::CanonicalTraversable* s_pendingParentTraversable = nullptr;
 std::optional<bool> s_pendingParentIsPrivate;
 OwnPtr<RavelPageView> s_pendingAdoptedPageView;
 std::optional<bool> s_pendingAdoptedIsPrivate;
+
+// RAV-192: what a view knows about its page beyond what the page can tell its next view.
+struct PageHandover {
+    QString url;
+    QString title;
+    QString faviconSource;
+    QString faviconUrl;
+    QColor themeColor;
+    QColor backgroundColor;
+    QColor edgeFillColor;
+    bool hasPageBackgroundColor { false };
+    double zoomLevel { 1.0 };
+    qreal loadProgress { 0.0 };
+    bool isMuted { false };
+    bool isAudible { false };
+    bool filesSelected { false };
+    bool userInteractedSinceLoadStart { false };
+    bool committedDocument { false };
+    int blockedResourceCount { 0 };
+    int blockedSiteCount { 0 };
+    bool blockedSitesCapped { false };
+    Gfx::IntSize viewport;
+};
+std::optional<PageHandover> s_pendingHandover;
+QPointer<RavelWebViewItem> s_handoverReceiver;
+
 Function<String(RavelWebViewItem*, int, bool, Web::HTML::WebViewHints const&, WebView::CanonicalTraversable&)> s_newWebViewCallback;
 RavelWebViewItem::CrossSiteLinkInterceptCallback s_crossSiteLinkInterceptCallback;
 
@@ -1572,7 +1598,81 @@ void RavelWebViewItem::recreatePageView()
         ensurePageView();
 }
 
+bool RavelWebViewItem::frameFitsView(int frameWidth, int frameHeight) const
+{
+    double const dpr = effectiveDisplayDpr();
+    return std::abs(frameWidth - std::lround(width() * dpr)) <= 1
+        && std::abs(frameHeight - std::lround(height() * dpr)) <= 1;
+}
+
+bool RavelWebViewItem::canHandOverPage() const
+{
+    return hasLivePage() && !m_beforeUnloadPending && !m_closeBeforeUnloadInFlight && !m_startupNavigationHeld;
+}
+
+bool RavelWebViewItem::handPageOver(RavelWebViewItem& from, std::function<void()> const& makeReceiver)
+{
+    if (!makeReceiver || !from.canHandOverPage() || s_pendingAdoptedPageView)
+        return false;
+
+    PageHandover state;
+    state.url = from.m_url;
+    state.title = from.m_title;
+    state.faviconSource = from.m_faviconSource;
+    state.faviconUrl = from.m_faviconUrl;
+    state.themeColor = from.m_themeColor;
+    state.backgroundColor = from.m_backgroundColor;
+    state.edgeFillColor = from.m_edgeFillColor;
+    state.hasPageBackgroundColor = from.m_hasPageBackgroundColor;
+    state.zoomLevel = from.m_zoomLevel;
+    state.loadProgress = from.m_loadProgress;
+    state.isMuted = from.m_isMuted;
+    state.isAudible = from.m_isAudible;
+    state.filesSelected = from.m_filesSelected;
+    state.userInteractedSinceLoadStart = from.m_userInteractedSinceLoadStart;
+    state.committedDocument = from.m_pageView->has_committed_document;
+    state.blockedResourceCount = from.m_blockedResourceCount;
+    state.blockedSiteCount = from.m_blockedSiteCount;
+    state.blockedSitesCapped = from.m_blockedSitesCapped;
+    auto const viewport = static_cast<WebView::ViewImplementation const&>(*from.m_pageView).viewport_size();
+    state.viewport = { viewport.width().value(), viewport.height().value() };
+    bool const isPrivate = from.isPageViewPrivate();
+
+    // Answer an open list first, so the page's other selects keep working.
+    if (from.selectDropdownOpen())
+        from.dismissSelectDropdown();
+
+    QPointer<RavelWebViewItem> safeFrom(&from);
+    OwnPtr<RavelPageView> page;
+    from.unloadPageViewInternal(&page);
+    if (!page)
+        return false;
+    s_handoverReceiver = nullptr;
+    s_pendingHandover = std::move(state);
+    s_pendingAdoptedPageView = move(page);
+    s_pendingAdoptedIsPrivate = isPrivate;
+
+    makeReceiver();
+
+    bool const taken = !s_pendingAdoptedPageView;
+    if (!taken && safeFrom)
+        safeFrom->ensurePageView();
+    s_pendingAdoptedPageView.clear();
+    s_pendingAdoptedIsPrivate.reset();
+    s_pendingHandover.reset();
+    if (auto* receiver = std::exchange(s_handoverReceiver, nullptr).data();
+        receiver && receiver->m_pageView && !receiver->isVisible() && !receiver->m_pipHosted && !receiver->m_agentLive) {
+        receiver->m_pageView->set_system_visibility_state(Web::HTML::VisibilityState::Hidden);
+    }
+    return taken;
+}
+
 void RavelWebViewItem::unloadPageView()
+{
+    unloadPageViewInternal(nullptr);
+}
+
+void RavelWebViewItem::unloadPageViewInternal(OwnPtr<RavelPageView>* handover)
 {
     clearPeekLoadStartSwallow();
     cancelPendingJsEvaluations();
@@ -1682,7 +1782,13 @@ void RavelWebViewItem::unloadPageView()
         }
         if (WebView::Application::is_initialized())
             RavelWebApplication::the().clear_active_view(m_pageView.ptr());
-        m_pageView.clear();
+        if (handover) {
+            clearAllPageViewCallbacks(*m_pageView);
+            m_pageView->detach_owner();
+            *handover = move(m_pageView);
+        } else {
+            m_pageView.clear();
+        }
         emit pageViewUnloaded();
     } else if (m_htmlFullscreen) {
         m_htmlFullscreen = false;
@@ -2720,8 +2826,12 @@ void RavelWebViewItem::ensurePageView()
     bool const preferCpuMemory = !canUseGpuDmaBuf;
 
     double const dpr = effectiveDisplayDpr();
-    int const init_w = width() >= 2.0 ? static_cast<int>(std::lround(width() * dpr)) : 1280;
-    int const init_h = height() >= 2.0 ? static_cast<int>(std::lround(height() * dpr)) : 720;
+    // A handed-over page keeps its size until this view has one, so it isn't laid out twice.
+    bool const handedOver = s_pendingAdoptedPageView && s_pendingHandover.has_value();
+    int const default_w = handedOver ? s_pendingHandover->viewport.width() : 1280;
+    int const default_h = handedOver ? s_pendingHandover->viewport.height() : 720;
+    int const init_w = width() >= 2.0 ? static_cast<int>(std::lround(width() * dpr)) : default_w;
+    int const init_h = height() >= 2.0 ? static_cast<int>(std::lround(height() * dpr)) : default_h;
 
     Optional<WebView::CanonicalTraversable&> parentTraversable;
     bool adopted = false;
@@ -2730,8 +2840,12 @@ void RavelWebViewItem::ensurePageView()
                                                || *s_pendingAdoptedIsPrivate == m_privateSession)
             && ((s_pendingAdoptedPageView->is_private() == WebView::IsPrivate::Yes) == m_privateSession);
         if (!adoptedMatchesPrivacy) {
-            s_pendingAdoptedPageView.clear();
-            s_pendingAdoptedIsPrivate.reset();
+            // Never show a page in the other session. A handed-over one stays pending: handPageOver
+            // gives it back to the view it came from.
+            if (!handedOver) {
+                s_pendingAdoptedPageView.clear();
+                s_pendingAdoptedIsPrivate.reset();
+            }
             QPointer<RavelWebViewItem> safeThis(this);
             QTimer::singleShot(0, this, [safeThis]() {
                 if (safeThis)
@@ -2742,11 +2856,23 @@ void RavelWebViewItem::ensurePageView()
         m_pageView = s_pendingAdoptedPageView.release_nonnull();
         s_pendingAdoptedIsPrivate.reset();
         m_pageView->attach_owner(*this);
+        if (handedOver) {
+            s_handoverReceiver = this;
+            m_isMuted = s_pendingHandover->isMuted;
+            m_zoomLevel = s_pendingHandover->zoomLevel;
+            m_zoomCameWithPage = true;
+            m_filesSelected = s_pendingHandover->filesSelected;
+            m_userInteractedSinceLoadStart = s_pendingHandover->userInteractedSinceLoadStart;
+            m_backgroundColor = s_pendingHandover->backgroundColor;
+            m_edgeFillColor = s_pendingHandover->edgeFillColor;
+            m_hasPageBackgroundColor = s_pendingHandover->hasPageBackgroundColor;
+        }
         m_pageView->set_presents_from_cpu_memory(preferCpuMemory);
         m_pageView->update_viewport(Gfx::IntSize(init_w, init_h), dpr);
         m_pageView->set_system_theme(theme_or_error.release_value());
+        // A handed-over page stays visible until handPageOver() knows whether its new pane shows it.
         m_pageView->set_system_visibility_state(
-            (isVisible() || m_pipHosted || m_agentLive)
+            (isVisible() || m_pipHosted || m_agentLive || handedOver)
                 ? Web::HTML::VisibilityState::Visible
                 : Web::HTML::VisibilityState::Hidden);
         adopted = true;
@@ -2786,7 +2912,9 @@ void RavelWebViewItem::ensurePageView()
         }
         m_pageView = page_view_or_error.release_value();
     }
-    m_pageView->has_committed_document = adopted || parentTraversable.has_value();
+    m_pageView->has_committed_document = handedOver
+        ? s_pendingHandover->committedDocument
+        : (adopted || parentTraversable.has_value());
     m_hasAppliedDisplayMetadata = false;
     m_appliedDisplayId = {};
     m_appliedRefreshRate = DisplayMetadataRegistry::kDefaultRefreshRate;
@@ -3015,6 +3143,7 @@ void RavelWebViewItem::ensurePageView()
         }
         safeCommitThis->m_hasRecentCtrlWheel = false;
         safeCommitThis->m_pageView->has_committed_document = true;
+        safeCommitThis->m_zoomCameWithPage = false;
         if (!committed.isEmpty())
             emit safeCommitThis->navigationCommitted(committed);
     };
@@ -3687,6 +3816,28 @@ void RavelWebViewItem::ensurePageView()
 
     setCanGoBack(m_pageView->can_navigate_back());
     setCanGoForward(m_pageView->can_navigate_forward());
+
+    if (handedOver) {
+        PageHandover const state = *std::exchange(s_pendingHandover, std::nullopt);
+        m_url = state.url;
+        m_title = state.title;
+        m_faviconSource = state.faviconSource;
+        m_faviconUrl = state.faviconUrl;
+        m_themeColor = state.themeColor;
+        m_isAudible = state.isAudible;
+        m_blockedResourceCount = state.blockedResourceCount;
+        m_blockedSiteCount = state.blockedSiteCount;
+        m_blockedSitesCapped = state.blockedSitesCapped;
+        emit urlChanged();
+        emit titleChanged();
+        emit faviconSourceChanged();
+        emit themeColorChanged();
+        emit isAudibleChanged();
+        emit isMutedChanged();
+        emit zoomLevelChanged();
+        emit contentBlockingChanged();
+        setLoadProgress(state.loadProgress);
+    }
 
     if (adopted) {
         QString const adoptedUrl = qstring_from_ak_string(m_pageView->url().serialize());
