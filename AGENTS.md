@@ -368,6 +368,10 @@ It used to start a second copy on the same profile, which could overwrite your s
   (RAV-59) does **not** cut because it does not install anything. `nightly` means
   `<Cargo workspace version>-nightly.<N>`, starting after the 5 historical builds (`0.1.0-nightly.6`
   is next); the engine date comes from `pins/ladybird.json` and `--date` defaults to UTC today.
+- Before each release, check the built-in search engines by hand on a brand-new profile:
+  `python3 scripts/check-search-engines.py --ravel <store path or /usr>` (about 20 seconds; it uses the
+  real sites, signed out, so it is not part of the automated test pass). Look at the table and the
+  screenshots; HUMAN CHECK and SIGN IN are the site's own doing.
 - Clean-release rule (identical across Nix, CMake, Cargo, and `changelog.py --check-release`):
   a tree is a clean `<version>-nightly.<N>` iff `changes/nightly.json` has `N > 0`, there are no
   unreleased fragments, the top `CHANGELOG.md` header matches `N`, and the git working tree is
