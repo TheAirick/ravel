@@ -1,0 +1,35 @@
+n,role,name,url,title,blank,error,harness,build
+1,quiet,Wikipedia: Main Page,https://en.wikipedia.org/wiki/Main_Page,"Wikipedia, the free encyclopedia",0,,c162c365a948,13af707
+2,quiet,Google,https://www.google.com/,Google,0,,c162c365a948,13af707
+3,quiet,BBC News,https://www.bbc.com/news,"BBC News - Breaking news, video and the latest top stories from the U.S. and around the world",0,,c162c365a948,13af707
+4,quiet,GitHub: Ladybird,https://github.com/LadybirdBrowser/ladybird,GitHub - LadybirdBrowser/ladybird: Truly independent web browser · GitHub,0,,c162c365a948,13af707
+5,quiet,MDN: JavaScript,https://developer.mozilla.org/en-US/docs/Web/JavaScript,JavaScript | MDN,0,,c162c365a948,13af707
+6,quiet,Amazon,https://www.amazon.com/,Amazon.com. Spend less. Smile more.,0,,c162c365a948,13af707
+7,quiet,Hacker News,https://news.ycombinator.com/,Hacker News,0,,c162c365a948,13af707
+8,quiet,DuckDuckGo,https://duckduckgo.com/,DuckDuckGo - Protection. Privacy. Peace of mind.,0,,c162c365a948,13af707
+9,quiet,The Guardian,https://www.theguardian.com/international,"Latest news, sport and opinion from the Guardian",0,,c162c365a948,13af707
+10,quiet,Python docs,https://docs.python.org/3/,Python 3.15.3 documentation,0,,c162c365a948,13af707
+11,quiet,CNN,https://www.cnn.com/,"Breaking News, Latest News and Videos | CNN",0,,c162c365a948,13af707
+12,quiet,GitHub: Linux kernel,https://github.com/torvalds/linux,GitHub - torvalds/linux: Linux kernel source tree · GitHub,0,,c162c365a948,13af707
+13,quiet,Rust Book,https://doc.rust-lang.org/book/,The Rust Programming Language - The Rust Programming Language,0,,c162c365a948,13af707
+14,quiet,AP News,https://apnews.com/,"Associated Press News: Breaking News, Latest Headlines and Videos | AP News",0,,c162c365a948,13af707
+15,quiet,IMDb,https://www.imdb.com/,"IMDb: Ratings, Reviews, and Where to Watch the Best Movies & TV Shows",0,,c162c365a948,13af707
+16,quiet,NPR,https://www.npr.org/,"NPR - Breaking News, Analysis, Music, Arts & Podcasts : NPR",0,,c162c365a948,13af707
+17,quiet,The Verge,https://www.theverge.com/,The Verge,0,,c162c365a948,13af707
+18,quiet,Internet Archive,https://archive.org/,"Internet Archive: Digital Library of Free & Borrowable Texts, Movies, Music & Wayback Machine",0,,c162c365a948,13af707
+19,quiet,Al Jazeera,https://www.aljazeera.com/,"Breaking News, World News and Video from Al Jazeera",0,,c162c365a948,13af707
+20,quiet,GitHub: Trending,https://github.com/trending,Trending repositories on GitHub today · GitHub,0,,c162c365a948,13af707
+21,quiet,Ars Technica,https://arstechnica.com/,"Ars Technica - Serving the Technologist since 1998. News, reviews, and analysis.",0,,c162c365a948,13af707
+22,quiet,Go docs,https://go.dev/doc/,Documentation - The Go Programming Language,0,,c162c365a948,13af707
+23,quiet,Weather.com,https://weather.com/,"National and Local Weather Radar, Daily Forecast, Hurricane and information from The Weather Channel and weather.com",0,,c162c365a948,13af707
+24,quiet,IKEA,https://www.ikea.com/us/en/,Shop Affordable Home Furnishings & Home Goods - IKEA,0,,c162c365a948,13af707
+25,quiet,React,https://react.dev/,React,0,,c162c365a948,13af707
+26,quiet,Arch Wiki,https://wiki.archlinux.org/title/Main_page,ArchWiki,0,,c162c365a948,13af707
+27,quiet,TechCrunch,https://techcrunch.com/,TechCrunch | Startup and Technology News,0,,c162c365a948,13af707
+28,quiet,Allrecipes,https://www.allrecipes.com/,"Allrecipes | Recipes, How-Tos, Videos and More",0,,c162c365a948,13af707
+29,quiet,Phoronix,https://www.phoronix.com/,"Linux Hardware Reviews & Performance Benchmarks, Open-Source News - Phoronix",0,,c162c365a948,13af707
+30,quiet,Airbnb,https://www.airbnb.com/,"Airbnb | Vacation rentals, cabins, beach houses, & more",0,,c162c365a948,13af707
+31,video,Vimeo: Sintel,https://vimeo.com/59785024,Sintel (2009) - Full Film | Videos & Movies on Vimeo,0,,c162c365a948,13af707
+32,feed,DEV Community,https://dev.to/,DEV Community,0,,c162c365a948,13af707
+33,app,StackEdit,https://stackedit.io/app,StackEdit,0,,c162c365a948,13af707
+34,article,Wikipedia: Linux,https://en.wikipedia.org/wiki/Linux,Linux - Wikipedia,0,,c162c365a948,13af707

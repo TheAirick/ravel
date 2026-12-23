@@ -304,6 +304,7 @@ foreach(_comp
     GlassBackground.qml
     GlassHighlight.qml
     GlassPopup.qml
+    HeldClick.qml
     HexColorField.qml
     HistoryPopover.qml
     IconButton.qml
@@ -498,6 +499,7 @@ set(RAVEL_VERIFY_SOURCES
     src/verify/VerifySettings.cpp
     src/verify/VerifySmoke.cpp
     src/verify/VerifySpaceOrganizer.cpp
+    src/verify/VerifyTabDrag.cpp
     src/verify/VerifyThemeSync.cpp
     src/verify/VerifyTileFolders.cpp
     src/verify/VerifyWelcome.cpp
@@ -549,6 +551,25 @@ set(RAVEL_WEBVIEWITEM_SOURCES
     src/engine/RavelWebViewItemViewport.cpp
 )
 
+# RAV-254: RavelConfig and its partial implementation files (shared by ravel-shell and test targets).
+set(RAVEL_CONFIG_SOURCES
+    src/config/RavelConfig.h
+    src/config/RavelConfig.cpp
+    src/config/RavelConfigAddressBar.cpp
+    src/config/RavelConfigAppearance.cpp
+    src/config/RavelConfigAutomation.cpp
+    src/config/RavelConfigBrowsing.cpp
+    src/config/RavelConfigGeneral.cpp
+    src/config/RavelConfigInternal.h
+    src/config/RavelConfigLoad.cpp
+    src/config/RavelConfigRead.cpp
+    src/config/RavelConfigReset.cpp
+    src/config/RavelConfigSave.cpp
+    src/config/RavelConfigSites.cpp
+    src/config/RavelConfigSleep.cpp
+    src/config/RavelConfigTabs.cpp
+)
+
 qt_add_executable(ravel-shell
     src/main.cpp
     ${RAVEL_VERIFY_SOURCES}
@@ -598,6 +619,8 @@ qt_add_executable(ravel-shell
     src/engine/WheelInput.cpp
     src/ipc/ShellHandoff.h
     src/ipc/ShellHandoff.cpp
+    src/ipc/StuckRavelNotice.h
+    src/ipc/StuckRavelNotice.cpp
     src/motion/FixedStepAnimationDriver.h
     src/motion/FixedStepAnimationDriver.cpp
     src/motion/MotionHarness.h
@@ -628,8 +651,7 @@ qt_add_qml_module(ravel-shell
         src/config/FallbackLauncher.cpp
         src/config/OnboardingManager.h
         src/config/OnboardingManager.cpp
-        src/config/RavelConfig.h
-        src/config/RavelConfig.cpp
+        ${RAVEL_CONFIG_SOURCES}
         src/config/SafeFileRead.h
         src/config/SafeFileRead.cpp
         src/config/SystemThemeBridge.h
@@ -826,6 +848,7 @@ qt_add_qml_module(ravel-shell
         qml/components/GlassBackground.qml
         qml/components/GlassHighlight.qml
         qml/components/GlassPopup.qml
+        qml/components/HeldClick.qml
         qml/components/HexColorField.qml
         qml/components/HistoryPopover.qml
         qml/components/IconButton.qml
@@ -1240,8 +1263,7 @@ add_executable(ravel-presentation-tests
     src/config/FallbackLauncher.cpp
     src/config/OnboardingManager.h
     src/config/OnboardingManager.cpp
-    src/config/RavelConfig.h
-    src/config/RavelConfig.cpp
+    ${RAVEL_CONFIG_SOURCES}
     src/config/SafeFileRead.h
     src/config/SafeFileRead.cpp
     src/config/SystemThemeBridge.h
@@ -1506,8 +1528,7 @@ add_executable(ravel-tabmodel-tests
     src/config/ConfigTomlEditor.cpp
     src/config/FallbackLauncher.h
     src/config/FallbackLauncher.cpp
-    src/config/RavelConfig.h
-    src/config/RavelConfig.cpp
+    ${RAVEL_CONFIG_SOURCES}
     src/config/SafeFileRead.h
     src/config/SafeFileRead.cpp
     src/config/SystemThemeBridge.h
@@ -1722,8 +1743,7 @@ add_executable(ravel-config-writer-tests
     tests/test_config_writer.cpp
     src/config/ConfigTomlEditor.h
     src/config/ConfigTomlEditor.cpp
-    src/config/RavelConfig.h
-    src/config/RavelConfig.cpp
+    ${RAVEL_CONFIG_SOURCES}
     src/config/SafeFileRead.h
     src/config/SafeFileRead.cpp
     src/config/TomlLite.h
@@ -1784,8 +1804,7 @@ add_executable(ravel-config-parity-tests
     tests/test_config_parity.cpp
     src/config/ConfigTomlEditor.h
     src/config/ConfigTomlEditor.cpp
-    src/config/RavelConfig.h
-    src/config/RavelConfig.cpp
+    ${RAVEL_CONFIG_SOURCES}
     src/config/SafeFileRead.h
     src/config/SafeFileRead.cpp
     src/config/TomlLite.h
@@ -1849,8 +1868,7 @@ add_executable(ravel-browser-discovery-tests
     src/config/ConfigTomlEditor.cpp
     src/config/FallbackLauncher.h
     src/config/FallbackLauncher.cpp
-    src/config/RavelConfig.h
-    src/config/RavelConfig.cpp
+    ${RAVEL_CONFIG_SOURCES}
     src/config/SafeFileRead.h
     src/config/SafeFileRead.cpp
     src/config/TomlLite.h
@@ -1910,8 +1928,7 @@ add_executable(ravel-lifecycle-tests
     src/config/ConfigTomlEditor.cpp
     src/config/FallbackLauncher.h
     src/config/FallbackLauncher.cpp
-    src/config/RavelConfig.h
-    src/config/RavelConfig.cpp
+    ${RAVEL_CONFIG_SOURCES}
     src/config/SafeFileRead.h
     src/config/SafeFileRead.cpp
     src/config/TomlLite.h
@@ -2045,6 +2062,11 @@ target_link_libraries(ravel-lifecycle-tests PRIVATE
 if(Qt6DBus_FOUND)
     target_link_libraries(ravel-lifecycle-tests PRIVATE Qt6::DBus)
     target_compile_definitions(ravel-lifecycle-tests PRIVATE RAVEL_HAS_QT_DBUS=1)
+    # RAV-75: a session bus and a stand-in service manager that arrive after Ravel.
+    find_program(RAVEL_TEST_DBUS_DAEMON dbus-daemon)
+    if(RAVEL_TEST_DBUS_DAEMON)
+        target_compile_definitions(ravel-lifecycle-tests PRIVATE "RAVEL_TEST_DBUS_DAEMON=\"${RAVEL_TEST_DBUS_DAEMON}\"")
+    endif()
 endif()
 
 if(Qt6WaylandClient_FOUND)
@@ -2127,8 +2149,7 @@ add_executable(ravel-palette-tests
     src/config/ConfigTomlEditor.cpp
     src/config/FallbackLauncher.h
     src/config/FallbackLauncher.cpp
-    src/config/RavelConfig.h
-    src/config/RavelConfig.cpp
+    ${RAVEL_CONFIG_SOURCES}
     src/config/SafeFileRead.h
     src/config/SafeFileRead.cpp
     src/config/TomlLite.h
@@ -2300,8 +2321,7 @@ add_executable(ravel-actions-tests
     src/config/ConfigTomlEditor.cpp
     src/config/FallbackLauncher.h
     src/config/FallbackLauncher.cpp
-    src/config/RavelConfig.h
-    src/config/RavelConfig.cpp
+    ${RAVEL_CONFIG_SOURCES}
     src/config/SafeFileRead.h
     src/config/SafeFileRead.cpp
     src/config/TomlLite.h
@@ -2377,8 +2397,7 @@ add_executable(ravel-credentials-tests
     tests/test_credentials.cpp
     src/config/ConfigTomlEditor.h
     src/config/ConfigTomlEditor.cpp
-    src/config/RavelConfig.h
-    src/config/RavelConfig.cpp
+    ${RAVEL_CONFIG_SOURCES}
     src/config/SafeFileRead.h
     src/config/SafeFileRead.cpp
     src/config/TomlLite.h
@@ -2453,8 +2472,7 @@ add_executable(ravel-essentials-tests
     src/config/ConfigTomlEditor.cpp
     src/config/FallbackLauncher.h
     src/config/FallbackLauncher.cpp
-    src/config/RavelConfig.h
-    src/config/RavelConfig.cpp
+    ${RAVEL_CONFIG_SOURCES}
     src/config/SafeFileRead.h
     src/config/SafeFileRead.cpp
     src/config/TomlLite.h
@@ -2626,8 +2644,7 @@ add_executable(ravel-auth-read-tests
     src/automation/AutomationServer.cpp
     src/config/ConfigTomlEditor.h
     src/config/ConfigTomlEditor.cpp
-    src/config/RavelConfig.h
-    src/config/RavelConfig.cpp
+    ${RAVEL_CONFIG_SOURCES}
     src/config/SafeFileRead.h
     src/config/SafeFileRead.cpp
     src/config/TomlLite.h
@@ -2718,8 +2735,7 @@ add_executable(ravel-boosts-vim-tests
     src/config/FallbackLauncher.cpp
     src/config/OnboardingManager.h
     src/config/OnboardingManager.cpp
-    src/config/RavelConfig.h
-    src/config/RavelConfig.cpp
+    ${RAVEL_CONFIG_SOURCES}
     src/config/SafeFileRead.h
     src/config/SafeFileRead.cpp
     src/config/TomlLite.h
@@ -2961,8 +2977,7 @@ add_executable(ravel-update-watcher-tests
     tests/test_update_watcher.cpp
     src/config/ConfigTomlEditor.h
     src/config/ConfigTomlEditor.cpp
-    src/config/RavelConfig.h
-    src/config/RavelConfig.cpp
+    ${RAVEL_CONFIG_SOURCES}
     src/config/SafeFileRead.h
     src/config/SafeFileRead.cpp
     src/config/TomlLite.h
@@ -3133,8 +3148,14 @@ add_test(NAME ravel-ui-font-tests COMMAND ravel-ui-font-tests)
 # RAV-56 bug 1: a second plain launch raises the running browser and exits 0 (fully sandboxed:
 # throwaway HOME/XDG dirs, offscreen, no D-Bus/Wayland/X).
 add_test(NAME ravel-second-launch-test
-    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/second-launch-raises-running-browser.sh $<TARGET_FILE:ravel-shell>)
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/second-launch-raises-running-browser.py $<TARGET_FILE:ravel-shell>)
 set_tests_properties(ravel-second-launch-test PROPERTIES TIMEOUT 300)
+
+# RAV-252: a second launch waits for a first one that is still starting or busy (sandboxed like the
+# test above).
+add_test(NAME ravel-second-launch-waits-test
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/second-launch-waits-for-starting-browser.py $<TARGET_FILE:ravel-shell>)
+set_tests_properties(ravel-second-launch-waits-test PROPERTIES TIMEOUT 300)
 
 # RAV-224: XDG folder variables that aren't full paths are ignored (sandboxed like the test above).
 add_test(NAME ravel-relative-xdg-folders-test

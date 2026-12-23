@@ -26,12 +26,24 @@ printf 'cbindgen %s\\n' "$args" > "$out"
 """
 
 
+def sdk_headers(flake_text):
+    """The engine source headers flake.nix copies into the SDK."""
+    return re.search(r'\n +ladybirdSdkHeaders = "([^"]+)";\n', flake_text).group(1).split()
+
+
+def early_check(flake_text):
+    """The engine build's check, before it compiles anything, that those headers are there."""
+    loop = re.search(r"\n( +)for hdr in \$\{ladybirdSdkHeaders\}; do\n +if .*?\n\1done\n", flake_text, re.S)
+    return loop.group(0).replace("${ladybirdSdkHeaders}", " ".join(sdk_headers(flake_text)))
+
+
 def flake_recipe(flake_text):
     """The shell text of flake.nix's ladybirdSdk, as Nix would hand it to bash, with $engine and
     $src for the two store paths."""
     start = flake_text.index('pkgs.runCommand "ravel-ladybird-sdk-')
     body = re.search(r"\n +''\n(.*?)\n +'';\n", flake_text[start:], re.S).group(1)
     body = body.replace("${ladybirdEngine.src}", "$src").replace("${ladybirdEngine}", "$engine")
+    body = body.replace("${ladybirdSdkHeaders}", " ".join(sdk_headers(flake_text)))
     unknown = re.search(r"(?<!'')\$\{[^}]*\}", body)
     if unknown:
         raise AssertionError(f"ladybirdSdk uses {unknown.group(0)}, which this test doesn't know")
@@ -50,7 +62,9 @@ class Recipes:
             (self.stubs / name).chmod(0o755)
         self.engine = self.tmp / "engine"
         self.src = self.tmp / "src"
-        self.src.mkdir()
+        (self.src / "Services/RequestServer").mkdir(parents=True)
+        for header in sdk_headers(flake_text):
+            (self.src / "Services/RequestServer" / header).write_text("engine source header\n")
         self.files = {"flake": self.tmp / "flake.sh", "script": self.tmp / "script.sh"}
         self.files["flake"].write_text(flake_recipe(flake_text))
         self.files["script"].write_text(script_text)
@@ -151,6 +165,23 @@ class LadybirdSdkRecipes(unittest.TestCase):
         self.assertTrue(changed != self.script, "nothing was changed")
         found, _, _ = differences(self.flake, changed)
         self.assertIn("include/LibGC/Export.h differs", found)
+
+    def test_a_header_the_engine_dropped_stops_both_early_and_names_both(self):
+        for gone in sdk_headers(self.flake):
+            with self.subTest(gone=gone), tempfile.TemporaryDirectory(prefix="ravel-sdk-") as tmp:
+                recipes = Recipes(tmp, self.flake, self.script)
+                check = ["bash", "-c", early_check(self.flake)]
+                self.assertEqual(subprocess.run(check, cwd=recipes.src).returncode, 0)
+                (recipes.src / "Services/RequestServer" / gone).unlink()
+                early = subprocess.run(check, cwd=recipes.src, capture_output=True, text=True)
+                self.assertEqual(early.returncode, 1)
+                with self.assertRaises(AssertionError) as script:
+                    recipes.run("script", recipes.tmp / "sdk")
+                for message in (early.stderr, str(script.exception)):
+                    self.assertIn(f"Services/RequestServer/{gone}", message)
+                    self.assertIn("flake.nix", message)
+                self.assertIn("make-ladybird-sdk.sh", early.stderr)
+                self.assertIn("update this script", str(script.exception))
 
 
 if __name__ == "__main__":

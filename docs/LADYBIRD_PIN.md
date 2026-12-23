@@ -12,8 +12,8 @@ The canonical pin metadata lives in [`pins/ladybird.json`](../pins/ladybird.json
 | --- | --- |
 | Upstream repository | `https://github.com/LadybirdBrowser/ladybird` |
 | Pin strategy | `override` (post-Public-Alpha upstream `master`, built hermetically in Nix sandbox) |
-| Pinned commit SHA | `a50b56e4906bcf6f58792a5197013daf13d59095` |
-| Commit date | `2026-12-22T07:59:59Z` (`0-unstable-2026-12-22`) |
+| Pinned commit SHA | `c782d38f29d7943bede92d3d2aed36dff49ac18d` |
+| Commit date | `2026-12-23T07:49:02Z` (`0-unstable-2026-12-23`) |
 | `nixpkgs` locked rev | `aa994752b26810444f71141fd14eb427c0748824` (`nixpkgs-unstable` still ships Nov 1, 2026 `7ec8a4e3`) |
 
 ### Why `strategy = "override"` Right Now (and Switching Back to `nixpkgs-cached`)
@@ -95,8 +95,11 @@ Auditing all **756** transitive headers referenced by `LibWebView/*.h` on `51864
 2. **Service IPC endpoint header symlinks** (34 across 8 service directories at that audit) installed under `include/Libraries/` rather than service subdirs (guarded by existence checks so zero stale/broken symlinks can be created):
    - `Compositor` (6), `MediaServer` (2), `RequestServer` (4), `AudioServer` (4), `CameraServer` (4), `ImageDecoder` (4), `VideoDecoderServer` (4), `WebContent` (6)
    - From the 2026-12-22 pin also `LibScreenCapture` (2) and `ScreenCaptureServer` (2), for screen sharing
-3. **4 source headers** copied from `ladybirdEngine.src`:
-   - `Services/RequestServer/{CacheLevel.h,IsPrivate.h,RequestType.h,SiteBinding.h}`
+3. **3 source headers** copied from `ladybirdEngine.src`:
+   - `Services/RequestServer/{CacheLevel.h,IsPrivate.h,SiteBinding.h}` (`RequestType.h` too until 2026-12-23, when
+     Ladybird removed it). If Ladybird removes another, the Nix engine build stops before it
+     compiles anything. The AUR and Flatpak script runs after their engine build, so it stops only then. Both messages
+     name both recipes.
 4. **1 generated FFI header:**
    - `LibURL/RustFFI.h` generated hermetically via `cbindgen` from `Libraries/LibURL/Rust/`.
 5. **Clean CMake target ([`shell/cmake/RavelLadybird.cmake`](../shell/cmake/RavelLadybird.cmake)):**

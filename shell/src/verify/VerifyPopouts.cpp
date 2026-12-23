@@ -187,7 +187,7 @@ bool runVerifyPopouts(VerifyContext& ctx)
                 int const pageTabId = tabMgr->createTab(pageUrl, true);
                 bool const pageLoaded = waitUntil([&]() {
                     auto* v = tabMgr->activeWebView();
-                    return v && v->hasLivePageView() && v->url() == pageUrl && !v->isLoading()
+                    return v && v->hasLivePageView() && v->committedUrl() == pageUrl && !v->isLoading()
                         && v->title() == QStringLiteral("Popouts page title that is long enough to fade");
                 }, 12000);
                 waitMs(60);

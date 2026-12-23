@@ -69,7 +69,8 @@ Item {
 
     Behavior on scale {
         enabled: Motion.scale > 0.0 && !groupRow.pooled
-        ScaleAnimator {
+        // Not an Animator: the row may be shifted by the drag (see PressSpring).
+        NumberAnimation {
             duration: Motion.quick
             easing.type: Easing.BezierSpline
             easing.bezierCurve: Motion.emilEaseOut

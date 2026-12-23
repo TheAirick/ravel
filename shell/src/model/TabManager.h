@@ -24,10 +24,6 @@
 #include <memory>
 #include <optional>
 
-namespace Web::HTML {
-struct PreparedNavigationDescriptor;
-}
-
 namespace WebView {
 class ViewImplementation;
 }
@@ -39,6 +35,7 @@ class RavelWebViewItem;
 class ReaderArticleModel;
 class SessionWriter;
 struct SessionSnapshot;
+struct HeldLinkNavigation;
 
 struct StartPageShortcut {
     QString url;
@@ -482,7 +479,7 @@ public:
     // Opens a link the user clicked in a page, with the page's own navigation (RAV-189).
     void openLinkInPeek(
         QString const& url,
-        std::shared_ptr<Web::HTML::PreparedNavigationDescriptor const> navigation,
+        std::shared_ptr<HeldLinkNavigation const> navigation,
         QString const& workspaceId,
         bool isPrivate,
         bool fromEssential);
@@ -527,7 +524,7 @@ public:
     bool maybeRouteCrossSiteLinkToPeek(
         int sourceTabId,
         QString const& targetUrl,
-        std::shared_ptr<Web::HTML::PreparedNavigationDescriptor const> navigation = nullptr);
+        std::shared_ptr<HeldLinkNavigation const> navigation = nullptr);
     int openUrlFromPeek(
         QString const& url,
         bool activate,
@@ -1117,6 +1114,7 @@ private:
     int clearTodayTabsByIds(QSet<int> const* onlyTabIds, int restoreActiveTabId = -1);
     void exitTabHtmlFullscreen(int tabId);
     static QString stripUrlFragment(QString const& rawUrl);
+    static bool isSamePage(QString const& a, QString const& b);
     static QString urlOrigin(QString const& rawUrl);
     bool isReaderAvailableForTab(TabEntry const& tab, QString* unavailableCodeOut = nullptr) const;
     void clearReaderModelSilent(TabEntry& entry);
@@ -1155,7 +1153,6 @@ private:
     bool closeTabInternal(int tabId, bool quiet);
     int createDraftWebsiteTab(QString const& url);
     int newTabInsertIndexForWorkspace(QString const& workspaceId) const;
-    int reopenClosedRecordAtIndex(int closedIdx);
     void removeUntouchedDraftTabs(int* adjustIndex = nullptr);
     void deactivateActiveTabInternal();
     // RAV-192: ends hosting; `how` is "shown" | "quiet" | "closed" (see miniRavelTabLeft).
@@ -1294,6 +1291,7 @@ private:
         int affectedCount { 0 };
     };
 
+    // One closed tab, as Reopen Closed Tab needs it.
     struct ClosedTabRecord {
         QString url;
         QString title;
@@ -1310,6 +1308,54 @@ private:
         int index { -1 };
         qint64 closedAtMs { 0 };
     };
+
+    // A folder that is gone, and where it was among the folders.
+    struct RemovedFolder {
+        TabGroupEntry folder;
+        int index { -1 };
+    };
+
+    // One line in Recently Closed and one Ctrl+Shift+T: a tab, or a split, a stack (RAV-265) or a folder
+    // with all its tabs (RAV-268) closed as a whole.
+    struct ClosedTabsStep {
+        enum class Kind { Tab, Split, Stack, Folder };
+        Kind kind { Kind::Tab };
+        // In pane or stack order, for a folder in sidebar order, never empty. They share a Space, so they
+        // share its logins too.
+        QVector<ClosedTabRecord> tabs;
+        int shownIndex { 0 }; // which of them was in front
+        QVector<qreal> paneRatios;
+        int essentialSlot { -1 };
+
+        // Only for a folder: the folder itself first, then the ones inside it. A folder's
+        // collapsedKeptTabIds, and every number in Inside, is a place in `tabs`.
+        QVector<RemovedFolder> folders;
+        struct Inside {
+            QVector<int> tabs;
+            QVector<qreal> paneRatios; // of a split
+            QString stackId;           // of a stack, with its name and the tab last used in it
+            QString stackName;
+            int stackShown { -1 };
+        };
+        QVector<Inside> splits;
+        QVector<Inside> stacks;
+
+        ClosedTabRecord const& first() const { return tabs.first(); }
+    };
+
+    int reopenClosedStepAtIndex(int closedIdx);
+    int reopenClosedTab(ClosedTabRecord const& rec);
+    int reopenClosedTogether(ClosedTabsStep const& step);
+    int reopenClosedFolder(ClosedTabsStep const& step);
+    int clearDraftsBeforeReopening(ClosedTabsStep const& step);
+    void attachReopenedStack(QVector<int> const& ids, TabStackEntry stack, int essentialSlot);
+    void attachReopenedSplit(QVector<int> const& ids, QVector<qreal> const& ratios);
+    std::optional<ClosedTabRecord> closedRecordForTab(int tabId) const;
+    ClosedTabsStep closedStepForTabs(ClosedTabsStep::Kind kind, QVector<int> const& tabIds, int preferredShownTabId) const;
+    ClosedTabsStep closedStepForFolder(QString const& groupId) const;
+    int frontTabAmong(QVector<int> const& tabIds) const;
+    void rememberClosedStep(ClosedTabsStep step);
+    void forgetClosedSteps(std::function<bool(ClosedTabRecord const&)> const& matches);
 
     struct ImportBatchRecord {
         QString batchId;
@@ -1332,8 +1378,9 @@ private:
     QStringList m_essentialSlots;
     QVector<WorkspaceEntry> m_workspaces;
     QVector<ArchivedTabEntry> m_archivedTabs;
-    QVector<ClosedTabRecord> m_closedTabs;
+    QVector<ClosedTabsStep> m_closedTabs;
     QStringList m_lastArchivedIds;
+    QVector<RemovedFolder> m_lastClearedFolders; // emptied by Clear; its Undo brings them back too
     QString m_lastArchiveReason { QStringLiteral("archived") };
     TidyUndoState m_tidyUndoState;
     WorkspaceMoveUndoState m_workspaceMoveUndo;

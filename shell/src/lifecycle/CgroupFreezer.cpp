@@ -6,8 +6,10 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QFileSystemWatcher>
 #include <QRegularExpression>
 #include <QTimer>
+#include <QUrl>
 
 #if defined(RAVEL_HAS_QT_DBUS)
 #    include <QDBusArgument>
@@ -17,6 +19,7 @@
 #    include <QDBusMetaType>
 #    include <QDBusPendingCall>
 #    include <QDBusPendingCallWatcher>
+#    include <QDBusServiceWatcher>
 #    include <QDBusVariant>
 #endif
 
@@ -190,6 +193,41 @@ bool isAllowedScopeFile(QString const& name)
 }
 
 }
+
+#if defined(RAVEL_HAS_QT_DBUS)
+namespace {
+
+// Qt keeps the first answer of QDBusConnection::sessionBus() for good, so when the bus wasn't there
+// yet, Ravel's own connection takes over once it is (RAV-75).
+constexpr char kLateBusName[] = "ravel-late-session-bus";
+bool lateBusConnected = false;
+
+QDBusConnection sessionBus()
+{
+    return lateBusConnected ? QDBusConnection(QString::fromLatin1(kLateBusName)) : QDBusConnection::sessionBus();
+}
+
+// Where the session bus listens, when that is a socket file we can wait for.
+QString sessionBusSocketPath()
+{
+    QString const address = qEnvironmentVariable("DBUS_SESSION_BUS_ADDRESS");
+    if (address.isEmpty()) {
+        QString const runtimeDir = qEnvironmentVariable("XDG_RUNTIME_DIR");
+        return runtimeDir.isEmpty() ? QString() : runtimeDir + QStringLiteral("/bus");
+    }
+    for (QString const& one : address.split(QLatin1Char(';'))) {
+        if (!one.startsWith(QStringLiteral("unix:")))
+            continue;
+        for (QString const& pair : one.mid(5).split(QLatin1Char(','))) {
+            if (pair.startsWith(QStringLiteral("path=")))
+                return QUrl::fromPercentEncoding(pair.mid(5).toUtf8());
+        }
+    }
+    return {};
+}
+
+}
+#endif
 
 CgroupFreezer::CgroupFreezer(QObject* parent)
     : QObject(parent)
@@ -482,7 +520,7 @@ QStringList CgroupFreezer::cleanUpCrashedShellScopes()
             m_stopUnitForTesting(scope.name);
         } else if (systemd) {
 #if defined(RAVEL_HAS_QT_DBUS)
-            QDBusConnection bus = QDBusConnection::sessionBus();
+            QDBusConnection bus = sessionBus();
             if (!bus.isConnected())
                 break;
             QDBusMessage msg = QDBusMessage::createMethodCall(
@@ -503,8 +541,8 @@ QStringList CgroupFreezer::cleanUpCrashedShellScopes()
 
 void CgroupFreezer::cleanUpCrashedShellScopesOnce()
 {
-    if (m_staleScopesSwept)
-        return;
+    if (m_staleScopesSwept || m_support == Support::WaitingForSession)
+        return; // done, or done when the service manager is there (turnOn)
     m_staleScopesSwept = true;
     cleanUpCrashedShellScopes();
 }
@@ -524,7 +562,7 @@ bool CgroupFreezer::startScopeForTesting(QString const& unitName, pid_t pid)
     int tabId = -1;
     if (m_backendKind != Backend::Systemd || !m_available || !parseScopeUnitName(unitName, shellPid, tabId) || pid <= 1)
         return false;
-    QDBusConnection bus = QDBusConnection::sessionBus();
+    QDBusConnection bus = sessionBus();
     if (!bus.isConnected())
         return false;
     registerSystemdDbusTypesOnce();
@@ -552,7 +590,7 @@ void CgroupFreezer::releaseScopeUnit(ScopeRecord& rec, bool blocking)
         return;
     rec.released = true;
 #if defined(RAVEL_HAS_QT_DBUS)
-    QDBusConnection bus = QDBusConnection::sessionBus();
+    QDBusConnection bus = sessionBus();
     if (!bus.isConnected())
         return;
     // Only an empty scope is stopped: stopping a scope kills what is inside it.
@@ -664,52 +702,183 @@ bool CgroupFreezer::readProcCpuTicks(pid_t targetPid, quint64& outTicks)
 
 void CgroupFreezer::probeBackend()
 {
-    bool nextAvailable = false;
-    QString nextBackend = QStringLiteral("unavailable");
-
-#if defined(RAVEL_HAS_QT_DBUS)
-    bool const hasCgroupV2 = QFileInfo::exists(QStringLiteral("/sys/fs/cgroup/cgroup.controllers"));
-    // In a nested PID namespace (bwrap --unshare-pid, Flatpak, ...) the PIDs we would hand systemd
-    // name other processes in its namespace: never place or freeze anything from there.
-    bool const nestedPidNs = isNestedPidNamespace(readSmallProcOrSysFile(QStringLiteral("/proc/self/status")));
-    if (hasCgroupV2 && nestedPidNs) {
-        nextBackend = QStringLiteral("unavailable");
-        if (!m_loggedUnavailable) {
-            m_loggedUnavailable = true;
-            std::cerr << "ravel-shell: in a nested PID namespace; tab freezing falls back to discard-only\n";
-        }
-    } else if (hasCgroupV2) {
-        QDBusConnection bus = QDBusConnection::sessionBus();
-        if (bus.isConnected() && bus.interface() && bus.interface()->isServiceRegistered(QString::fromLatin1(kSystemdService))) {
-            registerSystemdDbusTypesOnce();
-            nextAvailable = true;
-            nextBackend = QStringLiteral("systemd-cgroup-v2");
-        }
-    }
-#endif
-
     m_backendKind = Backend::Systemd;
     m_cgroupRoot = QString::fromLatin1(kCgroupRoot);
-    if (m_available != nextAvailable || m_backend != nextBackend) {
-        m_available = nextAvailable;
-        m_backend = nextBackend;
-        emit backendChanged();
+    m_available = false;
+    m_backend = QStringLiteral("unavailable");
+
+#if defined(RAVEL_HAS_QT_DBUS)
+    // In a nested PID namespace (bwrap --unshare-pid, Flatpak, ...) the PIDs we would hand systemd
+    // name other processes in its namespace: never place or freeze anything from there.
+    if (!QFileInfo::exists(QStringLiteral("/sys/fs/cgroup/cgroup.controllers"))) {
+        markBackendUnavailableOnce(QStringLiteral("no cgroup v2 here"), Support::CantWork);
+        return;
     }
+    if (isNestedPidNamespace(readSmallProcOrSysFile(QStringLiteral("/proc/self/status")))) {
+        markBackendUnavailableOnce(QStringLiteral("in a nested PID namespace"), Support::CantWork);
+        return;
+    }
+    if (!QFileInfo::exists(QStringLiteral("/run/systemd/system"))) { // as sd_booted(3) does
+        markBackendUnavailableOnce(QStringLiteral("this system doesn't run systemd"), Support::CantWork);
+        return;
+    }
+    QDBusConnection bus = sessionBus();
+    if (!bus.isConnected()) {
+        if (sessionBusSocketPath().isEmpty()) // nothing to wait for: don't promise anything
+            markBackendUnavailableOnce(QStringLiteral("no session bus"), Support::CantWork);
+        else
+            waitForSession(QStringLiteral("the session bus isn't there yet"));
+        return;
+    }
+    // Listen first, then ask: a manager that arrives in between is seen either way.
+    watchForServiceManager();
+    if (bus.interface() && bus.interface()->isServiceRegistered(QString::fromLatin1(kSystemdService)))
+        turnOn();
+    else
+        waitForSession(QStringLiteral("the user's systemd isn't on the session bus yet"));
+#else
+    markBackendUnavailableOnce(QStringLiteral("built without Qt6::DBus"), Support::CantWork);
+#endif
 }
 
-void CgroupFreezer::markBackendUnavailableOnce(QString const& reason)
+void CgroupFreezer::turnOn()
 {
+#if defined(RAVEL_HAS_QT_DBUS)
+    registerSystemdDbusTypesOnce();
+#endif
+    bool const late = m_support == Support::WaitingForSession;
+    m_support = Support::Working;
+    if (m_available)
+        return;
+    m_available = true;
+    m_backend = QStringLiteral("systemd-cgroup-v2");
+    if (late) {
+        std::cerr << "ravel-shell: the user's systemd is there now; tab freezing is on\n";
+        // Processes that couldn't be placed before get their tries again, and those already running
+        // are placed by systemd before direct placement starts: a shell started outside the user
+        // manager's tree can't move them itself.
+        for (auto it = m_pidOwner.begin(); it != m_pidOwner.end();)
+            it = (it.value() < 0) ? m_pidOwner.erase(it) : std::next(it);
+        reconcile();
+        if (m_directPlacementWanted)
+            prepareDirectPlacement();
+        cleanUpCrashedShellScopesOnce();
+    }
+    emit backendChanged();
+}
+
+void CgroupFreezer::waitForSession(QString const& reason)
+{
+    m_support = Support::WaitingForSession;
+    std::cerr << "ravel-shell: tab freezing is off for now (" << reason.toStdString()
+              << "); it turns on when the user's systemd is there\n";
+    m_available = false;
+    m_backend = QStringLiteral("unavailable");
+    emit backendChanged();
+#if defined(RAVEL_HAS_QT_DBUS)
+    if (sessionBus().isConnected())
+        watchForServiceManager();
+    else
+        watchForBusSocket();
+#endif
+}
+
+void CgroupFreezer::watchForServiceManager()
+{
+#if defined(RAVEL_HAS_QT_DBUS)
+    if (m_serviceWatcher)
+        return;
+    auto* watcher = new QDBusServiceWatcher(QString::fromLatin1(kSystemdService), sessionBus(),
+        QDBusServiceWatcher::WatchForRegistration, this);
+    connect(watcher, &QDBusServiceWatcher::serviceRegistered, this, [this]() {
+        if (m_backendKind == Backend::Systemd && m_support == Support::WaitingForSession)
+            turnOn();
+    });
+    m_serviceWatcher = watcher;
+#endif
+}
+
+void CgroupFreezer::watchForBusSocket()
+{
+#if defined(RAVEL_HAS_QT_DBUS)
+    QString const socket = sessionBusSocketPath();
+    if (m_busSocketWatcher || socket.isEmpty())
+        return;
+    m_busSocketWatcher = new QFileSystemWatcher({ QFileInfo(socket).absolutePath() }, this);
+    connect(m_busSocketWatcher, &QFileSystemWatcher::directoryChanged, this, [this]() { tryLateBus(0); });
+    tryLateBus(0); // it may have appeared just before we started to watch
+#endif
+}
+
+void CgroupFreezer::tryLateBus(int attempt)
+{
+#if defined(RAVEL_HAS_QT_DBUS)
+    if (m_support != Support::WaitingForSession || (attempt == 0 && m_tryingLateBus))
+        return;
+    m_tryingLateBus = false;
+    if (!lateBusConnected) {
+        QString const socket = sessionBusSocketPath();
+        if (!QFileInfo::exists(socket))
+            return;
+        QString const name = QString::fromLatin1(kLateBusName);
+        QString const address = QStringLiteral("unix:path=") + QString::fromLatin1(QUrl::toPercentEncoding(socket, "/", "~"));
+        if (!QDBusConnection::connectToBus(address, name).isConnected()) {
+            QDBusConnection::disconnectFromBus(name);
+            // The socket file appears a moment before the bus accepts connections: a few short tries.
+            constexpr int kTries = 6;
+            if (attempt + 1 < kTries) {
+                m_tryingLateBus = true;
+                QTimer::singleShot(100 << attempt, this, [this, attempt]() { tryLateBus(attempt + 1); });
+            }
+            return;
+        }
+        lateBusConnected = true;
+    }
+    if (m_busSocketWatcher) {
+        m_busSocketWatcher->deleteLater();
+        m_busSocketWatcher = nullptr;
+    }
+    if (m_backendKind == Backend::Systemd)
+        probeBackend();
+#else
+    Q_UNUSED(attempt);
+#endif
+}
+
+void CgroupFreezer::waitForServiceManagerReply()
+{
+#if defined(RAVEL_HAS_QT_DBUS)
+    // Right after a start the manager can be too busy to answer in time. Its next answer, whenever
+    // it comes, turns freezing back on; a manager that keeps failing us is left alone.
+    constexpr int kMaxNoReplyWaits = 5;
+    if (++m_noReplyWaits > kMaxNoReplyWaits) {
+        markBackendUnavailableOnce(QStringLiteral("the user's systemd doesn't answer"), Support::Stopped);
+        return;
+    }
+    waitForSession(QStringLiteral("the user's systemd is too busy to answer"));
+    QDBusMessage const ping = QDBusMessage::createMethodCall(QString::fromLatin1(kSystemdService),
+        QString::fromLatin1(kSystemdPath), QStringLiteral("org.freedesktop.DBus.Peer"), QStringLiteral("Ping"));
+    auto* watcher = new QDBusPendingCallWatcher(sessionBus().asyncCall(ping, std::numeric_limits<int>::max()), this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher]() {
+        watcher->deleteLater();
+        if (!watcher->isError() && m_backendKind == Backend::Systemd && m_support == Support::WaitingForSession)
+            turnOn();
+    });
+#endif
+}
+
+void CgroupFreezer::markBackendUnavailableOnce(QString const& reason, Support support)
+{
+    m_support = support;
     if (!m_loggedUnavailable) {
         m_loggedUnavailable = true;
         std::cerr << "ravel-shell: kernel cgroup v2 tab freezing unavailable ("
                   << reason.toStdString()
                   << "); falling back to discard-only lifecycle\n";
     }
-    if (m_available || m_backend != QStringLiteral("unavailable")) {
-        m_available = false;
-        m_backend = QStringLiteral("unavailable");
-        emit backendChanged();
-    }
+    m_available = false;
+    m_backend = QStringLiteral("unavailable");
+    emit backendChanged();
 }
 
 void CgroupFreezer::setTestBackendHooks(TestBackendHooks hooks)
@@ -725,6 +894,16 @@ void CgroupFreezer::clearTestBackendHooks()
 {
     m_testHooks = {};
     probeBackend();
+}
+
+void CgroupFreezer::setSupportForTesting(Support support)
+{
+    m_testHooks = {};
+    m_backendKind = Backend::Hooks; // nothing real from here on
+    m_support = support;
+    m_available = support == Support::Working;
+    m_backend = m_available ? QStringLiteral("systemd-cgroup-v2") : QStringLiteral("unavailable");
+    emit backendChanged();
 }
 
 void CgroupFreezer::setFakeCgroupRootForTesting(QString const& root)
@@ -935,7 +1114,7 @@ void CgroupFreezer::dissociateTab(int tabId)
 
 void CgroupFreezer::adoptProcess(pid_t pid)
 {
-    if (!m_available || pid <= 1 || pid == m_shellPid)
+    if (!mayPlaceProcesses() || pid <= 1 || pid == m_shellPid)
         return;
     if (!trackPidIfTrusted(pid))
         return;
@@ -954,7 +1133,7 @@ void CgroupFreezer::adoptProcess(pid_t pid)
 
 void CgroupFreezer::adoptHelperProcess(pid_t helper, pid_t ownerRenderer)
 {
-    if (!m_available || helper <= 1 || helper == m_shellPid || ownerRenderer <= 1 || ownerRenderer == helper)
+    if (!mayPlaceProcesses() || helper <= 1 || helper == m_shellPid || ownerRenderer <= 1 || ownerRenderer == helper)
         return;
     if (!trackPidIfTrusted(helper))
         return;
@@ -1544,9 +1723,9 @@ bool CgroupFreezer::resolveScopeDir(ScopeRecord& rec)
 void CgroupFreezer::startTransientScopeAsync(int scopeId, QSet<pid_t> const& pidsIn)
 {
 #if defined(RAVEL_HAS_QT_DBUS)
-    QDBusConnection bus = QDBusConnection::sessionBus();
+    QDBusConnection bus = sessionBus();
     if (!bus.isConnected()) {
-        markBackendUnavailableOnce(QStringLiteral("session D-Bus disconnected"));
+        markBackendUnavailableOnce(QStringLiteral("session D-Bus disconnected"), Support::Stopped);
         placementFailed(scopeId, pidsIn);
         return;
     }
@@ -1617,21 +1796,25 @@ void CgroupFreezer::startTransientScopeAsync(int scopeId, QSet<pid_t> const& pid
             QSet<pid_t> const failed = recIt->attachInFlight;
             placementFailed(scopeId, failed);
             // A process that exited meanwhile ("NoSuchProcess") must not disable the backend globally.
-            if (errName == QStringLiteral("org.freedesktop.DBus.Error.AccessDenied")
-                || errName == QStringLiteral("org.freedesktop.DBus.Error.ServiceUnknown")
-                || errName == QStringLiteral("org.freedesktop.DBus.Error.NoReply")) {
-                markBackendUnavailableOnce(errName + QStringLiteral(": ") + errMsg);
-            }
+            if (!m_available)
+                return;
+            if (errName == QStringLiteral("org.freedesktop.DBus.Error.AccessDenied"))
+                markBackendUnavailableOnce(errName + QStringLiteral(": ") + errMsg, Support::CantWork);
+            else if (errName == QStringLiteral("org.freedesktop.DBus.Error.ServiceUnknown"))
+                waitForSession(QStringLiteral("the user's systemd left the session bus"));
+            else if (errName == QStringLiteral("org.freedesktop.DBus.Error.NoReply"))
+                waitForServiceManagerReply();
             return;
         }
 
+        m_noReplyWaits = 0;
         recIt->created = true;
         Q_UNUSED(pids);
         pollScopeReady(scopeId);
     });
 #else
     Q_UNUSED(scopeId);
-    markBackendUnavailableOnce(QStringLiteral("built without Qt6::DBus"));
+    markBackendUnavailableOnce(QStringLiteral("built without Qt6::DBus"), Support::CantWork);
     placementFailed(scopeId, pidsIn);
 #endif
 }
@@ -1677,7 +1860,7 @@ void CgroupFreezer::pollScopeReady(int scopeId)
 void CgroupFreezer::attachProcessesAsync(int scopeId, QSet<pid_t> const& pidsIn)
 {
 #if defined(RAVEL_HAS_QT_DBUS)
-    QDBusConnection bus = QDBusConnection::sessionBus();
+    QDBusConnection bus = sessionBus();
     auto it = m_scopes.find(scopeId);
     if (it == m_scopes.end() || pidsIn.isEmpty())
         return;
@@ -2138,7 +2321,7 @@ void CgroupFreezer::applyCpuWeight(ScopeRecord& rec, int weight)
 void CgroupFreezer::setCpuWeightViaSystemdAsync(int scopeId, int weight)
 {
 #if defined(RAVEL_HAS_QT_DBUS)
-    QDBusConnection bus = QDBusConnection::sessionBus();
+    QDBusConnection bus = sessionBus();
     auto it = m_scopes.find(scopeId);
     if (!bus.isConnected() || it == m_scopes.end())
         return;
@@ -2540,7 +2723,7 @@ bool CgroupFreezer::moveShellUnderUserManager()
     };
     if (inUserTree().contains(userManager))
         return true;
-    QDBusConnection bus = QDBusConnection::sessionBus();
+    QDBusConnection bus = sessionBus();
     if (!bus.isConnected())
         return false;
     registerSystemdDbusTypesOnce();
@@ -2570,6 +2753,7 @@ bool CgroupFreezer::moveShellUnderUserManager()
 
 void CgroupFreezer::prepareDirectPlacement()
 {
+    m_directPlacementWanted = true;
     if (m_backendKind != Backend::Systemd || !m_available || m_directPlacement || m_loggedDirectOff)
         return;
     if (!moveShellUnderUserManager()) {
@@ -2623,7 +2807,7 @@ void CgroupFreezer::dropReadyScope(int scopeId)
 void CgroupFreezer::startReadyScope()
 {
 #if defined(RAVEL_HAS_QT_DBUS)
-    QDBusConnection bus = QDBusConnection::sessionBus();
+    QDBusConnection bus = sessionBus();
     if (!bus.isConnected()) {
         disableDirectPlacement(QStringLiteral("session D-Bus disconnected"));
         return;

@@ -765,6 +765,8 @@ bool TabManager::closeGroup(QString const& groupId)
         emitRowDataChanged(awayRow, { GroupIdRole });
     }
 
+    ClosedTabsStep closedStep = closedStepForFolder(groupId);
+
     m_groups.erase(
         std::remove_if(m_groups.begin(), m_groups.end(), [&](TabGroupEntry const& g) {
             return closingGroups.contains(g.id);
@@ -802,6 +804,7 @@ bool TabManager::closeGroup(QString const& groupId)
         endRemoveRows();
         emit tabClosed(tabId);
     }
+    rememberClosedStep(std::move(closedStep));
 
     if (!memberRows.isEmpty())
         emit countChanged();

@@ -224,6 +224,7 @@ struct RenderCheckState final : std::enable_shared_from_this<RenderCheckState> {
     std::atomic<uint64_t> requestedRenderGeneration { 0 };
     std::atomic<uint64_t> syncedRenderGeneration { 0 };
     std::atomic<bool> notifiedRendered { false };
+    bool engineReady { false };
     bool pageLoaded { false };
     bool sceneGraphRendered { false };
     bool renderCheckSettleScheduled { false };
@@ -798,7 +799,7 @@ struct RenderCheckState final : std::enable_shared_from_this<RenderCheckState> {
                 Qt::QueuedConnection);
 
             tryFinish = [&, self]() {
-                if (completed || !webView->hasFrame() || !pageLoaded)
+                if (completed || !engineReady || !webView->hasFrame() || !pageLoaded)
                     return;
 
                 uint64_t expected = 0;
@@ -2243,7 +2244,12 @@ struct RenderCheckState final : std::enable_shared_from_this<RenderCheckState> {
                           << ", sceneGraphRendered=" << (sceneGraphRendered ? "true" : "false") << ")\n";
                 QCoreApplication::exit(1);
             });
+            // The listeners above must see the page's first load, so this gate waits here itself, and does
+            // nothing with the page until then (tryFinish).
+            waitForEnginePlatformFeatures();
+            engineReady = true;
             renderTimeout.start(std::max(15000, renderCheckSettleMs + 30000));
+            tryFinish();
         return true;
     }
 };

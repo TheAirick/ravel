@@ -363,7 +363,11 @@ inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBI
             frame.setAttribute('data-ravel-cap-probe', '1');
             frame.setAttribute('aria-hidden', 'true');
             frame.setAttribute('tabindex', '-1');
-            frame.setAttribute('style', 'display:none!important;width:0!important;height:0!important;border:0!important;position:fixed!important;visibility:hidden!important;');
+            // One property at a time: a style attribute is refused by pages whose security policy doesn't
+            // allow inline styles (Mastodon, OpenStreetMap), and then the check couldn't run (RAV-259).
+            const hide = [['display', 'none'], ['width', '0'], ['height', '0'], ['border', '0'], ['position', 'fixed'], ['visibility', 'hidden']];
+            for (let i = 0; i < hide.length; ++i)
+                frame.style.setProperty(hide[i][0], hide[i][1], 'important');
             root.appendChild(frame);
 
             let nodeParentElFallback = null;

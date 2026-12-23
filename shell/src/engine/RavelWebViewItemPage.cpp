@@ -75,7 +75,7 @@ void clearAllPageViewCallbacks(RavelPageView& view)
     view.on_tab_indicator_change = nullptr;
     view.on_fullscreen_window = nullptr;
     view.on_exit_fullscreen_window = nullptr;
-    view.on_received_js_console_result = nullptr;
+    view.on_script_result = nullptr;
     view.on_console_message = nullptr;
     view.on_web_content_process_change_for_cross_site_navigation = nullptr;
     view.on_web_content_crashed = nullptr;
@@ -112,6 +112,7 @@ namespace {
 struct PageHandover {
     QString url;
     QString title;
+    bool titleIsPageAddress { false };
     QString faviconSource;
     QString faviconUrl;
     QColor themeColor;
@@ -278,6 +279,7 @@ bool RavelWebViewItem::handPageOver(RavelWebViewItem& from, std::function<void()
     PageHandover state;
     state.url = from.m_url;
     state.title = from.m_title;
+    state.titleIsPageAddress = from.m_titleIsPageAddress;
     state.faviconSource = from.m_faviconSource;
     state.faviconUrl = from.m_faviconUrl;
     state.themeColor = from.m_themeColor;
@@ -546,6 +548,8 @@ void RavelWebViewItem::ensurePageView()
                 return;
         }
         auto const qt_title = qstring_from_ak_string(new_title.to_utf8());
+        m_titleIsPageAddress = m_pageView && m_pageView->has_traversable()
+            && qt_title == qstring_from_ak_string(m_pageView->url().serialize());
         if (m_title != qt_title) {
             m_title = qt_title;
             emit titleChanged();
@@ -777,7 +781,7 @@ void RavelWebViewItem::ensurePageView()
         safeThis->handleExitHtmlFullscreenFromWeb();
     };
 
-    m_pageView->on_received_js_console_result = [safeThis](WebView::DebuggerValue value) {
+    m_pageView->on_script_result = [safeThis](WebView::DebuggerValue value) {
         if (!safeThis)
             return;
         struct HangSyncGuard {
@@ -1372,6 +1376,7 @@ void RavelWebViewItem::ensurePageView()
         PageHandover const state = *std::exchange(s_pendingHandover, std::nullopt);
         m_url = state.url;
         m_title = state.title;
+        m_titleIsPageAddress = state.titleIsPageAddress;
         m_faviconSource = state.faviconSource;
         m_faviconUrl = state.faviconUrl;
         m_themeColor = state.themeColor;
@@ -1401,6 +1406,7 @@ void RavelWebViewItem::ensurePageView()
         QString const adoptedTitle = qstring_from_ak_string(m_pageView->title().to_utf8());
         if (!adoptedTitle.isEmpty() && m_title != adoptedTitle) {
             m_title = adoptedTitle;
+            m_titleIsPageAddress = adoptedTitle == adoptedUrl;
             emit titleChanged();
         }
         bool const wasLoading = isLoading();

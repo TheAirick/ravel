@@ -271,8 +271,17 @@ QString TabManager::splitTabs(int targetTabId, int draggedTabId, bool insertBefo
     // Activate newly joined pane only when requested AND in the active Space
     // (RAV-42 G1: background agent splits; RAV-47 I-3: organizer splits never activate non-active Space tabs).
     bool const shouldActivate = activate && (targetInit.workspaceId == m_currentWorkspaceId);
-    if (shouldActivate)
+    if (shouldActivate) {
+        // RAV-263: the person asked to see these side by side, so panes they had put to sleep wake with
+        // the split; otherwise the dropped page would open beside an empty pane, or alone.
+        if (auto const* sg = splitGroupById(resultSplitId)) {
+            for (int paneId : sg->paneTabIds) {
+                if (int const pane = findIndexById(paneId); pane >= 0)
+                    m_tabs[pane].explicitlyUnloaded = false;
+            }
+        }
         activateTab(draggedTabId);
+    }
     wakeSplitGroupPanes(resultSplitId);
     if (shouldActivate)
         emit activeTabStateChanged();
@@ -461,6 +470,9 @@ bool TabManager::closeSplitGroup(QString const& splitGroupId)
         return false;
 
     SplitGroupEntry const sg = m_splitGroups.at(sgIdx);
+    ClosedTabsStep closedStep = closedStepForTabs(ClosedTabsStep::Kind::Split, sg.paneTabIds, -1);
+    if (closedStep.tabs.size() == sg.paneTabIds.size())
+        closedStep.paneRatios = sg.paneRatios;
     m_splitGroups.remove(sgIdx);
 
     QSet<int> memberSet(sg.paneTabIds.begin(), sg.paneTabIds.end());
@@ -499,6 +511,7 @@ bool TabManager::closeSplitGroup(QString const& splitGroupId)
     }
     if (memberSet.contains(m_hoveredPaneTabId))
         m_hoveredPaneTabId = -1;
+    rememberClosedStep(std::move(closedStep));
 
     if (!memberRows.isEmpty())
         emit countChanged();

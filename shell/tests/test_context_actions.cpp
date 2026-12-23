@@ -1595,7 +1595,10 @@ void testEverySpawnPathUsesHostEnvironment()
             QRegularExpression(QStringLiteral(R"((\bexecv[pe]?\s*\(|\bexecl[pe]?\s*\(|\bfexecve\s*\(|\bexecveat\s*\(|(?<![\w.>])(std)?::system\s*\(|(?<![\w.:>])system\s*\(|\bpopen\s*\())")),
             // The helper launcher runs only the engine helper it stands in for (pinned, then by path),
             // with Ladybird's allowlisted helper environment unchanged.
-            { { QStringLiteral("tools/ravel-helper-launcher.c"), 2 } } },
+            {
+                { QStringLiteral("tools/ravel-helper-launcher.c"), 2 },
+                { QStringLiteral("src/config/HostEnvironment.h"), 1 }, // startReplacement(): Ravel restarting itself
+            } },
         { QStringLiteral("the raw environ"), QRegularExpression(QStringLiteral(R"(\benviron\b)")),
             { { QStringLiteral("src/config/HostEnvironment.h"), 2 } } },
         { QStringLiteral("QProcess::startDetached (static)"),
@@ -1606,7 +1609,6 @@ void testEverySpawnPathUsesHostEnvironment()
         { QStringLiteral("a QProcess object"), QRegularExpression(QStringLiteral(R"(^\s*QProcess\s+\w+\s*[;({])")),
             {
                 { QStringLiteral("src/config/HostEnvironment.h"), 1 }, // startDetached() with forHostPrograms()
-                { QStringLiteral("src/config/UpdateWatcher.cpp"), 1 }, // restart: HostEnvironment::restore()
                 { QStringLiteral("src/palette/LauncherHookup.h"), 1 }, // ravel launchers connect: forHostPrograms()
                 { QStringLiteral("src/verify/VerifyLifecycle.cpp"), 1 }, // --verify-lifecycle: true
                 { QStringLiteral("src/verify/VerifyPalette.cpp"), 1 }, // --verify-palette: the ravel CLI
@@ -1632,8 +1634,11 @@ void testEverySpawnPathUsesHostEnvironment()
         // RAV-48 review: a clone() child could exec a host program past HostEnvironment too. The only
         // one is the direct-placement placeholder, which never execs (and the shell never execs itself
         // in place: a CLONE_VM placeholder would keep the old address space alive).
-        { QStringLiteral("clone() / clone3 / vfork()"), QRegularExpression(QStringLiteral(R"((\bclone3?\s*\(|\bvfork\s*\())")),
-            { { QStringLiteral("src/lifecycle/CgroupFreezer.cpp"), 1 } } },
+        { QStringLiteral("clone() / clone3 / vfork()"), QRegularExpression(QStringLiteral(R"((\bclone3?\s*\(|\bvfork\s*\(|\bSYS_clone3?\b))")),
+            {
+                { QStringLiteral("src/lifecycle/CgroupFreezer.cpp"), 1 },
+                { QStringLiteral("src/config/HostEnvironment.h"), 2 }, // startReplacement(): Ravel restarting itself
+            } },
     };
     QMap<QString, QMap<QString, int>> found;
     QMap<QString, QStringList> where;

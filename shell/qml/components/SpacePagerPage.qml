@@ -430,7 +430,6 @@ Item {
                             workspaceId: pageRoot.workspaceId
                             gridRowIndex: index
                             folderName: title
-                            openOnPress: false
                             suppressHoverHighlight: true
                         }
                     }

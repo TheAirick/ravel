@@ -51,6 +51,7 @@ class TabLifecycleManager : public QObject {
     Q_PROPERTY(int discardedTabCount READ discardedTabCount NOTIFY statsChanged)
     Q_PROPERTY(QString freezeBackend READ freezeBackend NOTIFY backendChanged)
     Q_PROPERTY(bool freezeAvailable READ freezeAvailable NOTIFY backendChanged)
+    Q_PROPERTY(QString freezeNote READ freezeNote NOTIFY backendChanged)
     Q_PROPERTY(bool psiAvailable READ psiAvailable NOTIFY psiAvailableChanged)
     Q_PROPERTY(qint64 lastPsiDiscardMs READ lastPsiDiscardMs NOTIFY statsChanged)
 
@@ -148,6 +149,8 @@ public:
     int discardedTabCount() const { return m_discardedTabCount; }
     QString freezeBackend() const { return m_freezer.backend(); }
     bool freezeAvailable() const { return m_freezer.isAvailable(); }
+    // For Settings > Performance: why hidden tabs can't doze or freeze now, "" when they can (RAV-75).
+    QString freezeNote() const;
     bool psiAvailable() const { return m_psiMonitor.psiAvailable(); }
     qint64 lastPsiDiscardMs() const { return m_lastPsiDiscardMs; }
     double lastThawLatencyMs() const { return m_freezer.lastThawLatencyMs(); }

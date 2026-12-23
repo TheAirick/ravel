@@ -31,6 +31,7 @@
 #include <QThread>
 #include <QTimer>
 #include <QUrl>
+#include <QWheelEvent>
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -74,6 +75,19 @@ constexpr char kResumeWakePage[] =
     "<body><h1 id=\"h\" style=\"margin:0;padding:12px\">Media wake</h1>"
     "<video id=\"v\" src=\"/resume-wake.webm\" preload=\"auto\" playsinline width=\"640\" height=\"360\"></video>"
     "</body></html>";
+
+// RAV-204: a long page with a video partway down, whose height depends on how wide the window is
+// (the wide part goes away in a Picture-in-Picture sized window, the text gets taller). With
+// ?inner the page itself doesn't scroll and everything is in a scrolling box, as in many web apps.
+constexpr char kPipPlacePage[] =
+    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Picture-in-Picture Place Fixture</title>"
+    "<style>html,body{margin:0;padding:0;background:#111318;color:#e5e7eb;font:500 16px sans-serif}"
+    ".inner,.inner body{height:100%;overflow:hidden}.inner #box{height:100%;overflow:auto}"
+    ".wide{height:2600px}@media (max-width:700px){.wide{display:none}}.tall{height:900px}</style>"
+    "<script>if (location.search === '?inner') document.documentElement.className = 'inner';</script></head>"
+    "<body><div id=\"box\"><h1 id=\"h\" style=\"margin:0;padding:12px\">Place</h1><div class=\"tall\"></div>"
+    "<video id=\"v\" src=\"/resume-wake.webm\" preload=\"auto\" muted playsinline width=\"640\" height=\"360\"></video>"
+    "<div class=\"tall\"></div><div class=\"wide\"></div></div></body></html>";
 
 // RAV-161: YouTube-like fixture: autoplays, reads ?t=, pauses if seeked during its first second,
 // optionally retries muted autoplay on play() rejection (?fallback=muted), and delays window.onload
@@ -288,9 +302,9 @@ RavelWebViewItem* waitForPage(TabManager* tabs, int tabId, QString const& urlPar
     RavelWebViewItem* view = nullptr;
     Harness::pumpUntil([&]() {
         view = tabs->webViewForTab(tabId);
-        return view && view->webContentPid() > 1 && !view->isLoading() && view->url().contains(urlPart);
+        return view && view->webContentPid() > 1 && !view->isLoading() && view->committedUrl().contains(urlPart);
     }, timeoutMs);
-    return (view && view->webContentPid() > 1 && view->url().contains(urlPart)) ? view : nullptr;
+    return (view && view->webContentPid() > 1 && view->committedUrl().contains(urlPart)) ? view : nullptr;
 }
 
 // The state the fixture checks read back (and that the restore must bring back).
@@ -572,6 +586,8 @@ void ResumeFixtureServer::handleClient(int fd)
         resp = httpResponse("200 OK", html, kResumePage);
     } else if (path == "/resume-wake") {
         resp = httpResponse("200 OK", html, kResumeWakePage);
+    } else if (path == "/pip-place") {
+        resp = httpResponse("200 OK", html, kPipPlacePage);
     } else if (path == "/resume-plain") {
         resp = httpResponse("200 OK", html, kResumePlainPage);
     } else if (path == "/resume-post-form") {
@@ -973,6 +989,101 @@ void runMediaWakeChecks(Harness& h, QObject* root, TabManager* tabs, TabLifecycl
     Harness::pumpMs(200);
 }
 
+// RAV-204: when Picture-in-Picture ends, the page is where it was left. Every wait here is for a state
+// of the page (its width, its styles, its place), never for a time.
+void runPipPlaceChecks(Harness& h, QObject* root, TabManager* tabs, QString const& base)
+{
+    auto* media = root ? root->findChild<MediaController*>(QStringLiteral("mediaController")) : nullptr;
+    auto* config = RavelConfig::instance();
+    if (!media || !config) {
+        h.step(QStringLiteral("18p.pip-place-bootstrap"), false, QStringLiteral("no media controller"));
+        return;
+    }
+    bool const autoPipBefore = config->mediaAutoPip();
+    QString const motionBefore = config->motionMode();
+    config->setMediaAutoPip(false);
+
+    // What scrolls: the page itself, or the box in the ?inner variant.
+    QString const readJs = QStringLiteral(
+        "(() => { const inner = location.search === '?inner', box = document.getElementById('box');"
+        " return JSON.stringify({ y: Math.round(inner ? box.scrollTop : window.scrollY), w: window.innerWidth,"
+        " rs: document.getElementById('v').readyState, wheels: window.__wheels || 0,"
+        " pip: document.documentElement.classList.contains('__ravel_pip_active') }); })()");
+    auto scrollJs = [](int y) {
+        return QStringLiteral("(location.search === '?inner' ? document.getElementById('box') : window).scrollTo({ top: %1, behavior: 'instant' });").arg(y);
+    };
+
+    struct Case {
+        QString name;
+        QString query;
+        QString motion;
+        int leftAt;
+        int pageScrollsTo; // -1: the page doesn't scroll itself while the video is out
+        bool twice;        // out, back and at once out again, before the page has its old size back
+    };
+    QList<Case> const cases {
+        { QStringLiteral("18p.pip-page-is-where-it-was-left"), QString(), QStringLiteral("full"), 3000, -1, false },
+        { QStringLiteral("18q.pip-page-is-where-it-was-left-without-animations"), QString(), QStringLiteral("reduced"), 3000, -1, false },
+        { QStringLiteral("18r.pip-page-that-scrolled-itself-stays-there"), QString(), QStringLiteral("full"), 3000, 700, false },
+        { QStringLiteral("18s.pip-scrolling-box-is-where-it-was-left"), QStringLiteral("?inner"), QStringLiteral("full"), 2900, -1, false },
+        { QStringLiteral("18t.pip-twice-in-a-row-keeps-the-place"), QStringLiteral("?inner"), QStringLiteral("reduced"), 2900, -1, true },
+        { QStringLiteral("18u.pip-scrolling-box-that-scrolled-itself-stays-there"), QStringLiteral("?inner"), QStringLiteral("full"), 2900, 700, false },
+    };
+    for (Case const& c : cases) {
+        config->setMotionMode(c.motion);
+        int const tab = tabs->createTab(base + QStringLiteral("/pip-place") + c.query, true, -1, true);
+        RavelWebViewItem* view = waitForPage(tabs, tab, QStringLiteral("/pip-place"), 15000);
+        QJsonObject s;
+        auto until = [&](std::function<bool()> const& ok) {
+            return view && Harness::pumpUntil([&]() {
+                s = Harness::evalJson(view, readJs, 1000);
+                return !s.isEmpty() && ok();
+            }, 15000);
+        };
+        auto y = [&]() { return s.value(QStringLiteral("y")).toInt(-1); };
+        auto w = [&]() { return s.value(QStringLiteral("w")).toInt(-1); };
+        auto inPip = [&]() { return s.value(QStringLiteral("pip")).toBool(false); };
+
+        bool const ready = until([&]() { return s.value(QStringLiteral("rs")).toInt(-1) >= 1 && w() > 700; });
+        int const fullWidth = w();
+        if (view)
+            view->runJavaScript(QStringLiteral("window.addEventListener('wheel', () => { window.__wheels = (window.__wheels || 0) + 1; }, { passive: true });") + scrollJs(c.leftAt));
+        bool const placed = ready && until([&]() { return std::abs(y() - c.leftAt) <= 1; });
+
+        bool out = placed && media->enterPip(tab) && media->pipTabId() == tab
+            && until([&]() { return inPip() && w() < 700; });
+        if (out && c.twice) {
+            media->exitPip(false);
+            out = media->enterPip(tab) && until([&]() { return inPip() && w() < 700; });
+        }
+        // The wheel over the small video must not move the page behind it.
+        bool wheeled = false;
+        if (out) {
+            QPointF const at(view->width() / 2, view->height() / 2);
+            QWheelEvent ev(at, view->mapToGlobal(at), QPoint(), QPoint(0, 360), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+            QCoreApplication::sendEvent(view, &ev);
+            wheeled = until([&]() { return s.value(QStringLiteral("wheels")).toInt(0) >= 1; });
+        }
+        if (out && c.pageScrollsTo >= 0) {
+            view->runJavaScript(scrollJs(c.pageScrollsTo));
+            out = until([&]() { return std::abs(y() - c.pageScrollsTo) <= 1; });
+        }
+        int const want = c.pageScrollsTo >= 0 ? c.pageScrollsTo : c.leftAt;
+        if (media->pipActive())
+            media->exitPip(false);
+        bool const back = out && until([&]() { return !inPip() && w() == fullWidth; });
+        bool const kept = back && until([&]() { return std::abs(y() - want) <= 1; });
+        h.step(c.name, ready && placed && out && wheeled && back && kept,
+            QStringLiteral("ready=%1 placed=%2 out=%3 wheeled=%4 back=%5 want=%6 page=%7")
+                .arg(yesNo(ready), yesNo(placed), yesNo(out), yesNo(wheeled), yesNo(back))
+                .arg(want)
+                .arg(describe(s)));
+        tabs->closeTab(tab);
+    }
+    config->setMotionMode(motionBefore);
+    config->setMediaAutoPip(autoPipBefore);
+}
+
 // ---------------------------------------------------------------------------------------------
 // --verify-resume
 // ---------------------------------------------------------------------------------------------
@@ -993,6 +1104,14 @@ void runSmartResumeVerify(QQmlApplicationEngine& engine, ResumeFixtureServer con
     // Only Ravel's own requests may unload: no PSI, and no stray sweep during the checks.
     config->setLifecyclePsiDiscard(false);
     config->flushPendingWrites();
+
+    // For working on one part: RAVEL_VERIFY_RESUME_ONLY=pip-place runs only the RAV-204 steps.
+    if (qEnvironmentVariable("RAVEL_VERIFY_RESUME_ONLY") == QStringLiteral("pip-place")) {
+        waitForPage(tabs, tabs->activeTabId(), QStringLiteral("/resume-start"), 15000);
+        runPipPlaceChecks(h, env.root, tabs, baseC);
+        QCoreApplication::exit(h.failures == 0 ? 0 : 1);
+        return;
+    }
 
     // ---- 1. The fixture, after one earlier page (so there is a back list to restore) ----
     int const tabA = tabs->activeTabId();
@@ -1619,6 +1738,8 @@ void runSmartResumeVerify(QQmlApplicationEngine& engine, ResumeFixtureServer con
 
     // ---- 18. RAV-30: Play and PiP wake a sleeping media tab in another Space ----
     runMediaWakeChecks(h, env.root, tabs, lifecycle, baseA, baseC);
+    // ---- 18p-18u. RAV-204: the page is where it was left when Picture-in-Picture ends ----
+    runPipPlaceChecks(h, env.root, tabs, baseC);
 
     // ---- 19. RAV-99: Unload-level Sleep now and bulk sleep preserve smart-resume state ----
     {

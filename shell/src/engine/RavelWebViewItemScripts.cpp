@@ -368,7 +368,7 @@ void RavelWebViewItem::dispatchNextJsEvaluation()
     m_jsEvalInFlight = true;
     m_jsEvalInFlightId = reqId;
     m_jsEvalTimeoutTimer.start(std::clamp(next.timeoutMs, 200, 30000));
-    m_pageView->js_console_input(akScript.release_value());
+    m_pageView->run_script(akScript.release_value());
 }
 
 void RavelWebViewItem::cancelPendingJsEvaluations()

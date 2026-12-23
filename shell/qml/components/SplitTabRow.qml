@@ -32,6 +32,12 @@ Item {
     // capsule presses on the spring; the pane still opens on release (Q3: "inside a split, wait
     // for release").
     property bool panePressed: false
+
+    // A Space switch: the pane that is held down lets go (SidebarList.beginDeferredSpaceArrival).
+    function cancelHeldPress() {
+        splitRow.panePressed = false
+    }
+
     // RAV-53 items 5, 6 and 8 (see TabRow): list motion, travel hiding, and delegate reuse.
     property int travelHiddenTabId: -1
     property real travelReveal: 1.0
@@ -39,6 +45,8 @@ Item {
     property real listShiftX: 0.0
     property real listShiftY: 0.0
     property bool pooled: false
+    // The list's record of what is held down (RAV-263).
+    property HeldClick heldClick: null
     property int _activeDragCount: 0
     property bool _destroying: false
     readonly property bool holdingDrag: _activeDragCount > 0
@@ -102,9 +110,12 @@ Item {
         target: splitRow
         pressed: splitRow.panePressed
         pressedScale: Motion.pressScaleRow
+        targetShifts: true
     }
     Component.onDestruction: {
         _destroying = true
+        if (panePressed && splitRow.heldClick)
+            splitRow.heldClick.rowGone()
         panePressed = false
         var hadExternalDrag = _activeDragCount > 0 && intraDragPaneIndex < 0
         if (intraDragPaneIndex >= 0) {
@@ -126,6 +137,8 @@ Item {
             return
         if (rowHovered)
             splitRow.hoverStateChanged(false)
+        if (splitRow.panePressed && splitRow.heldClick)
+            splitRow.heldClick.rowGone()
         splitRow.pooled = true
         splitRow.resetTransientState()
     }
@@ -165,18 +178,21 @@ Item {
             splitDropPopAnim.restart()
     }
 
+    // On the property, not an Animator: the row may be shifted by the drag (see PressSpring).
     SequentialAnimation {
         id: splitDropPopAnim
-        ScaleAnimator {
+        NumberAnimation {
             target: splitRow
+            property: "scale"
             from: 1.0
             to: 1.03
             duration: Math.max(1, Math.round(Motion.quick * 0.5))
             easing.type: Easing.BezierSpline
             easing.bezierCurve: Motion.popCurve
         }
-        ScaleAnimator {
+        NumberAnimation {
             target: splitRow
+            property: "scale"
             from: 1.03
             to: 1.0
             duration: Math.max(1, Math.round(Motion.quick * 0.5))
@@ -374,9 +390,8 @@ Item {
                         acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
                         preventStealing: true
                         cursorShape: dragMode === "intraSwap" ? Qt.ClosedHandCursor : Qt.PointingHandCursor
-                        property real pressX: 0
-                        property real pressY: 0
                         property real pressCapsuleX: 0
+                        property real pressCapsuleY: 0
                         property string dragMode: "none" // "none" | "intraSwap" | "external"
                         property bool _countedDrag: false
 
@@ -391,17 +406,22 @@ Item {
                                 return
                             if (mouse.button !== Qt.LeftButton)
                                 return
-                            pressX = mouse.x
-                            pressY = mouse.y
-                            pressCapsuleX = miniPill.mapToItem(capsule, mouse.x, mouse.y).x
+                            var inCapsule = miniPill.mapToItem(capsule, mouse.x, mouse.y)
+                            pressCapsuleX = inCapsule.x
+                            pressCapsuleY = inCapsule.y
                             dragMode = "none"
                             splitRow.panePressed = true
+                            if (splitRow.heldClick)
+                                splitRow.heldClick.begin(miniPill, mouse.x, mouse.y, miniPill.paneTabId, "")
                         }
                         // A press that becomes a drag (swap or move) springs back at once.
                         onDragModeChanged: {
                             var active = dragMode !== "none"
-                            if (active && splitRow)
+                            if (active && splitRow) {
                                 splitRow.panePressed = false
+                                if (splitRow.heldClick)
+                                    splitRow.heldClick.dragging = true
+                            }
                             if (active !== _countedDrag) {
                                 _countedDrag = active
                                 if (splitRow)
@@ -410,6 +430,13 @@ Item {
                         }
                         Component.onDestruction: {
                             var mode = dragMode
+                            // The pane is made again whenever anything about the split changes (a title
+                            // that arrives is enough), also under a press.
+                            if (mode === "none" && pressed && splitRow && splitRow.panePressed) {
+                                if (splitRow.heldClick)
+                                    splitRow.heldClick.rowGone()
+                                splitRow.panePressed = false
+                            }
                             if (mode !== "none")
                                 dragMode = "none"
                             if (_countedDrag) {
@@ -430,46 +457,47 @@ Item {
                                 return
                             if (!(mouse.buttons & Qt.LeftButton))
                                 return
-                            var dx = mouse.x - pressX
-                            var dy = mouse.y - pressY
-                            var dist = Math.hypot(dx, dy)
-                            if (dragMode === "none" && dist >= Qt.styleHints.startDragDistance) {
+                            if (!splitRow.heldClick)
+                                return
+                            var at = miniPill.mapToGlobal(mouse.x, mouse.y)
+                            // How far the hand moved; the row itself may have slid since the press.
+                            var hand = splitRow.heldClick.moved(at)
+                            if (dragMode === "none" && splitRow.heldClick.isDrag(at)) {
                                 // Predominantly horizontal drag inside a multi-pane SplitTabRow swaps pane order;
                                 // vertical drag out of the capsule moves/reorders the split row in the sidebar.
-                                if (splitRow.paneCount >= 2 && Math.abs(dx) >= Math.abs(dy)) {
+                                if (splitRow.paneCount >= 2 && Math.abs(hand.x) >= Math.abs(hand.y)) {
                                     dragMode = "intraSwap"
                                     splitRow.intraDragPaneIndex = miniPill.index
                                     splitRow.intraDragTargetIndex = miniPill.index
                                     splitRow.intraDragOffsetX = 0.0
                                 } else {
                                     dragMode = "external"
-                                    var gStart = miniPill.mapToGlobal(mouse.x, mouse.y)
                                     splitRow.dragStarted(
                                         splitRow.splitGroupId,
                                         miniPill.paneTabId,
                                         splitRow.isPinned,
                                         miniPill.paneTitle,
                                         miniPill.paneFavicon,
-                                        gStart.x,
-                                        gStart.y)
+                                        at.x,
+                                        at.y)
                                     return
                                 }
                             }
                             if (dragMode === "intraSwap") {
                                 var pt = miniPill.mapToItem(capsule, mouse.x, mouse.y)
-                                if (pt.y < -14 || pt.y > capsule.height + 14) {
+                                var handY = pressCapsuleY + hand.y
+                                if (handY < -14 || handY > capsule.height + 14) {
                                     // Dragged vertically out of the split capsule -> hand off to sidebar row drag!
                                     resetIntraSwap()
                                     dragMode = "external"
-                                    var gHandoff = miniPill.mapToGlobal(mouse.x, mouse.y)
                                     splitRow.dragStarted(
                                         splitRow.splitGroupId,
                                         miniPill.paneTabId,
                                         splitRow.isPinned,
                                         miniPill.paneTitle,
                                         miniPill.paneFavicon,
-                                        gHandoff.x,
-                                        gHandoff.y)
+                                        at.x,
+                                        at.y)
                                     return
                                 }
                                 var n = Math.max(1, splitRow.paneCount)
@@ -478,8 +506,7 @@ Item {
                                 splitRow.intraDragTargetIndex = targetIdx
                                 splitRow.intraDragOffsetX = Math.max(-pillsRow.width, Math.min(pillsRow.width, pt.x - pressCapsuleX))
                             } else if (dragMode === "external") {
-                                var gMove = miniPill.mapToGlobal(mouse.x, mouse.y)
-                                splitRow.dragMoved(gMove.x, gMove.y)
+                                splitRow.dragMoved(at.x, at.y)
                             }
                         }
 
@@ -487,6 +514,22 @@ Item {
                             if (splitRow.pooled && dragMode === "none")
                                 return
                             splitRow.panePressed = false
+                            var at = miniPill.mapToGlobal(mouse.x, mouse.y)
+                            var target = mouse.button === Qt.LeftButton && splitRow.heldClick ? splitRow.heldClick.take(at) : null
+                            // A fast click whose slip started a swap or a drag, let go where the pane was
+                            // pressed: still a click. (Escape has already ended the drag: then nothing.)
+                            if (target && !splitRow.pooled && dragMode === "intraSwap") {
+                                dragMode = "none"
+                                resetIntraSwap()
+                                splitRow.activatePaneRequested(target.tabId)
+                                return
+                            }
+                            if (target && !splitRow.pooled && dragMode === "external" && splitRow.isBeingDragged) {
+                                dragMode = "none"
+                                splitRow.dragEnded(-1, -1)
+                                splitRow.activatePaneRequested(target.tabId)
+                                return
+                            }
                             if (dragMode === "intraSwap") {
                                 var fromIdx = splitRow.intraDragPaneIndex
                                 var toIdx = splitRow.intraDragTargetIndex
@@ -498,8 +541,7 @@ Item {
                             }
                             if (dragMode === "external") {
                                 dragMode = "none"
-                                var gEnd = miniPill.mapToGlobal(mouse.x, mouse.y)
-                                splitRow.dragEnded(gEnd.x, gEnd.y)
+                                splitRow.dragEnded(at.x, at.y)
                                 return
                             }
                             if (mouse.button === Qt.MiddleButton) {
@@ -513,11 +555,9 @@ Item {
                                     pt.x,
                                     pt.y,
                                     splitRow)
-                            } else if (mouse.button === Qt.LeftButton) {
-                                // Releasing outside the pane cancels the click, as on rows and tiles.
-                                if (mouse.x < 0 || mouse.y < 0 || mouse.x > width || mouse.y > height)
-                                    return
-                                splitRow.activatePaneRequested(miniPill.paneTabId)
+                            } else if (target) {
+                                // Letting go somewhere else cancels the click, as on rows and tiles.
+                                splitRow.activatePaneRequested(target.tabId)
                             }
                         }
 
@@ -529,6 +569,8 @@ Item {
                             } else if (dragMode === "external") {
                                 dragMode = "none"
                                 splitRow.dragEnded(-1, -1)
+                            } else if (splitRow.heldClick) {
+                                splitRow.heldClick.rowGone()
                             }
                         }
                     }

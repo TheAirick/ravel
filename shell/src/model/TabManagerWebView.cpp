@@ -105,6 +105,11 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
             m_tabs[row].url = nextUrl;
             if (m_tabs[row].titleUrl.isEmpty())
                 m_tabs[row].titleUrl = prevUrl.isEmpty() ? QStringLiteral("about:blank") : prevUrl;
+            // A web app moved to another address of its own and may keep one name for all of them (RAV-251). A
+            // new page's title comes before its address and has set titleUrl by now, and while an address is
+            // only being loaded, the page on show is still the old one.
+            if (view->hasLivePage() && !showsErrorPage(view) && isSamePage(shownPageUrl(view), nextUrl))
+                m_tabs[row].titleUrl = nextUrl;
             bool clearedFavicon = false;
             if (!m_tabs[row].faviconSource.isEmpty()
                 && !prevUrl.isEmpty()
@@ -398,22 +403,25 @@ void TabManager::detachWebView(int tabId, RavelWebViewItem* view)
     }
 }
 
+// The same page, whatever part of it is on show.
+bool TabManager::isSamePage(QString const& a, QString const& b)
+{
+    auto const plain = [](QString const& url) {
+        QUrl parsed(stripUrlFragment(url));
+        if (parsed.path().isEmpty())
+            parsed.setPath(QStringLiteral("/"));
+        return parsed.toString(QUrl::FullyEncoded);
+    };
+    return a == b || plain(a) == plain(b);
+}
+
 // The name a tab gets from its page. An error page ("Can't reach ...") doesn't name anything (RAV-239): a tab
 // still on the page it is named after keeps its name, and any other is called by its site.
 QString TabManager::titleFromWebView(TabEntry& tab, RavelWebViewItem const* view)
 {
     QString const page = shownPageUrl(view);
     if (showsErrorPage(view) || isErrorPageTitle(view->title(), view->url())) {
-        auto const samePage = [](QString const& a, QString const& b) {
-            auto const plain = [](QString const& url) {
-                QUrl parsed(stripUrlFragment(url));
-                if (parsed.path().isEmpty())
-                    parsed.setPath(QStringLiteral("/"));
-                return parsed.toString(QUrl::FullyEncoded);
-            };
-            return a == b || plain(a) == plain(b);
-        };
-        if (!tab.title.isEmpty() && samePage(tab.titleUrl.isEmpty() ? tab.url : tab.titleUrl, page))
+        if (!tab.title.isEmpty() && isSamePage(tab.titleUrl.isEmpty() ? tab.url : tab.titleUrl, page))
             return tab.title;
         tab.titleUrl = page;
         QString const host = displayHostForUrl(page);
@@ -757,11 +765,12 @@ void TabManager::bindToWebApplication()
 
     RavelWebApplication::the().set_open_navigation_in_new_tab_handler(
         [selfForPeek](
-            Web::HTML::PreparedNavigationDescriptor const& navigation,
+            WebView::WebContentPage::NavigationFromPage const& fromPage,
             Web::HTML::ActivateTab activate_tab,
             WebView::ViewImplementation const* source_view) {
             if (!selfForPeek)
                 return;
+            auto const& navigation = fromPage.descriptor;
             QString const serialized = qstring_from_ak_string(navigation.url.serialize());
             bool const activate = (activate_tab == Web::HTML::ActivateTab::Yes);
             int const sourceId = selfForPeek->tabIdForPageView(source_view);

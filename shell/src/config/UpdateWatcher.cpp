@@ -8,7 +8,6 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QPointer>
-#include <QProcess>
 #include <QProcessEnvironment>
 #include <QStringList>
 
@@ -711,27 +710,15 @@ bool UpdateWatcher::finishRestartToUpdate()
         return true;
     }
 
-    QProcess proc;
-    proc.setProgram(exePath);
-    proc.setArguments(QStringList {});
     QProcessEnvironment restartEnv = QProcessEnvironment::systemEnvironment();
-    bool customEnv = false;
     if (m_symlinkMode && is_immutable_store_path(m_runningCanonical)) {
         restartEnv = sanitizedRestartEnvironment(
             restartEnv, m_symlinkMode, m_runningCanonical, resolve_running_canonical(QString()));
-        customEnv = true;
     }
-    if (HostEnvironment::changed()) {
-        // RAV-58: the new Ravel picks its own drivers (this one's Mesa may be a stale generation).
-        HostEnvironment::restore(restartEnv);
-        customEnv = true;
-    }
-    if (customEnv)
-        proc.setProcessEnvironment(restartEnv);
+    // RAV-58: the new Ravel picks its own drivers (this one's Mesa may be a stale generation).
+    HostEnvironment::restore(restartEnv);
     // The new Ravel sets its own open-file and core-dump limits; it starts from the user's, as the first one did.
-    proc.setChildProcessModifier(HostEnvironment::restoreHostLimitsInChild);
-
-    if (!proc.startDetached())
+    if (!HostEnvironment::startReplacement(exePath, restartEnv))
         return failRestart();
 
     QTimer::singleShot(0, QCoreApplication::instance(), &QCoreApplication::quit);

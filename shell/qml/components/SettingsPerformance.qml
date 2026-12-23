@@ -409,6 +409,15 @@ Column {
         }
     }
 
+    // RAV-75: never silently. Shown only while hidden tabs can't doze or freeze.
+    SettingsBanner {
+        objectName: "settingsFreezeNote"
+        width: parent.width
+        visible: RavelConfig.lifecycleEnabled && text.length > 0
+        variant: "info"
+        text: TabLifecycleManager.freezeNote
+    }
+
     // ---- Card 2: Defaults ----
     SettingsCard {
         groupTitle: qsTr("Defaults")

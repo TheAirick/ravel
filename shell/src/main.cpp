@@ -30,6 +30,7 @@
 #include "engine/WaylandGpu.h"
 #include "engine/WaylandPageSurface.h"
 #include "ipc/ShellHandoff.h"
+#include "ipc/StuckRavelNotice.h"
 #include "lifecycle/SleepUiVerify.h"
 #include "media/MediaSpacesVerify.h"
 #include "verify/ReadmeShots.h"
@@ -97,7 +98,6 @@
 
 #include <algorithm>
 #include <memory>
-#include <chrono>
 #include <csignal>
 #include <cstring>
 #include <ctime>
@@ -107,8 +107,8 @@
 #include <optional>
 #include <string_view>
 #include <sys/sysmacros.h>
-#include <thread>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -569,6 +569,9 @@ int main(int argc, char* argv[])
     const QCommandLineOption verifyTileFoldersOption(
         QStringLiteral("verify-tile-folders"),
         QStringLiteral("Verify RAV-43 Tile-Grid Folders end-to-end: 3-column grid geometry, monogram/favicon rendering, session persistence, collapsed peek, hover card alignment, drag reorder move-diff, and zero QML warnings."));
+    const QCommandLineOption verifyTabDragOption(
+        QStringLiteral("verify-tab-drag"),
+        QStringLiteral("Verify RAV-263: dragging any tab, stack or tile keeps the page in front and doesn't open, wake or mark the dragged tab; drops on a tab make a Split View; a cancelled drag changes nothing; a click opens on the release. Screenshots to $RAVEL_TAB_DRAG_SHOT_DIR."));
     const QCommandLineOption verifyImportOption(
         QStringLiteral("verify-import"),
         QStringLiteral("Verify RAV-44 1-Click Browser Importer discovery, locked Firefox WAL snapshot, malicious URL/title hygiene, zero-WebContent deferred batch import, caps, cancel, undo, and UI."));
@@ -695,6 +698,7 @@ int main(int argc, char* argv[])
     parser.addOption(verifyZoomFixtureOption);
     parser.addOption(verifyGlassOption);
     parser.addOption(verifyTileFoldersOption);
+    parser.addOption(verifyTabDragOption);
     parser.addOption(verifyImportOption);
     parser.addOption(verifyReaderOption);
     parser.addOption(verifySpaceOrganizerOption);
@@ -833,6 +837,7 @@ int main(int argc, char* argv[])
     }
     const bool verifyGlass = parser.isSet(verifyGlassOption);
     const bool verifyTileFolders = parser.isSet(verifyTileFoldersOption);
+    const bool verifyTabDrag = parser.isSet(verifyTabDragOption);
     const bool verifyImport = parser.isSet(verifyImportOption);
     const bool verifyReader = parser.isSet(verifyReaderOption);
     const bool verifySpaceOrganizer = parser.isSet(verifySpaceOrganizerOption);
@@ -868,7 +873,7 @@ int main(int argc, char* argv[])
     const bool anyVerifyFlag = exerciseHoverOverlay || verifyRoundedCorners || verifyFrostedPeek
         || verifyHtmlFullscreen || verifyUnload || verifyMediaMpris || verifyPeek || verifyThemeSync
         || verifySettings || verifyLifecycle || verifyResume || verifyMediaWake || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions
-        || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyScreenShare || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyWelcome || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || verifyAddressRetry || verifyMiniRavelMove
+        || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyScreenShare || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyTabDrag || verifyWelcome || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || verifyAddressRetry || verifyMiniRavelMove
         || readmeShots || motionHarness;
     const bool headlessAny = parser.isSet(headlessCheckOption)
         || parser.isSet(headlessReadOption)
@@ -913,7 +918,7 @@ int main(int argc, char* argv[])
     QString verifySandboxThemePath;
     QString verifySandboxSessionPath;
     QString verifySandboxDownloadsDir;
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifyMediaWake || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyScreenShare || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyWelcome || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || verifyAddressRetry || verifyMiniRavelMove || readmeShots || motionHarness) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifyMediaWake || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyScreenShare || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyTabDrag || verifyWelcome || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || verifyAddressRetry || verifyMiniRavelMove || readmeShots || motionHarness) {
         verifyConfigSandboxDir.emplace(QDir::tempPath() + QStringLiteral("/rav-vs-XXXXXX"));
         if (!verifyConfigSandboxDir->isValid()) {
             std::cerr << "ravel-shell: failed to create temporary sandbox dir for verification\n";
@@ -958,7 +963,7 @@ int main(int argc, char* argv[])
         Ravel::makeMissingBaseFolders();
 
     auto* config = Ravel::RavelConfig::instance();
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifyMediaWake || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyScreenShare || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyWelcome || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || verifyAddressRetry || verifyMiniRavelMove || readmeShots || motionHarness) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifyMediaWake || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyScreenShare || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyTabDrag || verifyWelcome || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || verifyAddressRetry || verifyMiniRavelMove || readmeShots || motionHarness) {
         config->loadFromPaths(verifySandboxConfigPath, verifySandboxThemePath, /*watchFiles=*/true);
         config->setPersistenceEnabled(true);
     } else {
@@ -1048,109 +1053,82 @@ int main(int argc, char* argv[])
         handoffSocketPath = Ravel::ShellHandoff::defaultSocketPath();
     }
 
-    // Fast-path single-instance handoff BEFORE spinning up Ladybird helper processes:
-    // `ravel-shell --peek [url]` or `ravel-shell <url>` (from xdg-open) delivers in milliseconds!
-    if (!smokeTest && !renderCheck && !printGraphicsInfo && !verifyPeek
-        && !handoffSocketPath.isEmpty()
-        && (peekFlag || !positionalArgs.isEmpty())) {
-        QString const targetUrl = peekFlag ? peekUrl : positionalArgs.first();
-        bool const wantPeekAction = peekFlag
-            ? config->peekEnabled()
-            : (config->peekEnabled() && config->peekOpenExternalLinks());
-        QString const action = wantPeekAction ? QStringLiteral("peek") : QStringLiteral("open");
-        QString handoffErr;
-        auto const status = Ravel::ShellHandoff::sendRequest(handoffSocketPath, action, targetUrl, &handoffErr);
-        if (status == Ravel::ShellHandoff::SendStatus::Accepted)
-            return 0;
-        if (status == Ravel::ShellHandoff::SendStatus::Rejected) {
-            std::cerr << "ravel-shell: handoff rejected: " << handoffErr.toStdString() << '\n';
-            return 1;
-        }
-        if (status == Ravel::ShellHandoff::SendStatus::PeerError) {
-            std::cerr << "ravel-shell: running instance handoff failed: " << handoffErr.toStdString() << '\n';
-            return 1;
-        }
-    }
-
     // What this launch asks a running shell to do: open (or Peek) its link, else bring the window
     // forward. A running shell from before `raise` existed rejects it; `open` with no URL does the
     // same thing there.
-    auto requestRunningInstance = [&](QString* outErr) {
-        if (peekFlag || !positionalArgs.isEmpty()) {
+    bool const launchHasLink = peekFlag || !positionalArgs.isEmpty();
+    auto sayWaiting = [said = std::make_shared<bool>(false)]() {
+        if (std::exchange(*said, true))
+            return;
+        std::cerr << "ravel-shell: another Ravel on this profile is still starting or busy; waiting for it\n" << std::flush;
+    };
+    auto requestRunningInstance = [&](int timeoutMs, QString* outErr) {
+        if (launchHasLink) {
             QString const targetUrl = peekFlag ? peekUrl : positionalArgs.first();
             bool const wantPeekAction = peekFlag
                 ? config->peekEnabled()
                 : (config->peekEnabled() && config->peekOpenExternalLinks());
             return Ravel::ShellHandoff::sendRequest(handoffSocketPath,
-                wantPeekAction ? QStringLiteral("peek") : QStringLiteral("open"), targetUrl, outErr);
+                wantPeekAction ? QStringLiteral("peek") : QStringLiteral("open"), targetUrl, outErr, timeoutMs, sayWaiting);
         }
-        auto status = Ravel::ShellHandoff::sendRequest(handoffSocketPath, QStringLiteral("raise"), QString(), outErr);
+        auto status = Ravel::ShellHandoff::sendRequest(handoffSocketPath, QStringLiteral("raise"), QString(), outErr, timeoutMs, sayWaiting);
         if (status == Ravel::ShellHandoff::SendStatus::Rejected)
-            status = Ravel::ShellHandoff::sendRequest(handoffSocketPath, QStringLiteral("open"), QString(), outErr);
+            status = Ravel::ShellHandoff::sendRequest(handoffSocketPath, QStringLiteral("open"), QString(), outErr, timeoutMs, sayWaiting);
         return status;
     };
-    bool const launchWantsOwnStart = resetSession || showOnboarding || exerciseHoverOverlay;
 
-    // A plain second launch (dock icon, `Exec=ravel-shell %u` with no link) must not start a
-    // second browser on the same profile and session.json (RAV-56 bug 1): ask the running shell
-    // to bring its window forward, then exit.
-    if (!smokeTest && !renderCheck && !printGraphicsInfo && !verifyPeek && !launchWantsOwnStart
-        && !handoffSocketPath.isEmpty() && !peekFlag && positionalArgs.isEmpty()) {
-        QString handoffErr;
-        auto const status = requestRunningInstance(&handoffErr);
-        if (status == Ravel::ShellHandoff::SendStatus::Accepted) {
-            std::cerr << "ravel-shell: Ravel is already running; brought its window forward\n";
-            return 0;
-        }
-        if (status != Ravel::ShellHandoff::SendStatus::NoRunningInstance) {
-            std::cerr << "ravel-shell: Ravel is already running but did not answer ("
-                      << handoffErr.toStdString() << "); not starting a second copy on the same profile\n";
-            return 1;
-        }
-    }
+    // The link was given up on for good: nothing opens it later (see SendStatus::PeerError), so the message
+    // on the desktop stays true.
+    auto sayLinkNotOpened = [&]() {
+        QString const link = peekFlag ? peekUrl : positionalArgs.value(0);
+        if (!link.isEmpty() && !Ravel::StuckRavelNotice::forLink(link).show())
+            std::cerr << "ravel-shell: this desktop shows no notifications, so only this terminal says so\n";
+    };
 
-    // Claim the profile before the engine starts (RAV-56 bug 1): the handoff socket only appears
-    // once the window is up, so a second launch a fraction of a second later would otherwise see
-    // no running shell and start a second browser. Whoever holds shell.lock is the one browser on
-    // this profile; a launch that finds it held waits for that shell's socket and hands over.
+    // One browser per profile (RAV-56), settled before the engine and its helper processes start: a
+    // launch with a link (xdg-open), a plain one (dock icon) or `--peek` goes to the Ravel that is
+    // already here, in milliseconds when it is up. Its handoff socket only appears once its window is
+    // up, so until then shell.lock says that it is starting, and this launch waits for it (RAV-252).
+    // Whoever holds shell.lock is the one browser on this profile.
     static int instanceLockFd = -1;
     if (!smokeTest && !renderCheck && !printGraphicsInfo && !verifyPeek && !handoffSocketPath.isEmpty()) {
-        bool heldByOther = false;
-        QString lockErr;
-        instanceLockFd = Ravel::ShellHandoff::claimInstanceLock(handoffSocketPath, &heldByOther, &lockErr);
-        if (instanceLockFd < 0 && heldByOther) {
-            if (launchWantsOwnStart) {
-                std::cerr << "ravel-shell: Ravel is already running on this profile; close it first\n";
-                return 1;
-            }
-            auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-            while (instanceLockFd < 0) {
-                QString handoffErr;
-                auto const status = requestRunningInstance(&handoffErr);
-                if (status == Ravel::ShellHandoff::SendStatus::Accepted) {
-                    std::cerr << "ravel-shell: Ravel was starting; handed this launch over to it\n";
-                    return 0;
-                }
-                if (status == Ravel::ShellHandoff::SendStatus::Rejected) {
-                    std::cerr << "ravel-shell: handoff rejected: " << handoffErr.toStdString() << '\n';
-                    return 1;
-                }
-                if (std::chrono::steady_clock::now() >= deadline) {
-                    std::cerr << "ravel-shell: another Ravel is starting on this profile but did not answer within 10 s; "
-                                 "not starting a second copy\n";
-                    return 1;
-                }
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
-                // The other launch may have ended during startup: then this one starts after all.
-                instanceLockFd = Ravel::ShellHandoff::claimInstanceLock(handoffSocketPath, &heldByOther, &lockErr);
-            }
-        } else if (instanceLockFd < 0) {
-            std::cerr << "ravel-shell: warning: single-instance lock unavailable (" << lockErr.toStdString() << ")\n";
+        using Outcome = Ravel::ShellHandoff::LaunchOutcome::Kind;
+        bool const launchWantsOwnStart = resetSession || showOnboarding || exerciseHoverOverlay;
+        Ravel::ShellHandoff::LaunchRequest request;
+        if (launchHasLink || !launchWantsOwnStart)
+            request = requestRunningInstance;
+        auto const outcome = Ravel::ShellHandoff::handOverOrClaim(handoffSocketPath, request, !launchWantsOwnStart,
+            Ravel::ShellHandoff::kLaunchPatienceMs, sayWaiting);
+        switch (outcome.kind) {
+        case Outcome::HandedOver:
+            if (outcome.waited)
+                std::cerr << "ravel-shell: Ravel was starting; handed this launch over to it\n";
+            else if (!launchHasLink)
+                std::cerr << "ravel-shell: Ravel is already running; brought its window forward\n";
+            return 0;
+        case Outcome::Rejected:
+            std::cerr << "ravel-shell: handoff rejected: " << outcome.error.toStdString() << '\n';
+            return 1;
+        case Outcome::InUse:
+            std::cerr << "ravel-shell: Ravel is already running on this profile; close it first\n";
+            return 1;
+        case Outcome::GaveUp:
+            std::cerr << "ravel-shell: another Ravel on this profile did not answer within "
+                      << Ravel::ShellHandoff::kLaunchPatienceMs / 1000 << " seconds, so "
+                      << (launchHasLink ? "the link was not opened" : "its window was not brought forward")
+                      << ", and a second copy was not started. If it is stuck, close it and try again.\n";
+            sayLinkNotOpened();
+            return 1;
+        case Outcome::StartHere:
+            instanceLockFd = outcome.lockFd;
+            if (instanceLockFd < 0)
+                std::cerr << "ravel-shell: warning: single-instance lock unavailable (" << outcome.error.toStdString() << ")\n";
+            break;
         }
     }
 
     const bool startInPeekMode = !smokeTest && !renderCheck && !printGraphicsInfo
-        && !verifySettings && !verifyLifecycle && !verifyResume && !verifyMediaWake && !verifySleepUi && !verifyMediaSpaces && !verifyResumeLive && !verifyPalette && !verifyIcons && !verifyPopouts && !verifyZoom && !verifyGlass && !verifyTileFolders && !verifyImport && !verifyReader && !verifySpaceOrganizer && !verifyLinkRouting && !verifyStartPage && !verifyCrash && !verifySelect && !verifyDownloadFlood && !verifyContentBlocker && !verifyBeforeUnload && !verifyScreenShare && !verifyAddressRetry && !verifyMiniRavelMove && !verifySessionCookies && !readmeShots && !motionHarness
+        && !verifySettings && !verifyLifecycle && !verifyResume && !verifyMediaWake && !verifySleepUi && !verifyMediaSpaces && !verifyResumeLive && !verifyPalette && !verifyIcons && !verifyPopouts && !verifyZoom && !verifyGlass && !verifyTileFolders && !verifyTabDrag && !verifyImport && !verifyReader && !verifySpaceOrganizer && !verifyLinkRouting && !verifyStartPage && !verifyCrash && !verifySelect && !verifyDownloadFlood && !verifyContentBlocker && !verifyBeforeUnload && !verifyScreenShare && !verifyAddressRetry && !verifyMiniRavelMove && !verifySessionCookies && !readmeShots && !motionHarness
         && ((peekFlag && config->peekEnabled()) || verifyPeek);
     Ravel::GlassBridge::configureAlphaBuffer(config->glassMode());
     config->setStartupAlphaBuffer(config->glassMode().compare(QStringLiteral("off"), Qt::CaseInsensitive) != 0);
@@ -1388,10 +1366,11 @@ int main(int argc, char* argv[])
         // spare one too, before any tab uses it), so all the memory it ever allocates is charged
         // where freezing and memory.reclaim reach it. ProcessManager::on_process_added runs right
         // after the spawn, on the thread that started the process.
-        // A renderer's media decoding process (MediaServer, 80-100 MB, one per renderer) and its
-        // hardware video decoder (VideoDecoderServer, one per MediaServer) join the renderer's
-        // scope the same way (owner_child_id, the renderer, is set before this runs). Only their
-        // renderer's MediaServer ever asks them anything. The AudioServer stays in the shell's
+        // A renderer's media decoding process (MediaServer, 80-100 MB, one for each media connection
+        // the renderer opens) and its hardware video decoder (VideoDecoderServer, one for each
+        // connection the MediaServer opens) join the renderer's scope the same way (owner_child_id,
+        // the renderer, is set before this runs). Only their renderer's MediaServer ever asks them
+        // anything. The AudioServer stays in the shell's
         // cgroup: the shell asks it things synchronously (microphone permission) at any time.
         // Scopes ready in advance, so a renderer is moved into one microseconds after its spawn.
         // ravel-helper-launcher waits for its scope only while the shell places processes directly.
@@ -1837,10 +1816,15 @@ int main(int argc, char* argv[])
                 // A shell that doesn't take shell.lock (one from before RAV-56) owns the socket:
                 // never carry on as a second browser on the same profile.
                 QString handoffErr;
-                bool const handedOver = activeHandoffSocketPath == handoffSocketPath
-                    && requestRunningInstance(&handoffErr) == Ravel::ShellHandoff::SendStatus::Accepted;
+                using SendStatus = Ravel::ShellHandoff::SendStatus;
+                SendStatus const status = activeHandoffSocketPath == handoffSocketPath
+                    ? requestRunningInstance(Ravel::ShellHandoff::kLaunchPatienceMs, &handoffErr)
+                    : SendStatus::NoRunningInstance;
+                bool const handedOver = status == SendStatus::Accepted;
                 std::cerr << "ravel-shell: another Ravel is already running on this profile; "
                           << (handedOver ? "handed this launch over to it\n" : "not starting a second copy\n");
+                if (status == SendStatus::PeerError)
+                    sayLinkNotOpened();
                 return handedOver ? 0 : 1;
             } else {
                 std::cerr << "ravel-shell: warning: handoff socket unavailable ("
@@ -2179,6 +2163,7 @@ int main(int argc, char* argv[])
             } },
             { verifyGlass, true, Ravel::runVerifyGlass },
             { verifyTileFolders, true, Ravel::runVerifyTileFolders },
+            { verifyTabDrag, true, Ravel::runVerifyTabDrag },
             { verifyImport, true, Ravel::runVerifyImport },
             { verifyReader, true, Ravel::runVerifyReader },
             { verifySpaceOrganizer, true, Ravel::runVerifySpaceOrganizer },
@@ -2277,8 +2262,15 @@ int main(int argc, char* argv[])
                 return true;
             } },
         };
+        auto const willRun = [&](VerifyDispatchEntry const& entry) {
+            return entry.enabled && (!entry.requireRootObject || !engine.rootObjects().isEmpty());
+        };
+        // Every gate that may click or type waits here, so none can forget to (RAV-230). The smoke test does
+        // neither, and the render check waits itself, because it has to listen before its page loads.
+        if (!smokeTest && !renderCheck && std::any_of(verifyDispatch.begin(), verifyDispatch.end(), willRun))
+            Ravel::waitForEnginePlatformFeatures();
         for (auto const& entry : verifyDispatch) {
-            if (entry.enabled && (!entry.requireRootObject || !engine.rootObjects().isEmpty())) {
+            if (willRun(entry)) {
                 if (!entry.run(verifyCtx))
                     return 1;
             }
@@ -2297,7 +2289,7 @@ int main(int argc, char* argv[])
         paletteServer.stop();
         shellHandoff.stop();
 
-        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle || verifySleepUi || verifyMediaSpaces || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyScreenShare || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyWelcome || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || verifyAddressRetry || verifyMiniRavelMove || motionHarness) && !qmlWarnings.isEmpty()) {
+        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle || verifySleepUi || verifyMediaSpaces || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyScreenShare || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyTabDrag || verifyWelcome || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || verifyAddressRetry || verifyMiniRavelMove || motionHarness) && !qmlWarnings.isEmpty()) {
             std::cerr << "ravel-shell: encountered " << qmlWarnings.size()
                       << " QML warning(s) during event loop\n";
             exitCode = 1;

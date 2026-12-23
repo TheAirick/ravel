@@ -142,7 +142,7 @@ bool runVerifyEssentials(VerifyContext& ctx)
                     view = tabMgr->activeWebView();
                     return view != nullptr
                         && view->hasLivePageView()
-                        && view->url() == essUrl
+                        && view->committedUrl() == essUrl
                         && !view->isLoading()
                         && view->title() == QStringLiteral("Ravel Essentials Probe");
                 }, 12000);
@@ -205,7 +205,7 @@ bool runVerifyEssentials(VerifyContext& ctx)
                     waitUntil([&]() {
                         view2 = tabMgr->activeWebView();
                         return view2 != nullptr && view2->hasLivePageView()
-                            && view2->url() == essUrl && !view2->isLoading()
+                            && view2->committedUrl() == essUrl && !view2->isLoading()
                             && std::abs(view2->zoomLevel() - storedZoom) < 0.01;
                     }, 10000);
                     double const autoAppliedZoom = view2 ? view2->zoomLevel() : 0.0;
@@ -308,7 +308,7 @@ bool runVerifyEssentials(VerifyContext& ctx)
                     int const extraTab = tabMgr->createTab(baseUrl + QStringLiteral("/video-1"), true);
                     waitUntil([&]() {
                         auto* v = tabMgr->activeWebView();
-                        return v != nullptr && v->url() == (baseUrl + QStringLiteral("/video-1")) && !v->isLoading();
+                        return v != nullptr && v->committedUrl() == (baseUrl + QStringLiteral("/video-1")) && !v->isLoading();
                     }, 8000);
                     tabMgr->closeTab(extraTab);
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 30);

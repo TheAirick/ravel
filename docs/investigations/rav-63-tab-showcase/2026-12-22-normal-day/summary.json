@@ -1,0 +1,278 @@
+{
+ "ravel": {
+  "peak": 4586.3,
+  "use_avg": 2433.1662499999998,
+  "use_cpu": 20.3489875,
+  "other": {
+   "background": [
+    56,
+    134
+   ],
+   "video": [
+    39,
+    62
+   ]
+  },
+  "low": 17358.0,
+  "windows": {
+   "video": {
+    "minutes": 3.0,
+    "cpu_pct": 17.98,
+    "memory_mb": 1687.6,
+    "memory_mb_min": 1647.8000000000002,
+    "memory_mb_max": 1699.3,
+    "pss_mb": 1415.9,
+    "swap_pss_mb": 271.8,
+    "procs": 17,
+    "cpu_s_by_process": {
+     ".ladybird-rende": 12.03,
+     ".ladybird-media": 7.94,
+     ".ladybird-gpu-w": 5.98,
+     ".ravel-shell-wr": 5.5,
+     ".ladybird-audio": 0.64,
+     ".ladybird-net-w": 0.15,
+     ".ladybird-video": 0.12
+    },
+    "screen_changed_looks": 12,
+    "sound": [
+     {
+      "corked": false,
+      "mute": false,
+      "app": "Ladybird"
+     }
+    ],
+    "tabs": {
+     "quiet": {
+      "unloaded": 30
+     },
+     "busy": {
+      "video": "active",
+      "feed": "frozen",
+      "app": "awake",
+      "article": "awake"
+     }
+    },
+    "counted_once": {
+     "anon_mb": 774.6,
+     "file_mb": 351.1,
+     "shmem_mb": 88.8,
+     "swap_mb": 436.8,
+     "file_once_mb": 359.6,
+     "pss_plus_swap_mb": 1651.4,
+     "alone_mb": 1659.9
+    },
+    "psi": {
+     "psi_mem_some_avg10": "0.00",
+     "psi_mem_some_total_us": "2005526333",
+     "psi_mem_full_avg10": "0.00",
+     "psi_mem_full_total_us": "1496611522"
+    }
+   },
+   "background": {
+    "minutes": 5.0,
+    "cpu_pct": 4.441,
+    "memory_mb": 1552.7,
+    "memory_mb_min": 1550.4,
+    "memory_mb_max": 1553.3000000000002,
+    "pss_mb": 881.1,
+    "swap_pss_mb": 671.6,
+    "procs": 17,
+    "cpu_s_by_process": {
+     ".ladybird-rende": 8.51,
+     ".ladybird-gpu-w": 3.6,
+     ".ravel-shell-wr": 1.2,
+     ".ladybird-audio": 0.01
+    },
+    "screen_changed_looks": 0,
+    "sound": [
+     {
+      "corked": true,
+      "mute": false,
+      "app": "Ladybird"
+     }
+    ],
+    "tabs": {
+     "quiet": {
+      "unloaded": 30
+     },
+     "busy": {
+      "video": "frozen",
+      "feed": "frozen",
+      "app": "frozen",
+      "article": "active"
+     }
+    },
+    "counted_once": {
+     "anon_mb": 459.6,
+     "file_mb": 342.3,
+     "shmem_mb": 74.9,
+     "swap_mb": 671.4,
+     "file_once_mb": 354.4,
+     "pss_plus_swap_mb": 1548.1,
+     "alone_mb": 1560.3
+    },
+    "psi": {
+     "psi_mem_some_avg10": "0.00",
+     "psi_mem_some_total_us": "2005577021",
+     "psi_mem_full_avg10": "0.00",
+     "psi_mem_full_total_us": "1496662152"
+    }
+   }
+  },
+  "ok": true
+ },
+ "helium": {
+  "peak": 3267.2999999999997,
+  "use_avg": 3064.9825,
+  "use_cpu": 9.950624999999999,
+  "other": {
+   "background": [
+    45,
+    130
+   ],
+   "video": [
+    45,
+    131
+   ],
+   "saver": [
+    38,
+    53
+   ]
+  },
+  "low": 18448.0,
+  "windows": {
+   "video": {
+    "minutes": 3.0,
+    "cpu_pct": 17.792,
+    "memory_mb": 3266.6,
+    "memory_mb_min": 3262.1,
+    "memory_mb_max": 3271.7,
+    "pss_mb": 2856.0,
+    "swap_pss_mb": 410.6,
+    "procs": 57,
+    "cpu_s_by_process": {
+     "helium": 32.06
+    },
+    "screen_changed_looks": 12,
+    "sound": [
+     {
+      "corked": false,
+      "mute": false,
+      "app": "ALSA plug-in [helium]"
+     }
+    ],
+    "tabs": {
+     "quiet": {
+      "awake": 5,
+      "frozen": 25
+     },
+     "busy": {
+      "video": "awake",
+      "feed": "awake",
+      "app": "awake",
+      "article": "awake"
+     }
+    },
+    "counted_once": {
+     "anon_mb": 2405.7,
+     "file_mb": 284.8,
+     "shmem_mb": 95.3,
+     "swap_mb": 410.4,
+     "file_once_mb": 315.3,
+     "pss_plus_swap_mb": 3196.2,
+     "alone_mb": 3226.7
+    },
+    "psi": {
+     "psi_mem_some_avg10": "0.06",
+     "psi_mem_some_total_us": "2006740399",
+     "psi_mem_full_avg10": "0.06",
+     "psi_mem_full_total_us": "1497818524"
+    }
+   },
+   "background": {
+    "minutes": 5.0,
+    "cpu_pct": 1.395,
+    "memory_mb": 3139.1,
+    "memory_mb_min": 3132.6,
+    "memory_mb_max": 3141.9,
+    "pss_mb": 2729.2,
+    "swap_pss_mb": 409.9,
+    "procs": 57,
+    "cpu_s_by_process": {
+     "helium": 4.21
+    },
+    "screen_changed_looks": 0,
+    "sound": [],
+    "tabs": {
+     "quiet": {
+      "frozen": 30
+     },
+     "busy": {
+      "video": "awake",
+      "feed": "awake",
+      "app": "awake",
+      "article": "awake"
+     }
+    },
+    "counted_once": {
+     "anon_mb": 2376.2,
+     "file_mb": 284.6,
+     "shmem_mb": 64.8,
+     "swap_mb": 409.5,
+     "file_once_mb": 315.0,
+     "pss_plus_swap_mb": 3135.1,
+     "alone_mb": 3165.6
+    },
+    "psi": {
+     "psi_mem_some_avg10": "0.00",
+     "psi_mem_some_total_us": "2006809866",
+     "psi_mem_full_avg10": "0.00",
+     "psi_mem_full_total_us": "1497886944"
+    }
+   },
+   "saver": {
+    "minutes": 3.0,
+    "cpu_pct": 2.347,
+    "memory_mb": 1620.5,
+    "memory_mb_min": 1616.8,
+    "memory_mb_max": 1632.7,
+    "pss_mb": 1526.0,
+    "swap_pss_mb": 94.5,
+    "procs": 21,
+    "cpu_s_by_process": {
+     "helium": 4.19
+    },
+    "screen_changed_looks": 0,
+    "sound": [],
+    "tabs": {
+     "quiet": {
+      "frozen": 1,
+      "unloaded": 29
+     },
+     "busy": {
+      "video": "awake",
+      "feed": "frozen",
+      "app": "frozen",
+      "article": "awake"
+     }
+    },
+    "counted_once": {
+     "anon_mb": 1300.4,
+     "file_mb": 276.6,
+     "shmem_mb": 30.0,
+     "swap_mb": 87.5,
+     "file_once_mb": 307.9,
+     "pss_plus_swap_mb": 1694.5,
+     "alone_mb": 1725.9
+    },
+    "psi": {
+     "psi_mem_some_avg10": "0.00",
+     "psi_mem_some_total_us": "2006836617",
+     "psi_mem_full_avg10": "0.00",
+     "psi_mem_full_total_us": "1497913694"
+    }
+   }
+  },
+  "ok": true
+ }
+}

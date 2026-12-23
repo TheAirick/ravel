@@ -109,7 +109,6 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
                     return pred();
                 };
-                waitForEnginePlatformFeatures();
                 qint64 nextReqId = 1;
                 auto sendAutomationJson = [&](QJsonObject const& cmdObj, int timeoutMs = 15000) -> QJsonObject {
                     QJsonObject env;
@@ -3818,6 +3817,99 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             .arg(ncapClickClean ? "true" : "false")
                             .arg(ncapReady ? "true" : "false")
                             .arg(ncapSnap.value(QStringLiteral("status")).toString()));
+                }
+
+                // Check 19a (RAV-259): on a page whose security policy refuses inline styles the CAPTCHA check still
+                // works: scrolling and clicking go through on ordinary pages, a real CAPTCHA there is still refused,
+                // and a page the check can't look at says so instead of naming a CAPTCHA.
+                {
+                    QString const spaceId = tabMgr->createWorkspace(QStringLiteral("StrictPolicySpace"));
+                    config->setSpaceAutomationTrust(spaceId, QStringLiteral("full-control"));
+                    config->setSpaceLoginsMode(spaceId, QStringLiteral("shared"));
+                    config->setSpaceAutomationAllowAuth(spaceId, true);
+                    config->addSpaceAutomationDomain(spaceId, QStringLiteral("127.0.0.1"));
+                    config->flushPendingWrites();
+                    if (tabMgr->activeWorkspaceId() == spaceId)
+                        tabMgr->switchWorkspace(roSpaceId);
+
+                    QList<int> tabs;
+                    auto open = [&](QString const& path) {
+                        int const tid = tabMgr->createAgentTab(spaceId, baseUrl + path);
+                        waitTabReady(tid, path);
+                        tabs.append(tid);
+                        return tid;
+                    };
+                    auto ask = [&](int tabId, QString const& type, QString const& name = {}, QString const& value = {}) {
+                        QJsonObject request { { QStringLiteral("type"), type }, { QStringLiteral("tab_id"), tabId } };
+                        if (!name.isEmpty())
+                            request.insert(name, value);
+                        return sendAutomationJson(request);
+                    };
+                    auto fine = [](QJsonObject const& r) {
+                        return r.value(QStringLiteral("ok")).toBool(false) && r.value(QStringLiteral("status")).toString() == QStringLiteral("ok");
+                    };
+                    auto refused = [](QJsonObject const& r) {
+                        return !r.value(QStringLiteral("ok")).toBool(true) && r.value(QStringLiteral("reason")).toString() == QStringLiteral("captcha");
+                    };
+                    // Asks the page until it answers yes: how long a scroll or a click takes doesn't matter.
+                    auto becomesTrue = [&](int tabId, QString const& script) {
+                        auto* view = tabMgr->webViewForTab(tabId);
+                        QElapsedTimer t;
+                        t.start();
+                        while (view && t.elapsed() < 15000) {
+                            QString answer;
+                            bool answered = false;
+                            view->evaluateJavaScript(script, [&](QString const& r) { answer = r; answered = true; });
+                            waitUntil([&]() { return answered; }, 15000);
+                            if (answer.contains(QStringLiteral("yes")))
+                                return true;
+                            waitUntil([]() { return false; }, 50);
+                        }
+                        return false;
+                    };
+                    tabMgr->clearSpaceAttention(spaceId);
+
+                    int const timeline = open(QStringLiteral("/strict-policy-timeline"));
+                    QJsonObject const read = ask(timeline, QStringLiteral("read"));
+                    QJsonObject const snap = ask(timeline, QStringLiteral("snapshot"));
+                    QJsonObject const down = ask(timeline, QStringLiteral("key"), QStringLiteral("key"), QStringLiteral("ArrowDown"));
+                    QJsonObject const space = ask(timeline, QStringLiteral("key"), QStringLiteral("key"), QStringLiteral("Space"));
+                    bool const scrolled = becomesTrue(timeline, QStringLiteral("window.scrollY > 0 ? 'yes' : 'no'"));
+                    int const map = open(QStringLiteral("/strict-policy-map"));
+                    QJsonObject const click = ask(map, QStringLiteral("click"), QStringLiteral("selector"), QStringLiteral("#map"));
+                    bool const clicked = becomesTrue(map, QStringLiteral("document.getElementById('clicks').textContent === '1' ? 'yes' : 'no'"));
+                    bool const quiet = !tabMgr->spaceNeedsAttention(spaceId);
+                    bool const ordinaryOk = fine(read) && fine(snap) && fine(down) && fine(space) && scrolled && fine(click) && clicked && quiet;
+
+                    int const widget = open(QStringLiteral("/strict-policy-widget"));
+                    QJsonObject const widgetSnap = ask(widget, QStringLiteral("snapshot"));
+                    QJsonObject const widgetClick = ask(widget, QStringLiteral("click"), QStringLiteral("selector"), QStringLiteral("#rc-iframe"));
+                    QJsonObject const widgetSend = ask(widget, QStringLiteral("click"), QStringLiteral("selector"), QStringLiteral("#su-go"));
+                    bool const widgetOk = widgetSnap.value(QStringLiteral("ok")).toBool(false)
+                        && widgetSnap.value(QStringLiteral("reason")).toString() == QStringLiteral("captcha")
+                        && refused(widgetClick) && refused(widgetSend);
+                    int const wall = open(QStringLiteral("/strict-policy-wall"));
+                    QJsonObject const wallKey = ask(wall, QStringLiteral("key"), QStringLiteral("key"), QStringLiteral("Space"));
+                    QJsonObject const wallClick = ask(wall, QStringLiteral("click"), QStringLiteral("selector"), QStringLiteral("main"));
+                    bool const wallOk = refused(wallKey) && refused(wallClick)
+                        && wallKey.value(QStringLiteral("message")).toString().contains(QStringLiteral("full-page CAPTCHA"));
+                    int const tampered = open(QStringLiteral("/captcha-classifier-tamper"));
+                    QJsonObject const unknown = ask(tampered, QStringLiteral("click"), QStringLiteral("selector"), QStringLiteral("#t-go"));
+                    QString const unknownSays = unknown.value(QStringLiteral("message")).toString();
+                    bool const unknownOk = refused(unknown) && unknownSays.contains(QStringLiteral("couldn't check"));
+
+                    for (int tid : std::as_const(tabs))
+                        sendAutomationJson(QJsonObject { { QStringLiteral("type"), QStringLiteral("close_tab") }, { QStringLiteral("tab_id"), tid } });
+                    tabMgr->clearSpaceAttention(spaceId);
+                    auto word = [](QJsonObject const& r) {
+                        return r.value(QStringLiteral("status")).toString() + QLatin1Char('/') + r.value(QStringLiteral("reason")).toString();
+                    };
+                    reportStep(
+                        QStringLiteral("19a.captcha-check-on-strict-policy-pages"),
+                        ordinaryOk && widgetOk && wallOk && unknownOk,
+                        QStringLiteral("ordinary=%1(read=%2 snap=%3 down=%4 space=%5 scrolled=%6 click=%7 clicked=%8 quiet=%9) widget=%10 wall=%11 unknown=%12 '%13'")
+                            .arg(ordinaryOk).arg(word(read), word(snap), word(down), word(space)).arg(scrolled).arg(word(click)).arg(clicked).arg(quiet)
+                            .arg(widgetOk).arg(wallOk).arg(unknownOk).arg(unknownSays));
                 }
 
                 // Check 19b (RAV-130): a page in the Automation Space that asks for a sign-in or a code shows the

@@ -267,6 +267,90 @@ void checkFailedVisitsChangeNothing(Harness& h, TabManager& tabs, AddressRetryFi
             QStringLiteral("unloaded=%1 errorShown=%2 name=%3 iconKept=%4 worksAgain=%5").arg(unloaded).arg(failed).arg(nameWhileDown).arg(iconWhileDown).arg(again));
     }
 
+    // RAV-250: a page visited before that hasn't given its name yet, only its address, and is left again.
+    {
+        QString const site = QStringLiteral("names-late.example");
+        QString const url = server.url(site, QStringLiteral("/nameless"));
+        QString const known = QStringLiteral("Known name");
+        server.setAnswer(site, Answer::Right);
+        auto run = [&](QString const& script) {
+            bool done = false;
+            active()->evaluateJavaScript(script, [&done](QString const&) { done = true; });
+            return Harness::pumpUntil([&] { return done; }, 5000);
+        };
+        auto entryName = [&] { auto const entry = saved(url); return entry ? entry->title : QStringLiteral("none"); };
+        tabs.createTab(server.url(other), true);
+        bool ok = works(other);
+        tabs.navigateActive(url);
+        ok = ok && Harness::pumpUntil([&] { return !active()->isLoading() && saved(url).has_value(); }, 15000);
+        QString const before = entryName();
+        run(QStringLiteral("document.title='%1'").arg(known));
+        ok = ok && Harness::pumpUntil([&] { return entryName() == known; }, 5000);
+        auto const visitedBefore = saved(url);
+
+        // Again, by a link: first only the address has come, then the page has loaded and still has no name.
+        active()->goBack();
+        ok = ok && works(other);
+        QStringList names { entryName() };
+        QStringList titles;
+        auto const watch = QObject::connect(active(), &RavelWebViewItem::titleChanged, active(), [&] {
+            titles.append(active()->title());
+            names.append(entryName());
+        });
+        run(QStringLiteral("location.href='%1'").arg(url));
+        ok = ok && Harness::pumpUntil([&] { return !active()->isLoading() && active()->url() == url && saved(url) && saved(url)->visitedAtMs > visitedBefore->visitedAtMs; }, 15000);
+        names.append(entryName());
+        // It moves on to another address of its own, still without a name, and is left.
+        run(QStringLiteral("history.replaceState({},'','?view=2')"));
+        names.append(entryName());
+        active()->goBack();
+        ok = ok && works(other);
+        QObject::disconnect(watch);
+        names.append(entryName());
+        h.step(QStringLiteral("9h.known-name-stays-until-the-page-gives-one"),
+            ok && titles.contains(url) && names.count(known) == names.size() && names.size() >= 5,
+            QStringLiteral("shown=%1 firstName=%2 addressAsTitle=%3 saved=%4").arg(ok).arg(before).arg(titles.contains(url)).arg(names.join(QStringLiteral(", "))));
+
+        tabs.navigateActive(url);
+        ok = Harness::pumpUntil([&] { return !active()->isLoading() && active()->url() == url && active()->title() == url; }, 15000);
+        run(QStringLiteral("document.title='New name'"));
+        bool const renamed = Harness::pumpUntil([&] { return entryName() == QStringLiteral("New name"); }, 5000);
+        h.step(QStringLiteral("9h.new-name-wins"), ok && renamed, QStringLiteral("loaded=%1 name=%2").arg(ok).arg(entryName()));
+    }
+
+    // RAV-251: a web app with one name for all its pages, moved to another of them, then a reload that fails.
+    for (QString const& kind : { QStringLiteral("tab"), QStringLiteral("pinned"), QStringLiteral("essential") }) {
+        QString const site = QStringLiteral("names-app-%1.example").arg(kind);
+        QString const dead = QStringLiteral("names-app-dead-%1.example").arg(kind);
+        QString const name = QStringLiteral("Page at ") + site;
+        int const tab = openWithIcon(site);
+        if (kind == QStringLiteral("pinned"))
+            tabs.setTabPinned(tab, true);
+        else if (kind == QStringLiteral("essential"))
+            tabs.setTabEssential(tab, true);
+        auto move = [&](QString const& view) {
+            active()->evaluateJavaScript(QStringLiteral("history.pushState({},'','?view=%1')").arg(view), nullptr);
+            return Harness::pumpUntil([&] { return tabs.tabById(tab)->url.endsWith(QStringLiteral("?view=") + view); }, 5000);
+        };
+        bool const moved = move(QStringLiteral("2")) && move(QStringLiteral("3"));
+        server.setDown(site, true);
+        tabs.reload();
+        bool const failed = fails(site);
+        Harness::pumpMs(200);
+        QString const whileDown = nameOf(tab);
+        server.setDown(site, false);
+        tabs.reload();
+        bool const again = works(site) && nameOf(tab) == name;
+        // Another site's failure is never called by the app's name, also right after the app moved.
+        bool const movedAgain = move(QStringLiteral("4"));
+        tabs.navigateActive(server.url(dead));
+        bool const otherFailed = fails(dead);
+        Harness::pumpMs(200);
+        h.step(QStringLiteral("9i.web-app-%1-keeps-its-name").arg(kind),
+            moved && failed && whileDown == name && again && movedAgain && otherFailed && nameOf(tab) == dead,
+            QStringLiteral("moved=%1 errorShown=%2 name=%3 worksAgain=%4 otherSite=%5").arg(moved && movedAgain).arg(failed && otherFailed).arg(whileDown).arg(again).arg(nameOf(tab)));
+    }
+
     // Quit while an error shows, start again with the site still down.
     {
         QString const site = QStringLiteral("names-restart.example");
@@ -361,6 +445,12 @@ int AddressRetryFixtureServer::lookups(QString const& host) const
 {
     std::lock_guard const lock(m_mutex);
     return m_lookups.value(host.toUtf8());
+}
+
+bool AddressRetryFixtureServer::silentSiteContacted() const
+{
+    pollfd pfd { m_silentFd, POLLIN, 0 }; // connections wait here; nobody accepts them
+    return ::poll(&pfd, 1, 0) > 0;
 }
 
 void AddressRetryFixtureServer::lookupLoop()
@@ -464,7 +554,9 @@ void AddressRetryFixtureServer::serveWeb(int fd)
     QByteArray const path = target.left(target.indexOf('?') < 0 ? target.size() : target.indexOf('?'));
     QByteArray const argument = target.mid(path.size() + 1);
 
-    QByteArray body = "<!doctype html><meta charset=utf-8><script>document.title='Page at '+location.hostname</script>";
+    QByteArray body = "<!doctype html><meta charset=utf-8>";
+    if (path != "/nameless")
+        body += "<script>document.title='Page at '+location.hostname</script>";
     QByteArray const linkAllOver = "href='" + argument + "' style='position:fixed;inset:50px 0 0;background:#dbeafe'>link</a>";
     if (path == "/log") {
         std::lock_guard const lock(m_mutex);
@@ -788,13 +880,27 @@ void runAddressRetryVerify(QQmlApplicationEngine& engine, AddressRetryFixtureSer
         QString const site = host("silent-address");
         server.setAnswer(site, Answer::Unanswered);
         tabs->createTab(server.url(site), true);
-        Harness::pumpMs(5400);
-        bool const stillLoading = active() && active()->isLoading();
+        // Ravel counts a site as silent once it has loaded for 5 s, and that starts with the load, not with
+        // the tab: on a busy PC the two are far apart (RAV-241). So wait until the browser has reached the
+        // silent address, then 5 s from there, or from a load start that is only reported after that.
+        bool const contacted = Harness::pumpUntil([&] { return server.silentSiteContacted() && active() && active()->isLoading(); }, 30000);
+        QElapsedTimer loading;
+        loading.start();
+        bool startedNow = false;
+        QObject startGuard;
+        if (active())
+            QObject::connect(active(), &RavelWebViewItem::navigationStarted, &startGuard, [&] { startedNow = true; });
+        Harness::pumpUntil([&] {
+            if (std::exchange(startedNow, false))
+                loading.start();
+            return loading.elapsed() >= 5000;
+        }, 30000);
+        bool const stillLoading = contacted && active() && active()->isLoading();
         server.setAnswer(site, Answer::Right);
         tabs->navigateActive(server.url(site));
         bool const works = Harness::pumpUntil([&] { return showsPage(active(), site); }, kPromptMs);
         h.step(QStringLiteral("3.silent-address"), stillLoading && works && server.lookups(site) == 2,
-            QStringLiteral("stillLoading=%1 worksOnNextTry=%2 lookups=%3").arg(stillLoading).arg(works).arg(server.lookups(site)));
+            QStringLiteral("contacted=%1 stillLoading=%2 worksOnNextTry=%3 lookups=%4").arg(contacted).arg(stillLoading).arg(works).arg(server.lookups(site)));
     }
 
     // ---- 4. Only the host that failed was looked up again ----

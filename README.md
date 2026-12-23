@@ -4,7 +4,7 @@
 
 # Ravel
 
-**Composed for Linux** — *Native Ladybird-powered, Arc/Ardia-crafted, endlessly riceable, and Unix-scriptable.*
+**A web browser composed for Linux, built on the independent Ladybird engine. Scriptable, customizable, and no telemetry.**
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-BSD--2--Clause-2b303b?style=flat-square" alt="License: BSD-2-Clause" /></a>
@@ -28,6 +28,8 @@
 > **Found a problem?** [Open a GitHub issue](https://github.com/TheAirick/ravel/issues/new/choose) and tell us what happened. If a page crashed, go to **Settings > About > Crash log**, press **Copy**, and paste it into the issue. (No crash log there? Your version is older than that feature. Please report the problem anyway.) Ravel keeps the log on your computer and never sends it anywhere. It can name sites you visited, so read it before you share it and remove anything private.
 >
 > **Found a security problem?** Please don't open a public issue. See [SECURITY.md](SECURITY.md).
+>
+> **Want to help?** [CONTRIBUTING.md](CONTRIBUTING.md) says how to build Ravel and send a change.
 
 <div align="center">
 
@@ -50,7 +52,7 @@
 Ravel is a standalone, open-source web browser made to work across Linux distros and desktops, including NixOS, Arch, Omarchy, Fedora, Hyprland, GNOME, and KDE. Not every combination has been tested yet.
 
 - **Not based on Chromium** — Runs on the independent [Ladybird](https://ladybird.org) engine (`LibWebView` / `LibWeb` / `LibJS`), with as few changes of our own as we can. The exact version is pinned in `pins/ladybird.json` and `flake.nix`.
-- **Smooth, Arc-inspired design on Wayland** — Native Qt 6 Quick / QML shell framing a rounded inset web canvas with translucent glass, Spaces, Stacked Essentials, Tile-Grid Folders, Split View, and Native Reader Mode.
+- **Smooth, calm design on Wayland** — Native Qt 6 Quick / QML shell framing a rounded inset web canvas with translucent glass, Spaces, Stacked Essentials, Tile-Grid Folders, Split View, and Native Reader Mode.
 - **Linux-first superpowers** — Two-stage `cgroup.freeze` + PSI tab resting, auto-detected external launchers, native password managers (zero browser extensions), hot-reloading `config.toml` + custom QML ricing, and 1-click browser import.
 - **Unix-scriptable first, AI strictly opt-in** — Zero telemetry, zero required cloud accounts, and zero forced AI UI. Local Unix socket control, `ravel` CLI, `ravel mcp`, and background agent tabs sit behind a hard kill switch (`automation.enabled = false` by default).
 
@@ -122,7 +124,7 @@ Ravel is a standalone, open-source web browser made to work across Linux distros
 
 ## Features
 
-### Arc & Ardia Craft
+### Everyday Browsing
 - **Translucent Wayland Glass Sidebar** — GPU-composited glass chrome framing a rounded inset web canvas, collapsible on either side of the window.
 - **Spaces (Workspaces)** — Isolated browsing Spaces with per-Space accents, custom icons or minimal bottom Space dots, hover tooltips, and right-click editing.
 - **Stacked Essentials** — Compact icon tiles pinned across all Spaces; drag tiles together to create stacked groups with clean dropdown pickers.
@@ -177,7 +179,7 @@ Ravel ships four folded-ribbon **"R"** icon variants — switchable live in **Se
 
 ## Install
 
-The fastest way to try Ravel without waiting for a 30–90 minute engine build is a ready-made download from the [GitHub Releases](https://github.com/TheAirick/ravel/releases) page.
+The fastest way to try Ravel without waiting for a 30–90 minute engine build is a ready-made download from the [GitHub Releases](https://github.com/TheAirick/ravel/releases) page. The newest one is at the top. In the file names below, `<version>` stands for its version number.
 
 ### Arch Linux (recommended — AUR)
 
@@ -191,7 +193,7 @@ paru -S ravel-browser-bin
 
 Then launch **Ravel** from your app menu or run `ravel-shell`. It uses your system's own Qt 6 and graphics drivers (full hardware drawing on Intel, AMD, and NVIDIA GPUs), installs the `ravel` CLI into `/usr/bin`, and uninstalls cleanly with `sudo pacman -R ravel-browser-bin`. Because both install a `ravel` command, Ravel cannot be installed side by side with the unrelated GNOME viewer named `ravel`. If you have that viewer or an earlier manual `ravel` preview package installed, `pacman` will ask to remove it during the install; your Ravel settings and open tabs stay untouched.
 
-To install directly from a downloaded release file instead, download `ravel-browser-bin-<version>-x86_64.pkg.tar.zst` (or `ravel-0.1.0-nightly.8-x86_64.pkg.tar.zst` for the Dec 20 preview) from GitHub Releases and run:
+To install directly from a downloaded release file instead, download `ravel-browser-bin-<version>-x86_64.pkg.tar.zst` from the newest release and run:
 
 ```sh
 sudo pacman -U ravel-browser-bin-<version>-x86_64.pkg.tar.zst
@@ -201,7 +203,7 @@ The matching PKGBUILD is in `packaging/aur/ravel-browser-bin/PKGBUILD`.
 
 ### Other Linux distros (Fedora, openSUSE, Ubuntu, Debian — portable download)
 
-Download `ravel-<version>-linux-x86_64.tar.zst` from the latest release, unpack it, and run it — no compiling and no Nix required:
+Download `ravel-<version>-linux-x86_64.tar.zst` from the newest release, unpack it, and run it — no compiling and no Nix required:
 
 ```sh
 tar --zstd -xf ravel-<version>-linux-x86_64.tar.zst
@@ -447,10 +449,16 @@ QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --smoke-test
 ./scripts/verify-ladybird-pin.sh
 ```
 
-See [docs/VISION.md](docs/VISION.md) for the full product architecture and [AGENTS.md](AGENTS.md) for the full headless verification suite.
+See [docs/VISION.md](docs/VISION.md) for the full product architecture, [AGENTS.md](AGENTS.md) for the full headless verification suite, and [CONTRIBUTING.md](CONTRIBUTING.md) for how to send a change.
 
 ---
 
 ## License
 
 Ravel is open-source software licensed under the [BSD 2-Clause License](LICENSE).
+
+<div align="center">
+
+**Ravel** · *Composed for Linux*
+
+</div>

@@ -726,6 +726,30 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
         tabs->closeTab(reopenedNewest);
         tabs->clearClosedTabsForTesting();
 
+        // A folder closed with its tabs is one line under Recently closed: its name, how many tabs, and the
+        // folder icon. Clicking it brings the folder back (RAV-268).
+        QString const closedFolder = tabs->createGroup(QStringLiteral("Trip plans"), /*isPinned=*/true);
+        for (char const* page : { "https://one.example/", "https://two.example/" }) {
+            int const id = tabs->createTabInGroup(closedFolder, QStringLiteral("about:blank"), false);
+            tabs->setTabUrlForTesting(id, QString::fromLatin1(page));
+        }
+        tabs->closeGroup(closedFolder);
+        QQuickItem* folderIcon = nullptr;
+        bool const folderLineOk = pumpUntil([&]() {
+            folderIcon = findVisibleItem(content, QStringLiteral("recentClosedIcon"));
+            auto* row = findVisibleItem(content, QStringLiteral("recentClosedRow_0"));
+            return folderIcon && folderIcon->property("name").toString() == QStringLiteral("folder")
+                && row && row->property("line").toString() == QStringLiteral("Trip plans, Folder of 2 tabs");
+        }, 1000);
+        QVariantMap const folderLine = tabs->closedTabsForWorkspace(QStringLiteral("default"), 1).value(0).toMap();
+        int const folderBack = tabs->reopenClosedTabAt(folderLine.value(QStringLiteral("index"), -1).toInt());
+        auto const* folderTab = tabs->tabById(folderBack);
+        QString const folderBackId = folderTab ? folderTab->groupId : QString();
+        bool const folderBackOk = tabs->groupById(folderBackId)
+            && tabs->groupById(folderBackId)->name == QStringLiteral("Trip plans");
+        tabs->closeGroup(folderBackId);
+        tabs->clearClosedTabsForTesting();
+
         // Multi-window controller isolation
         int const tW1 = tabs->createTab(dataUrl(QStringLiteral("Win1")), true);
         int const tW2 = tabs->createTab(dataUrl(QStringLiteral("Win2")), false);
@@ -766,12 +790,12 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
         tabs->closeTab(hostTab);
         tabs->clearClosedTabsForTesting();
 
-        bool const ok5 = peekOk && paletteNewTabOk && paletteSearchBoxOk && autoOk && privateOk && reopenClickOk && ctrlShiftTOk
+        bool const ok5 = peekOk && paletteNewTabOk && paletteSearchBoxOk && autoOk && privateOk && reopenClickOk && ctrlShiftTOk && folderLineOk && folderBackOk
             && multiWinOk && zeroChromeOk && splitDraftOk;
         c.step(QStringLiteral("5.edge-cases"), ok5,
-            QStringLiteral("peek=%1 palNew=%2 palSearchBox=%3 auto=%4 priv=%5 reopenAt=%6 ctrlShiftT=%7 multi=%8 zeroChrome=%9 splitDraft=%10")
+            QStringLiteral("peek=%1 palNew=%2 palSearchBox=%3 auto=%4 priv=%5 reopenAt=%6 ctrlShiftT=%7 multi=%8 zeroChrome=%9 splitDraft=%10 folderLine=%11 folderBack=%12")
                 .arg(peekOk).arg(paletteNewTabOk).arg(paletteSearchBoxOk).arg(autoOk).arg(privateOk).arg(reopenClickOk).arg(ctrlShiftTOk)
-                .arg(multiWinOk).arg(zeroChromeOk).arg(splitDraftOk));
+                .arg(multiWinOk).arg(zeroChromeOk).arg(splitDraftOk).arg(folderLineOk).arg(folderBackOk));
     }
 
     // ---- 6. RAV-83: Start page glass / border / radius / shadow parity with TabHoverPopover ----

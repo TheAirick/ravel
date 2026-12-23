@@ -7,6 +7,7 @@
 #include <QTimer>
 
 #include <cstddef>
+#include <functional>
 #include <sys/types.h>
 #include <vector>
 
@@ -29,12 +30,37 @@ public:
     static constexpr int kDefaultClientTimeoutMs = 1000;
     static constexpr int kDefaultServerClientReadTimeoutMs = 500;
 
+    // How long a launch waits in all for the Ravel already on this profile (RAV-252): it may still
+    // be starting, or be too busy to answer at once.
+    static constexpr int kLaunchPatienceMs = 30000;
+    // A wait longer than this is mentioned on the terminal.
+    static constexpr int kSlowAnswerMs = 1000;
+
     enum class SendStatus {
         Accepted,
         Rejected,
+        // Connected, but no answer in time or the connection was closed without one. Nothing was
+        // done with the request and nothing will be: a running Ravel answers before it acts, and
+        // doesn't act when the answer can't be delivered (RAV-252). Asking again is safe.
         PeerError,
         NoRunningInstance,
     };
+
+    struct LaunchOutcome {
+        enum class Kind {
+            HandedOver, // the running Ravel took the request
+            StartHere,  // no other Ravel on this profile: this process is the browser
+            Rejected,   // the running Ravel refused the request (see `error`)
+            GaveUp,     // it didn't answer in time; nothing was opened
+            InUse,      // another Ravel has this profile and this launch can't be handed over
+        };
+        Kind kind { Kind::StartHere };
+        int lockFd { -1 };     // StartHere: see claimInstanceLock (-1 with `error`: no lock to be had)
+        bool waited { false }; // another Ravel was still starting, or slow to answer
+        QString error;
+    };
+    // Sends the launch's request with the given time limit.
+    using LaunchRequest = std::function<SendStatus(int timeoutMs, QString* outError)>;
 
     struct ParsedRequest {
         QString action;
@@ -61,13 +87,15 @@ public:
     // Serializes a bounded single-line JSON request (terminated by '\n').
     static QByteArray serializeRequestLine(QString const& action, QString const& url);
 
-    // Connects to an existing ravel-shell handoff socket and forwards a request.
+    // Connects to an existing ravel-shell handoff socket and forwards a request. `timeoutMs` is the
+    // limit for the whole exchange; `onSlow` is called once if it takes over kSlowAnswerMs.
     static SendStatus sendRequest(
         QString const& socketPath,
         QString const& action,
         QString const& url,
         QString* outError = nullptr,
-        int timeoutMs = kDefaultClientTimeoutMs);
+        int timeoutMs = kDefaultClientTimeoutMs,
+        std::function<void()> const& onSlow = {});
 
     // Single-instance claim (RAV-56): an exclusive flock on `shell.lock` next to the handoff
     // socket, taken before the engine starts, so two launches a few ms apart can't both start a
@@ -76,6 +104,13 @@ public:
     // `outHeldByOther` true. Any other failure: -1 with `outHeldByOther` false (callers start
     // anyway, as before single-instance existed).
     static int claimInstanceLock(QString const& socketPath, bool* outHeldByOther, QString* outError = nullptr);
+
+    // One browser per profile, for every launch (RAV-56, RAV-252): hands this launch to the Ravel
+    // on this profile, waiting up to `patienceMs` for one that is still starting or busy, or claims
+    // the profile when there is none (also when the other one ends while this waits). Without a
+    // `request` (a launch that needs a start of its own) it only claims, and never waits.
+    static LaunchOutcome handOverOrClaim(QString const& socketPath, LaunchRequest const& request, bool mayWait,
+        int patienceMs = kLaunchPatienceMs, std::function<void()> const& onSlow = {});
 
     // Starts listening on `socketPath` (creating a 0700 parent dir and 0600 socket).
     // Safely recovers stale sockets after a connect-test; never unlinks a live peer's socket.
@@ -97,8 +132,10 @@ private:
     };
 
     void handleNewConnection();
-    void handleClientReadable(PendingClient* client);
-    void finishClient(PendingClient* client, bool ok, QString const& errorMessage);
+    // True when the client is finished (and gone).
+    bool handleClientReadable(PendingClient* client);
+    // Answers and closes. False: the answer couldn't be delivered, the client no longer waits for it.
+    bool finishClient(PendingClient* client, bool ok, QString const& errorMessage);
     void destroyClient(PendingClient* client);
 
     int m_listenFd { -1 };

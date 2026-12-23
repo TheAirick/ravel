@@ -892,6 +892,7 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
     m_tabs = std::move(nextTabs);
     m_archivedTabs = std::move(nextArchived);
     m_lastArchivedIds.clear();
+    m_lastClearedFolders.clear();
     m_tidyUndoState = {};
     m_currentWorkspaceId = nextActiveWsId;
     m_activeTabId = nextActiveTabId;

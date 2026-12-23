@@ -1,5 +1,5 @@
 {
-  description = "Ravel — Composed for Linux (standalone Linux browser on pinned upstream Ladybird)";
+  description = "A web browser composed for Linux, built on the independent Ladybird engine";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
@@ -85,6 +85,10 @@
           self.dirtyShortRev
         else
           "";
+      # Headers the Ladybird SDK copies from Services/RequestServer in the engine's source, because the
+      # engine doesn't install them. packaging/scripts/make-ladybird-sdk.sh copies the same ones.
+      ladybirdSdkHeaders = "CacheLevel.h IsPrivate.h SiteBinding.h";
+
       # RAV-59 patch queue: pins/ladybird-patches/NNNN-short-name.patch, in name order.
       ladybirdQueuePatches =
         let
@@ -243,6 +247,14 @@
                     for opt in LADYBIRD_BASELINE_CPU_TARGET LADYBIRD_ENABLE_LTO; do
                       if ! grep -q "option($opt " Meta/CMake/cmake_options.cmake; then
                         echo "error: pinned Ladybird no longer declares $opt; update flake.nix" >&2
+                        exit 1
+                      fi
+                    done
+
+                    # The SDK needs these after the engine is built; say so now if one is gone.
+                    for hdr in ${ladybirdSdkHeaders}; do
+                      if [ ! -e "Services/RequestServer/$hdr" ]; then
+                        echo "error: pinned Ladybird no longer has Services/RequestServer/$hdr, which both SDK recipes copy: update ladybirdSdkHeaders in flake.nix and packaging/scripts/make-ladybird-sdk.sh" >&2
                         exit 1
                       fi
                     done
@@ -560,11 +572,11 @@ EOF
                 link_service_header ScreenCaptureServer Libraries/LibWebView/ScreenCaptureServerControlClientEndpoint.h
                 link_service_header ScreenCaptureServer Libraries/LibWebView/ScreenCaptureServerControlEndpoint.h
 
-                # 3. Four Services/RequestServer headers from upstream source
+                # 3. Services/RequestServer headers from upstream source
                 materialize_include_dir RequestServer
                 materialize_include_dir Services
                 materialize_include_dir Services/RequestServer
-                for hdr in CacheLevel.h IsPrivate.h RequestType.h SiteBinding.h; do
+                for hdr in ${ladybirdSdkHeaders}; do
                   cp "${ladybirdEngine.src}/Services/RequestServer/$hdr" "$out/include/RequestServer/$hdr"
                   ln -sf "$out/include/RequestServer/$hdr" "$out/include/Services/RequestServer/$hdr"
                 done
@@ -688,7 +700,7 @@ EOF
             ];
 
             meta = {
-              description = "Ravel — Composed for Linux (Qt Quick / QML Wayland shell)";
+              description = "A web browser composed for Linux, built on the independent Ladybird engine (Qt Quick / QML Wayland shell)";
               homepage = "https://ravelbrowser.com";
               license = [
                 pkgs.lib.licenses.bsd2
@@ -901,7 +913,7 @@ EOF
               sdk = ladybirdSdk;
             };
             meta = {
-              description = "Ravel — Composed for Linux (standalone Linux browser on pinned upstream Ladybird)";
+              description = "A web browser composed for Linux, built on the independent Ladybird engine";
               homepage = "https://ravelbrowser.com";
               license = [
                 pkgs.lib.licenses.bsd2
@@ -963,7 +975,7 @@ EOF
             type = "app";
             program = "${self.packages.${system}.ravel}/bin/ravel-shell";
             meta = {
-              description = "Ravel — Composed for Linux";
+              description = "A web browser composed for Linux, built on the independent Ladybird engine";
             };
           };
         }

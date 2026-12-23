@@ -118,8 +118,8 @@ Column {
                                 return qsTr("Refreshing saved logins...")
                             var base = String(CredentialManager.providerStatusText || "")
                             var err = String(CredentialManager.lastIndexError || "")
-                            if (err.length > 0 && err !== base)
-                                return base.length > 0 ? (base + " \u00B7 " + err) : err
+                            if (err.length > 0) // instead of "1Password ready", not after it
+                                return err
                             if (CredentialManager.hasIndex) {
                                 var count = Number(CredentialManager.indexedCount)
                                 var countText = count === 1

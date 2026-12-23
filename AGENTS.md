@@ -26,6 +26,11 @@ These rules apply to every human and AI contributor working in the **Ravel** rep
   state private to that file. Only what two parts really share goes in `RavelWebViewItemInternal.h`.
   A new part is added once, to `RAVEL_WEBVIEWITEM_SOURCES` in `shell/CMakeLists.txt`. `TabManager` is
   split the same way (`shell/src/model/TabManager<Part>.cpp`, `RAVEL_TABMANAGER_SOURCES`).
+- **Settings code:** `RavelConfig` is one class in several files, `shell/src/config/RavelConfig<Part>.cpp`: reading, loading,
+  saving, resetting, site patterns, the address bar, and the settings themselves by Settings page (the list is in
+  `docs/investigations/rav-254-split.md`). A new setting goes in the part for its page, plus `Read` (its check when
+  the file is read) and `Reset` (its default). Only what two parts really share goes in `RavelConfigInternal.h`.
+  A new part is added once, to `RAVEL_CONFIG_SOURCES` in `shell/CMakeLists.txt`.
 - Keep commits atomic and keep `git status` clean — never commit `target/`, `build/`, `result`, or temporary scratch files.
 
 ## 4. Standard Build & Verification Commands
@@ -85,6 +90,9 @@ nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-import
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-reader
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-space-organizer
+# RAV-263: dragging a tab never switches to it or wakes it: every kind of row and tile, every frame;
+# and a click opens the pressed tab even when the list moves under it
+nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-tab-drag
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-start-page
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-theme-sync
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-crash

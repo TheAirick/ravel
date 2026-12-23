@@ -200,7 +200,7 @@ bool runVerifyPrivateSession(VerifyContext& ctx)
                 int const signInTab = tabMgr->createTabInWorkspace(autoId, setUrl, true);
                 bool const signedInTab = waitUntil([&]() {
                     auto* v = tabMgr->webViewForTab(signInTab);
-                    return v && v->hasLivePageView() && !v->isLoading() && v->url().contains(QStringLiteral("/rav54-set"))
+                    return v && v->hasLivePageView() && !v->isLoading() && v->committedUrl().contains(QStringLiteral("/rav54-set"))
                         && v->privateSession();
                 }, 8000);
                 QJsonObject const readBefore = authRead(autoId, whoUrl);

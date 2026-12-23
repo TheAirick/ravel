@@ -261,10 +261,13 @@ bool runCommandWithStdinJson(
         ::close(stderrPipe[1]);
         return false;
     }
-    // Restore default SIGPIPE disposition and unblocked mask in the child process.
+    // Restore default dispositions (SIGPIPE, and what a restarted Ravel ignores) and an unblocked mask in the child process.
     sigset_t childSigMask;
     sigemptyset(&childSigMask);
-    ::posix_spawnattr_setsigdefault(&spawnAttr, &sigpipeSet);
+    sigset_t childSigDefaults = sigpipeSet;
+    for (int const sig : HostEnvironment::terminalSignals)
+        sigaddset(&childSigDefaults, sig);
+    ::posix_spawnattr_setsigdefault(&spawnAttr, &childSigDefaults);
     ::posix_spawnattr_setsigmask(&spawnAttr, &childSigMask);
     ::posix_spawnattr_setflags(&spawnAttr, POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK);
 

@@ -24,15 +24,13 @@ namespace Ravel {
 
 void RavelWebViewItem::emitContextMenuWithSelection(
     QVariantMap ctx,
-    QString const& rawSelectedText,
-    QString const& imageMimeType)
+    QString const& rawSelectedText)
 {
     // Match upstream Page context menu behavior by treating whitespace-only selections as empty.
     QString const selectedText = rawSelectedText.trimmed().isEmpty() ? QString() : rawSelectedText;
     bool const hasSelection = !selectedText.isEmpty();
 
     m_lastContextSelectedText = selectedText;
-    m_lastContextImageMimeType = imageMimeType;
 
     QStringList scopes;
     if (!ctx.value(QStringLiteral("linkUrl")).toString().isEmpty())
@@ -81,15 +79,15 @@ void RavelWebViewItem::handleContextMenuRequest(WebView::ContextMenuRequest cons
         break;
     case WebView::ContextMenuKind::Link:
         kind = QStringLiteral("link");
-        if (request.navigation.has_value())
-            linkUrl = qstring_from_ak_string(request.navigation->url.serialize());
+        if (request.link_url.has_value())
+            linkUrl = qstring_from_ak_string(request.link_url->serialize());
         break;
     case WebView::ContextMenuKind::Image:
         kind = QStringLiteral("image");
-        if (request.navigation.has_value())
-            imageUrl = qstring_from_ak_string(request.navigation->url.serialize());
-        if (request.link_navigation.has_value())
-            linkUrl = qstring_from_ak_string(request.link_navigation->url.serialize());
+        if (request.resource_url.has_value())
+            imageUrl = qstring_from_ak_string(request.resource_url->serialize());
+        if (request.link_url.has_value())
+            linkUrl = qstring_from_ak_string(request.link_url->serialize());
         break;
     case WebView::ContextMenuKind::Media:
         kind = QStringLiteral("media");
@@ -100,19 +98,12 @@ void RavelWebViewItem::handleContextMenuRequest(WebView::ContextMenuRequest cons
             if (request.media->media_url.has_value())
                 mediaUrl = qstring_from_ak_string(request.media->media_url->serialize());
         }
-        if (request.link_navigation.has_value())
-            linkUrl = qstring_from_ak_string(request.link_navigation->url.serialize());
-        else if (request.navigation.has_value() && request.navigation->url.serialize() != ak_string_from_qstring(mediaUrl))
-            linkUrl = qstring_from_ak_string(request.navigation->url.serialize());
+        if (request.link_url.has_value())
+            linkUrl = qstring_from_ak_string(request.link_url->serialize());
+        else if (request.resource_url.has_value() && request.resource_url->serialize() != ak_string_from_qstring(mediaUrl))
+            linkUrl = qstring_from_ak_string(request.resource_url->serialize());
         break;
     }
-
-    if (linkUrl.isEmpty() && request.link_navigation.has_value())
-        linkUrl = qstring_from_ak_string(request.link_navigation->url.serialize());
-
-    QString const imageMimeType = request.image_mime_type.has_value()
-        ? qstring_from_ak_string(*request.image_mime_type)
-        : QString();
 
     QVariantMap ctx;
     ctx.insert(QStringLiteral("x"), localX);
@@ -125,7 +116,6 @@ void RavelWebViewItem::handleContextMenuRequest(WebView::ContextMenuRequest cons
     ctx.insert(QStringLiteral("linkText"), QString());
     ctx.insert(QStringLiteral("imageUrl"), imageUrl);
     ctx.insert(QStringLiteral("imageCanBeCopied"), request.image_can_be_copied);
-    ctx.insert(QStringLiteral("imageMimeType"), imageMimeType);
     ctx.insert(QStringLiteral("mediaUrl"), mediaUrl);
     ctx.insert(QStringLiteral("isVideo"), isVideo);
     ctx.insert(QStringLiteral("mediaPlaying"), mediaPlaying);
@@ -135,22 +125,22 @@ void RavelWebViewItem::handleContextMenuRequest(WebView::ContextMenuRequest cons
     ctx.insert(QStringLiteral("canGoForward"), m_canGoForward);
 
     if (request.selected_text.has_value()) {
-        emitContextMenuWithSelection(std::move(ctx), qstring_from_ak_string(*request.selected_text), imageMimeType);
+        emitContextMenuWithSelection(std::move(ctx), qstring_from_ak_string(*request.selected_text));
         return;
     }
     if (request.kind == WebView::ContextMenuKind::Page) {
-        emitContextMenuWithSelection(std::move(ctx), QString(), imageMimeType);
+        emitContextMenuWithSelection(std::move(ctx), QString());
         return;
     }
 
     // Upstream Ladybird only populates ContextMenuRequest::selected_text for Page requests;
     // fetch the active selection asynchronously for Link, Image, and Media menus.
     if (m_selectedTextOverrideForTesting.has_value()) {
-        emitContextMenuWithSelection(std::move(ctx), *m_selectedTextOverrideForTesting, imageMimeType);
+        emitContextMenuWithSelection(std::move(ctx), *m_selectedTextOverrideForTesting);
         return;
     }
     if (!m_pageView || !m_pageView->has_traversable() || m_crashed || m_deferredLoad) {
-        emitContextMenuWithSelection(std::move(ctx), QString(), imageMimeType);
+        emitContextMenuWithSelection(std::move(ctx), QString());
         return;
     }
 
@@ -161,7 +151,7 @@ void RavelWebViewItem::handleContextMenuRequest(WebView::ContextMenuRequest cons
     QPointer<QTimer> safeTimer(timeoutTimer);
     quint64 const navGen = m_navigationGeneration;
 
-    auto finish = [self, completed, safeTimer, menuGen, navGen, ctx = std::move(ctx), imageMimeType](QString const& text) mutable {
+    auto finish = [self, completed, safeTimer, menuGen, navGen, ctx = std::move(ctx)](QString const& text) mutable {
         if (*completed)
             return;
         *completed = true;
@@ -176,7 +166,7 @@ void RavelWebViewItem::handleContextMenuRequest(WebView::ContextMenuRequest cons
             || self->m_deferredLoad) {
             return;
         }
-        self->emitContextMenuWithSelection(std::move(ctx), text, imageMimeType);
+        self->emitContextMenuWithSelection(std::move(ctx), text);
     };
 
     connect(timeoutTimer, &QTimer::timeout, this, [finish]() mutable {
@@ -338,12 +328,17 @@ bool RavelWebViewItem::downloadContextUrl(QString const& rawUrl)
     auto parsed = parse_user_url(normalized);
     if (!parsed.has_value())
         return false;
-    Optional<AK::String> mime;
-    if (!m_lastContextImageMimeType.isEmpty())
-        mime = ak_string_from_qstring(m_lastContextImageMimeType);
+    auto& session = m_pageView->session();
+    if (!session.may_start_download())
+        return false;
+    auto const filename = parsed->has_an_opaque_path() ? ByteString {} : parsed->basename();
     // RAV-57 M6: the user asked for this download; the multiple-downloads gate lets it through.
     DownloadGuard::ExplicitDownloadScope explicitDownload(this);
-    m_pageView->download_url(*parsed, WebView::ViewImplementation::PromptForPath::No, mime);
+    auto& application = WebView::Application::the();
+    auto destination = application.choose_download_destination({ m_pageView->view_id(), session.is_private() }, *parsed, filename);
+    if (destination.is_error())
+        return false;
+    application.file_downloader().download_file(session, *parsed, destination.release_value());
     return true;
 }
 
@@ -378,7 +373,6 @@ void RavelWebViewItem::triggerContextMenuForTesting(QVariantMap const& context)
     if (!normalized.contains(QStringLiteral("scopes")))
         normalized.insert(QStringLiteral("scopes"), QStringList({ QStringLiteral("page") }));
     m_lastContextSelectedText = normalized.value(QStringLiteral("selectedText")).toString();
-    m_lastContextImageMimeType = normalized.value(QStringLiteral("imageMimeType")).toString();
     emit contextMenuRequested(normalized);
 }
 

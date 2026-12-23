@@ -230,6 +230,8 @@ void TabManager::clearSandbox()
         RavelWebApplication::the().reset_private_browsing_session();
     // RAV-54: let PrivateSessionKeeper drop the wiped jar before the views below are recreated.
     emit privateSessionReset();
+    // Tabs closed with those logins go with them (RAV-281).
+    forgetClosedSteps([](ClosedTabRecord const& rec) { return rec.sandboxed; });
 
     bool const automationSpaceShown = isAutomationSpaceEffectivelyEnabled();
     QList<int> toUnload;
@@ -1032,9 +1034,11 @@ QVariantMap TabManager::applyWorkspaceMove(
                 archivedChanged = true;
             }
         }
-        for (auto& closed : m_closedTabs) {
-            if (unitGroupSet.contains(closed.groupId) && closed.workspaceId != dest)
-                closed.workspaceId = dest;
+        for (auto& step : m_closedTabs) {
+            for (auto& closed : step.tabs) {
+                if (unitGroupSet.contains(closed.groupId) && closed.workspaceId != dest)
+                    closed.workspaceId = dest;
+            }
         }
         if (archivedChanged)
             emit archiveChanged();
@@ -1915,6 +1919,14 @@ bool TabManager::deleteWorkspace(QString const& id)
         m_archivedTabs.end());
     if (m_archivedTabs.size() != archivedBefore)
         emit archiveChanged();
+
+    // Tabs closed in an ordinary Space can still come back, in another one. What was closed in a Sandboxed
+    // Space goes with it, also what was closed there before it became Sandboxed: no other Space may start
+    // to list it (RAV-281). Essentials belong to no Space.
+    bool const wasSandboxed = isWorkspaceSandboxed(id);
+    forgetClosedSteps([&](ClosedTabRecord const& rec) {
+        return rec.workspaceId == id && !rec.isEssential && (rec.sandboxed || wasSandboxed);
+    });
 
     int const removeWsIdx = findWorkspaceIndexById(id);
     if (removeWsIdx >= 0)

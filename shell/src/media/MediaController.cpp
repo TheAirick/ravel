@@ -356,12 +356,127 @@ const __ravelPickMedia = () => {
         .arg(build_media_filter_helpers_js());
 }
 
+// RAV-204: keeps the page where the person left it while its video is in Picture-in-Picture.
+// The page itself keeps its full height, so its position survives and the page can still scroll
+// itself; the boxes around the video can't, so theirs are put back afterwards. A place the page
+// scrolled to by itself meanwhile wins over the saved one, and nothing is put back on another page.
+// window.__ravelPipPlace: note() while the PiP styles are on, then putBack() once they are gone.
+QString build_pip_place_js()
+{
+    return QStringLiteral(R"RAVEL_JS(
+        const __ravelPipPlaceFor = (ancestors) => {
+            const page = () => location.pathname + location.search;
+            const root = document.scrollingElement || document.documentElement;
+            const read = (el) => el === root ? [window.scrollX, window.scrollY] : [el.scrollLeft, el.scrollTop];
+            const move = (el, x, y) => (el === root ? window : el).scrollTo({ left: x, top: y, behavior: 'instant' });
+            // Which way (0 across, 1 down) something scrolled `el` from `was`. Ending up at the very end of
+            // a box that got too short for its old place isn't scrolling.
+            const scrolled = (el, now, was) => {
+                const end = el === root
+                    ? [el.scrollWidth - window.innerWidth, el.scrollHeight - window.innerHeight]
+                    : [el.scrollWidth - el.clientWidth, el.scrollHeight - el.clientHeight];
+                return [0, 1].filter((i) => Math.abs(now[i] - was[i]) > 1 && !(now[i] < was[i] && now[i] >= end[i] - 1));
+            };
+            const listen = (onResize, onScroll) => {
+                window.addEventListener('resize', onResize, true);
+                window.addEventListener('scroll', onScroll, true);
+                return () => {
+                    window.removeEventListener('resize', onResize, true);
+                    window.removeEventListener('scroll', onScroll, true);
+                };
+            };
+
+            // Entered again before the last exit was finished, or re-applied after a wake: the places
+            // still to be put back count, not where the squeezed page is now.
+            const before = window.__ravelPipPlace || null;
+            if (before) before.note();
+            const kept = before && before.page === page() ? before : null;
+
+            const boxes = [root];
+            if (document.body && document.body !== root) boxes.push(document.body);
+            boxes.push(...ancestors);
+            const spots = boxes.map((el) => {
+                const old = kept && kept.spots.find((s) => s.el === el);
+                return { el, want: old ? old.want : read(el), at: null };
+            });
+            if (kept) spots.push(...kept.spots.filter((s) => !boxes.includes(s.el)));
+
+            const place = {
+                page: page(),
+                spots,
+                pageHeight: Math.max(root.scrollHeight, kept ? kept.pageHeight : 0),
+                width: kept ? kept.width : window.innerWidth,
+                stop: () => {},
+                putAll() {
+                    for (const s of spots) {
+                        move(s.el, s.want[0], s.want[1]);
+                        s.at = read(s.el);
+                    }
+                },
+                // Called with the PiP styles just applied. From here on, where the page scrolls
+                // something by itself is where it belongs.
+                hold() {
+                    this.putAll();
+                    this.follow = () => {
+                        for (const s of spots) {
+                            const now = read(s.el);
+                            for (const i of scrolled(s.el, now, s.at)) s.want[i] = now[i];
+                            s.at = now;
+                        }
+                    };
+                    this.stop = listen(this.follow, this.follow);
+                },
+                // Called with the PiP styles still on.
+                note() {
+                    if (this.follow) this.follow();
+                    this.follow = null;
+                    this.stop();
+                },
+                // Called with the PiP styles gone. The view can still have the small window's size
+                // then, so this repeats on resize until the page is as wide as it was, or until
+                // something else scrolls it.
+                putBack() {
+                    let over = false;
+                    const done = () => {
+                        this.stop();
+                        if (window.__ravelPipPlace === this) window.__ravelPipPlace = null;
+                    };
+                    const apply = () => {
+                        if (page() !== this.page) return done();
+                        this.putAll();
+                        // The page's own rules for this width only count once the resize event is over,
+                        // and can make it longer again, so the last word is in the frame after it.
+                        if (window.innerWidth === this.width)
+                            requestAnimationFrame(() => {
+                                if (over || window.innerWidth !== this.width) return;
+                                if (page() === this.page) this.putAll();
+                                done();
+                            });
+                    };
+                    const unlisten = listen(apply, () => {
+                        if (spots.some((s) => scrolled(s.el, read(s.el), s.at).length)) done();
+                    });
+                    this.stop = () => {
+                        over = true;
+                        unlisten();
+                    };
+                    apply();
+                },
+            };
+            window.__ravelPipPlace = place;
+            return place;
+        };
+)RAVEL_JS");
+}
+
 QString build_pip_css_script(bool enable)
 {
     if (!enable) {
         return QStringLiteral(R"RAVEL_JS(
 (() => {
     try {
+        const place = window.__ravelPipPlace;
+        if (place) place.note();
         if (typeof window.__ravelPipCleanup === 'function') {
             try { window.__ravelPipCleanup(); } catch (_) {}
             window.__ravelPipCleanup = null;
@@ -371,6 +486,7 @@ QString build_pip_css_script(bool enable)
         if (style) style.remove();
         document.querySelectorAll('[data-ravel-pip-video]').forEach(el => el.removeAttribute('data-ravel-pip-video'));
         document.querySelectorAll('[data-ravel-pip-ancestor]').forEach(el => el.removeAttribute('data-ravel-pip-ancestor'));
+        if (place) place.putBack();
     } catch (_) {}
 })();
 )RAVEL_JS");
@@ -384,6 +500,7 @@ QString build_pip_css_script(bool enable)
             window.__ravelPipCleanup = null;
         }
         %1
+        %2
         const videos = __ravelCollectMedia('video', 64);
 
         // Tier 1: Strictly prefer the largest visible Auto-PiP-eligible video so a small
@@ -436,6 +553,10 @@ QString build_pip_css_script(bool enable)
             ancestors.push(cur);
             cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host ? cur.getRootNode().host : null);
         }
+
+        // RAV-204: where the page and every scrolling box around the video are, to be put back when
+        // PiP ends. The styles below squeeze those boxes into one screen, which moves them to their top.
+        const place = __ravelPipPlaceFor(ancestors);
         document.documentElement.classList.add('__ravel_pip_active');
 
         let style = document.getElementById('__ravel_pip_style');
@@ -460,6 +581,12 @@ QString build_pip_css_script(bool enable)
                 min-height: 0 !important;
                 transform: none !important;
                 translate: none !important;
+                scroll-behavior: auto !important;
+                scroll-snap-type: none !important;
+            }
+            html.__ravel_pip_active {
+                height: ${place.pageHeight}px !important;
+                max-height: none !important;
             }
             html.__ravel_pip_active body * {
                 visibility: hidden !important;
@@ -604,6 +731,7 @@ QString build_pip_css_script(bool enable)
             });
         }
         enforceInline();
+        place.hold();
 
         const onResize = () => enforceInline();
         window.addEventListener('resize', onResize, true);
@@ -629,7 +757,7 @@ QString build_pip_css_script(bool enable)
     } catch (_) {}
 })();
 )RAVEL_JS")
-        .arg(build_media_filter_helpers_js());
+        .arg(build_media_filter_helpers_js(), build_pip_place_js());
 }
 
 }

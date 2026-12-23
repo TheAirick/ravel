@@ -2508,9 +2508,10 @@ Scenario makeScenario(Ctx& ctx, QString const& name)
             // (checkPillFollowsListMove) plus "pill lands on the active row" (checkPillLands).
         } else {
             // Mockup 02's timeline (docs/design/rav-53/02-press-spring.html): press t3 (held
-            // 220 ms), the Essential (140 ms), then t2 (210 ms). Each press opens its tab on the
-            // press; the pill glides to t3, fades out for the Essential and fades in at t2.
-            s.lengthMs = 3400;
+            // 220 ms), the Essential (140 ms), then t2 (210 ms). Each tab opens on its release
+            // (RAV-263); the pill then glides to t3, fades out for the Essential and fades in at
+            // t2. A last press on t2, now the active row, shows the pill sinking with its row.
+            s.lengthMs = 4600;
             auto press = [window, &ctx](std::function<QQuickItem*()> at) {
                 return [window, &ctx, at]() {
                     QQuickItem* it = at();
@@ -2532,6 +2533,8 @@ Scenario makeScenario(Ctx& ctx, QString const& name)
                 { 1640, QStringLiteral("release e1"), release },
                 { 2350, QStringLiteral("press t2"), press(rowAt(t[1])) },
                 { 2560, QStringLiteral("release t2"), release },
+                { 3500, QStringLiteral("press active t2"), press(rowAt(t[1])) },
+                { 3720, QStringLiteral("release active t2"), release },
             };
             auto fillAlpha = [](QQuickItem* r) {
                 QQuickItem* f = r->findChild<QQuickItem*>(QStringLiteral("tabRowPillSurface"));
@@ -2591,23 +2594,23 @@ Scenario makeScenario(Ctx& ctx, QString const& name)
                 };
                 CurveSpec pillGlide;
                 pillGlide.key = QStringLiteral("pillY");
-                pillGlide.trigger = QStringLiteral("press t3");
+                pillGlide.trigger = QStringLiteral("release t3");
                 pillGlide.durationMs = ctx.motionNumber("pillGlide");
                 pillGlide.shape = bezierShape(ctx.motionList("emilEaseOut"), pillGlide.durationMs);
                 return QList<CurveSpec> {
                     spring(QStringLiteral("t3Scale"), QStringLiteral("press t3"), pressMs, down, rowScale, rowUnits),
-                    spring(QStringLiteral("pillScale"), QStringLiteral("press t3"), pressMs, down, rowScale, rowUnits),
                     pillGlide,
                     spring(QStringLiteral("t3Scale"), QStringLiteral("release t3"), relMs, up, 1.0, rowUnits),
-                    spring(QStringLiteral("pillScale"), QStringLiteral("release t3"), relMs, up, 1.0, rowUnits),
                     spring(QStringLiteral("e1Scale"), QStringLiteral("press e1"), pressMs, down, tileScale, tileUnits),
-                    fadeTo(QStringLiteral("press e1"), 1.0, 0.0),
                     spring(QStringLiteral("e1Scale"), QStringLiteral("release e1"), relMs, up, 1.0, tileUnits),
+                    fadeTo(QStringLiteral("release e1"), 1.0, 0.0),
                     spring(QStringLiteral("t2Scale"), QStringLiteral("press t2"), pressMs, down, rowScale, rowUnits),
-                    spring(QStringLiteral("pillScale"), QStringLiteral("press t2"), pressMs, down, rowScale, rowUnits),
-                    fadeTo(QStringLiteral("press t2"), 0.0, 1.0),
                     spring(QStringLiteral("t2Scale"), QStringLiteral("release t2"), relMs, up, 1.0, rowUnits),
-                    spring(QStringLiteral("pillScale"), QStringLiteral("release t2"), relMs, up, 1.0, rowUnits),
+                    fadeTo(QStringLiteral("release t2"), 0.0, 1.0),
+                    spring(QStringLiteral("t2Scale"), QStringLiteral("press active t2"), pressMs, down, rowScale, rowUnits),
+                    spring(QStringLiteral("pillScale"), QStringLiteral("press active t2"), pressMs, down, rowScale, rowUnits),
+                    spring(QStringLiteral("t2Scale"), QStringLiteral("release active t2"), relMs, up, 1.0, rowUnits),
+                    spring(QStringLiteral("pillScale"), QStringLiteral("release active t2"), relMs, up, 1.0, rowUnits),
                 };
             };
         }
@@ -3522,29 +3525,39 @@ void checkPillFollowsListMove(Ctx& ctx, Scenario const& s, RunResult const& r, Q
         QStringLiteral("t5 row moved from %1 to %2 during the %3 ms glide (%4 frames)").arg(lo, 0, 'f', 1).arg(hi, 0, 'f', 1).arg(glideMs).arg(inGlide));
 }
 
-// row-press: each press opens its tab on the press (before the release), the pill comes back at t2
-// without a flight, and the pressed fill shows while held.
+// row-press: the page in front stays while the button is held and each tab opens on its release
+// (RAV-263), the pill comes back at t2 without a flight, and the pressed fill shows while held.
 void checkRowPressBehaviour(Ctx& ctx, Scenario const& s, RunResult const& r, QString const& tag)
 {
     int const wt = watchIndex(s, QStringLiteral("activeTab"));
     struct Expect {
-        QString label;
+        QString press;
+        QString release;
+        int before;
         int tab;
     };
-    bool onPress = true;
+    int const t1 = ctx.rowTabs.value(0), t2 = ctx.rowTabs.value(1), t3 = ctx.rowTabs.value(2);
+    bool onRelease = true;
     QStringList detail;
-    for (Expect const& e : QList<Expect> { { QStringLiteral("press t3"), ctx.rowTabs.value(2) },
-             { QStringLiteral("press e1"), ctx.essentialTab }, { QStringLiteral("press t2"), ctx.rowTabs.value(1) } }) {
-        int const got = static_cast<int>(r.valuesAfter.value(e.label).value(wt, -1));
-        onPress = onPress && got == e.tab;
-        detail << QStringLiteral("%1 -> %2").arg(e.label).arg(got == e.tab ? QStringLiteral("open") : QStringLiteral("not open"));
+    for (Expect const& e : QList<Expect> { { QStringLiteral("press t3"), QStringLiteral("release t3"), t1, t3 },
+             { QStringLiteral("press e1"), QStringLiteral("release e1"), t3, ctx.essentialTab },
+             { QStringLiteral("press t2"), QStringLiteral("release t2"), ctx.essentialTab, t2 } }) {
+        int const from = r.triggerIndex.value(e.press, -1);
+        int const to = r.triggerIndex.value(e.release, -1);
+        bool stays = from >= 0 && to > from;
+        for (int i = std::max(from, 0); i < to; ++i)
+            stays = stays && static_cast<int>(r.samples[i].values[wt]) == e.before;
+        bool const opens = static_cast<int>(r.valuesAfter.value(e.release).value(wt, -1)) == e.tab;
+        onRelease = onRelease && stays && opens;
+        detail << QStringLiteral("%1: page %2 while held; %3: %4").arg(e.press, stays ? QStringLiteral("stays") : QStringLiteral("changes"),
+            e.release, opens ? QStringLiteral("open") : QStringLiteral("not open"));
     }
-    ctx.report(QStringLiteral("row-press opens the tab on the press%1").arg(tag), onPress, detail.join(QStringLiteral(", ")));
+    ctx.report(QStringLiteral("row-press opens the tab on the release, not before%1").arg(tag), onRelease, detail.join(QStringLiteral(", ")));
 
     // t2: the pill was hidden (the Essential was active), so it appears at t2, it doesn't fly there.
     int const wy = watchIndex(s, QStringLiteral("pillY"));
     int const w2 = watchIndex(s, QStringLiteral("t2RowY"));
-    QVector<double> const after = r.valuesAfter.value(QStringLiteral("press t2"));
+    QVector<double> const after = r.valuesAfter.value(QStringLiteral("release t2"));
     bool const snapped = !after.isEmpty() && std::abs(after.value(wy) - after.value(w2)) < 0.5;
     ctx.report(QStringLiteral("row-press pill fades in at t2 without a flight%1").arg(tag), snapped,
         QStringLiteral("pill y %1, t2 row y %2").arg(after.value(wy), 0, 'f', 2).arg(after.value(w2), 0, 'f', 2));
@@ -3570,8 +3583,8 @@ void checkRowPressBehaviour(Ctx& ctx, Scenario const& s, RunResult const& r, QSt
 
 // The press springs on their real ScaleAnimators (no trace twin): a held press settles at exactly
 // Motion.pressScaleRow once the Animator finishes and writes back, and the release lands on 1.
-// Also the pointer rules: releasing outside the row cancels only the visual press; a press that
-// becomes a drag keeps the tab it opened and springs back at once; a Ctrl press waits for release.
+// Also the pointer rules: nothing opens while the button is held; releasing far outside the row
+// cancels the click; a press that becomes a drag springs back at once and opens nothing (RAV-263).
 void checkPressRules(Ctx& ctx)
 {
     ensureRowFixture(ctx);
@@ -3587,29 +3600,41 @@ void checkPressRules(Ctx& ctx)
     parkPointer(w);
     settleFrames(ctx, 40);
 
-    // Real Animator: settles at 0.985 while held, back to 1 after the release.
+    // Real Animator: settles at 0.985 while held, back to 1 after the release. The pill sinks with
+    // its own row only, so the second press is on the row the first one opened.
     {
+        double const want = ctx.motionNumber("pressScaleRow");
         QQuickItem* row = ctx.rowFor(t[3]);
         QPointF const pt = centerOf(row);
+        auto scaleOf = [](QQuickItem* i) { return i ? i->scale() : -1.0; };
         sendMouse(w, QEvent::MouseButtonPress, pt, Qt::LeftButton, Qt::LeftButton);
         pump();
-        bool const openNow = tabs->activeTabId() == t[3];
         frames(40); // 333 ms > springPress
-        double const held = row ? row->scale() : -1;
-        QQuickItem* p = ctx.pill();
-        double const pillHeld = p ? p->scale() : -1;
+        bool const waits = tabs->activeTabId() == t[0];
+        double const held = scaleOf(row);
+        double const pillAway = scaleOf(ctx.pill());
+        sendMouse(w, QEvent::MouseButtonRelease, pt, Qt::LeftButton, Qt::NoButton);
+        pump();
+        bool const opens = tabs->activeTabId() == t[3];
+        frames(110); // > springRelease at every level
+        double const back = scaleOf(row);
+        sendMouse(w, QEvent::MouseButtonPress, pt, Qt::LeftButton, Qt::LeftButton);
+        pump();
+        frames(40);
+        double const pillHeld = scaleOf(ctx.pill());
         sendMouse(w, QEvent::MouseButtonRelease, pt, Qt::LeftButton, Qt::NoButton);
         parkPointer(w);
-        frames(110); // > springRelease at every level
-        double const back = row ? row->scale() : -1;
-        double const want = ctx.motionNumber("pressScaleRow");
+        frames(110);
+        double const pillBack = scaleOf(ctx.pill());
+        auto near = [](double a, double b) { return std::abs(a - b) < 1e-6; };
         ctx.report(QStringLiteral("press spring on its ScaleAnimator lands"),
-            openNow && std::abs(held - want) < 1e-6 && std::abs(pillHeld - want) < 1e-6 && std::abs(back - 1.0) < 1e-6,
-            QStringLiteral("open on press %1; held row %2, pill %3 (pressScaleRow %4); after release %5")
-                .arg(openNow).arg(held, 0, 'f', 4).arg(pillHeld, 0, 'f', 4).arg(want).arg(back, 0, 'f', 4));
+            waits && opens && near(held, want) && near(pillAway, 1.0) && near(back, 1.0) && near(pillHeld, want) && near(pillBack, 1.0),
+            QStringLiteral("page stays while held %1, opens on release %2; held row %3 (pressScaleRow %4), after release %5; pill on another row %6, on the pressed row %7, after release %8")
+                .arg(waits).arg(opens).arg(held, 0, 'f', 4).arg(want).arg(back, 0, 'f', 4)
+                .arg(pillAway, 0, 'f', 4).arg(pillHeld, 0, 'f', 4).arg(pillBack, 0, 'f', 4));
     }
 
-    // Release outside: the tab stays open (it opened on the press), the row springs back.
+    // Release far outside: the click is cancelled and nothing opens; the row springs back.
     {
         tabs->activateTab(t[0]);
         settleFrames(ctx, 30);
@@ -3626,14 +3651,15 @@ void checkPressRules(Ctx& ctx)
         frames(110);
         QQuickItem* sidebar = ctx.item(QStringLiteral("sidebar"));
         bool const noDrag = !sidebar || !sidebar->property("dragActive").toBool();
-        bool const ok = pressedNow && released && tabs->activeTabId() == t[4] && row && std::abs(row->scale() - 1.0) < 1e-6 && noDrag;
-        ctx.report(QStringLiteral("release outside the row cancels only the visual press"), ok,
-            QStringLiteral("pressed %1, released %2, active is t5 %3, scale %4, no drag %5")
-                .arg(pressedNow).arg(released).arg(tabs->activeTabId() == t[4]).arg(row ? row->scale() : -1).arg(noDrag));
+        bool const ok = pressedNow && released && tabs->activeTabId() == t[0] && row && std::abs(row->scale() - 1.0) < 1e-6 && noDrag;
+        ctx.report(QStringLiteral("release far outside the row cancels the click"), ok,
+            QStringLiteral("pressed %1, released %2, t1 still open %3, scale %4, no drag %5")
+                .arg(pressedNow).arg(released).arg(tabs->activeTabId() == t[0]).arg(row ? row->scale() : -1).arg(noDrag));
         parkPointer(w);
     }
 
-    // A press that becomes a drag: the tab it opened stays open; the row springs back at once.
+    // A press that becomes a drag: the page in front stays; the row springs back at once. (Held past
+    // the time a click may take, so letting go on its own row is a drag put back, not a click.)
     {
         tabs->activateTab(t[0]);
         settleFrames(ctx, 30);
@@ -3648,7 +3674,8 @@ void checkPressRules(Ctx& ctx)
         pump();
         bool const dragging = sidebar && sidebar->property("dragActive").toBool();
         bool const springsBack = row && !row->property("pressVisual").toBool();
-        bool const stillOpen = tabs->activeTabId() == t[5];
+        bool const stays = tabs->activeTabId() == t[0];
+        QThread::msleep(300);
         // Drop it back where it started (cancels nothing else).
         sendMouse(w, QEvent::MouseMove, p0, Qt::NoButton, Qt::LeftButton);
         pump();
@@ -3657,11 +3684,11 @@ void checkPressRules(Ctx& ctx)
         frames(110);
         bool const ended = !sidebar || !sidebar->property("dragActive").toBool();
         QQuickItem* rowAfter = ctx.rowFor(t[5]);
-        bool const ok = dragging && springsBack && stillOpen && ended && tabs->activeTabId() == t[5]
+        bool const ok = dragging && springsBack && stays && ended && tabs->activeTabId() == t[0]
             && rowAfter && std::abs(rowAfter->scale() - 1.0) < 1e-6;
-        ctx.report(QStringLiteral("press that becomes a drag keeps its tab open and springs back"), ok,
-            QStringLiteral("drag started %1, press released at drag start %2, t6 open during drag %3, drag ended %4, t6 open after %5")
-                .arg(dragging).arg(springsBack).arg(stillOpen).arg(ended).arg(tabs->activeTabId() == t[5]));
+        ctx.report(QStringLiteral("press that becomes a drag opens nothing and springs back"), ok,
+            QStringLiteral("drag started %1, press released at drag start %2, t1 in front during drag %3, drag ended %4, t1 in front after %5")
+                .arg(dragging).arg(springsBack).arg(stays).arg(ended).arg(tabs->activeTabId() == t[0]));
         parkPointer(w);
     }
 
@@ -3701,9 +3728,8 @@ QQuickItem* findInTree(QQuickItem* root, QString const& name)
     return nullptr;
 }
 
-// Must-fix from the 1b review: in the hover sidebar, the press opens the tab but the card stays
-// (the page's focus, and with it the dismissal, waits for the release), so a press can become a
-// drag that completes; a plain click still dismisses the card, on its release.
+// Must-fix from the 1b review: in the hover sidebar the card stays under a press, so a press can
+// become a drag that completes; a plain click opens the tab and dismisses the card, on its release.
 void checkPeekPress(Ctx& ctx)
 {
     ensureRowFixture(ctx);
@@ -3739,8 +3765,8 @@ void checkPeekPress(Ctx& ctx)
     frames(60);
     bool const open0 = peeking();
 
-    // Press on t6: it opens on the press; the card stays, and a dismissal asked for while the
-    // press is held is refused.
+    // Press on t6: nothing opens yet; the card stays, and a dismissal asked for while the press is
+    // held is refused.
     QQuickItem* row = ctx.rowFor(t[5]);
     QPointF const p0 = centerOf(row);
     sendMouse(w, QEvent::MouseMove, p0, Qt::NoButton, Qt::NoButton);
@@ -3748,15 +3774,15 @@ void checkPeekPress(Ctx& ctx)
     sendMouse(w, QEvent::MouseButtonPress, p0, Qt::LeftButton, Qt::LeftButton);
     pump();
     frames(24); // > the 110 ms hide
-    bool const opened = tabs->activeTabId() == t[5];
+    bool const waits = tabs->activeTabId() == t[0];
     bool const stays = peeking();
     bool const held = host->property("sidebarPointerHeld").toBool();
     invoke(host, "dismissSidebarPeek");
     frames(24);
     bool const refused = peeking();
-    ctx.report(QStringLiteral("hover sidebar: a press opens the tab and the card stays"), open0 && opened && stays && held && refused,
-        QStringLiteral("card open before %1, t6 open on press %2, card after press %3, press seen held %4, dismissal refused while held %5")
-            .arg(open0).arg(opened).arg(stays).arg(held).arg(refused));
+    ctx.report(QStringLiteral("hover sidebar: a press opens nothing yet and the card stays"), open0 && waits && stays && held && refused,
+        QStringLiteral("card open before %1, t1 still open %2, card after press %3, press seen held %4, dismissal refused while held %5")
+            .arg(open0).arg(waits).arg(stays).arg(held).arg(refused));
 
     // Drag it above t2 and drop: the drag runs with the card up and the reorder lands.
     QQuickItem* target = ctx.rowFor(t[1]);
@@ -3783,14 +3809,14 @@ void checkPeekPress(Ctx& ctx)
     bool const dragEnded = !sidebar->property("dragActive").toBool();
     bool const upAfterDrop = peeking();
     ctx.report(QStringLiteral("hover sidebar: a press that becomes a drag keeps the card and completes the reorder"),
-        dragging && upDuringDrag && dragEnded && reordered && upAfterDrop && tabs->activeTabId() == t[5],
-        QStringLiteral("drag active %1, card during drag %2, drag ended %3, t6 now above t2 %4 (rows %5 / %6), card after drop %7, t6 open %8")
-            .arg(dragging).arg(upDuringDrag).arg(dragEnded).arg(reordered).arg(i6).arg(i2).arg(upAfterDrop).arg(tabs->activeTabId() == t[5]));
+        dragging && upDuringDrag && dragEnded && reordered && upAfterDrop && tabs->activeTabId() == t[0],
+        QStringLiteral("drag active %1, card during drag %2, drag ended %3, t6 now above t2 %4 (rows %5 / %6), card after drop %7, t1 still open %8")
+            .arg(dragging).arg(upDuringDrag).arg(dragEnded).arg(reordered).arg(i6).arg(i2).arg(upAfterDrop).arg(tabs->activeTabId() == t[0]));
     tabs->reorderTabRelative(t[5], t[4], true); // put t6 back after t5
     settleFrames(ctx, 30);
     frames(40); // lay the rows out again (and let them finish moving) before aiming at one
 
-    // A plain click: opens on the press, and the card goes on the release.
+    // A plain click: the tab opens and the card goes, both on the release.
     QQuickItem* row4 = ctx.rowFor(t[3]);
     QPointF const p4 = centerOf(row4);
     sendMouse(w, QEvent::MouseMove, p4, Qt::NoButton, Qt::NoButton);
@@ -3798,14 +3824,14 @@ void checkPeekPress(Ctx& ctx)
     sendMouse(w, QEvent::MouseButtonPress, p4, Qt::LeftButton, Qt::LeftButton);
     pump();
     frames(6);
-    bool const upWhileHeld = peeking();
+    bool const upWhileHeld = peeking() && tabs->activeTabId() == t[0];
     sendMouse(w, QEvent::MouseButtonRelease, p4, Qt::LeftButton, Qt::NoButton);
     pump();
     frames(40);
     bool const gone = !peeking();
     ctx.report(QStringLiteral("hover sidebar: a plain click dismisses the card on its release"),
         upWhileHeld && gone && tabs->activeTabId() == t[3],
-        QStringLiteral("card while held %1, gone after release %2, t4 open %3").arg(upWhileHeld).arg(gone).arg(tabs->activeTabId() == t[3]));
+        QStringLiteral("card up and t1 open while held %1, card gone after release %2, t4 open %3").arg(upWhileHeld).arg(gone).arg(tabs->activeTabId() == t[3]));
 
     parkPointer(w);
     invoke(host, "dismissSidebarPeek");
@@ -3816,8 +3842,8 @@ void checkPeekPress(Ctx& ctx)
     settleFrames(ctx, 40);
 }
 
-// The open-on-press cases the review asked to protect: what opens on the press, what waits for
-// the release, and the pill on a Space switch.
+// The press cases the review asked to protect: nothing opens while a button is held, what the
+// release does for each kind of row, and the pill on a Space switch.
 void checkPressCases(Ctx& ctx)
 {
     ensureRowFixture(ctx);
@@ -3915,8 +3941,8 @@ void checkPressCases(Ctx& ctx)
             QStringLiteral("close button found %1, no switch on press %2").arg(closeArea != nullptr).arg(noSwitch));
     }
 
-    // Pinned stack row: inactive opens on the press (no picker on the release); active waits for
-    // the release and opens the picker; a second click closes it.
+    // Pinned stack row: a click opens an inactive one (no picker), and opens the picker of an active
+    // one; both on the release. A second click closes the picker.
     {
         int const p1 = tabs->createTab(dataUrl(QStringLiteral("Stack one")), false);
         int const p2 = tabs->createTab(dataUrl(QStringLiteral("Stack two")), false);
@@ -3927,13 +3953,14 @@ void checkPressCases(Ctx& ctx)
         QQuickItem* row = rowOf({ p1, p2 });
         QPointF const pt = centerOf(row);
         press(pt);
-        int const afterPress = tabs->activeTabId();
-        bool const openedOnPress = afterPress == p1 || afterPress == p2;
+        bool const waits = tabs->activeTabId() == t[0];
         release(pt);
+        int const opened = tabs->activeTabId();
+        bool const opensOnRelease = opened == p1 || opened == p2;
         frames(30);
         bool const noPicker = !popoverOpen();
         press(pt);
-        bool const activeNoSwitch = tabs->activeTabId() == afterPress;
+        bool const noPickerYet = tabs->activeTabId() == opened && !popoverOpen();
         release(pt);
         frames(30);
         bool const pickerOnRelease = popoverOpen();
@@ -3948,10 +3975,10 @@ void checkPressCases(Ctx& ctx)
             if (exists(id))
                 tabs->closeTab(id);
         }
-        ctx.report(QStringLiteral("pinned stack row: inactive opens on press, active opens its picker on release"),
-            !sid.isEmpty() && row && openedOnPress && noPicker && activeNoSwitch && pickerOnRelease && secondCloses,
-            QStringLiteral("stack made %1, row %2, inactive opened on press %3, no picker on that release %4, active: no switch on press %5, picker on release %6, second click closes it %7")
-                .arg(!sid.isEmpty()).arg(row != nullptr).arg(openedOnPress).arg(noPicker).arg(activeNoSwitch).arg(pickerOnRelease).arg(secondCloses));
+        ctx.report(QStringLiteral("pinned stack row: a click opens it, a click on the active one opens its picker"),
+            !sid.isEmpty() && row && waits && opensOnRelease && noPicker && noPickerYet && pickerOnRelease && secondCloses,
+            QStringLiteral("stack made %1, row %2, inactive: nothing on press %3, opens on release %4 without a picker %5; active: nothing on press %6, picker on release %7, second click closes it %8")
+                .arg(!sid.isEmpty()).arg(row != nullptr).arg(waits).arg(opensOnRelease).arg(noPicker).arg(noPickerYet).arg(pickerOnRelease).arg(secondCloses));
     }
 
     // Essential stack: the same rules on a tile.
@@ -3967,13 +3994,14 @@ void checkPressCases(Ctx& ctx)
             tile = ctx.essentialTileFor(e3);
         QPointF const pt = centerOf(tile);
         press(pt);
-        int const afterPress = tabs->activeTabId();
-        bool const openedOnPress = afterPress == e2 || afterPress == e3;
+        bool const waits = tabs->activeTabId() == t[0];
         release(pt);
+        int const opened = tabs->activeTabId();
+        bool const opensOnRelease = opened == e2 || opened == e3;
         frames(30);
         bool const noPicker = !popoverOpen();
         press(pt);
-        bool const activeNoSwitch = tabs->activeTabId() == afterPress;
+        bool const noPickerYet = tabs->activeTabId() == opened && !popoverOpen();
         release(pt);
         frames(30);
         bool const pickerOnRelease = popoverOpen();
@@ -3988,10 +4016,10 @@ void checkPressCases(Ctx& ctx)
             if (exists(id))
                 tabs->closeTab(id);
         }
-        ctx.report(QStringLiteral("Essential stack: inactive opens on press, active opens its picker on release"),
-            !sid.isEmpty() && tile && openedOnPress && noPicker && activeNoSwitch && pickerOnRelease && secondCloses,
-            QStringLiteral("stack made %1, tile %2, inactive opened on press %3, no picker on that release %4, active: no switch on press %5, picker on release %6, second click closes it %7")
-                .arg(!sid.isEmpty()).arg(tile != nullptr).arg(openedOnPress).arg(noPicker).arg(activeNoSwitch).arg(pickerOnRelease).arg(secondCloses));
+        ctx.report(QStringLiteral("Essential stack: a click opens it, a click on the active one opens its picker"),
+            !sid.isEmpty() && tile && waits && opensOnRelease && noPicker && noPickerYet && pickerOnRelease && secondCloses,
+            QStringLiteral("stack made %1, tile %2, inactive: nothing on press %3, opens on release %4 without a picker %5; active: nothing on press %6, picker on release %7, second click closes it %8")
+                .arg(!sid.isEmpty()).arg(tile != nullptr).arg(waits).arg(opensOnRelease).arg(noPicker).arg(noPickerYet).arg(pickerOnRelease).arg(secondCloses));
     }
 
     // Split row: a pane waits for the release (Q3), and a release outside the pane cancels.
@@ -4170,7 +4198,7 @@ void checkPressCases(Ctx& ctx)
 }
 
 // Reduced and Off for items 1 and 2: the pill jumps and appears/goes at once; nothing scales; the
-// pressed fill still shows; tabs still open on the press.
+// pressed fill still shows; tabs open on the release, as with full motion.
 void checkRowsReducedAndOff(Ctx& ctx, QString const& mode)
 {
     {
@@ -4198,8 +4226,8 @@ void checkRowsReducedAndOff(Ctx& ctx, QString const& mode)
         }
         ctx.report(QStringLiteral("%1: rows and tiles don't scale").arg(mode), still);
         int const wa = watchIndex(s, QStringLiteral("pillOpacity"));
-        int const ie = r.triggerIndex.value(QStringLiteral("press e1"), -1);
-        int const it = r.triggerIndex.value(QStringLiteral("press t2"), -1);
+        int const ie = r.triggerIndex.value(QStringLiteral("release e1"), -1);
+        int const it = r.triggerIndex.value(QStringLiteral("release t2"), -1);
         bool const instant = ie >= 0 && it >= 0 && r.samples[ie].values[wa] < 0.001 && r.samples[it].values[wa] > 0.999;
         ctx.report(QStringLiteral("%1: pill goes and comes back at once").arg(mode), instant);
         checkRowPressBehaviour(ctx, s, r, QStringLiteral(" [%1]").arg(mode));

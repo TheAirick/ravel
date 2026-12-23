@@ -1096,7 +1096,7 @@ Item {
                     pumpUntil([&]() {
                         activeView = tabMgr->activeWebView();
                         return activeView && !activeView->isLoading() && activeView->hasFrame()
-                            && activeView->url().contains(path);
+                            && activeView->committedUrl().contains(path);
                     }, 8000);
                     pumpMs(420);
                 };

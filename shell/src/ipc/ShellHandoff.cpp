@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
 #include <fcntl.h>
 #include <poll.h>
@@ -20,11 +21,15 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <thread>
 #include <unistd.h>
 
 namespace Ravel {
 
 namespace {
+
+// A running Ravel's answer when it didn't get to read the request in time: it did nothing with it.
+constexpr char kReadTimeoutError[] = "handoff read timeout";
 
 bool set_nonblocking_cloexec(int fd)
 {
@@ -165,15 +170,52 @@ bool is_valid_port_prefix(QString const& afterColon)
     return ok && port >= 1 && port <= 65535;
 }
 
-bool write_all_with_timeout(int fd, QByteArray const& payload, int timeoutMs)
+// The time limit of one whole exchange, with one notice when it takes long.
+class ExchangeClock {
+public:
+    ExchangeClock(int timeoutMs, std::function<void()> const& onSlow)
+        : m_end(Clock::now() + std::chrono::milliseconds(timeoutMs))
+        , m_slowAt(Clock::now() + std::chrono::milliseconds(ShellHandoff::kSlowAnswerMs))
+        , m_onSlow(onSlow)
+    {
+    }
+
+    // Waits until `fd` is ready for `events`; false when the time is up.
+    bool waitFor(int fd, short events)
+    {
+        while (true) {
+            auto const now = Clock::now();
+            if (m_onSlow && now >= m_slowAt) {
+                m_onSlow();
+                m_onSlow = {};
+            }
+            auto const until = m_onSlow ? std::min(m_end, m_slowAt) : m_end;
+            auto const left = std::chrono::ceil<std::chrono::milliseconds>(until - now).count();
+            struct pollfd pfd {};
+            pfd.fd = fd;
+            pfd.events = events;
+            int const rc = ::poll(&pfd, 1, static_cast<int>(std::max<long long>(left, 0)));
+            if (rc > 0)
+                return true;
+            if (rc < 0 && errno != EINTR)
+                return false;
+            if (Clock::now() >= m_end)
+                return false;
+        }
+    }
+
+private:
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point m_end;
+    Clock::time_point m_slowAt;
+    std::function<void()> m_onSlow;
+};
+
+bool write_all(int fd, QByteArray const& payload, ExchangeClock& clock)
 {
     qsizetype offset = 0;
     while (offset < payload.size()) {
-        struct pollfd pfd {};
-        pfd.fd = fd;
-        pfd.events = POLLOUT;
-        int const prc = ::poll(&pfd, 1, timeoutMs);
-        if (prc <= 0)
+        if (!clock.waitFor(fd, POLLOUT))
             return false;
         ssize_t const written = ::send(
             fd,
@@ -181,9 +223,7 @@ bool write_all_with_timeout(int fd, QByteArray const& payload, int timeoutMs)
             static_cast<size_t>(payload.size() - offset),
             MSG_NOSIGNAL);
         if (written < 0) {
-            if (errno == EINTR)
-                continue;
-            if (errno == EAGAIN || errno == EWOULDBLOCK)
+            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
                 continue;
             return false;
         }
@@ -192,35 +232,33 @@ bool write_all_with_timeout(int fd, QByteArray const& payload, int timeoutMs)
     return true;
 }
 
-bool read_line_with_timeout(int fd, QByteArray& outLine, size_t maxBytes, int timeoutMs)
+enum class ReadLine {
+    Got,
+    NothingYet,
+    Closed,
+};
+
+// Takes what has arrived, without waiting.
+ReadLine read_line_now(int fd, QByteArray& line, size_t maxBytes)
 {
-    outLine.clear();
     char chunk[512];
-    while (static_cast<size_t>(outLine.size()) <= maxBytes) {
-        struct pollfd pfd {};
-        pfd.fd = fd;
-        pfd.events = POLLIN;
-        int const prc = ::poll(&pfd, 1, timeoutMs);
-        if (prc <= 0)
-            return false;
+    while (static_cast<size_t>(line.size()) <= maxBytes) {
         ssize_t const n = ::recv(fd, chunk, sizeof(chunk), 0);
         if (n < 0) {
             if (errno == EINTR)
                 continue;
-            if (errno == EAGAIN || errno == EWOULDBLOCK)
-                continue;
-            return false;
+            return (errno == EAGAIN || errno == EWOULDBLOCK) ? ReadLine::NothingYet : ReadLine::Closed;
         }
         if (n == 0)
-            return !outLine.isEmpty();
-        outLine.append(chunk, static_cast<qsizetype>(n));
-        qsizetype const nl = outLine.indexOf('\n');
+            return line.isEmpty() ? ReadLine::Closed : ReadLine::Got;
+        line.append(chunk, static_cast<qsizetype>(n));
+        qsizetype const nl = line.indexOf('\n');
         if (nl >= 0) {
-            outLine.truncate(nl);
-            return true;
+            line.truncate(nl);
+            return ReadLine::Got;
         }
     }
-    return false;
+    return ReadLine::Closed;
 }
 
 }
@@ -423,7 +461,8 @@ ShellHandoff::SendStatus ShellHandoff::sendRequest(
     QString const& action,
     QString const& url,
     QString* outError,
-    int timeoutMs)
+    int timeoutMs,
+    std::function<void()> const& onSlow)
 {
     if (!isSafeAction(action)) {
         if (outError)
@@ -454,12 +493,17 @@ ShellHandoff::SendStatus ShellHandoff::sendRequest(
     if (fd < 0)
         return SendStatus::NoRunningInstance;
 
+    ExchangeClock clock(timeoutMs, onSlow);
     int rc = ::connect(fd, reinterpret_cast<sockaddr const*>(&addr), sizeof(addr));
+    if (rc < 0 && errno == EAGAIN) {
+        // It is there, with more launches waiting in line than fit.
+        ::close(fd);
+        if (outError)
+            *outError = QStringLiteral("too many launches are waiting for the running instance");
+        return SendStatus::PeerError;
+    }
     if (rc < 0 && errno == EINPROGRESS) {
-        struct pollfd pfd {};
-        pfd.fd = fd;
-        pfd.events = POLLOUT;
-        if (::poll(&pfd, 1, timeoutMs) > 0) {
+        if (clock.waitFor(fd, POLLOUT)) {
             int soErr = 0;
             socklen_t len = sizeof(soErr);
             if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &soErr, &len) == 0 && soErr == 0)
@@ -479,7 +523,7 @@ ShellHandoff::SendStatus ShellHandoff::sendRequest(
         return SendStatus::Rejected;
     }
 
-    if (!write_all_with_timeout(fd, payload, timeoutMs)) {
+    if (!write_all(fd, payload, clock)) {
         ::close(fd);
         if (outError)
             *outError = QStringLiteral("timed out or failed writing to running instance handoff socket");
@@ -487,13 +531,21 @@ ShellHandoff::SendStatus ShellHandoff::sendRequest(
     }
 
     QByteArray replyLine;
-    if (!read_line_with_timeout(fd, replyLine, 4096, timeoutMs)) {
-        ::close(fd);
+    auto got = ReadLine::NothingYet;
+    while (got == ReadLine::NothingYet && clock.waitFor(fd, POLLIN))
+        got = read_line_now(fd, replyLine, 4096);
+    if (got == ReadLine::NothingYet) {
+        // Time is up. Hang up first and only then look once more: an answer sent before this is
+        // still read here, and one sent after it fails there, so both sides agree on what happened.
+        ::shutdown(fd, SHUT_RDWR);
+        got = read_line_now(fd, replyLine, 4096);
+    }
+    ::close(fd);
+    if (got != ReadLine::Got) {
         if (outError)
             *outError = QStringLiteral("timed out or disconnected reading response from running instance");
         return SendStatus::PeerError;
     }
-    ::close(fd);
 
     QJsonParseError parseErr {};
     QJsonDocument const replyDoc = QJsonDocument::fromJson(replyLine.trimmed(), &parseErr);
@@ -507,9 +559,10 @@ ShellHandoff::SendStatus ShellHandoff::sendRequest(
     if (replyObj.value(QStringLiteral("ok")).toBool(false))
         return SendStatus::Accepted;
 
+    QString const error = replyObj.value(QStringLiteral("error")).toString(QStringLiteral("handoff rejected"));
     if (outError)
-        *outError = replyObj.value(QStringLiteral("error")).toString(QStringLiteral("handoff rejected"));
-    return SendStatus::Rejected;
+        *outError = error;
+    return error == QLatin1String(kReadTimeoutError) ? SendStatus::PeerError : SendStatus::Rejected;
 }
 
 int ShellHandoff::claimInstanceLock(QString const& socketPath, bool* outHeldByOther, QString* outError)
@@ -539,6 +592,56 @@ int ShellHandoff::claimInstanceLock(QString const& socketPath, bool* outHeldByOt
         return -1;
     }
     return fd;
+}
+
+ShellHandoff::LaunchOutcome ShellHandoff::handOverOrClaim(QString const& socketPath, LaunchRequest const& request,
+    bool mayWait, int patienceMs, std::function<void()> const& onSlow)
+{
+    using Clock = std::chrono::steady_clock;
+    using Kind = LaunchOutcome::Kind;
+    auto const start = Clock::now();
+    auto const passedMs = [&]() {
+        return static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count());
+    };
+    bool saidSlow = false;
+    LaunchOutcome out;
+    while (true) {
+        auto status = SendStatus::NoRunningInstance;
+        out.error.clear();
+        if (request)
+            status = request(std::max(patienceMs - passedMs(), 1), &out.error);
+        if (status == SendStatus::Accepted) {
+            out.kind = Kind::HandedOver;
+            return out;
+        }
+        if (status == SendStatus::Rejected) {
+            out.kind = Kind::Rejected;
+            return out;
+        }
+        if (status == SendStatus::NoRunningInstance) {
+            // Its socket only appears once its window is up, so the lock says whether one is starting.
+            bool heldByOther = false;
+            out.lockFd = claimInstanceLock(socketPath, &heldByOther, &out.error);
+            if (out.lockFd >= 0 || !heldByOther) {
+                out.kind = Kind::StartHere;
+                return out;
+            }
+            if (!mayWait) {
+                out.kind = Kind::InUse;
+                return out;
+            }
+        }
+        if (passedMs() >= patienceMs) {
+            out.kind = Kind::GaveUp;
+            return out;
+        }
+        out.waited = true;
+        if (!saidSlow && onSlow && passedMs() >= kSlowAnswerMs) {
+            saidSlow = true;
+            onSlow();
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
 }
 
 bool ShellHandoff::startListening(QString const& socketPath, QString* outError, bool* outAlreadyRunning)
@@ -698,16 +801,18 @@ void ShellHandoff::handleNewConnection()
             handleClientReadable(client);
         });
         connect(client->timeoutTimer, &QTimer::timeout, this, [this, client]() {
-            finishClient(client, false, QStringLiteral("handoff read timeout"));
+            // After a busy spell the request can be here already, only not read yet (RAV-252).
+            if (!handleClientReadable(client))
+                finishClient(client, false, QLatin1String(kReadTimeoutError));
         });
         client->timeoutTimer->start();
     }
 }
 
-void ShellHandoff::handleClientReadable(PendingClient* client)
+bool ShellHandoff::handleClientReadable(PendingClient* client)
 {
     if (!client || client->fd < 0)
-        return;
+        return true;
 
     char chunk[16384];
     while (true) {
@@ -718,13 +823,13 @@ void ShellHandoff::handleClientReadable(PendingClient* client)
             if (errno == EAGAIN || errno == EWOULDBLOCK)
                 break;
             destroyClient(client);
-            return;
+            return true;
         }
         if (n == 0) {
             // Peer closed write side; process whatever we buffered.
             if (client->buffer.isEmpty()) {
                 destroyClient(client);
-                return;
+                return true;
             }
             break;
         }
@@ -732,7 +837,7 @@ void ShellHandoff::handleClientReadable(PendingClient* client)
         bool const chunkHasNewline = std::memchr(chunk, '\n', static_cast<size_t>(n)) != nullptr;
         if (static_cast<size_t>(client->buffer.size()) > kMaxPayloadBytes + 1) {
             finishClient(client, false, QStringLiteral("handoff payload exceeds 160 KiB limit"));
-            return;
+            return true;
         }
         if (chunkHasNewline)
             break;
@@ -744,7 +849,7 @@ void ShellHandoff::handleClientReadable(PendingClient* client)
         char peekByte = 0;
         ssize_t const peekRc = ::recv(client->fd, &peekByte, 1, MSG_PEEK);
         if (peekRc != 0)
-            return;
+            return false;
     }
 
     QByteArray line = (nl >= 0) ? client->buffer.left(nl) : client->buffer;
@@ -752,26 +857,31 @@ void ShellHandoff::handleClientReadable(PendingClient* client)
     QString err;
     if (!parseRequestLine(line, req, &err)) {
         finishClient(client, false, err);
-        return;
+        return true;
     }
 
-    finishClient(client, true, QString());
-    emit requestReceived(req.action, req.normalizedUrl);
+    // Answer first, act second, and don't act for a launch that has given up: it told its user that
+    // nothing was opened, and they may already have tried again (RAV-252).
+    if (finishClient(client, true, QString()))
+        emit requestReceived(req.action, req.normalizedUrl);
+    return true;
 }
 
-void ShellHandoff::finishClient(PendingClient* client, bool ok, QString const& errorMessage)
+bool ShellHandoff::finishClient(PendingClient* client, bool ok, QString const& errorMessage)
 {
     if (!client)
-        return;
+        return false;
+    bool sent = false;
     if (client->fd >= 0) {
         QJsonObject reply;
         reply.insert(QStringLiteral("ok"), ok);
         if (!ok && !errorMessage.isEmpty())
             reply.insert(QStringLiteral("error"), errorMessage);
         QByteArray const bytes = QJsonDocument(reply).toJson(QJsonDocument::Compact) + '\n';
-        (void)::send(client->fd, bytes.constData(), static_cast<size_t>(bytes.size()), MSG_NOSIGNAL);
+        sent = ::send(client->fd, bytes.constData(), static_cast<size_t>(bytes.size()), MSG_NOSIGNAL) == bytes.size();
     }
     destroyClient(client);
+    return sent;
 }
 
 void ShellHandoff::destroyClient(PendingClient* client)

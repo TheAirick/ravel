@@ -177,6 +177,7 @@ int TabManager::runAutoArchivePass(qint64 nowMs)
 
     if (!newEntries.isEmpty()) {
         m_lastArchivedIds.clear();
+        m_lastClearedFolders.clear();
         m_lastArchiveReason = QStringLiteral("archived");
         for (auto const& entry : newEntries) {
             m_archivedTabs.append(entry);
@@ -205,6 +206,21 @@ int TabManager::undoLastArchive()
     m_archiveNoticeTimer.stop();
     QStringList const idsToRestore = m_lastArchivedIds;
     m_lastArchivedIds.clear();
+
+    // The folders Clear took away come back first, so their tabs go back into them (RAV-268).
+    QSet<QString> restoredFolders;
+    for (auto const& removed : std::exchange(m_lastClearedFolders, {})) {
+        if (groupById(removed.folder.id) || !workspaceById(removed.folder.workspaceId))
+            continue;
+        m_groups.insert(std::clamp(removed.index, 0, static_cast<int>(m_groups.size())), removed.folder);
+        restoredFolders.insert(removed.folder.id);
+    }
+    // One whose surroundings are gone, pinned or in another Space by now stands on its own.
+    for (auto& group : m_groups) {
+        auto const* parent = groupById(group.parentGroupId);
+        if (restoredFolders.contains(group.id) && (!parent || parent->isPinned || parent->workspaceId != group.workspaceId))
+            group.parentGroupId.clear();
+    }
 
     QVector<ArchivedTabEntry> batch;
     for (QString const& id : idsToRestore) {
@@ -251,6 +267,8 @@ int TabManager::undoLastArchive()
             if (auto const* grp = groupById(entry.groupId);
                 grp && !grp->isPinned && grp->workspaceId == opts.workspaceId) {
                 opts.groupId = entry.groupId;
+                // A folder that comes back doesn't load all its pages at once.
+                opts.startUnloaded = restoredFolders.contains(entry.groupId);
             }
         }
         opts.titleOverride = entry.title;
@@ -333,6 +351,7 @@ bool TabManager::forgetArchivedTab(QString const& archiveId)
 void TabManager::dismissArchiveNotice()
 {
     m_archiveNoticeTimer.stop();
+    m_lastClearedFolders.clear();
     if (m_lastArchivedIds.isEmpty())
         return;
     m_lastArchivedIds.clear();
@@ -479,18 +498,25 @@ int TabManager::clearTodayTabsByIds(QSet<int> const* onlyTabIds, int restoreActi
         emit tabClosed(tabId);
     }
 
-    // Prune now-empty unpinned Today groups (pinned folders above divider stay intact).
-    m_groups.erase(
-        std::remove_if(m_groups.begin(), m_groups.end(), [&](TabGroupEntry const& g) {
-            if (g.workspaceId != m_currentWorkspaceId || g.isPinned)
-                return false;
-            for (auto const& tab : m_tabs) {
-                if (tab.groupId == g.id)
-                    return false;
-            }
-            return true;
-        }),
-        m_groups.end());
+    // Prune now-empty unpinned Today groups (pinned folders above divider stay intact). A folder with a
+    // folder in it that keeps a tab isn't empty.
+    QSet<QString> inUse;
+    for (auto const& tab : m_tabs) {
+        for (auto const* g = groupById(tab.groupId); g && !inUse.contains(g->id); g = groupById(g->parentGroupId))
+            inUse.insert(g->id);
+    }
+    QVector<TabGroupEntry> keptGroups;
+    m_lastClearedFolders.clear();
+    for (int i = 0; i < m_groups.size(); ++i) {
+        TabGroupEntry const& g = m_groups.at(i);
+        if (g.workspaceId != m_currentWorkspaceId || g.isPinned || inUse.contains(g.id)) {
+            keptGroups.append(g);
+            continue;
+        }
+        m_lastClearedFolders.append({ g, i });
+        m_lastClearedFolders.last().folder.collapsedKeptTabIds.clear();
+    }
+    m_groups = std::move(keptGroups);
 
     m_lastArchivedIds.clear();
     m_lastArchiveReason = QStringLiteral("cleared");

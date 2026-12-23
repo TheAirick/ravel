@@ -257,6 +257,8 @@ void PsiMemoryMonitor::configure(bool enabled, QString const& level, int stallMs
 
 void PsiMemoryMonitor::onPsiSocketActivated()
 {
+    if (m_sampleForTesting)
+        return; // made-up memory: this PC's own stalls don't count
     qint64 const now = currentTimeMs();
     if (m_lastTriggerMs >= 0 && (now - m_lastTriggerMs) < m_cooldownMs)
         return;

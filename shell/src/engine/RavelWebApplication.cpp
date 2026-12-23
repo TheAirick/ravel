@@ -362,24 +362,24 @@ void RavelWebApplication::open_url_in_new_window(URL::URL const& url, WebView::I
 }
 
 void RavelWebApplication::open_navigation_in_new_tab(
-    Web::HTML::PreparedNavigationDescriptor navigation,
+    WebView::WebContentPage::NavigationFromPage navigation,
     Web::HTML::ActivateTab activate_tab,
     WebView::ViewImplementation const* source_view) const
 {
-    if (is_blocked_about_webui_url(qstring_from_ak_string(navigation.url.serialize())))
+    if (is_blocked_about_webui_url(qstring_from_ak_string(navigation.descriptor.url.serialize())))
         return;
     if (m_on_open_navigation_in_new_tab) {
         m_on_open_navigation_in_new_tab(navigation, activate_tab, source_view);
         return;
     }
-    open_url_in_new_tab(navigation.url, activate_tab, source_view);
+    open_url_in_new_tab(navigation.descriptor.url, activate_tab, source_view);
 }
 
 void RavelWebApplication::open_navigation_in_new_window(
-    Web::HTML::PreparedNavigationDescriptor navigation,
+    WebView::WebContentPage::NavigationFromPage navigation,
     WebView::IsPrivate is_private)
 {
-    open_url_in_new_window(navigation.url, is_private);
+    open_url_in_new_window(navigation.descriptor.url, is_private);
 }
 
 Web::Clipboard::SystemClipboardItem RavelWebApplication::read_qt_clipboard_item()
@@ -569,13 +569,13 @@ ErrorOr<LexicalPath> RavelWebApplication::default_path_for_downloaded_file(ByteS
 // Not every engine download comes through here: Ladybird's extension downloads (ExtensionDownloads.cpp)
 // still call default_path_for_downloaded_file, which has no view and so no gate. Ravel has no
 // extensions today; if it gets them, those downloads need the gate too.
-ErrorOr<LexicalPath> RavelWebApplication::choose_download_destination(DownloadRequest const& request) const
+ErrorOr<LexicalPath> RavelWebApplication::choose_download_destination(DownloadOrigin const& origin, URL::URL const& url, ByteString const& suggested_filename) const
 {
-    if (m_auth_read_download_guard && m_auth_read_download_guard(request.suggested_filename))
+    if (m_auth_read_download_guard && m_auth_read_download_guard(suggested_filename))
         return Error::from_errno(ECANCELED);
-    if (m_download_gate && !m_download_gate(request))
+    if (m_download_gate && !m_download_gate(origin, url, suggested_filename))
         return Error::from_errno(ECANCELED);
-    return resolve_download_path(request.suggested_filename);
+    return resolve_download_path(suggested_filename);
 }
 
 ErrorOr<LexicalPath> RavelWebApplication::resolve_download_path(ByteString const& file) const

@@ -92,6 +92,8 @@ bool AuthReadPolicy::validateAuthHttpUrl(QString const& rawUrl, QString& outNorm
     QUrl const parsed(trimmed, QUrl::StrictMode);
     if (!parsed.isValid() || parsed.isRelative())
         return false;
+    if (parsed.port(-1) == 0) // QUrl refuses a port above 65535 itself, but not 0 (RAV-230)
+        return false;
     if (!parsed.userName().isEmpty() || !parsed.password().isEmpty())
         return false;
 
@@ -1302,6 +1304,11 @@ QJsonObject AuthReadPolicy::buildDeniedOrErrorJson(
         obj.insert(QStringLiteral("final_url"), finalUrl);
     obj.insert(QStringLiteral("fetched_at"), utcNowIso8601());
     return obj;
+}
+
+QString AuthReadPolicy::captchaCheckFailedMessage()
+{
+    return QStringLiteral("Ravel couldn't check whether this page shows a CAPTCHA, so it did nothing here. Ask the person to look at the tab.");
 }
 
 QJsonObject AuthReadPolicy::buildNeedsAttentionJson(
