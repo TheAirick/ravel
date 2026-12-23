@@ -13,6 +13,8 @@ GlassPopup {
     property string displayHost: ""
     property string fieldKind: "username"
     property string statusMessage: ""
+    property bool canTryAgain: false // the message is about something that went wrong
+    property real statusWidth: cardMinWidth - leftPadding - rightPadding - 16
     property int selectedIndex: 0
     property int cardMinWidth: 268
     property int cardMaxWidth: 340
@@ -41,6 +43,17 @@ GlassPopup {
 
     onClosed: {
         popup.manualFocus = false
+    }
+
+    // RAV-270: asks the password manager again. Without logins to show, says so while it waits.
+    function tryAgain() {
+        if (popup.entryCount === 0) {
+            popup.canTryAgain = false
+            popup.statusMessage = CredentialManager.activeProviderId === "none"
+                ? qsTr("Looking for your password manager\u2026")
+                : qsTr("Asking %1\u2026").arg(CredentialManager.activeProviderName)
+        }
+        popup.refreshRequested()
     }
 
     function closeInternally() {
@@ -81,6 +94,14 @@ GlassPopup {
         return activateEntry(selectedIndex, Boolean(totpOnly))
     }
 
+    function activateSelectedOrTryAgain() {
+        if (popup.entryCount === 0 && popup.canTryAgain) {
+            popup.tryAgain()
+            return true
+        }
+        return activateSelected(false)
+    }
+
     function openForField(anchorItem, fieldRect, targetOrigin, targetHost, entries, kind, statusMsg, takeFocus) {
         if (!anchorItem)
             return
@@ -92,6 +113,8 @@ GlassPopup {
         popup.credentials = entries || []
         popup.fieldKind = String(kind || "username")
         popup.statusMessage = String(statusMsg || "")
+        popup.canTryAgain = CredentialManager.lastIndexError.length > 0
+            || (CredentialManager.activeProviderId === "none" && RavelConfig.credentialsProvider !== "none")
         popup.selectedIndex = (popup.credentials.length > 0) ? 0 : -1
         popup.closedBySelection = false
         popup.closedByEscape = false
@@ -120,11 +143,13 @@ GlassPopup {
         var margin = popup.margins
 
         var headerH = 28
-        var rowsH = popup.credentials.length > 0
-            ? Math.min(220, popup.credentials.length * Theme.glassRowHTwoLine + Math.max(0, popup.credentials.length - 1) * 2)
-            : Theme.glassRowHTwoLine
         var cardW = Math.round(Math.max(popup.cardMinWidth, Math.min(popup.cardMaxWidth, Math.max(fw, popup.cardMinWidth))))
         cardW = Math.min(cardW, Math.max(200, overlayParent.width - 2 * margin))
+        // Before reading statusItem.height: the card is as tall as the whole message needs.
+        popup.statusWidth = cardW - popup.leftPadding - popup.rightPadding - 16
+        var rowsH = popup.credentials.length > 0
+            ? Math.min(220, popup.credentials.length * Theme.glassRowHTwoLine + Math.max(0, popup.credentials.length - 1) * 2)
+            : Math.max(Theme.glassRowHTwoLine, statusItem.height)
         var cardH = Math.round(Math.min(headerH + rowsH + popup.topPadding + popup.bottomPadding + 6, Math.max(80, overlayParent.height - 2 * margin)))
 
         var belowY = mappedTopLeft.y + fh + 4
@@ -168,14 +193,8 @@ GlassPopup {
             popup.selectNext()
             event.accepted = true
         }
-        Keys.onReturnPressed: function(event) {
-            if (popup.activateSelected(false))
-                event.accepted = true
-        }
-        Keys.onEnterPressed: function(event) {
-            if (popup.activateSelected(false))
-                event.accepted = true
-        }
+        Keys.onReturnPressed: popup.activateSelectedOrTryAgain()
+        Keys.onEnterPressed: popup.activateSelectedOrTryAgain()
         Keys.onEscapePressed: function(event) {
             popup.closedByEscape = true
             popup.close()
@@ -237,7 +256,7 @@ GlassPopup {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: popup.refreshRequested()
+                        onClicked: popup.tryAgain()
                     }
                 }
             }
@@ -421,26 +440,67 @@ GlassPopup {
 
             // Empty / status caption when no logins match or provider is unavailable
             Item {
+                id: statusItem
+                objectName: "autofillStatus"
                 visible: popup.entryCount === 0
                 width: parent.width
-                height: Math.max(36, emptyCaption.implicitHeight + 12)
+                // Added up here: a Column only knows its height a frame later, after the card got its size.
+                height: Math.max(36, emptyCaption.implicitHeight + 12
+                    + (popup.canTryAgain ? statusCol.spacing + tryAgainBtn.height : 0))
 
-                Text {
-                    id: emptyCaption
+                Column {
+                    id: statusCol
                     anchors.verticalCenter: parent.verticalCenter
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.leftMargin: 8
-                    anchors.rightMargin: 8
-                    text: popup.statusMessage.length > 0
-                        ? popup.statusMessage
-                        : qsTr("No saved logins for this site.")
-                    color: Theme.textSecondary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontSmall
-                    font.hintingPreference: Font.PreferNoHinting
-                    wrapMode: Text.WordWrap
-                    textFormat: Text.PlainText
+                    x: 8
+                    spacing: 8
+
+                    Text {
+                        id: emptyCaption
+                        objectName: "autofillStatusText"
+                        width: popup.statusWidth
+                        text: popup.statusMessage.length > 0
+                            ? popup.statusMessage
+                            : qsTr("No saved logins for this site.")
+                        color: Theme.textSecondary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontSmall
+                        font.hintingPreference: Font.PreferNoHinting
+                        wrapMode: Text.WordWrap
+                        textFormat: Text.PlainText
+                    }
+
+                    Rectangle {
+                        id: tryAgainBtn
+                        objectName: "autofillTryAgainButton"
+                        visible: popup.canTryAgain
+                        width: tryAgainLabel.implicitWidth + 18
+                        height: 26
+                        radius: 6
+                        color: tryAgainMouse.pressed
+                            ? Theme.fillPressed
+                            : (tryAgainMouse.containsMouse ? Theme.fillStrong : Theme.fillMuted)
+                        border.width: 1
+                        border.color: contentFocusScope.activeFocus ? Theme.focusRing : Theme.stroke // Enter presses it
+
+                        Text {
+                            id: tryAgainLabel
+                            anchors.centerIn: parent
+                            text: qsTr("Try again")
+                            color: Theme.textPrimary
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontSmall
+                            font.weight: Theme.fontWeightMedium
+                            font.hintingPreference: Font.PreferNoHinting
+                        }
+
+                        MouseArea {
+                            id: tryAgainMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: popup.tryAgain()
+                        }
+                    }
                 }
             }
         }

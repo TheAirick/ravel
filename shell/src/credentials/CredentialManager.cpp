@@ -248,7 +248,7 @@ QVector<DetectedCredentialProvider> CredentialManager::detectProvidersSnapshot(
 
     // 1. 1Password (op CLI + Desktop App integration)
     {
-        QString const opPath = CredentialBackends::findExecutableInPathDirs(QStringLiteral("op"), pathDirs);
+        QString const opPath = CredentialBackends::findOnePasswordTool(pathDirs);
         DetectedCredentialProvider p;
         p.id = QStringLiteral("1password");
         p.name = QStringLiteral("1Password");
@@ -256,7 +256,7 @@ QVector<DetectedCredentialProvider> CredentialManager::detectProvidersSnapshot(
         p.available = !opPath.isEmpty();
         p.statusText = p.available
             ? QStringLiteral("1Password ready")
-            : QStringLiteral("1Password CLI (op) not found \u2014 install op and enable Desktop App integration");
+            : CredentialBackends::messageForProblem(p.id, CredentialBackends::ToolProblem::NotInstalled);
         out.append(std::move(p));
     }
 
@@ -283,7 +283,7 @@ QVector<DetectedCredentialProvider> CredentialManager::detectProvidersSnapshot(
         p.available = !rbwPath.isEmpty();
         p.statusText = p.available
             ? QStringLiteral("Bitwarden ready")
-            : QStringLiteral("Bitwarden CLI (rbw) not found \u2014 install and unlock rbw");
+            : CredentialBackends::messageForProblem(p.id, CredentialBackends::ToolProblem::NotInstalled);
         out.append(std::move(p));
     }
 
@@ -297,7 +297,7 @@ QVector<DetectedCredentialProvider> CredentialManager::detectProvidersSnapshot(
         p.program = kpPath;
         p.available = !kpPath.isEmpty();
         if (!p.available)
-            p.statusText = QStringLiteral("KeePassXC CLI (keepassxc-cli) not found");
+            p.statusText = CredentialBackends::messageForProblem(p.id, CredentialBackends::ToolProblem::NotInstalled);
         else if (hasDb)
             p.statusText = QStringLiteral("KeePassXC ready");
         else
@@ -315,7 +315,7 @@ QVector<DetectedCredentialProvider> CredentialManager::detectProvidersSnapshot(
         p.available = !passPath.isEmpty();
         p.statusText = p.available
             ? QStringLiteral("pass ready")
-            : QStringLiteral("pass not found \u2014 install pass to use your Unix password store");
+            : CredentialBackends::messageForProblem(p.id, CredentialBackends::ToolProblem::NotInstalled);
         out.append(std::move(p));
     }
 
@@ -428,7 +428,7 @@ void CredentialManager::recomputeActiveProvider(bool forceEmit)
             m_activeProviderId = QStringLiteral("none");
             m_activeProviderName = QStringLiteral("None detected");
             m_providerStatusText = QStringLiteral(
-                "No password manager detected \u2014 install 1Password CLI (op), Bitwarden (rbw), KeePassXC, pass, or GNOME Keyring");
+                "Ravel can't find a password manager. Install 1Password CLI, rbw (for Bitwarden), KeePassXC, pass or GNOME Keyring, then try again.");
         }
     } else {
         m_activeProviderId = configured;
@@ -573,7 +573,7 @@ void CredentialManager::refreshIndex()
                     self->m_cachedEntries.clear();
                     self->m_indexedProviderId.clear();
                     self->m_lastIndexError = err.isEmpty()
-                        ? QStringLiteral("Could not load logins from %1.").arg(displayNameForProvider(targetProviderId))
+                        ? QStringLiteral("Couldn't load your logins from %1. Try again.").arg(displayNameForProvider(targetProviderId))
                         : err;
                     self->m_lastIndexFailed = true;
                     self->m_lastIndexFailureTimer.restart();
@@ -655,6 +655,23 @@ void CredentialManager::queryForOrigin(QString const& url, int tabId)
     m_pendingQueries.append(PendingOriginQuery { tabId, parsed });
     if (!m_indexing)
         refreshIndex();
+}
+
+void CredentialManager::retryForOrigin(QString const& url, int tabId)
+{
+    auto* cfg = RavelConfig::instance();
+    ParsedAutofillOrigin const parsed = CredentialMatcher::parseEligibleOrigin(url);
+    if ((cfg && !cfg->credentialsEnabled())
+        || (m_isTabSandboxedCallback && tabId >= 0 && m_isTabSandboxedCallback(tabId))
+        || !parsed.eligible) {
+        queryForOrigin(url, tabId); // says why not
+        return;
+    }
+    m_pendingQueries.append(PendingOriginQuery { tabId, parsed });
+    if (m_indexing) // already asking: that answer is this one's too
+        return;
+    refreshProviders(); // it may have been installed or started since
+    refreshIndex();
 }
 
 void CredentialManager::fillCredential(

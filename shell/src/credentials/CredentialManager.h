@@ -84,6 +84,9 @@ public:
     Q_INVOKABLE void refreshProviders();
     Q_INVOKABLE void refreshIndex();
     Q_INVOKABLE void queryForOrigin(QString const& url, int tabId);
+    // The person asked again: looks for the password manager and asks it anew, whatever failed before
+    // (queryForOrigin repeats a fresh failure for a few seconds instead). Answers with originQueryReady.
+    Q_INVOKABLE void retryForOrigin(QString const& url, int tabId);
     Q_INVOKABLE void fillCredential(
         int tabId,
         QString const& origin,

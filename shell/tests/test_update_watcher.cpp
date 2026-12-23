@@ -48,6 +48,17 @@ bool waitUntil(std::function<bool()> const& predicate, int timeoutMs = 1000)
     return predicate();
 }
 
+// "session terminal parent" of this process, from /proc: what 1Password can tell about who runs its tool.
+QByteArray whoAmI()
+{
+    QFile stat(QStringLiteral("/proc/self/stat"));
+    if (!stat.open(QIODevice::ReadOnly))
+        return {};
+    QByteArray const line = stat.readAll();
+    QList<QByteArray> const fields = line.mid(line.lastIndexOf(')') + 2).split(' ');
+    return fields.size() < 5 ? QByteArray() : fields.at(3) + ' ' + fields.at(4) + ' ' + fields.at(1);
+}
+
 void writeFakeBinary(QString const& path, QByteArray const& bytes, bool executable)
 {
     QDir().mkpath(QFileInfo(path).absolutePath());
@@ -81,6 +92,13 @@ bool atomicSwapSymlink(QString const& target, QString const& linkPath)
 int main(int argc, char* argv[])
 {
     QCoreApplication app(argc, argv);
+
+    // The new Ravel in the last test: says where it runs, once the one that started it could have ended.
+    if (qEnvironmentVariableIsSet("RAVEL_TEST_RESTARTED_LOG")) {
+        ::usleep(100000);
+        QFile log(qEnvironmentVariable("RAVEL_TEST_RESTARTED_LOG"));
+        return log.open(QIODevice::WriteOnly) && log.write(whoAmI() + '\n') > 0 ? 0 : 1;
+    }
 
     QByteArray const elfV1 = QByteArray("\x7f""ELF\x02\x01\x01\x00ravel-build-v1", 22);
     QByteArray const elfV2 = QByteArray("\x7f""ELF\x02\x01\x01\x00ravel-build-v2-longer", 29);
@@ -763,6 +781,31 @@ int main(int argc, char* argv[])
                 && !uw->updateAvailable(),
             "PrepareRestart fail: aborted launch emits restartFailed without saving/stopping or marking restarted");
 
+        uw->resetForTesting();
+    }
+
+    // -------------------------------------------------------------------------
+    // RAV-270: a real restart. The new Ravel must look opened the same way as the old one, or 1Password
+    // turns it away. Last, because it also asks this program to quit.
+    // -------------------------------------------------------------------------
+    {
+        QTemporaryDir dir;
+        QString const newRavel = dir.filePath(QStringLiteral("ravel-shell"));
+        QString const logPath = dir.filePath(QStringLiteral("log"));
+        check(QFile::copy(QStringLiteral("/proc/self/exe"), newRavel)
+                && QFile::setPermissions(newRavel, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner),
+            "Real restart: a program to restart into");
+        uw->startWatching(newRavel);
+        qputenv("RAVEL_TEST_RESTARTED_LOG", QFile::encodeName(logPath));
+        check(uw->restartToUpdate(), "Real restart: started");
+        QByteArray restarted;
+        waitUntil([&]() {
+            QFile log(logPath);
+            restarted = log.open(QIODevice::ReadOnly) ? log.readAll() : QByteArray();
+            return restarted.endsWith('\n');
+        }, 10000);
+        std::cout << "  this process: " << whoAmI().constData() << ", the restarted one: " << restarted.trimmed().constData() << "\n";
+        check(!restarted.isEmpty() && restarted.trimmed() == whoAmI(), "Real restart: same session, terminal and parent as before");
         uw->resetForTesting();
     }
 
