@@ -52,9 +52,6 @@ Item {
     property bool dragDisplacementSnap: false
     property bool suppressHoverHighlight: false
     property bool forceHoverForTesting: false
-    // RAV-53 item 2 (Q3): a plain left press opens the tab on the press. Off where opening the tab
-    // replaces the list under the pointer (the Space organizer opens the tab in its Space).
-    property bool openOnPress: true
     // RAV-53 item 8: the tab travelling to this row right now (TravelGhost) and how much of the row
     // shows meanwhile (0 while the ghost flies, fades 0 -> 1 under Reduced). Set by SidebarList.
     property int travelHiddenTabId: -1
@@ -71,15 +68,13 @@ Item {
     // row reports nothing and its Behaviors are off, so taking on another tab's data on reuse snaps
     // instead of animating from the old tab's state.
     property bool pooled: false
+    // The list's record of what is held down (RAV-263).
+    property HeldClick heldClick: null
 
-    // focusPage: also focus the page (and dismiss a hover sidebar). False when the tab opens on
-    // the press (RAV-53 item 2): the page is focused on a release that didn't become a drag
-    // (focusPageRequested), so the hover sidebar stays while the press may still turn into a drag.
-    signal activateRequested(int tabId, bool focusPage)
-    signal activateStackRequested(string stackId, bool focusPage)
-    signal focusPageRequested()
-    // The row is held down / let go (SidebarList counts these: the hover sidebar stays up under a press).
-    signal pressHeldChanged(bool held)
+    // RAV-263: sent when the button is let go, never on the press: a press may become a drag, and a
+    // dragged tab must not open.
+    signal activateRequested(int tabId)
+    signal activateStackRequested(string stackId)
     signal unloadRequested(int tabId)
     signal closeRequested(int tabId)
     signal closeStackRequested(string stackId)
@@ -113,8 +108,6 @@ Item {
         if (rowMouse.dragging)
             return
         tabRow._pressCancelled = true
-        rowMouse.openedOnPress = false
-        rowMouse.focusOnRelease = false
         if (pressSpringLoader.item)
             pressSpringLoader.item.rest()
         else
@@ -193,8 +186,6 @@ Item {
     onPressVisualChanged: {
         if (pressVisual)
             _pressSpringActive = true
-        if (!tabRow.pooled)
-            tabRow.pressHeldChanged(pressVisual)
     }
     Component.onDestruction: {
         // The view let go of the row that holds a drag (its pool was drained): end the drag as a
@@ -205,8 +196,8 @@ Item {
         }
         if (tabRow.pooled)
             return
-        if (pressVisual)
-            tabRow.pressHeldChanged(false)
+        if (pressVisual && tabRow.heldClick)
+            tabRow.heldClick.rowGone()
         if (rowHovered)
             tabRow.hoverStateChanged(false)
         if (isActive)
@@ -218,8 +209,8 @@ Item {
     ListView.onPooled: {
         if (tabRow.pooled)
             return
-        if (pressVisual)
-            tabRow.pressHeldChanged(false)
+        if (pressVisual && tabRow.heldClick)
+            tabRow.heldClick.rowGone()
         if (rowHovered)
             tabRow.hoverStateChanged(false)
         if (isActive)
@@ -235,8 +226,6 @@ Item {
         hoverWakePill.opacity = hoverWakePill.activeHover ? 1.0 : 0.0
         if (rowHovered)
             tabRow.hoverStateChanged(true)
-        if (pressVisual)
-            tabRow.pressHeldChanged(true)
         if (tabRow.recentlySpawned)
             triggerLandingGlow()
         if (tabRow.isActive)
@@ -251,6 +240,8 @@ Item {
         tabRow._pressSpringActive = false
         hoverWakeOpacityAnim.stop()
         hoverWakePill.opacity = 0.0
+        if (underlayFxLoader.item)
+            underlayFxLoader.item.stopDropPop()
         if (pressSpringLoader.item)
             pressSpringLoader.item.rest()
         else
@@ -259,11 +250,8 @@ Item {
         // release ends the drag where the pointer lets go (FolderTile, SplitTabRow and the folder
         // header do the same). Clearing it here dropped the grab with no dragEnded, and the drag
         // hung until Escape (a far auto-scroll, a Space switch or a closed tab mid-drag).
-        if (!rowMouse.dragging) {
+        if (!rowMouse.dragging)
             tabRow._pressCancelled = false
-            rowMouse.openedOnPress = false
-            rowMouse.focusOnRelease = false
-        }
         tabRow.stopListMotion()
     }
 
@@ -282,6 +270,7 @@ Item {
             target: tabRow
             pressed: tabRow.pressVisual
             pressedScale: Motion.pressScaleRow
+            targetShifts: true
             onRunningChanged: {
                 if (!running && !tabRow.pressVisual && Math.abs(tabRow.scale - 1.0) < 0.0005)
                     Qt.callLater(function() {
@@ -334,9 +323,16 @@ Item {
                 if (Motion.scale > 0.0 && !tabRow.pooled)
                     rowDropPopAnim.restart()
             }
+            function stopDropPop() {
+                if (!rowDropPopAnim.running)
+                    return
+                rowDropPopAnim.stop()
+                tabRow.scale = 1.0
+            }
             function restartGlow() {
                 landingGlowAnim.restart()
             }
+            Component.onDestruction: stopDropPop()
 
             Component.onCompleted: {
                 if (tabRow._landingGlowActive)
@@ -345,18 +341,21 @@ Item {
                     rowDropPopAnim.restart()
             }
 
+            // On the property, not an Animator: the row may be shifted by the drag (see PressSpring).
             SequentialAnimation {
                 id: rowDropPopAnim
-                ScaleAnimator {
+                NumberAnimation {
                     target: tabRow
+                    property: "scale"
                     from: 1.0
                     to: 1.03
                     duration: Math.max(1, Math.round(Motion.quick * 0.5))
                     easing.type: Easing.BezierSpline
                     easing.bezierCurve: Motion.popCurve
                 }
-                ScaleAnimator {
+                NumberAnimation {
                     target: tabRow
+                    property: "scale"
                     from: 1.03
                     to: 1.0
                     duration: Math.max(1, Math.round(Motion.quick * 0.5))
@@ -544,6 +543,17 @@ Item {
         enabled: !tabRow.pooled
     }
 
+    // The left click's action, for what was pressed (HeldClick.take). §3.5: Stacked Pinned row clicks
+    // follow §3.1 (inactive -> activate MRU; active -> open StackPopover).
+    function click(pressed) {
+        if (pressed.stackId.length === 0)
+            tabRow.activateRequested(pressed.tabId)
+        else if (tabRow.isActive && tabRow.stackId === pressed.stackId)
+            tabRow.openStackRequested(tabRow.stackId, tabRow.stackName, tabRow)
+        else
+            tabRow.activateStackRequested(pressed.stackId)
+    }
+
     MouseArea {
         id: rowMouse
         // Off while the row waits in the list's pool (RAV-53 step 0): a pooled row stays in the scene
@@ -555,42 +565,18 @@ Item {
         acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
         preventStealing: true
         cursorShape: Qt.PointingHandCursor
-        property real pressX: 0
-        property real pressY: 0
         property bool dragging: false
-        // RAV-53 item 2 (Q3): the press already opened the tab, so the release does nothing more.
-        property bool openedOnPress: false
-        property bool focusOnRelease: false
 
         onPressed: function(mouse) {
             if (tabRow.pooled && !dragging)
                 return
             tabRow._pressCancelled = false
             tabRow.pressedForHoverCard()
-            openedOnPress = false
-            focusOnRelease = false
             if (mouse.button !== Qt.LeftButton)
                 return
-            pressX = mouse.x
-            pressY = mouse.y
             dragging = false
-            // A plain single press opens the tab now, as Arc does (Q3). Ctrl/Shift/Alt/Meta picks
-            // keep acting on release. If the press then becomes a drag, the tab stays open: the
-            // dragged tab is the one the press picked (the design is silent here; see RAV-53 §2
-            // build notes). An active stack row opens its picker on release, as before.
-            if (!tabRow.openOnPress || mouse.modifiers !== Qt.NoModifier)
-                return
-            if (tabRow.isStack) {
-                if (!tabRow.isActive && tabRow.tabManager) {
-                    openedOnPress = true
-                    focusOnRelease = true
-                    tabRow.activateStackRequested(tabRow.stackId, false)
-                }
-            } else {
-                openedOnPress = true
-                focusOnRelease = true
-                tabRow.activateRequested(tabRow.tabId, false)
-            }
+            if (tabRow.heldClick)
+                tabRow.heldClick.begin(tabRow, mouse.x, mouse.y, tabRow.tabId, tabRow.isStack ? tabRow.stackId : "")
         }
 
         onPositionChanged: function(mouse) {
@@ -598,10 +584,10 @@ Item {
                 return
             if (!(mouse.buttons & Qt.LeftButton))
                 return
-            var dist = Math.hypot(mouse.x - pressX, mouse.y - pressY)
-            if (!dragging && dist >= Qt.styleHints.startDragDistance) {
+            var at = tabRow.mapToGlobal(mouse.x, mouse.y)
+            if (!dragging && tabRow.heldClick && tabRow.heldClick.isDrag(at)) {
                 dragging = true
-                var gStart = tabRow.mapToGlobal(mouse.x, mouse.y)
+                tabRow.heldClick.dragging = true
                 tabRow.dragStarted(
                     tabRow.tabId,
                     tabRow.isPinned,
@@ -609,29 +595,31 @@ Item {
                     tabRow.stackId,
                     tabRow.isStack ? tabRow.stackName : tabRow.title,
                     tabRow.faviconSource,
-                    gStart.x,
-                    gStart.y)
+                    at.x,
+                    at.y)
             } else if (dragging) {
-                var gMove = tabRow.mapToGlobal(mouse.x, mouse.y)
-                tabRow.dragMoved(gMove.x, gMove.y)
+                tabRow.dragMoved(at.x, at.y)
             }
         }
 
         onReleased: function(mouse) {
             if (tabRow._pressCancelled && !dragging) {
                 tabRow._pressCancelled = false
-                openedOnPress = false
-                focusOnRelease = false
                 return
             }
             if (tabRow.pooled && !dragging)
                 return
+            var at = tabRow.mapToGlobal(mouse.x, mouse.y)
             if (dragging) {
                 dragging = false
-                openedOnPress = false
-                focusOnRelease = false
-                var gEnd = tabRow.mapToGlobal(mouse.x, mouse.y)
-                tabRow.dragEnded(gEnd.x, gEnd.y)
+                var slipped = tabRow.heldClick ? tabRow.heldClick.take(at) : null
+                // isBeingDragged is false once Escape ended the drag: then nothing happens here.
+                if (!tabRow.pooled && tabRow.isBeingDragged && slipped) {
+                    tabRow.dragEnded(-1, -1)
+                    tabRow.click(slipped)
+                    return
+                }
+                tabRow.dragEnded(at.x, at.y)
                 return
             }
             if (mouse.button === Qt.MiddleButton) {
@@ -642,36 +630,19 @@ Item {
             } else if (mouse.button === Qt.RightButton) {
                 tabRow.contextMenuRequested(tabRow.tabId, tabRow.isStack, tabRow.stackId, mouse.x, mouse.y, tabRow)
             } else if (mouse.button === Qt.LeftButton) {
-                if (openedOnPress) {
-                    openedOnPress = false
-                    if (focusOnRelease) {
-                        focusOnRelease = false
-                        tabRow.focusPageRequested()
-                    }
-                    return
-                }
-                // Releasing outside the row cancels the click (the visual press springs back).
-                if (mouse.x < 0 || mouse.y < 0 || mouse.x > width || mouse.y > height)
-                    return
-                // §3.5: Stacked Pinned row clicks follow §3.1 (inactive -> activate MRU; active -> open StackPopover)
-                if (tabRow.isStack) {
-                    if (tabRow.isActive) {
-                        tabRow.openStackRequested(tabRow.stackId, tabRow.stackName, tabRow)
-                    } else {
-                        tabRow.activateStackRequested(tabRow.stackId, true)
-                    }
-                } else {
-                    tabRow.activateRequested(tabRow.tabId, true)
-                }
+                // Letting go somewhere else cancels the click (the visual press springs back).
+                var target = tabRow.heldClick ? tabRow.heldClick.take(at) : null
+                if (target)
+                    tabRow.click(target)
             }
         }
 
         onCanceled: {
-            openedOnPress = false
-            focusOnRelease = false
             if (dragging) {
                 dragging = false
                 tabRow.dragEnded(-1, -1)
+            } else if (tabRow.heldClick) {
+                tabRow.heldClick.rowGone()
             }
         }
     }

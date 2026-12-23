@@ -114,8 +114,8 @@ Item {
     readonly property bool sidebarUrlBarFocused: sidebarItem ? Boolean(sidebarItem.urlBarFocused) : false
     readonly property bool sidebarResizing: sidebarItem ? Boolean(sidebarItem.resizing) : false
     readonly property bool sidebarDragActive: sidebarItem ? Boolean(sidebarItem.dragActive) : false
-    // RAV-53 item 2: a row or tile is held down on the sidebar (they open their tab on the press,
-    // and that press may still become a drag). The hover sidebar is not dismissed under it.
+    // RAV-53 item 2: a row or tile is held down on the sidebar (the press may still become a drag).
+    // The hover sidebar is not dismissed under it.
     readonly property bool sidebarPointerHeld: sidebarItem ? Boolean(sidebarItem.pointerHeld) : false
     // A dismissal asked for while a press was held runs when it is released (unless it became a drag).
     property bool _peekDismissAfterPress: false

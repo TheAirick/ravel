@@ -21,8 +21,7 @@ Rectangle {
     // Pressed fill shows the press in every motion mode (Reduced and Off don't scale).
     color: pressVisual ? Theme.inkA(0.08) : (rowHovered ? Theme.fillHover : "transparent")
 
-    // Presses on a spring; the new tab still opens on the click (release), since nothing is
-    // there to switch to on the press.
+    // Presses on a spring; the new tab opens on the click (release), like every other row.
     PressSpring {
         id: newTabSpring
         target: newTabRow

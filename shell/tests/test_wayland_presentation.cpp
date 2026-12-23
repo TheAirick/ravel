@@ -1065,6 +1065,7 @@ void test_hover_overlay_and_qml_policy()
                  "GlassBackground",
                  "GlassHighlight",
                  "GlassPopup",
+                 "HeldClick",
                  "HexColorField",
                  "HistoryPopover",
                  "IconButton",
