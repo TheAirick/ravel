@@ -58,7 +58,7 @@ Ravel freezes a hidden tab after 2 minutes and unloads it after 15, so its quiet
 | Tab sleeping | freeze after 2 min, unload after 15 min, memory budget automatic (4 GB on this PC) | Memory Saver on, Balanced |
 | Ad blocker | its own, **on** (first-install setting), cookie banners hidden | its own uBlock Origin, **on** (first-install setting) |
 | Changed for the test | automation on, for the 4 busy sites only, so the script can scroll and click; media keys off | DevTools pipe, so the script can scroll and click; welcome page skipped; passwords in the profile, not the keyring; the page that lists sleeping tabs unlocked |
-| Window | 1280 by 800, private X display without a graphics card behind it | the same |
+| Window | 1280 by 800, private X display | the same |
 
 The ad blockers differ from the 100-tab run, where every browser runs without one. Don't mix the two tables.
 
@@ -92,5 +92,6 @@ those of a running Ravel.
 
 ## Not covered
 
-One run per browser, on one evening. No screen on a graphics card. No signed-in sites, extensions or
+One run per browser, on one evening. The private display doesn't keep a browser off the graphics card:
+Ravel opens it, Helium doesn't. New runs list what each had open, in `results.json` under `isolation`. No signed-in sites, extensions or
 long-lived profile. No waking of sleeping tabs (the 100-tab run times that). Graphics memory isn't counted.

@@ -6,7 +6,7 @@ Ravel ran first (10:21 to 11:19 PM), then Helium (11:21 PM to 12:24 AM), with th
 **In this one run, after an hour, Ravel held 1.52 GB and Helium 3.07 GB (49%), because Ravel had unloaded its 30 quiet
 tabs and Helium had not. With Helium's quiet tabs put to sleep too, the two were level: 1.52 and 1.58 GB.** Before
 Ravel's quiet tabs unloaded, in the first 19 minutes or so, it was the other way round: Ravel used 44% more (minutes 6 to 16).
-Ravel also used about 3 times Helium's background CPU.
+Ravel also used about 3 times Helium's background CPU, although it probably had the graphics card to help and Helium didn't.
 
 ![Memory during the hour](memory-over-time.png)
 
@@ -24,7 +24,7 @@ that. CPU is in percent of one core.
 | Highest reading (one every 30 s) | 4.48 GB | 3.19 GB | **140%** |
 | Average during the 40 minutes of use | 2.38 GB | 2.99 GB | 79% |
 | Background CPU, reading an article | 4.4% | 1.4% | **3.2 times** |
-| CPU while watching the film | 18.0% | 17.8% | about the same (stream quality not recorded) |
+| CPU while watching the film | 18.0% | 17.8% | about the same, but see [the graphics card](#can-it-be-trusted) |
 | Average CPU during the 40 minutes of use | 20.3% | 10.0% | **2 times** |
 
 With file memory counted once and in full, as if no other Ravel or Helium ran on the PC, the everyday numbers
@@ -68,6 +68,12 @@ The 100-tab comparison runs with blockers off. Don't put these numbers in the sa
   page and IMDb a check for humans. TechCrunch showed Ravel only a wall: "Something went wrong. Disable your adblocker on
   TechCrunch". Each helps the browser that got the lighter page while that tab was in memory: Helium twice, in every row
   but the one with its tabs asleep, and Ravel once, in the rows before its quiet tabs unloaded.
+- **Ravel probably had help from the graphics card; Helium did not.** An earlier copy of this page said the CPU drew
+  everything. That was never checked, and is probably wrong for Ravel. The run didn't record it, but a short check
+  afterwards, with the same packages and display, found Ravel's drawing and video processes with the NVIDIA card open and
+  its driver loaded. Helium had no card open. How much work the card did is not known. So Ravel's CPU numbers may look
+  better than they should, most of all for the film, and any memory it used on the card is missing from its totals.
+  The film's stream quality was not recorded either.
 - **The film ran on, hidden, during round 2, in both browsers.** The scene at that moment was so still that the script
   took it for stopped and didn't press pause. It was paused in round 3, half an hour before the film and
   everyday measurements. Round 2 is part of the 6 to 16 minute row and of the 40-minute averages, but matters little: without
@@ -78,7 +84,6 @@ The 100-tab comparison runs with blockers off. Don't put these numbers in the sa
 - About 17 GB of memory or more stayed available, and nobody touched the PC.
 - **Cut off from Erik's own browsers:** checked at the start, after the use and at the end, in both; no problem found.
   Nothing was left running, and the temporary profiles are deleted.
-
 - **The film was in its credits** by the end of the film measurement, with 22 seconds left in Ravel.
 - **Ravel's page area is smaller** at the same window size (964 by 786 against 1271 by 729), as its tabs sit at the side. Helium had 22%
   more to draw.
@@ -90,12 +95,9 @@ social feed and mail or documents. No graphics memory, no
 extensions beyond what comes built in, no old profile, no waking of sleeping tabs. No other browsers: this is
 Ravel and Helium only.
 
-**Graphics card: unknown for Ravel.** Both had a private display without a graphics card behind it. Helium's log says
-its hardware 3D drawing was blocked, which points to the CPU. For Ravel the saved files don't settle whether the card or the CPU did the drawing. If it was the card,
-Ravel's CPU numbers look better than they should, and its graphics memory is missing.
-
 ## Versions and files
 
 Ravel 0.1.0-nightly.12 (13af707) as installed, Helium 0.19.2.1 (Chromium 155), harness c162c36. Every setting and
-the method: [normal-day.md](../normal-day.md). Full tables: [results.md](results.md). Raw files: `raw/`.
+the method: [normal-day.md](../normal-day.md). Full tables: [results.md](results.md). Raw files: `raw/`
+(`raw/graphics-check.json` is from the short check afterwards).
 GB is 1024³ bytes.
