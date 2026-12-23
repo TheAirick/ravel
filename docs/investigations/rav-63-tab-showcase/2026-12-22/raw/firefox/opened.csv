@@ -1,0 +1,102 @@
+n,name,category,url,tab,title,blank,magenta,error,secs,harness,build
+1,Wikipedia: Main Page,news,https://en.wikipedia.org/wiki/Main_Page,abdedc1e-cfac-4a47-8c79-1a912167f56c,"Wikipedia, the free encyclopedia",0,0.0,,8.4,89cd191c7467,-
+2,Google,search,https://www.google.com/,bab89770-0601-41cb-80e2-8857183ff840,Google,0,0.0,,8.6,89cd191c7467,-
+3,BBC News,news,https://www.bbc.com/news,f7fffb3d-34e2-4fcd-ab13-cbb7e7bb6eb2,"BBC News - Breaking news, video and the latest top stories from the U.S. and around the world",0,0.0,,9.7,89cd191c7467,-
+4,GitHub: Ladybird,code,https://github.com/LadybirdBrowser/ladybird,fb56b8bd-cb66-484e-a669-ec3ed289815d,GitHub - LadybirdBrowser/ladybird: Truly independent web browser · GitHub,0,0.0,,9.2,89cd191c7467,-
+5,YouTube: Big Buck Bunny,video,https://www.youtube.com/watch?v=aqz-KE-bpKQ,dce19c73-4f44-44b2-a43b-cffbae10f956,Big Buck Bunny 60fps 4K - Official Blender Foundation Short Film - YouTube,0,0.0,,9.7,89cd191c7467,-
+6,Reddit: r/linux,social,https://www.reddit.com/r/linux/,4f186fbc-a292-4fca-a449-b96c829bee30,reddit.com/r/linux/,0,0.0,,8.2,89cd191c7467,-
+7,MDN: JavaScript,docs,https://developer.mozilla.org/en-US/docs/Web/JavaScript,ad01c8c3-de16-4462-b819-8c09f579578f,JavaScript | MDN,0,0.0,,8.3,89cd191c7467,-
+8,Amazon,shopping,https://www.amazon.com/,645978a7-e4a7-4284-99f7-ad0f1a553574,Amazon.com. Spend less. Smile more.,0,0.0,,11.9,89cd191c7467,-
+9,OpenStreetMap,maps,https://www.openstreetmap.org/,1bafad79-34c3-4a54-b543-abfaa2a50d8a,OpenStreetMap,0,0.0,,9.4,89cd191c7467,-
+10,Hacker News,news,https://news.ycombinator.com/,ee3b20f5-735c-4575-a2b2-cb343da2d913,Hacker News,0,0.0,,8.3,89cd191c7467,-
+11,Wikipedia: Linux,reference,https://en.wikipedia.org/wiki/Linux,cfbf031a-d043-4186-89e1-adc8efea6951,Linux - Wikipedia,0,0.0,,8.4,89cd191c7467,-
+12,DuckDuckGo,search,https://duckduckgo.com/,f8567528-933e-4a5c-8521-30a78b4dc507,DuckDuckGo - Protection. Privacy. Peace of mind.,0,0.0,,8.5,89cd191c7467,-
+13,The Guardian,news,https://www.theguardian.com/international,29fbedbe-d48f-4171-8741-72b6357041b1,"Latest news, sport and opinion from the Guardian",0,0.0,,12.2,89cd191c7467,-
+14,Python docs,docs,https://docs.python.org/3/,8d035752-5f39-4df2-9355-77bf19ef7bcd,Python 3.15.3 documentation,0,0.0,,8.2,89cd191c7467,-
+15,eBay,shopping,https://www.ebay.com/,bad81f0a-0304-4245-8e02-5b04fbb93048,Error Page | eBay,0,0.0,,8.5,89cd191c7467,-
+16,CNN,news,https://www.cnn.com/,2b7bc431-12e6-4a7a-8a9c-5fe1dacdd1fd,"Breaking News, Latest News and Videos | CNN",0,0.0,,9.1,89cd191c7467,-
+17,GitHub: Linux kernel,code,https://github.com/torvalds/linux,a12700b3-d0c0-465f-b1bb-625829a1a6fe,GitHub - torvalds/linux: Linux kernel source tree · GitHub,0,0.0,,9.0,89cd191c7467,-
+18,Reuters,news,https://www.reuters.com/,ff028956-44b6-4aad-b708-05845772ec7e,Reuters | Breaking International News & Views,0,0.0,,9.0,89cd191c7467,-
+19,Rust Book,docs,https://doc.rust-lang.org/book/,0c19d249-98f4-49e1-84ba-ac173680b41b,The Rust Programming Language - The Rust Programming Language,0,0.0,,8.3,89cd191c7467,-
+20,Vimeo,video,https://vimeo.com/,b060fe4c-3e03-4fa4-9306-2cfab926117e,vimeo.com/watch-home?lohp=1,0,0.0,,8.8,89cd191c7467,-
+21,AP News,news,https://apnews.com/,f84ef8f2-106a-4113-9ab8-4a0091b7ccd8,"Associated Press News: Breaking News, Latest Headlines and Videos | AP News",0,0.0,,34.3,89cd191c7467,-
+22,IMDb,reference,https://www.imdb.com/,5860f9d2-ba1a-4b98-934f-1f87f467337d,Let's confirm you are human,0,0.0,,8.7,89cd191c7467,-
+23,Etsy,shopping,https://www.etsy.com/,864aa661-e863-44ae-8cc5-1b6967d52150,etsy.com,0,0.0,,8.4,89cd191c7467,-
+24,NPR,news,https://www.npr.org/,e3805918-ded0-4ac0-b511-a979517e2fad,"NPR - Breaking News, Analysis, Music, Arts & Podcasts : NPR",0,0.0,,11.2,89cd191c7467,-
+25,Stack Overflow: Questions,docs,https://stackoverflow.com/questions,437b15f3-1ee7-4035-964a-84e47ab8d6f5,Newest Questions - Stack Overflow,0,0.0,,8.4,89cd191c7467,-
+26,The Verge,tech,https://www.theverge.com/,b5d06066-c6d8-45db-8e88-4d70bf0ef5c4,The Verge,0,0.0,,12.9,89cd191c7467,-
+27,Bing,search,https://www.bing.com/,c5346f59-49a6-45c8-ab3c-f6a371819638,Search - Microsoft Bing,0,0.0,,8.6,89cd191c7467,-
+28,Internet Archive,reference,https://archive.org/,54b5b213-0cb5-418a-9004-558bf4d1ed9f,"Internet Archive: Digital Library of Free & Borrowable Texts, Movies, Music & Wayback Machine",0,0.0,,8.5,89cd191c7467,-
+29,Al Jazeera,news,https://www.aljazeera.com/,0a7552b0-7044-492f-a911-3daf07421b37,"Breaking News, World News and Video from Al Jazeera",0,0.0,,9.9,89cd191c7467,-
+30,GitHub: Trending,code,https://github.com/trending,359350c7-54bd-4c5d-b1c0-198bfd7c5523,Trending repositories on GitHub today · GitHub,0,0.0,,9.5,89cd191c7467,-
+31,Weather.com,weather,https://weather.com/,3399e7a8-7bd9-443a-be72-70b37b80637f,"National and Local Weather Radar, Daily Forecast, Hurricane and information from The Weather Channel and weather.com",0,0.0,,16.9,89cd191c7467,-
+32,Ars Technica,tech,https://arstechnica.com/,3bfbacae-6c2f-4f1b-920a-8ffdc8577b6b,"Ars Technica - Serving the Technologist since 1998. News, reviews, and analysis.",0,0.0,,10.2,89cd191c7467,-
+33,Best Buy,shopping,https://www.bestbuy.com/,90e51081-7624-4870-bc4f-5502f63509e2,Best Buy | Official Online Store | Shop Now & Save,0,0.0,,9.9,89cd191c7467,-
+34,Go docs,docs,https://go.dev/doc/,b461f713-df52-49e0-9e20-fa0424779837,Documentation - The Go Programming Language,0,0.0,,8.7,89cd191c7467,-
+35,Old Reddit: r/programming,social,https://old.reddit.com/r/programming/,65c11abb-5a29-4e19-94f7-386a824dd89f,Blocked,0,0.0,,8.2,89cd191c7467,-
+36,The New York Times,news,https://www.nytimes.com/,b7a3ef72-66c4-4d40-9fbf-920038abe9e8,"The New York Times - Breaking News, US News, World News and Videos",0,0.0,,13.3,89cd191c7467,-
+37,Britannica,reference,https://www.britannica.com/,99beddb8-7959-41e9-a0c0-3c6e1b529bf3,Encyclopedia Britannica | Britannica,0,0.0,,14.8,89cd191c7467,-
+38,Google Maps,maps,https://www.google.com/maps,87a95cba-da5e-4f22-9045-0d46d17eb30c,Google Maps,0,0.0,,8.6,89cd191c7467,-
+39,Wired,tech,https://www.wired.com/,c9a94685-686b-45ae-88ed-e3d30118ba39,"WIRED - The Latest in Technology, Science, Culture and Business | WIRED",0,0.0,,11.9,89cd191c7467,-
+40,React,docs,https://react.dev/,ab43bbe6-30a9-4640-b460-38bfd6334bb3,React,0,0.0,,8.5,89cd191c7467,-
+41,IKEA,shopping,https://www.ikea.com/us/en/,6b862ce5-0b77-4e61-bf7e-9e77fe2de06c,Shop Affordable Home Furnishings & Home Goods - IKEA,0,0.0,,9.5,89cd191c7467,-
+42,The Washington Post,news,https://www.washingtonpost.com/,362ebccb-c05a-4e45-9eaa-5465e2170f8e,"The Washington Post - Breaking news and latest headlines, U.S. news, world news, and video",0,0.0,,13.0,89cd191c7467,-
+43,ESPN,sports,https://www.espn.com/,2b08508f-8b23-4e7a-9377-d6538328d8df,ESPN - Serving Sports Fans. Anytime. Anywhere.,0,0.0,,8.4,89cd191c7467,-
+44,Twitch,video,https://www.twitch.tv/,eec742b0-4cb4-447f-95d3-b3f5dea70dba,Twitch,0,0.0,,9.8,89cd191c7467,-
+45,Arch Wiki,docs,https://wiki.archlinux.org/title/Main_page,1c30579b-9e7a-4b0a-b9fb-f0944f672a42,ArchWiki,0,0.0,,9.5,89cd191c7467,-
+46,TechCrunch,tech,https://techcrunch.com/,ef61a0f3-115e-4841-913c-b7808bb48ce1,TechCrunch | Startup and Technology News,0,0.0,,10.0,89cd191c7467,-
+47,Wiktionary,reference,https://en.wiktionary.org/wiki/Wiktionary:Main_Page,1c5b78d3-40da-4da8-8203-e56632dc9fc3,"Wiktionary, the free dictionary",0,0.0,,8.4,89cd191c7467,-
+48,GitLab: GNOME,code,https://gitlab.gnome.org/explore/projects,8c13c16c-92ba-491d-a847-249821a6bc39,Explore projects · GitLab,0,0.0,,9.4,89cd191c7467,-
+49,Target,shopping,https://www.target.com/,2be56408-6c58-439f-94c1-5df73c67722c,Target : Expect More. Pay Less.,0,0.0,,11.6,89cd191c7467,-
+50,Bloomberg,news,https://www.bloomberg.com/,d9e1b248-e01e-4257-8d88-2ad36ceb42c4,"Bloomberg - Business News, Stock Markets, Finance, Breaking & World News",0,0.0,,11.7,89cd191c7467,-
+51,Node.js,docs,https://nodejs.org/en,d8d1f61a-2537-48d9-a860-06684991ac57,Node.js — Run JavaScript Everywhere,0,0.0,,8.4,89cd191c7467,-
+52,Lobsters,social,https://lobste.rs/,2cfd37e3-09fe-4ff9-864b-eb032480cd34,Lobsters,0,0.0,,8.5,89cd191c7467,-
+53,Booking.com,travel,https://www.booking.com/,661d32cb-156f-4978-a405-a54902103aea,"Booking.com | Official site | The best hotels, flights, car rentals & accommodations",0,0.0,,8.4,89cd191c7467,-
+54,CNET,tech,https://www.cnet.com/,44b91726-10cd-494c-b989-396b5863b5ed,"CNET: Product reviews, advice, how-tos and the latest news - CNET",0,0.0,,11.8,89cd191c7467,-
+55,Kubernetes docs,docs,https://kubernetes.io/docs/home/,1361e770-5ff7-467a-beb3-f424f164fccb,Kubernetes Documentation | Kubernetes,0,0.0,,8.5,89cd191c7467,-
+56,NASA,reference,https://www.nasa.gov/,1f33f58a-587f-4b79-b6a0-8df404e54a95,NASA,0,0.0,,8.9,89cd191c7467,-
+57,Yahoo,news,https://www.yahoo.com/,32e2c22f-f470-4f1b-8513-a12240fbb05e,"Yahoo | Mail, Weather, Search, Politics, News, Finance, Sports & Videos",0,0.0,,9.1,89cd191c7467,-
+58,Newegg,shopping,https://www.newegg.com/,d6e50761-1065-4e0c-8685-b9326410f2d4,"PC Parts, Computers, Workstations & AI PCs | Newegg",0,0.0,,11.0,89cd191c7467,-
+59,Allrecipes,food,https://www.allrecipes.com/,16973d66-d9e1-4dd1-a123-75661ab940b7,"Allrecipes | Recipes, How-Tos, Videos and More",0,0.0,,8.7,89cd191c7467,-
+60,NixOS,docs,https://nixos.org/,d45a2ace-9005-4844-848e-c26bea64faa3,Nix & NixOS | Reproducible builds and deployments,0,0.0,,8.4,89cd191c7467,-
+61,Mastodon: Explore,social,https://mastodon.social/explore,1b2b3038-543f-4613-9cfa-250530da28a6,Explore - Mastodon.social,0,0.0,,8.6,89cd191c7467,-
+62,Phoronix,tech,https://www.phoronix.com/,60b4a490-340b-4acb-9e81-9723fd35a79f,"Linux Hardware Reviews & Performance Benchmarks, Open-Source News - Phoronix",0,0.0,,9.1,89cd191c7467,-
+63,Tripadvisor,travel,https://www.tripadvisor.com/,1255b7c0-866d-4fec-86ff-474e1fd1d097,tripadvisor.com,0,0.0,,8.6,89cd191c7467,-
+64,Codeberg,code,https://codeberg.org/explore/repos,30ba2dd9-1aca-4c6e-bd13-9c1314727cfc,Explore - Codeberg.org,0,0.0,,11.5,89cd191c7467,-
+65,MSN,news,https://www.msn.com/,0b5732d4-3f58-450c-87ca-a01a67c24935,"MSN | Personalized News, Top Headlines, Live Updates and more",0,0.0,,8.7,89cd191c7467,-
+66,Mayo Clinic,health,https://www.mayoclinic.org/,6d22c5bc-8e1d-4536-acf5-129cfeaed72e,The world's best hospital - Mayo Clinic,0,0.0,,10.7,89cd191c7467,-
+67,TypeScript docs,docs,https://www.typescriptlang.org/docs/,dd2bdbfb-c5df-4176-8898-e45a8d39c2a6,TypeScript: The starting point for learning TypeScript,0,0.0,,8.5,89cd191c7467,-
+68,Dailymotion,video,https://www.dailymotion.com/,eceb0914-481a-4292-834f-80289d7b2883,Dailymotion – Social video,0,0.0,,9.7,89cd191c7467,-
+69,Walmart,shopping,https://www.walmart.com/,3dbe78a7-55cc-4406-8792-ed3844b60b89,Walmart | Save Money. Live better.,0,0.0,,9.8,89cd191c7467,-
+70,National Geographic,reference,https://www.nationalgeographic.com/,5a21bfcd-1ed9-477d-bebf-9356df51c39a,National Geographic,0,0.0,,8.9,89cd191c7467,-
+71,LWN.net,tech,https://lwn.net/,081c3502-f91a-491e-8f1b-5645130e1713,Welcome to LWN.net [LWN.net],0,0.0,,8.9,89cd191c7467,-
+72,Docker docs,docs,https://docs.docker.com/,113f5f69-4bca-4da7-b37b-68b58421ffd8,Docker Docs,0,0.0,,10.1,89cd191c7467,-
+73,SoundCloud,music,https://soundcloud.com/,4a7ec69a-202c-4811-af49-1ad97b7c5d81,Stream and listen to music online for free with SoundCloud,0,0.0,,8.8,89cd191c7467,-
+74,Forbes,news,https://www.forbes.com/,d699010e-3815-4e9d-ac08-f73ab7f7d553,Forbes,0,0.0,,16.1,89cd191c7467,-
+75,National Weather Service,weather,https://www.weather.gov/,eebc40ef-aaa6-4595-b15b-c8da708a16ed,National Weather Service,0,0.0,,8.5,89cd191c7467,-
+76,Medium,blog,https://medium.com/,c3885c7b-8dc5-4414-af77-643a896b570f,Attention Required! | Cloudflare,0,0.0,,8.3,89cd191c7467,-
+77,Tom's Hardware,tech,https://www.tomshardware.com/,2588d4b8-a087-49ba-82fc-c930aeb9fb21,Tom's Hardware: For The Hardcore PC Enthusiast,0,0.0,,16.1,89cd191c7467,-
+78,AliExpress,shopping,https://www.aliexpress.com/,250f06d5-d9d1-4c4a-9554-1f2cd47e82df,AliExpress - Affordable Chinese Stores & Free Shipping - Online Shopping,0,0.0,,17.8,89cd191c7467,-
+79,Kernel docs,docs,https://docs.kernel.org/,68351cc5-8031-4553-8afb-b5150c27608e,The Linux Kernel documentation — The Linux Kernel documentation,0,0.0,,8.3,89cd191c7467,-
+80,Airbnb,travel,https://www.airbnb.com/,9e6e9db2-1bc0-4cee-a5c5-df4e04f5809a,"Airbnb | Vacation rentals, cabins, beach houses, & more",0,0.0,,9.4,89cd191c7467,-
+81,Wikimedia Commons,reference,https://commons.wikimedia.org/wiki/Main_Page,a0a526b9-8a23-41cd-b137-fa21da78bfe1,Wikimedia Commons,0,0.0,,8.5,89cd191c7467,-
+82,DEV Community,blog,https://dev.to/,c6d59d51-e6fd-4de6-99e5-b6db715cfafd,DEV Community,0,0.0,,9.3,89cd191c7467,-
+83,Fox News,news,https://www.foxnews.com/,e14a952a-a46c-4ed7-bfb3-693416aebfab,Fox News - Breaking News Updates | Latest News Headlines | Photos & News Videos,0,0.0,,13.0,89cd191c7467,-
+84,Excalidraw,tools,https://excalidraw.com/,07ee2dde-7d1a-4aeb-a641-e40f980c2042,Excalidraw Whiteboard,0,0.0,,9.1,89cd191c7467,-
+85,WebMD,health,https://www.webmd.com/,74cfb7ea-e2ec-4995-ae6d-3b3c59722fc4,WebMD - Better information. Better health.,0,0.0,,87.5,89cd191c7467,-
+86,How-To Geek,tech,https://www.howtogeek.com/,7a120d4b-c0c4-4523-9ba8-986338f750ae,How-To Geek - We Explain Technology,0,0.0,,10.0,89cd191c7467,-
+87,CodePen,code,https://codepen.io/,6dbf37c2-4ee2-41f4-b58d-8a3ee216481f,CodePen – Online Code Editor For Building & Deploying Websites,0,0.0,,8.8,89cd191c7467,-
+88,NBA,sports,https://www.nba.com/,447e21ea-9f0b-457e-852a-db4fb077ab66,Access Denied,1,0.0,,8.3,89cd191c7467,-
+89,W3Schools,docs,https://www.w3schools.com/,ad9fee6b-0745-4e43-a6b4-a7a667601618,W3Schools Online Web Tutorials,0,0.0,,8.9,89cd191c7467,-
+90,Craigslist,shopping,https://www.craigslist.org/,d51f428a-8655-4c87-95ee-2f7426d86dc0,"craigslist: portland jobs, apartments, for sale, services, community, and events",0,0.0,,9.2,89cd191c7467,-
+91,Mozilla,tech,https://www.mozilla.org/en-US/,b69ff753-7ffd-48f8-9d2b-d8c8578204cb,"Mozilla - Internet for people, not profit (US)",0,0.0,,8.7,89cd191c7467,-
+92,Goodreads,reference,https://www.goodreads.com/,4f902028-b8cb-4251-b5a0-8464dfb97e13,Goodreads | Meet your next favorite book,0,0.0,,12.4,89cd191c7467,-
+93,USA Today,news,https://www.usatoday.com/,eff483a5-3216-4fec-a0f9-8e3f5374e446,USA TODAY - Breaking News and Latest News Today,0,0.0,,11.2,89cd191c7467,-
+94,Speedtest,tools,https://www.speedtest.net/,720c28fd-49fd-420f-9653-60d99e31b498,Speedtest by Ookla - The Global Broadband Speed Test,0,0.0,,55.8,89cd191c7467,-
+95,Ubuntu,docs,https://ubuntu.com/,a0d8c636-4f7f-4867-940f-96347ab3a81a,The enterprise Linux for open source innovation | Ubuntu,0,0.0,,59.2,89cd191c7467,-
+96,Substack,blog,https://substack.com/,689a8be0-48c5-4707-b17f-cc9362bb5b82,Substack,0,0.0,,9.1,89cd191c7467,-
+97,Serious Eats,food,https://www.seriouseats.com/,c5347dec-0f4f-4f39-b433-3a1420334df1,Serious Eats: Good Cooks Know How. Great Cooks Know Why.,0,0.0,,8.7,89cd191c7467,-
+98,Apple,tech,https://www.apple.com/,48aad22d-5f89-465b-9ff3-c26ab0b45f79,Apple,0,0.0,,8.9,89cd191c7467,-
+99,Photopea,tools,https://www.photopea.com/,25d94f8d-f7d1-4304-9b99-d5a97a29c240,Photopea | Online Photo Editor,0,0.0,,8.5,89cd191c7467,-
+100,Le Monde,news,https://www.lemonde.fr/,3e8718f3-7044-4eda-96ad-e695b025f8c1,"Le Monde in English – World news, culture and opinion",0,0.0,,10.7,89cd191c7467,-
+101,Probe page,probe,http://127.0.0.1:8763/probe,6b8ac6a7-2fbb-4108-a725-c744319a68e2,"Probe: scroll, video, typed text",0,0.009,,8.4,89cd191c7467,-

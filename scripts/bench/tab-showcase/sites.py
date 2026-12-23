@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 # The 10 used tabs: nine real sites from the list (by name) and the local probe page.
-# Actions: scroll = the Space key three times; video = click play, 10 s, click pause;
+# Actions: scroll = the Down arrow key 40 times; video = click play, 10 s, click pause;
 # type = click the field, then type a sentence. Same actions, same order, in every browser.
 # (BBC News is not used: Ravel's automation refuses it as a captcha page; see the report.)
 USED_REAL = [
@@ -42,7 +42,7 @@ def domains(sites: list[dict]) -> list[str]:
     for s in sites:
         host = s["url"].split("/")[2]
         parts = host.split(".")
-        n = 3 if len(parts) >= 3 and parts[-2] in ("co", "com", "go") and len(parts[-1]) == 2 else 2
+        n = 3 if len(parts) >= 3 and parts[-2] in ("co", "com", "go", "net", "org", "gov", "edu", "ac", "or", "ne") and len(parts[-1]) == 2 else 2
         out.add(".".join(parts[-n:]))
     return sorted(out)
 

@@ -665,9 +665,10 @@ class Firefox(Driver):
 class Ravel(Driver):
     kind = "ravel"
 
-    def __init__(self, *a, aggressive: bool = False, **kw):
+    def __init__(self, *a, aggressive: bool = False, as_installed: bool = False, **kw):
         self.aggressive = aggressive
-        self.label = "ravel-aggressive" if aggressive else "ravel"
+        self.as_installed = as_installed
+        self.label = "ravel-aggressive" if aggressive else "ravel-as-installed" if as_installed else "ravel"
         super().__init__(*a, **kw)
         self.sb = self.work / "ravel-sandbox"
         for d in ("home", "config", "data", "state", "cache", "run", "tmp"):
@@ -693,9 +694,16 @@ class Ravel(Driver):
             "# RAV-63 tab showcase (throwaway HOME). Sleep settings: "
             + ("most aggressive presets in Settings > Performance.\n" if self.aggressive else "defaults.\n")
             + "# Automation is on only so the harness can scroll, click and type in the 10 used tabs.\n"
-            "[automation]\nenabled = true\n\n"
-            f"[automation.spaces.default]\ntrust = \"full-control\"\nallowed_domains = [{dom}]\n\n"
-            "[lifecycle]\nenabled = true\n" + life)
+            # Shared logins: since Dec 19 2026 Ravel otherwise refuses to act on any page of a site that has set
+            # a cookie. The profile is empty and signed out everywhere.
+            "[automation]\nenabled = true\nallow_agent_auth = true\n\n"
+            f"[automation.spaces.default]\ntrust = \"full-control\"\nlogins = \"shared\"\nallow_agent_auth = true\n"
+            f"allowed_domains = [{dom}]\n\n"
+            # Since Dec 19 2026 Ravel blocks ads and trackers and hides cookie banners by default. Chromium and
+            # Firefox run without a blocker, so the comparison runs switch it off: every browser loads the same.
+            + ("" if self.as_installed else
+               "[privacy]\nblock_ads_and_trackers = false\nhide_cookie_popups = false\n\n")
+            + "[lifecycle]\nenabled = true\n" + life)
 
     def prepare(self, home_url: str, urls: list[str], domains: list[str]) -> None:
         """A session with every tab (restored tabs load when first shown), like soak.py's profile."""
@@ -869,6 +877,8 @@ def make(name: str, tools: dict, work: Path, display_env: dict, base_env: dict, 
         return Ravel(tools, work, display_env, base_env, run_id)
     if name == "ravel-aggressive":
         return Ravel(tools, work, display_env, base_env, run_id, aggressive=True)
+    if name == "ravel-as-installed":
+        return Ravel(tools, work, display_env, base_env, run_id, as_installed=True)
     raise ValueError(name)
 
 
