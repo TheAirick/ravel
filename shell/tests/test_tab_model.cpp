@@ -13970,6 +13970,8 @@ void test_rav268_closed_folder_comes_back()
         auto const* innerBack = folderNamed(m, QStringLiteral("Inner"));
         check(folder && folder->color == QColor(QStringLiteral("#9ECE6A")) && folder->isPinned && folder->workspaceId == QStringLiteral("default"),
             "RAV-268: one Ctrl+Shift+T brings the folder back with its name and colour");
+        if (!folder)
+            return; // the rest is about what is in it
         check(innerBack && folder && innerBack->parentGroupId == folder->id && innerBack->color == QColor(QStringLiteral("#F7768E"))
                 && innerBack->viewMode == QStringLiteral("grid") && folderNamed(m, QStringLiteral("Empty inside"))
                 && folderNamed(m, QStringLiteral("Empty inside"))->parentGroupId == folder->id,
