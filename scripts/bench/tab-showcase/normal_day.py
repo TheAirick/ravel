@@ -47,10 +47,9 @@ import showcase
 from showcase import log, read
 
 ROUND_S = 300
-# YouTube's player names its state on itself.
-BIG_PLAY = ".html5-video-player.unstarted-mode .ytp-large-play-button"
-PLAY = ".html5-video-player:not(.playing-mode):not(.buffering-mode) .ytp-play-button"
-PAUSE = ".html5-video-player.playing-mode .ytp-play-button"
+# Vimeo's play button shows what a press would do.
+PLAY = "button[data-play-button]:has(svg[data-play-icon])"
+PAUSE = "button[data-play-button]:has(svg[data-pause-icon])"
 EDITOR = ".editor__inner"  # StackEdit's writing area
 drivers.KEYS["ArrowUp"] = ("ArrowUp", "ArrowUp", 38, "")
 UBLOCK_ID = "blockjmkbacgjkknlgpkjjiijinjdanf"  # Helium's bundled uBlock Origin
@@ -513,11 +512,8 @@ class Day(showcase.Run):
             if want:  # a page may only start sound after a real key or click, and Ravel's automation clicks don't count
                 with contextlib.suppress(Exception):
                     self.d.key(tab, "ArrowUp")
-            for sel in ([BIG_PLAY, PLAY] if want else [PAUSE]):
-                with contextlib.suppress(Exception):
-                    if self.d.click(tab, sel):
-                        presses += 1
-                        break
+            with contextlib.suppress(Exception):
+                presses += bool(self.d.click(tab, PLAY if want else PAUSE))
             time.sleep(1)
             ok = self.moving() == want
         self.event("video", want="play" if want else "pause", ok=ok, presses=presses, sound=self.sound(),

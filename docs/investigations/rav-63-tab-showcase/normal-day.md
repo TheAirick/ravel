@@ -23,9 +23,10 @@ short, light check of the script itself.
 | Helium only, 5 more | The quiet tabs are put to sleep by hand and measured again (see below). |
 
 The pages are in `scripts/bench/tab-showcase/normal-day.tsv`. The 30 quiet ones are from the 100-site list.
-Nothing signs in, so two of the busy tabs are stand-ins:
+Nothing signs in, so three of the busy tabs are stand-ins:
 
-- **Video:** Sintel, a 15-minute film, on YouTube. The real thing, signed out.
+- **Video:** Sintel, a 15-minute film, on Vimeo instead of YouTube. In a test here YouTube played in Ravel, but in Helium
+  it broke off after 17 seconds with "Something went wrong".
 - **Feed:** DEV Community, instead of a social feed that needs an account.
 - **Web app:** the StackEdit text editor, instead of mail or an online document.
 - **Article:** Wikipedia's page on Linux. The real thing.

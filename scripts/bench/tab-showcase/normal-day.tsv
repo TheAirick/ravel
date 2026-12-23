@@ -1,7 +1,8 @@
 # RAV-63 normal day: 4 tabs in use and 30 left alone. Same pages, same order, in both browsers.
 # Format: role <TAB> name <TAB> URL. All public, signed out. The 30 quiet ones come from sites-100.tsv.
-# Stand-ins, as nothing may sign in: DEV Community's public feed for a social feed, and the StackEdit text editor
-# for a web app (instead of mail or an online document). The film is long enough never to end during the test.
+# Stand-ins, as nothing may sign in: DEV Community's public feed for a social feed, the StackEdit text editor for a
+# web app (instead of mail or an online document), and Vimeo for YouTube (which broke off with "Something went wrong"
+# in Helium after 17 seconds). The film is long enough never to end during the test.
 quiet	Wikipedia: Main Page	https://en.wikipedia.org/wiki/Main_Page
 quiet	Google	https://www.google.com/
 quiet	BBC News	https://www.bbc.com/news
@@ -32,7 +33,7 @@ quiet	TechCrunch	https://techcrunch.com/
 quiet	Allrecipes	https://www.allrecipes.com/
 quiet	Phoronix	https://www.phoronix.com/
 quiet	Airbnb	https://www.airbnb.com/
-video	YouTube: Sintel	https://www.youtube.com/watch?v=eRsGyueVLvQ
+video	Vimeo: Sintel	https://vimeo.com/59785024
 feed	DEV Community	https://dev.to/
 app	StackEdit	https://stackedit.io/app
 article	Wikipedia: Linux	https://en.wikipedia.org/wiki/Linux
