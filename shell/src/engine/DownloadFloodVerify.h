@@ -20,6 +20,9 @@ namespace Ravel {
 //                         T-2 on its own 1.5 s after the click
 //   /plain                a plain page
 //   /dl?t=T&i=K           an attachment named "T-K.txt"
+//   /fail-first?t=T       a page with links to two downloads that fail (/dead) and two that work; the
+//                         check starts them with window.__start(id)
+//   /dead                 hangs up without an answer
 class DownloadFloodFixtureServer {
 public:
     DownloadFloodFixtureServer() = default;
@@ -48,7 +51,8 @@ private:
 // shell. A page that starts 12 downloads gets its first file saved and the other 11 held (nothing
 // on disk) behind the prompt bar; Allow saves all 11 and is remembered (the next burst is saved
 // without asking); Block on another site saves nothing more and is remembered; leaving the page
-// drops what is held; a click on the page lets one more download through; no QML warnings.
+// drops what is held; a click on the page lets one more download through; one that fails with nothing
+// saved doesn't use up the page's first, but only once; no QML warnings.
 // Saves light and dark screenshots of the prompt to $RAVEL_DOWNLOAD_SHOT_DIR when set. Exits the
 // app with the result.
 void runDownloadFloodVerify(QQmlApplicationEngine& engine, DownloadFloodFixtureServer const& siteA,

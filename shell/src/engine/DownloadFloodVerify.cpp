@@ -3,6 +3,7 @@
 #include "config/RavelConfig.h"
 #include "engine/RavelWebViewItem.h"
 #include "model/DownloadGuard.h"
+#include "model/DownloadsManager.h"
 #include "model/TabManager.h"
 
 #include <QCoreApplication>
@@ -261,6 +262,18 @@ void DownloadFloodFixtureServer::handleClient(int fd)
               "document.body.appendChild(a);a.click();}window.__clicked=true;},250);"
               "</script></body></html>";
         resp = htmlResponse(body);
+    } else if (path == "/fail-first") {
+        QByteArray body = pageHead("Fail First", "linear-gradient(135deg,#475569,#0f766e)") + "<h1>Two broken links, two good ones</h1>";
+        for (int i = 0; i < 4; ++i) {
+            QByteArray const index = QByteArray::number(i);
+            body += "<a id=\"l" + index + "\" download href=\"" + (i < 2 ? "/dead" : "/dl") + "?t=" + tag + "&i=" + index + "\">" + index + "</a>";
+        }
+        body += "<script>window.__probe='fail-" + tag + "';"
+                "window.__start=i=>{document.getElementById('l'+i).click();return 'started';};</script></body></html>";
+        resp = htmlResponse(body);
+    } else if (path == "/dead") {
+        ::close(fd);
+        return;
     } else if (path == "/plain") {
         resp = htmlResponse(pageHead("Plain", "#334155") + "<h1>Nothing to download here</h1><script>window.__probe='plain';</script></body></html>");
     } else if (path == "/dl") {
@@ -544,7 +557,34 @@ void runDownloadFloodVerify(QQmlApplicationEngine& engine, DownloadFloodFixtureS
         QMetaObject::invokeMethod(nb, "allowClicked");
     Harness::pumpUntil([&]() { return !findVisibleItem(window->contentItem(), QStringLiteral("downloadNoticeBar")); }, 3000);
 
-    h.step(QStringLiteral("20.no-qml-warnings"), qmlWarnings.isEmpty(), QStringLiteral("%1 warning(s)").arg(qmlWarnings.size()));
+    // ---- 9. A download that fails with nothing saved leaves the page its first one, once (RAV-285) ----
+    guard->resetSitePermissions(siteKeyB);
+    auto failedDownloads = [&](QString const& tag) {
+        int count = 0;
+        for (QVariant const& v : DownloadsManager::instance()->items()) {
+            QVariantMap const item = v.toMap();
+            count += item.value(QStringLiteral("state")).toString() == QStringLiteral("failed")
+                && item.value(QStringLiteral("url")).toString().contains(QStringLiteral("/dead?t=%1&").arg(tag));
+        }
+        return count;
+    };
+    auto start = [&](int link) { return Harness::evalJs(view, QStringLiteral("window.__start(%1)").arg(link)) == QStringLiteral("started"); };
+    bool const failedFirst = load(baseB + QStringLiteral("/fail-first?t=h"), QStringLiteral("fail-h")) && start(0)
+        && Harness::pumpUntil([&]() { return failedDownloads(QStringLiteral("h")) == 1; }, 20000);
+    bool const nextSaved = failedFirst && start(2) && Harness::pumpUntil([&]() { return saved(QStringLiteral("h")) == 1; }, 20000) && !pending();
+    bool const thenAsks = nextSaved && start(3) && Harness::pumpUntil([&]() { return heldCount() == 1; }, 20000);
+    Harness::pumpMs(500);
+    h.step(QStringLiteral("20.failed-download-is-not-the-first"), thenAsks && saved(QStringLiteral("h")) == 1 && partials() == 0,
+        QStringLiteral("failed=%1 saved=%2 held=%3").arg(failedDownloads(QStringLiteral("h"))).arg(saved(QStringLiteral("h"))).arg(heldCount()));
+    bool failedTwice = load(baseB + QStringLiteral("/fail-first?t=i"), QStringLiteral("fail-i"));
+    for (int i = 0; i < 2; ++i)
+        failedTwice = failedTwice && start(i) && Harness::pumpUntil([&]() { return failedDownloads(QStringLiteral("i")) == i + 1; }, 20000);
+    bool const asksAtOnce = failedTwice && start(2) && Harness::pumpUntil([&]() { return heldCount() == 1; }, 20000);
+    Harness::pumpMs(500);
+    h.step(QStringLiteral("21.failing-on-purpose-gets-no-more"), asksAtOnce && saved(QStringLiteral("i")) == 0 && partials() == 0,
+        QStringLiteral("failed=%1 saved=%2 held=%3").arg(failedDownloads(QStringLiteral("i"))).arg(saved(QStringLiteral("i"))).arg(heldCount()));
+
+    h.step(QStringLiteral("22.no-qml-warnings"), qmlWarnings.isEmpty(), QStringLiteral("%1 warning(s)").arg(qmlWarnings.size()));
     for (auto const& w : qmlWarnings)
         std::cerr << "  QML warning: " << w.toString().toStdString() << "\n";
 
@@ -554,7 +594,8 @@ void runDownloadFloodVerify(QQmlApplicationEngine& engine, DownloadFloodFixtureS
         return;
     }
     std::cout << "ravel-shell: verify-download-flood OK (first file saved, burst held and asked once, Allow saves all and is "
-                 "remembered, Block saves nothing more and is remembered, leaving the page drops held files, a click allows one more)\n"
+                 "remembered, Block saves nothing more and is remembered, leaving the page drops held files, a click allows one more, "
+                 "a failed one isn't the page's first)\n"
               << std::flush;
     QCoreApplication::exit(0);
 }

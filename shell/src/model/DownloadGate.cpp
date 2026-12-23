@@ -79,8 +79,11 @@ void pruneTimes(QVector<qint64>& times, qint64 nowMs, qint64 windowMs)
 
 void DownloadGate::addView(int viewKey, qint64)
 {
-    if (!m_views.contains(viewKey))
-        m_views.insert(viewKey, ViewState {});
+    if (m_views.contains(viewKey))
+        return;
+    ViewState view;
+    view.pageId = m_nextPageId++;
+    m_views.insert(viewKey, view);
 }
 
 QVector<DownloadGate::HeldDownload> DownloadGate::removeView(int viewKey)
@@ -100,6 +103,7 @@ bool DownloadGate::movePage(int fromKey, int toKey)
     if (fromKey == toKey || from == m_views.end() || to == m_views.end() || from->isPrivate != to->isPrivate)
         return false;
     ViewState moved = std::exchange(*from, ViewState {});
+    from->pageId = m_nextPageId++;
     from->tabId = moved.tabId;
     from->isPrivate = moved.isPrivate;
     from->agentForTesting = moved.agentForTesting;
@@ -155,7 +159,9 @@ QVector<DownloadGate::HeldDownload> DownloadGate::resetPage(ViewState& view)
     QVector<HeldDownload> dropped = view.held;
     view.held.clear();
     view.heldOverflow = 0;
+    view.pageId = m_nextPageId++;
     view.count = 0;
+    view.failureForgiven = false;
     view.allowedTimes.clear();
     view.clicks.clear();
     view.overCap = false;
@@ -275,6 +281,7 @@ DownloadGate::Decision DownloadGate::decide(Request const& request, qint64 nowMs
     auto const allow = [&](Why why) {
         view.count += 1;
         view.allowedTimes.append(nowMs);
+        decision.pageId = view.pageId;
         return verdict(Verdict::Allow, why);
     };
 
@@ -318,6 +325,23 @@ DownloadGate::Decision DownloadGate::decide(Request const& request, qint64 nowMs
     }
     hold(view, request, nowMs, false);
     return verdict(Verdict::Hold, Why::Asked);
+}
+
+bool DownloadGate::noteNothingSaved(quint64 pageId)
+{
+    if (pageId == 0)
+        return false;
+    for (auto& view : m_views) {
+        if (view.pageId != pageId)
+            continue;
+        if (view.failureForgiven || view.count == 0)
+            return false;
+        // The burst cap still counts it (allowedTimes).
+        view.failureForgiven = true;
+        view.count -= 1;
+        return true;
+    }
+    return false;
 }
 
 DownloadGate::PromptState DownloadGate::prompt(int viewKey) const
