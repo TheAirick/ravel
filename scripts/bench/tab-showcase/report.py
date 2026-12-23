@@ -219,7 +219,9 @@ def hero(data: dict, summ: dict, out: Path, skip: frozenset = frozenset()) -> No
                   font=font(34, bold=False))
     else:
         draw.text((x, 120), f"{tabs} tabs open", fill="#ffffff", font=font(64))
-        draw.text((x, 200), f"{asleep} of them asleep", fill="#9fb0c3", font=font(34, bold=False))
+        gone = f.get("unloaded", 0)  # say what sleep means here: an unloaded page is not in memory at all
+        draw.text((x, 200), f"{gone} unloaded, load again when opened" if gone == asleep else
+                  f"{asleep} asleep, {gone} of them unloaded", fill="#9fb0c3", font=font(34, bold=False))
     # Memory as the total, swapped-out memory included, for every browser: the same way of counting
     # on both sides. In RAM alone would make a browser that pushed its memory into zram look small.
     me = summ[b]
@@ -256,9 +258,9 @@ def hero(data: dict, summ: dict, out: Path, skip: frozenset = frozenset()) -> No
 
 
 # Each browser's tab-sleeping setting, as the summary card states it.
-SETTING = {"ravel": "defaults: freeze after 2 min, unload after 15 min or sooner",
+SETTING = {"ravel": "freeze after 2 min; unload after 15 min or over 4 GB",
            "ravel-as-installed": "defaults, with ad, tracker and cookie-banner blocking on",
-           "ravel-aggressive": "most aggressive: set to freeze after 30 s, unload after 15 min",
+           "ravel-aggressive": "freeze after 30 s; unload after 15 min or over 4 GB",
            "chromium": "Memory Saver Maximum: discard after 2 h unused",
            "firefox": "tab unloading on (unloads only when memory runs low)",
            "helium": "Memory Saver Maximum: discard after 2 h unused",
