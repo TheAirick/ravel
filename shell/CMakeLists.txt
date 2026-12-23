@@ -495,6 +495,7 @@ set(RAVEL_VERIFY_SOURCES
     src/verify/VerifyReader.cpp
     src/verify/VerifyRenderCheck.cpp
     src/verify/VerifyRicingOnboarding.cpp
+    src/verify/VerifyMiniRavelStart.cpp
     src/verify/VerifySessionCookies.cpp
     src/verify/VerifySettings.cpp
     src/verify/VerifySmoke.cpp

@@ -907,6 +907,12 @@ public:
     Q_INVOKABLE QVariantMap sessionSaveStats() const;
     Q_INVOKABLE void setAutoSaveEnabled(bool enabled);
     Q_INVOKABLE bool isAutoSaveEnabled() const { return m_autoSaveEnabled; }
+    // RAV-304: while only Mini Ravel is open, session.json is left exactly as it is. It is written again
+    // once the main window opens (`leave` false), or before that when the saved tabs really changed (an
+    // import from Mini Ravel's Settings, an agent's tab left for the user).
+    Q_INVOKABLE void leaveSavedSessionAlone(bool leave);
+    // Loads what a full start would have loaded, after a loadSession(deferAllTabs) that nothing followed.
+    Q_INVOKABLE void loadActiveTabLeftAsleep();
 
     Q_INVOKABLE static QString displayHostForUrl(QString const& rawUrl);
     // RAV-40: two-tone pill display parts. kind: "web" | "insecure" | "file" | "internal" | "data" | "blank"
@@ -1431,6 +1437,7 @@ private:
     bool m_autoSaveEnabled { false };
     bool m_restoringSession { false };
     bool m_sessionWriteProtected { false };
+    std::optional<QJsonObject> m_untouchedSession; // see leaveSavedSessionAlone
     QString m_sessionNotice;
     QHash<QString, bool> m_lastWorkspaceSandboxed;
     QHash<QString, bool> m_lastWorkspaceAllowAuth;

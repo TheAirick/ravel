@@ -537,6 +537,12 @@ int main(int argc, char* argv[])
         QStringLiteral("verify-session-cookies-fixture"),
         QStringLiteral("Internal: the fixture site base URL for --verify-session-cookies-phase."),
         QStringLiteral("url"));
+    const QCommandLineOption verifyMiniRavelStartOption(
+        QStringLiteral("verify-mini-ravel-start"),
+        QStringLiteral("Verify RAV-304: with Ravel closed, a link from another app opens only Mini Ravel; the saved session is never touched, and the full Ravel opens with it on the next plain start or Ctrl+O. Real shells in throwaway folders."));
+    const QCommandLineOption verifyMiniRavelStartChildOption(
+        QStringLiteral("verify-mini-ravel-start-child"),
+        QStringLiteral("Internal: a child shell of --verify-mini-ravel-start, which says what it shows and does what it is told. Refuses to run outside RAVEL_VERIFY_MINI_RAVEL_START_SANDBOX."));
     const QCommandLineOption verifyAgentBridgeOption(
         QStringLiteral("verify-agent-bridge"),
         QStringLiteral("Verify RAV-11b interactive live-shell agent bridge: kill switch, read-only vs full-control policy, password redaction, click/fill/type/key/wait/screenshot, colored rim + Pause/Take Over UI, split/switch-space/sleep-tab, and strict isolation."));
@@ -688,6 +694,8 @@ int main(int argc, char* argv[])
     parser.addOption(verifySessionCookiesOption);
     parser.addOption(verifySessionCookiesPhaseOption);
     parser.addOption(verifySessionCookiesFixtureOption);
+    parser.addOption(verifyMiniRavelStartOption);
+    parser.addOption(verifyMiniRavelStartChildOption);
     parser.addOption(verifyAgentBridgeOption);
     parser.addOption(verifyClipboardOption);
     parser.addOption(verifyRicingOnboardingOption);
@@ -812,6 +820,17 @@ int main(int argc, char* argv[])
         }
         if (!Ravel::sessionCookiesRestartSandboxOk(&why)) {
             std::cerr << "ravel-shell: refusing --verify-session-cookies-phase: " << why.toStdString() << "\n";
+            return 2;
+        }
+    }
+    // Runs only child shells, each in a throwaway sandbox, so it needs no window of its own.
+    if (parser.isSet(verifyMiniRavelStartOption))
+        return Ravel::runVerifyMiniRavelStart();
+    const bool verifyMiniRavelStartChild = parser.isSet(verifyMiniRavelStartChildOption);
+    if (verifyMiniRavelStartChild) {
+        QString why;
+        if (!Ravel::miniRavelStartSandboxOk(&why)) {
+            std::cerr << "ravel-shell: refusing --verify-mini-ravel-start-child: " << why.toStdString() << "\n";
             return 2;
         }
     }
@@ -1057,6 +1076,10 @@ int main(int argc, char* argv[])
     // forward. A running shell from before `raise` existed rejects it; `open` with no URL does the
     // same thing there.
     bool const launchHasLink = peekFlag || !positionalArgs.isEmpty();
+    // Whether this launch's link belongs in Mini Ravel: the one answer for a Ravel that is already
+    // running and for this one, if it has to start (RAV-304).
+    bool const linkGoesToMiniRavel = launchHasLink && config->peekEnabled()
+        && (peekFlag || config->peekOpenExternalLinks());
     auto sayWaiting = [said = std::make_shared<bool>(false)]() {
         if (std::exchange(*said, true))
             return;
@@ -1065,11 +1088,8 @@ int main(int argc, char* argv[])
     auto requestRunningInstance = [&](int timeoutMs, QString* outErr) {
         if (launchHasLink) {
             QString const targetUrl = peekFlag ? peekUrl : positionalArgs.first();
-            bool const wantPeekAction = peekFlag
-                ? config->peekEnabled()
-                : (config->peekEnabled() && config->peekOpenExternalLinks());
             return Ravel::ShellHandoff::sendRequest(handoffSocketPath,
-                wantPeekAction ? QStringLiteral("peek") : QStringLiteral("open"), targetUrl, outErr, timeoutMs, sayWaiting);
+                linkGoesToMiniRavel ? QStringLiteral("peek") : QStringLiteral("open"), targetUrl, outErr, timeoutMs, sayWaiting);
         }
         auto status = Ravel::ShellHandoff::sendRequest(handoffSocketPath, QStringLiteral("raise"), QString(), outErr, timeoutMs, sayWaiting);
         if (status == Ravel::ShellHandoff::SendStatus::Rejected)
@@ -1091,9 +1111,9 @@ int main(int argc, char* argv[])
     // up, so until then shell.lock says that it is starting, and this launch waits for it (RAV-252).
     // Whoever holds shell.lock is the one browser on this profile.
     static int instanceLockFd = -1;
+    bool const launchWantsOwnStart = resetSession || showOnboarding || exerciseHoverOverlay;
     if (!smokeTest && !renderCheck && !printGraphicsInfo && !verifyPeek && !handoffSocketPath.isEmpty()) {
         using Outcome = Ravel::ShellHandoff::LaunchOutcome::Kind;
-        bool const launchWantsOwnStart = resetSession || showOnboarding || exerciseHoverOverlay;
         Ravel::ShellHandoff::LaunchRequest request;
         if (launchHasLink || !launchWantsOwnStart)
             request = requestRunningInstance;
@@ -1127,9 +1147,13 @@ int main(int argc, char* argv[])
         }
     }
 
+    // `ravel-shell <link>`, what the desktop runs, on a profile that takes part in the handoff above.
+    // Several links, or a launch that asks for a full start, open the whole browser.
+    bool const oneLinkFromAnotherApp = !peekFlag && positionalArgs.size() == 1 && !initialUrl.isEmpty()
+        && !handoffSocketPath.isEmpty() && !launchWantsOwnStart;
     const bool startInPeekMode = !smokeTest && !renderCheck && !printGraphicsInfo
         && !verifySettings && !verifyLifecycle && !verifyResume && !verifyMediaWake && !verifySleepUi && !verifyMediaSpaces && !verifyResumeLive && !verifyPalette && !verifyIcons && !verifyPopouts && !verifyZoom && !verifyGlass && !verifyTileFolders && !verifyTabDrag && !verifyImport && !verifyReader && !verifySpaceOrganizer && !verifyLinkRouting && !verifyStartPage && !verifyCrash && !verifySelect && !verifyDownloadFlood && !verifyContentBlocker && !verifyBeforeUnload && !verifyScreenShare && !verifyAddressRetry && !verifyMiniRavelMove && !verifySessionCookies && !readmeShots && !motionHarness
-        && ((peekFlag && config->peekEnabled()) || verifyPeek);
+        && ((linkGoesToMiniRavel && (peekFlag || oneLinkFromAnotherApp)) || verifyPeek);
     Ravel::GlassBridge::configureAlphaBuffer(config->glassMode());
     config->setStartupAlphaBuffer(config->glassMode().compare(QStringLiteral("off"), Qt::CaseInsensitive) != 0);
 
@@ -1648,7 +1672,7 @@ int main(int argc, char* argv[])
         QVariantMap initialProps;
         if (startInPeekMode) {
             initialProps.insert(QStringLiteral("startInPeekMode"), true);
-            QString const effectivePeekUrl = verifyPeek ? peekPage1Url : peekUrl;
+            QString const effectivePeekUrl = verifyPeek ? peekPage1Url : (peekFlag ? peekUrl : initialUrl);
             if (!effectivePeekUrl.isEmpty())
                 initialProps.insert(QStringLiteral("initialPeekUrl"), effectivePeekUrl);
         } else if (verifyThemeSync) {
@@ -1670,12 +1694,14 @@ int main(int argc, char* argv[])
         }
         initialProps.insert(QStringLiteral("sessionPersistenceEnabled"), sessionPersistenceEnabled);
         initialProps.insert(QStringLiteral("resetSession"), resetSession);
-        bool const autoShowOnboarding = showOnboarding
-            || (sessionPersistenceEnabled
-                && !startInPeekMode
-                && verifyZoomPhase.isEmpty()
-                && Ravel::OnboardingManager::instance()->shouldAutoShow());
-        initialProps.insert(QStringLiteral("initialShowOnboarding"), autoShowOnboarding);
+        bool const welcomeIsDue = sessionPersistenceEnabled
+            && verifyZoomPhase.isEmpty()
+            && Ravel::OnboardingManager::instance()->shouldAutoShow();
+        initialProps.insert(QStringLiteral("initialShowOnboarding"), showOnboarding || (welcomeIsDue && !startInPeekMode));
+        if (welcomeIsDue && startInPeekMode) {
+            Ravel::OnboardingManager::instance()->waitForMainWindow();
+            initialProps.insert(QStringLiteral("welcomeWaits"), true);
+        }
         engine.setInitialProperties(initialProps);
 
         Ravel::ChromeResolver::instance()->setQmlEngine(&engine);
@@ -2149,6 +2175,7 @@ int main(int argc, char* argv[])
                 });
                 return true;
             } },
+            { verifyMiniRavelStartChild, true, Ravel::runVerifyMiniRavelStartChild },
             { verifyAgentBridge, true, Ravel::runVerifyAgentBridge },
             { verifyClipboard, true, Ravel::runVerifyClipboard },
             { verifyRicingOnboarding, true, Ravel::runVerifyRicingOnboarding },

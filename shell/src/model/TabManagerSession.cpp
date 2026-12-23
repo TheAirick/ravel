@@ -82,6 +82,21 @@ void TabManager::setAutoSaveEnabled(bool enabled)
         m_sessionSaveTimer.stop();
 }
 
+void TabManager::leaveSavedSessionAlone(bool leave)
+{
+    if (leave)
+        m_untouchedSession = serializeSessionToJson();
+    else
+        m_untouchedSession.reset();
+}
+
+void TabManager::loadActiveTabLeftAsleep()
+{
+    auto const* tab = tabById(m_activeTabId);
+    if (tab && !tab->isLoaded && !tab->explicitlyUnloaded && !tab->leftForUser)
+        activateTab(tab->id);
+}
+
 void TabManager::scheduleSessionSave()
 {
     if (!m_autoSaveEnabled || m_restoringSession || m_sessionWriteProtected)
@@ -1037,6 +1052,13 @@ bool TabManager::saveSessionNow()
     if (path.isEmpty())
         return false;
     QJsonObject const root = serializeSessionToJson();
+    if (m_untouchedSession) {
+        if (root == *m_untouchedSession) {
+            emit sessionSavedSync(); // what is on disk is already right; the logins are saved with it
+            return true;
+        }
+        m_untouchedSession.reset();
+    }
     bool const meaningful = SessionStore::isMeaningfulSession(root);
     QString err;
     bool const ok = m_sessionWriter->writeNow(path, SessionStore::encodeSession(root), &err, meaningful);
@@ -1061,6 +1083,13 @@ void TabManager::saveSessionInBackground()
     QElapsedTimer t;
     t.start();
     std::shared_ptr<SessionSnapshot const> snap = captureSessionSnapshot();
+    if (m_untouchedSession) {
+        if (sessionSnapshotToJson(*snap) == *m_untouchedSession) {
+            emit sessionSavedBackground();
+            return;
+        }
+        m_untouchedSession.reset();
+    }
     qint64 const ns = t.nsecsElapsed();
     m_sessionSnapshotCount++;
     m_sessionSnapshotNsTotal += ns;
