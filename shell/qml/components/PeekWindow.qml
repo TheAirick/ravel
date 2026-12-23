@@ -35,6 +35,9 @@ Window {
     readonly property Item popoverBackdropSource: peekFrame
     property int _compactToggleRestoreWidth: 960
     property int closeTimeoutMs: 3000
+    property bool _comingHere: false
+    property bool _besideMain: true // see showHere()
+    property bool _heightHeld: false
     property string _pendingCloseAction: ""
     property string _pendingPromoteWorkspaceId: ""
     property string _pendingSettingsUrl: ""
@@ -180,14 +183,14 @@ Window {
         ? qsTr("Settings \u2014 Mini Ravel")
         : (currentTitle.length > 0 ? (currentTitle + " \u2014 Mini Ravel") : qsTr("Mini Ravel"))
     flags: Qt.Window | Qt.FramelessWindowHint
-    transientParent: peekWin.standaloneMode ? null : peekWin.mainWindow
+    transientParent: peekWin.standaloneMode || !peekWin._besideMain ? null : peekWin.mainWindow
     color: "transparent"
     visible: false
 
     minimumWidth: 480
-    minimumHeight: 360
+    minimumHeight: _heightHeld ? height : 360
     maximumWidth: Math.max(minimumWidth, Math.min(1440, (screen && screen.width > 0) ? Math.round(screen.width * 0.75) : 1440))
-    maximumHeight: Math.max(minimumHeight, Math.min(1000, (screen && screen.height > 0) ? Math.round(screen.height * 0.75) : 1000))
+    maximumHeight: _heightHeld ? height : Math.max(minimumHeight, Math.min(1000, (screen && screen.height > 0) ? Math.round(screen.height * 0.75) : 1000))
     width: 960
     height: 680
 
@@ -503,7 +506,7 @@ Window {
         peekWin.stopTransitions()
         applyInitialGeometry()
         peekWin.peekActive = true
-        peekWin.visible = true
+        peekWin.showHere()
         peekWin._geometryInitialized = true
         peekWin.raise()
         peekWin.requestActivate()
@@ -580,7 +583,7 @@ Window {
             pageFrameWaitTimer.restart()
         }
         peekWin.peekActive = true
-        peekWin.visible = true
+        peekWin.showHere()
         peekWin._geometryInitialized = true
         peekWin.raise()
         peekWin.requestActivate()
@@ -809,7 +812,7 @@ Window {
             peekWin._geometryInitialized = false
             applyInitialGeometry()
             peekWin.peekActive = true
-            peekWin.visible = true
+            peekWin.showHere()
             peekWin._geometryInitialized = true
         }
         peekWin.raise()
@@ -876,6 +879,31 @@ Window {
         } else if (!wasStandalone && !peekWin.mainWindowClosing && peekWin.mainWindow && peekWin.mainWindow.visible) {
             peekWin.mainWindow.requestActivate()
         }
+    }
+
+    // Opens this window on the workspace the person is on. Niri and GNOME open a window that belongs to
+    // the main one where the main one is, so it only belongs to it while the person is in it. Without a
+    // parent, tiling desktops (Hyprland, Sway, Niri) float a window whose height can't change, so the
+    // height is held until the first frame is up.
+    function showHere() {
+        peekWin._besideMain = !peekWin.tabManager || peekWin.tabManager.focusWindow === peekWin.mainWindow
+        peekWin._heightHeld = !peekWin._besideMain
+        peekWin.visible = true
+    }
+
+    onFrameSwapped: peekWin._heightHeld = false
+
+    // Brings this window to the workspace the person is on. Wayland has no "move to that workspace", but
+    // a window that is hidden and shown again is a new one to the desktop, which opens it there. The
+    // page stays as it is: only the window's surface is new.
+    function comeHere() {
+        peekWin._comingHere = true
+        peekWin.visible = false
+        peekWin.showHere()
+        peekWin._comingHere = false
+        peekWin.raise()
+        peekWin.requestActivate()
+        Qt.callLater(function() { if (peekWin.activeWebView) peekWin.activeWebView.forceActiveFocus() })
     }
 
     function showMainWindow() {
@@ -1159,7 +1187,7 @@ Window {
     }
 
     onVisibleChanged: {
-        if (!visible) {
+        if (!visible && !_comingHere) {
             geometrySaveDebounce.stop()
             if (_geometryInitialized) {
                 persistCurrentGeometry(true)

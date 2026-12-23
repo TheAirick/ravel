@@ -488,7 +488,9 @@ set(RAVEL_VERIFY_SOURCES
     src/verify/VerifyLinkRouting.cpp
     src/verify/VerifyPalette.cpp
     src/verify/VerifyPeek.cpp
+    src/verify/MiniRavelFixture.h
     src/verify/VerifyMiniRavelMove.cpp
+    src/verify/VerifyMiniRavels.cpp
     src/verify/VerifyPopouts.cpp
     src/verify/VerifyPrivateSession.cpp
     src/verify/VerifyScreenShare.cpp
