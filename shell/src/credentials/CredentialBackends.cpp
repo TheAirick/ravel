@@ -10,6 +10,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QRegularExpression>
 #include <QtLogging>
 #include <QUrl>
 
@@ -135,12 +136,13 @@ QString CredentialBackends::findExecutableInPathDirs(QString const& binaryName, 
     return {};
 }
 
-QString CredentialBackends::findOnePasswordTool(QStringList const& pathDirs)
+QString CredentialBackends::findOnePasswordTool(QStringList const& pathDirs, uid_t installedBy)
 {
     for (QString const& dir : pathDirs) {
         QString const path = findExecutableInPathDirs(QStringLiteral("op"), { dir });
         struct stat info {};
-        if (!path.isEmpty() && ::stat(QFile::encodeName(path).constData(), &info) == 0 && (info.st_mode & S_ISGID))
+        if (!path.isEmpty() && ::stat(QFile::encodeName(path).constData(), &info) == 0 && (info.st_mode & S_ISGID)
+            && info.st_uid == installedBy)
             return path;
     }
     return findExecutableInPathDirs(QStringLiteral("op"), pathDirs);
@@ -166,7 +168,8 @@ CredentialBackends::ToolProblem CredentialBackends::problemFromToolText(QString 
             return ToolProblem::NotApproved;
         if (says({ "No accounts configured", "not currently signed in" }))
             return ToolProblem::NotSetUp;
-        if (says({ "locked" }))
+        static QRegularExpression const locked(QStringLiteral("\\blocked\\b"), QRegularExpression::CaseInsensitiveOption);
+        if (toolText.contains(locked)) // not "blocked"
             return ToolProblem::Locked;
         return ToolProblem::Other;
     }
@@ -326,6 +329,8 @@ bool CredentialBackends::runSubprocess(
     }
     sigset_t childSigMask;
     sigemptyset(&childSigMask);
+    // Not HostEnvironment::terminalSignals: in the background of a terminal a tool that asks there would
+    // stop and wait for nobody. Ignored, as a restarted Ravel does, its question fails at once.
     ::posix_spawnattr_setsigdefault(&spawnAttr, &sigpipeSet);
     ::posix_spawnattr_setsigmask(&spawnAttr, &childSigMask);
     ::posix_spawnattr_setflags(&spawnAttr, POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK);

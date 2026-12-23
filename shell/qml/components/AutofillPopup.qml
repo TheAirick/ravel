@@ -480,7 +480,7 @@ GlassPopup {
                             ? Theme.fillPressed
                             : (tryAgainMouse.containsMouse ? Theme.fillStrong : Theme.fillMuted)
                         border.width: 1
-                        border.color: Theme.stroke
+                        border.color: contentFocusScope.activeFocus ? Theme.focusRing : Theme.stroke // Enter presses it
 
                         Text {
                             id: tryAgainLabel

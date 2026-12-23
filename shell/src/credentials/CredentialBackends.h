@@ -9,6 +9,7 @@
 #include <QVector>
 
 #include <memory>
+#include <sys/types.h>
 
 namespace Ravel {
 
@@ -61,8 +62,9 @@ public:
     static QStringList systemPathDirs();
     static QString findExecutableInPathDirs(QString const& binaryName, QStringList const& pathDirs);
     // 1Password only talks to an op that is set up for its app (set-group-ID onepassword-cli), so the
-    // first such copy wins over a plain one earlier in PATH. With no such copy: the first op.
-    static QString findOnePasswordTool(QStringList const& pathDirs);
+    // first such copy wins over a plain one earlier in PATH. With no such copy: the first op. Only one
+    // that root installed counts: anyone can put a set-group-ID file in a folder of their own.
+    static QString findOnePasswordTool(QStringList const& pathDirs, uid_t installedBy = 0);
 
     // Strictly sanitizes a TOTP code: strips spaces/hyphens and returns "" unless
     // the result is strictly 4..10 ASCII digits (NEVER returns raw seeds or URIs).

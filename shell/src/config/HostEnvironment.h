@@ -294,11 +294,25 @@ inline void restoreStderrInChild() noexcept
         ::dup2(fd, STDERR_FILENO);
 }
 
+// RAV-270: what a terminal sends its programs when the session's first program ends (SIGHUP) and when
+// one in the background reads from it or changes it (SIGTTIN, SIGTTOU). The first ends a program, the
+// others stop all of Ravel, even if only a tool it runs did it. A restarted Ravel ignores them
+// (startReplacement()), and so do its Ladybird helpers. Programs for the user get the usual handling.
+inline constexpr int terminalSignals[] = { SIGHUP, SIGTTIN, SIGTTOU };
+
+// In a child between fork and exec (QProcess's child process modifier): async-signal-safe syscalls only.
+inline void restoreTerminalSignalsInChild() noexcept
+{
+    for (int const sig : terminalSignals)
+        ::signal(sig, SIG_DFL);
+}
+
 inline void restoreHostLimitsInChild() noexcept
 {
     restoreFileLimitInChild();
     restoreCoreLimitInChild();
     restoreStderrInChild();
+    restoreTerminalSignalsInChild();
 }
 
 inline void restoreHostLimitsOf(pid_t pid)
@@ -335,19 +349,29 @@ inline bool startDetached(QString const& program, QStringList const& args, QStri
 }
 
 // RAV-270: starts PROGRAM as this Ravel's replacement (a restart after an update). To everyone else it
-// looks as if it was opened the way this one was: same session, same terminal, same parent process,
-// and so does the replacement's own replacement. Not startDetached(): that puts a program in the
-// session of a helper that ends at once, with no terminal. 1Password turned every Ravel started like
-// that away, until it was opened by hand. Which part it minds is not public; its docs say it goes by
-// "the current tty, plus the start time"
-// (https://developer.1password.com/docs/cli/app-integration-security/). False if it didn't start.
+// looks as if it was opened the way this one was: same session, process group, terminal and parent
+// process, and so does the replacement's own replacement. Not startDetached(): that puts a program in
+// the session of a helper that ends at once, with no terminal. 1Password turned every Ravel started
+// like that away, until it was opened by hand. Which part it minds is not public; its docs say it goes
+// by "the current tty, plus the start time"
+// (https://developer.1password.com/docs/cli/app-integration-security/).
+//
+// Two cases can't stay the same, because the terminal goes when the session's first program ends: this
+// Ravel is that program (the replacement gets a session of its own, without a terminal), or a script
+// that ends with this Ravel is. 1Password may still refuse the replacement there, but it runs.
+//
+// False if it didn't start.
 inline bool startReplacement(QString const& program, QProcessEnvironment const& env)
 {
     QByteArray path = QFile::encodeName(program);
     char* const argv[] = { path.data(), nullptr };
     std::vector<QByteArray> storage;
-    for (QString const& entry : env.toStringList())
-        storage.push_back(entry.toLocal8Bit());
+    for (QString const& name : env.keys()) {
+        // A value we didn't change goes on byte for byte: it may not be valid text.
+        QByteArray const raw = qgetenv(name.toLocal8Bit().constData());
+        QString const value = env.value(name);
+        storage.push_back(name.toLocal8Bit() + '=' + (QString::fromLocal8Bit(raw) == value ? raw : value.toLocal8Bit()));
+    }
     std::vector<char*> envp;
     envp.reserve(storage.size() + 1);
     for (QByteArray& entry : storage)
@@ -376,7 +400,14 @@ inline bool startReplacement(QString const& program, QProcessEnvironment const& 
         if (leadsSession)
             ::setsid();
         restoreHostLimitsInChild();
+        for (int sig = 1; sig < NSIG; ++sig) { // our handlers go before signals are let in again
+            struct sigaction action {};
+            if (::sigaction(sig, nullptr, &action) == 0 && action.sa_handler != SIG_IGN && action.sa_handler != SIG_DFL)
+                ::signal(sig, SIG_DFL);
+        }
         ::signal(SIGPIPE, SIG_DFL);
+        for (int const sig : terminalSignals)
+            ::signal(sig, SIG_IGN);
         ::sigprocmask(SIG_SETMASK, &before, nullptr);
         ::execve(argv[0], argv, envp.data());
         int const error = errno;

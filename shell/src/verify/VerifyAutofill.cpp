@@ -1025,7 +1025,8 @@ bool runVerifyAutofill(VerifyContext& ctx)
                         stayedOpen = waitUntil([&]() { return shows(message) && button->isVisible(); }, 2000);
 
                         mockBackend->failList.store(false);
-                        clickItem(button);
+                        QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier); // the keyboard works too
+                        QCoreApplication::sendEvent(quickWin, &enter);
                         recovered = waitUntil([&]() {
                             return autofillPopup->property("visible").toBool() && autofillPopup->property("entryCount").toInt() == 1;
                         }, 2000) && mockBackend->listCalls.load() == before + 2;
@@ -1179,7 +1180,7 @@ bool runVerifyAutofill(VerifyContext& ctx)
                             stError = statusLabel->property("text").toString();
                             return !credMgr->indexing() && stError.contains(QStringLiteral("Unlock 1Password to continue"));
                         }, 2000);
-                        settingsStatusErrorOk = stError.contains(QStringLiteral("1Password ready"))
+                        settingsStatusErrorOk = !stError.contains(QStringLiteral("1Password ready"))
                             && stError.contains(QStringLiteral("Unlock 1Password to continue"));
 
                         mockBackend->failList.store(false);

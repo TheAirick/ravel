@@ -21,10 +21,12 @@
 #include <QThread>
 
 #include <atomic>
+#include <csignal>
 #include <cstdlib>
 #include <fcntl.h>
 #include <iostream>
 #include <sys/stat.h>
+#include <termios.h>
 #include <unistd.h>
 
 namespace {
@@ -1067,7 +1069,7 @@ char const* const kOpRefused = "[ERROR] 2026/12/22 19:52:56 connecting to deskto
                                "installed correctly, then open the 1Password app, select 1Password > Settings > Developer and make sure "
                                "the 'Integrate with 1Password CLI' setting is turned on.";
 
-// "session terminal parent" of a process, from /proc: what 1Password can tell about who runs op.
+// "session terminal group parent" of a process, from /proc: what 1Password can tell about who runs op.
 QByteArray whoIs(pid_t pid)
 {
     QFile stat(QStringLiteral("/proc/%1/stat").arg(pid));
@@ -1075,7 +1077,7 @@ QByteArray whoIs(pid_t pid)
         return "gone";
     QByteArray const line = stat.readAll();
     QList<QByteArray> const fields = line.mid(line.lastIndexOf(')') + 2).split(' ');
-    return fields.size() < 5 ? QByteArray("?") : fields.at(3) + ' ' + fields.at(4) + ' ' + fields.at(1);
+    return fields.size() < 5 ? QByteArray("?") : fields.at(3) + ' ' + fields.at(4) + ' ' + fields.at(2) + ' ' + fields.at(1);
 }
 
 // A stand-in op that only answers in a session with a terminal and its first process still there. The
@@ -1132,6 +1134,79 @@ int runPretendDesktop(QString const& dir)
     return done ? 0 : 3;
 }
 
+// A terminal of its own for the program QProcess is about to start, as the first of a new session.
+std::function<void()> withTerminal(int master)
+{
+    QByteArray const name = (::grantpt(master) == 0 && ::unlockpt(master) == 0) ? QByteArray(::ptsname(master)) : QByteArray();
+    return [name]() {
+        ::setsid();
+        ::open(name.constData(), O_RDWR); // the first terminal a session opens becomes its own
+    };
+}
+
+// Stands in for a Ravel that restarts itself once, in a terminal that then goes on without it: the
+// script that opened it ends ("script"), or the shell takes the terminal back ("shell"). The new one
+// must still be there afterwards, whatever it or a tool does with the terminal, and says so in the log.
+int runLeftBehindRavel(QString const& dir, QString const& what, bool restarted)
+{
+    if (!restarted) {
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert(QStringLiteral("RAVEL_TEST_RESTARTED"), QStringLiteral("1"));
+        env.insert(QStringLiteral("RAVEL_TEST_DIR"), dir);
+        env.insert(QStringLiteral("RAVEL_TEST_LEFT_BEHIND"), what);
+        return Ravel::HostEnvironment::startReplacement(QCoreApplication::applicationFilePath(), env) ? 0 : 1;
+    }
+    QByteArray said = "still here";
+    pid_t const first = ::getsid(0);
+    if (what == QStringLiteral("script")) {
+        waitUntil([&]() { return ::kill(first, 0) != 0; }, 10000);
+        QThread::msleep(200);
+        if (qgetenv("RAVEL_TEST_BYTES") != "caf\xE9")
+            said += ", but its environment changed";
+    } else {
+        int const terminal = ::open("/dev/tty", O_RDWR | O_CLOEXEC);
+        waitUntil([&]() { return ::tcgetpgrp(terminal) == first; }, 10000);
+        char c = 0;
+        struct termios settings {};
+        bool const ok = ::tcgetpgrp(terminal) == first && ::read(terminal, &c, 1) < 0 && ::write(terminal, "x", 1) == 1
+            && ::tcgetattr(terminal, &settings) == 0 && ::tcsetattr(terminal, TCSANOW, &settings) == 0;
+        QVector<Ravel::CredentialEntry> entries;
+        QString err;
+        if (ok && Ravel::CredentialBackends::listEntriesForBackend(QStringLiteral("1password"), dir + QStringLiteral("/op"), entries, err))
+            said += ", op answered";
+        // What a program for the user gets to ignore: nothing Ravel ignores for itself.
+        Ravel::HostEnvironment::startDetached(QStringLiteral("/bin/sh"),
+            { QStringLiteral("-c"), QStringLiteral("grep SigIgn /proc/self/status > '%1/s' && mv '%1/s' '%1/signals'").arg(dir) });
+    }
+    QFile log(dir + QStringLiteral("/log"));
+    return log.open(QIODevice::WriteOnly) && log.write(said + '\n') > 0 ? 0 : 1;
+}
+
+// Stands in for an interactive shell: runs "Ravel" in the foreground, takes the terminal back when it
+// ends, and stays. Programs in the background may not even write there (stty tostop).
+int runPretendShell(QString const& dir)
+{
+    int const terminal = ::open("/dev/tty", O_RDWR | O_CLOEXEC);
+    struct termios settings {};
+    if (::tcgetattr(terminal, &settings) != 0)
+        return 2;
+    settings.c_lflag |= TOSTOP;
+    ::tcsetattr(terminal, TCSANOW, &settings);
+    QProcess ravel;
+    ravel.setChildProcessModifier([terminal]() {
+        ::setpgid(0, 0);
+        ::signal(SIGTTOU, SIG_IGN);
+        ::tcsetpgrp(terminal, ::getpid());
+        ::signal(SIGTTOU, SIG_DFL);
+    });
+    ravel.start(QCoreApplication::applicationFilePath(), { QStringLiteral("--left-behind"), dir, QStringLiteral("shell") });
+    if (!ravel.waitForFinished(10000))
+        return 3;
+    ::signal(SIGTTOU, SIG_IGN);
+    ::tcsetpgrp(terminal, ::getpgrp());
+    return waitUntil([&]() { return QFile::exists(dir + QStringLiteral("/log")); }, 10000) ? 0 : 4;
+}
+
 QByteArray readAll(QString const& path)
 {
     QFile f(path);
@@ -1153,11 +1228,55 @@ void testOnePasswordAfterRavelRestartsItself()
     bool const three = runs.size() == 3;
     expect(three && runs.at(0).startsWith("ok " + QByteArray::number(desktopPid) + ' ') && runs.at(0).endsWith(' ' + QByteArray::number(desktopPid)),
         QStringLiteral("opened from the desktop, Ravel gets an answer from op (got '%1')").arg(QString::fromUtf8(log)));
-    expect(three && runs.at(1) == runs.at(0), QStringLiteral("after a restart op answers too: same session, terminal and parent"));
+    expect(three && runs.at(1) == runs.at(0), QStringLiteral("after a restart op answers too: same session, terminal, group and parent"));
     expect(three && runs.at(2) == runs.at(0), QStringLiteral("and after a restart of the restarted Ravel"));
 
     expect(!Ravel::HostEnvironment::startReplacement(tmp.filePath(QStringLiteral("gone")), QProcessEnvironment::systemEnvironment()),
         QStringLiteral("a replacement that can't start says so, so Ravel stays open"));
+}
+
+void testRestartWhenTheTerminalGoesOnWithoutRavel()
+{
+    QString const self = QCoreApplication::applicationFilePath();
+    { // A script that ends when Ravel does: the terminal then ends every program in the foreground.
+        QTemporaryDir tmp;
+        int const master = ::posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
+        qputenv("RAVEL_TEST_BYTES", "caf\xE9"); // not valid text, and still the user's own
+        QProcess script;
+        script.setProcessChannelMode(QProcess::ForwardedChannels);
+        script.setChildProcessModifier(withTerminal(master));
+        script.start(QStringLiteral("/bin/sh"),
+            { QStringLiteral("-c"), QStringLiteral("\"$0\" --left-behind \"$1\" script; true"), self, tmp.path() });
+        expect(script.waitForFinished(15000) && script.exitCode() == 0, QStringLiteral("the script ran and ended"));
+        waitUntil([&]() { return QFile::exists(tmp.filePath(QStringLiteral("log"))); }, 5000);
+        expect(readAll(tmp.filePath(QStringLiteral("log"))) == "still here",
+            QStringLiteral("a restarted Ravel outlives the script that opened the first one (got '%1')")
+                .arg(QString::fromUtf8(readAll(tmp.filePath(QStringLiteral("log"))))));
+        qunsetenv("RAVEL_TEST_BYTES");
+        ::close(master);
+    }
+    { // A shell that takes its terminal back: a program in the background that reads from it is stopped.
+        QTemporaryDir tmp;
+        writeExecutable(tmp.filePath(QStringLiteral("op")),
+            "#!/bin/sh\nread -r answer < /dev/tty\necho question > /dev/tty\n"
+            "printf '[{\"id\":\"op-1\",\"title\":\"X\",\"urls\":[{\"href\":\"https://x.com\"}]}]'\n");
+        int const master = ::posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
+        QProcess shell;
+        shell.setProcessChannelMode(QProcess::ForwardedChannels);
+        shell.setChildProcessModifier(withTerminal(master));
+        shell.start(self, { QStringLiteral("--pretend-shell"), tmp.path() });
+        expect(shell.waitForFinished(25000) && shell.exitCode() == 0,
+            QStringLiteral("a restarted Ravel in the background goes on when it uses the terminal (exit %1)").arg(shell.exitCode()));
+        expect(readAll(tmp.filePath(QStringLiteral("log"))) == "still here, op answered",
+            QStringLiteral("and when op asks a question there (got '%1')").arg(QString::fromUtf8(readAll(tmp.filePath(QStringLiteral("log"))))));
+        waitUntil([&]() { return QFile::exists(tmp.filePath(QStringLiteral("signals"))); }, 5000);
+        QByteArray const ignored = readAll(tmp.filePath(QStringLiteral("signals"))).split('\t').last();
+        bool isNumber = false;
+        quint64 const mask = ignored.toULongLong(&isNumber, 16);
+        quint64 const ours = (1ull << (SIGHUP - 1)) | (1ull << (SIGTTIN - 1)) | (1ull << (SIGTTOU - 1));
+        expect(isNumber && (mask & ours) == 0, QStringLiteral("a program it starts for the user ignores none of that (SigIgn '%1')").arg(QString::fromLatin1(ignored)));
+        ::close(master);
+    }
 }
 
 QMutex g_logMutex;
@@ -1187,6 +1306,7 @@ void testPlainMessagesNeverRawToolText()
             "[ERROR] 2026/12/22 19:52:56 connecting to desktop app timed out, make sure it is installed, running and CLI integration is enabled",
             QStringLiteral("took too long"), again },
         { QStringLiteral("1password"), "No accounts configured for use with 1Password CLI.", QStringLiteral("isn't connected yet"), again },
+        { QStringLiteral("1password"), "[ERROR] 2026/12/22 19:52:56 request blocked", QStringLiteral("couldn't get your logins"), again },
         { QStringLiteral("1password"), "[ERROR] something new about hunter2@example.com", QStringLiteral("couldn't get your logins"), again },
         { QStringLiteral("bitwarden"), "rbw list: failed to unlock database: failed to read password from pinentry", QStringLiteral("Bitwarden is locked"), again },
         { QStringLiteral("bitwarden"), "rbw list: configuration email not set (hunter2@example.com)", QStringLiteral("isn't signed in"), again },
@@ -1262,7 +1382,9 @@ void testPrefersOpSetUpForTheApp()
         std::cout << "SKIP: this file system doesn't keep the set-group-ID bit\n";
         return;
     }
-    expect(CredentialBackends::findOnePasswordTool(dirs) == setUp.filePath(QStringLiteral("op")),
+    expect(CredentialBackends::findOnePasswordTool(dirs) == plain.filePath(QStringLiteral("op")) || ::getuid() == 0,
+        QStringLiteral("a set-group-ID op that root didn't install doesn't"));
+    expect(CredentialBackends::findOnePasswordTool(dirs, ::getuid()) == setUp.filePath(QStringLiteral("op")),
         QStringLiteral("the op set up for 1Password's app wins over a plain one earlier in PATH"));
     expect(CredentialBackends::findOnePasswordTool({}).isEmpty(), QStringLiteral("no op, no path"));
 }
@@ -1325,6 +1447,12 @@ int main(int argc, char** argv)
         return runPretendRavel(qEnvironmentVariable("RAVEL_TEST_DIR"), qEnvironmentVariableIntValue("RAVEL_TEST_PRETEND_RAVEL"));
     if (QStringList const args = app.arguments(); args.size() == 3 && args.at(1) == QStringLiteral("--pretend-desktop"))
         return runPretendDesktop(args.at(2));
+    else if (args.size() == 3 && args.at(1) == QStringLiteral("--pretend-shell"))
+        return runPretendShell(args.at(2));
+    else if (args.size() == 4 && args.at(1) == QStringLiteral("--left-behind"))
+        return runLeftBehindRavel(args.at(2), args.at(3), false);
+    if (qEnvironmentVariableIsSet("RAVEL_TEST_RESTARTED")) // a restart passes no arguments
+        return runLeftBehindRavel(qEnvironmentVariable("RAVEL_TEST_DIR"), qEnvironmentVariable("RAVEL_TEST_LEFT_BEHIND"), true);
     app.setApplicationName(QStringLiteral("ravel-credentials-tests"));
 
     testOriginAndTransportBoundaries();
@@ -1338,6 +1466,7 @@ int main(int argc, char** argv)
     testCredentialsConfigRoundTripAndReset();
     testIndexFailureRecoveryAndLargeVaultCaps();
     testOnePasswordAfterRavelRestartsItself();
+    testRestartWhenTheTerminalGoesOnWithoutRavel();
     testPlainMessagesNeverRawToolText();
     testPrefersOpSetUpForTheApp();
     testTryAgainReallyTriesAgain();
