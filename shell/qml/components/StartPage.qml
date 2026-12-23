@@ -755,6 +755,8 @@ Item {
 
                             delegate: Item {
                                 id: recentRow
+                                objectName: "recentClosedRow_" + index
+                                readonly property string line: recentTitle.text + ", " + recentDetail.text
                                 required property var modelData
                                 required property int index
                                 readonly property bool hovered: recentMouse.containsMouse
@@ -801,15 +803,17 @@ Item {
                                         }
 
                                         WonderIcon {
+                                            objectName: "recentClosedIcon"
                                             visible: !recFav.visible
                                             anchors.centerIn: parent
-                                            name: "globe"
+                                            name: String(recentRow.modelData.icon || "globe")
                                             opticalSize: 15
                                             color: Theme.textTertiary
                                         }
                                     }
 
                                     Text {
+                                        id: recentTitle
                                         Layout.fillWidth: true
                                         Layout.alignment: Qt.AlignVCenter
                                         text: String(recentRow.modelData.title || recentRow.modelData.host || recentRow.modelData.url || "")
@@ -823,6 +827,7 @@ Item {
                                     }
 
                                     Text {
+                                        id: recentDetail
                                         visible: text.length > 0
                                         Layout.maximumWidth: 160
                                         Layout.alignment: Qt.AlignVCenter

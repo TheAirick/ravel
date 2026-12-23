@@ -1309,24 +1309,53 @@ private:
         qint64 closedAtMs { 0 };
     };
 
-    // One line in Recently Closed and one Ctrl+Shift+T: a tab, or a split or stack closed as a whole (RAV-265).
+    // A folder that is gone, and where it was among the folders.
+    struct RemovedFolder {
+        TabGroupEntry folder;
+        int index { -1 };
+    };
+
+    // One line in Recently Closed and one Ctrl+Shift+T: a tab, or a split, a stack (RAV-265) or a folder
+    // with all its tabs (RAV-268) closed as a whole.
     struct ClosedTabsStep {
-        enum class Kind { Tab, Split, Stack };
+        enum class Kind { Tab, Split, Stack, Folder };
         Kind kind { Kind::Tab };
-        // In pane or stack order, never empty. They share a Space, so they share its logins too.
+        // In pane or stack order, for a folder in sidebar order, never empty. They share a Space, so they
+        // share its logins too.
         QVector<ClosedTabRecord> tabs;
         int shownIndex { 0 }; // which of them was in front
         QVector<qreal> paneRatios;
         int essentialSlot { -1 };
+
+        // Only for a folder: the folder itself first, then the ones inside it. A folder's
+        // collapsedKeptTabIds, and every number in Inside, is a place in `tabs`.
+        QVector<RemovedFolder> folders;
+        struct Inside {
+            QVector<int> tabs;
+            QVector<qreal> paneRatios; // of a split
+            QString stackId;           // of a stack, with its name and the tab last used in it
+            QString stackName;
+            int stackShown { -1 };
+        };
+        QVector<Inside> splits;
+        QVector<Inside> stacks;
+
         ClosedTabRecord const& first() const { return tabs.first(); }
     };
 
     int reopenClosedStepAtIndex(int closedIdx);
     int reopenClosedTab(ClosedTabRecord const& rec);
     int reopenClosedTogether(ClosedTabsStep const& step);
+    int reopenClosedFolder(ClosedTabsStep const& step);
+    int clearDraftsBeforeReopening(ClosedTabsStep const& step);
+    void attachReopenedStack(QVector<int> const& ids, TabStackEntry stack, int essentialSlot);
+    void attachReopenedSplit(QVector<int> const& ids, QVector<qreal> const& ratios);
     std::optional<ClosedTabRecord> closedRecordForTab(int tabId) const;
     ClosedTabsStep closedStepForTabs(ClosedTabsStep::Kind kind, QVector<int> const& tabIds, int preferredShownTabId) const;
+    ClosedTabsStep closedStepForFolder(QString const& groupId) const;
+    int frontTabAmong(QVector<int> const& tabIds) const;
     void rememberClosedStep(ClosedTabsStep step);
+    void forgetClosedSteps(std::function<bool(ClosedTabRecord const&)> const& matches);
 
     struct ImportBatchRecord {
         QString batchId;
@@ -1351,6 +1380,7 @@ private:
     QVector<ArchivedTabEntry> m_archivedTabs;
     QVector<ClosedTabsStep> m_closedTabs;
     QStringList m_lastArchivedIds;
+    QVector<RemovedFolder> m_lastClearedFolders; // emptied by Clear; its Undo brings them back too
     QString m_lastArchiveReason { QStringLiteral("archived") };
     TidyUndoState m_tidyUndoState;
     WorkspaceMoveUndoState m_workspaceMoveUndo;

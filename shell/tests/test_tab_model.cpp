@@ -13880,6 +13880,477 @@ void test_rav265_closed_together_comes_back_together()
     }
 }
 
+// RAV-268: a folder closed with its tabs comes back whole: one line in Recently Closed, one Ctrl+Shift+T.
+void test_rav268_closed_folder_comes_back()
+{
+    using namespace Ravel;
+    auto url = [](QString const& name) { return QStringLiteral("https://%1.example/").arg(name); };
+    auto rowOf = [&](TabManager const& m, QString const& name) {
+        for (int row = 0; row < m.rowCount(); ++row) {
+            if (m.data(m.index(row, 0), TabManager::UrlRole).toString() == url(name))
+                return row;
+        }
+        return -1;
+    };
+    auto tabOf = [&](TabManager const& m, QString const& name) -> TabEntry const* {
+        int const row = rowOf(m, name);
+        return row < 0 ? nullptr : m.tabById(m.data(m.index(row, 0), TabManager::TabIdRole).toInt());
+    };
+    auto folderNamed = [](TabManager const& m, QString const& name) -> TabGroupEntry const* {
+        for (auto const& g : m.groups()) {
+            if (g.name == name)
+                return &g;
+        }
+        return nullptr;
+    };
+    auto loadedCount = [](TabManager const& m) {
+        return std::count_if(m.tabs().cbegin(), m.tabs().cend(), [](TabEntry const& t) { return t.isLoaded; });
+    };
+    auto listed = [](TabManager const& m, QString const& space = QStringLiteral("default")) {
+        return m.closedTabsForWorkspace(space, 25);
+    };
+    RavelConfig cfg(false);
+    auto prepare = [&](TabManager& m) {
+        m.setConfigForTesting(&cfg);
+        m.setAutoSaveEnabled(false);
+    };
+
+    // A folder between two others, with a tab, a split, a stack and a folder of its own.
+    {
+        TabManager m;
+        prepare(m);
+        SidebarListModel sidebar;
+        sidebar.setTabManager(&m);
+        auto sidebarText = [&]() {
+            QStringList out;
+            for (int i = 0; i < sidebar.rowCount(); ++i)
+                out << QStringLiteral("%1 %2 %3").arg(sidebar.rowAt(i)->kind, sidebar.rowAt(i)->title).arg(sidebar.rowAt(i)->depth);
+            return out;
+        };
+        int const today = m.createTab(url(QStringLiteral("today")), true);
+        QString const before = m.createGroup(QStringLiteral("Before"), /*isPinned=*/true);
+        m.createTabInGroup(before, url(QStringLiteral("b")), false);
+        QString const work = m.createGroup(QStringLiteral("Work"), /*isPinned=*/true, QColor(QStringLiteral("#9ECE6A")));
+        m.setGroupViewMode(work, QStringLiteral("list"));
+        int const w1 = m.createTabInGroup(work, url(QStringLiteral("w1")), false);
+        int const s1 = m.createTabInGroup(work, url(QStringLiteral("s1")), false);
+        int const s2 = m.createTabInGroup(work, url(QStringLiteral("s2")), false);
+        int const k1 = m.createTabInGroup(work, url(QStringLiteral("k1")), false);
+        int const k2 = m.createTabInGroup(work, url(QStringLiteral("k2")), false);
+        QString const inner = m.createGroup(QStringLiteral("Inner"), true, QColor(QStringLiteral("#F7768E")), work);
+        m.setGroupViewMode(inner, QStringLiteral("grid"));
+        m.createTabInGroup(inner, url(QStringLiteral("i1")), false);
+        QString const emptyInner = m.createGroup(QStringLiteral("Empty inside"), true, QColor(), work);
+        QString const after = m.createGroup(QStringLiteral("After"), /*isPinned=*/true);
+        m.createTabInGroup(after, url(QStringLiteral("a")), false);
+        QString const split = m.splitTabs(s1, s2);
+        m.setSplitPaneRatios(split, { 0.7, 0.3 });
+        QString const stack = m.stackTabs(k1, k2);
+        m.renameStack(stack, QStringLiteral("Reading"));
+        m.activateTab(w1);
+        m.activateTab(today);
+        m.clearClosedTabsForTesting();
+        QStringList const sidebarBefore = sidebarText();
+        int const rowsBefore = m.rowCount();
+
+        check(m.requestCloseGroup(work) && !m.groupById(work) && !m.groupById(inner) && !m.groupById(emptyInner)
+                && m.rowCount() == rowsBefore - 6,
+            "RAV-268: the folder closes with everything in it");
+        QVariantMap const line = listed(m).value(0).toMap();
+        check(m.closedTabCount() == 1 && listed(m).size() == 1,
+            "RAV-268: a closed folder is one line in Recently Closed");
+        check(line.value(QStringLiteral("title")).toString() == QStringLiteral("Work")
+                && line.value(QStringLiteral("detail")).toString() == QStringLiteral("Folder of 6 tabs")
+                && line.value(QStringLiteral("tabCount")).toInt() == 6
+                && line.value(QStringLiteral("icon")).toString() == QStringLiteral("folder"),
+            "RAV-268: that line has the folder's name, how many tabs, and the folder icon");
+
+        int const shown = m.reopenLastClosedTab();
+        auto const* folder = folderNamed(m, QStringLiteral("Work"));
+        auto const* innerBack = folderNamed(m, QStringLiteral("Inner"));
+        check(folder && folder->color == QColor(QStringLiteral("#9ECE6A")) && folder->isPinned && folder->workspaceId == QStringLiteral("default"),
+            "RAV-268: one Ctrl+Shift+T brings the folder back with its name and colour");
+        if (!folder)
+            return; // the rest is about what is in it
+        check(innerBack && folder && innerBack->parentGroupId == folder->id && innerBack->color == QColor(QStringLiteral("#F7768E"))
+                && innerBack->viewMode == QStringLiteral("grid") && folderNamed(m, QStringLiteral("Empty inside"))
+                && folderNamed(m, QStringLiteral("Empty inside"))->parentGroupId == folder->id,
+            "RAV-268: the folders inside it are inside it again, also an empty one");
+        check(sidebarText().size() == sidebarBefore.size() && m.rowCount() == rowsBefore,
+            "RAV-268: nothing is missing or doubled in the sidebar");
+        bool sameOrder = true;
+        QStringList const sidebarAfter = sidebarText();
+        for (int i = 0; i < sidebarBefore.size() && i < sidebarAfter.size(); ++i)
+            sameOrder = sameOrder && sidebarBefore.at(i) == sidebarAfter.at(i);
+        check(sameOrder, "RAV-268: the folder and its tabs are in their old places, between the same folders");
+        if (!sameOrder)
+            std::cerr << sidebarBefore.join(QStringLiteral(" | ")).toStdString() << "\n" << sidebarAfter.join(QStringLiteral(" | ")).toStdString() << "\n";
+        auto const* pane = tabOf(m, QStringLiteral("s1"));
+        auto const* sg = pane ? m.splitGroupById(pane->splitGroupId) : nullptr;
+        check(sg && sg->paneTabIds == QVector<int> { pane->id, tabOf(m, QStringLiteral("s2"))->id }
+                && qAbs(sg->paneRatios.at(0) - 0.7) < 0.001 && folder && sg->groupId == folder->id && sg->isPinned,
+            "RAV-268: the split in it is a split again, with its widths");
+        auto const* member = tabOf(m, QStringLiteral("k1"));
+        auto const* st = member ? m.stackById(member->stackId) : nullptr;
+        check(st && st->name == QStringLiteral("Reading") && st->memberTabIds.size() == 2 && folder && member->groupId == folder->id,
+            "RAV-268: the stack in it is a stack again, with its name");
+        check(m.tabById(shown) && m.tabById(shown)->url == url(QStringLiteral("w1")) && m.activeTabId() == shown,
+            "RAV-268: the tab last used in the folder is shown");
+        check(loadedCount(m) == 4 && tabOf(m, QStringLiteral("w1"))->isLoaded && !tabOf(m, QStringLiteral("s1"))->isLoaded
+                && !tabOf(m, QStringLiteral("k1"))->isLoaded && !tabOf(m, QStringLiteral("i1"))->isLoaded,
+            "RAV-268: the other tabs of the folder come back asleep");
+        check(m.closedTabCount() == 0 && m.reopenLastClosedTab() == -1, "RAV-268: nothing is left to bring back twice");
+
+        // Waking one pane of the split wakes the other one, as after a restart.
+        m.activateTab(tabOf(m, QStringLiteral("s1"))->id);
+        check(tabOf(m, QStringLiteral("s2"))->isLoaded, "RAV-268: the panes of a split that came back asleep wake together");
+    }
+
+    // Tabs closed out of the folder earlier still find it, and a folder closed on its own goes back inside.
+    {
+        TabManager m;
+        prepare(m);
+        m.createTab(url(QStringLiteral("today")), true);
+        QString const outer = m.createGroup(QStringLiteral("Outer"), true);
+        m.createTabInGroup(outer, url(QStringLiteral("o1")), false);
+        int const o2 = m.createTabInGroup(outer, url(QStringLiteral("o2")), false);
+        QString const child = m.createGroup(QStringLiteral("Child"), true, QColor(), outer);
+        m.createTabInGroup(child, url(QStringLiteral("c1")), false);
+        m.clearClosedTabsForTesting();
+        m.closeTab(o2);
+        m.closeGroup(child);
+        m.closeGroup(outer);
+        check(m.closedTabCount() == 3 && listed(m).value(1).toMap().value(QStringLiteral("detail")).toString() == QStringLiteral("Folder of 1 tab"),
+            "RAV-268: a folder of one tab is still listed as a folder");
+        m.reopenLastClosedTab();
+        m.reopenLastClosedTab();
+        auto const* outerBack = folderNamed(m, QStringLiteral("Outer"));
+        auto const* childBack = folderNamed(m, QStringLiteral("Child"));
+        check(outerBack && childBack && childBack->parentGroupId == outerBack->id && tabOf(m, QStringLiteral("c1"))
+                && tabOf(m, QStringLiteral("c1"))->groupId == childBack->id,
+            "RAV-268: a folder closed on its own goes back inside the folder it was in");
+        m.reopenLastClosedTab();
+        outerBack = folderNamed(m, QStringLiteral("Outer"));
+        check(tabOf(m, QStringLiteral("o2")) && tabOf(m, QStringLiteral("o2"))->groupId == outerBack->id && m.groups().size() == 2,
+            "RAV-268: a tab closed before its folder goes back into that folder");
+    }
+
+    // A folder folded up stays folded up, and one in a folded away Pinned section is shown.
+    {
+        TabManager m;
+        prepare(m);
+        QString const folder = m.createGroup(QStringLiteral("Folded"), true);
+        int const f1 = m.createTabInGroup(folder, url(QStringLiteral("f1")), false);
+        m.createTabInGroup(folder, url(QStringLiteral("f2")), false);
+        m.createTab(url(QStringLiteral("today")), true);
+        m.activateTab(f1);
+        m.setGroupExpanded(folder, false);
+        m.closeGroup(folder);
+        m.setPinnedCollapsed(true);
+        int const shown = m.reopenLastClosedTab();
+        auto const* back = folderNamed(m, QStringLiteral("Folded"));
+        check(back && !back->isExpanded && back->collapsedKeptTabIds == QVector<int> { shown }
+                && m.tabById(shown)->url == url(QStringLiteral("f1")),
+            "RAV-268: a folded folder comes back folded, with the same tab peeking out");
+        check(!m.pinnedCollapsed(), "RAV-268: a folder never comes back out of sight");
+    }
+
+    // The folder around it is gone, or in another Space now; or its own Space is gone.
+    {
+        TabManager m;
+        prepare(m);
+        m.createTab(url(QStringLiteral("today")), true);
+        QString const outer = m.createGroup(QStringLiteral("Outer"), true);
+        m.createTabInGroup(outer, url(QStringLiteral("o1")), false);
+        QString const child = m.createGroup(QStringLiteral("Child"), true, QColor(), outer);
+        m.createTabInGroup(child, url(QStringLiteral("c1")), false);
+        m.clearClosedTabsForTesting();
+        m.closeGroup(child);
+        m.closeGroup(outer);
+        m.reopenClosedTabAt(0);
+        auto const* back = folderNamed(m, QStringLiteral("Child"));
+        check(back && back->parentGroupId.isEmpty() && tabOf(m, QStringLiteral("c1"))->groupId == back->id,
+            "RAV-268: with the folder around it gone, a folder stands on its own");
+
+        m.reopenLastClosedTab();
+        QString const other = m.createWorkspace(QStringLiteral("Other"));
+        m.switchWorkspace(QStringLiteral("default"));
+        QString const second = m.createGroup(QStringLiteral("Second"), true, QColor(), folderNamed(m, QStringLiteral("Outer"))->id);
+        m.createTabInGroup(second, url(QStringLiteral("s1")), false);
+        m.closeGroup(second);
+        m.moveGroupToWorkspace(folderNamed(m, QStringLiteral("Outer"))->id, other);
+        m.reopenLastClosedTab();
+        back = folderNamed(m, QStringLiteral("Second"));
+        check(back && back->parentGroupId.isEmpty() && back->workspaceId == QStringLiteral("default")
+                && tabOf(m, QStringLiteral("s1"))->workspaceId == QStringLiteral("default"),
+            "RAV-268: a folder whose old surroundings moved to another Space stays in its own");
+
+        m.switchWorkspace(other);
+        QString const lost = m.createGroup(QStringLiteral("Lost"), true);
+        m.createTabInGroup(lost, url(QStringLiteral("l1")), false);
+        m.closeGroup(lost);
+        m.deleteWorkspace(other);
+        check(listed(m).value(0).toMap().value(QStringLiteral("title")).toString() == QStringLiteral("Lost"),
+            "RAV-268: a folder closed in a Space that is gone is still listed");
+        int const shown = m.reopenLastClosedTab();
+        back = folderNamed(m, QStringLiteral("Lost"));
+        check(back && back->workspaceId == m.activeWorkspaceId() && m.tabById(shown)->workspaceId == m.activeWorkspaceId()
+                && m.tabById(shown)->groupId == back->id,
+            "RAV-268: it comes back in the Space on screen");
+    }
+
+    // The folder around it moved down to Today: tabs don't stack there, and none is lost.
+    {
+        TabManager m;
+        prepare(m);
+        QString const outer = m.createGroup(QStringLiteral("Outer"), true);
+        m.createTabInGroup(outer, url(QStringLiteral("o1")), true);
+        QString const child = m.createGroup(QStringLiteral("Child"), true, QColor(), outer);
+        int const c1 = m.createTabInGroup(child, url(QStringLiteral("c1")), false);
+        int const c2 = m.createTabInGroup(child, url(QStringLiteral("c2")), false);
+        m.stackTabs(c1, c2);
+        m.closeGroup(child);
+        m.setGroupPinned(outer, false);
+        m.reopenLastClosedTab();
+        auto const* back = folderNamed(m, QStringLiteral("Child"));
+        check(back && !back->isPinned && back->parentGroupId == outer && m.stacks().isEmpty()
+                && tabOf(m, QStringLiteral("c1")) && !tabOf(m, QStringLiteral("c1"))->isPinned && tabOf(m, QStringLiteral("c2")),
+            "RAV-268: a folder follows the one around it to Today, with all its tabs");
+    }
+
+    // "Leave site?" and the person stays: nothing closes and nothing is listed.
+    {
+        TabManager m;
+        prepare(m);
+        QSet<int> asks;
+        m.setCloseHooksForTesting({
+            .isLiveWebTab = [](int) { return true; },
+            .needsBeforeUnloadCheck = [&](int id) { return asks.contains(id); },
+            .requestClose = [](int) {},
+            .requestClosePreflight = [](int) {},
+            .requestCloseWithoutPrompting = [](int) {},
+            .answerBeforeUnload = {},
+        });
+        QString const folder = m.createGroup(QStringLiteral("Asks"), true);
+        m.createTabInGroup(folder, url(QStringLiteral("a")), true);
+        int const b = m.createTabInGroup(folder, url(QStringLiteral("b")), false);
+        asks.insert(b);
+        m.requestCloseGroup(folder);
+        m.notifyPreflightCompletedForTesting(b, false);
+        check(m.rowCount() == 2 && m.groupById(folder) && m.closedTabCount() == 0,
+            "RAV-268: staying on the page keeps the folder and lists nothing");
+        m.requestCloseGroup(folder);
+        m.notifyPreflightCompletedForTesting(b, true);
+        m.notifyEngineClosedForTesting(b);
+        check(m.rowCount() == 0 && m.closedTabCount() == 1, "RAV-268: leaving closes the folder and lists it once");
+        m.reopenLastClosedTab();
+        check(m.rowCount() == 2 && folderNamed(m, QStringLiteral("Asks")), "RAV-268: and it comes back");
+    }
+
+    // An empty tab in it has nothing to bring back, and doesn't shift where the folder goes. Taking a tab
+    // out of a folder closes nothing.
+    {
+        TabManager m;
+        prepare(m);
+        QString const folder = m.createGroup(QStringLiteral("Mixed"), true);
+        m.createTabInGroup(folder, QString(), false);
+        m.createTabInGroup(folder, url(QStringLiteral("x")), false);
+        QString const last = m.createGroup(QStringLiteral("Last"), true);
+        int const l = m.createTabInGroup(last, url(QStringLiteral("l")), true);
+        m.closeGroup(folder);
+        check(listed(m).value(0).toMap().value(QStringLiteral("tabCount")).toInt() == 1, "RAV-268: an empty tab isn't counted");
+        m.reopenLastClosedTab();
+        check(rowOf(m, QStringLiteral("x")) == 0 && m.rowCount() == 2 && m.groups().first().name == QStringLiteral("Mixed"),
+            "RAV-268: the folder is above the same folder as before");
+        m.setTabGroup(l, QString());
+        check(m.tabById(l) && m.closedTabCount() == 0, "RAV-268: taking a tab out of a folder closes nothing");
+    }
+
+    // A hundred tabs: one page loads.
+    {
+        TabManager m;
+        prepare(m);
+        m.createTab(url(QStringLiteral("today")), true);
+        QString const folder = m.createGroup(QStringLiteral("Big"), true);
+        for (int i = 0; i < 100; ++i)
+            m.createTabInGroup(folder, url(QStringLiteral("p%1").arg(i)), false);
+        m.closeGroup(folder);
+        int mostLoaded = 0;
+        QObject::connect(&m, &TabManager::structureChanged, &m, [&]() {
+            mostLoaded = std::max(mostLoaded, static_cast<int>(loadedCount(m)));
+        });
+        m.reopenLastClosedTab();
+        bool inOrder = m.rowCount() == 101;
+        for (int i = 0; i < 100; ++i)
+            inOrder = inOrder && rowOf(m, QStringLiteral("p%1").arg(i)) == i + 1;
+        check(inOrder, "RAV-268: a folder of 100 tabs comes back complete and in order");
+        check(loadedCount(m) == 2 && mostLoaded == 2, "RAV-268: and only the tab shown loads, never all at once");
+    }
+
+    // After a restart a closed folder is forgotten, exactly like a closed tab: neither is ever saved.
+    {
+        QTemporaryDir dir;
+        QString const path = dir.filePath(QStringLiteral("session.json"));
+        TabManager m;
+        prepare(m);
+        m.setSessionPathForTesting(path);
+        m.createTab(url(QStringLiteral("kept")), true);
+        int const single = m.createTab(url(QStringLiteral("closedtab")), false);
+        QString const folder = m.createGroup(QStringLiteral("Closedfolder"), true);
+        m.createTabInGroup(folder, url(QStringLiteral("infolder")), false);
+        m.closeTab(single);
+        m.closeGroup(folder);
+        check(m.closedTabCount() == 2 && m.saveSessionNow(), "RAV-268: the session saves");
+        QFile file(path);
+        QByteArray const saved = file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        check(saved.contains("kept.example") && !saved.contains("closedtab.example") && !saved.contains("infolder.example")
+                && !saved.contains("Closedfolder"),
+            "RAV-268: a closed folder isn't written down, as a closed tab isn't");
+    }
+
+    // Sandboxed: listed nowhere, and only back in its own Space.
+    {
+        TabManager m;
+        prepare(m);
+        m.createTab(url(QStringLiteral("home")), true);
+        QString const sandbox = m.createWorkspace(QStringLiteral("Sandbox"));
+        cfg.setSpaceLoginsMode(sandbox, QStringLiteral("sandboxed"));
+        m.switchWorkspace(sandbox);
+        QString const folder = m.createGroup(QStringLiteral("Secret"), true);
+        m.createTabInGroup(folder, url(QStringLiteral("s")), true);
+        m.clearClosedTabsForTesting();
+        m.closeGroup(folder);
+        check(m.closedTabCount() == 1 && listed(m, sandbox).isEmpty() && listed(m).isEmpty(),
+            "RAV-268: a Sandboxed folder is listed nowhere");
+        m.switchWorkspace(QStringLiteral("default"));
+        check(m.reopenLastClosedTab() == -1 && !folderNamed(m, QStringLiteral("Secret")),
+            "RAV-268: a Sandboxed folder never comes back in another Space");
+        m.switchWorkspace(sandbox);
+        check(m.reopenLastClosedTab() >= 0 && folderNamed(m, QStringLiteral("Secret"))
+                && folderNamed(m, QStringLiteral("Secret"))->workspaceId == sandbox,
+            "RAV-268: in its own Space it comes back, as a single tab does");
+    }
+
+    // Clear takes a Today folder away with its tabs: Undo brings the folder back too.
+    {
+        TabManager m;
+        prepare(m);
+        m.createTab(url(QStringLiteral("front")), true);
+        QString const folder = m.createGroup(QStringLiteral("Trip"), /*isPinned=*/false, QColor(QStringLiteral("#7DCFFF")));
+        m.createTabInGroup(folder, url(QStringLiteral("t1")), false);
+        QString const inner = m.createGroup(QStringLiteral("Hotels"), false, QColor(), folder);
+        m.createTabInGroup(inner, url(QStringLiteral("h1")), false);
+        check(m.clearTodayTabs() == 2 && m.groups().isEmpty(), "RAV-268: Clear takes the folder away");
+        check(m.undoLastArchive() == 2 && m.rowCount() == 3, "RAV-268: Undo brings the tabs back");
+        auto const* back = folderNamed(m, QStringLiteral("Trip"));
+        auto const* innerBack = folderNamed(m, QStringLiteral("Hotels"));
+        check(back && back->color == QColor(QStringLiteral("#7DCFFF")) && innerBack && innerBack->parentGroupId == back->id
+                && tabOf(m, QStringLiteral("t1"))->groupId == back->id && tabOf(m, QStringLiteral("h1"))->groupId == innerBack->id,
+            "RAV-268: and into their folders");
+        check(!tabOf(m, QStringLiteral("t1"))->isLoaded && !tabOf(m, QStringLiteral("h1"))->isLoaded, "RAV-268: asleep");
+
+        // A folder stays while a folder in it keeps a tab, and is offered back only while Undo is.
+        m.activateTab(tabOf(m, QStringLiteral("h1"))->id);
+        m.clearTodayTabs();
+        check(folderNamed(m, QStringLiteral("Trip")) && folderNamed(m, QStringLiteral("Hotels")),
+            "RAV-268: Clear leaves the folder around a tab that stays");
+        m.dismissArchiveNotice();
+        check(m.undoLastArchive() == 0 && m.groups().size() == 2, "RAV-268: no Undo, no folders out of nowhere");
+    }
+}
+
+// RAV-281: clearing Sandboxed logins, or deleting a Sandboxed Space, forgets what was closed there and
+// nothing else.
+void test_rav281_cleared_sandbox_forgets_closed_tabs()
+{
+    using namespace Ravel;
+    RavelConfig cfg(false);
+    auto url = [](QString const& name) { return QStringLiteral("https://%1.example/").arg(name); };
+
+    // Closes a tab, a split, a stack and a folder in the Space on screen: four steps.
+    auto closeOneOfEach = [&](TabManager& m, QString const& tag) {
+        auto tab = [&](QString const& name) { return m.createTab(url(tag + name), false); };
+        m.closeTab(tab(QStringLiteral("tab")));
+        int const s1 = tab(QStringLiteral("s1"));
+        m.closeSplitGroup(m.splitTabs(s1, tab(QStringLiteral("s2"))));
+        int const k1 = tab(QStringLiteral("k1"));
+        int const k2 = tab(QStringLiteral("k2"));
+        m.setTabPinned(k1, true);
+        m.setTabPinned(k2, true);
+        m.closeStack(m.stackTabs(k1, k2));
+        QString const folder = m.createGroup(tag, true);
+        m.createTabInGroup(folder, url(tag + QStringLiteral("f")), false);
+        m.closeGroup(folder);
+    };
+    auto countBack = [](TabManager& m, QString const& space) {
+        m.switchWorkspace(space);
+        int count = 0;
+        while (m.reopenLastClosedTab() >= 0)
+            ++count;
+        return count;
+    };
+    struct Spaces {
+        QString one, two, plain;
+    };
+    auto prepare = [&](TabManager& m) {
+        m.setConfigForTesting(&cfg);
+        m.setAutoSaveEnabled(false);
+        m.createTab(url(QStringLiteral("home")), true);
+        Spaces s { m.createWorkspace(QStringLiteral("One")), m.createWorkspace(QStringLiteral("Two")), m.createWorkspace(QStringLiteral("Plain")) };
+        cfg.setSpaceLoginsMode(s.plain, QStringLiteral("shared"));
+        // One was an ordinary Space when this tab closed.
+        cfg.setSpaceLoginsMode(s.one, QStringLiteral("shared"));
+        m.switchWorkspace(s.one);
+        m.clearClosedTabsForTesting();
+        m.closeTab(m.createTab(url(QStringLiteral("earlier")), false));
+        cfg.setSpaceLoginsMode(s.one, QStringLiteral("sandboxed"));
+        cfg.setSpaceLoginsMode(s.two, QStringLiteral("sandboxed"));
+        closeOneOfEach(m, QStringLiteral("one"));
+        // An Essential belongs to no Space and uses the ordinary logins.
+        int const essential = m.createTab(url(QStringLiteral("essential")), false);
+        m.setTabEssential(essential, true);
+        m.closeTab(essential);
+        m.switchWorkspace(s.two);
+        closeOneOfEach(m, QStringLiteral("two"));
+        m.switchWorkspace(s.plain);
+        closeOneOfEach(m, QStringLiteral("plain"));
+        m.switchWorkspace(QStringLiteral("default"));
+        return s;
+    };
+
+    {
+        TabManager m;
+        Spaces const s = prepare(m);
+        check(m.closedTabCount() == 14, "RAV-281: a tab, split, stack and folder closed in each Space are remembered");
+        int const revision = m.closedTabsRevision();
+        m.clearSandbox();
+        check(m.closedTabCount() == 6 && m.closedTabsRevision() != revision,
+            "RAV-281: clearing the logins forgets everything closed with them");
+        check(countBack(m, s.two) == 0, "RAV-281: nothing comes back in a cleared Sandboxed Space");
+        check(countBack(m, s.plain) == 5, "RAV-281: an ordinary Space keeps all of its closed tabs, and the Essential is kept");
+    }
+    {
+        TabManager m;
+        Spaces const s = prepare(m);
+        check(m.deleteWorkspace(s.one) && m.closedTabCount() == 9,
+            "RAV-281: deleting a Sandboxed Space forgets everything closed there");
+        bool surfaced = false;
+        for (QVariant const& line : m.closedTabsForWorkspace(QStringLiteral("default"), 25)) {
+            QString const closed = line.toMap().value(QStringLiteral("url")).toString();
+            surfaced = surfaced || closed == url(QStringLiteral("earlier")) || closed.contains(QStringLiteral("one"));
+        }
+        check(!surfaced, "RAV-281: nothing closed there shows up in another Space");
+        check(countBack(m, s.two) == 4, "RAV-281: another Sandboxed Space keeps what was closed in it");
+        check(countBack(m, s.plain) == 5, "RAV-281: so does an ordinary Space");
+    }
+    {
+        TabManager m;
+        Spaces const s = prepare(m);
+        check(m.deleteWorkspace(s.plain) && m.closedTabCount() == 14 && countBack(m, QStringLiteral("default")) == 5,
+            "RAV-281: deleting an ordinary Space forgets nothing: its closed tabs come back in another one");
+    }
+}
+
 int main(int argc, char* argv[])
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -13890,6 +14361,8 @@ int main(int argc, char* argv[])
 
     test_tab_creation_switching_and_closing();
     test_rav265_closed_together_comes_back_together();
+    test_rav268_closed_folder_comes_back();
+    test_rav281_cleared_sandbox_forgets_closed_tabs();
     test_config_reads_toml_like_raveld();
     test_archived_sandboxed_tabs_remember_it();
     test_saved_error_page_names_are_cleared();
