@@ -113,7 +113,7 @@ only had the last 16 to clear.
 **So with many tabs open, a tab you leave is often gone from memory after a few minutes, not 15.** That is
 what the wake numbers show: all 10 woken tabs loaded again from the network.
 
-**It is a limit for the tabs in the background, not for Ravel as a whole.** Only frozen tabs can be unloaded, and a tab
+**The limit counts all of Ravel, but only frozen tabs can be unloaded to get under it.** So Ravel can go over it: a tab
 you used in the last 2 minutes is not frozen yet. With a new site every 8 seconds that was 18 tabs, and Ravel reached 11.6 GB,
 almost three times the limit.
 
