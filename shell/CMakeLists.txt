@@ -305,6 +305,8 @@ foreach(_comp
     GlassHighlight.qml
     GlassPopup.qml
     HeldClick.qml
+    HoverCardAction.qml
+    HoverCardSplitLine.qml
     HexColorField.qml
     HistoryPopover.qml
     IconButton.qml
@@ -851,6 +853,8 @@ qt_add_qml_module(ravel-shell
         qml/components/GlassHighlight.qml
         qml/components/GlassPopup.qml
         qml/components/HeldClick.qml
+        qml/components/HoverCardAction.qml
+        qml/components/HoverCardSplitLine.qml
         qml/components/HexColorField.qml
         qml/components/HistoryPopover.qml
         qml/components/IconButton.qml

@@ -28,7 +28,7 @@ Item {
     readonly property bool urlBarFocused: urlPill.editing
     readonly property bool resizing: resizeMouse.resizeDragging
     readonly property bool collapseSnapPending: resizeMouse.collapseSnapActive
-    readonly property bool dragActive: dragState.active || bottomStrip.reordering
+    readonly property bool dragActive: dragState.active || bottomStrip.reordering || sidebarList.halfDragging
     readonly property bool swipeTintActive: spaceStrip.swipeTintActive
     readonly property color swipeTintColor: spaceStrip.swipeTintColor
     // RAV-53: a row or tile is held down (the press may still become a drag); ChromeHost keeps the
@@ -63,6 +63,7 @@ Item {
     // Tab hover card suppression (§4.2): intentionally excludes tabHoverCard.visible itself.
     readonly property bool tabHoverSuppressed: !RavelConfig.tabHoverCards
         || dragState.active
+        || sidebarList.halfDragging
         || bottomStrip.reordering
         || resizeMouse.resizeDragging
         || resizeMouse.collapseSnapActive
@@ -233,6 +234,10 @@ Item {
     function cancelActiveDrag() {
         if (bottomStrip.reordering) {
             bottomStrip.cancelSpaceReorder()
+            return
+        }
+        if (sidebarList.halfDragging) {
+            sidebarList.cancelHalfDrag()
             return
         }
         if (!dragState.active)
@@ -1559,6 +1564,7 @@ Item {
                             tabHoverCard.leaveRow(rowItem)
                     }
                     onRowPressed: tabHoverCard.dismiss(true)
+                    cardTabId: tabHoverCard.visible ? tabHoverCard.tabId : -1
                     onListScrolled: tabHoverCard.dismiss(true)
                     onRowRecycled: function(rowItem) { tabHoverCard.forgetRow(rowItem) }
                 }

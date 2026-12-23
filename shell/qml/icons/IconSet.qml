@@ -44,6 +44,10 @@ QtObject {
     readonly property string leftForYou: _pick("LeftForYou", "inbox")
     readonly property string clear: _pick("clear", "circle-x")
     readonly property string expand: _pick("expand", "chevron-down")
+    readonly property string addTab: _pick("add-tab", "plus")
+    readonly property string takeOut: _pick("take-out", "arrow-down-from-line")
+    readonly property string moveLeft: _pick("move-left", "arrow-left")
+    readonly property string moveRight: _pick("move-right", "arrow-right")
 
     readonly property var map: ({
         "pinned": pinned,
@@ -75,7 +79,11 @@ QtObject {
         "zoom": zoom,
         "LeftForYou": leftForYou,
         "clear": clear,
-        "expand": expand
+        "expand": expand,
+        "add-tab": addTab,
+        "take-out": takeOut,
+        "move-left": moveLeft,
+        "move-right": moveRight
     })
 
     function resolve(meaningOrGlyph) {

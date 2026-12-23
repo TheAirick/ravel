@@ -1066,6 +1066,8 @@ void test_hover_overlay_and_qml_policy()
                  "GlassHighlight",
                  "GlassPopup",
                  "HeldClick",
+                 "HoverCardAction",
+                 "HoverCardSplitLine",
                  "HexColorField",
                  "HistoryPopover",
                  "IconButton",
