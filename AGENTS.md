@@ -52,6 +52,8 @@ nix develop --command python3 scripts/test_ladybird_sdk_scripts.py
 nix develop --command python3 scripts/test_licenses.py
 # 1f. A speed test result names the Ravel that was measured, not the checkout (RAV-308)
 nix develop --command python3 scripts/bench/test_speedometer.py
+# 1g. The release figures: verdicts, counting, the table, and full tests going first (RAV-307)
+nix develop --command python3 scripts/bench/test_build_figures.py
 
 # 2. Rust formatting, linting, and tests
 nix develop --command cargo fmt --all -- --check
@@ -396,6 +398,12 @@ It used to start a second copy on the same profile, which could overwrite your s
   (RAV-59) does **not** cut because it does not install anything. `nightly` means
   `<Cargo workspace version>-nightly.<N>`, starting after the 5 historical builds (`0.1.0-nightly.6`
   is next); the engine date comes from `pins/ladybird.json` and `--date` defaults to UTC today.
+- After each cut, measure the new build against the last one measured and put the table in its release notes on the
+  website, losses included:
+  `scripts/bench/build-figures.sh --new <release commit> --old <last measured release commit> --out ~/.cache/ravel/build-figures/nightly.<N>`
+  (about 25 minutes; it uses the shared cloud builder and lets a waiting full test go first). Paste
+  `build-figures.md` as it is, with its note that the figures only compare Ravel builds. The newest folder there
+  before this one names the last release measured. How it works: `docs/benchmarking.md`, "Figures for every build".
 - Before each release, check the built-in search engines by hand on a brand-new profile:
   `python3 scripts/check-search-engines.py --ravel <store path or /usr>` (about 20 seconds; it uses the
   real sites, signed out, so it is not part of the automated test pass). Look at the table and the

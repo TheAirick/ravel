@@ -121,7 +121,7 @@ class Report(unittest.TestCase):
         doc["speed"]["repeated"] = [{"turn": 3, "why": "a build"}]
         md = bf.report(copy.deepcopy(doc))[1]
         for words in ("without a graphics card", "never put them next to other browsers", "19 unloaded in this build",
-                      "1 speed turns failed or were disturbed"):
+                      "1 speed turn was disturbed or failed"):
             self.assertIn(words, md)
 
 
@@ -158,8 +158,10 @@ class Command(unittest.TestCase):
             (tmp / "key").touch()
             (tmp / "gcloud").write_text(f"#!/bin/sh\necho used >> {tmp}/gcloud.log\nexit 1\n")
             (tmp / "gcloud").chmod(0o755)
+            (tmp / "git").write_text(f"#!/bin/sh\necho {'a' * 40}\n")  # the cloud test runs without git or history
+            (tmp / "git").chmod(0o755)
             (tmp / "active" / str(os.getpid())).write_text("ravel-cloud-test HEAD 1\n")
-            env = dict(os.environ, RUNIC_CLOUD_ACTIVE=str(tmp / "active"), RAVEL_CLOUD_LOCK=str(tmp / "lock"), RUNIC_CLOUD_KEY=str(tmp / "key"),
+            env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}", RUNIC_CLOUD_ACTIVE=str(tmp / "active"), RAVEL_CLOUD_LOCK=str(tmp / "lock"), RUNIC_CLOUD_KEY=str(tmp / "key"),
                        RUNIC_GCLOUD=str(tmp / "gcloud"), RUNIC_CLOUD_VM="none", RUNIC_CLOUD_PROJECT="none", RUNIC_CLOUD_ZONE="none",
                        RUNIC_CLOUD_USER="none", RUNIC_CLOUD_KEEP="1")
             with open(tmp / "err", "wb") as err:

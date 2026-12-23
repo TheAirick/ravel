@@ -371,7 +371,7 @@ def allow_swap(yes: bool) -> None:
 
     Ravel squeezes sleeping tabs into swap. Ten Ravels at once would fill this machine's swap, and Ravel then
     unloads tabs early, so the heavier build would look like the lighter one. Swap counts at full size here, so
-    leaving that memory where it is changes nothing in the total."""
+    leaving that memory where it is hardly changes the total (measured: nightly 13 the same, nightly 12 3% less)."""
     subprocess.run(["systemctl", "--user", "set-property", "--runtime", "app.slice",
                     "MemorySwapMax=" + ("infinity" if yes else "0")], check=True)
 
@@ -494,7 +494,8 @@ def report(doc: dict) -> tuple[dict, str]:
               f"At the end: {late['new']} unloaded in this build, {late['old']} in the last.", "", CAVEAT]
     notes = []
     if doc["speed"]["repeated"]:
-        notes.append(f"{len(doc['speed']['repeated'])} speed turns failed or were disturbed and were measured again (reasons in the JSON file).")
+        n = len(doc["speed"]["repeated"])
+        notes.append(f"{n} speed turn{' was' if n == 1 else 's were'} disturbed or failed, and measured again (reasons in the JSON file).")
     if doc["memory"]["other_builds_meanwhile"]:
         notes.append("Another project was building on the machine during the memory part.")
     if notes:
