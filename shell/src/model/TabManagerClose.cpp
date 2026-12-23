@@ -7,6 +7,7 @@
 
 #include <QDateTime>
 #include <QElapsedTimer>
+#include <QHash>
 #include <QSet>
 #include <QTimer>
 #include <QUrl>
@@ -1211,16 +1212,9 @@ TabManager::ClosedTabsStep TabManager::closedStepForTabs(
 {
     ClosedTabsStep step;
     step.kind = kind;
-    int shownTabId = tabIds.contains(m_activeTabId) ? m_activeTabId : preferredShownTabId;
-    if (!tabIds.contains(shownTabId)) {
-        qint64 newest = -1;
-        for (int const tabId : tabIds) {
-            if (auto const* tab = tabById(tabId); tab && tab->lastVisitedMs > newest) {
-                newest = tab->lastVisitedMs;
-                shownTabId = tabId;
-            }
-        }
-    }
+    int const shownTabId = (!tabIds.contains(m_activeTabId) && tabIds.contains(preferredShownTabId))
+        ? preferredShownTabId
+        : frontTabAmong(tabIds);
     for (int const tabId : tabIds) {
         auto rec = closedRecordForTab(tabId);
         if (!rec)
@@ -1235,6 +1229,97 @@ TabManager::ClosedTabsStep TabManager::closedStepForTabs(
         step.shownIndex = 0;
     }
     return step;
+}
+
+// The tab on screen, else the one visited last.
+int TabManager::frontTabAmong(QVector<int> const& tabIds) const
+{
+    if (tabIds.contains(m_activeTabId))
+        return m_activeTabId;
+    int front = -1;
+    qint64 newest = -1;
+    for (int const tabId : tabIds) {
+        if (auto const* tab = tabById(tabId); tab && tab->lastVisitedMs > newest) {
+            newest = tab->lastVisitedMs;
+            front = tabId;
+        }
+    }
+    return front;
+}
+
+// Taken while the folder, its tabs and their splits and stacks are all still there. Empty when no tab in
+// the folder is one that can be reopened.
+TabManager::ClosedTabsStep TabManager::closedStepForFolder(QString const& groupId) const
+{
+    ClosedTabsStep step;
+    step.kind = ClosedTabsStep::Kind::Folder;
+    QSet<QString> closing;
+    for (int i = 0; i < m_groups.size(); ++i) {
+        TabGroupEntry const& group = m_groups.at(i);
+        if (group.id != groupId && group.parentGroupId != groupId)
+            continue;
+        closing.insert(group.id);
+        step.folders.insert(group.id == groupId ? 0 : step.folders.size(), RemovedFolder { group, i });
+    }
+
+    QVector<int> tabIds;
+    int leftOut = 0;
+    for (auto const& tab : m_tabs) {
+        if (!closing.contains(tab.groupId))
+            continue;
+        auto rec = closedRecordForTab(tab.id);
+        if (!rec) {
+            ++leftOut;
+            continue;
+        }
+        // Tabs that don't come back (an empty one, a Settings page) leave no gap.
+        rec->index -= leftOut;
+        tabIds.append(tab.id);
+        step.tabs.append(std::move(*rec));
+    }
+    if (step.tabs.isEmpty())
+        return step;
+    step.shownIndex = std::max(0, static_cast<int>(tabIds.indexOf(frontTabAmong(tabIds))));
+
+    auto placesOf = [&](QVector<int> const& ids) {
+        QVector<int> places;
+        for (int const id : ids) {
+            if (int const place = static_cast<int>(tabIds.indexOf(id)); place >= 0)
+                places.append(place);
+        }
+        return places;
+    };
+    for (auto& removed : step.folders)
+        removed.folder.collapsedKeptTabIds = placesOf(removed.folder.collapsedKeptTabIds);
+    for (auto const& sg : m_splitGroups) {
+        ClosedTabsStep::Inside split;
+        split.tabs = placesOf(sg.paneTabIds);
+        if (split.tabs.size() < 2)
+            continue;
+        if (split.tabs.size() == sg.paneTabIds.size())
+            split.paneRatios = sg.paneRatios;
+        step.splits.append(std::move(split));
+    }
+    for (auto const& st : m_stacks) {
+        ClosedTabsStep::Inside stack;
+        stack.tabs = placesOf(st.memberTabIds);
+        if (stack.tabs.size() < 2)
+            continue;
+        stack.stackId = st.id;
+        stack.stackName = st.name;
+        stack.stackShown = static_cast<int>(tabIds.indexOf(st.mruTabId));
+        step.stacks.append(std::move(stack));
+    }
+    return step;
+}
+
+void TabManager::forgetClosedSteps(std::function<bool(ClosedTabRecord const&)> const& matches)
+{
+    // The tabs of one step share a Space and its logins, so the first one speaks for all.
+    if (m_closedTabs.removeIf([&](ClosedTabsStep const& step) { return matches(step.first()); }) == 0)
+        return;
+    ++m_closedTabsRevision;
+    emit closedTabsChanged();
 }
 
 void TabManager::rememberClosedStep(ClosedTabsStep step)
@@ -1291,15 +1376,169 @@ int TabManager::reopenClosedStepAtIndex(int closedIdx)
     ++m_closedTabsRevision;
     emit closedTabsChanged();
 
-    int const reopenedId = (step.kind == ClosedTabsStep::Kind::Tab)
-        ? reopenClosedTab(step.first())
-        : reopenClosedTogether(step);
+    int const reopenedId = (step.kind == ClosedTabsStep::Kind::Tab) ? reopenClosedTab(step.first())
+        : (step.kind == ClosedTabsStep::Kind::Folder)               ? reopenClosedFolder(step)
+                                                                    : reopenClosedTogether(step);
     if (reopenedId >= 0 && fromStartPage) {
         m_startPageState = QStringLiteral("handoff");
         m_startPageHandoffTimer.start();
         emit startPageStateChanged();
     }
     return reopenedId;
+}
+
+// An untouched new tab gives way before tabs come back, so it can't shift where they go. Returns by how
+// much their old places moved up.
+int TabManager::clearDraftsBeforeReopening(ClosedTabsStep const& step)
+{
+    int firstIndex = step.first().index;
+    for (auto const& rec : step.tabs)
+        firstIndex = std::min(firstIndex, rec.index);
+    int adjustedFirstIndex = firstIndex;
+    removeUntouchedDraftTabs(&adjustedFirstIndex);
+    return firstIndex - adjustedFirstIndex;
+}
+
+// `stack` says what the stack is like; its id is the one it had.
+void TabManager::attachReopenedStack(QVector<int> const& ids, TabStackEntry stack, int essentialSlot)
+{
+    // Its old name tag, so a tab closed out of this stack earlier still finds its way back into it.
+    if (stack.id.isEmpty() || stackById(stack.id))
+        stack.id = QStringLiteral("stack-%1").arg(m_nextStackId++);
+    if (stack.name.isEmpty())
+        stack.name = TabStackEntry().name;
+    if (stack.isEssential)
+        stack.workspaceId.clear();
+    stack.memberTabIds = ids;
+    m_stacks.append(stack);
+    if (stack.isEssential) {
+        for (int const id : ids)
+            removeEssentialSlotKey(essential_tab_slot_key(id));
+        int const slot = (essentialSlot >= 0 && essentialSlot <= m_essentialSlots.size())
+            ? essentialSlot
+            : static_cast<int>(m_essentialSlots.size());
+        m_essentialSlots.insert(slot, essential_stack_slot_key(stack.id));
+    }
+    for (int const id : ids) {
+        int const row = findIndexById(id);
+        m_tabs[row].stackId = stack.id;
+        emitRowDataChanged(row, { StackIdRole });
+    }
+}
+
+void TabManager::attachReopenedSplit(QVector<int> const& ids, QVector<qreal> const& ratios)
+{
+    TabEntry const& pane = *tabById(ids.first());
+    SplitGroupEntry sg;
+    sg.id = QStringLiteral("split-%1").arg(m_nextSplitGroupId++);
+    sg.paneTabIds = ids;
+    sg.paneRatios = normalizeSplitRatios(ratios, static_cast<int>(ids.size()));
+    sg.workspaceId = pane.workspaceId;
+    sg.isPinned = pane.isPinned;
+    sg.groupId = pane.groupId;
+    m_splitGroups.append(sg);
+    for (int const id : ids) {
+        int const row = findIndexById(id);
+        m_tabs[row].splitGroupId = sg.id;
+        emitRowDataChanged(row, { SplitGroupIdRole });
+    }
+}
+
+int TabManager::reopenClosedFolder(ClosedTabsStep const& step)
+{
+    QString targetWorkspace = workspaceById(step.first().workspaceId) ? step.first().workspaceId : m_currentWorkspaceId;
+    if (targetWorkspace.isEmpty())
+        targetWorkspace = QStringLiteral("default");
+
+    // Back inside the folder it was in, which decides between Pinned and Today. If that one is gone or in
+    // another Space now, it stands on its own.
+    TabGroupEntry const& closed = step.folders.first().folder;
+    QString parentId;
+    bool pinned = closed.isPinned;
+    if (auto const* parent = groupById(closed.parentGroupId);
+        parent && parent->workspaceId == targetWorkspace && parent->parentGroupId.isEmpty()) {
+        parentId = parent->id;
+        pinned = parent->isPinned;
+    }
+
+    int const indexShift = clearDraftsBeforeReopening(step);
+
+    // The folders keep their old name tags, so tabs closed or archived out of them earlier still find them.
+    QHash<QString, QString> folderIds;
+    for (auto const& removed : step.folders) {
+        folderIds.insert(removed.folder.id,
+            groupById(removed.folder.id) ? QStringLiteral("group-%1").arg(m_nextGroupId++) : removed.folder.id);
+    }
+    QVector<RemovedFolder> folders = step.folders;
+    std::sort(folders.begin(), folders.end(), [](RemovedFolder const& a, RemovedFolder const& b) { return a.index < b.index; });
+    for (auto const& removed : folders) {
+        TabGroupEntry folder = removed.folder;
+        folder.id = folderIds.value(removed.folder.id);
+        folder.parentGroupId = (removed.folder.id == closed.id) ? parentId : folderIds.value(closed.id);
+        folder.workspaceId = targetWorkspace;
+        folder.isPinned = pinned;
+        folder.collapsedKeptTabIds.clear();
+        m_groups.insert(std::clamp(removed.index, 0, static_cast<int>(m_groups.size())), folder);
+    }
+
+    // From the top down, as in reopenClosedTogether. All asleep, like the tabs of a restored session: only
+    // the one shown in the end loads (and the panes beside it).
+    QVector<int> ids;
+    for (auto const& rec : step.tabs) {
+        int const index = rec.index - indexShift;
+        CreateTabOptions opts;
+        opts.url = rec.url;
+        opts.activate = false;
+        opts.insertIndex = (index >= 0 && index <= m_tabs.size()) ? index : -1;
+        opts.skipStartPage = true;
+        opts.isPinned = pinned;
+        opts.groupId = folderIds.value(rec.groupId);
+        opts.workspaceId = targetWorkspace;
+        opts.titleOverride = rec.title;
+        opts.faviconOverride = rec.faviconSource;
+        opts.startUnloaded = true;
+        ids.append(createTabInternal(opts));
+        // Nobody unloaded it on purpose, so it wakes together with the rest of its split.
+        m_tabs[findIndexById(ids.last())].explicitlyUnloaded = false;
+    }
+    auto idsAt = [&](QVector<int> const& places) {
+        QVector<int> out;
+        for (int const place : places)
+            out.append(ids.at(place));
+        return out;
+    };
+
+    // Only pinned tabs stack.
+    for (auto const& stack : step.stacks) {
+        if (!pinned)
+            break;
+        TabStackEntry entry;
+        entry.id = stack.stackId;
+        entry.name = stack.stackName;
+        entry.workspaceId = targetWorkspace;
+        entry.mruTabId = ids.at(stack.stackShown >= 0 ? stack.stackShown : stack.tabs.first());
+        attachReopenedStack(idsAt(stack.tabs), entry, -1);
+    }
+    for (auto const& split : step.splits)
+        attachReopenedSplit(idsAt(split.tabs), split.paneRatios);
+    for (auto const& removed : step.folders) {
+        if (auto* folder = mutableGroupById(folderIds.value(removed.folder.id)))
+            folder->collapsedKeptTabIds = idsAt(removed.folder.collapsedKeptTabIds);
+    }
+
+    // Not back into a Pinned section that is folded away, where nobody would see it.
+    if (pinned && m_pinnedCollapsed && targetWorkspace == m_currentWorkspaceId) {
+        m_pinnedCollapsed = false;
+        emit pinnedCollapsedChanged();
+    }
+
+    int const shownId = ids.at(step.shownIndex);
+    activateTab(shownId);
+    emit activeTabStateChanged();
+    emit workspacesChanged();
+    emit structureChanged();
+    scheduleSessionSave();
+    return shownId;
 }
 
 int TabManager::reopenClosedTogether(ClosedTabsStep const& step)
@@ -1321,13 +1560,7 @@ int TabManager::reopenClosedTogether(ClosedTabsStep const& step)
         pinned = grp->isPinned;
     }
 
-    // An untouched new tab gives way first, so it can't shift where the tabs go back.
-    int firstIndex = first.index;
-    for (auto const& rec : step.tabs)
-        firstIndex = std::min(firstIndex, rec.index);
-    int adjustedFirstIndex = firstIndex;
-    removeUntouchedDraftTabs(&adjustedFirstIndex);
-    int const indexShift = firstIndex - adjustedFirstIndex;
+    int const indexShift = clearDraftsBeforeReopening(step);
 
     // Put them back from the top down: each one's old place is right once those above it are back.
     QVector<int> order(step.tabs.size());
@@ -1359,44 +1592,14 @@ int TabManager::reopenClosedTogether(ClosedTabsStep const& step)
 
     if (isStack) {
         TabStackEntry stack;
-        // Its old name tag, so a tab closed out of this stack earlier still finds its way back into it.
-        stack.id = (!first.stackId.isEmpty() && !stackById(first.stackId))
-            ? first.stackId
-            : QStringLiteral("stack-%1").arg(m_nextStackId++);
-        if (!first.stackName.isEmpty())
-            stack.name = first.stackName;
+        stack.id = first.stackId;
+        stack.name = first.stackName;
         stack.isEssential = first.isEssential;
-        stack.workspaceId = first.isEssential ? QString() : targetWorkspace;
-        stack.memberTabIds = ids;
+        stack.workspaceId = targetWorkspace;
         stack.mruTabId = shownId;
-        m_stacks.append(stack);
-        if (first.isEssential) {
-            for (int const id : ids)
-                removeEssentialSlotKey(essential_tab_slot_key(id));
-            int const slot = (step.essentialSlot >= 0 && step.essentialSlot <= m_essentialSlots.size())
-                ? step.essentialSlot
-                : static_cast<int>(m_essentialSlots.size());
-            m_essentialSlots.insert(slot, essential_stack_slot_key(stack.id));
-        }
-        for (int const id : ids) {
-            int const row = findIndexById(id);
-            m_tabs[row].stackId = stack.id;
-            emitRowDataChanged(row, { StackIdRole });
-        }
+        attachReopenedStack(ids, stack, step.essentialSlot);
     } else {
-        SplitGroupEntry sg;
-        sg.id = QStringLiteral("split-%1").arg(m_nextSplitGroupId++);
-        sg.paneTabIds = ids;
-        sg.paneRatios = normalizeSplitRatios(step.paneRatios, static_cast<int>(ids.size()));
-        sg.workspaceId = targetWorkspace;
-        sg.isPinned = pinned;
-        sg.groupId = targetGroup;
-        m_splitGroups.append(sg);
-        for (int const id : ids) {
-            int const row = findIndexById(id);
-            m_tabs[row].splitGroupId = sg.id;
-            emitRowDataChanged(row, { SplitGroupIdRole });
-        }
+        attachReopenedSplit(ids, step.paneRatios);
     }
 
     activateTab(shownId);
@@ -1538,7 +1741,7 @@ QVariantList TabManager::closedTabsForWorkspace(QString const& workspaceId, int 
         row.insert(QStringLiteral("url"), rec.url);
         QString const host = displayHostForUrl(rec.url);
         row.insert(QStringLiteral("host"), host);
-        // One line for a split or stack too: every name in it, and what it was.
+        // One line for a split, stack or folder too: every name in it or its own, and what it was.
         QStringList names;
         for (auto const& closed : step.tabs) {
             QString const closedHost = displayHostForUrl(closed.url);
@@ -1552,11 +1755,18 @@ QVariantList TabManager::closedTabsForWorkspace(QString const& workspaceId, int 
             detail = QStringLiteral("Stack of %1 tabs").arg(step.tabs.size());
             if (!rec.stackName.isEmpty() && rec.stackName != QStringLiteral("Stack"))
                 title = rec.stackName;
+        } else if (step.kind == ClosedTabsStep::Kind::Folder) {
+            title = step.folders.first().folder.name;
+            detail = step.tabs.size() == 1 ? QStringLiteral("Folder of 1 tab")
+                                           : QStringLiteral("Folder of %1 tabs").arg(step.tabs.size());
         }
+        bool const isFolder = (step.kind == ClosedTabsStep::Kind::Folder);
         row.insert(QStringLiteral("title"), title);
         row.insert(QStringLiteral("detail"), detail);
         row.insert(QStringLiteral("tabCount"), static_cast<int>(step.tabs.size()));
-        row.insert(QStringLiteral("faviconSource"), rec.faviconSource);
+        // A folder shows the folder icon, not the icon of whichever site comes first in it.
+        row.insert(QStringLiteral("icon"), isFolder ? QStringLiteral("folder") : QStringLiteral("globe"));
+        row.insert(QStringLiteral("faviconSource"), isFolder ? QString() : rec.faviconSource);
         row.insert(QStringLiteral("closedAtMs"), rec.closedAtMs);
         row.insert(QStringLiteral("relativeTime"), formatClosedRelativeTime(rec.closedAtMs, nowMs));
         out.append(row);
