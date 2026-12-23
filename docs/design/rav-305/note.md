@@ -9,8 +9,10 @@ Design only; nothing is built. Open `mockup.html` in any browser. The bar above 
 | | |
 | --- | --- |
 | **The words** | The list ends with "Gather · Open all as tabs · Close all". Inside a Mini Ravel it says "Gather in Ravel", because the pages appear in another window than the one you are in; that page goes along too. |
-| **Layouts** | Two: side by side. Three: the one used last is large, two stacked beside it. Four: two by two. More: the four used last are tiled, the rest are tabs right below, and a message says so. If Ravel's window is narrow, only two are tiled, one above the other (not shown in the mockup). |
-| **Separate logins** | A page from a Space with its own logins opens as a tab in that Space, and the message says so. |
+| **Ravel stays where it is** | The main window never changes workspace by itself. "Gather in Ravel" gathers the pages there, then asks the desktop to take you to it. Mini Ravels still come to you when you click their row: they are small and temporary. |
+| **Layouts** | Two: side by side. Three: the one used last is large, two stacked beside it. Four: two by two. More: the four used last are tiled, the rest are tabs right below. If Ravel's window is narrow, only two are tiled, one above the other. |
+| **The message** | "Gathered 6 pages: 4 on screen, 1 more tab, 1 in Shopping". The last two can be clicked and open that tab ("7 more tabs" opens the first). For four seconds the new rows and the Shopping dot are also marked in the sidebar. It fits on one line, or two at the smallest window with a normal sidebar. |
+| **Separate logins** | A page from a Space with its own logins opens as a tab in that Space. Resting on "1 in Shopping" says why. |
 | **Your other tabs** | Nothing changes. The new split is one new row on top. |
 | **Undo, 10 seconds** | The pages go back to their Mini Ravels without reloading, and Ravel shows what it showed before. |
 | **Stack by hand** | Drag a tab onto the top, bottom, left or right edge of a page. Tinted glass shows exactly where it will land. The middle does nothing. Four is the most. |
@@ -21,15 +23,38 @@ Design only; nothing is built. Open `mockup.html` in any browser. The bar above 
 
 Kept from the first round: at most 12, sleeping rows after a restart, "Close all" keeps pages with unsent text, the same link never opens twice.
 
-## Two questions for you
+## Getting you to Ravel's window
 
-1. **You press "Gather in Ravel" on another workspace. Should Ravel come to you, or take you to it?** I recommend that it comes to you, like a row does. It works the same on every desktop; the other way, Hyprland by default only marks the window.
-2. **You are in Personal and gather a Work page. May it move to Personal?** I recommend yes: they share logins, a split can only live in one Space, and Undo puts it back.
+From the source code and docs of each desktop:
+
+| | The normal request, with proof of your click | The request window switchers use |
+| --- | --- | --- |
+| **KDE, GNOME** | takes you there | not offered, not needed |
+| **Niri** | takes you there | takes you there |
+| **Hyprland** | only marks the window, unless you changed that setting | takes you there |
+| **Sway** | only marks the window, unless you changed that setting | takes you there |
+
+**What "only marks" looks like.** Hyprland itself draws nothing. A bar may colour that workspace, and a key set to "go to the urgent window" takes you there. Sway's own bar turns the workspace red.
+
+**I recommend:**
+
+1. Always make the normal request first.
+2. If Ravel isn't in front a moment later, use the window-switcher request: once, only after your click, only for Ravel's own window. It is one shared standard for Hyprland, Niri and Sway. It does overrule Hyprland's "don't let apps take focus" setting, but you just asked to go there, and Hyprland allows it on purpose for this kind of use.
+3. If that isn't possible either, the Mini Ravel you clicked in stays, says where the pages went, offers Undo, and closes once you are in Ravel (picture 23).
+
+**The catches.** That request shows Ravel the names of all your open windows, so it should look only at that moment and keep nothing. A sandboxed Ravel, such as a Flatpak, may not get it; then step 3 applies.
+
+**Not recommended: each desktop's own control socket.** All three have one that can focus a window, but that means three different languages (Hyprland even has two) and far more power over the desktop than Ravel needs. Anyone who prefers a setting can add a window rule in Hyprland that lets Ravel take focus.
+
+## One question for you
+
+**You are in Personal and gather a Work page. May it move to Personal?** I recommend yes: they share logins, a split can only live in one Space, and Undo puts it back.
 
 ## Honest limits
 
 - **Windows can't really fly into their tiles.** On Wayland an app isn't told where its windows are, so Ravel can only move things inside its own window. From inside a Mini Ravel the tiles simply rise in.
-- **Undo can't always restore the exact place.** Windows you couldn't see can wait, empty, where they were until Undo runs out. Ones you could see close at once, and the desktop chooses where they reopen.
+- **Undo can't always restore the exact place.** Windows you can't see, such as those on the workspace you just left, can wait, empty, where they were until Undo runs out. Ones you could see close at once, and the desktop chooses where they reopen.
+- **On KDE you can choose that windows come to you instead.** If you did, Ravel's window comes too. That is your setting, so Ravel leaves it alone.
 - **Split View needs real work first.** Today it is at most three pages, side by side only, and a tab can't be dropped on a page. Saved sessions must learn the new layouts, and an older Ravel must still open them.
 - **One Mini Ravel at a time is all Ravel has today.** Having several is its own piece of work, before Gather.
 
@@ -37,11 +62,13 @@ Kept from the first round: at most 12, sleeping rows after a restart, "Close all
 
 - A page with a playing video and half-typed text moves into a tile and back without reloading. Ravel can already turn a Mini Ravel into a tab live, but not while the page is still starting, has crashed, or is asking whether you want to leave; say what happens then.
 - Four awake pages: speed and memory (a heavy page used about 540 MB in our 100-site test).
-- Empty windows kept for Undo, and Ravel's window coming to you while it shows a split and a video, on Hyprland, Niri, KDE and GNOME, with two screens.
-- That Ravel gets the keyboard after "Gather in Ravel" on KDE and GNOME.
+- "Gather in Ravel" from another workspace and another screen, on Hyprland, Niri, Sway, KDE and GNOME: you end up in Ravel with the keyboard, and its window has not moved.
+- The Mini Ravel you clicked in must close last. GNOME ignores the request if that window is already gone.
+- That Ravel picks its main window, not a Mini Ravel, for the window-switcher request. Today they all share one app name, so only the title tells them apart.
+- Empty windows kept for Undo.
 - The handle and the resize strip in the same thin gap, with mouse and touchpad; the smallest page sizes; keyboard shortcuts for up and down.
 - Old sessions, saved splits, and pinned splits.
 
 **Found on the way, not fixed:** links from other apps arrive without the desktop's permission to take focus, so they may open behind other windows on KDE and GNOME. On GNOME and Niri, Mini Ravel probably opens on the main window's workspace, not yours.
 
-<sub>From reading source code only (Ravel, Hyprland 0.56.2, Niri c8c137d, KWin f9b2515, Mutter 9214ce7, Qt 6.12); nothing ran on a desktop. The handle and hover card follow RAV-264, which is still in work. The pages in the pictures are made up.</sub>
+<sub>From reading source code only (Ravel, Hyprland 0.56.2 and its wiki 41bd8bf, Niri c8c137d, Sway c7aa14e, KWin f9b2515, Mutter 9214ce7, Qt 6.12); nothing ran on a desktop. The handle and hover card follow RAV-264, which is still in work. The pages in the pictures are made up.</sub>

@@ -11,7 +11,7 @@ svg.i{display:block;flex:none;overflow:visible}
 /* ---- demo bar: not part of Ravel ---- */
 #demo{display:flex;align-items:center;gap:8px 14px;padding:10px 12px;background:#07080b;color:#8b91a0;font-size:12px;white-space:nowrap;flex-wrap:wrap}
 #demo b{color:#c9cedb;font-weight:600}
-#demo .g{display:flex;align-items:center;gap:5px}
+#demo .g{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
 #demo .g>span{color:#6d7382}
 #demo button{height:26px;padding:0 8px;border-radius:6px;background:#151822;color:#b9bfcd}
 #demo button:hover{background:#1f2431}
@@ -45,8 +45,8 @@ body.light #desk{background:radial-gradient(60% 70% at 14% 4%,#c2c6f5 0%,transpa
 .tile>.win.focus{box-shadow:0 0 0 2px #7aa2f7}
 .win.ring::after{content:"";position:absolute;inset:-1px;border-radius:15px;border:2px solid var(--sa);animation:ring 1s ease-out forwards;pointer-events:none;z-index:60}
 @keyframes ring{0%{opacity:0}20%{opacity:1}100%{opacity:0}}
-.side{position:absolute;left:0;top:0;bottom:0;width:308px;padding:8px;display:flex;flex-direction:column}
-#cv{position:absolute;left:308px;right:6px;top:6px;bottom:6px}
+.side{position:absolute;left:0;top:0;bottom:0;width:var(--sw,308px);padding:8px;display:flex;flex-direction:column}
+#cv{position:absolute;left:var(--sw,308px);right:6px;top:6px;bottom:6px}
 .pane{position:absolute}
 .sheet{position:absolute;inset:0;border-radius:10px;overflow:hidden;background:var(--canvas);transform-origin:50% 50%}
 .sheet::after{content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 1px rgba(var(--ink),.09);pointer-events:none}
@@ -70,7 +70,7 @@ body.light #desk{background:radial-gradient(60% 70% at 14% 4%,#c2c6f5 0%,transpa
 .ghost{display:flex;align-items:center;gap:7px;height:34px;padding:0 11px;border-radius:8px;font-weight:500;max-width:240px;white-space:nowrap;pointer-events:none}.ghost span{overflow:hidden;text-overflow:ellipsis}
 .side.takes .tabs{box-shadow:inset 0 0 0 1.5px color-mix(in srgb,var(--sa) 60%,transparent);border-radius:10px;background:color-mix(in srgb,var(--sa) 8%,transparent)}
 .flyer{display:flex;align-items:center;justify-content:center;gap:8px;overflow:hidden;white-space:nowrap;font-size:13px}.flyer b{font-weight:600;overflow:hidden;text-overflow:ellipsis}
-#ct{position:absolute;left:308px;right:6px;bottom:6px;height:0;z-index:70}
+#ct{position:absolute;left:var(--sw,308px);right:6px;bottom:6px;height:0;z-index:70}
 .ub{height:32px;display:flex;align-items:center;padding:0 2px;gap:7px}
 .ib{width:28px;height:28px;border-radius:7px;display:grid;place-items:center;color:var(--i1);flex:none}
 .ib:hover:not(.off){background:rgba(var(--ink),.08)}.ib.off{color:var(--i4);cursor:default}
@@ -78,7 +78,7 @@ body.light #desk{background:radial-gradient(60% 70% at 14% 4%,#c2c6f5 0%,transpa
 .url svg{margin-left:auto;color:var(--i2)}
 .ess{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:6px 0}
 .ess div{height:40px;border-radius:10px;background:rgba(var(--ink),.08);display:grid;place-items:center}
-.tabs{flex:1;min-height:0;overflow:hidden}
+.tabs{flex:1;min-height:0;overflow:hidden auto;scrollbar-width:none}
 .tab{height:34px;border-radius:8px;display:flex;align-items:center;gap:7px;padding:0 9px;margin-bottom:3px;font-weight:500;color:var(--tR);white-space:nowrap;overflow:hidden;width:100%;text-align:left}
 .tab span{overflow:hidden;flex:1;mask-image:linear-gradient(90deg,#000 calc(100% - 24px),transparent)}
 .tab:hover{background:var(--rowHover)}
@@ -218,7 +218,17 @@ body.light #tip{background:rgba(251,251,252,.98);color:rgba(0,0,0,.88);box-shado
 .cl{margin:8px -4px -4px;padding-top:4px;display:flex;align-items:center;height:31px;border-top:1px solid rgba(var(--ink),.08)}.cl u{flex:1}
 .mvs{display:flex}.cb{height:26px;border-radius:6px;padding:0 7px;font-size:11px;font-weight:500;color:var(--t2);white-space:nowrap}.mvs .cb{width:23px;padding:0;display:grid;place-items:center}.cb:hover:not(:disabled){background:rgba(var(--ink),.08);color:var(--t1)}.cb:disabled{opacity:.3;cursor:default}.cb.end{color:var(--t3)}.cb.bad{color:var(--danger)}
 .sp.tall .pc:only-child span{white-space:normal;line-height:1.3;max-height:2.6em;overflow-wrap:anywhere}
-</style></head><body><div id="demo"></div><div id="stage"><div id="desk"><div id="none">Nothing open on this workspace</div></div></div><p id="hint">Click the small arrow with the number, bottom left in the sidebar, then <b>Gather</b>. Drag any tab from the sidebar onto an edge of the page to split it there. Point at the top of a page to find its handle, and drag it. Drag the gaps to resize. Rest on a tab in the sidebar for its card. The bar above belongs to the mockup, not to Ravel.</p><div id="tip"></div><script>
+.toast span i{font-style:normal;white-space:nowrap}
+.toast .lk{color:var(--sa);font-weight:600;text-decoration:underline;text-decoration-color:color-mix(in srgb,var(--sa) 45%,transparent);text-underline-offset:3px;border-radius:3px}
+.toast .lk:hover{text-decoration-color:var(--sa)}.toast .lk:focus-visible{outline:2px solid var(--sa);outline-offset:2px}
+.tab.mk{animation:mk 4s ease-in both}
+@keyframes mk{0%,65%{background-color:color-mix(in srgb,var(--sa) 26%,transparent);box-shadow:inset 0 0 0 1.5px color-mix(in srgb,var(--sa) 80%,transparent)}}
+.dot.mk::before{animation:mkd 4s ease-in both}
+@keyframes mkd{0%,65%{background:var(--c);width:8px;height:8px;border-radius:4px;box-shadow:0 0 0 4px color-mix(in srgb,var(--c) 32%,transparent)}}
+.note{position:absolute;inset:40px 24px 24px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;text-align:center;line-height:1.5}
+.note b{font-size:16px;font-weight:600}.note span{color:var(--t2)}
+.note .u{height:28px;padding:0 12px;margin-top:6px;border-radius:7px;font-size:12px;font-weight:600;color:var(--sa);background:color-mix(in srgb,var(--sa) 14%,transparent)}.note .u:hover{background:color-mix(in srgb,var(--sa) 24%,transparent)}
+</style></head><body><div id="demo"></div><div id="stage"><div id="desk"><div id="none">Nothing open on this workspace</div></div></div><p id="hint">Click the small arrow with the number, bottom left in the sidebar, then <b>Gather</b>. Drag any tab from the sidebar onto an edge of the page to split it there. Point at the top of a page to find its handle, and drag it. Drag the gaps to resize. Rest on a tab in the sidebar for its card. To try <b>Gather in Ravel</b>, go to workspace 2 and use the number in a Mini Ravel. The bar above belongs to the mockup, not to Ravel.</p><div id="tip"></div><script>
 'use strict'
 // RAV-305 mockup. Design only: nothing here is browser code.
 const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelectorAll(s)]
@@ -273,15 +283,15 @@ const SITES=[
 const EXTRA=[{site:'nixos.org',title:'Nix & NixOS | Reproducible builds',f:'nix',p:'nix',space:'Personal',mb:110}]
 const SPACES=['Personal','Work','Shopping'], OWN={Shopping:true}, LIMIT=12, MAXP=4, MAXC=3, GAP=6
 let uid=1,z=10
-const S={theme:'dark',desk:'float',slow:1,here:0,mainWs:0,space:'Personal',items:[],list:null,ask:null,toast:null,pal:null,psel:0,active:'t1',ring:null,focus:'main',hov:null,strip:false,quiet:false,
+const S={theme:'dark',desk:'float',slow:1,here:0,mainWs:0,space:'Personal',items:[],list:null,ask:null,toast:null,pal:null,psel:0,active:'t1',ring:null,focus:'main',hov:null,strip:false,quiet:false,go:'take',size:'normal',sw:308,note:null,mark:null,
  tabs:{}}
 const T0=()=>({Personal:[{id:'t1',title:'Hyprland - ArchWiki',f:'arch',p:'hypr',site:'wiki.archlinux.org',mb:92},{id:'t2',title:'The Rust Programming Language Blog',f:'docs',p:'lwn',site:'blog.rust-lang.org',mb:41},{id:'t3',title:'Home - KDE Community',f:'kde',p:'kde',site:'kde.org',mb:120}],
-  Work:[{id:'w1',title:'small-tools/notes - Codeberg.org',f:'cb',p:'cb',site:'codeberg.org',mb:97}],Shopping:[{id:'s1',title:'Slow Tides, by Neon Coast',f:'bc',p:'band',site:'bandcamp.com',mb:236}]})
+  Work:[{id:'w1',title:'small-tools/notes - Codeberg.org',f:'cb',p:'cb',site:'codeberg.org',mb:97}],Shopping:[{id:'s1',title:'Bike shops | OpenStreetMap',f:'osm',p:'map',site:'openstreetmap.org',mb:236}]})
 S.tabs=T0()
 const OTHER=1 // the demo's second workspace; Ravel itself never knows or shows this
 const mk=(s,ws=S.here,o={})=>({id:'m'+uid++,...s,ws,z:++z,used:uid,...o})
 const it=id=>S.items.find(i=>i.id===id)
-const visible=()=>S.items.filter(i=>i.ws===S.here)
+const visible=()=>[...S.items,...(S.note?[S.note]:[])].filter(i=>i.ws===S.here)
 const order=()=>[...S.items].sort((a,b)=>b.used-a.used)
 const pl=n=>n===1?'1 page':n+' pages'
 const snap=()=>JSON.stringify({items:S.items,tabs:S.tabs,active:S.active,space:S.space})
@@ -315,8 +325,18 @@ function trade(sp,a,b){const A=slot(sp,a),B=slot(sp,b);if(!A||!B)return;const ca
  else{const t=ca.p[A[1]].t;ca.p[A[1]].t=cb.p[B[1]].t;cb.p[B[1]].t=t}}
 // --- messages
 let toastT
-function toast(text,undo,home){S.toast={text,undo,home:home||'main'};clearTimeout(toastT);if(!S.quiet)toastT=setTimeout(()=>{S.toast=null;draw()},undo?10000:6000)}
-function undo(){Object.assign(S,JSON.parse(S.toast.undo));S.toast=null;hideCard();draw({glide:1})}
+function toast(text,undo,home,o={}){S.toast={text,undo,home:home||'main',...o};armToast()}
+const armToast=()=>{clearTimeout(toastT);if(!S.quiet)toastT=setTimeout(()=>{S.toast=null;draw()},S.toast?.undo?10000:6000)}
+let markT
+function mark(ids,spaces){S.mark={ids,spaces};clearTimeout(markT);if(!S.quiet)markT=setTimeout(()=>{S.mark=null;draw()},4000)}
+// A part of the message you can click: shows the first of those tabs and marks them all again.
+function show(k){const p=S.toast?.parts?.[k];if(!p?.ids)return;S.space=p.space;S.active=p.ids[0];S.focus='main';hideCard();mark(p.ids,[]);armToast();draw();$('#main .tab.mk')?.scrollIntoView({block:'nearest'})}
+// Ravel's own window never changes workspace. The desktop takes you to it, or only marks it (S.go is the mockup's switch).
+const goRavel=()=>{if(S.here!==S.mainWs&&S.go==='mark')return false;S.here=S.mainWs;S.focus='main';return true}
+// Not taken there: the Mini Ravel you clicked in stays, says where the pages went, and closes once you are in Ravel.
+function stayNote(i,head,at){S.note={...i,id:'n'+i.id,x:at?.x,y:at?.y,head};S.focus=S.note.id;clearTimeout(toastT)}
+const arrive=()=>{if(S.note){S.note=null;if(S.toast)armToast()}}
+function undo(){const far=!!S.note;Object.assign(S,JSON.parse(S.toast.undo));S.toast=null;S.note=null;S.mark=null;if(far)S.focus=visible().at(-1)?.id;hideCard();draw({glide:1})}
 const mainHere=()=>S.here===S.mainWs
 const homeFor=ctx=>ctx&&ctx!=='main'?ctx:'main'
 const words=a=>a.length<2?a.join(''):a.slice(0,-1).join(', ')+' and '+a.at(-1)
@@ -327,19 +347,21 @@ function gather(ctx){if(!S.items.length)return;const u=snap(),all=order(),from={
  // The Space you are in, if it shares logins with any of them; else the Space of the one used last.
  if(!all.some(i=>fits(i,S.space)))S.space=OWN[all[0].space]?all[0].space:'Personal'
  const mine=all.filter(i=>fits(i,S.space)),away=all.filter(i=>!fits(i,S.space))
- S.here===S.mainWs||(S.mainWs=S.here)                                        // out of sight: it comes to you, like a row does
- S.items=[];S.list=null;S.pal=null;S.ask=null;S.focus='main';hideCard()
- const cw=rects().main.w-314,most=cw<620?2:MAXP,t=mine.slice(0,most).map(plain),rest=mine.slice(most).map(plain),L=S.tabs[S.space]
+ const me=it(ctx),at=me&&visible().includes(me)?rects()[ctx]:null,there=goRavel()
+ S.items=[];S.list=null;S.pal=null;S.ask=null;hideCard()
+ const cw=rects().main.w-S.sw-6,most=cw<620?2:MAXP,t=mine.slice(0,most).map(plain),rest=mine.slice(most).map(plain),L=S.tabs[S.space]
  let top;if(t.length===1)top=t[0];else top={id:'sp'+uid++,cols:cw<620?[two(t[0],t[1],1)]:t.length===2?[one(t[0],.5),one(t[1],.5)]:t.length===3?[one(t[0],.6),two(t[1],t[2],.4)]:[two(t[0],t[2],.5),two(t[1],t[3],.5)]}
- L.unshift(top,...rest);S.active=t[0].id;away.forEach(i=>S.tabs[i.space].unshift(plain(i)))
- const say=[t.length>1?`Gathered ${pl(t.length)}`:'Opened 1 page as a tab'];if(rest.length)say.push(rest.length===1?'1 more is a tab below them':`${rest.length} more are tabs below them`)
- ;[...new Set(away.map(i=>i.space))].forEach(s=>{const a=away.filter(i=>i.space===s);say.push(a.length===1?`“${short(a[0].title)}” is in ${s}, which has its own logins`:`${a.length} are in ${s}, which has its own logins`)})
- toast(say.join('. '),u);draw({leave:1});fly(t,from)}
+ L.unshift(top,...rest);S.active=t[0].id;const parts=[{t:t.length+' on screen'}],marks=[],spaces=[]
+ if(rest.length){const ids=rest.map(x=>x.id);marks.push(...ids);parts.push({t:rest.length===1?'1 more tab':rest.length+' more tabs',ids,space:S.space,tip:rest.length===1?rest[0].title:'Shows them in the sidebar'})}
+ for(const s of new Set(away.map(i=>i.space))){const own=away.filter(i=>i.space===s).map(plain),ids=own.map(x=>x.id);S.tabs[s].unshift(...own);marks.push(...ids);spaces.push(s);parts.push({t:`${ids.length} in ${s}`,ids,space:s,tip:`${s} has its own logins, so ${ids.length===1?'this page':'these pages'} opened there`})}
+ toast(`Gathered ${pl(all.length)}`,u,'main',parts.length>1?{parts}:{});if(marks.length)mark(marks,spaces)
+ if(!there)stayNote(me,`Gathered ${pl(all.length)} in Ravel`,at)
+ draw({leave:1});if(there)fly(t,from)}
 const fits=(i,sp)=>OWN[sp]?i.space===sp:!OWN[i.space]
 function fly(tabs,from){if(S.quiet)return;tabs.forEach((t,k)=>{const e=panes.get(t.id);if(!e)return;const sh=$('.sheet',e),d=k*30,a=from[t.from],R=S.shown[t.id]
   if(!a){anim(sh,[{opacity:0,transform:'scale(.96)'},{opacity:1,transform:'none'}],{duration:220,delay:60+d});return}
   const cv=lr($('#cv')),b={x:cv.x+R.x,y:cv.y+R.y,w:R.w,h:R.h},g=document.createElement('div');g.className='flyer glassy';g.innerHTML=`<i class="fav">${F[t.f]}</i><b>${esc(t.title)}</b>`;$('#main .over').append(g)
-  const box=r=>({left:r.x-cv.x+308+'px',top:r.y-cv.y+6+'px',width:r.w+'px',height:r.h+'px'})
+  const box=r=>({left:r.x-cv.x+S.sw+'px',top:r.y-cv.y+6+'px',width:r.w+'px',height:r.h+'px'})
   g.style.cssText=Object.entries(box(b)).map(([p,v])=>p+':'+v).join(';')
   anim(g,[box(a),box(b)],{duration:260,delay:d});anim(g,[{opacity:1},{opacity:0}],{duration:140,delay:230+d},()=>g.remove())
   anim(sh,[{opacity:0,transform:'scale(.985)'},{opacity:1,transform:'none'}],{duration:205,delay:200+d})})
@@ -349,8 +371,9 @@ function anim(e,kf,o,after){if(S.quiet){after?.();return}if(calm.matches)kf=[{op
  const a=e.animate(kf,{easing:'cubic-bezier(.22,1,.36,1)',fill:'both',...o,duration:(calm.matches?120:o.duration)*S.slow,delay:(o.delay||0)*S.slow});a.onfinish=()=>{after?.();a.cancel()};return a}
 // --- what else the list can do
 function bring(id){const i=it(id);if(!i)return;S.list=null;S.pal=null;i.ws=S.here;delete i.x;i.z=++z;S.focus=id;i.used=++uid;i.zz=false;i.kept=false;S.ring=id;draw();S.ring=null}
-function asTab(id,quiet){const i=it(id),t={...plain(i),fresh:true};S.tabs[i.space].push(t);S.items=S.items.filter(x=>x!==i);if(!quiet){S.space=i.space;S.active=t.id;S.here=S.mainWs;S.focus='main'}return t}
-function openTab(id,ctx){asTab(id);if(ctx!=='main'||!S.items.length)S.list=null;draw()}
+function asTab(id,quiet){const i=it(id),t={...plain(i),fresh:true};S.tabs[i.space].push(t);S.items=S.items.filter(x=>x!==i);if(!quiet){S.space=i.space;S.active=t.id}return t}
+function openTab(id,ctx){const i=it(id),me=id===ctx,at=me?rects()[id]:null;asTab(id);if(ctx!=='main'||!S.items.length)S.list=null
+ if(!goRavel()){if(me)stayNote(i,`Opened as a tab in ${i.space}`,at);else toast(`Opened as a tab in ${i.space}`,null,ctx)}draw()}
 function allTabs(ctx){const u=snap(),me=ctx!=='main'?ctx:null,go=S.items.filter(i=>i.id!==me),by={};go.forEach(i=>by[i.space]=(by[i.space]||0)+1)
  go.forEach(i=>asTab(i.id,true));S.list=null;S.pal=null;toast(`${pl(go.length)} opened as tabs: ${SPACES.filter(s=>by[s]).map(s=>by[s]+' in '+s).join(', ')}`,u,homeFor(ctx));draw({leave:1})}
 function closeOne(id,ctx,sure){const i=it(id);if(i.unsent&&!sure){S.ask=id;draw();return}
@@ -363,8 +386,8 @@ function link(){const s=[...SITES,...EXTRA].find(s=>!S.items.some(i=>i.site===s.
  if(S.items.length>=LIMIT){const old=[...S.items].sort((a,b)=>a.used-b.used).find(i=>!i.unsent);if(old){note=`12 is the most at once, so “${short(old.title)}” is now a tab in ${old.space}`;asTab(old.id,true)}}
  const n=mk(s);S.items.push(n);S.focus=n.id;S.lastLink=n.id;S.list=null;if(note)toast(note,null,n.id);draw()}
 function sameLink(){const i=it(S.lastLink)||order()[0];if(!i)return link();S.lastLink=i.id;bring(i.id)}
-function restart(){S.items.forEach(i=>{i.ws=-1;i.zz=true;i.unsent=false});S.here=S.mainWs;S.focus='main';S.toast=null;S.list=null;draw()}
-function setOpen(n,near=0){Object.assign(S,{items:[],list:null,toast:null,ask:null,pal:null,here:0,mainWs:0,focus:'main',space:'Personal',active:'t1',tabs:T0(),hov:null,lastLink:null});hideCard()
+function restart(){S.note=null;S.mark=null;S.items.forEach(i=>{i.ws=-1;i.zz=true;i.unsent=false});S.here=S.mainWs;S.focus='main';S.toast=null;S.list=null;draw()}
+function setOpen(n,near=0){Object.assign(S,{items:[],list:null,toast:null,ask:null,pal:null,here:0,mainWs:0,focus:'main',space:'Personal',active:'t1',tabs:T0(),hov:null,lastLink:null,note:null,mark:null});hideCard()
  for(let k=n-1;k>=0;k--)S.items.push(mk(SITES[k],k<near?0:OTHER,{zz:n>=12&&k>=4}));draw()}
 // --- shared list
 function row(i,ctx){const me=ctx===i.id,c=`--c:var(--${i.space})`
@@ -374,7 +397,7 @@ function row(i,ctx){const me=ctx===i.id,c=`--c:var(--${i.space})`
 function list(ctx,maxH){const n=S.items.length,mini=ctx!=='main'
  return `<div class="ph">Mini Ravel<i>${n} open</i></div><div class="rows" style="max-height:${Math.min(maxH,330)}px">${order().map(i=>row(i,ctx)).join('')}</div>`+
  (n>1?`<div class="ft"><button class="tb${S.hov==='gather'?' lit':''}" data-do="gather" data-tip="${mini?'Tile them all in the main Ravel window':'Tile them all in this window'}">${mini?'Gather in Ravel':'Gather'}</button><button class="tb" data-do="alltabs">${mini?'Open others as tabs':'Open all as tabs'}</button><button class="tb" data-do="closeall">${mini?'Close others':'Close all'}</button></div>`:'')}
-const toastHTML=()=>`<div class="glassy toast"><span>${esc(S.toast.text)}</span>${S.toast.undo?'<button class="u" data-do="undo">Undo</button>':''}<button class="x" data-do="notoast">${ic('close',14)}</button></div>`
+const toastHTML=()=>`<div class="glassy toast"><span>${esc(S.toast.text)}${S.toast.parts?': '+S.toast.parts.map((p,k,a)=>`<i>${p.ids?`<button class="lk" data-do="show" data-k="${k}" data-tip="${esc(p.tip)}">${p.t}</button>`:p.t}${k<a.length-1?',':''}</i>`).join(' '):''}</span>${S.toast.undo?'<button class="u" data-do="undo">Undo</button>':''}<button class="x" data-do="notoast">${ic('close',14)}</button></div>`
 const num=(ctx,cls='')=>`<button class="num ${cls}${S.list===ctx?' on':''}${S.items.length?'':' gone'}" data-do="list" data-ctx="${ctx}" data-tip="Mini Ravel · ${S.items.length} open" aria-label="Mini Ravel, ${S.items.length} open">${ic('mini',13)}<u>${S.items.length||''}</u></button>`
 // --- the stage: a desk of its own size, scaled to the width it is given. Never sized by the page's height.
 const stage=$('#stage'),desk=$('#desk');let K=1,DW=1440,DH=900
@@ -387,24 +410,24 @@ function rects(){const W=DW,H=DH,r={},vis=visible().sort((a,b)=>a.z-b.z)
  if(S.desk==='tile'){const ids=[...(mainHere()?['main']:[]),...vis.map(i=>i.id)],g=10;let b={x:g,y:g,w:W-2*g,h:H-2*g}
   ids.forEach((id,k)=>{if(k===ids.length-1){r[id]=b;return}if(b.w>=b.h*1.05){const w=(b.w-g)/2;r[id]={...b,w};b={...b,x:b.x+w+g,w}}else{const h=(b.h-g)/2;r[id]={...b,h};b={...b,y:b.y+h+g,h}}})
   if(!r.main)r.main={x:g,y:g,w:W-2*g,h:H-2*g};return r}
- const mw=Math.min(1640,W-72),mh=Math.min(980,H-56);r.main={x:Math.round((W-mw)*.4),y:Math.round((H-mh)/2),w:mw,h:mh}
+ const small=S.size==='min',mw=small?720:Math.min(1640,W-72),mh=small?480:Math.min(980,H-56);r.main={x:Math.round((W-mw)*.4),y:Math.round((H-mh)/2),w:mw,h:mh}
  const w=Math.min(720,W*.55),h=Math.min(560,H*.62)
  vis.forEach((i,k)=>{r[i.id]={x:i.x??Math.round(W-w-26-(vis.length-1-k)%5*34),y:i.y??Math.round((H-h)/2+40-(vis.length-1-k)%5*30),w,h}});return r}
 const wins=new Map(),panes=new Map()
 function leave(e){if(S.quiet||e._gone)return e.remove();e._gone=1;e.style.pointerEvents='none';anim(e,[{opacity:1,transform:'none'},{opacity:0,transform:'scale(.96)'}],{duration:120,easing:'ease-in'},()=>e.remove())}
 function win(id,cls){let e=wins.get(id);if(!e){e=document.createElement('div');e.className='win '+cls;e.dataset.win=id;e.innerHTML='<div class="body"></div><div class="over"></div>';desk.append(e);wins.set(id,e);anim(e,[{opacity:0,transform:'scale(.96)'},{opacity:1,transform:'none'}],{duration:180})}return e}
-const put=(e,h)=>{if(e._h!==h){const sc=$('.rows',e),t=sc&&sc.scrollTop;e.innerHTML=h;e._h=h;const s2=$('.rows',e);if(s2&&t)s2.scrollTop=t}}
+const put=(e,h)=>{if(e._h!==h){const q='.rows,.tabs',sc=$(q,e),t=sc&&sc.scrollTop;e.innerHTML=h;e._h=h;const s2=$(q,e);if(s2&&t)s2.scrollTop=t}}
 const place=(e,r,zi)=>{Object.assign(e.style,{left:r.x+'px',top:r.y+'px',width:r.w+'px',height:r.h+'px'});if(zi!=null)e.style.zIndex=zi}
 function topbar(i,count){return `<div class="mh" data-drag="${i.id}"><div class="nav"><button class="ib off">${ic('left',18)}</button><button class="ib off">${ic('right',18)}</button><button class="ib">${ic('reload',17)}</button></div><div class="mu"><b>${i.site}</b><span>·</span><span>${esc(i.title)}</span></div><div class="right">${count}<button class="ib" data-tip="Copy address">${ic('copy',16)}</button><div class="pro"><button class="l" data-do="tab" data-id="${i.id}"><i class="sd" style="--c:var(--sa)"></i>Open in ${i.space}</button><span class="v">${ic('down',14)}</span></div><button class="ib mx" data-do="xwin" data-id="${i.id}">${ic('close',16)}</button></div></div>`}
 // --- sidebar. A split's row is a small map of the split: side by side stays one line, stacked pages stand on two.
 const pick=t=>`data-tab="${t.id}" role="button" tabindex="0"`
 const spRow=r=>{const tall=r.cols.some(c=>c.p.length>1);return `<div class="sp${tall?' tall':''}${pages(r).some(t=>t.id===S.active)?' on':''}">${r.cols.map(c=>`<div class="sc">${c.p.map(q=>`<div class="pc${q.t.id===S.active?' on':''}${S.card?.id===q.t.id||S.hov===q.t.id?' lit':''}" ${pick(q.t)}><i class="fav">${F[q.t.f]}</i><span>${esc(q.t.title)}</span></div>`).join('')}</div>`).join('')}</div>`}
-const tRow=x=>`<div class="tab${x.id===S.active?' on':''}${x.fresh?' fresh':''}" ${pick(x)}><i class="fav">${F[x.f]}</i><span>${esc(x.title)}</span></div>`
+const tRow=x=>`<div class="tab${x.id===S.active?' on':''}${x.fresh?' fresh':''}${S.mark?.ids.includes(x.id)?' mk':''}" ${pick(x)}><i class="fav">${F[x.f]}</i><span>${esc(x.title)}</span></div>`
 function sidebar(){const t=S.tabs[S.space],cur=tabOf(S.active)||{site:''},R=l=>l.map(r=>isSp(r)?spRow(r):tRow(r)).join('')
  return `<div class="ub"><button class="ib">${ic('more')}</button><button class="ib">${ic('sidebar',17)}</button><span style="flex:1"></span><button class="ib">${ic('left',18)}</button><button class="ib off">${ic('right',18)}</button><button class="ib">${ic('reload',17)}</button></div><div class="url">${cur.site}${ic('more',15)}</div><div class="ess">${['gh','yt','wiki','hn','mast','osm'].map(f=>`<div><i class="fav">${F[f]}</i></div>`).join('')}</div><div class="tabs">${S.space==='Personal'?`<div class="tab"><i style="color:var(--i1)">${ic('folder',16)}</i><span style="flex:none;mask:none">Linux</span><i style="color:var(--i2)">${ic('down',14)}</i></div><div class="tab kid"><i class="fav">${F.nix}</i><span>Nix &amp; NixOS | Reproducible builds and deployments</span></div><div class="tab kid"><i class="fav">${F.wiki}</i><span>Ladybird (web browser) - Wikipedia</span></div>`:''}${R(t.filter(r=>r.pin))}<div class="div"></div>${R(t.filter(r=>!r.pin))}<div class="tab new">${ic('plus')}<span>New Tab</span></div></div>
- <div class="strip${S.strip?' hov':''}"><div class="slot">${num('main')}<button class="ib rev" style="right:0" data-tip="Downloads">${ic('download')}</button></div><div class="dots">${SPACES.map(s=>`<button class="dot${s===S.space?' on':''}" data-do="space" data-id="${s}" data-tip="${s}"></button>`).join('')}</div><div class="slot"><button class="ib rev" style="left:0" data-tip="Organize Spaces">${ic('organize')}</button><button class="ib rev" style="right:0" data-tip="New Space">${ic('plus')}</button></div></div>`}
+ <div class="strip${S.strip?' hov':''}"><div class="slot">${num('main')}<button class="ib rev" style="right:0" data-tip="Downloads">${ic('download')}</button></div><div class="dots">${SPACES.map(s=>`<button class="dot${s===S.space?' on':''}${S.mark?.spaces.includes(s)&&s!==S.space?' mk':''}" style="--c:var(--${s})" data-do="space" data-id="${s}" data-tip="${s}"></button>`).join('')}</div><div class="slot"><button class="ib rev" style="left:0" data-tip="Organize Spaces">${ic('organize')}</button><button class="ib rev" style="right:0" data-tip="New Space">${ic('plus')}</button></div></div>`}
 // --- pages on screen
-function drawPages(mr,o){const cv=$('#cv'),W=mr.w-314,H=mr.h-12,sp=splitOf(S.active),cur=tabOf(S.active),g=sp?geo(sp,W,H):cur?{[cur.id]:{x:0,y:0,w:W,h:H}}:{};S.shown=g
+function drawPages(mr,o){const cv=$('#cv'),W=mr.w-S.sw-6,H=mr.h-12,sp=splitOf(S.active),cur=tabOf(S.active),g=sp?geo(sp,W,H):cur?{[cur.id]:{x:0,y:0,w:W,h:H}}:{};S.shown=g
  cv.classList.toggle('many',!!sp);cv.classList.toggle('glide',!!o.glide&&!S.quiet)
  for(const[id,e]of panes)if(!g[id]){panes.delete(id);o.leave||o.glide?anim(e,[{opacity:1},{opacity:0}],{duration:120},()=>e.remove())||0:e.remove()}
  for(const id in g){const t=tabOf(id);let e=panes.get(id);if(!e){e=document.createElement('div');e.className='pane';e.dataset.pane=id;e.innerHTML=`<div class="hs" data-hs="${id}"></div><div class="sheet">${PG[t.p]()}</div>`;cv.append(e);panes.set(id,e)}
@@ -442,14 +465,15 @@ const mv=(id,d)=>{const sp=splitOf(id),o=neighbour(sp,id,d);if(o)trade(sp,id,o)}
 function draw(o={}){size();document.body.classList.toggle('light',S.theme==='light');desk.classList.toggle('tile',S.desk==='tile')
  const r=rects(),keep=new Set(),foc=id=>wins.get(id)?.classList.toggle('focus',S.focus===id)
  if(mainHere()){keep.add('main');let e=wins.get('main');if(!e){e=document.createElement('div');e.id='main';e.className='win';e.dataset.win='main';e.innerHTML='<div class="side"></div><div id="cv"><div id="guts"></div></div><div id="ct"></div><div class="over"></div>';desk.append(e);wins.set('main',e);panes.clear()}
-  e.style.setProperty('--sa',`var(--${S.space})`);place(e,r.main,5);put($('.side',e),sidebar());drawPages(r.main,o)
+  e.style.setProperty('--sa',`var(--${S.space})`);e.style.setProperty('--sw',S.sw+'px');place(e,r.main,5);put($('.side',e),sidebar());drawPages(r.main,o)
   const ov=$('.over',e);let pop=$('.pop',ov);if(S.list==='main'&&S.items.length){if(!pop){pop=document.createElement('div');pop.className='glassy pop up';pop.dataset.pop=1;ov.append(pop);anim(pop,[{opacity:0,transform:'scale(.96)'},{opacity:1,transform:'none'}],{duration:140})}pop.style.cssText='left:8px;bottom:42px;width:296px';put(pop,list('main',r.main.h-190))}
   else if(pop){pop.classList.remove('pop');pop.removeAttribute('data-pop');leave(pop)}
   let cd=$('.card',ov);if(S.card&&tabOf(S.card.id)){const pc=$(`[data-tab="${S.card.id}"]`,e);if(!cd){cd=document.createElement('div');cd.className='card';ov.append(cd);anim(cd,[{opacity:0,transform:'translateX(-6px) scale(.97)'},{opacity:1,transform:'none'}],{duration:180})}put(cd,card())
-   const row=lr(pc.closest('.sp')||pc),m=lr(e);cd.style.left='314px';cd.style.top=Math.max(8,Math.min(row.y-m.y,r.main.h-190))+'px'}else cd?.remove()
+   const row=lr(pc.closest('.sp')||pc),m=lr(e);cd.style.left=S.sw+6+'px';cd.style.top=Math.max(8,Math.min(row.y-m.y,r.main.h-190))+'px'}else cd?.remove()
   put($('#ct',e),S.toast&&(S.toast.home==='main'||!homeOK())?toastHTML():'')
   let p=$('#pal',ov);if(S.pal!==null){if(!p){p=document.createElement('div');p.id='pal';p.className='glassy';ov.append(p)}const f=document.activeElement?.id==='pin',pos=f?$('#pin').selectionStart:99;put(p,palette());$('#pin').value=S.pal;$('#pin').focus({preventScroll:true});$('#pin').setSelectionRange(pos,pos)}else p?.remove();foc('main')}
  visible().forEach(i=>{keep.add(i.id);const e=win(i.id,'mini'),on=S.items.length>1;e.style.setProperty('--sa',`var(--${i.space})`)
+  if(i.head){put($('.body',e),`<div class="mh" data-drag="${i.id}"><span style="flex:1"></span><button class="ib mx" data-do="xnote">${ic('close',16)}</button></div><div class="note"><b>${i.head}</b><span>Your desktop didn’t take you there. Go to Ravel’s window<br>to see ${S.toast?.undo?'them':'it'}, and this one closes.</span>${S.toast?.undo?'<button class="u" data-do="undo">Undo</button>':''}</div>`);place(e,r[i.id],z+2);foc(i.id);return}
   if(!e._p){e._p=1;$('.body',e).innerHTML='<div class="hd"></div><div class="mp">'+PG[i.p]()+'</div>'}
   put($('.hd',e),topbar(i,on?num(i.id,'wide'):''));place(e,r[i.id],S.focus===i.id?z+2:i.z)
   let h='';if(S.list===i.id)h+=`<div class="glassy pop down" style="right:${8+28+4+$('.pro',e).offsetWidth+4+28+4-60}px;top:42px;width:330px" data-pop>${list(i.id,r[i.id].h-140)}</div>`
@@ -461,12 +485,12 @@ function draw(o={}){size();document.body.classList.toggle('light',S.theme==='lig
  $('#none').style.display=keep.size?'none':'grid';demo()}
 const homeOK=()=>S.toast&&(S.toast.home==='main'?mainHere():visible().some(i=>i.id===S.toast.home))
 function demo(){const n=S.items.length,b=(t,d,on)=>`<button data-demo="${d}" class="${on?'on':''}">${t}</button>`,g=(l,...x)=>`<div class="g">${l?`<span>${l}</span>`:''}${x.join('')}</div>`
- put($('#demo'),`<b>Mockup</b>`+g('Open Mini Ravels',...[0,1,2,3,4,6,12].map(k=>b(k,'n'+k,n===k)))+g('',b('Play Gather','play'),b('Slowly','slow',S.slow>1))+g('Another app',b('New link','link'),b('Same link','same'))+g('Workspace',b('1','ws0',S.here===0),b('2','ws1',S.here===1))+g('Desktop',b('Floating','float',S.desk==='float'),b('Tiling','tile',S.desk==='tile'))+g('',b('Palette','pal'),b('Restart Ravel','restart'),b(S.theme==='dark'?'Light':'Dark','theme')))}
+ put($('#demo'),`<b>Mockup</b>`+g('Open Mini Ravels',...[0,1,2,3,4,5,6,12].map(k=>b(k,'n'+k,n===k)))+g('',b('Play Gather','play'),b('Slowly','slow',S.slow>1))+g('Another app',b('New link','link'),b('Same link','same'))+g('Workspace',b(S.note?'1 (marked)':'1','ws0',S.here===0),b('2','ws1',S.here===1))+g('Asked for Ravel, the desktop',b('Takes you there','take',S.go==='take'),b('Only marks it','marks',S.go==='mark'))+g('Ravel’s window',b('Normal','norm',S.size==='normal'),b('Smallest','small',S.size==='min'))+g('Desktop',b('Floating','float',S.desk==='float'),b('Tiling','tile',S.desk==='tile'))+g('',b('Palette','pal'),b('Restart Ravel','restart'),b(S.theme==='dark'?'Light':'Dark','theme')))}
 let playT;const D={link,same:sameLink,slow(){S.slow=S.slow>1?1:5;draw()},play(){clearTimeout(playT);const n=S.items.length>1?S.items.length:4;setOpen(n,Math.min(2,n));S.list='main';S.hov='gather';draw();playT=setTimeout(()=>{S.hov=null;if(S.list==='main')gather('main')},900)},
- ws0(){S.here=0;S.list=null;S.focus=mainHere()?'main':visible().at(-1)?.id;draw()},ws1(){S.here=1;S.list=null;S.pal=null;S.focus=visible().at(-1)?.id||'main';draw()},float(){S.desk='float';draw()},tile(){S.desk='tile';draw()},
- pal(){S.here=S.mainWs;S.pal='mini';S.psel=0;S.list=null;S.focus='main';draw()},restart,theme(){S.theme=S.theme==='dark'?'light':'dark';draw()}}
+ ws0(){S.here=0;arrive();S.list=null;S.focus=mainHere()?'main':visible().at(-1)?.id;draw()},ws1(){S.here=1;S.list=null;S.pal=null;S.focus=visible().at(-1)?.id||'main';draw()},take(){S.go='take';draw()},marks(){S.go='mark';draw()},norm(){S.size='normal';S.sw=308;draw()},small(){S.size='min';S.sw=220;S.desk='float';draw()},float(){S.desk='float';draw()},tile(){S.desk='tile';draw()},
+ pal(){S.here=S.mainWs;arrive();S.pal='mini';S.psel=0;S.list=null;S.focus='main';draw()},restart,theme(){S.theme=S.theme==='dark'?'light':'dark';draw()}}
 const acts={list(b){const c=b.dataset.ctx;S.list=S.list===c?null:c;S.ask=null;draw()},bring(b){bring(b.dataset.id)},tab(b,c){openTab(b.dataset.id,c)},x(b,c){closeOne(b.dataset.id,c)},xwin(b){S.list=null;closeOne(b.dataset.id,b.dataset.id)},
- sure(b,c){closeOne(b.dataset.id,c,true)},noask(){S.ask=null;draw()},gather(b,c){gather(c)},alltabs(b,c){allTabs(c)},closeall(b,c){closeAll(c)},undo,notoast(){S.toast=null;draw()},
+ sure(b,c){closeOne(b.dataset.id,c,true)},noask(){S.ask=null;draw()},gather(b,c){gather(c)},alltabs(b,c){allTabs(c)},closeall(b,c){closeAll(c)},undo,notoast(){S.toast=null;draw()},show(b){show(+b.dataset.k)},xnote(){S.note=null;S.toast=null;S.focus=visible().at(-1)?.id||'main';draw()},
  space(b){S.space=b.dataset.id;const r=S.tabs[S.space][0];S.active=r?(isSp(r)?pages(r)[0].id:r.id):null;draw()},palrun(b){palRun(+b.dataset.k)},nopal(){S.pal=null;draw()}}
 document.addEventListener('click',e=>{const d=e.target.closest('[data-demo]');if(d){hideTip();const k=d.dataset.demo;if(k!=='slow'&&k!=='theme')clearTimeout(playT);return /^n\d/.test(k)?setOpen(+k.slice(1)):D[k]()}
  const cb=e.target.closest('[data-card]');if(cb){hideTip();const id=S.card?.id;if(!id)return;const k=cb.dataset.card;cacts[k](id);if(!/^(ask|keep|swap|even|left|right|up|down)$/.test(k))hideCard();return draw({glide:1})}
@@ -511,7 +535,7 @@ function moveDrag(p){const d=dr,t=d.id&&tabOf(d.id)
  if(own&&mid!==d.key){d.key=mid;draw({glide:1})}
  d.z=zn;showZone(zn,t);const out=d.k==='page'||splitOf(d.id)?inList(p):false;d.out=out;$('#main .side').classList.toggle('takes',out)
  if(d.k==='page'){const e=panes.get(d.id),far=Math.abs(p[1]-d.p[1])>36||!!zn||out,s=far?.42:.985,cv=lr($('#cv')),gx=(d.p[0]-cv.x-d.r.x),w=d.r.w;Object.assign(e.style,{width:d.r.w+'px',height:d.r.h+'px'});e.style.transformOrigin=`${gx}px 0`;e.style.transform=`scale(${s})`;e.style.left=p[0]-cv.x-gx+'px';e.style.top=(far?p[1]-cv.y+6:d.r.y+8)+'px';e.classList.add('lift')}}
-function resized(){const m=rects().main;$$('.glide').forEach(e=>e.classList.remove('glide'));const g=S.shown=geo(splitOf(S.active),m.w-314,m.h-12);for(const id in g)place(panes.get(id),g[id])
+function resized(){const m=rects().main;$$('.glide').forEach(e=>e.classList.remove('glide'));const g=S.shown=geo(splitOf(S.active),m.w-S.sw-6,m.h-12);for(const id in g)place(panes.get(id),g[id])
  splitOf(S.active).cols.forEach((c,i)=>{const a=g[c.p[0].t.id];if(i)$(`[data-gut="${i-1}"]`).style.left=a.x-8+'px';if(c.p.length>1){const b=g[c.p[1].t.id];Object.assign($(`[data-gh="${i}"]`).style,{left:b.x+'px',width:b.w+'px',top:b.y-8+'px'})}});$('#guts')._h=null}
 function endLook(d){$('#zone')?.remove();d.g?.remove();desk.classList.remove('dragging');$('#main .side')?.classList.remove('takes');if(d.k==='page'){const e=panes.get(d.id);if(e){e.classList.remove('lift');e.style.transform='';e.style.transformOrigin=''}}}
 function cancelDrag(){const d=dr;dr=null;endLook(d);if(d.u)Object.assign(S,JSON.parse(d.u));draw({glide:1})}
