@@ -1139,6 +1139,7 @@ void test_hover_overlay_and_qml_policy()
                  "SpaceSwitcher",
                  "SpaceTintHeader",
                  "SplitTabRow",
+                 "SplitPageHandles",
                  "StackPopover",
                  "StartPage",
                  "StartPageWash",

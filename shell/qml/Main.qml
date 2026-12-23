@@ -737,6 +737,8 @@ Window {
     }
 
     function hasEscapeAction() {
+        if (webCanvas.pageDragActive)
+            return true
         if (webCanvas.selectPopupOpen)
             return true
         if (webCanvas.beforeUnloadBarVisible)
@@ -785,6 +787,10 @@ Window {
     }
 
     function handleEscapeAction() {
+        if (webCanvas.pageDragActive) {
+            webCanvas.cancelPageDrag()
+            return
+        }
         if (webCanvas.selectPopupOpen && webCanvas.selectPopupItem) {
             webCanvas.selectPopupItem.dismissByKeyboard()
             return

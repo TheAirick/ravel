@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Window
 import Ravel.Shell
+import "SplitReorder.js" as SplitReorder
 
 // Inset web canvas hosting the live multi-tab RavelWebViewItem stack & Multi-Pane Split View (§1.1, §1.6, RAV-29).
 // Zero top toolbar above the web canvas; preserves zero-copy qt-dmabuf rounded corners on every split pane.
@@ -641,23 +642,43 @@ Item {
         return false
     }
 
-    function paneLayoutForIndex(paneIdx, totalW) {
-        var count = canvasFrame.visiblePaneCount
-        if (count <= 1 || !canvasFrame.splitPanes || canvasFrame.splitPanes.length < count || paneIdx < 0 || paneIdx >= count)
+    // RAV-264: where the pages of the split are, found by tab and read from splitPanes alone, so a new
+    // order moves every page in one step and never gives one another page's width for a moment.
+    readonly property var paneRow: !isHtmlFullscreen && splitPanes && splitPanes.length >= 2
+        ? SplitReorder.layout(splitPanes, viewStack.width, paneGap) : null
+    readonly property bool pageDragActive: pageHandles.dragging
+    readonly property alias pageHandlesItem: pageHandles
+    // The frame has room for the handles (none in Zero-Chrome, full screen or a very thin frame).
+    readonly property bool pageHandlesShown: isSplitView && paneRow !== null && !fullscreenAnimating
+        && inset >= Theme.splitHandleMinFrame
+
+    function cancelPageDrag() {
+        pageHandles.cancelDrag()
+    }
+
+    function pageBodyForTab(tabId) {
+        for (var i = 0; i < tabRepeater.count; ++i) {
+            var slot = tabRepeater.itemAt(i)
+            if (slot && slot.tabId === tabId)
+                return slot.pageBody
+        }
+        return null
+    }
+
+    function paneLayoutForTab(tabId, totalW) {
+        var row = canvasFrame.paneRow
+        if (row && totalW !== viewStack.width)
+            row = SplitReorder.layout(canvasFrame.splitPanes, totalW, canvasFrame.paneGap)
+        if (!row || row.width[tabId] === undefined)
             return { x: 0, width: Math.max(2, totalW) }
+        return { x: row.x[tabId], width: row.width[tabId] }
+    }
 
-        var gap = canvasFrame.paneGap
-        var usableW = Math.max(2, totalW - (count - 1) * gap)
-        var startRatio = 0.0
-        for (var i = 0; i < paneIdx; ++i)
-            startRatio += Number(canvasFrame.splitPanes[i].ratio || 0)
-        var endRatio = startRatio + Number(canvasFrame.splitPanes[paneIdx].ratio || 0)
-
-        var startX = (paneIdx === 0) ? 0 : Math.round(startRatio * usableW + paneIdx * gap)
-        var endX = (paneIdx === count - 1)
-            ? totalW
-            : (Math.round(endRatio * usableW + (paneIdx + 1) * gap) - gap)
-        return { x: startX, width: Math.max(2, endX - startX) }
+    function paneLayoutForIndex(paneIdx, totalW) {
+        var row = canvasFrame.paneRow
+        if (!row || paneIdx < 0 || paneIdx >= row.ids.length)
+            return { x: 0, width: Math.max(2, totalW) }
+        return paneLayoutForTab(row.ids[paneIdx], totalW)
     }
 
     function paneIndexForTab(tid) {
@@ -714,7 +735,7 @@ Item {
             var slot = tabRepeater.itemAt(i)
             if (!slot || !slot.paneVisible || !slot.webViewItem)
                 continue
-            var geom = canvasFrame.paneLayoutForIndex(slot.paneIndex, finalW)
+            var geom = canvasFrame.paneLayoutForTab(slot.tabId, finalW)
             slot.webViewItem.syncViewportToSize(geom.width, Math.max(2, finalH))
         }
     }
@@ -733,7 +754,8 @@ Item {
     Item {
         id: viewStack
         anchors.fill: parent
-        clip: true
+        // A lifted page casts its shadow over the frame.
+        clip: !canvasFrame.pageDragActive
 
         // Hoisted ONCE at viewStack level so never-loaded/imported tabs allocate ZERO QQmlComponent,
         // ZERO Rectangle, ZERO Behavior, ZERO WonderIcon, and ZERO RavelWebViewItem objects (RAV-44 §2.5).
@@ -760,6 +782,107 @@ Item {
                 property bool readerOverlayActive: false
 
                 anchors.fill: parent
+
+                // RAV-264: this page while it is dragged past the others, or slides to its new place. Only the
+                // picture moves; the page's own size never changes, so no site lays itself out again.
+                property real pageShift: 0.0
+                property real pageLift: 0.0
+                property bool pageRaised: false
+                property bool _pageSettling: false
+
+                function lift(): void {
+                    pageRaised = true
+                    _pageSettling = false
+                    pageLiftAnim.to = 1.0
+                    pageLiftAnim.duration = Motion.dragLift
+                    pageLiftAnim.easing.bezierCurve = Motion.emilEaseOut
+                    pageLiftAnim.restart()
+                }
+                function settle(): void {
+                    _pageSettling = true
+                    pageLiftAnim.to = 0.0
+                    pageLiftAnim.duration = Motion.pageSettle
+                    pageLiftAnim.easing.bezierCurve = Motion.drawerCurve
+                    pageLiftAnim.restart()
+                }
+                function stopSliding(): void {
+                    pageShiftAnim.stop()
+                    pageShift = 0.0
+                }
+                // Drawn `from` away from its place, sliding home.
+                function slideFrom(from: real): void {
+                    pageShiftAnim.stop()
+                    pageShift = from
+                    slideTo(0.0)
+                }
+                function slideTo(to: real): void {
+                    if (Math.abs(pageShift - to) < 0.5) {
+                        pageShiftAnim.stop()
+                        pageShift = to
+                        return
+                    }
+                    if (Motion.scale === 0.0) {
+                        pageShiftAnim.stop()
+                        pageShift = to
+                        if (Motion.fadesAllowed)
+                            pageMovedFade.restart()
+                        return
+                    }
+                    pageShiftAnim.to = to
+                    pageShiftAnim.duration = _pageSettling ? Motion.pageSettle : Motion.listMove
+                    pageShiftAnim.easing.bezierCurve = _pageSettling ? Motion.drawerCurve : Motion.snappyCurve
+                    pageShiftAnim.restart()
+                }
+
+                transform: [
+                    Scale {
+                        origin.x: paneBody.width * 0.5
+                        origin.y: paneBody.height * 0.5
+                        xScale: 1.0 - (1.0 - Motion.pageSettleScale) * paneBody.pageLift * Motion.scale
+                        yScale: xScale
+                    },
+                    Translate { x: paneBody.pageShift }
+                ]
+
+                NumberAnimation {
+                    id: pageShiftAnim
+                    target: paneBody
+                    property: "pageShift"
+                    easing.type: Easing.BezierSpline
+                }
+                NumberAnimation {
+                    id: pageLiftAnim
+                    target: paneBody
+                    property: "pageLift"
+                    easing.type: Easing.BezierSpline
+                    onFinished: {
+                        if (paneBody._pageSettling) {
+                            paneBody._pageSettling = false
+                            paneBody.pageRaised = false
+                        }
+                    }
+                }
+                // Reduced motion: the page is in its new place at once and fades in there.
+                NumberAnimation {
+                    id: pageMovedFade
+                    target: paneBody
+                    property: "opacity"
+                    from: 0.35
+                    to: 1.0
+                    duration: Motion.fade(Motion.reducedFade)
+                    easing.type: Easing.OutCubic
+                }
+
+                Loader {
+                    objectName: "pageLiftShadow"
+                    z: -1
+                    anchors.fill: parent
+                    active: paneBody.pageRaised
+                    sourceComponent: SoftShadow {
+                        radius: canvasFrame.cornerRadius
+                        opacity: paneBody.pageLift
+                    }
+                }
 
                 readonly property bool isDraftSplitPane: Boolean(tabSlot && tabSlot.isDraft && tabSlot.url === "")
                 readonly property bool readerOn: Boolean(tabSlot && tabSlot.readerOn)
@@ -1570,8 +1693,9 @@ Item {
                 }
 
                 readonly property var paneGeom: paneVisible
-                    ? canvasFrame.paneLayoutForIndex(paneIndex, viewStack.width)
+                    ? canvasFrame.paneLayoutForTab(tabId, viewStack.width)
                     : ({ x: 0, width: Math.max(2, viewStack.width) })
+                readonly property Item pageBody: paneContentLoader.item
                 readonly property Item webViewItem: paneContentLoader.item ? paneContentLoader.item.webViewItem : null
                 readonly property Item internalPageItem: paneContentLoader.item ? paneContentLoader.item.internalPageItem : null
                 readonly property Item readerOverlayItem: paneContentLoader.item ? paneContentLoader.item.readerOverlayItem : null
@@ -1582,6 +1706,7 @@ Item {
                 width: paneGeom.width
                 height: viewStack.height
                 visible: paneVisible
+                z: pageBody && pageBody.pageRaised ? 10 : 0
 
                 Behavior on x {
                     enabled: canvasFrame.fullscreenAnimating && Motion.scale > 0
@@ -1629,6 +1754,7 @@ Item {
                 width: 10
                 height: viewStack.height
                 z: 15
+                visible: !canvasFrame.pageDragActive
 
                 Rectangle {
                     id: dividerPill
@@ -1874,6 +2000,23 @@ Item {
                 elide: Text.ElideMiddle
             }
         }
+    }
+
+    // The handles in the frame above the pages of a split (RAV-264).
+    SplitPageHandles {
+        id: pageHandles
+        objectName: "splitPageHandles"
+        anchors.fill: parent
+        z: 11
+        visible: canvasFrame.pageHandlesShown
+        tabManager: canvasFrame.tabManager
+        splitGroupId: canvasFrame.tabManager ? canvasFrame.tabManager.activeSplitGroupId : ""
+        row: canvasFrame.paneRow
+        gap: canvasFrame.paneGap
+        frameHeight: canvasFrame.inset
+        bodyForTab: canvasFrame.pageBodyForTab
+        hintBlocked: canvasFrame.splitResizing || canvasFrame.sidebarPeeking || canvasFrame.sidebarHasOpenOverlay
+            || canvasFrame.externalOverlayOpen || canvasFrame.webContextMenuOpen
     }
 
     function computeStartPageSearchRect() {

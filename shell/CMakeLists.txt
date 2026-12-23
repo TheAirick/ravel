@@ -389,6 +389,8 @@ foreach(_comp
     SpaceSwitcher.qml
     SpaceTintHeader.qml
     SplitTabRow.qml
+    SplitPageHandles.qml
+    SplitReorder.js
     StackPopover.qml
     StartPage.qml
     StartPageWash.qml
@@ -928,6 +930,7 @@ qt_add_qml_module(ravel-shell
         qml/components/SpaceSwitcher.qml
         qml/components/SpaceTintHeader.qml
         qml/components/SplitTabRow.qml
+        qml/components/SplitPageHandles.qml
         qml/components/StackPopover.qml
         qml/components/StartPage.qml
         qml/components/StartPageWash.qml
@@ -967,6 +970,7 @@ qt_add_qml_module(ravel-shell
         qml/components/SleepMenu.js
         qml/components/StartSuggestions.js
         qml/components/TileReflow.js
+        qml/components/SplitReorder.js
         qml/licenses/ladybird.txt
         qml/licenses/qt.txt
         qml/licenses/inter.txt
