@@ -436,6 +436,7 @@ public:
     Q_INVOKABLE void chooseSelectDropdownItem(int itemId);
     Q_INVOKABLE void dismissSelectDropdown() { chooseSelectDropdownItem(-1); }
     Q_INVOKABLE void copyContextMenuImage();
+    // Only --verify-essentials calls this today: no menu item saves a link yet (RAV-277).
     Q_INVOKABLE bool downloadContextUrl(QString const& rawUrl);
     Q_INVOKABLE void toggleContextMediaPlay();
     Q_INVOKABLE void toggleContextMediaMute();
