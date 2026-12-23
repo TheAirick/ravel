@@ -36,7 +36,17 @@
 #include <sys/file.h>
 #include <fcntl.h>
 #include <QElapsedTimer>
+#include <QProcess>
+#include <QStandardPaths>
 #include <cstring>
+
+#if defined(RAVEL_HAS_QT_DBUS)
+#    include <QDBusConnection>
+#    include <QDBusConnectionInterface>
+#    include <QDBusMessage>
+#    include <QDBusObjectPath>
+#    include <QDBusVirtualObject>
+#endif
 
 using Ravel::CgroupFreezer;
 using Ravel::DiscardReason;
@@ -4866,12 +4876,241 @@ void testRav161MediaWakeRestoreScript()
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// RAV-75: Ravel started before the session's service manager (or the session bus itself) was there.
+// Qt keeps one session bus per process, so each case runs in a child of its own, on a private bus.
+// ---------------------------------------------------------------------------------------------
+
+#if defined(RAVEL_HAS_QT_DBUS)
+bool waitFor(std::function<bool()> const& done, int timeoutMs = 60000)
+{
+    QElapsedTimer t;
+    t.start();
+    while (!done()) {
+        if (t.elapsed() > timeoutMs)
+            return false;
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        QThread::msleep(5);
+    }
+    return true;
+}
+
+QString findDbusDaemon()
+{
+    QString daemon = QStandardPaths::findExecutable(QStringLiteral("dbus-daemon"));
+#    if defined(RAVEL_TEST_DBUS_DAEMON)
+    if (daemon.isEmpty() && QFileInfo::exists(QString::fromUtf8(RAVEL_TEST_DBUS_DAEMON)))
+        daemon = QString::fromUtf8(RAVEL_TEST_DBUS_DAEMON);
+#    endif
+    if (daemon.isEmpty()) {
+        daemon = QStandardPaths::findExecutable(QStringLiteral("dbus-daemon"),
+            { QStringLiteral("/run/current-system/sw/bin"), QStringLiteral("/usr/bin"), QStringLiteral("/bin") });
+    }
+    return daemon;
+}
+
+// Stands in for the user's systemd: remembers which scopes it was asked for, and can be busy.
+class FakeServiceManager : public QDBusVirtualObject {
+public:
+    int ignoreNext { 0 }; // calls left without an answer
+    int ignored { 0 };
+    QStringList scopesAsked;
+
+    QString introspect(QString const&) const override { return {}; }
+    bool handleMessage(QDBusMessage const& message, QDBusConnection const& connection) override
+    {
+        if (message.member() != QStringLiteral("StartTransientUnit"))
+            return false;
+        if (ignoreNext > 0) {
+            --ignoreNext;
+            ++ignored;
+            return true;
+        }
+        scopesAsked.append(message.arguments().value(0).toString());
+        return connection.send(message.createReply(QVariant::fromValue(QDBusObjectPath(QStringLiteral("/job/1")))));
+    }
+};
+
+bool startPrivateBus(QProcess& bus, QString const& socket)
+{
+    QString const config = socket + QStringLiteral(".conf");
+    QFile file(config);
+    if (!file.open(QIODevice::WriteOnly))
+        return false;
+    file.write(QStringLiteral(
+        "<!DOCTYPE busconfig PUBLIC \"-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN\" \"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd\">\n"
+        "<busconfig><type>session</type><listen>unix:path=%1</listen><auth>EXTERNAL</auth>"
+        "<policy context=\"default\"><allow send_destination=\"*\" eavesdrop=\"true\"/><allow eavesdrop=\"true\"/><allow own=\"*\"/></policy></busconfig>\n")
+                   .arg(socket).toUtf8());
+    file.close();
+    bus.setProgram(findDbusDaemon());
+    bus.setArguments({ QStringLiteral("--config-file=") + config, QStringLiteral("--nofork"), QStringLiteral("--nopidfile") });
+    bus.start();
+    return bus.waitForStarted(30000);
+}
+
+int rav75Child(QString const& kind, QString const& busDir, QString const& realBus)
+{
+    // Read by D-Bus on first use, so before anything touches it.
+    QString const socket = busDir + QStringLiteral("/bus");
+    qputenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=" + QFile::encodeName(socket));
+    QProcess bus;
+    QProcess renderer;
+    QProcess spare;
+    renderer.start(QStringLiteral("sleep"), { QStringLiteral("600") });
+    spare.start(QStringLiteral("sleep"), { QStringLiteral("600") });
+    expect(renderer.waitForStarted(30000) && spare.waitForStarted(30000), QStringLiteral("RAV-75: stand-in renderers start"));
+
+    auto connectFake = [&](FakeServiceManager& manager) {
+        QString const address = QStringLiteral("unix:path=") + socket;
+        QString const name = QStringLiteral("rav75-fake-manager");
+        bool const connected = waitFor([&]() {
+            if (QDBusConnection::connectToBus(address, name).isConnected())
+                return true;
+            QDBusConnection::disconnectFromBus(name);
+            return false;
+        });
+        QDBusConnection fake(name);
+        expect(connected && fake.registerVirtualObject(QStringLiteral("/org/freedesktop/systemd1"), &manager),
+            QStringLiteral("RAV-75: the stand-in service manager is on the bus"));
+        return fake;
+    };
+    auto freezeWithRealManager = [&](CgroupFreezer& freezer) {
+        pid_t const pid = static_cast<pid_t>(renderer.processId());
+        expect(waitFor([&]() { return freezer.isPidPlaced(pid) && freezer.isPidPlaced(static_cast<pid_t>(spare.processId())); }),
+            QStringLiteral("RAV-75: processes that were already running get their scopes"));
+        freezer.setTabFreezeEligible(1, true);
+        expect(waitFor([&]() { return freezer.isTabFrozen(1); }), QStringLiteral("RAV-75: and the tab really freezes"));
+        freezer.thawTab(1);
+    };
+
+    if (kind != QStringLiteral("late-bus") && kind != QStringLiteral("late-real-bus"))
+        expect(startPrivateBus(bus, socket) && waitFor([&]() { return QFileInfo::exists(socket); }), QStringLiteral("RAV-75: private bus starts"));
+
+    FakeServiceManager manager;
+    int changes = 0;
+    if (kind == QStringLiteral("late-manager") || kind == QStringLiteral("busy-manager")) {
+        QDBusConnection fake = connectFake(manager);
+        bool const busy = kind == QStringLiteral("busy-manager");
+        if (busy) {
+            manager.ignoreNext = 1;
+            fake.registerService(QStringLiteral("org.freedesktop.systemd1"));
+        }
+        CgroupFreezer freezer;
+        QObject::connect(&freezer, &CgroupFreezer::backendChanged, &freezer, [&]() { ++changes; });
+        expect(freezer.isAvailable() == busy, QStringLiteral("RAV-75: freezing is on at the start only if the manager is there"));
+        freezer.setTabPids(1, { static_cast<pid_t>(renderer.processId()) }, static_cast<pid_t>(renderer.processId()));
+        if (busy) {
+            expect(waitFor([&]() { return changes >= 2; }) && manager.ignored == 1,
+                QStringLiteral("RAV-75: a manager too busy to answer in time turns freezing off, and its next answer turns it back on"));
+        } else {
+            expect(freezer.support() == CgroupFreezer::Support::WaitingForSession, QStringLiteral("RAV-75: without a manager yet, Ravel waits for it"));
+            freezer.adoptProcess(static_cast<pid_t>(spare.processId()));
+            fake.registerService(QStringLiteral("org.freedesktop.systemd1"));
+        }
+        expect(waitFor([&]() { return freezer.isAvailable(); }) && changes >= 1 && freezer.support() == CgroupFreezer::Support::Working,
+            QStringLiteral("RAV-75: freezing turns on once the service manager is there"));
+        expect(waitFor([&]() { return manager.scopesAsked.size() >= (busy ? 1 : 2); }),
+            QStringLiteral("RAV-75: every process that was already running gets a scope then (asked for %1)").arg(manager.scopesAsked.size()));
+    } else {
+        CgroupFreezer freezer;
+        expect(!freezer.isAvailable() && freezer.support() == CgroupFreezer::Support::WaitingForSession,
+            QStringLiteral("RAV-75: without a session bus yet, Ravel waits for it"));
+        freezer.setTabPids(1, { static_cast<pid_t>(renderer.processId()) }, static_cast<pid_t>(renderer.processId()));
+        freezer.adoptProcess(static_cast<pid_t>(spare.processId()));
+        if (kind == QStringLiteral("late-real-bus")) {
+            expect(QFile::link(realBus, socket), QStringLiteral("RAV-75: the real session bus appears"));
+            expect(waitFor([&]() { return freezer.isAvailable(); }), QStringLiteral("RAV-75: freezing turns on once the real bus is there"));
+            freezeWithRealManager(freezer);
+        } else {
+            expect(startPrivateBus(bus, socket), QStringLiteral("RAV-75: private bus starts late"));
+            QDBusConnection fake = connectFake(manager);
+            fake.registerService(QStringLiteral("org.freedesktop.systemd1"));
+            expect(waitFor([&]() { return freezer.isAvailable(); }), QStringLiteral("RAV-75: freezing turns on when the bus and then the manager arrive"));
+            expect(waitFor([&]() { return manager.scopesAsked.size() >= 2; }), QStringLiteral("RAV-75: processes already running get their scopes"));
+        }
+        freezer.releaseAllScopes();
+    }
+
+    for (QProcess* p : { &renderer, &spare, &bus }) {
+        p->kill();
+        p->waitForFinished(30000);
+    }
+    return g_failures == 0 ? 0 : 1;
+}
+
+void testFreezingTurnsOnWhenTheSessionArrivesLate()
+{
+    if (!QFileInfo::exists(QStringLiteral("/sys/fs/cgroup/cgroup.controllers")) || !QFileInfo::exists(QStringLiteral("/run/systemd/system"))
+        || CgroupFreezer::isNestedPidNamespace([]() { QFile f(QStringLiteral("/proc/self/status")); return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray(); }())) {
+        std::cout << "SKIP: RAV-75 late session tests: this computer can't freeze tabs at all\n";
+        return;
+    }
+    expect(!findDbusDaemon().isEmpty(), QStringLiteral("RAV-75: dbus-daemon found for the private bus"));
+    QStringList kinds { QStringLiteral("late-manager"), QStringLiteral("late-bus"), QStringLiteral("busy-manager") };
+    // With a real user session here, one case ends in a really frozen process.
+    QString const realBus = QStringLiteral("/run/user/%1/bus").arg(::getuid());
+    bool const realManager = QFileInfo::exists(realBus)
+        && QFileInfo::exists(QStringLiteral("/run/user/%1/systemd/private").arg(::getuid()));
+    if (realManager)
+        kinds.append(QStringLiteral("late-real-bus"));
+    else
+        std::cout << "SKIP: RAV-75 late-real-bus: no user session here\n";
+
+    // Each waits on its own events, so they run side by side.
+    struct Child {
+        QString kind;
+        QTemporaryDir dir;
+        QProcess process;
+    };
+    std::vector<std::unique_ptr<Child>> children;
+    for (QString const& kind : kinds) {
+        auto child = std::make_unique<Child>();
+        child->kind = kind;
+        child->process.setProcessChannelMode(QProcess::ForwardedChannels);
+        child->process.start(QCoreApplication::applicationFilePath(), { QStringLiteral("--rav75-child"), kind, child->dir.path(), realBus });
+        children.push_back(std::move(child));
+    }
+    for (auto& child : children) {
+        bool const finished = child->process.waitForFinished(300000);
+        expect(finished && child->process.exitStatus() == QProcess::NormalExit && child->process.exitCode() == 0,
+            QStringLiteral("RAV-75: %1 (exit %2)").arg(child->kind).arg(child->process.exitCode()));
+    }
+}
+#endif
+
+void testFreezeNoteSaysWhyInPlainWords()
+{
+    TabLifecycleManager lifecycle(true);
+    auto noteFor = [&](CgroupFreezer::Support support) {
+        lifecycle.freezer().setSupportForTesting(support);
+        return lifecycle.freezeNote();
+    };
+    QString const waiting = noteFor(CgroupFreezer::Support::WaitingForSession);
+    QString const cant = noteFor(CgroupFreezer::Support::CantWork);
+    QString const stopped = noteFor(CgroupFreezer::Support::Stopped);
+    expect(noteFor(CgroupFreezer::Support::Working).isEmpty(), QStringLiteral("RAV-75: no note while freezing works"));
+    expect(waiting.contains(QStringLiteral("turns on by itself")) && cant.contains(QStringLiteral("on this computer"))
+            && stopped.contains(QStringLiteral("Restart Ravel")),
+        QStringLiteral("RAV-75: each reason has its own note"));
+    for (QString const& note : { waiting, cant, stopped }) {
+        for (QString const& jargon : { QStringLiteral("cgroup"), QStringLiteral("systemd"), QStringLiteral("D-Bus"), QStringLiteral("backend") })
+            expect(!note.contains(jargon, Qt::CaseInsensitive), QStringLiteral("RAV-75: plain words only: %1").arg(note));
+    }
+}
+
 int main(int argc, char** argv)
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
     QGuiApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("ravel-lifecycle-tests"));
 
+#if defined(RAVEL_HAS_QT_DBUS)
+    if (argc >= 5 && QByteArray(argv[1]) == "--rav75-child")
+        return rav75Child(QString::fromLocal8Bit(argv[2]), QString::fromLocal8Bit(argv[3]), QString::fromLocal8Bit(argv[4]));
+    testFreezingTurnsOnWhenTheSessionArrivesLate();
+#endif
+    testFreezeNoteSaysWhyInPlainWords();
     testCgroupPathAndEventsParsing();
     testPidRefcounting();
     testPsiTriggerFormattingAndCooldown();

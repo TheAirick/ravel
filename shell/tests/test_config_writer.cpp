@@ -1,4 +1,5 @@
 #include "config/ConfigTomlEditor.h"
+#include "config/HostEnvironment.h"
 #include "config/RavelConfig.h"
 #include "config/SafeFileRead.h"
 #include "config/TomlLite.h"
@@ -937,6 +938,17 @@ void testPersistenceDefaultOffAndThemeFilePrecedence()
     expect(tc.themeAccent() == QStringLiteral("system"), QStringLiteral("default themeAccent is system"));
     expect(tc.accent().name().toUpper() == QStringLiteral("#BB9AF7"),
         QStringLiteral("accent == themeFileValues.accent when themeAccent is system"));
+
+    // RAV-256: with opening things on the desktop held back, the theme file is only counted as well. (Without a
+    // QGuiApplication, as here, Qt refuses to open anything, so this can't reach a desktop either way.)
+    int const launcherCalls = Ravel::HostEnvironment::qtLauncherCallsForTesting();
+    int const opensBefore = tc.desktopOpenRequestCountForTesting();
+    tc.setDesktopOpenSuppressedForTesting(true);
+    expect(tc.openThemeFile() && tc.desktopOpenRequestCountForTesting() == opensBefore + 1
+            && QFileInfo(tc.lastDesktopOpenTargetForTesting()).canonicalFilePath() == QFileInfo(themePath).canonicalFilePath(),
+        QStringLiteral("RAV-256: opening the theme file is counted (target '%1')").arg(tc.lastDesktopOpenTargetForTesting()));
+    expect(Ravel::HostEnvironment::qtLauncherCallsForTesting() == launcherCalls, QStringLiteral("RAV-256: nothing is opened on the desktop"));
+    tc.setDesktopOpenSuppressedForTesting(false);
 
     tc.setThemeGlassOpacity(0.5);
     expect(std::abs(tc.glassOpacity() - 0.5) < 0.001, QStringLiteral("explicit setThemeGlassOpacity(0.5) overrides theme.toml"));

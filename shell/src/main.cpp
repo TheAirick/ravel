@@ -30,6 +30,7 @@
 #include "engine/WaylandGpu.h"
 #include "engine/WaylandPageSurface.h"
 #include "ipc/ShellHandoff.h"
+#include "ipc/StuckRavelNotice.h"
 #include "lifecycle/SleepUiVerify.h"
 #include "media/MediaSpacesVerify.h"
 #include "verify/ReadmeShots.h"
@@ -1071,6 +1072,14 @@ int main(int argc, char* argv[])
         return status;
     };
 
+    // The link was given up on for good: nothing opens it later (see SendStatus::PeerError), so the message
+    // on the desktop stays true.
+    auto sayLinkNotOpened = [&]() {
+        QString const link = peekFlag ? peekUrl : positionalArgs.value(0);
+        if (!link.isEmpty() && !Ravel::StuckRavelNotice::forLink(link).show())
+            std::cerr << "ravel-shell: this desktop shows no notifications, so only this terminal says so\n";
+    };
+
     // One browser per profile (RAV-56), settled before the engine and its helper processes start: a
     // launch with a link (xdg-open), a plain one (dock icon) or `--peek` goes to the Ravel that is
     // already here, in milliseconds when it is up. Its handoff socket only appears once its window is
@@ -1103,6 +1112,7 @@ int main(int argc, char* argv[])
                       << Ravel::ShellHandoff::kLaunchPatienceMs / 1000 << " seconds, so "
                       << (launchHasLink ? "the link was not opened" : "its window was not brought forward")
                       << ", and a second copy was not started. If it is stuck, close it and try again.\n";
+            sayLinkNotOpened();
             return 1;
         case Outcome::StartHere:
             instanceLockFd = outcome.lockFd;
@@ -1800,10 +1810,15 @@ int main(int argc, char* argv[])
                 // A shell that doesn't take shell.lock (one from before RAV-56) owns the socket:
                 // never carry on as a second browser on the same profile.
                 QString handoffErr;
-                bool const handedOver = activeHandoffSocketPath == handoffSocketPath
-                    && requestRunningInstance(Ravel::ShellHandoff::kLaunchPatienceMs, &handoffErr) == Ravel::ShellHandoff::SendStatus::Accepted;
+                using SendStatus = Ravel::ShellHandoff::SendStatus;
+                SendStatus const status = activeHandoffSocketPath == handoffSocketPath
+                    ? requestRunningInstance(Ravel::ShellHandoff::kLaunchPatienceMs, &handoffErr)
+                    : SendStatus::NoRunningInstance;
+                bool const handedOver = status == SendStatus::Accepted;
                 std::cerr << "ravel-shell: another Ravel is already running on this profile; "
                           << (handedOver ? "handed this launch over to it\n" : "not starting a second copy\n");
+                if (status == SendStatus::PeerError)
+                    sayLinkNotOpened();
                 return handedOver ? 0 : 1;
             } else {
                 std::cerr << "ravel-shell: warning: handoff socket unavailable ("

@@ -165,6 +165,8 @@ public:
         QString const& url = QString(),
         QString const& finalUrl = QString());
 
+    // RAV-259: for a page refused because the check itself couldn't run, not because of a CAPTCHA.
+    static QString captchaCheckFailedMessage();
     static QJsonObject buildNeedsAttentionJson(
         QString const& reason,
         QString const& space,

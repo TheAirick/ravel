@@ -425,6 +425,11 @@ bool RavelConfig::openThemeFile()
 {
     if (m_resolvedThemeFilePath.isEmpty() || !QFileInfo::exists(m_resolvedThemeFilePath))
         return false;
+    if (m_desktopOpenSuppressed) {
+        ++m_desktopOpenRequests;
+        m_lastDesktopOpenTarget = m_resolvedThemeFilePath;
+        return true;
+    }
     return HostEnvironment::openUrl(QUrl::fromLocalFile(m_resolvedThemeFilePath));
 }
 

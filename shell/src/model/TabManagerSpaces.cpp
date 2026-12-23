@@ -1032,9 +1032,11 @@ QVariantMap TabManager::applyWorkspaceMove(
                 archivedChanged = true;
             }
         }
-        for (auto& closed : m_closedTabs) {
-            if (unitGroupSet.contains(closed.groupId) && closed.workspaceId != dest)
-                closed.workspaceId = dest;
+        for (auto& step : m_closedTabs) {
+            for (auto& closed : step.tabs) {
+                if (unitGroupSet.contains(closed.groupId) && closed.workspaceId != dest)
+                    closed.workspaceId = dest;
+            }
         }
         if (archivedChanged)
             emit archiveChanged();
