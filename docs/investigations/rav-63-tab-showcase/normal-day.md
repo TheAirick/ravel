@@ -78,7 +78,7 @@ The ad blockers differ from the 100-tab run, where every browser runs without on
 - **Proved, not assumed:** at the start, after the use and at the end the script reads `/proc` for every process of the
   test browser. It stops if one is in a foreign cgroup, has a file of Erik's Ravel or Helium or a real
   sound card open, or is connected to a socket of Erik's session. The proof is in `results.json` under `isolation`.
-- **It waits for a quiet PC:** no builds or benchmarks, load under 3, 14 GB available, nobody at the keyboard for 5 minutes.
+- **It waits for a quiet PC:** no builds or benchmarks, load under 3, 14 GB available and 2 GB of free swap, nobody at the keyboard for 5 minutes.
 - **It stops at once** when the keyboard or mouse is used, when available memory falls under 8 GB, or at the time
   limit. One knock on the desk (a single input, over within 5 seconds) doesn't count.
 - **It cleans up:** it ends only processes and scopes it wrote down as its own, and deletes the profiles.

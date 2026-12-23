@@ -756,7 +756,7 @@ def main() -> int:
     p.add_argument("--keep-profile", action="store_true")
     p.add_argument("--start-by", type=float, default=0.0)
     p.add_argument("--start-available-gb", type=float, default=14.0)
-    p.add_argument("--start-swap-free-gb", type=float, default=4.0)
+    p.add_argument("--start-swap-free-gb", type=float, default=2.0)
     p.add_argument("--start-max-load", type=float, default=3.0)
     p.add_argument("--owner-idle-min", type=float, default=5.0)
     a = p.parse_args()
