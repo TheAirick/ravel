@@ -21,7 +21,7 @@ nix develop
 
 The first `nix develop` also builds the Ladybird engine. That often takes 30 to 90 minutes, and longer on a slow computer. After that it is quick until Ravel moves to a newer engine.
 
-Then, in the shell it opens:
+Then, in the shell it opens (the first build can take another half hour):
 
 ```sh
 cmake -S shell -B build/shell -G Ninja
@@ -31,11 +31,11 @@ cmake --build build/shell
 
 `--temporary-profile` keeps your test copy apart from a Ravel you already use: it doesn't read or save your tabs, and it doesn't hand over to a Ravel that is already open.
 
-To check that the browser you built starts and works, without opening a window:
+To check what you built without opening a window:
 
 ```sh
 QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --smoke-test
-ctest --test-dir build/shell --output-on-failure
+QT_QPA_PLATFORM=offscreen ctest --test-dir build/shell --output-on-failure
 ```
 
 ### Only changing the Rust code?
