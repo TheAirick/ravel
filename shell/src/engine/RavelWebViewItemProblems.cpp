@@ -350,7 +350,7 @@ void RavelWebViewItem::hangProbeTick()
     if (due) {
         auto script = AK::String::formatted("\"\\u001eRAVEL_PING:{}\"", m_nextHangPingId++);
         if (!script.is_error()) {
-            m_pageView->js_console_input(script.release_value());
+            m_pageView->run_script(script.release_value());
             ++m_hangPingsOutstanding;
             m_hangLastPingSentMs = now;
             if (m_hangUnansweredSinceMs < 0)

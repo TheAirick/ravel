@@ -192,14 +192,14 @@ void DownloadGuard::attachToWebApplication()
     if (!WebView::Application::is_initialized())
         return;
     QPointer<DownloadGuard> safeThis(this);
-    RavelWebApplication::the().set_download_gate([safeThis](WebView::Application::DownloadRequest const& request) {
+    RavelWebApplication::the().set_download_gate([safeThis](WebView::Application::DownloadOrigin const& origin, URL::URL const& url, ByteString const& suggestedFilename) {
         if (!safeThis)
             return true;
-        return safeThis->decideDownload(qstring_from_ak_string(request.url.serialize()),
-            QString::fromUtf8(request.suggested_filename.characters(), static_cast<qsizetype>(request.suggested_filename.length())),
-            request.is_private == WebView::IsPrivate::Yes,
-            request.view_id.has_value() ? static_cast<qint64>(*request.view_id) : -1,
-            request.is_get);
+        return safeThis->decideDownload(qstring_from_ak_string(url.serialize()),
+            QString::fromUtf8(suggestedFilename.characters(), static_cast<qsizetype>(suggestedFilename.length())),
+            origin.is_private == WebView::IsPrivate::Yes,
+            origin.view_id.has_value() ? static_cast<qint64>(*origin.view_id) : -1,
+            origin.is_get);
     });
     if (!m_observer) {
         m_observer = std::make_unique<DownloadGuardObserver>(this);

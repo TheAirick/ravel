@@ -24,10 +24,6 @@
 #include <memory>
 #include <optional>
 
-namespace Web::HTML {
-struct PreparedNavigationDescriptor;
-}
-
 namespace WebView {
 class ViewImplementation;
 }
@@ -39,6 +35,7 @@ class RavelWebViewItem;
 class ReaderArticleModel;
 class SessionWriter;
 struct SessionSnapshot;
+struct HeldLinkNavigation;
 
 struct StartPageShortcut {
     QString url;
@@ -482,7 +479,7 @@ public:
     // Opens a link the user clicked in a page, with the page's own navigation (RAV-189).
     void openLinkInPeek(
         QString const& url,
-        std::shared_ptr<Web::HTML::PreparedNavigationDescriptor const> navigation,
+        std::shared_ptr<HeldLinkNavigation const> navigation,
         QString const& workspaceId,
         bool isPrivate,
         bool fromEssential);
@@ -527,7 +524,7 @@ public:
     bool maybeRouteCrossSiteLinkToPeek(
         int sourceTabId,
         QString const& targetUrl,
-        std::shared_ptr<Web::HTML::PreparedNavigationDescriptor const> navigation = nullptr);
+        std::shared_ptr<HeldLinkNavigation const> navigation = nullptr);
     int openUrlFromPeek(
         QString const& url,
         bool activate,

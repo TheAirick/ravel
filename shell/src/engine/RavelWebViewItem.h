@@ -56,6 +56,7 @@ class QScreen;
 namespace Ravel {
 
 class RavelPageView;
+struct HeldLinkNavigation;
 class RavelWebViewRootNode;
 class WaylandPageSurface;
 
@@ -305,7 +306,7 @@ public:
     // The navigation a page started for a link that Ravel opens in Mini Ravel instead (RAV-189). Loading
     // this rather than the bare address keeps what the page sent with the click: the referrer (or
     // rel=noreferrer) and which site the click came from. Null when the page that started it is gone.
-    using LinkNavigation = std::shared_ptr<Web::HTML::PreparedNavigationDescriptor const>;
+    using LinkNavigation = std::shared_ptr<HeldLinkNavigation const>;
     static LinkNavigation makeLinkNavigation(Web::HTML::PreparedNavigationDescriptor navigation);
     // The next Mini Ravel load of url uses navigation, once. A null navigation, or one to another address,
     // clears it, and the address loads as if it had been typed.
@@ -435,6 +436,7 @@ public:
     Q_INVOKABLE void chooseSelectDropdownItem(int itemId);
     Q_INVOKABLE void dismissSelectDropdown() { chooseSelectDropdownItem(-1); }
     Q_INVOKABLE void copyContextMenuImage();
+    // Only --verify-essentials calls this today: no menu item saves a link yet (RAV-277).
     Q_INVOKABLE bool downloadContextUrl(QString const& rawUrl);
     Q_INVOKABLE void toggleContextMediaPlay();
     Q_INVOKABLE void toggleContextMediaMute();
@@ -691,7 +693,7 @@ private:
     void handleEnterHtmlFullscreen();
     void handleExitHtmlFullscreenFromWeb();
     void handleContextMenuRequest(WebView::ContextMenuRequest const& request);
-    void emitContextMenuWithSelection(QVariantMap ctx, QString const& rawSelectedText, QString const& imageMimeType);
+    void emitContextMenuWithSelection(QVariantMap ctx, QString const& rawSelectedText);
     void scheduleAutofillFocusProbe();
     void runSensitiveJavaScript(QString& script);
     void dispatchNextJsEvaluation();
@@ -806,7 +808,6 @@ private:
     QString m_lastContextSelectedText;
     quint64 m_contextMenuRequestGeneration { 0 };
     std::optional<QString> m_selectedTextOverrideForTesting;
-    QString m_lastContextImageMimeType;
     QString m_faviconSource;
     QString m_faviconUrl;
     QColor m_themeColor;

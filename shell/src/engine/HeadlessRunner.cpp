@@ -658,61 +658,59 @@ int run_headless(char const* argv0, QString const& rawUrl, HeadlessMode mode, in
             };
         }
 
-        if (mode == HeadlessMode::Read || mode == HeadlessMode::Snapshot || mode == HeadlessMode::PublicRead) {
-            view->on_received_js_console_result = [&](WebView::DebuggerValue value) {
-                if (finished || !eval_requested)
-                    return;
-                finished = true;
-                timeout_timer->stop();
+        auto on_script_result = [&](WebView::DebuggerValue value) {
+            if (finished || !eval_requested)
+                return;
+            finished = true;
+            timeout_timer->stop();
 
-                if (value.type != WebView::DebuggerValueType::String) {
-                    print_error_json("JavaScript extraction did not return a JSON string"sv);
-                    Core::EventLoop::current().quit(1);
-                    return;
+            if (value.type != WebView::DebuggerValueType::String) {
+                print_error_json("JavaScript extraction did not return a JSON string"sv);
+                Core::EventLoop::current().quit(1);
+                return;
+            }
+
+            auto const json_text = value.text.to_utf8();
+            auto parsed = JsonValue::from_string(json_text);
+            if (parsed.is_error() || !parsed.value().is_object()) {
+                print_error_json("JavaScript extraction returned malformed JSON"sv);
+                Core::EventLoop::current().quit(1);
+                return;
+            }
+
+            auto const& extracted = parsed.value().as_object();
+            auto title = strip_control_chars(page_title_str, false);
+            if (title.is_empty()) {
+                if (auto js_title = extracted.get_string("title"sv); js_title.has_value())
+                    title = strip_control_chars(*js_title, false);
+            }
+
+            JsonObject obj;
+            obj.set("ok"sv, true);
+            obj.set("url"sv, final_url_str);
+            obj.set("title"sv, title);
+
+            if (mode == HeadlessMode::Read || mode == HeadlessMode::PublicRead) {
+                auto markdown = strip_control_chars(
+                    extracted.get_string("markdown"sv).value_or(AK::String {}),
+                    true);
+                obj.set("markdown"sv, markdown);
+                if (mode == HeadlessMode::PublicRead) {
+                    obj.set("public_web"sv, true);
+                    double const hidden = extracted.get_double_with_precision_loss("hidden_text_filtered"sv).value_or(0);
+                    obj.set("hidden_text_filtered"sv, static_cast<i64>(hidden > 0 ? hidden : 0));
                 }
+            } else {
+                if (auto elements = extracted.get_array("elements"sv); elements.has_value())
+                    obj.set("elements"sv, *elements);
+                else
+                    obj.set("elements"sv, JsonArray {});
+            }
 
-                auto const json_text = value.text.to_utf8();
-                auto parsed = JsonValue::from_string(json_text);
-                if (parsed.is_error() || !parsed.value().is_object()) {
-                    print_error_json("JavaScript extraction returned malformed JSON"sv);
-                    Core::EventLoop::current().quit(1);
-                    return;
-                }
-
-                auto const& extracted = parsed.value().as_object();
-                auto title = strip_control_chars(page_title_str, false);
-                if (title.is_empty()) {
-                    if (auto js_title = extracted.get_string("title"sv); js_title.has_value())
-                        title = strip_control_chars(*js_title, false);
-                }
-
-                JsonObject obj;
-                obj.set("ok"sv, true);
-                obj.set("url"sv, final_url_str);
-                obj.set("title"sv, title);
-
-                if (mode == HeadlessMode::Read || mode == HeadlessMode::PublicRead) {
-                    auto markdown = strip_control_chars(
-                        extracted.get_string("markdown"sv).value_or(AK::String {}),
-                        true);
-                    obj.set("markdown"sv, markdown);
-                    if (mode == HeadlessMode::PublicRead) {
-                        obj.set("public_web"sv, true);
-                        double const hidden = extracted.get_double_with_precision_loss("hidden_text_filtered"sv).value_or(0);
-                        obj.set("hidden_text_filtered"sv, static_cast<i64>(hidden > 0 ? hidden : 0));
-                    }
-                } else {
-                    if (auto elements = extracted.get_array("elements"sv); elements.has_value())
-                        obj.set("elements"sv, *elements);
-                    else
-                        obj.set("elements"sv, JsonArray {});
-                }
-
-                exit_code = annotate_http_status(obj);
-                print_json(obj);
-                Core::EventLoop::current().quit(exit_code);
-            };
-        }
+            exit_code = annotate_http_status(obj);
+            print_json(obj);
+            Core::EventLoop::current().quit(exit_code);
+        };
 
         view->on_load_finish = [&](URL::URL const& loaded_url) {
             if (finished || !load_requested)
@@ -776,7 +774,11 @@ int run_headless(char const* argv0, QString const& rawUrl, HeadlessMode mode, in
                 return;
             }
 
-            view->js_console_input(script_or_error.release_value());
+            view->js_console_input(script_or_error.release_value(), [&](ErrorOr<WebView::DebuggerValue> result) {
+                // A page that went away without answering: the time limit reports it.
+                if (!result.is_error())
+                    on_script_result(result.release_value());
+            });
         };
 
         timeout_timer->start();

@@ -1,8 +1,8 @@
 # Upstream draft: let the embedder decide a download before it is written (RAV-57 M6)
 
 **Not filed yet.** Bird files it. Until then Ravel carries the change as
-`pins/ladybird-patches/0001-download-request-hook.patch` (LibWebView only: 3 files, 31 lines added,
-13 removed), tested by `tests/ladybird-regressions/download-attribution/run.sh`. This is a feature
+`pins/ladybird-patches/0001-download-request-hook.patch` (LibWebView only: 3 files, 21 lines added,
+2 removed), tested by `tests/ladybird-regressions/download-attribution/run.sh`. This is a feature
 request, not a crash, so it uses Ladybird's feature request form, not `bug_report.yml`.
 
 ## Duplicate check
@@ -44,13 +44,13 @@ at a time this way, even on a site the user has blocked.
 Either of these:
 
 1. **A hook.** For example a virtual
-   `Application::choose_download_destination(DownloadRequest const&)` that gets the URL, the suggested
-   file name, the private flag, the id of the view whose page started the download, and whether the
-   request was a GET. By default it calls `default_path_for_downloaded_file`, so nothing changes for
+   `Application::choose_download_destination(DownloadOrigin const&, URL::URL const&, ByteString const&)`
+   that gets the URL, the suggested file name, the private flag, the id of the view whose page started
+   the download, and whether the request was a GET. By default it calls `default_path_for_downloaded_file`, so nothing changes for
    embedders that don't use it. An `ECANCELED` error skips the download silently (the code already
-   treats `ECANCELED` that way). It would be called from `handle_as_a_download` (hyperlink downloads,
-   navigation downloads, buffered and service-worker bodies) and from `ViewImplementation::download_url`.
-   A patch along these lines is about 45 lines, all in LibWebView, and we can share it. (Our patch
+   treats `ECANCELED` that way). It would be called where `handle_as_a_download` picks the
+   destination (hyperlink downloads, navigation downloads, buffered and service-worker bodies).
+   A patch along these lines is about 25 lines, all in LibWebView, and we can share it. (Our patch
    leaves extension downloads, `ExtensionDownloads.cpp`, on the old function; they would need the
    hook too.)
 2. **Built-in protection.** A page's first download goes through; more downloads from the same page
@@ -83,5 +83,5 @@ download observer is too late: the files are already finished.
 
 ### Version
 
-Ladybird master `a50b56e4906b` (2026-12-22), Linux. (First seen on `4cf925a8d40b`, 2026-12-16; the
-download rework of 2026-12-21 didn't change it.)
+Ladybird master `c782d38f29d7` (2026-12-23), Linux. (First seen on `4cf925a8d40b`, 2026-12-16; the
+download reworks of 2026-12-21 and 2026-12-23 didn't change it.)

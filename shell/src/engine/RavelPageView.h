@@ -33,6 +33,16 @@
 
 namespace Ravel {
 
+// What a RavelWebViewItem::LinkNavigation keeps while the link is on its way into Mini Ravel. The tab it was
+// clicked in may close meanwhile.
+struct HeldLinkNavigation {
+    // With the page the link is from, and the blob URL it names, if any.
+    WebView::WebContentPage::NavigationFromPage from_page;
+    // `from_page` names the page's process only weakly, and the engine still asks for that process once Mini
+    // Ravel's page agrees to unload. This doesn't keep the process itself running.
+    NonnullRefPtr<WebView::WebContentClient> client;
+};
+
 // The engine's own view of one page (Ladybird's ViewImplementation), and what it tells its RavelWebViewItem.
 class RavelPageView final : public WebView::ViewImplementation {
 public:
@@ -131,7 +141,8 @@ public:
     void load_link(RavelWebViewItem::LinkNavigation navigation)
     {
         m_link_navigations.push_back(navigation);
-        load(*navigation);
+        // The engine gets its own copy; `navigation` keeps hold of the blob URL.
+        load(WebView::WebContentPage::NavigationFromPage { navigation->from_page.descriptor, navigation->from_page.source, {} });
         release_settled_link_navigations();
     }
 
@@ -146,10 +157,23 @@ public:
             // The engine queues navigations while the tab moves to another process, and doesn't list them yet.
             if (traversable().is_being_handed_over())
                 return false;
-            auto const navigation = traversable().navigation_with_id(link->navigation_id);
+            auto const navigation = traversable().navigation_with_id(link->from_page.descriptor.navigation_id);
             return !navigation || navigation->is_finalizing();
         });
     }
+
+    // Runs a script in the page; `on_script_result` gets its value. Nothing is told of a script the page never
+    // answered because it was replaced or closed: whoever asked has a time limit.
+    void run_script(String const& script)
+    {
+        js_console_input(script, [weak = make_weak_ptr<RavelPageView>()](ErrorOr<WebView::DebuggerValue> result) {
+            // An unanswered script is reported while the view is destroyed too, so check for that first.
+            if (result.is_error() || !weak || !weak->on_script_result)
+                return;
+            weak->on_script_result(result.release_value());
+        });
+    }
+    Function<void(WebView::DebuggerValue)> on_script_result;
 
     bool supports_discarding() const override { return m_discard_bridge.claimsDiscardSupport(); }
     void did_request_discard() override { m_discard_bridge.upstreamAskedToDiscard(); }

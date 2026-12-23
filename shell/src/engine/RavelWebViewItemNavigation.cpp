@@ -41,26 +41,26 @@ int s_liveLinkNavigations = 0;
 
 RavelWebViewItem::LinkNavigation RavelWebViewItem::makeLinkNavigation(Web::HTML::PreparedNavigationDescriptor navigation)
 {
-    // The engine makes no request for a navigation whose source document it can't find, so check now and
-    // hold the source: the tab may close before Mini Ravel loads.
+    // The engine makes no request for a navigation whose source document it can't find, so look it up now:
+    // the tab may close before Mini Ravel loads.
     auto const& fetchClient = navigation.source_snapshot_params.fetch_client;
     if (!fetchClient.has_value() || !navigation.source_page_id.has_value())
         return nullptr;
     auto sourcePage = WebView::WebContentPage::page_with_id(*navigation.source_page_id);
-    if (!sourcePage || !WebView::WebContentPage::find_source_of_navigation(sourcePage->client(), *fetchClient).has_value())
+    if (!sourcePage)
+        return nullptr;
+    NonnullRefPtr<WebView::WebContentClient> client = sourcePage->client();
+    auto source = WebView::WebContentPage::find_source_of_navigation(client, *fetchClient);
+    if (!source.has_value())
         return nullptr;
 
     // It replaced the new tab's blank page; in a Mini Ravel that is already open it is a new page.
     navigation.history_handling = Web::Bindings::NavigationHistoryBehavior::Auto;
-    WebView::WebContentPage::hold_source_of_navigation(navigation);
+    auto blobUrl = WebView::BlobURLHandle::for_url(client->session().blob_url_store.ptr(), navigation.url);
     ++s_liveLinkNavigations;
-    // The held source names its process only weakly, but the engine still asks for that process once Mini
-    // Ravel's page agrees to unload, and aborts the whole browser if it is gone. So hold the process's client
-    // too. It doesn't keep the process itself running.
     return LinkNavigation(
-        new Web::HTML::PreparedNavigationDescriptor(move(navigation)),
-        [client = NonnullRefPtr<WebView::WebContentClient>(sourcePage->client())](Web::HTML::PreparedNavigationDescriptor const* held) {
-            WebView::WebContentPage::release_held_source_of_navigation(held->navigation_id);
+        new HeldLinkNavigation { { move(navigation), source.release_value(), move(blobUrl) }, move(client) },
+        [](HeldLinkNavigation const* held) {
             delete held;
             --s_liveLinkNavigations;
         });
@@ -85,7 +85,7 @@ void RavelWebViewItem::setPendingPeekNavigation(QString const& url, LinkNavigati
 {
     quint64 const generation = s_pendingPeekNavigation.generation + 1;
     // An unwrapped redirect link opens an address the page never named, so it gets no referrer.
-    if (navigation && qstring_from_ak_string(navigation->url.serialize()) != url)
+    if (navigation && qstring_from_ak_string(navigation->from_page.descriptor.url.serialize()) != url)
         navigation = nullptr;
     bool const pending = navigation != nullptr;
     s_pendingPeekNavigation = {

@@ -765,11 +765,12 @@ void TabManager::bindToWebApplication()
 
     RavelWebApplication::the().set_open_navigation_in_new_tab_handler(
         [selfForPeek](
-            Web::HTML::PreparedNavigationDescriptor const& navigation,
+            WebView::WebContentPage::NavigationFromPage const& fromPage,
             Web::HTML::ActivateTab activate_tab,
             WebView::ViewImplementation const* source_view) {
             if (!selfForPeek)
                 return;
+            auto const& navigation = fromPage.descriptor;
             QString const serialized = qstring_from_ak_string(navigation.url.serialize());
             bool const activate = (activate_tab == Web::HTML::ActivateTab::Yes);
             int const sourceId = selfForPeek->tabIdForPageView(source_view);

@@ -2711,7 +2711,7 @@ void AgentBridgeService::ensureTabReadyForOp(
                     cur && cur->leftForUser && !cur->isActive && safeSelf->m_tabManager->isTabAwake(tabId)
                     && !safeSelf->hasPendingOpForTab(tabId)) {
                     // Defer unloading out of Ladybird's AK::Function callback stack (e.g.
-                    // did_execute_js_console_input), while delivering the reply once it sleeps.
+                    // a script's reply), while delivering the reply once it sleeps.
                     QTimer::singleShot(0, safeSelf.data(), [safeSelf, tabId, cb, res]() mutable {
                         if (safeSelf && safeSelf->m_tabManager) {
                             if (auto const* live = safeSelf->m_tabManager->tabById(tabId);
