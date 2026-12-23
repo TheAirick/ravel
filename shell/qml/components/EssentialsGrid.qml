@@ -381,7 +381,7 @@ Item {
                 }
             }
 
-            onActivateRequested: function(tid, sid, stacked, focusPage) {
+            onActivateRequested: function(tid, sid, stacked) {
                 if (!gridRoot.tabManager)
                     return
                 gridRoot.tileInteracted(stacked && sid.length > 0 ? "stack" : "tab", stacked ? sid : "")
@@ -389,11 +389,8 @@ Item {
                     gridRoot.tabManager.activateStack(sid)
                 else
                     gridRoot.tabManager.activateTab(tid)
-                // Opened on the press: the page is focused on the release (focusPageRequested).
-                if (focusPage)
-                    gridRoot.focusWebViewRequested()
+                gridRoot.focusWebViewRequested()
             }
-            onFocusPageRequested: gridRoot.focusWebViewRequested()
             onPressHeldChanged: function(held) {
                 gridRoot._pressesHeld = Math.max(0, gridRoot._pressesHeld + (held ? 1 : -1))
             }

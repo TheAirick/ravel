@@ -43,7 +43,7 @@ clipping artifact he spotted in the first B clip is explained and fixed in item 
 | # | Change | One line | Clip |
 |---|---|---|---|
 | 1 | Active tab pill glides | The highlight slides to the tab you picked in 165 ms instead of jumping. | `clips/01-active-pill-glide.gif` |
-| 2 | Rows and tiles press on a spring | Rows sink slightly when pressed and spring back, and the tab opens on the press. | `clips/02-press-spring.gif` |
+| 2 | Rows and tiles press on a spring | Rows sink slightly when pressed and spring back; the tab opens on the release (RAV-263). | `clips/02-press-spring.gif` |
 | 3 | Sidebar hides and comes back quickly | Docked hide/show drops from 220/260 ms to 160 ms; the hover sidebar springs out and slips away in 110 ms. | `clips/03-sidebar-hide-show.gif` |
 | 4 | Spaces page like Arc's | Switching Space slides whole sidebar-wide pages on Arc's spring and blends the colour; Essentials stay still (Q7: B). | `clips/04b-space-full-pager.gif` |
 | 5 | Folders open with a cascade | Rows below glide out of the way and the folder's tabs drop in one after another. | `clips/05-folder-open.gif` |
@@ -265,8 +265,9 @@ token (new ones in §4). "Frame risk" is about the 2 ms GUI-thread budget per fr
 
 ### 2. Rows and tiles press on a spring · S · mockup 02
 
-- **What changes:** rows sink slightly under the pointer and spring back on release. A plain
-  click opens the tab on the press, as Arc does, so switching feels instant.
+- **What changes:** rows sink slightly under the pointer and spring back on release. The row
+  answers on the press; the tab opens on the release (RAV-263; it opened on the press before, as
+  Arc does, but then a tab could not be dragged without switching to it).
 - **What moves:** `scale` of `TabRow`, `SplitTabRow`, `NewTabRow` (folder headers don't press,
   as in Arc), `EssentialTile`, `FolderTile`, and the active pill with its row.
 - **Spec:** down to `Motion.pressScaleRow` **0.985** (Arc 0.992, Ardia 0.97) or the existing
@@ -859,7 +860,7 @@ reviewed by someone else.
   `SettingsAppearance.qml` and `SettingsIndex.js` (System segment, Bounce row, §4.1); new `shell/src/motion/MotionHarness.{h,cpp}` and
   `FixedStepAnimationDriver.{h,cpp}`; `shell/src/main.cpp` (`--record-motion`, `--verify-motion`);
   `shell/CMakeLists.txt`; `SidebarList.qml` (shared active pill); `TabRow.qml`, `SplitTabRow.qml`,
-  `NewTabRow.qml`, `EssentialTile.qml`, `FolderTile.qml` (press springs, switch on press);
+  `NewTabRow.qml`, `EssentialTile.qml`, `FolderTile.qml` (press springs; switch on press until RAV-263);
   `ChromeHost.qml`, `Main.qml`, `AnimatedSidebarIcon.qml` (sidebar timings, reveal spring);
   `ToastBanner.qml`, `FullscreenToast.qml`; `AGENTS.md` (add `--verify-motion`).
 - **Done when:** all AGENTS.md checks pass; `--verify-motion` passes for scenarios `pill-glide`,
@@ -893,24 +894,26 @@ reviewed by someone else.
   their value back when they stop, so `--verify-motion`'s curve checks and `--record-motion` set
   `Motion.traceAnimators`, which plays the identical move on a NumberAnimation twin; the budget runs
   and a separate "lands" check use the real Animators.
-- **Open on press (Q3).** A plain left press opens the tab on the press: tab rows, inactive stacked
-  rows, Essentials, inactive Essential stacks, folder tiles. These still act on release, as before:
-  Ctrl/Shift/Alt/Meta clicks, an active stack's picker (and closing an open one), panes inside a
-  split row and split folder tiles (Q3: "inside a split, wait for release"), the New Tab row (there
-  is nothing to switch to on the press), middle and right clicks, and every row in the Space
-  organizer (opening a tab there switches Space, which would pull the list out from under the
-  pointer).
-- **A press that becomes a drag** (the design is silent): the tab the press opened stays open and the
-  row springs back at once; the drag then carries that tab. Dropping it (reorder, stack, split, into
-  a folder, to Essentials, to another Space) works as before, and the active tab is the dragged one,
-  never a stale one.
-- **Releasing outside** a row, tile or split pane only cancels the visual press; a tab already
-  opened on the press stays open, and a release-time action (active stack's picker, modifier click,
-  a split pane) is cancelled.
-- **The page's focus waits for the release.** Opening a tab from the sidebar also focuses the page,
-  and in the hover sidebar that dismisses the card. Doing that on the press would hide the card
-  under the pointer and cancel any drag, so a tab opened on the press asks for the page's focus on
-  a release that didn't become a drag (`focusPageRequested`). `ChromeHost.dismissSidebarPeek` also refuses
+- **The row reacts on the press, the tab opens on the release (Q3 as changed by RAV-263).** Batch 1b
+  opened the tab on the press. That made it impossible to drag a tab without switching to it: a
+  press can't know yet whether it will become a drag, so the page you were looking at was gone
+  before the drag began, and dropping a tab on it to make a split was not possible. Now the press only
+  shows (the row sinks and fills at once), and every action waits for the release: tab rows, stacked
+  rows, Essentials, folder tiles, split panes, the Space organizer, modifier clicks, menus.
+  - *No timer.* Opening after a short hold would still switch the page under a slow press-then-drag,
+    and an ordinary click is let go before any delay long enough to tell the two apart.
+  - *Not "switch on press, then go back" either:* it flashes the wrong page, wakes a sleeping tab and
+    marks it as used.
+  - Tabs opened with the keyboard are not affected.
+- **A press that becomes a drag** opens nothing: the page in front stays for the whole drag and after
+  it, and a sleeping tab stays asleep. Only a drop that makes a split shows something new, the split.
+  Escape, or letting go where nothing can take the tab, changes nothing.
+- **A click with an unsteady hand is still a click** (`ClickSlip.js`). Letting go just outside the row,
+  within the drag distance of the press, opens the tab. So does a press that did become a drag but was
+  let go inside its own row within 250 ms.
+- **Releasing outside** a row, tile or split pane, further than that, cancels the click.
+- **The page's focus comes with the tab, on the release.** In the hover sidebar that dismisses the
+  card. `ChromeHost.dismissSidebarPeek` refuses
   while a row or tile is held down (rows, folder tiles and Essentials report `pressHeldChanged`;
   `Sidebar.pointerHeld` feeds `ChromeHost.sidebarPointerHeld`) or a drag is running; a dismissal asked for under a held press runs on its release (not if it became a
   drag). After a drag ends, the card leaves only if the pointer is no longer over it.
@@ -926,10 +929,10 @@ reviewed by someone else.
   - `pill-glide-move` has no curve check of its own (the pill's offset is `glideK × ΔY` by
     construction); it proves the relative glide with "rows move during the glide" plus "pill lands
     on the active row";
-  - "opens on press", "lands on the row", pressed fill, Reduced/Off, and the pointer rules: the real
-    Animator lands, release outside, a press that becomes a drag, Ctrl press on release, middle and
-    right presses, the close button, inactive/active pinned and Essential stacks (picker on release,
-    second click closes it), split panes on release, Space organizer rows on release, the pill
+  - "opens on the release, not before", "lands on the row", pressed fill, Reduced/Off, and the pointer rules: the real
+    Animator lands, release outside, a press that becomes a drag, Ctrl press, middle and
+    right presses, the close button, inactive/active pinned and Essential stacks (the picker and a
+    second click that closes it), split panes on release, Space organizer rows on release, the pill
     snapping on a Space switch (also when both Spaces' active rows share a list index, one of them
     in a folder), and the hover sidebar (a press keeps the card, a press-and-drag
     completes the reorder with the card up, a plain click dismisses it on the release);
@@ -1007,7 +1010,8 @@ reviewed by someone else.
     folder code path does it all (`dragFolderInsertIndex` with no folder means the loose list), so
     there is one copy: into a folder, out of one into the loose list, and across the divider into
     Pinned. Over a row, its top 30 % puts the slot before it and its bottom 30 % after it; the
-    middle stays the split (or pinned stack) target. While the slot is open, hit tests read rows
+    middle stays the split (or pinned stack) target. (RAV-263: the middle is now the middle half of
+    the row, as on tiles, not 40 %, and a split is ready after 120 ms there, not 220.) While the slot is open, hit tests read rows
     where they are drawn, so the row a slot pushed down is still the row under the pointer, and
     over the middle of that row the slot waits there, dimmed, instead of closing (closing it would
     slide the row back out from under the pointer). On drop, the rows the slot already pushed to
@@ -1098,7 +1102,7 @@ Erik answered on 15 Dec 2026; Q7 followed after he compared the A/B clips.
 |---|---|---|
 | Q1 Reduced motion | **Fades only, and follow the desktop setting.** Reduced = no sliding, scaling or springs; fades ≤ 150 ms stay. Off stays instant. New `motion.mode = "system"` default follows GNOME `enable-animations` / KDE `AnimationDurationFactor`. | §4 (modes, `fade()`, desktop note), §4.1 (System segment), batch 1 |
 | Q2 Sidebar speed | **160 ms** docked hide/show on `slideCurve`; hover reveal spring, hover hide 110 ms. | Item 3, `sidebarDock`, batch 1 |
-| Q3 Open on press | **Yes, for a plain single click.** Drags, Ctrl/Shift picks and double-click rename act on release; inside a split, wait for release. | Item 2, batch 1 |
+| Q3 Open on press | ~~Yes, for a plain single click.~~ **Changed 22 Dec 2026 (RAV-263): the row reacts on the press, the tab opens on the release.** Opening on the press meant a tab could not be dragged, for example onto another tab to make a split, without switching to it first. | Item 2, batch 1; changed in RAV-263 |
 | Q4 Bounce | **Adjustable: Bounce = None / Subtle / Playful, default Subtle**, next to Motion in Settings › Appearance › Motion. Driven by the `Motion.qml` spring tokens, switches live. Reduced motion still forces fades only. | §4 (bounce sets), **§4.1 (full spec, tokens and copy)**, batch 1 |
 | Q5 Peek | **Step A now** (animate inside the existing Peek window); **step B** (in-window card that grows from the link) goes to its own NullBee issue. | Item 10, batch 4 |
 | Q6 Download flight | **On, 400 ms**, skipped under reduced motion. | Item 11, `flight`, batch 4 |

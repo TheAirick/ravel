@@ -31,8 +31,8 @@ Item {
     readonly property bool dragActive: dragState.active || bottomStrip.reordering
     readonly property bool swipeTintActive: spaceStrip.swipeTintActive
     readonly property color swipeTintColor: spaceStrip.swipeTintColor
-    // RAV-53: a row or tile is held down (rows and tiles open their tab on the press, and the press
-    // may still become a drag); ChromeHost keeps the hover sidebar up under it.
+    // RAV-53: a row or tile is held down (the press may still become a drag); ChromeHost keeps the
+    // hover sidebar up under it.
     readonly property bool pointerHeld: sidebarList.pressHeld || essentialsGrid.pressHeld || bottomStrip.pressHeld
     readonly property bool hasRenameTarget: {
         if (lastRenameKind === "group")
@@ -434,7 +434,7 @@ Item {
 
     Timer {
         id: stackDwellTimer
-        interval: Motion.dwellDelay
+        interval: dragState.dwellKind === "splitTab" ? Motion.splitDwellDelay : Motion.dwellDelay
         repeat: false
         onTriggered: {
             if (dragState.active && dragState.dwellKind.length > 0)

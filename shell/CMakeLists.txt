@@ -289,6 +289,7 @@ foreach(_comp
     AutofillPopup.qml
     BottomStrip.qml
     ChromeHost.qml
+    ClickSlip.js
     CommandPalette.qml
     DraftTabRow.qml
     DragGhost.qml
@@ -498,6 +499,7 @@ set(RAVEL_VERIFY_SOURCES
     src/verify/VerifySettings.cpp
     src/verify/VerifySmoke.cpp
     src/verify/VerifySpaceOrganizer.cpp
+    src/verify/VerifyTabDrag.cpp
     src/verify/VerifyThemeSync.cpp
     src/verify/VerifyTileFolders.cpp
     src/verify/VerifyWelcome.cpp
@@ -937,6 +939,7 @@ qt_add_qml_module(ravel-shell
         qml/icons/variants/ravel-indigo-64.png
         qml/icons/variants/ravel-indigo-256.png
         qml/icons/wonder/WonderPaths.js
+        qml/components/ClickSlip.js
         qml/components/PopoutGeometry.js
         qml/components/ReaderPalette.js
         qml/components/SettingsShortcutCatalog.js

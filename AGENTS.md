@@ -85,6 +85,8 @@ nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-import
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-reader
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-space-organizer
+# RAV-263: dragging a tab never switches to it or wakes it: every kind of row and tile, every frame
+nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-tab-drag
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-start-page
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-theme-sync
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-crash

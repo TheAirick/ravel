@@ -137,6 +137,14 @@ Item {
             splitRow.hoverStateChanged(true)
     }
 
+    // The press spring ends when a drag starts. Its Animator writes the row's whole transform on the
+    // render thread, without the drag slot's offset, so the faded row was drawn at its old place, over
+    // the row that had moved there (RAV-263).
+    onIsBeingDraggedChanged: {
+        if (isBeingDragged)
+            splitPressSpring.rest()
+    }
+
     function resetTransientState() {
         splitDropPopAnim.stop()
         splitHoverWakeAnim.stop()

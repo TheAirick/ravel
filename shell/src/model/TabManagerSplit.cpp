@@ -271,8 +271,13 @@ QString TabManager::splitTabs(int targetTabId, int draggedTabId, bool insertBefo
     // Activate newly joined pane only when requested AND in the active Space
     // (RAV-42 G1: background agent splits; RAV-47 I-3: organizer splits never activate non-active Space tabs).
     bool const shouldActivate = activate && (targetInit.workspaceId == m_currentWorkspaceId);
-    if (shouldActivate)
+    if (shouldActivate) {
+        // RAV-263: the person asked to see these two side by side, so a target they had put to sleep
+        // wakes with the split; otherwise the dropped page would open alone.
+        if (int const joined = findIndexById(targetTabId); joined >= 0)
+            m_tabs[joined].explicitlyUnloaded = false;
         activateTab(draggedTabId);
+    }
     wakeSplitGroupPanes(resultSplitId);
     if (shouldActivate)
         emit activeTabStateChanged();

@@ -175,17 +175,6 @@ Item {
     }
 
     function activateFromRow(tabId) {
-        sidebarList.openFromRow(tabId, true)
-    }
-
-    function activateStackFromRow(stackId) {
-        sidebarList.openStackFromRow(stackId, true)
-    }
-
-    // focusPage false: the tab opened on the press (RAV-53 item 2); the row asks for the page's
-    // focus on its release instead, so a hover sidebar isn't dismissed under a press that may
-    // still become a drag.
-    function openFromRow(tabId, focusPage) {
         if (!sidebarList.tabManager)
             return
         sidebarList.lastFocusedGroupId = ""
@@ -194,11 +183,10 @@ Item {
             sidebarList.tabManager.openTabInSpace(tabId)
         else
             sidebarList.tabManager.activateTab(tabId)
-        if (focusPage)
-            sidebarList.focusWebViewRequested()
+        sidebarList.focusWebViewRequested()
     }
 
-    function openStackFromRow(stackId, focusPage) {
+    function activateStackFromRow(stackId) {
         if (!sidebarList.tabManager)
             return
         sidebarList.lastFocusedGroupId = ""
@@ -207,8 +195,7 @@ Item {
             sidebarList.tabManager.openStackInSpace(stackId)
         else
             sidebarList.tabManager.activateStack(stackId)
-        if (focusPage)
-            sidebarList.focusWebViewRequested()
+        sidebarList.focusWebViewRequested()
     }
 
     onDragTargetFolderIdChanged: bumpLayoutRevision()
@@ -1372,9 +1359,10 @@ Item {
         } else {
             if (item && item.height > 1) {
                 relY = Math.max(0.0, Math.min(1.0, (contentY - item.y) / item.height))
-                if (relY < 0.30)
+                // The middle half is the split or stack target, as on tiles (RAV-263).
+                if (relY < 0.25)
                     zone = "top"
-                else if (relY > 0.70)
+                else if (relY > 0.75)
                     zone = "bottom"
             }
             if (item && item.width > 1)
@@ -2396,7 +2384,6 @@ Item {
 
                         width: listView.width
                         tabManager: sidebarList.tabManager
-                        openOnPress: !sidebarList.organizerMode
                         travelHiddenTabId: sidebarList.travelHiddenTabId
                         travelReveal: sidebarList.travelReveal
                         dropTargetActive: sidebarList.dropTargetRowKey.length > 0 && sidebarList.dropTargetRowKey === rowKey && sidebarList.dropInsertEdge.length === 0
@@ -2425,13 +2412,12 @@ Item {
                             else
                                 activePill.rowInactive(tabDelegate)
                         }
-                        onActivateRequested: function(id, focusPage) {
-                            sidebarList.openFromRow(id, focusPage)
+                        onActivateRequested: function(id) {
+                            sidebarList.activateFromRow(id)
                         }
-                        onActivateStackRequested: function(sid, focusPage) {
-                            sidebarList.openStackFromRow(sid, focusPage)
+                        onActivateStackRequested: function(sid) {
+                            sidebarList.activateStackFromRow(sid)
                         }
-                        onFocusPageRequested: sidebarList.focusWebViewRequested()
                         onPressHeldChanged: function(held) { sidebarList.notePressHeld(held) }
                         onUnloadRequested: function(id) {
                             if (sidebarList.tabManager)
@@ -2649,7 +2635,6 @@ Item {
                         tabManager: sidebarList.tabManager
                         workspaceId: sidebarList.workspaceId
                         gridRowIndex: index
-                        openOnPress: !sidebarList.organizerMode
                         travelHiddenTabId: sidebarList.travelHiddenTabId
                         travelReveal: sidebarList.travelReveal
                         folderName: title
@@ -2680,13 +2665,12 @@ Item {
                             sidebarList.setTileHovered(tileItem, tileGridDelegate.index, isNowHovered)
                         }
                         onTilePressedForHoverCard: sidebarList.rowPressed()
-                        onActivateTabRequested: function(id, focusPage) {
-                            sidebarList.openFromRow(id, focusPage)
+                        onActivateTabRequested: function(id) {
+                            sidebarList.activateFromRow(id)
                         }
-                        onActivateStackRequested: function(sid, focusPage) {
-                            sidebarList.openStackFromRow(sid, focusPage)
+                        onActivateStackRequested: function(sid) {
+                            sidebarList.activateStackFromRow(sid)
                         }
-                        onTileFocusPageRequested: sidebarList.focusWebViewRequested()
                         onTilePressHeldChanged: function(held) { sidebarList.notePressHeld(held) }
                         onOpenStackPopoverRequested: function(sid, sname, anchor) {
                             sidebarList.lastFocusedGroupId = ""
