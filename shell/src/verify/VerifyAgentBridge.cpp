@@ -4039,10 +4039,19 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     Ran const notNumber = ravel({ j, QStringLiteral("fill"), refOf(form, QStringLiteral("Age")), QStringLiteral("old"), t, tab });
                     Ran const off = ravel({ j, QStringLiteral("click"), refOf(form, QStringLiteral("Delete")), t, tab });
                     Ran const gone = ravel({ j, QStringLiteral("click"), QStringLiteral("@e999"), t, tab });
-                    bool const loudOk = clean(label) && refusedFor(noChoice, "no_such_option") && refusedFor(notNumber, "text_not_kept")
+                    //    A field that writes the text its own way has it, also the second time.
+                    bool phoneOk = true;
+                    for (int times = 0; times < 2; ++times)
+                        phoneOk = clean(ravel({ j, QStringLiteral("fill"), refOf(form, QStringLiteral("Phone")), QStringLiteral("5551234567"), t, tab })) && phoneOk;
+                    //    The choices are words of the page: never in the message, and marked.
+                    bool const choicesOk = noChoice.json.value(QStringLiteral("choices")).toArray().contains(QStringLiteral("Business"))
+                        && !noChoice.json.value(QStringLiteral("message")).toString().contains(QStringLiteral("Business"))
+                        && noChoice.json.value(QStringLiteral("untrusted")).toObject().value(QStringLiteral("fields")).toArray().contains(QStringLiteral("choices"));
+                    bool const loudOk = phoneOk && choicesOk && clean(label) && refusedFor(noChoice, "no_such_option") && refusedFor(notNumber, "text_not_kept")
                         && refusedFor(off, "element_disabled") && refusedFor(gone, "element_not_found");
                     reportStep(QStringLiteral("19d.an-action-that-did-nothing-is-an-error"), loudOk,
-                        QStringLiteral("label=%1 choice=%2 number=%3 off=%4 gone=%5").arg(word(label), word(noChoice), word(notNumber), word(off), word(gone)));
+                        QStringLiteral("label=%1 choice=%2 number=%3 off=%4 gone=%5 phone=%6 choicesMarked=%7")
+                            .arg(word(label), word(noChoice), word(notNumber), word(off), word(gone)).arg(phoneOk).arg(choicesOk));
 
                     QList<int> knownTabs;
                     for (auto const& entry : tabMgr->tabs())
@@ -4085,15 +4094,36 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     personUndisturbed(QStringLiteral("suggested"));
                     Ran const elsewhere = ravel({ j, QStringLiteral("navigate"), QStringLiteral("https://not-allowed.invalid/"), t, tab });
                     config->setSpaceAutomationTrust(spaceId, QStringLiteral("read-only"));
-                    Ran const readOnly = ravel({ QStringLiteral("navigate"), baseUrl + QStringLiteral("/xlike-edit"), t, tab });
+                    // Read-only: the advice is a command that works from there, or none at all.
+                    Ran const readOnly = ravel({ j, QStringLiteral("navigate"), baseUrl + QStringLiteral("/xlike-edit"), t, tab });
+                    auto messageOf = [](Ran const& r) { return r.json.value(QStringLiteral("message")).toString(); };
+                    QString const advice = messageOf(readOnly);
+                    qsizetype const adviceFrom = advice.indexOf(QStringLiteral("ravel open-tab "));
+                    qsizetype const adviceTo = advice.indexOf(QStringLiteral(" (or call the tool"));
+                    int const autoTabsBefore = tabMgr->workspaceTabCount(autoId);
+                    Ran advised;
+                    if (adviceFrom >= 0 && adviceTo > adviceFrom)
+                        advised = ravel({ QStringLiteral("--given"), advice.mid(adviceFrom, adviceTo - adviceFrom) });
+                    bool adviceOk = refusedFor(readOnly, "read_only_violation") && advised.code == 0 && tabMgr->workspaceTabCount(autoId) == autoTabsBefore + 1;
+                    config->setSpaceAutomationTrust(autoId, QStringLiteral("off"));
+                    Ran const noAdvice = ravel({ j, QStringLiteral("navigate"), baseUrl + QStringLiteral("/xlike-edit"), t, tab });
+                    adviceOk = adviceOk && refusedFor(noAdvice, "read_only_violation") && !messageOf(noAdvice).contains(QStringLiteral("open-tab"))
+                        && messageOf(noAdvice).contains(QStringLiteral("still read"));
+                    config->setSpaceAutomationTrust(autoId, QStringLiteral("full-control"));
                     config->setSpaceAutomationTrust(spaceId, QStringLiteral("full-control"));
+                    for (auto const& entry : tabMgr->tabs()) {
+                        if (entry.workspaceId == autoId && entry.agentOpened && !knownTabs.contains(entry.id)) {
+                            tabMgr->closeTab(entry.id);
+                            break;
+                        }
+                    }
                     bool const samePage = tabMgr->webViewForTab(mine) && !pageBefore.isEmpty() && tabMgr->webViewForTab(mine)->committedUrl() == pageBefore;
                     reportStep(QStringLiteral("19e.navigate-leaves-the-persons-tab-alone-and-says-what-to-run"),
                         refusedFor(mineRefused, "user_visible_tab") && says.contains(QStringLiteral("belongs to the person")) && ownLoaded && samePage
                             && refusedFor(elsewhere, "domain_not_allowed") && !elsewhere.out.contains(QStringLiteral("not-allowed.invalid"))
-                            && readOnly.code == 1 && readOnly.err.contains(QStringLiteral("Read-only")) && readOnly.err.contains(QStringLiteral("open-tab")),
+                            && adviceOk && advice.contains(QStringLiteral("Read-only")),
                         QStringLiteral("refused=%1 '%2' own=%3 loaded=%4 samePage=%5 elsewhere=%6 readOnly=%7 '%8'")
-                            .arg(word(mineRefused), says).arg(own).arg(ownLoaded).arg(samePage).arg(word(elsewhere)).arg(readOnly.code).arg(readOnly.err.left(240)));
+                            .arg(word(mineRefused), says).arg(own).arg(ownLoaded).arg(samePage).arg(word(elsewhere)).arg(word(readOnly) + QLatin1Char(',') + QString::number(advised.code) + QLatin1Char(',') + word(noAdvice)).arg(advice + QStringLiteral(" / ") + messageOf(noAdvice)));
 
                     // 4b. In the Space the person is using, with Full access: no command changes the tab in front, the
                     //     Space or the keyboard focus, whether it works in their tab or in the assistant's own.
@@ -4202,6 +4232,102 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     wallsOk = wallsOk && refusedFor(hiddenFrame, "captcha");
                     reportStep(QStringLiteral("19g.real-full-page-challenges-are-still-reported"), wallsOk,
                         walls.join(QLatin1Char(' ')) + QStringLiteral(" behind=") + word(hiddenFrame));
+
+                    // 6b. A real full-page challenge with a few links on it: never sent, by click or by key. With a
+                    //     field on the page the page can be read, with the warning, and the links still work.
+                    bool sentNone = true;
+                    QStringList asked;
+                    for (QString const& path : { QStringLiteral("/xlike-wall?form"), QStringLiteral("/xlike-wall?shadow"), QStringLiteral("/xlike-wall?search") }) {
+                        int const wall = tabMgr->createAgentTab(spaceId, baseUrl + path);
+                        wallTabs.append(wall);
+                        waitTabReady(wall, path);
+                        waitUntil([]() { return false; }, 200);
+                        QString const id = QString::number(wall);
+                        bool const readable = path.endsWith(QStringLiteral("search"));
+                        QString const button = path.endsWith(QStringLiteral("shadow")) ? QStringLiteral("#host") : QStringLiteral("#verify");
+                        Ran const snap = ravel({ j, QStringLiteral("snapshot"), t, id });
+                        Ran const read = ravel({ j, QStringLiteral("read"), t, id });
+                        Ran const press = ravel({ j, QStringLiteral("click"), QStringLiteral("--selector"), button, t, id });
+                        if (auto* v = tabMgr->webViewForTab(wall))
+                            v->evaluateJavaScript(QStringLiteral("document.querySelector('%1').focus()").arg(button), [](QString const&) {}, 2000);
+                        waitUntil([]() { return false; }, 200);
+                        Ran const enter = ravel({ j, QStringLiteral("key"), QStringLiteral("Enter"), t, id });
+                        waitUntil([]() { return false; }, 300);
+                        bool ok = refusedFor(press, "captcha") && refusedFor(enter, "captcha");
+                        QString more;
+                        if (readable) {
+                            auto warnedOf = [&](Ran const& r) {
+                                return r.code == 0 && r.json.value(QStringLiteral("status")).toString() == QStringLiteral("needs_attention")
+                                    && r.json.value(QStringLiteral("reason")).toString() == QStringLiteral("captcha");
+                            };
+                            Ran const search = ravel({ j, QStringLiteral("fill"), QStringLiteral("--selector"), QStringLiteral("#q"), QStringLiteral("help"), t, id });
+                            ok = ok && warnedOf(snap) && warnedOf(read) && !refOf(snap, QStringLiteral("Help")).isEmpty() && warnedOf(search);
+                            more = QLatin1Char(',') + word(search);
+                        } else {
+                            ok = ok && refusedFor(snap, "captcha") && refusedFor(read, "captcha");
+                        }
+                        auto* v = tabMgr->webViewForTab(wall);
+                        ok = ok && v && v->committedUrl().contains(path);
+                        sentNone = sentNone && ok;
+                        asked.append(path + QLatin1Char('=') + QStringList { word(snap), word(read), word(press), word(enter) }.join(QLatin1Char(',')) + more);
+                    }
+                    reportStep(QStringLiteral("19k.a-real-challenge-with-links-is-never-sent"), sentNone, asked.join(QLatin1Char(' ')));
+
+                    // 6c. A challenge that shows is mentioned, however small it is and whatever see-through thing is
+                    //     over it, and nothing is sent. With no words on the page it is a CAPTCHA, not an empty page.
+                    bool shownOk = true;
+                    asked.clear();
+                    for (QString const& path : { QStringLiteral("/xlike-small?scaled"), QStringLiteral("/xlike-small?tiny"), QStringLiteral("/xlike-small?layer"), QStringLiteral("/xlike-small?through") }) {
+                        int const small = tabMgr->createAgentTab(spaceId, baseUrl + path);
+                        wallTabs.append(small);
+                        waitTabReady(small, path);
+                        waitUntil([]() { return false; }, 200);
+                        QString const id = QString::number(small);
+                        Ran const snap = ravel({ j, QStringLiteral("snapshot"), t, id });
+                        Ran const fillName = ravel({ j, QStringLiteral("fill"), QStringLiteral("--selector"), QStringLiteral("#name"), QStringLiteral("Ravel"), t, id });
+                        Ran const send = ravel({ j, QStringLiteral("click"), QStringLiteral("--selector"), QStringLiteral("#save"), t, id });
+                        Ran const frame = ravel({ j, QStringLiteral("click"), QStringLiteral("--selector"), QStringLiteral("#arkoseFrame"), t, id });
+                        shownOk = shownOk && snap.code == 0 && snap.json.value(QStringLiteral("reason")).toString() == QStringLiteral("captcha")
+                            && !refOf(snap, QStringLiteral("Save")).isEmpty() && fillName.code == 0 && refusedFor(send, "captcha") && refusedFor(frame, "captcha");
+                        asked.append(path + QLatin1Char('=') + QStringList { word(snap), word(fillName), word(send), word(frame) }.join(QLatin1Char(',')));
+                    }
+                    int const wordless = tabMgr->createAgentTab(spaceId, baseUrl + QStringLiteral("/xlike-only"));
+                    wallTabs.append(wordless);
+                    waitTabReady(wordless, QStringLiteral("/xlike-only"));
+                    Ran const wordlessRead = ravel({ j, QStringLiteral("read"), t, QString::number(wordless) });
+                    shownOk = shownOk && wordlessRead.json.value(QStringLiteral("status")).toString() == QStringLiteral("needs_attention")
+                        && wordlessRead.json.value(QStringLiteral("reason")).toString() == QStringLiteral("captcha");
+                    reportStep(QStringLiteral("19l.a-challenge-that-shows-is-always-mentioned"), shownOk,
+                        asked.join(QLatin1Char(' ')) + QStringLiteral(" wordless=") + word(wordlessRead));
+
+                    // 6d. sleep-tab leaves alone what the person can see: the other half of a split, and Mini Ravel,
+                    //     which stays in front in every Space.
+                    int const pane = tabMgr->createTabInWorkspace(spaceId, baseUrl + QStringLiteral("/xlike-feed?pane"), false);
+                    waitTabReady(pane, QStringLiteral("/xlike-feed?pane"));
+                    tabMgr->splitTabs(mine, pane, false, false);
+                    bool const inSplit = tabMgr->isTabInActiveSplit(pane) && tabMgr->activeTabId() == mine;
+                    Ran const sleepPane = ravel({ j, QStringLiteral("sleep-tab"), t, QString::number(pane) });
+                    bool const paneAwake = tabMgr->tabById(pane) && tabMgr->tabById(pane)->isLoaded;
+                    tabMgr->closeTab(pane);
+                    int const mini = tabMgr->createTabInWorkspace(spaceId, baseUrl + QStringLiteral("/xlike-feed?mini"), false);
+                    waitTabReady(mini, QStringLiteral("/xlike-feed?mini"));
+                    tabMgr->requestMoveTabToMiniRavel(mini);
+                    bool const inMini = waitUntil([&]() { return tabMgr->isTabInMiniRavel(mini); }, 5000);
+                    Ran const sleepMini = ravel({ j, QStringLiteral("sleep-tab"), t, QString::number(mini) });
+                    tabMgr->switchWorkspace(personalId);
+                    Ran const sleepMiniAway = ravel({ j, QStringLiteral("sleep-tab"), t, QString::number(mini) });
+                    bool const miniStays = tabMgr->isTabInMiniRavel(mini) && tabMgr->tabById(mini) && tabMgr->tabById(mini)->isLoaded;
+                    tabMgr->returnMiniRavelTabQuietly();
+                    tabMgr->switchWorkspace(spaceId);
+                    tabMgr->activateTab(mine);
+                    waitUntil([]() { return false; }, 200);
+                    Ran const sleepAfter = ravel({ j, QStringLiteral("sleep-tab"), t, QString::number(mini) });
+                    reportStep(QStringLiteral("19m.sleep-tab-never-takes-a-page-the-person-can-see"),
+                        inSplit && refusedFor(sleepPane, "user_active_tab") && paneAwake && inMini && refusedFor(sleepMini, "user_active_tab")
+                            && refusedFor(sleepMiniAway, "user_active_tab") && miniStays && clean(sleepAfter),
+                        QStringLiteral("split=%1 pane=%2 awake=%3 inMini=%4 mini=%5 miniOtherSpace=%6 stays=%7 after=%8")
+                            .arg(inSplit).arg(word(sleepPane)).arg(paneAwake).arg(inMini).arg(word(sleepMini), word(sleepMiniAway)).arg(miniStays).arg(word(sleepAfter)));
+                    tabMgr->closeTab(mini);
 
                     // 7. close-tab takes --tab like the rest, and a closed tab is an error the second time.
                     Ran const closed = ravel({ j, QStringLiteral("close-tab"), t, QString::number(empty) });

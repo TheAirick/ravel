@@ -1,9 +1,20 @@
 use clap::{CommandFactory, FromArgMatches};
-use ravel_cli::{run, CliArgs, CliError};
+use ravel_cli::{asks_for_text_command_help, run, text_command_usage_error, CliArgs, CliError};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let version: &'static str = Box::leak(ravel_ipc::cli_version().into_boxed_str());
+    let words: Vec<String> = std::env::args_os()
+        .map(|word| word.to_string_lossy().into_owned())
+        .collect();
+    if let Some(name) = asks_for_text_command_help(&words) {
+        let mut command = CliArgs::command();
+        command.build();
+        if let Some(sub) = command.find_subcommand_mut(name) {
+            println!("{}", sub.render_long_help());
+            return ExitCode::SUCCESS;
+        }
+    }
     let parsed = CliArgs::command()
         .version(version)
         .try_get_matches()
@@ -11,6 +22,13 @@ fn main() -> ExitCode {
     let args = match parsed {
         Ok(args) => args,
         Err(err) => {
+            if let Some(message) = text_command_usage_error(&words, &err) {
+                if words.iter().any(|word| word == "--json") {
+                    print_json_error("usage", &message);
+                }
+                eprintln!("error: {message}");
+                return ExitCode::from(2);
+            }
             // `--help` and `--version` come through here too, and aren't failures.
             if err.use_stderr() && std::env::args_os().any(|arg| arg == "--json") {
                 print_json_error("usage", &err.to_string());

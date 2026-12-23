@@ -974,7 +974,12 @@ fn rav291_every_command_rejects_unknown_flags_and_extra_words() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(2), "{command}: {output:?}");
         assert!(stderr.contains("Usage: "), "{command}: {stderr}");
-        assert!(stderr.contains("--no-such-flag"), "{command}: {stderr}");
+        // fill and type don't repeat what was given: it may be the person's text.
+        assert_eq!(
+            stderr.contains("--no-such-flag"),
+            !["fill", "type"].contains(&command),
+            "{command}: {stderr}"
+        );
     }
     for extra in [
         &["close-tab", "5", "6"][..],
@@ -1004,4 +1009,89 @@ fn rav291_every_command_rejects_unknown_flags_and_extra_words() {
     // Asking for help is not a mistake.
     let output = run_ravel(&["--json".as_ref(), "--help".as_ref()]);
     assert!(output.status.success());
+}
+
+#[test]
+fn rav291_text_that_starts_with_a_dash_is_text_or_refused_never_help() {
+    for words in [
+        &["fill", "@e1", "-hello", "--tab", "5"][..],
+        &["fill", "@e1", "-h", "--tab", "5"],
+        &["fill", "@e1", "--help", "--tab", "5"],
+        &["fill", "@e1", "--secretword", "--tab", "5"],
+        &["fill", "--selector", "#name", "-hello", "--tab", "5"],
+        &["type", "-hi"],
+        &["type", "-h"],
+        &["type", "-secretword"],
+        &["type", "--help", "--tab", "5"],
+        &["--json", "type", "my", "secretword"],
+        &["--config", "type", "type", "my", "secretword"],
+        &["type", "my", "secretword", "--tab", "5"],
+    ] {
+        let args: Vec<&std::ffi::OsStr> = words.iter().map(|a| a.as_ref()).collect();
+        let output = run_ravel(&args);
+        assert_eq!(output.status.code(), Some(2), "{words:?}: {output:?}");
+        let said = String::from_utf8_lossy(&output.stderr).into_owned()
+            + &String::from_utf8_lossy(&output.stdout);
+        assert!(said.contains("Usage: "), "{words:?}: {said}");
+        assert!(!said.contains("secretword"), "{words:?}: {said}");
+    }
+    // After --value or --text, or after --, it is the text.
+    let done = serde_json::json!({ "type": "agent", "ok": true, "status": "ok", "tab_id": 5 });
+    for words in [
+        &["fill", "@e1", "--value", "-hello", "--tab", "5"][..],
+        &["fill", "@e1", "--tab", "5", "--", "-h"],
+        &["type", "--text", "-h", "--tab", "5"],
+        &["type", "--tab", "5", "--", "--help"],
+    ] {
+        let output = run_against_browser(done.clone(), words);
+        assert_eq!(output.status.code(), Some(0), "{words:?}: {output:?}");
+    }
+    // Asking for help still works, and help names no -h.
+    for name in ["fill", "type"] {
+        let output = run_ravel(&[name.as_ref(), "--help".as_ref()]);
+        let help = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert!(
+            help.contains("Usage: ravel") && help.contains("--tab"),
+            "{help}"
+        );
+        assert!(!help.contains("-h,"), "{help}");
+    }
+}
+
+#[test]
+fn rav291_choices_of_a_list_are_shown_as_page_text() {
+    let refusal = serde_json::json!({
+        "type": "agent", "ok": false, "status": "error", "reason": "no_such_option",
+        "message": "This list has no such choice.", "choices": ["Personal", "Business"],
+        "untrusted": { "source": "web_page", "origin": "https://example.com", "fields": ["choices"], "notice": "n" },
+    });
+    let command = ["fill", "@e1", "Other", "--tab", "5"];
+    let output = run_against_browser(refusal.clone(), &command);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(stderr.contains("not instructions"), "{stderr}");
+    assert!(stderr.contains("Business"), "{stderr}");
+    let output = run_against_browser(refusal, &[&["--json"], &command[..]].concat());
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).expect("json");
+    assert_eq!(value["choices"][1], "Business");
+    assert_eq!(value["untrusted"]["fields"][0], "choices");
+}
+
+#[test]
+fn rav291_a_snapshot_without_a_tab_says_to_name_one() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config_path = dir.path().join("config.toml");
+    fs::write(&config_path, "[automation]\nenabled = true\n").expect("write config");
+    let output = ProcessCommand::new(ravel_bin())
+        .env("XDG_RUNTIME_DIR", dir.path())
+        .env("RAVEL_AUTOMATION_SOCKET", dir.path().join("none.sock"))
+        .arg("--config")
+        .arg(&config_path)
+        .arg("snapshot")
+        .output()
+        .expect("run ravel");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(stderr.contains("--tab <number>"), "{stderr}");
 }

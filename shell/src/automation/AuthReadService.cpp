@@ -1521,8 +1521,9 @@ void AuthReadService::handleInitialExtractionResult(ActiveJob* job, QString cons
     job->extractedTruncated = truncated;
     job->extractedHiddenFiltered = hiddenFiltered;
 
-    // RAV-291: nothing at all is never a successful read.
-    if (!hasEmbedded && visibleLen == 0 && markdown.trimmed().isEmpty()) {
+    // RAV-291: nothing at all is never a successful read. With a CAPTCHA on it the page needs the person,
+    // and finishJob() says so.
+    if (!job->extractedVisibleCaptcha && !hasEmbedded && visibleLen == 0 && markdown.trimmed().isEmpty()) {
         finishJob(job, AuthReadPolicy::buildPageEmptyJson(job->spaceName, job->requestedUrl, job->finalUrl));
         return;
     }

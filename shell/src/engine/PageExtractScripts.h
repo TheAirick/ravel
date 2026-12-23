@@ -443,6 +443,7 @@ inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBI
             const docQs = docProto && docProto.querySelector;
             const docGetById = docProto && docProto.getElementById;
             const docElFromPoint = docProto && docProto.elementFromPoint;
+            const docElsFromPoint = docProto && docProto.elementsFromPoint;
             const docBody = getGetter([docProto, htmlDocProto], 'body');
             const docEl = getGetter([docProto, htmlDocProto], 'documentElement');
             const docTitle = getGetter([docProto, htmlDocProto], 'title');
@@ -529,6 +530,8 @@ inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBI
                 invisibleTags: new RegExpCtor('^(?:BUTTON|INPUT|A|FORM|BODY|HTML|MAIN|SECTION|ARTICLE|SCRIPT|STYLE|NOSCRIPT|LINK|META)$', 'i'),
                 noneRe: new RegExpCtor('^none$', 'i'),
                 hiddenVisRe: new RegExpCtor('^(?:hidden|collapse)$', 'i'),
+                solidTagRe: new RegExpCtor('^(?:IMG|VIDEO|CANVAS|IFRAME|EMBED|OBJECT)$', 'i'),
+                numberRe: new RegExpCtor('[0-9.]+', 'g'),
                 invisibleSizeRe: new RegExpCtor('^invisible$', 'i'),
                 fixedRe: new RegExpCtor('^fixed$', 'i'),
                 clipOvRe: new RegExpCtor('^(?:hidden|clip)$', 'i'),
@@ -750,6 +753,7 @@ inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBI
                 docQs,
                 docGetById,
                 docElFromPoint,
+                docElsFromPoint,
                 docBody,
                 docEl,
                 docTitle,
@@ -1325,8 +1329,8 @@ inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBI
         return out;
     }
 
-    // How much of what a person sees belongs to a challenge: `hits(el)` says whether the topmost element
-    // at a point does. Points outside the window can't be asked, so `asked` may be 0.
+    // How much of what a person sees belongs to a challenge: `hits(el, x, y)` says whether the topmost
+    // element at a point does. Points outside the window can't be asked, so `asked` may be 0.
     function ravelAskPoints(R, left, top, right, bottom, steps, hits) {
         const l = R.max(left, 0);
         const t = R.max(top, 0);
@@ -1337,28 +1341,54 @@ inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBI
         if (r - l < 8 || b - t < 8) return { asked, hit };
         for (let y = 0; y < steps; ++y) {
             for (let x = 0; x < steps; ++x) {
-                const el = R.apply(R.docElFromPoint, document,
-                    [l + (r - l) * (x + 0.5) / steps, t + (b - t) * (y + 0.5) / steps]);
+                const px = l + (r - l) * (x + 0.5) / steps;
+                const py = t + (b - t) * (y + 0.5) / steps;
+                const el = R.apply(R.docElFromPoint, document, [px, py]);
                 if (!el) continue;
                 ++asked;
-                if (hits(el)) ++hit;
+                if (hits(el, px, py)) ++hit;
             }
         }
         return { asked, hit };
     }
 
-    // RAV-291: sites keep a challenge frame on ordinary pages for later: behind the page, letting clicks
-    // through, or too small to use. A person can't see or use it, so it isn't a challenge now. One in a
-    // form or in a known CAPTCHA box always counts, and so does one that can't be checked. (Acting on
-    // the frame itself is refused either way: ravelIsCaptchaTarget.)
+    // Whether an element hides what is behind it.
+    function ravelIsOpaque(R, el) {
+        if (R.test(R.re.solidTagRe, R.tag(el))) return true;
+        const st = R.apply(R.getStyle, window, [el]);
+        if (R.parseFloat(R.css(st, 'opacity')) < 0.5) return false;
+        if (!R.test(R.re.noneRe, R.css(st, 'background-image'))) return true;
+        const parts = R.match(R.css(st, 'background-color'), R.re.numberRe);
+        return !!parts && parts.length > 0 && (parts.length < 4 || R.parseFloat(parts[3]) >= 0.5);
+    }
+
+    // Whether a person can see a point of `el`: nothing solid is over it there. What is over it may still
+    // take the clicks, and an element that lets clicks through isn't in the list at all.
+    function ravelIsSeenAt(R, el, x, y) {
+        const stack = R.apply(R.docElsFromPoint, document, [x, y]);
+        for (let i = 0; i < R.listLength(stack); ++i) {
+            const at = R.listAt(stack, i);
+            if (at === R.helperFrame) continue;
+            if (at === el || R.apply(R.nodeContains, at, [el]) === true) return true;
+            if (ravelIsOpaque(R, at)) return false;
+        }
+        return true;
+    }
+
+    // RAV-291: sites keep a challenge frame on ordinary pages for later, behind the page or a few pixels
+    // small. A person can't see it, so it isn't a challenge now. One in a form or in a known CAPTCHA box
+    // always counts, and so does any that shows, however small it is and whatever see-through thing lies
+    // over it. (Acting on the frame itself is refused either way: ravelIsCaptchaTarget.)
     function ravelIsBackgroundFrame(R, el) {
         if (!ravelIsCaptchaIframe(R, el) || ravelElementForm(R, el)) return false;
         if (R.apply(R.elClosest, el, [__RAVEL_CAP_CANDIDATE_SEL + ',dialog,[role="dialog"]'])) return false;
         const rect = R.apply(R.elGetRect, el, []);
-        if (!rect) return false;
-        // The smallest real ones (compact Turnstile, reCAPTCHA and hCaptcha) are about 150 x 140.
-        if (rect.width * rect.height < 8000) return true;
-        const seen = ravelAskPoints(R, rect.left, rect.top, rect.right, rect.bottom, 5, function(hit) { return hit === el; });
+        if (!rect || typeof R.docElsFromPoint !== 'function') return false;
+        // One that lets clicks through is never found at a point: it counts, unless it is put behind the page.
+        const st = R.apply(R.getStyle, window, [el]);
+        if (R.test(R.re.noneRe, R.css(st, 'pointer-events')) && !(R.parseFloat(R.css(st, 'z-index')) < 0)) return false;
+        const seen = ravelAskPoints(R, rect.left, rect.top, rect.right, rect.bottom, 5,
+            function(hit, x, y) { return ravelIsSeenAt(R, el, x, y); });
         return seen.asked > 0 && seen.hit === 0;
     }
 
@@ -1370,13 +1400,21 @@ inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBI
         return !!hit && (hit === el || R.apply(R.nodeContains, el, [hit]) === true);
     }
 
-    function ravelVisibleControlCount(R, root, widgets, enough, onTop) {
+    // `over`: count only what lies in this rectangle.
+    function ravelVisibleControlCount(R, root, widgets, enough, onTop, over) {
         const all = R.apply(R.elQsa, root, ['a[href],button,[role="button"],[role="link"],[role="tab"]']);
         const n = R.listLength(all);
         let count = 0;
         for (let i = 0; i < n && count < enough; ++i) {
             const c = R.listAt(all, i);
-            if (c && !ravelIsInsideAny(R, c, widgets) && ravelCaptchaElVisible(R, c, 8) && (!onTop || ravelIsOnTop(R, c))) ++count;
+            if (!c || ravelIsInsideAny(R, c, widgets) || !ravelCaptchaElVisible(R, c, 8) || (onTop && !ravelIsOnTop(R, c))) continue;
+            if (over) {
+                const rect = R.apply(R.elGetRect, c, []);
+                const x = rect.left + rect.width / 2;
+                const y = rect.top + rect.height / 2;
+                if (x < over.left || x > over.right || y < over.top || y > over.bottom) continue;
+            }
+            ++count;
         }
         return count;
     }
@@ -1432,8 +1470,22 @@ inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBI
         return seen.asked > 0 && seen.hit >= seen.asked * 0.6 && !ravelHasUsablePage(R, ordinaryFields, widgets, true);
     }
 
+    // Whether every challenge lies behind a page in use: links and buttons of the page are on top of it.
+    function ravelIsBehindThePage(R, widgets) {
+        const body = R.apply(R.docBody, document, []);
+        for (let i = 0; i < widgets.length; ++i) {
+            if (!ravelIsCaptchaIframe(R, widgets[i])) return false;
+            const rect = R.apply(R.elGetRect, widgets[i], []);
+            if (!rect || ravelVisibleControlCount(R, body, widgets, 5, true, rect) < 5) return false;
+        }
+        return widgets.length > 0;
+    }
+
     // interstitial: the challenge is the page, so nothing else can be read or used.
-    // widget: a challenge on a page that can be used (or an unclear case): give the page, with a warning.
+    // widget: a challenge on a page that can be used, or an unclear case: give the page, with a warning,
+    // and refuse the challenge and what sends a form. `widgets.unsure`: something says there is a challenge,
+    // but not where it is, so any form may be its form (ravelIsNearUnsureChallenge).
+    // What says that a challenge is showing (an id, a title, a phrase) never ends in 'none'.
     function ravelDetectCaptchaState(R) {
         const found = ravelFindVisibleCaptchaWidgets(R);
         const widgets = [];
@@ -1442,36 +1494,66 @@ inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBI
         }
         const ordinaryFields = ravelFindOrdinaryFields(R, found);
         if (ravelChallengeCoversPage(R, widgets, ordinaryFields)) return { state: 'interstitial', widgets };
-        const usable = ravelHasUsablePage(R, ordinaryFields, found, false);
+        const hasField = ordinaryFields.length > 0;
+        let unsure = false;
 
         const interstitialIds = ['cf-challenge-running', 'challenge-running', 'challenge-form'];
         for (let i = 0; i < interstitialIds.length; ++i) {
             const el = R.apply(R.docGetById, document, [interstitialIds[i]]);
             if (el && (ravelCaptchaElVisible(R, el, 1) || ravelCaptchaVisibleText(R, el, 256).length > 0)) {
-                if (!usable) return { state: 'interstitial', widgets };
+                if (!hasField) return { state: 'interstitial', widgets };
+                unsure = true;
+                let holdsField = false;
+                for (let j = 0; j < ordinaryFields.length && !holdsField; ++j)
+                    holdsField = R.apply(R.nodeContains, el, [ordinaryFields[j]]) === true;
+                if (!holdsField && R.indexOfArr(widgets, el) === -1) R.push(widgets, el);
             }
         }
 
         const titleText = R.str(R.apply(R.docTitle, document, []));
         const body = R.apply(R.docBody, document, []);
         const nonWidgetBodyText = ravelCaptchaVisibleText(R, body, 4096, found);
-        if (!usable && ((R.test(R.re.interstitial, titleText) && nonWidgetBodyText.length < 1500)
-            || (R.test(R.re.interstitial, nonWidgetBodyText) && nonWidgetBodyText.length < 1200))) {
-            return { state: 'interstitial', widgets };
+        if ((R.test(R.re.interstitial, titleText) && nonWidgetBodyText.length < 1500)
+            || (R.test(R.re.interstitial, nonWidgetBodyText) && nonWidgetBodyText.length < 1200)) {
+            if (!hasField) return { state: 'interstitial', widgets };
+            unsure = unsure || widgets.length === 0;
+        }
+        if (unsure) {
+            widgets.unsure = true;
+            return { state: 'widget', widgets };
         }
 
         if (widgets.length > 0) {
-            if (!usable && nonWidgetBodyText.length < 500) {
+            if (!hasField && nonWidgetBodyText.length < 500 && !ravelIsBehindThePage(R, widgets)) {
                 return { state: 'interstitial', widgets };
             }
             return { state: 'widget', widgets };
         }
         // Only a frame in the background, and hardly a page yet: say so, but don't refuse.
-        if (found.length > 0 && !usable && nonWidgetBodyText.length < 500) return { state: 'widget', widgets: found };
+        if (found.length > 0 && nonWidgetBodyText.length < 500 && !ravelHasUsablePage(R, ordinaryFields, found, false))
+            return { state: 'widget', widgets: found };
         return { state: 'none', widgets: [] };
     }
 
+    // On a page with a challenge somewhere: an assistant may use links and fields, but no control that names
+    // the challenge, and nothing that is not a control at all (it may hold a closed shadow root).
+    function ravelIsNearUnsureChallenge(R, el) {
+        if (el === R.apply(R.docBody, document, []) || el === R.apply(R.docEl, document, [])) return false;
+        const control = R.apply(R.elClosest, el,
+            ['a[href],button,input,select,textarea,label,summary,[role="button"],[role="link"],[role="tab"],[contenteditable="true"]']);
+        if (!control) return true;
+        const name = R.attr(control, 'aria-label') + ' ' + R.attr(control, 'value') + ' ' + R.attr(control, 'title')
+            + ' ' + ravelCaptchaVisibleText(R, control, 256);
+        return R.test(R.re.interstitial, name);
+    }
+
     function ravelIsCaptchaTarget(R, el, widgets) {
+        if (ravelIsCaptchaPart(R, el, widgets)) return true;
+        return !!(widgets.unsure && el && el !== R.helperFrame && R.nodeTypeOf(el) === 1 && ravelIsNearUnsureChallenge(R, el));
+    }
+
+    // Part of a challenge that was found. For reading: a snapshot leaves only this out.
+    function ravelIsCaptchaPart(R, el, widgets) {
         if (!el || el === R.helperFrame || R.nodeTypeOf(el) !== 1) return false;
         if (ravelIsInsideAny(R, el, widgets)) return true;
         if (ravelIsCaptchaIframe(R, el) && !ravelIsInvisibleChallengeEl(R, el)) return true;
@@ -1522,7 +1604,7 @@ inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBI
 
     function ravelGuardedFormsInfo(R, widgets) {
         const forms = [];
-        let hasUnscoped = false;
+        let hasUnscoped = widgets.unsure === true;
         for (let i = 0; i < widgets.length; ++i) {
             const f = ravelElementForm(R, widgets[i]);
             if (!f) {

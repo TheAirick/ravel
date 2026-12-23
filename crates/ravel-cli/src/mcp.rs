@@ -739,6 +739,10 @@ fn execute_mcp_tool(
                     other => tool_text_result(&json!(other), false),
                 }
             }
+            Err(err @ CliError::TooLong) => {
+                let resp = AgentResponse::error("too_long", err.to_string(), None, None);
+                tool_text_result(&json!(resp), true)
+            }
             Err(CliError::DaemonError { code, message }) => {
                 let err_val = json!({
                     "ok": false,

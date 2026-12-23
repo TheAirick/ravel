@@ -1172,7 +1172,47 @@ document.addEventListener("click", () => { window.clicks++; ask().then(r => { wi
                     "for(const name of ['Reply','Repost','Like'])add(post,'button',{type:'button','aria-label':name+' '+i},name);}"
                     "add(main,'a',{href:'/xlike-edit',role:'link'},'Edit profile');}");
                 QByteArray body;
-                if (req.startsWith("GET /xlike-home")) {
+                QByteArray title = QByteArrayLiteral("Home / X-like");
+                if (req.startsWith("GET /xlike-wall")) {
+                    // A real full-page challenge that has a few links too, as Cloudflare's has.
+                    title = req.contains("?shadow") ? QByteArrayLiteral("Just a moment...") : QByteArrayLiteral("Attention Required! | Cloudflare");
+                    if (req.contains("?search"))
+                        body = QByteArrayLiteral("<header><input id=\"q\" type=\"search\" placeholder=\"Search\"></header>");
+                    body.append(QByteArrayLiteral("<div role=\"main\"><h1>One more step</h1>"));
+                    for (char const* name : { "Home", "Help", "Status", "Privacy", "Terms", "Contact" })
+                        body.append(QByteArrayLiteral("<p><a href=\"/xlike-feed\">") + name + QByteArrayLiteral("</a></p>"));
+                    body.append(QByteArrayLiteral("</div>"));
+                    if (req.contains("?shadow")) {
+                        body.append(QByteArrayLiteral(
+                            "<div id=\"host\" tabindex=\"0\" style=\"width:300px;height:80px\"></div><script nonce=\"ravel\">"
+                            "const inside=document.getElementById('host').attachShadow({mode:'closed'});"
+                            "const go=document.createElement('button');go.textContent='Check the box';inside.appendChild(go);</script>"));
+                    } else {
+                        body.append(QByteArrayLiteral(
+                            "<form id=\"challenge-form\" action=\"/xlike-submitted\"><button id=\"verify\" type=\"submit\">Verify you are human</button></form>"));
+                    }
+                } else if (req.startsWith("GET /xlike-only")) {
+                    // A challenge that shows, a field, and no words at all.
+                    body = QByteArrayLiteral("<input id=\"name\"><iframe id=\"arkoseFrame\" title=\"arkose\" src=\"/fake-arkoselabs-frame\" "
+                                             "style=\"width:400px;height:300px;border:0\"></iframe>");
+                } else if (req.startsWith("GET /xlike-small")) {
+                    // A challenge that shows, but small, or with something see-through over it, or letting clicks through.
+                    QByteArray style = QByteArrayLiteral("width:300px;height:200px;border:0;");
+                    if (req.contains("?scaled"))
+                        style = QByteArrayLiteral("width:304px;height:78px;border:0;transform:scale(.45);transform-origin:0 0;");
+                    else if (req.contains("?tiny"))
+                        style = QByteArrayLiteral("width:60px;height:60px;border:0;");
+                    else if (req.contains("?through"))
+                        style.append(QByteArrayLiteral("pointer-events:none;"));
+                    body = QByteArrayLiteral("<main><h1>Sign up</h1><p>Tell us your name to go on.</p>"
+                                             "<form action=\"/xlike-submitted\"><input id=\"name\" name=\"n\"><button id=\"save\" type=\"submit\">Save</button></form></main>"
+                                             "<div style=\"position:relative;width:300px;height:200px\">"
+                                             "<iframe id=\"arkoseFrame\" title=\"arkose\" src=\"/fake-arkoselabs-frame\" style=\"")
+                        + style + QByteArrayLiteral("\"></iframe>");
+                    if (req.contains("?layer"))
+                        body.append(QByteArrayLiteral("<div style=\"position:absolute;left:0;top:0;width:300px;height:200px;background:rgba(0,0,0,.1)\"></div>"));
+                    body.append(QByteArrayLiteral("</div>"));
+                } else if (req.startsWith("GET /xlike-home")) {
                     // Nothing at all for longer than a read used to wait.
                     body = behind + page + QByteArrayLiteral("<script nonce=\"ravel\">") + helpers + feed
                         + QByteArrayLiteral("setTimeout(drawFeed,4500);</script>");
@@ -1195,6 +1235,8 @@ document.addEventListener("click", () => { window.clicks++; ask().then(r => { wi
                             "field.addEventListener('input',()=>{bio=field.value;});"
                             "const kind=add(form,'select',{'aria-label':'Kind'});add(kind,'option',{value:'p'},'Personal');add(kind,'option',{value:'b'},'Business');"
                             "add(form,'input',{type:'number','aria-label':'Age'});"
+                            "const phone=add(form,'input',{type:'tel','aria-label':'Phone'});phone.addEventListener('input',()=>{"
+                            "const d=phone.value.replace(/[^0-9]/g,'');phone.value='('+d.slice(0,3)+') '+d.slice(3,6)+'-'+d.slice(6);});"
                             "add(form,'button',{type:'button',disabled:''},'Delete');"
                             "add(form,'button',{type:'submit'},'Save');const out=add(main,'p',{id:'saved'},'Not saved');"
                             "form.addEventListener('submit',e=>{e.preventDefault();out.textContent='Saved: '+bio;});},50);</script>");
@@ -1215,7 +1257,7 @@ document.addEventListener("click", () => { window.clicks++; ask().then(r => { wi
                     // /xlike-empty: never draws anything.
                     body = QByteArrayLiteral("<div id=\"react-root\"></div>");
                 }
-                body.prepend(QByteArrayLiteral("<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Home / X-like</title></head><body style=\"margin:0\">"));
+                body.prepend(QByteArrayLiteral("<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>") + title + QByteArrayLiteral("</title></head><body style=\"margin:0\">"));
                 body.append(QByteArrayLiteral("</body></html>"));
                 resp = QByteArrayLiteral(
                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Security-Policy: "
