@@ -26,6 +26,7 @@
 set -uo pipefail
 
 NIXPKGS=github:NixOS/nixpkgs/aa994752b26810444f71141fd14eb427c0748824 # only for git, to fetch Speedometer
+SENT=(build_figures.py build_figures_pages.py speedometer.py tab-showcase/drivers.py tab-showcase/showcase.py tab-showcase/probes.py tab-showcase/sites.py)
 SPEED_MIN=15 # VM minutes a part needs at most
 MEMORY_MIN=30
 
@@ -72,7 +73,7 @@ main() {
   trap 'exit 130' INT
   trap 'exit 143' TERM
   trap 'exit 129' HUP
-  tar -C "$HERE" -cf "$SCRIPTS" build_figures.py build_figures_pages.py speedometer.py tab-showcase/{drivers,showcase,probes}.py || return 70
+  tar -C "$HERE" -cf "$SCRIPTS" "${SENT[@]}" || return 70
   cloud_vm_register "ravel-build-figures $ROOT"
 
   local part need runs try rc

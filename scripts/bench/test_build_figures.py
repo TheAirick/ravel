@@ -10,6 +10,8 @@ import copy
 import fcntl
 import os
 import random
+import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -125,6 +127,16 @@ class Command(unittest.TestCase):
         for args in ([], ["--new", "HEAD"], ["--new", "HEAD", "--old", "HEAD", "--out", "/nonexistent/x", "--memory-runs", "3"],
                      ["--new", "no-such-commit", "--old", "HEAD", "--out", "/nonexistent/x"]):
             self.assertEqual(subprocess.run(["bash", self.SH, *args], capture_output=True, check=False).returncode, 2, args)
+
+    def test_the_files_sent_to_the_vm_are_enough(self):
+        sent = re.search(r"^SENT=\((.*)\)$", Path(self.SH).read_text(), re.M).group(1).split()
+        with tempfile.TemporaryDirectory() as t:
+            for f in sent:
+                (Path(t) / f).parent.mkdir(exist_ok=True)
+                shutil.copy(HERE / f, Path(t) / f)
+            for args in (["build_figures.py", "speed", "--help"], ["speedometer.py", "run", "--help"]):
+                r = subprocess.run(["python3", *args], cwd=t, capture_output=True, text=True, check=False)
+                self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_a_full_test_goes_first(self):
         """While a cloud test is registered, the lock is left alone and the VM isn't touched."""
