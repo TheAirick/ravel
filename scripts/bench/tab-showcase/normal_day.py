@@ -54,6 +54,7 @@ EDITOR = ".editor__inner"  # StackEdit's writing area
 drivers.KEYS["ArrowUp"] = ("ArrowUp", "ArrowUp", 38, "")
 UBLOCK_ID = "blockjmkbacgjkknlgpkjjiijinjdanf"  # Helium's bundled uBlock Origin
 REAL_RT = Path(f"/run/user/{os.getuid()}")
+TAB_SCOPE = r"ravel-tab-(?:.*-)?%d-[^-]*\.scope"  # of the Ravel with exactly this process number
 HOME = Path.home()
 # The owner's own places. No process of a test browser may have anything of these open.
 OWNER_PATHS = [HOME / ".config/ravel", HOME / ".local/share/ravel", HOME / ".local/state/ravel", HOME / ".cache/Ladybird",
@@ -72,6 +73,15 @@ class Ravel(drivers.Ravel):
                 "[automation]\nenabled = true\nallow_agent_auth = true\n\n[automation.spaces.default]\ntrust = \"full-control\"\n"
                 f"allow_agent_auth = true\nallowed_domains = [{dom}]\n{extra}")
 
+    def cgroups(self) -> list[Path]:
+        return [c for c in super().cgroups() if not c.name.startswith("ravel-tab-") or re.fullmatch(TAB_SCOPE % self.shell_pid, c.name)]
+
+    def offers(self, tab: str, selector: str) -> bool:
+        """Is there such an element on the page now? Presses nothing."""
+        r = self._sock("automation.sock", {"type": "wait", "tab_id": tab, "selector": selector, "timeout_ms": 1000}, 20)
+        res = r.get("result") or {}
+        return res.get("status") == "ok" and (res.get("payload") or {}).get("ok") is True
+
 
 class Helium(drivers.Helium):
     """First-install settings: Memory Saver is on (Balanced) and uBlock Origin is on out of the box."""
@@ -83,6 +93,10 @@ class Helium(drivers.Helium):
         (self.profile / "Default").mkdir(parents=True, exist_ok=True)
         (self.profile / "Default" / "Preferences").write_text(json.dumps(prefs) + "\n")
         super().start(home_url)
+
+    def offers(self, tab: str, selector: str) -> bool:
+        """Is there such an element on the page now? Presses nothing."""
+        return self.eval(tab, f"!!document.querySelector({json.dumps(selector)})") is True
 
     def _page(self, url: str, js: str, wait: float = 3.0):
         """Open a browser page in a background tab, run js there, close it."""
@@ -134,8 +148,9 @@ class Helium(drivers.Helium):
         return self._page("chrome://discards", js) or {}
 
 
-class Stop(showcase.StoppedError):
-    pass
+class Stop(BaseException):
+    """The run must end now. Not an Exception: the places that shrug off a failed click or a slow page
+    (``except Exception``) must never shrug off this one, or the run would go on while the owner uses the PC."""
 
 
 class Day(showcase.Run):
@@ -143,7 +158,7 @@ class Day(showcase.Run):
         super().__init__(a)
         self.helpers: list[subprocess.Popen] = []
         self.stop_reason = ""
-        self.owner_active = threading.Event()
+        self.ending = False  # cleaning up: a second stop signal must not break that off
         self.results["scenario"] = {k: getattr(a, k) for k in ("open_every", "rounds", "video_min", "settle_min",
                                                                "background_min", "saver_min", "blockers", "test")}
 
@@ -189,6 +204,18 @@ class Day(showcase.Run):
                 "DBUS_SESSION_BUS_ADDRESS": f"unix:path={bus}", "DBUS_SYSTEM_BUS_ADDRESS": "unix:path=/nonexistent",
                 "PULSE_SERVER": self.pulse, "PIPEWIRE_REMOTE": "/nonexistent", "ALSA_CONFIG_PATH": str(alsa)}
 
+    def own_scope(self, name: str) -> bool:
+        """This run's launch scope, its Ravel's tab scopes, or the scope its Chromium moved itself into. The
+        owner's browsers have scopes with the same names but other process numbers."""
+        shell = getattr(self.d, "shell_pid", 0)
+        return name == f"{self.d.unit}.scope" or bool(shell and re.fullmatch(TAB_SCOPE % shell, name)) \
+            or bool(self.d.proc and re.fullmatch(rf"app-.*-{self.d.proc.pid}\.scope", name))
+
+    def write_cgroups(self) -> None:
+        """For normal-day.sh, which stops what a killed run left behind: this run's own scopes and no others."""
+        names = {f"{self.d.unit}.scope"} | {n for n in (c.split("/")[-1] for c in list(self.cgroups_seen)) if self.own_scope(n)}
+        (self.out / "cgroups.txt").write_text("\n".join(sorted(names)) + "\n")
+
     def check_isolation(self, when: str) -> None:
         """Prove it from the outside, from /proc: every process of the test browser sits in this run's own
         cgroups, has nothing of the owner's open, and is connected to no socket of the owner's session."""
@@ -197,11 +224,12 @@ class Day(showcase.Run):
         envs: dict[str, set] = {}
         inodes: set[str] = set()
         cgs = set()
+        graphics: set[str] = set()  # the card's device files and drivers in use: is it the card or the CPU that draws?
         unread = 0
         for p in fam:
             rel = read(f"/proc/{p}/cgroup").strip().split("::")[-1]
             cgs.add(rel.split("/")[-1])
-            if "/sys/fs/cgroup" + rel not in own and not re.fullmatch(rf"app-.*-{self.d.proc.pid}\.scope|app-.*\.scope", rel.split("/")[-1]):
+            if "/sys/fs/cgroup" + rel not in own and not self.own_scope(rel.split("/")[-1]):
                 bad.append(f"pid {p} ({showcase.comm(p)}) is in {rel}")
             for kv in read(f"/proc/{p}/environ").split("\0"):
                 k, _, v = kv.partition("=")
@@ -220,6 +248,10 @@ class Day(showcase.Run):
                     inodes.add(m.group(1))
                 if any(t == str(o) or t.startswith(f"{o}/") for o in OWNER_PATHS):
                     bad.append(f"pid {p} ({showcase.comm(p)}) has {t} open")
+                if t.startswith(("/dev/dri/", "/dev/nvidia")):
+                    graphics.add(f"{showcase.comm(p)}: {t}")
+            for lib in set(re.findall(r"/\S*/(lib(?:vulkan_|nvidia-|GLX_|EGL_|gallium|LLVM)[^/\s]*)", read(f"/proc/{p}/maps"))):
+                graphics.add(f"{showcase.comm(p)}: {lib}")
         # Unix sockets: which listening socket each connection of ours leads to (ss: local inode, peer inode).
         peers = set()
         ss = subprocess.run(["ss", "-xaH"], capture_output=True, text=True, check=False).stdout
@@ -244,7 +276,8 @@ class Day(showcase.Run):
                         and str(self.out) not in v:
                     bad.append(f"environment {k}={v}")
         rec = {"when": when, "processes": len(fam), "unreadable": unread, "cgroups": sorted(cgs),
-               "environment": {k: sorted(v) for k, v in sorted(envs.items())}, "socket_peers": sorted(peers), "problems": bad}
+               "environment": {k: sorted(v) for k, v in sorted(envs.items())}, "socket_peers": sorted(peers), "graphics": sorted(graphics),
+               "problems": bad}
         self.results.setdefault("isolation", []).append(rec)
         self.event("isolation", **rec)
         if bad or not fam or unread == len(fam):
@@ -252,12 +285,26 @@ class Day(showcase.Run):
         log(f"cut off from the owner's session ({when}): {len(fam)} processes, {len(cgs)} own cgroups, no problem")
 
     # ---------------------------------------------------------------- stopping early
+    def on_signal(self, signum, _frame) -> None:
+        self.stop_reason = self.stop_reason or f"stopped by signal {signum}"
+        if not self.ending:
+            raise Stop(self.stop_reason)
+
+    def check_stop(self) -> None:
+        """Second line of defence, should the exception from the signal get lost: the scenario asks here at every step."""
+        if self.stop_reason and not self.ending:
+            raise Stop(self.stop_reason)
+
     def halt(self, why: str) -> None:
-        if not self.stop_reason:
-            self.stop_reason = why
-            log(f"stopping: {why}")
-            self.event("stopping", why=why)
+        """Called by the watchers' threads: end the run. Asks again every 5 s until the run is ending."""
+        if self.stop_reason:
+            return
+        self.stop_reason = why
+        log(f"stopping: {why}")
+        self.event("stopping", why=why)
+        while not self.ending and not self.stop.is_set():
             os.kill(os.getpid(), signal.SIGTERM)
+            self.stop.wait(5)
 
     def watch_owner(self) -> None:
         """swayidle (no window; it only listens) says when the keyboard or mouse is used."""
@@ -304,7 +351,7 @@ class Day(showcase.Run):
                     w.writerow([self.now(), self.phase, round(avail * 1024), mi.get("SwapFree", 0) // 1024,
                                 read("/proc/loadavg").split()[0], own, round(max(0.0, allp - own), 1)])
                 prev = cur
-                (self.out / "cgroups.txt").write_text("\n".join(sorted(self.cgroups_seen)) + "\n")
+                self.write_cgroups()
             n += 1
             self.stop.wait(2)
         return None
@@ -367,6 +414,7 @@ class Day(showcase.Run):
         end = time.monotonic() + minutes * 60
         img0, c0, p0, mems, moved = self.content(), (time.monotonic(), self.cpu_usage()), self.proc_cpu(), [], 0
         while time.monotonic() < end:
+            self.check_stop()
             time.sleep(min(15, max(0.1, end - time.monotonic())))
             img = self.content()
             moved += screen._changed(img, img0) > 0.01
@@ -435,6 +483,7 @@ class Day(showcase.Run):
 
     def start_browser(self) -> None:
         self.phase = "start"
+        self.write_cgroups()  # before there is anything to leave behind
         self.d.start(self.purls["home"])
         time.sleep(5)
         if self.a.browser == "ravel":
@@ -460,6 +509,7 @@ class Day(showcase.Run):
 
     def at(self, t: float) -> None:
         """Wait for a point on the scenario's clock; note when the browser is behind it."""
+        self.check_stop()
         late = time.monotonic() - t
         if late > 2:
             self.event("behind_schedule", seconds=round(late, 1))
@@ -503,23 +553,32 @@ class Day(showcase.Run):
             a = b
         return hits >= 4
 
+    def offers(self, selector: str) -> bool:
+        with contextlib.suppress(Exception):
+            return self.d.offers(self.tab_of[self.busy["video"]["url"]], selector)
+        return False
+
     def play(self, want: bool) -> bool:
-        """Press the player's play or pause button, then look whether the picture moves (or stands still). The
-        selectors only match a player in the other state, so a press can never undo the one before it."""
+        """Press the player's play or pause button until the button offers the opposite and the picture agrees. The
+        picture alone proves nothing: a still scene looks paused. The selectors only match a player in the other
+        state, so a press can never undo the one before it."""
         tab = self.tab_of[self.busy["video"]["url"]]
-        t0, presses, ok = time.monotonic(), 0, False
+        t0, presses, ok, button, moving = time.monotonic(), 0, False, False, False
         while not ok and time.monotonic() - t0 < 25:
+            self.check_stop()
             if want:  # a page may only start sound after a real key or click, and Ravel's automation clicks don't count
                 with contextlib.suppress(Exception):
                     self.d.key(tab, "ArrowUp")
             with contextlib.suppress(Exception):
                 presses += bool(self.d.click(tab, PLAY if want else PAUSE))
             time.sleep(1)
-            ok = self.moving() == want
-        self.event("video", want="play" if want else "pause", ok=ok, presses=presses, sound=self.sound(),
-                   seconds=round(time.monotonic() - t0, 1))
+            moving = self.moving()
+            button = self.offers(PAUSE if want else PLAY)
+            ok = button and moving == want
+        self.event("video", want="play" if want else "pause", ok=ok, presses=presses, button_agrees=button,
+                   picture_moves=moving, sound=self.sound(), seconds=round(time.monotonic() - t0, 1))
         if not ok:
-            log(f"video: could not {'play' if want else 'pause'} it")
+            log(f"video: could not {'play' if want else 'pause'} it (button agrees: {button}, picture moves: {moving})")
         return ok
 
     def act(self, what: str, *args) -> None:
@@ -547,9 +606,9 @@ class Day(showcase.Run):
             self.at(t + 50 * k)
             if r == 0:
                 screen.save_png(self.disp.frame(), self.out / "shots" / "use-video.png")
-            still = self.moving()
-            paused = self.play(False)  # always: a dark scene looks still, and the film would run on in a hidden tab
-            self.video_ok.append(bool(ok and still and paused))
+            still_on = self.offers(PAUSE)
+            paused = self.play(False)  # always, or the film could run on in a hidden tab
+            self.video_ok.append(bool(ok and still_on and paused))
             for role, start, end, every in (("feed", 60, 135, 7), ("app", 135, 195, 6), ("article", 195, 300, 10)):
                 self.at(t + start * k)
                 tab = self.tab_of[self.busy[role]["url"]]
@@ -577,7 +636,7 @@ class Day(showcase.Run):
         time.sleep(3)
         self.results["video_playing_in_window"] = self.play(True)
         self.window("video", a.video_min)
-        self.results["video_playing_after_window"] = self.moving()
+        self.results["video_playing_after_window"] = self.offers(PAUSE)
         self.results["video_paused_for_background"] = self.play(False)
         self.phase = "settle"
         self.d.activate(self.tab_of[self.busy["article"]["url"]])
@@ -609,13 +668,14 @@ class Day(showcase.Run):
             self.check_isolation("end")
             self.results["ok"] = True
         except BaseException as e:  # noqa: BLE001
+            self.ending = True
             self.results["ok"] = False
             self.results["error"] = self.stop_reason or repr(e)
             log(f"run ended early: {self.results['error']}")
             with contextlib.suppress(Exception):
                 screen.save_png(self.disp.frame(), self.out / "shots" / "failed.png")
         finally:
-            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            self.ending = True
             self.stop.set()
             self.results["ended"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
             self.results["duration_min"] = round(self.now() / 60, 1)
@@ -772,12 +832,10 @@ def main() -> int:
     git = lambda *c: subprocess.run(["git", "-C", here, *c], capture_output=True, text=True, check=False).stdout.strip()  # noqa: E731
     a.harness_commit, a.harness_dirty = git("rev-parse", "--short=12", "HEAD") or "unknown", bool(git("status", "--porcelain", "--", "."))
 
-    def on_term(signum, _frame):
-        raise Stop(f"stopped by signal {signum}")
-
-    signal.signal(signal.SIGTERM, on_term)
-    signal.signal(signal.SIGHUP, on_term)
-    return Day(a).run()
+    day = Day(a)
+    signal.signal(signal.SIGTERM, day.on_signal)
+    signal.signal(signal.SIGHUP, day.on_signal)
+    return day.run()
 
 
 if __name__ == "__main__":

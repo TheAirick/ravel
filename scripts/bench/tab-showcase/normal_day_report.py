@@ -42,6 +42,13 @@ def gb(mb) -> str:
     return "–" if mb is None else f"{mb / 1024:.2f} GB"
 
 
+def once(w: dict | None) -> float | None:
+    """The window's average, plus what counting shared file pages in full added in the one look taken right after
+    it. (That look's own total isn't comparable with the average: memory moves on in the meantime.)"""
+    c = (w or {}).get("counted_once")
+    return w["memory_mb"] + c["alone_mb"] - c["pss_plus_swap_mb"] if c else None
+
+
 def tabs(t: dict) -> str:
     q = ", ".join(f"{n} {k}" for k, n in t.get("quiet", {}).items())
     b = ", ".join(f"{k} {v}" for k, v in t.get("busy", {}).items())
@@ -87,12 +94,12 @@ def markdown(d: dict) -> str:
                                       f"CPU **{v['cpu_pct']:.2f}%**, {v['procs']} processes")
         row(label, cell)
     row("During the ordinary use, average", lambda x: f"{gb(x['use_avg'])}, CPU {x['use_cpu']:.1f}%" if x["use_avg"] else "–")
-    row("Highest at any moment", lambda x: gb(x["peak"]))
+    row("Highest reading (one every 30 s)", lambda x: gb(x["peak"]))
     o += ["", "## The same memory, counted as if no other program shared it", "",
           "PSS splits shared pages with every process that maps them. The owner's own Ravel and RunicOS's own Helium come from the same "
           "packages, so they lower the test browser's PSS. Here each file page counts once and in full.", "", head, line]
     for w, label in WINDOWS:
-        row(label, lambda x, k=w: gb((x["r"].get("windows", {}).get(k) or {}).get("counted_once", {}).get("alone_mb")))
+        row(label, lambda x, k=w: gb(once(x["r"].get("windows", {}).get(k))))
     o += ["", "## Which tabs slept", "", head, line]
     for w, label in WINDOWS:
         row(label, lambda x, k=w: tabs(v["tabs"]) if (v := x["r"].get("windows", {}).get(k)) else "–")
@@ -114,7 +121,8 @@ def markdown(d: dict) -> str:
     row("Least memory available on the PC", lambda x: gb(x["low"]))
     row("Version", lambda x: x["r"].get("version", ""))
     row("Harness", lambda x: x["r"]["run_info"]["harness_commit"] + ("-dirty" if x["r"]["run_info"]["harness_dirty"] else ""))
-    o += ["", "## The pages, as each browser named them", "", "| # | Page | " + " | ".join(NAMES[b] for b in bs) + " |",
+    o += ["", "## The pages, as each browser named them", "", "A page can have its normal title and still show a wall. The README "
+          "says which pages differed on the screenshots.", "", "| # | Page | " + " | ".join(NAMES[b] for b in bs) + " |",
           "| --- | --- |" + " --- |" * len(bs)]
     opened = {b: {r["n"]: r for r in d[b]["opened"]} for b in bs}
     for n in opened[bs[0]] if bs else []:

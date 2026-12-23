@@ -46,7 +46,7 @@ while [ $# -gt 0 ]; do
     *) echo "normal-day: unknown argument: $1" >&2; return 2 ;;
   esac
 done
-case "$DATE" in *[!A-Za-z0-9._-]*|'') echo "normal-day: bad --date '$DATE'" >&2; return 2 ;; esac
+case "$DATE" in *[!A-Za-z0-9._-]*|''|.*) echo "normal-day: bad --date '$DATE'" >&2; return 2 ;; esac
 case "$RAVEL" in /nix/store/*-ravel-*) ;; *) echo "normal-day: --ravel must be a full /nix/store path" >&2; return 2 ;; esac
 [ -x "$RAVEL/bin/ravel-shell" ] || { echo "normal-day: no ravel-shell in $RAVEL" >&2; return 2; }
 HELIUM=$(readlink -f "$HELIUM") && [ -x "$HELIUM" ] || { echo "normal-day: helium not found" >&2; return 2; }
