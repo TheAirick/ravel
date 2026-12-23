@@ -93,6 +93,9 @@ nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --
 # RAV-263: dragging a tab never switches to it or wakes it: every kind of row and tile, every frame;
 # and a click opens the pressed tab even when the list moves under it
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-tab-drag
+# RAV-264: a split's hover cards, the handle in the frame above each page, moving halves, keys and menu;
+# no page changes size in any frame of a drag, and a site's own top bar keeps its clicks
+nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-split-view
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-start-page
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-theme-sync
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-crash

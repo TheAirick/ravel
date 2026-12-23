@@ -90,6 +90,7 @@ Item {
     signal groupDragStarted(string groupId, bool isPinned, string title, color groupColor, int childCount, real globalX, real globalY)
     signal rowDragMoved(real globalX, real globalY)
     signal rowDragEnded(real globalX, real globalY)
+    // rowItem: a tab's row or tile, or one half of a split (RAV-264).
     signal rowHoverChanged(Item rowItem, bool isNowHovered)
     signal rowPressed()
     signal listScrolled()
@@ -169,6 +170,15 @@ Item {
 
     // A row, tile or pane is held down right now (RAV-53): the hover sidebar isn't dismissed under it.
     readonly property bool pressHeld: listPress.holding
+    // RAV-264: the split whose half is being dragged past the others, and the tab of the open hover card.
+    property Item halfDragRow: null
+    readonly property bool halfDragging: halfDragRow !== null
+    property int cardTabId: -1
+
+    function cancelHalfDrag() {
+        if (sidebarList.halfDragRow)
+            sidebarList.halfDragRow.cancelHalfDrag()
+    }
     HeldClick {
         id: listPress
         onReleasedElsewhere: function(target) { sidebarList.openPressed(target) }
@@ -1626,24 +1636,34 @@ Item {
         sidebarList.sidebarRowInteracted("tab", "")
 
         var rowIdx = listModel.rowIndexForSplitGroup(splitGroupId)
-        var paneCount = 2
         var paneLoaded = true
+        var split = sidebarList.tabManager.splitInfo(paneTabId)
+        var paneCount = Number(split.count || 2)
         if (rowIdx >= 0) {
             var modelIdx = listModel.index(rowIdx, 0)
             var panes = listModel.data(modelIdx, SidebarListModel.SplitPanesRole)
             if (panes && panes.length !== undefined) {
-                paneCount = Number(panes.length)
                 if (paneIndex >= 0 && paneIndex < panes.length && panes[paneIndex].isLoaded !== undefined)
                     paneLoaded = Boolean(panes[paneIndex].isLoaded)
             }
         }
 
+        // RAV-264: everything the hover card has, in the same words.
         var items = []
+        items.push({ id: "pin-split", label: split.pinned ? qsTr("Unpin split") : qsTr("Pin split") })
         if (!sidebarList.organizerMode && paneCount < 3)
-            items.push({ id: "split-new", label: qsTr("Split with new tab"), shortcut: "Ctrl+Alt+S" })
+            items.push({ id: "split-new", label: qsTr("Add a tab"), shortcut: "Ctrl+Alt+S" })
+        items.push({ id: "unsplit-pane", label: qsTr("Take out") })
+        items.push({ separator: true })
         if (!sidebarList.organizerMode) {
-            items.push({ id: "swap-panes", label: qsTr("Swap panes") })
-            items.push({ id: "reset-ratios", label: qsTr("Reset pane widths") })
+            if (paneCount > 2) {
+                items.push({ id: "move-left", label: qsTr("Move left"), shortcut: "Ctrl+Alt+Shift+[", enabled: Number(split.index) > 0 })
+                items.push({ id: "move-right", label: qsTr("Move right"), shortcut: "Ctrl+Alt+Shift+]", enabled: Number(split.index) < paneCount - 1 })
+            } else {
+                items.push({ id: "swap-sides", label: qsTr("Swap sides") })
+            }
+            if (split.uneven)
+                items.push({ id: "even-widths", label: qsTr("Even widths") })
             items.push({ separator: true })
         }
         var splitMoveSub = buildMoveSpaceSubmenu("split", splitGroupId, "move-split-space:")
@@ -1651,21 +1671,20 @@ Item {
             items.push({ id: "move-split-space", label: qsTr("Move split to Space"), submenu: splitMoveSub })
             if (paneTabId >= 0) {
                 var paneMoveSub = buildMoveSpaceSubmenu("split", splitGroupId, "move-pane-space:")
-                items.push({ id: "move-pane-space", label: qsTr("Move this pane to Space"), submenu: paneMoveSub })
+                items.push({ id: "move-pane-space", label: qsTr("Move this tab to Space"), submenu: paneMoveSub })
             }
             items.push({ separator: true })
         }
-        items.push({ id: "unsplit-pane", label: qsTr("Unsplit this tab") })
         if (paneLoaded)
-            items.push({ id: "unload-pane", label: qsTr("Unload this pane") })
-        items.push({ id: "close-pane", label: qsTr("Close this pane") })
+            items.push({ id: "unload-pane", label: qsTr("Unload this tab") })
+        items.push({ id: "close-pane", label: qsTr("Close this tab") })
         items.push({ separator: true })
-        items.push({ id: "close-split", label: qsTr("Close all split panes"), destructive: true })
+        items.push({ id: "close-split", label: qsTr("Close split"), destructive: true })
 
         splitContextMenu.targetSplitGroupId = splitGroupId
         splitContextMenu.targetPaneTabId = paneTabId
-        splitContextMenu.targetPaneIndex = paneIndex
-        splitContextMenu.targetPaneCount = paneCount
+        splitContextMenu.targetPinned = Boolean(split.pinned)
+        splitContextMenu.targetIndex = Number(split.index || 0)
         splitContextMenu.targetAnchor = anchorItem
         splitContextMenu.menuItems = items
         splitContextMenu.openAt(anchorItem, localX, localY)
@@ -2502,6 +2521,20 @@ Item {
                             ? sidebarList.slotSnaps(index, sidebarList._snapKeys) : false
                         suppressHoverHighlight: sidebarList.dragSuppressHover
                         isBeingDragged: sidebarList.draggingSplitGroupId.length > 0 && sidebarList.draggingSplitGroupId === splitGroupId
+                        cardTabId: sidebarList.cardTabId
+                        onPressedForHoverCard: sidebarList.rowPressed()
+                        onHalfHoverChanged: function(half, isNowHovered) {
+                            sidebarList.rowHoverChanged(half, isNowHovered)
+                        }
+                        onHalfGone: function(half) {
+                            sidebarList.rowRecycled(half)
+                        }
+                        onHalfDraggingChanged: {
+                            if (halfDragging)
+                                sidebarList.halfDragRow = splitDelegate
+                            else if (sidebarList.halfDragRow === splitDelegate)
+                                sidebarList.halfDragRow = null
+                        }
                         onPooledChanged: {
                             if (pooled)
                                 sidebarList.noteRowPooled(splitDelegate)
@@ -3055,25 +3088,26 @@ Item {
         objectName: "splitContextMenu"
         property string targetSplitGroupId: ""
         property int targetPaneTabId: -1
-        property int targetPaneIndex: 0
-        property int targetPaneCount: 2
+        property bool targetPinned: false
+        property int targetIndex: 0
         property Item targetAnchor: null
 
         onMenuItemTriggered: function(actionId) {
             if (!sidebarList.tabManager || targetSplitGroupId.length === 0)
                 return
-            if (actionId === "split-new" && targetPaneTabId >= 0) {
+            if (actionId === "pin-split" && targetPaneTabId >= 0) {
+                sidebarList.tabManager.setTabPinned(targetPaneTabId, !targetPinned)
+            } else if (actionId === "split-new" && targetPaneTabId >= 0) {
                 sidebarList.tabManager.createSplitWithNewTab(targetPaneTabId)
             } else if (actionId.indexOf("move-split-space:") === 0) {
                 sidebarList.requestMove("split", targetSplitGroupId, actionId.slice("move-split-space:".length), targetAnchor, {})
             } else if (actionId.indexOf("move-pane-space:") === 0 && targetPaneTabId >= 0) {
                 sidebarList.requestMove("tab", String(targetPaneTabId), actionId.slice("move-pane-space:".length), targetAnchor, { _unsplitBeforeMove: true })
-            } else if (actionId === "swap-panes") {
-                var n = Math.max(2, targetPaneCount)
-                var a = Math.max(0, Math.min(n - 1, targetPaneIndex))
-                var b = (a + 1) % n
-                sidebarList.tabManager.swapSplitPanes(targetSplitGroupId, a, b)
-            } else if (actionId === "reset-ratios") {
+            } else if (actionId === "swap-sides") {
+                sidebarList.tabManager.moveSplitPane(targetPaneTabId, targetIndex > 0 ? -1 : 1)
+            } else if (actionId === "move-left" || actionId === "move-right") {
+                sidebarList.tabManager.moveSplitPane(targetPaneTabId, actionId === "move-left" ? -1 : 1)
+            } else if (actionId === "even-widths") {
                 sidebarList.tabManager.resetSplitPaneRatios(targetSplitGroupId)
             } else if (actionId === "unsplit-pane" && targetPaneTabId >= 0) {
                 sidebarList.tabManager.unsplitTab(targetPaneTabId)

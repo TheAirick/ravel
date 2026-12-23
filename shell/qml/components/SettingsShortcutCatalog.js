@@ -176,6 +176,16 @@ function shortcutGroups(config) {
                     label: "Previous pane",
                     sequences: ["Ctrl+Alt+["],
                     covered: ["Ctrl+Alt+["]
+                },
+                {
+                    label: "Move page left in Split View",
+                    sequences: ["Ctrl+Alt+Shift+["],
+                    covered: ["Ctrl+Alt+Shift+[", "Ctrl+Alt+Shift+{", "Ctrl+Alt+{"]
+                },
+                {
+                    label: "Move page right in Split View",
+                    sequences: ["Ctrl+Alt+Shift+]"],
+                    covered: ["Ctrl+Alt+Shift+]", "Ctrl+Alt+Shift+}", "Ctrl+Alt+}"]
                 }
             ]
         },
