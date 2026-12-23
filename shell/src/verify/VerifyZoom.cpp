@@ -162,7 +162,7 @@ bool waitForLoadedTab(TabManager* tabs, int tabId, QString const& expectedSubstr
     return waitUntil([&]() {
         auto* view = tabs->webViewForTab(tabId);
         return view && view->hasLivePageView()
-            && view->url().contains(expectedSubstr)
+            && view->committedUrl().contains(expectedSubstr)
             && !view->isLoading();
     }, timeoutMs);
 }
@@ -800,7 +800,7 @@ bool runVerifyZoom(VerifyContext& ctx)
                 if (viewY)
                     minY = std::min(minY, viewY->zoomLevel());
                 return viewX && viewX->hasLivePageView()
-                    && viewX->url().contains(QStringLiteral("127.0.0.2"))
+                    && viewX->committedUrl().contains(QStringLiteral("127.0.0.2"))
                     && !viewX->isLoading();
             }, 15000);
             waitMs(150);
@@ -827,7 +827,7 @@ bool runVerifyZoom(VerifyContext& ctx)
                         minZAfterCommit = std::min(minZAfterCommit, vz->zoomLevel());
                 }
                 return vz && vz->hasLivePageView()
-                    && vz->url().contains(QStringLiteral("127.0.0.1"))
+                    && vz->committedUrl().contains(QStringLiteral("127.0.0.1"))
                     && !vz->isLoading();
             }, 15000);
             auto* viewZ = tabMgr->webViewForTab(tabZ);

@@ -92,6 +92,8 @@ bool AuthReadPolicy::validateAuthHttpUrl(QString const& rawUrl, QString& outNorm
     QUrl const parsed(trimmed, QUrl::StrictMode);
     if (!parsed.isValid() || parsed.isRelative())
         return false;
+    if (parsed.port(-1) == 0) // QUrl refuses a port above 65535 itself, but not 0 (RAV-230)
+        return false;
     if (!parsed.userName().isEmpty() || !parsed.password().isEmpty())
         return false;
 

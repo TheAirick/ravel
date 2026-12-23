@@ -767,7 +767,6 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
             return;
         }
 
-        waitForEnginePlatformFeatures();
         LinkRoutingHttpServer server;
         if (!server.start()) {
             std::cerr << "FAIL verify-link-routing: failed to start loopback HTTP server\n";
@@ -1324,7 +1323,7 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
                 promotedTabId = findNewTabId(idsBefore);
                 auto* pv = promotedTabId >= 0 ? tabMgr->webViewForTab(promotedTabId) : nullptr;
                 if (pv)
-                    promotedUrl = pv->url();
+                    promotedUrl = pv->committedUrl();
                 return pv && promotedUrl.startsWith(ipBase + QStringLiteral("/same-dest")) && !pv->isLoading();
             }, 6000);
             pumpMs(200);
@@ -1462,7 +1461,7 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
                 Q_ARG(QVariant, false));
             bool const normalPeekReady = waitUntil([&]() {
                 auto* pv = peekWebView();
-                return peekActive() && pv && pv->url().startsWith(localBase + QStringLiteral("/dest")) && !pv->isLoading();
+                return peekActive() && pv && pv->committedUrl().startsWith(localBase + QStringLiteral("/dest")) && !pv->isLoading();
             }, 5000);
 
             bool hasMenuItem = false;
@@ -1675,7 +1674,7 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
                     auto* pv = peekWebView();
                     return peekActive()
                         && pv
-                        && pv->url() == crossCookieUrl
+                        && pv->committedUrl() == crossCookieUrl
                         && !pv->isLoading()
                         && pv->title() == QStringLiteral("Cookie Source")
                         && pv->width() > 200
@@ -1731,7 +1730,7 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
                     auto* pv = peekWebView();
                     return peekActive()
                         && pv
-                        && pv->url() == popupSrcUrl
+                        && pv->committedUrl() == popupSrcUrl
                         && !pv->isLoading()
                         && pv->title() == QStringLiteral("Window Open Cookie Source")
                         && pv->width() > 200
@@ -2167,7 +2166,7 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
                 bool const promoted = waitUntil([&]() {
                     newId = findNewTabId(idsBefore);
                     auto* nv = newId >= 0 ? tabMgr->webViewForTab(newId) : nullptr;
-                    return nv && nv->url().startsWith(ipBase + QStringLiteral("/same-dest")) && !nv->isLoading();
+                    return nv && nv->committedUrl().startsWith(ipBase + QStringLiteral("/same-dest")) && !nv->isLoading();
                 }, 6000);
                 pumpMs(200);
                 auto const* nt = newId >= 0 ? tabMgr->tabById(newId) : nullptr;
@@ -2365,7 +2364,7 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
                 bool const opened = waitUntil([&]() {
                     newId = findNewTabId(idsBefore);
                     auto* nv = newId >= 0 ? tabMgr->webViewForTab(newId) : nullptr;
-                    return nv && nv->url().startsWith(ipBase + QStringLiteral("/same-dest")) && !nv->isLoading();
+                    return nv && nv->committedUrl().startsWith(ipBase + QStringLiteral("/same-dest")) && !nv->isLoading();
                 }, 6000);
                 pumpMs(200);
                 auto const* nt = newId >= 0 ? tabMgr->tabById(newId) : nullptr;
@@ -2441,7 +2440,7 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
                 int const srcHitsBefore = server.ssoSourceHits();
                 clickViewport(v);
                 bool const landed = waitUntil([&]() {
-                    return v->url().startsWith(localBase + QStringLiteral("/idp")) && !v->isLoading();
+                    return v->committedUrl().startsWith(localBase + QStringLiteral("/idp")) && !v->isLoading();
                 }, 6000);
                 pumpMs(250);
                 int const srcReloads = server.ssoSourceHits() - srcHitsBefore;
@@ -2465,7 +2464,7 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
                 bool const landed = waitUntil([&]() {
                     newId = findNewTabId(idsBefore);
                     auto* nv = newId >= 0 ? tabMgr->webViewForTab(newId) : nullptr;
-                    return nv && nv->url().startsWith(localBase + QStringLiteral("/idp")) && !nv->isLoading();
+                    return nv && nv->committedUrl().startsWith(localBase + QStringLiteral("/idp")) && !nv->isLoading();
                 }, 6000);
                 pumpMs(250);
                 bool const ok = landed && !peekActive() && newId >= 0;
@@ -2560,7 +2559,7 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
                 int const srcHitsBefore = server.ssoSourceHits();
                 clickViewport(v);
                 bool const landed = waitUntil([&]() {
-                    return v->url().startsWith(localBase + QStringLiteral("/idp?return=oauth2")) && !v->isLoading();
+                    return v->committedUrl().startsWith(localBase + QStringLiteral("/idp?return=oauth2")) && !v->isLoading();
                 }, 6000);
                 pumpMs(250);
                 int const srcReloads = server.ssoSourceHits() - srcHitsBefore;
@@ -2577,7 +2576,7 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
             if (auto* v = loadAndReady(essTab, ipBase + QStringLiteral("/userinfo-wrapper-source"))) {
                 clickViewport(v);
                 bool const stayed = waitUntil([&]() {
-                    return v->url().startsWith(ipBase + QStringLiteral("/url-redirect-warn")) && !v->isLoading();
+                    return v->committedUrl().startsWith(ipBase + QStringLiteral("/url-redirect-warn")) && !v->isLoading();
                 }, 6000);
                 pumpMs(250);
                 okUserinfo = stayed && !peekActive();
@@ -2754,7 +2753,7 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
                 clickViewport(ev);
                 bool const samePeek = waitUntil([&]() {
                     auto* pv = peekWebView();
-                    return peekActive() && pv && pv->url().startsWith(ipBase + QStringLiteral("/same-dest")) && !pv->isLoading();
+                    return peekActive() && pv && pv->committedUrl().startsWith(ipBase + QStringLiteral("/same-dest")) && !pv->isLoading();
                 }, 6000);
                 pumpMs(200);
                 bool const noFlash = tabMgr->rowCount() == rowsBefore;
@@ -2769,7 +2768,7 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
                 bool const promoted = waitUntil([&]() {
                     newId = findNewTabId(idsBefore);
                     auto* nv = newId >= 0 ? tabMgr->webViewForTab(newId) : nullptr;
-                    return nv && nv->url().startsWith(ipBase + QStringLiteral("/same-dest")) && !nv->isLoading();
+                    return nv && nv->committedUrl().startsWith(ipBase + QStringLiteral("/same-dest")) && !nv->isLoading();
                 }, 6000);
                 pumpMs(200);
                 okSameSite = samePeek && noFlash && promoted && !peekActive() && newId >= 0;
@@ -3104,7 +3103,7 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
             auto peekShows = [&](QString const& name, QString const& title, int timeoutMs = 8000) {
                 return waitUntil([&]() {
                     auto* pv = peekWebView();
-                    return peekActive() && pv && !pv->isLoading() && pv->url() == destUrl(name) && pv->title() == title;
+                    return peekActive() && pv && !pv->isLoading() && pv->committedUrl() == destUrl(name) && pv->title() == title;
                 }, timeoutMs);
             };
             auto live = []() { return RavelWebViewItem::liveLinkNavigationsForTesting(); };

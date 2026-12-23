@@ -161,7 +161,7 @@ bool runVerifyLifecycle(VerifyContext& ctx)
                 Ravel::RavelWebViewItem* viewA = nullptr;
                 bool const tabAReady = pumpUntil([&]() {
                     viewA = tabMgr->webViewForTab(tabA);
-                    return viewA && viewA->webContentPid() > 1 && !viewA->isLoading() && viewA->url().contains(QStringLiteral("/lifecycle-spin"));
+                    return viewA && viewA->webContentPid() > 1 && !viewA->isLoading() && viewA->committedUrl().contains(QStringLiteral("/lifecycle-spin"));
                 }, 8000);
                 pid_t const pidA = viewA ? static_cast<pid_t>(viewA->webContentPid()) : 0;
 
@@ -180,7 +180,7 @@ bool runVerifyLifecycle(VerifyContext& ctx)
                 Ravel::RavelWebViewItem* viewB = nullptr;
                 bool const tabBReady = pumpUntil([&]() {
                     viewB = tabMgr->webViewForTab(tabB);
-                    return viewB && viewB->webContentPid() > 1 && !viewB->isLoading() && viewB->url().contains(QStringLiteral("/lifecycle-form"));
+                    return viewB && viewB->webContentPid() > 1 && !viewB->isLoading() && viewB->committedUrl().contains(QStringLiteral("/lifecycle-form"));
                 }, 8000);
                 pid_t const pidB = viewB ? static_cast<pid_t>(viewB->webContentPid()) : 0;
 
@@ -427,7 +427,7 @@ bool runVerifyLifecycle(VerifyContext& ctx)
                 tabMgr->activateTab(tabB);
                 bool const tabBReloaded = pumpUntil([&]() {
                     return viewB && viewB->webContentPid() > 1 && !viewB->isLoading()
-                        && viewB->url().contains(QStringLiteral("/lifecycle-form"));
+                        && viewB->committedUrl().contains(QStringLiteral("/lifecycle-form"));
                 }, 8000);
                 pumpMs(260); // Wait for restore script + 150ms post-layout retry
 
@@ -577,7 +577,7 @@ bool runVerifyLifecycle(VerifyContext& ctx)
                     Ravel::RavelWebViewItem* view = nullptr;
                     bool const loaded = pumpUntil([&]() {
                         view = tabMgr->webViewForTab(tid);
-                        return view && view->webContentPid() > 1 && !view->isLoading() && view->url().contains(QStringLiteral("/lifecycle-heavy"));
+                        return view && view->webContentPid() > 1 && !view->isLoading() && view->committedUrl().contains(QStringLiteral("/lifecycle-heavy"));
                     }, 8000);
                     bool const filled = loaded && pumpUntil([&]() {
                         return evalJsSync(view, QStringLiteral("String(window.__heavyReady === true)")) == QStringLiteral("true");
@@ -713,7 +713,7 @@ bool runVerifyLifecycle(VerifyContext& ctx)
                     Ravel::RavelWebViewItem* view = nullptr;
                     pumpUntil([&]() {
                         view = tabMgr->webViewForTab(tid);
-                        return view && view->webContentPid() > 1 && !view->isLoading() && view->url().contains(QStringLiteral("/lifecycle-plain"));
+                        return view && view->webContentPid() > 1 && !view->isLoading() && view->committedUrl().contains(QStringLiteral("/lifecycle-plain"));
                     }, 8000);
                     qint64 const firstPid = view ? view->webContentPid() : 0;
                     if (view)
@@ -854,7 +854,7 @@ bool runVerifyLifecycle(VerifyContext& ctx)
                     Ravel::RavelWebViewItem* view = nullptr;
                     bool const loaded = pumpUntil([&]() {
                         view = tabMgr->webViewForTab(tid);
-                        return view && view->webContentPid() > 1 && !view->isLoading() && view->url().contains(QStringLiteral("/lifecycle-upload"));
+                        return view && view->webContentPid() > 1 && !view->isLoading() && view->committedUrl().contains(QStringLiteral("/lifecycle-upload"));
                     }, 8000);
                     auto blockers = [&](Ravel::DiscardReason reason) { return lifecycle->discardBlockersForTab(tid, reason); };
                     quint32 const plainBlockers = loaded ? blockers(Ravel::DiscardReason::Inactivity) : 0xffffffffu;
@@ -883,7 +883,7 @@ bool runVerifyLifecycle(VerifyContext& ctx)
                     if (picked)
                         view->runJavaScript(QStringLiteral("document.getElementById('f').submit();"));
                     bool const posted = picked && pumpUntil([&]() {
-                        return !view->isLoading() && view->url().contains(QStringLiteral("/lifecycle-post-result"));
+                        return !view->isLoading() && view->committedUrl().contains(QStringLiteral("/lifecycle-post-result"));
                     }, 8000);
                     quint32 const postBlockers = posted ? blockers(Ravel::DiscardReason::Inactivity) : 0;
                     quint32 const autoPostBlockers = posted ? lifecycle->automaticDiscardBlockers(tid, Ravel::DiscardReason::Inactivity) : 0xffffffffu;
@@ -918,7 +918,7 @@ bool runVerifyLifecycle(VerifyContext& ctx)
                     Ravel::RavelWebViewItem* view = nullptr;
                     bool const loaded = pumpUntil([&]() {
                         view = tabMgr->webViewForTab(tid);
-                        return view && view->webContentPid() > 1 && !view->isLoading() && view->url().contains(QStringLiteral("/lifecycle-plain"));
+                        return view && view->webContentPid() > 1 && !view->isLoading() && view->committedUrl().contains(QStringLiteral("/lifecycle-plain"));
                     }, 8000);
                     pid_t const tabPid = view ? static_cast<pid_t>(view->webContentPid()) : 0;
                     tabMgr->activateTab(tabB);
@@ -937,7 +937,7 @@ bool runVerifyLifecycle(VerifyContext& ctx)
                                 peekView = v;
                         }
                         return peekView && peekView->webContentPid() > 1 && !peekView->isLoading()
-                            && peekView->url().contains(QStringLiteral("peek=1"));
+                            && peekView->committedUrl().contains(QStringLiteral("peek=1"));
                     }, 8000);
                     pid_t const peekPid = peekView ? static_cast<pid_t>(peekView->webContentPid()) : 0;
                     bool const peekRendererAwake = peekPid > 1 && !lifecycle->freezer().isPidFreezeRequested(peekPid);

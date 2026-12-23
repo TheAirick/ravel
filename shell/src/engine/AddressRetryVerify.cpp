@@ -447,6 +447,12 @@ int AddressRetryFixtureServer::lookups(QString const& host) const
     return m_lookups.value(host.toUtf8());
 }
 
+bool AddressRetryFixtureServer::silentSiteContacted() const
+{
+    pollfd pfd { m_silentFd, POLLIN, 0 }; // connections wait here; nobody accepts them
+    return ::poll(&pfd, 1, 0) > 0;
+}
+
 void AddressRetryFixtureServer::lookupLoop()
 {
     while (!m_stop) {
@@ -874,13 +880,27 @@ void runAddressRetryVerify(QQmlApplicationEngine& engine, AddressRetryFixtureSer
         QString const site = host("silent-address");
         server.setAnswer(site, Answer::Unanswered);
         tabs->createTab(server.url(site), true);
-        Harness::pumpMs(5400);
-        bool const stillLoading = active() && active()->isLoading();
+        // Ravel counts a site as silent once it has loaded for 5 s, and that starts with the load, not with
+        // the tab: on a busy PC the two are far apart (RAV-241). So wait until the browser has reached the
+        // silent address, then 5 s from there, or from a load start that is only reported after that.
+        bool const contacted = Harness::pumpUntil([&] { return server.silentSiteContacted() && active() && active()->isLoading(); }, 30000);
+        QElapsedTimer loading;
+        loading.start();
+        bool startedNow = false;
+        QObject startGuard;
+        if (active())
+            QObject::connect(active(), &RavelWebViewItem::navigationStarted, &startGuard, [&] { startedNow = true; });
+        Harness::pumpUntil([&] {
+            if (std::exchange(startedNow, false))
+                loading.start();
+            return loading.elapsed() >= 5000;
+        }, 30000);
+        bool const stillLoading = contacted && active() && active()->isLoading();
         server.setAnswer(site, Answer::Right);
         tabs->navigateActive(server.url(site));
         bool const works = Harness::pumpUntil([&] { return showsPage(active(), site); }, kPromptMs);
         h.step(QStringLiteral("3.silent-address"), stillLoading && works && server.lookups(site) == 2,
-            QStringLiteral("stillLoading=%1 worksOnNextTry=%2 lookups=%3").arg(stillLoading).arg(works).arg(server.lookups(site)));
+            QStringLiteral("contacted=%1 stillLoading=%2 worksOnNextTry=%3 lookups=%4").arg(contacted).arg(stillLoading).arg(works).arg(server.lookups(site)));
     }
 
     // ---- 4. Only the host that failed was looked up again ----

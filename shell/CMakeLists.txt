@@ -3138,7 +3138,7 @@ add_test(NAME ravel-ui-font-tests COMMAND ravel-ui-font-tests)
 # RAV-56 bug 1: a second plain launch raises the running browser and exits 0 (fully sandboxed:
 # throwaway HOME/XDG dirs, offscreen, no D-Bus/Wayland/X).
 add_test(NAME ravel-second-launch-test
-    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/second-launch-raises-running-browser.sh $<TARGET_FILE:ravel-shell>)
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/second-launch-raises-running-browser.py $<TARGET_FILE:ravel-shell>)
 set_tests_properties(ravel-second-launch-test PROPERTIES TIMEOUT 300)
 
 # RAV-252: a second launch waits for a first one that is still starting or busy (sandboxed like the

@@ -746,6 +746,19 @@ fn real_ladybird_e2e_daemon_and_cli_with_sigterm_cleanup() {
         "expected the reason, got: {data_open:?}"
     );
 
+    // So is a port no site can have.
+    let port_open = run_ravel(
+        &ravel,
+        &runtime_dir,
+        &config_path,
+        &["open", "http://127.0.0.1:99999/", "--visible", "--json"],
+    );
+    assert!(
+        !port_open.status.success()
+            && !String::from_utf8_lossy(&port_open.stdout).contains("opened"),
+        "an impossible port must be refused, got: {port_open:?}"
+    );
+
     let visible_url = format!("{http_url}visible");
     let vis_open = run_ravel(
         &ravel,
