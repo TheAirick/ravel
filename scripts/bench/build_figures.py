@@ -203,8 +203,12 @@ class Watch:
         return speedometer.busy_processes([], speedometer.own_process_tree() | speedometer.own_descendants())
 
     def _run(self) -> None:
+        before: set[str] = set()
         while not self.stop.wait(1.0):
-            self.seen.update(x.split(" ", 1)[1] for x in self.now())
+            # Twice in a row: one of our own processes can look like a stranger in the moment it starts.
+            now = set(self.now())
+            self.seen.update(x.split(" ", 1)[1] for x in now & before)
+            before = now
 
     def take(self) -> list[str]:
         got, self.seen = sorted(self.seen), set()

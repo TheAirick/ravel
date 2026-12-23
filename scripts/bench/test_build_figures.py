@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+import types
 import unittest
 from pathlib import Path
 
@@ -90,6 +91,17 @@ class Counting(unittest.TestCase):
 
     def test_turns_alternate(self):
         self.assertEqual([bf.order(i)[0] for i in range(4)], ["new", "old", "new", "old"])
+
+
+class Watching(unittest.TestCase):
+    def test_only_a_process_seen_twice_is_a_disturbance(self):
+        looks = [["7 python3 (ours, just starting)", "9 ninja"], ["9 ninja"], []]
+        w = bf.Watch.__new__(bf.Watch)
+        w.seen, w.stop = set(), types.SimpleNamespace(wait=lambda _s: not looks)
+        w.now = lambda: looks.pop(0)
+        w._run()
+        self.assertEqual(w.take(), ["ninja"])
+        self.assertEqual(w.take(), [])
 
 
 class Report(unittest.TestCase):
