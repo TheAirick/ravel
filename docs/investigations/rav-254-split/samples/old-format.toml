@@ -1,0 +1,21 @@
+# A file from before sleep per kind of tab (RAV-48), Space ids and "own" logins (RAV-130).
+theme.mode = "dark"
+
+[lifecycle]
+freeze_after = "never"
+discard_after = "never"
+exempt_pinned = true
+
+[chrome]
+sidebar_position = "right"
+
+[tabs]
+middle_click = "bottom"
+
+[automation]
+enabled = true
+allow_agent_auth = true
+
+[automation.spaces]
+automation = { trust = "read-only", allow_agent_auth = true, allowed_domains = ["example.com"] }
+work = { trust = "full-control", logins = "shared" }

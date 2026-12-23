@@ -1,0 +1,9 @@
+[lifecycle]
+discard_after = "1h"
+exempt_pinned = false
+
+[future]
+x = 1
+
+[reader]
+future_key = 2

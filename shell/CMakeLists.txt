@@ -549,6 +549,25 @@ set(RAVEL_WEBVIEWITEM_SOURCES
     src/engine/RavelWebViewItemViewport.cpp
 )
 
+# RAV-254: RavelConfig and its partial implementation files (shared by ravel-shell and test targets).
+set(RAVEL_CONFIG_SOURCES
+    src/config/RavelConfig.h
+    src/config/RavelConfig.cpp
+    src/config/RavelConfigAddressBar.cpp
+    src/config/RavelConfigAppearance.cpp
+    src/config/RavelConfigAutomation.cpp
+    src/config/RavelConfigBrowsing.cpp
+    src/config/RavelConfigGeneral.cpp
+    src/config/RavelConfigInternal.h
+    src/config/RavelConfigLoad.cpp
+    src/config/RavelConfigRead.cpp
+    src/config/RavelConfigReset.cpp
+    src/config/RavelConfigSave.cpp
+    src/config/RavelConfigSites.cpp
+    src/config/RavelConfigSleep.cpp
+    src/config/RavelConfigTabs.cpp
+)
+
 qt_add_executable(ravel-shell
     src/main.cpp
     ${RAVEL_VERIFY_SOURCES}
@@ -628,8 +647,7 @@ qt_add_qml_module(ravel-shell
         src/config/FallbackLauncher.cpp
         src/config/OnboardingManager.h
         src/config/OnboardingManager.cpp
-        src/config/RavelConfig.h
-        src/config/RavelConfig.cpp
+        ${RAVEL_CONFIG_SOURCES}
         src/config/SafeFileRead.h
         src/config/SafeFileRead.cpp
         src/config/SystemThemeBridge.h
@@ -1240,8 +1258,7 @@ add_executable(ravel-presentation-tests
     src/config/FallbackLauncher.cpp
     src/config/OnboardingManager.h
     src/config/OnboardingManager.cpp
-    src/config/RavelConfig.h
-    src/config/RavelConfig.cpp
+    ${RAVEL_CONFIG_SOURCES}
     src/config/SafeFileRead.h
     src/config/SafeFileRead.cpp
     src/config/SystemThemeBridge.h
@@ -1506,8 +1523,7 @@ add_executable(ravel-tabmodel-tests
     src/config/ConfigTomlEditor.cpp
     src/config/FallbackLauncher.h
     src/config/FallbackLauncher.cpp
-    src/config/RavelConfig.h
-    src/config/RavelConfig.cpp
+    ${RAVEL_CONFIG_SOURCES}
     src/config/SafeFileRead.h
     src/config/SafeFileRead.cpp
     src/config/SystemThemeBridge.h
@@ -1722,8 +1738,7 @@ add_executable(ravel-config-writer-tests
     tests/test_config_writer.cpp
     src/config/ConfigTomlEditor.h
     src/config/ConfigTomlEditor.cpp
-    src/config/RavelConfig.h
-    src/config/RavelConfig.cpp
+    ${RAVEL_CONFIG_SOURCES}
     src/config/SafeFileRead.h
     src/config/SafeFileRead.cpp
     src/config/TomlLite.h
@@ -1784,8 +1799,7 @@ add_executable(ravel-config-parity-tests
     tests/test_config_parity.cpp
     src/config/ConfigTomlEditor.h
     src/config/ConfigTomlEditor.cpp
-    src/config/RavelConfig.h
-    src/config/RavelConfig.cpp
+    ${RAVEL_CONFIG_SOURCES}
     src/config/SafeFileRead.h
     src/config/SafeFileRead.cpp
     src/config/TomlLite.h
@@ -1849,8 +1863,7 @@ add_executable(ravel-browser-discovery-tests
     src/config/ConfigTomlEditor.cpp
     src/config/FallbackLauncher.h
     src/config/FallbackLauncher.cpp
-    src/config/RavelConfig.h
-    src/config/RavelConfig.cpp
+    ${RAVEL_CONFIG_SOURCES}
     src/config/SafeFileRead.h
     src/config/SafeFileRead.cpp
     src/config/TomlLite.h
@@ -1910,8 +1923,7 @@ add_executable(ravel-lifecycle-tests
     src/config/ConfigTomlEditor.cpp
     src/config/FallbackLauncher.h
     src/config/FallbackLauncher.cpp
-    src/config/RavelConfig.h
-    src/config/RavelConfig.cpp
+    ${RAVEL_CONFIG_SOURCES}
     src/config/SafeFileRead.h
     src/config/SafeFileRead.cpp
     src/config/TomlLite.h
@@ -2127,8 +2139,7 @@ add_executable(ravel-palette-tests
     src/config/ConfigTomlEditor.cpp
     src/config/FallbackLauncher.h
     src/config/FallbackLauncher.cpp
-    src/config/RavelConfig.h
-    src/config/RavelConfig.cpp
+    ${RAVEL_CONFIG_SOURCES}
     src/config/SafeFileRead.h
     src/config/SafeFileRead.cpp
     src/config/TomlLite.h
@@ -2300,8 +2311,7 @@ add_executable(ravel-actions-tests
     src/config/ConfigTomlEditor.cpp
     src/config/FallbackLauncher.h
     src/config/FallbackLauncher.cpp
-    src/config/RavelConfig.h
-    src/config/RavelConfig.cpp
+    ${RAVEL_CONFIG_SOURCES}
     src/config/SafeFileRead.h
     src/config/SafeFileRead.cpp
     src/config/TomlLite.h
@@ -2377,8 +2387,7 @@ add_executable(ravel-credentials-tests
     tests/test_credentials.cpp
     src/config/ConfigTomlEditor.h
     src/config/ConfigTomlEditor.cpp
-    src/config/RavelConfig.h
-    src/config/RavelConfig.cpp
+    ${RAVEL_CONFIG_SOURCES}
     src/config/SafeFileRead.h
     src/config/SafeFileRead.cpp
     src/config/TomlLite.h
@@ -2453,8 +2462,7 @@ add_executable(ravel-essentials-tests
     src/config/ConfigTomlEditor.cpp
     src/config/FallbackLauncher.h
     src/config/FallbackLauncher.cpp
-    src/config/RavelConfig.h
-    src/config/RavelConfig.cpp
+    ${RAVEL_CONFIG_SOURCES}
     src/config/SafeFileRead.h
     src/config/SafeFileRead.cpp
     src/config/TomlLite.h
@@ -2626,8 +2634,7 @@ add_executable(ravel-auth-read-tests
     src/automation/AutomationServer.cpp
     src/config/ConfigTomlEditor.h
     src/config/ConfigTomlEditor.cpp
-    src/config/RavelConfig.h
-    src/config/RavelConfig.cpp
+    ${RAVEL_CONFIG_SOURCES}
     src/config/SafeFileRead.h
     src/config/SafeFileRead.cpp
     src/config/TomlLite.h
@@ -2718,8 +2725,7 @@ add_executable(ravel-boosts-vim-tests
     src/config/FallbackLauncher.cpp
     src/config/OnboardingManager.h
     src/config/OnboardingManager.cpp
-    src/config/RavelConfig.h
-    src/config/RavelConfig.cpp
+    ${RAVEL_CONFIG_SOURCES}
     src/config/SafeFileRead.h
     src/config/SafeFileRead.cpp
     src/config/TomlLite.h
@@ -2961,8 +2967,7 @@ add_executable(ravel-update-watcher-tests
     tests/test_update_watcher.cpp
     src/config/ConfigTomlEditor.h
     src/config/ConfigTomlEditor.cpp
-    src/config/RavelConfig.h
-    src/config/RavelConfig.cpp
+    ${RAVEL_CONFIG_SOURCES}
     src/config/SafeFileRead.h
     src/config/SafeFileRead.cpp
     src/config/TomlLite.h
