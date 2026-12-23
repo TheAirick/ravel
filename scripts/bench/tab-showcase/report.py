@@ -69,7 +69,7 @@ def load(cache: Path) -> dict[str, dict]:
         if not (d / "results.json").exists():
             continue
         out[b] = {"dir": d, "results": json.loads((d / "results.json").read_text()),
-                  "samples": read_csv(d / "samples.csv"), "opened": read_csv(d / "opened.csv"),
+                  "samples": own_samples(b, read_csv(d / "samples.csv")), "opened": read_csv(d / "opened.csv"),
                   "wakes": read_csv(d / "wakes.csv"),
                   "events": [json.loads(x) for x in (d / "events.jsonl").read_text().splitlines() if x.strip()]
                   if (d / "events.jsonl").exists() else []}
@@ -351,6 +351,22 @@ def median(vals):
     return statistics.median(vals) if vals else None
 
 
+def own_samples(browser: str, samples: list[dict]) -> list[dict]:
+    """The samples that show the browser and not the harness. Until Dec 23 2026 the harness opened
+    chrome://discards every 5 minutes to read Chromium's tab states. That took up to 30 s, about 150% CPU and up
+    to 2.5 GB of Chromium's memory, and the sample due meanwhile was taken the moment it ended, under 15 s after
+    the one before. Those samples are left out; the other browsers' states cost nothing measurable."""
+    if browser != "chromium":
+        return samples
+    out, prev = [], None
+    for x in samples:
+        t = fnum(x.get("run_s"))
+        if prev is None or t is None or t - prev >= 15:
+            out.append(x)
+        prev = t if t is not None else prev
+    return out
+
+
 def phase_span(samples: list[dict], phases: tuple) -> float | None:
     t = [fnum(x["run_s"]) for x in samples if x.get("phase") in phases and fnum(x["run_s"]) is not None]
     return round((max(t) - min(t)) / 60, 1) if len(t) > 1 else None
@@ -545,7 +561,8 @@ def summarise(data: dict) -> dict:
             "pss_last_gb": round(pss_last / 1024, 3) if pss_last is not None else None,
             "total_rest_gb": round((pss_last + (swap_last or 0)) / 1024, 3) if pss_last is not None else None,
             "peak_procs": int(fnum(peak.get("procs"), 0)) if peak else None,
-            "peak_tabs": int(fnum(peak.get("tabs"), 0)) if peak else None,
+            # Chromium's tab states were read rarely and mostly failed, so its count at the peak is not known.
+            "peak_loaded": int(fnum(peak.get("awake"), 0) + fnum(peak.get("frozen"), 0)) if peak and b != "chromium" else None,
             "open_min": phase_span(samples, ("open",)),
             "alone_min": phase_span(samples, ("background", "idle")),
             "alone_cpu_core_min": cpu_core_min(samples, ("background", "idle")),
@@ -588,6 +605,9 @@ def results_md(data: dict, s: dict, args) -> str:
         L.append("**Ravel (default) wins:** " + ("; ".join(wins) or "nothing") + ".  ")
         L.append("**Ravel (default) loses:** " + ("; ".join(losses) or "nothing") + ".  ")
         L.append("**About level (within 5%):** " + ("; ".join(level) or "nothing") + ".\n")
+    if "chromium" in s:
+        L.append("Chromium's samples taken right after the harness had opened its `chrome://discards` page are left out: "
+                 "that page itself cost Chromium up to 2.5 GB for some seconds. They are still in `raw/`.\n")
     L.append("## Totals after the idle time\n")
     L.append("| | " + " | ".join(NAMES[b] for b in bs) + " |")
     L.append("| --- | " + " | ".join("---" for _ in bs) + " |")
@@ -603,8 +623,8 @@ def results_md(data: dict, s: dict, args) -> str:
         ("CPU time used in that window (s)", lambda x: fmt(x["idle_cpu_seconds"], 2)),
         ("Tabs: awake / frozen / unloaded", lambda x: f"{x['awake']} / {x['frozen']} / {x['unloaded']}"),
         ("Processes at the end of the idle time", lambda x: fmt(x["procs"])),
-        ("Processes at the peak, and tabs then (Chromium counts the harness's chrome://discards tab)",
-         lambda x: f"{fmt(x.get('peak_procs'))} with {fmt(x.get('peak_tabs'))} tabs"),
+        ("Processes at the peak, and tabs loaded then (awake or frozen, not unloaded)",
+         lambda x: f"{fmt(x.get('peak_procs'))}, " + ("tabs not read" if x.get("peak_loaded") is None else f"{x['peak_loaded']} loaded")),
         ("Time to open the sites (min)", lambda x: fmt(x.get("open_min"), 0)),
         ("Memory guard pauses while opening", lambda x: fmt(x.get("guard_waits"))),
         ("Time left alone, and CPU used in it (min, core-minutes)",

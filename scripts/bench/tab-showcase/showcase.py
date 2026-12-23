@@ -167,7 +167,6 @@ class Run:
         self.stop = threading.Event()
         self.quiet = threading.Event()  # set during the idle window: ask the browser nothing
         self.states: dict[str, str] = {}
-        self.states_t = 0.0
         self.cgroups_seen: set[str] = set()
         self.prev_cpu: tuple[float, dict] | None = None
         self.prev_load: tuple[float, float, dict] | None = None
@@ -385,9 +384,10 @@ class Run:
         cur = (time.monotonic(), self.cpu_usage())
         cpu = self.cpu_pct(self.prev_cpu, cur) if self.prev_cpu else ""
         self.prev_cpu = cur
-        slow = isinstance(self.d, drivers.Chromium)  # its states cost a chrome://discards tab
-        if not self.quiet.is_set() and (not slow or time.monotonic() - self.states_t >= 300):
-            self.states_t = time.monotonic()
+        # Chromium's states cost a chrome://discards tab: up to 2.5 GB and 150% CPU for some seconds with 100
+        # tabs open. So they are never read while sampling, only before and after the idle-CPU window.
+        costly = isinstance(self.d, drivers.Chromium)
+        if not self.quiet.is_set() and not costly:
             try:
                 st = self.d.tab_states()
                 if not st and getattr(self.d, "discards_rows", None) is not None:
@@ -402,9 +402,9 @@ class Run:
         mi = meminfo()
         row = {"run_s": self.now(), "wall": time.strftime("%Y-%m-%dT%H:%M:%S"), "phase": self.phase,
                "procs": m["procs"], "pss_mb": m["pss"], "swap_pss_mb": m["swap_pss"], "rss_mb": m["rss"],
-               "private_mb": m["private"], "cpu_pct": cpu, "tabs": len(vals),
-               "awake": sum(v in ("awake", "active") for v in vals), "frozen": vals.count("frozen"),
-               "unloaded": vals.count("unloaded"),
+               "private_mb": m["private"], "cpu_pct": cpu, "tabs": "" if costly else len(vals),
+               "awake": "" if costly else sum(v in ("awake", "active") for v in vals),
+               "frozen": "" if costly else vals.count("frozen"), "unloaded": "" if costly else vals.count("unloaded"),
                "mem_available_mb": round(mi.get("MemAvailable", 0) / 1024),
                "swap_used_mb": round((mi.get("SwapTotal", 0) - mi.get("SwapFree", 0)) / 1024),
                "load1": read("/proc/loadavg").split()[0] if read("/proc/loadavg") else "",
