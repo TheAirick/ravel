@@ -504,6 +504,7 @@ set(RAVEL_VERIFY_SOURCES
     src/verify/VerifySmoke.cpp
     src/verify/VerifySpaceOrganizer.cpp
     src/verify/VerifyTabDrag.cpp
+    src/verify/VerifySplitView.cpp
     src/verify/VerifyThemeSync.cpp
     src/verify/VerifyTileFolders.cpp
     src/verify/VerifyWelcome.cpp
