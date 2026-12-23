@@ -230,7 +230,7 @@ class ChangelogCheckTests(unittest.TestCase):
     def test_bad_group_and_entry(self):
         text = GOOD_HEADER + "\n\n### Features\n\n- plain bullet without bold\n- **Has a path.** See /etc/x now.\n"
         problems = changelog.check_changelog(text)
-        self.assertTrue(any("New, Fixed or Smaller" in p for p in problems))
+        self.assertTrue(any("New, Fixed, Smaller or Engine" in p for p in problems))
         self.assertTrue(any("'- **Headline.** Detail.'" in p for p in problems))
         self.assertTrue(any("file path" in p for p in problems))
 
@@ -419,15 +419,17 @@ class EngineChangelogCheckTests(unittest.TestCase):
         return "\n".join([self.HEADER, "", *lines]) + "\n"
 
     def test_good_engine_group(self):
-        text = self.build("### Engine: Ladybird of December 20, 2026", "", changelog.ENGINE_CREDIT, "",
-                          "- Faster pages.", "", "### New", "", "- **It works.** Really.")
-        self.assertEqual(changelog.check_changelog(text), [])
-
-    def test_engine_group_must_come_first(self):
         text = self.build("### New", "", "- **It works.** Really.", "",
                           "### Engine: Ladybird of December 20, 2026", "", changelog.ENGINE_CREDIT,
                           "", "- Faster pages.")
-        self.assertTrue(any("order" in p for p in changelog.check_changelog(text)))
+        self.assertEqual(changelog.check_changelog(text), [])
+
+    def test_engine_group_must_come_last(self):
+        for title in ("New", "Fixed", "Smaller"):
+            text = self.build("### Engine: Ladybird of December 20, 2026", "", changelog.ENGINE_CREDIT, "",
+                              "- Faster pages.", "", f"### {title}", "", "- **It works.** Really.")
+            problems = changelog.check_changelog(text)
+            self.assertTrue(any("New, Fixed, Smaller, Engine" in p for p in problems), title)
 
     def test_engine_date_must_match_header(self):
         text = self.build("### Engine: Ladybird of December 19, 2026", "", changelog.ENGINE_CREDIT,
@@ -450,19 +452,23 @@ class EngineChangelogCheckTests(unittest.TestCase):
 
 
 class EngineReleaseTests(RepoCase):
-    def test_engine_group_renders_first_newest_first(self):
+    def test_engine_group_renders_last_newest_first(self):
         (self.root / "pins" / "ladybird.json").write_text(json.dumps({"commit_date": "2026-12-20T01:00:00Z"}))
         self.add("ladybird-2026-12-18.md", engine_text("Older highlight."))
         self.add("ladybird-2026-12-20.md", engine_text("Newer highlight.", "Another one."))
         self.add("RAV-5-x.md", fragment_text("fixed", "It works.", "Really."))
+        self.add("RAV-6-x.md", fragment_text("new", "It is here.", "Really."))
+        self.add("RAV-7-x.md", fragment_text("smaller", "It fits.", "Really."))
         code, out, err = self.run_main("--release", "0.1.0-nightly.2", "--date", "2026-12-20")
         self.assertEqual(code, 0, err)
         text = self.changelog.read_text()
         header = "## 0.1.0-nightly.2 · December 20, 2026 · Ladybird engine of December 20, 2026"
         section = text[text.index(header):text.index(GOOD_HEADER)]
-        self.assertEqual(section, header + "\n\n### Engine: Ladybird of December 20, 2026\n\n"
+        self.assertEqual(section, header + "\n\n### New\n\n- **It is here.** Really.\n\n"
+                         "### Fixed\n\n- **It works.** Really.\n\n### Smaller\n\n- **It fits.** Really.\n\n"
+                         "### Engine: Ladybird of December 20, 2026\n\n"
                          + changelog.ENGINE_CREDIT + "\n\n- Newer highlight.\n- Another one.\n"
-                         "- Older highlight.\n\n### Fixed\n\n- **It works.** Really.\n\n")
+                         "- Older highlight.\n\n")
         self.assertEqual(changelog.check_changelog(text), [])
         self.assertEqual([p.name for p in self.unreleased.iterdir()], [".gitkeep"])
 
