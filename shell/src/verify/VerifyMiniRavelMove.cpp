@@ -1391,6 +1391,69 @@ void linkCase(Gate& g)
         config->setPeekPinnedLinks(pinnedLinks);
     }
 
+    // RAV-210: a link to another site in an Essential's page that is in Mini Ravel. The Essential goes back
+    // to its tile with its page, and the link takes its place, unless the person turned that off.
+    {
+        QString const pinnedLinks = config->peekPinnedLinks();
+        config->setPeekPinnedLinks(QStringLiteral("peek"));
+        int const other = g.openTab(QStringLiteral("l4x"), home);
+        int const essential = openSource(QStringLiteral("l4"), QStringLiteral("samelink"));
+        g.tabs->setTabEssential(essential, true);
+        auto const engineId = static_cast<quint64>(g.tabs->webViewForTab(essential)->engineViewId());
+        QString const born = Gate::js(g.tabs->webViewForTab(essential), QStringLiteral("window.__born=String(Math.random())"));
+        auto essentialKept = [&]() {
+            auto* view = g.tabs->webViewForTab(essential);
+            auto const* entry = g.tabs->tabById(essential);
+            return entry && entry->isEssential && entry->url == g.server.urlAlone(QStringLiteral("l4"), QStringLiteral("samelink"))
+                && view && view->hasLivePage() && static_cast<quint64>(view->engineViewId()) == engineId
+                && !born.isEmpty() && Gate::js(view, QStringLiteral("window.__born")) == born;
+        };
+        // From behind another tab, so going back to the tile must not bring the Essential forward.
+        g.tabs->activateTab(other);
+        g.menuOpenInMini(essential);
+        Gate::pumpMs(100);
+        bool const hosted = g.tabs->miniRavelTabId() == essential;
+        click(g.miniView());
+        bool const shown = linkInMini(to(QStringLiteral("l4"))) && g.ready(g.miniView(), to(QStringLiteral("l4")));
+        bool const kept = essentialKept();
+        bool const behind = g.tabs->activeTabId() == other && g.mini->property("peekFromEssential").toBool();
+        bool const released = nothingHeld();
+        g.check(hosted && shown && kept && behind && released && once(to(QStringLiteral("l4"))),
+            QStringLiteral("48.link-in-an-essential-in-mini-ravel-leaves-the-essential-on-its-page"),
+            QStringLiteral("hosted=%1 shown=%2 kept=%3 behind=%4 released=%5 loads=%6 from=%7").arg(hosted).arg(shown).arg(kept).arg(behind)
+                .arg(released).arg(g.server.loads(to(QStringLiteral("l4")))).arg(g.server.referrer(to(QStringLiteral("l4")))));
+        g.closeMini();
+
+        // Ctrl+click opens a tab as before, and the Essential stays in Mini Ravel.
+        g.menuOpenInMini(essential);
+        Gate::pumpMs(100);
+        if (auto* view = g.miniView()) {
+            view->forceActiveFocus();
+            view->sendSyntheticClickForTesting(140, 140, Qt::LeftButton, Qt::ControlModifier);
+        }
+        bool const ctrlTab = Gate::waitUntil([&]() { return g.urlCount(to(QStringLiteral("l4"))) == 1; }, 5000);
+        bool const ctrlStays = g.tabs->miniRavelTabId() == essential && essentialKept();
+        for (TabEntry const& each : g.tabs->tabs())
+            if (each.url.endsWith(QStringLiteral("id=") + to(QStringLiteral("l4"))))
+                g.tabs->closeTab(each.id);
+
+        // Turned off in Settings: the link opens in the Essential itself, in Mini Ravel.
+        config->setPeekPinnedLinks(QStringLiteral("normal"));
+        click(g.miniView());
+        bool const inPlace = Gate::waitUntil([&]() {
+            return g.tabs->miniRavelTabId() == essential && g.miniView() && g.miniView()->url().endsWith(QStringLiteral("id=") + to(QStringLiteral("l4")));
+        }, 5000) && g.ready(g.miniView(), to(QStringLiteral("l4")));
+        g.check(ctrlTab && ctrlStays && inPlace && nothingHeld(),
+            QStringLiteral("49.essential-in-mini-ravel-ctrl-click-and-the-switch-work-as-before"),
+            QStringLiteral("ctrlTab=%1 ctrlStays=%2 inPlace=%3 held=%4").arg(ctrlTab).arg(ctrlStays).arg(inPlace).arg(held()));
+        g.closeMini();
+        g.tabs->activateTab(other);
+        g.tabs->setTabEssential(essential, false);
+        g.tabs->closeTab(essential);
+        g.tabs->closeTab(other);
+        config->setPeekPinnedLinks(pinnedLinks);
+    }
+
     // The link's page moves on into a tab at each stage, also after the tab it came from is gone.
     QStringList bad;
     int runs = 0;

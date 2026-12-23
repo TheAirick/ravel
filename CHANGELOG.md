@@ -4,6 +4,26 @@ Every Ravel build, newest first, in plain words. Each build names the Ladybird
 engine it was built with, and a build with a newer engine starts with highlights
 from the Ladybird team's work on it.
 
+## 0.1.0-nightly.12 · December 22, 2026 · Ladybird engine of December 22, 2026
+
+### New
+
+- **Agents stay signed in to their own accounts after Ravel closes.** The Automation Space has logins of its own, saved encrypted on your computer; without a system keyring they are wiped when Ravel closes, and Settings can make them private or sign agents out. Some sites keep their login in a way Ravel can't save yet, so agents may have to sign in there again.
+- **A calmer welcome: four quick choices, then a ribbon folds into your browser.** It asks about look and search, bookmarks, one shortcut and AI, and you can skip any of them or go on later where you left off. If you already use Ravel you won't see it, but Settings can show it again without changing anything.
+
+### Fixed
+
+- **A page that can't be reached no longer lands in your history or renames anything.** Pages, tabs, Essentials and Pinned Tabs keep the name and icon they had when a visit fails. Most failed visits saved in your history by earlier versions are cleared.
+- **Buttons on the amber notes in Settings are easy to read in light mode.** The words were pale amber on pale amber. They are a dark brown now, and a little lighter than before in dark mode.
+- **The Go to row always shows the real end of a site's name.** A long address with unusual characters, or a narrow window, could hide whose site it is. Now a name that is too long loses its start instead.
+- **Not now in the welcome never gives an AI helper more than the screen shows.** If you picked Look only and then Not now, a helper that could click and type before got that back. Now it stays at looking.
+- **Buttons on the red and blue notes in Settings are easy to read too.** Their words now get darker or lighter until they stand out, whatever color your Space has.
+
+### Smaller
+
+- **Settings says when a choice about AI helpers also signs you out in your Sandboxed Spaces.** The warning now also shows for a helper's logins, for hiding or showing the Automation Space, and for turning AI on when its logins are private.
+- **The welcome says when picking an AI helper also signs you out in your Sandboxed Spaces.** It says so before you pick, in the same words as Settings, and only when it would happen.
+
 ## 0.1.0-nightly.11 · December 22, 2026 · Ladybird engine of December 22, 2026
 
 ### Engine: Ladybird of December 22, 2026

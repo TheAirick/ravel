@@ -1,0 +1,309 @@
+#!/usr/bin/env python3
+"""RAV-252: opening Ravel a second time while the first one is still starting, or busy, waits for it
+and opens the link exactly once. Never two browsers on one profile, and a first Ravel that is truly
+stuck ends the wait with a clear message, without the link turning up later.
+
+Usage: second-launch-waits-for-starting-browser.py /path/to/ravel-shell [case ...]
+  exit 0 = pass, 1 = fail, 2 = could not run the check
+
+The cases run side by side, each on its own throwaway profile. What happens next always follows from
+what the launch under test did (it said that it waits, it ended, it asked again), never from a guess
+at how long something takes; the time limits only end a run that is going nowhere.
+
+Safety: every HOME/XDG directory is a fresh temporary one, D-Bus/Wayland/X are unset and Qt runs
+offscreen, so nothing touches the user's real browser, profile, sockets or cgroups. Pages come from a
+server in this script.
+"""
+import concurrent.futures
+import fcntl
+import http.server
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+WAITING = "waiting for it"
+LIMIT = 90  # seconds: far beyond anything below, only for a run that hangs
+
+
+class Failure(Exception):
+    pass
+
+
+class CannotRun(Exception):
+    pass
+
+
+class Pages:
+    """Counts how often each page is asked for."""
+
+    def __init__(self):
+        self.hits = []
+        self.changed = threading.Condition()
+        pages = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                with pages.changed:
+                    pages.hits.append(self.path)
+                    pages.changed.notify_all()
+                body = b"<!DOCTYPE html><title>page</title><p>page</p>"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def url(self, path):
+        return "http://127.0.0.1:%d%s" % (self.server.server_address[1], path)
+
+    def count(self, path):
+        with self.changed:
+            return self.hits.count(path)
+
+    def wait_for(self, path):
+        with self.changed:
+            return self.changed.wait_for(lambda: path in self.hits, LIMIT)
+
+
+class Profile:
+    """One throwaway profile and the launches on it."""
+
+    def __init__(self, name, shell, pages):
+        self.name = name
+        self.shell = shell
+        self.pages = pages
+        self.dir = tempfile.mkdtemp(prefix="ravel-wait-%s-" % name)
+        self.launched = []
+        self.env = {k: v for k, v in os.environ.items()
+                    if k not in ("RAVEL_NO_SESSION", "DBUS_SESSION_BUS_ADDRESS", "WAYLAND_DISPLAY", "DISPLAY")}
+        self.env.update(QT_QPA_PLATFORM="offscreen", RAVEL_DISABLE_MPRIS="1")
+        for var, sub in (("HOME", "home"), ("XDG_CONFIG_HOME", "config"), ("XDG_DATA_HOME", "data"),
+                         ("XDG_STATE_HOME", "state"), ("XDG_CACHE_HOME", "cache"), ("XDG_RUNTIME_DIR", "run")):
+            path = os.path.join(self.dir, sub)
+            os.mkdir(path, 0o700)
+            self.env[var] = path
+        # Every link gets a tab of its own: in Mini Ravel the next link would take the place of one that
+        # is still loading, and the count of opened links would depend on how fast that goes.
+        os.mkdir(os.path.join(self.dir, "config", "ravel"), 0o700)
+        with open(os.path.join(self.dir, "config", "ravel", "config.toml"), "w") as f:
+            f.write("[peek]\nopen_external_links_in_peek = false\n")
+        self.ipc = os.path.join(self.dir, "run", "ravel")
+        self.socket = os.path.join(self.ipc, "shell-handoff.sock")
+        self.lock = os.path.join(self.ipc, "shell.lock")
+
+    def launch(self, *args):
+        log = os.path.join(self.dir, "launch%d.log" % len(self.launched))
+        with open(log, "wb") as out:
+            p = subprocess.Popen([self.shell, *args], env=self.env, stdin=subprocess.DEVNULL, stdout=out,
+                                 stderr=subprocess.STDOUT)
+        p.log = log
+        self.launched.append(p)
+        return p
+
+    def page(self, name):
+        return "/%s/%s" % (self.name, name)
+
+    def said(self, p, text):
+        with open(p.log, errors="replace") as f:
+            return text in f.read()
+
+    def until(self, what, ok):
+        end = time.monotonic() + LIMIT
+        while not ok():
+            if time.monotonic() > end:
+                raise Failure("never happened: " + what)
+            time.sleep(0.05)
+
+    def wait_until_it_waits(self, p):
+        """True once `p` says that it waits; False if it ended without waiting."""
+        self.until("the second launch waits or ends", lambda: self.said(p, WAITING) or p.poll() is not None)
+        return self.said(p, WAITING)
+
+    def end_of(self, p):
+        try:
+            return p.wait(LIMIT)
+        except subprocess.TimeoutExpired:
+            raise Failure("the second launch never ended") from None
+
+    def lock_is_taken(self):
+        """From the kernel's list: taking the lock to find out could take it from the browser."""
+        try:
+            inode = os.stat(self.lock).st_ino
+        except FileNotFoundError:
+            return False
+        with open("/proc/locks") as f:
+            return any(line.split()[1] == "FLOCK" and line.split()[-3].endswith(":%d" % inode)
+                       for line in f if "->" not in line)
+
+    def start_browser(self, ready):
+        p = self.launch()
+        self.until("the first Ravel is up", lambda: ready() or p.poll() is not None)
+        if p.poll() is not None:
+            raise CannotRun("the first Ravel ended early")
+        return p
+
+    def opened(self, name):
+        """How often the page was opened, once a page asked for afterwards has been opened too."""
+        after = self.launch(self.pages.url(self.page("afterwards")))
+        if self.end_of(after) != 0 or not self.pages.wait_for(self.page("afterwards")):
+            raise Failure("the browser doesn't open links any more")
+        return self.pages.count(self.page(name))
+
+    def close(self):
+        for p in self.launched:
+            if p.poll() is None:
+                p.send_signal(signal.SIGCONT)
+                p.terminate()
+        for p in self.launched:
+            try:
+                p.wait(20)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+
+def expect(ok, message):
+    if not ok:
+        raise Failure(message)
+
+
+def held_lock(profile):
+    os.mkdir(profile.ipc, 0o700)
+    f = open(profile.lock, "w")
+    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    return f
+
+
+def asks_once(p):
+    """The first Ravel's socket appears late and its answer comes later still: one request in all."""
+    with held_lock(p):
+        second = p.launch(p.pages.url(p.page("link")))
+        # A launch that doesn't say so has had its time to look and find nothing.
+        end = time.monotonic() + 5
+        while not p.said(second, WAITING) and second.poll() is None and time.monotonic() < end:
+            time.sleep(0.05)
+        expect(second.poll() is None, "the second launch gave up while the first was starting")
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind(p.socket)
+            os.chmod(p.socket, 0o600)
+            server.listen(16)
+            server.settimeout(LIMIT)
+            requests = []
+            first, _ = server.accept()
+            requests.append(first.makefile("rb").readline())
+            # Slow to answer: does it ask a second time? (Waiting longer can't make a good one fail.)
+            server.settimeout(4)
+            try:
+                again, _ = server.accept()
+                requests.append(again.makefile("rb").readline())
+                again.sendall(b'{"ok":true}\n')
+            except socket.timeout:
+                pass
+            try:
+                first.sendall(b'{"ok":true}\n')
+            except OSError:
+                pass
+            rc = p.end_of(second)
+    expect(len(requests) == 1, "the link was sent %d times: a slow first Ravel would open it %d times"
+           % (len(requests), len(requests)))
+    expect(json.loads(requests[0])["url"] == p.pages.url(p.page("link")), "sent %r" % requests[0])
+    expect(rc == 0, "the second launch ended with %d" % rc)
+    expect(p.pages.count(p.page("link")) == 0, "the second launch opened the link itself")
+
+
+def waits_for(ready):
+    def case(p):
+        first = p.start_browser(lambda: ready(p))
+        first.send_signal(signal.SIGSTOP)  # as slow as can be
+        second = p.launch(p.pages.url(p.page("link")))
+        waited = p.wait_until_it_waits(second)
+        first.send_signal(signal.SIGCONT)
+        rc = p.end_of(second)
+        expect(rc == 0, "the second launch ended with %d instead of waiting" % rc)
+        expect(waited, "the second launch didn't say that it waits")
+        expect(p.pages.wait_for(p.page("link")), "the link was never opened")
+        n = p.opened("link")
+        expect(n == 1, "the link was opened %d times" % n)
+        expect(first.poll() is None, "the first Ravel ended")
+    return case
+
+
+def gives_up(p):
+    """Truly stuck: a clear message in reasonable time, and the link doesn't turn up afterwards."""
+    first = p.start_browser(lambda: os.path.exists(p.socket))
+    first.send_signal(signal.SIGSTOP)
+    second = p.launch(p.pages.url(p.page("link")))
+    rc = p.end_of(second)
+    first.send_signal(signal.SIGCONT)
+    expect(rc == 1, "the second launch ended with %d" % rc)
+    n = p.opened("link")
+    expect(n == 0, "the second launch said it gave up, and then the link was opened %d times" % n)
+    expect(p.said(second, "the link was not opened") and p.said(second, "close it and try again"), "no clear message")
+
+
+def starts_itself(p):
+    """The first one ends while the second waits: the second is the browser then."""
+    lock = held_lock(p)
+    second = p.launch(p.pages.url(p.page("link")))
+    p.wait_until_it_waits(second)
+    lock.close()
+    p.until("the second launch is up", lambda: os.path.exists(p.socket) or second.poll() is not None)
+    expect(second.poll() is None, "the second launch ended with %s" % second.poll())
+    expect(p.pages.wait_for(p.page("link")), "the link was never opened")
+    n = p.opened("link")
+    expect(n == 1, "the link was opened %d times" % n)
+
+
+CASES = {
+    "asks-once": asks_once,
+    "first-still-starting": waits_for(lambda p: p.lock_is_taken()),
+    "first-busy": waits_for(lambda p: os.path.exists(p.socket)),
+    "first-stuck": gives_up,
+    "first-ends": starts_itself,
+}
+
+
+def run(name, shell, pages):
+    p = Profile(name, shell, pages)
+    try:
+        CASES[name](p)
+        return 0, "PASS: %s" % name
+    except (Failure, CannotRun) as e:
+        logs = ""
+        for launched in p.launched:
+            with open(launched.log, errors="replace") as f:
+                logs += "--- %s:\n%s" % (os.path.basename(launched.log), "".join(f.readlines()[-8:]))
+        kind = "FAIL" if isinstance(e, Failure) else "CANNOT RUN"
+        return (1 if isinstance(e, Failure) else 2), "%s: %s: %s\n%s" % (kind, name, e, logs)
+    finally:
+        p.close()
+
+
+def main():
+    if len(sys.argv) < 2 or any(c not in CASES for c in sys.argv[2:]):
+        print(__doc__)
+        return 2
+    pages = Pages()
+    with concurrent.futures.ThreadPoolExecutor(len(CASES)) as pool:
+        results = list(pool.map(lambda c: run(c, os.path.abspath(sys.argv[1]), pages), sys.argv[2:] or CASES))
+    for _, text in results:
+        print(text)
+    return max((rc for rc, _ in results), key=lambda rc: {0: 0, 2: 1, 1: 2}[rc])
+
+
+sys.exit(main())

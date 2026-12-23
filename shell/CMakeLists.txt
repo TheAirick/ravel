@@ -3136,6 +3136,12 @@ add_test(NAME ravel-second-launch-test
     COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/second-launch-raises-running-browser.sh $<TARGET_FILE:ravel-shell>)
 set_tests_properties(ravel-second-launch-test PROPERTIES TIMEOUT 300)
 
+# RAV-252: a second launch waits for a first one that is still starting or busy (sandboxed like the
+# test above).
+add_test(NAME ravel-second-launch-waits-test
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/second-launch-waits-for-starting-browser.py $<TARGET_FILE:ravel-shell>)
+set_tests_properties(ravel-second-launch-waits-test PROPERTIES TIMEOUT 300)
+
 # RAV-224: XDG folder variables that aren't full paths are ignored (sandboxed like the test above).
 add_test(NAME ravel-relative-xdg-folders-test
     COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/relative-xdg-folders-are-ignored.sh $<TARGET_FILE:ravel-shell>)
