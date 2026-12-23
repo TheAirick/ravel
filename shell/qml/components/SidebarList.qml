@@ -1543,7 +1543,7 @@ Item {
         }
         items.push({ id: "essential", label: qsTr("Add to Essentials") })
         items.push({ id: "pin", label: isPinned ? qsTr("Unpin tab") : qsTr("Pin tab") })
-        items.push({ id: "new-group", label: qsTr("Add to new group"), shortcut: "Ctrl+G" })
+        items.push({ id: "new-group", label: qsTr("Add to new folder"), shortcut: "Ctrl+G" })
 
         var moveSpaceSub = buildMoveSpaceSubmenu("tab", tabId, "move-space:")
         if (moveSpaceSub.length > 0)
@@ -1564,13 +1564,13 @@ Item {
         }
         if (moveChoices.length > 0) {
             items.push({ separator: true })
-            items.push({ header: qsTr("Move to group") })
+            items.push({ header: qsTr("Move to folder") })
             for (var j = 0; j < moveChoices.length; ++j)
                 items.push(moveChoices[j])
         }
 
         if (currentGroupId.length > 0)
-            items.push({ id: "remove-from-group", label: qsTr("Remove from group") })
+            items.push({ id: "remove-from-group", label: qsTr("Remove from folder") })
 
         if (!sidebarList.organizerMode && !isInternalRow) {
             items.push({ separator: true })
@@ -1699,18 +1699,18 @@ Item {
             { separator: true }
         ]
         if (!sidebarList.organizerMode)
-            items.push({ id: "new-tab-in-group", label: qsTr("New tab in group") })
+            items.push({ id: "new-tab-in-group", label: qsTr("New tab in folder") })
         items.push({
             id: "toggle-view-mode",
             label: viewMode === "grid" ? qsTr("Switch to List View") : qsTr("Switch to Tile Grid")
         })
-        items.push({ id: "pin-group", label: isPinned ? qsTr("Unpin group") : qsTr("Pin group") })
+        items.push({ id: "pin-group", label: isPinned ? qsTr("Unpin folder") : qsTr("Pin folder") })
         items.push(SleepMenu.parentRow("group", groupId, TabLifecycleManager.groupSleepInfo(groupId)))
         var grpMoveSub = buildMoveSpaceSubmenu("group", groupId, "move-group-space:")
         if (grpMoveSub.length > 0)
             items.push({ id: "move-space", label: qsTr("Move folder to Space"), submenu: grpMoveSub })
         items.push({ separator: true })
-        items.push({ id: "close-group", label: qsTr("Close group"), destructive: true })
+        items.push({ id: "close-group", label: qsTr("Close folder"), destructive: true })
 
         groupContextMenu.targetGroupId = groupId
         groupContextMenu.targetPinned = isPinned
@@ -1740,7 +1740,7 @@ Item {
         var closeBehavior = RavelConfig.closeButtonBehavior
         var showActiveClose = RavelConfig.showCloseOnActive
         return [
-            { id: "new-group", label: qsTr("New Tab Group"), shortcut: "Ctrl+G" },
+            { id: "new-group", label: qsTr("New folder"), shortcut: "Ctrl+G" },
             { id: "tidy", label: qsTr("Tidy Today tabs") },
             { id: "clear", label: qsTr("Clear unpinned tabs"), destructive: true },
             { separator: true },
@@ -3140,7 +3140,7 @@ Item {
                 if (sidebarList.tabManager.activeTabId >= 0) {
                     gid = sidebarList.tabManager.addTabToNewGroup(sidebarList.tabManager.activeTabId)
                 } else {
-                    gid = sidebarList.tabManager.createGroup(qsTr("New Group"), true)
+                    gid = sidebarList.tabManager.createGroup(qsTr("New Folder"), true)
                     if (sidebarList.tabManager.pinnedCollapsed)
                         sidebarList.tabManager.pinnedCollapsed = false
                 }

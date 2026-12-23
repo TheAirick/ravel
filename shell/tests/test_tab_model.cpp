@@ -14444,6 +14444,14 @@ void test_rav282_cleared_sandbox_forgets_archived_tabs()
     }
 }
 
+void test_rav289_new_folder_name()
+{
+    Ravel::TabManager m;
+    m.setAutoSaveEnabled(false);
+    m.createGroup(QString(), true);
+    check(m.groups().size() == 1 && m.groups().first().name == QStringLiteral("New Folder"), "RAV-289: a folder without a name is a New Folder");
+}
+
 // RAV-284: what Undo brings back is asleep; the tab in front stays as it was.
 void test_rav284_undo_brings_tabs_back_asleep()
 {
@@ -14494,6 +14502,7 @@ int main(int argc, char* argv[])
     test_rav281_cleared_sandbox_forgets_closed_tabs();
     test_rav282_cleared_sandbox_forgets_archived_tabs();
     test_rav284_undo_brings_tabs_back_asleep();
+    test_rav289_new_folder_name();
     test_config_reads_toml_like_raveld();
     test_archived_sandboxed_tabs_remember_it();
     test_saved_error_page_names_are_cleared();
