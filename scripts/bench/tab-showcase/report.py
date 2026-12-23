@@ -276,7 +276,7 @@ def summary_card(groups: list[tuple[str, dict, dict]], out: Path, bg_min, n_site
     name_w, pad, row_h = 470, 40, 74
     W = pad * 2 + name_w + sum(w for _, w in cols)
     rows = sum(len(s) for _, s, _f in groups)
-    H = 150 + len(groups) * 160 + rows * row_h + 110
+    H = 150 + len(groups) * 186 + rows * row_h + 110
     img = Image.new("RGB", (W, H), "white")
     d = ImageDraw.Draw(img)
     d.text((pad, 36), f"{n_sites} real sites open, then left alone: memory, CPU and waking", fill=TEXT, font=font(34))
@@ -324,11 +324,12 @@ def summary_card(groups: list[tuple[str, dict, dict]], out: Path, bg_min, n_site
                 x += w
             y += row_h
             d.line((pad, y, W - pad, y), fill=GRID, width=1)
-        wins, losses = verdict(s, "ravel", flags)
-        if wins or losses:
+        wins, losses, level = verdict(s, "ravel", flags)
+        if wins or losses or level:
             d.text((pad, y + 12), "Ravel (default) wins: " + ("; ".join(wins) or "nothing"), fill="#1a7f37", font=font(17))
             d.text((pad, y + 38), "Ravel (default) loses: " + ("; ".join(losses) or "nothing"), fill="#b3261e", font=font(17))
-            y += 50
+            d.text((pad, y + 64), "About level: " + ("; ".join(level) or "nothing"), fill=TEXT2, font=font(17))
+            y += 76
         y += 36
     d.text((pad, H - 80), "Background CPU: % of one core over the last 5 idle minutes. Wake: switch to the first painted frame "
            "of a sleeping tab. Back where left: pictures before and after compared, the same for every browser.",
@@ -473,28 +474,44 @@ def run_info(d: dict) -> dict:
             "reconstructed": ri.get("reconstructed", False)}
 
 
-def verdict(s: dict, me: str = "ravel", flags: dict | None = None) -> tuple[list[str], list[str]]:
-    """Where `me` beats every other comparable browser, and where any of them beats it (lower is better)."""
+TIE = 0.05  # one run each: a smaller difference than this says nothing
+
+
+def verdict(s: dict, me: str = "ravel", flags: dict | None = None) -> tuple[list[str], list[str], list[str]]:
+    """Where `me` beats every other comparable browser, where any of them beats it, and where nobody beats
+    it but one is level. Times, CPU and memory within TIE of each other count as level."""
     flags = flags or {}
     others = [b for b in s if b != me and not b.startswith("ravel") and b not in flags and s[b].get("ok")]
     if me not in s or not others:
-        return [], []
+        return [], [], []
     metrics = [("idle CPU", "idle_cpu_pct"), ("CPU over the time left alone", "alone_cpu_core_min"),
                ("memory at rest, counting swap", "total_rest_gb"), ("memory in RAM at rest", "pss_last_gb"),
                ("average memory while left alone", "alone_mean_gb"), ("peak memory", "peak_total_gb"), ("time to open the sites", "open_min"),
-               ("wake time", "wake_first_content_median_ms")]
-    wins, losses = [], []
+               ("wake time", "wake_first_content_median_ms"),
+               ("tabs back where they were left", "kept_true")]
+    wins, losses, level = [], [], []
     for name, k in metrics:
         mine = s[me].get(k)
         theirs = {o: s[o].get(k) for o in others if s[o].get(k) is not None}
         if mine is None or not theirs:
             continue
-        beaten = [SHORT[o] for o, v in theirs.items() if v < mine]
-        if not beaten:
-            wins.append(name)
+        if k == "kept_true":  # a count where more is better; not comparable without the same number of wakes
+            theirs = {o: v for o, v in theirs.items() if s[o].get("wakes") == s[me].get("wakes") and s[me].get("wakes")}
+            if not theirs:
+                continue
+            better = [SHORT[o] for o, v in theirs.items() if v > mine]
+            same = [SHORT[o] for o, v in theirs.items() if v == mine]
         else:
-            losses.append(f"{name} (to {', '.join(beaten)})")
-    return wins, losses
+            tied = {o for o, v in theirs.items() if abs(v - mine) <= TIE * max(v, mine)}
+            better = [SHORT[o] for o, v in theirs.items() if v < mine and o not in tied]
+            same = [SHORT[o] for o in theirs if o in tied]
+        if better:
+            losses.append(f"{name} (to {', '.join(better)})")
+        elif same:
+            level.append(f"{name} (with {', '.join(same)})")
+        else:
+            wins.append(name)
+    return wins, losses, level
 
 
 def summarise(data: dict) -> dict:
@@ -566,10 +583,11 @@ def results_md(data: dict, s: dict, args) -> str:
     for fl in args.flag:
         b, _, why = fl.partition("=")
         L.append(f"> **{NAMES.get(b, b)} is not comparable:** {why}. Its numbers are kept below only as a record.\n")
-    wins, losses = verdict(s, "ravel", dict(f.split("=", 1) for f in args.flag))
-    if wins or losses:
+    wins, losses, level = verdict(s, "ravel", dict(f.split("=", 1) for f in args.flag))
+    if wins or losses or level:
         L.append("**Ravel (default) wins:** " + ("; ".join(wins) or "nothing") + ".  ")
-        L.append("**Ravel (default) loses:** " + ("; ".join(losses) or "nothing") + ".\n")
+        L.append("**Ravel (default) loses:** " + ("; ".join(losses) or "nothing") + ".  ")
+        L.append("**About level (within 5%):** " + ("; ".join(level) or "nothing") + ".\n")
     L.append("## Totals after the idle time\n")
     L.append("| | " + " | ".join(NAMES[b] for b in bs) + " |")
     L.append("| --- | " + " | ".join("---" for _ in bs) + " |")
