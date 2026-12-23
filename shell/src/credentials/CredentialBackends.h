@@ -17,6 +17,20 @@ namespace Ravel {
 // Service org.freedesktop.secrets, Bitwarden rbw, KeePassXC keepassxc-cli, pass).
 class CredentialBackends {
 public:
+    // RAV-270: why a password manager's tool gave Ravel nothing.
+    enum class ToolProblem {
+        None,
+        NotInstalled,
+        NotRunning,
+        Locked,
+        NotApproved, // it asked the person, who closed the question
+        NotSetUp, // no account, or its app integration is off
+        Refused, // its app hung up on us
+        TimedOut,
+        TooMuchOutput,
+        Other,
+    };
+
     static constexpr int kDefaultTimeoutMs = 10000;
     static constexpr int kOnePasswordTimeoutMs = 25000;
     static constexpr qsizetype kMaxStdoutBytes = 1024 * 1024; // 1 MiB default cap
@@ -25,18 +39,30 @@ public:
 
     // Runs an executable strictly via posix_spawn argv array (NEVER /bin/sh -c),
     // with stdin redirected to /dev/null, bounded timeout, and bounded stdout cap.
-    // On failure, wipes stdoutOut before returning false.
+    // On failure, wipes stdoutOut before returning false. errorOut is always Ravel's own words. What the
+    // tool itself wrote can name accounts and logins, so it only goes to toolTextOut, to be sorted
+    // into a ToolProblem: never show it, never log it.
     static bool runSubprocess(
         QString const& program,
         QStringList const& args,
         QByteArray& stdoutOut,
         QString& errorOut,
         int timeoutMs = kDefaultTimeoutMs,
-        qsizetype maxStdoutBytes = kMaxStdoutBytes);
+        qsizetype maxStdoutBytes = kMaxStdoutBytes,
+        ToolProblem* problemOut = nullptr,
+        QString* toolTextOut = nullptr);
+
+    // What went wrong, from what the tool wrote, and the message a person sees: what happened and
+    // what to do next, in plain words.
+    static ToolProblem problemFromToolText(QString const& providerId, QString const& toolText);
+    static QString messageForProblem(QString const& providerId, ToolProblem problem);
 
     // Non-canonical PATH resolution (preserves NixOS /run/current-system/sw/bin symlinks).
     static QStringList systemPathDirs();
     static QString findExecutableInPathDirs(QString const& binaryName, QStringList const& pathDirs);
+    // 1Password only talks to an op that is set up for its app (set-group-ID onepassword-cli), so the
+    // first such copy wins over a plain one earlier in PATH. With no such copy: the first op.
+    static QString findOnePasswordTool(QStringList const& pathDirs);
 
     // Strictly sanitizes a TOTP code: strips spaces/hyphens and returns "" unless
     // the result is strictly 4..10 ASCII digits (NEVER returns raw seeds or URIs).

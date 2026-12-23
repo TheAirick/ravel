@@ -14,12 +14,18 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QMap>
+#include <QMutex>
+#include <QProcess>
+#include <QProcessEnvironment>
 #include <QTemporaryDir>
 #include <QThread>
 
 #include <atomic>
+#include <cstdlib>
+#include <fcntl.h>
 #include <iostream>
 #include <sys/stat.h>
+#include <unistd.h>
 
 namespace {
 
@@ -1054,12 +1060,271 @@ void testIndexFailureRecoveryAndLargeVaultCaps()
     }
 }
 
+// ---- RAV-270 ----
+
+// What op 2.40 really wrote when 1Password hung up on it (Dec 22 2026), and its other answers.
+char const* const kOpRefused = "[ERROR] 2026/12/22 19:52:56 connecting to desktop app: connection reset, make sure 1Password CLI is "
+                               "installed correctly, then open the 1Password app, select 1Password > Settings > Developer and make sure "
+                               "the 'Integrate with 1Password CLI' setting is turned on.";
+
+// "session terminal parent" of a process, from /proc: what 1Password can tell about who runs op.
+QByteArray whoIs(pid_t pid)
+{
+    QFile stat(QStringLiteral("/proc/%1/stat").arg(pid));
+    if (!stat.open(QIODevice::ReadOnly))
+        return "gone";
+    QByteArray const line = stat.readAll();
+    QList<QByteArray> const fields = line.mid(line.lastIndexOf(')') + 2).split(' ');
+    return fields.size() < 5 ? QByteArray("?") : fields.at(3) + ' ' + fields.at(4) + ' ' + fields.at(1);
+}
+
+// A stand-in op that only answers in a session with a terminal and its first process still there. The
+// real one got no answer from 1Password's app without these, and did with them.
+QByteArray sessionCheckingOp()
+{
+    return QByteArrayLiteral("#!/bin/sh\n"
+                             "read -r pid name state ppid pgrp session tty rest < /proc/$$/stat\n"
+                             "if [ ! -e \"/proc/$session/stat\" ] || [ \"$tty\" = 0 ]; then\n"
+                             "  echo \"")
+        + kOpRefused
+        + QByteArrayLiteral("\" >&2\n"
+                            "  exit 1\n"
+                            "fi\n"
+                            "printf '[{\"id\":\"op-1\",\"title\":\"X\",\"additional_information\":\"a@b.c\",\"urls\":[{\"href\":\"https://x.com\"}]}]'\n");
+}
+
+// Stands in for Ravel: asks op, writes down how that went, then restarts itself RESTARTS times.
+int runPretendRavel(QString const& dir, int restarts)
+{
+    pid_t const startedBy = ::getppid();
+    QThread::msleep(150); // the Ravel before this one has ended
+    QVector<Ravel::CredentialEntry> entries;
+    QString err;
+    bool const ok = Ravel::CredentialBackends::listEntriesForBackend(
+        QStringLiteral("1password"), dir + QStringLiteral("/op"), entries, err);
+    QFile log(dir + QStringLiteral("/log"));
+    if (!log.open(QIODevice::Append))
+        return 1;
+    log.write((ok && ::getppid() == startedBy ? "ok " : "REFUSED ") + whoIs(::getpid()) + '\n');
+    log.close();
+    if (restarts == 0)
+        return 0;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert(QStringLiteral("RAVEL_TEST_PRETEND_RAVEL"), QStringLiteral("%1").arg(restarts - 1));
+    return Ravel::HostEnvironment::startReplacement(QCoreApplication::applicationFilePath(), env) ? 0 : 1;
+}
+
+// Stands in for the desktop: the first process of a session with a terminal, which opens "Ravel" and
+// stays until the last one has answered.
+int runPretendDesktop(QString const& dir)
+{
+    int const terminal = ::posix_openpt(O_RDWR | O_NOCTTY);
+    if (::setsid() < 0 || terminal < 0 || ::grantpt(terminal) != 0 || ::unlockpt(terminal) != 0
+        || ::open(::ptsname(terminal), O_RDWR) < 0) // the first terminal a session opens becomes its own
+        return 2;
+    qputenv("RAVEL_TEST_PRETEND_RAVEL", "2");
+    qputenv("RAVEL_TEST_DIR", QFile::encodeName(dir));
+    QProcess ravel;
+    ravel.start(QCoreApplication::applicationFilePath(), {});
+    QFile log(dir + QStringLiteral("/log"));
+    bool const done = waitUntil([&]() { return log.open(QIODevice::ReadOnly) && (log.readAll().count('\n') == 3 || (log.close(), false)); }, 15000);
+    ravel.waitForFinished(2000);
+    return done ? 0 : 3;
+}
+
+QByteArray readAll(QString const& path)
+{
+    QFile f(path);
+    return f.open(QIODevice::ReadOnly) ? f.readAll().trimmed() : QByteArray();
+}
+
+void testOnePasswordAfterRavelRestartsItself()
+{
+    QTemporaryDir tmp;
+    writeExecutable(tmp.filePath(QStringLiteral("op")), sessionCheckingOp());
+    QProcess desktop;
+    desktop.setProcessChannelMode(QProcess::ForwardedChannels);
+    desktop.start(QCoreApplication::applicationFilePath(), { QStringLiteral("--pretend-desktop"), tmp.path() });
+    qint64 const desktopPid = desktop.processId();
+    expect(desktop.waitForFinished(25000) && desktop.exitCode() == 0, QStringLiteral("the pretend desktop ran (exit %1)").arg(desktop.exitCode()));
+
+    QByteArray const log = readAll(tmp.filePath(QStringLiteral("log")));
+    QList<QByteArray> const runs = log.split('\n');
+    bool const three = runs.size() == 3;
+    expect(three && runs.at(0).startsWith("ok " + QByteArray::number(desktopPid) + ' ') && runs.at(0).endsWith(' ' + QByteArray::number(desktopPid)),
+        QStringLiteral("opened from the desktop, Ravel gets an answer from op (got '%1')").arg(QString::fromUtf8(log)));
+    expect(three && runs.at(1) == runs.at(0), QStringLiteral("after a restart op answers too: same session, terminal and parent"));
+    expect(three && runs.at(2) == runs.at(0), QStringLiteral("and after a restart of the restarted Ravel"));
+
+    expect(!Ravel::HostEnvironment::startReplacement(tmp.filePath(QStringLiteral("gone")), QProcessEnvironment::systemEnvironment()),
+        QStringLiteral("a replacement that can't start says so, so Ravel stays open"));
+}
+
+QMutex g_logMutex;
+QString g_log;
+
+void testPlainMessagesNeverRawToolText()
+{
+    using Ravel::CredentialBackends;
+    QTemporaryDir tmp;
+
+    struct Case {
+        QString provider;
+        QByteArray toolText;
+        QString says; // in the message
+        QString nextStep;
+    };
+    QString const again = QStringLiteral("try again");
+    QVector<Case> const cases = {
+        { QStringLiteral("1password"), kOpRefused, QStringLiteral("turned Ravel away"), QStringLiteral("close Ravel and open it again") },
+        { QStringLiteral("1password"), "[ERROR] 2026/12/22 19:52:56 connecting to desktop app: cannot connect to 1Password app, make sure it is running",
+            QStringLiteral("1Password isn't running"), again },
+        { QStringLiteral("1password"), "[ERROR] 2026/12/22 19:52:56 error initializing client: account hunter2@example.com is locked",
+            QStringLiteral("1Password is locked"), again },
+        { QStringLiteral("1password"), "[ERROR] 2026/12/22 19:52:56 authorization prompt dismissed, please try again",
+            QStringLiteral("didn't get your OK"), QStringLiteral("approve") },
+        { QStringLiteral("1password"),
+            "[ERROR] 2026/12/22 19:52:56 connecting to desktop app timed out, make sure it is installed, running and CLI integration is enabled",
+            QStringLiteral("took too long"), again },
+        { QStringLiteral("1password"), "No accounts configured for use with 1Password CLI.", QStringLiteral("isn't connected yet"), again },
+        { QStringLiteral("1password"), "[ERROR] something new about hunter2@example.com", QStringLiteral("couldn't get your logins"), again },
+        { QStringLiteral("bitwarden"), "rbw list: failed to unlock database: failed to read password from pinentry", QStringLiteral("Bitwarden is locked"), again },
+        { QStringLiteral("bitwarden"), "rbw list: configuration email not set (hunter2@example.com)", QStringLiteral("isn't signed in"), again },
+        { QStringLiteral("bitwarden"), "thread panicked at hunter2", QStringLiteral("couldn't get your logins"), again },
+        { QStringLiteral("keepassxc"), "Error while reading the database: Invalid credentials were provided (hunter2)", QStringLiteral("KeePassXC couldn't open"), again },
+        { QStringLiteral("pass"), "gpg: decryption failed: No secret key hunter2", QStringLiteral("pass couldn't unlock"), again },
+    };
+
+    qputenv("KEEPASSXC_DB", QFile::encodeName(tmp.path()));
+    QtMessageHandler const previous = qInstallMessageHandler([](QtMsgType, QMessageLogContext const&, QString const& text) {
+        QMutexLocker const lock(&g_logMutex);
+        g_log += text + QLatin1Char('\n');
+    });
+    QString const tool = tmp.filePath(QStringLiteral("tool"));
+    for (Case const& c : cases) {
+        QFile text(tmp.filePath(QStringLiteral("text")));
+        if (text.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            text.write(c.toolText);
+        text.close();
+        writeExecutable(tool, "#!/bin/sh\ncat '" + QFile::encodeName(text.fileName()) + "' >&2\nexit 1\n");
+
+        QString err;
+        Ravel::CredentialSecret secret;
+        expect(!CredentialBackends::fetchSecretForBackend(c.provider, tool, QStringLiteral("item-1"), false, {}, secret, err),
+            QStringLiteral("a failing tool gives no login"));
+        QString const what = QStringLiteral("%1 '%2' -> '%3'").arg(c.provider, QString::fromUtf8(c.toolText).left(60), err);
+        expect(err.contains(c.says) && err.contains(c.nextStep, Qt::CaseInsensitive), QStringLiteral("says what happened and what to do: %1").arg(what));
+        expect(!err.contains(QStringLiteral("ERROR")) && !err.contains(QStringLiteral("hunter2")) && !err.contains(QStringLiteral("2026/")),
+            QStringLiteral("never the tool's own text: %1").arg(what));
+        expect(err.endsWith(QLatin1Char('.')) && err.size() <= 200, QStringLiteral("whole, and short: %1").arg(what));
+        if (c.provider != QStringLiteral("pass")) {
+            QVector<Ravel::CredentialEntry> entries;
+            QString listErr;
+            expect(!CredentialBackends::listEntriesForBackend(c.provider, tool, entries, listErr) && listErr == err,
+                QStringLiteral("the list of logins fails with the same message: %1 / '%2'").arg(what, listErr));
+        }
+    }
+
+    // Not installed any more, and one that never answers.
+    QString err;
+    QVector<Ravel::CredentialEntry> entries;
+    expect(!CredentialBackends::listEntriesForBackend(QStringLiteral("1password"), tmp.filePath(QStringLiteral("gone")), entries, err)
+            && err.contains(QStringLiteral("isn't installed")) && err.contains(again),
+        QStringLiteral("a missing op says it isn't installed (got '%1')").arg(err));
+    writeExecutable(tool, "#!/bin/sh\nexec sleep 5\n");
+    QByteArray out;
+    auto problem = CredentialBackends::ToolProblem::None;
+    expect(!CredentialBackends::runSubprocess(tool, {}, out, err, 200, 1024, &problem) && problem == CredentialBackends::ToolProblem::TimedOut,
+        QStringLiteral("a tool that never answers timed out"));
+
+    qInstallMessageHandler(previous);
+    qunsetenv("KEEPASSXC_DB");
+    QMutexLocker const lock(&g_logMutex);
+    expect(g_log.contains(QStringLiteral("1password: refused")) && !g_log.contains(QStringLiteral("hunter2")) && !g_log.contains(QStringLiteral("connecting to")),
+        QStringLiteral("the log says what kind of problem it was, never the tool's own text (got '%1')").arg(g_log));
+}
+
+void testPrefersOpSetUpForTheApp()
+{
+    using Ravel::CredentialBackends;
+    QTemporaryDir plain;
+    QTemporaryDir setUp;
+    QTemporaryDir plainToo;
+    for (QTemporaryDir const* dir : { &plain, &setUp, &plainToo })
+        writeExecutable(dir->filePath(QStringLiteral("op")), "#!/bin/sh\nexit 0\n");
+    QStringList const dirs { plain.path(), setUp.path(), plainToo.path() };
+    expect(CredentialBackends::findOnePasswordTool(dirs) == plain.filePath(QStringLiteral("op")),
+        QStringLiteral("with only plain copies of op, the first in PATH is used"));
+
+    QByteArray const path = QFile::encodeName(setUp.filePath(QStringLiteral("op")));
+    struct stat info {};
+    if (::chmod(path.constData(), 02755) != 0 || ::stat(path.constData(), &info) != 0 || !(info.st_mode & S_ISGID)) {
+        std::cout << "SKIP: this file system doesn't keep the set-group-ID bit\n";
+        return;
+    }
+    expect(CredentialBackends::findOnePasswordTool(dirs) == setUp.filePath(QStringLiteral("op")),
+        QStringLiteral("the op set up for 1Password's app wins over a plain one earlier in PATH"));
+    expect(CredentialBackends::findOnePasswordTool({}).isEmpty(), QStringLiteral("no op, no path"));
+}
+
+void testTryAgainReallyTriesAgain()
+{
+    auto* cfg = Ravel::RavelConfig::instance();
+    cfg->setCredentialsEnabled(true);
+    cfg->setCredentialsProvider(QStringLiteral("auto"));
+
+    QTemporaryDir bin;
+    Ravel::CredentialManager mgr(false);
+    mgr.setSecretServiceAvailableForTesting(false);
+    mgr.setSearchPathsForTesting({ bin.path() });
+    int answers = 0;
+    qsizetype logins = 0;
+    QString status;
+    QObject::connect(&mgr, &Ravel::CredentialManager::originQueryReady,
+        [&](int, QString const&, QVariantList const& entries, QString const& message) {
+            ++answers;
+            logins = entries.size();
+            status = message;
+        });
+    auto const ask = [&](bool again) {
+        answers = 0;
+        if (again)
+            mgr.retryForOrigin(QStringLiteral("https://x.com/login"), 5);
+        else
+            mgr.queryForOrigin(QStringLiteral("https://x.com/login"), 5);
+        waitUntil([&]() { return answers > 0 && !mgr.indexing(); }, 8000);
+        return answers;
+    };
+
+    waitUntil([&]() { return !mgr.availableProviders().isEmpty(); });
+    ask(false);
+    expect(logins == 0 && status.contains(QStringLiteral("can't find a password manager")), QStringLiteral("nothing installed yet (got '%1')").arg(status));
+
+    // Installed since, but its app says no. The stand-in counts how often it is really asked.
+    QString const count = bin.filePath(QStringLiteral("count"));
+    QByteArray const counting = "#!/bin/sh\necho x >> '" + QFile::encodeName(count) + "'\n";
+    QString const op = bin.filePath(QStringLiteral("op"));
+    writeExecutable(op, counting + "echo \"" + kOpRefused + "\" >&2\nexit 1\n");
+    expect(ask(true) == 1 && status.contains(QStringLiteral("turned Ravel away")) && readAll(count) == "x",
+        QStringLiteral("Try again finds a password manager installed since (got '%1')").arg(status));
+    expect(ask(false) == 1 && readAll(count) == "x", QStringLiteral("a page asking again at once doesn't bother 1Password"));
+    expect(ask(true) == 1 && readAll(count) == "x\nx", QStringLiteral("Try again at once really asks 1Password again"));
+
+    writeExecutable(op, counting + "printf '[{\"id\":\"op-1\",\"title\":\"X\",\"urls\":[{\"href\":\"https://x.com\"}]}]'\n");
+    expect(ask(true) == 1 && logins == 1 && status.isEmpty() && readAll(count) == "x\nx\nx",
+        QStringLiteral("Try again shows the logins once 1Password answers (got %1, '%2')").arg(logins).arg(status));
+}
+
 }
 
 int main(int argc, char** argv)
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
     QCoreApplication app(argc, argv);
+    if (qEnvironmentVariableIsSet("RAVEL_TEST_PRETEND_RAVEL"))
+        return runPretendRavel(qEnvironmentVariable("RAVEL_TEST_DIR"), qEnvironmentVariableIntValue("RAVEL_TEST_PRETEND_RAVEL"));
+    if (QStringList const args = app.arguments(); args.size() == 3 && args.at(1) == QStringLiteral("--pretend-desktop"))
+        return runPretendDesktop(args.at(2));
     app.setApplicationName(QStringLiteral("ravel-credentials-tests"));
 
     testOriginAndTransportBoundaries();
@@ -1072,6 +1337,10 @@ int main(int argc, char** argv)
     testCredentialManagerDetectionAndSecurityFlow();
     testCredentialsConfigRoundTripAndReset();
     testIndexFailureRecoveryAndLargeVaultCaps();
+    testOnePasswordAfterRavelRestartsItself();
+    testPlainMessagesNeverRawToolText();
+    testPrefersOpSetUpForTheApp();
+    testTryAgainReallyTriesAgain();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " credentials test(s) failed\n";

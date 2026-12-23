@@ -10,6 +10,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QtLogging>
 #include <QUrl>
 
 #include <algorithm>
@@ -17,8 +18,10 @@
 #include <csignal>
 #include <cstring>
 #include <fcntl.h>
+#include <initializer_list>
 #include <poll.h>
 #include <spawn.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -35,25 +38,46 @@ void appendNormalizedHost(QStringList& hosts, QString const& raw)
         hosts.append(norm);
 }
 
-QString sanitizeErrorText(QString const& raw, qsizetype maxLen = 160)
+char const* logWord(CredentialBackends::ToolProblem problem)
 {
-    QString out;
-    out.reserve(std::min<qsizetype>(raw.size(), maxLen));
-    bool lastSpace = false;
-    for (QChar const ch : raw) {
-        if (ch.unicode() < 0x20 || ch.unicode() == 0x7f) {
-            if (!lastSpace && !out.isEmpty()) {
-                out.append(QLatin1Char(' '));
-                lastSpace = true;
-            }
-            continue;
-        }
-        out.append(ch);
-        lastSpace = ch.isSpace();
-        if (out.size() >= maxLen)
-            break;
+    using Problem = CredentialBackends::ToolProblem;
+    switch (problem) {
+    case Problem::NotInstalled: return "not installed";
+    case Problem::NotRunning: return "app not running";
+    case Problem::Locked: return "locked";
+    case Problem::NotApproved: return "not approved";
+    case Problem::NotSetUp: return "not set up";
+    case Problem::Refused: return "refused";
+    case Problem::TimedOut: return "timed out";
+    case Problem::TooMuchOutput: return "too much output";
+    case Problem::None:
+    case Problem::Other: break;
     }
-    return out.trimmed();
+    return "failed";
+}
+
+// runSubprocess for one password manager, with a message for people when it fails. The log gets the
+// kind of problem only: the tool's own text can name accounts and logins.
+bool runTool(
+    QString const& providerId,
+    QString const& program,
+    QStringList const& args,
+    QByteArray& stdoutOut,
+    QString& errorOut,
+    int timeoutMs,
+    qsizetype maxStdoutBytes)
+{
+    auto problem = CredentialBackends::ToolProblem::None;
+    QString toolText;
+    if (CredentialBackends::runSubprocess(program, args, stdoutOut, errorOut, timeoutMs, maxStdoutBytes, &problem, &toolText))
+        return true;
+    if (problem == CredentialBackends::ToolProblem::Other)
+        problem = CredentialBackends::problemFromToolText(providerId, toolText);
+    secureWipeQString(toolText);
+    if (problem != CredentialBackends::ToolProblem::TooMuchOutput)
+        errorOut = CredentialBackends::messageForProblem(providerId, problem);
+    qWarning("Password manager %s: %s", qUtf8Printable(providerId), logWord(problem));
+    return false;
 }
 
 }
@@ -111,18 +135,124 @@ QString CredentialBackends::findExecutableInPathDirs(QString const& binaryName, 
     return {};
 }
 
+QString CredentialBackends::findOnePasswordTool(QStringList const& pathDirs)
+{
+    for (QString const& dir : pathDirs) {
+        QString const path = findExecutableInPathDirs(QStringLiteral("op"), { dir });
+        struct stat info {};
+        if (!path.isEmpty() && ::stat(QFile::encodeName(path).constData(), &info) == 0 && (info.st_mode & S_ISGID))
+            return path;
+    }
+    return findExecutableInPathDirs(QStringLiteral("op"), pathDirs);
+}
+
+CredentialBackends::ToolProblem CredentialBackends::problemFromToolText(QString const& providerId, QString const& toolText)
+{
+    auto const says = [&](std::initializer_list<char const*> phrases) {
+        return std::ranges::any_of(phrases, [&](char const* phrase) {
+            return toolText.contains(QLatin1String(phrase), Qt::CaseInsensitive);
+        });
+    };
+
+    if (providerId == QStringLiteral("1password")) {
+        // First: op's advice after "connection reset" is long and mentions the other cases.
+        if (says({ "connection reset", "LostConnection" }))
+            return ToolProblem::Refused;
+        if (says({ "timed out", "authorization timeout" }))
+            return ToolProblem::TimedOut;
+        if (says({ "cannot connect to 1Password app", "make sure it is running" }))
+            return ToolProblem::NotRunning;
+        if (says({ "prompt dismissed", "authorization denied" }))
+            return ToolProblem::NotApproved;
+        if (says({ "No accounts configured", "not currently signed in" }))
+            return ToolProblem::NotSetUp;
+        if (says({ "locked" }))
+            return ToolProblem::Locked;
+        return ToolProblem::Other;
+    }
+    if (providerId == QStringLiteral("bitwarden")) {
+        if (says({ "email not set", "failed to find config", "not logged in", "failed to log in" }))
+            return ToolProblem::NotSetUp;
+        if (says({ "locked", "unlock", "pinentry" }))
+            return ToolProblem::Locked;
+        return ToolProblem::Other;
+    }
+    if (providerId == QStringLiteral("keepassxc") && says({ "invalid credentials", "error while reading the database" }))
+        return ToolProblem::Locked;
+    if (providerId == QStringLiteral("pass") && says({ "decryption failed", "pinentry", "cancelled", "canceled" }))
+        return ToolProblem::Locked;
+    return ToolProblem::Other;
+}
+
+QString CredentialBackends::messageForProblem(QString const& providerId, ToolProblem problem)
+{
+    bool const onePassword = providerId == QStringLiteral("1password");
+    bool const bitwarden = providerId == QStringLiteral("bitwarden");
+    bool const keepassxc = providerId == QStringLiteral("keepassxc");
+    bool const pass = providerId == QStringLiteral("pass");
+    QString const name = onePassword ? QStringLiteral("1Password")
+        : bitwarden                  ? QStringLiteral("Bitwarden")
+        : keepassxc                  ? QStringLiteral("KeePassXC")
+        : pass                       ? QStringLiteral("pass")
+                                     : QStringLiteral("Your password manager");
+
+    switch (problem) {
+    case ToolProblem::NotInstalled:
+        if (onePassword)
+            return QStringLiteral("Ravel needs \u201c1Password CLI\u201d to reach 1Password, and it isn't installed. Install it, then try again.");
+        if (bitwarden)
+            return QStringLiteral("Ravel needs \u201crbw\u201d to reach Bitwarden, and it isn't installed. Install it, then try again.");
+        return QStringLiteral("%1 isn't installed. Install it, then try again.").arg(name);
+    case ToolProblem::NotRunning:
+        return QStringLiteral("%1 isn't running. Open it and unlock it, then try again.").arg(name);
+    case ToolProblem::Locked:
+        if (keepassxc)
+            return QStringLiteral("KeePassXC couldn't open your password file. Check that it opens in KeePassXC, then try again.");
+        if (pass)
+            return QStringLiteral("pass couldn't unlock this login. Unlock your key, then try again.");
+        return QStringLiteral("%1 is locked. Unlock it, then try again.").arg(name);
+    case ToolProblem::NotApproved:
+        return QStringLiteral("%1 didn't get your OK. Try again, and approve when it asks.").arg(name);
+    case ToolProblem::NotSetUp:
+        if (onePassword)
+            return QStringLiteral("1Password isn't connected yet. In 1Password, open Settings, then Developer, and turn on "
+                                  "\u201cIntegrate with 1Password CLI\u201d. Then try again.");
+        return QStringLiteral("%1 isn't signed in on this computer. Sign in, then try again.").arg(name);
+    case ToolProblem::Refused:
+        return QStringLiteral("1Password turned Ravel away. In 1Password, open Settings, then Developer, and check that "
+                              "\u201cIntegrate with 1Password CLI\u201d is on. If it is, close Ravel and open it again.");
+    case ToolProblem::TimedOut:
+        return QStringLiteral("%1 took too long to answer. Unlock it, or approve if it's asking you to, then try again.").arg(name);
+    case ToolProblem::None:
+    case ToolProblem::TooMuchOutput:
+    case ToolProblem::Other:
+        break;
+    }
+    return QStringLiteral("%1 couldn't get your logins. Check that it's open and unlocked, then try again.").arg(name);
+}
+
 bool CredentialBackends::runSubprocess(
     QString const& program,
     QStringList const& args,
     QByteArray& stdoutOut,
     QString& errorOut,
     int timeoutMs,
-    qsizetype maxStdoutBytes)
+    qsizetype maxStdoutBytes,
+    ToolProblem* problemOut,
+    QString* toolTextOut)
 {
     secureWipeByteArray(stdoutOut);
     errorOut.clear();
+    auto const setProblem = [problemOut](ToolProblem problem) {
+        if (problemOut)
+            *problemOut = problem;
+    };
+    setProblem(ToolProblem::Other);
+    if (toolTextOut)
+        toolTextOut->clear();
 
     if (program.isEmpty()) {
+        setProblem(ToolProblem::NotInstalled);
         errorOut = QStringLiteral("Password manager executable not found.");
         return false;
     }
@@ -212,6 +342,8 @@ bool CredentialBackends::runSubprocess(
         ::close(stderrPipe[0]);
         ::close(stderrPipe[1]);
         errorOut = QStringLiteral("Failed to launch password manager command.");
+        if (spawnErr == ENOENT)
+            setProblem(ToolProblem::NotInstalled);
         return false;
     }
     HostEnvironment::restoreHostLimitsOf(pid); // the user's open-file and core-dump limits, not Ravel's
@@ -337,6 +469,7 @@ bool CredentialBackends::runSubprocess(
         ::waitpid(pid, &status, 0);
         secureWipeByteArray(stdoutOut);
         secureWipeByteArray(stderrBuf);
+        setProblem(stdoutExceeded ? ToolProblem::TooMuchOutput : ToolProblem::TimedOut);
         if (stdoutExceeded) {
             QString const limitLabel = (maxStdoutBytes >= 1024 * 1024 && (maxStdoutBytes % (1024 * 1024)) == 0)
                 ? QStringLiteral("%1 MiB").arg(maxStdoutBytes / (1024 * 1024))
@@ -350,14 +483,14 @@ bool CredentialBackends::runSubprocess(
 
     if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
         secureWipeByteArray(stderrBuf);
+        setProblem(ToolProblem::None);
         return true;
     }
 
     secureWipeByteArray(stdoutOut);
-    QByteArray const trimmedErr = stderrBuf.trimmed();
-    if (!trimmedErr.isEmpty())
-        errorOut = sanitizeErrorText(QString::fromUtf8(trimmedErr), 140);
-    else if (WIFEXITED(status))
+    if (toolTextOut)
+        *toolTextOut = QString::fromUtf8(stderrBuf);
+    if (WIFEXITED(status))
         errorOut = QStringLiteral("Password manager exited with code %1.").arg(WEXITSTATUS(status));
     else
         errorOut = QStringLiteral("Password manager command failed.");
@@ -789,7 +922,8 @@ bool CredentialBackends::listEntriesForBackend(
 
     if (providerId == QStringLiteral("1password")) {
         QByteArray stdoutBuf;
-        bool const ok = runSubprocess(
+        bool const ok = runTool(
+            providerId,
             programPath,
             { QStringLiteral("item"), QStringLiteral("list"), QStringLiteral("--categories"), QStringLiteral("Login"), QStringLiteral("--format"), QStringLiteral("json") },
             stdoutBuf,
@@ -815,7 +949,8 @@ bool CredentialBackends::listEntriesForBackend(
 
     if (providerId == QStringLiteral("bitwarden")) {
         QByteArray stdoutBuf;
-        bool const ok = runSubprocess(
+        bool const ok = runTool(
+            providerId,
             programPath,
             { QStringLiteral("list"), QStringLiteral("--raw") },
             stdoutBuf,
@@ -838,11 +973,14 @@ bool CredentialBackends::listEntriesForBackend(
             return false;
         }
         QByteArray stdoutBuf;
-        bool const ok = runSubprocess(
+        bool const ok = runTool(
+            providerId,
             programPath,
             { QStringLiteral("ls"), QStringLiteral("--recursive"), QStringLiteral("--flatten"), QStringLiteral("--"), dbPath },
             stdoutBuf,
-            errorOut);
+            errorOut,
+            kDefaultTimeoutMs,
+            kMaxStdoutBytes);
         if (!ok)
             return false;
         bool const parsed = parseKeepassxcListOutput(stdoutBuf, out);
@@ -878,7 +1016,8 @@ bool CredentialBackends::fetchSecretForBackend(
     if (providerId == QStringLiteral("1password")) {
         QByteArray stdoutBuf;
         if (totpOnly) {
-            bool const ok = runSubprocess(
+            bool const ok = runTool(
+                providerId,
                 programPath,
                 { QStringLiteral("item"), QStringLiteral("get"), QStringLiteral("--otp"), QStringLiteral("--"), itemId },
                 stdoutBuf,
@@ -895,7 +1034,8 @@ bool CredentialBackends::fetchSecretForBackend(
             }
             return true;
         }
-        bool const ok = runSubprocess(
+        bool const ok = runTool(
+            providerId,
             programPath,
             { QStringLiteral("item"), QStringLiteral("get"), QStringLiteral("--format"), QStringLiteral("json"), QStringLiteral("--"), itemId },
             stdoutBuf,
@@ -935,7 +1075,8 @@ bool CredentialBackends::fetchSecretForBackend(
     if (providerId == QStringLiteral("bitwarden")) {
         QByteArray stdoutBuf;
         if (totpOnly) {
-            bool const ok = runSubprocess(
+            bool const ok = runTool(
+                providerId,
                 programPath,
                 { QStringLiteral("code"), QStringLiteral("--"), itemId },
                 stdoutBuf,
@@ -952,7 +1093,8 @@ bool CredentialBackends::fetchSecretForBackend(
             }
             return true;
         }
-        bool const ok = runSubprocess(
+        bool const ok = runTool(
+            providerId,
             programPath,
             { QStringLiteral("get"), QStringLiteral("--raw"), QStringLiteral("--"), itemId },
             stdoutBuf,
@@ -976,7 +1118,7 @@ bool CredentialBackends::fetchSecretForBackend(
         QStringList const args = totpOnly
             ? QStringList { QStringLiteral("show"), QStringLiteral("--totp"), QStringLiteral("--"), dbPath, itemId }
             : QStringList { QStringLiteral("show"), QStringLiteral("--show-protected"), QStringLiteral("--"), dbPath, itemId };
-        bool const ok = runSubprocess(programPath, args, stdoutBuf, errorOut, kDefaultTimeoutMs, kMaxSecretStdoutBytes);
+        bool const ok = runTool(providerId, programPath, args, stdoutBuf, errorOut, kDefaultTimeoutMs, kMaxSecretStdoutBytes);
         if (!ok)
             return false;
         if (totpOnly) {
@@ -996,7 +1138,8 @@ bool CredentialBackends::fetchSecretForBackend(
     if (providerId == QStringLiteral("pass")) {
         QByteArray stdoutBuf;
         if (totpOnly) {
-            bool const ok = runSubprocess(
+            bool const ok = runTool(
+                providerId,
                 programPath,
                 { QStringLiteral("otp"), QStringLiteral("--"), itemId },
                 stdoutBuf,
@@ -1013,7 +1156,8 @@ bool CredentialBackends::fetchSecretForBackend(
             }
             return true;
         }
-        bool const ok = runSubprocess(
+        bool const ok = runTool(
+            providerId,
             programPath,
             { QStringLiteral("show"), QStringLiteral("--"), itemId },
             stdoutBuf,
