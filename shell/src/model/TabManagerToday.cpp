@@ -348,6 +348,27 @@ bool TabManager::forgetArchivedTab(QString const& archiveId)
     return false;
 }
 
+bool TabManager::forgetArchivedTabsOf(std::function<bool(QString const& workspaceId)> const& matches)
+{
+    m_lastClearedFolders.removeIf([&](RemovedFolder const& removed) { return matches(removed.folder.workspaceId); });
+    bool noticeAffected = false;
+    auto const forgotten = m_archivedTabs.removeIf([&](ArchivedTabEntry const& entry) {
+        if (!matches(entry.workspaceId))
+            return false;
+        noticeAffected = m_lastArchivedIds.removeAll(entry.archiveId) > 0 || noticeAffected;
+        return true;
+    });
+    if (forgotten == 0)
+        return false;
+    emit archiveChanged();
+    if (noticeAffected) {
+        if (m_lastArchivedIds.isEmpty())
+            m_archiveNoticeTimer.stop();
+        emit archiveNoticeChanged();
+    }
+    return true;
+}
+
 void TabManager::dismissArchiveNotice()
 {
     m_archiveNoticeTimer.stop();

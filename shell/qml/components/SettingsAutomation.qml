@@ -458,7 +458,7 @@ Column {
                         : qsTr("Off: agents cannot read, screenshot, or interact with tabs that have your logins. Sandboxed gives this Space a separate, temporary set of logins, which agents in the Automation Space use too. Share saved logins allows your logins only on Allowed websites. Your Essentials are never accessible to agents.")
                     captionActionLabel: (!spaceCard.isAutomation && spaceCard.currentLogins === "sandboxed" && automationRoot.tabManager !== null)
                         ? (automationRoot.confirmClearSandbox
-                            ? qsTr("Click again to clear sandbox & reload tabs")
+                            ? qsTr("Click again to clear logins & archived tabs")
                             : qsTr("Clear Sandbox"))
                         : ""
                     onCaptionActionClicked: automationRoot.triggerClearSandbox()
@@ -599,7 +599,7 @@ Column {
                         variant: spaceCard.confirmSignOut ? "warning" : (spaceCard.signOutResult === "failed" ? "danger" : "info")
                         text: spaceCard.confirmSignOut
                             ? (automationRoot.ownSandboxedSpace
-                                ? qsTr("Agents will have to sign in to their accounts again. This also signs out your Sandboxed Spaces, and their open tabs reload.")
+                                ? qsTr("Agents will have to sign in to their accounts again. This also signs out your Sandboxed Spaces: their open tabs reload and their archived tabs are forgotten.")
                                 : qsTr("Agents will have to sign in to their accounts again. Open tabs in %1 reload.").arg(spaceCard.name))
                             : (spaceCard.signOutResult === "failed"
                                 ? qsTr("Agents are signed out in this window, but Ravel couldn't delete their saved logins from this computer. Try again.")

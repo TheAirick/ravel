@@ -419,9 +419,12 @@ public:
     QString defaultSharedWorkspaceId() const;
     bool isTabSandboxedSession(TabEntry const& tab) const;
     Q_INVOKABLE bool hasAnySandboxedSpace() const;
-    // Starts a new private session. Every page of the old one moves to it, in tabs and in Mini Ravel, or
-    // goes if its Space has none any more.
+    // Someone asked to clear the Sandboxed logins: replaceSandboxLogins(), and the tabs archived in
+    // Sandboxed Spaces are forgotten (RAV-282).
     Q_INVOKABLE void clearSandbox();
+    // Starts a new private session. Every page of the old one moves to it, in tabs and in Mini Ravel, or
+    // goes if its Space has none any more. The Archive stays: a changed setting can lead here too.
+    void replaceSandboxLogins();
     // RAV-130: the agents' logins can only be kept while no other Space uses the private session.
     Q_INVOKABLE bool hasSandboxedSpaceBesidesAutomation() const;
     bool isStructureChangeActiveTabOnly() const { return m_structureChangeActiveTabOnly; }
@@ -1356,6 +1359,8 @@ private:
     int frontTabAmong(QVector<int> const& tabIds) const;
     void rememberClosedStep(ClosedTabsStep step);
     void forgetClosedSteps(std::function<bool(ClosedTabRecord const&)> const& matches);
+    // Also from Undo, with the folders it would bring back. False when nothing was archived there.
+    bool forgetArchivedTabsOf(std::function<bool(QString const& workspaceId)> const& matches);
 
     struct ImportBatchRecord {
         QString batchId;
