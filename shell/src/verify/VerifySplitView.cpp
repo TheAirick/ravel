@@ -982,7 +982,7 @@ void SplitViewVerify::keysAndMenu(int a, int b, int c)
     report(QStringLiteral("Ctrl+Alt+Shift+[ and ] move the page you are in"), right && rightAgain && stops && left && std::abs(share(a) - 0.5) < 0.001 && tabs->activeTabId() == a,
         QStringLiteral("] %1, } %2, stops at the end %3, { %4").arg(right).arg(rightAgain).arg(stops).arg(left));
 
-    QObject* const menu = win->findChild<QObject*>(QStringLiteral("splitContextMenu"));
+    QObject* const menu = list()->findChild<QObject*>(QStringLiteral("splitContextMenu"));
     auto openMenu = [&](int id) {
         away();
         moveTo(at(half(id)));
