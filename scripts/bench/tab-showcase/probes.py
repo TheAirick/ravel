@@ -8,7 +8,9 @@
   whether it plays, the typed text) to the harness once a second while it runs, so the check is the
   same for every browser and needs no browser-specific way of reading a page. The harness scrolls,
   types, and plays and pauses the video through each browser's own automation; the page never does
-  any of that itself.
+  any of that itself. It also carries three decoys that every ad blocker using EasyList, EasyPrivacy and
+  the EasyList Cookie list stops (an ad script, a tracking script, a cookie banner) and reports what became
+  of them, so each run's raw data shows whether that browser blocked anything.
 
 The probe is served on http://127.0.0.1 (the only plain-http address Ravel's automation accepts);
 the home page on its own address (127.0.0.2, reached as home.127.0.0.2.nip.io, a public wildcard
@@ -38,7 +40,12 @@ _BEACON_JS = """
             y: Math.round(window.scrollY || document.documentElement.scrollTop || 0),
             vt: v ? v.currentTime : -1, paused: v ? v.paused : null,
             text: t ? t.value : null, vis: document.visibilityState,
-            discarded: !!document.wasDiscarded};
+            discarded: !!document.wasDiscarded, decoys: decoys()};
+  }
+  function decoys() {
+    var b = document.getElementById('onetrust-banner-sdk');
+    return {ad_script: window.__ad ? 'loaded' : 'blocked', tracker: window.__tracker ? 'loaded' : 'blocked',
+            cookie_banner: b && b.offsetHeight > 0 ? 'shown' : 'hidden'};
   }
   function send() {
     try {
@@ -74,7 +81,9 @@ def page_html(name: str, load: int) -> str:
                  "<video id=v src='/video.webm' width=320 height=180 preload=auto muted playsinline></video>"
                  "<div><button id=play onclick=\"document.getElementById('v').play()\">Play</button> "
                  "<button id=pause onclick=\"document.getElementById('v').pause()\">Pause</button></div>"
-                 "<textarea id=text rows=4 cols=34 placeholder='Leave a comment'></textarea></div>")
+                 "<textarea id=text rows=4 cols=34 placeholder='Leave a comment'></textarea>"
+                 "<div id=onetrust-banner-sdk style='font:10px sans-serif'>Decoy cookie banner</div></div>"
+                 "<script src='/pagead/conversion.js'></script><script src='/analytics-tracking.js'></script>")
         return (f"<!doctype html><html><head><meta charset=utf-8><title>Probe: scroll, video, typed text</title></head>"
                 f"<body style='margin:0'>{_STRIPES}{panel}{beacon}</body></html>")
     raise KeyError(name)
@@ -140,6 +149,10 @@ def _handler(state: ProbeState, video: Path, name: str):
                 self._send(200, page_html(name, load).encode(), "text/html; charset=utf-8")
             elif path == "/video.webm" and video.exists():
                 self._send_video()
+            elif path == "/pagead/conversion.js":
+                self._send(200, b"window.__ad = true;", "application/javascript")
+            elif path == "/analytics-tracking.js":
+                self._send(200, b"window.__tracker = true;", "application/javascript")
             elif path == "/favicon.ico":
                 self._send(404, b"", "text/plain")
             else:

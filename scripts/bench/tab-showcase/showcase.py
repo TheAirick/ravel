@@ -9,7 +9,7 @@ order and the same timings. The scenario:
      aggressive presets);
   2. open every site in the list in order, each in a new foreground tab shown for --dwell seconds
      (and photograph it for the render check), then the local probe page;
-  3. use 10 tabs: scroll (Space key, three times), play and pause a video, type into a text field,
+  3. use 10 tabs: scroll (the Down arrow key, 40 times), play and pause a video, type into a text field,
      through the browser's own automation; photograph each as it was left;
   4. go to the home tab and leave everything alone for --background-min minutes; the last
      --idle-min minutes of that are the idle-CPU window (nothing at all is asked of the browser then);
@@ -43,6 +43,7 @@ import sites as site_list
 
 TYPED = "Ravel showcase 63: typed text survives sleep"
 PLACEHOLDER_COMM = "ravel-scopehold"
+SCROLL_PRESSES = 40
 
 
 def log(msg: str) -> None:
@@ -147,9 +148,15 @@ def comm(pid: int) -> str:
     return read(f"/proc/{pid}/comm").strip()
 
 
+class StoppedError(BaseException):
+    """The run was asked to stop (SIGTERM or SIGHUP). Not an Exception: the places that shrug off a page error
+    (``except Exception``) must never shrug off this one, or the run would go on after it was told to end."""
+
+
 class Run:
     def __init__(self, a):
         self.a = a
+        self.ending = False  # cleaning up: a stop signal must not break that off
         self.out: Path = a.out
         self.out.mkdir(parents=True, exist_ok=True)
         (self.out / "shots").mkdir(exist_ok=True)
@@ -161,14 +168,14 @@ class Run:
             "run_s", "wall", "phase", "procs", "pss_mb", "swap_pss_mb", "rss_mb", "private_mb", "cpu_pct",
             "tabs", "awake", "frozen", "unloaded", "mem_available_mb", "swap_used_mb", "load1",
             "lazyfree_mb", "psi_mem_some_avg10", "psi_mem_full_avg10", "psi_mem_some_total_us",
-            "psi_mem_full_total_us", "harness", "build"], extrasaction="ignore")
+            "psi_mem_full_total_us", "other_cpu_pct", "steal_pct", "other_top", "harness", "build"], extrasaction="ignore")
         self.samples_w.writeheader()
         self.stop = threading.Event()
         self.quiet = threading.Event()  # set during the idle window: ask the browser nothing
         self.states: dict[str, str] = {}
-        self.states_t = 0.0
         self.cgroups_seen: set[str] = set()
         self.prev_cpu: tuple[float, dict] | None = None
+        self.prev_load: tuple[float, float, dict] | None = None
         self.lock = threading.Lock()
         self.results: dict = {"browser": a.browser, "where": a.where, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                               "args": {k: str(v) for k, v in vars(a).items()}}
@@ -200,11 +207,16 @@ class Run:
             r = subprocess.run(["systemctl", "--user", "is-system-running"], capture_output=True, text=True,
                                timeout=30, check=False)
             state = r.stdout.strip()
-            if bus.exists() and state in ("running", "degraded"):
+            # The bus only starts when something first uses it, and the service manager joins it a moment
+            # later. Ravel asks once, at start, whether the manager is on the bus: as the bus's first user (a VM
+            # that has just booted) it is told no and never freezes a tab. A desktop's bus has long been in use.
+            on_bus = subprocess.run(["busctl", "--user", "status", "org.freedesktop.systemd1"], capture_output=True,
+                                    timeout=30, check=False).returncode == 0
+            if bus.exists() and on_bus and state in ("running", "degraded"):
                 break
             if time.monotonic() > deadline:
                 raise RuntimeError(f"no user session after {timeout:.0f} s (systemd --user: {state or 'no answer'}, "
-                                   f"bus {'there' if bus.exists() else 'missing'})")
+                                   f"bus {'there' if bus.exists() else 'missing'}, manager on the bus: {on_bus})")
             time.sleep(5)
         self.results["run_info"]["user_session"] = {"systemd_user": state, "bus": str(bus)}
 
@@ -327,14 +339,61 @@ class Run:
                 tot[k] += m[k]
         return {"procs": len(fam), **{k: round(v / 1024, 1) for k, v in tot.items()}}
 
+    def other_load(self) -> dict:
+        """What else kept the machine busy since the last sample (another build on a shared machine): CPU of
+        every process that is neither the browser nor this harness, in % of one core, the busiest three by
+        name, and the CPU time the hypervisor took away. Processes that came and went between two samples
+        only show in load1. Kept out of every result; it only says whether a run was disturbed."""
+        tick = os.sysconf("SC_CLK_TCK")
+        now, procs, parent = time.monotonic(), {}, {}
+        for d in os.listdir("/proc"):
+            if not d.isdigit():
+                continue
+            st = read(f"/proc/{d}/stat")
+            o, c = st.find("("), st.rfind(")")
+            f = st[c + 2:].split()
+            if o < 0 or c < 0 or len(f) < 13:
+                continue
+            parent[int(d)] = int(f[1])
+            # A kernel worker renames itself after the job at hand (kworker/0:1-events): keep the fixed part.
+            name = st[o + 1:c]
+            procs[int(d)] = (name.split("-")[0] if name.startswith("kworker") else name, int(f[11]) + int(f[12]))
+        mine = set(self.family()) | {os.getpid()}
+        for p in list(procs):
+            chain, q = [], p
+            while q and q not in mine and len(chain) < 64:
+                chain.append(q)
+                q = parent.get(q, 0)
+            if q in mine:
+                mine.update(chain)
+        if self.balloon:
+            mine.add(self.balloon.pid)
+        cpu = read("/proc/stat").split("\n", 1)[0].split()
+        steal = int(cpu[8]) / tick if len(cpu) > 8 else 0.0
+        others = {p: v for p, v in procs.items() if p not in mine}
+        prev, self.prev_load = self.prev_load, (now, steal, others)
+        if not prev or now <= prev[0]:
+            return {}
+        dt = now - prev[0]
+        used: dict[str, float] = {}
+        for p, (name, t) in others.items():
+            was = prev[2].get(p)
+            t0 = was[1] if was and was[0] == name else 0
+            if t > t0:
+                used[name] = used.get(name, 0.0) + (t - t0) / tick / dt * 100
+        top = sorted(used.items(), key=lambda kv: -kv[1])[:3]
+        return {"other_cpu_pct": round(sum(used.values()), 1), "steal_pct": round((steal - prev[1]) / dt * 100, 1),
+                "other_top": "; ".join(f"{k} {v:.1f}" for k, v in top if v >= 1)}
+
     def sample(self) -> dict:
         m = self.memory()
         cur = (time.monotonic(), self.cpu_usage())
         cpu = self.cpu_pct(self.prev_cpu, cur) if self.prev_cpu else ""
         self.prev_cpu = cur
-        slow = isinstance(self.d, drivers.Chromium)  # its states cost a chrome://discards tab
-        if not self.quiet.is_set() and (not slow or time.monotonic() - self.states_t >= 300):
-            self.states_t = time.monotonic()
+        # Chromium's states cost a chrome://discards tab: up to 2.5 GB and 150% CPU for some seconds with 100
+        # tabs open. So they are never read while sampling, only before and after the idle-CPU window.
+        costly = isinstance(self.d, drivers.Chromium)
+        if not self.quiet.is_set() and not costly:
             try:
                 st = self.d.tab_states()
                 if not st and getattr(self.d, "discards_rows", None) is not None:
@@ -349,13 +408,13 @@ class Run:
         mi = meminfo()
         row = {"run_s": self.now(), "wall": time.strftime("%Y-%m-%dT%H:%M:%S"), "phase": self.phase,
                "procs": m["procs"], "pss_mb": m["pss"], "swap_pss_mb": m["swap_pss"], "rss_mb": m["rss"],
-               "private_mb": m["private"], "cpu_pct": cpu, "tabs": len(vals),
-               "awake": sum(v in ("awake", "active") for v in vals), "frozen": vals.count("frozen"),
-               "unloaded": vals.count("unloaded"),
+               "private_mb": m["private"], "cpu_pct": cpu, "tabs": "" if costly else len(vals),
+               "awake": "" if costly else sum(v in ("awake", "active") for v in vals),
+               "frozen": "" if costly else vals.count("frozen"), "unloaded": "" if costly else vals.count("unloaded"),
                "mem_available_mb": round(mi.get("MemAvailable", 0) / 1024),
                "swap_used_mb": round((mi.get("SwapTotal", 0) - mi.get("SwapFree", 0)) / 1024),
                "load1": read("/proc/loadavg").split()[0] if read("/proc/loadavg") else "",
-               "lazyfree_mb": m["lazyfree"], **memory_pressure(), **self.stamp}
+               "lazyfree_mb": m["lazyfree"], **memory_pressure(), **self.other_load(), **self.stamp}
         self.samples_w.writerow(row)
         return row
 
@@ -446,14 +505,22 @@ class Run:
             self.d.prepare(self.purls["home"], urls, doms)
 
     def ravel_fonts_conf(self) -> str:
-        if not self.a.ravel:
-            return ""
-        try:
-            data = (Path(self.a.ravel) / "bin" / "ravel-shell").read_bytes()
-        except OSError:
-            return ""
-        m = re.search(rb"/nix/store/[a-z0-9]{32}-fonts\.conf", data)
-        return m.group(0).decode() if m else ""
+        """The fonts.conf path inside Ravel's launcher. The package's bin/ravel-shell may be a wrapper around
+        another wrapper (nightly builds add one for the version), so follow the chain."""
+        path, seen = Path(self.a.ravel) / "bin" / "ravel-shell", set()
+        while path not in seen and len(seen) < 5:
+            seen.add(path)
+            try:
+                data = path.read_bytes()
+            except OSError:
+                break
+            m = re.search(rb"/nix/store/[a-z0-9]{32}-fonts\.conf", data)
+            if m:
+                return m.group(0).decode()
+            nxt = [Path(x.decode()) for x in re.findall(rb"/nix/store/[a-z0-9]{32}-[A-Za-z0-9._+-]+/bin/ravel-shell", data)]
+            path = next((p for p in nxt if p not in seen), path)
+        # Without it Chromium and Firefox find no font at all on Debian: not the same pages, and a crash.
+        raise RuntimeError(f"no fonts.conf found in {self.a.ravel}/bin/ravel-shell: every browser must get the same fonts")
 
     def start_browser(self) -> None:
         self.phase = "start"
@@ -534,11 +601,24 @@ class Run:
                 if n == 0:
                     raise RuntimeError("Ravel created no ravel-tab-process scopes after 3 sites: its tab freezer is off "
                                        "(no user D-Bus/systemd session when it started?)")
+        self.check_blocking()
         with open(self.out / "opened.csv", "w", newline="") as f:
             w = csv.DictWriter(f, list(rows[0].keys()))
             w.writeheader()
             w.writerows(rows)
         self.opened = rows
+
+    def check_blocking(self) -> None:
+        """What became of the probe page's decoys: no browser in the comparison may block anything (only
+        ravel-as-installed, whose blocker is on, should). Recorded, and fatal when it is not as meant."""
+        got = (self.probe.last("probe") or {}).get("decoys") or {}
+        self.results["run_info"]["decoys"] = got
+        self.event("decoys", **got)
+        log(f"content blocking check: {got}")
+        blocked = [k for k, v in got.items() if v in ("blocked", "hidden")]
+        want = 3 if self.a.browser == "ravel-as-installed" else 0
+        if not got or len(blocked) != want:
+            raise RuntimeError(f"content blocking is not as meant for {self.a.browser}: {got or 'the probe page did not report'}")
 
     def use_tabs(self) -> None:
         self.phase = "use"
@@ -552,9 +632,14 @@ class Run:
             ok = {}
             for act in u["actions"]:
                 if act == "scroll":
-                    ok[act] = all([self.d.key(tab, "Space"), time.sleep(0.7) is None,
-                                   self.d.key(tab, "Space"), time.sleep(0.7) is None,
-                                   self.d.key(tab, "Space")])
+                    # The Down arrow, not Space: since Dec 20 2026 Ravel's automation hands Space to the page as a
+                    # scripted key press, which never scrolls. Arrow keys still go through the engine's own input.
+                    done = []
+                    for _ in range(SCROLL_PRESSES):
+                        done.append(self.d.key(tab, "ArrowDown"))
+                        time.sleep(0.05)
+                    ok[act] = all(done)
+                    time.sleep(1)
                 elif act == "video":
                     ok[act] = self.d.click(tab, u["play"])
                     time.sleep(10)
@@ -566,6 +651,9 @@ class Run:
             time.sleep(3)
             js = self.js_state(tab, u)
             probe = self.probe.last(u["probe"], since=t_done + 1.2) if u.get("probe") else None
+            if probe and "scroll" in u["actions"] and float(probe.get("y") or 0) < 100:
+                # Then no tab was scrolled, and "back where it was left" would mean nothing in the whole run.
+                raise RuntimeError(f"the scroll keys did not scroll the probe page (y = {probe.get('y')})")
             img = self.content()
             screen.save_png(img, self.out / "shots" / f"left-{u['key']}.png", max_w=800)
             self.left[u["key"]] = {"img": img, "js": js, "probe": probe, "action_ok": ok, "tab": tab,
@@ -737,6 +825,13 @@ class Run:
                 out[act] = None if not b.get("text") else a.get("text") == b.get("text")
         return out
 
+    def on_term(self, signum, _frame) -> None:
+        # systemctl stop (run.sh on Ctrl-C, a deadline): end the run through its normal cleanup,
+        # which also stops the browser's own scopes.
+        if not self.ending:
+            self.ending = True
+            raise StoppedError(f"stopped by signal {signum}")
+
     def run(self) -> int:
         self.setup()
         try:
@@ -756,13 +851,16 @@ class Run:
             self.results["ended"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
             self.results["cgroups_counted"] = sorted(c.split("app.slice/")[-1] for c in self.cgroups_seen)
             self.results["ok"] = True
-        except Exception as e:  # noqa: BLE001
+            self.ending = True
+        except (Exception, StoppedError) as e:  # noqa: BLE001
+            self.ending = True
             self.results["ok"] = False
             self.results["error"] = repr(e)
             log(f"run failed: {e!r}")
             with contextlib.suppress(Exception):
                 screen.save_png(self.disp.frame(), self.out / "shots" / "failed.png")
         finally:
+            self.ending = True
             self.stop.set()
             with contextlib.suppress(Exception):
                 self.stop_balloon()
@@ -806,13 +904,9 @@ def drivers_shares_memory(a: int, b: int) -> bool:
     return _libc.syscall(_KCMP, a, b, 1, 0, 0) == 0
 
 
-class StoppedError(Exception):
-    """The run was asked to stop (SIGTERM or SIGHUP)."""
-
-
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--browser", required=True, choices=["ravel", "ravel-aggressive", "chromium", "firefox", "helium"])
+    p.add_argument("--browser", required=True, choices=["ravel", "ravel-aggressive", "ravel-as-installed", "chromium", "firefox", "helium"])
     p.add_argument("--helium-bin", default="", help="Helium's executable (--browser helium)")
     p.add_argument("--zen-app", default="", help=argparse.SUPPRESS)  # accepted and ignored (Zen was left out)
     p.add_argument("--tools-dir", required=True, help="directory with chromium, firefox, xvfb links")
@@ -855,18 +949,14 @@ def main() -> int:
         except (OSError, subprocess.SubprocessError):
             pass
 
-    def on_term(signum, _frame):
-        # systemctl stop (run.sh on Ctrl-C, a deadline): end the run through its normal cleanup,
-        # which also stops the browser's own scopes.
-        raise StoppedError(f"stopped by signal {signum}")
-
-    signal.signal(signal.SIGTERM, on_term)
-    signal.signal(signal.SIGHUP, on_term)
     if not a.ravel:
         p.error("--ravel is required (Ravel's build, and the fonts every browser gets)")
     if a.idle_min >= a.background_min:
         p.error("--idle-min must be shorter than --background-min")
-    return Run(a).run()
+    run = Run(a)
+    signal.signal(signal.SIGTERM, run.on_term)
+    signal.signal(signal.SIGHUP, run.on_term)
+    return run.run()
 
 
 if __name__ == "__main__":
