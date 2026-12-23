@@ -24,8 +24,8 @@ class FontLicence(unittest.TestCase):
     def test_nix(self):
         # ravel-portable takes ravel's meta and changes only the description.
         flake = read("flake.nix")
-        for description in ("(Qt Quick / QML Wayland shell)", "(standalone Linux browser on pinned upstream Ladybird)"):
-            meta = re.search(re.escape(description) + r'";(.*?)platforms =', flake, re.S)
+        for description in ("Ladybird engine (Qt Quick / QML Wayland shell)", "Ladybird engine"):
+            meta = re.search(re.escape(description) + r'";\s+homepage =(.*?)platforms =', flake, re.S)
             self.assertIsNotNone(meta, description)
             self.assertIn("licenses.bsd2", meta[1], description)
             self.assertIn("licenses.ofl", meta[1], description)

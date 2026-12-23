@@ -6,7 +6,7 @@
   <project_license>BSD-2-Clause AND OFL-1.1</project_license>
 
   <name>Ravel</name>
-  <summary>A calm, keyboard-friendly web browser composed for Linux</summary>
+  <summary>A web browser composed for Linux</summary>
 
   <developer id="com.ravelbrowser">
     <name>Ravel Contributors</name>
@@ -14,8 +14,8 @@
 
   <description>
     <p>
-      Ravel is a standalone, open-source web browser for Linux desktops. It runs on the
-      independent Ladybird engine, pinned to an upstream release and never forked.
+      A web browser composed for Linux, built on the independent Ladybird engine.
+      Scriptable, customizable, and no telemetry.
     </p>
     <p>Highlights:</p>
     <ul>

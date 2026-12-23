@@ -1,0 +1,71 @@
+# Quick checks for every push to main and every pull request: the parts of Ravel that need neither
+# the Ladybird engine nor Qt. They don't build the browser. That full test runs on our own machines.
+#
+# This runs code from strangers, so it may only read the repository, and it uses no secrets. Keep
+# `pull_request` (never `pull_request_target`) and pin every action to a full commit.
+name: Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A new push to a pull request stops the checks still running for the old one. Runs on main all finish.
+concurrency:
+  group: checks-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: Rust
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      # The version in the Nix dev shell (`nix develop --command rustc --version`), so a new Rust
+      # with new lints can't break this by itself. Change it when flake.lock moves to another one.
+      RUSTUP_TOOLCHAIN: 1.99.1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt
+      - name: Formatting
+        run: cargo fmt --all -- --check
+      - name: Lint
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test --locked --workspace
+
+  scripts:
+    name: Scripts and release notes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Release notes
+        run: |
+          python3 scripts/changelog.py --check
+          python3 scripts/test_changelog.py
+      # Errors only: main still has some of ShellCheck's smaller remarks.
+      - name: Shell script errors
+        run: git ls-files -z '*.sh' | xargs -0 shellcheck --severity=error
+      - name: Python script tests
+        run: |
+          python3 scripts/test_build_block_lists.py
+          python3 scripts/test_ladybird_sdk_scripts.py
+          python3 scripts/test_licenses.py
+          python3 scripts/chaos/test_chaos_scoring.py
+          python3 scripts/tests/test_stamp_arch_pkgbuild.py
+          python3 tests/ladybird-nightly/test_ladybird_nightly.py
+      - name: Shell script tests
+        run: |
+          scripts/tests/cloud-test-steps.sh
+          scripts/tests/cloud-lock.sh
+          tests/ladybird-nightly/patch-queue-e2e.sh
+          tests/ladybird-nightly/nightly-e2e.sh

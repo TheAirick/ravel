@@ -35,7 +35,7 @@ let
 in
 {
   options.programs.ravel = {
-    enable = lib.mkEnableOption "Ravel, a standalone Linux browser (Composed for Linux)";
+    enable = lib.mkEnableOption "Ravel, a web browser composed for Linux";
 
     package = lib.mkOption {
       type = lib.types.nullOr lib.types.package;
