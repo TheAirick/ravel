@@ -86,9 +86,33 @@ Item {
     signal tileInteracted(string kind, string targetId)
     signal closeStackPopoverRequested()
     signal focusWebViewRequested()
-    // Tiles held down right now (RAV-53): the hover sidebar isn't dismissed under a press.
-    property int _pressesHeld: 0
-    readonly property bool pressHeld: _pressesHeld > 0
+    // A tile is held down right now (RAV-53): the hover sidebar isn't dismissed under it.
+    readonly property bool pressHeld: gridPress.holding
+    HeldClick {
+        id: gridPress
+        onReleasedElsewhere: function(target) { gridRoot.openPressed(target) }
+    }
+
+    // A click whose tile went away between the press and the release (RAV-263): the grid makes all of
+    // its tiles again whenever one arrives or leaves.
+    function openPressed(target) {
+        var tile = gridRoot.tileForStack(target.stackId)
+        if (tile)
+            tile.click(target)
+        else
+            gridRoot.openTile(target.tabId, target.stackId)
+    }
+
+    // Does nothing when the tab or stack was closed under the press.
+    function openTile(tabId, stackId) {
+        if (!gridRoot.tabManager)
+            return
+        var stack = stackId.length > 0 && gridRoot.tabManager.activateStack(stackId)
+        if (!stack && !gridRoot.tabManager.activateTab(tabId))
+            return
+        gridRoot.tileInteracted(stack ? "stack" : "tab", stack ? stackId : "")
+        gridRoot.focusWebViewRequested()
+    }
     signal essentialDragStarted(int slotIndex, int tabId, string stackId, bool isStack, string title, string faviconSource, real globalX, real globalY)
     signal essentialDragMoved(real globalX, real globalY)
     signal essentialDragEnded(real globalX, real globalY)
@@ -348,6 +372,7 @@ Item {
             required lightSilhouette
 
             slotIndex: index
+            heldClick: gridPress
             travelHiddenTabId: gridRoot.travelHiddenTabId
             travelReveal: gridRoot.travelReveal
             width: gridRoot.tileW
@@ -381,21 +406,8 @@ Item {
                 }
             }
 
-            onActivateRequested: function(tid, sid, stacked, focusPage) {
-                if (!gridRoot.tabManager)
-                    return
-                gridRoot.tileInteracted(stacked && sid.length > 0 ? "stack" : "tab", stacked ? sid : "")
-                if (stacked && sid.length > 0)
-                    gridRoot.tabManager.activateStack(sid)
-                else
-                    gridRoot.tabManager.activateTab(tid)
-                // Opened on the press: the page is focused on the release (focusPageRequested).
-                if (focusPage)
-                    gridRoot.focusWebViewRequested()
-            }
-            onFocusPageRequested: gridRoot.focusWebViewRequested()
-            onPressHeldChanged: function(held) {
-                gridRoot._pressesHeld = Math.max(0, gridRoot._pressesHeld + (held ? 1 : -1))
+            onActivateRequested: function(tid, sid, stacked) {
+                gridRoot.openTile(tid, stacked ? sid : "")
             }
 
             onOpenStackRequested: function(sid, anchor) {

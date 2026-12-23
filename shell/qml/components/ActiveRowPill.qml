@@ -213,6 +213,7 @@ Item {
         target: pill
         pressed: pill.rowPressed
         pressedScale: Motion.pressScaleRow
+        targetShifts: true // in step with its row
     }
 
     readonly property bool isSoftwareRenderer:
