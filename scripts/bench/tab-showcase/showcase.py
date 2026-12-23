@@ -148,9 +148,15 @@ def comm(pid: int) -> str:
     return read(f"/proc/{pid}/comm").strip()
 
 
+class StoppedError(BaseException):
+    """The run was asked to stop (SIGTERM or SIGHUP). Not an Exception: the places that shrug off a page error
+    (``except Exception``) must never shrug off this one, or the run would go on after it was told to end."""
+
+
 class Run:
     def __init__(self, a):
         self.a = a
+        self.ending = False  # cleaning up: a stop signal must not break that off
         self.out: Path = a.out
         self.out.mkdir(parents=True, exist_ok=True)
         (self.out / "shots").mkdir(exist_ok=True)
@@ -819,6 +825,13 @@ class Run:
                 out[act] = None if not b.get("text") else a.get("text") == b.get("text")
         return out
 
+    def on_term(self, signum, _frame) -> None:
+        # systemctl stop (run.sh on Ctrl-C, a deadline): end the run through its normal cleanup,
+        # which also stops the browser's own scopes.
+        if not self.ending:
+            self.ending = True
+            raise StoppedError(f"stopped by signal {signum}")
+
     def run(self) -> int:
         self.setup()
         try:
@@ -838,13 +851,16 @@ class Run:
             self.results["ended"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
             self.results["cgroups_counted"] = sorted(c.split("app.slice/")[-1] for c in self.cgroups_seen)
             self.results["ok"] = True
-        except Exception as e:  # noqa: BLE001
+            self.ending = True
+        except (Exception, StoppedError) as e:  # noqa: BLE001
+            self.ending = True
             self.results["ok"] = False
             self.results["error"] = repr(e)
             log(f"run failed: {e!r}")
             with contextlib.suppress(Exception):
                 screen.save_png(self.disp.frame(), self.out / "shots" / "failed.png")
         finally:
+            self.ending = True
             self.stop.set()
             with contextlib.suppress(Exception):
                 self.stop_balloon()
@@ -886,10 +902,6 @@ def drivers_shares_memory(a: int, b: int) -> bool:
         import ctypes
         _libc = ctypes.CDLL(None, use_errno=True)
     return _libc.syscall(_KCMP, a, b, 1, 0, 0) == 0
-
-
-class StoppedError(Exception):
-    """The run was asked to stop (SIGTERM or SIGHUP)."""
 
 
 def main() -> int:
@@ -937,18 +949,14 @@ def main() -> int:
         except (OSError, subprocess.SubprocessError):
             pass
 
-    def on_term(signum, _frame):
-        # systemctl stop (run.sh on Ctrl-C, a deadline): end the run through its normal cleanup,
-        # which also stops the browser's own scopes.
-        raise StoppedError(f"stopped by signal {signum}")
-
-    signal.signal(signal.SIGTERM, on_term)
-    signal.signal(signal.SIGHUP, on_term)
     if not a.ravel:
         p.error("--ravel is required (Ravel's build, and the fonts every browser gets)")
     if a.idle_min >= a.background_min:
         p.error("--idle-min must be shorter than --background-min")
-    return Run(a).run()
+    run = Run(a)
+    signal.signal(signal.SIGTERM, run.on_term)
+    signal.signal(signal.SIGHUP, run.on_term)
+    return run.run()
 
 
 if __name__ == "__main__":
