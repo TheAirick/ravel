@@ -1,0 +1,35 @@
+{
+ "harness_commit": "c162c365a948",
+ "harness_dirty": false,
+ "ravel_commit": "13af707",
+ "ravel_store_path": "/nix/store/nmbvp1ccli59mb06vnfq2rpbds5mkyqv-ravel-0.1.0",
+ "browser": "ravel",
+ "machine": {
+  "kernel": "6.18.56",
+  "cpu": "AMD Ryzen 7 7800X3D 8-Core Processor",
+  "cpus": 16,
+  "mem_total_mb": 31691,
+  "swap_total_mb": 15845,
+  "swappiness": "180",
+  "zram": {
+   "zram0": {
+    "disksize_mb": 15845,
+    "algorithm": "zstd"
+   }
+  },
+  "thp": "always [madvise] never",
+  "psi": true
+ },
+ "memory_guard": {
+  "min_available_gb": 8.0,
+  "min_swap_free_gb": 0.0,
+  "max_wait_s": 0.0,
+  "stop": true
+ },
+ "reserve_gb": 0.0,
+ "user_session": {
+  "systemd_user": "running",
+  "bus": "/run/user/1000/bus"
+ },
+ "browser_version": "Ravel nmbvp1ccli59mb06vnfq2rpbds5mkyqv-ravel-0.1.0"
+}

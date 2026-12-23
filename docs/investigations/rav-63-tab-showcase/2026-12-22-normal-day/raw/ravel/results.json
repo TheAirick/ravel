@@ -1,0 +1,666 @@
+{
+ "browser": "ravel",
+ "where": "the owner's PC",
+ "started": "2026-12-22T22:21:29-0800",
+ "args": {
+  "browser": "ravel",
+  "gate": "False",
+  "minutes": "False",
+  "ravel": "/nix/store/nmbvp1ccli59mb06vnfq2rpbds5mkyqv-ravel-0.1.0",
+  "helium_bin": "/nix/store/j9s0lrkdyvksxmiq63jjfybh5qn1ssyh-helium-0.19.2.1/bin/helium",
+  "build_commit": "13af707",
+  "tools_dir": "/home/chi/.cache/ravel/tab-showcase/normal-day-tools",
+  "sites": "/home/chi/orca/workspaces/ravel/rav-63-normal-day/scripts/bench/tab-showcase/normal-day.tsv",
+  "out": "/home/chi/.cache/ravel/nday/2026-12-22/ravel",
+  "display": "170",
+  "run_id": "222129",
+  "quiet_tabs": "0",
+  "open_every": "10.0",
+  "rounds": "8",
+  "round_s": "300",
+  "video_min": "3.0",
+  "settle_min": "3.0",
+  "background_min": "5.0",
+  "saver_min": "3.0",
+  "interval": "30.0",
+  "blockers": "shipped",
+  "min_available_gb": "8.0",
+  "stop_at": "1798021680.0",
+  "ignore_owner": "False",
+  "test": "False",
+  "keep_profile": "False",
+  "start_by": "0.0",
+  "start_available_gb": "14.0",
+  "start_swap_free_gb": "2.0",
+  "start_max_load": "3.0",
+  "owner_idle_min": "5.0",
+  "where": "the owner's PC",
+  "reserve_gb": "0.0",
+  "min_swap_free_gb": "0.0",
+  "guard_max_wait": "0.0",
+  "guard_stop": "True",
+  "harness_commit": "c162c365a948",
+  "harness_dirty": "False"
+ },
+ "run_info": {
+  "harness_commit": "c162c365a948",
+  "harness_dirty": false,
+  "ravel_commit": "13af707",
+  "ravel_store_path": "/nix/store/nmbvp1ccli59mb06vnfq2rpbds5mkyqv-ravel-0.1.0",
+  "browser": "ravel",
+  "machine": {
+   "kernel": "6.18.56",
+   "cpu": "AMD Ryzen 7 7800X3D 8-Core Processor",
+   "cpus": 16,
+   "mem_total_mb": 31691,
+   "swap_total_mb": 15845,
+   "swappiness": "180",
+   "zram": {
+    "zram0": {
+     "disksize_mb": 15845,
+     "algorithm": "zstd"
+    }
+   },
+   "thp": "always [madvise] never",
+   "psi": true
+  },
+  "memory_guard": {
+   "min_available_gb": 8.0,
+   "min_swap_free_gb": 0.0,
+   "max_wait_s": 0.0,
+   "stop": true
+  },
+  "reserve_gb": 0.0,
+  "user_session": {
+   "systemd_user": "running",
+   "bus": "/run/user/1000/bus"
+  },
+  "browser_version": "Ravel nmbvp1ccli59mb06vnfq2rpbds5mkyqv-ravel-0.1.0"
+ },
+ "scenario": {
+  "open_every": 10.0,
+  "rounds": 8,
+  "video_min": 3.0,
+  "settle_min": 3.0,
+  "background_min": 5.0,
+  "saver_min": 3.0,
+  "blockers": "shipped",
+  "test": false
+ },
+ "pages": [
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "Wikipedia: Main Page",
+   "url": "https://en.wikipedia.org/wiki/Main_Page"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "Google",
+   "url": "https://www.google.com/"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "BBC News",
+   "url": "https://www.bbc.com/news"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "GitHub: Ladybird",
+   "url": "https://github.com/LadybirdBrowser/ladybird"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "MDN: JavaScript",
+   "url": "https://developer.mozilla.org/en-US/docs/Web/JavaScript"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "Amazon",
+   "url": "https://www.amazon.com/"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "Hacker News",
+   "url": "https://news.ycombinator.com/"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "DuckDuckGo",
+   "url": "https://duckduckgo.com/"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "The Guardian",
+   "url": "https://www.theguardian.com/international"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "Python docs",
+   "url": "https://docs.python.org/3/"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "CNN",
+   "url": "https://www.cnn.com/"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "GitHub: Linux kernel",
+   "url": "https://github.com/torvalds/linux"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "Rust Book",
+   "url": "https://doc.rust-lang.org/book/"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "AP News",
+   "url": "https://apnews.com/"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "IMDb",
+   "url": "https://www.imdb.com/"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "NPR",
+   "url": "https://www.npr.org/"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "The Verge",
+   "url": "https://www.theverge.com/"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "Internet Archive",
+   "url": "https://archive.org/"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "Al Jazeera",
+   "url": "https://www.aljazeera.com/"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "GitHub: Trending",
+   "url": "https://github.com/trending"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "Ars Technica",
+   "url": "https://arstechnica.com/"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "Go docs",
+   "url": "https://go.dev/doc/"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "Weather.com",
+   "url": "https://weather.com/"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "IKEA",
+   "url": "https://www.ikea.com/us/en/"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "React",
+   "url": "https://react.dev/"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "Arch Wiki",
+   "url": "https://wiki.archlinux.org/title/Main_page"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "TechCrunch",
+   "url": "https://techcrunch.com/"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "Allrecipes",
+   "url": "https://www.allrecipes.com/"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "Phoronix",
+   "url": "https://www.phoronix.com/"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "Airbnb",
+   "url": "https://www.airbnb.com/"
+  },
+  {
+   "role": "video",
+   "category": "video",
+   "name": "Vimeo: Sintel",
+   "url": "https://vimeo.com/59785024"
+  },
+  {
+   "role": "feed",
+   "category": "feed",
+   "name": "DEV Community",
+   "url": "https://dev.to/"
+  },
+  {
+   "role": "app",
+   "category": "app",
+   "name": "StackEdit",
+   "url": "https://stackedit.io/app"
+  },
+  {
+   "role": "article",
+   "category": "article",
+   "name": "Wikipedia: Linux",
+   "url": "https://en.wikipedia.org/wiki/Linux"
+  }
+ ],
+ "fonts_conf": "",
+ "content_box": [
+  309,
+  7,
+  1273,
+  793
+ ],
+ "version": "Ravel nmbvp1ccli59mb06vnfq2rpbds5mkyqv-ravel-0.1.0",
+ "settings": "# RAV-63 normal day (throwaway profile). Everything not named here is Ravel's default.\n[automation]\nenabled = true\nallow_agent_auth = true\n\n[automation.spaces.default]\ntrust = \"full-control\"\nallow_agent_auth = true\nallowed_domains = [\"dev.to\", \"en.wikipedia.org\", \"stackedit.io\", \"vimeo.com\"]\n",
+ "isolation": [
+  {
+   "when": "start",
+   "processes": 5,
+   "unreadable": 0,
+   "cgroups": [
+    "ravel-tab-process-3169562-17.scope",
+    "showcase-ravel-222129.scope"
+   ],
+   "environment": {
+    "DBUS_SESSION_BUS_ADDRESS": [
+     "unix:path=/home/chi/.cache/ravel/nday/2026-12-22/ravel/private/bus"
+    ],
+    "DISPLAY": [
+     ":170"
+    ],
+    "HOME": [
+     "/home/chi/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/home"
+    ],
+    "PULSE_SERVER": [
+     "unix:/home/chi/.cache/ravel/nday/2026-12-22/ravel/private/pulse.sock"
+    ],
+    "XDG_CACHE_HOME": [
+     "/home/chi/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/cache"
+    ],
+    "XDG_CONFIG_HOME": [
+     "/home/chi/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/config"
+    ],
+    "XDG_DATA_DIRS": [
+     "/nix/store/2148z59zjd1mcvhq2chfwm17xgk3pdd0-ladybird-0-unstable-2026-12-22/share:/nix/store/3cngi9jrz6a9gdb1hrybz751f3h7lnd6-ravel-shell-0.1.0/share:/run/opengl-driver/share",
+     "/nix/store/3cngi9jrz6a9gdb1hrybz751f3h7lnd6-ravel-shell-0.1.0/share"
+    ],
+    "XDG_DATA_HOME": [
+     "/home/chi/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/data"
+    ],
+    "XDG_RUNTIME_DIR": [
+     "/home/chi/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/run"
+    ],
+    "XDG_STATE_HOME": [
+     "/home/chi/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/state"
+    ]
+   },
+   "socket_peers": [
+    "/home/chi/.cache/ravel/nday/2026-12-22/ravel/private/bus",
+    "/run/dbus/system_bus_socket",
+    "@/tmp/.X11-unix/X170"
+   ],
+   "problems": []
+  },
+  {
+   "when": "after use",
+   "processes": 17,
+   "unreadable": 0,
+   "cgroups": [
+    "ravel-tab-process-3169562-52.scope",
+    "ravel-tab-process-3169562-54.scope",
+    "ravel-tab-process-3169562-55.scope",
+    "ravel-tab-process-3169562-56.scope",
+    "ravel-tab-process-3169562-57.scope",
+    "ravel-tab-process-3169562-58.scope",
+    "showcase-ravel-222129.scope"
+   ],
+   "environment": {
+    "DBUS_SESSION_BUS_ADDRESS": [
+     "unix:path=/home/chi/.cache/ravel/nday/2026-12-22/ravel/private/bus"
+    ],
+    "DISPLAY": [
+     ":170"
+    ],
+    "HOME": [
+     "/home/chi/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/home"
+    ],
+    "PULSE_SERVER": [
+     "unix:/home/chi/.cache/ravel/nday/2026-12-22/ravel/private/pulse.sock"
+    ],
+    "XDG_CACHE_HOME": [
+     "/home/chi/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/cache"
+    ],
+    "XDG_CONFIG_HOME": [
+     "/home/chi/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/config"
+    ],
+    "XDG_DATA_DIRS": [
+     "/nix/store/2148z59zjd1mcvhq2chfwm17xgk3pdd0-ladybird-0-unstable-2026-12-22/share:/nix/store/3cngi9jrz6a9gdb1hrybz751f3h7lnd6-ravel-shell-0.1.0/share:/run/opengl-driver/share",
+     "/nix/store/3cngi9jrz6a9gdb1hrybz751f3h7lnd6-ravel-shell-0.1.0/share"
+    ],
+    "XDG_DATA_HOME": [
+     "/home/chi/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/data"
+    ],
+    "XDG_RUNTIME_DIR": [
+     "/home/chi/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/run"
+    ],
+    "XDG_STATE_HOME": [
+     "/home/chi/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/state"
+    ]
+   },
+   "socket_peers": [
+    "/home/chi/.cache/ravel/nday/2026-12-22/ravel/private/bus",
+    "/home/chi/.cache/ravel/nday/2026-12-22/ravel/private/pulse.sock",
+    "/run/dbus/system_bus_socket",
+    "@/tmp/.X11-unix/X170"
+   ],
+   "problems": []
+  },
+  {
+   "when": "end",
+   "processes": 17,
+   "unreadable": 0,
+   "cgroups": [
+    "ravel-tab-process-3169562-52.scope",
+    "ravel-tab-process-3169562-54.scope",
+    "ravel-tab-process-3169562-55.scope",
+    "ravel-tab-process-3169562-56.scope",
+    "ravel-tab-process-3169562-57.scope",
+    "ravel-tab-process-3169562-58.scope",
+    "showcase-ravel-222129.scope"
+   ],
+   "environment": {
+    "DBUS_SESSION_BUS_ADDRESS": [
+     "unix:path=/home/chi/.cache/ravel/nday/2026-12-22/ravel/private/bus"
+    ],
+    "DISPLAY": [
+     ":170"
+    ],
+    "HOME": [
+     "/home/chi/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/home"
+    ],
+    "PULSE_SERVER": [
+     "unix:/home/chi/.cache/ravel/nday/2026-12-22/ravel/private/pulse.sock"
+    ],
+    "XDG_CACHE_HOME": [
+     "/home/chi/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/cache"
+    ],
+    "XDG_CONFIG_HOME": [
+     "/home/chi/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/config"
+    ],
+    "XDG_DATA_DIRS": [
+     "/nix/store/2148z59zjd1mcvhq2chfwm17xgk3pdd0-ladybird-0-unstable-2026-12-22/share:/nix/store/3cngi9jrz6a9gdb1hrybz751f3h7lnd6-ravel-shell-0.1.0/share:/run/opengl-driver/share",
+     "/nix/store/3cngi9jrz6a9gdb1hrybz751f3h7lnd6-ravel-shell-0.1.0/share"
+    ],
+    "XDG_DATA_HOME": [
+     "/home/chi/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/data"
+    ],
+    "XDG_RUNTIME_DIR": [
+     "/home/chi/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/run"
+    ],
+    "XDG_STATE_HOME": [
+     "/home/chi/.cache/ravel/nday/2026-12-22/ravel/ravel-sandbox/state"
+    ]
+   },
+   "socket_peers": [
+    "/home/chi/.cache/ravel/nday/2026-12-22/ravel/private/bus",
+    "/home/chi/.cache/ravel/nday/2026-12-22/ravel/private/pulse.sock",
+    "/run/dbus/system_bus_socket",
+    "@/tmp/.X11-unix/X170"
+   ],
+   "problems": []
+  }
+ ],
+ "use": {
+  "actions": 1672,
+  "actions_failed": 0,
+  "video_rounds_ok": [
+   true,
+   false,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true
+  ]
+ },
+ "video_playing_in_window": true,
+ "windows": {
+  "video": {
+   "minutes": 3.0,
+   "cpu_pct": 17.98,
+   "memory_mb": 1687.6,
+   "memory_mb_min": 1647.8000000000002,
+   "memory_mb_max": 1699.3,
+   "pss_mb": 1415.9,
+   "swap_pss_mb": 271.8,
+   "procs": 17,
+   "cpu_s_by_process": {
+    ".ladybird-rende": 12.03,
+    ".ladybird-media": 7.94,
+    ".ladybird-gpu-w": 5.98,
+    ".ravel-shell-wr": 5.5,
+    ".ladybird-audio": 0.64,
+    ".ladybird-net-w": 0.15,
+    ".ladybird-video": 0.12
+   },
+   "screen_changed_looks": 12,
+   "sound": [
+    {
+     "corked": false,
+     "mute": false,
+     "app": "Ladybird"
+    }
+   ],
+   "tabs": {
+    "quiet": {
+     "unloaded": 30
+    },
+    "busy": {
+     "video": "active",
+     "feed": "frozen",
+     "app": "awake",
+     "article": "awake"
+    }
+   },
+   "counted_once": {
+    "anon_mb": 774.6,
+    "file_mb": 351.1,
+    "shmem_mb": 88.8,
+    "swap_mb": 436.8,
+    "file_once_mb": 359.6,
+    "pss_plus_swap_mb": 1651.4,
+    "alone_mb": 1659.9
+   },
+   "psi": {
+    "psi_mem_some_avg10": "0.00",
+    "psi_mem_some_total_us": "2005526333",
+    "psi_mem_full_avg10": "0.00",
+    "psi_mem_full_total_us": "1496611522"
+   }
+  },
+  "background": {
+   "minutes": 5.0,
+   "cpu_pct": 4.441,
+   "memory_mb": 1552.7,
+   "memory_mb_min": 1550.4,
+   "memory_mb_max": 1553.3000000000002,
+   "pss_mb": 881.1,
+   "swap_pss_mb": 671.6,
+   "procs": 17,
+   "cpu_s_by_process": {
+    ".ladybird-rende": 8.51,
+    ".ladybird-gpu-w": 3.6,
+    ".ravel-shell-wr": 1.2,
+    ".ladybird-audio": 0.01
+   },
+   "screen_changed_looks": 0,
+   "sound": [
+    {
+     "corked": true,
+     "mute": false,
+     "app": "Ladybird"
+    }
+   ],
+   "tabs": {
+    "quiet": {
+     "unloaded": 30
+    },
+    "busy": {
+     "video": "frozen",
+     "feed": "frozen",
+     "app": "frozen",
+     "article": "active"
+    }
+   },
+   "counted_once": {
+    "anon_mb": 459.6,
+    "file_mb": 342.3,
+    "shmem_mb": 74.9,
+    "swap_mb": 671.4,
+    "file_once_mb": 354.4,
+    "pss_plus_swap_mb": 1548.1,
+    "alone_mb": 1560.3
+   },
+   "psi": {
+    "psi_mem_some_avg10": "0.00",
+    "psi_mem_some_total_us": "2005577021",
+    "psi_mem_full_avg10": "0.00",
+    "psi_mem_full_total_us": "1496662152"
+   }
+  }
+ },
+ "video_playing_after_window": true,
+ "video_paused_for_background": true,
+ "ok": true,
+ "ended": "2026-12-22T23:19:12-0800",
+ "duration_min": 57.7,
+ "cgroups_counted": [
+  "ravel-tab-process-3169562-1.scope",
+  "ravel-tab-process-3169562-10.scope",
+  "ravel-tab-process-3169562-11.scope",
+  "ravel-tab-process-3169562-12.scope",
+  "ravel-tab-process-3169562-13.scope",
+  "ravel-tab-process-3169562-14.scope",
+  "ravel-tab-process-3169562-15.scope",
+  "ravel-tab-process-3169562-16.scope",
+  "ravel-tab-process-3169562-17.scope",
+  "ravel-tab-process-3169562-18.scope",
+  "ravel-tab-process-3169562-19.scope",
+  "ravel-tab-process-3169562-2.scope",
+  "ravel-tab-process-3169562-20.scope",
+  "ravel-tab-process-3169562-21.scope",
+  "ravel-tab-process-3169562-22.scope",
+  "ravel-tab-process-3169562-23.scope",
+  "ravel-tab-process-3169562-24.scope",
+  "ravel-tab-process-3169562-25.scope",
+  "ravel-tab-process-3169562-26.scope",
+  "ravel-tab-process-3169562-27.scope",
+  "ravel-tab-process-3169562-28.scope",
+  "ravel-tab-process-3169562-29.scope",
+  "ravel-tab-process-3169562-3.scope",
+  "ravel-tab-process-3169562-30.scope",
+  "ravel-tab-process-3169562-31.scope",
+  "ravel-tab-process-3169562-32.scope",
+  "ravel-tab-process-3169562-33.scope",
+  "ravel-tab-process-3169562-34.scope",
+  "ravel-tab-process-3169562-35.scope",
+  "ravel-tab-process-3169562-36.scope",
+  "ravel-tab-process-3169562-37.scope",
+  "ravel-tab-process-3169562-38.scope",
+  "ravel-tab-process-3169562-39.scope",
+  "ravel-tab-process-3169562-4.scope",
+  "ravel-tab-process-3169562-40.scope",
+  "ravel-tab-process-3169562-41.scope",
+  "ravel-tab-process-3169562-42.scope",
+  "ravel-tab-process-3169562-43.scope",
+  "ravel-tab-process-3169562-44.scope",
+  "ravel-tab-process-3169562-45.scope",
+  "ravel-tab-process-3169562-46.scope",
+  "ravel-tab-process-3169562-47.scope",
+  "ravel-tab-process-3169562-48.scope",
+  "ravel-tab-process-3169562-49.scope",
+  "ravel-tab-process-3169562-5.scope",
+  "ravel-tab-process-3169562-50.scope",
+  "ravel-tab-process-3169562-51.scope",
+  "ravel-tab-process-3169562-52.scope",
+  "ravel-tab-process-3169562-53.scope",
+  "ravel-tab-process-3169562-54.scope",
+  "ravel-tab-process-3169562-55.scope",
+  "ravel-tab-process-3169562-56.scope",
+  "ravel-tab-process-3169562-57.scope",
+  "ravel-tab-process-3169562-58.scope",
+  "ravel-tab-process-3169562-59.scope",
+  "ravel-tab-process-3169562-6.scope",
+  "ravel-tab-process-3169562-60.scope",
+  "ravel-tab-process-3169562-61.scope",
+  "ravel-tab-process-3169562-62.scope",
+  "ravel-tab-process-3169562-63.scope",
+  "ravel-tab-process-3169562-64.scope",
+  "ravel-tab-process-3169562-65.scope",
+  "ravel-tab-process-3169562-66.scope",
+  "ravel-tab-process-3169562-67.scope",
+  "ravel-tab-process-3169562-68.scope",
+  "ravel-tab-process-3169562-69.scope",
+  "ravel-tab-process-3169562-7.scope",
+  "ravel-tab-process-3169562-70.scope",
+  "ravel-tab-process-3169562-71.scope",
+  "ravel-tab-process-3169562-72.scope",
+  "ravel-tab-process-3169562-73.scope",
+  "ravel-tab-process-3169562-74.scope",
+  "ravel-tab-process-3169562-8.scope",
+  "ravel-tab-process-3169562-9.scope",
+  "showcase-ravel-222129.scope"
+ ],
+ "left_running": []
+}
