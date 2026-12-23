@@ -334,6 +334,94 @@ namespace Ravel {
         }
         walk(rootEl);
     }
+    // What an element is called: for the snapshot, and for the check that keeps assistants off a challenge.
+    function ravelCleanText(str, maxLen) {
+        const s = ravelStripInvisible(str, false);
+        return maxLen && s.length > maxLen ? s.slice(0, maxLen) : s;
+    }
+    function ravelLabelAccessibleText(lbl, excludeEl, maxLen) {
+        if (!lbl || lbl.nodeType !== 1) return '';
+        const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'HEAD', 'INPUT', 'TEXTAREA', 'SELECT', 'OPTION']);
+        function walk(node) {
+            if (!node) return '';
+            if (node.nodeType === 3) return node.nodeValue || '';
+            if (node.nodeType !== 1) return '';
+            if (excludeEl && node === excludeEl) return '';
+            const tag = (node.tagName || '').toUpperCase();
+            if (SKIP.has(tag)) return '';
+            if (node.hidden || (node.hasAttribute && node.hasAttribute('hidden'))) return '';
+            if (node.inert || (node.hasAttribute && node.hasAttribute('inert'))) return '';
+            if (node.getAttribute && node.getAttribute('aria-hidden') === 'true') return '';
+            if (typeof getComputedStyle === 'function') {
+                try {
+                    const st = getComputedStyle(node);
+                    if (st) {
+                        if (st.display === 'none' || st.visibility === 'hidden' || st.visibility === 'collapse') return '';
+                        const op = parseFloat(st.opacity);
+                        if (!Number.isNaN(op) && op <= 0.05) return '';
+                        const fs = parseFloat(st.fontSize);
+                        if (!Number.isNaN(fs) && fs < 2) return '';
+                        if (ravelColorAlpha(st.color) < 0.05) return '';
+                    }
+                } catch (_) {}
+            }
+            let out = '';
+            for (const ch of Array.from(node.childNodes || [])) {
+                const piece = walk(ch);
+                if (piece) out += (out && !out.endsWith(' ') && !piece.startsWith(' ') ? ' ' : '') + piece;
+            }
+            return out;
+        }
+        return ravelCleanText(walk(lbl), maxLen || 160);
+    }
+    function ravelAccessibleName(el) {
+        const aria = ravelCleanText(el.getAttribute('aria-label') || '', 160);
+        if (aria) return { name: aria, nameSource: 'aria' };
+        const root = (typeof el.getRootNode === 'function' ? el.getRootNode() : document) || document;
+        const labelledBy = ravelCleanText(el.getAttribute('aria-labelledby') || '', 120);
+        if (labelledBy) {
+            const parts = labelledBy.split(/\s+/).map(id => {
+                const refEl = (typeof root.getElementById === 'function' ? root.getElementById(id) : null) || document.getElementById(id);
+                return refEl ? ravelLabelAccessibleText(refEl, el) : '';
+            }).filter(Boolean);
+            if (parts.length > 0) return { name: parts.join(' ').slice(0, 160), nameSource: 'aria' };
+        }
+        if (el.id) {
+            try {
+                const lbl = (typeof root.querySelector === 'function' ? root.querySelector('label[for="' + CSS.escape(el.id) + '"]') : null)
+                    || document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
+                if (lbl) {
+                    const lt = ravelLabelAccessibleText(lbl, el);
+                    if (lt) return { name: lt, nameSource: 'aria' };
+                }
+            } catch (_) {}
+        }
+        if (typeof el.closest === 'function') {
+            const wrapLbl = el.closest('label');
+            if (wrapLbl && wrapLbl !== el) {
+                const lt = ravelLabelAccessibleText(wrapLbl, el);
+                if (lt) return { name: lt, nameSource: 'aria' };
+            }
+        }
+        const ph = ravelCleanText(el.getAttribute('placeholder') || '', 120);
+        if (ph) return { name: ph, nameSource: '' };
+        const titleAttr = ravelCleanText(el.getAttribute('title') || '', 120);
+        if (titleAttr) return { name: titleAttr, nameSource: '' };
+        const tag = (el.tagName || '').toLowerCase();
+        if (tag === 'input') {
+            const t = ('' + (el.type || '')).toLowerCase();
+            if (t === 'submit' || t === 'button' || t === 'reset') {
+                return { name: ravelCleanText(el.value || '', 120), nameSource: '' };
+            }
+            if (t === 'image' && el.alt) return { name: ravelCleanText(el.alt, 120), nameSource: '' };
+            return { name: ravelCleanText(el.name || '', 120), nameSource: '' };
+        }
+        const text = ravelCleanText(ravelExtractVisibleText(el), 160);
+        if (text) return { name: text, nameSource: '' };
+        // A button with only a picture is called what the picture is.
+        const alts = Array.from(el.querySelectorAll('img[alt]')).filter(img => ravelTextVisibility(img) === 'visible').map(img => img.alt);
+        return { name: ravelCleanText(alts.join(' '), 160), nameSource: '' };
+    }
 )RAVEL_VIS_JS"
 
 #if RAVEL_HAS_AK_STRINGVIEW
@@ -530,7 +618,8 @@ inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBI
                 invisibleTags: new RegExpCtor('^(?:BUTTON|INPUT|A|FORM|BODY|HTML|MAIN|SECTION|ARTICLE|SCRIPT|STYLE|NOSCRIPT|LINK|META)$', 'i'),
                 noneRe: new RegExpCtor('^none$', 'i'),
                 hiddenVisRe: new RegExpCtor('^(?:hidden|collapse)$', 'i'),
-                solidTagRe: new RegExpCtor('^(?:IMG|VIDEO|CANVAS|IFRAME|EMBED|OBJECT)$', 'i'),
+                alphaRe: new RegExpCtor('^(?:rgba|hsla)|/', 'i'),
+                challengeName: new RegExpCtor('(?:you(?:.re| are)|i(?:.m| am)) (?:a |not a )?(?:human|robot|bot)|not a (?:robot|bot)|are human|captcha|turnstile|cloudflare', 'i'),
                 numberRe: new RegExpCtor('[0-9.]+', 'g'),
                 invisibleSizeRe: new RegExpCtor('^invisible$', 'i'),
                 fixedRe: new RegExpCtor('^fixed$', 'i'),
@@ -1352,14 +1441,19 @@ inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBI
         return { asked, hit };
     }
 
-    // Whether an element hides what is behind it.
+    // Whether an element hides what is behind it, for sure: its own colour, as faint as everything around it
+    // makes it. A picture or a gradient may be see-through, so it doesn't count.
     function ravelIsOpaque(R, el) {
-        if (R.test(R.re.solidTagRe, R.tag(el))) return true;
-        const st = R.apply(R.getStyle, window, [el]);
-        if (R.parseFloat(R.css(st, 'opacity')) < 0.5) return false;
-        if (!R.test(R.re.noneRe, R.css(st, 'background-image'))) return true;
-        const parts = R.match(R.css(st, 'background-color'), R.re.numberRe);
-        return !!parts && parts.length > 0 && (parts.length < 4 || R.parseFloat(parts[3]) >= 0.5);
+        const color = R.css(R.apply(R.getStyle, window, [el]), 'background-color');
+        const parts = R.match(color, R.re.numberRe);
+        if (!parts || parts.length < 3) return false;
+        let opacity = R.test(R.re.alphaRe, color) ? R.parseFloat(parts[parts.length - 1]) : 1;
+        for (let cur = el; cur && R.nodeTypeOf(cur) === 1; cur = R.parentEl(cur)) {
+            const st = R.apply(R.getStyle, window, [cur]);
+            const own = R.parseFloat(R.css(st, 'opacity'));
+            opacity *= (R.isNaN(own) ? 1 : own) * ravelCapFilterOpacity(R, st);
+        }
+        return opacity >= 0.5;
     }
 
     // Whether a person can see a point of `el`: nothing solid is over it there. What is over it may still
@@ -1535,16 +1629,38 @@ inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBI
         return { state: 'none', widgets: [] };
     }
 
+    // Everything a control is called: its snapshot name, and each other way to name it, as one of them may say
+    // "Verify you are human" and another only "Check". What a person wrote in a field is not its name.
+    function ravelControlNames(R, control) {
+        const field = R.apply(R.elMatches, control, ['textarea,select,[contenteditable]:not([contenteditable="false"]),'
+            + 'input:not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="image"]):not([type="checkbox"]):not([type="radio"])']);
+        let names = R.attr(control, 'aria-label') + ' ' + R.attr(control, 'title') + ' ' + R.attr(control, 'placeholder')
+            + ' ' + R.attr(control, 'alt') + ' ' + ravelFieldLabelText(R, control);
+        if (field) return { field, names };
+        names += ' ' + R.attr(control, 'value') + ' ' + ravelCaptchaVisibleText(R, control, 256);
+        const shown = ravelAccessibleName(control).name;
+        if (shown !== R.attr(control, 'name')) names += ' ' + shown; // nobody sees the name attribute
+        const inside = R.apply(R.elQsa, control, ['[alt],[aria-label],[title],title']);
+        for (let i = 0; i < R.min(R.listLength(inside), 50); ++i) {
+            const el = R.listAt(inside, i);
+            names += ' ' + R.attr(el, 'alt') + ' ' + R.attr(el, 'aria-label') + ' ' + R.attr(el, 'title')
+                + (R.lower(R.tag(el)) === 'title' ? ' ' + R.str(el.textContent) : '');
+        }
+        return { field, names };
+    }
+
     // On a page with a challenge somewhere: an assistant may use links and fields, but no control that names
-    // the challenge, and nothing that is not a control at all (it may hold a closed shadow root).
+    // the challenge, no button or box without a name, and nothing that is not a control at all (it may hold a
+    // closed shadow root).
     function ravelIsNearUnsureChallenge(R, el) {
         if (el === R.apply(R.docBody, document, []) || el === R.apply(R.docEl, document, [])) return false;
-        const control = R.apply(R.elClosest, el,
-            ['a[href],button,input,select,textarea,label,summary,[role="button"],[role="link"],[role="tab"],[contenteditable="true"]']);
+        const control = R.apply(R.elClosest, el, ['a[href],button,input,select,textarea,label,summary,[role="button"],[role="link"],[role="tab"],'
+            + '[role="textbox"],[role="checkbox"],[role="radio"],[role="combobox"],[role="menuitem"],[contenteditable]:not([contenteditable="false"])']);
         if (!control) return true;
-        const name = R.attr(control, 'aria-label') + ' ' + R.attr(control, 'value') + ' ' + R.attr(control, 'title')
-            + ' ' + ravelCaptchaVisibleText(R, control, 256);
-        return R.test(R.re.interstitial, name);
+        let said;
+        try { said = ravelControlNames(R, control); } catch (_) { return true; }
+        if (R.test(R.re.interstitial, said.names) || R.test(R.re.challengeName, said.names)) return true;
+        return !said.field && !R.apply(R.elMatches, control, ['a[href]']) && R.trim(said.names) === '';
     }
 
     function ravelIsCaptchaTarget(R, el, widgets) {

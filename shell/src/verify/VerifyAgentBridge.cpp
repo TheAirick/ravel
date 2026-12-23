@@ -4043,15 +4043,23 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     bool phoneOk = true;
                     for (int times = 0; times < 2; ++times)
                         phoneOk = clean(ravel({ j, QStringLiteral("fill"), refOf(form, QStringLiteral("Phone")), QStringLiteral("5551234567"), t, tab })) && phoneOk;
+                    //    One where the page puts the old text back hasn't, however alike the two are.
+                    QStringList putBack;
+                    for (auto const& [name, given] : { std::pair { "Motto", "Old bio" }, std::pair { "Motto", "text" }, std::pair { "Motto", "old bio text" },
+                             std::pair { "Price", "15" }, std::pair { "Price", "-1.5" }, std::pair { "Total", "123456789" } }) {
+                        Ran const r = ravel({ j, QStringLiteral("fill"), refOf(form, QString::fromLatin1(name)), QStringLiteral("--value"), QString::fromLatin1(given), t, tab });
+                        if (!refusedFor(r, "text_not_kept"))
+                            putBack.append(QString::fromLatin1(given) + QLatin1Char('=') + word(r));
+                    }
                     //    The choices are words of the page: never in the message, and marked.
                     bool const choicesOk = noChoice.json.value(QStringLiteral("choices")).toArray().contains(QStringLiteral("Business"))
                         && !noChoice.json.value(QStringLiteral("message")).toString().contains(QStringLiteral("Business"))
                         && noChoice.json.value(QStringLiteral("untrusted")).toObject().value(QStringLiteral("fields")).toArray().contains(QStringLiteral("choices"));
-                    bool const loudOk = phoneOk && choicesOk && clean(label) && refusedFor(noChoice, "no_such_option") && refusedFor(notNumber, "text_not_kept")
+                    bool const loudOk = phoneOk && putBack.isEmpty() && choicesOk && clean(label) && refusedFor(noChoice, "no_such_option") && refusedFor(notNumber, "text_not_kept")
                         && refusedFor(off, "element_disabled") && refusedFor(gone, "element_not_found");
                     reportStep(QStringLiteral("19d.an-action-that-did-nothing-is-an-error"), loudOk,
-                        QStringLiteral("label=%1 choice=%2 number=%3 off=%4 gone=%5 phone=%6 choicesMarked=%7")
-                            .arg(word(label), word(noChoice), word(notNumber), word(off), word(gone)).arg(phoneOk).arg(choicesOk));
+                        QStringLiteral("label=%1 choice=%2 number=%3 off=%4 gone=%5 phone=%6 choicesMarked=%7 putBackButOk=%8")
+                            .arg(word(label), word(noChoice), word(notNumber), word(off), word(gone)).arg(phoneOk).arg(choicesOk).arg(putBack.join(QLatin1Char(' '))));
 
                     QList<int> knownTabs;
                     for (auto const& entry : tabMgr->tabs())
@@ -4271,13 +4279,37 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         sentNone = sentNone && ok;
                         asked.append(path + QLatin1Char('=') + QStringList { word(snap), word(read), word(press), word(enter) }.join(QLatin1Char(',')) + more);
                     }
+                    // However the page gives a part of the challenge its name, it is not pressed. Another box is.
+                    int const named = tabMgr->createAgentTab(spaceId, baseUrl + QStringLiteral("/xlike-wall?names"));
+                    wallTabs.append(named);
+                    waitTabReady(named, QStringLiteral("/xlike-wall?names"));
+                    waitUntil([]() { return false; }, 200);
+                    QString const namedId = QString::number(named);
+                    Ran const names = ravel({ j, QStringLiteral("snapshot"), t, namedId });
+                    int called = 0;
+                    for (QJsonValue const& v : names.json.value(QStringLiteral("elements")).toArray())
+                        called += v.toObject().value(QStringLiteral("name")).toString() == QStringLiteral("Verify you are human");
+                    asked.append(QStringLiteral("names=%1,%2").arg(word(names)).arg(called));
+                    sentNone = sentNone && names.code == 0 && called == 5;
+                    for (char const* id : { "inlabel", "forlabel", "labelledby", "buttonby", "picture", "robot", "noname" }) {
+                        Ran const press = ravel({ j, QStringLiteral("click"), QStringLiteral("--selector"), QLatin1Char('#') + QString::fromLatin1(id), t, namedId });
+                        sentNone = sentNone && refusedFor(press, "captcha");
+                        asked.append(QString::fromLatin1(id) + QLatin1Char('=') + word(press));
+                    }
+                    Ran const nonePressed = ravel({ j, QStringLiteral("read"), t, namedId });
+                    Ran const remember = ravel({ j, QStringLiteral("click"), QStringLiteral("--selector"), QStringLiteral("#remember"), t, namedId });
+                    Ran const onePressed = ravel({ j, QStringLiteral("read"), t, namedId });
+                    sentNone = sentNone && nonePressed.json.value(QStringLiteral("markdown")).toString().contains(QStringLiteral("none"))
+                        && remember.code == 0 && onePressed.json.value(QStringLiteral("markdown")).toString().contains(QStringLiteral("remember"));
+                    asked.append(QStringLiteral("remember=") + word(remember));
                     reportStep(QStringLiteral("19k.a-real-challenge-with-links-is-never-sent"), sentNone, asked.join(QLatin1Char(' ')));
 
                     // 6c. A challenge that shows is mentioned, however small it is and whatever see-through thing is
                     //     over it, and nothing is sent. With no words on the page it is a CAPTCHA, not an empty page.
                     bool shownOk = true;
                     asked.clear();
-                    for (QString const& path : { QStringLiteral("/xlike-small?scaled"), QStringLiteral("/xlike-small?tiny"), QStringLiteral("/xlike-small?layer"), QStringLiteral("/xlike-small?through") }) {
+                    for (QString const& path : { QStringLiteral("/xlike-small?scaled"), QStringLiteral("/xlike-small?tiny"), QStringLiteral("/xlike-small?layer"), QStringLiteral("/xlike-small?faded"),
+                             QStringLiteral("/xlike-small?gradient"), QStringLiteral("/xlike-small?through") }) {
                         int const small = tabMgr->createAgentTab(spaceId, baseUrl + path);
                         wallTabs.append(small);
                         waitTabReady(small, path);

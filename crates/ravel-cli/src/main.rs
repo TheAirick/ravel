@@ -22,7 +22,9 @@ fn main() -> ExitCode {
     let args = match parsed {
         Ok(args) => args,
         Err(err) => {
-            if let Some(message) = text_command_usage_error(&words, &err) {
+            if let Some(message) =
+                text_command_usage_error(&words, &err).filter(|_| err.use_stderr())
+            {
                 if words.iter().any(|word| word == "--json") {
                     print_json_error("usage", &message);
                 }

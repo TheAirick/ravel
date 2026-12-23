@@ -384,45 +384,6 @@ QString sharedCaptchaAndHostCheckJs()
         }
         return false;
     }
-    function ravelCleanText(str, maxLen) {
-        const s = ravelStripInvisible(str, false);
-        return maxLen && s.length > maxLen ? s.slice(0, maxLen) : s;
-    }
-    function ravelLabelAccessibleText(lbl, excludeEl, maxLen) {
-        if (!lbl || lbl.nodeType !== 1) return '';
-        const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'HEAD', 'INPUT', 'TEXTAREA', 'SELECT', 'OPTION']);
-        function walk(node) {
-            if (!node) return '';
-            if (node.nodeType === 3) return node.nodeValue || '';
-            if (node.nodeType !== 1) return '';
-            if (excludeEl && node === excludeEl) return '';
-            const tag = (node.tagName || '').toUpperCase();
-            if (SKIP.has(tag)) return '';
-            if (node.hidden || (node.hasAttribute && node.hasAttribute('hidden'))) return '';
-            if (node.inert || (node.hasAttribute && node.hasAttribute('inert'))) return '';
-            if (node.getAttribute && node.getAttribute('aria-hidden') === 'true') return '';
-            if (typeof getComputedStyle === 'function') {
-                try {
-                    const st = getComputedStyle(node);
-                    if (st) {
-                        if (st.display === 'none' || st.visibility === 'hidden' || st.visibility === 'collapse') return '';
-                        const op = parseFloat(st.opacity);
-                        if (!Number.isNaN(op) && op <= 0.05) return '';
-                        const fs = parseFloat(st.fontSize);
-                        if (!Number.isNaN(fs) && fs < 2) return '';
-                        if (ravelColorAlpha(st.color) < 0.05) return '';
-                    }
-                } catch (_) {}
-            }
-            let out = '';
-            for (const ch of Array.from(node.childNodes || [])) {
-                const piece = walk(ch);
-                if (piece) out += (out && !out.endsWith(' ') && !piece.startsWith(' ') ? ' ' : '') + piece;
-            }
-            return out;
-        }
-        return ravelCleanText(walk(lbl), maxLen || 160);
-    }
     function ravelSafeActionLabel(el, maxLen) {
         const cap = maxLen || 120;
         if (!el || el.nodeType !== 1 || isSensitiveInput(el))
@@ -561,42 +522,6 @@ QString buildSnapshotScript(int maxElements, bool interactiveOnly, QString const
         return !!(rect && rect.width > 0 && rect.height > 0);
     }
 
-    function labelAccessibleText(lbl, excludeEl) {
-        if (!lbl || lbl.nodeType !== 1) return '';
-        const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'HEAD', 'INPUT', 'TEXTAREA', 'SELECT', 'OPTION']);
-        function walk(node) {
-            if (!node) return '';
-            if (node.nodeType === 3) return node.nodeValue || '';
-            if (node.nodeType !== 1) return '';
-            if (excludeEl && node === excludeEl) return '';
-            const tag = (node.tagName || '').toUpperCase();
-            if (SKIP.has(tag)) return '';
-            if (node.hidden || (node.hasAttribute && node.hasAttribute('hidden'))) return '';
-            if (node.inert || (node.hasAttribute && node.hasAttribute('inert'))) return '';
-            if (node.getAttribute && node.getAttribute('aria-hidden') === 'true') return '';
-            if (typeof getComputedStyle === 'function') {
-                try {
-                    const st = getComputedStyle(node);
-                    if (st) {
-                        if (st.display === 'none' || st.visibility === 'hidden' || st.visibility === 'collapse') return '';
-                        const op = parseFloat(st.opacity);
-                        if (!Number.isNaN(op) && op <= 0.05) return '';
-                        const fs = parseFloat(st.fontSize);
-                        if (!Number.isNaN(fs) && fs < 2) return '';
-                        if (ravelColorAlpha(st.color) < 0.05) return '';
-                    }
-                } catch (_) {}
-            }
-            let out = '';
-            for (const ch of Array.from(node.childNodes || [])) {
-                const piece = walk(ch);
-                if (piece) out += (out && !out.endsWith(' ') && !piece.startsWith(' ') ? ' ' : '') + piece;
-            }
-            return out;
-        }
-        return clean(walk(lbl), 160);
-    }
-
     function inferRole(el) {
         const explicit = clean(el.getAttribute('role') || '', 40).toLowerCase();
         if (explicit) return explicit;
@@ -618,50 +543,6 @@ QString buildSnapshotScript(int maxElements, bool interactiveOnly, QString const
         if (tag === 'main') return 'main';
         if (el.isContentEditable) return 'textbox';
         return tag;
-    }
-
-    function accessibleName(el) {
-        const aria = clean(el.getAttribute('aria-label') || '', 160);
-        if (aria) return { name: aria, nameSource: 'aria' };
-        const root = (typeof el.getRootNode === 'function' ? el.getRootNode() : document) || document;
-        const labelledBy = clean(el.getAttribute('aria-labelledby') || '', 120);
-        if (labelledBy) {
-            const parts = labelledBy.split(/\s+/).map(id => {
-                const refEl = (typeof root.getElementById === 'function' ? root.getElementById(id) : null) || document.getElementById(id);
-                return refEl ? labelAccessibleText(refEl, el) : '';
-            }).filter(Boolean);
-            if (parts.length > 0) return { name: parts.join(' ').slice(0, 160), nameSource: 'aria' };
-        }
-        if (el.id) {
-            try {
-                const lbl = (typeof root.querySelector === 'function' ? root.querySelector('label[for="' + CSS.escape(el.id) + '"]') : null)
-                    || document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
-                if (lbl) {
-                    const lt = labelAccessibleText(lbl, el);
-                    if (lt) return { name: lt, nameSource: 'aria' };
-                }
-            } catch (_) {}
-        }
-        if (typeof el.closest === 'function') {
-            const wrapLbl = el.closest('label');
-            if (wrapLbl && wrapLbl !== el) {
-                const lt = labelAccessibleText(wrapLbl, el);
-                if (lt) return { name: lt, nameSource: 'aria' };
-            }
-        }
-        const ph = clean(el.getAttribute('placeholder') || '', 120);
-        if (ph) return { name: ph, nameSource: '' };
-        const titleAttr = clean(el.getAttribute('title') || '', 120);
-        if (titleAttr) return { name: titleAttr, nameSource: '' };
-        const tag = (el.tagName || '').toLowerCase();
-        if (tag === 'input') {
-            const t = ('' + (el.type || '')).toLowerCase();
-            if (t === 'submit' || t === 'button' || t === 'reset') {
-                return { name: clean(el.value || '', 120), nameSource: '' };
-            }
-            return { name: clean(el.name || '', 120), nameSource: '' };
-        }
-        return { name: clean(ravelExtractVisibleText(el), 160), nameSource: '' };
     }
 
     const INTERACTIVE_SEL = [
@@ -704,7 +585,7 @@ QString buildSnapshotScript(int maxElements, bool interactiveOnly, QString const
         const refId = '@e' + (refCounter++);
         refsMap.set(refId, el);
         const rect = el.getBoundingClientRect();
-        const nameInfo = accessibleName(el);
+        const nameInfo = ravelAccessibleName(el);
         const item = {
             ref: refId,
             role: inferRole(el),
@@ -1196,10 +1077,18 @@ QString buildFillScript(QString const& refId, QString const& selector, QString c
     // empty, didn't take the text.
     if (tag === 'input' || tag === 'textarea') {
         const now = '' + (el.value || '');
-        // The same text given again comes out the same again: a field that writes numbers its own way has it.
-        const bare = (text) => text.replace(/[^\p{L}\p{N}]+/gu, '').toLowerCase();
-        const has = bare(VALUE) !== '' && (bare(now) === bare(VALUE) || (bare(VALUE).length > 3 && bare(now).includes(bare(VALUE))));
-        if (now !== VALUE && !has && (now === before || now === '')) {
+        // The same number given again comes out the same again: a field that writes a phone number its own way has it.
+        const isSameNumber = (given, shown) => {
+            if (/\p{L}/u.test(given + shown)) return false;
+            const a = given.replace(/\D/g, ''), b = shown.replace(/\D/g, '');
+            const minus = (text) => /^\D*-\s*\d/.test(text);
+            const cents = (text) => (text.trim().match(/[.,](\d{1,2})$/) || ['', ''])[1];
+            if (minus(given) !== minus(shown) || cents(given) !== cents(shown)) return false;
+            if (a.length >= 4 && a === b) return true;
+            // A country code more or less.
+            return a.length >= 7 && b.length >= 7 && Math.abs(a.length - b.length) <= 3 && (a.endsWith(b) || b.endsWith(a));
+        };
+        if (now !== VALUE && (now === before || now === '') && !isSameNumber(VALUE, now)) {
             return R.jsonStringify({ ok: false, error: 'text_not_kept', message: 'The field did not take the text. It may want another form (a date as 2026-12-31, a number without letters). Take a new snapshot to see what it holds.', href, title });
         }
     }

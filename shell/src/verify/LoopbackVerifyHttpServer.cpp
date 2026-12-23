@@ -1182,7 +1182,23 @@ document.addEventListener("click", () => { window.clicks++; ask().then(r => { wi
                     for (char const* name : { "Home", "Help", "Status", "Privacy", "Terms", "Contact" })
                         body.append(QByteArrayLiteral("<p><a href=\"/xlike-feed\">") + name + QByteArrayLiteral("</a></p>"));
                     body.append(QByteArrayLiteral("</div>"));
-                    if (req.contains("?shadow")) {
+                    if (req.contains("?names")) {
+                        // The challenge with a name of every kind, and one box that has nothing to do with it.
+                        title = QByteArrayLiteral("Just a moment...");
+                        body = QByteArrayLiteral(
+                                   "<header><input id=\"q\" type=\"search\" placeholder=\"Search\"></header><p id=\"pressed\">none</p>"
+                                   "<p><label><input id=\"inlabel\" type=\"checkbox\"> Verify you are human</label></p>"
+                                   "<p><input id=\"forlabel\" type=\"checkbox\"><label for=\"forlabel\">Verify you are human</label></p>"
+                                   "<p id=\"says\">Verify you are human</p>"
+                                   "<p><input id=\"labelledby\" type=\"checkbox\" aria-labelledby=\"says\"></p>"
+                                   "<p><button id=\"buttonby\" type=\"button\" aria-labelledby=\"says\">Go</button></p>"
+                                   "<p><button id=\"picture\" type=\"button\"><img alt=\"Verify you are human\" width=\"80\" height=\"20\" "
+                                   "src=\"data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==\"></button></p>"
+                                   "<p><label><input id=\"robot\" type=\"checkbox\"> I am not a robot</label></p>"
+                                   "<p><input id=\"noname\" name=\"box\" type=\"checkbox\"> Tick it</p>"
+                                   "<p><label><input id=\"remember\" type=\"checkbox\"> Remember me</label></p>"
+                                   "<script nonce=\"ravel\">document.addEventListener('click',e=>{if(e.target.id)document.getElementById('pressed').textContent=e.target.id;});</script>");
+                    } else if (req.contains("?shadow")) {
                         body.append(QByteArrayLiteral(
                             "<div id=\"host\" tabindex=\"0\" style=\"width:300px;height:80px\"></div><script nonce=\"ravel\">"
                             "const inside=document.getElementById('host').attachShadow({mode:'closed'});"
@@ -1209,6 +1225,10 @@ document.addEventListener("click", () => { window.clicks++; ask().then(r => { wi
                                              "<div style=\"position:relative;width:300px;height:200px\">"
                                              "<iframe id=\"arkoseFrame\" title=\"arkose\" src=\"/fake-arkoselabs-frame\" style=\"")
                         + style + QByteArrayLiteral("\"></iframe>");
+                    if (req.contains("?faded")) // white, but as faint as the box around it
+                        body.append(QByteArrayLiteral("<div style=\"opacity:0\"><div style=\"position:absolute;left:0;top:0;width:300px;height:200px;background:#fff\"></div></div>"));
+                    if (req.contains("?gradient"))
+                        body.append(QByteArrayLiteral("<div style=\"position:absolute;left:0;top:0;width:300px;height:200px;background-image:linear-gradient(rgba(0,0,0,.1),rgba(0,0,0,.2))\"></div>"));
                     if (req.contains("?layer"))
                         body.append(QByteArrayLiteral("<div style=\"position:absolute;left:0;top:0;width:300px;height:200px;background:rgba(0,0,0,.1)\"></div>"));
                     body.append(QByteArrayLiteral("</div>"));
@@ -1235,6 +1255,8 @@ document.addEventListener("click", () => { window.clicks++; ask().then(r => { wi
                             "field.addEventListener('input',()=>{bio=field.value;});"
                             "const kind=add(form,'select',{'aria-label':'Kind'});add(kind,'option',{value:'p'},'Personal');add(kind,'option',{value:'b'},'Business');"
                             "add(form,'input',{type:'number','aria-label':'Age'});"
+                            "for(const [name,was] of [['Motto','Old bio text'],['Price','1.5'],['Total','1234567.89']]){const old=add(form,'input',{'aria-label':name});"
+                            "old.value=was;old.addEventListener('input',()=>{old.value=was;});}"
                             "const phone=add(form,'input',{type:'tel','aria-label':'Phone'});phone.addEventListener('input',()=>{"
                             "const d=phone.value.replace(/[^0-9]/g,'');phone.value='('+d.slice(0,3)+') '+d.slice(3,6)+'-'+d.slice(6);});"
                             "add(form,'button',{type:'button',disabled:''},'Delete');"

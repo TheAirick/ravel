@@ -1046,6 +1046,11 @@ fn rav291_text_that_starts_with_a_dash_is_text_or_refused_never_help() {
         let output = run_against_browser(done.clone(), words);
         assert_eq!(output.status.code(), Some(0), "{words:?}: {output:?}");
     }
+    for words in [&["--help", "fill"][..], &["-h", "type"], &["help", "fill"]] {
+        let args: Vec<&std::ffi::OsStr> = words.iter().map(|a| a.as_ref()).collect();
+        let output = run_ravel(&args);
+        assert_eq!(output.status.code(), Some(0), "{words:?}: {output:?}");
+    }
     // Asking for help still works, and help names no -h.
     for name in ["fill", "type"] {
         let output = run_ravel(&[name.as_ref(), "--help".as_ref()]);
