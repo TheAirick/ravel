@@ -157,6 +157,10 @@ materialize_include_dir RequestServer
 materialize_include_dir Services
 materialize_include_dir Services/RequestServer
 for hdr in CacheLevel.h IsPrivate.h SiteBinding.h; do
+  if [ ! -e "$src/Services/RequestServer/$hdr" ]; then
+    echo "error: this Ladybird has no Services/RequestServer/$hdr, which both SDK recipes copy: update this script and ladybirdSdkHeaders in flake.nix" >&2
+    exit 1
+  fi
   cp "$src/Services/RequestServer/$hdr" "$out/include/RequestServer/$hdr"
   ln -sf "$out/include/RequestServer/$hdr" "$out/include/Services/RequestServer/$hdr"
 done

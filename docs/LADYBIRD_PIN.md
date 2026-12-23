@@ -95,8 +95,9 @@ Auditing all **756** transitive headers referenced by `LibWebView/*.h` on `51864
 2. **Service IPC endpoint header symlinks** (34 across 8 service directories at that audit) installed under `include/Libraries/` rather than service subdirs (guarded by existence checks so zero stale/broken symlinks can be created):
    - `Compositor` (6), `MediaServer` (2), `RequestServer` (4), `AudioServer` (4), `CameraServer` (4), `ImageDecoder` (4), `VideoDecoderServer` (4), `WebContent` (6)
    - From the 2026-12-22 pin also `LibScreenCapture` (2) and `ScreenCaptureServer` (2), for screen sharing
-3. **4 source headers** copied from `ladybirdEngine.src`:
-   - `Services/RequestServer/{CacheLevel.h,IsPrivate.h,RequestType.h,SiteBinding.h}`
+3. **3 source headers** copied from `ladybirdEngine.src`:
+   - `Services/RequestServer/{CacheLevel.h,IsPrivate.h,SiteBinding.h}` (`RequestType.h` too until 2026-12-23, when
+     Ladybird removed it). If Ladybird removes another, the engine build stops in its first minute and names both recipes.
 4. **1 generated FFI header:**
    - `LibURL/RustFFI.h` generated hermetically via `cbindgen` from `Libraries/LibURL/Rust/`.
 5. **Clean CMake target ([`shell/cmake/RavelLadybird.cmake`](../shell/cmake/RavelLadybird.cmake)):**
