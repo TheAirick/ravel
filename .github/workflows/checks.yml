@@ -22,7 +22,7 @@ jobs:
   rust:
     name: Rust
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 10
     env:
       # The version in the Nix dev shell (`nix develop --command rustc --version`), so a new Rust
       # with new lints can't break this by itself. Change it when flake.lock moves to another one.
@@ -43,7 +43,7 @@ jobs:
   scripts:
     name: Scripts and release notes
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
