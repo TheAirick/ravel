@@ -15,6 +15,8 @@
 #include <optional>
 #include <sys/types.h>
 
+class QFileSystemWatcher;
+
 namespace Ravel {
 
 // Linux cgroup v2 whole-tab freezer using unprivileged delegated systemd user scopes
@@ -78,6 +80,16 @@ public:
     // False with the fake tree and in-memory test backends (their PIDs are made up).
     bool usesRealProcesses() const { return m_backendKind == Backend::Systemd; }
     bool isAvailable() const { return m_available; }
+    // Why tabs can't be frozen now (RAV-75).
+    enum class Support {
+        Working,
+        // The user's service manager isn't on the session bus (yet): Ravel started right after the
+        // computer did, or the service was restarted. Freezing turns on by itself once it is.
+        WaitingForSession,
+        CantWork, // on this computer
+        Stopped, // it worked, and only a new Ravel can bring it back
+    };
+    Support support() const { return m_available ? Support::Working : m_support; }
     pid_t shellPid() const { return m_shellPid; }
     double lastThawLatencyMs() const { return m_lastThawLatencyMs; }
 
@@ -294,6 +306,8 @@ public:
     // ---- Testing backends ----
     void setTestBackendHooks(TestBackendHooks hooks);
     void clearTestBackendHooks();
+    // What Settings says about freezing, without a real service manager. clearTestBackendHooks() ends it.
+    void setSupportForTesting(Support support);
     // File-backed fake cgroup tree rooted at `root` (a temp dir). Scopes are directories created
     // synchronously under <root>/app.slice/, placement writes PIDs into their cgroup.procs, and every
     // control file write goes through the same containment-checked code as the real backend.
@@ -355,7 +369,15 @@ private:
     void releaseScopeUnit(ScopeRecord& rec, bool blocking);
 
     void probeBackend();
-    void markBackendUnavailableOnce(QString const& reason);
+    void markBackendUnavailableOnce(QString const& reason, Support support);
+    // RAV-75: event-driven, no polling. Listens for the service manager on the session bus, or for
+    // the bus itself when its socket isn't there yet.
+    void waitForSession(QString const& reason);
+    void watchForServiceManager();
+    void watchForBusSocket();
+    void tryLateBus(int attempt);
+    void waitForServiceManagerReply();
+    void turnOn();
     bool isPidAlive(pid_t pid) const;
     bool trackPidIfTrusted(pid_t pid);
     void trackPid(pid_t pid);
@@ -389,9 +411,19 @@ private:
     void emitFrozenDiffs();
     bool aScopeMayFreezeSoon() const;
 
+    // Whether a process the shell starts now should be remembered: it gets a scope now, or once
+    // the service manager is there.
+    bool mayPlaceProcesses() const { return m_available || m_support == Support::WaitingForSession; }
+
     pid_t m_shellPid { 0 };
     bool m_available { false };
     bool m_loggedUnavailable { false };
+    Support m_support { Support::CantWork };
+    QObject* m_serviceWatcher { nullptr };
+    QFileSystemWatcher* m_busSocketWatcher { nullptr };
+    bool m_tryingLateBus { false };
+    int m_noReplyWaits { 0 };
+    bool m_directPlacementWanted { false };
     QString m_backend { QStringLiteral("unavailable") };
     Backend m_backendKind { Backend::Systemd };
     QString m_cgroupRoot { QStringLiteral("/sys/fs/cgroup") };

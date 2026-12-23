@@ -13,6 +13,7 @@
 #include "engine/RavelWebViewItem.h"
 #include "engine/StringUtils.h"
 #include "importer/BrowserImportService.h"
+#include "lifecycle/TabLifecycleManager.h"
 #include "model/SettingsRoutes.h"
 #include "model/TabManager.h"
 #include "model/UrlDisplayParts.h"
@@ -2618,6 +2619,32 @@ bool runVerifySettings(VerifyContext& ctx)
                             QImage const img = rootWindow->grabWindow();
                             img.save(QDir(shotDir).filePath(QStringLiteral("settings-%1.png").arg(slug)));
                         }
+                    }
+
+                    // (j) RAV-75: while hidden tabs can't doze or freeze, Performance says why, above the choices it is
+                    // about. The note comes and goes by itself with what it says.
+                    {
+                        using Support = Ravel::CgroupFreezer::Support;
+                        auto* lifecycle = Ravel::TabLifecycleManager::instance();
+                        bool const lifecycleWas = config->lifecycleEnabled();
+                        config->setLifecycleEnabled(true);
+                        tabMgr->activateTab(freshTab);
+                        tabMgr->settingsNavigate(freshTab, QStringLiteral("performance"));
+                        auto shownNote = [&]() {
+                            auto* p = pageForTab(freshTab);
+                            auto* note = p ? findQuickItem(p, QStringLiteral("settingsFreezeNote")) : nullptr;
+                            return note && note->isVisible() && note->height() > 0 ? note->property("text").toString() : QString();
+                        };
+                        for (Support const support : { Support::WaitingForSession, Support::Working, Support::CantWork, Support::Stopped }) {
+                            lifecycle->freezer().setSupportForTesting(support);
+                            QString const expected = lifecycle->freezeNote();
+                            if (expected.isEmpty() != (support == Support::Working) || !pumpUntil([&]() { return shownNote() == expected; }, 15000))
+                                fail18(QStringLiteral("freezing note %1: shows '%2', not '%3'").arg(int(support)).arg(shownNote(), expected));
+                            if (!shotDir.isEmpty() && support != Support::Working)
+                                rootWindow->grabWindow().save(QDir(shotDir).filePath(QStringLiteral("settings-freeze-note-%1.png").arg(int(support))));
+                        }
+                        lifecycle->freezer().clearTestBackendHooks();
+                        config->setLifecycleEnabled(lifecycleWas);
                     }
 
                     tabMgr->closeTab(freshTab);

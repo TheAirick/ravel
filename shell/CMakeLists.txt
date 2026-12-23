@@ -2057,6 +2057,11 @@ target_link_libraries(ravel-lifecycle-tests PRIVATE
 if(Qt6DBus_FOUND)
     target_link_libraries(ravel-lifecycle-tests PRIVATE Qt6::DBus)
     target_compile_definitions(ravel-lifecycle-tests PRIVATE RAVEL_HAS_QT_DBUS=1)
+    # RAV-75: a session bus and a stand-in service manager that arrive after Ravel.
+    find_program(RAVEL_TEST_DBUS_DAEMON dbus-daemon)
+    if(RAVEL_TEST_DBUS_DAEMON)
+        target_compile_definitions(ravel-lifecycle-tests PRIVATE "RAVEL_TEST_DBUS_DAEMON=\"${RAVEL_TEST_DBUS_DAEMON}\"")
+    endif()
 endif()
 
 if(Qt6WaylandClient_FOUND)
