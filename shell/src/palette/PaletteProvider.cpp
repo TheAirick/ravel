@@ -41,6 +41,43 @@ constexpr ActionSpec kAllowedActions[] = {
     { "pause-idle-tabs", "Sleep Hidden Tabs Now", "Put hidden tabs to sleep, each by its own level", "" },
 };
 
+// RAV-264: what the hover card of a split offers, for the page you are in, in the same words. Listed
+// only while they would do something. Closing the split is never offered to, or taken from, palette.sock.
+constexpr ActionSpec kSplitActions[] = {
+    { "split-swap", "Swap Sides", "Swap the two pages of this split", "" },
+    { "split-move-left", "Move Left", "Move this page to the left in the split", "Ctrl+Alt+Shift+[" },
+    { "split-move-right", "Move Right", "Move this page to the right in the split", "Ctrl+Alt+Shift+]" },
+    { "split-even", "Even Widths", "Give the pages of this split the same width", "" },
+    { "split-out", "Take Out", "Take this tab out of the split", "" },
+    { "split-pin", "Pin Split", "Pin these tabs together", "" },
+    { "split-unpin", "Unpin Split", "Unpin the tabs of this split", "" },
+    { "split-close", "Close Split", "Close every tab of this split", "" },
+};
+
+bool splitActionApplies(QVariantMap const& split, QString const& slug, bool forSocket)
+{
+    if (split.isEmpty())
+        return false;
+    int const index = split.value(QStringLiteral("index")).toInt();
+    int const count = split.value(QStringLiteral("count")).toInt();
+    bool const pinned = split.value(QStringLiteral("pinned")).toBool();
+    if (slug == QLatin1String("split-swap"))
+        return count == 2;
+    if (slug == QLatin1String("split-move-left"))
+        return count > 2 && index > 0;
+    if (slug == QLatin1String("split-move-right"))
+        return count > 2 && index < count - 1;
+    if (slug == QLatin1String("split-even"))
+        return split.value(QStringLiteral("uneven")).toBool();
+    if (slug == QLatin1String("split-pin"))
+        return !pinned;
+    if (slug == QLatin1String("split-unpin"))
+        return pinned;
+    if (slug == QLatin1String("split-close"))
+        return !forSocket;
+    return slug == QLatin1String("split-out");
+}
+
 bool hasControlChars(QString const& s)
 {
     for (QChar const ch : s) {
@@ -305,6 +342,10 @@ QString PaletteProvider::normalizeKindFilter(QString const& kind)
 bool PaletteProvider::isAllowedActionSlug(QString const& slug)
 {
     for (ActionSpec const& spec : kAllowedActions) {
+        if (slug == QLatin1StringView(spec.slug))
+            return true;
+    }
+    for (ActionSpec const& spec : kSplitActions) {
         if (slug == QLatin1StringView(spec.slug))
             return true;
     }
@@ -621,6 +662,33 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
         }
     }
 
+    if (m_tabManager && (normalizedKind == QStringLiteral("all") || normalizedKind == QStringLiteral("action"))
+        && !(forSocket && isWorkspaceHiddenFromSocket(m_tabManager->activeWorkspaceId()))) {
+        QVariantMap const split = m_tabManager->splitInfo(m_tabManager->activeTabId());
+        for (ActionSpec const& spec : kSplitActions) {
+            QString const slug = QString::fromLatin1(spec.slug);
+            if (!splitActionApplies(split, slug, forSocket))
+                continue;
+            QString const title = QString::fromLatin1(spec.title);
+            QString const subtitle = QString::fromLatin1(spec.subtitle);
+            int const score = scoreItem(title, subtitle, QStringLiteral("Action"), 470, 0);
+            if (score <= 0)
+                continue;
+            pushResult(PaletteItemResult {
+                .id = QStringLiteral("action:%1").arg(slug),
+                .kind = QStringLiteral("action"),
+                .title = title,
+                .subtitle = subtitle,
+                .workspace = QString(),
+                .workspaceAccent = QString(),
+                .favicon = QString(),
+                .shortcut = QString::fromLatin1(spec.defaultShortcut),
+                .badges = {},
+                .score = score,
+            });
+        }
+    }
+
     std::stable_sort(entries.begin(), entries.end(), [](SortEntry const& a, SortEntry const& b) {
         if (a.item.score != b.item.score)
             return a.item.score > b.item.score;
@@ -885,6 +953,12 @@ QVariantMap PaletteProvider::executeFromSocket(QString const& itemId)
         if (TabEntry const* active = m_tabManager->tabById(m_tabManager->activeTabId());
             active && isWorkspaceHiddenFromSocket(active->workspaceId))
             return makeExecResult(false, trimmed, target, QStringLiteral("No active web page to launch"));
+    } else if (prefix == QStringLiteral("action") && m_tabManager) {
+        // The split actions work on the page in front: the same Space rule as the list, and no closing.
+        for (ActionSpec const& spec : kSplitActions) {
+            if (target == QLatin1StringView(spec.slug) && (activeSpaceHidden || target == QStringLiteral("split-close")))
+                return makeExecResult(false, itemId, {}, QStringLiteral("Unknown or disallowed action '%1'").arg(target));
+        }
     }
     QVariantMap result = execute(itemId);
     result.insert(QStringLiteral("message"), sanitizeSocketText(result.value(QStringLiteral("message")).toString()));
@@ -1047,6 +1121,32 @@ QVariantMap PaletteProvider::execute(QString const& itemId)
                 target,
                 newPaneId >= 0 ? QStringLiteral("Opened Split View with tab %1").arg(newPaneId)
                                : QStringLiteral("Could not open Split View"));
+        }
+        for (ActionSpec const& spec : kSplitActions) {
+            if (target != QLatin1StringView(spec.slug))
+                continue;
+            int const tabId = m_tabManager ? m_tabManager->activeTabId() : -1;
+            QVariantMap const split = m_tabManager ? m_tabManager->splitInfo(tabId) : QVariantMap();
+            if (!splitActionApplies(split, target, false))
+                return makeExecResult(false, trimmed, target, QStringLiteral("Not possible in this split"));
+            QString const splitId = split.value(QStringLiteral("id")).toString();
+            bool ok = true;
+            if (target == QStringLiteral("split-swap"))
+                ok = m_tabManager->moveSplitPane(tabId, split.value(QStringLiteral("index")).toInt() > 0 ? -1 : 1);
+            else if (target == QStringLiteral("split-move-left"))
+                ok = m_tabManager->moveSplitPane(tabId, -1);
+            else if (target == QStringLiteral("split-move-right"))
+                ok = m_tabManager->moveSplitPane(tabId, 1);
+            else if (target == QStringLiteral("split-even"))
+                ok = m_tabManager->resetSplitPaneRatios(splitId);
+            else if (target == QStringLiteral("split-out"))
+                ok = m_tabManager->unsplitTab(tabId);
+            else if (target == QStringLiteral("split-close"))
+                ok = m_tabManager->requestCloseSplitGroup(splitId);
+            else
+                m_tabManager->setTabPinned(tabId, target == QStringLiteral("split-pin"));
+            emit raiseMainWindowRequested();
+            return makeExecResult(ok, trimmed, target, ok ? QString::fromLatin1(spec.title) : QStringLiteral("Could not change the split"));
         }
         if (target == QStringLiteral("open-peek")) {
             if (receivers(SIGNAL(openPeekRequested())) > 0) {
