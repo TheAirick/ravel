@@ -4,6 +4,39 @@ Every Ravel build, newest first, in plain words. Each build names the Ladybird
 engine it was built with, and a build with a newer engine starts with highlights
 from the Ladybird team's work on it.
 
+## 0.1.0-nightly.13 · December 23, 2026 · Ladybird engine of December 23, 2026
+
+### Engine: Ladybird of December 23, 2026
+
+Highlights from the Ladybird team's work on the engine:
+
+- Tabs you switch away from let go of some of the memory used to draw them sooner.
+- The Ladybird team reports faster scripts, such as ones that search and replace text or copy lists.
+- Charts and other drawings on a page skip drawing work that nobody would see.
+- Pages keep running while the helpers that play their sound and video or decode their pictures start.
+- Some pages built as grids line up closer to how other browsers show them.
+- Text files on your computer with unusual endings open as text.
+
+### Fixed
+
+- **Freezing background tabs now also works when Ravel starts right after you log in.** It could stay off until you restarted Ravel. If your computer can't freeze tabs, Settings, Performance now says so and why.
+- **The page is where you left it when Picture-in-Picture ends.** Putting a video in Picture-in-Picture made its page jump to the top and stay there. Now you come back to the same place.
+- **Links to other sites leave your Essentials alone in Mini Ravel too.** While an Essential was showing in Mini Ravel, a link to another site replaced its page. Now the Essential goes back to its tile as you left it, and the link opens in Mini Ravel.
+- **Agents are told when an address can't be opened because its port number is impossible.** Ravel used to answer that such an address was open, although no page could ever load from it. Port numbers go from 1 to 65535; anything else is now refused with a message that says so.
+- **History keeps a page's name when you leave before the page has loaded.** Opening a page you had visited before replaced its name with its address until the page gave a name again. Now the known name stays, and a new name still replaces it.
+- **A web app that uses one name for all its pages keeps it when a reload fails.** Tabs, Pinned tabs and Essentials showed the site's address instead of the app's name if you had moved around in the app before the reload.
+- **A link opened while Ravel is still starting now opens, exactly once.** Opening Ravel or a link a second time during a slow start could fail with an error, or open the link more than once. Now it waits up to 30 seconds for the first Ravel.
+- **Assistants you allow to use Ravel can scroll and click on more sites.** Ordinary pages on sites with strict security settings were mistaken for a CAPTCHA, so everything there was refused. Real CAPTCHAs are still left to you.
+- **You can drag a tab without switching to it.** The page you are looking at stays in front while you drag a tab, tile or stack, and a sleeping tab stays asleep, so you can drop one on the tab you are on to see both side by side. A click still answers as you press, and the page opens when you let go.
+- **A split or a stack you close comes back whole when you reopen it.** Ctrl+Shift+T and Recently Closed on the start page bring back all its tabs in one step, side by side or stacked as before. Until now they were gone for good.
+- **A folder you close comes back whole when you reopen it.** Ctrl+Shift+T and Recently Closed on the start page bring back its name, color, place, splits, stacks and inner folders, with its tabs asleep so even a big folder opens lightly. Undo after Clear brings folders back too.
+- **Restarting Ravel after an update shouldn't make 1Password turn it away any more.** It could refuse until you closed Ravel and opened it yourself; do that once more after this update. When you ask for a login and a password manager can't answer, Ravel now says why and what to do, with a button to try again.
+- **Clearing or deleting a Sandboxed Space also forgets the tabs you closed there.** Until now Ctrl+Shift+T could still bring them back until you quit Ravel. Tabs closed in your other Spaces are kept.
+
+### Smaller
+
+- **If Ravel is stuck and can't open a link from another app, your desktop now tells you.** After 30 seconds without an answer, a message names the site and says the link was not opened. Your desktop needs to support notifications.
+
 ## 0.1.0-nightly.12 · December 22, 2026 · Ladybird engine of December 22, 2026
 
 ### New
