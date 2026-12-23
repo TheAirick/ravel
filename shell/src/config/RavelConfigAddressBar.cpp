@@ -788,6 +788,11 @@ AddressParts split_address(QString const& url)
         return QString::fromUtf8(view.characters_without_null_termination(), static_cast<qsizetype>(view.length()));
     };
     auto const page = URL::Parser::basic_parse(StringView { utf8.constData(), static_cast<size_t>(utf8.size()) });
+    if (page.has_value() && !page->host().has_value()) {
+        // An email address, a blank page, data: there is no site to name, so all of it is shown (RAV-255).
+        parts.rest = url;
+        return parts;
+    }
     if (page.has_value() && !page->serialized_host().is_empty()) {
         parts.plainSite = parts.shownSite = text(page->serialized_host());
         if (parts.plainSite.contains(QStringLiteral("xn--")) && !url.contains(parts.plainSite, Qt::CaseInsensitive)) {

@@ -1354,6 +1354,14 @@ void testTypedAddressIsFirstRow()
                 && provider.buildGoToItem(text).isEmpty() && provider.openTabItemForAddress(text).isEmpty(),
             QStringLiteral("RAV-223: '%1' gets the search row only (got %2)").arg(text, rowIds(rows).join(QLatin1Char(' '))));
     }
+    // RAV-255: the label itself also copes with an address that has no site: it shows all of it and names none.
+    for (QString const& url : { QStringLiteral("mailto:someone@example.com"), QStringLiteral("about:blank"), QStringLiteral("data:text/html,hi"),
+             QStringLiteral("tel:+15550100") }) {
+        QString plainName = QStringLiteral("unset"), site = QStringLiteral("unset");
+        QString const label = Ravel::RavelConfig::goToAddressLabel(url, 60, &plainName, &site);
+        expect(label == QStringLiteral("Go to ") + url && plainName.isEmpty() && site.isEmpty(),
+            QStringLiteral("RAV-255: '%1' has no site (got '%2', site '%3')").arg(url, label, site));
+    }
     // A long site name always shows its ending, which says whose site it is.
     QString const fake = QStringLiteral("paypal.com.secure.login.account.verify.session.customer.support.evil.com");
     QString const longPath = QStringLiteral("/a-very-long-page-name-that-does-not-fit-in-the-row-at-all/index");
