@@ -24,8 +24,8 @@ with kind: engine and a short list of plain-English highlights from the Ladybird
     - Pages with large tables scroll more smoothly.
     - More sites that use web fonts show the right letters.
 
-They render first in a build, under "Engine: Ladybird of <date>", credited to the
-Ladybird team.
+They render last in a build, after Ravel's own news, under
+"Engine: Ladybird of <date>", credited to the Ladybird team.
 
 Usage:
     scripts/changelog.py --check
@@ -96,7 +96,7 @@ ENGINE_TITLE_RE = re.compile(r"^Engine: Ladybird of (?P<date>[A-Z][a-z]+ \d{1,2}
 CHANGELOG_INTRO = """# What's new in Ravel
 
 Every Ravel build, newest first, in plain words. Each build names the Ladybird
-engine it was built with, and a build with a newer engine starts with highlights
+engine it was built with, and a build with a newer engine also has highlights
 from the Ladybird team's work on it.
 """
 
@@ -116,6 +116,9 @@ FORBIDDEN = [
     (re.compile(r"\b(?:[0-9a-f]*\d[0-9a-f]*[a-f][0-9a-f]*|[0-9a-f]*[a-f][0-9a-f]*\d[0-9a-f]*)\b"),
      "a commit hash"),
     (re.compile(r"\bcommit\b", re.IGNORECASE), "talk of commits"),
+    # _slanted_ or __bold__ words; underscores inside a name (snake_case) or an address are fine.
+    (re.compile(r"(?<![\w/.:@=&?#%+~\\])_+(?=[^\s_]).*?[^\s_\\]_+(?![\w/@=&?#%+~])(?![.:]\w)"),
+     "text slanted with underscores, which the website can't show (use plain words)"),
 ]
 _HASH_LEN = (7, 40)
 
@@ -335,9 +338,9 @@ def load_fragments(unreleased: Path) -> tuple[list[Fragment], list[str]]:
             errors.append(str(err))
 
     def order(f: Fragment):
-        if f.kind == ENGINE_KIND:  # newest engine update first
-            return (0, -f.engine_date.toordinal(), f.path.name)
-        return (1 + KINDS.index(f.kind), f.number, f.path.name)
+        if f.kind == ENGINE_KIND:  # after Ravel's own news, newest engine update first
+            return (len(KINDS), -f.engine_date.toordinal(), f.path.name)
+        return (KINDS.index(f.kind), f.number, f.path.name)
 
     fragments.sort(key=order)
     return fragments, errors
@@ -350,16 +353,16 @@ def human_date(day: _dt.date) -> str:
 def render_section(version: str, day: _dt.date, engine: _dt.date,
                    fragments: list[Fragment]) -> str:
     out = [f"## {version} · {human_date(day)} · Ladybird engine of {human_date(engine)}"]
-    engine_notes = [f for f in fragments if f.kind == ENGINE_KIND]
-    if engine_notes:
-        out += ["", f"### {ENGINE_TITLE.format(date=human_date(engine))}", "", ENGINE_CREDIT, ""]
-        out += [f.render() for f in engine_notes]
     for kind in KINDS:
         entries = [f for f in fragments if f.kind == kind]
         if not entries:
             continue
         out += ["", f"### {SECTION_TITLES[kind]}", ""]
         out += [f.render() for f in entries]
+    engine_notes = [f for f in fragments if f.kind == ENGINE_KIND]
+    if engine_notes:
+        out += ["", f"### {ENGINE_TITLE.format(date=human_date(engine))}", "", ENGINE_CREDIT, ""]
+        out += [f.render() for f in engine_notes]
     return "\n".join(out) + "\n"
 
 
@@ -569,15 +572,15 @@ def check_changelog(text: str) -> list[str]:
                 group = next(k for k, v in SECTION_TITLES.items() if v == title)
             else:
                 problems.append(f"CHANGELOG.md:{number}: group {title!r} should be "
-                                "Engine: Ladybird of <date>, New, Fixed or Smaller")
+                                "New, Fixed, Smaller or Engine: Ladybird of <date>")
                 group = None
                 continue
-            order = [ENGINE_KIND] + list(KINDS)
+            order = list(KINDS) + [ENGINE_KIND]
             if group in groups_seen:
                 problems.append(f"CHANGELOG.md:{number}: group {title!r} appears twice in {section}")
             elif groups_seen and order.index(group) < order.index(groups_seen[-1]):
                 problems.append(f"CHANGELOG.md:{number}: groups go in the order "
-                                "Engine, New, Fixed, Smaller")
+                                "New, Fixed, Smaller, Engine")
             groups_seen.append(group)
         elif not section or not line.strip():
             continue

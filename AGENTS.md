@@ -349,8 +349,9 @@ on fd 9 is checked by `scripts/tests/cloud-lock.sh` (see §5).
 `CHANGELOG.md` is Ravel's running list of builds, newest first, written for everyone: one bold
 sentence about what changed for the user, then one or two sentences of detail, grouped under
 **New**, **Fixed** and **Smaller**. Each build's header names the Ladybird engine date it was built
-with, and a build that moves to a newer engine opens with an **Engine** part: plain-English highlights
-from that Ladybird update, credited to the Ladybird team. The website (ravelbrowser.com) will render this file later; the browser itself doesn't.
+with, and a build that moves to a newer engine ends with an **Engine** part, after Ravel's own news:
+plain-English highlights from that Ladybird update, credited to the Ladybird team. The website shows
+this file at ravelbrowser.com/release-notes/ and depends on these part names; the browser only links to it.
 
 To avoid merge conflicts, branches never edit `CHANGELOG.md`. They add fragments instead, one per
 user-visible change (usually one per branch):
@@ -383,7 +384,7 @@ It used to start a second copy on the same profile, which could overwrite your s
   - More sites that use web fonts show the right letters.
   ```
 
-  In the build they render first, as `### Engine: Ladybird of <date>` with the line "Highlights from
+  In the build they render last, as `### Engine: Ladybird of <date>` with the line "Highlights from
   the Ladybird team's work on the engine:" above the bullets. A release refuses engine notes whose
   date doesn't match `pins/ladybird.json` (or `--engine-date`).
 - `python3 scripts/changelog.py --check` validates the fragments, `changes/nightly.json`, and
