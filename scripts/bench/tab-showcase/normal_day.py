@@ -214,7 +214,20 @@ class Day(showcase.Run):
     def write_cgroups(self) -> None:
         """For normal-day.sh, which stops what a killed run left behind: this run's own scopes and no others."""
         names = {f"{self.d.unit}.scope"} | {n for n in (c.split("/")[-1] for c in list(self.cgroups_seen)) if self.own_scope(n)}
-        (self.out / "cgroups.txt").write_text("\n".join(sorted(names)) + "\n")
+        tmp = self.out / "cgroups.txt.new"  # whole or not at all, also when killed right here
+        tmp.write_text("\n".join(sorted(names)) + "\n")
+        tmp.replace(self.out / "cgroups.txt")
+
+    def note_moved_scope(self) -> None:
+        """Helium moves itself out of its launch scope as it starts. Put the new scope on the list at once: the
+        readings that find it otherwise begin only when the browser is up."""
+        until = time.monotonic() + 30
+        while not self.stop.wait(0.2) and time.monotonic() < until:
+            scope = read(f"/proc/{self.d.proc.pid}/cgroup").strip().split("::")[-1] if self.d.proc else ""
+            if scope.split("/")[-1].startswith("app-") and self.own_scope(scope.split("/")[-1]):
+                self.cgroups_seen.add("/sys/fs/cgroup" + scope)
+                return self.write_cgroups()
+        return None
 
     def check_isolation(self, when: str) -> None:
         """Prove it from the outside, from /proc: every process of the test browser sits in this run's own
@@ -484,6 +497,8 @@ class Day(showcase.Run):
     def start_browser(self) -> None:
         self.phase = "start"
         self.write_cgroups()  # before there is anything to leave behind
+        if self.a.browser == "helium":
+            threading.Thread(target=self.note_moved_scope, daemon=True).start()
         self.d.start(self.purls["home"])
         time.sleep(5)
         if self.a.browser == "ravel":
@@ -561,9 +576,10 @@ class Day(showcase.Run):
     def play(self, want: bool) -> bool:
         """Press the player's play or pause button until the button offers the opposite and the picture agrees. The
         picture alone proves nothing: a still scene looks paused. The selectors only match a player in the other
-        state, so a press can never undo the one before it."""
+        state, so a press can never undo the one before it. A playing film may show a still scene for a while: if the
+        button has offered Pause three looks in a row, that counts as playing, and picture_moves says it was still."""
         tab = self.tab_of[self.busy["video"]["url"]]
-        t0, presses, ok, button, moving = time.monotonic(), 0, False, False, False
+        t0, presses, ok, button, moving, agreed = time.monotonic(), 0, False, False, False, 0
         while not ok and time.monotonic() - t0 < 25:
             self.check_stop()
             if want:  # a page may only start sound after a real key or click, and Ravel's automation clicks don't count
@@ -574,7 +590,8 @@ class Day(showcase.Run):
             time.sleep(1)
             moving = self.moving()
             button = self.offers(PAUSE if want else PLAY)
-            ok = button and moving == want
+            agreed = agreed + 1 if button else 0
+            ok = button and (moving == want or want and agreed >= 3)
         self.event("video", want="play" if want else "pause", ok=ok, presses=presses, button_agrees=button,
                    picture_moves=moving, sound=self.sound(), seconds=round(time.monotonic() - t0, 1))
         if not ok:

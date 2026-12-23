@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Offline checks of normal_day.py with a pretend browser: no browser, no window, no network, about 25 seconds.
+"""Offline checks of normal_day.py with a pretend browser: no browser, no window, no network, about 35 seconds.
 
   ~/.cache/ravel/tab-showcase/normal-day-tools/py/bin/python3 scripts/bench/tab-showcase/test_normal_day.py
 
 1. A stop (the owner is back, memory is short, time is up) ends the run wherever it lands, also inside the places that
    shrug off failures. 2. A still scene is not taken for a paused film.
+3. The list of what to clean up holds this run's own scopes, from the first second, and no others.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ import time
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import normal_day as nd
@@ -176,6 +178,12 @@ class FilmTest(unittest.TestCase):
         self.assertFalse(self.b.playing)
         self.assertEqual(self.b.presses, 2)
 
+    def test_a_film_that_starts_in_a_still_scene_is_playing(self):
+        self.b.picture_moves = False
+        self.assertTrue(self.d.play(True))
+        self.assertEqual(self.b.presses, 1)
+        self.assertFalse(self.d.events[-1][1]["picture_moves"], "and the log says the picture was still")
+
     def test_plays_and_pauses(self):
         self.assertTrue(self.d.play(True))
         self.assertTrue(self.b.playing)
@@ -202,6 +210,27 @@ class ScopeTest(unittest.TestCase):
         self.assertTrue(d.own_scope("ravel-tab-process-88-12.scope"))
         self.assertFalse(d.own_scope("ravel-tab-process-188-12.scope"))
         self.assertFalse(d.own_scope("ravel-tab-process-99-88.scope"))
+
+    def test_heliums_own_scope_is_listed_as_soon_as_it_exists(self):
+        """Before the first reading, and only the scope of this very process."""
+        moved = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-org.chromium.Chromium-%d.scope\n"
+        for pid, listed in ((77, True), (177, False)):
+            with tempfile.TemporaryDirectory() as t:
+                d = day(Browser(), Path(t))
+                d.cgroups_seen = set()
+                d.d = types.SimpleNamespace(unit="showcase-helium-1", shell_pid=0, proc=None)
+                looks = iter(["0::/user.slice/app.slice/showcase-helium-1.scope\n"])  # it hasn't moved at the first look
+                with mock.patch.object(nd, "read", lambda _p, looks=looks, pid=pid: next(looks, moved % pid)):
+                    d.write_cgroups()
+                    th = threading.Thread(target=d.note_moved_scope)
+                    th.start()
+                    d.d.proc = types.SimpleNamespace(pid=77)
+                    th.join(1.5)
+                    d.stop.set()
+                    th.join()
+                names = (Path(t) / "cgroups.txt").read_text().split()
+                self.assertEqual("app-org.chromium.Chromium-77.scope" in names, listed)
+                self.assertEqual(len(names), 1 + listed)
 
 
 if __name__ == "__main__":
