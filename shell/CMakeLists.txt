@@ -304,6 +304,7 @@ foreach(_comp
     GlassBackground.qml
     GlassHighlight.qml
     GlassPopup.qml
+    HeldClick.qml
     HexColorField.qml
     HistoryPopover.qml
     IconButton.qml
@@ -498,6 +499,7 @@ set(RAVEL_VERIFY_SOURCES
     src/verify/VerifySettings.cpp
     src/verify/VerifySmoke.cpp
     src/verify/VerifySpaceOrganizer.cpp
+    src/verify/VerifyTabDrag.cpp
     src/verify/VerifyThemeSync.cpp
     src/verify/VerifyTileFolders.cpp
     src/verify/VerifyWelcome.cpp
@@ -846,6 +848,7 @@ qt_add_qml_module(ravel-shell
         qml/components/GlassBackground.qml
         qml/components/GlassHighlight.qml
         qml/components/GlassPopup.qml
+        qml/components/HeldClick.qml
         qml/components/HexColorField.qml
         qml/components/HistoryPopover.qml
         qml/components/IconButton.qml

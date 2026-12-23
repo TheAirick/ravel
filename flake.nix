@@ -1,5 +1,5 @@
 {
-  description = "Ravel — Composed for Linux (standalone Linux browser on pinned upstream Ladybird)";
+  description = "A web browser composed for Linux, built on the independent Ladybird engine";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
@@ -700,7 +700,7 @@ EOF
             ];
 
             meta = {
-              description = "Ravel — Composed for Linux (Qt Quick / QML Wayland shell)";
+              description = "A web browser composed for Linux, built on the independent Ladybird engine (Qt Quick / QML Wayland shell)";
               homepage = "https://ravelbrowser.com";
               license = [
                 pkgs.lib.licenses.bsd2
@@ -913,7 +913,7 @@ EOF
               sdk = ladybirdSdk;
             };
             meta = {
-              description = "Ravel — Composed for Linux (standalone Linux browser on pinned upstream Ladybird)";
+              description = "A web browser composed for Linux, built on the independent Ladybird engine";
               homepage = "https://ravelbrowser.com";
               license = [
                 pkgs.lib.licenses.bsd2
@@ -975,7 +975,7 @@ EOF
             type = "app";
             program = "${self.packages.${system}.ravel}/bin/ravel-shell";
             meta = {
-              description = "Ravel — Composed for Linux";
+              description = "A web browser composed for Linux, built on the independent Ladybird engine";
             };
           };
         }

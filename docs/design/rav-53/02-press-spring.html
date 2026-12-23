@@ -20,14 +20,14 @@ const ORDER = ["f1", "div", "t1", "t2", "t3", "t4", "nt"];
 const PAGE = { t1: "ravel", t2: "ladybird", t3: "wayland", t4: "cgroup", e1: "nix" };
 const ROW_DOWN = 0.985;  // Motion.pressScaleRow (Arc 0.992, Ardia controls 0.97)
 const TILE_DOWN = 0.97;  // Motion.pressScaleControl (existing)
-// Presses: [down, up, target]. A plain press switches on the press, as Arc does.
+// Presses: [down, up, target]. The row answers the press; the tab opens on the release (RAV-263).
 const PRESSES = [[600, 820, "t3"], [1500, 1640, "e1"], [2350, 2560, "t2"]];
 const SPEC = {
   num: "02", title: "Rows and tiles press on a spring", period: 3400,
   lines: [
     "<b>Down:</b> scale 1 → 0.985 rows / 0.97 tiles, spring 0.12 s, ζ 1.0",
     "<b>Up:</b> spring 0.28 s, ζ 0.55 (a 0.2 % swing past 1)",
-    "<b>Switches on press</b> · <b>Today:</b> rows have no press at all",
+    "<b>Opens on release</b> · <b>Today:</b> rows have no press at all",
   ],
   reduced: "no scale; the pressed fill still shows",
 };
@@ -44,7 +44,7 @@ let lastPage = null;
 RF.run(F, SPEC, (t) => {
   const tops = RF.tops(F, ORDER);
   let active = "t1", t0 = -1e9, prev = "t1";
-  for (const [down, , k] of PRESSES) if (t >= down) { prev = active; active = k; t0 = down; }
+  for (const [, up, k] of PRESSES) if (t >= up) { prev = active; active = k; t0 = up; }
   for (const k of ORDER) {
     let s = 1;
     for (const [down, up, target] of PRESSES) if (target === k && t >= down && t < down + 900) s = pressScale(t, down, up, ROW_DOWN);

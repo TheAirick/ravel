@@ -39,6 +39,7 @@ bool runVerifyWelcome(VerifyContext& ctx);
 bool runVerifyPopouts(VerifyContext& ctx);
 bool runVerifyGlass(VerifyContext& ctx);
 bool runVerifyTileFolders(VerifyContext& ctx);
+bool runVerifyTabDrag(VerifyContext& ctx);
 bool runVerifyImport(VerifyContext& ctx);
 bool runVerifyReader(VerifyContext& ctx);
 bool runVerifySpaceOrganizer(VerifyContext& ctx);

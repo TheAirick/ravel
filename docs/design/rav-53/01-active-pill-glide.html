@@ -46,7 +46,7 @@ RF.run(F, SPEC, (t) => {
   for (const k of ["t1", "t2", "t3", "t4", "t5", "t6"]) {
     F.items[k].querySelector(".title").style.color = k === to ? "var(--tActive)" : "var(--tRow)";
   }
-  // Page switches at once on the press (as Arc does).
+  // The page switches at once when the button is let go (RAV-263).
   if (PAGE[to] !== lastPage) { F.setPage(PAGE[to]); lastPage = PAGE[to]; }
   // Pointer goes to each row, hover pill fades in 50 ms / out 200 ms.
   const keys = [[0, LIST_X + 210, LIST_Y + tops.t1 + 20]].concat(CLICKS.map(([ct, k]) => [ct - 60, LIST_X + 150 + (ct % 70), LIST_Y + tops[k] + 17]));
