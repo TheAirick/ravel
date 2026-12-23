@@ -902,7 +902,7 @@ void TabDragVerify::run()
         bool const swapped = paneX(sp2) < paneX(sp1) && stayedHome();
         report(QStringLiteral("a fast flick onto the other pane still swaps them"), kept && swapped,
             QStringLiteral("slips left the panes in order %1, the flick swapped them and opened nothing %2").arg(kept).arg(swapped));
-        tabs->swapSplitPanes(tabs->tabById(sp1)->splitGroupId, 0, 1);
+        tabs->moveSplitPane(sp1, -1);
         pump(200);
     }
 
