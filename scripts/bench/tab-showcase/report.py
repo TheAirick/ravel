@@ -215,47 +215,58 @@ def hero(data: dict, summ: dict, out: Path, skip: frozenset = frozenset()) -> No
     x = side_w + 64
     tabs = f.get("tabs", 0)
     asleep = f.get("frozen", 0) + f.get("unloaded", 0)
-    draw.text((x, 56), "Ravel, the Linux browser", fill="#5c6b7a", font=font(24, bold=False))
+    draw.text((x, 44), "Ravel, the Linux browser", fill="#5c6b7a", font=font(24, bold=False))
     # Tabs the run put in but never loaded (sites the memory guard skipped) must not count as "open".
     never = max(0, tabs - 1 - sum(1 for o in data[b]["opened"] if o.get("tab")))
     if never:
         loaded = sum(1 for o in data[b]["opened"] if o.get("tab") and o.get("category") != "probe")
-        draw.text((x, 120), f"{loaded} sites loaded", fill="#ffffff", font=font(64))
-        draw.text((x, 200), f"{asleep} of {tabs} tabs asleep; {never} never loaded", fill="#9fb0c3",
-                  font=font(34, bold=False))
+        draw.text((x, 86), f"{loaded} sites loaded", fill="#ffffff", font=font(56))
+        draw.text((x, 156), f"{asleep} of {tabs} tabs asleep; {never} never loaded", fill="#9fb0c3",
+                  font=font(30, bold=False))
     else:
-        draw.text((x, 120), f"{tabs} tabs open", fill="#ffffff", font=font(64))
+        draw.text((x, 86), f"{tabs} tabs open", fill="#ffffff", font=font(56))
         gone = f.get("unloaded", 0)  # say what sleep means here: an unloaded page is not in memory at all
-        draw.text((x, 200), f"{gone} unloaded, load again when opened" if gone == asleep else
-                  f"{asleep} asleep, {gone} of them unloaded", fill="#9fb0c3", font=font(34, bold=False))
+        draw.text((x, 156), f"{gone} unloaded, load again when opened" if gone == asleep else
+                  f"{asleep} asleep, {gone} of them unloaded", fill="#9fb0c3", font=font(30, bold=False))
     # Memory as the total, swapped-out memory included, for every browser: the same way of counting
     # on both sides. In RAM alone would make a browser that pushed its memory into zram look small.
     me = summ[b]
     total, ram = me.get("total_rest_gb") or 0, me.get("pss_last_gb") or 0
     alone = me.get("alone_min") or 0
-    draw.text((x, 290), f"{total:.2f} GB", fill="#257de0", font=font(88))
-    draw.text((x, 392), f"memory after {alone:.0f} min left alone, swap included", fill="#cfd8e3", font=font(24, bold=False))
-    draw.text((x, 424), f"({ram:.2f} GB in RAM + {total - ram:.2f} GB swapped out); peak while loading "
-              f"{me.get('peak_total_gb') or 0:.1f} GB", fill="#9fb0c3", font=font(19, bold=False))
-    draw.text((x, 470), f"{f.get('idle_cpu_pct', 0):.2f}% CPU", fill="#ffffff", font=font(44))
-    draw.text((x, 522), "while idle, % of one core", fill="#cfd8e3", font=font(24, bold=False))
+    draw.text((x, 212), f"{total:.2f} GB", fill="#257de0", font=font(80))
+    draw.text((x, 306), f"memory after {alone:.0f} min left alone, swap included", fill="#cfd8e3", font=font(22, bold=False))
+    draw.text((x, 336), f"({ram:.2f} GB in RAM + {total - ram:.2f} GB swapped out); peak while loading "
+              f"{me.get('peak_total_gb') or 0:.1f} GB", fill="#9fb0c3", font=font(18, bold=False))
+    draw.text((x, 376), f"{f.get('idle_cpu_pct', 0):.2f}% CPU", fill="#ffffff", font=font(40))
+    draw.text((x, 424), "while idle, % of one core", fill="#cfd8e3", font=font(22, bold=False))
     others = [o for o in ("chromium", "firefox", "helium", "zen") if o not in skip and o in summ
               and summ[o].get("total_rest_gb") is not None]
     if others:
-        draw.text((x, 580), "Same sites, same steps, counted the same way:", fill="#9fb0c3", font=font(22, bold=False))
-        draw.text((x, 612), "   ·   ".join(f"{SHORT[o]} {summ[o]['total_rest_gb']:.2f} GB, {summ[o]['idle_cpu_pct']:.2f}% CPU"
-                                           for o in others), fill="#9fb0c3", font=font(24))
+        draw.text((x, 476), "Same sites, same steps, counted the same way. One run per browser.", fill="#9fb0c3", font=font(20, bold=False))
+        draw.text((x, 504), "   ·   ".join(f"{SHORT[o]} {summ[o]['total_rest_gb']:.2f} GB, {summ[o]['idle_cpu_pct']:.2f}% CPU"
+                                           for o in others), fill="#9fb0c3", font=font(23))
+        ff = summ.get("firefox") if "firefox" in others else None
+        if ff and not ff.get("unloaded"):  # its number means nothing without this
+            draw.text((x, 540), "Firefox unloads tabs only when memory runs low; it never did here.", fill="#9fb0c3", font=font(18, bold=False))
+            if (ff.get("lazyfree_gb") or 0) >= 0.5:
+                draw.text((x, 564), f"About {ff['lazyfree_gb']:.0f} GB of its memory was already given back, not yet taken by Linux.",
+                          fill="#9fb0c3", font=font(18, bold=False))
         less = [SHORT[o] for o in others if summ[o]["total_rest_gb"] < total]
         quieter = [SHORT[o] for o in others if (summ[o].get("idle_cpu_pct") or 0) < (f.get("idle_cpu_pct") or 0)]
-        lines = []
-        if less:
-            lines.append(f"{' and '.join(less)} {'uses' if len(less) == 1 else 'use'} less memory at rest than Ravel.")
-        else:
-            lines.append("Ravel uses the least memory at rest.")
-        lines.append("Ravel uses the least background CPU." if not quieter else
-                     f"{' and '.join(quieter)} {'uses' if len(quieter) == 1 else 'use'} less background CPU than Ravel.")
+        lines = [f"{' and '.join(less)} {'uses' if len(less) == 1 else 'use'} less memory at rest than Ravel." if less else
+                 "Ravel used the least memory at rest.",
+                 f"{' and '.join(quieter)} {'uses' if len(quieter) == 1 else 'use'} less background CPU than Ravel." if quieter else
+                 "Ravel used the least background CPU."]
+        bad = [bool(less), bool(quieter)]
+        k = "wake_first_content_median_ms"
+        waking = [o for o in others if summ[o].get(k) is not None]
+        if me.get(k) is not None and waking:
+            quicker = [o for o in waking if summ[o][k] < me[k]]
+            how = "Slowest" if len(quicker) == len(waking) else "Not the fastest" if quicker else "Fastest"
+            lines.append(f"{how} to bring a tab back: {me[k]:.0f} ms, " + ", ".join(f"{SHORT[o]} {summ[o][k]:.0f}" for o in waking) + ".")
+            bad.append(bool(quicker))
         for i, ln in enumerate(lines):
-            draw.text((x, 660 + i * 34), ln, fill="#f2a600" if ln.endswith("than Ravel.") else "#cfd8e3", font=font(24))
+            draw.text((x, 606 + i * 34), ln, fill="#f2a600" if bad[i] else "#cfd8e3", font=font(23))
     days = sorted({(summ[o].get("started") or "")[:10] for o in [b, *others] if summ[o].get("started")})
     when = days[0] if len(days) == 1 else f"{days[0]} to {days[-1]}" if days else ""
     draw.text((x, H - 40), f"Measured {when} on " + ("Erik's PC (real hardware)" if "PC" in res.get("where", "") else "a 16-core cloud machine") + "; see results.md",
@@ -267,8 +278,8 @@ def hero(data: dict, summ: dict, out: Path, skip: frozenset = frozenset()) -> No
 SETTING = {"ravel": "freeze after 2 min; unload after 15 min or over 4 GB",
            "ravel-as-installed": "defaults, with ad, tracker and cookie-banner blocking on",
            "ravel-aggressive": "freeze after 30 s; unload after 15 min or over 4 GB",
-           "chromium": "Memory Saver Maximum: discard after 2 h unused",
-           "firefox": "tab unloading on (unloads only when memory runs low)",
+           "chromium": "Memory Saver at Maximum (off by default): after 2 h",
+           "firefox": "unloading on (off by default): only when memory is low",
            "helium": "Memory Saver Maximum: discard after 2 h unused",
            "zen": "tab unloading on (unloads only when memory runs low)"}
 
@@ -287,7 +298,7 @@ def summary_card(groups: list[tuple[str, dict, dict]], out: Path, bg_min, n_site
     H = 150 + len(groups) * 186 + rows * row_h + 110
     img = Image.new("RGB", (W, H), "white")
     d = ImageDraw.Draw(img)
-    d.text((pad, 36), f"{n_sites} real sites open, then left alone: memory, CPU and waking", fill=TEXT, font=font(34))
+    d.text((pad, 36), f"{n_sites} real sites open, then left alone: memory, CPU and waking. One run per browser", fill=TEXT, font=font(34))
     d.text((pad, 86), "Lower is better for memory, CPU and wake time. Memory is PSS summed over every browser process; "
            "\"+ swapped\" is memory the kernel moved to zram, which still exists.", fill=TEXT2, font=font(17, bold=False))
     y = 140
@@ -327,6 +338,11 @@ def summary_card(groups: list[tuple[str, dict, dict]], out: Path, bg_min, n_site
             x = pad + name_w
             for (c, w), v in zip(cols, cells):
                 d.text((x, y + 24), v, fill=ink, font=font(19, bold=False))
+                if c.startswith("Sites") and r.get("blocked"):
+                    d.text((x, y + 48), f"{r['sites_opened'] - len(r['blocked'])} real pages", fill=TEXT2, font=font(13, bold=False))
+                if c.startswith("Memory after") and (r.get("lazyfree_gb") or 0) >= 0.05:
+                    d.text((x, y + 48), f"about {r['lazyfree_gb']:.0f} GB of it already given back",
+                           fill=TEXT2, font=font(13, bold=False))
                 if c.startswith("Wake") and r.get("wake_states"):
                     d.text((x, y + 48), r["wake_states"], fill=TEXT2, font=font(13, bold=False))
                 x += w
@@ -336,11 +352,11 @@ def summary_card(groups: list[tuple[str, dict, dict]], out: Path, bg_min, n_site
         if wins or losses or level:
             d.text((pad, y + 12), "Ravel (default) wins: " + ("; ".join(wins) or "nothing"), fill="#1a7f37", font=font(17))
             d.text((pad, y + 38), "Ravel (default) loses: " + ("; ".join(losses) or "nothing"), fill="#b3261e", font=font(17))
-            d.text((pad, y + 64), "About level: " + ("; ".join(level) or "nothing"), fill=TEXT2, font=font(17))
+            d.text((pad, y + 64), f"About level (within {TIE:.0%}): " + ("; ".join(level) or "nothing"), fill=TEXT2, font=font(17))
             y += 76
         y += 36
     d.text((pad, H - 80), "Background CPU: % of one core over the last 5 idle minutes. Wake: switch to the first painted frame "
-           "of a sleeping tab. Back where left: pictures before and after compared, the same for every browser.",
+           "of a sleeping tab. Back where left: pictures before and after compared (YouTube and DuckDuckGo by eye, the probe page reports itself).",
            fill=TEXT2, font=font(15, bold=False))
     d.text((pad, H - 52), "Every browser drew with software rendering in its own virtual display. Full method and tables: "
            "results.md and the README beside this image.", fill=TEXT2, font=font(15, bold=False))
@@ -364,7 +380,7 @@ def own_samples(browser: str, samples: list[dict]) -> list[dict]:
     chrome://discards every 5 minutes to read Chromium's tab states. That took up to 30 s, about 150% CPU and up
     to 2.5 GB of Chromium's memory, and the sample due meanwhile was taken the moment it ended, under 15 s after
     the one before. Those samples are left out; the other browsers' states cost nothing measurable."""
-    if browser != "chromium":
+    if browser not in ("chromium", "helium"):
         return samples
     out, prev = [], None
     for x in samples:
@@ -450,6 +466,39 @@ def judge_places(d: dict) -> None:
             w["back"], w["back_how"] = "can't tell", "-"
 
 
+def total_gb_at(samples: list[dict], at_s: float) -> float | None:
+    """Memory (swapped-out memory counted) that many seconds after the browser started, between two samples."""
+    prev = None
+    for x in samples:
+        t = fnum(x.get("run_s"))
+        if t is None:
+            continue
+        v = (fnum(x.get("pss_mb"), 0) + fnum(x.get("swap_pss_mb"), 0)) / 1024
+        if t >= at_s:
+            return round(prev[1] + (v - prev[1]) * (at_s - prev[0]) / (t - prev[0]), 3) if prev and t > prev[0] else round(v, 3)
+        prev = (t, v)
+    return None
+
+
+def page_area(box) -> str:
+    return f"{int(box[2]) - int(box[0])} x {int(box[3]) - int(box[1])}" if box else "not recorded"
+
+
+def same_tabs_wake(data: dict) -> dict[str, tuple]:
+    """Median first paint and settle time on the tabs Chromium had really discarded, for every browser: its other
+    woken tabs were still awake and only repainted."""
+    if "chromium" not in data:
+        return {}
+    ch = data["chromium"]
+    keys = {w["key"] for w in ch["wakes"] if wake_state(ch["results"], w) == "discarded"}
+    out = {}
+    for b, d in data.items():
+        ws = [w for w in d["wakes"] if w["key"] in keys]
+        if keys and len(ws) == len(keys):
+            out[b] = (len(keys), median([fnum(w.get("first_content_ms")) for w in ws]), median([fnum(w.get("settled_ms")) for w in ws]))
+    return out
+
+
 def mean_total_gb(samples: list[dict], phases: tuple) -> float | None:
     """Average memory (swapped-out memory counted) over those phases, weighted by the time between samples."""
     area = span = 0.0
@@ -498,7 +547,10 @@ def run_info(d: dict) -> dict:
             "reconstructed": ri.get("reconstructed", False)}
 
 
-TIE = 0.05  # one run each: a smaller difference than this says nothing
+# One run each: a smaller difference than this says nothing. On nightly 12 the peaks of Ravel's two runs, which sleep
+# differently but load alike, were 7% apart, and Chromium's were 8% apart from one week to the next.
+TIE = 0.10
+EARLY_MIN = 5  # while the sites are opening: every browser is about a third of the way
 
 
 def verdict(s: dict, me: str = "ravel", flags: dict | None = None) -> tuple[list[str], list[str], list[str]]:
@@ -510,9 +562,12 @@ def verdict(s: dict, me: str = "ravel", flags: dict | None = None) -> tuple[list
         return [], [], []
     metrics = [("idle CPU", "idle_cpu_pct"), ("CPU over the time left alone", "alone_cpu_core_min"),
                ("memory at rest, counting swap", "total_rest_gb"), ("memory in RAM at rest", "pss_last_gb"),
-               ("average memory while left alone", "alone_mean_gb"), ("peak memory", "peak_total_gb"), ("time to open the sites", "open_min"),
+               ("average memory while left alone", "alone_mean_gb"), ("peak memory", "peak_total_gb"),
+               (f"memory {EARLY_MIN} min after the start, while opening", "early_gb"), ("time to open the sites", "open_min"),
                ("wake time", "wake_first_content_median_ms"),
                ("tabs back where they were left", "kept_true")]
+    if all((s[b].get("total_rest_gb") or 0) - (s[b].get("pss_last_gb") or 0) < 0.005 for b in [me, *others]):
+        metrics = [m for m in metrics if m[1] != "pss_last_gb"]  # nothing swapped: the same number twice
     wins, losses, level = [], [], []
     for name, k in metrics:
         mine = s[me].get(k)
@@ -559,10 +614,13 @@ def summarise(data: dict) -> dict:
             "started": r.get("started"), "ended": r.get("ended"),
             "pss_gb": round(f.get("pss_mb", 0) / 1024, 3) if f else None,
             "swap_pss_gb": round(f.get("swap_pss_mb", 0) / 1024, 3) if f else None,
-            "peak_pss_gb": round(max((fnum(x["pss_mb"], 0) for x in d["samples"]), default=0) / 1024, 3),
+            "peak_pss_gb": round(fnum(peak.get("pss_mb"), 0) / 1024, 3),  # of the same sample as the peak below
             # The same peak with swapped-out memory added: freed RAM that went to zram still exists.
-            "peak_total_gb": round(max((fnum(x["pss_mb"], 0) + fnum(x["swap_pss_mb"], 0) for x in d["samples"]),
-                                       default=0) / 1024, 3),
+            "peak_total_gb": round((fnum(peak.get("pss_mb"), 0) + fnum(peak.get("swap_pss_mb"), 0)) / 1024, 3),
+            "early_gb": total_gb_at(samples, EARLY_MIN * 60),
+            "lazyfree_gb": round(f.get("lazyfree_mb", 0) / 1024, 3) if f.get("lazyfree_mb") is not None else None,
+            "blocked": json.loads((d["dir"] / "blocked.json").read_text()) if (d["dir"] / "blocked.json").exists() else None,
+            "ended_hm": (r.get("ended") or "")[11:16], "page_area": page_area(r.get("content_box")),
             "idle_cpu_pct": f.get("idle_cpu_pct"), "idle_cpu_seconds": f.get("idle_cpu_seconds"),
             "tabs": f.get("tabs"), "awake": f.get("awake"), "frozen": f.get("frozen"), "unloaded": f.get("unloaded"),
             "procs": f.get("procs"),
@@ -570,7 +628,7 @@ def summarise(data: dict) -> dict:
             "total_rest_gb": round((pss_last + (swap_last or 0)) / 1024, 3) if pss_last is not None else None,
             "peak_procs": int(fnum(peak.get("procs"), 0)) if peak else None,
             # Chromium's tab states were read rarely and mostly failed, so its count at the peak is not known.
-            "peak_loaded": int(fnum(peak.get("awake"), 0) + fnum(peak.get("frozen"), 0)) if peak and b != "chromium" else None,
+            "peak_loaded": int(fnum(peak.get("awake"), 0) + fnum(peak.get("frozen"), 0)) if peak and b not in ("chromium", "helium") else None,
             "open_min": phase_span(samples, ("open",)),
             "alone_min": phase_span(samples, ("background", "idle")),
             "alone_cpu_core_min": cpu_core_min(samples, ("background", "idle")),
@@ -594,6 +652,8 @@ def summarise(data: dict) -> dict:
             "sites_opened": len([o for o in opened if o.get("category") != "probe"]),
             "sites_blank": len([o for o in opened if o.get("category") != "probe" and o.get("blank") == "1"]),
         }
+    for b, v in same_tabs_wake(data).items():
+        s[b]["same_tabs"] = v
     return s
 
 
@@ -612,21 +672,26 @@ def results_md(data: dict, s: dict, args) -> str:
     if wins or losses or level:
         L.append("**Ravel (default) wins:** " + ("; ".join(wins) or "nothing") + ".  ")
         L.append("**Ravel (default) loses:** " + ("; ".join(losses) or "nothing") + ".  ")
-        L.append("**About level (within 5%):** " + ("; ".join(level) or "nothing") + ".\n")
+        L.append(f"**About level (within {TIE:.0%}):** " + ("; ".join(level) or "nothing") + ".\n")
+    L.append("One run per browser.\n")
     if "chromium" in s:
         L.append("Chromium's samples taken right after the harness had opened its `chrome://discards` page are left out: "
                  "that page itself cost Chromium up to 2.5 GB for some seconds. They are still in `raw/`.\n")
     L.append("## Totals after the idle time\n")
     L.append("| | " + " | ".join(NAMES[b] for b in bs) + " |")
     L.append("| --- | " + " | ".join("---" for _ in bs) + " |")
+    n_same = next((s[b]["same_tabs"][0] for b in bs if s[b].get("same_tabs")), 0)
     rows = [
         ("Memory at the end, PSS (GB)", lambda x: fmt(x.get("pss_last_gb"), 2)),
         ("Swapped out at the end, SwapPss (GB)", lambda x: fmt(x["swap_pss_gb"], 2)),
         ("**Memory at the end, PSS + swapped (GB)**", lambda x: fmt(x.get("total_rest_gb"), 2)),
         ("Average memory over the whole time left alone, PSS + swapped (GB)", lambda x: fmt(x.get("alone_mean_gb"), 2)),
         ("PSS averaged over the idle-CPU window (GB)", lambda x: fmt(x["pss_gb"], 2)),
-        ("Peak memory, PSS (GB)", lambda x: fmt(x["peak_pss_gb"], 2)),
+        ("Of the memory at the end: already given back, taken by Linux when needed (LazyFree) (GB)", lambda x: fmt(x.get("lazyfree_gb"), 2)),
         ("Peak memory, PSS + swapped out (GB)", lambda x: fmt(x.get("peak_total_gb"), 2)),
+        ("Of that peak: in RAM / swapped (GB)",
+         lambda x: f"{fmt(x['peak_pss_gb'], 2)} / {fmt(x['peak_total_gb'] - x['peak_pss_gb'], 2)}"),
+        (f"Memory {EARLY_MIN} min after the browser started, while opening (GB)", lambda x: fmt(x.get("early_gb"), 2)),
         (f"Background CPU, {args.idle_min} min idle (% of one core)", lambda x: fmt(x["idle_cpu_pct"], 3, "%")),
         ("CPU time used in that window (s)", lambda x: fmt(x["idle_cpu_seconds"], 2)),
         ("Tabs: awake / frozen / unloaded", lambda x: f"{x['awake']} / {x['frozen']} / {x['unloaded']}"),
@@ -640,6 +705,8 @@ def results_md(data: dict, s: dict, args) -> str:
         ("Wake, switch to first paint, median (ms)", lambda x: fmt(x["wake_first_content_median_ms"], 0)),
         ("Wake, slowest of 10 (ms)", lambda x: fmt(x["wake_first_content_max_ms"], 0)),
         ("Wake, until the page settles, median (ms)", lambda x: fmt(x["wake_settled_median_ms"], 0)),
+        *([(f"Wake, only the {n_same} tabs Chromium had discarded: first paint, settled, median (ms)",
+            lambda x: f"{fmt(x['same_tabs'][1], 0)}, {fmt(x['same_tabs'][2], 0)}" if x.get("same_tabs") else "not measured")] if n_same else []),
         ("Woken tabs back where they were left (yes / no / can't tell)",
          lambda x: f"{x['kept_true']} / {x['kept_false']} / {x['kept_unknown']}"),
         ("Decoys on the probe page (ad script / tracker / cookie banner)",
@@ -649,6 +716,10 @@ def results_md(data: dict, s: dict, args) -> str:
         ("Other programs' CPU, whole run: median, highest (% of one core)",
          lambda x: f"{x['other_load_run']['median']}, {x['other_load_run']['max']}" if x.get("other_load_run") else "not recorded"),
         ("Sites blank after opening (of those opened)", lambda x: f"{x['sites_blank']} of {x['sites_opened']}"),
+        ("Sites that showed a block or check page instead (judged by eye)",
+         lambda x: "not recorded" if x.get("blocked") is None else f"{len(x['blocked'])} of {x['sites_opened']}"),
+        ("Size of the page area (pixels)", lambda x: x.get("page_area")),
+        ("Run, UTC", lambda x: f"{(x.get('started') or '')[:16].replace('T', ' ')} to {x.get('ended_hm')}"),
         ("Version", lambda x: x["version"]),
         ("Harness commit, Ravel commit", lambda x: f"{x['harness']}, {x['build']}" + (" (reconstructed)" if x.get("run_info_reconstructed") else "")),
     ]
@@ -683,6 +754,13 @@ def results_md(data: dict, s: dict, args) -> str:
         blank = [o["name"] for o in data[b]["opened"] if o.get("blank") == "1" and o.get("category") != "probe"]
         L.append(f"- **{NAMES[b]}** ({len(blank)}): " + (", ".join(blank) if blank else "none"))
     L.append("")
+    if any(s[b].get("blocked") is not None for b in bs):
+        L.append("## Sites that showed a block or check page instead of their own\n")
+        L.append("Judged by eye from the contact sheets, `raw/<browser>/blocked.json`.\n")
+        for b in bs:
+            if s[b].get("blocked") is not None:
+                L.append(f"- **{NAMES[b]}** ({len(s[b]['blocked'])}): " + ", ".join(s[b]["blocked"]))
+        L.append("")
     L.append("Blank means the page area was one flat colour after the dwell time; it says nothing about pages "
              "that drew something wrong. See the contact sheets `render-<browser>.jpg` for every site.\n")
     return "\n".join(L)
@@ -718,9 +796,13 @@ def main() -> int:
     for b, d in data.items():
         raw = a.out / "raw" / b
         raw.mkdir(parents=True, exist_ok=True)
-        for n in ("results.json", "run_info.json", "samples.csv", "opened.csv", "wakes.csv", "events.jsonl", "beacons.jsonl", "by_eye.json"):
+        for n in ("results.json", "run_info.json", "samples.csv", "opened.csv", "wakes.csv", "events.jsonl", "beacons.jsonl", "by_eye.json", "blocked.json"):
             if (d["dir"] / n).exists():
                 shutil.copy2(d["dir"] / n, raw / n)
+        logs = [ln for ln in (d["dir"] / f"{b}.log").read_text(errors="replace").splitlines() if "unloading sleeping tab" in ln] \
+            if b.startswith("ravel") and (d["dir"] / f"{b}.log").exists() else []
+        if logs:  # Ravel's own reasons for unloading early; the rest of its log stays out
+            (raw / "unloads.txt").write_text("\n".join(logs) + "\n")
         contact_sheet(d, b, a.out)
         asleep = d["dir"] / "shots" / "asleep.png"
         if asleep.exists():

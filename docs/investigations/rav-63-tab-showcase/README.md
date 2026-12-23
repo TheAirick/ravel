@@ -93,7 +93,8 @@ The harness is in `scripts/bench/tab-showcase/`:
 | `screen.py` | The virtual display (Xvfb) and reading its framebuffer, for wake timing and screenshots |
 | `probes.py` | The local pages: the home tab and the probe page that reports scroll, video time and typed text |
 | `sites.py`, `sites-100.tsv`, `sites-300.tsv` | The pinned site lists and the 10 tabs that get used |
-| `report.py` | Tables, charts, contact sheets, hero image |
+| `report.py` | Tables, charts, contact sheets, hero image. Block and check pages are judged by eye from the contact sheets and written in `blocked.json` |
+| `test_showcase.py`, `test_report.py` | Offline checks of the two, a few seconds, no browser: a stop always ends the run and cleans up; the figures come from the right samples |
 
 ## The scenario (the same for every browser)
 
