@@ -150,7 +150,7 @@ bool runVerifyRicingOnboarding(VerifyContext& ctx)
                 Ravel::RavelWebViewItem* boostView = nullptr;
                 waitUntil([&]() {
                     boostView = tabMgr->webViewForTab(boostTabId);
-                    return boostView && boostView->url().contains(QStringLiteral("/ricing-boost")) && !boostView->isLoading();
+                    return boostView && boostView->committedUrl().contains(QStringLiteral("/ricing-boost")) && !boostView->isLoading();
                 }, 8000);
 
                 QString bgInitial;
@@ -193,7 +193,7 @@ bool runVerifyRicingOnboarding(VerifyContext& ctx)
                     boostView->loadUrl(unboostedUrl);
                 waitUntil([&]() {
                     return boostView && boostView->navigationGeneration() > genBeforeNav
-                        && boostView->url().contains(QStringLiteral("localhost"))
+                        && boostView->committedUrl().contains(QStringLiteral("localhost"))
                         && !boostView->isLoading();
                 }, 6000);
                 QString unboostedState;
@@ -211,7 +211,7 @@ bool runVerifyRicingOnboarding(VerifyContext& ctx)
                     boostView->loadUrl(boostUrl);
                 waitUntil([&]() {
                     return boostView && boostView->navigationGeneration() > genBeforeBack
-                        && boostView->url().contains(QStringLiteral("127.0.0.1"))
+                        && boostView->committedUrl().contains(QStringLiteral("127.0.0.1"))
                         && !boostView->isLoading();
                 }, 6000);
 
@@ -277,7 +277,7 @@ bool runVerifyRicingOnboarding(VerifyContext& ctx)
                 Ravel::RavelWebViewItem* vimView = nullptr;
                 waitUntil([&]() {
                     vimView = tabMgr->webViewForTab(vimTabId);
-                    return vimView && vimView->url().contains(QStringLiteral("/ricing-vim")) && !vimView->isLoading() && vimView->hasFrame();
+                    return vimView && vimView->committedUrl().contains(QStringLiteral("/ricing-vim")) && !vimView->isLoading() && vimView->hasFrame();
                 }, 8000);
 
                 if (vimView)

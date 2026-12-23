@@ -344,6 +344,9 @@ void testDomainAllowlistAndUrlValidation()
              QStringLiteral("https://netflix.com@evil.com/browse"),
              QStringLiteral("https://netflix.com/has space"),
              QStringLiteral("https://netflix.com/\ninjected"),
+             QStringLiteral("https://netflix.com:0/browse"),
+             QStringLiteral("https://netflix.com:65536/browse"),
+             QStringLiteral("http://127.0.0.1:99999/dashboard"),
              QStringLiteral(""),
          }) {
         expect(!AuthReadPolicy::validateAuthHttpUrl(bad, norm, host),

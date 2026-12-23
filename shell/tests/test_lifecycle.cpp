@@ -66,6 +66,21 @@ void expect(bool cond, QString const& msg)
     }
 }
 
+// A PC with plenty of free memory. The sweeps look at the system's memory and unload tabs when it is
+// short, so no test may use the memory this PC happens to have (RAV-211). Tests about low memory set
+// their own numbers after this.
+void useMadeUpMemory(TabLifecycleManager& mgr)
+{
+    constexpr quint64 kGiB = 1024ULL * 1024ULL * 1024ULL;
+    mgr.psiMonitor().setSampleProviderForTesting([]() {
+        return Ravel::PressureSample {
+            .someAvg10 = 0.0, .fullAvg10 = 0.0,
+            .memAvailableBytes = 20 * kGiB, .memTotalBytes = 30 * kGiB,
+            .swapFreeBytes = 8 * kGiB, .swapTotalBytes = 8 * kGiB,
+        };
+    });
+}
+
 void testCgroupPathAndEventsParsing()
 {
     pid_t const shellPid = 4242;
@@ -393,6 +408,7 @@ void testLifecycleManagerExemptionsSweepAndPsiSelection()
     media.setTabManager(&tabs);
 
     TabLifecycleManager mgr(true);
+    useMadeUpMemory(mgr);
     qint64 fakeNow = 10'000'000;
     mgr.setClockForTesting([&]() { return fakeNow; });
 
@@ -500,7 +516,7 @@ void testLifecycleManagerExemptionsSweepAndPsiSelection()
         QStringLiteral("PSI sheds only 1 tab per pressure pulse (idleBg2 still frozen)"));
     expect(mgr.discardedTabCount() == 1 && mgr.frozenTabCount() == 4,
         QStringLiteral("counts updated to 4 frozen, 1 discarded"));
-    mgr.psiMonitor().setSampleProviderForTesting({});
+    useMadeUpMemory(mgr);
 
     // Activating frozen tab synchronously thaws it!
     tabs.activateTab(idleBg2);
@@ -597,6 +613,7 @@ void testAsyncCgroupEventsLagAndNestedThaw()
     media.setTabManager(&tabs);
 
     TabLifecycleManager mgr(true);
+    useMadeUpMemory(mgr);
     QSet<pid_t> kernelObservedFrozen;
     // Simulate Linux multi-threaded WebContent where cgroup.freeze="1" succeeds synchronously
     // (freezePid returns true) while cgroup.events (isPidFrozen) still reports frozen=0!
@@ -674,6 +691,7 @@ void testRav42AgentBusyExemptionAndBackgroundWake()
     media.setTabManager(&tabs);
 
     TabLifecycleManager mgr(true);
+    useMadeUpMemory(mgr);
     mgr.bind(&tabs, &media, &cfg);
 
     QString const personalId = tabs.activeWorkspaceId();
@@ -890,6 +908,7 @@ struct LifecycleFixture {
         tabs.setConfigForTesting(&cfg);
         media.setConfigForTesting(&cfg);
         media.setTabManager(&tabs);
+        useMadeUpMemory(mgr);
         mgr.setClockForTesting([this]() { return now; });
         mgr.psiMonitor().setClockForTesting([this]() { return now; });
         if (fakeCgroupTree) {
@@ -3642,6 +3661,7 @@ void testRav30MediaWakeFromAnotherSpace()
     QObject::connect(&media, &MediaController::raiseWindowRequested, [&]() { ++raised; });
 
     TabLifecycleManager mgr(true);
+    useMadeUpMemory(mgr);
     qint64 fakeNow = 50'000'000;
     mgr.setClockForTesting([&]() { return fakeNow; });
     QSet<pid_t> frozenPids;
@@ -3806,7 +3826,7 @@ void testRav30MediaWakeFromAnotherSpace()
     expect(stillInPersonal() && media.resumeState() == QStringLiteral("waking") && media.isPlaying()
             && media.keepsTabAwake(video) && mgr.isTabExempt(video, false),
         QStringLiteral("RAV-30 unloaded: it stays in the current Space and is kept awake while it loads"));
-    {
+    if (entry && entry->discardSnapshot) { // a tab without one failed just above
         QString const restore = DiscardSnapshot::buildRestoreScript(*entry->discardSnapshot);
         expect(restore.contains(QStringLiteral("\"play\":{")) && restore.contains(QStringLiteral("\"slot\":0"))
                 && restore.contains(QStringLiteral("__ravelPlayResult")) && restore.contains(QStringLiteral("__ravelPlayCancelled")),

@@ -276,7 +276,7 @@ RavelWebViewItem* waitForTabUrl(TabManager* tabs, int tabId, QString const& need
     RavelWebViewItem* view = nullptr;
     bool const ok = pumpUntil([&]() {
         view = tabs->webViewForTab(tabId);
-        return view && view->hasLivePageView() && !view->isLoading() && view->url().contains(needle);
+        return view && view->hasLivePageView() && !view->isLoading() && view->committedUrl().contains(needle);
     }, timeoutMs);
     return ok ? view : nullptr;
 }

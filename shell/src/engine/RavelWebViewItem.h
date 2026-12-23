@@ -151,6 +151,8 @@ public:
 
     QString url() const { return m_url; }
     QString title() const { return m_title; }
+    // A new page is titled with its address until it gives a name of its own, if it ever does (RAV-250).
+    bool titleIsPageAddress() const { return m_titleIsPageAddress; }
     QString hoveredUrl() const { return m_hoveredUrl; }
     void setHoveredUrl(QString const& url);
     bool isLoading() const { return m_isLoading || m_startupNavigationHeld || m_loadHeldForLookup; }
@@ -799,6 +801,7 @@ private:
 
     QString m_url;
     QString m_title;
+    bool m_titleIsPageAddress { false };
     QString m_hoveredUrl;
     QString m_lastContextSelectedText;
     quint64 m_contextMenuRequestGeneration { 0 };

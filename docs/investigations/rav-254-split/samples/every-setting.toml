@@ -1,0 +1,186 @@
+# Every setting Ravel knows, none at its default. Comments and order must survive saving.
+[chrome]
+mode = "none" # trailing comment
+sidebar_position = "right"
+
+[zero_chrome]
+command_bar = false
+
+[sidebar]
+side = "right"
+width = 290
+collapsed = true
+density = "compact"
+new_tab_position = "top"
+stack_popover_trigger = "hover"
+
+[window]
+controls = "left"
+glass = "off"
+inset = 8
+radius = 12
+
+[theme]
+mode = "light"
+accent = "#AA2233"
+glass_opacity = 0.42
+glass_tint = "#181926"
+font_family = "Fira Sans"
+include = "missing-theme.toml"
+
+[appearance]
+app_icon = "indigo"
+app_icon_desktop = false
+
+[search]
+engine = "custom"
+custom_url = "https://search.example.com/?q=%s"
+
+[tabs]
+collapsed_group_shows = "active-and-loaded"
+archive_after = "24h"
+middle_click = "below-source"
+close_button_behavior = "close"
+show_close_on_active = true
+essential_glow = "os-theme"
+link_open_position = "top"
+inherit_folder = false
+hover_cards = false
+new_tab_page = "website"
+new_tab_url = "https://example.com/start"
+start_page_layout = "search-only"
+start_page_shortcut_labels = true
+start_page_shortcuts = "both"
+
+[lifecycle]
+enabled = false
+freeze_after = "5m"
+discard_after = "1h"
+psi_discard = false
+psi_level = "full"
+psi_stall_ms = 250
+exempt_pinned = false
+exempt_audio = false
+notifications_doze = false
+memory_budget = "1536mb"
+
+[lifecycle.essentials]
+sleep = "doze"
+
+[lifecycle.pinned]
+sleep = "unload"
+unload_after = "90m"
+
+[lifecycle.today]
+sleep = "freeze"
+unload_after = "2h"
+
+[palette]
+enabled = false
+provider = "walker"
+disable_builtin_when_external = false
+shortcut = "Ctrl+P"
+
+[actions]
+enabled = false
+disabled = ["close-tab", "open-settings"]
+
+[credentials]
+enabled = false
+provider = "bitwarden"
+inline_popup = false
+fill_totp = false
+
+[motion]
+mode = "reduced"
+bounce = "playful"
+
+[scrolling]
+smooth = false
+
+[media]
+auto_pip = false
+mini_player = false
+mpris = false
+hide_when_watching = false
+playing_elsewhere = "pause"
+paused_elsewhere = "follow"
+left_paused = "hide"
+keep_paused = "1d"
+
+[peek]
+enabled = false
+open_external_links_in_peek = false
+new_tab_links = false
+pinned_links = "normal"
+tab_links = "peek"
+
+[peek.sites]
+"example.com" = "normal"
+"a.example.org" = "peek"
+localhost = "peek"
+
+[fallback]
+browser = "firefox"
+domains = ["netflix.com", "*.spotify.com"]
+auto_redirect = false
+
+[keys]
+toggle_sidebar = "Ctrl+B"
+workspace_prev = "Alt+Left"
+workspace_next = "Alt+Right"
+workspace_n = "Alt+{n}"
+
+[boosts]
+enabled = false
+allow_js = true
+disabled_domains = [
+    "example.com", # why not
+    "b.example.org",
+]
+
+[vim]
+enabled = false
+hint_chars = "qwert"
+
+[reader]
+theme = "sepia"
+font = "mono"
+font_size = 22
+max_width = 800
+line_height = 1.9
+
+[workspaces]
+default_workspace = "Work"
+
+[rules]
+enabled = false
+allow_run = true
+editor = ["code", "--goto", "{file}:{line}"]
+
+[privacy]
+block_ads_and_trackers = false
+hide_cookie_popups = false
+update_lists_daily = true
+allowed_sites = ["example.com", "192.168.1.7"]
+
+[automation]
+enabled = true
+automation_space_enabled = false
+default_trust = "read-only"
+allow_agent_auth = true
+upload_folders = ["~/Work/out"]
+
+[automation.spaces.automation]
+trust = "full-control"
+allow_agent_auth = true
+allowed_domains = ["example.com", "localhost"]
+logins = "own"
+web = "public"
+
+[automation.spaces.work]
+trust = "off"
+allow_agent_auth = true
+allowed_domains = ["example.org"]
+logins = "sandboxed"
+web = "allowed-only"

@@ -14,7 +14,7 @@ input, and never touches your profile or a running Ravel. The CLI may only see a
 on, so the throwaway settings file turns it on for that engine's site; that is the one difference
 from a new user's settings.
 
-The engine list comes from RavelConfig.cpp, so a new built-in engine is checked without a change here.
+The engine list comes from RavelConfigAddressBar.cpp, so a new built-in engine is checked without a change here.
 
 Verdicts: RESULTS, HUMAN CHECK (the site asks for a CAPTCHA or an "are you human" page; recorded, never
 worked around), SIGN IN (the site wants an account first), LOAD FAILED (Ravel's error page), CRASHED, NO RESULTS (the page loaded without
@@ -51,7 +51,7 @@ def built_in_engines(source):
     """{engine: search address with %s} from RavelConfig::searchTemplateForEngine()."""
     body = re.search(r"QString RavelConfig::searchTemplateForEngine\(.*?\n}\n", source, re.S)
     if not body:
-        raise ValueError("searchTemplateForEngine() not found in RavelConfig.cpp")
+        raise ValueError("searchTemplateForEngine() not found in RavelConfigAddressBar.cpp")
     engines = dict(re.findall(r'engine == QStringLiteral\("([a-z]+)"\)\)\s*return QStringLiteral\("([^"]+)"\)', body[0]))
     default = re.findall(r'return QStringLiteral\("([^"]+)"\);\n}', body[0])
     engines = {"duckduckgo": default[-1], **engines} if default else engines
@@ -204,7 +204,7 @@ def main():
         print(f"check-search-engines: no ravel and ravel-shell in {args.ravel}/bin", file=sys.stderr)
         return 2
     try:
-        engines = built_in_engines((ROOT / "shell/src/config/RavelConfig.cpp").read_text())
+        engines = built_in_engines((ROOT / "shell/src/config/RavelConfigAddressBar.cpp").read_text())
     except ValueError as error:
         print(f"check-search-engines: {error}", file=sys.stderr)
         return 2

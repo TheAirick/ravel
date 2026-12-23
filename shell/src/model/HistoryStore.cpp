@@ -30,6 +30,14 @@ namespace Ravel {
 
 namespace {
 
+// Every page is titled with its own address until it gives a name (RAV-250). `normalizedUrl` is that address as
+// History keeps it.
+bool namesPage(QString const& title, QString const& url, QString const& normalizedUrl)
+{
+    auto const withoutFragment = [](QString const& address) { return address.section(QLatin1Char('#'), 0, 0); };
+    return !title.isEmpty() && title != normalizedUrl && withoutFragment(title) != withoutFragment(url.trimmed());
+}
+
 int scoreHistoryQuery(QString const& queryLower, QString const& title, QString const& url)
 {
     if (queryLower.isEmpty())
@@ -287,7 +295,8 @@ void HistoryStore::recordVisit(
         if (!rapidReload)
             entry.visitCount = std::max(1, entry.visitCount) + 1;
         entry.visitedAtMs = std::max(entry.visitedAtMs, stamp);
-        if (!cleanTitle.isEmpty())
+        // The name it had stays until the page gives one.
+        if (entry.title.isEmpty() || namesPage(title.trimmed(), url, normalizedUrl))
             entry.title = cleanTitle;
         entry.faviconSource = resolvedFavicon;
         if (!workspaceId.trimmed().isEmpty())
@@ -344,7 +353,7 @@ void HistoryStore::updateMetadataForUrl(QString const& url, QString const& title
     if (idx >= 0) {
         HistoryEntry& entry = m_entries[idx];
         QString const cleanTitle = title.trimmed();
-        if (!cleanTitle.isEmpty() && entry.title != cleanTitle) {
+        if (entry.title != cleanTitle && namesPage(cleanTitle, url, normalizedUrl)) {
             entry.title = cleanTitle;
             changed = true;
         }
@@ -901,14 +910,15 @@ void HistoryStore::attachToWebView(int tabId, RavelWebViewItem* view)
                     return;
             }
         }
-        recordVisit(loadedUrl, safeView->title(), safeView->faviconSource(), wsId);
+        // A page without a name yet may have moved on to another address of its own.
+        recordVisit(loadedUrl, safeView->titleIsPageAddress() ? loadedUrl : safeView->title(), safeView->faviconSource(), wsId);
     };
     conns.append(connect(view, &RavelWebViewItem::loadFinished, this, recordLoadedPage));
     // A page that started in Mini Ravel counts as a visit when it becomes a tab.
     conns.append(connect(view, &RavelWebViewItem::pageAdopted, this, recordLoadedPage));
 
     conns.append(connect(view, &RavelWebViewItem::titleChanged, this, [this, safeView]() {
-        if (!safeView || safeView->privateSession() || showsErrorPage(safeView))
+        if (!safeView || safeView->privateSession() || safeView->titleIsPageAddress() || showsErrorPage(safeView))
             return;
         // The next page's title arrives before the view's own address changes.
         updateMetadataForUrl(shownPageUrl(safeView), safeView->title(), QString());

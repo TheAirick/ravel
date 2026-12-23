@@ -6,7 +6,6 @@
 #include "engine/RavelWebViewItem.h"
 #include "lifecycle/TabLifecycleManager.h"
 #include "model/TabManager.h"
-#include "verify/VerifyContext.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -533,7 +532,6 @@ void runBeforeUnloadVerify(
         return;
     }
 
-    waitForEnginePlatformFeatures();
     QString const base = server.baseUrl();
     QString const shotDir = qEnvironmentVariable("RAVEL_BEFORE_UNLOAD_SHOT_DIR").trimmed();
 

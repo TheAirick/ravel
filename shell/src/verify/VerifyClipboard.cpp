@@ -123,7 +123,7 @@ bool runVerifyClipboard(VerifyContext& ctx)
                 bool const gmailReady = waitUntil([&]() {
                     gmailView = tabMgr->activeWebView();
                     return gmailView != nullptr && gmailView->hasLivePageView()
-                        && gmailView->url() == gmailUrl && !gmailView->isLoading()
+                        && gmailView->committedUrl() == gmailUrl && !gmailView->isLoading()
                         && gmailView->title() == QStringLiteral("Gmail Verification Code");
                 }, 12000);
 
@@ -149,7 +149,7 @@ bool runVerifyClipboard(VerifyContext& ctx)
                 bool const netflixReady = waitUntil([&]() {
                     netflixView = tabMgr->activeWebView();
                     return netflixView != nullptr && netflixView->hasLivePageView()
-                        && netflixView->url() == netflixUrl && !netflixView->isLoading()
+                        && netflixView->committedUrl() == netflixUrl && !netflixView->isLoading()
                         && netflixView->title() == QStringLiteral("Netflix Sign-In Code");
                 }, 12000);
 
@@ -302,7 +302,7 @@ bool runVerifyClipboard(VerifyContext& ctx)
                     bool const selReady = waitUntil([&]() {
                         selView = tabMgr->activeWebView();
                         return selView != nullptr && selView->hasLivePageView()
-                            && selView->url() == selUrl && !selView->isLoading()
+                            && selView->committedUrl() == selUrl && !selView->isLoading()
                             && selView->title() == QStringLiteral("Selection Probe")
                             && selView->hasFrame();
                     }, 12000);

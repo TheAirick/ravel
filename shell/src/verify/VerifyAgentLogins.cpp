@@ -283,7 +283,7 @@ struct Child {
         RavelWebViewItem* view = nullptr;
         bool const ok = pumpUntil([&]() {
             view = tabs->webViewForTab(tabId);
-            return view && view->hasLivePageView() && !view->isLoading() && view->url().endsWith(path);
+            return view && view->hasLivePageView() && !view->isLoading() && view->committedUrl().endsWith(path);
         }, timeoutMs);
         return ok ? view : nullptr;
     }
@@ -328,7 +328,7 @@ struct Child {
         pumpUntil([&]() {
             found = nullptr;
             for (auto* view : RavelWebViewRegistry::instance()->views()) {
-                if (tabs->isPeekWebView(view) && view->hasLivePageView() && !view->isLoading() && view->url().endsWith(path))
+                if (tabs->isPeekWebView(view) && view->hasLivePageView() && !view->isLoading() && view->committedUrl().endsWith(path))
                     found = view;
             }
             return found != nullptr;

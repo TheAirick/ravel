@@ -168,6 +168,8 @@ link and callbacks. The page view and the link are cleared when the tabs shut do
 
 ## Next: `RavelConfig.cpp` (7,561 lines)
 
+Done in RAV-254: see `rav-254-split.md`.
+
 1. **Reading and saving**: `applyConfigToml()` (1,173 lines, stays whole), theme file, reload, include files, derived values; and a second part for pending writes and "reset to default" (about 700 lines).
 2. **Addresses and sites**: host and site patterns, sign-in and redirect detection, typed text, search engines (about 2,000 lines). Much of it is static functions that read no settings, so it could be its own class straight away.
 3. **Settings by page**: the setters and their checks, grouped as Settings shows them (look, tabs and Spaces, privacy, reading and media), with automation and per-Space permissions as their own part.

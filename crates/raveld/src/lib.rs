@@ -311,6 +311,16 @@ mod tests {
                 other => panic!("{url} must be refused, got {other:?}"),
             }
         }
+        // RAV-230: and ports no site can have.
+        for url in ["http://example.com:99999/", "http://127.0.0.1:0/"] {
+            match open_visible(url).result {
+                ResponseResult::Error { code, message, .. } => {
+                    assert_eq!(code, ErrorCode::InvalidUrl, "{url}: {message}");
+                    assert!(message.contains("1 to 65535"), "{url}: {message}");
+                }
+                other => panic!("{url} must be refused, got {other:?}"),
+            }
+        }
         // An https:// address gets as far as the engine (FakeEngine has no window to open).
         match open_visible("https://example.com").result {
             ResponseResult::Error { code, message, .. } => {

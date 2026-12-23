@@ -109,7 +109,6 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
                     return pred();
                 };
-                waitForEnginePlatformFeatures();
                 qint64 nextReqId = 1;
                 auto sendAutomationJson = [&](QJsonObject const& cmdObj, int timeoutMs = 15000) -> QJsonObject {
                     QJsonObject env;
