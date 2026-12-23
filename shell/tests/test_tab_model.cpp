@@ -14444,6 +14444,42 @@ void test_rav282_cleared_sandbox_forgets_archived_tabs()
     }
 }
 
+// RAV-284: what Undo brings back is asleep; the tab in front stays as it was.
+void test_rav284_undo_brings_tabs_back_asleep()
+{
+    using namespace Ravel;
+    auto url = [](QString const& name) { return QStringLiteral("https://%1.example/").arg(name); };
+    RavelConfig cfg(false);
+    TabManager m;
+    m.setConfigForTesting(&cfg);
+    m.setAutoSaveEnabled(false);
+    int const front = m.createTab(url(QStringLiteral("front")), true);
+    for (int i = 0; i < 3; ++i)
+        m.createTab(url(QStringLiteral("t%1").arg(i)), false);
+    m.createTabInGroup(m.createGroup(QStringLiteral("Trip"), /*isPinned=*/false), url(QStringLiteral("t3")), false);
+    m.createTab(QStringLiteral("ravel://settings/general"), false);
+    check(m.clearTodayTabs() == 5 && m.undoLastArchive() == 5 && m.rowCount() == 6, "RAV-284: Undo brings all five back");
+    check(m.activeTabId() == front && m.tabById(front)->isLoaded, "RAV-284: the tab in front stays in front, awake");
+    int asleep = 0;
+    int first = -1;
+    bool settingsAwake = false;
+    for (auto const& tab : m.tabs()) {
+        if (tab.id == front)
+            continue;
+        if (!tab.internalPage.isEmpty()) {
+            settingsAwake = tab.isLoaded && tab.lifecycleState != LifecycleState::Discarded;
+            continue;
+        }
+        asleep += !tab.isLoaded && tab.lifecycleState == LifecycleState::Discarded && !tab.explicitlyUnloaded;
+        if (tab.url == url(QStringLiteral("t0")))
+            first = tab.id;
+    }
+    check(asleep == 4, "RAV-284: the pages come back asleep");
+    check(settingsAwake, "RAV-284: Ravel's own Settings page doesn't sleep");
+    m.activateTab(first);
+    check(m.tabById(first) && m.tabById(first)->isLoaded, "RAV-284: one wakes when it is opened");
+}
+
 int main(int argc, char* argv[])
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -14457,6 +14493,7 @@ int main(int argc, char* argv[])
     test_rav268_closed_folder_comes_back();
     test_rav281_cleared_sandbox_forgets_closed_tabs();
     test_rav282_cleared_sandbox_forgets_archived_tabs();
+    test_rav284_undo_brings_tabs_back_asleep();
     test_config_reads_toml_like_raveld();
     test_archived_sandboxed_tabs_remember_it();
     test_saved_error_page_names_are_cleared();

@@ -267,13 +267,16 @@ int TabManager::undoLastArchive()
             if (auto const* grp = groupById(entry.groupId);
                 grp && !grp->isPinned && grp->workspaceId == opts.workspaceId) {
                 opts.groupId = entry.groupId;
-                // A folder that comes back doesn't load all its pages at once.
-                opts.startUnloaded = restoredFolders.contains(entry.groupId);
             }
         }
         opts.titleOverride = entry.title;
         opts.faviconOverride = entry.faviconSource;
-        createTabInternal(opts);
+        // Asleep, like after a restart, or they would all load at once (RAV-284). None of them takes the place
+        // of the tab in front, which was never archived. Ravel's own pages don't sleep.
+        opts.startUnloaded = internalPageForUrl(entry.url).isEmpty();
+        int const tabId = createTabInternal(opts);
+        // Nobody unloaded it on purpose, so it wakes together with the rest of a split it joins.
+        m_tabs[findIndexById(tabId)].explicitlyUnloaded = false;
         ++restored;
     }
 
