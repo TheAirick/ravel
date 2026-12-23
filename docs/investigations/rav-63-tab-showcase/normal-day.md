@@ -58,13 +58,14 @@ Ravel freezes a hidden tab after 2 minutes and unloads it after 15, so its quiet
 | Tab sleeping | freeze after 2 min, unload after 15 min, memory budget automatic (4 GB on this PC) | Memory Saver on, Balanced |
 | Ad blocker | its own, **on** (first-install setting), cookie banners hidden | its own uBlock Origin, **on** (first-install setting) |
 | Changed for the test | automation on, for the 4 busy sites only, so the script can scroll and click; media keys off | DevTools pipe, so the script can scroll and click; welcome page skipped; passwords in the profile, not the keyring; the page that lists sleeping tabs unlocked |
-| Window | 1280 by 800, private X display, drawn by the CPU | the same |
+| Window | 1280 by 800, private X display without a graphics card behind it | the same |
 
 The ad blockers differ from the 100-tab run, where every browser runs without one. Don't mix the two tables.
 
 ## What is counted
 
 - **Memory:** PSS plus swapped-out memory (SwapPss) over all of the browser's processes, as in the 100-tab run.
+  Swapped-out memory counts at its full size. Swap on this PC is compressed memory, so it really takes about a third of that.
 - **The same memory, counted once:** PSS shares a page out among every process that maps it. Erik's own Ravel comes from
   the same package, and so does the Helium that RunicOS runs, so both test browsers look lighter than they
   would alone. The report also gives a total in which each file page counts once and in full.
@@ -73,16 +74,17 @@ The ad blockers differ from the 100-tab run, where every browser runs without on
 
 ## How it stays out of Erik's way
 
-- **Own everything:** its own home, config, data, state, cache and runtime folders, so its own sockets. A D-Bus filter
-  lets through only systemd, which Ravel's tab freezer needs; the keyring, notifications and media keys are out of
-  reach. Sound goes to a private sound server with no speakers, which plays in real time. (In an early test Helium had a
+- **Own everything:** its own home, config, data, state, cache and runtime folders, so its own sockets. A filter on
+  the session D-Bus lets through only systemd, which Ravel's tab freezer needs; the keyring, notifications and media keys
+  are out of reach. Ravel also connects to the PC's system D-Bus, which is not part of Erik's session. Sound goes to a private sound server with no speakers, which plays in real time. (In an early test Helium had a
   sound device that swallowed sound at once, and its videos ran about 20 times too fast.) The display is a private Xvfb.
 - **Proved, not assumed:** at the start, after the use and at the end the script reads `/proc` for every process of the
   test browser. It stops if one is in a foreign cgroup, has a file of Erik's Ravel or Helium or a real
   sound card open, or is connected to a socket of Erik's session. The proof is in `results.json` under `isolation`.
 - **It waits for a quiet PC:** no builds or benchmarks, load under 3, 14 GB available and 2 GB of free swap, nobody at the keyboard for 5 minutes.
 - **It stops at once** when the keyboard or mouse is used, when available memory falls under 8 GB, or at the time
-  limit. One knock on the desk (a single input, over within 5 seconds) doesn't count.
+  limit. One knock on the desk (a single input, over within 5 seconds) doesn't count. In the 2026-12-22 run a stop could
+  still get lost while a page was opening or a key was being pressed; that is fixed, and `test_normal_day.py` proves it offline.
 - **It cleans up:** it ends only processes and scopes it wrote down as its own, and deletes the profiles.
 
 One thing any Ravel does when it starts: it clears tab groups left behind by a Ravel that has crashed. It never touches
@@ -90,5 +92,5 @@ those of a running Ravel.
 
 ## Not covered
 
-One run per browser, on one evening. Drawing by the CPU, not the graphics card. No signed-in sites, extensions or
+One run per browser, on one evening. No screen on a graphics card. No signed-in sites, extensions or
 long-lived profile. No waking of sleeping tabs (the 100-tab run times that). Graphics memory isn't counted.

@@ -10,7 +10,7 @@ Made by `scripts/bench/tab-showcase/normal_day_report.py`. Memory is PSS plus sw
 | Watching the video | **1.65 GB** (1.38 GB in RAM + 0.27 GB swapped), CPU **17.98%**, 17 processes | **3.19 GB** (2.79 GB in RAM + 0.40 GB swapped), CPU **17.79%**, 57 processes |
 | As the first row, after the 30 quiet tabs were put to sleep by hand (Helium only) | – | **1.58 GB** (1.49 GB in RAM + 0.09 GB swapped), CPU **2.35%**, 21 processes |
 | During the ordinary use, average | 2.38 GB, CPU 20.3% | 2.99 GB, CPU 10.0% |
-| Highest at any moment | 4.48 GB | 3.19 GB |
+| Highest reading (one every 30 s) | 4.48 GB | 3.19 GB |
 
 ## The same memory, counted as if no other program shared it
 
@@ -18,9 +18,9 @@ PSS splits shared pages with every process that maps them. The owner's own Ravel
 
 | | Ravel | Helium |
 | --- | --- | --- |
-| Reading an article, nothing else happening (the everyday number) | 1.52 GB | 3.09 GB |
-| Watching the video | 1.62 GB | 3.15 GB |
-| As the first row, after the 30 quiet tabs were put to sleep by hand (Helium only) | – | 1.69 GB |
+| Reading an article, nothing else happening (the everyday number) | 1.53 GB | 3.10 GB |
+| Watching the video | 1.66 GB | 3.22 GB |
+| As the first row, after the 30 quiet tabs were put to sleep by hand (Helium only) | – | 1.61 GB |
 
 ## Which tabs slept
 
@@ -53,6 +53,8 @@ PSS splits shared pages with every process that maps them. The owner's own Ravel
 | Harness | c162c365a948 | c162c365a948 |
 
 ## The pages, as each browser named them
+
+A page can have its normal title and still show a wall. The README says which pages differed on the screenshots.
 
 | # | Page | Ravel | Helium |
 | --- | --- | --- | --- |

@@ -3,15 +3,17 @@
 One hour of ordinary use with 34 tabs: 4 busy ones (a film, a feed, a text editor, a long article) and 30 left alone.
 Ravel ran first (10:21 to 11:19 PM), then Helium (11:21 PM to 12:24 AM), with the same pages, order and waits.
 
-**After an hour Ravel uses half the memory Helium does: 1.52 GB against 3.07 GB, or 49%.** Before its quiet tabs
-unload, in the first 19 minutes or so, it is the other way round: Ravel uses 44% more. Ravel also uses about 3 times Helium's
-background CPU.
+**In this one run, after an hour, Ravel held 1.52 GB and Helium 3.07 GB (49%), because Ravel had unloaded its 30 quiet
+tabs and Helium had not. With Helium's quiet tabs put to sleep too, the two were level: 1.52 and 1.58 GB.** Before
+Ravel's quiet tabs unloaded, in the first 19 minutes or so, it was the other way round: Ravel used 44% more (minutes 6 to 16).
+Ravel also used about 3 times Helium's background CPU.
 
 ![Memory during the hour](memory-over-time.png)
 
 ## Results
 
-Memory counts swapped-out memory. CPU is in percent of one core.
+Memory counts swapped-out memory at its full size. Swap on this PC is compressed memory, so it takes up less than
+that. CPU is in percent of one core.
 
 | | Ravel | Helium | Ravel as a share of Helium |
 | --- | --- | --- | --- |
@@ -19,23 +21,29 @@ Memory counts swapped-out memory. CPU is in percent of one core.
 | Watching the film | 1.65 GB | 3.19 GB | 52% |
 | Everyday number, once Helium's quiet tabs sleep too (done by hand) | 1.52 GB | 1.58 GB | 96% |
 | Minutes 6 to 16, before Ravel unloads the quiet tabs | 4.07 GB | 2.82 GB | **144%** |
-| Highest at any moment | 4.48 GB | 3.19 GB | **140%** |
-| Average during the 40 minutes of use | 2.38 GB | 2.99 GB | 80% |
+| Highest reading (one every 30 s) | 4.48 GB | 3.19 GB | **140%** |
+| Average during the 40 minutes of use | 2.38 GB | 2.99 GB | 79% |
 | Background CPU, reading an article | 4.4% | 1.4% | **3.2 times** |
-| CPU while watching the film | 18.0% | 17.8% | the same |
+| CPU while watching the film | 18.0% | 17.8% | about the same (stream quality not recorded) |
 | Average CPU during the 40 minutes of use | 20.3% | 10.0% | **2 times** |
 
 With file memory counted once and in full, as if no other Ravel or Helium ran on the PC, the everyday numbers
-are 1.52 GB and 3.09 GB (49%), and 1.69 GB for Helium with its quiet tabs asleep (90%).
+are 1.53 GB and 3.10 GB (49%), and 1.61 GB for Helium with its quiet tabs asleep (95%).
 
 ## Where Ravel loses
 
 - **The first 19 minutes or so.** While the tabs are only frozen, Ravel holds 4.1 GB and Helium 2.8 GB. About 2.2 GB of Ravel's is
-  swapped out, so it takes less RAM than Helium then (1.8 GB against 2.8 GB), but it fills swap.
+  swapped out. That is no free win: swap here is compressed memory, so it still takes RAM. The run didn't record how well
+  it compressed. Two looks at the whole PC after the run gave 2.9 and 3.5 to 1; at that rate Ravel took about 2.5 to 2.6 GB of
+  real RAM, against Helium's 2.8 GB. It also fills swap.
 - **Background CPU.** With one article on screen and nothing happening, Ravel uses 4.4% of a core, Helium 1.4%. Most
   of it is Ravel's page process, then its drawing process. All its other tabs were asleep. Why is not known yet.
-- **CPU during use.** Twice Helium's. Part of this may come from how the test presses keys in Ravel, through its
-  automation; that part was not measured.
+- **Scrolling the feed costs more and more.** In the first round it took Ravel 23% of a core, in the eighth, 35
+  minutes later, 80% (23, 35, 31, 33, 38, 47, 67, 80). Helium stayed between 13 and 18%. The key presses were the same every
+  round, so they don't explain the growth. The film, typing and the article show no such growth. Filed as RAV-274.
+- **CPU during use.** Twice Helium's on average, partly because of that feed. How the test presses keys in Ravel, through its
+  automation, may add some; that was not measured. Work done in tab groups that came or went between two readings is not
+  counted, so Ravel's true figure is higher, by an unknown amount.
 - **Against a Helium whose tabs also sleep, Ravel has no real lead.** 1.52 against 1.58 GB is too close to call from one run.
 - **Going back to a quiet tab.** Ravel had unloaded all 30, so each would have to load again. Helium's were only
   frozen, so they were still in memory. How long that takes was not timed here.
@@ -43,7 +51,8 @@ are 1.52 GB and 3.09 GB (49%), and 1.69 GB for Helium with its quiet tabs asleep
 ## Helium's two numbers
 
 Helium's Memory Saver was on, as on first install (Balanced), and put no tab to sleep within the hour. Its default is reported to be
-4 hours. Chromium froze the quiet tabs by itself, which stops their work but keeps their memory. For the second
+4 hours, by a blog and not by Google. The raw files also show a value of 120 minutes; whether Balanced uses it is unknown,
+but nothing was due within the hour either way. Chromium froze the quiet tabs by itself, which stops their work but keeps their memory. For the second
 number the script put the quiet tabs to sleep by hand at the end; one of the 30 was back in memory when counted.
 
 ## Ad blockers were on
@@ -53,12 +62,16 @@ The 100-tab comparison runs with blockers off. Don't put these numbers in the sa
 
 ## Can it be trusted
 
-- Both runs finished. All 34 pages opened in both, and none of the 1,672 key presses and typed notes per browser failed.
-- **Two pages were lighter in Helium.** Amazon showed it a "continue shopping" page and IMDb a check for humans.
-  Ravel got the full pages. This helps Helium in the rows where its tabs were still in memory.
+- Both runs finished. All 34 pages opened in both, and the browsers accepted all 1,672 key
+  presses and typed notes each. The word counts in the text editor agree at the end.
+- **Three pages were not the same in both** (all 34 compared by screenshot). Amazon showed Helium a "continue shopping"
+  page and IMDb a check for humans. TechCrunch showed Ravel only a wall: "Something went wrong. Disable your adblocker on
+  TechCrunch". Each helps the browser that got the lighter page while that tab was in memory: Helium twice, in every row
+  but the one with its tabs asleep, and Ravel once, in the rows before its quiet tabs unloaded.
 - **The film ran on, hidden, during round 2, in both browsers.** The scene at that moment was so still that the script
-  took it for stopped and didn't press pause. It was paused in round 3, half an hour before the measurements. Fixed in the
-  script afterwards; that fix has not been run yet.
+  took it for stopped and didn't press pause. It was paused in round 3, half an hour before the film and
+  everyday measurements. Round 2 is part of the 6 to 16 minute row and of the 40-minute averages, but matters little: without
+  it, CPU during use is 19.7% against 9.4%, still about twice.
 - **The PC was quiet.** Other programs used about half a core on average in both everyday measurements. The nightly Ladybird job and
   the small timers at 12:05 and 12:07 fell in Helium's run. Other programs stayed at their usual level through both of
   Helium's last measurements, so no effect shows. The busiest moment, 2 cores for half a minute, came at 12:02 AM, during ordinary use.
@@ -66,12 +79,20 @@ The 100-tab comparison runs with blockers off. Don't put these numbers in the sa
 - **Cut off from Erik's own browsers:** checked at the start, after the use and at the end, in both; no problem found.
   Nothing was left running, and the temporary profiles are deleted.
 
+- **The film was in its credits** by the end of the film measurement, with 22 seconds left in Ravel.
+- **Ravel's page area is smaller** at the same window size (964 by 786 against 1271 by 729), as its tabs sit at the side. Helium had 22%
+  more to draw.
+
 ## Not tested
 
-One run per browser, on one evening. No signed-in sites: Vimeo, DEV Community and StackEdit stand in for YouTube, a
-social feed and mail or documents. No graphics card (the CPU drew everything), no graphics memory, no
+One run per browser, on one evening, always Ravel first. No signed-in sites: Vimeo, DEV Community and StackEdit stand in for YouTube, a
+social feed and mail or documents. No graphics memory, no
 extensions beyond what comes built in, no old profile, no waking of sleeping tabs. No other browsers: this is
 Ravel and Helium only.
+
+**Graphics card: unknown for Ravel.** Both had a private display without a graphics card behind it. Helium's log says
+its hardware 3D drawing was blocked, which points to the CPU. For Ravel the saved files don't settle whether the card or the CPU did the drawing. If it was the card,
+Ravel's CPU numbers look better than they should, and its graphics memory is missing.
 
 ## Versions and files
 
