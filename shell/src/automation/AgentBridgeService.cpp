@@ -107,6 +107,58 @@ QString const& captchaCheckFailedMessage()
     return kMsg;
 }
 
+// RAV-291: reading a big page (a long feed) can take a while on a busy computer.
+constexpr int kPageReadTimeoutMs = 5000;
+
+// RAV-291: how long a read waits for a page that shows nothing yet, and how often it looks again.
+constexpr int kEmptyPageWaitMs = 8000;
+constexpr int kEmptyPageRetryMs = 400;
+
+// RAV-291: a page that is busy or still loading isn't showing a CAPTCHA; it just didn't answer in time.
+// `acted`: it was asked to do something, and may have done it before it stopped answering.
+QJsonObject buildPageNotAnsweringJson(QString const& spaceName, bool acted = false)
+{
+    return AuthReadPolicy::buildDeniedOrErrorJson(
+        QStringLiteral("error"),
+        QStringLiteral("page_not_answering"),
+        acted
+            ? QStringLiteral("The page didn't answer in time, so it isn't known whether this was done. Take a snapshot to see before trying again.")
+            : QStringLiteral("The page didn't answer in time, so nothing was done. It may still be loading. Wait a few seconds and try again."),
+        spaceName);
+}
+
+QJsonObject buildUnsavedChangesJson(QString const& spaceName)
+{
+    return AuthReadPolicy::buildDeniedOrErrorJson(
+        QStringLiteral("denied"),
+        QStringLiteral("unsaved_changes"),
+        QStringLiteral("This tab may hold text the person typed and has not sent or saved, so it was left as it is. Open the address in a new tab with open-tab, or ask the person to finish here first."),
+        spaceName);
+}
+
+// RAV-291: an assistant never changes the page of a tab the person opened, in the Space they are using.
+// Says so, with the exact command that opens the address in a tab of the assistant's own instead.
+QJsonObject buildPersonsTabJson(QString const& spaceName, QString const& url)
+{
+    auto quoted = [](QString word) {
+        return QLatin1Char('\'') + word.replace(QLatin1Char('\''), QLatin1String("'\\''")) + QLatin1Char('\'');
+    };
+    return AuthReadPolicy::buildDeniedOrErrorJson(
+        QStringLiteral("denied"),
+        QStringLiteral("user_visible_tab"),
+        QStringLiteral("This tab belongs to the person and is in the Space they are using, so its page was not changed. To open the address in your own tab in the background, run: ravel open-tab %1 --space %2 (or call the tool ravel_open_tab with that url and space).")
+            .arg(quoted(url), quoted(AuthReadPolicy::stripControlChars(spaceName, false))),
+        spaceName);
+}
+
+// Typed text that leaving the page would lose, or a page that asks before it is left.
+bool wouldLoseUnsentWork(RavelWebViewItem const& view)
+{
+    return view.needsBeforeUnloadCheck()
+        || (view.discardBlockers(DiscardReason::UserRequest) & DiscardBlocker::UserEdits) != 0
+        || (view.discardBlockers(DiscardReason::Inactivity) & DiscardBlocker::UserEdits) != 0;
+}
+
 // Why a page is refused as a whole: `result` is what the page script answered.
 QString const& captchaPageMessage(QJsonObject const& result)
 {
@@ -756,7 +808,7 @@ QString buildClickScript(QString const& refId, QString const& selector, QString 
         }
     }
     if (!el) {
-        return R.jsonStringify({ ok: false, error: 'element_not_found', message: 'Target element was not found.', href, title });
+        return R.jsonStringify({ ok: false, error: 'element_not_found', message: REF_ID && !SELECTOR ? 'There is no ' + REF_ID + ' on the page now. Take a new snapshot and use a ref from it.' : 'Nothing on the page matches that selector. Take a snapshot to see what is there.', href, title });
     }
 
     if (ravelIsCaptchaTarget(R, el, captcha.widgets)) {
@@ -780,6 +832,10 @@ QString buildClickScript(QString const& refId, QString const& selector, QString 
 
     if (typeof el.scrollIntoView === 'function') {
         try { el.scrollIntoView({ block: 'center', inline: 'center' }); } catch (_) {}
+    }
+
+    if (R.apply(R.elMatches, el, [':disabled'])) {
+        return R.jsonStringify({ ok: false, error: 'element_disabled', message: 'The page has this button or field turned off right now, so the click would do nothing. Fill in what it needs first, then take a new snapshot.', href, title });
     }
 
     const rect = R.apply(R.elGetRect, el, []);
@@ -1056,7 +1112,7 @@ QString buildFillScript(QString const& refId, QString const& selector, QString c
         }
     }
     if (!el) {
-        return R.jsonStringify({ ok: false, error: 'element_not_found', message: 'Target input was not found.', href, title });
+        return R.jsonStringify({ ok: false, error: 'element_not_found', message: REF_ID && !SELECTOR ? 'There is no ' + REF_ID + ' on the page now. Take a new snapshot and use a ref from it.' : 'Nothing on the page matches that selector. Take a snapshot to see what is there.', href, title });
     }
 
     if (ravelIsCaptchaTarget(R, el, captcha.widgets)) {
@@ -1087,6 +1143,18 @@ QString buildFillScript(QString const& refId, QString const& selector, QString c
 
     try { if (typeof el.focus === 'function') el.focus(); } catch (_) {}
 
+    let value = VALUE;
+    if (tag === 'select') {
+        const options = Array.from(el.options || []);
+        const wanted = options.find(o => o.value === VALUE) || options.find(o => ('' + o.text).trim() === VALUE.trim());
+        if (!wanted) {
+            const names = options.slice(0, 20).map(o => ('' + o.text).trim().slice(0, 60)).filter(Boolean).join(', ');
+            return R.jsonStringify({ ok: false, error: 'no_such_option', message: 'This list has no such choice, so it was left as it is. Its choices: ' + names, href, title });
+        }
+        value = wanted.value;
+    }
+    const before = '' + (el.value || '');
+
     let notEditable = false;
     const submitBlocked = ravelWithSubmitGuard(R, captcha, () => {
         if (tag === 'input') {
@@ -1103,8 +1171,8 @@ QString buildFillScript(QString const& refId, QString const& selector, QString c
             el.dispatchEvent(new Event('change', { bubbles: true }));
         } else if (tag === 'select') {
             const desc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
-            if (desc && typeof desc.set === 'function') desc.set.call(el, VALUE);
-            else el.value = VALUE;
+            if (desc && typeof desc.set === 'function') desc.set.call(el, value);
+            else el.value = value;
             el.dispatchEvent(new Event('input', { bubbles: true }));
             el.dispatchEvent(new Event('change', { bubbles: true }));
         } else if (R.isContentEditable(el) || el.isContentEditable) {
@@ -1119,6 +1187,14 @@ QString buildFillScript(QString const& refId, QString const& selector, QString c
     }
     if (notEditable) {
         return R.jsonStringify({ ok: false, error: 'element_not_editable', message: 'Target element is not an editable field.', href, title });
+    }
+    // The page may change what it was given (a phone number, say), but a field that is still as it was, or
+    // empty, didn't take the text.
+    if (tag === 'input' || tag === 'textarea') {
+        const now = '' + (el.value || '');
+        if (now !== VALUE && (now === before || now === '')) {
+            return R.jsonStringify({ ok: false, error: 'text_not_kept', message: 'The field did not take the text. It may want another form (a date as 2026-12-31, a number without letters). Take a new snapshot to see what it holds.', href, title });
+        }
     }
 
     return R.jsonStringify({
@@ -2581,7 +2657,7 @@ bool AgentBridgeService::wakeTabForAgentOp(
         outErrorJson = AuthReadPolicy::buildDeniedOrErrorJson(
             QStringLiteral("error"),
             QStringLiteral("tab_not_loaded"),
-            QStringLiteral("Tab is unloaded."),
+            QStringLiteral("This tab belongs to the person and is asleep, so it was not used. Ask them to open it, or open its address in your own tab with open-tab."),
             spaceName);
         return false;
     }
@@ -3721,7 +3797,12 @@ void AgentBridgeService::handleNavigate(QJsonObject const& cmdObj, CompletionCal
 
     ResolvedTarget const target = resolveTargetTab(cmdObj, requireFullControl, /*requireWebUrl=*/true);
     if (!target.ok) {
-        callback(target.errorJson);
+        QJsonObject err = target.errorJson;
+        if (err.value(QStringLiteral("reason")).toString() == QStringLiteral("read_only_violation")) {
+            err.insert(QStringLiteral("message"), err.value(QStringLiteral("message")).toString()
+                    + QStringLiteral(" Or open the address in a tab of your own with open-tab."));
+        }
+        callback(err);
         return;
     }
 
@@ -3768,21 +3849,13 @@ void AgentBridgeService::handleNavigate(QJsonObject const& cmdObj, CompletionCal
             target.spaceName));
         return;
     }
-    // RAV-42 §3.2: Tab must be agentOpened OR in a non-active Space; refuse to hijack user's visible tab.
+    // RAV-42 §3.2: only tabs an assistant opened, or tabs in a Space the person isn't using.
     if (!tab->agentOpened && tab->workspaceId == m_tabManager->activeWorkspaceId()) {
-        callback(AuthReadPolicy::buildDeniedOrErrorJson(
-            QStringLiteral("denied"),
-            QStringLiteral("user_visible_tab"),
-            QStringLiteral("Cannot navigate a user tab in the active Space."),
-            target.spaceName));
+        callback(buildPersonsTabJson(target.spaceName, targetDec.normalizedUrl));
         return;
     }
-    if (!tab->agentOpened && tab->webView && tab->webView->needsBeforeUnloadCheck()) {
-        callback(AuthReadPolicy::buildDeniedOrErrorJson(
-            QStringLiteral("denied"),
-            QStringLiteral("unsaved_changes"),
-            QStringLiteral("Cannot navigate a user tab with unsaved changes."),
-            target.spaceName));
+    if (!tab->agentOpened && tab->webView && wouldLoseUnsentWork(*tab->webView)) {
+        callback(buildUnsavedChangesJson(target.spaceName));
         return;
     }
 
@@ -3826,12 +3899,13 @@ void AgentBridgeService::handleNavigate(QJsonObject const& cmdObj, CompletionCal
                 target.spaceName));
             return;
         }
-        if (!liveAgentOpened && view->needsBeforeUnloadCheck()) {
-            wrappedCb(AuthReadPolicy::buildDeniedOrErrorJson(
-                QStringLiteral("denied"),
-                QStringLiteral("unsaved_changes"),
-                QStringLiteral("Cannot navigate a user tab with unsaved changes."),
-                target.spaceName));
+        // They may have come to this Space while the tab woke up.
+        if (liveTab && !liveAgentOpened && liveTab->workspaceId == safeThis->m_tabManager->activeWorkspaceId()) {
+            wrappedCb(buildPersonsTabJson(target.spaceName, normUrl));
+            return;
+        }
+        if (!liveAgentOpened && wouldLoseUnsentWork(*view)) {
+            wrappedCb(buildUnsavedChangesJson(target.spaceName));
             return;
         }
         safeThis->cancelOpsForTab(
@@ -4037,7 +4111,39 @@ void AgentBridgeService::handleCloseTab(QJsonObject const& cmdObj, CompletionCal
     callback(res);
 }
 
+// RAV-291: a page whose script hasn't drawn anything yet reads as nothing at all. Read it again for a
+// few seconds (each time with every check a read makes); if there is still nothing, it is an error.
 void AgentBridgeService::handleRead(QJsonObject const& cmdObj, CompletionCallback callback)
+{
+    int const asked = cmdObj.value(QStringLiteral("timeout_ms")).toInt(0);
+    QDeadlineTimer const drawnBy(asked > 0 ? std::min(asked, kEmptyPageWaitMs) : kEmptyPageWaitMs);
+    QDeadlineTimer const commandDeadline = currentCommandDeadline();
+    QPointer<AgentBridgeService> safeThis(this);
+    auto again = std::make_shared<std::function<void(QJsonObject const&)>>();
+    std::weak_ptr<std::function<void(QJsonObject const&)>> const weakAgain = again;
+    *again = [safeThis, drawnBy, commandDeadline, weakAgain, callback = std::move(callback)](QJsonObject const& cmd) {
+        auto const self = weakAgain.lock();
+        if (!safeThis || !self)
+            return;
+        safeThis->readLiveTab(cmd, [safeThis, drawnBy, commandDeadline, self, callback, cmd](QJsonObject res) {
+            bool const stillEmpty = res.value(QStringLiteral("reason")).toString() == QStringLiteral("page_empty");
+            if (!safeThis || !stillEmpty || drawnBy.hasExpired() || commandDeadline.remainingTime() < 2 * kEmptyPageRetryMs) {
+                if (callback)
+                    callback(res);
+                return;
+            }
+            QJsonObject sameTab = cmd;
+            sameTab.insert(QStringLiteral("tab_id"), res.value(QStringLiteral("tab_id")));
+            QTimer::singleShot(kEmptyPageRetryMs, safeThis.data(), [safeThis, commandDeadline, self, sameTab]() {
+                if (safeThis)
+                    safeThis->withCommandDeadline(commandDeadline, [&]() { (*self)(sameTab); });
+            });
+        });
+    };
+    (*again)(cmdObj);
+}
+
+void AgentBridgeService::readLiveTab(QJsonObject const& cmdObj, CompletionCallback callback)
 {
     // F2: Never silently read a signed-in live tab if caller explicitly passed auth=false.
     if (cmdObj.contains(QStringLiteral("auth"))
@@ -4185,15 +4291,7 @@ void AgentBridgeService::handleRead(QJsonObject const& cmdObj, CompletionCallbac
                             safeThis->finishOpById(opId, buildWakeFailedJson(target.spaceName));
                             return;
                         }
-                        bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
-                        safeThis->finishOpById(
-                            opId,
-                            buildBlockedCaptchaJson(
-                                target.spaceName,
-                                target.tabUrl,
-                                target.tabUrl,
-                                captchaCheckFailedMessage(),
-                                attn));
+                        safeThis->finishOpById(opId, buildPageNotAnsweringJson(target.spaceName));
                         return;
                     }
                     QJsonParseError pe {};
@@ -4298,16 +4396,23 @@ void AgentBridgeService::handleRead(QJsonObject const& cmdObj, CompletionCallbac
                     res.insert(QStringLiteral("source"), QStringLiteral("live_tab"));
                     res.insert(QStringLiteral("logins"), loginsNow);
                     res.insert(QStringLiteral("type"), QStringLiteral("auth_read"));
-                    if (captchaState == QStringLiteral("widget")) {
+                    bool const captchaShown = captchaState == QStringLiteral("widget");
+                    if (captchaShown && !AuthReadPolicy::isEmptySuccess(res)) {
                         bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                         AuthReadPolicy::attachVisibleCaptchaNotice(res, attn);
-                    } else {
+                    } else if (!captchaShown) {
                         safeThis->addSignInNotice(res, target, recheck.normalizedUrl, obj.value(QStringLiteral("sign_in_state")).toString());
+                    }
+                    if (AuthReadPolicy::isEmptySuccess(res)) {
+                        res = AuthReadPolicy::buildPageEmptyJson(target.spaceName, target.tabUrl, recheck.normalizedUrl);
+                        res.insert(QStringLiteral("tab_id"), target.tabId);
+                        res.insert(QStringLiteral("source"), QStringLiteral("live_tab"));
+                        res.insert(QStringLiteral("type"), QStringLiteral("auth_read"));
                     }
                     safeThis->finishOpById(opId, res);
                         });
                 },
-                safeThis->effectiveJsEvalTimeoutMs());
+                std::max(kPageReadTimeoutMs, safeThis->effectiveJsEvalTimeoutMs()));
         });
 }
 
@@ -4359,9 +4464,7 @@ void AgentBridgeService::handleSnapshot(QJsonObject const& cmdObj, CompletionCal
                     safeThis->finishOpById(opId, buildWakeFailedJson(target.spaceName));
                     return;
                 }
-                bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
-                safeThis->finishOpById(opId, buildBlockedCaptchaJson(
-                    target.spaceName, target.tabUrl, target.tabUrl, captchaCheckFailedMessage(), attn));
+                safeThis->finishOpById(opId, buildPageNotAnsweringJson(target.spaceName));
                 return;
             }
             QJsonParseError pe {};
@@ -4445,7 +4548,7 @@ void AgentBridgeService::handleSnapshot(QJsonObject const& cmdObj, CompletionCal
             }
             safeThis->finishOpById(opId, res);
                 });
-        }, safeThis->effectiveJsEvalTimeoutMs());
+        }, std::max(kPageReadTimeoutMs, safeThis->effectiveJsEvalTimeoutMs()));
     });
 }
 
@@ -4609,7 +4712,12 @@ void AgentBridgeService::handleScreenshot(QJsonObject const& cmdObj, CompletionC
                     cb(buildWakeFailedJson(target.spaceName));
                 return;
             }
-            if (rawJson.isEmpty() || pe.error != QJsonParseError::NoError || !doc.isObject()) {
+            if (rawJson.isEmpty()) {
+                if (cb)
+                    cb(buildPageNotAnsweringJson(target.spaceName));
+                return;
+            }
+            if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
                 bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                 if (cb) {
                     cb(buildBlockedCaptchaJson(
@@ -4992,7 +5100,11 @@ void AgentBridgeService::handleClick(QJsonObject const& cmdObj, CompletionCallba
             }
             QJsonParseError pe {};
             QJsonDocument const doc = QJsonDocument::fromJson(rawJson.toUtf8(), &pe);
-            if (rawJson.isEmpty() || pe.error != QJsonParseError::NoError || !doc.isObject()) {
+            if (rawJson.isEmpty()) {
+                safeThis->finishOpById(opId, buildPageNotAnsweringJson(target.spaceName, /*acted=*/true));
+                return;
+            }
+            if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
                 bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                 safeThis->finishOpById(opId, buildBlockedCaptchaJson(
                     target.spaceName, target.tabUrl, target.tabUrl, captchaCheckFailedMessage(), attn));
@@ -5202,7 +5314,11 @@ void AgentBridgeService::handleUpload(QJsonObject const& cmdObj, CompletionCallb
 
             QJsonParseError pe {};
             QJsonDocument const doc = QJsonDocument::fromJson(rawJson.toUtf8(), &pe);
-            if (rawJson.isEmpty() || pe.error != QJsonParseError::NoError || !doc.isObject()) {
+            if (rawJson.isEmpty()) {
+                safeThis->finishOpById(opId, buildPageNotAnsweringJson(target.spaceName, /*acted=*/true));
+                return;
+            }
+            if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
                 bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                 safeThis->finishOpById(opId, buildBlockedCaptchaJson(
                     target.spaceName, target.tabUrl, target.tabUrl, captchaCheckFailedMessage(), attn));
@@ -5590,7 +5706,11 @@ void AgentBridgeService::handleFill(QJsonObject const& cmdObj, CompletionCallbac
             }
             QJsonParseError pe {};
             QJsonDocument const doc = QJsonDocument::fromJson(rawJson.toUtf8(), &pe);
-            if (rawJson.isEmpty() || pe.error != QJsonParseError::NoError || !doc.isObject()) {
+            if (rawJson.isEmpty()) {
+                safeThis->finishOpById(opId, buildPageNotAnsweringJson(target.spaceName, /*acted=*/true));
+                return;
+            }
+            if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
                 bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                 safeThis->finishOpById(opId, buildBlockedCaptchaJson(
                     target.spaceName, target.tabUrl, target.tabUrl, captchaCheckFailedMessage(), attn));
@@ -5758,7 +5878,11 @@ void AgentBridgeService::handleType(QJsonObject const& cmdObj, CompletionCallbac
             }
             QJsonParseError pe {};
             QJsonDocument const doc = QJsonDocument::fromJson(rawJson.toUtf8(), &pe);
-            if (rawJson.isEmpty() || pe.error != QJsonParseError::NoError || !doc.isObject()) {
+            if (rawJson.isEmpty()) {
+                safeThis->finishOpById(opId, buildPageNotAnsweringJson(target.spaceName, /*acted=*/true));
+                return;
+            }
+            if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
                 bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                 safeThis->finishOpById(opId, buildBlockedCaptchaJson(
                     target.spaceName, target.tabUrl, target.tabUrl, captchaCheckFailedMessage(), attn));
@@ -5928,7 +6052,11 @@ void AgentBridgeService::handleKey(QJsonObject const& cmdObj, CompletionCallback
                             }
                             QJsonParseError pe {};
                             QJsonDocument const doc = QJsonDocument::fromJson(rawJson.toUtf8(), &pe);
-                            if (rawJson.isEmpty() || pe.error != QJsonParseError::NoError || !doc.isObject()) {
+                            if (rawJson.isEmpty()) {
+                                safeThis->finishOpById(opId, buildPageNotAnsweringJson(target.spaceName, /*acted=*/true));
+                                return;
+                            }
+                            if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
                                 bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                                 safeThis->finishOpById(opId, buildBlockedCaptchaJson(
                                     target.spaceName, target.tabUrl, target.tabUrl, captchaCheckFailedMessage(), attn));
@@ -6022,7 +6150,11 @@ void AgentBridgeService::handleKey(QJsonObject const& cmdObj, CompletionCallback
                 }
                 QJsonParseError pe {};
                 QJsonDocument const doc = QJsonDocument::fromJson(rawJson.toUtf8(), &pe);
-                if (rawJson.isEmpty() || pe.error != QJsonParseError::NoError || !doc.isObject()) {
+                if (rawJson.isEmpty()) {
+                    safeThis->finishOpById(opId, buildPageNotAnsweringJson(target.spaceName));
+                    return;
+                }
+                if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
                     bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                     safeThis->finishOpById(opId, buildBlockedCaptchaJson(
                         target.spaceName, target.tabUrl, target.tabUrl, captchaCheckFailedMessage(), attn));
@@ -6422,7 +6554,8 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
 
                 auto* curViewNow = safeThis->m_tabManager ? safeThis->m_tabManager->webViewForTab(target.tabId) : nullptr;
                 bool const navigated = curViewNow && curViewNow->navigationGeneration() != pollNavGenBefore;
-                if (rawJson.isEmpty() && navigated) {
+                // On its way to another page, or too busy to answer: ask again until the time is up.
+                if (rawJson.isEmpty()) {
                     if (opNow->elapsed.elapsed() >= opNow->maxWaitMs) {
                         safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
                             QStringLiteral("error"), QStringLiteral("timeout"), QStringLiteral("Timed out waiting for condition."), target.spaceName));
@@ -6432,7 +6565,7 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
 
                 QJsonParseError pe {};
                 QJsonDocument const doc = QJsonDocument::fromJson(rawJson.toUtf8(), &pe);
-                if (rawJson.isEmpty() || pe.error != QJsonParseError::NoError || !doc.isObject()) {
+                if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
                     bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                     safeThis->finishOpById(opId, buildBlockedCaptchaJson(
                         target.spaceName, target.tabUrl, target.tabUrl, captchaCheckFailedMessage(), attn));
@@ -6765,6 +6898,27 @@ void AgentBridgeService::handleSleepTab(QJsonObject const& cmdObj, CompletionCal
             QStringLiteral("denied"),
             QStringLiteral("domain_not_allowed"),
             QStringLiteral("Internal Ravel pages cannot be controlled by automation."),
+            target.spaceName));
+        return;
+    }
+
+    // RAV-291: never the page the person is looking at, and never one that would lose text they typed.
+    bool const inFront = tabBefore->workspaceId == m_tabManager->activeWorkspaceId()
+        && (tabBefore->isActive || m_tabManager->activeTabId() == tabBefore->id || m_tabManager->isTabInActiveSplit(tabBefore->id));
+    if (inFront) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("user_active_tab"),
+            QStringLiteral("The person is looking at this tab, so it was not put to sleep."),
+            target.spaceName));
+        return;
+    }
+    if (!tabBefore->agentOpened && tabBefore->isLoaded && tabBefore->webView && wouldLoseUnsentWork(*tabBefore->webView)
+        && !(m_lifecycleManager && m_lifecycleManager->canFreezeTab(target.tabId))) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("unsaved_changes"),
+            QStringLiteral("This tab may hold text the person typed and has not sent or saved, so it was not put to sleep."),
             target.spaceName));
         return;
     }

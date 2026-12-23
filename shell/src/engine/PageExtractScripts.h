@@ -1325,33 +1325,149 @@ inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBI
         return out;
     }
 
+    // How much of what a person sees belongs to a challenge: `hits(el)` says whether the topmost element
+    // at a point does. Points outside the window can't be asked, so `asked` may be 0.
+    function ravelAskPoints(R, left, top, right, bottom, steps, hits) {
+        const l = R.max(left, 0);
+        const t = R.max(top, 0);
+        const r = R.min(right, R.winNum(R.winInnerW, 'innerWidth'));
+        const b = R.min(bottom, R.winNum(R.winInnerH, 'innerHeight'));
+        let asked = 0;
+        let hit = 0;
+        if (r - l < 8 || b - t < 8) return { asked, hit };
+        for (let y = 0; y < steps; ++y) {
+            for (let x = 0; x < steps; ++x) {
+                const el = R.apply(R.docElFromPoint, document,
+                    [l + (r - l) * (x + 0.5) / steps, t + (b - t) * (y + 0.5) / steps]);
+                if (!el) continue;
+                ++asked;
+                if (hits(el)) ++hit;
+            }
+        }
+        return { asked, hit };
+    }
+
+    // RAV-291: sites keep a challenge frame on ordinary pages for later: behind the page, letting clicks
+    // through, or too small to use. A person can't see or use it, so it isn't a challenge now. One in a
+    // form or in a known CAPTCHA box always counts, and so does one that can't be checked. (Acting on
+    // the frame itself is refused either way: ravelIsCaptchaTarget.)
+    function ravelIsBackgroundFrame(R, el) {
+        if (!ravelIsCaptchaIframe(R, el) || ravelElementForm(R, el)) return false;
+        if (R.apply(R.elClosest, el, [__RAVEL_CAP_CANDIDATE_SEL + ',dialog,[role="dialog"]'])) return false;
+        const rect = R.apply(R.elGetRect, el, []);
+        if (!rect) return false;
+        // The smallest real ones (compact Turnstile, reCAPTCHA and hCaptcha) are about 150 x 140.
+        if (rect.width * rect.height < 8000) return true;
+        const seen = ravelAskPoints(R, rect.left, rect.top, rect.right, rect.bottom, 5, function(hit) { return hit === el; });
+        return seen.asked > 0 && seen.hit === 0;
+    }
+
+    // Whether a click in the middle of an element would reach it, so nothing lies over it.
+    function ravelIsOnTop(R, el) {
+        const rect = R.apply(R.elGetRect, el, []);
+        if (!rect) return false;
+        const hit = R.apply(R.docElFromPoint, document, [rect.left + rect.width / 2, rect.top + rect.height / 2]);
+        return !!hit && (hit === el || R.apply(R.nodeContains, el, [hit]) === true);
+    }
+
+    function ravelVisibleControlCount(R, root, widgets, enough, onTop) {
+        const all = R.apply(R.elQsa, root, ['a[href],button,[role="button"],[role="link"],[role="tab"]']);
+        const n = R.listLength(all);
+        let count = 0;
+        for (let i = 0; i < n && count < enough; ++i) {
+            const c = R.listAt(all, i);
+            if (c && !ravelIsInsideAny(R, c, widgets) && ravelCaptchaElVisible(R, c, 8) && (!onTop || ravelIsOnTop(R, c))) ++count;
+        }
+        return count;
+    }
+
+    // A page a person can use: a field, or a main part or post with several links or buttons of its own
+    // (a challenge page has at most a few, around the challenge). `onTop`: only what nothing lies over.
+    function ravelHasUsablePage(R, ordinaryFields, widgets, onTop) {
+        for (let i = 0; i < ordinaryFields.length; ++i) {
+            if (!onTop || ravelIsOnTop(R, ordinaryFields[i])) return true;
+        }
+        const parts = R.apply(R.docQsa, document, ['main,[role="main"],article,[role="article"],[role="feed"]']);
+        const n = R.min(R.listLength(parts), 40);
+        for (let i = 0; i < n; ++i) {
+            const part = R.listAt(parts, i);
+            if (!part || ravelIsInsideAny(R, part, widgets)) continue;
+            let holdsChallenge = false;
+            for (let j = 0; j < widgets.length && !holdsChallenge; ++j)
+                holdsChallenge = R.apply(R.nodeContains, part, [widgets[j]]) === true;
+            if (!holdsChallenge && ravelCaptchaElVisible(R, part, 16) && ravelVisibleControlCount(R, part, widgets, 5, onTop) >= 5)
+                return true;
+        }
+        return false;
+    }
+
+    // A challenge drawn over most of the window, whatever is behind it: the frame itself, or the
+    // backdrop it sits on (a floating box with nothing else to use in it). Not one that only shows
+    // through the gaps of a page whose own links, buttons or fields are on top.
+    function ravelChallengeCoversPage(R, widgets, ordinaryFields) {
+        if (!widgets.length) return false;
+        const known = [];
+        const isBackdrop = [];
+        const hits = function(el) {
+            if (ravelIsInsideAny(R, el, widgets)) return true;
+            const at = R.indexOfArr(known, el);
+            if (at !== -1) return isBackdrop[at];
+            let holds = false;
+            for (let i = 0; i < widgets.length && !holds; ++i)
+                holds = R.apply(R.nodeContains, el, [widgets[i]]) === true;
+            let backdrop = holds && el !== R.apply(R.docBody, document, []) && el !== R.apply(R.docEl, document, []);
+            for (let i = 0; i < ordinaryFields.length && backdrop; ++i)
+                backdrop = R.apply(R.nodeContains, el, [ordinaryFields[i]]) !== true;
+            if (backdrop) {
+                const position = R.css(R.apply(R.getStyle, window, [el]), 'position');
+                backdrop = (position === 'fixed' || position === 'absolute')
+                    && ravelCaptchaVisibleText(R, el, 500, widgets).length < 500
+                    && ravelVisibleControlCount(R, el, widgets, 5, false) < 5;
+            }
+            R.push(known, el);
+            R.push(isBackdrop, backdrop);
+            return backdrop;
+        };
+        const seen = ravelAskPoints(R, 0, 0, R.winNum(R.winInnerW, 'innerWidth'), R.winNum(R.winInnerH, 'innerHeight'), 6, hits);
+        return seen.asked > 0 && seen.hit >= seen.asked * 0.6 && !ravelHasUsablePage(R, ordinaryFields, widgets, true);
+    }
+
+    // interstitial: the challenge is the page, so nothing else can be read or used.
+    // widget: a challenge on a page that can be used (or an unclear case): give the page, with a warning.
     function ravelDetectCaptchaState(R) {
-        const widgets = ravelFindVisibleCaptchaWidgets(R);
-        const ordinaryFields = ravelFindOrdinaryFields(R, widgets);
-        const hasForm = ordinaryFields.length > 0;
+        const found = ravelFindVisibleCaptchaWidgets(R);
+        const widgets = [];
+        for (let i = 0; i < found.length; ++i) {
+            if (!ravelIsBackgroundFrame(R, found[i])) R.push(widgets, found[i]);
+        }
+        const ordinaryFields = ravelFindOrdinaryFields(R, found);
+        if (ravelChallengeCoversPage(R, widgets, ordinaryFields)) return { state: 'interstitial', widgets };
+        const usable = ravelHasUsablePage(R, ordinaryFields, found, false);
 
         const interstitialIds = ['cf-challenge-running', 'challenge-running', 'challenge-form'];
         for (let i = 0; i < interstitialIds.length; ++i) {
             const el = R.apply(R.docGetById, document, [interstitialIds[i]]);
             if (el && (ravelCaptchaElVisible(R, el, 1) || ravelCaptchaVisibleText(R, el, 256).length > 0)) {
-                if (!hasForm) return { state: 'interstitial', widgets };
+                if (!usable) return { state: 'interstitial', widgets };
             }
         }
 
         const titleText = R.str(R.apply(R.docTitle, document, []));
         const body = R.apply(R.docBody, document, []);
-        const nonWidgetBodyText = ravelCaptchaVisibleText(R, body, 4096, widgets);
-        if (!hasForm && ((R.test(R.re.interstitial, titleText) && nonWidgetBodyText.length < 1500)
+        const nonWidgetBodyText = ravelCaptchaVisibleText(R, body, 4096, found);
+        if (!usable && ((R.test(R.re.interstitial, titleText) && nonWidgetBodyText.length < 1500)
             || (R.test(R.re.interstitial, nonWidgetBodyText) && nonWidgetBodyText.length < 1200))) {
             return { state: 'interstitial', widgets };
         }
 
         if (widgets.length > 0) {
-            if (!hasForm && nonWidgetBodyText.length < 500) {
+            if (!usable && nonWidgetBodyText.length < 500) {
                 return { state: 'interstitial', widgets };
             }
             return { state: 'widget', widgets };
         }
+        // Only a frame in the background, and hardly a page yet: say so, but don't refuse.
+        if (found.length > 0 && !usable && nonWidgetBodyText.length < 500) return { state: 'widget', widgets: found };
         return { state: 'none', widgets: [] };
     }
 

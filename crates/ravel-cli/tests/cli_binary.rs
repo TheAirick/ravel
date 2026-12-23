@@ -851,3 +851,157 @@ fn cli_version_and_status_reject_invalid_runtime_stamp_without_fallback() {
     assert!(parsed.get("build_rev").is_none());
     assert!(parsed.get("build_date").is_none());
 }
+
+// ---- RAV-291: a command that did nothing says so and exits non-zero ----
+
+/// Runs `ravel` against a pretend browser that gives `answer` to whatever it is asked.
+fn run_against_browser(answer: serde_json::Value, args: &[&str]) -> std::process::Output {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let runtime_dir = dir.path().join("runtime");
+    fs::create_dir(&runtime_dir).expect("mkdir runtime");
+    let config_path = dir.path().join("config.toml");
+    fs::write(&config_path, "[automation]\nenabled = true\n").expect("write config");
+    let auto_sock = dir.path().join("automation.sock");
+    let listener = UnixListener::bind(&auto_sock).expect("bind");
+    let browser = thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("accept");
+        let mut w = BufWriter::new(stream.try_clone().expect("clone"));
+        let line = read_bounded_line(&mut BufReader::new(stream), MAX_FRAME_BYTES)
+            .expect("read")
+            .expect("line");
+        let req: serde_json::Value = serde_json::from_str(&line).expect("request");
+        let resp = serde_json::json!({
+            "version": req["version"], "id": req["id"],
+            "result": { "status": "ok", "payload": answer },
+        });
+        write_ndjson_frame(&mut w, &resp, MAX_FRAME_BYTES).expect("write");
+    });
+    let output = ProcessCommand::new(ravel_bin())
+        .env("XDG_RUNTIME_DIR", &runtime_dir)
+        .env("RAVEL_AUTOMATION_SOCKET", &auto_sock)
+        .arg("--config")
+        .arg(&config_path)
+        .args(args)
+        .output()
+        .expect("run ravel");
+    browser.join().expect("pretend browser");
+    output
+}
+
+#[test]
+fn rav291_a_refusal_exits_non_zero_in_text_and_json() {
+    let refusal = serde_json::json!({
+        "type": "agent", "ok": false, "status": "denied", "reason": "read_only",
+        "message": "Personal is set to Read-only.",
+    });
+    for command in [
+        &["navigate", "https://example.com/", "--tab", "5"][..],
+        &["click", "@e1", "--tab", "5"],
+        &["fill", "@e1", "hello", "--tab", "5"],
+        &["type", "hello", "--tab", "5"],
+        &["key", "Enter", "--tab", "5"],
+        &["close-tab", "--tab", "5"],
+        &["snapshot", "--tab", "5"],
+        &["wait", "--ms", "1", "--tab", "5"],
+        &["leave", "--tab", "5"],
+        &["sleep-tab", "--tab", "5"],
+        &["tabs"],
+    ] {
+        let text = run_against_browser(refusal.clone(), command);
+        let stderr = String::from_utf8_lossy(&text.stderr);
+        assert_eq!(text.status.code(), Some(1), "{command:?}: {text:?}");
+        assert!(stderr.contains("Personal is set to Read-only."), "{stderr}");
+        assert!(text.stdout.is_empty(), "{text:?}");
+
+        let json = run_against_browser(refusal.clone(), &[&["--json"], command].concat());
+        assert_eq!(json.status.code(), Some(1), "{command:?}: {json:?}");
+        let value: serde_json::Value = serde_json::from_slice(&json.stdout).expect("json");
+        assert_eq!(value["ok"], false);
+        assert_eq!(value["reason"], "read_only");
+    }
+}
+
+#[test]
+fn rav291_an_empty_page_is_not_a_successful_read() {
+    let empty = serde_json::json!({
+        "type": "auth_read", "ok": true, "status": "ok", "tab_id": 5, "source": "live_tab",
+        "url": "https://example.com/feed", "title": "Feed", "markdown": "", "text": "",
+    });
+    let output = run_against_browser(empty.clone(), &["read", "--tab", "5"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("page_empty"), "{stderr}");
+    assert!(stderr.contains("no text to read"), "{stderr}");
+
+    let output = run_against_browser(empty, &["--json", "read", "--tab", "5"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).expect("json");
+    assert_eq!(value["reason"], "page_empty");
+}
+
+#[test]
+fn rav291_every_command_rejects_unknown_flags_and_extra_words() {
+    let commands = [
+        "status",
+        "open",
+        "open-tab",
+        "navigate",
+        "close-tab",
+        "tabs",
+        "read",
+        "snapshot",
+        "click",
+        "fill",
+        "upload",
+        "type",
+        "key",
+        "screenshot",
+        "wait",
+        "console",
+        "crashes",
+        "split",
+        "switch-space",
+        "sleep-tab",
+        "leave",
+        "close",
+        "mcp",
+        "palette",
+        "rules",
+        "launchers",
+    ];
+    for command in commands {
+        let output = run_ravel(&[command.as_ref(), "--no-such-flag".as_ref()]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{command}: {output:?}");
+        assert!(stderr.contains("Usage: "), "{command}: {stderr}");
+        assert!(stderr.contains("--no-such-flag"), "{command}: {stderr}");
+    }
+    for extra in [
+        &["close-tab", "5", "6"][..],
+        &["navigate", "https://example.com/", "more", "--tab", "5"],
+        &["click", "@e1", "@e2"],
+        &["fill", "@e1", "two", "words"],
+        &["type", "two", "words"],
+        &["snapshot", "one", "two"],
+        &["tabs", "extra"],
+        &["sleep-tab", "5", "6"],
+        &["switch-space", "work", "home"],
+        &["wait", "extra"],
+        &["screenshot", "extra"],
+    ] {
+        let args: Vec<&std::ffi::OsStr> = extra.iter().map(|a| a.as_ref()).collect();
+        let output = run_ravel(&args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{extra:?}: {output:?}");
+        assert!(stderr.contains("Usage: "), "{extra:?}: {stderr}");
+    }
+    // With --json the mistake is readable on stdout too.
+    let output = run_ravel(&["--json".as_ref(), "tabs".as_ref(), "--tub".as_ref()]);
+    assert_eq!(output.status.code(), Some(2));
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).expect("json");
+    assert_eq!(value["ok"], false);
+    assert_eq!(value["reason"], "usage");
+    // Asking for help is not a mistake.
+    let output = run_ravel(&["--json".as_ref(), "--help".as_ref()]);
+    assert!(output.status.success());
+}

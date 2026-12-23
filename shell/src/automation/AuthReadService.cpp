@@ -43,6 +43,9 @@ constexpr int kReadinessPollIntervalMs = 500;
 constexpr int kHydrationPostGrowthSettleMs = 600;
 constexpr int kHydrationMaxWaitMs = 2500;
 constexpr int kGraceBeforeTimeoutMs = 1500;
+// RAV-291: how long a page with little text may keep a spinner on show before it is read as it is.
+constexpr int kSpinnerMaxWaitMs = 6000;
+constexpr int kSpinnerPageMaxChars = 1500;
 constexpr int kSubstantialTextChars = 80;
 constexpr int kNearEmptyShellChars = 40;
 constexpr int kMaxInitialRedirectResets = 3;
@@ -104,6 +107,7 @@ struct AuthReadService::ActiveJob {
     bool readinessPollingStarted { false };
     bool probeInFlight { false };
     bool hydrationWaited { false };
+    qint64 firstExtractMs { -1 };
     bool isFinalExtract { false };
     bool sawHydrationGrowth { false };
     int initialUrlRedirectResets { 0 };
@@ -551,6 +555,14 @@ QString AuthReadService::buildAuthReadExtractScript(bool includeEmbedded)
 
     const signInState = ravelSignInState(R, plainText);
 
+    // A spinner with no known end: the page is still fetching what it is for.
+    let spinner = false;
+    try {
+        const spinners = R.apply(R.docQsa, document, ['[role="progressbar"]:not([aria-valuenow]),[aria-busy="true"]']);
+        for (let i = 0; i < R.min(R.listLength(spinners), 10) && !spinner; ++i)
+            spinner = ravelCaptchaElVisible(R, R.listAt(spinners, i), 8);
+    } catch (_) {}
+
     let embedded = {};
     if (INCLUDE_EMBEDDED) {
         try {
@@ -572,6 +584,7 @@ QString AuthReadService::buildAuthReadExtractScript(bool includeEmbedded)
         has_captcha_markers: hasCaptchaMarkers,
         has_password_wall: signInState !== 'none', // or a page that asks for a one-time code
         sign_in_state: signInState,
+        spinner,
         embedded,
     });
     }, '{"_kind":"extract","captcha_state":"interstitial","has_captcha_markers":true,"failed_closed":true}');
@@ -1412,6 +1425,7 @@ void AuthReadService::handleInitialExtractionResult(ActiveJob* job, QString cons
     bool const hasPasswordWall = obj.value(QStringLiteral("has_password_wall")).toBool(false);
 
     PageAttentionKind attention = PageAttentionKind::None;
+    job->extractedVisibleCaptcha = false;
     if (captchaState == QStringLiteral("interstitial")) {
         attention = PageAttentionKind::Captcha;
     } else if (captchaState == QStringLiteral("widget")) {
@@ -1467,7 +1481,17 @@ void AuthReadService::handleInitialExtractionResult(ActiveJob* job, QString cons
     bool const hasEmbedded = job->includeEmbedded && !sanitizedEmbedded.isEmpty();
     bool const isEmptyOrLoadingShell = (visibleLen < kNearEmptyShellChars)
         || (visibleLen < kSubstantialTextChars && looksLikeLoadingShell(text));
-    if (!job->isFinalExtract && !job->hydrationWaited && !hasEmbedded && isEmptyOrLoadingShell) {
+    // RAV-291: sites like X draw everything by script, well after the load has finished. A page that
+    // shows nothing (or only says it is loading, or shows a spinner) is waited for until the grace
+    // attempt just before the time limit.
+    qint64 const elapsedMs = job->elapsedTimer.elapsed();
+    if (job->firstExtractMs < 0)
+        job->firstExtractMs = elapsedMs;
+    bool const stillFetching = looksLikeLoadingShell(text)
+        || (obj.value(QStringLiteral("spinner")).toBool(false) && visibleLen < kSpinnerPageMaxChars
+            && elapsedMs - job->firstExtractMs < kSpinnerMaxWaitMs);
+    bool const mayWaitMore = stillFetching && job->graceTimer && job->graceTimer->isActive();
+    if (!hasEmbedded && (mayWaitMore || (!job->isFinalExtract && !job->hydrationWaited && isEmptyOrLoadingShell))) {
         job->hydrationWaited = true;
         job->extractRequested = false;
         job->hydrationDeadlineMs = job->elapsedTimer.elapsed() + kHydrationMaxWaitMs;
@@ -1496,6 +1520,12 @@ void AuthReadService::handleInitialExtractionResult(ActiveJob* job, QString cons
     job->extractedEmbedded = sanitizedEmbedded;
     job->extractedTruncated = truncated;
     job->extractedHiddenFiltered = hiddenFiltered;
+
+    // RAV-291: nothing at all is never a successful read.
+    if (!hasEmbedded && visibleLen == 0 && markdown.trimmed().isEmpty()) {
+        finishJob(job, AuthReadPolicy::buildPageEmptyJson(job->spaceName, job->requestedUrl, job->finalUrl));
+        return;
+    }
 
     // Optional strictly read-only, zero-click GET fetch for an allowlisted/same-origin
     // YouTube caption track URL when include_embedded == true.

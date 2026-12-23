@@ -4,8 +4,21 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let version: &'static str = Box::leak(ravel_ipc::cli_version().into_boxed_str());
-    let matches = CliArgs::command().version(version).get_matches();
-    let args = CliArgs::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    let parsed = CliArgs::command()
+        .version(version)
+        .try_get_matches()
+        .and_then(|matches| CliArgs::from_arg_matches(&matches));
+    let args = match parsed {
+        Ok(args) => args,
+        Err(err) => {
+            // `--help` and `--version` come through here too, and aren't failures.
+            if err.use_stderr() && std::env::args_os().any(|arg| arg == "--json") {
+                print_json_error("usage", &err.to_string());
+            }
+            err.exit()
+        }
+    };
+    let json = args.json;
     match run(args) {
         Ok(output) => {
             if !output.is_empty() {
@@ -17,7 +30,18 @@ fn main() -> ExitCode {
             println!("{report}");
             ExitCode::FAILURE
         }
+        Err(CliError::NotDone { report, json }) => {
+            if json {
+                println!("{report}");
+            } else {
+                eprintln!("ravel: {report}");
+            }
+            ExitCode::FAILURE
+        }
         Err(err) => {
+            if json {
+                print_json_error("error", &err.to_string());
+            }
             eprintln!("ravel error: {err}");
             // Launcher recipes (integrations/launchers) turn these into friendly messages.
             match err {
@@ -28,4 +52,17 @@ fn main() -> ExitCode {
             }
         }
     }
+}
+
+/// With `--json` a program reads stdout, so a failure must be readable there too.
+fn print_json_error(reason: &str, message: &str) {
+    println!(
+        "{}",
+        serde_json::json!({
+            "ok": false,
+            "status": "error",
+            "reason": reason,
+            "message": message.trim(),
+        })
+    );
 }

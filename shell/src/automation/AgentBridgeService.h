@@ -204,6 +204,7 @@ private:
     void handleNavigate(QJsonObject const& cmdObj, CompletionCallback callback);
     void handleCloseTab(QJsonObject const& cmdObj, CompletionCallback callback);
     void handleRead(QJsonObject const& cmdObj, CompletionCallback callback);
+    void readLiveTab(QJsonObject const& cmdObj, CompletionCallback callback);
     void handleSnapshot(QJsonObject const& cmdObj, CompletionCallback callback);
     void handleScreenshot(QJsonObject const& cmdObj, CompletionCallback callback);
     void handleConsole(QJsonObject const& cmdObj, CompletionCallback callback);

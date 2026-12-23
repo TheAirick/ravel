@@ -22,8 +22,10 @@
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDateTime>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QFile>
 #include <QFileInfo>
 #include <QIODevice>
 #include <QImage>
@@ -33,12 +35,15 @@
 #include <QKeyEvent>
 #include <QList>
 #include <QMouseEvent>
+#include <QProcess>
+#include <QProcessEnvironment>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQmlError>
 #include <QQmlExpression>
 #include <QQuickItem>
 #include <QQuickWindow>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QStringLiteral>
@@ -3910,6 +3915,344 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         QStringLiteral("ordinary=%1(read=%2 snap=%3 down=%4 space=%5 scrolled=%6 click=%7 clicked=%8 quiet=%9) widget=%10 wall=%11 unknown=%12 '%13'")
                             .arg(ordinaryOk).arg(word(read), word(snap), word(down), word(space)).arg(scrolled).arg(word(click)).arg(clicked).arg(quiet)
                             .arg(widgetOk).arg(wallOk).arg(unknownOk).arg(unknownSays));
+                }
+
+                // Check 19c (RAV-291): pages built like X's, driven by the real `ravel` command from start to end.
+                {
+                    QString const spaceId = tabMgr->createWorkspace(QStringLiteral("XLikeSpace"));
+                    config->setSpaceAutomationTrust(spaceId, QStringLiteral("full-control"));
+                    config->setSpaceLoginsMode(spaceId, QStringLiteral("shared"));
+                    config->setSpaceAutomationAllowAuth(spaceId, true);
+                    config->addSpaceAutomationDomain(spaceId, QStringLiteral("127.0.0.1"));
+                    config->flushPendingWrites();
+
+                    // The person's own tab in the Space they are using, not one an assistant opened.
+                    tabMgr->switchWorkspace(spaceId);
+                    int const mine = tabMgr->createTabInWorkspace(spaceId, baseUrl + QStringLiteral("/xlike-feed"), true);
+                    waitTabReady(mine, QStringLiteral("/xlike-feed"));
+
+                    QString cli = qEnvironmentVariable("RAVEL_CLI_BIN").trimmed();
+                    for (QString const& candidate : { QDir::current().filePath(QStringLiteral("target/debug/ravel")),
+                             QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("../../target/debug/ravel")) }) {
+                        if (cli.isEmpty() && QFileInfo(candidate).isExecutable())
+                            cli = candidate;
+                    }
+                    QTemporaryDir cliHome;
+                    QDir(cliHome.path()).mkpath(QStringLiteral("config/ravel"));
+                    QFile cliConfig(cliHome.filePath(QStringLiteral("config/ravel/config.toml")));
+                    if (cliConfig.open(QIODevice::WriteOnly))
+                        cliConfig.write("[automation]\nenabled = true\n");
+                    cliConfig.close();
+                    struct Ran {
+                        int code { -1 };
+                        QString out;
+                        QString err;
+                        QJsonObject json;
+                    };
+                    auto ravel = [&](QStringList const& words) {
+                        QProcess process;
+                        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+                        env.insert(QStringLiteral("RAVEL_AUTOMATION_SOCKET"), activeAutomationSocketPath);
+                        env.insert(QStringLiteral("XDG_RUNTIME_DIR"), cliHome.path()); // no raveld here
+                        process.setProcessEnvironment(env);
+                        // What it says, and then how it ended, kept in files: the engine collects every child
+                        // process that ends, so Qt may not get to see the exit code.
+                        QString const base = cliHome.filePath(QStringLiteral("ran"));
+                        QFile::remove(base + QStringLiteral(".code"));
+                        // `--given <line>`: a whole command line, run by the shell with `ravel` found on PATH.
+                        QStringList given;
+                        if (words.first() == QStringLiteral("--given")) {
+                            env.insert(QStringLiteral("PATH"), QFileInfo(cli).absolutePath() + QLatin1Char(':') + env.value(QStringLiteral("PATH")));
+                            env.insert(QStringLiteral("XDG_CONFIG_HOME"), cliHome.filePath(QStringLiteral("config")));
+                            process.setProcessEnvironment(env);
+                            given = { QStringLiteral("/bin/sh"), QStringLiteral("-c"), words.last() };
+                        }
+                        process.start(QStringLiteral("/bin/sh"),
+                            QStringList { QStringLiteral("-c"),
+                                QStringLiteral("base=$1; shift; \"$@\" >\"$base.out\" 2>\"$base.err\"; echo $? >\"$base.tmp\"; mv \"$base.tmp\" \"$base.code\""),
+                                QStringLiteral("sh"), base }
+                                + (given.isEmpty() ? QStringList { cli, QStringLiteral("--config"), cliConfig.fileName() } + words : given));
+                        waitUntil([&]() { return QFileInfo::exists(base + QStringLiteral(".code")); }, 30000);
+                        auto text = [&](char const* suffix) {
+                            QFile file(base + QLatin1String(suffix));
+                            return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()).trimmed() : QString();
+                        };
+                        Ran ran;
+                        bool isNumber = false;
+                        int const code = text(".code").toInt(&isNumber);
+                        ran.code = isNumber ? code : -1;
+                        ran.out = text(".out");
+                        ran.err = text(".err");
+                        ran.json = QJsonDocument::fromJson(ran.out.toUtf8()).object();
+                        return ran;
+                    };
+                    auto refOf = [](Ran const& snapshot, QString const& name) {
+                        for (QJsonValue const& v : snapshot.json.value(QStringLiteral("elements")).toArray()) {
+                            if (v.toObject().value(QStringLiteral("name")).toString() == name)
+                                return v.toObject().value(QStringLiteral("ref")).toString();
+                        }
+                        return QString();
+                    };
+                    auto word = [](Ran const& r) {
+                        return QStringLiteral("%1:%2/%3").arg(r.code).arg(r.json.value(QStringLiteral("status")).toString(), r.json.value(QStringLiteral("reason")).toString());
+                    };
+                    auto clean = [](Ran const& r) {
+                        return r.code == 0 && r.json.value(QStringLiteral("status")).toString() == QStringLiteral("ok");
+                    };
+                    auto refusedFor = [](Ran const& r, char const* reason) {
+                        return r.code == 1 && !r.json.value(QStringLiteral("ok")).toBool(true)
+                            && r.json.value(QStringLiteral("reason")).toString() == QLatin1String(reason);
+                    };
+                    QString const tab = QString::number(mine);
+                    QString const j = QStringLiteral("--json");
+                    QString const t = QStringLiteral("--tab");
+                    auto textOn = [&](QString const& text) {
+                        return clean(ravel({ j, QStringLiteral("wait"), t, tab, QStringLiteral("--text"), text, QStringLiteral("--timeout-ms"), QStringLiteral("8000") }));
+                    };
+
+                    // 1. A feed with a challenge frame behind it is an ordinary page.
+                    bool const feedDrawn = textOn(QStringLiteral("Post number 3"));
+                    Ran const feed = ravel({ j, QStringLiteral("snapshot"), t, tab });
+                    // 2. Follow the link, fill, save: each step by ref, the text as a plain word.
+                    Ran const open = ravel({ j, QStringLiteral("click"), refOf(feed, QStringLiteral("Edit profile")), t, tab });
+                    bool const editDrawn = textOn(QStringLiteral("Not saved"));
+                    Ran const form = ravel({ j, QStringLiteral("snapshot"), t, tab });
+                    QString const bioRef = refOf(form, QStringLiteral("Bio"));
+                    Ran const noText = ravel({ QStringLiteral("fill"), bioRef, t, tab });
+                    Ran const fill = ravel({ j, QStringLiteral("fill"), bioRef, QStringLiteral("Composed for Linux"), t, tab });
+                    Ran const save = ravel({ j, QStringLiteral("click"), refOf(form, QStringLiteral("Save")), t, tab });
+                    Ran const saved = ravel({ j, QStringLiteral("read"), t, tab });
+                    bool const flowOk = feedDrawn && clean(feed) && clean(open) && editDrawn && clean(form)
+                        && noText.code == 1 && noText.err.contains(QStringLiteral("Usage: ravel fill"))
+                        && clean(fill) && clean(save)
+                        && saved.json.value(QStringLiteral("markdown")).toString().contains(QStringLiteral("Saved: Composed for Linux"));
+                    reportStep(QStringLiteral("19c.x-like-page-snapshot-click-fill-save-with-the-command"), flowOk,
+                        QStringLiteral("cli=%1 drawn=%2 feed=%3 open=%4 edit=%5 form=%6 noText=%7 fill=%8 save=%9 saved=%10 err='%11'")
+                            .arg(cli.isEmpty() ? QStringLiteral("missing: cargo build -p ravel-cli") : QStringLiteral("found")).arg(feedDrawn)
+                            .arg(word(feed), word(open)).arg(editDrawn).arg(word(form)).arg(noText.code)
+                            .arg(word(fill), word(save), saved.json.value(QStringLiteral("markdown")).toString().simplified().left(80), feed.err.left(160)));
+
+                    // 3. What didn't happen is an error: a list without that choice, a number field given words, a
+                    //    button that is off, a ref that is gone.
+                    Ran const label = ravel({ j, QStringLiteral("fill"), refOf(form, QStringLiteral("Kind")), QStringLiteral("Business"), t, tab });
+                    Ran const noChoice = ravel({ j, QStringLiteral("fill"), refOf(form, QStringLiteral("Kind")), QStringLiteral("Pirate"), t, tab });
+                    Ran const notNumber = ravel({ j, QStringLiteral("fill"), refOf(form, QStringLiteral("Age")), QStringLiteral("old"), t, tab });
+                    Ran const off = ravel({ j, QStringLiteral("click"), refOf(form, QStringLiteral("Delete")), t, tab });
+                    Ran const gone = ravel({ j, QStringLiteral("click"), QStringLiteral("@e999"), t, tab });
+                    bool const loudOk = clean(label) && refusedFor(noChoice, "no_such_option") && refusedFor(notNumber, "text_not_kept")
+                        && refusedFor(off, "element_disabled") && refusedFor(gone, "element_not_found");
+                    reportStep(QStringLiteral("19d.an-action-that-did-nothing-is-an-error"), loudOk,
+                        QStringLiteral("label=%1 choice=%2 number=%3 off=%4 gone=%5").arg(word(label), word(noChoice), word(notNumber), word(off), word(gone)));
+
+                    QList<int> knownTabs;
+                    for (auto const& entry : tabMgr->tabs())
+                        knownTabs.append(entry.id);
+                    // 4. navigate leaves the page of the person's tab alone in the Space they are using, also with Full
+                    //    access. The refusal gives a command that works as it is, in the background.
+                    auto* quickWindow = qobject_cast<QQuickWindow*>(rootWindow);
+                    tabMgr->focusActiveWebView();
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    QQuickItem* const focusedBefore = quickWindow ? quickWindow->activeFocusItem() : nullptr;
+                    QStringList moved;
+                    auto personUndisturbed = [&](QString const& after) {
+                        if (tabMgr->activeWorkspaceId() != spaceId)
+                            moved << after + QStringLiteral(":Space");
+                        if (tabMgr->activeTabId() != mine)
+                            moved << after + QStringLiteral(":tab");
+                        if (quickWindow && quickWindow->activeFocusItem() != focusedBefore)
+                            moved << after + QStringLiteral(":focus");
+                        if (!tabMgr->webViewForTab(mine) || !tabMgr->webViewForTab(mine)->hasLivePageView())
+                            moved << after + QStringLiteral(":page");
+                    };
+                    personUndisturbed(QStringLiteral("start"));
+                    QString const pageBefore = tabMgr->webViewForTab(mine) ? tabMgr->webViewForTab(mine)->committedUrl() : QString();
+                    QString const target = baseUrl + QStringLiteral("/xlike-feed?it's");
+                    Ran const mineRefused = ravel({ j, QStringLiteral("navigate"), target, t, tab });
+                    QString const says = mineRefused.json.value(QStringLiteral("message")).toString();
+                    qsizetype const from = says.indexOf(QStringLiteral("ravel open-tab "));
+                    qsizetype const to = says.indexOf(QStringLiteral(" (or call the tool"));
+                    int own = -1;
+                    if (from >= 0 && to > from) {
+                        // Exactly as written, by a shell.
+                        Ran const opened = ravel({ QStringLiteral("--given"), says.mid(from, to - from) });
+                        QSet<int> const before(knownTabs.cbegin(), knownTabs.cend());
+                        for (auto const& entry : tabMgr->tabs()) {
+                            if (opened.code == 0 && entry.agentOpened && entry.workspaceId == spaceId && !before.contains(entry.id))
+                                own = entry.id;
+                        }
+                    }
+                    bool const ownLoaded = own >= 0 && waitTabReady(own, QStringLiteral("/xlike-feed?it"));
+                    personUndisturbed(QStringLiteral("suggested"));
+                    Ran const elsewhere = ravel({ j, QStringLiteral("navigate"), QStringLiteral("https://not-allowed.invalid/"), t, tab });
+                    config->setSpaceAutomationTrust(spaceId, QStringLiteral("read-only"));
+                    Ran const readOnly = ravel({ QStringLiteral("navigate"), baseUrl + QStringLiteral("/xlike-edit"), t, tab });
+                    config->setSpaceAutomationTrust(spaceId, QStringLiteral("full-control"));
+                    bool const samePage = tabMgr->webViewForTab(mine) && !pageBefore.isEmpty() && tabMgr->webViewForTab(mine)->committedUrl() == pageBefore;
+                    reportStep(QStringLiteral("19e.navigate-leaves-the-persons-tab-alone-and-says-what-to-run"),
+                        refusedFor(mineRefused, "user_visible_tab") && says.contains(QStringLiteral("belongs to the person")) && ownLoaded && samePage
+                            && refusedFor(elsewhere, "domain_not_allowed") && !elsewhere.out.contains(QStringLiteral("not-allowed.invalid"))
+                            && readOnly.code == 1 && readOnly.err.contains(QStringLiteral("Read-only")) && readOnly.err.contains(QStringLiteral("open-tab")),
+                        QStringLiteral("refused=%1 '%2' own=%3 loaded=%4 samePage=%5 elsewhere=%6 readOnly=%7 '%8'")
+                            .arg(word(mineRefused), says).arg(own).arg(ownLoaded).arg(samePage).arg(word(elsewhere)).arg(readOnly.code).arg(readOnly.err.left(240)));
+
+                    // 4b. In the Space the person is using, with Full access: no command changes the tab in front, the
+                    //     Space or the keyboard focus, whether it works in their tab or in the assistant's own.
+                    QString const ownTab = QString::number(own);
+                    QString const spaceFlag = QStringLiteral("--space");
+                    bool const popUpsBlocked = RavelWebApplication::the().blocks_pop_ups();
+                    RavelWebApplication::the().set_blocks_pop_ups(false);
+                    QStringList didNotRun;
+                    for (QString const& id : { tab, ownTab }) {
+                        for (QStringList const& words : std::initializer_list<QStringList> {
+                                 { QStringLiteral("tabs") },
+                                 { QStringLiteral("snapshot"), t, id },
+                                 { QStringLiteral("read"), t, id },
+                                 { QStringLiteral("click"), QStringLiteral("--selector"), QStringLiteral("#new-tab-link"), t, id },
+                                 { QStringLiteral("click"), QStringLiteral("--selector"), QStringLiteral("#bring-to-front"), t, id },
+                                 { QStringLiteral("fill"), QStringLiteral("--selector"), QStringLiteral("#name"), QStringLiteral("Ravel"), t, id },
+                                 { QStringLiteral("type"), QStringLiteral(" browser"), t, id },
+                                 { QStringLiteral("key"), QStringLiteral("Tab"), t, id },
+                                 { QStringLiteral("key"), QStringLiteral("Enter"), t, id },
+                                 { QStringLiteral("wait"), QStringLiteral("--ms"), QStringLiteral("50"), t, id },
+                                 { QStringLiteral("screenshot"), t, id },
+                                 { QStringLiteral("console"), t, id },
+                             }) {
+                            if (words.first() == QStringLiteral("tabs")) {
+                                // Each tab gets a page with something to click and fill first.
+                                if (auto* v = tabMgr->webViewForTab(id.toInt()))
+                                    v->loadUrl(baseUrl + QStringLiteral("/xlike-focus"));
+                                waitTabReady(id.toInt(), QStringLiteral("/xlike-focus"));
+                            }
+                            Ran const ran = ravel(QStringList { j } + words);
+                            waitUntil([]() { return false; }, 80);
+                            if (ran.code != 0)
+                                didNotRun << words.first() + QLatin1Char('=') + word(ran);
+                            personUndisturbed(words.mid(0, 3).join(QLatin1Char(' ')) + (id == tab ? QStringLiteral("(theirs)") : QStringLiteral("(own)")));
+                        }
+                    }
+                    RavelWebApplication::the().set_blocks_pop_ups(popUpsBlocked);
+                    for (QStringList const& words : std::initializer_list<QStringList> {
+                             { QStringLiteral("navigate"), baseUrl + QStringLiteral("/xlike-feed"), t, ownTab },
+                             { QStringLiteral("open"), QStringLiteral("--visible"), spaceFlag, spaceId, baseUrl + QStringLiteral("/xlike-feed") },
+                             { QStringLiteral("switch-space"), autoId },
+                             { QStringLiteral("switch-space"), spaceId },
+                             { QStringLiteral("leave"), t, ownTab },
+                             { QStringLiteral("close-tab"), t, tab },
+                             { QStringLiteral("sleep-tab"), t, tab },
+                             { QStringLiteral("close-tab"), t, ownTab },
+                             { QStringLiteral("split"), baseUrl + QStringLiteral("/xlike-feed") },
+                         }) {
+                        ravel(QStringList { j } + words);
+                        waitUntil([]() { return false; }, 80);
+                        personUndisturbed(words.first());
+                    }
+                    reportStep(QStringLiteral("19i.no-command-changes-the-tab-in-front-the-space-or-the-focus"), moved.isEmpty() && didNotRun.isEmpty(),
+                        QStringLiteral("changed=%1 didNotRun=%2").arg(moved.isEmpty() ? QStringLiteral("none") : moved.join(QStringLiteral(", ")),
+                            didNotRun.isEmpty() ? QStringLiteral("none") : didNotRun.join(QStringLiteral(", "))));
+
+                    // 5. A page that draws late is waited for; one that never does is an error, not an empty success.
+                    int const late = tabMgr->createAgentTab(spaceId, baseUrl + QStringLiteral("/xlike-home"));
+                    waitTabReady(late, QStringLiteral("/xlike-home"));
+                    Ran const early = ravel({ j, QStringLiteral("snapshot"), t, QString::number(late) });
+                    Ran const lateRead = ravel({ j, QStringLiteral("read"), t, QString::number(late) });
+                    int const empty = tabMgr->createAgentTab(spaceId, baseUrl + QStringLiteral("/xlike-empty"));
+                    waitTabReady(empty, QStringLiteral("/xlike-empty"));
+                    Ran const emptyRead = ravel({ QStringLiteral("read"), t, QString::number(empty) });
+                    bool const readOk = early.code == 0
+                        && lateRead.code == 0 && lateRead.json.value(QStringLiteral("markdown")).toString().contains(QStringLiteral("Post number 3"))
+                        && emptyRead.code == 1 && emptyRead.err.contains(QStringLiteral("page_empty"));
+                    reportStep(QStringLiteral("19f.a-late-page-is-waited-for-and-an-empty-one-is-an-error"), readOk,
+                        QStringLiteral("early=%1 late=%2 '%3' empty=%4 '%5'").arg(word(early), word(lateRead),
+                            lateRead.json.value(QStringLiteral("markdown")).toString().simplified().left(60)).arg(emptyRead.code).arg(emptyRead.err.left(160)));
+
+                    // 6. A challenge that is the page, or covers one, is still a full-page CAPTCHA, and its frame is never used.
+                    bool wallsOk = true;
+                    QStringList walls;
+                    QList<int> wallTabs;
+                    for (QString const& path : { QStringLiteral("/xlike-challenge"), QStringLiteral("/xlike-challenge-over-page") }) {
+                        int const wall = tabMgr->createAgentTab(spaceId, baseUrl + path);
+                        wallTabs.append(wall);
+                        waitTabReady(wall, path);
+                        waitUntil([]() { return false; }, 200);
+                        QString const id = QString::number(wall);
+                        Ran const snap = ravel({ j, QStringLiteral("snapshot"), t, id });
+                        Ran const frame = ravel({ j, QStringLiteral("click"), QStringLiteral("--selector"), QStringLiteral("#arkoseFrame"), t, id });
+                        Ran const key = ravel({ j, QStringLiteral("key"), QStringLiteral("Enter"), t, id });
+                        wallsOk = wallsOk && refusedFor(snap, "captcha") && refusedFor(frame, "captcha") && refusedFor(key, "captcha")
+                            && snap.json.value(QStringLiteral("message")).toString().contains(QStringLiteral("full-page CAPTCHA"));
+                        walls.append(path + QLatin1Char('=') + word(snap) + QLatin1Char(',') + word(frame) + QLatin1Char(',') + word(key));
+                    }
+                    // Unclear: the frame shows through the gaps of a feed that can be used. The page, with a warning.
+                    int const gaps = tabMgr->createAgentTab(spaceId, baseUrl + QStringLiteral("/xlike-feed?see-through"));
+                    wallTabs.append(gaps);
+                    waitTabReady(gaps, QStringLiteral("/xlike-feed?see-through"));
+                    Ran warned;
+                    for (int tries = 0; tries < 20 && warned.code != 0; ++tries) { // until its script has drawn it
+                        waitUntil([]() { return false; }, 200);
+                        warned = ravel({ j, QStringLiteral("snapshot"), t, QString::number(gaps) });
+                    }
+                    Ran const gapFrame = ravel({ j, QStringLiteral("click"), QStringLiteral("--selector"), QStringLiteral("#arkoseFrame"), t, QString::number(gaps) });
+                    wallsOk = wallsOk && warned.code == 0 && warned.json.value(QStringLiteral("reason")).toString() == QStringLiteral("captcha")
+                        && !refOf(warned, QStringLiteral("Edit profile")).isEmpty() && refusedFor(gapFrame, "captcha");
+                    walls.append(QStringLiteral("gaps=") + word(warned) + QLatin1Char(',') + word(gapFrame));
+                    // Behind an ordinary page the frame still can't be used.
+                    ravel({ j, QStringLiteral("navigate"), baseUrl + QStringLiteral("/xlike-feed"), t, QString::number(late) });
+                    waitTabReady(late, QStringLiteral("/xlike-feed"));
+                    Ran const hiddenFrame = ravel({ j, QStringLiteral("click"), QStringLiteral("--selector"), QStringLiteral("#arkoseFrame"), t, QString::number(late) });
+                    wallsOk = wallsOk && refusedFor(hiddenFrame, "captcha");
+                    reportStep(QStringLiteral("19g.real-full-page-challenges-are-still-reported"), wallsOk,
+                        walls.join(QLatin1Char(' ')) + QStringLiteral(" behind=") + word(hiddenFrame));
+
+                    // 7. close-tab takes --tab like the rest, and a closed tab is an error the second time.
+                    Ran const closed = ravel({ j, QStringLiteral("close-tab"), t, QString::number(empty) });
+                    Ran const closedAgain = ravel({ j, QStringLiteral("close-tab"), QString::number(empty) });
+                    Ran const wrongFlag = ravel({ QStringLiteral("close-tab"), QStringLiteral("--tabb"), QString::number(late) });
+                    reportStep(QStringLiteral("19h.close-tab-takes-tab-and-fails-loudly"),
+                        clean(closed) && !tabMgr->tabById(empty) && refusedFor(closedAgain, "tab_not_found")
+                            && wrongFlag.code == 2 && wrongFlag.err.contains(QStringLiteral("Usage: ")) && tabMgr->tabById(late),
+                        QStringLiteral("closed=%1 again=%2 wrongFlag=%3").arg(word(closed), word(closedAgain)).arg(wrongFlag.code));
+
+                    // 8. In a Space the person has left, navigate works in their tab, but not over text they typed there.
+                    QString const again = baseUrl + QStringLiteral("/xlike-edit?typed");
+                    auto* view = tabMgr->webViewForTab(mine);
+                    if (view) {
+                        view->loadUrl(again);
+                        waitTabReady(mine, QStringLiteral("/xlike-edit?typed"));
+                        textOn(QStringLiteral("Not saved"));
+                        view->forceActiveFocus();
+                        view->evaluateJavaScript(QStringLiteral("document.querySelector('textarea').focus()"), [](QString const&) {}, 2000);
+                        waitUntil([]() { return false; }, 200);
+                        for (QEvent::Type type : { QEvent::KeyPress, QEvent::KeyRelease }) {
+                            QKeyEvent key(type, Qt::Key_A, Qt::NoModifier, QStringLiteral("a"));
+                            QCoreApplication::sendEvent(view, &key);
+                        }
+                        waitUntil([&]() { return view->discardBlockers(DiscardReason::Inactivity) & DiscardBlocker::UserEdits; }, 4000);
+                    }
+                    auto loaded = [&]() {
+                        auto const* entry = tabMgr->tabById(mine);
+                        auto* v = tabMgr->webViewForTab(mine);
+                        return QStringLiteral("%1%2%3").arg(entry && entry->isLoaded).arg(v && v->hasLivePageView()).arg(v && v->crashed());
+                    };
+                    QString const loadedThere = loaded();
+                    bool const hasText = view && (view->discardBlockers(DiscardReason::Inactivity) & DiscardBlocker::UserEdits);
+                    tabMgr->switchWorkspace(personalId);
+                    QString const loadedAfter = loaded();
+                    Ran const typed = ravel({ j, QStringLiteral("navigate"), baseUrl + QStringLiteral("/xlike-feed"), t, tab });
+                    bool const stayed = tabMgr->webViewForTab(mine) && tabMgr->webViewForTab(mine)->url().contains(QStringLiteral("/xlike-edit?typed"));
+                    if (auto* v = tabMgr->webViewForTab(mine))
+                        v->loadUrl(baseUrl + QStringLiteral("/xlike-feed?untouched"));
+                    waitTabReady(mine, QStringLiteral("/xlike-feed?untouched"));
+                    Ran const went = ravel({ j, QStringLiteral("navigate"), baseUrl + QStringLiteral("/xlike-edit"), t, tab });
+                    reportStep(QStringLiteral("19j.navigate-elsewhere-never-loses-typed-text"),
+                        refusedFor(typed, "unsaved_changes") && stayed && clean(went) && tabMgr->activeWorkspaceId() == personalId,
+                        QStringLiteral("typed=%1 stayed=%2 untouched=%3 text=%4 loaded/live/crashed there=%5 after=%6")
+                            .arg(word(typed)).arg(stayed).arg(word(went)).arg(hasText).arg(loadedThere, loadedAfter));
+
+                    tabMgr->closeTab(late);
+                    for (int id : std::as_const(wallTabs))
+                        tabMgr->closeTab(id);
+                    tabMgr->closeTab(mine);
+                    tabMgr->clearSpaceAttention(spaceId);
                 }
 
                 // Check 19b (RAV-130): a page in the Automation Space that asks for a sign-in or a code shows the

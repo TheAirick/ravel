@@ -1142,6 +1142,89 @@ document.addEventListener("click", () => { window.clicks++; ask().then(r => { wi
                     + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
                     + QByteArrayLiteral("\r\n\r\n")
                     + bodyBytes;
+            } else if (req.startsWith("GET /fake-arkoselabs-frame")) {
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Challenge</title></head>"
+                    "<body><button id=\"pick\">Pick the right picture</button></body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
+            } else if (req.startsWith("GET /xlike-")) {
+                // RAV-291: pages built like X's. A strict policy (scripts by nonce, no HTML from strings),
+                // everything drawn by script well after the load, and a challenge frame that stays behind
+                // the page. The two challenge pages show the same frame for real.
+                QByteArray const behind = QByteArrayLiteral(
+                    "<iframe id=\"arkoseFrame\" title=\"arkose\" src=\"/fake-arkoselabs-frame\" "
+                    "style=\"position:fixed;left:0;top:0;width:100%;height:100%;border:0;z-index:-1\"></iframe>");
+                // The page is as tall as the window and not see-through, except with ?see-through, where the
+                // frame shows wherever the feed has nothing.
+                QByteArray const page = req.contains("?see-through")
+                    ? QByteArrayLiteral("<div id=\"react-root\"></div>")
+                    : QByteArrayLiteral("<div id=\"react-root\" style=\"position:relative;min-height:100vh;background:#fff\"></div>");
+                QByteArray const helpers = QByteArrayLiteral(
+                    "const root=document.getElementById('react-root');"
+                    "function add(parent,tag,props,text){const el=document.createElement(tag);"
+                    "for(const k in props||{})el.setAttribute(k,props[k]);if(text)el.textContent=text;parent.appendChild(el);return el;}");
+                QByteArray const feed = QByteArrayLiteral(
+                    "function drawFeed(){const main=add(root,'main',{role:'main'});add(main,'h1',{},'Home');"
+                    "for(let i=1;i<=3;++i){const post=add(main,'article',{role:'article'});add(post,'p',{},'Post number '+i);"
+                    "for(const name of ['Reply','Repost','Like'])add(post,'button',{type:'button','aria-label':name+' '+i},name);}"
+                    "add(main,'a',{href:'/xlike-edit',role:'link'},'Edit profile');}");
+                QByteArray body;
+                if (req.startsWith("GET /xlike-home")) {
+                    // Nothing at all for longer than a read used to wait.
+                    body = behind + page + QByteArrayLiteral("<script nonce=\"ravel\">") + helpers + feed
+                        + QByteArrayLiteral("setTimeout(drawFeed,4500);</script>");
+                } else if (req.startsWith("GET /xlike-feed")) {
+                    body = behind + page + QByteArrayLiteral("<script nonce=\"ravel\">") + helpers + feed
+                        + QByteArrayLiteral("setTimeout(drawFeed,50);</script>");
+                } else if (req.startsWith("GET /xlike-focus")) {
+                    body = QByteArrayLiteral(
+                        "<main><h1>Focus</h1><a id=\"new-tab-link\" href=\"/xlike-feed\" target=\"_blank\">New tab</a>"
+                        "<button id=\"bring-to-front\" type=\"button\">Front</button><input id=\"name\"></main>"
+                        "<script nonce=\"ravel\">document.getElementById('bring-to-front').addEventListener('click',()=>{"
+                        "window.focus();window.open('/xlike-feed','_blank');});</script>");
+                } else if (req.startsWith("GET /xlike-edit")) {
+                    // Like a controlled form: Save sends what the script holds, not what the field shows.
+                    body = behind + page + QByteArrayLiteral("<script nonce=\"ravel\">") + helpers
+                        + QByteArrayLiteral(
+                            "setTimeout(()=>{const main=add(root,'main',{role:'main'});add(main,'h1',{},'Edit profile');"
+                            "const form=add(main,'form',{action:'/xlike-edit'});let bio='Old bio';"
+                            "const field=add(form,'textarea',{name:'bio','aria-label':'Bio'});field.value=bio;"
+                            "field.addEventListener('input',()=>{bio=field.value;});"
+                            "const kind=add(form,'select',{'aria-label':'Kind'});add(kind,'option',{value:'p'},'Personal');add(kind,'option',{value:'b'},'Business');"
+                            "add(form,'input',{type:'number','aria-label':'Age'});"
+                            "add(form,'button',{type:'button',disabled:''},'Delete');"
+                            "add(form,'button',{type:'submit'},'Save');const out=add(main,'p',{id:'saved'},'Not saved');"
+                            "form.addEventListener('submit',e=>{e.preventDefault();out.textContent='Saved: '+bio;});},50);</script>");
+                } else if (req.startsWith("GET /xlike-challenge-over-page")) {
+                    // The feed and a search field are there, under a challenge that covers all of it.
+                    body = QByteArrayLiteral("<div id=\"react-root\"></div>"
+                                             "<div style=\"position:fixed;left:0;top:0;width:100%;height:100%;background:#fff;z-index:9\">"
+                                             "<iframe id=\"arkoseFrame\" title=\"arkose\" src=\"/fake-arkoselabs-frame\" "
+                                             "style=\"position:absolute;left:25%;top:10%;width:50%;height:80%;border:0\"></iframe></div>"
+                                             "<script nonce=\"ravel\">")
+                        + helpers + feed + QByteArrayLiteral("drawFeed();add(root,'input',{type:'search',placeholder:'Search'});</script>");
+                } else if (req.startsWith("GET /xlike-challenge")) {
+                    body = QByteArrayLiteral(
+                        "<main><h1>Authenticate your account</h1><p>We need to make sure you are a real person.</p>"
+                        "<iframe id=\"arkoseFrame\" title=\"arkose\" src=\"/fake-arkoselabs-frame\" "
+                        "style=\"width:400px;height:300px;border:0\"></iframe></main>");
+                } else {
+                    // /xlike-empty: never draws anything.
+                    body = QByteArrayLiteral("<div id=\"react-root\"></div>");
+                }
+                body.prepend(QByteArrayLiteral("<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Home / X-like</title></head><body style=\"margin:0\">"));
+                body.append(QByteArrayLiteral("</body></html>"));
+                resp = QByteArrayLiteral(
+                           "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Security-Policy: "
+                           "default-src 'none'; script-src 'nonce-ravel' 'strict-dynamic'; style-src 'unsafe-inline'; img-src 'self' data:; "
+                           "connect-src 'self'; frame-src 'self'; form-action 'self'; base-uri 'none'; object-src 'none'; "
+                           "require-trusted-types-for 'script'\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(body.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + body;
             } else if (req.contains("/strict-policy-")) {
                 // RAV-259: pages whose security policy refuses inline styles, as Mastodon and OpenStreetMap
                 // send one. Two have no CAPTCHA at all, two really do.
