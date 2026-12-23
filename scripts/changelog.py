@@ -116,6 +116,9 @@ FORBIDDEN = [
     (re.compile(r"\b(?:[0-9a-f]*\d[0-9a-f]*[a-f][0-9a-f]*|[0-9a-f]*[a-f][0-9a-f]*\d[0-9a-f]*)\b"),
      "a commit hash"),
     (re.compile(r"\bcommit\b", re.IGNORECASE), "talk of commits"),
+    # _slanted_ or __bold__ words; underscores inside a name (snake_case) or an address are fine.
+    (re.compile(r"(?<![\w/.:@=&?#%+~\\])_+(?=[^\s_]).*?[^\s_\\]_+(?![\w/@=&?#%+~])(?![.:]\w)"),
+     "text slanted with underscores, which the website can't show (use plain words)"),
 ]
 _HASH_LEN = (7, 40)
 

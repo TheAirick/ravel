@@ -141,6 +141,10 @@ class ParseFragmentTests(RepoCase):
     def test_lists_rejected(self):
         self.assertProblem("RAV-3-x.md", fragment_text(detail="- one.\n- two."), "no headings or lists")
 
+    def test_underscore_slant_rejected(self):
+        self.assertProblem("RAV-3-x.md", fragment_text(headline="It is _fast_."), "slanted")
+        self.assertProblem("RAV-3-x.md", fragment_text(detail="It is _fast_ now."), "slanted")
+
     def test_bold_in_headline_rejected(self):
         self.assertProblem("RAV-3-x.md", fragment_text(headline="It is **fast**."), "don't use *")
 
@@ -178,6 +182,31 @@ class PlainWordsTests(unittest.TestCase):
             problems = self.flagged(text)
             self.assertTrue(any(what in p for p in problems), f"{text!r} -> {problems}")
 
+    def test_underscore_slant_rejected(self):
+        for text in [
+            "Tabs are _much_ faster.",
+            "It is _really quite_ fast.",
+            "It is __bold__ now.",
+            "It works (_almost_ always).",
+            "Now it is _fast_.",
+            "A _half_-finished page.",
+            "Turn on _dark_mode_ today.",
+        ]:
+            problems = self.flagged(text)
+            self.assertTrue(any("slanted with underscores" in p for p in problems),
+                            f"{text!r} -> {problems}")
+
+    def test_underscores_in_names_and_addresses_pass(self):
+        for text in [
+            "Sites that use snake_case_names or MAX_TAB_COUNT load fine.",
+            "Pages on my_own_site.example.com and _dmarc.example.com open.",
+            "The page example.com/_next_/_x_ opens; so does a_b_@example.com.",
+            "Names like _private and _other keep their first letter.",
+            "Names like private_ and other_ keep their last letter.",
+            "Type _ or __ in the address bar.",
+        ]:
+            self.assertEqual(self.flagged(text), [], text)
+
 
 class ChangelogCheckTests(unittest.TestCase):
     def test_good(self):
@@ -187,6 +216,10 @@ class ChangelogCheckTests(unittest.TestCase):
     def test_bad_header(self):
         problems = changelog.check_changelog("## 0.1.0 — Dec 15\n")
         self.assertTrue(any("header must read" in p for p in problems))
+
+    def test_underscore_slant_in_an_entry(self):
+        text = f"{GOOD_HEADER}\n\n### New\n\n- **It works.** It is _really_ fast.\n"
+        self.assertTrue(any("slanted" in p for p in changelog.check_changelog(text)))
 
     def test_duplicate_and_order(self):
         older = "## 0.1.0-nightly.20261214 · December 14, 2026 · Ladybird engine of December 12, 2026"
@@ -367,6 +400,9 @@ class EngineFragmentTests(RepoCase):
     def test_only_bullets(self):
         self.assertProblem("ladybird-2026-12-20.md",
                            "---\nkind: engine\n---\nSome intro.\n- Faster pages.\n", "only '- ' highlights")
+
+    def test_underscore_slant_rejected(self):
+        self.assertProblem("ladybird-2026-12-20.md", engine_text("Pages are _faster_."), "slanted")
 
     def test_bullet_rules(self):
         self.assertProblem("ladybird-2026-12-20.md", engine_text("No full stop"), "full stop")

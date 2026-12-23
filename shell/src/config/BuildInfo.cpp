@@ -7,6 +7,7 @@
 #include <QGuiApplication>
 #include <QProcessEnvironment>
 #include <QQuickWindow>
+#include <QRegularExpression>
 #include <QSGRendererInterface>
 #include <QStringList>
 #include <QStringView>
@@ -455,7 +456,15 @@ QString BuildInfo::builtWith()
         .arg(QStringLiteral(RAVEL_BUILT_WITH), QSysInfo::buildCpuArchitecture());
 }
 
-QString BuildInfo::releaseNotesUrl() { return QStringLiteral("https://github.com/TheAirick/ravel/releases"); }
+QString BuildInfo::releaseNotesUrl() { return releaseNotesUrlForVersion(version()); }
+
+QString BuildInfo::releaseNotesUrlForVersion(QString const& version)
+{
+    static QRegularExpression const kNightlyVersion(
+        QStringLiteral("\\A(?:(?:0|[1-9][0-9]*)\\.){2}(?:0|[1-9][0-9]*)-nightly\\.[1-9][0-9]*\\z"));
+    QString const page = websiteUrl() + QStringLiteral("/release-notes/");
+    return kNightlyVersion.match(version).hasMatch() ? page + QLatin1Char('#') + version : page;
+}
 
 QString BuildInfo::repositoryUrl() { return QStringLiteral("https://github.com/TheAirick/ravel"); }
 
