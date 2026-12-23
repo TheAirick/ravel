@@ -1,0 +1,1212 @@
+#include "config/RavelConfig.h"
+#include "engine/RavelWebViewItem.h"
+#include "model/TabManager.h"
+#include "verify/VerifyContext.h"
+#include "verify/VerifyGates.h"
+
+#include <QApplication>
+#include <QColor>
+#include <QCoreApplication>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QEventLoop>
+#include <QFile>
+#include <QGuiApplication>
+#include <QImage>
+#include <QKeyEvent>
+#include <QMetaObject>
+#include <QMouseEvent>
+#include <QQmlApplicationEngine>
+#include <QQmlError>
+#include <QQuickItem>
+#include <QQuickWindow>
+#include <QRegularExpression>
+#include <QStringList>
+#include <QTemporaryDir>
+#include <QThread>
+#include <QTimer>
+#include <QUrl>
+#include <QVariant>
+
+#include <algorithm>
+#include <cmath>
+#include <functional>
+#include <iostream>
+
+// What Qt's own test library uses to send a key through the shortcuts first.
+Q_GUI_EXPORT bool qt_sendShortcutOverrideEvent(QObject* o, ulong timestamp, int k, Qt::KeyboardModifiers mods,
+    QString const& text = QString(), bool autorep = false, ushort count = 1);
+
+namespace Ravel {
+
+namespace {
+
+// RAV-264: the hover card of each half of a split, the handle in the frame above each page, the halves
+// in the sidebar row, the keys and the right-click menu. Every press, move and release is a QMouseEvent
+// sent to the shell's own offscreen window. The pages count what reaches them: clicks on their top bar,
+// pointer moves and resizes, in their title.
+struct SplitViewVerify {
+    VerifyContext& ctx;
+    QQuickWindow* win { nullptr };
+    TabManager* tabs { nullptr };
+    QQuickItem* canvas { nullptr };
+    QString shotDir { qEnvironmentVariable("RAVEL_SPLIT_VIEW_SHOT_DIR") };
+    int failures { 0 };
+    int checks { 0 };
+    QPointF pointer { 0, 0 };
+    QTemporaryDir pageDir;
+
+    explicit SplitViewVerify(VerifyContext& c)
+        : ctx(c)
+    {
+    }
+
+    void report(QString const& name, bool ok, QString const& detail = {})
+    {
+        ++checks;
+        if (!ok)
+            ++failures;
+        std::cout << "ravel-shell: verify-split-view [" << name.toStdString() << "] " << (ok ? "PASS" : "FAIL")
+                  << (detail.isEmpty() ? "" : (" — " + detail.toStdString())) << '\n'
+                  << std::flush;
+    }
+
+    void pump(int ms = 0)
+    {
+        QElapsedTimer t;
+        t.start();
+        do {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 8);
+            if (ms > 0)
+                QThread::msleep(2);
+        } while (t.elapsed() < ms);
+    }
+
+    bool waitFor(std::function<bool()> const& pred, int timeoutMs = 4000)
+    {
+        QElapsedTimer t;
+        t.start();
+        while (!pred()) {
+            if (t.elapsed() > timeoutMs)
+                return false;
+            pump(8);
+        }
+        return true;
+    }
+
+    // ---- Pages ----
+
+    // Files, not data: addresses, which Ctrl+Shift+T doesn't bring back.
+    QString pageFile(QString const& name, QString const& html) const
+    {
+        QFile file(QDir(pageDir.path()).filePath(name.simplified().replace(QLatin1Char(' '), QLatin1Char('-')) + QStringLiteral(".html")));
+        if (file.open(QIODevice::WriteOnly))
+            file.write("<!doctype html><meta charset=utf-8>" + html.toUtf8());
+        return QUrl::fromLocalFile(file.fileName()).toString();
+    }
+
+    int makeTab(QString const& title, QColor const& color, QString const& workspace = {})
+    {
+        // A 44 px bar of the site's own at the very top, as many sites have.
+        QString const html = QStringLiteral(
+            "<title>%1</title><style>html,body{margin:0;height:100%;background:%2}"
+            "#bar{height:44px;background:rgba(255,255,255,.25)}</style><div id=bar></div><script>"
+            "let c=0,d=0,m=0,r=0;const t=()=>{document.title='%1'+'\\u00a0'.repeat(60)+' c'+c+' d'+d+' m'+m+' r'+r+' w'+innerWidth};"
+            "bar.addEventListener('mousedown',()=>{++c;t()});"
+            "addEventListener('mousedown',()=>{++d;t()},true);addEventListener('mousemove',()=>{++m;t()});addEventListener('resize',()=>{++r;t()});t()</script>")
+                                 .arg(title, color.name());
+        QString const url = pageFile(title, html);
+        return workspace.isEmpty() ? tabs->createTab(url, false) : tabs->createTabInWorkspace(workspace, url, false);
+    }
+
+    // What the page counted: 'c' clicks on its bar, 'd' all clicks, 'm' pointer moves, 'r' resizes, 'w' its width.
+    int counted(int id, QChar what) const
+    {
+        auto const* t = tabs->tabById(id);
+        if (!t)
+            return -1;
+        auto const hit = QRegularExpression(QStringLiteral(" %1(\\d+)").arg(what)).match(t->title);
+        return hit.hasMatch() ? hit.captured(1).toInt() : -1;
+    }
+
+    RavelWebViewItem* view(int id) const
+    {
+        auto const* t = tabs->tabById(id);
+        return t ? t->webView.data() : nullptr;
+    }
+
+    bool onScreen(int id) const
+    {
+        auto* v = view(id);
+        return v && v->isVisible() && v->width() > 1;
+    }
+
+    bool loaded(int id) const
+    {
+        auto const* t = tabs->tabById(id);
+        return t && t->isLoaded;
+    }
+
+    // ---- Splits ----
+
+    QString splitOf(int id) const
+    {
+        auto const* t = tabs->tabById(id);
+        return t ? t->splitGroupId : QString();
+    }
+
+    QVector<int> order(int id) const
+    {
+        auto const* sg = tabs->splitGroupById(splitOf(id));
+        return sg ? sg->paneTabIds : QVector<int>();
+    }
+
+    qreal share(int id) const
+    {
+        auto const* sg = tabs->splitGroupById(splitOf(id));
+        int const i = sg ? static_cast<int>(sg->paneTabIds.indexOf(id)) : -1;
+        return i >= 0 && i < sg->paneRatios.size() ? sg->paneRatios.at(i) : -1;
+    }
+
+    static QString text(QVector<int> const& ids)
+    {
+        QStringList out;
+        for (int id : ids)
+            out << QString::number(id);
+        return out.join(QLatin1Char(','));
+    }
+
+    // Two pages, 60 and 40 percent, the first in front.
+    void splitTwo(int a, int b, qreal first = 0.6)
+    {
+        away();
+        for (int id : { a, b }) {
+            if (!splitOf(id).isEmpty())
+                tabs->unsplitTab(id, true);
+        }
+        tabs->activateTab(b); // wakes it
+        tabs->activateTab(a);
+        tabs->splitTabs(a, b, false, false);
+        if (order(a).value(0) != a)
+            tabs->moveSplitPane(a, -1);
+        tabs->setSplitPaneRatios(splitOf(a), { first, 1.0 - first });
+        tabs->activateTab(a);
+        settle({ a, b });
+    }
+
+    void splitThree(int a, int b, int c)
+    {
+        splitTwo(a, b);
+        tabs->splitTabs(a, c, false, false);
+        tabs->setSplitPaneOrder(splitOf(a), { a, b, c });
+        tabs->setSplitPaneRatios(splitOf(a), { 0.5, 0.3, 0.2 });
+        tabs->activateTab(a);
+        settle({ a, b, c });
+    }
+
+    void settle(QVector<int> const& ids)
+    {
+        waitFor([&]() {
+            return std::all_of(ids.begin(), ids.end(), [&](int id) {
+                return onScreen(id) && counted(id, QLatin1Char('w')) == qRound(view(id)->width());
+            });
+        }, 8000);
+        pump(280);
+    }
+
+    // ---- Items ----
+
+    // Looked up each time: Zero-Chrome and full screen make the sidebar again.
+    QQuickItem* sidebar() const
+    {
+        auto const all = win->findChildren<QQuickItem*>(QStringLiteral("sidebar"));
+        auto const shown = std::find_if(all.begin(), all.end(), [](QQuickItem* it) { return it->isVisible(); });
+        return shown != all.end() ? *shown : (all.isEmpty() ? nullptr : all.first());
+    }
+    QQuickItem* list() const { return sidebar() ? sidebar()->findChild<QQuickItem*>(QStringLiteral("sidebarList")) : nullptr; }
+    QObject* card() const { return sidebar() ? sidebar()->findChild<QObject*>(QStringLiteral("tabHoverPopover")) : nullptr; }
+
+    static QQuickItem* findInTree(QQuickItem* root, QString const& name)
+    {
+        if (!root)
+            return nullptr;
+        if (root->objectName() == name)
+            return root;
+        for (QQuickItem* c : root->childItems()) {
+            if (QQuickItem* hit = findInTree(c, name))
+                return hit;
+        }
+        return nullptr;
+    }
+
+    static QQuickItem* itemFrom(QObject* on, char const* fn, QVariant const& arg)
+    {
+        QVariant v;
+        if (on)
+            QMetaObject::invokeMethod(on, fn, Q_RETURN_ARG(QVariant, v), Q_ARG(QVariant, arg));
+        return qobject_cast<QQuickItem*>(v.value<QObject*>());
+    }
+
+    QQuickItem* row(int id) const { return itemFrom(list(), "rowItemForTab", id); }
+    QQuickItem* half(int id) const { return findInTree(row(id), QStringLiteral("splitMiniTab_%1").arg(id)); }
+    QQuickItem* pageBody(int id) const { return itemFrom(canvas, "pageBodyForTab", id); }
+    QObject* handles() const { return canvas->property("pageHandlesItem").value<QObject*>(); }
+    QQuickItem* handle(int id) const { return findInTree(canvas, QStringLiteral("splitPageHandle_%1").arg(id)); }
+    QQuickItem* bar(int id) const { return findInTree(handle(id), QStringLiteral("splitPageHandleBar")); }
+    QQuickItem* inCard(QString const& name) const
+    {
+        QQuickItem* const it = findInTree(card()->property("contentItem").value<QQuickItem*>(), name);
+        return it && it->isVisible() ? it : nullptr;
+    }
+    QQuickItem* line(char const* name) const { return inCard(QStringLiteral("splitLine_") + QLatin1String(name)); }
+    bool on(char const* name) const { return line(name) && line(name)->isEnabled(); }
+    QQuickItem* tile(char const* name) const { return inCard(QStringLiteral("splitCardTile_") + QLatin1String(name)); }
+
+    QObject* chromeHost() const
+    {
+        auto* loader = win->findChild<QObject*>(QStringLiteral("chromeHostLoader"));
+        return loader ? loader->property("item").value<QObject*>() : nullptr;
+    }
+
+    static QPointF at(QQuickItem* it, qreal fx = 0.5, qreal fy = 0.5)
+    {
+        return it ? it->mapToScene(QPointF(it->width() * fx, it->height() * fy)) : QPointF(-1, -1);
+    }
+
+    bool cardOpen() const { return card()->property("visible").toBool() && card()->property("stateName").toString() != QLatin1String("idle"); }
+    int cardTab() const { return cardOpen() ? card()->property("tabId").toInt() : -1; }
+    QRectF cardRect() const
+    {
+        return { card()->property("x").toReal(), card()->property("y").toReal(), card()->property("width").toReal(), card()->property("height").toReal() };
+    }
+    bool dragging() const { return handles()->property("dragging").toBool(); }
+
+    // ---- Input ----
+
+    void mouse(QEvent::Type type, QPointF pt, Qt::MouseButton b, Qt::MouseButtons held)
+    {
+        pointer = pt;
+        QMouseEvent ev(type, pt, win->mapToGlobal(pt), b, held, Qt::NoModifier);
+        QCoreApplication::sendEvent(win, &ev);
+    }
+    void press(QPointF pt, Qt::MouseButton b = Qt::LeftButton) { mouse(QEvent::MouseButtonPress, pt, b, b); }
+    void release(QPointF pt, Qt::MouseButton b = Qt::LeftButton) { mouse(QEvent::MouseButtonRelease, pt, b, Qt::NoButton); }
+    void moveTo(QPointF pt, bool held = false) { mouse(QEvent::MouseMove, pt, Qt::NoButton, held ? Qt::LeftButton : Qt::NoButton); }
+    void click(QPointF pt)
+    {
+        moveTo(pt);
+        pump(20);
+        press(pt);
+        pump(20);
+        release(pt);
+        pump(20);
+    }
+    void doubleClick(QPointF pt)
+    {
+        moveTo(pt);
+        pump(20);
+        press(pt);
+        release(pt);
+        pump(60);
+        // As Qt sends it: the second press, and the double click right after it.
+        press(pt);
+        mouse(QEvent::MouseButtonDblClick, pt, Qt::LeftButton, Qt::LeftButton);
+        release(pt);
+        pump(20);
+    }
+    void glide(QPointF to, int steps, int msEach, bool held = false, std::function<void()> const& each = {})
+    {
+        QPointF const from = pointer;
+        for (int i = 1; i <= steps; ++i) {
+            moveTo(from + (to - from) * (qreal(i) / steps), held);
+            pump(msEach);
+            if (each)
+                each();
+        }
+    }
+    void escape()
+    {
+        for (auto type : { QEvent::KeyPress, QEvent::KeyRelease }) {
+            QKeyEvent ev(type, Qt::Key_Escape, Qt::NoModifier);
+            QCoreApplication::sendEvent(win, &ev);
+        }
+    }
+    void shortcut(int key, QString const& typed)
+    {
+        qt_sendShortcutOverrideEvent(win, 0, key, Qt::ControlModifier | Qt::AltModifier | Qt::ShiftModifier, typed);
+        pump(30);
+    }
+
+    // The pointer far from the sidebar, the card and every page's top; no card.
+    void away()
+    {
+        moveTo(QPointF(canvas->mapToScene(QPointF(canvas->width() * 0.45, canvas->height() * 0.8))));
+        waitFor([&]() { return !card()->property("visible").toBool(); }, 1500);
+        pump(340); // past the time in which the next card opens at once
+    }
+
+    bool openCard(int id)
+    {
+        away();
+        QQuickItem* const h = half(id);
+        if (!h)
+            return false;
+        moveTo(at(h));
+        bool const open = waitFor([&]() { return cardTab() == id; }, 2500);
+        pump(220);
+        return open;
+    }
+
+    // From the half to a button on the card, the way a hand goes.
+    void toCard(QQuickItem* button)
+    {
+        glide(at(button), 10, 14);
+        pump(30);
+    }
+
+    // Tab rows that aren't fully drawn, and which Item on the way up hides them.
+    QString hiddenRows() const
+    {
+        QStringList out;
+        for (TabEntry const& t : tabs->tabs()) {
+            QQuickItem* const r = t.workspaceId == tabs->activeWorkspaceId() ? row(t.id) : nullptr;
+            for (QQuickItem* it = r; it; it = it->parentItem()) {
+                if (it->opacity() < 0.99 || !it->isVisible() || it->scale() < 0.9) {
+                    out << QStringLiteral("%1: %2 \"%3\" opacity %4 visible %5 scale %6 fade %7 reveal %8")
+                               .arg(t.id).arg(QString::fromLatin1(it->metaObject()->className()), it->objectName())
+                               .arg(it->opacity()).arg(it->isVisible()).arg(it->scale())
+                               .arg(it->property("listFade").toString(), it->property("travelReveal").toString());
+                }
+            }
+        }
+        return out.join(QStringLiteral("; "));
+    }
+
+    void shot(QString const& name)
+    {
+        if (!shotDir.isEmpty())
+            win->grabWindow().save(QDir(shotDir).filePath(name + QStringLiteral(".png")));
+    }
+
+    // A page drag, watched in every frame.
+    struct Watch {
+        int frames { 0 };
+        int resized { 0 };
+    };
+
+    void run();
+    void theCard(int a, int b, int below);
+    void theLine(int a, int b);
+    void theTiles(int a, int b, int c);
+    void edgeCases(int a, int b);
+    void theHandle(int a, int b, int c);
+    void sidebarHalves(int a, int b, int c);
+    void keysAndMenu(int a, int b, int c);
+    void unsavedText();
+    void sandboxed();
+};
+
+void SplitViewVerify::theCard(int a, int b, int below)
+{
+    splitTwo(a, b);
+    bool const open = openCard(b);
+    QRectF const first = cardRect();
+    report(QStringLiteral("a half's card opens and is 260 by 158"),
+        open && card()->property("isSplitCard").toBool() && qRound(first.width()) == 260 && qRound(first.height()) == 158 && tabs->activeTabId() == a,
+        QStringLiteral("open %1, %2x%3, page in front unchanged %4").arg(open).arg(first.width()).arg(first.height()).arg(tabs->activeTabId() == a));
+    shot(QStringLiteral("card-two"));
+
+    auto label = [&](char const* name) { return tile(name) ? tile(name)->property("label").toString() : QString(); };
+    auto words = [&](char const* name) { return line(name) ? line(name)->property("text").toString() : QString(); };
+    QStringList const said { label("pin"), label("add"), label("out"), words("swap"), words("even"), words("close") };
+    report(QStringLiteral("two pages: the words on the card"),
+        said == QStringList { QStringLiteral("Pin split"), QStringLiteral("Add a tab"), QStringLiteral("Take out"), QStringLiteral("Swap sides"),
+            QStringLiteral("Even widths"), QStringLiteral("Close split") }
+            && !line("left") && !line("right") && !inCard(QStringLiteral("tabHoverTile_essential")),
+        said.join(QStringLiteral(" | ")));
+
+    // From half to half: the card stays put, the name comes in the way the pointer goes.
+    openCard(a);
+    QRectF const before = cardRect();
+    int const opens = card()->property("openCount").toInt();
+    QQuickItem* const header = inCard(QStringLiteral("tabHoverTitle"))->parentItem();
+    qreal firstSlide = 0;
+    bool moved = false;
+    // Up and along the row, so it isn't on its way to the card.
+    QPointF const mid = at(half(a), 0.9, 0.5);
+    glide(mid, 4, 10);
+    moveTo(at(half(b), 0.1, 0.5));
+    waitFor([&]() {
+        if (firstSlide == 0 && cardTab() == b)
+            firstSlide = header->property("slideX").toReal();
+        moved = moved || cardRect() != before;
+        return cardTab() == b && header->property("slideX").toReal() == 0;
+    }, 1500);
+    report(QStringLiteral("from half to half the card stays put and its name slides along"),
+        cardTab() == b && !moved && card()->property("openCount").toInt() == opens && firstSlide < 0,
+        QStringLiteral("shows the other half %1, moved %2, opened again %3, slide %4")
+            .arg(cardTab() == b).arg(moved).arg(card()->property("openCount").toInt() - opens).arg(firstSlide));
+
+    // On its way to the line at the bottom the pointer crosses the other half and the row below.
+    for (int msEach : { 12, 60 }) {
+        openCard(a);
+        moveTo(msEach == 12 ? at(half(a), 0.3, 0.5) : at(half(a), 0.92, 0.15));
+        pump(30);
+        bool held = true;
+        bool crossedHalf = false;
+        bool crossedRow = false;
+        QPointF const target = at(line("close"));
+        glide(target, msEach == 12 ? 14 : 12, msEach, false, [&]() {
+            held = held && cardTab() == a;
+            QQuickItem* const other = half(b);
+            QQuickItem* const next = row(below);
+            crossedHalf = crossedHalf || (other && other->contains(other->mapFromScene(pointer)));
+            crossedRow = crossedRow || (next && next->contains(next->mapFromScene(pointer)));
+        });
+        pump(200);
+        held = held && cardTab() == a;
+        report(QStringLiteral("the card holds on the way to its line, %1 ms a step").arg(msEach), held && (msEach == 12 ? crossedRow : crossedHalf),
+            QStringLiteral("crossed the other half %1, the row below %2").arg(crossedHalf).arg(crossedRow));
+    }
+    {
+        // Heading for the card, then resting on the other half: that is what the pointer wanted.
+        openCard(a);
+        moveTo(at(half(a), 0.8, 0.5));
+        pump(20);
+        glide(at(half(b), 0.4, 0.6), 4, 12);
+        bool const heldFirst = cardTab() == a;
+        bool const then = waitFor([&]() { return cardTab() == b; }, 1500);
+        report(QStringLiteral("resting on the other half changes the card"), heldFirst && then,
+            QStringLiteral("held while moving %1, changed after %2").arg(heldFirst).arg(then));
+
+        // Straight down the list, not toward the card.
+        openCard(a);
+        moveTo(at(half(a), 0.3, 0.5));
+        pump(20);
+        glide(QPointF(at(half(a), 0.3, 0.5).x() - 4, at(row(below)).y()), 5, 12);
+        bool const next = cardTab() == below || waitFor([&]() { return cardTab() == below; }, 60);
+        report(QStringLiteral("straight down to the next row shows that row's card"), next && !card()->property("isSplitCard").toBool());
+        pump(200);
+        report(QStringLiteral("a tab's own card is unchanged"),
+            qRound(cardRect().height()) == 123 && inCard(QStringLiteral("tabHoverTile_essential")) && !tile("out") && !line("close"),
+            QStringLiteral("height %1").arg(cardRect().height()));
+    }
+}
+
+void SplitViewVerify::theLine(int a, int b)
+{
+    // Swap sides, Even widths: the card stays.
+    splitTwo(a, b);
+    openCard(a);
+    toCard(line("swap"));
+    click(at(line("swap")));
+    bool const swapped = order(a) == QVector<int> { b, a } && std::abs(share(a) - 0.6) < 0.001 && std::abs(share(b) - 0.4) < 0.001;
+    pump(400);
+    report(QStringLiteral("Swap sides: each page keeps its width and the card stays"),
+        swapped && cardTab() == a && tabs->activeTabId() == a && qRound(view(a)->width()) > qRound(view(b)->width()),
+        QStringLiteral("order %1, share %2, card open %3").arg(text(order(a))).arg(share(a)).arg(cardTab() == a));
+    click(at(line("even")));
+    pump(250);
+    report(QStringLiteral("Even widths: evens them and goes away, the card stays"),
+        std::abs(share(a) - 0.5) < 0.001 && !line("even") && line("swap") && cardTab() == a, QStringLiteral("share %1").arg(share(a)));
+
+    // Close split asks first, in place.
+    QPointF const closeAt = at(line("close"));
+    click(closeAt);
+    QQuickItem* const keep = line("keep");
+    QQuickItem* const all = line("closeAll");
+    bool const asked = keep && all && !line("close") && !line("swap") && keep->contains(keep->mapFromScene(closeAt))
+        && keep->property("text").toString() == QStringLiteral("Keep them") && all->property("text").toString() == QStringLiteral("Close both tabs");
+    shot(QStringLiteral("card-asking"));
+    click(closeAt);
+    report(QStringLiteral("Close split asks in place, with Keep them under the pointer"),
+        asked && line("close") && tabs->tabById(a) && tabs->tabById(b) && cardTab() == a);
+
+    doubleClick(closeAt);
+    pump(500);
+    report(QStringLiteral("a double click on Close split keeps the tabs"), tabs->tabById(a) && tabs->tabById(b) && order(a).size() == 2 && line("close"));
+
+    click(closeAt);
+    bool const asking = line("keep") != nullptr;
+    away();
+    openCard(a);
+    report(QStringLiteral("leaving the card takes the question back"), asking && !line("keep") && line("close"));
+
+    // Really closed, and back again whole.
+    tabs->setSplitPaneRatios(splitOf(a), { 0.35, 0.65 });
+    QVector<int> const was = order(a);
+    QString const firstUrl = tabs->tabById(was.at(0))->url;
+    openCard(a);
+    toCard(line("close"));
+    click(at(line("close")));
+    click(at(line("closeAll")));
+    bool const closed = waitFor([&]() { return !tabs->tabById(a) && !tabs->tabById(b); }, 6000);
+    int const back = tabs->reopenLastClosedTab();
+    auto const now = order(back);
+    bool const whole = now.size() == 2 && tabs->tabById(now.at(0))->url == firstUrl && std::abs(share(now.at(0)) - 0.35) < 0.001;
+    report(QStringLiteral("Close both tabs closes them, and reopening brings the split back as it was"), closed && whole,
+        QStringLiteral("closed %1, back with %2 pages, first share %3").arg(closed).arg(now.size()).arg(now.isEmpty() ? -1 : share(now.at(0))));
+    for (int id : now)
+        tabs->closeTab(id);
+    pump(100);
+}
+
+void SplitViewVerify::theTiles(int a, int b, int c)
+{
+    // Take out the page in front: the other one takes over, both are ordinary tabs again.
+    splitTwo(a, b);
+    openCard(a);
+    toCard(tile("out"));
+    click(at(tile("out")));
+    bool const gone = waitFor([&]() { return !cardOpen(); }, 1500);
+    pump(300);
+    auto rowOf = [&](int id) {
+        for (int i = 0; i < tabs->tabs().size(); ++i) {
+            if (tabs->tabs().at(i).id == id)
+                return i;
+        }
+        return -1;
+    };
+    report(QStringLiteral("Take out of two: the other page stays on screen, both are ordinary tabs"),
+        gone && splitOf(a).isEmpty() && splitOf(b).isEmpty() && tabs->activeTabId() == b && onScreen(b) && rowOf(a) == rowOf(b) + 1,
+        QStringLiteral("card closed %1, in front %2").arg(gone).arg(tabs->activeTabId()));
+
+    splitThree(a, b, c);
+    openCard(b);
+    shot(QStringLiteral("card-three"));
+    bool const noAdd = !tile("add") && !line("swap") && line("left") && line("right") && line("even");
+    int const wide = tile("pin") ? qRound(tile("pin")->width()) : 0;
+    toCard(line("left"));
+    click(at(line("left")));
+    pump(300);
+    bool const left = order(b) == QVector<int> { b, a, c } && std::abs(share(b) - 0.3) < 0.001 && cardTab() == b;
+    bool const ended = line("left") && !on("left") && on("right");
+    auto presses = [&]() { return counted(a, QLatin1Char('d')) + counted(b, QLatin1Char('d')) + counted(c, QLatin1Char('d')); };
+    int const before = presses();
+    click(at(line("left"))); // dimmed
+    click(QPointF(cardRect().x() + cardRect().width() * 0.8, cardRect().y() + 30)); // nothing there
+    pump(300);
+    bool const stopped = order(b) == QVector<int> { b, a, c };
+    report(QStringLiteral("clicks on a dimmed arrow or an empty spot of the card don't reach the page under it"),
+        presses() == before && tabs->activeTabId() == a && cardTab() == b,
+        QStringLiteral("%1 arrived, in front %2").arg(presses() - before).arg(tabs->activeTabId()));
+    click(at(line("right")));
+    click(at(line("right")));
+    pump(300);
+    bool const right = order(b) == QVector<int> { a, c, b } && cardTab() == b;
+    report(QStringLiteral("three pages: two wide tiles, and Move left and right to the ends"), noAdd && wide > 100 && left && ended && stopped && right,
+        QStringLiteral("tiles %1 wide, left %2, stops at the end %3, right %4").arg(wide).arg(left).arg(ended && stopped).arg(right));
+    click(at(line("close")));
+    report(QStringLiteral("three pages: Close all 3 tabs"), line("closeAll") && line("closeAll")->property("text").toString() == QStringLiteral("Close all 3 tabs"));
+    click(at(line("keep")));
+    toCard(tile("out"));
+    click(at(tile("out")));
+    pump(500);
+    report(QStringLiteral("Take out of three: the other two stay split"), order(a) == QVector<int> { a, c } && splitOf(b).isEmpty() && tabs->activeTabId() == a
+            && onScreen(a) && onScreen(c) && std::abs(share(a) + share(c) - 1.0) < 0.001,
+        QStringLiteral("order %1, taken out %2, in front %3, on screen %4 %5, shares %6")
+            .arg(text(order(a))).arg(splitOf(b).isEmpty()).arg(tabs->activeTabId()).arg(onScreen(a)).arg(onScreen(c)).arg(share(a) + share(c)));
+
+    // Pin split, then a tab added to it is pinned too.
+    openCard(a);
+    toCard(tile("pin"));
+    click(at(tile("pin")));
+    pump(500);
+    bool const pinned = tabs->tabById(a)->isPinned && tabs->tabById(c)->isPinned && order(a).size() == 2;
+    openCard(a);
+    bool const says = tile("pin") && tile("pin")->property("label").toString() == QStringLiteral("Unpin split");
+    toCard(tile("add"));
+    click(at(tile("add")));
+    pump(400);
+    QVector<int> const three = order(a);
+    int const added = three.size() == 3 ? *std::find_if(three.begin(), three.end(), [&](int id) { return id != a && id != c; }) : -1;
+    report(QStringLiteral("Pin split pins both, and a tab added to it is pinned with them"),
+        pinned && says && added >= 0 && tabs->tabById(added)->isPinned && tabs->activeTabId() == added,
+        QStringLiteral("pinned %1, says Unpin split %2, pages %3").arg(pinned).arg(says).arg(three.size()));
+    if (added >= 0)
+        tabs->closeTab(added);
+    pump(200);
+    openCard(a);
+    toCard(tile("out"));
+    click(at(tile("out")));
+    pump(400);
+    report(QStringLiteral("a tab taken out of a pinned split stays pinned"), splitOf(a).isEmpty() && tabs->tabById(a)->isPinned && tabs->tabById(c)->isPinned);
+    tabs->setTabPinned(a, false);
+    tabs->setTabPinned(c, false);
+    pump(200);
+}
+
+void SplitViewVerify::edgeCases(int a, int b)
+{
+    // An unloaded half: pointing and every button leave it asleep.
+    splitTwo(a, b);
+    tabs->unloadTab(b);
+    pump(300);
+    openCard(b);
+    pump(300);
+    QString const meter = inCard(QStringLiteral("tabHoverMeterLeft")) ? inCard(QStringLiteral("tabHoverMeterLeft"))->property("text").toString() : QString();
+    shot(QStringLiteral("card-unloaded"));
+    toCard(line("swap"));
+    click(at(line("swap")));
+    pump(200);
+    bool const swapped = order(a) == QVector<int> { b, a } && !loaded(b);
+    click(at(line("even")));
+    pump(200);
+    bool const even = std::abs(share(b) - 0.5) < 0.001 && !loaded(b);
+    QPointF const over = canvas->mapToScene(QPointF(canvas->width() * 0.5, 8));
+    away();
+    moveTo(over);
+    pump(150);
+    bool const noHandle = !handle(a) && !handle(b);
+    openCard(b);
+    toCard(tile("out"));
+    click(at(tile("out")));
+    pump(300);
+    report(QStringLiteral("unloaded half: its card says so, its buttons work, nothing wakes it"),
+        meter.contains(QStringLiteral("0 MB")) && swapped && even && splitOf(b).isEmpty() && !loaded(b) && tabs->activeTabId() == a,
+        QStringLiteral("\"%1\", swap %2, even %3, still asleep %4").arg(meter).arg(swapped).arg(even).arg(!loaded(b)));
+    report(QStringLiteral("one page awake: no handles"), noHandle);
+
+    // The page in front is the only one awake and is taken out: nothing is woken for it.
+    splitTwo(a, b);
+    tabs->unloadTab(b);
+    pump(200);
+    openCard(a);
+    toCard(tile("out"));
+    click(at(tile("out")));
+    pump(300);
+    report(QStringLiteral("taking out the only page awake wakes nothing"), splitOf(a).isEmpty() && !loaded(b) && tabs->activeTabId() == a);
+
+    // The sidebar on the right.
+    splitTwo(a, b);
+    ctx.config->setSidebarSide(QStringLiteral("right"));
+    pump(500);
+    bool const open = openCard(a);
+    qreal const sideX = sidebar()->mapToScene(QPointF(0, 0)).x();
+    bool const mirrored = open && cardRect().right() < sideX && at(line("close")).x() < at(line("even")).x() && at(line("even")).x() < at(line("swap")).x();
+    moveTo(at(half(a), 0.5, 0.7));
+    bool held = true;
+    glide(at(line("close")), 12, 14, false, [&]() { held = held && cardTab() == a; });
+    pump(200);
+    held = held && cardTab() == a;
+    shot(QStringLiteral("card-right"));
+    report(QStringLiteral("sidebar on the right: the card and its line are mirrored, and it holds"), mirrored && held,
+        QStringLiteral("mirrored %1, held %2").arg(mirrored).arg(held));
+    ctx.config->setSidebarSide(QStringLiteral("left"));
+    pump(500);
+
+    // A hidden sidebar that slides out has the same card; the handle works without it.
+    ctx.config->setSidebarCollapsed(true);
+    pump(700);
+    settle({ a, b });
+    moveTo(at(handle(a)));
+    pump(200);
+    bool const handleThere = handle(a) && bar(a)->opacity() > 0.9;
+    QMetaObject::invokeMethod(chromeHost(), "openSidebarPeek", Q_ARG(QVariant, false));
+    pump(600);
+    if (half(b))
+        moveTo(at(half(b)));
+    bool const peekCard = waitFor([&]() { return cardTab() == b; }, 2500) && line("close");
+    shot(QStringLiteral("card-hidden-sidebar"));
+    QMetaObject::invokeMethod(chromeHost(), "dismissSidebarPeek");
+    ctx.config->setSidebarCollapsed(false);
+    pump(700);
+    report(QStringLiteral("hidden sidebar: the same card when it slides out, and the handle works"), handleThere && peekCard,
+        QStringLiteral("handle %1, card %2").arg(handleThere).arg(peekCard));
+
+    // No frame, no handle.
+    int const inset = ctx.config->windowInset();
+    away();
+    ctx.config->setWindowInset(3);
+    pump(200);
+    bool const thin = !handle(a);
+    ctx.config->setWindowInset(4);
+    pump(200);
+    bool const enough = handle(a) != nullptr;
+    ctx.config->setWindowInset(inset);
+    QString const mode = ctx.config->property("chromeMode").toString();
+    ctx.config->setChromeMode(QStringLiteral("none"));
+    pump(600);
+    bool const zero = !handle(a);
+    ctx.config->setChromeMode(mode);
+    pump(600);
+    QMetaObject::invokeMethod(win, "toggleBrowserFullscreen");
+    pump(700);
+    bool const full = !handle(a);
+    QMetaObject::invokeMethod(win, "toggleBrowserFullscreen");
+    pump(900);
+    win->resize(1280, 900);
+    settle({ a, b });
+    report(QStringLiteral("a frame under 4 px, Zero-Chrome and full screen have no handle"), thin && enough && zero && full && handle(a),
+        QStringLiteral("3 px %1, 4 px has one %2, Zero-Chrome %3, full screen %4, back after %5").arg(thin).arg(enough).arg(zero).arg(full).arg(handle(a) != nullptr));
+
+
+    // Hover cards off: no card.
+    ctx.config->setTabHoverCards(false);
+    away();
+    QQuickItem* const pointed = half(a);
+    moveTo(at(pointed));
+    pump(700);
+    report(QStringLiteral("hover cards turned off: no card"), pointed && !cardOpen());
+    ctx.config->setTabHoverCards(true);
+    pump(60);
+}
+
+void SplitViewVerify::theHandle(int a, int b, int c)
+{
+    splitTwo(a, b);
+    QRectF const page = QRectF(view(a)->mapToScene(QPointF(0, 0)), QSizeF(view(a)->width(), view(a)->height()));
+    auto pick = [&](qreal x, qreal y) { return QPointF(page.x() + x, page.y() + y); };
+    qreal const middle = page.width() / 2;
+
+    moveTo(pick(middle, 60));
+    pump(300);
+    bool const none = bar(a) && !bar(a)->isVisible();
+    moveTo(pick(middle, 20));
+    pump(260);
+    bool const near = bar(a)->opacity() > 0.99 && qRound(bar(a)->width()) == 44 && qRound(bar(a)->height()) == 3 && !bar(b)->isVisible();
+    shot(QStringLiteral("handle-near"));
+    moveTo(pick(middle, -3));
+    pump(260);
+    bool const on = qRound(bar(a)->width()) == 64 && qRound(bar(a)->height()) == 4 && win->cursor().shape() == Qt::OpenHandCursor;
+    shot(QStringLiteral("handle-on"));
+    report(QStringLiteral("the bar shows near a page's top and grows on the frame"), none && near && on,
+        QStringLiteral("none at 60 px %1, near %2, on the frame %3").arg(none).arg(near).arg(on));
+    QRectF const barRect = bar(a)->mapRectToScene(QRectF(0, 0, bar(a)->width(), bar(a)->height()));
+    report(QStringLiteral("the bar is in the frame, never on the page"), barRect.bottom() <= page.top() && barRect.top() >= page.top() - 6,
+        QStringLiteral("bar %1 to %2, page from %3").arg(barRect.top()).arg(barRect.bottom()).arg(page.top()));
+
+    // The site's own top bar gets its clicks, from its very first line of pixels.
+    tabs->activateTab(b);
+    pump(100);
+    int const clicks = counted(a, QLatin1Char('c'));
+    for (qreal y : { 0.5, 2.0, 20.0 })
+        click(pick(middle, y));
+    bool const got = waitFor([&]() { return counted(a, QLatin1Char('c')) == clicks + 3; }, 3000);
+    report(QStringLiteral("a site's own top bar still gets its clicks"), got,
+        QStringLiteral("%1 of 3 clicks arrived").arg(counted(a, QLatin1Char('c')) - clicks));
+
+    // A click on the frame goes to that page; the page never sees it.
+    tabs->activateTab(b);
+    pump(60);
+    int const seen = counted(a, QLatin1Char('c'));
+    click(pick(middle, -3));
+    pump(200);
+    bool const went = tabs->activeTabId() == a && order(a) == QVector<int> { a, b };
+    // The corners are the window's.
+    tabs->activateTab(b);
+    pump(60);
+    click(pick(6, -3));
+    bool const corner = tabs->activeTabId() == b;
+    report(QStringLiteral("a click on the handle goes to that page, the corners don't"), went && corner && counted(a, QLatin1Char('c')) == seen,
+        QStringLiteral("went %1, corner left alone %2").arg(went).arg(corner));
+
+    // One drag, watched in every frame.
+    auto drag = [&](QVector<int> const& ids, int id, qreal to, std::function<void()> const& finish, Watch& w) {
+        QVector<QSizeF> sizes;
+        for (int i : ids)
+            sizes << view(i)->size();
+        auto look = [&]() {
+            ++w.frames;
+            for (int i = 0; i < ids.size(); ++i)
+                w.resized += view(ids.at(i))->size() != sizes.at(i);
+        };
+        QPointF const from = at(handle(id));
+        moveTo(from);
+        pump(20);
+        press(from);
+        glide(QPointF(from.x() + to, from.y()), 20, 12, true, look);
+        finish();
+        QElapsedTimer t;
+        t.start();
+        while (t.elapsed() < 400) {
+            pump(8);
+            look();
+        }
+    };
+
+    splitTwo(a, b);
+    {
+        QPointF const from = at(handle(a));
+        moveTo(from);
+        press(from);
+        moveTo(from + QPointF(7, 0), true);
+        bool const waits = !dragging();
+        moveTo(from + QPointF(0, 60), true);
+        bool const sideways = !dragging();
+        moveTo(from + QPointF(9, 0), true);
+        bool const starts = dragging();
+        escape();
+        release(from + QPointF(9, 0));
+        pump(300);
+        report(QStringLiteral("a drag starts after 8 px, sideways only"), waits && sideways && starts && order(a) == QVector<int> { a, b });
+    }
+
+    int const movesA = counted(a, QLatin1Char('m'));
+    int const movesB = counted(b, QLatin1Char('m'));
+    int const sizesA = counted(a, QLatin1Char('r'));
+    int const sizesB = counted(b, QLatin1Char('r'));
+    int const active = tabs->activeTabId();
+    qreal const widthA = view(a)->width();
+    qreal const widthB = view(b)->width();
+    Watch w;
+    int movesDuring = -1;
+    drag({ a, b }, a, 520, [&]() {
+        shot(QStringLiteral("handle-drag"));
+        // Down over the pages, still held: nothing on them hears it.
+        glide(pointer + QPointF(-40, 200), 6, 12, true);
+        glide(pointer + QPointF(40, -200), 6, 12, true);
+        pump(200);
+        movesDuring = counted(a, QLatin1Char('m')) - movesA + counted(b, QLatin1Char('m')) - movesB;
+        release(pointer);
+    }, w);
+    bool const moved = order(a) == QVector<int> { b, a } && std::abs(share(a) - 0.6) < 0.001;
+    pump(300);
+    report(QStringLiteral("dragging a page past the other changes places"), moved && tabs->activeTabId() == active && pageBody(a)->property("pageShift").toReal() == 0
+            && pageBody(b)->property("pageShift").toReal() == 0,
+        QStringLiteral("order %1, share %2").arg(text(order(a))).arg(share(a)));
+    report(QStringLiteral("no page changes size in any frame of a drag or after it"),
+        w.resized == 0 && w.frames > 40 && view(a)->width() == widthA && view(b)->width() == widthB && counted(a, QLatin1Char('r')) == sizesA
+            && counted(b, QLatin1Char('r')) == sizesB,
+        QStringLiteral("%1 frames, %2 with another size, the sites saw %3 resizes")
+            .arg(w.frames).arg(w.resized).arg(counted(a, QLatin1Char('r')) - sizesA + counted(b, QLatin1Char('r')) - sizesB));
+    report(QStringLiteral("the pages don't feel the pointer during a drag"), movesDuring == 0, QStringLiteral("%1 moves arrived").arg(movesDuring));
+
+    // Escape puts it back, and letting go afterwards does nothing.
+    splitTwo(a, b);
+    Watch esc;
+    drag({ a, b }, a, 520, [&]() {
+        escape();
+        moveTo(pointer + QPointF(30, 0), true);
+        release(pointer);
+    }, esc);
+    report(QStringLiteral("Escape puts the page back"), order(a) == QVector<int> { a, b } && !dragging() && esc.resized == 0
+            && pageBody(a)->property("pageShift").toReal() == 0 && pageBody(b)->property("pageShift").toReal() == 0);
+    // Not far enough: back where it was.
+    Watch little;
+    drag({ a, b }, a, 60, [&]() { release(pointer); }, little);
+    report(QStringLiteral("a short drag settles back"), order(a) == QVector<int> { a, b } && pageBody(a)->property("pageShift").toReal() == 0);
+
+    // The split changes under the drag.
+    {
+        QPointF const from = at(handle(a));
+        moveTo(from);
+        press(from);
+        glide(from + QPointF(200, 0), 6, 10, true);
+        bool const ran = dragging();
+        tabs->closeTab(b);
+        pump(60);
+        release(pointer);
+        pump(300);
+        report(QStringLiteral("a page closing under a drag ends it cleanly"), ran && !dragging() && tabs->tabById(a) && splitOf(a).isEmpty() && onScreen(a));
+        tabs->reopenLastClosedTab();
+        pump(200);
+    }
+
+    // Three pages, each its own width: past both, to the end.
+    int const d = makeTab(QStringLiteral("Third"), QColor(0x30, 0x70, 0xb0));
+    splitThree(a, c, d);
+    QVector<qreal> const widths { view(a)->width(), view(c)->width(), view(d)->width() };
+    Watch three;
+    drag({ a, c, d }, a, 900, [&]() { release(pointer); }, three);
+    bool const last = order(a) == QVector<int> { c, d, a };
+    drag({ a, c, d }, d, -300, [&]() { release(pointer); }, three);
+    bool const firstNow = order(a) == QVector<int> { d, c, a };
+    pump(200);
+    report(QStringLiteral("three pages move past each other and keep their widths"),
+        last && firstNow && three.resized == 0 && QVector<qreal> { view(a)->width(), view(c)->width(), view(d)->width() } == widths,
+        QStringLiteral("to the end %1, back to the front %2, %3 frames with another size").arg(last).arg(firstNow).arg(three.resized));
+    shot(QStringLiteral("three-pages"));
+
+    // Reduced motion: the pages are in their new places at once.
+    ctx.config->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"reduced\"\n[lifecycle]\nfreeze_after = \"never\"\n"));
+    pump(60);
+    tabs->moveSplitPane(d, 1);
+    pump(0);
+    bool const atOnce = pageBody(d)->property("pageShift").toReal() == 0 && pageBody(c)->property("pageShift").toReal() == 0;
+    bool const faded = waitFor([&]() { return pageBody(d)->opacity() == 1.0 && pageBody(c)->opacity() == 1.0; }, 600);
+    report(QStringLiteral("Reduced motion: pages change place at once"), atOnce && faded && order(a) == QVector<int> { c, d, a });
+    ctx.config->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"full\"\n[lifecycle]\nfreeze_after = \"never\"\n"));
+    pump(60);
+    tabs->closeTab(d);
+    pump(200);
+}
+
+void SplitViewVerify::sidebarHalves(int a, int b, int c)
+{
+    splitThree(a, b, c);
+    int const active = tabs->activeTabId();
+    auto drag = [&](int id, int target, bool keep) {
+        QPointF const from = at(half(id));
+        moveTo(from);
+        pump(20);
+        press(from);
+        QStringList places;
+        QPointF const to(at(half(target)).x() + (at(half(target)).x() > from.x() ? 14 : -14), from.y());
+        glide(to, 14, 14, true, [&]() {
+            QString const place = row(id)->property("intraDragTargetIndex").toString();
+            if (places.isEmpty() || places.last() != place)
+                places << place;
+        });
+        if (id == a && keep)
+            shot(QStringLiteral("sidebar-halves"));
+        if (!keep)
+            escape();
+        release(pointer);
+        pump(350);
+        return places;
+    };
+    QStringList const places = drag(a, c, true);
+    report(QStringLiteral("sidebar halves move past each other one by one"),
+        places.filter(QRegularExpression(QStringLiteral("^[012]$"))) == QStringList { QStringLiteral("0"), QStringLiteral("1"), QStringLiteral("2") }
+            && order(a) == QVector<int> { b, c, a } && std::abs(share(a) - 0.5) < 0.001 && std::abs(share(b) - 0.3) < 0.001 && tabs->activeTabId() == active,
+        QStringLiteral("places %1, order %2").arg(places.join(QLatin1Char(' ')), text(order(a))));
+    drag(a, b, false);
+    report(QStringLiteral("sidebar halves: Escape puts them back"), order(a) == QVector<int> { b, c, a } && half(a)->property("shift").toReal() == 0);
+    // Pointing at a half with the button up, then the card for its new place.
+    report(QStringLiteral("after a drag the card finds its half again"), openCard(a) && line("right") && !on("right") && on("left"));
+}
+
+void SplitViewVerify::keysAndMenu(int a, int b, int c)
+{
+    splitThree(a, b, c);
+    shortcut(Qt::Key_BracketRight, QStringLiteral("]"));
+    bool const right = order(a) == QVector<int> { b, a, c };
+    shortcut(Qt::Key_BraceRight, QStringLiteral("}"));
+    bool const rightAgain = order(a) == QVector<int> { b, c, a };
+    shortcut(Qt::Key_BraceRight, QStringLiteral("}"));
+    bool const stops = order(a) == QVector<int> { b, c, a };
+    shortcut(Qt::Key_BraceLeft, QStringLiteral("{"));
+    bool const left = order(a) == QVector<int> { b, a, c };
+    pump(300);
+    report(QStringLiteral("Ctrl+Alt+Shift+[ and ] move the page you are in"), right && rightAgain && stops && left && std::abs(share(a) - 0.5) < 0.001 && tabs->activeTabId() == a,
+        QStringLiteral("] %1, } %2, stops at the end %3, { %4").arg(right).arg(rightAgain).arg(stops).arg(left));
+
+    QObject* const menu = list()->findChild<QObject*>(QStringLiteral("splitContextMenu"));
+    auto openMenu = [&](int id) {
+        away();
+        moveTo(at(half(id)));
+        pump(20);
+        press(pointer, Qt::RightButton);
+        release(pointer, Qt::RightButton);
+        waitFor([&]() { return menu->property("visible").toBool(); }, 1500);
+        pump(250);
+        QStringList out;
+        for (QVariant const& v : menu->property("menuItems").toList()) {
+            QVariantMap const m = v.toMap();
+            if (!m.value(QStringLiteral("separator")).toBool() && !m.contains(QStringLiteral("submenu")))
+                out << m.value(QStringLiteral("label")).toString() + (m.value(QStringLiteral("enabled"), true).toBool() ? QString() : QStringLiteral(" (off)"));
+        }
+        return out;
+    };
+    auto choose = [&](QString const& id) {
+        QQuickItem* const item = findInTree(win->contentItem(), QStringLiteral("menuRow_") + id);
+        if (item)
+            click(at(item));
+        waitFor([&]() { return !menu->property("visible").toBool(); }, 1500);
+        pump(300);
+        return item != nullptr;
+    };
+    QStringList const three = openMenu(b);
+    shot(QStringLiteral("menu-three"));
+    bool const chose = choose(QStringLiteral("move-right"));
+    bool const moved = order(a) == QVector<int> { a, b, c };
+    report(QStringLiteral("right-click, three pages: the card's words, and Move right moves"),
+        three == QStringList { QStringLiteral("Pin split"), QStringLiteral("Take out"), QStringLiteral("Move left (off)"), QStringLiteral("Move right"),
+            QStringLiteral("Even widths"), QStringLiteral("Unload this tab"), QStringLiteral("Close this tab"), QStringLiteral("Close split") }
+            && chose && moved,
+        three.join(QStringLiteral(" | ")));
+    openMenu(b);
+    choose(QStringLiteral("unsplit-pane"));
+    bool const out = splitOf(b).isEmpty() && order(a) == QVector<int> { a, c };
+    QStringList const two = openMenu(c);
+    choose(QStringLiteral("swap-sides"));
+    bool const swapped = order(a) == QVector<int> { c, a };
+    report(QStringLiteral("right-click, two pages: the card's words, Take out and Swap sides"),
+        out && swapped
+            && two == QStringList { QStringLiteral("Pin split"), QStringLiteral("Add a tab"), QStringLiteral("Take out"), QStringLiteral("Swap sides"),
+                   QStringLiteral("Even widths"), QStringLiteral("Unload this tab"), QStringLiteral("Close this tab"), QStringLiteral("Close split") },
+        two.join(QStringLiteral(" | ")));
+
+    // A split shown as a tile in a folder grid: no card, the menu works.
+    QString const grid = tabs->createGroup(QStringLiteral("Tiles"));
+    tabs->setSplitGroupFolder(splitOf(a), grid);
+    tabs->setGroupViewMode(grid, QStringLiteral("grid"));
+    tabs->setGroupExpanded(grid, true);
+    pump(500);
+    QQuickItem* const gridTile = row(a);
+    away();
+    moveTo(at(gridTile));
+    pump(700);
+    bool const noCard = !cardOpen() || !card()->property("isSplitCard").toBool();
+    press(pointer, Qt::RightButton);
+    release(pointer, Qt::RightButton);
+    bool const opened = waitFor([&]() { return menu->property("visible").toBool(); }, 1500);
+    pump(200);
+    bool const even = choose(QStringLiteral("even-widths")) && std::abs(share(a) - 0.5) < 0.001;
+    report(QStringLiteral("a split as one tile in a folder grid: no card, right-click works"), gridTile && noCard && opened && even,
+        QStringLiteral("no card %1, menu %2, even widths %3").arg(noCard).arg(opened).arg(even));
+    tabs->setSplitGroupFolder(splitOf(a), QString());
+    pump(300);
+}
+
+void SplitViewVerify::unsavedText()
+{
+    QString const html = QStringLiteral("<title>Draft</title><textarea style='width:90%;height:300px'></textarea>"
+                                        "<script>addEventListener('beforeunload',e=>{e.preventDefault();e.returnValue=''})</script>");
+    int const draft = tabs->createTab(pageFile(QStringLiteral("Draft"), html), true);
+    int const plain = makeTab(QStringLiteral("Plain"), QColor(0x40, 0x40, 0x90));
+    waitFor([&]() { return onScreen(draft) && tabs->tabById(draft)->title == QStringLiteral("Draft"); }, 8000);
+    tabs->splitTabs(draft, plain, false, false);
+    tabs->activateTab(draft);
+    settle({ plain });
+    click(view(draft)->mapToScene(QPointF(80, 80)));
+    waitFor([&]() { return view(draft)->needsBeforeUnloadCheck(); }, 3000);
+    int asked = 0;
+    auto const conn = QObject::connect(tabs, &TabManager::beforeUnloadPromptShown, win, [&](int id) { asked += id == draft; });
+    openCard(draft);
+    toCard(line("close"));
+    click(at(line("close")));
+    click(at(line("closeAll")));
+    bool const prompt = waitFor([&]() { return asked > 0; }, 6000);
+    bool const kept = tabs->tabById(draft) != nullptr;
+    pump(200);
+    tabs->answerBeforeUnload(draft, false);
+    pump(300);
+    bool const stays = tabs->tabById(draft) != nullptr;
+    QObject::disconnect(conn);
+    report(QStringLiteral("closing the split lets a site with unsaved text ask first"), prompt && kept && stays,
+        QStringLiteral("asked %1, still open %2, stays when told to %3").arg(prompt).arg(kept).arg(stays));
+    tabs->closeTab(draft);
+    if (tabs->tabById(plain))
+        tabs->closeTab(plain);
+    pump(200);
+}
+
+void SplitViewVerify::sandboxed()
+{
+    QString const homeSpace = tabs->activeWorkspaceId();
+    QString const space = tabs->createWorkspace(QStringLiteral("Sandbox"));
+    ctx.config->setSpaceLoginsMode(space, QStringLiteral("sandboxed"));
+    tabs->switchWorkspace(space);
+    pump(200);
+    int const a = makeTab(QStringLiteral("Boxed one"), QColor(0x80, 0x30, 0x30), space);
+    int const b = makeTab(QStringLiteral("Boxed two"), QColor(0x30, 0x80, 0x30), space);
+    splitTwo(a, b);
+    bool const open = openCard(a);
+    shot(QStringLiteral("card-sandboxed"));
+    toCard(tile("add"));
+    click(at(tile("add")));
+    pump(400);
+    QVector<int> const three = order(a);
+    bool inside = three.size() == 3 && tabs->isWorkspaceSandboxed(space);
+    for (int id : three)
+        inside = inside && tabs->tabById(id)->workspaceId == space;
+    for (int id : three) {
+        if (id != a && id != b)
+            tabs->closeTab(id);
+    }
+    pump(200);
+    openCard(b);
+    toCard(tile("out"));
+    click(at(tile("out")));
+    pump(300);
+    bool const still = tabs->tabById(a)->workspaceId == space && tabs->tabById(b)->workspaceId == space;
+    report(QStringLiteral("Sandboxed Space: the same card, and its tabs stay inside"), open && inside && still,
+        QStringLiteral("card %1, added tab inside %2, taken out tab inside %3").arg(open).arg(inside).arg(still));
+    tabs->switchWorkspace(homeSpace);
+    pump(200);
+}
+
+void SplitViewVerify::run()
+{
+    auto* root = ctx.engine->rootObjects().isEmpty() ? nullptr : ctx.engine->rootObjects().constFirst();
+    win = qobject_cast<QQuickWindow*>(root);
+    tabs = root ? root->findChild<TabManager*>(QStringLiteral("tabManager")) : nullptr;
+    canvas = win && chromeHost() ? chromeHost()->property("webCanvas").value<QQuickItem*>() : nullptr;
+    if (!win || !tabs || !sidebar() || !list() || !card() || !canvas || !handles()) {
+        report(QStringLiteral("shell parts"), false, QStringLiteral("missing"));
+        return;
+    }
+    ctx.config->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"full\"\n[lifecycle]\nfreeze_after = \"never\"\n"));
+    tabs->setSessionPathForTesting(ctx.verifySandboxSessionPath);
+    tabs->setAutoSaveEnabled(false);
+    win->resize(1280, 900);
+    waitForEnginePlatformFeatures();
+    win->requestActivate();
+
+    // Closing a split for good takes its two pages, so some checks bring their own.
+    int const a = makeTab(QStringLiteral("Red"), QColor(0xb0, 0x40, 0x40));
+    int const b = makeTab(QStringLiteral("Green"), QColor(0x40, 0x90, 0x50));
+    int const c = makeTab(QStringLiteral("Amber"), QColor(0xb0, 0x80, 0x30));
+    int const x = makeTab(QStringLiteral("Violet"), QColor(0x70, 0x50, 0xa0));
+    int const y = makeTab(QStringLiteral("Teal"), QColor(0x30, 0x80, 0x80));
+    int const u = makeTab(QStringLiteral("Slate"), QColor(0x50, 0x60, 0x70));
+    int const v = makeTab(QStringLiteral("Olive"), QColor(0x70, 0x70, 0x30));
+    int const below = makeTab(QStringLiteral("Below"), QColor(0x60, 0x60, 0x60));
+    QVector<int> const ours { a, b, c, x, y, u, v, below };
+    for (TabEntry const& t : QVector<TabEntry>(tabs->tabs())) {
+        if (!ours.contains(t.id))
+            tabs->closeTab(t.id);
+    }
+    pump(500); // the new rows finish fading in before they are moved
+    // The row right under the split of a and b.
+    tabs->reorderTabRelative(below, b, true);
+    splitTwo(a, b);
+    bool const drawn = onScreen(a) && onScreen(b) && half(a) && half(b) && row(below) && handle(a) && handle(b);
+    QString const early = hiddenRows();
+    report(QStringLiteral("fixture"), drawn && early.isEmpty(), early);
+    if (!drawn)
+        return;
+
+    // RAVEL_SPLIT_VIEW_ONLY=handle,keys runs only those parts, so they can run side by side.
+    QStringList const only = qEnvironmentVariable("RAVEL_SPLIT_VIEW_ONLY").split(QLatin1Char(','), Qt::SkipEmptyParts);
+    auto wanted = [&](char const* part) { return only.isEmpty() || only.contains(QLatin1String(part)); };
+    if (wanted("card"))
+        theCard(a, b, below);
+    if (wanted("line"))
+        theLine(x, y);
+    if (wanted("tiles"))
+        theTiles(a, b, c);
+    if (wanted("edges"))
+        edgeCases(a, b);
+    if (wanted("halves"))
+        sidebarHalves(a, b, c);
+    if (wanted("keys"))
+        keysAndMenu(a, b, c);
+    if (wanted("handle"))
+        theHandle(u, v, c);
+    if (wanted("unsaved"))
+        unsavedText();
+    if (wanted("sandboxed"))
+        sandboxed();
+
+    away();
+    QString const hidden = hiddenRows();
+    report(QStringLiteral("every tab's row is drawn at the end"), hidden.isEmpty(), hidden);
+}
+
+} // namespace
+
+// RAV-264 (`--verify-split-view`): hover cards and the drag handle for Split View, with a real pointer.
+// Screenshots to $RAVEL_SPLIT_VIEW_SHOT_DIR.
+bool runVerifySplitView(VerifyContext& ctx)
+{
+    QTimer::singleShot(150, ctx.app, [ctxPtr = &ctx]() {
+        SplitViewVerify v(*ctxPtr);
+        v.run();
+        int const warnings = static_cast<int>(ctxPtr->qmlWarnings->size());
+        if (v.failures > 0 || warnings > 0) {
+            for (QQmlError const& w : *ctxPtr->qmlWarnings)
+                std::cerr << "  " << w.toString().toStdString() << '\n';
+            std::cerr << "ravel-shell: verify-split-view FAILED (" << v.failures << " of " << v.checks << " checks failed, warnings=" << warnings << ")\n";
+            QCoreApplication::exit(1);
+        } else {
+            std::cout << "ravel-shell: verify-split-view OK (" << v.checks << " checks passed, warnings=0)\n" << std::flush;
+            QCoreApplication::exit(0);
+        }
+    });
+    return true;
+}
+
+} // namespace Ravel
