@@ -425,10 +425,36 @@ def judge_places(d: dict) -> None:
             w["back"], w["back_how"] = "can't tell", "-"
 
 
+def mean_total_gb(samples: list[dict], phases: tuple) -> float | None:
+    """Average memory (swapped-out memory counted) over those phases, weighted by the time between samples."""
+    area = span = 0.0
+    prev = None
+    for x in samples:
+        t = fnum(x.get("run_s"))
+        if x.get("phase") not in phases or t is None:
+            continue
+        v = (fnum(x.get("pss_mb"), 0) + fnum(x.get("swap_pss_mb"), 0)) / 1024
+        if prev:
+            area += (v + prev[1]) / 2 * (t - prev[0])
+            span += t - prev[0]
+        prev = (t, v)
+    return round(area / span, 3) if span else None
+
+
 def other_load(samples: list[dict], phases: tuple) -> dict:
     """CPU the rest of the machine used meanwhile (another build), % of one core."""
-    xs = [(fnum(x.get("other_cpu_pct")), x.get("other_top", "")) for x in samples if x.get("phase") in phases]
-    xs = [x for x in xs if x[0] is not None]
+    xs = []
+    for x in samples:
+        v = fnum(x.get("other_cpu_pct"))
+        if x.get("phase") not in phases or v is None:
+            continue
+        # Harness 89cd191 counted a kernel worker's CPU since boot whenever it renamed itself: leave those out.
+        # They are the kernel's own work (mostly for the browser under test), never another program.
+        for part in (x.get("other_top") or "").split("; "):
+            name, _, pct = part.rpartition(" ")
+            if name.startswith("kworker"):
+                v -= fnum(pct, 0)
+        xs.append((round(max(0.0, v), 1), x.get("other_top", "")))
     if not xs:
         return {}
     top = max(xs)
@@ -455,7 +481,7 @@ def verdict(s: dict, me: str = "ravel", flags: dict | None = None) -> tuple[list
         return [], []
     metrics = [("idle CPU", "idle_cpu_pct"), ("CPU over the time left alone", "alone_cpu_core_min"),
                ("memory at rest, counting swap", "total_rest_gb"), ("memory in RAM at rest", "pss_last_gb"),
-               ("peak memory", "peak_total_gb"), ("time to open the sites", "open_min"),
+               ("average memory while left alone", "alone_mean_gb"), ("peak memory", "peak_total_gb"), ("time to open the sites", "open_min"),
                ("wake time", "wake_first_content_median_ms")]
     wins, losses = [], []
     for name, k in metrics:
@@ -512,6 +538,7 @@ def summarise(data: dict) -> dict:
             "other_load_idle": other_load(samples, ("idle",)),
             "other_load_run": other_load(samples, ("open", "use", "background", "idle", "wake")),
             "decoys": (r.get("run_info") or {}).get("decoys"),
+            "alone_mean_gb": mean_total_gb(samples, ("background", "idle")),
             "guard_waits": sum(1 for e in d.get("events", []) if e.get("event") == "memory_guard_wait"),
             "harness": info.get("harness", "unknown"), "build": info.get("build", "-"),
             "run_info_reconstructed": bool(info.get("reconstructed")),
@@ -550,6 +577,7 @@ def results_md(data: dict, s: dict, args) -> str:
         ("Memory at the end, PSS (GB)", lambda x: fmt(x.get("pss_last_gb"), 2)),
         ("Swapped out at the end, SwapPss (GB)", lambda x: fmt(x["swap_pss_gb"], 2)),
         ("**Memory at the end, PSS + swapped (GB)**", lambda x: fmt(x.get("total_rest_gb"), 2)),
+        ("Average memory over the whole time left alone, PSS + swapped (GB)", lambda x: fmt(x.get("alone_mean_gb"), 2)),
         ("PSS averaged over the idle-CPU window (GB)", lambda x: fmt(x["pss_gb"], 2)),
         ("Peak memory, PSS (GB)", lambda x: fmt(x["peak_pss_gb"], 2)),
         ("Peak memory, PSS + swapped out (GB)", lambda x: fmt(x.get("peak_total_gb"), 2)),

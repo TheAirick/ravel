@@ -350,7 +350,9 @@ class Run:
             if o < 0 or c < 0 or len(f) < 13:
                 continue
             parent[int(d)] = int(f[1])
-            procs[int(d)] = (st[o + 1:c], int(f[11]) + int(f[12]))
+            # A kernel worker renames itself after the job at hand (kworker/0:1-events): keep the fixed part.
+            name = st[o + 1:c]
+            procs[int(d)] = (name.split("-")[0] if name.startswith("kworker") else name, int(f[11]) + int(f[12]))
         mine = set(self.family()) | {os.getpid()}
         for p in list(procs):
             chain, q = [], p
