@@ -9,7 +9,7 @@ Design only; nothing is built. Open `mockup.html` in any browser. The bar above 
 | | |
 | --- | --- |
 | **The words** | The list ends with "Gather · Open all as tabs · Close all". Inside a Mini Ravel it says "Gather in Ravel", because the pages appear in another window than the one you are in; that page goes along too. |
-| **Layouts** | Two: side by side. Three: the one used last is large, two stacked beside it. Four: two by two. More: the four used last are tiled, the rest are tabs right below, and a message says so. If Ravel's window is narrow, only two are tiled, one above the other. |
+| **Layouts** | Two: side by side. Three: the one used last is large, two stacked beside it. Four: two by two. More: the four used last are tiled, the rest are tabs right below, and a message says so. If Ravel's window is narrow, only two are tiled, one above the other (not shown in the mockup). |
 | **Separate logins** | A page from a Space with its own logins opens as a tab in that Space, and the message says so. |
 | **Your other tabs** | Nothing changes. The new split is one new row on top. |
 | **Undo, 10 seconds** | The pages go back to their Mini Ravels without reloading, and Ravel shows what it showed before. |
