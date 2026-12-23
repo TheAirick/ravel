@@ -11,7 +11,7 @@
 Linux desktop adoption is accelerating (Omarchy, Hyprland/Wayland, NixOS, Linux gaming), yet Linux remains a second-class target for modern browsers—and almost every alternative is another heavy Chromium fork. Meanwhile, **Ladybird** provides a decoupled multi-process Rust/C++ engine (`LibWeb`, `LibJS`, `LibGfx`, `LibWebView`) with native Qt/Wayland support.
 
 **Positioning:**  
-Not an "AI browser" with forced chat sidebars. Ravel is an **Arc-crafted, endlessly riceable, Linux-native browser powered by Ladybird—scriptable down to the bone over an opt-in Unix socket**, so your OS launcher, dotfiles, scripts, *or* your AI agents can drive it seamlessly (and users who do not want automation can leave it completely off).
+Not an "AI browser" with forced chat sidebars. Ravel is a **customizable, Linux-native browser powered by Ladybird—scriptable down to the bone over an opt-in Unix socket**, so your OS launcher, dotfiles, scripts, *or* your AI agents can drive it seamlessly (and users who do not want automation can leave it completely off).
 
 **Why standalone (never coupled to a single distro):**
 - Reaches the entire Linux desktop community (Omarchy, NixOS, Arch/Hyprland, Fedora, developers) on its own merits.
