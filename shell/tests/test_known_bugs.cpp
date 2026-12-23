@@ -309,7 +309,7 @@ QString random_space(FuzzState& st, Ravel::TabManager const& m)
 
 void random_op(FuzzState& st, Ravel::TabManager& m)
 {
-    int const op = st.pick(30);
+    int const op = st.pick(31);
     auto url = [&]() { return QStringLiteral("https://site%1.example/").arg(++st.urlCounter); };
     switch (op) {
     case 0:
@@ -511,6 +511,14 @@ void random_op(FuzzState& st, Ravel::TabManager& m)
         bool const pinned = st.coin();
         bool const ok = m.setGroupPinned(g, pinned);
         st.log << QStringLiteral("setGroupPinned(%1, %2) -> %3").arg(g).arg(pinned).arg(ok);
+        break;
+    }
+    case 30: {
+        QString const sg = random_split(st, m);
+        if (sg.isEmpty())
+            break;
+        bool const ok = m.closeSplitGroup(sg);
+        st.log << QStringLiteral("closeSplitGroup(%1) -> %2").arg(sg).arg(ok);
         break;
     }
     case 29: {

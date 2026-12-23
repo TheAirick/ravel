@@ -1156,7 +1156,6 @@ private:
     bool closeTabInternal(int tabId, bool quiet);
     int createDraftWebsiteTab(QString const& url);
     int newTabInsertIndexForWorkspace(QString const& workspaceId) const;
-    int reopenClosedRecordAtIndex(int closedIdx);
     void removeUntouchedDraftTabs(int* adjustIndex = nullptr);
     void deactivateActiveTabInternal();
     // RAV-192: ends hosting; `how` is "shown" | "quiet" | "closed" (see miniRavelTabLeft).
@@ -1295,6 +1294,7 @@ private:
         int affectedCount { 0 };
     };
 
+    // One closed tab, as Reopen Closed Tab needs it.
     struct ClosedTabRecord {
         QString url;
         QString title;
@@ -1311,6 +1311,25 @@ private:
         int index { -1 };
         qint64 closedAtMs { 0 };
     };
+
+    // One line in Recently Closed and one Ctrl+Shift+T: a tab, or a split or stack closed as a whole (RAV-265).
+    struct ClosedTabsStep {
+        enum class Kind { Tab, Split, Stack };
+        Kind kind { Kind::Tab };
+        // In pane or stack order, never empty. They share a Space, so they share its logins too.
+        QVector<ClosedTabRecord> tabs;
+        int shownIndex { 0 }; // which of them was in front
+        QVector<qreal> paneRatios;
+        int essentialSlot { -1 };
+        ClosedTabRecord const& first() const { return tabs.first(); }
+    };
+
+    int reopenClosedStepAtIndex(int closedIdx);
+    int reopenClosedTab(ClosedTabRecord const& rec);
+    int reopenClosedTogether(ClosedTabsStep const& step);
+    std::optional<ClosedTabRecord> closedRecordForTab(int tabId) const;
+    ClosedTabsStep closedStepForTabs(ClosedTabsStep::Kind kind, QVector<int> const& tabIds, int preferredShownTabId) const;
+    void rememberClosedStep(ClosedTabsStep step);
 
     struct ImportBatchRecord {
         QString batchId;
@@ -1333,7 +1352,7 @@ private:
     QStringList m_essentialSlots;
     QVector<WorkspaceEntry> m_workspaces;
     QVector<ArchivedTabEntry> m_archivedTabs;
-    QVector<ClosedTabRecord> m_closedTabs;
+    QVector<ClosedTabsStep> m_closedTabs;
     QStringList m_lastArchivedIds;
     QString m_lastArchiveReason { QStringLiteral("archived") };
     TidyUndoState m_tidyUndoState;

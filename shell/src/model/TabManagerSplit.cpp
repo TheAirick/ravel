@@ -461,6 +461,9 @@ bool TabManager::closeSplitGroup(QString const& splitGroupId)
         return false;
 
     SplitGroupEntry const sg = m_splitGroups.at(sgIdx);
+    ClosedTabsStep closedStep = closedStepForTabs(ClosedTabsStep::Kind::Split, sg.paneTabIds, -1);
+    if (closedStep.tabs.size() == sg.paneTabIds.size())
+        closedStep.paneRatios = sg.paneRatios;
     m_splitGroups.remove(sgIdx);
 
     QSet<int> memberSet(sg.paneTabIds.begin(), sg.paneTabIds.end());
@@ -499,6 +502,7 @@ bool TabManager::closeSplitGroup(QString const& splitGroupId)
     }
     if (memberSet.contains(m_hoveredPaneTabId))
         m_hoveredPaneTabId = -1;
+    rememberClosedStep(std::move(closedStep));
 
     if (!memberRows.isEmpty())
         emit countChanged();
