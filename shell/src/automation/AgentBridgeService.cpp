@@ -99,6 +99,22 @@ QString const& captchaInterstitialMessage()
     return kMsg;
 }
 
+// RAV-259: the page can't be looked at (something in it gets in the way), so nobody knows whether it
+// shows a CAPTCHA. Everything is refused just the same, but nobody is sent to solve one.
+QString const& captchaCheckFailedMessage()
+{
+    static QString const kMsg = AuthReadPolicy::captchaCheckFailedMessage();
+    return kMsg;
+}
+
+// Why a page is refused as a whole: `result` is what the page script answered.
+QString const& captchaPageMessage(QJsonObject const& result)
+{
+    bool const seen = result.value(QStringLiteral("captcha_state")).toString() == QStringLiteral("interstitial")
+        && !result.value(QStringLiteral("failed_closed")).toBool(false);
+    return seen ? captchaInterstitialMessage() : captchaCheckFailedMessage();
+}
+
 QString const& captchaTargetMessage()
 {
     static QString const kMsg = QStringLiteral("Refused to interact with the CAPTCHA challenge. Ask the user to complete it.");
@@ -4176,7 +4192,7 @@ void AgentBridgeService::handleRead(QJsonObject const& cmdObj, CompletionCallbac
                                 target.spaceName,
                                 target.tabUrl,
                                 target.tabUrl,
-                                captchaInterstitialMessage(),
+                                captchaCheckFailedMessage(),
                                 attn));
                         return;
                     }
@@ -4190,7 +4206,7 @@ void AgentBridgeService::handleRead(QJsonObject const& cmdObj, CompletionCallbac
                                 target.spaceName,
                                 target.tabUrl,
                                 target.tabUrl,
-                                captchaInterstitialMessage(),
+                                captchaCheckFailedMessage(),
                                 attn));
                         return;
                     }
@@ -4248,7 +4264,7 @@ void AgentBridgeService::handleRead(QJsonObject const& cmdObj, CompletionCallbac
                                 target.spaceName,
                                 target.tabUrl,
                                 recheck.normalizedUrl,
-                                captchaInterstitialMessage(),
+                                captchaPageMessage(obj),
                                 attn));
                         return;
                     }
@@ -4345,7 +4361,7 @@ void AgentBridgeService::handleSnapshot(QJsonObject const& cmdObj, CompletionCal
                 }
                 bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                 safeThis->finishOpById(opId, buildBlockedCaptchaJson(
-                    target.spaceName, target.tabUrl, target.tabUrl, captchaInterstitialMessage(), attn));
+                    target.spaceName, target.tabUrl, target.tabUrl, captchaCheckFailedMessage(), attn));
                 return;
             }
             QJsonParseError pe {};
@@ -4353,7 +4369,7 @@ void AgentBridgeService::handleSnapshot(QJsonObject const& cmdObj, CompletionCal
             if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
                 bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                 safeThis->finishOpById(opId, buildBlockedCaptchaJson(
-                    target.spaceName, target.tabUrl, target.tabUrl, captchaInterstitialMessage(), attn));
+                    target.spaceName, target.tabUrl, target.tabUrl, captchaCheckFailedMessage(), attn));
                 return;
             }
             QJsonObject const obj = doc.object();
@@ -4391,7 +4407,7 @@ void AgentBridgeService::handleSnapshot(QJsonObject const& cmdObj, CompletionCal
                 || !isValidNonBlockingCaptchaState(snapCaptchaState)) {
                 bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                 safeThis->finishOpById(opId, buildBlockedCaptchaJson(
-                    target.spaceName, target.tabUrl, recheck.normalizedUrl, captchaInterstitialMessage(), attn));
+                    target.spaceName, target.tabUrl, recheck.normalizedUrl, captchaPageMessage(obj), attn));
                 return;
             }
 
@@ -4597,7 +4613,7 @@ void AgentBridgeService::handleScreenshot(QJsonObject const& cmdObj, CompletionC
                 bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                 if (cb) {
                     cb(buildBlockedCaptchaJson(
-                        target.spaceName, target.tabUrl, viewCheckUrl, captchaInterstitialMessage(), attn));
+                        target.spaceName, target.tabUrl, viewCheckUrl, captchaCheckFailedMessage(), attn));
                 }
                 return;
             }
@@ -4621,7 +4637,7 @@ void AgentBridgeService::handleScreenshot(QJsonObject const& cmdObj, CompletionC
                     bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                     if (cb) {
                         cb(buildBlockedCaptchaJson(
-                            target.spaceName, target.tabUrl, viewCheckUrl, captchaInterstitialMessage(), attn));
+                            target.spaceName, target.tabUrl, viewCheckUrl, captchaPageMessage(obj), attn));
                     }
                     return;
                 }
@@ -4979,7 +4995,7 @@ void AgentBridgeService::handleClick(QJsonObject const& cmdObj, CompletionCallba
             if (rawJson.isEmpty() || pe.error != QJsonParseError::NoError || !doc.isObject()) {
                 bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                 safeThis->finishOpById(opId, buildBlockedCaptchaJson(
-                    target.spaceName, target.tabUrl, target.tabUrl, captchaInterstitialMessage(), attn));
+                    target.spaceName, target.tabUrl, target.tabUrl, captchaCheckFailedMessage(), attn));
                 return;
             }
             QJsonObject const obj = doc.object();
@@ -4987,7 +5003,7 @@ void AgentBridgeService::handleClick(QJsonObject const& cmdObj, CompletionCallba
             if (blocked == QStringLiteral("captcha")) {
                 bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                 safeThis->finishOpById(opId, buildBlockedCaptchaJson(
-                    target.spaceName, target.tabUrl, target.tabUrl, captchaInterstitialMessage(), attn));
+                    target.spaceName, target.tabUrl, target.tabUrl, captchaPageMessage(obj), attn));
                 return;
             }
             if (blocked == QStringLiteral("captcha_target")) {
@@ -5030,7 +5046,7 @@ void AgentBridgeService::handleClick(QJsonObject const& cmdObj, CompletionCallba
             if (!isValidNonBlockingCaptchaState(clickCaptchaState)) {
                 bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                 safeThis->finishOpById(opId, buildBlockedCaptchaJson(
-                    target.spaceName, target.tabUrl, target.tabUrl, captchaInterstitialMessage(), attn));
+                    target.spaceName, target.tabUrl, target.tabUrl, captchaPageMessage(obj), attn));
                 return;
             }
 
@@ -5189,7 +5205,7 @@ void AgentBridgeService::handleUpload(QJsonObject const& cmdObj, CompletionCallb
             if (rawJson.isEmpty() || pe.error != QJsonParseError::NoError || !doc.isObject()) {
                 bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                 safeThis->finishOpById(opId, buildBlockedCaptchaJson(
-                    target.spaceName, target.tabUrl, target.tabUrl, captchaInterstitialMessage(), attn));
+                    target.spaceName, target.tabUrl, target.tabUrl, captchaCheckFailedMessage(), attn));
                 return;
             }
             QJsonObject const obj = doc.object();
@@ -5197,7 +5213,7 @@ void AgentBridgeService::handleUpload(QJsonObject const& cmdObj, CompletionCallb
             if (blocked == QStringLiteral("captcha")) {
                 bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                 safeThis->finishOpById(opId, buildBlockedCaptchaJson(
-                    target.spaceName, target.tabUrl, target.tabUrl, captchaInterstitialMessage(), attn));
+                    target.spaceName, target.tabUrl, target.tabUrl, captchaPageMessage(obj), attn));
                 return;
             }
             if (blocked == QStringLiteral("captcha_target")) {
@@ -5240,7 +5256,7 @@ void AgentBridgeService::handleUpload(QJsonObject const& cmdObj, CompletionCallb
             if (!isValidNonBlockingCaptchaState(uploadCaptchaState)) {
                 bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                 safeThis->finishOpById(opId, buildBlockedCaptchaJson(
-                    target.spaceName, target.tabUrl, target.tabUrl, captchaInterstitialMessage(), attn));
+                    target.spaceName, target.tabUrl, target.tabUrl, captchaPageMessage(obj), attn));
                 return;
             }
 
@@ -5577,7 +5593,7 @@ void AgentBridgeService::handleFill(QJsonObject const& cmdObj, CompletionCallbac
             if (rawJson.isEmpty() || pe.error != QJsonParseError::NoError || !doc.isObject()) {
                 bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                 safeThis->finishOpById(opId, buildBlockedCaptchaJson(
-                    target.spaceName, target.tabUrl, target.tabUrl, captchaInterstitialMessage(), attn));
+                    target.spaceName, target.tabUrl, target.tabUrl, captchaCheckFailedMessage(), attn));
                 return;
             }
             QJsonObject const obj = doc.object();
@@ -5585,7 +5601,7 @@ void AgentBridgeService::handleFill(QJsonObject const& cmdObj, CompletionCallbac
             if (blocked == QStringLiteral("captcha")) {
                 bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                 safeThis->finishOpById(opId, buildBlockedCaptchaJson(
-                    target.spaceName, target.tabUrl, target.tabUrl, captchaInterstitialMessage(), attn));
+                    target.spaceName, target.tabUrl, target.tabUrl, captchaPageMessage(obj), attn));
                 return;
             }
             if (blocked == QStringLiteral("captcha_target")) {
@@ -5628,7 +5644,7 @@ void AgentBridgeService::handleFill(QJsonObject const& cmdObj, CompletionCallbac
             if (!isValidNonBlockingCaptchaState(fillCaptchaState)) {
                 bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                 safeThis->finishOpById(opId, buildBlockedCaptchaJson(
-                    target.spaceName, target.tabUrl, target.tabUrl, captchaInterstitialMessage(), attn));
+                    target.spaceName, target.tabUrl, target.tabUrl, captchaPageMessage(obj), attn));
                 return;
             }
 
@@ -5745,7 +5761,7 @@ void AgentBridgeService::handleType(QJsonObject const& cmdObj, CompletionCallbac
             if (rawJson.isEmpty() || pe.error != QJsonParseError::NoError || !doc.isObject()) {
                 bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                 safeThis->finishOpById(opId, buildBlockedCaptchaJson(
-                    target.spaceName, target.tabUrl, target.tabUrl, captchaInterstitialMessage(), attn));
+                    target.spaceName, target.tabUrl, target.tabUrl, captchaCheckFailedMessage(), attn));
                 return;
             }
             QJsonObject const obj = doc.object();
@@ -5753,7 +5769,7 @@ void AgentBridgeService::handleType(QJsonObject const& cmdObj, CompletionCallbac
             if (blocked == QStringLiteral("captcha")) {
                 bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                 safeThis->finishOpById(opId, buildBlockedCaptchaJson(
-                    target.spaceName, target.tabUrl, target.tabUrl, captchaInterstitialMessage(), attn));
+                    target.spaceName, target.tabUrl, target.tabUrl, captchaPageMessage(obj), attn));
                 return;
             }
             if (blocked == QStringLiteral("captcha_target")) {
@@ -5796,7 +5812,7 @@ void AgentBridgeService::handleType(QJsonObject const& cmdObj, CompletionCallbac
             if (!isValidNonBlockingCaptchaState(typeCaptchaState)) {
                 bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                 safeThis->finishOpById(opId, buildBlockedCaptchaJson(
-                    target.spaceName, target.tabUrl, target.tabUrl, captchaInterstitialMessage(), attn));
+                    target.spaceName, target.tabUrl, target.tabUrl, captchaPageMessage(obj), attn));
                 return;
             }
 
@@ -5915,7 +5931,7 @@ void AgentBridgeService::handleKey(QJsonObject const& cmdObj, CompletionCallback
                             if (rawJson.isEmpty() || pe.error != QJsonParseError::NoError || !doc.isObject()) {
                                 bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                                 safeThis->finishOpById(opId, buildBlockedCaptchaJson(
-                                    target.spaceName, target.tabUrl, target.tabUrl, captchaInterstitialMessage(), attn));
+                                    target.spaceName, target.tabUrl, target.tabUrl, captchaCheckFailedMessage(), attn));
                                 return;
                             }
                             QJsonObject const obj = doc.object();
@@ -5923,7 +5939,7 @@ void AgentBridgeService::handleKey(QJsonObject const& cmdObj, CompletionCallback
                             if (blocked == QStringLiteral("captcha")) {
                                 bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                                 safeThis->finishOpById(opId, buildBlockedCaptchaJson(
-                                    target.spaceName, target.tabUrl, target.tabUrl, captchaInterstitialMessage(), attn));
+                                    target.spaceName, target.tabUrl, target.tabUrl, captchaPageMessage(obj), attn));
                                 return;
                             }
                             if (blocked == QStringLiteral("captcha_target")) {
@@ -5958,7 +5974,7 @@ void AgentBridgeService::handleKey(QJsonObject const& cmdObj, CompletionCallback
                             if (!obj.value(QStringLiteral("ok")).toBool(false) || !isValidNonBlockingCaptchaState(keyCaptchaState)) {
                                 bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                                 safeThis->finishOpById(opId, buildBlockedCaptchaJson(
-                                    target.spaceName, target.tabUrl, target.tabUrl, captchaInterstitialMessage(), attn));
+                                    target.spaceName, target.tabUrl, target.tabUrl, captchaPageMessage(obj), attn));
                                 return;
                             }
 
@@ -6009,7 +6025,7 @@ void AgentBridgeService::handleKey(QJsonObject const& cmdObj, CompletionCallback
                 if (rawJson.isEmpty() || pe.error != QJsonParseError::NoError || !doc.isObject()) {
                     bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                     safeThis->finishOpById(opId, buildBlockedCaptchaJson(
-                        target.spaceName, target.tabUrl, target.tabUrl, captchaInterstitialMessage(), attn));
+                        target.spaceName, target.tabUrl, target.tabUrl, captchaCheckFailedMessage(), attn));
                     return;
                 }
                 QJsonObject const obj = doc.object();
@@ -6017,7 +6033,7 @@ void AgentBridgeService::handleKey(QJsonObject const& cmdObj, CompletionCallback
                 if (blocked == QStringLiteral("captcha")) {
                     bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                     safeThis->finishOpById(opId, buildBlockedCaptchaJson(
-                        target.spaceName, target.tabUrl, target.tabUrl, captchaInterstitialMessage(), attn));
+                        target.spaceName, target.tabUrl, target.tabUrl, captchaPageMessage(obj), attn));
                     return;
                 }
                 if (blocked == QStringLiteral("captcha_target")) {
@@ -6052,7 +6068,7 @@ void AgentBridgeService::handleKey(QJsonObject const& cmdObj, CompletionCallback
                 if (!obj.value(QStringLiteral("ok")).toBool(false) || !isValidNonBlockingCaptchaState(keyCaptchaState)) {
                     bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                     safeThis->finishOpById(opId, buildBlockedCaptchaJson(
-                        target.spaceName, target.tabUrl, target.tabUrl, captchaInterstitialMessage(), attn));
+                        target.spaceName, target.tabUrl, target.tabUrl, captchaPageMessage(obj), attn));
                     return;
                 }
                 if (!safeView->dispatchAutomationKey(keyName)) {
@@ -6419,7 +6435,7 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
                 if (rawJson.isEmpty() || pe.error != QJsonParseError::NoError || !doc.isObject()) {
                     bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                     safeThis->finishOpById(opId, buildBlockedCaptchaJson(
-                        target.spaceName, target.tabUrl, target.tabUrl, captchaInterstitialMessage(), attn));
+                        target.spaceName, target.tabUrl, target.tabUrl, captchaCheckFailedMessage(), attn));
                     return;
                 }
                 QJsonObject const obj = doc.object();
@@ -6427,7 +6443,7 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
                 if (blocked == QStringLiteral("captcha")) {
                     bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                     safeThis->finishOpById(opId, buildBlockedCaptchaJson(
-                        target.spaceName, target.tabUrl, target.tabUrl, captchaInterstitialMessage(), attn));
+                        target.spaceName, target.tabUrl, target.tabUrl, captchaPageMessage(obj), attn));
                     return;
                 }
                 if (blocked == QStringLiteral("domain_mismatch")) {
@@ -6444,7 +6460,7 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
                 if (obj.value(QStringLiteral("ok")).toBool(false) && !isValidNonBlockingCaptchaState(waitCaptchaState)) {
                     bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                     safeThis->finishOpById(opId, buildBlockedCaptchaJson(
-                        target.spaceName, target.tabUrl, target.tabUrl, captchaInterstitialMessage(), attn));
+                        target.spaceName, target.tabUrl, target.tabUrl, captchaPageMessage(obj), attn));
                     return;
                 }
                 if (obj.value(QStringLiteral("ok")).toBool(false) && obj.value(QStringLiteral("matched")).toBool(false)) {

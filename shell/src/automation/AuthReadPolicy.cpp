@@ -1304,6 +1304,11 @@ QJsonObject AuthReadPolicy::buildDeniedOrErrorJson(
     return obj;
 }
 
+QString AuthReadPolicy::captchaCheckFailedMessage()
+{
+    return QStringLiteral("Ravel couldn't check whether this page shows a CAPTCHA, so it did nothing here. Ask the person to look at the tab.");
+}
+
 QJsonObject AuthReadPolicy::buildNeedsAttentionJson(
     QString const& reason,
     QString const& space,

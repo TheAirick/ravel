@@ -1142,6 +1142,45 @@ document.addEventListener("click", () => { window.clicks++; ask().then(r => { wi
                     + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
                     + QByteArrayLiteral("\r\n\r\n")
                     + bodyBytes;
+            } else if (req.contains("/strict-policy-")) {
+                // RAV-259: pages whose security policy refuses inline styles, as Mastodon and OpenStreetMap
+                // send one. Two have no CAPTCHA at all, two really do.
+                QByteArray const policy = QByteArrayLiteral(
+                    "default-src 'none'; style-src 'self' 'nonce-ravel'; script-src 'self' 'nonce-ravel'; "
+                    "img-src 'self' data:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'; frame-src ")
+                    + (req.contains("/strict-policy-widget") ? QByteArrayLiteral("'self'") : QByteArrayLiteral("'none'"));
+                QByteArray body;
+                if (req.contains("/strict-policy-timeline")) {
+                    body = QByteArrayLiteral(
+                        "<title>Home timeline</title><style nonce=\"ravel\">.post{height:600px}</style></head>"
+                        "<body><main><h1>Home timeline</h1><div class=\"post\">First post</div><div class=\"post\">Second post</div>"
+                        "<div class=\"post\">Third post</div><div class=\"post\">Fourth post</div></main></body></html>");
+                } else if (req.contains("/strict-policy-map")) {
+                    body = QByteArrayLiteral(
+                        "<title>World map</title><style nonce=\"ravel\">#map{width:500px;height:300px}</style></head>"
+                        "<body><main><h1>World map</h1><div id=\"map\" tabindex=\"0\">Map</div><p id=\"clicks\">0</p></main>"
+                        "<script nonce=\"ravel\">document.getElementById('map').addEventListener('click',function(){"
+                        "var c=document.getElementById('clicks');c.textContent=String(Number(c.textContent)+1);});</script></body></html>");
+                } else if (req.contains("/strict-policy-widget")) {
+                    body = QByteArrayLiteral(
+                        "<title>Sign up</title><style nonce=\"ravel\">#rc-box{width:304px;height:78px}</style></head>"
+                        "<body><main><h1>Sign up</h1><form action=\"/captcha-submitted\" method=\"get\">"
+                        "<input id=\"su-name\" name=\"n\" type=\"text\" placeholder=\"Your name\">"
+                        "<div id=\"rc-box\" class=\"h-captcha\" data-sitekey=\"6LcStrictPolicy\">"
+                        "<iframe id=\"rc-iframe\" src=\"/fake-recaptcha-frame?size=normal\" width=\"280\" height=\"40\" title=\"hCaptcha\"></iframe></div>"
+                        "<button id=\"su-go\" type=\"submit\">Sign up</button></form></main></body></html>");
+                } else {
+                    body = QByteArrayLiteral(
+                        "<title>Just a moment...</title></head>"
+                        "<body><main><div class=\"cf-turnstile\"></div><p>Verify you are human</p></main></body></html>");
+                }
+                body.prepend(QByteArrayLiteral("<!DOCTYPE html><html><head><meta charset=\"utf-8\">"));
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Security-Policy: ")
+                    + policy
+                    + QByteArrayLiteral("\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(body.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + body;
             } else if (req.contains("/captcha-dormant-invisible")) {
                 QByteArray const bodyBytes = QByteArrayLiteral(
                     "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Create a subreddit</title>"
