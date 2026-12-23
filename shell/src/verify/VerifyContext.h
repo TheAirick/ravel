@@ -134,7 +134,7 @@ RavelWebViewItem* locateActiveWebView(QObject* rootObj);
 void waitForEnginePlatformFeatures();
 
 // A stopwatch that leaves out the time the thread using it was ready to run but got no CPU, because
-// others had it (RAV-235). On a quiet PC it is an ordinary stopwatch. On a busy one it still counts
+// other programs had it (RAV-235). On a quiet PC it is an ordinary stopwatch. On a busy one it still counts
 // everything the thread does or waits for itself.
 class UnstarvedTimer {
 public:
@@ -142,9 +142,11 @@ public:
         qint64 ms { 0 };        // the time that counts: working and waiting
         qint64 workedMs { 0 };  // CPU time the thread used
         qint64 waitedMs { 0 };  // it slept: for a timer, an animation, somebody else's answer
-        qint64 starvedMs { 0 }; // left out: ready to run, but without a CPU
-        // Some program on this PC had to queue for a CPU for 5% of the time or more. While cores are
-        // shared like that, the same work takes more CPU time than it needs.
+        // Left out: ready to run, but other programs had the CPU. When Ravel's own threads and helper
+        // processes had it, that is Ravel's doing and counts.
+        qint64 starvedMs { 0 };
+        // Other programs used half of the CPUs this one may run on, or more. While cores are shared like
+        // that, the same work takes more CPU time than it needs.
         bool pcWasBusy { false };
     };
 
@@ -157,15 +159,18 @@ private:
     QElapsedTimer m_wall;
     qint64 m_ranNsAtStart { 0 };
     qint64 m_waitedNsAtStart { 0 };
-    qint64 m_pressureUsAtStart { 0 };
+    qint64 m_ownCpuNsAtStart { 0 };
+    qint64 m_allCpuNsAtStart { 0 };
 };
 
 // Checks a time limit so that a busy PC can't fail it by luck and a slow Ravel can't pass it (RAV-235).
 // `pass` does the thing once, from the same start every time, and says how long it took.
 //
-// Over the limit is a failure at once if the PC was quiet, or if waiting alone reached the limit: a wait
-// doesn't get longer on a busy PC. What is left is work that took long while cores were shared, and one look
-// can't tell that from a slow Ravel. Then it is done twice more, and both must be under the limit.
+// Over the limit is a failure at once on a quiet PC. While other programs use half of the CPUs, work and the
+// steps between it take longer now and then, and one look can't tell that from a slow Ravel. Then it is done
+// twice more and the fastest time decides: what makes Ravel slower makes its fastest time slower too. Twice
+// the limit or more is a failure at once, busy or not: the repeats have a warm start, so they would hide a
+// first time that is really that slow.
 struct TimeLimitResult {
     bool ok { false };
     QString log; // every time that was measured, and why there was more than one

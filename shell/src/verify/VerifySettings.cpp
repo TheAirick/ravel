@@ -138,13 +138,13 @@ bool runVerifySettings(VerifyContext& ctx)
                 };
 
                 // The limits leave out the time other programs kept this one from running (RAV-235).
-                auto pumpUntil = [](std::function<bool()> const& pred, int timeoutMs = 1200) -> bool {
+                auto pumpUntil = [](std::function<bool()> const& pred, int timeoutMs = 1200, int napMs = 10) -> bool {
                     UnstarvedTimer t;
                     while (t.elapsed() < timeoutMs) {
                         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
                         if (pred())
                             return true;
-                        QThread::msleep(10);
+                        QThread::msleep(napMs);
                     }
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
                     return pred();
@@ -2977,7 +2977,8 @@ bool runVerifySettings(VerifyContext& ctx)
                             pumpMs(20);
                             callPage("activateResult", 0);
                             UnstarvedTimer jump;
-                            bool const seen = pumpUntil(isLitR, 1200);
+                            // Short naps: the jump takes a few steps of 16 ms, and naps between them would count.
+                            bool const seen = pumpUntil(isLitR, 1200, 1);
                             UnstarvedTimer::Reading const took = jump.read();
                             auto* rowR = closeButtonRow();
                             qreal const hitR = rowR ? rowR->property("hitOpacity").toReal() : 0.0;
