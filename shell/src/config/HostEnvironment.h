@@ -28,14 +28,19 @@
 #    include <QDBusMessage>
 #    include <QDBusUnixFileDescriptor>
 #    include <QVariantMap>
-#    include <fcntl.h>
 #endif
 
 #include <algorithm>
+#include <cerrno>
+#include <csignal>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
 #include <iostream>
+#include <sched.h>
 #include <sys/resource.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <utility>
 #include <vector>
@@ -327,6 +332,70 @@ inline bool startDetached(QString const& program, QStringList const& args, QStri
         proc.setProcessEnvironment(forHostPrograms());
     proc.setChildProcessModifier(restoreHostLimitsInChild);
     return proc.startDetached();
+}
+
+// RAV-270: starts PROGRAM as this Ravel's replacement (a restart after an update). To everyone else it
+// looks as if it was opened the way this one was: same session, same terminal, same parent process,
+// and so does the replacement's own replacement. Not startDetached(): that puts a program in the
+// session of a helper that ends at once, with no terminal. 1Password turned every Ravel started like
+// that away, until it was opened by hand. Which part it minds is not public; its docs say it goes by
+// "the current tty, plus the start time"
+// (https://developer.1password.com/docs/cli/app-integration-security/). False if it didn't start.
+inline bool startReplacement(QString const& program, QProcessEnvironment const& env)
+{
+    QByteArray path = QFile::encodeName(program);
+    char* const argv[] = { path.data(), nullptr };
+    std::vector<QByteArray> storage;
+    for (QString const& entry : env.toStringList())
+        storage.push_back(entry.toLocal8Bit());
+    std::vector<char*> envp;
+    envp.reserve(storage.size() + 1);
+    for (QByteArray& entry : storage)
+        envp.push_back(entry.data());
+    envp.push_back(nullptr);
+
+    int errorPipe[2] = { -1, -1 }; // closed by a successful exec, else carries errno
+    if (::pipe2(errorPipe, O_CLOEXEC) != 0)
+        return false;
+    // The first process of a session takes the session down with it, so its replacement needs its own.
+    bool const leadsSession = ::getsid(0) == ::getpid();
+
+    // No handler of ours may run in the child before it becomes the new program.
+    sigset_t all;
+    sigset_t before;
+    ::sigfillset(&all);
+    ::pthread_sigmask(SIG_SETMASK, &all, &before);
+    // Like fork(), but the child gets our parent instead of us. Not allowed for a container's first process.
+    auto pid = static_cast<pid_t>(::syscall(SYS_clone, CLONE_PARENT | SIGCHLD, nullptr, nullptr, nullptr, 0));
+    bool ourChild = false;
+    if (pid < 0) {
+        pid = static_cast<pid_t>(::syscall(SYS_clone, SIGCHLD, nullptr, nullptr, nullptr, 0));
+        ourChild = pid > 0;
+    }
+    if (pid == 0) { // system calls only: other threads may have held any lock
+        if (leadsSession)
+            ::setsid();
+        restoreHostLimitsInChild();
+        ::signal(SIGPIPE, SIG_DFL);
+        ::sigprocmask(SIG_SETMASK, &before, nullptr);
+        ::execve(argv[0], argv, envp.data());
+        int const error = errno;
+        [[maybe_unused]] ssize_t const written = ::write(errorPipe[1], &error, sizeof(error));
+        ::_exit(127);
+    }
+    ::pthread_sigmask(SIG_SETMASK, &before, nullptr);
+    ::close(errorPipe[1]);
+    int error = 0;
+    ssize_t got = 0;
+    if (pid > 0) {
+        do {
+            got = ::read(errorPipe[0], &error, sizeof(error));
+        } while (got < 0 && errno == EINTR);
+    }
+    ::close(errorPipe[0]);
+    if (ourChild && got > 0)
+        ::waitpid(pid, nullptr, 0);
+    return pid > 0 && got == 0;
 }
 
 // Ravel's environment is the user's own: Qt's launcher (the portal inside Flatpak/Snap, else
