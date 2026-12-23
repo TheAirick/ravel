@@ -617,6 +617,8 @@ qt_add_executable(ravel-shell
     src/engine/WheelInput.cpp
     src/ipc/ShellHandoff.h
     src/ipc/ShellHandoff.cpp
+    src/ipc/StuckRavelNotice.h
+    src/ipc/StuckRavelNotice.cpp
     src/motion/FixedStepAnimationDriver.h
     src/motion/FixedStepAnimationDriver.cpp
     src/motion/MotionHarness.h

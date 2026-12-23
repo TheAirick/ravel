@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """RAV-252: opening Ravel a second time while the first one is still starting, or busy, waits for it
 and opens the link exactly once. Never two browsers on one profile, and a first Ravel that is truly
-stuck ends the wait with a clear message, without the link turning up later.
+stuck ends the wait with a clear message, without the link turning up later. RAV-258: that message is
+also shown on the desktop, once, naming the site and never the full address.
 
 Usage: second-launch-waits-for-starting-browser.py /path/to/ravel-shell [case ...]
   exit 0 = pass, 1 = fail, 2 = could not run the check
@@ -12,7 +13,8 @@ at how long something takes; the time limits only end a run that is going nowher
 
 Safety: every HOME/XDG directory is a fresh temporary one, D-Bus/Wayland/X are unset and Qt runs
 offscreen, so nothing touches the user's real browser, profile, sockets or cgroups. Pages come from a
-server in this script.
+server in this script. The desktop message goes to a stand-in on a private D-Bus that can't start any
+real service, never to the user's desktop.
 """
 import concurrent.futures
 import fcntl
@@ -79,6 +81,54 @@ class Pages:
             return self.changed.wait_for(lambda: path in self.hits, LIMIT)
 
 
+class PretendDesktop:
+    """A private D-Bus with a stand-in notification service, and a log of what it is asked to show."""
+
+    CONFIG = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig><type>session</type><listen>unix:path=%s</listen><auth>EXTERNAL</auth>
+<policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/>
+<allow own="*"/></policy></busconfig>"""
+
+    def __init__(self, directory, until):
+        tools = [shutil.which(t) for t in ("dbus-daemon", "dbus-monitor", "dbus-test-tool")]
+        if not all(tools):
+            raise CannotRun("dbus-daemon, dbus-monitor and dbus-test-tool are needed")
+        daemon, monitor, test_tool = tools
+        self.running = []
+        self.log = os.path.join(directory, "bus.log")
+        bus = os.path.join(directory, "bus")
+        config = os.path.join(directory, "bus.conf")
+        with open(config, "w") as f:
+            f.write(self.CONFIG % bus)
+        self.address = "unix:path=" + bus
+        env = {"PATH": os.environ.get("PATH", ""), "DBUS_SESSION_BUS_ADDRESS": self.address}
+        with open(self.log, "wb") as log:
+            self.start([daemon, "--nofork", "--nopidfile", "--config-file=" + config], env, subprocess.DEVNULL)
+            until("the private D-Bus is up", lambda: os.path.exists(bus))
+            self.start([monitor, "--address", self.address, "interface='org.freedesktop.Notifications'",
+                        "member='NameOwnerChanged'"], env, log)
+        until("the private D-Bus is being watched", lambda: os.path.getsize(self.log) > 0)
+        self.start([test_tool, "echo", "--session", "--name=org.freedesktop.Notifications"], env, subprocess.DEVNULL)
+        until("the stand-in notification service is up", lambda: "org.freedesktop.Notifications" in self.read())
+
+    def start(self, command, env, out):
+        self.running.append(subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=out,
+                                             stderr=subprocess.DEVNULL))
+
+    def read(self):
+        with open(self.log, errors="replace") as f:
+            return f.read()
+
+    def messages(self):
+        return self.read().split("member=Notify\n")[1:]
+
+    def close(self):
+        for p in reversed(self.running):
+            p.kill()
+            p.wait()
+
+
 class Profile:
     """One throwaway profile and the launches on it."""
 
@@ -88,6 +138,7 @@ class Profile:
         self.pages = pages
         self.dir = tempfile.mkdtemp(prefix="ravel-wait-%s-" % name)
         self.launched = []
+        self.desktop = None
         self.env = {k: v for k, v in os.environ.items()
                     if k not in ("RAVEL_NO_SESSION", "DBUS_SESSION_BUS_ADDRESS", "WAYLAND_DISPLAY", "DISPLAY")}
         self.env.update(QT_QPA_PLATFORM="offscreen", RAVEL_DISABLE_MPRIS="1")
@@ -104,6 +155,11 @@ class Profile:
         self.ipc = os.path.join(self.dir, "run", "ravel")
         self.socket = os.path.join(self.ipc, "shell-handoff.sock")
         self.lock = os.path.join(self.ipc, "shell.lock")
+
+    def start_desktop(self):
+        """From here on, launches find a desktop that shows notifications."""
+        self.desktop = PretendDesktop(self.dir, self.until)
+        self.env["DBUS_SESSION_BUS_ADDRESS"] = self.desktop.address
 
     def launch(self, *args):
         log = os.path.join(self.dir, "launch%d.log" % len(self.launched))
@@ -174,6 +230,8 @@ class Profile:
             except subprocess.TimeoutExpired:
                 p.kill()
                 p.wait()
+        if self.desktop:
+            self.desktop.close()
         shutil.rmtree(self.dir, ignore_errors=True)
 
 
@@ -247,13 +305,21 @@ def gives_up(p):
     """Truly stuck: a clear message in reasonable time, and the link doesn't turn up afterwards."""
     first = p.start_browser(lambda: os.path.exists(p.socket))
     first.send_signal(signal.SIGSTOP)
-    second = p.launch(p.pages.url(p.page("link")))
+    p.start_desktop()
+    second = p.launch(p.pages.url(p.page("link")) + "#only-for-me")
     rc = p.end_of(second)
     first.send_signal(signal.SIGCONT)
     expect(rc == 1, "the second launch ended with %d" % rc)
     n = p.opened("link")
     expect(n == 0, "the second launch said it gave up, and then the link was opened %d times" % n)
     expect(p.said(second, "the link was not opened") and p.said(second, "close it and try again"), "no clear message")
+    p.until("the desktop is asked to show a message", p.desktop.messages)
+    shown = p.desktop.messages()
+    expect(len(shown) == 1, "the desktop showed %d messages" % len(shown))
+    expect("Ravel isn't responding" in shown[0], "unclear message: " + shown[0])
+    expect("Your link to 127.0.0.1 was not opened." in shown[0], "the message doesn't name the site: " + shown[0])
+    expect(p.page("link") not in p.desktop.read() and "only-for-me" not in p.desktop.read(),
+           "the message gives the full address away: " + shown[0])
 
 
 def starts_itself(p):
