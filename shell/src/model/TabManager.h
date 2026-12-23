@@ -1117,6 +1117,7 @@ private:
     int clearTodayTabsByIds(QSet<int> const* onlyTabIds, int restoreActiveTabId = -1);
     void exitTabHtmlFullscreen(int tabId);
     static QString stripUrlFragment(QString const& rawUrl);
+    static bool isSamePage(QString const& a, QString const& b);
     static QString urlOrigin(QString const& rawUrl);
     bool isReaderAvailableForTab(TabEntry const& tab, QString* unavailableCodeOut = nullptr) const;
     void clearReaderModelSilent(TabEntry& entry);

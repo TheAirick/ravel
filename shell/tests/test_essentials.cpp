@@ -127,6 +127,30 @@ void test_history_store()
         check(reloaded.count() == 0, "HistoryStore: clearHistory empties all entries");
     }
 
+    // 3a. RAV-250: a page is titled with its own address until it gives a name. The known name stays until then.
+    {
+        Ravel::HistoryStore store(/*standaloneForTesting=*/true);
+        QString const page = QStringLiteral("https://known.example/a%20page?x=1");
+        qint64 const t0 = 1700000000000LL;
+        store.recordVisit(page, QStringLiteral("Known name"), {}, {}, t0);
+        QStringList names;
+        qint64 at = t0;
+        for (QString const& title : { page, page + QStringLiteral("#part"), QString(), QStringLiteral("  "), Ravel::HistoryStore::sanitizeUrlForHistory(page) }) {
+            store.recordVisit(page + QStringLiteral("#part"), title, {}, {}, at += 60000);
+            names.append(store.entries().at(0).title);
+        }
+        check(store.count() == 1 && names.count(QStringLiteral("Known name")) == 5 && store.entries().at(0).visitCount == 6,
+            "HistoryStore: a visit without a name keeps the known one and still counts");
+        store.recordVisit(page, QStringLiteral("New name"), {}, {}, at + 60000);
+        check(store.entries().at(0).title == QStringLiteral("New name"), "HistoryStore: a new name always wins");
+        store.recordVisit(page, QStringLiteral("https://other.example/"), {}, {}, at + 120000);
+        check(store.entries().at(0).title == QStringLiteral("https://other.example/"), "HistoryStore: a name that looks like another address is a name");
+        store.recordVisit(QStringLiteral("https://unnamed.example/file.txt"), QStringLiteral("https://unnamed.example/file.txt"), {}, {}, at + 180000);
+        check(store.entries().at(0).title == QStringLiteral("https://unnamed.example/file.txt"), "HistoryStore: a new page without a name shows its address");
+        store.recordVisit(QStringLiteral("https://unnamed.example/file.txt"), QStringLiteral("Named at last"), {}, {}, at + 240000);
+        check(store.entries().at(0).title == QStringLiteral("Named at last"), "HistoryStore: a first name replaces the address");
+    }
+
     // 3b. RAV-239: "Can't reach ..." entries saved by earlier versions. Only what is certainly a visit that never
     // worked goes; a page that may have been real stays, under its site's name.
     {
