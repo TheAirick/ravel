@@ -289,7 +289,6 @@ foreach(_comp
     AutofillPopup.qml
     BottomStrip.qml
     ChromeHost.qml
-    ClickSlip.js
     CommandPalette.qml
     DraftTabRow.qml
     DragGhost.qml
@@ -305,6 +304,7 @@ foreach(_comp
     GlassBackground.qml
     GlassHighlight.qml
     GlassPopup.qml
+    HeldClick.qml
     HexColorField.qml
     HistoryPopover.qml
     IconButton.qml
@@ -846,6 +846,7 @@ qt_add_qml_module(ravel-shell
         qml/components/GlassBackground.qml
         qml/components/GlassHighlight.qml
         qml/components/GlassPopup.qml
+        qml/components/HeldClick.qml
         qml/components/HexColorField.qml
         qml/components/HistoryPopover.qml
         qml/components/IconButton.qml
@@ -957,7 +958,6 @@ qt_add_qml_module(ravel-shell
         qml/icons/variants/ravel-indigo-64.png
         qml/icons/variants/ravel-indigo-256.png
         qml/icons/wonder/WonderPaths.js
-        qml/components/ClickSlip.js
         qml/components/PopoutGeometry.js
         qml/components/ReaderPalette.js
         qml/components/SettingsShortcutCatalog.js

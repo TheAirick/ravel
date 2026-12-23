@@ -277,7 +277,8 @@ token (new ones in §4). "Frame risk" is about the 2 ms GUI-thread budget per fr
   a drag, spring back at once. A press must not move a popover's anchor (Wren's rule): popovers
   anchor to the unscaled geometry.
 - **Reduced motion:** no scale; the pressed fill still shows.
-- **Frame risk:** none. `ScaleAnimator`, render thread.
+- **Frame risk:** none on tiles (`ScaleAnimator`, render thread). Rows use a `NumberAnimation`: see
+  "Press springs" below.
 
 ### 3. Sidebar hides and comes back quickly · S · mockup 03
 
@@ -887,13 +888,21 @@ reviewed by someone else.
 - **Reduced and Off:** the pill jumps and appears or goes at once (item 1: "jumps; no fade"; mockups
   01 and 02 in reduced mode do the same), so `pillFade` is a movement-class token (`ms(120)`), not
   `fade()`. Nothing scales; rows and tiles show a pressed fill instead.
-- **Press springs.** `PressSpring.qml` drives `scale` on a `ScaleAnimator` (render thread): down on
+- **Press springs.** `PressSpring.qml` drives `scale` on a `ScaleAnimator` (render thread; not for
+  sidebar rows, see below): down on
   `springPress` + `criticalCurve`, back on `springRelease` + `springReleaseCurve` (Bounce, live).
   Rows (`TabRow`, `SplitTabRow`, `NewTabRow`) go to `pressScaleRow` 0.985, tiles (`EssentialTile`,
   `FolderTile`) to `pressScaleControl` 0.97, and the pill presses with its row. Animators only write
   their value back when they stop, so `--verify-motion`'s curve checks and `--record-motion` set
   `Motion.traceAnimators`, which plays the identical move on a NumberAnimation twin; the budget runs
   and a separate "lands" check use the real Animators.
+- **No Animator moves or scales a sidebar row itself (RAV-263).** Rows are shifted by a `transform:`
+  (the drag's slot, rows arriving and leaving). An Animator writes the item's whole transform on the
+  render thread and doesn't know about that shift, so while one ran the row was drawn at its old
+  place, over its neighbour, and its own place was empty. The press spring of rows and the shared pill
+  (`PressSpring.targetShifts`), the pop of a drop target and the folder header's scale are therefore
+  property animations with the same curves and times. Tiles are placed by `x` and `y`, which an
+  Animator does follow.
 - **The row reacts on the press, the tab opens on the release (Q3 as changed by RAV-263).** Batch 1b
   opened the tab on the press. That made it impossible to drag a tab without switching to it: a
   press can't know yet whether it will become a drag, so the page you were looking at was gone
@@ -908,14 +917,19 @@ reviewed by someone else.
 - **A press that becomes a drag** opens nothing: the page in front stays for the whole drag and after
   it, and a sleeping tab stays asleep. Only a drop that makes a split shows something new, the split.
   Escape, or letting go where nothing can take the tab, changes nothing.
-- **A click with an unsteady hand is still a click** (`ClickSlip.js`). Letting go just outside the row,
-  within the drag distance of the press, opens the tab. So does a press that did become a drag but was
-  let go inside its own row within 250 ms.
-- **Releasing outside** a row, tile or split pane, further than that, cancels the click.
+- **The click belongs to the tab that was pressed (`HeldClick.qml`).** The list can change while the
+  button is down: a tab arrives or closes above and the row slides away under a still hand, or the row
+  is made again (every Essential tile whenever one arrives, a split's panes whenever a title changes).
+  So each list keeps one record of what was pressed and where on the screen, and the hand's movement
+  is measured on the screen, never against the row. When the row itself is gone, the record sees the
+  release and opens the tab. Nothing opens if the tab was closed or the Space changed meanwhile.
+- **A click with an unsteady hand is still a click.** Moving less than the drag distance opens the tab,
+  also when that ends just off the row. So does a slip long enough to start a drag, or a swap inside a
+  split row, when it is let go within 250 ms and the hand is still where the row or pane was pressed.
+- **Letting go further away** than that cancels the click.
 - **The page's focus comes with the tab, on the release.** In the hover sidebar that dismisses the
   card. `ChromeHost.dismissSidebarPeek` refuses
-  while a row or tile is held down (rows, folder tiles and Essentials report `pressHeldChanged`;
-  `Sidebar.pointerHeld` feeds `ChromeHost.sidebarPointerHeld`) or a drag is running; a dismissal asked for under a held press runs on its release (not if it became a
+  while a row, tile or split pane is held down (`HeldClick.holding`; `Sidebar.pointerHeld` feeds `ChromeHost.sidebarPointerHeld`) or a drag is running; a dismissal asked for under a held press runs on its release (not if it became a
   drag). After a drag ends, the card leaves only if the pointer is no longer over it.
 - **Popover anchors.** `StackPopover` anchors to the unscaled geometry of the row or tile it opens
   from, so a press never moves it.
@@ -1011,7 +1025,7 @@ reviewed by someone else.
     there is one copy: into a folder, out of one into the loose list, and across the divider into
     Pinned. Over a row, its top 30 % puts the slot before it and its bottom 30 % after it; the
     middle stays the split (or pinned stack) target. (RAV-263: the middle is now the middle half of
-    the row, as on tiles, not 40 %, and a split is ready after 120 ms there, not 220.) While the slot is open, hit tests read rows
+    the row, as on tiles, not 40 %, and a split is ready after 180 ms there, `splitDwellDelay`, not 220.) While the slot is open, hit tests read rows
     where they are drawn, so the row a slot pushed down is still the row under the pointer, and
     over the middle of that row the slot waits there, dimmed, instead of closing (closing it would
     slide the row back out from under the pointer). On drop, the rows the slot already pushed to

@@ -243,7 +243,8 @@ struct TabDragVerify {
         bool dragSeen { false };
     } seen;
     int carried { -1 };
-    int splitPane { -1 };
+    // Rows whose title must be drawn where the row is, in every frame.
+    QList<QPair<int, int>> watchedRows; // tab, frames without its title
 
     // One rendered frame, compared.
     void frame()
@@ -257,6 +258,10 @@ struct TabDragVerify {
             ++seen.otherActive;
         if (carried >= 0 && carried != home && onScreen(carried))
             ++seen.carriedOnScreen;
+        for (auto& w : watchedRows) {
+            if (!titleDrawn(img, row(w.first)))
+                ++w.second;
+        }
         seen.dragSeen = seen.dragSeen || drag->property("active").toBool();
     }
     void frames(int n)
@@ -274,6 +279,7 @@ struct TabDragVerify {
             frames(1);
     }
 
+    bool stayedHome() const { return tabs->activeTabId() == home && activeChanges == 0; }
     bool stayed() const { return seen.frames > 0 && seen.notHome == 0 && seen.otherActive == 0 && seen.carriedOnScreen == 0; }
     QString seenText() const
     {
@@ -287,6 +293,7 @@ struct TabDragVerify {
         carried = carriedId;
         activeChanges = 0;
         lifecycleEvents.clear();
+        watchedRows.clear();
     }
 
     void shot(QString const& name)
@@ -366,7 +373,9 @@ struct TabDragVerify {
     struct Source {
         QString name;
         int id;
-        std::function<QPointF()> point;
+        std::function<QQuickItem*()> item;
+        qreal fy { 0.5 };
+        QPointF point() const { return at(item(), 0.5, fy); }
     };
 
     // Press, hold and drag, then Escape or a drop on the page: the page stays, nothing is left behind.
@@ -429,30 +438,27 @@ struct TabDragVerify {
             std::cout << "  before " << before.toStdString() << "\n  after  " << after.toStdString() << '\n';
     }
 
-    // The middle half of `target`: Split View with both pages. `rest`: wait until the target says
-    // split; otherwise let go 150 ms after getting there, as a quick hand does.
-    void checkSplit(QString const& name, int id, int target, bool rest, qreal fy = 0.5)
+    // The middle half of `target`: Split View with both pages, once the target says split. The slot the drag
+    // opens pushes rows down, the dragged tab's own faded row and often the target: both must be drawn
+    // in their place in every frame, also while the press springs back and the target pops.
+    void checkSplit(QString const& name, int id, int target, qreal fy = 0.5)
     {
         goHome();
         QPointF const from = at(row(id));
         bool const asleep = !tabs->tabById(id)->isLoaded;
         beginWatch(id);
+        watchedRows = { { id, 0 }, { target, 0 } };
         lift(from, Hold::Normal);
         QPointF const to = chase(from, [&]() { return at(row(target), 0.75, fy); });
-        if (rest)
-            waitFor([&]() { frame(); return drag->property("dwellReady").toBool(); }, 1500);
-        pump(20); // a frame on a busy PC can be long: let a wait that is already over end
+        waitFor([&]() { frame(); return drag->property("dwellReady").toBool(); }, 1500);
+        framesFor(250); // the target's pop
         QString const over = dwell();
         bool const stillAsleep = tabs->tabById(id)->isLoaded == !asleep;
         bool const quiet = stayed() && activeChanges == 0;
         QString const during = seenText();
-        bool rowInPlace = true;
-        if (rest) {
-            // The slot the drag opened pushed the rows below it down; the dragged tab's own, faded
-            // row goes with them, in the picture too (its press spring must not hold it back).
-            pump(300);
-            rowInPlace = titleDrawn(win->grabWindow(), row(id));
-        }
+        int const draggedMissing = watchedRows.at(0).second;
+        int const targetMissing = watchedRows.at(1).second;
+        watchedRows.clear();
         shot(QStringLiteral("split-%1").arg(name.simplified().replace(QLatin1Char(' '), QLatin1Char('-'))));
         release(to);
 
@@ -471,12 +477,58 @@ struct TabDragVerify {
         auto const* a = tabs->tabById(id);
         auto const* b = tabs->tabById(target);
         bool const paired = a && b && !a->splitGroupId.isEmpty() && a->splitGroupId == b->splitGroupId;
-        report(name, paired && both && quiet && stillAsleep && rowInPlace && gone == 0,
-            QStringLiteral("target %1, during the drag: %2, asleep until the drop %3, faded row drawn in its place %4; after: paired %5, both pages on screen %6, page left the screen in %7 frames")
-                .arg(over, during).arg(stillAsleep).arg(rowInPlace).arg(paired).arg(both).arg(gone));
+        report(name, paired && both && quiet && stillAsleep && draggedMissing == 0 && targetMissing == 0 && gone == 0,
+            QStringLiteral("target %1, during the drag: %2, asleep until the drop %3, title missing from its place in %4 frames (dragged row) and %5 (target); after: paired %6, both pages on screen %7, page left the screen in %8 frames")
+                .arg(over, during).arg(stillAsleep).arg(draggedMissing).arg(targetMissing).arg(paired).arg(both).arg(gone));
         shot(QStringLiteral("after-%1").arg(name.simplified().replace(QLatin1Char(' '), QLatin1Char('-'))));
         tabs->unsplitTab(id);
         pump(60);
+    }
+
+    // Lets go on the middle of `target` after resting there for restMs, five times: every drop makes a
+    // split, or every drop moves the tab next to the target.
+    void checkRest(QString const& name, int id, int target, int after, int restMs, bool splits)
+    {
+        int made = 0, moved = 0, tooSlow = 0;
+        for (int good = 0; good < 5 && tooSlow < 20;) {
+            tabs->reorderTabRelative(id, after, true);
+            goHome();
+            int const start = rowIndex(id);
+            QPointF const from = at(row(id));
+            press(from);
+            glide(from, from + QPointF(2, 14), 2, false);
+            glide(from, at(row(target), 0.75), 6, false);
+            // The slot may push the target along; the hand goes with it. The rest counts from the
+            // moment the middle is the target.
+            QElapsedTimer rest;
+            waitFor([&]() { moveTo(at(row(target), 0.75)); return drag->property("dwellKind").toString() == QLatin1String("splitTab"); }, 1500);
+            rest.start();
+            while (rest.elapsed() < restMs - 8) {
+                moveTo(at(row(target), 0.75));
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 2);
+                QThread::msleep(1);
+            }
+            qint64 const rested = rest.elapsed();
+            if (splits)
+                pump(20); // a frame on a busy PC can be long: let a wait that is already over end
+            release(at(row(target), 0.75));
+            pump(120);
+            bool const paired = !tabs->tabById(id)->splitGroupId.isEmpty();
+            bool const next = !paired && rowIndex(id) != start && std::abs(rowIndex(id) - rowIndex(target)) == 1;
+            if (paired)
+                tabs->unsplitTab(id);
+            pump(60);
+            if (rested > restMs + 15) {
+                ++tooSlow; // the PC was busy: that was a longer rest than asked for
+                continue;
+            }
+            ++good;
+            made += paired;
+            moved += next;
+        }
+        report(name, splits ? (made == 5 && moved == 0) : (made == 0 && moved == 5),
+            QStringLiteral("5 drops after a %1 ms rest: %2 made a split, %3 moved the tab (%4 more left out, the PC was too slow)")
+                .arg(restMs).arg(made).arg(moved).arg(tooSlow));
     }
 
     // Something is drawn where this row's title belongs.
@@ -515,8 +567,7 @@ struct TabDragVerify {
         beginWatch(-1);
         press(from);
         pump();
-        // A split row's panes don't report a held press.
-        bool const held = chromeHost()->property("sidebarPointerHeld").toBool() || s.id == splitPane;
+        bool const held = chromeHost()->property("sidebarPointerHeld").toBool();
         frames(3);
         bool const waits = stayed() && activeChanges == 0;
         if (!slip.isNull())
@@ -528,6 +579,116 @@ struct TabDragVerify {
         report(QStringLiteral("click: %1%2").arg(s.name, tag), held && waits && opened && shown && dragged == jumpToDrag,
             QStringLiteral("answers the press %1, page waits for the release %2, opens on the release %3, page shown %4, counted as a drag first %5")
                 .arg(held).arg(waits).arg(opened).arg(shown).arg(dragged));
+    }
+
+    // A click while the sidebar itself is changing: a tab arrives above the pressed one, or one above
+    // it closes, at several moments around the press. The hand moves by a pixel in the first case and not
+    // at all in the second, so the pressed tab opens wherever its row went.
+    void checkSlidingClick(Source s, int opens, bool arrives, bool essential)
+    {
+        auto addAbove = [&]() {
+            int const id = tabs->createTab(pageUrl(QStringLiteral("Newcomer"), QColor(0x77, 0x77, 0x77)), false);
+            if (essential) {
+                tabs->setTabEssential(id, true);
+                tabs->reorderEssentialSlot(3, 0);
+            } else {
+                tabs->moveTabToPinned(id, 0);
+            }
+            return id;
+        };
+        // Near the edge that the slide carries past the pointer.
+        s.fy = arrives ? 0.2 : 0.8;
+        QStringList lost, slides;
+        int const heldMs = 80;
+        for (int when : { -60, 0, 40, heldMs }) { // ms after the press; the last one: just before the release
+            int extra = arrives ? -1 : addAbove();
+            goHome();
+            auto change = [&]() {
+                if (arrives)
+                    extra = addAbove();
+                else
+                    tabs->closeTab(extra);
+            };
+            if (when < 0) {
+                change();
+                pump(-when);
+            }
+            beginWatch(-1);
+            QPointF const from = s.point();
+            press(from);
+            if (when >= 0) {
+                pump(when);
+                change();
+            }
+            if (when < heldMs)
+                pump(heldMs - std::max(0, when));
+            QPointF const let = from + (arrives ? QPointF(1, 1) : QPointF());
+            if (arrives)
+                moveTo(let);
+            bool const dragged = drag->property("active").toBool();
+            QPointF const now = s.point();
+            bool const early = tabs->activeTabId() != home;
+            release(let);
+            pump();
+            slides << QString::number(QLineF(from, now).length(), 'f', 0);
+            if (dragged || early || tabs->activeTabId() != opens)
+                lost << QStringLiteral("%1 ms (%2)").arg(when).arg(dragged ? QStringLiteral("became a drag") : early ? QStringLiteral("opened early") : QStringLiteral("nothing opened"));
+            if (arrives)
+                tabs->closeTab(extra);
+            pump(300);
+        }
+        report(QStringLiteral("sliding click: %1, %2").arg(s.name, arrives ? QStringLiteral("a tab arrives above") : QStringLiteral("a tab above closes")),
+            lost.isEmpty(),
+            QStringLiteral("changes 60 ms before, at, 40 ms and 80 ms after the press; it had slid %1 px at the release; lost: [%2]")
+                .arg(slides.join(QStringLiteral(", ")), lost.join(QStringLiteral(", "))));
+    }
+
+    // The pressed tab closes before the button is let go: nothing opens. `make` returns it.
+    void checkClosedUnderPress(QString const& name, std::function<int()> const& make, std::function<QQuickItem*(int)> const& item)
+    {
+        QStringList wrong;
+        for (int when : { 0, 70 }) { // ms before the release
+            int const id = make();
+            pump(60);
+            goHome();
+            QPointF const from = at(item(id));
+            beginWatch(-1);
+            press(from);
+            pump(20);
+            tabs->closeTab(id);
+            pump(when);
+            release(from);
+            pump(120);
+            if (activeChanges > 0 || tabs->activeTabId() != home || tabs->tabById(id))
+                wrong << QString::number(when);
+            pump(200);
+        }
+        report(QStringLiteral("pressed tab closes before the release: %1").arg(name), wrong.isEmpty(),
+            QStringLiteral("something opened when it closed [%1] ms before the release").arg(wrong.join(QStringLiteral(", "))));
+    }
+
+    // The Space changes while the button is down: letting go clicks nothing, however soon.
+    void checkSpaceSwitchUnderPress(Source const& s, QString const& there, QString const& back)
+    {
+        QStringList wrong;
+        for (int when : { 0, 15, 40, 120 }) {
+            goHome();
+            QPointF const from = s.point();
+            press(from);
+            pump(60);
+            tabs->switchWorkspace(there);
+            int const active = tabs->activeTabId();
+            pump(when);
+            release(from);
+            pump(60);
+            if (tabs->activeTabId() != active || tabs->activeWorkspaceId() != there)
+                wrong << QString::number(when);
+            pump(250);
+            tabs->switchWorkspace(back);
+            pump(250);
+        }
+        report(QStringLiteral("Space switched under a press: %1").arg(s.name), wrong.isEmpty(),
+            QStringLiteral("let go 0, 15, 40 and 120 ms after the switch; the old Space's tab opened at [%1]").arg(wrong.join(QStringLiteral(", "))));
     }
 
     // Press to page for an ordinary click, held as long as a hand holds it.
@@ -591,8 +752,12 @@ void TabDragVerify::run()
         report(QStringLiteral("shell parts"), false, QStringLiteral("missing"));
         return;
     }
-    auto* config = ctx.config;
-    config->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"full\"\n"));
+    // Tabs don't doze off by themselves here: a check compares what every tab went through, and the
+    // whole run is longer than the wait before that.
+    auto setMotion = [&](QString const& mode) {
+        ctx.config->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"%1\"\n[lifecycle]\nfreeze_after = \"never\"\n").arg(mode));
+    };
+    setMotion(QStringLiteral("full"));
     tabs->setSessionPathForTesting(ctx.verifySandboxSessionPath);
     tabs->setAutoSaveEnabled(false);
     if (!chromeHost()) {
@@ -627,7 +792,6 @@ void TabDragVerify::run()
         tabs->setTabEssential(id, true);
     QString const essStack = tabs->stackTabs(es1, es2);
     tabs->splitTabs(sp1, sp2, false, false);
-    splitPane = sp2;
     QString const folder = tabs->createGroup(QStringLiteral("Folder"));
     int const child1 = tabs->createTabInGroup(folder, pageUrl(QStringLiteral("In folder one"), QColor(0x25, 0x25, 0xb0)), false);
     int const child2 = tabs->createTabInGroup(folder, pageUrl(QStringLiteral("In folder two"), QColor(0xb0, 0x25, 0x25)), false);
@@ -682,15 +846,15 @@ void TabDragVerify::run()
     shot(QStringLiteral("fixture"));
 
     QList<Source> const sources {
-        { QStringLiteral("Today row"), today1, [&]() { return at(row(today1)); } },
-        { QStringLiteral("sleeping Today row"), asleep, [&]() { return at(row(asleep)); } },
-        { QStringLiteral("Pinned row"), pin1, [&]() { return at(row(pin1)); } },
-        { QStringLiteral("Pinned stack"), ps1, [&]() { return at(itemFrom(list, "rowItemForStack", pinStack)); } },
-        { QStringLiteral("tab in a folder"), child1, [&]() { return at(row(child1)); } },
-        { QStringLiteral("tile in a tile folder"), tile1, [&]() { return at(row(tile1)); } },
-        { QStringLiteral("Essential"), ess1, [&]() { return at(tile(ess1)); } },
-        { QStringLiteral("Essential stack"), es1, [&]() { return at(itemFrom(essentials, "tileForStack", essStack)); } },
-        { QStringLiteral("pane of a split row"), sp2, [&]() { return at(findInTree(row(sp1), QStringLiteral("splitMiniTab_%1").arg(sp2))); } },
+        { QStringLiteral("Today row"), today1, [&]() { return row(today1); } },
+        { QStringLiteral("sleeping Today row"), asleep, [&]() { return row(asleep); } },
+        { QStringLiteral("Pinned row"), pin1, [&]() { return row(pin1); } },
+        { QStringLiteral("Pinned stack"), ps1, [&]() { return itemFrom(list, "rowItemForStack", pinStack); } },
+        { QStringLiteral("tab in a folder"), child1, [&]() { return row(child1); } },
+        { QStringLiteral("tile in a tile folder"), tile1, [&]() { return row(tile1); } },
+        { QStringLiteral("Essential"), ess1, [&]() { return tile(ess1); } },
+        { QStringLiteral("Essential stack"), es1, [&]() { return itemFrom(essentials, "tileForStack", essStack); } },
+        { QStringLiteral("pane of a split row"), sp2, [&]() { return findInTree(row(sp1), QStringLiteral("splitMiniTab_%1").arg(sp2)); } },
     };
 
     // 1 and 3. Every kind of row and tile, dragged and cancelled.
@@ -714,11 +878,188 @@ void TabDragVerify::run()
     }
     qreal const slop = QGuiApplication::styleHints()->startDragDistance();
     checkClick(sources[0], today1, QPointF(slop - 3, 1), QStringLiteral(", hand slips a little"));
-    checkClick({ QStringLiteral("Today row"), today1, [&]() { return at(row(today1), 0.5, 0.92); } }, today1, QPointF(0, slop - 3),
+    checkClick({ QStringLiteral("Today row"), today1, [&]() { return row(today1); }, 0.92 }, today1, QPointF(0, slop - 3),
         QStringLiteral(", slips off its edge"));
     checkClick(sources[0], today1, QPointF(slop + 8, 2), QStringLiteral(", fast with a long slip"), true);
     checkClick(sources[6], ess1, QPointF(slop + 2, 1), QStringLiteral(", fast with a long slip"), true);
     checkClick(sources[5], tile1, QPointF(slop + 2, 1), QStringLiteral(", fast with a long slip"), true);
+    {
+        // A split pane: a slip along the row starts a swap, one across it a drag of the row.
+        Source pane = sources[8];
+        auto paneX = [&](int id) { return at(findInTree(row(sp1), QStringLiteral("splitMiniTab_%1").arg(id))).x(); };
+        checkClick(pane, sp2, QPointF(slop + 8, 1), QStringLiteral(", fast with a long slip along the row"));
+        checkClick(pane, sp2, QPointF(-slop - 8, 1), QStringLiteral(", fast with a long slip back along the row"));
+        pane.fy = 0.1;
+        checkClick(pane, sp2, QPointF(1, slop + 2), QStringLiteral(", fast with a long slip across the row"), true);
+        bool const kept = paneX(sp1) < paneX(sp2);
+        goHome();
+        beginWatch(-1);
+        QPointF const from = pane.item() ? at(pane.item()) : QPointF();
+        press(from);
+        glide(from, QPointF(paneX(sp1), from.y()), 3, false);
+        release(QPointF(paneX(sp1), from.y()));
+        pump(200);
+        bool const swapped = paneX(sp2) < paneX(sp1) && stayedHome();
+        report(QStringLiteral("a fast flick onto the other pane still swaps them"), kept && swapped,
+            QStringLiteral("slips left the panes in order %1, the flick swapped them and opened nothing %2").arg(kept).arg(swapped));
+        tabs->swapSplitPanes(tabs->tabById(sp1)->splitGroupId, 0, 1);
+        pump(200);
+    }
+
+    // 4b. Clicks while the list itself moves.
+    for (Source const& s : sources) {
+        if (s.id == asleep)
+            continue;
+        int opens = s.id;
+        if (s.name.contains(QStringLiteral("stack"))) {
+            auto const* st = tabs->stackById(s.id == ps1 ? pinStack : essStack);
+            opens = st ? st->mruTabId : s.id;
+        }
+        bool const essential = tabs->tabById(s.id)->isEssential;
+        checkSlidingClick(s, opens, true, essential);
+        checkSlidingClick(s, opens, false, essential);
+    }
+    {
+        // An Essential arrives: the whole list moves down a line of tiles, and the tiles are made again.
+        goHome();
+        QPointF const from = at(row(today1));
+        press(from);
+        pump(30);
+        int const extra = tabs->createTab(pageUrl(QStringLiteral("Newcomer"), QColor(0x77, 0x77, 0x77)), false);
+        tabs->setTabEssential(extra, true);
+        pump(40);
+        bool const slid = QLineF(at(row(today1)), from).length() > 20;
+        release(from);
+        report(QStringLiteral("sliding click: a new line of Essentials pushes the whole list down"), slid && tabs->activeTabId() == today1,
+            QStringLiteral("slid %1").arg(slid));
+        tabs->closeTab(extra);
+        pump(300);
+
+        // Pushed right out of the list's view, where its row is taken away for another tab.
+        // A short window and no rows kept ready outside the view, so that takes a dozen tabs.
+        QQuickItem* const listView = list->findChild<QQuickItem*>(QStringLiteral("tabList"));
+        QVariant const ready = listView ? listView->property("cacheBuffer") : QVariant();
+        if (listView)
+            listView->setProperty("cacheBuffer", 0);
+        win->resize(1280, 620);
+        pump(200);
+        goHome();
+        QQuickItem* const pressed = row(today1);
+        QPointF const low = at(pressed);
+        QList<int> many;
+        press(low);
+        pump(30);
+        for (int i = 0; i < 16; ++i) {
+            many << tabs->createTab(QStringLiteral("about:blank"), false);
+            tabs->moveTabToPinned(many.last(), 0);
+        }
+        pump(60);
+        bool const gone = row(today1) != pressed;
+        bool const heldOn = chromeHost()->property("sidebarPointerHeld").toBool();
+        release(low);
+        report(QStringLiteral("sliding click: pushed out of the list's view"), gone && heldOn && tabs->activeTabId() == today1,
+            QStringLiteral("its row went away %1, still held for the hover sidebar %2, opened %3").arg(gone).arg(heldOn).arg(tabs->activeTabId() == today1));
+        bool const letGo = !chromeHost()->property("sidebarPointerHeld").toBool();
+
+        // The list still coasts from a scroll when the button goes down. While it is fast the press
+        // only stops it (Qt's own rule, no row is held); a row that did take the press opens.
+        pump(300);
+        goHome();
+        int took = 0, coasted = 0, moving = 0;
+        for (int wait : { 60, 120, 180, 240, 320 }) {
+            if (listView)
+                listView->setProperty("contentY", listView->property("originY"));
+            pump(60);
+            QMetaObject::invokeMethod(listView, "flick", Q_ARG(double, 0.0), Q_ARG(double, -900.0));
+            pump(wait);
+            QPointF const spot = list->mapToScene(QPointF(list->width() * 0.5, list->height() * 0.4));
+            int under = -1;
+            for (int id : many) {
+                QQuickItem* const r = row(id);
+                if (r && r->contains(r->mapFromScene(spot)))
+                    under = id;
+            }
+            moving += listView->property("moving").toBool();
+            press(spot);
+            if (chromeHost()->property("sidebarPointerHeld").toBool() && under >= 0) {
+                ++took;
+                pump(80);
+                release(spot);
+                coasted += tabs->activeTabId() == under;
+            } else {
+                pump(80);
+                release(spot);
+            }
+            goHome();
+        }
+        report(QStringLiteral("sliding click: while the list coasts from a scroll"), took > 0 && moving > 0 && coasted == took,
+            QStringLiteral("pressed 5 times, %1 while it moved; a row took the press %2 times and opened %3 times").arg(moving).arg(took).arg(coasted));
+        for (int id : many)
+            tabs->closeTab(id);
+        if (listView)
+            listView->setProperty("cacheBuffer", ready);
+        win->resize(1280, 900);
+        pump(300);
+
+        // Let go far from the press: the row slid under the pointer, but the hand cancelled the click.
+        goHome();
+        QPointF const start = at(row(today1));
+        press(start);
+        pump(20);
+        release(pagePoint);
+        pump(60);
+        report(QStringLiteral("letting go far away still cancels the click"), letGo && tabs->activeTabId() == home);
+    }
+    {
+        // An open stack's click brings up its list of tabs, also when the tile was made again meanwhile.
+        tabs->activateStack(essStack);
+        pump(200);
+        QObject* popover = win->findChild<QObject*>(QStringLiteral("stackPopover"));
+        QPointF const from = at(itemFrom(essentials, "tileForStack", essStack));
+        press(from);
+        pump(20);
+        int const extra = tabs->createTab(pageUrl(QStringLiteral("Newcomer"), QColor(0x77, 0x77, 0x77)), false);
+        tabs->setTabEssential(extra, true);
+        tabs->reorderEssentialSlot(3, 0);
+        pump(20);
+        release(from);
+        pump(60);
+        bool const opened = popover && popover->property("visible").toBool() && popover->property("stackId").toString() == essStack;
+        report(QStringLiteral("sliding click: an open Essential stack still shows its tabs"), opened);
+        if (popover)
+            QMetaObject::invokeMethod(popover, "close");
+        tabs->closeTab(extra);
+        pump(300);
+
+        // Something about the pane under the pointer changes, which makes the pane again.
+        goHome();
+        QPointF const pane = sources[8].point();
+        press(pane);
+        pump(20);
+        tabs->toggleTabMuted(sp1);
+        tabs->unloadTab(sp1);
+        pump(20);
+        release(pane);
+        report(QStringLiteral("click: the split row is redrawn under the press"), tabs->activeTabId() == sp2);
+        if (tabs->tabById(sp1)->isMuted)
+            tabs->toggleTabMuted(sp1);
+        waitFor([&]() { return shows(win->grabWindow(), sp1); }, 6000);
+    }
+    {
+        QColor const grey(0x66, 0x66, 0x66);
+        auto fresh = [&]() { return tabs->createTab(pageUrl(QStringLiteral("Short lived"), grey), false); };
+        auto inList = [&](int id) { return row(id); };
+        checkClosedUnderPress(QStringLiteral("Today row"), fresh, inList);
+        checkClosedUnderPress(QStringLiteral("Pinned row"), [&]() { int const id = fresh(); tabs->moveTabToPinned(id, 0); return id; }, inList);
+        checkClosedUnderPress(QStringLiteral("tile in a tile folder"), [&]() { int const id = fresh(); tabs->moveTabIntoGroup(id, grid); return id; }, inList);
+        checkClosedUnderPress(QStringLiteral("Essential"), [&]() { int const id = fresh(); tabs->setTabEssential(id, true); return id; },
+            [&](int id) { return tile(id); });
+        checkClosedUnderPress(QStringLiteral("pane of a split row"),
+            [&]() { int const id = fresh(); tabs->splitTabs(today3, id, false, false); return id; },
+            [&](int id) { return findInTree(row(today3), QStringLiteral("splitMiniTab_%1").arg(id)); });
+    }
+    for (int i : { 0, 3, 5, 8 }) // Today row, Pinned stack, tile, split pane
+        checkSpaceSwitchUnderPress(sources[i], otherSpace, homeSpace);
     {
         // The same slip after a long hold is a drag that was put back: nothing opens.
         goHome();
@@ -821,13 +1162,35 @@ void TabDragVerify::run()
     }
 
     // 2. Split View.
-    checkSplit(QStringLiteral("split: dropped on the tab in front"), today1, home, true);
-    checkSplit(QStringLiteral("split: dropped on another tab"), today1, today3, true);
-    checkSplit(QStringLiteral("split: sleeping tab on the tab in front"), asleep, home, true);
-    checkSplit(QStringLiteral("split: dropped on a sleeping tab"), today1, asleep2, true);
-    checkSplit(QStringLiteral("split: let go 150 ms after reaching the middle"), today1, home, false);
-    checkSplit(QStringLiteral("split: near the top of the middle half"), today1, today3, true, 0.28);
-    checkSplit(QStringLiteral("split: near the bottom of the middle half"), today1, today3, true, 0.72);
+    checkSplit(QStringLiteral("split: dropped on the tab in front"), today1, home);
+    checkSplit(QStringLiteral("split: dropped on another tab"), today1, today3);
+    checkSplit(QStringLiteral("split: sleeping tab on the tab in front"), asleep, home);
+    checkSplit(QStringLiteral("split: dropped on a sleeping tab"), today1, asleep2);
+    checkRest(QStringLiteral("a 150 ms rest on a row's middle still moves the tab"), today1, today3, home, 150, false);
+    checkRest(QStringLiteral("a 250 ms rest on a row's middle makes the split"), today1, today3, home, 250, true);
+    checkSplit(QStringLiteral("split: near the top of the middle half"), today1, today3, 0.28);
+    checkSplit(QStringLiteral("split: near the bottom of the middle half"), today1, today3, 0.72);
+    {
+        // A third tab dropped on a split with a sleeping half: all three pages show.
+        tabs->unloadTab(sp1);
+        goHome();
+        QPointF const from = at(row(today1));
+        lift(from, Hold::Normal);
+        auto middle = [&]() { return at(row(sp1), 0.75); };
+        QPointF const to = chase(from, middle);
+        waitFor([&]() { return drag->property("dwellReady").toBool(); }, 1500);
+        bool const wasAsleep = !tabs->tabById(sp1)->isLoaded;
+        release(to);
+        bool const all = waitFor([&]() {
+            QImage const img = win->grabWindow();
+            return shows(img, today1) && shows(img, sp1) && shows(img, sp2);
+        }, 6000);
+        report(QStringLiteral("split: a third tab wakes the split's sleeping half"),
+            wasAsleep && all && tabs->tabById(today1)->splitGroupId == tabs->tabById(sp1)->splitGroupId,
+            QStringLiteral("asleep before %1, all three on screen %2").arg(wasAsleep).arg(all));
+        tabs->unsplitTab(today1);
+        pump(60);
+    }
     for (qreal edge : { 0.15, 0.85 }) {
         goHome();
         checkMove(QStringLiteral("resting on a row's %1 edge moves the tab").arg(edge < 0.5 ? QStringLiteral("top") : QStringLiteral("bottom")),
@@ -837,7 +1200,7 @@ void TabDragVerify::run()
     }
 
     // Reduced motion.
-    config->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"reduced\"\n"));
+    setMotion(QStringLiteral("reduced"));
     pump(60);
     checkCancelled(sources[0], Hold::Normal, true, QStringLiteral("Reduced motion"));
     checkCancelled(sources[6], Hold::Normal, false, QStringLiteral("Reduced motion"));
@@ -850,8 +1213,8 @@ void TabDragVerify::run()
     goHome();
     checkMove(QStringLiteral("fast flick reorders Essentials"), ess1, at(tile(ess1)), [&]() { return at(tile(ess2), 0.9, 0.5); },
         [&]() { return tabs->tabById(ess1)->isEssential && at(tile(ess1)).x() > at(tile(ess2)).x(); }, Hold::Fast, 60);
-    checkSplit(QStringLiteral("split: Reduced motion"), today1, home, true);
-    config->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"full\"\n"));
+    checkSplit(QStringLiteral("split: Reduced motion"), today1, home);
+    setMotion(QStringLiteral("full"));
     pump(60);
 
     for (int hold : { 0, 80, 120 })

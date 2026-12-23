@@ -62,8 +62,9 @@ QtObject {
     readonly property int peekCloseDelay: 250
     readonly property int dwellDelay: 220
     // RAV-263: how long a dragged tab rests on another tab's middle before letting go makes a split.
-    // Until then the middle looks like a move and drops as one, so it is shorter than dwellDelay.
-    readonly property int splitDwellDelay: 120
+    // Until then the middle looks like a move and drops as one. Shorter than dwellDelay so a split
+    // comes quickly, long enough that a short rest on the way to a drop doesn't make one by accident.
+    readonly property int splitDwellDelay: 180
     readonly property int folderExpandDwellDelay: 450
     readonly property int pillRevealCollapseDelay: 120
     readonly property int tabHoverOpenDelay: 420

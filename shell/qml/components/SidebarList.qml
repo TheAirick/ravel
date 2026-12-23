@@ -135,14 +135,14 @@ Item {
         // pixel-identically without creating a duplicate SpacePagerPage; reset it on landing.
         // Cancel any held non-dragging press on visible rows immediately so releasing across a
         // Space switch clicks nothing (RAV-53 step 0 / checkReuseSpaceSwitch).
-        if (sidebarList._pressesHeld > 0) {
+        if (listPress.holding) {
+            listPress.drop()
             var children = listView.contentItem ? listView.contentItem.children : []
             for (var i = 0; i < children.length; ++i) {
                 var ch = children[i]
                 if (ch && typeof ch.cancelHeldPress === "function")
                     ch.cancelHeldPress()
             }
-            sidebarList._pressesHeld = 0
         }
     }
     function finishDeferredSpaceArrival(doLayout) {
@@ -167,35 +167,54 @@ Item {
             activePill._rescan()
     }
 
-    // Rows and tiles held down right now (RAV-53): the hover sidebar isn't dismissed under a press.
-    property int _pressesHeld: 0
-    readonly property bool pressHeld: _pressesHeld > 0
-    function notePressHeld(held) {
-        sidebarList._pressesHeld = Math.max(0, sidebarList._pressesHeld + (held ? 1 : -1))
+    // A row, tile or pane is held down right now (RAV-53): the hover sidebar isn't dismissed under it.
+    readonly property bool pressHeld: listPress.holding
+    HeldClick {
+        id: listPress
+        onReleasedElsewhere: function(target) { sidebarList.openPressed(target) }
     }
 
+    // A click whose row went away between the press and the release (RAV-263).
+    function openPressed(target) {
+        if (target.stackId.length > 0) {
+            var row = sidebarList.hasStackRow(target.stackId) ? sidebarList.rowItemForStack(target.stackId) : null
+            if (row && row.stackId === target.stackId) {
+                row.click(target)
+                return
+            }
+            if (sidebarList.activateStackFromRow(target.stackId))
+                return
+        }
+        sidebarList.activateFromRow(target.tabId)
+    }
+
+    // Both do nothing, and say so, when the tab or stack was closed under the press.
     function activateFromRow(tabId) {
         if (!sidebarList.tabManager)
-            return
+            return false
+        var opened = sidebarList.organizerMode
+            ? sidebarList.tabManager.openTabInSpace(tabId)
+            : sidebarList.tabManager.activateTab(tabId)
+        if (!opened)
+            return false
         sidebarList.lastFocusedGroupId = ""
         sidebarList.sidebarRowInteracted("tab", "")
-        if (sidebarList.organizerMode)
-            sidebarList.tabManager.openTabInSpace(tabId)
-        else
-            sidebarList.tabManager.activateTab(tabId)
         sidebarList.focusWebViewRequested()
+        return true
     }
 
     function activateStackFromRow(stackId) {
         if (!sidebarList.tabManager)
-            return
+            return false
+        var opened = sidebarList.organizerMode
+            ? sidebarList.tabManager.openStackInSpace(stackId)
+            : sidebarList.tabManager.activateStack(stackId)
+        if (!opened)
+            return false
         sidebarList.lastFocusedGroupId = ""
         sidebarList.sidebarRowInteracted("stack", stackId)
-        if (sidebarList.organizerMode)
-            sidebarList.tabManager.openStackInSpace(stackId)
-        else
-            sidebarList.tabManager.activateStack(stackId)
         sidebarList.focusWebViewRequested()
+        return true
     }
 
     onDragTargetFolderIdChanged: bumpLayoutRevision()
@@ -1830,6 +1849,7 @@ Item {
         // The list now shows another Space: its active row is a fresh start, not a glide, and its
         // rows arrive without list motion (RAV-53 batch 2).
         function onWorkspaceIdChanged() {
+            listPress.drop()
             sidebarList._resetScrollOnBulk = true
             sidebarList._beginBulk()
             activePill.reset()
@@ -2383,6 +2403,7 @@ Item {
                         required archiveMinutesRemaining
 
                         width: listView.width
+                        heldClick: listPress
                         tabManager: sidebarList.tabManager
                         travelHiddenTabId: sidebarList.travelHiddenTabId
                         travelReveal: sidebarList.travelReveal
@@ -2418,7 +2439,6 @@ Item {
                         onActivateStackRequested: function(sid) {
                             sidebarList.activateStackFromRow(sid)
                         }
-                        onPressHeldChanged: function(held) { sidebarList.notePressHeld(held) }
                         onUnloadRequested: function(id) {
                             if (sidebarList.tabManager)
                                 sidebarList.tabManager.requestUnloadTab(id)
@@ -2471,6 +2491,7 @@ Item {
                         required groupId
 
                         width: listView.width
+                        heldClick: listPress
                         tabManager: sidebarList.tabManager
                         travelHiddenTabId: sidebarList.travelHiddenTabId
                         travelReveal: sidebarList.travelReveal
@@ -2632,6 +2653,7 @@ Item {
                         required tileCount
 
                         width: listView.width
+                        heldClick: listPress
                         tabManager: sidebarList.tabManager
                         workspaceId: sidebarList.workspaceId
                         gridRowIndex: index
@@ -2671,7 +2693,6 @@ Item {
                         onActivateStackRequested: function(sid) {
                             sidebarList.activateStackFromRow(sid)
                         }
-                        onTilePressHeldChanged: function(held) { sidebarList.notePressHeld(held) }
                         onOpenStackPopoverRequested: function(sid, sname, anchor) {
                             sidebarList.lastFocusedGroupId = ""
                             sidebarList.sidebarRowInteracted("stack", sid)

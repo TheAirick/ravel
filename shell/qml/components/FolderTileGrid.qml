@@ -43,7 +43,6 @@ Item {
 
     signal activateTabRequested(int tabId)
     signal activateStackRequested(string stackId)
-    signal tilePressHeldChanged(bool held)
     signal openStackPopoverRequested(string stackId, string stackName, Item anchorTile)
     signal closeStackPopoverRequested()
     signal closeTabRequested(int tabId)
@@ -109,6 +108,8 @@ Item {
     property real listShiftX: 0.0
     property real listShiftY: 0.0
     property bool pooled: false
+    // The list's record of what is held down (RAV-263).
+    property HeldClick heldClick: null
     property int _activeDragCount: 0
     property bool _destroying: false
     readonly property bool holdingDrag: _activeDragCount > 0
@@ -415,6 +416,7 @@ Item {
             travelHiddenTabId: grid.travelHiddenTabId
             travelReveal: grid.travelReveal
             pooled: grid.pooled
+            heldClick: grid.heldClick
             property bool _countedDrag: false
             onHoldingDragChanged: {
                 if (holdingDrag !== _countedDrag) {
@@ -514,7 +516,6 @@ Item {
             onPressedForHoverCard: grid.tilePressedForHoverCard()
             onActivateRequested: function(id) { grid.activateTabRequested(id) }
             onActivateStackRequested: function(sid) { grid.activateStackRequested(sid) }
-            onPressHeldChanged: function(held) { grid.tilePressHeldChanged(held) }
             onOpenStackRequested: function(sid, sname, anchor) { grid.openStackPopoverRequested(sid, sname, anchor) }
             onCloseStackRequested: grid.closeStackPopoverRequested()
             onCloseTabRequested: function(id) { grid.closeTabRequested(id) }

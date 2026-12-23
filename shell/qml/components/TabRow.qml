@@ -2,7 +2,6 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Shapes
 import Ravel.Shell
-import "ClickSlip.js" as ClickSlip
 
 // Shared tab row for Today, Pinned, Stacked Pinned (§3.5), and collapsed-group Peek children (§2.6, §2.7, §4.4, RAV-32).
 Item {
@@ -69,13 +68,13 @@ Item {
     // row reports nothing and its Behaviors are off, so taking on another tab's data on reuse snaps
     // instead of animating from the old tab's state.
     property bool pooled: false
+    // The list's record of what is held down (RAV-263).
+    property HeldClick heldClick: null
 
     // RAV-263: sent when the button is let go, never on the press: a press may become a drag, and a
     // dragged tab must not open.
     signal activateRequested(int tabId)
     signal activateStackRequested(string stackId)
-    // The row is held down / let go (SidebarList counts these: the hover sidebar stays up under a press).
-    signal pressHeldChanged(bool held)
     signal unloadRequested(int tabId)
     signal closeRequested(int tabId)
     signal closeStackRequested(string stackId)
@@ -187,8 +186,6 @@ Item {
     onPressVisualChanged: {
         if (pressVisual)
             _pressSpringActive = true
-        if (!tabRow.pooled)
-            tabRow.pressHeldChanged(pressVisual)
     }
     Component.onDestruction: {
         // The view let go of the row that holds a drag (its pool was drained): end the drag as a
@@ -199,8 +196,8 @@ Item {
         }
         if (tabRow.pooled)
             return
-        if (pressVisual)
-            tabRow.pressHeldChanged(false)
+        if (pressVisual && tabRow.heldClick)
+            tabRow.heldClick.rowGone()
         if (rowHovered)
             tabRow.hoverStateChanged(false)
         if (isActive)
@@ -212,8 +209,8 @@ Item {
     ListView.onPooled: {
         if (tabRow.pooled)
             return
-        if (pressVisual)
-            tabRow.pressHeldChanged(false)
+        if (pressVisual && tabRow.heldClick)
+            tabRow.heldClick.rowGone()
         if (rowHovered)
             tabRow.hoverStateChanged(false)
         if (isActive)
@@ -229,8 +226,6 @@ Item {
         hoverWakePill.opacity = hoverWakePill.activeHover ? 1.0 : 0.0
         if (rowHovered)
             tabRow.hoverStateChanged(true)
-        if (pressVisual)
-            tabRow.pressHeldChanged(true)
         if (tabRow.recentlySpawned)
             triggerLandingGlow()
         if (tabRow.isActive)
@@ -245,6 +240,8 @@ Item {
         tabRow._pressSpringActive = false
         hoverWakeOpacityAnim.stop()
         hoverWakePill.opacity = 0.0
+        if (underlayFxLoader.item)
+            underlayFxLoader.item.stopDropPop()
         if (pressSpringLoader.item)
             pressSpringLoader.item.rest()
         else
@@ -256,14 +253,6 @@ Item {
         if (!rowMouse.dragging)
             tabRow._pressCancelled = false
         tabRow.stopListMotion()
-    }
-
-    // The press spring ends when a drag starts. Its Animator writes the row's whole transform on the
-    // render thread, without the drag slot's offset, so the faded row was drawn at its old place, over
-    // the row that had moved there (RAV-263).
-    onIsBeingDraggedChanged: {
-        if (isBeingDragged && pressSpringLoader.item)
-            pressSpringLoader.item.rest()
     }
 
     // Ends any add/remove motion at its rest state (a row that was mid-transition when pooled).
@@ -281,6 +270,7 @@ Item {
             target: tabRow
             pressed: tabRow.pressVisual
             pressedScale: Motion.pressScaleRow
+            targetShifts: true
             onRunningChanged: {
                 if (!running && !tabRow.pressVisual && Math.abs(tabRow.scale - 1.0) < 0.0005)
                     Qt.callLater(function() {
@@ -333,9 +323,16 @@ Item {
                 if (Motion.scale > 0.0 && !tabRow.pooled)
                     rowDropPopAnim.restart()
             }
+            function stopDropPop() {
+                if (!rowDropPopAnim.running)
+                    return
+                rowDropPopAnim.stop()
+                tabRow.scale = 1.0
+            }
             function restartGlow() {
                 landingGlowAnim.restart()
             }
+            Component.onDestruction: stopDropPop()
 
             Component.onCompleted: {
                 if (tabRow._landingGlowActive)
@@ -344,18 +341,21 @@ Item {
                     rowDropPopAnim.restart()
             }
 
+            // On the property, not an Animator: the row may be shifted by the drag (see PressSpring).
             SequentialAnimation {
                 id: rowDropPopAnim
-                ScaleAnimator {
+                NumberAnimation {
                     target: tabRow
+                    property: "scale"
                     from: 1.0
                     to: 1.03
                     duration: Math.max(1, Math.round(Motion.quick * 0.5))
                     easing.type: Easing.BezierSpline
                     easing.bezierCurve: Motion.popCurve
                 }
-                ScaleAnimator {
+                NumberAnimation {
                     target: tabRow
+                    property: "scale"
                     from: 1.03
                     to: 1.0
                     duration: Math.max(1, Math.round(Motion.quick * 0.5))
@@ -543,6 +543,17 @@ Item {
         enabled: !tabRow.pooled
     }
 
+    // The left click's action, for what was pressed (HeldClick.take). §3.5: Stacked Pinned row clicks
+    // follow §3.1 (inactive -> activate MRU; active -> open StackPopover).
+    function click(pressed) {
+        if (pressed.stackId.length === 0)
+            tabRow.activateRequested(pressed.tabId)
+        else if (tabRow.isActive && tabRow.stackId === pressed.stackId)
+            tabRow.openStackRequested(tabRow.stackId, tabRow.stackName, tabRow)
+        else
+            tabRow.activateStackRequested(pressed.stackId)
+    }
+
     MouseArea {
         id: rowMouse
         // Off while the row waits in the list's pool (RAV-53 step 0): a pooled row stays in the scene
@@ -554,10 +565,6 @@ Item {
         acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
         preventStealing: true
         cursorShape: Qt.PointingHandCursor
-        property real pressX: 0
-        property real pressY: 0
-        property real pressedAtMs: 0
-        property point pressedAt // on the screen
         property bool dragging: false
 
         onPressed: function(mouse) {
@@ -567,22 +574,9 @@ Item {
             tabRow.pressedForHoverCard()
             if (mouse.button !== Qt.LeftButton)
                 return
-            pressX = mouse.x
-            pressY = mouse.y
-            pressedAtMs = Date.now()
-            pressedAt = tabRow.mapToGlobal(mouse.x, mouse.y)
             dragging = false
-        }
-
-        // The left click's action. §3.5: Stacked Pinned row clicks follow §3.1 (inactive -> activate
-        // MRU; active -> open StackPopover).
-        function click() {
-            if (!tabRow.isStack)
-                tabRow.activateRequested(tabRow.tabId)
-            else if (tabRow.isActive)
-                tabRow.openStackRequested(tabRow.stackId, tabRow.stackName, tabRow)
-            else
-                tabRow.activateStackRequested(tabRow.stackId)
+            if (tabRow.heldClick)
+                tabRow.heldClick.begin(tabRow, mouse.x, mouse.y, tabRow.tabId, tabRow.isStack ? tabRow.stackId : "")
         }
 
         onPositionChanged: function(mouse) {
@@ -590,10 +584,10 @@ Item {
                 return
             if (!(mouse.buttons & Qt.LeftButton))
                 return
-            var dist = Math.hypot(mouse.x - pressX, mouse.y - pressY)
-            if (!dragging && dist >= Qt.styleHints.startDragDistance) {
+            var at = tabRow.mapToGlobal(mouse.x, mouse.y)
+            if (!dragging && tabRow.heldClick && tabRow.heldClick.isDrag(at)) {
                 dragging = true
-                var gStart = tabRow.mapToGlobal(mouse.x, mouse.y)
+                tabRow.heldClick.dragging = true
                 tabRow.dragStarted(
                     tabRow.tabId,
                     tabRow.isPinned,
@@ -601,11 +595,10 @@ Item {
                     tabRow.stackId,
                     tabRow.isStack ? tabRow.stackName : tabRow.title,
                     tabRow.faviconSource,
-                    gStart.x,
-                    gStart.y)
+                    at.x,
+                    at.y)
             } else if (dragging) {
-                var gMove = tabRow.mapToGlobal(mouse.x, mouse.y)
-                tabRow.dragMoved(gMove.x, gMove.y)
+                tabRow.dragMoved(at.x, at.y)
             }
         }
 
@@ -616,17 +609,17 @@ Item {
             }
             if (tabRow.pooled && !dragging)
                 return
+            var at = tabRow.mapToGlobal(mouse.x, mouse.y)
             if (dragging) {
                 dragging = false
-                var gEnd = tabRow.mapToGlobal(mouse.x, mouse.y)
+                var slipped = tabRow.heldClick ? tabRow.heldClick.take(at) : null
                 // isBeingDragged is false once Escape ended the drag: then nothing happens here.
-                if (!tabRow.pooled && tabRow.isBeingDragged
-                    && ClickSlip.dragWasClick(Date.now() - pressedAtMs, pressedAt, gEnd, pressX, pressY, width, height)) {
+                if (!tabRow.pooled && tabRow.isBeingDragged && slipped) {
                     tabRow.dragEnded(-1, -1)
-                    click()
+                    tabRow.click(slipped)
                     return
                 }
-                tabRow.dragEnded(gEnd.x, gEnd.y)
+                tabRow.dragEnded(at.x, at.y)
                 return
             }
             if (mouse.button === Qt.MiddleButton) {
@@ -637,9 +630,10 @@ Item {
             } else if (mouse.button === Qt.RightButton) {
                 tabRow.contextMenuRequested(tabRow.tabId, tabRow.isStack, tabRow.stackId, mouse.x, mouse.y, tabRow)
             } else if (mouse.button === Qt.LeftButton) {
-                // Releasing outside the row cancels the click (the visual press springs back).
-                if (ClickSlip.isClick(mouse.x, mouse.y, pressX, pressY, width, height, Qt.styleHints.startDragDistance))
-                    click()
+                // Letting go somewhere else cancels the click (the visual press springs back).
+                var target = tabRow.heldClick ? tabRow.heldClick.take(at) : null
+                if (target)
+                    tabRow.click(target)
             }
         }
 
@@ -647,6 +641,8 @@ Item {
             if (dragging) {
                 dragging = false
                 tabRow.dragEnded(-1, -1)
+            } else if (tabRow.heldClick) {
+                tabRow.heldClick.rowGone()
             }
         }
     }

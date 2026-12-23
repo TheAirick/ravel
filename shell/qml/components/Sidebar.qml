@@ -324,7 +324,7 @@ Item {
         property string _cachedCrossState: ""
         property string _cachedCrossReason: ""
 
-        // Pending 220ms dwell target & live folder drag container/displacement state (RAV-32)
+        // Pending dwell target (Motion.dwellDelay, splitDwellDelay) & live folder drag container/displacement state (RAV-32)
         property string dwellKind: "" // "" | "essentialStack" | "pinnedStack" | "splitTab" | "folder" | "listSlot"
         property int dwellTargetTabId: -1
         property int dwellTargetSlotIndex: -1
@@ -1113,7 +1113,7 @@ Item {
             dragState.dwellReady = true
         }
 
-        // 2. Committed 220ms same-Space dwell target (stacking, split, or dropping into folder)
+        // 2. Committed same-Space dwell target (stacking, split, or dropping into folder)
         if (dragState.dwellReady) {
             var dwellList = target ? target.list : sidebarList
             var dwellWs = target ? target.ws : (sidebar.tabManager ? String(sidebar.tabManager.activeWorkspaceId || "") : "")

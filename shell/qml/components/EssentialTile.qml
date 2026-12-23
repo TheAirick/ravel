@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Shapes
 import Ravel.Shell
-import "ClickSlip.js" as ClickSlip
 
 // Essential tile supporting plain Essentials and 3-state Stacked Essentials (S1/S2/S3, §2.5 & §3.1–§3.4).
 Item {
@@ -38,11 +37,12 @@ Item {
     // RAV-53: dragged over its grid, the tile's place is the grid's ghost slot, so it isn't drawn.
     property bool liftedOut: false
     property bool pointerOverPopover: false
+    // The grid's record of what is held down (RAV-263).
+    property HeldClick heldClick: null
 
     // RAV-263: sent when the button is let go, never on the press: a press may become a drag, and a
     // dragged tab must not open.
     signal activateRequested(int tabId, string stackId, bool isStack)
-    signal pressHeldChanged(bool held)
     signal openStackRequested(string stackId, Item anchorTile)
     signal closeStackRequested()
     signal contextMenuRequested(real localX, real localY, Item anchorTile)
@@ -68,10 +68,9 @@ Item {
     // RAV-53 item 2: held down with the left button, not dragging.
     readonly property bool pressVisual: tileMouse.pressed && (tileMouse.pressedButtons & Qt.LeftButton) && !tileMouse.dragging
 
-    onPressVisualChanged: tile.pressHeldChanged(pressVisual)
     Component.onDestruction: {
-        if (pressVisual)
-            tile.pressHeldChanged(false)
+        if (pressVisual && tile.heldClick)
+            tile.heldClick.rowGone()
     }
 
     PressSpring {
@@ -227,69 +226,62 @@ Item {
         id: tileHover
     }
 
+    // §3.1 State machine on click, for what was pressed (HeldClick.take):
+    // - Plain Essential -> activate tab
+    // - S2 (Inactive stack) -> activate MRU (S1)
+    // - S1 (Active stack) -> open StackPopover (S3)
+    // - S3 (Open) -> close StackPopover
+    function click(pressed) {
+        if (pressed.stackId.length === 0)
+            tile.activateRequested(pressed.tabId, "", false)
+        else if (tile.stackId === pressed.stackId && tile.stackOpen)
+            tile.closeStackRequested()
+        else if (tile.stackId === pressed.stackId && tile.isActive)
+            tile.openStackRequested(tile.stackId, tile)
+        else
+            tile.activateRequested(pressed.tabId, pressed.stackId, true)
+    }
+
     MouseArea {
         id: tileMouse
         anchors.fill: parent
         acceptedButtons: Qt.LeftButton | Qt.RightButton
         cursorShape: Qt.PointingHandCursor
-        property real pressLocalX: 0
-        property real pressLocalY: 0
-        property real pressedAtMs: 0
-        property point pressedAt // on the screen
         property bool dragging: false
 
         onPressed: function(mouse) {
             if (mouse.button !== Qt.LeftButton)
                 return
-            pressLocalX = mouse.x
-            pressLocalY = mouse.y
-            pressedAtMs = Date.now()
-            pressedAt = tile.mapToGlobal(mouse.x, mouse.y)
             dragging = false
-        }
-
-        // §3.1 State machine on click:
-        // - Plain Essential -> activate tab
-        // - S2 (Inactive stack) -> activate MRU (S1)
-        // - S1 (Active stack) -> open StackPopover (S3)
-        // - S3 (Open) -> close StackPopover
-        function click() {
-            if (!tile.isStack)
-                tile.activateRequested(tile.tabId, "", false)
-            else if (tile.stackOpen)
-                tile.closeStackRequested()
-            else if (tile.isActive)
-                tile.openStackRequested(tile.stackId, tile)
-            else
-                tile.activateRequested(tile.tabId, tile.stackId, true)
+            if (tile.heldClick)
+                tile.heldClick.begin(tile, mouse.x, mouse.y, tile.tabId, tile.isStack ? tile.stackId : "")
         }
 
         onPositionChanged: function(mouse) {
             if (!(mouse.buttons & Qt.LeftButton))
                 return
-            var dist = Math.hypot(mouse.x - pressLocalX, mouse.y - pressLocalY)
-            if (!dragging && dist >= Qt.styleHints.startDragDistance) {
+            var at = tile.mapToGlobal(mouse.x, mouse.y)
+            if (!dragging && tile.heldClick && tile.heldClick.isDrag(at)) {
                 dragging = true
-                var gStart = tile.mapToGlobal(mouse.x, mouse.y)
-                tile.dragStarted(tile, gStart.x, gStart.y)
+                tile.heldClick.dragging = true
+                tile.dragStarted(tile, at.x, at.y)
             } else if (dragging) {
-                var gMove = tile.mapToGlobal(mouse.x, mouse.y)
-                tile.dragMoved(gMove.x, gMove.y)
+                tile.dragMoved(at.x, at.y)
             }
         }
 
         onReleased: function(mouse) {
+            var at = tile.mapToGlobal(mouse.x, mouse.y)
             if (dragging) {
                 dragging = false
-                var gEnd = tile.mapToGlobal(mouse.x, mouse.y)
+                var slipped = tile.heldClick ? tile.heldClick.take(at) : null
                 // isBeingDragged is false once Escape ended the drag: then nothing happens here.
-                if (tile.isBeingDragged
-                    && ClickSlip.dragWasClick(Date.now() - pressedAtMs, pressedAt, gEnd, pressLocalX, pressLocalY, width, height)) {
+                if (tile.isBeingDragged && slipped) {
                     tile.dragEnded(-1, -1)
-                    click()
+                    tile.click(slipped)
                     return
                 }
-                tile.dragEnded(gEnd.x, gEnd.y)
+                tile.dragEnded(at.x, at.y)
                 return
             }
             if (mouse.button === Qt.RightButton) {
@@ -298,15 +290,18 @@ Item {
             }
             if (mouse.button !== Qt.LeftButton)
                 return
-            // Releasing outside the tile cancels the click (the visual press springs back).
-            if (ClickSlip.isClick(mouse.x, mouse.y, pressLocalX, pressLocalY, width, height, Qt.styleHints.startDragDistance))
-                click()
+            // Letting go somewhere else cancels the click (the visual press springs back).
+            var target = tile.heldClick ? tile.heldClick.take(at) : null
+            if (target)
+                tile.click(target)
         }
 
         onCanceled: {
             if (dragging) {
                 dragging = false
                 tile.dragEnded(-1, -1)
+            } else if (tile.heldClick) {
+                tile.heldClick.rowGone()
             }
         }
     }

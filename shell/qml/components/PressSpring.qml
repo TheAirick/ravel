@@ -13,6 +13,11 @@ import Ravel.Shell
 // plays the same move (same duration, same curve) on a NumberAnimation twin that updates the item
 // every frame and can be traced against the spring.
 //
+// An Animator writes the item's whole transform on the render thread, and knows nothing of the
+// item's `transform:` list. A sidebar row is moved by one (the drag's slot, rows arriving and
+// leaving), so while an Animator ran, the row was drawn back at its unshifted place, over its
+// neighbour (RAV-263). For such a target set targetShifts: the spring then runs on the twin.
+//
 // Popovers that anchor to a pressed item use its unscaled geometry (see StackPopover), so a press
 // never moves an anchor.
 Item {
@@ -21,6 +26,7 @@ Item {
     property Item target: null
     property bool pressed: false
     property real pressedScale: Motion.pressScaleRow
+    property bool targetShifts: false
     readonly property bool running: animator.running || twin.running
 
     visible: false
@@ -72,7 +78,7 @@ Item {
             spring.target.scale = to
             return
         }
-        var anim = Motion.traceAnimators ? twin : animator
+        var anim = (Motion.traceAnimators || spring.targetShifts) ? twin : animator
         anim.to = to
         anim.duration = duration
         anim.easing.bezierCurve = curve
