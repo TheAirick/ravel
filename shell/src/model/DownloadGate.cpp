@@ -161,7 +161,7 @@ QVector<DownloadGate::HeldDownload> DownloadGate::resetPage(ViewState& view)
     view.heldOverflow = 0;
     view.pageId = m_nextPageId++;
     view.count = 0;
-    view.failureForgiven = false;
+    view.freeStarts.clear();
     view.allowedTimes.clear();
     view.clicks.clear();
     view.overCap = false;
@@ -288,11 +288,20 @@ DownloadGate::Decision DownloadGate::decide(Request const& request, qint64 nowMs
     if (request.explicitDownload)
         return allow(Why::Explicit);
 
+    // Nothing of this page is running or saved: this one is free, unless too many of those just failed.
+    bool const isFirst = view.count == 0;
+    pruneTimes(view.freeStarts, nowMs, kFreeStartWindowMs);
+    bool const keepsFailing = isFirst && view.freeStarts.size() >= kFreeStartLimit;
+    auto const allowFirst = [&]() {
+        view.freeStarts.append(nowMs);
+        return allow(Why::FirstOnPage);
+    };
+
     if (isAgent(view)) {
-        if (view.count == 0)
-            return allow(Why::FirstOnPage);
+        if (isFirst && !keepsFailing)
+            return allowFirst();
         view.agentBlocked += 1;
-        return verdict(Verdict::AgentBlock, Why::Agent);
+        return verdict(Verdict::AgentBlock, keepsFailing ? Why::KeepsFailing : Why::Agent);
     }
 
     pruneTimes(view.clicks, nowMs, kGestureWindowMs);
@@ -307,10 +316,15 @@ DownloadGate::Decision DownloadGate::decide(Request const& request, qint64 nowMs
         return verdict(Verdict::Hold, Why::PromptUp);
     }
 
-    if (view.count == 0)
-        return allow(Why::FirstOnPage);
+    if (isFirst && !keepsFailing)
+        return allowFirst();
 
-    switch (permissionFor(view)) {
+    AutoDownloadPermission const permission = permissionFor(view);
+    // An allowed site has its own cap below. For any other, a question about files that all fail helps nobody.
+    if (keepsFailing && permission != AutoDownloadPermission::Allow)
+        return verdict(Verdict::Block, Why::KeepsFailing);
+
+    switch (permission) {
     case AutoDownloadPermission::Block:
         view.count += 1;
         return verdict(Verdict::Block, Why::SiteBlocked);
@@ -334,10 +348,9 @@ bool DownloadGate::noteNothingSaved(quint64 pageId)
     for (auto& view : m_views) {
         if (view.pageId != pageId)
             continue;
-        if (view.failureForgiven || view.count == 0)
+        if (view.count == 0)
             return false;
-        // The burst cap still counts it (allowedTimes).
-        view.failureForgiven = true;
+        // The burst cap (allowedTimes) and the limit on first tries (freeStarts) still count it.
         view.count -= 1;
         return true;
     }
@@ -371,11 +384,13 @@ DownloadGate::Answer DownloadGate::answerPrompt(int viewKey, bool allow, qint64 
     it->held.clear();
     it->heldOverflow = 0;
     it->overCap = false;
+    // Answered downloads count, also blocked ones: if the page's first is still running and then
+    // fails, the page doesn't get another free one after a Block.
+    it->count += static_cast<int>(held.size());
     if (allow) {
         answer.remembered = AutoDownloadPermission::Allow;
         for (auto const& download : held)
             (download.canFetchAgain() ? answer.released : answer.notFetchable).append(download);
-        it->count += static_cast<int>(held.size());
         // The user allowed this many: the cap's window starts again from here.
         it->allowedTimes.clear();
         it->allowedTimes.append(nowMs);

@@ -96,6 +96,8 @@ char const* whyName(DownloadGate::Why why)
         return "after a click";
     case DownloadGate::Why::FirstOnPage:
         return "the page's first";
+    case DownloadGate::Why::KeepsFailing:
+        return "its downloads keep failing";
     case DownloadGate::Why::SiteAllowed:
         return "site allowed";
     case DownloadGate::Why::SiteBlocked:

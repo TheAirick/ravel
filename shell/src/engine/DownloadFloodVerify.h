@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cstdint>
 #include <thread>
+#include <vector>
 
 class QQmlApplicationEngine;
 class QQmlError;
@@ -20,9 +21,14 @@ namespace Ravel {
 //                         T-2 on its own 1.5 s after the click
 //   /plain                a plain page
 //   /dl?t=T&i=K           an attachment named "T-K.txt"
-//   /fail-first?t=T       a page with links to two downloads that fail (/dead) and two that work; the
-//                         check starts them with window.__start(id)
+//   /fail-first?t=T&n=N   a page with links to N downloads that fail (/dead), two that work and one that
+//                         never ends; the check starts them with window.__start(0..N+1 or 'stall')
+//   /fail-frame?t=T       the same page (N=2) in a frame
+//   /fail-popup?t=T       window.__open() opens it in a window, and so does a click on the page
 //   /dead                 hangs up without an answer
+//   /stall?t=T            an attachment that starts and never ends
+//   /sw/page?t=T          a page whose service worker answers /sw/file with an attachment that has no byte
+//                         yet; window.__fail() makes it fail. Links 0 and 1 work.
 class DownloadFloodFixtureServer {
 public:
     DownloadFloodFixtureServer() = default;
@@ -44,6 +50,7 @@ private:
     uint16_t m_port { 0 };
     std::atomic<bool> m_stop { false };
     std::atomic<int> m_downloadRequests { 0 };
+    std::vector<int> m_stalled; // the server thread's own; open until stop()
     std::thread m_thread;
 };
 
@@ -52,7 +59,8 @@ private:
 // on disk) behind the prompt bar; Allow saves all 11 and is remembered (the next burst is saved
 // without asking); Block on another site saves nothing more and is remembered; leaving the page
 // drops what is held; a click on the page lets one more download through; one that fails with nothing
-// saved doesn't use up the page's first, but only once; no QML warnings.
+// saved never uses up the page's first (also in a frame and in a window it opened), a canceled one does,
+// and a stream of failing ones stops by itself without a question; no QML warnings.
 // Saves light and dark screenshots of the prompt to $RAVEL_DOWNLOAD_SHOT_DIR when set. Exits the
 // app with the result.
 void runDownloadFloodVerify(QQmlApplicationEngine& engine, DownloadFloodFixtureServer const& siteA,
