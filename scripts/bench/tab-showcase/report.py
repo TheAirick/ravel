@@ -105,17 +105,23 @@ def chart_over_time(data: dict, out: Path, n, skip: frozenset = frozenset()) -> 
         ax.plot(xs, ys, color="#bbbbbb" if b in skip else COLOR[b], linewidth=2, solid_capstyle="round",
                 linestyle="--" if b in skip else "-")
         ends.append([ys[-1], xs[-1], b])
-    # Direct labels at the line ends, nudged apart so they never collide.
+        ax.plot([xs[-1]], [ys[-1]], marker="o", markersize=5, color="#bbbbbb" if b in skip else COLOR[b])
+    # Direct labels at the line ends, nudged apart so they never collide; the dots stay at the real value.
     ends.sort()
     top = max((e[0] for e in ends), default=1)
     gap = top * 0.06
+    name = lambda b: SHORT[b] + (" (not comparable)" if b in skip else "")  # noqa: E731
+    ends = [[y, x, name(b)] for y, x, b in ends]
+    for i in range(len(ends) - 1, 0, -1):  # lines that end in the same place share one label
+        if ends[i][0] - ends[i - 1][0] < gap / 4:
+            ends[i - 1][1], ends[i - 1][2] = max(ends[i - 1][1], ends[i][1]), f"{ends[i - 1][2]} / {ends[i][2]}"
+            del ends[i]
     for i in range(1, len(ends)):
         if ends[i][0] - ends[i - 1][0] < gap:
             ends[i][0] = ends[i - 1][0] + gap
-    for y, x, b in ends:
-        ax.annotate(f"{SHORT[b]}" + (" (not comparable)" if b in skip else ""), xy=(x, y), xytext=(8, 0), textcoords="offset points", va="center",
+    for y, x, label in ends:
+        ax.annotate(label, xy=(x, y), xytext=(8, 0), textcoords="offset points", va="center",
                     fontsize=10, color=TEXT)
-        ax.plot([x], [y], marker="o", markersize=5, color="#bbbbbb" if b in skip else COLOR[b])
     ax.set_xlabel("minutes since the browser started", color=TEXT2)
     ax.set_ylabel("memory, all processes, swapped-out memory counted (GB)", color=TEXT2)
     ax.set_ylim(bottom=0)

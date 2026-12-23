@@ -1,0 +1,41 @@
+{
+ "harness_commit": "89cd191c7467",
+ "harness_dirty": false,
+ "ravel_commit": "13af7072360ef98be2cb014ae0cea820746e6c07",
+ "ravel_store_path": "/nix/store/nmbvp1ccli59mb06vnfq2rpbds5mkyqv-ravel-0.1.0",
+ "browser": "ravel-aggressive",
+ "machine": {
+  "kernel": "6.1.0-59-cloud-amd64",
+  "cpu": "AMD EPYC 7B13",
+  "cpus": 16,
+  "mem_total_mb": 32103,
+  "swap_total_mb": 8025,
+  "swappiness": "60",
+  "zram": {
+   "zram0": {
+    "disksize_mb": 8025,
+    "algorithm": "lzo"
+   }
+  },
+  "thp": "[always] madvise never",
+  "psi": true
+ },
+ "memory_guard": {
+  "min_available_gb": 1.0,
+  "min_swap_free_gb": 0.0,
+  "max_wait_s": 1800.0,
+  "stop": false
+ },
+ "reserve_gb": 0.0,
+ "user_session": {
+  "systemd_user": "running",
+  "bus": "/run/user/1000/bus"
+ },
+ "browser_version": "Ravel nmbvp1ccli59mb06vnfq2rpbds5mkyqv-ravel-0.1.0",
+ "tab_scopes_after_3_sites": 24,
+ "decoys": {
+  "ad_script": "loaded",
+  "tracker": "loaded",
+  "cookie_banner": "shown"
+ }
+}

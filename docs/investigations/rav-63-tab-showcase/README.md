@@ -12,6 +12,7 @@ and the raw files.
 | Run | Sites | Notes |
 | --- | --- | --- |
 | [2026-12-16](2026-12-16/README.md) | 100 (`sites-100.tsv`) | First full run, cloud machine: Ravel a6adec2 (default and most aggressive sleep), Chromium 159, Firefox 162. Runs Dec 17 to 18. The aggressive Ravel run is not comparable (its tab freezer was off after a machine restart), and an 8 GB memory guard kept every browser out of memory pressure |
+| [2026-12-22](2026-12-22/README.md) | 100 (`sites-100.tsv`) | Cloud machine, Dec 22 to 23: Ravel 0.1.0-nightly.12 (default and most aggressive sleep), Chromium 159, Firefox 162. All four comparable. The 300-site run and the run on a machine acting as 16 GB are still to come |
 | [2026-12-17-local](2026-12-17-local/README.md) | 100 (Ravel stopped at 35) | Erik's PC (real hardware): Ravel 14d30db and Helium 0.19; Helium not comparable (its uBlock Origin was on) |
 
 ## How to run it again
@@ -30,19 +31,21 @@ the VM's next start. A browser that already has results for the date is skipped,
 comparison picks up where it stopped. The run's results are cached in `~/.cache/ravel/tab-showcase/<date>/`.
 The report goes into this folder. Commit it by hand.
 
-### The next runs (after RAV-70, the memory budget, is in `main`)
+Add `--browsers ravel` (or `chromium`, `firefox`, `ravel-aggressive`) to run one browser per command, so the
+machine is free in between, and `--end-by HH:MM` to never start a run that can't end by then (it also stops
+one that is still going at that time).
 
-All on one Ravel commit, one harness commit and, as far as the VM allows, one day:
+### The runs still to come
 
 ```sh
-R=$(git rev-parse --short main)
-# 1. All four browsers again, with the memory guard only as a 1 GB emergency floor (the default now).
-scripts/bench/tab-showcase/run.sh --rev $R --date <D>
-# 2. The same on a 32 GB builder acting as a 16 GB machine: 16 GB sits in a balloon for the whole run,
-#    so Ravel's and Firefox's low-memory unloading get tested. Results go to <D>-mem16.
-scripts/bench/tab-showcase/run.sh --rev $R --date <D> --reserve-gb 16
-# 3. 300 sites (the first 100 are the 100-site list). About 3 h 20 min per browser, inside the VM's 4 h.
+R=13af707
+# 300 sites (the first 100 are the 100-site list). About 3 h 20 min per browser, inside the VM's 4 h.
 scripts/bench/tab-showcase/run.sh --rev $R --date <D>-300 --sites scripts/bench/tab-showcase/sites-300.tsv
+# The 100 sites on a 32 GB builder acting as a 16 GB machine: 16 GB sits in a balloon for the whole run, so
+# Ravel's and Firefox's low-memory unloading get tested. Results go to <D>-mem16.
+scripts/bench/tab-showcase/run.sh --rev $R --date <D> --reserve-gb 16
+# Ravel exactly as installed, with its blocker on: its own date, never in the comparison.
+scripts/bench/tab-showcase/run.sh --rev $R --date <D>-as-installed --browsers ravel-as-installed
 ```
 
 - **One harness, one Ravel.** A date remembers the harness commit and the Ravel commit of its first run and
@@ -98,21 +101,24 @@ The harness is in `scripts/bench/tab-showcase/`:
    virtual X display (Xvfb, software rendering, no GPU), as a user service on the VM. The first tab is a
    plain magenta "home" page. The harness uses it to find the page area on the screen.
 2. **Open every site** in list order, each in a new foreground tab shown for 8 s, with a screenshot.
-   After the 100 sites comes one local probe page.
+   After the 100 sites comes one local probe page. In Ravel the tabs are in its saved session from the start,
+   not loaded; each loads when it is first shown, at the same pace as the others open theirs.
 3. **Use 10 tabs**, all in the same way. These are 9 real sites (Wikipedia, GitHub, YouTube, MDN,
    Hacker News, DuckDuckGo, Python docs, the Rust Book, Arch Wiki) plus the probe page. On each, the
-   harness scrolls down (3 presses of Space), plays and pauses the video, or types a sentence into
+   harness scrolls down (40 presses of the Down arrow; 3 of Space before Dec 22), plays and pauses the video, or types a sentence into
    a text field. Then it screenshots the tab as it was left.
 4. **Leave it alone** for 130 minutes on the home tab. The time is long enough for every browser's
    own sleeping to start (Chromium's "Maximum" discards a tab after 2 hours). Memory, CPU and tab
    states are sampled every 30 s. The last 5 minutes are the **idle CPU window**. In that window the harness
-   does nothing but read `/proc` and cgroup files, not even the browser's tab list.
+   does nothing but read `/proc` and cgroup files, not even the browser's tab list. Chromium's tab list is only
+   read just before and after that window, because reading it opens a page that costs Chromium memory and CPU.
 5. **Wake the 10 used tabs**, one after another. Each switch goes back home first, then to the tab.
    The harness reads the screen every few milliseconds and writes down two times. **First paint** is the
    first frame where the page area shows content. **Settled** is when it stops changing. Then it checks whether the tab
-   is **back where it was left**. On real sites it reads the scroll position, the video time and the typed text
-   through the browser's automation. On the probe page, the page itself reports them, the same
-   way in every browser.
+   is **back where it was left**, by comparing the pictures taken before and after, the same way for every
+   browser: the page counts as back when it sits within 3 pixels of where it was and at least 70% of it matches.
+   YouTube and DuckDuckGo are judged by eye (`by_eye.json`), because a video and a typed text are what
+   matter there. The probe page reports its own scroll position, video time and typed text.
 
 ## What is measured, and how
 
@@ -126,6 +132,8 @@ The harness is in `scripts/bench/tab-showcase/`:
 - **Wake time:** from the switch command to the first frame whose page area changed to content
   (not the home tab's flat magenta). This is "click to first paint" without a mouse: the switch
   goes through each browser's own automation, never through synthetic desktop input.
+- **Other programs:** every sample also records the CPU used by everything that is not the browser or the
+  harness, and the time the cloud host took away. A disturbed run is redone, not explained away.
 - **Rendered correctly:** a site counts as blank when its page area is one flat colour after the 8 s
   dwell. That catches pages that never drew, not pages that drew wrongly. For that, look at the
   `render-<browser>.jpg` contact sheets.
@@ -134,7 +142,10 @@ The harness is in `scripts/bench/tab-showcase/`:
 
 - Same site list, same order, same steps, same machine (16 cores AMD Zen 3, 32 GB, 8 GB zram), one browser at a time,
   one harness commit and one Ravel commit per date (the harness refuses to mix them).
-- No logged-in accounts, no extensions, no content blockers in any browser. Every browser uses
+- No logged-in accounts, no extensions, no content blockers in any browser. Ravel's own blocker and its
+  hiding of cookie banners, on by default since Dec 19, are switched off. The probe page carries three
+  decoys (an address that looks like an ad script, one that looks like a tracker, and a cookie banner), and a
+  run fails if any browser blocked one. Every browser uses
   the same fonts (Ravel's fonts.conf: Inter, DejaVu and the system's fonts).
 - Chromium and Firefox come from one pinned nixpkgs (`NIXPKGS` in `run.sh`), so a rerun gets the
   same versions. Ravel is built from the given commit.
