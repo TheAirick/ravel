@@ -166,6 +166,7 @@ Item {
     property var _activeContextMenuData: null
     property Item _activeContextMenuView: null
     property var _activeAutofillContext: null
+    property bool _autofillTryingAgain: false // "Try again" was clicked for the current field
     property Item _activeAutofillView: null
 
     function openFindBar() {
@@ -353,8 +354,14 @@ Item {
         }
         _activeAutofillView = webView
         _activeAutofillContext = ctx
+        _autofillTryingAgain = false
         // Use the live document-verified origin from the probe rather than pending webView.url (M1).
-        CredentialManager.queryForOrigin(origin, Number(ctx.tabId !== undefined ? ctx.tabId : -1))
+        var tabId = Number(ctx.tabId !== undefined ? ctx.tabId : -1)
+        // Asked for by hand, a failure from a moment ago isn't the answer: ask again (RAV-270).
+        if (manual && !CredentialManager.hasIndex)
+            CredentialManager.retryForOrigin(origin, tabId)
+        else
+            CredentialManager.queryForOrigin(origin, tabId)
     }
 
     function triggerManualAutofill() {
@@ -1949,10 +1956,11 @@ Item {
                 canvasFrame.tabManager.focusActiveWebView()
         }
         onRefreshRequested: {
-            CredentialManager.refreshIndex()
             var ctx = canvasFrame._activeAutofillContext
-            if (ctx)
-                CredentialManager.queryForOrigin(String(ctx.origin || ""), Number(ctx.tabId !== undefined ? ctx.tabId : -1))
+            if (!ctx)
+                return
+            canvasFrame._autofillTryingAgain = true
+            CredentialManager.retryForOrigin(String(ctx.origin || ""), Number(ctx.tabId !== undefined ? ctx.tabId : -1))
         }
         onAboutToHide: {
             if (!closedInternally && !closedBySelection && (closedByEscape || manualFocus) && canvasFrame.tabManager)
@@ -1988,13 +1996,17 @@ Item {
                 return
             var hasEntries = entries && entries.length > 0
             var manual = Boolean(ctx.manualTrigger)
-            if (!hasEntries && !manual) {
+            // "Try again" always gets its answer in the pop-out, unless it was closed meanwhile.
+            var tryingAgain = canvasFrame._autofillTryingAgain
+            if (tryingAgain && !autofillPopup.visible)
+                return
+            if (!hasEntries && !manual && !tryingAgain) {
                 if (autofillPopup.visible)
                     autofillPopup.closeInternally()
                 return
             }
             var kind = String(ctx.fieldKind || "username")
-            if (!manual && kind === "otp") {
+            if (!manual && !tryingAgain && kind === "otp") {
                 var anyTotp = false
                 if (RavelConfig.credentialsFillTotp && entries) {
                     for (var i = 0; i < entries.length; ++i) {

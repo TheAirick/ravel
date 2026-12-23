@@ -451,6 +451,9 @@ bool TabManager::closeStack(QString const& stackId)
         return false;
 
     TabStackEntry const stack = m_stacks.at(stackIdx);
+    ClosedTabsStep closedStep = closedStepForTabs(ClosedTabsStep::Kind::Stack, stack.memberTabIds, stack.mruTabId);
+    if (stack.isEssential)
+        closedStep.essentialSlot = static_cast<int>(m_essentialSlots.indexOf(essential_stack_slot_key(stackId)));
     m_stacks.remove(stackIdx);
     if (stack.isEssential)
         removeEssentialSlotKey(essential_stack_slot_key(stackId));
@@ -489,6 +492,8 @@ bool TabManager::closeStack(QString const& stackId)
         if (memberSet.contains(ws.lastActiveTabId))
             ws.lastActiveTabId = -1;
     }
+
+    rememberClosedStep(std::move(closedStep));
 
     if (!memberRows.isEmpty())
         emit countChanged();

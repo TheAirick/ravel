@@ -1,0 +1,39 @@
+# RAV-63 normal day: 4 tabs in use and 30 left alone. Same pages, same order, in both browsers.
+# Format: role <TAB> name <TAB> URL. All public, signed out. The 30 quiet ones come from sites-100.tsv.
+# Stand-ins, as nothing may sign in: DEV Community's public feed for a social feed, the StackEdit text editor for a
+# web app (instead of mail or an online document), and Vimeo for YouTube (which broke off with "Something went wrong"
+# in Helium after 17 seconds). The film is long enough never to end during the test.
+quiet	Wikipedia: Main Page	https://en.wikipedia.org/wiki/Main_Page
+quiet	Google	https://www.google.com/
+quiet	BBC News	https://www.bbc.com/news
+quiet	GitHub: Ladybird	https://github.com/LadybirdBrowser/ladybird
+quiet	MDN: JavaScript	https://developer.mozilla.org/en-US/docs/Web/JavaScript
+quiet	Amazon	https://www.amazon.com/
+quiet	Hacker News	https://news.ycombinator.com/
+quiet	DuckDuckGo	https://duckduckgo.com/
+quiet	The Guardian	https://www.theguardian.com/international
+quiet	Python docs	https://docs.python.org/3/
+quiet	CNN	https://www.cnn.com/
+quiet	GitHub: Linux kernel	https://github.com/torvalds/linux
+quiet	Rust Book	https://doc.rust-lang.org/book/
+quiet	AP News	https://apnews.com/
+quiet	IMDb	https://www.imdb.com/
+quiet	NPR	https://www.npr.org/
+quiet	The Verge	https://www.theverge.com/
+quiet	Internet Archive	https://archive.org/
+quiet	Al Jazeera	https://www.aljazeera.com/
+quiet	GitHub: Trending	https://github.com/trending
+quiet	Ars Technica	https://arstechnica.com/
+quiet	Go docs	https://go.dev/doc/
+quiet	Weather.com	https://weather.com/
+quiet	IKEA	https://www.ikea.com/us/en/
+quiet	React	https://react.dev/
+quiet	Arch Wiki	https://wiki.archlinux.org/title/Main_page
+quiet	TechCrunch	https://techcrunch.com/
+quiet	Allrecipes	https://www.allrecipes.com/
+quiet	Phoronix	https://www.phoronix.com/
+quiet	Airbnb	https://www.airbnb.com/
+video	Vimeo: Sintel	https://vimeo.com/59785024
+feed	DEV Community	https://dev.to/
+app	StackEdit	https://stackedit.io/app
+article	Wikipedia: Linux	https://en.wikipedia.org/wiki/Linux

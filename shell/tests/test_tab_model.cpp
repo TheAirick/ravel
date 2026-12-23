@@ -13677,6 +13677,209 @@ void test_rav160_transient_active_state_does_not_save_session()
         "RAV-160: real persisted tab mutation still triggers debounced background session save");
 }
 
+// RAV-265: tabs closed as one split or stack come back together: one line in Recently Closed, one
+// Ctrl+Shift+T, and a split or stack again.
+void test_rav265_closed_together_comes_back_together()
+{
+    using namespace Ravel;
+    auto url = [](char const* name) { return QStringLiteral("https://%1.example/").arg(QLatin1String(name)); };
+    auto rowOf = [](TabManager const& m, QString const& wanted) {
+        for (int row = 0; row < m.rowCount(); ++row) {
+            if (m.data(m.index(row, 0), TabManager::UrlRole).toString() == wanted)
+                return row;
+        }
+        return -1;
+    };
+    auto idOf = [&](TabManager const& m, QString const& wanted) {
+        int const row = rowOf(m, wanted);
+        return row < 0 ? -1 : m.data(m.index(row, 0), TabManager::TabIdRole).toInt();
+    };
+    RavelConfig cfg(false);
+
+    // A split of three, with its own widths and the middle pane in front.
+    {
+        TabManager m;
+        m.setConfigForTesting(&cfg);
+        m.setAutoSaveEnabled(false);
+        m.createTab(url("before"), true);
+        int const a = m.createTab(url("a"), true);
+        int const b = m.createTab(url("b"), false);
+        int const c = m.createTab(url("c"), false);
+        m.createTab(url("after"), false);
+        m.setTabPresentationForTesting(a, QStringLiteral("Page A"), {});
+        m.setTabPresentationForTesting(b, QStringLiteral("Page B"), {});
+        m.setTabPresentationForTesting(c, QStringLiteral("Page C"), {});
+        QString const split = m.splitTabs(a, b);
+        m.splitTabs(b, c);
+        m.setSplitPaneRatios(split, { 0.5, 0.3, 0.2 });
+        m.activateTab(b);
+        m.clearClosedTabsForTesting();
+
+        check(m.requestCloseSplitGroup(split) && m.rowCount() == 2, "RAV-265: the whole split closes");
+        QVariantList const listed = m.closedTabsForWorkspace(QStringLiteral("default"), 10);
+        check(m.closedTabCount() == 1 && listed.size() == 1,
+            "RAV-265: a split closed as a whole is one line in Recently Closed");
+        QVariantMap const line = listed.value(0).toMap();
+        check(line.value(QStringLiteral("title")).toString() == QStringLiteral("Page A + Page B + Page C")
+                && line.value(QStringLiteral("detail")).toString() == QStringLiteral("Split of 3 tabs")
+                && line.value(QStringLiteral("tabCount")).toInt() == 3,
+            "RAV-265: that line names every tab and says it was a split");
+
+        int const shown = m.reopenLastClosedTab();
+        auto const* tab = m.tabById(shown);
+        auto const* sg = tab ? m.splitGroupById(tab->splitGroupId) : nullptr;
+        check(m.rowCount() == 5 && sg && sg->paneTabIds.size() == 3
+                && sg->paneTabIds == QVector<int> { idOf(m, url("a")), idOf(m, url("b")), idOf(m, url("c")) },
+            "RAV-265: one Ctrl+Shift+T brings all three back as a split, in the same order");
+        check(sg && qAbs(sg->paneRatios.at(0) - 0.5) < 0.001 && qAbs(sg->paneRatios.at(2) - 0.2) < 0.001,
+            "RAV-265: the panes keep their widths");
+        check(shown == idOf(m, url("b")) && m.activeTabId() == shown && m.activeSplitPaneIds().size() == 3,
+            "RAV-265: the pane that was in front is in front again, with the others beside it");
+        check(rowOf(m, url("before")) == 0 && rowOf(m, url("a")) == 1 && rowOf(m, url("c")) == 3 && rowOf(m, url("after")) == 4,
+            "RAV-265: the split goes back to its old place");
+        check(m.closedTabCount() == 0 && m.reopenLastClosedTab() == -1 && m.rowCount() == 5,
+            "RAV-265: nothing is left to bring back a second time");
+    }
+
+    // A pinned stack in a folder, brought back from its line in Recently Closed.
+    {
+        TabManager m;
+        m.setConfigForTesting(&cfg);
+        m.setAutoSaveEnabled(false);
+        int const other = m.createTab(url("other"), true);
+        QString const folder = m.createGroup(QStringLiteral("Folder"), /*isPinned=*/true);
+        int const a = m.createTabInGroup(folder, url("a"), false);
+        int const b = m.createTabInGroup(folder, url("b"), false);
+        int const c = m.createTabInGroup(folder, url("c"), false);
+        QString const stack = m.stackTabs(a, b);
+        m.stackTabs(a, c);
+        m.renameStack(stack, QStringLiteral("Reading"));
+        m.activateTab(c);
+        m.activateTab(other);
+        m.clearClosedTabsForTesting();
+
+        // One tab closed out of the stack first, then the rest of it: two separate steps back.
+        check(m.closeTab(b) && m.requestCloseStack(stack) && m.rowCount() == 1, "RAV-265: the whole stack closes");
+        QVariantList const listed = m.closedTabsForWorkspace(QStringLiteral("default"), 10);
+        QVariantMap const line = listed.value(0).toMap();
+        check(listed.size() == 2 && line.value(QStringLiteral("title")).toString() == QStringLiteral("Reading")
+                && line.value(QStringLiteral("detail")).toString() == QStringLiteral("Stack of 2 tabs"),
+            "RAV-265: a stack closed as a whole is one line with the stack's name");
+
+        int const shown = m.reopenClosedTabAt(line.value(QStringLiteral("index")).toInt());
+        auto const* tab = m.tabById(shown);
+        auto const* st = tab ? m.stackById(tab->stackId) : nullptr;
+        check(st && st->name == QStringLiteral("Reading") && !st->isEssential
+                && st->memberTabIds == QVector<int> { idOf(m, url("a")), idOf(m, url("c")) },
+            "RAV-265: picking it in Recently Closed brings the stack back with its name and order");
+        check(tab && tab->url == url("c") && m.activeTabId() == shown && tab->isPinned && tab->groupId == folder,
+            "RAV-265: the tab last used in the stack is shown, still pinned in its folder");
+        auto const* asleep = m.tabById(idOf(m, url("a")));
+        check(tab && tab->isLoaded && asleep && !asleep->isLoaded,
+            "RAV-265: only the shown tab of the stack loads");
+
+        int const again = m.reopenLastClosedTab();
+        tab = m.tabById(again);
+        st = tab ? m.stackById(tab->stackId) : nullptr;
+        check(tab && tab->url == url("b") && st && st->memberTabIds.size() == 3 && st->memberTabIds.at(1) == again,
+            "RAV-265: the tab closed out of the stack before it goes back into it");
+    }
+
+    // An Essential stack goes back to its old tile.
+    {
+        TabManager m;
+        m.setConfigForTesting(&cfg);
+        m.setAutoSaveEnabled(false);
+        QVector<int> ids;
+        for (char const* name : { "e0", "e1", "e2", "e3" }) {
+            ids.append(m.createTab(url(name), true));
+            m.setTabEssential(ids.last(), true);
+        }
+        QString const stack = m.stackTabs(ids.at(1), ids.at(2));
+        QStringList const slotsBefore = m.essentialSlots();
+        m.clearClosedTabsForTesting();
+        check(m.requestCloseStack(stack), "RAV-265: an Essential stack closes");
+        int const shown = m.reopenLastClosedTab();
+        auto const* tab = m.tabById(shown);
+        check(tab && tab->isEssential && !tab->stackId.isEmpty() && m.essentialSlots() == slotsBefore,
+            "RAV-265: an Essential stack comes back in its old tile");
+    }
+
+    // "Leave site?" and the person stays: nothing closes and nothing is listed. Leaving lists it once.
+    {
+        TabManager m;
+        m.setConfigForTesting(&cfg);
+        m.setAutoSaveEnabled(false);
+        QSet<int> asks;
+        m.setCloseHooksForTesting({
+            .isLiveWebTab = [](int) { return true; },
+            .needsBeforeUnloadCheck = [&](int id) { return asks.contains(id); },
+            .requestClose = [](int) {},
+            .requestClosePreflight = [](int) {},
+            .requestCloseWithoutPrompting = [](int) {},
+            .answerBeforeUnload = {},
+        });
+        int const a = m.createTab(url("a"), true);
+        int const b = m.createTab(url("b"), false);
+        QString const split = m.splitTabs(a, b);
+        asks.insert(b);
+        m.clearClosedTabsForTesting();
+        m.requestCloseSplitGroup(split);
+        m.notifyPreflightCompletedForTesting(b, false);
+        check(m.rowCount() == 2 && m.splitGroupById(split) && m.closedTabCount() == 0,
+            "RAV-265: staying on the page keeps the split and lists nothing");
+        m.requestCloseSplitGroup(split);
+        m.notifyPreflightCompletedForTesting(b, true);
+        m.notifyEngineClosedForTesting(b);
+        check(m.rowCount() == 0 && m.closedTabCount() == 1
+                && m.closedTabsForWorkspace(QStringLiteral("default"), 10).value(0).toMap().value(QStringLiteral("tabCount")).toInt() == 2,
+            "RAV-265: leaving closes the split and lists it once");
+        m.reopenLastClosedTab();
+        check(m.rowCount() == 2 && m.activeSplitPaneIds().size() == 2, "RAV-265: and it comes back as a split");
+    }
+
+    // Tabs with nothing to bring back are left out, as when they are closed alone.
+    {
+        TabManager m;
+        m.setConfigForTesting(&cfg);
+        m.setAutoSaveEnabled(false);
+        int const a = m.createTab(url("a"), true);
+        int const empty = m.createSplitWithNewTab(a, QString());
+        m.clearClosedTabsForTesting();
+        check(empty >= 0 && m.closeSplitGroup(m.tabById(a)->splitGroupId) && m.closedTabCount() == 1,
+            "RAV-265: a split with an empty pane lists only the real tab");
+        QVariantMap const line = m.closedTabsForWorkspace(QStringLiteral("default"), 10).value(0).toMap();
+        int const shown = m.reopenLastClosedTab();
+        check(line.value(QStringLiteral("detail")).toString() == QStringLiteral("a.example")
+                && m.rowCount() == 1 && m.tabById(shown) && m.tabById(shown)->splitGroupId.isEmpty(),
+            "RAV-265: it comes back as an ordinary tab");
+    }
+
+    // Sandboxed tabs: never listed, and only back in a Space with those logins, as for a single tab.
+    {
+        TabManager m;
+        m.setConfigForTesting(&cfg);
+        m.setAutoSaveEnabled(false);
+        m.createTab(url("home"), true);
+        QString const sandbox = m.createWorkspace(QStringLiteral("Sandbox"));
+        cfg.setSpaceLoginsMode(sandbox, QStringLiteral("sandboxed"));
+        m.switchWorkspace(sandbox);
+        int const a = m.createTab(url("a"), true);
+        int const b = m.createTab(url("b"), false);
+        m.clearClosedTabsForTesting();
+        check(m.isWorkspaceSandboxed(sandbox) && m.closeSplitGroup(m.splitTabs(a, b))
+                && m.closedTabsForWorkspace(sandbox, 10).isEmpty()
+                && m.closedTabsForWorkspace(QStringLiteral("default"), 10).isEmpty(),
+            "RAV-265: a Sandboxed split is listed nowhere");
+        m.switchWorkspace(QStringLiteral("default"));
+        check(m.reopenLastClosedTab() == -1, "RAV-265: a Sandboxed split never comes back in another Space");
+        m.switchWorkspace(sandbox);
+        int const shown = m.reopenLastClosedTab();
+        check(shown >= 0 && m.tabById(shown)->workspaceId == sandbox && m.activeSplitPaneIds().size() == 2,
+            "RAV-265: in its own Space a Sandboxed split comes back, as a single tab does");
+    }
+}
+
 int main(int argc, char* argv[])
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -13686,6 +13889,7 @@ int main(int argc, char* argv[])
         return run_rav55_crash_mid_save_child(QString::fromLocal8Bit(argv[2]));
 
     test_tab_creation_switching_and_closing();
+    test_rav265_closed_together_comes_back_together();
     test_config_reads_toml_like_raveld();
     test_archived_sandboxed_tabs_remember_it();
     test_saved_error_page_names_are_cleared();

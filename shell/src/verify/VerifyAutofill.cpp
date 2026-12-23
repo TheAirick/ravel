@@ -1,4 +1,5 @@
 #include "config/RavelConfig.h"
+#include "credentials/CredentialBackends.h"
 #include "credentials/CredentialManager.h"
 #include "credentials/CredentialMatcher.h"
 #include "engine/RavelWebViewItem.h"
@@ -18,6 +19,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QIODevice>
+#include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QKeyEvent>
@@ -136,6 +138,7 @@ bool runVerifyAutofill(VerifyContext& ctx)
                     QString user2;
                     QString pass2;
                     std::atomic<bool> failList { false };
+                    std::atomic<int> listCalls { 0 };
                     std::atomic<bool> includeSecond { false };
                     std::atomic<bool> includeSecondMatching { false };
                     std::atomic<bool> entryHasTotp { true };
@@ -144,6 +147,7 @@ bool runVerifyAutofill(VerifyContext& ctx)
                     QString providerName() const override { return QStringLiteral("1Password"); }
                     bool listEntries(QVector<Ravel::CredentialEntry>& out, QString& err) override
                     {
+                        ++listCalls;
                         if (failList.load()) {
                             err = listErr;
                             out.clear();
@@ -965,6 +969,79 @@ bool runVerifyAutofill(VerifyContext& ctx)
                         .arg(slowTab150Opened ? "true" : "false")
                         .arg(vimEditableShortCircuit ? "true" : "false"));
 
+                // Step 5c (RAV-270): when 1Password says no, the pop-out shows the whole message, and "Try again"
+                // asks 1Password again at once and keeps the answer on screen, whatever it is.
+                {
+                    QString const normalErr = mockBackend->listErr;
+                    QString const message = Ravel::CredentialBackends::messageForProblem(
+                        QStringLiteral("1password"), Ravel::CredentialBackends::ToolProblem::Refused);
+                    auto const child = [&](char const* name) { return autofillPopup->findChild<QQuickItem*>(QLatin1String(name)); };
+                    auto const shows = [&](QString const& text) {
+                        return autofillPopup->property("visible").toBool() && !credMgr->indexing()
+                            && autofillPopup->property("statusMessage").toString() == text;
+                    };
+                    auto const clickItem = [&](QQuickItem* item) {
+                        QPointF const at = item->mapToScene(QPointF(item->width() / 2, item->height() / 2));
+                        QMouseEvent press(QEvent::MouseButtonPress, at, quickWin->mapToGlobal(at), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                        QMouseEvent release(QEvent::MouseButtonRelease, at, quickWin->mapToGlobal(at), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                        QCoreApplication::sendEvent(quickWin, &press);
+                        QCoreApplication::sendEvent(quickWin, &release);
+                    };
+
+                    bool shown = false;
+                    bool whole = false;
+                    QString size;
+                    bool askedAgain = false;
+                    bool stayedOpen = false;
+                    bool recovered = false;
+                    auto* text = child("autofillStatusText");
+                    auto* button = child("autofillTryAgainButton");
+                    auto* content = qvariant_cast<QQuickItem*>(autofillPopup->property("contentItem"));
+                    if (webView && quickWin && text && button && content) {
+                        mockBackend->listErr = message;
+                        mockBackend->failList.store(true);
+                        credMgr->refreshIndex();
+                        waitUntil([&]() { return !credMgr->indexing(); }, 2000);
+
+                        webView->forceActiveFocus();
+                        QMetaObject::invokeMethod(webCanvas, "triggerManualAutofill");
+                        shown = waitUntil([&]() {
+                            return shows(message) && button->isVisible() && autofillPopup->property("opened").toBool();
+                        }, 3000);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                        double const buttonBottom = button->mapToItem(content, QPointF(0, button->height())).y();
+                        whole = shown && !text->property("truncated").toBool() && text->height() >= text->implicitHeight()
+                            && text->property("lineCount").toInt() > 1 && buttonBottom <= content->height();
+                        size = QStringLiteral("%1 lines, %2 of %3 px, button ends at %4 of %5")
+                                   .arg(text->property("lineCount").toInt()).arg(text->height()).arg(text->implicitHeight())
+                                   .arg(buttonBottom).arg(content->height());
+                        // RAVEL_AUTOFILL_SHOT_DIR=<dir> also saves a picture of it.
+                        if (QString const shots = qEnvironmentVariable("RAVEL_AUTOFILL_SHOT_DIR"); shown && !shots.isEmpty())
+                            quickWin->grabWindow().save(shots + QStringLiteral("/autofill-refused.png"));
+
+                        int const before = mockBackend->listCalls.load();
+                        clickItem(button);
+                        askedAgain = waitUntil([&]() { return mockBackend->listCalls.load() == before + 1; }, 2000);
+                        stayedOpen = waitUntil([&]() { return shows(message) && button->isVisible(); }, 2000);
+
+                        mockBackend->failList.store(false);
+                        QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier); // the keyboard works too
+                        QCoreApplication::sendEvent(quickWin, &enter);
+                        recovered = waitUntil([&]() {
+                            return autofillPopup->property("visible").toBool() && autofillPopup->property("entryCount").toInt() == 1;
+                        }, 2000) && mockBackend->listCalls.load() == before + 2;
+                    }
+                    mockBackend->failList.store(false);
+                    mockBackend->listErr = normalErr;
+                    QMetaObject::invokeMethod(autofillPopup, "closeInternally");
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    reportStep(
+                        QStringLiteral("5c.plain-message-and-try-again"),
+                        shown && whole && askedAgain && stayedOpen && recovered,
+                        QStringLiteral("shown=%1 whole=%2 (%6) askedAgain=%3 stayedOpen=%4 recovered=%5")
+                            .arg(shown).arg(whole).arg(askedAgain).arg(stayedOpen).arg(recovered).arg(size));
+                }
+
                 // Step 6: Modern SPA form-less email-only, email+password, and open Shadow DOM login detection
                 bool loadedSpa = false;
                 bool spaStep1Detected = false;
@@ -1103,7 +1180,7 @@ bool runVerifyAutofill(VerifyContext& ctx)
                             stError = statusLabel->property("text").toString();
                             return !credMgr->indexing() && stError.contains(QStringLiteral("Unlock 1Password to continue"));
                         }, 2000);
-                        settingsStatusErrorOk = stError.contains(QStringLiteral("1Password ready"))
+                        settingsStatusErrorOk = !stError.contains(QStringLiteral("1Password ready"))
                             && stError.contains(QStringLiteral("Unlock 1Password to continue"));
 
                         mockBackend->failList.store(false);
@@ -1251,7 +1328,7 @@ bool runVerifyAutofill(VerifyContext& ctx)
                     std::cerr << "ravel-shell: verify-autofill FAILED (" << afFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-autofill OK (10/10 checks passed, warnings=0)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-autofill OK (11/11 checks passed, warnings=0)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
     });

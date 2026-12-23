@@ -1191,7 +1191,8 @@ void AuthReadService::handleReadinessProbeResult(ActiveJob* job, QJsonObject con
                 job->spaceName,
                 job->requestedUrl,
                 job->finalUrl,
-                surfaced));
+                surfaced,
+                probeObj.value(QStringLiteral("failed_closed")).toBool(false) ? AuthReadPolicy::captchaCheckFailedMessage() : QString()));
         return;
     }
 
@@ -1371,7 +1372,8 @@ void AuthReadService::handleInitialExtractionResult(ActiveJob* job, QString cons
                 job->spaceName,
                 job->requestedUrl,
                 job->finalUrl,
-                surfaced));
+                surfaced,
+                obj.value(QStringLiteral("failed_closed")).toBool(false) ? AuthReadPolicy::captchaCheckFailedMessage() : QString()));
         return;
     }
 

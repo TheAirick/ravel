@@ -64,6 +64,26 @@ TabLifecycleManager::~TabLifecycleManager()
     thawAllAndShutdown();
 }
 
+QString TabLifecycleManager::freezeNote() const
+{
+    switch (m_freezer.support()) {
+    case CgroupFreezer::Support::Working:
+        return {};
+    case CgroupFreezer::Support::WaitingForSession:
+        return QStringLiteral("Hidden tabs can't doze or freeze yet, because a part of Linux that Ravel needs for it "
+                              "hasn't started. This turns on by itself once it has. Until then hidden tabs keep "
+                              "running, and tabs set to Unload are still unloaded.");
+    case CgroupFreezer::Support::Stopped:
+        return QStringLiteral("Hidden tabs can't doze or freeze any more, because a part of Linux that Ravel needs for "
+                              "it stopped. Restart Ravel to try again. Until then hidden tabs keep running, and tabs "
+                              "set to Unload are still unloaded.");
+    case CgroupFreezer::Support::CantWork:
+        break;
+    }
+    return QStringLiteral("Hidden tabs can't doze or freeze on this computer, because a part of Linux that Ravel needs "
+                          "for it isn't here. Hidden tabs keep running, and tabs set to Unload are still unloaded.");
+}
+
 TabLifecycleManager* TabLifecycleManager::instance()
 {
     static TabLifecycleManager* s_instance = new TabLifecycleManager(false);
@@ -2122,7 +2142,8 @@ QVariantMap TabLifecycleManager::tabSleepInfo(int tabId) const
     else if (!tab->internalPage.isEmpty())
         hint = QStringLiteral("Ravel page");
     else if ((eff.level == SleepLevel::Doze || eff.level == SleepLevel::Freeze) && !m_freezer.isAvailable())
-        hint = QStringLiteral("Not supported here");
+        hint = m_freezer.support() == CgroupFreezer::Support::WaitingForSession ? QStringLiteral("Not ready yet")
+                                                                                : QStringLiteral("Not supported here");
     bool const canSleep = hint.isEmpty() && !sleeping;
     out.insert(QStringLiteral("canSleepNow"), canSleep || (sleeping && hint.isEmpty() && eff.level == SleepLevel::Unload));
     out.insert(QStringLiteral("sleepNowHint"), hint);

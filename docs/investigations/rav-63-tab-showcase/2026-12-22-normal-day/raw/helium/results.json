@@ -1,0 +1,702 @@
+{
+ "browser": "helium",
+ "where": "the owner's PC",
+ "started": "2026-12-22T23:21:01-0800",
+ "args": {
+  "browser": "helium",
+  "gate": "False",
+  "minutes": "False",
+  "ravel": "/nix/store/nmbvp1ccli59mb06vnfq2rpbds5mkyqv-ravel-0.1.0",
+  "helium_bin": "/nix/store/j9s0lrkdyvksxmiq63jjfybh5qn1ssyh-helium-0.19.2.1/bin/helium",
+  "build_commit": "13af707",
+  "tools_dir": "/home/chi/.cache/ravel/tab-showcase/normal-day-tools",
+  "sites": "/home/chi/orca/workspaces/ravel/rav-63-normal-day/scripts/bench/tab-showcase/normal-day.tsv",
+  "out": "/home/chi/.cache/ravel/nday/2026-12-22/helium",
+  "display": "170",
+  "run_id": "232101",
+  "quiet_tabs": "0",
+  "open_every": "10.0",
+  "rounds": "8",
+  "round_s": "300",
+  "video_min": "3.0",
+  "settle_min": "3.0",
+  "background_min": "5.0",
+  "saver_min": "3.0",
+  "interval": "30.0",
+  "blockers": "shipped",
+  "min_available_gb": "8.0",
+  "stop_at": "1798021680.0",
+  "ignore_owner": "False",
+  "test": "False",
+  "keep_profile": "False",
+  "start_by": "0.0",
+  "start_available_gb": "14.0",
+  "start_swap_free_gb": "2.0",
+  "start_max_load": "3.0",
+  "owner_idle_min": "5.0",
+  "where": "the owner's PC",
+  "reserve_gb": "0.0",
+  "min_swap_free_gb": "0.0",
+  "guard_max_wait": "0.0",
+  "guard_stop": "True",
+  "harness_commit": "c162c365a948",
+  "harness_dirty": "False"
+ },
+ "run_info": {
+  "harness_commit": "c162c365a948",
+  "harness_dirty": false,
+  "ravel_commit": null,
+  "ravel_store_path": null,
+  "browser": "helium",
+  "machine": {
+   "kernel": "6.18.56",
+   "cpu": "AMD Ryzen 7 7800X3D 8-Core Processor",
+   "cpus": 16,
+   "mem_total_mb": 31691,
+   "swap_total_mb": 15845,
+   "swappiness": "180",
+   "zram": {
+    "zram0": {
+     "disksize_mb": 15845,
+     "algorithm": "zstd"
+    }
+   },
+   "thp": "always [madvise] never",
+   "psi": true
+  },
+  "memory_guard": {
+   "min_available_gb": 8.0,
+   "min_swap_free_gb": 0.0,
+   "max_wait_s": 0.0,
+   "stop": true
+  },
+  "reserve_gb": 0.0,
+  "user_session": {
+   "systemd_user": "running",
+   "bus": "/run/user/1000/bus"
+  },
+  "browser_version": "Chrome/155.0.8059.39"
+ },
+ "scenario": {
+  "open_every": 10.0,
+  "rounds": 8,
+  "video_min": 3.0,
+  "settle_min": 3.0,
+  "background_min": 5.0,
+  "saver_min": 3.0,
+  "blockers": "shipped",
+  "test": false
+ },
+ "pages": [
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "Wikipedia: Main Page",
+   "url": "https://en.wikipedia.org/wiki/Main_Page"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "Google",
+   "url": "https://www.google.com/"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "BBC News",
+   "url": "https://www.bbc.com/news"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "GitHub: Ladybird",
+   "url": "https://github.com/LadybirdBrowser/ladybird"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "MDN: JavaScript",
+   "url": "https://developer.mozilla.org/en-US/docs/Web/JavaScript"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "Amazon",
+   "url": "https://www.amazon.com/"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "Hacker News",
+   "url": "https://news.ycombinator.com/"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "DuckDuckGo",
+   "url": "https://duckduckgo.com/"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "The Guardian",
+   "url": "https://www.theguardian.com/international"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "Python docs",
+   "url": "https://docs.python.org/3/"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "CNN",
+   "url": "https://www.cnn.com/"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "GitHub: Linux kernel",
+   "url": "https://github.com/torvalds/linux"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "Rust Book",
+   "url": "https://doc.rust-lang.org/book/"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "AP News",
+   "url": "https://apnews.com/"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "IMDb",
+   "url": "https://www.imdb.com/"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "NPR",
+   "url": "https://www.npr.org/"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "The Verge",
+   "url": "https://www.theverge.com/"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "Internet Archive",
+   "url": "https://archive.org/"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "Al Jazeera",
+   "url": "https://www.aljazeera.com/"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "GitHub: Trending",
+   "url": "https://github.com/trending"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "Ars Technica",
+   "url": "https://arstechnica.com/"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "Go docs",
+   "url": "https://go.dev/doc/"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "Weather.com",
+   "url": "https://weather.com/"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "IKEA",
+   "url": "https://www.ikea.com/us/en/"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "React",
+   "url": "https://react.dev/"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "Arch Wiki",
+   "url": "https://wiki.archlinux.org/title/Main_page"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "TechCrunch",
+   "url": "https://techcrunch.com/"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "Allrecipes",
+   "url": "https://www.allrecipes.com/"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "Phoronix",
+   "url": "https://www.phoronix.com/"
+  },
+  {
+   "role": "quiet",
+   "category": "quiet",
+   "name": "Airbnb",
+   "url": "https://www.airbnb.com/"
+  },
+  {
+   "role": "video",
+   "category": "video",
+   "name": "Vimeo: Sintel",
+   "url": "https://vimeo.com/59785024"
+  },
+  {
+   "role": "feed",
+   "category": "feed",
+   "name": "DEV Community",
+   "url": "https://dev.to/"
+  },
+  {
+   "role": "app",
+   "category": "app",
+   "name": "StackEdit",
+   "url": "https://stackedit.io/app"
+  },
+  {
+   "role": "article",
+   "category": "article",
+   "name": "Wikipedia: Linux",
+   "url": "https://en.wikipedia.org/wiki/Linux"
+  }
+ ],
+ "fonts_conf": "",
+ "tabs_at_start": [
+  "http://home.127.0.0.2.nip.io:8764/home"
+ ],
+ "memory_saver": [
+  [
+   "performance_tuning.battery_saver_mode.state",
+   1
+  ],
+  [
+   "performance_tuning.discard_ring_treatment.enabled",
+   true
+  ],
+  [
+   "performance_tuning.high_efficiency_mode.aggressiveness",
+   1
+  ],
+  [
+   "performance_tuning.high_efficiency_mode.state",
+   2
+  ],
+  [
+   "performance_tuning.high_efficiency_mode.time_before_discard_in_minutes",
+   120
+  ],
+  [
+   "performance_tuning.intervention_notification.enabled",
+   true
+  ],
+  [
+   "performance_tuning.tab_discarding.exceptions_managed",
+   []
+  ],
+  [
+   "performance_tuning.tab_discarding.exceptions_with_time",
+   {}
+  ]
+ ],
+ "content_box": [
+  4,
+  66,
+  1275,
+  795
+ ],
+ "version": "Chrome/155.0.8059.39",
+ "settings": "[[\"performance_tuning.battery_saver_mode.state\", 1], [\"performance_tuning.discard_ring_treatment.enabled\", true], [\"performance_tuning.high_efficiency_mode.aggressiveness\", 1], [\"performance_tuning.high_efficiency_mode.state\", 2], [\"performance_tuning.high_efficiency_mode.time_before_discard_in_minutes\", 120], [\"performance_tuning.intervention_notification.enabled\", true], [\"performance_tuning.tab_discarding.exceptions_managed\", []], [\"performance_tuning.tab_discarding.exceptions_with_time\", {}]]",
+ "isolation": [
+  {
+   "when": "start",
+   "processes": 12,
+   "unreadable": 0,
+   "cgroups": [
+    "app-org.chromium.Chromium-3238096.scope",
+    "showcase-helium-232101.scope"
+   ],
+   "environment": {
+    "DBUS_SESSION_BUS_ADDRESS": [
+     "unix:path=/home/chi/.cache/ravel/nday/2026-12-22/helium/private/bus"
+    ],
+    "DISPLAY": [
+     ":170"
+    ],
+    "HOME": [
+     "/home/chi/.cache/ravel/nday/2026-12-22/helium/private/home"
+    ],
+    "PULSE_SERVER": [
+     "unix:/home/chi/.cache/ravel/nday/2026-12-22/helium/private/pulse.sock"
+    ],
+    "XDG_CACHE_HOME": [
+     "/home/chi/.cache/ravel/nday/2026-12-22/helium/private/cache"
+    ],
+    "XDG_CONFIG_HOME": [
+     "/home/chi/.cache/ravel/nday/2026-12-22/helium/private/config"
+    ],
+    "XDG_DATA_HOME": [
+     "/home/chi/.cache/ravel/nday/2026-12-22/helium/private/data"
+    ],
+    "XDG_RUNTIME_DIR": [
+     "/home/chi/.cache/ravel/nday/2026-12-22/helium/private/run"
+    ],
+    "XDG_STATE_HOME": [
+     "/home/chi/.cache/ravel/nday/2026-12-22/helium/private/state"
+    ]
+   },
+   "socket_peers": [
+    "/home/chi/.cache/ravel/nday/2026-12-22/helium/private/bus",
+    "@/tmp/.X11-unix/X170",
+    "@627de",
+    "@66511",
+    "@7326b",
+    "@b0c90",
+    "@b2052",
+    "@ee5c0"
+   ],
+   "problems": []
+  },
+  {
+   "when": "after use",
+   "processes": 57,
+   "unreadable": 0,
+   "cgroups": [
+    "app-org.chromium.Chromium-3238096.scope",
+    "showcase-helium-232101.scope"
+   ],
+   "environment": {
+    "DBUS_SESSION_BUS_ADDRESS": [
+     "unix:path=/home/chi/.cache/ravel/nday/2026-12-22/helium/private/bus"
+    ],
+    "DISPLAY": [
+     ":170"
+    ],
+    "HOME": [
+     "/home/chi/.cache/ravel/nday/2026-12-22/helium/private/home"
+    ],
+    "PULSE_SERVER": [
+     "unix:/home/chi/.cache/ravel/nday/2026-12-22/helium/private/pulse.sock"
+    ],
+    "XDG_CACHE_HOME": [
+     "/home/chi/.cache/ravel/nday/2026-12-22/helium/private/cache"
+    ],
+    "XDG_CONFIG_HOME": [
+     "/home/chi/.cache/ravel/nday/2026-12-22/helium/private/config"
+    ],
+    "XDG_DATA_HOME": [
+     "/home/chi/.cache/ravel/nday/2026-12-22/helium/private/data"
+    ],
+    "XDG_RUNTIME_DIR": [
+     "/home/chi/.cache/ravel/nday/2026-12-22/helium/private/run"
+    ],
+    "XDG_STATE_HOME": [
+     "/home/chi/.cache/ravel/nday/2026-12-22/helium/private/state"
+    ]
+   },
+   "socket_peers": [
+    "/home/chi/.cache/ravel/nday/2026-12-22/helium/private/bus",
+    "@/tmp/.X11-unix/X170",
+    "@627de",
+    "@66511",
+    "@7326b",
+    "@b0c90",
+    "@b2052",
+    "@ee5c0"
+   ],
+   "problems": []
+  },
+  {
+   "when": "end",
+   "processes": 21,
+   "unreadable": 0,
+   "cgroups": [
+    "app-org.chromium.Chromium-3238096.scope",
+    "showcase-helium-232101.scope"
+   ],
+   "environment": {
+    "DBUS_SESSION_BUS_ADDRESS": [
+     "unix:path=/home/chi/.cache/ravel/nday/2026-12-22/helium/private/bus"
+    ],
+    "DISPLAY": [
+     ":170"
+    ],
+    "HOME": [
+     "/home/chi/.cache/ravel/nday/2026-12-22/helium/private/home"
+    ],
+    "PULSE_SERVER": [
+     "unix:/home/chi/.cache/ravel/nday/2026-12-22/helium/private/pulse.sock"
+    ],
+    "XDG_CACHE_HOME": [
+     "/home/chi/.cache/ravel/nday/2026-12-22/helium/private/cache"
+    ],
+    "XDG_CONFIG_HOME": [
+     "/home/chi/.cache/ravel/nday/2026-12-22/helium/private/config"
+    ],
+    "XDG_DATA_HOME": [
+     "/home/chi/.cache/ravel/nday/2026-12-22/helium/private/data"
+    ],
+    "XDG_RUNTIME_DIR": [
+     "/home/chi/.cache/ravel/nday/2026-12-22/helium/private/run"
+    ],
+    "XDG_STATE_HOME": [
+     "/home/chi/.cache/ravel/nday/2026-12-22/helium/private/state"
+    ]
+   },
+   "socket_peers": [
+    "/home/chi/.cache/ravel/nday/2026-12-22/helium/private/bus",
+    "@/tmp/.X11-unix/X170",
+    "@627de",
+    "@66511",
+    "@7326b",
+    "@b0c90",
+    "@b2052",
+    "@ee5c0"
+   ],
+   "problems": []
+  }
+ ],
+ "use": {
+  "actions": 1672,
+  "actions_failed": 0,
+  "video_rounds_ok": [
+   true,
+   false,
+   true,
+   true,
+   true,
+   true,
+   true,
+   true
+  ]
+ },
+ "video_playing_in_window": true,
+ "windows": {
+  "video": {
+   "minutes": 3.0,
+   "cpu_pct": 17.792,
+   "memory_mb": 3266.6,
+   "memory_mb_min": 3262.1,
+   "memory_mb_max": 3271.7,
+   "pss_mb": 2856.0,
+   "swap_pss_mb": 410.6,
+   "procs": 57,
+   "cpu_s_by_process": {
+    "helium": 32.06
+   },
+   "screen_changed_looks": 12,
+   "sound": [
+    {
+     "corked": false,
+     "mute": false,
+     "app": "ALSA plug-in [helium]"
+    }
+   ],
+   "tabs": {
+    "quiet": {
+     "awake": 5,
+     "frozen": 25
+    },
+    "busy": {
+     "video": "awake",
+     "feed": "awake",
+     "app": "awake",
+     "article": "awake"
+    }
+   },
+   "counted_once": {
+    "anon_mb": 2405.7,
+    "file_mb": 284.8,
+    "shmem_mb": 95.3,
+    "swap_mb": 410.4,
+    "file_once_mb": 315.3,
+    "pss_plus_swap_mb": 3196.2,
+    "alone_mb": 3226.7
+   },
+   "psi": {
+    "psi_mem_some_avg10": "0.06",
+    "psi_mem_some_total_us": "2006740399",
+    "psi_mem_full_avg10": "0.06",
+    "psi_mem_full_total_us": "1497818524"
+   }
+  },
+  "background": {
+   "minutes": 5.0,
+   "cpu_pct": 1.395,
+   "memory_mb": 3139.1,
+   "memory_mb_min": 3132.6,
+   "memory_mb_max": 3141.9,
+   "pss_mb": 2729.2,
+   "swap_pss_mb": 409.9,
+   "procs": 57,
+   "cpu_s_by_process": {
+    "helium": 4.21
+   },
+   "screen_changed_looks": 0,
+   "sound": [],
+   "tabs": {
+    "quiet": {
+     "frozen": 30
+    },
+    "busy": {
+     "video": "awake",
+     "feed": "awake",
+     "app": "awake",
+     "article": "awake"
+    }
+   },
+   "counted_once": {
+    "anon_mb": 2376.2,
+    "file_mb": 284.6,
+    "shmem_mb": 64.8,
+    "swap_mb": 409.5,
+    "file_once_mb": 315.0,
+    "pss_plus_swap_mb": 3135.1,
+    "alone_mb": 3165.6
+   },
+   "psi": {
+    "psi_mem_some_avg10": "0.00",
+    "psi_mem_some_total_us": "2006809866",
+    "psi_mem_full_avg10": "0.00",
+    "psi_mem_full_total_us": "1497886944"
+   }
+  },
+  "saver": {
+   "minutes": 3.0,
+   "cpu_pct": 2.347,
+   "memory_mb": 1620.5,
+   "memory_mb_min": 1616.8,
+   "memory_mb_max": 1632.7,
+   "pss_mb": 1526.0,
+   "swap_pss_mb": 94.5,
+   "procs": 21,
+   "cpu_s_by_process": {
+    "helium": 4.19
+   },
+   "screen_changed_looks": 0,
+   "sound": [],
+   "tabs": {
+    "quiet": {
+     "frozen": 1,
+     "unloaded": 29
+    },
+    "busy": {
+     "video": "awake",
+     "feed": "frozen",
+     "app": "frozen",
+     "article": "awake"
+    }
+   },
+   "counted_once": {
+    "anon_mb": 1300.4,
+    "file_mb": 276.6,
+    "shmem_mb": 30.0,
+    "swap_mb": 87.5,
+    "file_once_mb": 307.9,
+    "pss_plus_swap_mb": 1694.5,
+    "alone_mb": 1725.9
+   },
+   "psi": {
+    "psi_mem_some_avg10": "0.00",
+    "psi_mem_some_total_us": "2006836617",
+    "psi_mem_full_avg10": "0.00",
+    "psi_mem_full_total_us": "1497913694"
+   }
+  }
+ },
+ "video_playing_after_window": true,
+ "video_paused_for_background": true,
+ "saver_by_hand": {
+  "done": [
+   "https://en.wikipedia.org/wiki/Main_Page",
+   "https://www.google.com/?zx=1798010485800",
+   "https://www.bbc.com/news",
+   "https://github.com/LadybirdBrowser/ladybird",
+   "https://developer.mozilla.org/en-US/docs/Web/JavaScript",
+   "https://www.amazon.com/",
+   "https://news.ycombinator.com/",
+   "https://duckduckgo.com/",
+   "https://www.theguardian.com/international",
+   "https://docs.python.org/3/",
+   "https://www.cnn.com/",
+   "https://github.com/torvalds/linux",
+   "https://doc.rust-lang.org/book/",
+   "https://apnews.com/",
+   "https://www.imdb.com/",
+   "https://www.npr.org/?refresh=true",
+   "https://www.theverge.com/",
+   "https://archive.org/",
+   "https://www.aljazeera.com/",
+   "https://github.com/trending",
+   "https://arstechnica.com/",
+   "https://go.dev/doc/",
+   "https://weather.com/",
+   "https://www.ikea.com/us/en/",
+   "https://react.dev/",
+   "https://wiki.archlinux.org/title/Main_page",
+   "https://techcrunch.com/",
+   "https://www.allrecipes.com/",
+   "https://www.phoronix.com/",
+   "https://www.airbnb.com/",
+   "http://home.127.0.0.2.nip.io:8764/home"
+  ],
+  "missed": []
+ },
+ "ok": true,
+ "ended": "2026-12-23T00:23:55-0800",
+ "duration_min": 62.9,
+ "cgroups_counted": [
+  "app-org.chromium.Chromium-3238096.scope",
+  "showcase-helium-232101.scope"
+ ],
+ "left_running": [],
+ "extensions": [
+  {
+   "id": "blockjmkbacgjkknlgpkjjiijinjdanf",
+   "name": "uBlock Origin",
+   "disable_reasons": []
+  },
+  {
+   "id": "jfnekidfgkhnfagaabpddmioknbjglgp",
+   "name": "extstore-fixups",
+   "disable_reasons": []
+  },
+  {
+   "id": "mhjfbmdgcfjbbpaeojofohoefgiehjai",
+   "name": "Chromium PDF Viewer",
+   "disable_reasons": []
+  }
+ ]
+}
