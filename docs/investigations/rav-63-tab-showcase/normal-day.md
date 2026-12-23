@@ -17,19 +17,21 @@ short, light check of the script itself.
 | --- | --- |
 | 0 to 1 | Start with an empty profile. Prove the browser is cut off from Erik's own session. |
 | 1 to 7 | Open 30 quiet tabs, then the 4 busy ones, one every 10 seconds. |
-| 7 to 47 | Ordinary use: 8 rounds of 5 minutes. Watch the video (1 min), scroll the feed (75 s), write on the whiteboard (1 min), read the article (105 s). The quiet tabs are never touched. |
+| 7 to 47 | Ordinary use: 8 rounds of 5 minutes. Watch the video (1 min), scroll the feed (75 s), write in the text editor (1 min), read the article (105 s). The quiet tabs are never touched. |
 | 47 to 51 | **Video window:** 3 minutes with the video playing, hands off. |
 | 51 to 60 | Pause the video, show the article, wait 3 minutes. Then the **background window**: 5 minutes, hands off. This is the everyday number. |
 | Helium only, 5 more | The quiet tabs are put to sleep by hand and measured again (see below). |
 
 The pages are in `scripts/bench/tab-showcase/normal-day.tsv`. The 30 quiet ones are from the 100-site list.
-Nothing signs in, so three of the busy tabs are stand-ins:
+Nothing signs in, so two of the busy tabs are stand-ins:
 
+- **Video:** Sintel, a 15-minute film, on YouTube. The real thing, signed out.
 - **Feed:** DEV Community, instead of a social feed that needs an account.
-- **Web app:** the Excalidraw whiteboard, instead of mail or an online document.
-- **Video:** Big Buck Bunny on Blender's own video site, instead of YouTube. In a test here, YouTube stalled and
-  skipped with the ad blocker on, so two runs would not have played the same thing.
-- **Article:** Wikipedia's page on Linux. This one is the real thing.
+- **Web app:** the StackEdit text editor, instead of mail or an online document.
+- **Article:** Wikipedia's page on Linux. The real thing.
+
+Both browsers get the same actions: the down arrow key to scroll, a click on the player's button to play or
+pause (after one up arrow key, as a page may only start sound after a real key press), and typed text.
 
 ## Helium's Memory Saver doesn't act within an hour
 
@@ -38,7 +40,8 @@ sleep after [4 hours unused, Moderate after 6 and Maximum after 2](https://theta
 [Google's help page](https://support.google.com/chrome/answer/12929150?hl=en) gives no hours. Our December 17 run saw
 Maximum act at 2 hours. No setting acts inside an hour, so the fair answer is two Helium numbers from the same run:
 
-1. **As it is after an hour:** Helium's normal setting, all tabs still awake.
+1. **As it is after an hour:** Helium's normal setting, no tab put to sleep by Memory Saver. Chromium does freeze some
+   hidden tabs by itself, which stops their CPU use but gives little memory back; the report says how many.
 2. **As it will be once the saver has acted:** the 30 quiet tabs are put to sleep through Chromium's own tab page
    (chrome://discards), then measured again. This is the number Ravel has to beat on a longer day.
 
@@ -69,10 +72,11 @@ The ad blockers differ from the 100-tab run, where every browser runs without on
 
 - **Own everything:** its own home, config, data, state, cache and runtime folders, so its own sockets. A D-Bus filter
   lets through only systemd, which Ravel's tab freezer needs; the keyring, notifications and media keys are out of
-  reach. Sound goes to a private sound server with no speakers. The display is a private Xvfb.
+  reach. Sound goes to a private sound server with no speakers, which plays in real time. (In an early test Helium had a
+  sound device that swallowed sound at once, and its videos ran about 20 times too fast.) The display is a private Xvfb.
 - **Proved, not assumed:** at the start, after the use and at the end the script reads `/proc` for every process of the
-  test browser. It stops if one is in a foreign cgroup, has a file of Erik's Ravel or Helium open, or is
-  connected to a socket of Erik's session. The proof is in `results.json` under `isolation`.
+  test browser. It stops if one is in a foreign cgroup, has a file of Erik's Ravel or Helium or a real
+  sound card open, or is connected to a socket of Erik's session. The proof is in `results.json` under `isolation`.
 - **It waits for a quiet PC:** no builds or benchmarks, load under 3, 14 GB available, nobody at the keyboard for 5 minutes.
 - **It stops at once** when the keyboard or mouse is used, when available memory falls under 8 GB, or at the time
   limit. One knock on the desk (a single input, over within 5 seconds) doesn't count.

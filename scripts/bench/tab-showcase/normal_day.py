@@ -7,8 +7,8 @@ scenario, on a fixed clock so that a slow browser gets no extra time:
 
   1. start with a throwaway profile and first-install settings; prove it is cut off from the owner's session;
   2. open 30 quiet tabs, then 4 busy ones (normal-day.tsv), one every --open-every seconds;
-  3. ordinary use: rounds of 5 minutes. Watch the video (1 min), scroll the feed (75 s), write on the
-     whiteboard (1 min), read the article (105 s). The 30 quiet tabs are never touched again;
+  3. ordinary use: rounds of 5 minutes. Watch the video (1 min), scroll the feed (75 s), write in the
+     text editor (1 min), read the article (105 s). The 30 quiet tabs are never touched again;
   4. window "video": the video plays on screen and nothing is touched;
   5. window "background": the video is paused, the article is on screen, nothing is touched. This is the
      everyday number: memory (with swap) and background CPU;
@@ -47,17 +47,19 @@ import showcase
 from showcase import log, read
 
 ROUND_S = 300
-# The video page's player (video.js) names its state on itself.
-BIG_PLAY = ".video-js:not(.vjs-has-started) .vjs-big-play-button"
-PLAY = ".video-js.vjs-has-started.vjs-paused .vjs-play-control"
-PAUSE = ".video-js.vjs-playing .vjs-play-control"
+# YouTube's player names its state on itself.
+BIG_PLAY = ".html5-video-player.unstarted-mode .ytp-large-play-button"
+PLAY = ".html5-video-player:not(.playing-mode):not(.buffering-mode) .ytp-play-button"
+PAUSE = ".html5-video-player.playing-mode .ytp-play-button"
+EDITOR = ".editor__inner"  # StackEdit's writing area
+drivers.KEYS["ArrowUp"] = ("ArrowUp", "ArrowUp", 38, "")
 UBLOCK_ID = "blockjmkbacgjkknlgpkjjiijinjdanf"  # Helium's bundled uBlock Origin
 REAL_RT = Path(f"/run/user/{os.getuid()}")
 HOME = Path.home()
 # The owner's own places. No process of a test browser may have anything of these open.
 OWNER_PATHS = [HOME / ".config/ravel", HOME / ".local/share/ravel", HOME / ".local/state/ravel", HOME / ".cache/Ladybird",
                HOME / ".local/share/Ladybird", HOME / ".config/Ladybird", HOME / ".config/net.imput.helium",
-               HOME / ".cache/net.imput.helium", HOME / ".config/chios", REAL_RT]
+               HOME / ".cache/net.imput.helium", HOME / ".config/chios", REAL_RT, Path("/dev/snd")]  # and no real sound card
 
 
 class Ravel(drivers.Ravel):
@@ -116,14 +118,15 @@ class Helium(drivers.Helium):
         return out
 
     def discard(self, urls: list[str]) -> dict:
-        """Click "Discard" for each of these pages on chrome://discards."""
+        """Click "Proactive Discard" (what Memory Saver does) for each of these pages on chrome://discards."""
         js = r"""(async function(want){
   function all(n, sel, acc){ if(!n) return acc; if(n.shadowRoot) all(n.shadowRoot, sel, acc);
     for(const c of n.children||[]){ if(c.matches(sel)) acc.push(c); all(c, sel, acc);} return acc; }
   const done=[], missed=[];
   for(const u of want){
     const row=all(document.body,'tr',[]).find(r=>(r.innerText||'').includes(u));
-    const b=row && all(row,'[is=action-link],button,a,.discard-link',[]).filter(x=>/^\[?\s*discard\s*\]?$/i.test((x.innerText||'').trim()))[0];
+    const bs=row ? all(row,'[is=action-link],button,a,.discard-link',[]) : [];
+    const b=['proactive discard','discard','urgent discard'].map(w=>bs.find(x=>(x.innerText||'').replace(/[\[\]]/g,'').trim().toLowerCase()===w)).find(x=>x);
     if(b){ b.click(); done.push(u); await new Promise(r=>setTimeout(r,250)); } else missed.push([u,row?row.innerText.slice(0,300):null]);
   }
   await new Promise(r=>setTimeout(r,1500));
@@ -156,7 +159,7 @@ class Day(showcase.Run):
     def private_env(self) -> dict:
         """The whole environment a test browser gets. Nothing of the owner's session is passed on."""
         t, sb = Path(self.a.tools_dir), self.out / "private"
-        for d in ("home", "config", "data", "state", "cache", "run", "tmp"):
+        for d in ("home", "config", "data", "state", "cache", "run", "t"):  # "t": Helium's socket path there has 107 characters at most
             (sb / d).mkdir(parents=True, exist_ok=True)
         os.chmod(sb / "run", 0o700)
         bus = sb / "bus"
@@ -174,12 +177,16 @@ class Day(showcase.Run):
                 raise RuntimeError("the private D-Bus filter or sound server did not start (helpers.log)")
             time.sleep(0.1)
         alsa = sb / "asound.conf"
-        alsa.write_text("pcm.!default { type null }\nctl.!default { type null }\n")
         self.pulse = f"unix:{pulse}"
+        # Helium's package speaks ALSA only. This hands its sound to the same private server, which takes it in
+        # real time; ALSA's own "null" device takes it at once, and then videos race along at 20 times their speed.
+        plug = t / "alsa-plugins/lib/alsa-lib/libasound_module"
+        alsa.write_text("".join(f'{k}_type.pulse {{ lib "{plug}_{k}_pulse.so" }}\n{k}.!default {{ type pulse server "{self.pulse}" }}\n'
+                                for k in ("pcm", "ctl")))
         return {"PATH": os.environ.get("PATH", ""), "LANG": "C.UTF-8", "TZ": os.environ.get("TZ", ":/etc/localtime"),
                 "HOME": str(sb / "home"), "XDG_CONFIG_HOME": str(sb / "config"), "XDG_DATA_HOME": str(sb / "data"),
                 "XDG_STATE_HOME": str(sb / "state"), "XDG_CACHE_HOME": str(sb / "cache"),
-                "XDG_RUNTIME_DIR": str(sb / "run"), "TMPDIR": str(sb / "tmp"),
+                "XDG_RUNTIME_DIR": str(sb / "run"), "TMPDIR": str(sb / "t"),
                 "DBUS_SESSION_BUS_ADDRESS": f"unix:path={bus}", "DBUS_SYSTEM_BUS_ADDRESS": "unix:path=/nonexistent",
                 "PULSE_SERVER": self.pulse, "PIPEWIRE_REMOTE": "/nonexistent", "ALSA_CONFIG_PATH": str(alsa)}
 
@@ -503,6 +510,9 @@ class Day(showcase.Run):
         tab = self.tab_of[self.busy["video"]["url"]]
         t0, presses, ok = time.monotonic(), 0, False
         while not ok and time.monotonic() - t0 < 25:
+            if want:  # a page may only start sound after a real key or click, and Ravel's automation clicks don't count
+                with contextlib.suppress(Exception):
+                    self.d.key(tab, "ArrowUp")
             for sel in ([BIG_PLAY, PLAY] if want else [PAUSE]):
                 with contextlib.suppress(Exception):
                     if self.d.click(tab, sel):
@@ -551,12 +561,11 @@ class Day(showcase.Run):
                 while t + (start + (n + 1) * every) * k < t + (end - 4) * k:
                     n += 1
                     self.at(t + (start + n * every) * k)
-                    if role != "app":
-                        self.act("key", tab, "Space")
-                    elif n % 2:
-                        self.act("click", tab, '[data-testid="toolbar-text"]')
+                    if role == "app":
+                        self.act("type_text", tab, EDITOR, f"Round {r + 1}, note {n}. ")
                     else:
-                        self.act("type_text", tab, "canvas.interactive", f"Round {r + 1}, note {n // 2}")
+                        for _ in range(10):
+                            self.act("key", tab, "ArrowDown")
                 if r in (0, self.a.rounds - 1):
                     screen.save_png(self.disp.frame(), self.out / "shots" / f"use-{role}-{'first' if r == 0 else 'last'}.png")
             log(f"round {r + 1}/{self.a.rounds}: video {'played' if self.video_ok[-1] else 'DID NOT PLAY OR PAUSE'}, "

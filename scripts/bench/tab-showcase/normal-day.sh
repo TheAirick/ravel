@@ -60,6 +60,7 @@ local a STOP_AT total=0 b m rc fail=0 extra=() props=()
 for a in xvfb xdg-dbus-proxy swayidle pulseaudio; do
   [ -e "$TOOLS/$a/bin" ] || nix build "$NIXPKGS#$a" --out-link "$TOOLS/$a" || return 70
 done
+[ -e "$TOOLS/alsa-plugins/lib" ] || nix build "$NIXPKGS#alsa-plugins" --out-link "$TOOLS/alsa-plugins" || return 70
 [ -x "$TOOLS/py/bin/python3" ] || nix build --impure --out-link "$TOOLS/py" --expr \
   "(builtins.getFlake \"$NIXPKGS\").legacyPackages.\${builtins.currentSystem}.python3.withPackages (p: [ p.matplotlib p.numpy p.pillow ])" \
   || return 70
