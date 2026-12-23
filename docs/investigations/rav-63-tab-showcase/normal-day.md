@@ -4,6 +4,8 @@ The 100-tab showcase asks what a pile of tabs costs. This test asks what an ordi
 own PC: 4 tabs in use, 30 left alone, Ravel first and then Helium. Each run gets a dated folder here
 (`<date>-normal-day`) with its results and raw files. This page is the method.
 
+Runs so far: [2026-12-22](2026-12-22-normal-day/README.md).
+
 ```sh
 scripts/bench/tab-showcase/normal-day.sh --ravel /nix/store/…-ravel-0.1.0 --ravel-rev <commit> --report
 ```

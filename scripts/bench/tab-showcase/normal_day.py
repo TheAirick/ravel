@@ -548,7 +548,8 @@ class Day(showcase.Run):
             if r == 0:
                 screen.save_png(self.disp.frame(), self.out / "shots" / "use-video.png")
             still = self.moving()
-            self.video_ok.append(bool(ok and still and self.play(False)))
+            paused = self.play(False)  # always: a dark scene looks still, and the film would run on in a hidden tab
+            self.video_ok.append(bool(ok and still and paused))
             for role, start, end, every in (("feed", 60, 135, 7), ("app", 135, 195, 6), ("article", 195, 300, 10)):
                 self.at(t + start * k)
                 tab = self.tab_of[self.busy[role]["url"]]
