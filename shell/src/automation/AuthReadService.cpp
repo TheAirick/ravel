@@ -124,12 +124,25 @@ struct AuthReadService::ActiveJob {
 
     QElapsedTimer elapsedTimer;
     OwnPtr<WebView::HeadlessWebView> view;
+    // Gets the value of each script run with runScript(), while the job lasts.
+    std::shared_ptr<std::function<void(WebView::DebuggerValue)>> onScriptResult;
     QTimer* timeoutTimer { nullptr };
     QTimer* graceTimer { nullptr };
     QTimer* readinessPollTimer { nullptr };
     QTimer* captionPollTimer { nullptr };
     QTimer* captionTimeoutTimer { nullptr };
     CompletionCallback callback;
+
+    void runScript(AK::String const& script)
+    {
+        view->js_console_input(script, [weak = std::weak_ptr(onScriptResult)](ErrorOr<WebView::DebuggerValue> result) {
+            // No answer (the page was replaced or closed): the job's own time limits deal with it.
+            if (result.is_error())
+                return;
+            if (auto handler = weak.lock())
+                (*handler)(result.release_value());
+        });
+    }
 };
 
 AuthReadService::AuthReadService(QObject* parent)
@@ -962,7 +975,7 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
                 jobPtr->finalUrl));
     };
 
-    jobPtr->view->on_received_js_console_result = [this, jobPtr](WebView::DebuggerValue value) {
+    jobPtr->onScriptResult = std::make_shared<std::function<void(WebView::DebuggerValue)>>([this, jobPtr](WebView::DebuggerValue value) {
         if (jobPtr->finished)
             return;
         if (value.type != WebView::DebuggerValueType::String) {
@@ -1053,7 +1066,7 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
                 jobPtr->includeEmbedded,
                 jobPtr->extractedTruncated,
                 jobPtr->extractedHiddenFiltered));
-    };
+    });
 
     jobPtr->view->on_load_finish = [this, jobPtr](URL::URL const& loadedUrl) {
         if (jobPtr->finished || !jobPtr->loadRequested)
@@ -1147,7 +1160,7 @@ void AuthReadService::sendReadinessProbe(ActiveJob* job)
     if (akScript.is_error())
         return;
     job->probeInFlight = true;
-    job->view->js_console_input(akScript.release_value());
+    job->runScript(akScript.release_value());
 }
 
 void AuthReadService::handleReadinessProbeResult(ActiveJob* job, QJsonObject const& probeObj)
@@ -1314,7 +1327,7 @@ void AuthReadService::triggerFullExtraction(ActiveJob* job, bool isFinalExtract)
                 job->finalUrl));
         return;
     }
-    job->view->js_console_input(akScript.release_value());
+    job->runScript(akScript.release_value());
 }
 
 void AuthReadService::handleInitialExtractionResult(ActiveJob* job, QString const& jsonPayload)
@@ -1665,7 +1678,7 @@ void AuthReadService::startCaptionTranscriptFetch(ActiveJob* job, QString const&
     });
     job->captionTimeoutTimer->start();
 
-    job->view->js_console_input(akScript.release_value());
+    job->runScript(akScript.release_value());
 }
 
 void AuthReadService::pollCaptionTranscriptFetch(ActiveJob* job)
@@ -1692,7 +1705,7 @@ void AuthReadService::pollCaptionTranscriptFetch(ActiveJob* job)
     QByteArray const utf8 = pollScript.toUtf8();
     auto akScript = AK::String::from_utf8(AK::StringView(utf8.constData(), static_cast<size_t>(utf8.size())));
     if (!akScript.is_error())
-        job->view->js_console_input(akScript.release_value());
+        job->runScript(akScript.release_value());
 }
 
 void AuthReadService::finishJob(ActiveJob* job, QJsonObject const& result)
@@ -1731,7 +1744,7 @@ void AuthReadService::finishJob(ActiveJob* job, QJsonObject const& result)
     if (job->view) {
         job->view->on_url_change = nullptr;
         job->view->on_load_finish = nullptr;
-        job->view->on_received_js_console_result = nullptr;
+        job->onScriptResult.reset();
         job->view->on_web_content_crashed = nullptr;
         job->view->on_network_request_started = nullptr;
         job->view->on_network_response_headers_received = nullptr;
@@ -2115,7 +2128,7 @@ void AuthReadService::cancelAll()
         if (job->view) {
             job->view->on_url_change = nullptr;
             job->view->on_load_finish = nullptr;
-            job->view->on_received_js_console_result = nullptr;
+            job->onScriptResult.reset();
             job->view->on_web_content_crashed = nullptr;
             job->view->on_network_request_started = nullptr;
             job->view->on_network_response_headers_received = nullptr;

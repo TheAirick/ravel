@@ -75,7 +75,7 @@ void clearAllPageViewCallbacks(RavelPageView& view)
     view.on_tab_indicator_change = nullptr;
     view.on_fullscreen_window = nullptr;
     view.on_exit_fullscreen_window = nullptr;
-    view.on_received_js_console_result = nullptr;
+    view.on_script_result = nullptr;
     view.on_console_message = nullptr;
     view.on_web_content_process_change_for_cross_site_navigation = nullptr;
     view.on_web_content_crashed = nullptr;
@@ -781,7 +781,7 @@ void RavelWebViewItem::ensurePageView()
         safeThis->handleExitHtmlFullscreenFromWeb();
     };
 
-    m_pageView->on_received_js_console_result = [safeThis](WebView::DebuggerValue value) {
+    m_pageView->on_script_result = [safeThis](WebView::DebuggerValue value) {
         if (!safeThis)
             return;
         struct HangSyncGuard {

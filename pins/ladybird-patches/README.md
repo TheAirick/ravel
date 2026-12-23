@@ -10,7 +10,7 @@ patch by hand.
 
 Today the queue holds one patch:
 
-- `0001-download-request-hook.patch` (RAV-57: the engine asks Ravel before it writes a download a page started, naming the view, so a flood of files can be held behind one prompt). Checked again on 2026-12-22 against Ladybird's reworked downloads: the engine now ties a download to its private session, but still tells the embedder only a file name before it writes, so the patch stays.
+- `0001-download-request-hook.patch` (RAV-57: the engine asks Ravel before it writes a download a page started, naming the view, so a flood of files can be held behind one prompt). Checked again on 2026-12-23 against Ladybird's newly reworked downloads: the engine still tells the embedder only a file name before it writes, so the patch stays, but smaller. It now notes which page a download is from in one place, just before the engine's own download steps, instead of passing it through every call, so 2 upstream lines change instead of 13.
 
 Besides it there is the NixOS packaging patch in `pins/patches/`, which is a distro packaging change, not an engine fix.
 
