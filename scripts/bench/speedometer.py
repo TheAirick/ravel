@@ -533,6 +533,59 @@ def repo_record() -> dict:
 
 
 # --------------------------------------------------------------------------------------
+# Which Ravel was measured (RAV-308): asked of the program itself, never taken from the checkout.
+# What can't be read is "unknown".
+# --------------------------------------------------------------------------------------
+
+UNKNOWN = "unknown"
+
+
+def parse_ravel_version(text: str | None) -> dict:
+    """`ravel-shell --version`: "Ravel 0.1.0-nightly.12 (13af707, 2026-12-22)", or "Ravel 0.1.0" when unstamped."""
+    m = re.search(r"^Ravel (\S+)(?: \(([^)]*)\))?\s*$", text or "", re.M)
+    if not m:
+        return {"version": UNKNOWN, "commit": UNKNOWN}
+    stamps = [x.strip() for x in (m.group(2) or "").split(",")]
+    commit = next((x for x in stamps if re.fullmatch(r"[0-9a-f]{7,40}(-dirty)?", x)), UNKNOWN)
+    return {"version": m.group(1), "commit": commit}
+
+
+def program_version(exe: Path) -> dict:
+    """What a ravel-shell says it is, asked in a throwaway HOME."""
+    with tempfile.TemporaryDirectory(prefix="ravel-bench-version-") as tmp:
+        env = {k: os.environ[k] for k in ("PATH", "LANG") if k in os.environ}
+        env.update({v: tmp for v in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME",
+                                     "XDG_RUNTIME_DIR")}, QT_QPA_PLATFORM="offscreen")
+        try:
+            out = subprocess.run([str(exe), "--version"], capture_output=True, text=True, timeout=30, env=env,
+                                 stdin=subprocess.DEVNULL, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            return parse_ravel_version(None)
+        return parse_ravel_version(out.stdout if out.returncode == 0 else None)
+
+
+def ladybird_from_maps(maps: str | None) -> dict:
+    """The Ladybird a running program has loaded, from its /proc/<pid>/maps."""
+    m = re.search(r"\s(/\S*/liblagom-webview\.so[.\d]*)(?: \(deleted\))?$", maps or "", re.M)
+    if not m:
+        return {"library": UNKNOWN, "version": UNKNOWN}
+    named = re.search(r"-(\d+-unstable-\d{4}-\d{2}-\d{2})/", m.group(1))
+    return {"library": m.group(1), "version": named.group(1) if named else UNKNOWN}
+
+
+def ravel_record(browser: dict, runs: list[dict]) -> dict:
+    """The measured Ravel for the results file: its own version stamp, and the Ladybird its runs really loaded."""
+    seen = {json.dumps(r["ladybird"], sort_keys=True) for r in runs if r.get("ladybird")}
+    ladybird = json.loads(seen.pop()) if len(seen) == 1 else ladybird_from_maps(None)
+    return {
+        "version": browser.get("version") or UNKNOWN,
+        "commit": browser.get("commit") or UNKNOWN,
+        "ladybird_version": ladybird["version"],
+        "ladybird_library": ladybird["library"],
+    }
+
+
+# --------------------------------------------------------------------------------------
 # Browsers
 # --------------------------------------------------------------------------------------
 
@@ -545,7 +598,7 @@ def resolve_browser(args, b: str) -> dict:
             exe = Path(args.ravel_bin)
             if not exe.exists():
                 raise SystemExit(f"--ravel-bin {exe} does not exist")
-            info["store_path"] = None
+            info["store_path"] = next((str(p) for p in exe.resolve().parents if p.parent == Path("/nix/store")), None)
         else:
             out = nix_eval("ravel.outPath")
             if not out:
@@ -560,8 +613,7 @@ def resolve_browser(args, b: str) -> dict:
                     "or pass --ravel-bin PATH"
                 )
             info["store_matches_checkout"] = True
-        engine = nix_eval("ravel.engine.outPath")
-        info["engine_store_path"] = engine
+        info.update(program_version(exe))
     elif b == "ladybird":
         pinned = nix_eval("ravel.engine.outPath")
         info["pinned_engine_store_path"] = pinned
@@ -1161,6 +1213,8 @@ def inner_main(spec_path: str) -> int:
                         + ", ".join(server.recent[-6:]) + ")\n" + tail(browser_log)
                     )
             t1 = time.monotonic()
+        if spec["browser"] == "ravel":
+            out["ladybird"] = ladybird_from_maps(read_file(f"/proc/{browser.pid}/maps"))
         out["wall_seconds"] = round(t1 - t0, 2)
         if spec["browser"] == "ladybird":
             log_text = browser_log.read_text(errors="replace") if browser_log.exists() else ""
@@ -1542,7 +1596,9 @@ def cmd_run(args) -> int:
                 "suites": args.suites or "all",
             },
             "browser": {**browsers[kind], "user_agent": (first_ok.get("page") or {}).get("userAgent")},
-            "ravel": repo,
+            # What was measured (Ravel only), and separately the checkout this harness ran from.
+            "ravel": ravel_record(browsers[kind], warmups[kind] + kind_runs) if kind == "ravel" else None,
+            "checkout": repo,
             "settings": {
                 "iterations": args.iterations,
                 "warmup": args.warmup,
@@ -1577,7 +1633,8 @@ def cmd_run(args) -> int:
             "summary": summarize(kind_runs),
             "command": [Path(sys.argv[0]).name, *sys.argv[1:]],
         }
-        name = f"{started.strftime('%Y%m%d-%H%M%S')}-{kind}-{repo['short'] or 'nogit'}.json"
+        build = doc["ravel"]["commit"] if doc["ravel"] else repo["short"] or "nogit"
+        name = f"{started.strftime('%Y%m%d-%H%M%S')}-{kind}-{build}.json"
         if args.out:
             out_path = Path(args.out)
             if out_path.is_dir():
@@ -1606,11 +1663,17 @@ def cmd_run(args) -> int:
 
 
 def browser_label(doc: dict) -> str:
-    """Ravel by its commit; the other browsers by their own build, not Ravel's commit."""
+    """Ravel by what the program says it is; the other browsers by their own build."""
     b = doc.get("browser", {})
     name = b.get("name", "?")
     if name == "ravel":
-        return f"ravel@{(doc.get('ravel') or {}).get('short') or '?'}"
+        r = doc.get("ravel") or {}
+        if "checkout" not in doc:
+            # Files from before RAV-308 hold the checkout's commit, which is the program's only when the
+            # harness picked the checkout's own build.
+            return f"ravel@{r.get('short') or '?'}" if b.get("store_matches_checkout") else f"ravel@{UNKNOWN}"
+        known = [x for x in (r.get("version"), r.get("commit")) if x and x != UNKNOWN]
+        return "ravel@" + (" ".join(known) or UNKNOWN)
     store = b.get("store_path")
     if store:
         return Path(store).name.split("-", 1)[-1]

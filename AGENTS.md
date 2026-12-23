@@ -50,6 +50,8 @@ nix develop --command python3 scripts/chaos/test_chaos_scoring.py
 nix develop --command python3 scripts/test_ladybird_sdk_scripts.py
 # 1e. Every package names the licence of the bundled font
 nix develop --command python3 scripts/test_licenses.py
+# 1f. A speed test result names the Ravel that was measured, not the checkout (RAV-308)
+nix develop --command python3 scripts/bench/test_speedometer.py
 
 # 2. Rust formatting, linting, and tests
 nix develop --command cargo fmt --all -- --check

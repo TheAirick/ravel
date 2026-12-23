@@ -141,8 +141,10 @@ other benchmarks and records anything it finds in that run's `disturbed_by` list
 - the CPU model and logical CPUs, governor, energy-performance preference, boost, `amd_pstate`
   status, kernel and memory;
 - the load before and after the whole benchmark, plus load and the peak load for each run;
-- the Ravel commit (and whether `shell/`, `crates/` or the pins have uncommitted changes), the
-  Ladybird pin, and the exact Nix store paths measured;
+- which Ravel was measured (`ravel`): the version and commit the program itself reports, and the
+  Ladybird library its process had loaded. What can't be read is `unknown`. The commit of the
+  checkout the harness ran from is kept apart, under `checkout`. Files from before December 23, 2026
+  have the checkout's commit under `ravel`, which is the wrong label for a `--ravel-bin` build;
 - the compositor and its GPU, each browser's presentation path, the window size and the page's
   real viewport (`innerWidth`/`innerHeight`);
 - the network isolation and the thresholds used.
