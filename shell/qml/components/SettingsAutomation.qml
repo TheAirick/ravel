@@ -234,6 +234,14 @@ Column {
                 readonly property bool showsSignOut: showsAgentLogins || (isAutomation && spaceAccessActive && AgentSessionStore.hasSavedLogins)
                 property bool confirmSignOut: false
                 property string signOutResult: ""
+                // What signing out ends: the agents' logins, your Sandboxed Spaces' ones, or both.
+                readonly property string signOutQuestion: showsAgentLogins
+                    ? (automationRoot.ownSandboxedSpace
+                        ? qsTr("This signs out agents and all Sandboxed Spaces. Their open tabs reload and their archived tabs are forgotten.")
+                        : qsTr("This signs out agents. Open tabs in %1 reload and its archived tabs are forgotten.").arg(name))
+                    : (automationRoot.ownSandboxedSpace
+                        ? qsTr("This deletes the agents' own logins and signs out all Sandboxed Spaces. Their open tabs reload and their archived tabs are forgotten.")
+                        : qsTr("This deletes the agents' own logins."))
 
                 function refreshPolicy() {
                     currentTrust = RavelConfig.spaceAutomationTrust(workspaceId)
@@ -458,7 +466,7 @@ Column {
                         : qsTr("Off: agents cannot read, screenshot, or interact with tabs that have your logins. Sandboxed gives this Space a separate, temporary set of logins, which agents in the Automation Space use too. Share saved logins allows your logins only on Allowed websites. Your Essentials are never accessible to agents.")
                     captionActionLabel: (!spaceCard.isAutomation && spaceCard.currentLogins === "sandboxed" && automationRoot.tabManager !== null)
                         ? (automationRoot.confirmClearSandbox
-                            ? qsTr("Click again to clear logins & archived tabs")
+                            ? qsTr("Click again to sign out all Sandboxed Spaces and forget their archived tabs")
                             : qsTr("Clear Sandbox"))
                         : ""
                     onCaptionActionClicked: automationRoot.triggerClearSandbox()
@@ -598,9 +606,7 @@ Column {
                         anchors.verticalCenter: parent.verticalCenter
                         variant: spaceCard.confirmSignOut ? "warning" : (spaceCard.signOutResult === "failed" ? "danger" : "info")
                         text: spaceCard.confirmSignOut
-                            ? (automationRoot.ownSandboxedSpace
-                                ? qsTr("Agents will have to sign in to their accounts again. This also signs out your Sandboxed Spaces: their open tabs reload and their archived tabs are forgotten.")
-                                : qsTr("Agents will have to sign in to their accounts again. Open tabs in %1 reload.").arg(spaceCard.name))
+                            ? spaceCard.signOutQuestion
                             : (spaceCard.signOutResult === "failed"
                                 ? qsTr("Agents are signed out in this window, but Ravel couldn't delete their saved logins from this computer. Try again.")
                                 : qsTr("Agents are signed out everywhere."))
