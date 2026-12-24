@@ -1,6 +1,6 @@
 # Mini Ravel: one list, and Gather (RAV-305)
 
-Design only; nothing is built. Open `mockup.html` in any browser. The bar above the picture is the mockup's, not Ravel's: choose how many Mini Ravels are open, then press **Play Gather**. Film: `18-gather-film.webp`.
+The first step is built, without Gather; see "As built" below. The rest is design only. Open `mockup.html` in any browser. The bar above the picture is the mockup's, not Ravel's: choose how many Mini Ravels are open, then press **Play Gather**. Film: `18-gather-film.webp`.
 
 **What you get.** While a Mini Ravel is open, a small arrow with a number sits bottom left in the sidebar. Click it for the list; click a row and that window comes to you. New: **Gather** turns them all into real tabs in Ravel, side by side and one above the other. The separate grid window is gone.
 
@@ -22,6 +22,22 @@ Design only; nothing is built. Open `mockup.html` in any browser. The bar above 
 | **Motion** | Half a second. The list's rows grow into the tiles, then the pages fade in, while the Mini Ravels fade where they are. With reduced motion it is only a short fade. |
 
 Kept from the first round: at most 12, sleeping rows after a restart, "Close all" keeps pages with unsent text, the same link never opens twice.
+
+## As built (step 1)
+
+Pictures of the real thing, taken by its own check with test pages, beside the mockup:
+
+| Built | Mockup | |
+| --- | --- | --- |
+| `built/quiet-sidebar.png` | 1, 2 | The arrow and the number, bottom left. |
+| `built/sidebar-list.png`, `built/sidebar-list-row.png` | 3 | The list, and a row with the pointer on it. No Gather yet. |
+| `built/list-with-12.png` | 4 | Twelve open: the list scrolls. |
+| `built/mini-list.png` | 5 | The list inside a Mini Ravel. |
+| `built/palette.png` | 15 | Typing "mini". |
+| `built/close-all-undo.png` | 20 | Close all, with Undo. |
+| `built/limit-message.png` | none | The thirteenth turns the least recently used one into a tab. |
+
+Different from the mockup: no Gather; Undo after Close all loads the pages again; and the palette lists its commands first ("Open Mini Ravel" on top), then the open pages, where the mockup has the pages on top.
 
 ## Getting you to Ravel's window
 
