@@ -9,6 +9,7 @@
 #   - --verify-resume, which needs the tests-on shell;
 #   - --render-check=<local page> with --verify-frosted-peek;
 #   - scripts/ribbon-drawing-check.sh: the welcome ribbon's shaders on software OpenGL;
+#   - scripts/blended-tile-check.sh: a page drawn through software Vulkan (skipped without /dev/udmabuf);
 #   - --verify-media-mpris on a throwaway private D-Bus (never the host session bus);
 #   - cargo test --workspace inside `nix develop`.
 # It prints one results table and exits non-zero if anything failed.
@@ -268,6 +269,20 @@ if [ -n "$WESTON" ] && [ -n "$MESA" ]; then
     sandbox_run "$LOGS/ribbon-drawing.log" scripts/ribbon-drawing-check.sh "$RAVEL/bin/ravel-shell"
 else
   record "ribbon-drawing-check.sh (software OpenGL)" FAIL 0 "no nixpkgs#weston or nixpkgs#mesa"
+fi
+
+# Pages drawn the way a graphics card draws them, on Mesa's software Vulkan (RAV-317): every other step here
+# has its pages drawn by the CPU, because the engine doesn't use a software driver unless it is told to.
+# Mesa's driver can only share pictures the way the engine needs through /dev/udmabuf, which Debian's cloud
+# kernel leaves out (CONFIG_UDMABUF), so there this is skipped, never passed.
+if [ ! -w /dev/udmabuf ]; then
+  record "blended-tile-check.sh (software Vulkan)" SKIP 0 "no usable /dev/udmabuf (kernel without CONFIG_UDMABUF?); run it on a desktop"
+elif [ -n "$MESA" ]; then
+  EXTRA_ENV="$SHELL_ENV MESA=$MESA" STEP_TIMEOUT=300 \
+    step "blended-tile-check.sh (software Vulkan)" "$LOGS/blended-tile.log" \
+    sandbox_run "$LOGS/blended-tile.log" scripts/blended-tile-check.sh "$RAVEL/bin/ravel-shell"
+else
+  record "blended-tile-check.sh (software Vulkan)" FAIL 0 "no nixpkgs#mesa"
 fi
 
 # --verify-media-mpris registers org.mpris.MediaPlayer2.ravel on the session bus, so it runs
