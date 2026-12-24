@@ -212,6 +212,25 @@ DownloadsManager::DownloadsManager(bool standaloneForTesting, QObject* parent)
     });
     m_detachedTimer.setInterval(kDetachedProgressIntervalMs);
     connect(&m_detachedTimer, &QTimer::timeout, this, [this]() { syncDetachedDownloads(true); });
+    connect(this, &DownloadsManager::downloadsChanged, this, &DownloadsManager::updateRavelKeeper);
+}
+
+void DownloadsManager::setFinishBeforeRavelEnds(bool finish)
+{
+    if (m_finishBeforeRavelEnds == finish)
+        return;
+    m_finishBeforeRavelEnds = finish;
+    updateRavelKeeper();
+    emit finishBeforeRavelEndsChanged();
+}
+
+void DownloadsManager::updateRavelKeeper()
+{
+    bool const keep = m_finishBeforeRavelEnds && activeCount() > 0;
+    if (keep && !m_ravelKeeper)
+        m_ravelKeeper.emplace();
+    else if (!keep)
+        m_ravelKeeper.reset();
 }
 
 DownloadsManager::~DownloadsManager()

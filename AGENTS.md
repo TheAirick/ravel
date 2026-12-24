@@ -112,6 +112,10 @@ nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-address-retry
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-peek
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-mini-ravel-move
+# RAV-304: with Ravel closed, a link from another app opens only Mini Ravel, and the saved session stays the
+# same file however that ends. New-tab links stay in it, closing it doesn't cut off a download, and the "Use
+# Mini Ravel" switch opens or hides no window. Real shells in throwaway folders, and no way to a real site.
+nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-mini-ravel-start
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-link-routing
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-unload
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-html-fullscreen

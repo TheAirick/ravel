@@ -538,9 +538,12 @@ int TabManager::openUrlFromPeek(
     QString const& url,
     bool activate,
     QString const& peekSpaceId,
-    bool peekIsPrivate)
+    bool peekIsPrivate,
+    RavelWebViewItem::LinkNavigation navigation)
 {
     if (isInternalUrl(url) || is_blocked_about_webui_url(url, /*hasCertificateWarning=*/false))
+        return -1;
+    if (openNewTabInMiniRavel(url, std::move(navigation)))
         return -1;
     QString targetWorkspaceId;
     if (!peekSpaceId.isEmpty() && findWorkspaceIndexById(peekSpaceId) >= 0)
@@ -553,6 +556,25 @@ int TabManager::openUrlFromPeek(
         targetWorkspaceId = m_currentWorkspaceId;
     }
     return createTabInWorkspace(targetWorkspaceId, url, activate);
+}
+
+bool TabManager::openNewTabInMiniRavel(QString const& url, RavelWebViewItem::LinkNavigation navigation)
+{
+    if (!m_onlyMiniRavel)
+        return false;
+    auto* view = m_miniRavelTabId >= 0 ? webViewForTab(m_miniRavelTabId) : m_peekWebView.data();
+    // In a new tab a javascript: address has a blank page to run on. Here it would run on the open page,
+    // and a frame from another site can be the one asking.
+    if (!view || url.trimmed().startsWith(QStringLiteral("javascript:"), Qt::CaseInsensitive))
+        return true;
+    RavelWebViewItem::setPendingPeekNavigation(url, std::move(navigation), view->isPageViewPrivate());
+    view->loadUrl(url);
+    return true;
+}
+
+bool TabManager::openNewTabInMiniRavel(QString const& url)
+{
+    return openNewTabInMiniRavel(url, nullptr);
 }
 
 int TabManager::createPopupTabInWorkspace(QString const& workspaceId, bool activate)
@@ -634,6 +656,18 @@ void TabManager::bindToWebApplication()
             }
             // RAV-192: a tab's page shown in Mini Ravel opens links like any other page there.
             fromPeek = fromPeek || isTabInMiniRavel(sourceTabId);
+            if (fromPeek && m_onlyMiniRavel) {
+                // The new page waits out of sight only until it says where it goes.
+                bool const isPrivate = parentIsPrivate.value_or(false);
+                return RavelWebViewItem::createStagingPageViewForNewTab(
+                    traversable, sourceUrl, isPrivate, /*routeSameSiteToPeek=*/true, /*forceBoundaryFallbackToPeek=*/true,
+                    /*hasOpener=*/false, /*createdFromUserGesture=*/false,
+                    [selfForPeek, activate, sourceSpaceId, isPrivate](QString const& targetUrl, RavelWebViewItem::LinkNavigation navigation) {
+                        if (selfForPeek)
+                            selfForPeek->openUrlFromPeek(targetUrl, activate, sourceSpaceId, isPrivate, std::move(navigation));
+                    },
+                    /*onPromoteToTab=*/nullptr);
+            }
             bool const hasOpener = (traversable.active_browsing_context().opener_browsing_context() != nullptr)
                 || traversable.active_browsing_context().is_auxiliary();
             bool const isPopupWindow = hints.popup
@@ -788,7 +822,8 @@ void TabManager::bindToWebApplication()
             auto const* sourceViewItem = selfForPeek->webViewForTab(sourceId);
             bool const hadCtrlOrMiddle = sourceViewItem && sourceViewItem->recentClickHadCtrlOrMiddleModifier();
             bool const hadAgentInput = sourceViewItem && sourceViewItem->recentAutomationInput();
-            auto linkNavigation = activate && !fromPeek ? RavelWebViewItem::makeLinkNavigation(navigation) : nullptr;
+            bool const staysInMiniRavel = fromPeek && selfForPeek->m_onlyMiniRavel;
+            auto linkNavigation = (activate && !fromPeek) || staysInMiniRavel ? RavelWebViewItem::makeLinkNavigation(navigation) : nullptr;
             QMetaObject::invokeMethod(
                 selfForPeek.data(),
                 [selfForPeek, serialized, activate, sourceId, fromPeek, peekSpaceId, peekIsPrivate, isUserActivation, isFormSubmission, hasDocumentResource, hadCtrlOrMiddle, hadAgentInput, linkNavigation = std::move(linkNavigation)]() {
@@ -797,7 +832,7 @@ void TabManager::bindToWebApplication()
                     if (isInternalUrl(serialized) || is_blocked_about_webui_url(serialized, /*hasCertificateWarning=*/false))
                         return;
                     if (fromPeek) {
-                        selfForPeek->openUrlFromPeek(serialized, activate, peekSpaceId, peekIsPrivate);
+                        selfForPeek->openUrlFromPeek(serialized, activate, peekSpaceId, peekIsPrivate, linkNavigation);
                         return;
                     }
                     if (sourceId >= 0 && activate && !hadCtrlOrMiddle && !hadAgentInput

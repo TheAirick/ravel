@@ -70,6 +70,9 @@ public:
     Q_INVOKABLE bool complete(bool settingsSaved = true);
     Q_INVOKABLE void close();
     bool shouldAutoShow() const;
+    // A first run that shows only Mini Ravel (RAV-304): the welcome waits for the main window, even if
+    // settings or tabs have been saved by then.
+    void waitForMainWindow();
     bool reloadStateFromDisk();
     void setPersistenceEnabled(bool enabled) { m_persistenceEnabled = enabled; }
 

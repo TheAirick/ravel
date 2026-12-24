@@ -309,6 +309,8 @@ class TabManager : public QAbstractListModel {
     // RAV-192: the tab whose live page Mini Ravel is showing, or -1.
     Q_PROPERTY(int miniRavelTabId READ miniRavelTabId NOTIFY miniRavelTabChanged)
     Q_PROPERTY(bool peekSupportsPrivate READ peekSupportsPrivate WRITE setPeekSupportsPrivate NOTIFY peekSupportsPrivateChanged)
+    // RAV-304: Ravel was started by a link and only Mini Ravel is open; Main.qml sets it.
+    Q_PROPERTY(bool onlyMiniRavel MEMBER m_onlyMiniRavel NOTIFY onlyMiniRavelChanged)
 
 public:
     static constexpr int kMaxStackMembers = 12;
@@ -534,7 +536,13 @@ public:
         QString const& url,
         bool activate,
         QString const& peekSpaceId,
-        bool peekIsPrivate);
+        bool peekIsPrivate,
+        std::shared_ptr<HeldLinkNavigation const> navigation = nullptr);
+    // RAV-304: a page in Mini Ravel asks for a new tab while the main window isn't open. A tab there would
+    // open unseen, so the page opens in this Mini Ravel, and Back leads to the old one. Every such request
+    // comes through here (RAV-305 gives it a Mini Ravel of its own). False: the main window is open.
+    bool openNewTabInMiniRavel(QString const& url, std::shared_ptr<HeldLinkNavigation const> navigation);
+    Q_INVOKABLE bool openNewTabInMiniRavel(QString const& url); // from Mini Ravel's own menu
     Q_INVOKABLE int openUrlFromSource(
         QString const& url,
         bool activate,
@@ -915,6 +923,12 @@ public:
     Q_INVOKABLE QVariantMap sessionSaveStats() const;
     Q_INVOKABLE void setAutoSaveEnabled(bool enabled);
     Q_INVOKABLE bool isAutoSaveEnabled() const { return m_autoSaveEnabled; }
+    // RAV-304: while only Mini Ravel is open, session.json is left exactly as it is. It is written again
+    // once the main window opens (`leave` false), or before that when the saved tabs really changed (an
+    // import from Mini Ravel's Settings, an agent's tab left for the user).
+    Q_INVOKABLE void leaveSavedSessionAlone(bool leave);
+    // Loads what a full start would have loaded, after a loadSession(deferAllTabs) that nothing followed.
+    Q_INVOKABLE void loadActiveTabLeftAsleep();
 
     Q_INVOKABLE static QString displayHostForUrl(QString const& rawUrl);
     // RAV-40: two-tone pill display parts. kind: "web" | "insecure" | "file" | "internal" | "data" | "blank"
@@ -1025,6 +1039,7 @@ signals:
     void openInPeekRequested(QString const& url, bool focusUrl);
     void openInPeekForSpaceRequested(QString const& url, bool focusUrl, QString const& workspaceId, bool isPrivate);
     void peekSupportsPrivateChanged();
+    void onlyMiniRavelChanged();
     void internalPageFocusRequested(int tabId);
     void internalPageErrorToast(QString const& message);
     // Emitted right before a Settings tab's history moves so the page can save its scroll/search.
@@ -1420,6 +1435,7 @@ private:
     QString m_todaySortMode { QStringLiteral("manual") };
     bool m_boundToWebApp { false };
     bool m_peekSupportsPrivate { true };
+    bool m_onlyMiniRavel { false };
     bool m_pendingPeekFromEssential { false };
     QPointer<RavelConfig> m_configOverride;
     QMetaObject::Connection m_configChangedConn;
@@ -1441,6 +1457,7 @@ private:
     bool m_autoSaveEnabled { false };
     bool m_restoringSession { false };
     bool m_sessionWriteProtected { false };
+    std::optional<QJsonObject> m_untouchedSession; // see leaveSavedSessionAlone
     QString m_sessionNotice;
     QHash<QString, bool> m_lastWorkspaceSandboxed;
     QHash<QString, bool> m_lastWorkspaceAllowAuth;

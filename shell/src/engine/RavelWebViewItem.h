@@ -315,6 +315,8 @@ public:
     // Links on their way into Mini Ravel, and ended page processes the engine still keeps a record of.
     static int liveLinkNavigationsForTesting();
     static int endedPageProcessesForTesting();
+    // Without onPromoteToTab there is no tab to give the page to (RAV-304): wherever it goes is routed to
+    // Mini Ravel, and a page that goes nowhere is dropped.
     static String createStagingPageViewForNewTab(
         WebView::CanonicalTraversable& traversable,
         QString const& sourceUrl,

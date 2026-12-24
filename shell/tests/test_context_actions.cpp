@@ -1600,7 +1600,10 @@ void testEverySpawnPathUsesHostEnvironment()
                 { QStringLiteral("src/config/HostEnvironment.h"), 1 }, // startReplacement(): Ravel restarting itself
             } },
         { QStringLiteral("the raw environ"), QRegularExpression(QStringLiteral(R"(\benviron\b)")),
-            { { QStringLiteral("src/config/HostEnvironment.h"), 2 } } },
+            {
+                { QStringLiteral("src/config/HostEnvironment.h"), 2 },
+                { QStringLiteral("src/verify/VerifyMiniRavelStart.cpp"), 1 }, // --verify-mini-ravel-start: only reads /proc/<pid>/environ
+            } },
         { QStringLiteral("QProcess::startDetached (static)"),
             QRegularExpression(QStringLiteral(R"(QProcess::startDetached\s*\()")), {} },
         { QStringLiteral("QDesktopServices::openUrl / Qt.openUrlExternally"),
@@ -1619,6 +1622,7 @@ void testEverySpawnPathUsesHostEnvironment()
                 { QStringLiteral("src/verify/VerifyAgentLogins.cpp"), 1 }, // --verify-agent-logins: ravel-shell itself
                 { QStringLiteral("src/verify/FakeSecretService.cpp"), 1 }, // --verify-agent-logins: a private dbus-daemon
                 { QStringLiteral("src/verify/VerifySessionCookies.cpp"), 1 }, // --verify-session-cookies: ravel-shell itself
+                { QStringLiteral("src/verify/VerifyMiniRavelStart.cpp"), 2 }, // --verify-mini-ravel-start: ravel-shell itself (2)
                 { QStringLiteral("src/verify/VerifyZoom.cpp"), 1 }, // --verify-zoom: ravel-shell itself (restart persistence)
                 { QStringLiteral("src/lifecycle/SmartResumeVerify.cpp"), 1 }, // --verify-resume: ravel-shell itself
                 { QStringLiteral("src/engine/SelectDropdownVerify.cpp"), 1 }, // --verify-select: ravel-shell itself at scale 1.33
