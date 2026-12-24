@@ -431,7 +431,6 @@ Column {
             color: Theme.settingsCardFill
             border.width: 1
             border.color: Theme.settingsCardStroke
-            clip: true
 
             Column {
                 id: sourcesCol
@@ -496,8 +495,10 @@ Column {
                         }
 
                         // Row highlight + keyboard focus ring
-                        Rectangle {
-                            anchors.fill: parent
+                        CardRowHighlight {
+                            first: browserRowItem.index === 0
+                            last: browserRowItem.index === importRoot.browserGroups.length - 1
+                            boxRadius: sourcesCard.radius
                             color: browserRowItem.isSelected
                                 ? Theme.withA(Theme.workspaceAccent, 0.08)
                                 : (rowMouse.containsMouse && !browserRowItem.isDisabled ? Theme.fillHover : "transparent")

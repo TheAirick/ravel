@@ -1741,7 +1741,8 @@ QVariantList TabManager::closedTabsForWorkspace(QString const& workspaceId, int 
         row.insert(QStringLiteral("url"), rec.url);
         QString const host = displayHostForUrl(rec.url);
         row.insert(QStringLiteral("host"), host);
-        // One line for a split, stack or folder too: every name in it or its own, and what it was.
+        // One line for a split, stack or folder too: every name in it or its own, and what it was: "detail"
+        // says it in words, "kind" lets the row show an icon instead of them (RAV-314).
         QStringList names;
         for (auto const& closed : step.tabs) {
             QString const closedHost = displayHostForUrl(closed.url);
@@ -1749,13 +1750,17 @@ QVariantList TabManager::closedTabsForWorkspace(QString const& workspaceId, int 
         }
         QString title = names.join(QStringLiteral(" + "));
         QString detail = host;
+        QString kind = QStringLiteral("page");
         if (step.kind == ClosedTabsStep::Kind::Split) {
+            kind = QStringLiteral("split");
             detail = QStringLiteral("Split of %1 tabs").arg(step.tabs.size());
         } else if (step.kind == ClosedTabsStep::Kind::Stack) {
+            kind = QStringLiteral("stack");
             detail = QStringLiteral("Stack of %1 tabs").arg(step.tabs.size());
             if (!rec.stackName.isEmpty() && rec.stackName != QStringLiteral("Stack"))
                 title = rec.stackName;
         } else if (step.kind == ClosedTabsStep::Kind::Folder) {
+            kind = QStringLiteral("folder");
             title = step.folders.first().folder.name;
             detail = step.tabs.size() == 1 ? QStringLiteral("Folder of 1 tab")
                                            : QStringLiteral("Folder of %1 tabs").arg(step.tabs.size());
@@ -1763,6 +1768,7 @@ QVariantList TabManager::closedTabsForWorkspace(QString const& workspaceId, int 
         bool const isFolder = (step.kind == ClosedTabsStep::Kind::Folder);
         row.insert(QStringLiteral("title"), title);
         row.insert(QStringLiteral("detail"), detail);
+        row.insert(QStringLiteral("kind"), kind);
         row.insert(QStringLiteral("tabCount"), static_cast<int>(step.tabs.size()));
         // A folder shows the folder icon, not the icon of whichever site comes first in it.
         row.insert(QStringLiteral("icon"), isFolder ? QStringLiteral("folder") : QStringLiteral("globe"));

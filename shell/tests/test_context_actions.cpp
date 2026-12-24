@@ -1626,6 +1626,7 @@ void testEverySpawnPathUsesHostEnvironment()
                 { QStringLiteral("src/verify/VerifyZoom.cpp"), 1 }, // --verify-zoom: ravel-shell itself (restart persistence)
                 { QStringLiteral("src/lifecycle/SmartResumeVerify.cpp"), 1 }, // --verify-resume: ravel-shell itself
                 { QStringLiteral("src/engine/SelectDropdownVerify.cpp"), 1 }, // --verify-select: ravel-shell itself at scale 1.33
+                { QStringLiteral("src/model/StartPageVerify.cpp"), 1 }, // --verify-start-page: ravel-shell itself at scale 2
                 { QStringLiteral("src/engine/ContentBlockerVerify.cpp"), 1 }, // --verify-content-blocker: ravel-shell itself (--headless-read persistence)
                 { QStringLiteral("src/engine/PageProblemVerify.cpp"), 1 }, // --verify-crash: ravel-shell itself (--verify-crash-log-probe)
                 { QStringLiteral("src/motion/MotionHarness.cpp"), 1 }, // motion harness: a test helper
