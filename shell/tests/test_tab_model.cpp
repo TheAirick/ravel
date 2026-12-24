@@ -14921,6 +14921,162 @@ void test_rav309_shapes_are_kept()
         "RAV-309: when the split has changed since, it is a tab of its own");
 }
 
+void test_rav309_leaving_a_split()
+{
+    // The page in front closes or goes to sleep: a c / b d.
+    for (bool closes : { false, true }) {
+        QString const how = closes ? QStringLiteral("closing") : QStringLiteral("unloading");
+        auto leave = [&](SplitTabs& s, int id) { return closes ? s.m.closeTab(id) : s.m.unloadTab(id); };
+        SplitTabs s;
+        s.m.activateTab(s.e);
+        s.m.layOutTabs({ s.a, s.b, s.c, s.d });
+        s.m.unloadTab(s.c);
+        check(leave(s, s.a) && (s.m.activeTabId() == s.b || s.m.activeTabId() == s.d) && !s.m.tabById(s.c)->isLoaded,
+            qPrintable(QStringLiteral("RAV-309: %1 the page in front skips the asleep page beside it for an awake one of the split").arg(how)));
+        SplitTabs t;
+        t.m.activateTab(t.e);
+        t.m.layOutTabs({ t.a, t.b, t.c, t.d });
+        for (int id : { t.b, t.c, t.d })
+            t.m.unloadTab(id);
+        leave(t, t.a);
+        check(closes ? t.m.activeTabId() == t.c && t.m.tabById(t.c)->isLoaded && t.at(t.c).size() > 3 : t.m.activeTabId() == t.e && !t.m.tabById(t.c)->isLoaded,
+            closes ? "RAV-309: closing it with every other page asleep wakes the nearest one of the split" : "RAV-309: unloading it with every other page asleep leaves the split and wakes nothing");
+    }
+
+    // Pinned c, b, d; b joins the loose a and finds its way back.
+    struct Pinned : SplitTabs {
+        QString folder;
+        Pinned()
+        {
+            for (int id : { c, b, d })
+                m.setTabPinned(id, true);
+            m.reorderTabRelative(b, c, true);
+            m.reorderTabRelative(d, b, true);
+        }
+        QVector<int> pinned() const
+        {
+            QVector<int> ids;
+            for (auto const& t : m.tabs()) {
+                if (t.isPinned && t.groupId.isEmpty())
+                    ids.append(t.id);
+            }
+            return ids;
+        }
+        bool home() const { return pinned() == QVector<int> { c, b, d } && !m.tabById(a)->isPinned && m.tabById(b)->splitGroupId.isEmpty(); }
+    };
+    auto joined = [](Pinned& s) { return s.drop(s.a, s.b, "right") && !s.m.tabById(s.b)->isPinned && s.pinned() == QVector<int> { s.c, s.d }; };
+    {
+        Pinned s;
+        check(s.pinned() == QVector<int> { s.c, s.b, s.d } && s.m.splitChanges(s.a, s.b) == QStringLiteral("unpins") && s.m.splitChanges(s.c, s.b).isEmpty()
+                && s.m.splitChanges(s.a, s.e).isEmpty() && s.m.splitChanges(s.b, s.a).isEmpty(),
+            "RAV-309: only a pinned tab beside a loose page is said to be unpinned");
+        check(joined(s) && s.m.splitChanges(s.a, s.b).isEmpty() && s.m.unsplitTab(s.b) && s.home(), "RAV-309: taken out of the split it is back in its place in Pinned");
+        check(joined(s) && s.m.unsplitTab(s.a) && s.home(), "RAV-309: and when the loose page is the one taken out");
+        check(joined(s) && s.m.closeTab(s.a) && s.home(), "RAV-309: and when the loose page closes");
+        int const again = s.m.reopenLastClosedTab();
+        check(again >= 0 && s.m.tabById(again)->splitGroupId == s.m.tabById(s.b)->splitGroupId && !s.m.tabById(again)->splitGroupId.isEmpty() && !s.m.tabById(again)->isPinned
+                && !s.m.tabById(s.b)->isPinned && s.m.activeTabId() == again && s.m.unsplitTab(s.b) && s.pinned() == QVector<int> { s.c, s.b, s.d },
+            "RAV-309: that page reopened is loose again with the pinned tab beside it, which still knows its place");
+    }
+    {
+        Pinned s;
+        joined(s);
+        s.drop(s.b, s.e, "bottom");
+        check(s.m.closeTab(s.a) && !s.m.tabById(s.b)->isPinned && s.m.unsplitTab(s.b) && s.home() == false && s.pinned() == QVector<int> { s.c, s.b, s.d },
+            "RAV-309: with other pages left in the split it stays until it leaves itself");
+        joined(s);
+    }
+    {
+        Pinned s;
+        joined(s);
+        s.m.closeTab(s.b);
+        int const again = s.m.reopenLastClosedTab();
+        check(again >= 0 && !s.m.tabById(again)->splitGroupId.isEmpty() && s.m.unsplitTab(again) && s.pinned() == QVector<int> { s.c, again, s.d },
+            "RAV-309: closed and reopened it still knows its place");
+        s.drop(s.a, again, "right");
+        s.m.closeTab(again);
+        s.m.closeTab(s.a);
+        int const loose = s.m.reopenLastClosedTab();
+        int const back = s.m.reopenLastClosedTab();
+        check(loose >= 0 && back >= 0 && s.m.unsplitTab(back) && s.pinned() == QVector<int> { s.c, back, s.d } && !s.m.tabById(loose)->isPinned,
+            "RAV-309: and with both closed and reopened");
+        s.drop(loose, back, "right");
+        s.m.closeSplitGroup(s.m.tabById(back)->splitGroupId);
+        s.m.reopenLastClosedTab();
+        QVector<int> const both = s.m.splitGroups().at(0).paneTabIds;
+        check(both.size() == 2 && s.m.unsplitTab(both.at(1)) && s.pinned() == QVector<int> { s.c, both.at(1), s.d } && !s.m.tabById(both.at(0))->isPinned,
+            "RAV-309: and when the whole split closed and came back");
+    }
+    {
+        // From split to split, and after a restart.
+        Pinned s;
+        joined(s);
+        check(s.drop(s.e, s.b, "bottom") && s.at(s.b) == QStringLiteral("e b stacked"), "RAV-309: straight into another split");
+        QJsonObject const root = QJsonDocument::fromJson(QJsonDocument(s.m.serializeSessionToJson()).toJson()).object();
+        Ravel::TabManager later;
+        later.setAutoSaveEnabled(false);
+        later.restoreSessionFromJson(root, false);
+        QVector<int> ids;
+        check(later.unsplitTab(s.b) && later.tabById(s.b)->isPinned, "RAV-309: after a restart it still goes back to Pinned");
+        for (auto const& t : later.tabs()) {
+            if (t.isPinned)
+                ids.append(t.id);
+        }
+        check(ids == QVector<int> { s.c, s.b, s.d } && s.m.unsplitTab(s.b) && s.home(), "RAV-309: in its place, there and here");
+        bool written = false;
+        for (auto const& t : s.m.serializeSessionToJson().value(QStringLiteral("tabs")).toArray())
+            written |= t.toObject().contains(QStringLiteral("splitReturn"));
+        check(!written, "RAV-309: nothing about it is saved outside a split");
+        QJsonObject odd = root;
+        QJsonArray tabs = root.value(QStringLiteral("tabs")).toArray();
+        for (int i = 0; i < tabs.size(); ++i) {
+            QJsonObject t = tabs.at(i).toObject();
+            t.insert(QStringLiteral("splitReturn"), i % 2 ? QJsonValue(QJsonObject { { QStringLiteral("groupId"), 7 }, { QStringLiteral("above"), QJsonArray { QStringLiteral("x"), -4, 9999 } } }) : QJsonValue(3));
+            tabs.replace(i, t);
+        }
+        odd.insert(QStringLiteral("tabs"), tabs);
+        Ravel::TabManager damaged;
+        damaged.setAutoSaveEnabled(false);
+        check(damaged.restoreSessionFromJson(odd, false) && damaged.tabs().size() == s.m.tabs().size() && damaged.unsplitTab(s.b), "RAV-309: a damaged way back loses no tab");
+    }
+    {
+        // A place the person chose since then wins, and a place that is gone gives the nearest one.
+        Pinned s;
+        joined(s);
+        QString const split = s.m.tabById(s.b)->splitGroupId;
+        QString const folder = s.m.createGroup(QStringLiteral("Folder"));
+        s.m.setSplitGroupFolder(split, folder);
+        check(s.m.unsplitTab(s.b) && s.m.tabById(s.b)->groupId == folder && !s.m.tabById(s.b)->isPinned, "RAV-309: moved into a folder with the split, it stays there");
+        Pinned t;
+        joined(t);
+        t.m.closeTab(t.c);
+        check(t.m.unsplitTab(t.b) && t.pinned() == QVector<int> { t.b, t.d }, "RAV-309: with the tab above it gone it is the first");
+        Pinned u;
+        joined(u);
+        u.m.setTabEssential(u.a, true);
+        check(u.m.tabById(u.b)->isPinned && u.pinned() == QVector<int> { u.c, u.b, u.d }, "RAV-309: the other page becoming an Essential brings it back too");
+        Pinned v;
+        v.m.stackTabs(v.c, v.d);
+        v.m.reorderTabRelative(v.b, v.d, true);
+        joined(v);
+        check(v.m.unsplitTab(v.b) && v.pinned() == QVector<int> { v.c, v.d, v.b }, "RAV-309: below a stack, not between its tabs");
+    }
+    {
+        // Out of a pinned folder.
+        SplitTabs s;
+        QString const folder = s.m.createGroup(QStringLiteral("Work"));
+        s.m.setTabGroup(s.b, folder);
+        s.m.setTabGroup(s.c, folder);
+        s.m.setGroupPinned(folder, true);
+        check(s.m.splitChanges(s.a, s.b) == QStringLiteral("folder") && s.drop(s.a, s.b, "right") && s.m.tabById(s.b)->groupId.isEmpty() && s.m.unsplitTab(s.b)
+                && s.m.tabById(s.b)->groupId == folder && s.m.tabById(s.b)->isPinned,
+            "RAV-309: out of a pinned folder and back into it");
+        s.drop(s.a, s.b, "right");
+        s.m.closeGroup(folder);
+        check(s.m.unsplitTab(s.b) && s.m.tabById(s.b)->isPinned && s.m.tabById(s.b)->groupId.isEmpty(), "RAV-309: with the folder gone it is a pinned tab of its own");
+    }
+}
+
 int main(int argc, char* argv[])
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -14935,6 +15091,7 @@ int main(int argc, char* argv[])
     test_rav309_split_shapes();
     test_rav309_drops_and_moves();
     test_rav309_shapes_are_kept();
+    test_rav309_leaving_a_split();
     test_rav268_closed_folder_comes_back();
     test_rav281_cleared_sandbox_forgets_closed_tabs();
     test_rav282_cleared_sandbox_forgets_archived_tabs();

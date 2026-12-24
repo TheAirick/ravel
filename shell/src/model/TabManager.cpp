@@ -77,6 +77,7 @@ TabManager::TabManager(QObject* parent)
     connect(&m_quitTimer, &QTimer::timeout, this, &TabManager::onQuitTimeout);
     m_debugSessionSave = qEnvironmentVariableIntValue("RAVEL_DEBUG_SESSION_SAVE") > 0;
 
+    connect(this, &TabManager::structureChanged, this, &TabManager::returnTabsFromSplits);
     connect(this, &TabManager::structureChanged, this, &TabManager::syncCollapsedKeptTabs);
     connect(this, &TabManager::structureChanged, this, &TabManager::scheduleSessionSave);
     connect(this, &TabManager::activeTabChanged, this, &TabManager::scheduleSessionSave);

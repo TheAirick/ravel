@@ -1,5 +1,7 @@
 #include "config/RavelConfig.h"
+#include "engine/DownloadFloodVerify.h"
 #include "engine/RavelWebViewItem.h"
+#include "model/DownloadGuard.h"
 #include "model/TabManager.h"
 #include "verify/VerifyContext.h"
 #include "verify/VerifyGates.h"
@@ -28,6 +30,8 @@
 #include <QUrl>
 #include <QVariant>
 #include <QWheelEvent>
+
+#include <arpa/inet.h>
 
 #include <algorithm>
 #include <cmath>
@@ -445,6 +449,12 @@ struct SplitViewVerify {
     void arrowsAndKeys(int a, int b, int c, int d);
     void sidebarMap(int a, int b, int c, int d);
     void smallWindow(int a, int b, int c, int d, int e);
+    QVector<QQuickItem*> shownItems(QString const& name) const;
+    QString askedWrong(QString const& name, QVector<int> const& ids) const;
+    void theQuestions(int a, int b, int c);
+    void leavingPages(int a, int b, int c, int d, int outside);
+    void heldTab(int a, int b, int c, int d, int e);
+    void randomMoves(QVector<int> const& ours);
     void measure();
 
     void run();
@@ -1770,6 +1780,63 @@ void SplitViewVerify::theGaps(int a, int b, int c, int d)
     settle({ a, b, c, d });
     report(QStringLiteral("a double click on a gap evens every size"),
         !tabs->splitInfo(a).value(QStringLiteral("uneven")).toBool() && std::abs(pageRect(a).width() - pageRect(d).width()) <= 1 && std::abs(pageRect(a).height() - pageRect(d).height()) <= 1);
+
+    // Where two gaps cross only one of them moves.
+    QRectF const A = pageRect(a), B = pageRect(b);
+    QPointF const cross(A.right() + 3, A.bottom() + 3);
+    moveTo(cross);
+    pump(100);
+    press(cross);
+    glide(cross + QPointF(70, 50), 10, 12, true);
+    release(pointer);
+    settle({ a, b, c, d });
+    int const moved = (std::abs(pageRect(a).width() - A.width()) > 5) + (std::abs(pageRect(a).height() - A.height()) > 5) + (std::abs(pageRect(b).height() - B.height()) > 5);
+    report(QStringLiteral("where two gaps cross, one of them moves"), moved == 1 && badFit({ a, b, c, d }).isEmpty(), QStringLiteral("%1 moved; %2").arg(moved).arg(badFit({ a, b, c, d })));
+
+    // To the ends: no page gets smaller than a drop may leave one, 240 by 150.
+    tabs->resetSplitPaneRatios(splitOf(a));
+    settle({ a, b, c, d });
+    QStringList ends;
+    auto drag = [&](QPointF from, QPointF to) {
+        moveTo(from);
+        pump(80);
+        press(from);
+        glide(to, 14, 12, true);
+        release(pointer);
+        settle({ a, b, c, d });
+    };
+    auto smallest = [&](QString const& what, qreal size, qreal least) {
+        // On a large canvas the smallest share is more than that.
+        least = std::max(least, std::floor(SplitLayout::kMinRatio * ((least > 200 ? canvas->width() : canvas->height()) - 6)));
+        if (size < least || size > least + 2 || !badFit({ a, b, c, d }).isEmpty())
+            ends << QStringLiteral("%1 %2 instead of %3 %4").arg(what).arg(size).arg(least).arg(badFit({ a, b, c, d }));
+    };
+    qreal const flatX = pageRect(a).left() + 40;
+    drag({ flatX, pageRect(a).bottom() + 3 }, { flatX, 5 });
+    smallest(QStringLiteral("up"), pageRect(a).height(), 150);
+    drag({ flatX, pageRect(a).bottom() + 3 }, { flatX, 895 });
+    smallest(QStringLiteral("down"), pageRect(c).height(), 150);
+    qreal const uprightY = pageRect(a).top() + 60;
+    drag({ pageRect(a).right() + 3, uprightY }, { 5, uprightY });
+    smallest(QStringLiteral("to the left"), pageRect(a).width(), 240);
+    drag({ pageRect(a).right() + 3, uprightY }, { 1275, uprightY });
+    smallest(QStringLiteral("to the right"), pageRect(b).width(), 240);
+    shot(QStringLiteral("gap-end"));
+    report(QStringLiteral("a gap stops where the page beside it would get smaller than a drop may leave it"), ends.isEmpty(), ends.join(QStringLiteral("; ")));
+
+    // A press that never moves keeps the sizes, and a double click on a flat gap evens them.
+    QRectF const kept = pageRect(a);
+    QPointF const grip(kept.left() + 12, kept.bottom() + 3);
+    moveTo(grip);
+    press(grip);
+    pump(200);
+    release(grip);
+    pump(600);
+    bool const quiet = pageRect(a) == kept;
+    doubleClick(grip);
+    settle({ a, b, c, d });
+    report(QStringLiteral("a press on a gap changes nothing, a double click on a flat one evens the sizes"), quiet && !tabs->splitInfo(a).value(QStringLiteral("uneven")).toBool(),
+        QStringLiteral("kept %1, even %2").arg(quiet).arg(!tabs->splitInfo(a).value(QStringLiteral("uneven")).toBool()));
 }
 
 void SplitViewVerify::arrowsAndKeys(int a, int b, int c, int d)
@@ -1946,6 +2013,560 @@ void SplitViewVerify::smallWindow(int a, int b, int c, int d, int e)
     report(QStringLiteral("a page too small for another can't take one"), !tight.says.isEmpty() && tight.label.isEmpty() && splitOf(d).isEmpty(), tight.says);
 }
 
+// Every Item of that name in the canvas that shows.
+QVector<QQuickItem*> SplitViewVerify::shownItems(QString const& name) const
+{
+    QVector<QQuickItem*> out;
+    std::function<void(QQuickItem*)> look = [&](QQuickItem* it) {
+        if (it->objectName() == name && it->isVisible())
+            out << it;
+        for (QQuickItem* child : it->childItems())
+            look(child);
+    };
+    look(canvas);
+    return out;
+}
+
+// "" when each of these pages has the question `name` over it, every word of it and its buttons, and no other page has.
+QString SplitViewVerify::askedWrong(QString const& name, QVector<int> const& ids) const
+{
+    QStringList bad;
+    QVector<QQuickItem*> const all = shownItems(name);
+    if (all.size() != ids.size())
+        bad << QStringLiteral("%1 shown for %2 pages").arg(all.size()).arg(ids.size());
+    for (int id : ids) {
+        QRectF const page = pageRect(id);
+        QQuickItem* const it = findInTree(pageBody(id), name);
+        QRectF const r = it ? QRectF(it->mapToScene(QPointF(0, 0)), it->size()) : QRectF();
+        if (!it || !it->isVisible() || !page.contains(r))
+            bad << QStringLiteral("page %1 (%2x%3 at %4,%5): the question is %6x%7 at %8,%9").arg(id).arg(page.width()).arg(page.height()).arg(page.x()).arg(page.y()).arg(r.width()).arg(r.height()).arg(r.x()).arg(r.y());
+        std::function<void(QQuickItem*)> inside = [&](QQuickItem* child) {
+            QRectF const c(child->mapToScene(QPointF(0, 0)), child->size());
+            if (child->isVisible() && c.width() > 0 && !r.adjusted(-0.5, -0.5, 0.5, 0.5).contains(c))
+                bad << QStringLiteral("page %1: %2 \"%3\" sticks out of its question").arg(id).arg(QString::fromLatin1(child->metaObject()->className()), child->objectName());
+            if (child->isVisible() && child->property("truncated").toBool())
+                bad << QStringLiteral("page %1: \"%2\" is cut short").arg(id).arg(child->property("text").toString());
+            for (QQuickItem* next : child->childItems())
+                inside(next);
+        };
+        if (it)
+            inside(it);
+    }
+    return bad.join(QStringLiteral("; "));
+}
+
+// A page's question shows over the page that asks, whichever is in front: leaving with changes, reading the
+// clipboard, several downloads, and the word that some couldn't be saved.
+void SplitViewVerify::theQuestions(int a, int b, int c)
+{
+    auto* const downloads = DownloadGuard::instance();
+    downloads->setFetchHandlerForTesting([](QString const&, QString const&, bool) {});
+    QString const leave = QStringLiteral("beforeUnloadBar"), paste = QStringLiteral("pasteConfirmBar"), files = QStringLiteral("downloadPromptBar"),
+                  lost = QStringLiteral("downloadNoticeBar");
+    // From a local address: a file may not read the clipboard.
+    DownloadFloodFixtureServer server;
+    server.start(INADDR_LOOPBACK);
+    QString const site = DownloadGuard::siteKeyForUrl(server.baseUrl());
+    auto asker = [&](QString const& title) {
+        int const id = tabs->createTab(server.baseUrl() + QStringLiteral("/plain"), true);
+        waitFor([&]() { return onScreen(id) && tabs->tabById(id)->title == QStringLiteral("Plain"); }, 8000);
+        view(id)->evaluateJavaScript(QStringLiteral("document.title='%1';document.body.style.margin=0;document.body.innerHTML=\"<div style='height:44px'></div>"
+                                                    "<button id=clip style='display:block;width:200px;height:40px'>Paste</button><textarea style='width:90%;height:200px'></textarea>\";"
+                                                    "clip.onclick=()=>navigator.clipboard.readText().catch(()=>{});"
+                                                    "addEventListener('beforeunload',e=>{e.preventDefault();e.returnValue=''});1")
+                                         .arg(title),
+            [](QString const&) {});
+        waitFor([&]() { return tabs->tabById(id)->title == title; }, 4000);
+        return id;
+    };
+    int const one = asker(QStringLiteral("Asks"));
+    int const two = asker(QStringLiteral("Asks too"));
+    auto standing = [&](QVector<int> const& ids) {
+        alone({ a, b, c, one, two });
+        QVariantList list;
+        for (int id : ids)
+            list << id;
+        tabs->activateTab(ids.first());
+        if (ids.size() > 1)
+            tabs->layOutTabs(list);
+        waitFor([&]() { return badFit(ids).isEmpty(); });
+        pump(500);
+    };
+    // Each needs a click in the page first, as a person's.
+    auto askLeave = [&](int id) {
+        click(view(id)->mapToScene(QPointF(60, 100)));
+        waitFor([&]() { return view(id)->needsBeforeUnloadCheck(); }, 3000);
+        tabs->requestCloseTab(id);
+        waitFor([&]() { return view(id)->beforeUnloadPending(); }, 6000);
+        pump(150);
+    };
+    auto askPaste = [&](int id) {
+        click(view(id)->mapToScene(QPointF(60, 60)));
+        waitFor([&]() { return view(id)->pasteConfirmationPending(); }, 4000);
+        pump(100);
+    };
+    auto askDownload = [&](int id, bool canFetch) {
+        for (int i = 0; i < 9; ++i) // the first few are for the clicks before
+            downloads->decideDownload(QStringLiteral("https://files.example/%1.zip").arg(i), QStringLiteral("%1.zip").arg(i), false, view(id)->property("engineViewId").toLongLong(), canFetch);
+        pump(100);
+    };
+    auto answer = [&](int id, char const* button) {
+        QQuickItem* const it = findInTree(pageBody(id), QLatin1String(button));
+        if (it && it->isVisible())
+            click(at(it));
+        pump(200);
+    };
+
+    QStringList bad;
+    auto look = [&](QString const& when, QString const& name, QVector<int> const& ids) {
+        if (QString const wrong = askedWrong(name, ids); !wrong.isEmpty())
+            bad << when + QStringLiteral(": ") + wrong;
+    };
+    for (QVector<int> const& ids : { QVector<int> { a, b, c, one }, QVector<int> { a, one }, QVector<int> { one } }) {
+        standing(ids);
+        askLeave(one);
+        look(QStringLiteral("%1 pages").arg(ids.size()), leave, { one });
+        shot(QStringLiteral("question-%1").arg(ids.size()));
+        if (ids.size() > 1) {
+            tabs->activateTab(a);
+            pump(200);
+            look(QStringLiteral("%1 pages, another in front").arg(ids.size()), leave, { one });
+        }
+        answer(one, "beforeUnloadStayButton");
+        look(QStringLiteral("%1 pages, answered").arg(ids.size()), leave, {});
+        if (!tabs->tabById(one))
+            bad << QStringLiteral("Stay closed the page");
+    }
+    report(QStringLiteral("leaving with changes is asked over the page that asks, in front or not"), bad.isEmpty(), bad.join(QStringLiteral("; ")));
+
+    bad.clear();
+    standing({ a, b, one, c });
+    askPaste(one);
+    look(QStringLiteral("the clipboard, in front"), paste, { one });
+    tabs->activateTab(b);
+    pump(200);
+    look(QStringLiteral("the clipboard, another in front"), paste, { one });
+    answer(one, "pasteConfirmDenyButton");
+    look(QStringLiteral("the clipboard, answered"), paste, {});
+    tabs->activateTab(b);
+    askDownload(one, true);
+    look(QStringLiteral("downloads"), files, { one });
+    shot(QStringLiteral("question-downloads"));
+    answer(one, "downloadPromptBlockButton");
+    look(QStringLiteral("downloads, answered"), files, {});
+    downloads->resetSitePermissions(site);
+    askDownload(one, false);
+    answer(one, "downloadPromptAllowButton");
+    look(QStringLiteral("files that couldn't be saved"), lost, { one });
+    shot(QStringLiteral("question-lost-files"));
+    answer(one, "downloadNoticeOkButton");
+    look(QStringLiteral("files that couldn't be saved, answered"), lost, {});
+    report(QStringLiteral("the clipboard, several downloads and lost files are asked over the page that asks, with another in front"), bad.isEmpty(), bad.join(QStringLiteral("; ")));
+
+    // Two at once, each answered on its own.
+    bad.clear();
+    standing({ one, a, b, two });
+    askLeave(one);
+    askLeave(two);
+    look(QStringLiteral("both"), leave, { one, two });
+    shot(QStringLiteral("question-two-pages"));
+    escape();
+    pump(300);
+    look(QStringLiteral("Escape answers the page in front"), leave, { one });
+    askPaste(two);
+    look(QStringLiteral("another kind on the other"), paste, { two });
+    look(QStringLiteral("while the first still asks"), leave, { one });
+    answer(two, "pasteConfirmDenyButton");
+    answer(one, "beforeUnloadStayButton");
+    look(QStringLiteral("all answered"), leave, {});
+    report(QStringLiteral("two pages may ask at once, each over itself"), bad.isEmpty(), bad.join(QStringLiteral("; ")));
+
+    // The smallest page a split has: the question is whole, and the next one waits for it.
+    bad.clear();
+    standing({ a, b, c, one });
+    askLeave(one);
+    askPaste(one);
+    tabs->setSplitPaneRatios(splitOf(one), { 0.82, 0.18, 0.82, 0.18 });
+    tabs->resizeSplit(splitOf(one), a, b, 1.0 - 244.0 / (canvas->width() - 6));
+    settle({ a, b, c });
+    look(QStringLiteral("a small page, the first question"), paste, { one });
+    look(QStringLiteral("a small page, the second waits"), leave, {});
+    shot(QStringLiteral("question-small-page"));
+    answer(one, "pasteConfirmDenyButton");
+    look(QStringLiteral("a small page, the second"), leave, { one });
+    shot(QStringLiteral("question-small-page-second"));
+    // With the find bar in its corner the question goes below it.
+    QMetaObject::invokeMethod(canvas, "openFindBar");
+    pump(500);
+    look(QStringLiteral("below the find bar"), leave, { one });
+    QQuickItem* const find = findInTree(canvas, QStringLiteral("findBar"));
+    QQuickItem* const asked = findInTree(pageBody(one), leave);
+    if (!find || !asked || QRectF(find->mapToScene(QPointF(0, 0)), find->size()).intersects(QRectF(asked->mapToScene(QPointF(0, 0)), asked->size())))
+        bad << QStringLiteral("the find bar and the question cover each other");
+    shot(QStringLiteral("question-find"));
+    QMetaObject::invokeMethod(canvas, "closeFindBar", Q_ARG(QVariant, true));
+    pump(200);
+    answer(one, "beforeUnloadStayButton");
+    report(QStringLiteral("a question is whole on the smallest page, one after the other, and clear of the find bar"), bad.isEmpty(), bad.join(QStringLiteral("; ")));
+
+    // A narrow window and full screen show fewer pages: a question goes with its page.
+    bad.clear();
+    standing({ a, one, b, c });
+    askPaste(one);
+    QSize const least = win->minimumSize();
+    qreal const beside = win->width() - canvas->width();
+    win->setMinimumSize(QSize(1, 1));
+    win->resize(qRound(beside + 420), 900);
+    pump(600);
+    look(QStringLiteral("a narrow window"), paste, { one });
+    shot(QStringLiteral("question-narrow"));
+    tabs->activateTab(c);
+    tabs->activateTab(b);
+    pump(400);
+    if (onScreen(one))
+        bad << QStringLiteral("the narrow window shows a third page");
+    look(QStringLiteral("a narrow window, its page not shown"), paste, {});
+    tabs->activateTab(one);
+    pump(400);
+    look(QStringLiteral("a narrow window, its page back"), paste, { one });
+    win->resize(1280, 900);
+    win->setMinimumSize(least);
+    settle({ a, b, c });
+    look(QStringLiteral("wide again"), paste, { one });
+    tabs->setTabHtmlFullscreenForTesting(one, true);
+    pump(900);
+    look(QStringLiteral("full screen"), paste, { one });
+    tabs->setTabHtmlFullscreenForTesting(one, false);
+    pump(900);
+    tabs->activateTab(b);
+    tabs->setTabHtmlFullscreenForTesting(b, true);
+    pump(900);
+    look(QStringLiteral("another page in full screen"), paste, {});
+    tabs->setTabHtmlFullscreenForTesting(b, false);
+    pump(900);
+    look(QStringLiteral("back from full screen"), paste, { one });
+    answer(one, "pasteConfirmDenyButton");
+    report(QStringLiteral("in a narrow window and in full screen a question stays with its page"), bad.isEmpty(), bad.join(QStringLiteral("; ")));
+
+    alone({ a, b, c, one, two });
+    downloads->resetSitePermissions(site);
+    downloads->setFetchHandlerForTesting({});
+    pump(500);
+    tabs->closeTab(one);
+    tabs->closeTab(two);
+    pump(200);
+}
+
+// The page in front goes to sleep or closes: the nearest awake page of its split takes over.
+void SplitViewVerify::leavingPages(int a, int b, int c, int d, int outside)
+{
+    for (bool pinned : { false, true }) {
+        QString const kind = pinned ? QStringLiteral(" (pinned)") : QString();
+        layOut({ a, b, c, d }); // a over c, beside b over d
+        if (pinned)
+            tabs->setSplitGroupPinned(splitOf(a), true);
+        tabs->activateTab(outside);
+        tabs->activateTab(a);
+        tabs->unloadTab(c);
+        pump(200);
+        tabs->unloadTab(a);
+        pump(300);
+        report(QStringLiteral("unloading the page in front, its neighbour asleep: an awake page of the split takes over") + kind,
+            tabs->activeTabId() == b && onScreen(b) && onScreen(d) && !loaded(c), QStringLiteral("front %1, split %2").arg(tabs->activeTabId()).arg(shape(a)));
+        if (pinned)
+            tabs->setSplitGroupPinned(splitOf(a), false);
+
+        for (bool allAsleep : { false, true }) {
+            layOut({ a, b, c });
+            int const gone = makeTab(QStringLiteral("Gone"), QColor(0x33, 0x55, 0x88));
+            tabs->placeBesidePage(a, gone, QStringLiteral("bottom")); // a over gone, beside b over c
+            if (pinned)
+                tabs->setSplitGroupPinned(splitOf(a), true);
+            settle({ a, b, c, gone });
+            QString const was = shape(a);
+            QVector<int> const nearest = tabs->splitGroupById(splitOf(gone))->nearest(gone);
+            tabs->activateTab(outside);
+            tabs->activateTab(gone);
+            for (int i = 0; i < (allAsleep ? 3 : 1); ++i)
+                tabs->unloadTab(nearest.at(i));
+            pump(200);
+            tabs->closeTab(gone);
+            pump(400);
+            int const want = nearest.at(allAsleep ? 0 : 1);
+            report((allAsleep ? QStringLiteral("closing the page in front, every other page asleep: the nearest wakes")
+                              : QStringLiteral("closing the page in front, its neighbour asleep: an awake page of the split takes over")) + kind,
+                tabs->activeTabId() == want && loaded(want) && onScreen(want) && order(a).size() == 3,
+                QStringLiteral("was %1, front %2, now %3, front %4 instead of %5").arg(was).arg(gone).arg(shape(a)).arg(tabs->activeTabId()).arg(want));
+            if (pinned)
+                tabs->setSplitGroupPinned(splitOf(a), false);
+        }
+    }
+    alone({ a, b, c, d });
+}
+
+// What is under a held tab changes, and what letting go does to a pinned tab.
+void SplitViewVerify::heldTab(int a, int b, int c, int d, int e)
+{
+    auto same = [](QRectF const& p, QRectF const& q) {
+        return std::abs(p.x() - q.x()) < 1.5 && std::abs(p.y() - q.y()) < 1.5 && std::abs(p.width() - q.width()) < 1.5 && std::abs(p.height() - q.height()) < 1.5;
+    };
+    auto text = [](QRectF const& r) { return QStringLiteral("%1x%2 at %3,%4").arg(r.width()).arg(r.height()).arg(r.x()).arg(r.y()); };
+    auto hold = [&](int id, QPointF to) {
+        QPointF const from = atRow(id);
+        moveTo(from);
+        press(from);
+        glide(from + QPointF(4, 14), 3, 10, true);
+        glide(to, 10, 10, true);
+        pump(250);
+    };
+    alone({ a, b, c, d, e });
+    splitTwo(a, b, 0.5);
+    int const gone = makeTab(QStringLiteral("Gone"), QColor(0x33, 0x55, 0x88));
+    tabs->splitTabs(a, gone, true, false);
+    tabs->resetSplitPaneRatios(splitOf(a));
+    tabs->activateTab(b);
+    settle({ a, b, gone });
+    hold(e, onPage(b, 0.5, 0.93)); // below one of three in a row there is no room, below one of two there is
+    QString const first = glassSays();
+    tabs->closeTab(gone);
+    settle({ a, b });
+    QRectF const still = glassRect(); // without a move
+    QString const word = dragLabel();
+    moveTo(onPage(b, 0.5, 0.95), true);
+    pump(250);
+    QRectF const shown = glassRect();
+    release(pointer);
+    settle({ a, b, e });
+    report(QStringLiteral("a page of the split closes while a tab is held over it: the glass follows at once"), first == QLatin1String("There is no room here") && word == QLatin1String("Split") && same(still, pageRect(e)) && same(shown, pageRect(e)) && !splitOf(e).isEmpty(),
+        QStringLiteral("said \"%1\", after closing \"%2\" %3, after a move %4, landed %5").arg(first, word, text(still), text(shown), text(pageRect(e))));
+
+    layOut({ a, b, c, d });
+    hold(e, onPage(a, 0.5, 0.93));
+    QString const full = glassSays();
+    QString const none = dragLabel();
+    tabs->unsplitTab(c, true);
+    settle({ a, b, d });
+    bool const gone2 = !glass() && dragLabel().isEmpty(); // the page is twice as high now, so this is its middle
+    moveTo(onPage(a, 0.5, 0.93), true);
+    pump(250);
+    QString const label = dragLabel();
+    release(pointer);
+    pump(400);
+    report(QStringLiteral("a full split gets room while a tab is held: it can land"), !full.isEmpty() && none.isEmpty() && gone2 && label == QLatin1String("Split") && !splitOf(e).isEmpty() && splitOf(e) == splitOf(a),
+        QStringLiteral("said \"%1\" \"%2\", gone at once %3, then \"%4\", landed as %5").arg(full, none).arg(gone2).arg(label, shape(e)));
+
+    alone({ a, b, c, d, e });
+    tabs->activateTab(a);
+    QString const home = tabs->tabById(a)->workspaceId;
+    QString const other = tabs->createWorkspace(QStringLiteral("Other"));
+    tabs->switchWorkspace(home);
+    pump(900);
+    QQuickItem* dot = nullptr;
+    for (QObject* o : win->findChildren<QObject*>()) {
+        if (!dot && o->metaObject()->indexOfMethod("spaceDotItemFor(QVariant)") >= 0)
+            dot = itemFrom(o, "spaceDotItemFor", other);
+    }
+    hold(e, onPage(a, 0.05, 0.5));
+    QString const over = dragLabel();
+    moveTo(at(dot), true); // a fast hand: no move in between
+    pump(300);
+    QString const onDot = dragLabel();
+    bool const glassStill = glass() != nullptr;
+    release(pointer);
+    pump(600);
+    report(QStringLiteral("from a page straight to a Space dot: the glass and the word are gone, and the tab goes to that Space"),
+        dot && over == QLatin1String("Split") && onDot.isEmpty() && !glassStill && tabs->tabById(e)->workspaceId == other && splitOf(e).isEmpty(),
+        QStringLiteral("dot %1, \"%2\" then \"%3\", glass still there %4, in the other Space %5").arg(dot != nullptr).arg(over, onDot).arg(glassStill).arg(tabs->tabById(e)->workspaceId == other));
+    tabs->moveTabToWorkspace(e, home, {});
+    tabs->switchWorkspace(home);
+    pump(600);
+
+    // Pinned: c, e, d. e goes beside a loose page, and comes back between the two.
+    for (int id : { c, e, d })
+        tabs->setTabPinned(id, true);
+    tabs->reorderTabRelative(e, c, true);
+    tabs->reorderTabRelative(d, e, true);
+    tabs->activateTab(a);
+    pump(500);
+    auto pinnedNow = [&]() {
+        QVector<int> ids;
+        for (TabEntry const& t : tabs->tabs()) {
+            if (t.isPinned && t.workspaceId == home)
+                ids << t.id;
+        }
+        return SplitViewVerify::text(ids);
+    };
+    QString const before = pinnedNow();
+    hold(e, onPage(a, 0.95, 0.5));
+    QString const says = dragLabel();
+    shot(QStringLiteral("drop-unpins"));
+    QQuickItem* const wordItem = findInTree(sidebar(), QStringLiteral("dragGhostLabel"));
+    auto whole = [&]() { return QRectF(0, 0, win->width(), win->height()).contains(QRectF(at(wordItem, 0, 0), at(wordItem, 1, 1))); };
+    bool inside = whole();
+    moveTo(QPointF(win->width() - 12, pageRect(a).center().y()), true);
+    pump(60);
+    inside = inside && whole() && dragLabel() == says;
+    moveTo(QPointF(pageRect(a).center().x(), win->height() - 12), true);
+    pump(60);
+    inside = inside && whole() && dragLabel() == says;
+    moveTo(onPage(a, 0.95, 0.5), true);
+    pump(60);
+    release(pointer);
+    settle({ a, e });
+    bool const joined = splitOf(e) == splitOf(a) && !splitOf(e).isEmpty() && !tabs->tabById(e)->isPinned;
+    tabs->unsplitTab(e);
+    pump(300);
+    bool const back = pinnedNow() == before && !tabs->tabById(a)->isPinned;
+    report(QStringLiteral("a pinned tab held over a loose page: the word says it is unpinned, and out of the split it is back in its place"),
+        says == QLatin1String("Split, unpins this tab") && inside && joined && back, QStringLiteral("\"%1\", inside the window %2, joined %3, pinned %4 then %5").arg(says).arg(inside).arg(joined).arg(before, pinnedNow()));
+
+    QString const folder = tabs->createGroup(QStringLiteral("Folder"));
+    tabs->setTabGroup(c, folder);
+    tabs->setTabGroup(e, folder);
+    tabs->setGroupPinned(folder, true);
+    tabs->activateTab(a);
+    pump(600);
+    bool const filed = row(e) != nullptr;
+    hold(e, onPage(a, 0.95, 0.5));
+    QString const fromFolder = dragLabel();
+    release(pointer);
+    settle({ a, e });
+    tabs->closeTab(tabs->createTab(QString(), false)); // a change elsewhere takes nothing back
+    bool const beside = splitOf(e) == splitOf(a) && !splitOf(e).isEmpty() && tabs->tabById(e)->groupId.isEmpty();
+    tabs->unsplitTab(a);
+    pump(300);
+    report(QStringLiteral("a tab out of a folder: the word says so, and when the other page leaves the split it is back in the folder"),
+        filed && fromFolder == QLatin1String("Split, takes this tab out of its folder") && beside && tabs->tabById(e)->groupId == folder,
+        QStringLiteral("\"%1\", joined %2, folder \"%3\"").arg(fromFolder).arg(beside).arg(tabs->tabById(e)->groupId));
+    for (int id : { c, e, d }) {
+        tabs->setTabGroup(id, QString());
+        tabs->setTabPinned(id, false);
+    }
+    pump(300);
+}
+
+// Not a check of every run: 45 seconds of random moves, drops and sleep in the window. Every page keeps its own
+// token, so a reload shows. RAVEL_SPLIT_VIEW_ONLY=live, RAVEL_SPLIT_VIEW_SEED=<n>.
+void SplitViewVerify::randomMoves(QVector<int> const& ours)
+{
+    auto same = [](QRectF const& p, QRectF const& q) {
+        return std::abs(p.x() - q.x()) < 1.5 && std::abs(p.y() - q.y()) < 1.5 && std::abs(p.width() - q.width()) < 1.5 && std::abs(p.height() - q.height()) < 1.5;
+    };
+    auto rect = [](QRectF const& r) { return QStringLiteral("%1x%2 at %3,%4").arg(r.width()).arg(r.height()).arg(r.x()).arg(r.y()); };
+    // Random moves in the real window. Every page keeps its own token, so a reload shows.
+    QVector<int> mine;
+    QStringList tokens;
+    auto tokenOf = [&](int id) {
+        auto const* t = tabs->tabById(id);
+        return t ? t->title.section(QLatin1Char('#'), 1, 1) : QStringLiteral("gone");
+    };
+    for (int i = 0; i < 7; ++i) {
+        QString const html = QStringLiteral("<title>R%1</title><style>html{background:hsl(%2 50% 40%)}</style><script>document.title='R%1 #'+Math.floor(Math.random()*1e9)</script>").arg(i).arg(i * 50);
+        mine << tabs->createTab(pageFile(QStringLiteral("R%1").arg(i), html), true);
+        waitFor([&]() { return tokenOf(mine.last()).size() > 2; }, 8000);
+    }
+    for (int id : mine)
+        tokens << tokenOf(id);
+    for (int id : ours)
+        tabs->closeTab(id);
+    pump(300);
+    int const others = int(tabs->tabs().size() - mine.size());
+    QString const home = tabs->activeWorkspaceId();
+    QString const away2 = tabs->createWorkspace(QStringLiteral("Second"));
+    tabs->switchWorkspace(home);
+    QString const folder = tabs->createGroup(QStringLiteral("F"));
+    quint32 seed = qEnvironmentVariableIntValue("RAVEL_SPLIT_VIEW_SEED") + 7;
+    auto rnd = [&](int n) { seed = seed * 1664525u + 1013904223u; return int((seed >> 8) % quint32(n)); };
+    QStringList bad;
+    QStringList log;
+    int drops = 0;
+    QElapsedTimer all;
+    all.start();
+    int step = 0;
+    for (; all.elapsed() < 45000 && bad.isEmpty(); ++step) {
+        int const p = mine.at(rnd(mine.size())), q = mine.at(rnd(mine.size()));
+        static char const* const sides[] = { "left", "right", "top", "bottom" };
+        char const* const side = sides[rnd(4)];
+        QString did;
+        switch (rnd(13)) {
+        case 0: tabs->activateTab(p); did = QStringLiteral("activate %1").arg(p); break;
+        case 1: tabs->unsplitTab(p); did = QStringLiteral("out %1").arg(p); break;
+        case 2: tabs->setTabPinned(p, !tabs->tabById(p)->isPinned); did = QStringLiteral("pin %1").arg(p); break;
+        case 3: tabs->setTabGroup(p, rnd(2) ? folder : QString()); did = QStringLiteral("folder %1").arg(p); break;
+        case 4: tabs->stackTabs(p, q); did = QStringLiteral("stack %1 %2").arg(p).arg(q); break;
+        case 5: tabs->tradeSplitPanes(p, q); did = QStringLiteral("trade %1 %2").arg(p).arg(q); break;
+        case 6: tabs->moveSplitPane(p, QStringLiteral("down")); did = QStringLiteral("down %1").arg(p); break;
+        case 7:
+            if (!splitOf(p).isEmpty()) {
+                QString const sp = splitOf(p);
+                QString const s0 = shape(p);
+                tabs->moveSplitGroupToWorkspace(sp, away2);
+                pump(60);
+                tabs->moveSplitGroupToWorkspace(sp, home);
+                if (shape(p) != s0)
+                    bad << QStringLiteral("the shape changed in another Space: %1 -> %2").arg(s0, shape(p));
+            }
+            did = QStringLiteral("space and back %1").arg(p);
+            break;
+        default: {
+            // The real drop, on a page that is on screen.
+            tabs->activateTab(q);
+            pump(120);
+            if (p == q || !row(p) || !onScreen(q))
+                break;
+            QVariantMap const preview = tabs->dropPreview(q, p, QLatin1String(side));
+            QPointF const spot = side == sides[0] ? onPage(q, 0.06, 0.5) : side == sides[1] ? onPage(q, 0.94, 0.5) : side == sides[2] ? onPage(q, 0.5, 0.06) : onPage(q, 0.5, 0.94);
+            QPointF const from = !splitOf(p).isEmpty() ? atHalf(p) : atRow(p);
+            if (from.x() < 0 || !tabs->tabById(p)->stackId.isEmpty())
+                break;
+            int const front = tabs->activeTabId();
+            moveTo(from);
+            press(from);
+            glide(from + QPointF(30, 45), 4, 8, true);
+            glide(spot, 8, 8, true);
+            pump(160);
+            QRectF const shown = glassRect();
+            QString const label = dragLabel();
+            bool const trades = label.isEmpty() && canvas->property("tabDropState").toString() == QLatin1String("trade");
+            if (tabs->activeTabId() != front)
+                bad << QStringLiteral("the front changed in the drag");
+            QString const s0 = shape(p);
+            release(spot);
+            pump(200);
+            did = QStringLiteral("drop %1 on %2 %3 \"%4\" [%5]").arg(p).arg(q).arg(QLatin1String(side), label, preview.value(QStringLiteral("reason")).toString());
+            if (trades || label.startsWith(QLatin1String("Split"))) {
+                ++drops;
+                waitFor([&]() { return onScreen(p) && same(pageRect(p), shown); }, 1500);
+                if (!same(pageRect(p), shown))
+                    bad << QStringLiteral("landed %1, glass %2").arg(rect(pageRect(p)), rect(shown));
+            } else if (shape(p) != s0) {
+                bad << QStringLiteral("nothing was shown, but the split changed %1 -> %2").arg(s0, shape(p));
+            }
+        }
+        }
+        log << did;
+        pump(40);
+        for (int i = 0; i < mine.size(); ++i) {
+            auto const* t = tabs->tabById(mine.at(i));
+            if (!t) {
+                bad << QStringLiteral("tab %1 is gone").arg(mine.at(i));
+                continue;
+            }
+            if (tokenOf(mine.at(i)) != tokens.at(i))
+                bad << QStringLiteral("tab %1 was loaded again").arg(mine.at(i));
+        }
+        if (tabs->tabs().size() != mine.size() + others)
+            bad << QStringLiteral("%1 tabs").arg(tabs->tabs().size());
+        if (int const f = tabs->activeTabId(); f >= 0 && !splitOf(f).isEmpty()) {
+            waitFor([&]() { return badFit(order(f)).isEmpty(); }, 1500);
+            if (QString const fit = badFit(order(f)); !fit.isEmpty())
+                bad << fit + QLatin1Char(' ') + shape(f);
+        }
+    }
+    report(QStringLiteral("random moves in the window: nothing lost, reloaded or misplaced"), bad.isEmpty() && drops > 5,
+        QStringLiteral("%1 steps, %2 drops; %3; last: %4").arg(step).arg(drops).arg(bad.join(QStringLiteral("; ")), QStringList(log.mid(std::max(0, int(log.size()) - 6))).join(QStringLiteral(" > "))));
+}
+
 // Not a check: what four awake pages cost, and how a resize runs, with two and with four pages.
 // RAVEL_SPLIT_VIEW_ONLY=measure.
 void SplitViewVerify::measure()
@@ -2102,8 +2723,32 @@ void SplitViewVerify::run()
         sidebarMap(a, b, c, below);
     if (wanted("small"))
         smallWindow(a, b, c, below, stay);
+    if (wanted("questions"))
+        theQuestions(a, b, c);
+    if (wanted("leaving"))
+        leavingPages(a, b, c, below, stay);
+    if (wanted("held"))
+        heldTab(a, b, c, below, stay);
     if (only.contains(QLatin1String("measure")))
         measure();
+    if (only.contains(QLatin1String("fadebug"))) { // TEMP
+        for (int gap : { 0, 20, 60, 120, 200, 400 }) {
+            int const p = makeTab(QStringLiteral("P%1").arg(gap), QColor(1, 2, 3)), q = makeTab(QStringLiteral("Q%1").arg(gap), QColor(1, 2, 3)), r = makeTab(QStringLiteral("R%1").arg(gap), QColor(1, 2, 3));
+            pump(500);
+            splitTwo(p, q);
+            pump(600);
+            tabs->closeTab(q);
+            pump(gap);
+            tabs->closeTab(r);
+            pump(1500);
+            report(QStringLiteral("TEMP two closes %1 ms apart").arg(gap), hiddenRows().isEmpty(), hiddenRows());
+        }
+        return;
+    }
+    if (only.contains(QLatin1String("live"))) {
+        randomMoves(ours);
+        return;
+    }
     if (wanted("unsaved"))
         unsavedText();
     if (wanted("sandboxed"))
@@ -2117,7 +2762,7 @@ void SplitViewVerify::run()
 } // namespace
 
 // RAV-264, RAV-309 (`--verify-split-view`): Split View with a real pointer: hover cards, the drag handle, every
-// shape, dropping tabs on a page, the gaps, the sidebar's map and small windows.
+// shape, dropping tabs on a page, the gaps, the sidebar's map, small windows and what a page asks.
 // Screenshots to $RAVEL_SPLIT_VIEW_SHOT_DIR.
 bool runVerifySplitView(VerifyContext& ctx)
 {

@@ -1014,11 +1014,17 @@ bool TabManager::closeTabInternal(int tabId, bool quiet)
     if (refreshedRow < 0)
         return false;
 
-    int splitSiblingFallbackId = -1;
+    int const awakeSplitPage = nearestAwakeSplitPage(tabId);
+    int asleepSplitPage = -1;
     QString const closingSplitId = m_tabs.at(refreshedRow).splitGroupId;
     if (!closingSplitId.isEmpty()) {
         if (auto const* sg = splitGroupById(closingSplitId)) {
-            splitSiblingFallbackId = sg->nearest(tabId).value(0, -1);
+            for (int const id : sg->nearest(tabId)) {
+                if (asleepSplitPage < 0 && !tabById(id)->isDraftTab)
+                    asleepSplitPage = id;
+            }
+            if (awakeSplitPage >= 0 && !tabById(awakeSplitPage)->isDraftTab)
+                asleepSplitPage = -1;
         }
         removeTabFromSplitInternal(tabId);
     }
@@ -1053,6 +1059,8 @@ bool TabManager::closeTabInternal(int tabId, bool quiet)
         step.tabs.append(std::move(*closedRecord));
         rememberClosedStep(std::move(step));
     }
+
+    returnTabsFromSplits();
 
     for (auto& ws : m_workspaces) {
         if (ws.lastActiveTabId == tabId)
@@ -1114,10 +1122,11 @@ bool TabManager::closeTabInternal(int tabId, bool quiet)
     if (wasActive) {
         // RAV-67: Use shared awake-MRU rule (split sibling first, immediate-previous awake pinned/Essential,
         // MRU awake ordinary tab, or awake Ctrl+click child; never wake sleeping tabs or collapsed folders).
-        int const nextId = pickNextTabId(
+        // RAV-309: with every other page of the split asleep, the nearest wakes rather than a tab outside it.
+        int const nextId = asleepSplitPage >= 0 ? asleepSplitPage : pickNextTabId(
             m_currentWorkspaceId,
             {},
-            splitSiblingFallbackId,
+            awakeSplitPage,
             QStringLiteral("main"),
             true,
             literalPrev,
@@ -1192,6 +1201,8 @@ std::optional<TabManager::ClosedTabRecord> TabManager::closedRecordForTab(int ta
     if (auto const* sg = splitGroupById(closing.splitGroupId)) {
         rec.split = *sg;
         rec.splitTabId = tabId;
+        if (splitReturnStands(closing))
+            rec.splitReturn = closing.splitReturn;
     }
     rec.isPinned = closing.isPinned;
     rec.isEssential = closing.isEssential;
@@ -1464,8 +1475,16 @@ void TabManager::rejoinReopenedSplit(ClosedTabRecord const& rec, int tabId)
         return;
     auto const* sg = splitGroupById(page->splitGroupId);
     bool const stands = sg ? (sg->paneTabIds == rest.paneTabIds && sg->sameShape(rest)) : rest.count() == 1;
-    if (stands)
-        joinSplit(page->id, tabId, [&](SplitLayout const&) { return std::optional(renamed(rec.split)); }, true);
+    if (!stands)
+        return;
+    auto const asItWas = [&](SplitLayout const&) { return std::optional(renamed(rec.split)); };
+    // The one page left went back to its place in Pinned: it is that one that joins, as it did before.
+    if (!sg && page->isPinned && !tabById(tabId)->isPinned) {
+        joinSplit(tabId, page->id, asItWas, false);
+        activateTab(tabId);
+        return;
+    }
+    joinSplit(page->id, tabId, asItWas, true);
 }
 
 int TabManager::reopenClosedFolder(ClosedTabsStep const& step)
@@ -1624,6 +1643,8 @@ int TabManager::reopenClosedTogether(ClosedTabsStep const& step)
         attachReopenedStack(ids, stack, step.essentialSlot);
     } else {
         attachReopenedSplit(step.layout.renamed([&](int place) { return ids.at(place); }));
+        for (int i = 0; i < ids.size(); ++i)
+            m_tabs[findIndexById(ids.at(i))].splitReturn = step.tabs.at(i).splitReturn;
     }
 
     activateTab(shownId);
@@ -1666,8 +1687,13 @@ int TabManager::reopenClosedTab(ClosedTabRecord const& rec)
     int const reopenedId = createTabInternal(opts);
     if (reopenedId < 0)
         return reopenedId;
-    if (rec.splitTabId >= 0)
+    if (rec.splitTabId >= 0) {
         rejoinReopenedSplit(rec, reopenedId);
+        if (rec.splitReturn) {
+            m_tabs[findIndexById(reopenedId)].splitReturn = rec.splitReturn;
+            emit structureChanged();
+        }
+    }
     if (rec.stackId.isEmpty())
         return reopenedId;
 

@@ -120,6 +120,7 @@ struct SessionSnapshot {
         QString groupId;
         QString stackId;
         QString splitGroupId;
+        std::optional<SplitReturn> splitReturn;
         QString workspaceId;
         qint64 lastActiveMs { 0 };
         qint64 lastUsedMs { 0 };
@@ -191,6 +192,8 @@ std::shared_ptr<SessionSnapshot> TabManager::captureSessionSnapshot() const
         t.groupId = tab.groupId;
         t.stackId = tab.stackId;
         t.splitGroupId = tab.splitGroupId;
+        if (!tab.splitGroupId.isEmpty() && splitReturnStands(tab))
+            t.splitReturn = tab.splitReturn;
         t.workspaceId = tab.workspaceId;
         t.lastActiveMs = tab.lastActiveMs;
         t.lastUsedMs = tab.lastUsedMs;
@@ -347,6 +350,13 @@ QJsonObject TabManager::sessionSnapshotToJson(SessionSnapshot const& snap)
         obj.insert(QStringLiteral("groupId"), tab.groupId);
         obj.insert(QStringLiteral("stackId"), tab.stackId);
         obj.insert(QStringLiteral("splitGroupId"), tab.splitGroupId);
+        if (tab.splitReturn) {
+            QJsonArray above;
+            for (int const id : tab.splitReturn->above)
+                above.append(id);
+            obj.insert(QStringLiteral("splitReturn"),
+                QJsonObject { { QStringLiteral("groupId"), tab.splitReturn->groupId }, { QStringLiteral("above"), above } });
+        }
         obj.insert(QStringLiteral("workspaceId"), tab.workspaceId);
         obj.insert(QStringLiteral("lastActiveMs"), tab.lastActiveMs);
         if (tab.lastUsedMs > 0)
@@ -593,6 +603,13 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
             tab.sleepLevel.clear();
             tab.sleepUnloadAfter.clear();
         }
+        if (QJsonValue const saved = obj.value(QStringLiteral("splitReturn")); saved.isObject()) {
+            SplitReturn back;
+            back.groupId = saved.toObject().value(QStringLiteral("groupId")).toString();
+            for (auto const& above : saved.toObject().value(QStringLiteral("above")).toArray())
+                back.above.append(above.toInt(-1));
+            tab.splitReturn = back;
+        }
         applyInternalPageDefaults(tab);
         if (obj.value(QStringLiteral("leftForUser")).toBool(false)
             && !tab.isEssential
@@ -770,6 +787,16 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
             }
         }
         nextSplitGroups.append(sg);
+    }
+
+    for (auto& tab : nextTabs) {
+        if (tab.splitGroupId.isEmpty())
+            tab.splitReturn.reset();
+        if (tab.splitReturn) {
+            tab.splitReturn->workspaceId = tab.workspaceId;
+            tab.splitReturn->nowPinned = tab.isPinned;
+            tab.splitReturn->nowGroupId = tab.groupId;
+        }
     }
 
     // 5. Essential slots ordering (honor saved order, then append any unindexed Essentials)

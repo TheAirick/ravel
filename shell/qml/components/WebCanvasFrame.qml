@@ -48,19 +48,11 @@ Item {
     readonly property var selectPopupItem: selectPopup
     readonly property bool findBarOpen: findBar.open
     readonly property Item findBarItem: findBar
-    readonly property bool pasteConfirmBarVisible: Boolean(canvasFrame.tabManager
-        && canvasFrame.tabManager.activeWebView
-        && canvasFrame.tabManager.activeWebView.pasteConfirmationPending)
+    // The page in front asks whether to leave (Escape answers it: Main.qml). Each page shows its own questions.
     readonly property bool beforeUnloadBarVisible: Boolean(canvasFrame.tabManager
         && canvasFrame.tabManager.activeWebView
         && canvasFrame.tabManager.activeWebView.beforeUnloadPending
         && String(canvasFrame.tabManager.activeInternalPage || "").length === 0)
-    // RAV-57 M6: the active page's "wants to download multiple files" prompt.
-    readonly property var downloadPrompt: canvasFrame.downloadPromptFor(
-        canvasFrame.tabManager ? canvasFrame.tabManager.activeWebView : null, DownloadGuard.revision)
-    readonly property bool downloadPromptVisible: Number(canvasFrame.downloadPrompt.count) > 0
-    // Held files the user allowed that couldn't be saved (blob:, data: and POST files, failed requests).
-    readonly property bool downloadNoticeVisible: !canvasFrame.downloadPromptVisible && Number(canvasFrame.downloadPrompt.notice) > 0
 
     signal searchBoxRequested()
 
@@ -132,38 +124,6 @@ Item {
             mainStartPage.focusSearch(Boolean(selectText))
     }
 
-    function downloadPromptFor(view, revision): var {
-        if (!view || revision < 0)
-            return { count: 0, site: "", more: false, notice: 0, noticeFiles: [] }
-        return {
-            count: DownloadGuard.promptCount(view),
-            site: DownloadGuard.promptSite(view),
-            more: DownloadGuard.promptMore(view),
-            notice: DownloadGuard.noticeCount(view),
-            noticeFiles: DownloadGuard.noticeFiles(view)
-        }
-    }
-
-    // "<site>" in bold, then "wants to download multiple files · 12 files".
-    function downloadPromptSubject(site): string {
-        return String(site || "").length > 0 ? String(site) : qsTr("This page")
-    }
-
-    function downloadPromptMessage(count, more): string {
-        const files = more ? qsTr("%1+ files").arg(Number(count))
-            : (Number(count) === 1 ? qsTr("1 file") : qsTr("%1 files").arg(Number(count)))
-        return qsTr("wants to download multiple files") + " \u00B7 " + files
-    }
-
-    // "2 files from this page couldn't be saved (a.zip, b.zip). Start them again from the page."
-    // The names are left out when they don't fit.
-    function downloadNoticeMessage(count, files): string {
-        const names = (files || []).join(", ")
-        const list = names.length > 0 && names.length <= 60 ? " (" + names + ")" : ""
-        return Number(count) === 1
-            ? qsTr("1 file from this page couldn't be saved%1. Start it again from the page.").arg(list)
-            : qsTr("%1 files from this page couldn't be saved%2. Start them again from the page.").arg(Number(count)).arg(list)
-    }
     property var _activeContextMenuData: null
     property Item _activeContextMenuView: null
     property var _activeAutofillContext: null
@@ -706,10 +666,12 @@ Item {
             return ""
         }
         pageDropZone.aim(at.x, at.y, tabId, title, favicon, Boolean(canvasFrame.tabManager.isTabInActiveSplit(tabId)), cannot)
-        if (!pageDropZone.lands)
-            return pageDropZone.shown ? "refused" : "nothing"
-        return pageDropZone.side === "trade" ? "trade" : "split"
+        return canvasFrame.tabDropState
     }
+
+    readonly property string tabDropState: !pageDropZone.lands ? (pageDropZone.shown ? "refused" : "nothing")
+        : pageDropZone.side === "trade" ? "trade" : "split"
+    readonly property string tabDropChanges: pageDropZone.changes
 
     function dropAimedTab() {
         if (!pageDropZone.drop())
@@ -984,6 +946,14 @@ Item {
                         && canvasFrame.mediaController.pipTabId === tabSlot.tabId)
                     || (canvasFrame.pipTransitionExiting && canvasFrame.pipTransitionTabId === tabSlot.tabId)))
 
+                // What this page asks the person, shown over this page only. Mini Ravel shows its own.
+                readonly property Item askingView: tabSlot && tabSlot.paneVisible && !isInMiniRavel
+                    && tabSlot.internalPage === "" ? webViewItem : null
+                readonly property int askedDownloads: askingView && DownloadGuard.revision >= 0
+                    ? DownloadGuard.promptCount(askingView) + DownloadGuard.noticeCount(askingView) : 0
+                readonly property bool asks: Boolean(askingView && (askingView.pasteConfirmationPending
+                    || askingView.beforeUnloadPending || askedDownloads > 0))
+
                 onShowAgentChromeChanged: {
                     if (showAgentChrome)
                         agentChromeEverShown = true
@@ -1113,10 +1083,7 @@ Item {
                                 || canvasFrame.autofillPopupOpen
                                 || canvasFrame.selectPopupOpen
                                 || canvasFrame.findBarOpen
-                                || canvasFrame.pasteConfirmBarVisible
-                                || canvasFrame.beforeUnloadBarVisible
-                                || canvasFrame.downloadPromptVisible
-                                || canvasFrame.downloadNoticeVisible
+                                || paneBody.asks
                                 || paneBody.readerOn
                                 || paneBody.readerOverlayActive)
                             overlayCovered: (paneBody.isInMiniRavel
@@ -1131,10 +1098,7 @@ Item {
                                         || canvasFrame.autofillPopupOpen
                                         || canvasFrame.selectPopupOpen
                                         || canvasFrame.findBarOpen
-                                        || canvasFrame.pasteConfirmBarVisible
-                                        || canvasFrame.beforeUnloadBarVisible
-                                        || canvasFrame.downloadPromptVisible
-                                        || canvasFrame.downloadNoticeVisible
+                                        || paneBody.asks
                                         || mainStartPage.visible
                                         || VimHintController.active
                                         || canvasFrame.isSplitView
@@ -1386,6 +1350,20 @@ Item {
                             webView: paneBody.webViewItem
                             cornerRadius: canvasFrame.cornerRadius
                             visible: (showing || opacity > 0.01) && paneBody.borrowedBy === null
+                        }
+                    }
+                }
+
+                Loader {
+                    anchors.fill: parent
+                    z: 25
+                    active: paneBody.asks
+                    sourceComponent: Component {
+                        PageQuestions {
+                            view: paneBody.askingView
+                            readonly property bool finding: canvasFrame.findBarOpen && Boolean(paneBody.tabSlot && paneBody.tabSlot.isActive)
+                            cornerWidth: finding ? paneBody.width - (findBar.x - paneBody.tabSlot.x) : 0
+                            cornerHeight: finding ? findBar.y + findBar.height - paneBody.tabSlot.y : 0
                         }
                     }
                 }
@@ -1895,6 +1873,8 @@ Item {
                     // The size of what is on each side when the press began.
                     property real sizeBefore: 0
                     property real sizeAfter: 0
+                    property real leastBefore: 0
+                    property real leastAfter: 0
                     property bool dragging: false
 
                     function along(mouse) {
@@ -1917,6 +1897,11 @@ Item {
                         var sizes = splitDivider.upright ? canvasFrame.paneRow.width : canvasFrame.paneRow.height
                         sizeBefore = sizes[splitDivider.between.before]
                         sizeAfter = sizes[splitDivider.between.after]
+                        // No page gets smaller than a drop may leave it (one more, as sizes round). One that is
+                        // already smaller, in a small window, keeps what it has.
+                        var least = (splitDivider.upright ? SplitReorder.MIN_PAGE_W : SplitReorder.MIN_PAGE_H) + 1
+                        leastBefore = Math.min(least, sizeBefore)
+                        leastAfter = Math.min(least, sizeAfter)
                         dragging = true
                         canvasFrame.splitResizing = true
                     }
@@ -1924,9 +1909,10 @@ Item {
                     onPositionChanged: function(mouse) {
                         if (!pressed || !dragging || !canvasFrame.tabManager || !splitDivider.between)
                             return
+                        var both = sizeBefore + sizeAfter
+                        var size = Math.max(leastBefore, Math.min(both - leastAfter, sizeBefore + along(mouse) - startAt))
                         canvasFrame.tabManager.resizeSplit(canvasFrame.tabManager.activeSplitGroupId,
-                            splitDivider.between.before, splitDivider.between.after,
-                            (sizeBefore + along(mouse) - startAt) / (sizeBefore + sizeAfter), false)
+                            splitDivider.between.before, splitDivider.between.after, size / both, false)
                     }
 
                     onReleased: finish()
@@ -1939,106 +1925,6 @@ Item {
                             canvasFrame.tabManager.resetSplitPaneRatios(canvasFrame.tabManager.activeSplitGroupId)
                     }
                 }
-            }
-        }
-
-        // Inline clipboard read confirmation bar (only shown for scripted navigator.clipboard.read*())
-        PermissionPromptBar {
-            id: pasteConfirmBar
-            objectName: "pasteConfirmBar"
-            visible: canvasFrame.pasteConfirmBarVisible
-            anchors.top: parent.top
-            anchors.topMargin: Theme.spaceSm
-            anchors.horizontalCenter: parent.horizontalCenter
-            iconName: "copy"
-            message: qsTr("Allow this page to read your clipboard?")
-            allowText: qsTr("Allow Paste")
-            denyText: qsTr("Deny")
-            allowObjectName: "pasteConfirmAllowButton"
-            denyObjectName: "pasteConfirmDenyButton"
-            onAllowClicked: {
-                if (canvasFrame.tabManager && canvasFrame.tabManager.activeWebView)
-                    canvasFrame.tabManager.activeWebView.answerPasteConfirmation(true)
-            }
-            onDenyClicked: {
-                if (canvasFrame.tabManager && canvasFrame.tabManager.activeWebView)
-                    canvasFrame.tabManager.activeWebView.answerPasteConfirmation(false)
-            }
-        }
-
-        // RAV-57 M6: a page started more downloads without a fresh click; they wait here.
-        PermissionPromptBar {
-            id: downloadPromptBar
-            objectName: "downloadPromptBar"
-            visible: canvasFrame.downloadPromptVisible
-            anchors.top: parent.top
-            anchors.topMargin: Theme.spaceSm + (pasteConfirmBar.visible ? pasteConfirmBar.height + Theme.spaceSm : 0)
-            anchors.horizontalCenter: parent.horizontalCenter
-            iconName: "download"
-            subject: canvasFrame.downloadPromptSubject(canvasFrame.downloadPrompt.site)
-            message: canvasFrame.downloadPromptMessage(canvasFrame.downloadPrompt.count, canvasFrame.downloadPrompt.more)
-            allowText: qsTr("Allow")
-            denyText: qsTr("Block")
-            subjectObjectName: "downloadPromptSite"
-            messageObjectName: "downloadPromptMessage"
-            allowObjectName: "downloadPromptAllowButton"
-            denyObjectName: "downloadPromptBlockButton"
-            onAllowClicked: {
-                if (canvasFrame.tabManager && canvasFrame.tabManager.activeWebView)
-                    DownloadGuard.answerPrompt(canvasFrame.tabManager.activeWebView, true)
-            }
-            onDenyClicked: {
-                if (canvasFrame.tabManager && canvasFrame.tabManager.activeWebView)
-                    DownloadGuard.answerPrompt(canvasFrame.tabManager.activeWebView, false)
-            }
-        }
-
-        // RAV-57: files the person allowed that couldn't be fetched again (blob: or data:
-        // addresses, or a request that failed); the page has to start them again.
-        PermissionPromptBar {
-            id: downloadNoticeBar
-            objectName: "downloadNoticeBar"
-            visible: canvasFrame.downloadNoticeVisible
-            anchors.top: parent.top
-            anchors.topMargin: Theme.spaceSm + (pasteConfirmBar.visible ? pasteConfirmBar.height + Theme.spaceSm : 0)
-            anchors.horizontalCenter: parent.horizontalCenter
-            iconName: "download"
-            message: canvasFrame.downloadNoticeMessage(canvasFrame.downloadPrompt.notice, canvasFrame.downloadPrompt.noticeFiles)
-            allowText: qsTr("OK")
-            denyText: ""
-            messageObjectName: "downloadNoticeMessage"
-            allowObjectName: "downloadNoticeOkButton"
-            onAllowClicked: {
-                if (canvasFrame.tabManager && canvasFrame.tabManager.activeWebView)
-                    DownloadGuard.dismissNotice(canvasFrame.tabManager.activeWebView)
-            }
-        }
-
-        // RAV-73: in-canvas Leave / Stay confirmation when a page asks beforeunload on close or quit.
-        PermissionPromptBar {
-            id: beforeUnloadBar
-            objectName: "beforeUnloadBar"
-            visible: canvasFrame.beforeUnloadBarVisible
-            anchors.top: parent.top
-            anchors.topMargin: Theme.spaceSm
-                + (pasteConfirmBar.visible ? pasteConfirmBar.height + Theme.spaceSm : 0)
-                + ((downloadPromptBar.visible || downloadNoticeBar.visible) ? downloadPromptBar.height + Theme.spaceSm : 0)
-            anchors.horizontalCenter: parent.horizontalCenter
-            iconName: "warning"
-            emphasizeDeny: true
-            message: qsTr("This page has changes that may not be saved.")
-            allowText: qsTr("Leave")
-            denyText: qsTr("Stay")
-            messageObjectName: "beforeUnloadMessage"
-            allowObjectName: "beforeUnloadLeaveButton"
-            denyObjectName: "beforeUnloadStayButton"
-            onAllowClicked: {
-                if (canvasFrame.tabManager && canvasFrame.tabManager.activeWebView)
-                    canvasFrame.tabManager.activeWebView.answerBeforeUnload(true)
-            }
-            onDenyClicked: {
-                if (canvasFrame.tabManager && canvasFrame.tabManager.activeWebView)
-                    canvasFrame.tabManager.activeWebView.answerBeforeUnload(false)
             }
         }
 

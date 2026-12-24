@@ -360,8 +360,14 @@ Item {
         property string pageDrop: ""
         // Letting go here makes this.
         readonly property string dropLabel: pageDrop === "split" || (dwellReady && dwellKind === "splitTab")
-            ? qsTr("Split")
+            ? splitLabel(sidebar.tabManager && tabId >= 0 ? (pageDrop === "split" ? sidebar.canvasItem.tabDropChanges
+                : sidebar.tabManager.splitChanges(dwellTargetTabId, tabId)) : "")
             : (dwellReady && (dwellKind === "essentialStack" || dwellKind === "pinnedStack") ? qsTr("Stack") : "")
+
+        function splitLabel(changes) {
+            return changes === "unpins" ? qsTr("Split, unpins this tab")
+                : changes === "folder" ? qsTr("Split, takes this tab out of its folder") : qsTr("Split")
+        }
 
         function dragKind() {
             if (isGroup)
@@ -901,6 +907,16 @@ Item {
         }
     }
 
+    // The pages changed while a tab is held over them.
+    Connections {
+        target: sidebar.canvasItem
+        ignoreUnknownSignals: true
+        function onTabDropStateChanged() {
+            if (dragState.pageDrop.length > 0)
+                dragState.pageDrop = sidebar.canvasItem.tabDropState
+        }
+    }
+
     // RAV-309: a tab over the pages in the window lands on the edge of one. Any tab does: loose, pinned, in a
     // folder, a half of a split, or one tab out of a stack. A whole stack and an Essential stay out, and
     // a folder has nothing to do there.
@@ -936,6 +952,9 @@ Item {
             bottomStrip.spaceDropTargetWorkspaceId = dotHit.workspaceId
             bottomStrip.spaceDropState = dotState
             bottomStrip.spaceDropBlockedReason = dragState.crossBlockedReason
+            dragState.pageDrop = ""
+            if (sidebar.canvasItem)
+                sidebar.canvasItem.clearTabDrop()
             dragState.clearDwell()
             return
         } else {

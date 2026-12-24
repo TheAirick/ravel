@@ -8,6 +8,7 @@
 #include <QVariantList>
 
 #include <algorithm>
+#include <utility>
 
 namespace Ravel {
 
@@ -40,6 +41,101 @@ void TabManager::removeTabFromSplitInternal(int tabId)
             }
         }
         m_splitGroups.remove(sgIdx);
+    }
+}
+
+int TabManager::nearestAwakeSplitPage(int tabId) const
+{
+    auto const* tab = tabById(tabId);
+    auto const* sg = tab ? splitGroupById(tab->splitGroupId) : nullptr;
+    if (!sg)
+        return -1;
+    int empty = -1; // an empty new tab only when there is nothing else
+    for (int const id : sg->nearest(tabId)) {
+        if (!isTabAwake(id))
+            continue;
+        if (!tabById(id)->isDraftTab)
+            return id;
+        empty = id;
+    }
+    return empty;
+}
+
+bool TabManager::splitReturnStands(TabEntry const& tab)
+{
+    return tab.splitReturn && !tab.isEssential && tab.stackId.isEmpty() && tab.workspaceId == tab.splitReturn->workspaceId
+        && tab.isPinned == tab.splitReturn->nowPinned && tab.groupId == tab.splitReturn->nowGroupId;
+}
+
+// Taken just before the tab gets the place of `target`.
+std::optional<SplitReturn> TabManager::splitReturnFor(int tabId, TabEntry const& target) const
+{
+    int const row = findIndexById(tabId);
+    TabEntry const& tab = m_tabs.at(row);
+    std::optional<SplitReturn> back;
+    if (tab.isPinned && (!target.isPinned || tab.groupId != target.groupId)) {
+        back.emplace();
+        back->groupId = tab.groupId;
+        for (int i = row - 1; i >= 0; --i) {
+            auto const& other = m_tabs.at(i);
+            if (other.isPinned && !other.isEssential && other.groupId == tab.groupId && other.workspaceId == tab.workspaceId)
+                back->above.append(other.id);
+        }
+    } else if (splitReturnStands(tab)) {
+        back = tab.splitReturn; // straight from one split into another
+    }
+    if (back) {
+        back->workspaceId = target.workspaceId;
+        back->nowPinned = target.isPinned;
+        back->nowGroupId = target.groupId;
+    }
+    return back;
+}
+
+void TabManager::returnTabsFromSplits()
+{
+    QVector<int> ids;
+    for (auto const& tab : m_tabs) {
+        if (tab.splitReturn && tab.splitGroupId.isEmpty())
+            ids.append(tab.id);
+    }
+    for (int const id : ids) {
+        TabEntry& tab = m_tabs[findIndexById(id)];
+        bool const stands = splitReturnStands(tab);
+        SplitReturn const back = *std::exchange(tab.splitReturn, std::nullopt);
+        if (!stands)
+            continue;
+        auto const* folder = groupById(back.groupId);
+        tab.isPinned = true;
+        tab.groupId = folder && folder->isPinned && folder->workspaceId == tab.workspaceId ? back.groupId : QString();
+        emitRowDataChanged(findIndexById(id), { IsPinnedRole, GroupIdRole });
+
+        QString const groupId = tab.groupId;
+        QString const workspaceId = tab.workspaceId;
+        auto isThere = [&](TabEntry const& other) {
+            return other.id != id && other.isPinned && !other.isEssential && other.groupId == groupId && other.workspaceId == workspaceId;
+        };
+        int above = -1;
+        for (int const other : back.above) {
+            if (auto const* entry = tabById(other); entry && isThere(*entry)) {
+                above = other;
+                break;
+            }
+        }
+        if (above >= 0) {
+            // Below all of a split or a stack, never between its tabs.
+            QString const split = tabById(above)->splitGroupId;
+            QString const stack = tabById(above)->stackId;
+            for (auto const& other : m_tabs) {
+                if (other.id != id && ((!split.isEmpty() && other.splitGroupId == split) || (!stack.isEmpty() && other.stackId == stack)))
+                    above = other.id;
+            }
+            moveTabRowBeside(id, above, /*after=*/true);
+            continue;
+        }
+        auto const first = std::find_if(m_tabs.cbegin(), m_tabs.cend(), isThere);
+        if (first != m_tabs.cend())
+            moveTabRowBeside(id, first->id, /*after=*/false);
     }
 }
 
@@ -145,6 +241,7 @@ QString TabManager::joinSplit(int targetTabId, int draggedTabId,
     if (draggedWasLeft)
         m_tabs[draggedRow].explicitlyUnloaded = false;
 
+    m_tabs[draggedRow].splitReturn = splitReturnFor(draggedTabId, m_tabs.at(targetRow));
     // Align dragged tab's Space, Pinned state, and folder to match target tab.
     m_tabs[draggedRow].workspaceId = m_tabs.at(targetRow).workspaceId;
     m_tabs[draggedRow].isPinned = m_tabs.at(targetRow).isPinned;
@@ -258,6 +355,17 @@ static std::optional<SplitSide> splitSideFromName(QString const& name)
     if (name == QLatin1String("bottom") || name == QLatin1String("down"))
         return SplitSide::Bottom;
     return std::nullopt;
+}
+
+QString TabManager::splitChanges(int targetTabId, int draggedTabId) const
+{
+    auto const* target = tabById(targetTabId);
+    auto const* dragged = tabById(draggedTabId);
+    if (!target || !dragged || (!dragged->splitGroupId.isEmpty() && dragged->splitGroupId == target->splitGroupId))
+        return {};
+    if (!dragged->groupId.isEmpty() && dragged->groupId != target->groupId)
+        return QStringLiteral("folder");
+    return dragged->isPinned && !target->isPinned ? QStringLiteral("unpins") : QString();
 }
 
 QVariantMap TabManager::dropPreview(int targetTabId, int draggedTabId, QString const& side) const
@@ -520,15 +628,8 @@ bool TabManager::unsplitTab(int tabId, bool keepInFront)
         return false;
 
     QString const splitId = m_tabs.at(row).splitGroupId;
-    if (auto const* sg = splitGroupById(splitId); sg && !keepInFront && tabId == m_activeTabId) {
-        int heir = -1;
-        for (int const id : sg->nearest(tabId)) {
-            if (auto const* pane = tabById(id); pane && pane->isLoaded && !pane->explicitlyUnloaded) {
-                heir = id;
-                break;
-            }
-        }
-        if (heir >= 0) {
+    if (!keepInFront && tabId == m_activeTabId) {
+        if (int const heir = nearestAwakeSplitPage(tabId); heir >= 0) {
             activateTab(heir);
             // An empty new page goes away as soon as another page is in front.
             row = findIndexById(tabId);
@@ -562,6 +663,7 @@ bool TabManager::unsplitTab(int tabId, bool keepInFront)
         }
     }
 
+    returnTabsFromSplits();
     if (splitId == activeSplitBefore)
         emit activeTabStateChanged();
     emit structureChanged();

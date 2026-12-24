@@ -146,6 +146,16 @@ struct SettingsHistoryEntry {
     QString query;
 };
 
+// RAV-309: a pinned tab that joined a split outside its place in Pinned, and how it gets back there.
+struct SplitReturn {
+    QString groupId;      // its pinned folder, or none
+    QVector<int> above;   // the tabs above it there, nearest first
+    // Where the split put it. When it is somewhere else by now the person moved it, and it stays there.
+    QString workspaceId;
+    bool nowPinned { false };
+    QString nowGroupId;
+};
+
 struct TabEntry {
     int id { 0 };
     QString title;
@@ -206,6 +216,7 @@ struct TabEntry {
     QString sleepUnloadAfter;
     QString stackId;
     QString splitGroupId;
+    std::optional<SplitReturn> splitReturn;
     QString groupId;
     QString workspaceId { QStringLiteral("default") };
     // Tracks smart middle-click spawn chains (Opus spec §4.2).
@@ -789,6 +800,8 @@ public:
     // the split, or a page of it that moves. dropPreview() says what that would give, without doing it:
     // the pages on screen as in activeSplitPanes, or why it can't be: "full", "room", "essential",
     // "stack" (the page is in another one than the tab), or "no" for a tab that never goes there.
+    // What joining that page's split takes from the tab: "unpins", "folder" (out of its folder), or nothing.
+    Q_INVOKABLE QString splitChanges(int targetTabId, int draggedTabId) const;
     Q_INVOKABLE QVariantMap dropPreview(int targetTabId, int draggedTabId, QString const& side) const;
     Q_INVOKABLE QString placeBesidePage(int targetTabId, int draggedTabId, QString const& side);
     Q_INVOKABLE QVariantList tradePreview(int tabId, int otherTabId) const;
@@ -1173,6 +1186,13 @@ private:
         QString& outWorkspaceId) const;
     void removeTabFromStackInternal(int tabId, bool insertBesideInEssentials);
     void removeTabFromSplitInternal(int tabId);
+    // The page of its split to show after `tabId`: the nearest one that is awake, or -1.
+    int nearestAwakeSplitPage(int tabId) const;
+    static bool splitReturnStands(TabEntry const& tab);
+    std::optional<SplitReturn> splitReturnFor(int tabId, TabEntry const& target) const;
+    // Every pinned tab that is no longer in the split it joined goes back to its place in Pinned. Runs on
+    // structureChanged, before anyone else hears of it, so no way out of a split can be missed.
+    void returnTabsFromSplits();
     void wakeSplitGroupPanes(QString const& splitGroupId);
     // The pages of a split that are awake, so on screen.
     SplitLayout shownSplitLayout(SplitLayout const& layout) const;
@@ -1346,6 +1366,7 @@ private:
         int stackMemberIndex { -1 };
         SplitLayout split; // the split it was a page of, with it
         int splitTabId { -1 }; // its number there
+        std::optional<SplitReturn> splitReturn;
         bool isPinned { false };
         bool isEssential { false };
         bool sandboxed { false };

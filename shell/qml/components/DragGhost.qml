@@ -339,8 +339,12 @@ Item {
             value: ghost.dropLabel
             restoreMode: Binding.RestoreNone
         }
-        x: Math.round((parent.width - width) * 0.5)
-        y: parent.height + 6
+        // Under the tab, or above it at the bottom of the window, and never past the window's sides.
+        readonly property point corner: ghost.active && ghost.parent ? ghost.parent.mapToItem(null, ghost.x, ghost.y) : Qt.point(0, 0)
+        readonly property real centred: Math.round((parent.width - width) * 0.5)
+        x: ghost.Window.width > 0 && ghost.active
+            ? Math.max(4 - corner.x, Math.min(ghost.Window.width - corner.x - width - 4, centred)) : centred
+        y: ghost.Window.height > 0 && corner.y + parent.height + 6 + height > ghost.Window.height ? -height - 6 : parent.height + 6
         width: dropText.implicitWidth + 16
         height: 22
         radius: Theme.radiusControl

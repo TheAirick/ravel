@@ -29,7 +29,20 @@ Item {
     property rect place: Qt.rect(0, 0, 0, 0)
     readonly property bool lands: side.length > 0 && refusal.length === 0
     readonly property bool shown: side.length > 0
+    // Letting go takes the tab off Pinned ("unpins"), or out of its folder ("folder").
+    readonly property string changes: lands && side !== "trade" && tabManager ? tabManager.splitChanges(targetTabId, tabId) : ""
     property string _key: ""
+    property var _last: null
+
+    // The pages changed under the tab in hand: work it out again where the pointer is.
+    onRowChanged: {
+        const last = zone._last
+        if (!last || zone.tabId < 0)
+            return
+        zone._key = ""
+        zone.aim(last.x, last.y, zone.tabId, zone.tabTitle, zone.tabFavicon,
+            Boolean(zone.tabManager && zone.tabManager.isTabInActiveSplit(zone.tabId)), last.cannot)
+    }
 
     function refusalText(reason: string): string {
         switch (reason) {
@@ -43,6 +56,7 @@ Item {
 
     function clear(): void {
         zone._key = ""
+        zone._last = null
         zone.side = ""
         zone.refusal = ""
         zone.targetTabId = -1
@@ -65,6 +79,7 @@ Item {
             zone.clear()
             return
         }
+        zone._last = { x: px, y: py, cannot: cannot }
         const key = [tab, hit.tabId, hit.side, cannot, zone.width, zone.height].join(" ")
         zone.tabId = tab
         zone.tabTitle = title

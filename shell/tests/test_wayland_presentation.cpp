@@ -1138,6 +1138,7 @@ void test_hover_overlay_and_qml_policy()
                  "SpaceMoveConfirmCard",
                  "SpaceOrganizerColumn",
                  "PageDropZone",
+                 "PageQuestions",
                  "PagerTabRow",
                  "SpacePagerPage",
                  "SpaceStrip",
