@@ -4,6 +4,40 @@ Every Ravel build, newest first, in plain words. Each build names the Ladybird
 engine it was built with, and a build with a newer engine also has highlights
 from the Ladybird team's work on it.
 
+## 0.1.0-nightly.14 · December 24, 2026 · Ladybird engine of December 24, 2026
+
+### New
+
+- **Point at half of a split tab to swap sides, take it out or close the whole split.** You can also drag a page by the thin frame above it to move it past the others, and each page keeps its width. Ctrl+Alt+Shift+[ and ] do the same from the keyboard.
+- **A link from another app now opens only Mini Ravel, even when Ravel is closed.** The full browser and your saved tabs stay asleep until you open Ravel or keep the page as a tab. To get the full browser instead, turn off "Open links from other apps in Mini Ravel" in Settings.
+
+### Fixed
+
+- **Clearing or deleting a Sandboxed Space also forgets its archived tabs.** Undo can't bring them back either, so nothing from before stays in the list. Archived tabs of your other Spaces are kept.
+- **Undo after Clear no longer loads every page at once.** The tabs come back asleep and load when you open them. The tab you are looking at stays as it is.
+- **Downloads that fail before they start no longer make Ravel ask about the next one.** A page may still save only one file without asking. Dead links don't use that up, unless a page keeps starting them without end.
+- **Assistants get through sites like X without false CAPTCHA stops.** A hidden check on a normal page no longer blocks it, and pages that draw late are waited for. An assistant that may not change your tab's page is now told how to open its own tab instead.
+- **Ravel now finds login boxes that a site puts in a frame, like the ones on many bank home pages.** Clicking the field and asking by hand both work, and the list opens right under the field. A login box that belongs to another site is still never filled, and Ravel now tells you why instead of saying it found nothing.
+- **Fixed a fault that turned large parts of some pages into a blank box.** On computers that draw pages with the graphics card, a large rectangle of a page could lose all its text and pictures and show only the page's background. The box could come and go as you moved the mouse.
+- **The Hetzner Console lists your servers and load balancers.** The lists stayed empty with "An unknown error has occurred". An error message inside the browser left out a word that Hetzner's page looks for.
+
+### Smaller
+
+- **Release notes now open on our own website.** In Settings, under About, Release notes opens ravelbrowser.com at the build you are running. It used to open GitHub.
+- **The menus now always say folder.** Some of them called the same thing a group. Folders you already have keep their names.
+- **The ravel command says clearly when something didn't happen.** A refused or failed step now ends with an error, so a script stops there. You can give text to fill as a plain word, and name a tab the same way in every command.
+- **A closed split or stack under Recently closed now shows its icon.** It used to say "Split of 3 tabs" where other rows show the site; point at the icon to read that. The highlight of the first and last row also stays inside the rounded corners, there and in the browser list when you import.
+
+### Engine: Ladybird of December 24, 2026
+
+Highlights from the Ladybird team's work on the engine:
+
+- Pictures are prepared only once you scroll near them, so long pages full of pictures do less work at the start.
+- Live video and calls keep playing past a damaged picture, and give late sound more time to arrive.
+- More work on fast scripts, such as ones that search in text or work with long lists of numbers.
+- Shadows show on text inside drawings, and borders and rounded edges follow the page's design more closely.
+- Several crashes are fixed, such as one when a page added text at the moment its look was changing.
+
 ## 0.1.0-nightly.13 · December 23, 2026 · Ladybird engine of December 23, 2026
 
 ### Fixed
