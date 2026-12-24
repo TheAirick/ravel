@@ -1,50 +1,18 @@
-# Upstream draft: the error for setting a getter-only property doesn't say so (RAV-339)
+# Upstream: the error for setting a getter-only property doesn't say so (RAV-339)
 
-**Not filed yet.** Bird files it, with Ladybird's `bug_report.yml` form. Background: `docs/investigations/rav-339-hetzner-server-list.md`.
-
-**Duplicate check: not done** (the investigation was not allowed online). Before filing, search the issues for `getter-only`,
-`which has only a getter`, `Cannot set property` and `hetzner`, and run the test case on the newest build.
+**Already reported, no new report needed:** https://github.com/LadybirdBrowser/ladybird/issues/15593 (open;
+https://github.com/LadybirdBrowser/ladybird/issues/17793 was closed as its duplicate). Two people saw
+`Cannot set property 'allPrivateIpsString' of [object Object]` there on the real console.hetzner.com. Neither had the
+cause; Bird posts the explanation below on 15593. Background: `docs/investigations/rav-339-hetzner-server-list.md`. Until
+Ladybird has its own fix, Ravel carries `pins/ladybird-patches/0002-getter-only-message.patch`.
 
 ---
 
-**Title:** LibJS: Error for setting a getter-only property doesn't mention the getter; breaks console.hetzner.com
-
-### Summary
-
 When strict mode code sets a property that has only a getter, the `TypeError` in Ladybird reads
-`Cannot set property 'x' of [object Object]`. Other engines say that the property is getter-only or read-only, and
-console.hetzner.com depends on that: its server list never loads in Ladybird.
-
-### Operating system
-
-Linux
-
-### Distro/package (if Linux)
-
-NixOS, Ladybird's libraries built from source, embedded in Ravel
-
-### Architecture
-
-x86_64
-
-### Commit hash
-
-c782d38f29d7943bede92d3d2aed36dff49ac18d
-
-### Steps to reproduce
-
-1. Open the reduced test case below.
-
-### Expected behavior
-
-PASS, and a message that says why the property can't be set. For the same code:
+`Cannot set property 'x' of [object Object]`. For the same code, other browsers name the reason:
 
 - Chromium 155: `Cannot set property address of #<Server> which has only a getter`
 - Firefox 162: `setting getter-only property "x"` (seen with a property called `x`)
-
-### Actual behavior
-
-FAIL, with `TypeError: Cannot set property 'address' of [object Object]`.
 
 The text of the message is up to the implementation, so this doesn't break the specification. But console.hetzner.com
 copies objects by setting every enumerable property, and ignores the error for getter-only ones by looking at its message:
@@ -58,11 +26,7 @@ In Ladybird it throws the error again. The list of servers stays a grey placehol
 and the page for load balancers says there are none. Seen with the site's own scripts and made-up API answers; with this
 check changed to accept Ladybird's message, both lists load.
 
-### URL for a reduced test case
-
-N/A
-
-### HTML/SVG/etc. source for a reduced test case
+Reduced test case (FAIL in Ladybird `c782d38f29d7943bede92d3d2aed36dff49ac18d`, PASS in Chromium):
 
 ```html
 <!DOCTYPE html>
@@ -82,14 +46,6 @@ document.getElementById("out").textContent = (recognised ? "PASS" : "FAIL") + "\
 </script>
 ```
 
-### Log output and (if possible) backtrace
-
-```text
-TypeError: Cannot set property 'address' of [object Object]
-```
-
-### Additional notes
-
 The message comes from `put_on_cache_miss()` in `Libraries/LibJS/Rust/src/bytecode/property_access.rs`, which uses
 `ReferenceNullishSetProperty` whenever `[[Set]]` returns false on an object. The same text is used for frozen objects and
-properties that aren't writable, where other engines also give the reason ("read only", "not extensible").
+properties that aren't writable, where other browsers also give the reason ("read only", "not extensible").

@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Setting a property that has only a getter</title>
+<h1>Setting a property that has only a getter</h1>
+<pre id="out">not finished</pre>
+<!-- The page for run.sh: one line per case, "PASS name | what happened" or "FAIL …", then "DONE <cases>". Every case
+     passes in Chromium too, so none of them asks for one browser's own words. -->
+<script>
+// Not strict: such a write is ignored, and nothing may be thrown.
+function sloppySet(object, key, value) { object[key] = value; return object[key]; }
+</script>
+<script>
+"use strict";
+const lines = [];
+const same = (actual, expected) => JSON.stringify(actual) === JSON.stringify(expected);
+function report(ok, name, detail) { lines.push(`${ok ? "PASS" : "FAIL"} ${name} | ${detail}`); }
+
+// The check console.hetzner.com makes before it ignores the error. It covers the wording of Chrome, Firefox and Safari.
+const saysGetter = message => ["getter", "read-only", "readonly property"].some(words => message.includes(words));
+
+function errorOf(write) {
+    try { write(); } catch (error) { return error; }
+    return null;
+}
+const describe = error => error ? `${error.name}: ${error.message}` : "no error";
+
+// The write throws a TypeError that says the property has only a getter.
+function getterOnly(name, write) {
+    const error = errorOf(write);
+    report(error instanceof TypeError && saysGetter(error.message), name, describe(error));
+}
+// The write throws a TypeError for some other reason, so the message must not blame a getter.
+function otherReason(name, write) {
+    const error = errorOf(write);
+    report(error instanceof TypeError && !/getter/.test(error.message), name, describe(error));
+}
+// Runs a case that says itself whether it went well.
+function check(name, run) {
+    let ok = false, detail;
+    try { [ok, detail] = run(); } catch (error) { detail = `threw ${describe(error)}`; }
+    report(ok, name, detail);
+}
+
+let getterRuns = 0;
+class Server {
+    get address() { ++getterRuns; return "192.0.2.10"; }
+    static get kind() { ++getterRuns; return "server"; }
+    get [Symbol.toStringTag]() { return "Server"; }
+    #secret = 1;
+    get #hidden() { return this.#secret; }
+    setHidden() { this.#hidden = 2; }
+}
+class CloudServer extends Server {
+    setThroughSuper() { super.address = "x"; }
+}
+const key = Symbol("address");
+const own = () => ({ get address() { ++getterRuns; return 1; } });
+
+getterOnly("getter of the class", () => { new Server().address = "x"; });
+getterOnly("inherited getter", () => { new CloudServer().address = "x"; });
+getterOnly("getter on the object itself", () => { own().address = "x"; });
+getterOnly("getter in front of an inherited setter", () => {
+    Object.defineProperty(Object.create({ set address(value) {} }), "address", { get: () => 1 }).address = "x";
+});
+getterOnly("name only known when it runs", () => { new Server()[["add", "ress"].join("")] = "x"; });
+getterOnly("symbol", () => { ({ get [key]() { return 1; } })[key] = "x"; });
+getterOnly("class static", () => { Server.kind = "x"; });
+getterOnly("inherited class static", () => { CloudServer.kind = "x"; });
+getterOnly("through super", () => { new CloudServer().setThroughSuper(); });
+getterOnly("frozen object with a getter", () => { Object.freeze(own()).address = "x"; });
+getterOnly("getter of an array's class", () => { new (class extends Array { get total() { return 0; } })().total = 1; });
+getterOnly("getter of a function's class", () => {
+    Object.setPrototypeOf(function () {}, { get total() { return 0; } }).total = 1;
+});
+getterOnly("object with many properties", () => {
+    const object = own();
+    for (let i = 0; i < 2000; ++i) object["p" + i] = i;
+    delete object.p7;
+    object.address = "x";
+});
+getterOnly("the browser's own getter", () => { document.body.clientWidth = 1; });
+getterOnly("+=", () => { new Server().address += "x"; });
+
+otherReason("frozen object", () => { Object.freeze({ address: 1 }).address = "x"; });
+otherReason("new property of a frozen object", () => { Object.freeze({}).address = "x"; });
+otherReason("read-only value in front of an inherited getter", () => {
+    Object.defineProperty(new Server(), "address", { value: 1 }).address = "x";
+});
+otherReason("inherited read-only value", () => { Object.create(Object.freeze({ address: 1 })).address = "x"; });
+otherReason("a class's own name in front of an inherited getter", () => {
+    class Base { static get name() { return "x"; } }
+    class Derived extends Base {}
+    Derived.name = "y";
+});
+otherReason("length of a frozen array in front of an inherited getter", () => {
+    Object.freeze(Object.setPrototypeOf([1], { get length() { return 0; } })).length = 5;
+});
+otherReason("undefined", () => { undefined.address = "x"; });
+
+check("private name", () => {
+    const error = errorOf(() => new Server().setHidden());
+    return [error instanceof TypeError, describe(error)];
+});
+check("not strict", () => {
+    const results = [new Server(), new CloudServer(), own(), Object.freeze({ address: 1 })]
+        .map(object => sloppySet(object, "address", "x"));
+    results.push(sloppySet(Server, "kind", "x"));
+    return [same(results, ["192.0.2.10", "192.0.2.10", 1, 1, "server"]), `unchanged: ${results}`];
+});
+check("Reflect.set", () => {
+    const results = [new Server(), own(), Object.freeze({ address: 1 })].map(object => Reflect.set(object, "address", 2));
+    results.push(Reflect.set(Server, "kind", 2), Reflect.set({}, "address", 2));
+    return [same(results, [false, false, false, false, true]), `${results}`];
+});
+check("getter and setter", () => {
+    let seen = [];
+    class Both { get address() { return 1; } set address(value) { seen.push(value); } }
+    new Both().address = "a";
+    new (class extends Both {})().address = "b";
+    document.body.id = "c";
+    return [same([seen, document.body.id], [["a", "b"], "c"]), `${seen},${document.body.id}`];
+});
+
+// Proxies: looking for the reason may not run a trap, so each write runs the traps it needs and no more.
+function countingHandler(counts, answers = {}) {
+    return new Proxy({}, {
+        get(_, trap) {
+            return (...args) => {
+                counts.push(trap);
+                return trap in answers ? answers[trap] : Reflect[trap](...args);
+            };
+        },
+    });
+}
+function traps(name, expected, make, expectError = true) {
+    check(name, () => {
+        const counts = [];
+        const object = make(counts);
+        counts.length = 0;
+        const error = errorOf(() => { object.address = "x"; });
+        return [same(counts, expected) && (error instanceof TypeError) === expectError,
+            `traps: ${counts.join(" ") || "none"}; ${describe(error)}`];
+    });
+}
+traps("proxy that refuses", ["set"], counts => new Proxy({}, countingHandler(counts, { set: false })));
+traps("proxy of an object with a getter", ["set"], counts => new Proxy(own(), countingHandler(counts)));
+traps("proxy that refuses the definition", ["set", "getOwnPropertyDescriptor", "defineProperty"],
+    counts => new Proxy({ address: 1 }, countingHandler(counts, { defineProperty: false })));
+traps("proxy further up", ["set"], counts => Object.create(new Proxy(own(), countingHandler(counts))));
+traps("getter in front of a proxy", [],
+    counts => Object.setPrototypeOf(own(), new Proxy({}, countingHandler(counts))));
+traps("frozen object in front of a proxy", [],
+    counts => Object.freeze(Object.setPrototypeOf({ address: 1 }, new Proxy({}, countingHandler(counts)))));
+check("name made by code", () => {
+    let runs = 0;
+    const error = errorOf(() => { own()[{ toString() { ++runs; return "address"; } }] = "x"; });
+    return [runs === 1 && error instanceof TypeError, `toString ran ${runs} time(s); ${describe(error)}`];
+});
+
+// Often enough for the engine to cache the write and to compile the function.
+check("many times", () => {
+    const write = (object, value) => { object.address = value; };
+    class Both { set address(value) { this.kept = value; } }
+    const servers = [new Server(), new CloudServer(), own()], both = new Both(), plain = { address: 0 };
+    let wrong = 0, first = "";
+    for (let i = 0; i < 30000; ++i) {
+        write(both, i);
+        write(plain, i);
+        if (i % 3) continue;
+        const error = errorOf(() => write(servers[i / 3 % 3], i));
+        if (error instanceof TypeError && saysGetter(error.message)) continue;
+        ++wrong;
+        first ||= describe(error);
+    }
+    const kept = both.kept === 29999 && plain.address === 29999;
+    return [wrong === 0 && kept, `${wrong} of 10000 without the reason${first && `, first: ${first}`}; others kept: ${kept}`];
+});
+check("no getter ran", () => {
+    const before = getterRuns;
+    const objects = [new Server(), new CloudServer(), own(), Object.freeze(own())];
+    for (const object of objects) errorOf(() => { object.address = "x"; });
+    errorOf(() => { Server.kind = "x"; });
+    return [getterRuns === before, `${getterRuns - before} run(s)`];
+});
+
+lines.push(`DONE ${lines.length}`);
+document.getElementById("out").textContent = lines.join("\n");
+</script>

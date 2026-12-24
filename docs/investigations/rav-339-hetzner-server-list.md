@@ -25,9 +25,11 @@ error and says "You don't have any Load Balancers yet" when there is one (tested
 members has a similar property (`id`); not tested. The page of a single server uses the same object; not tested, the
 local copy lacks a file for it.
 
-**Not proven:** that the owner's page threw this same error; that needs the signed-in page. But what they saw matches
-in each detail, and it doesn't depend on the account: any project with a server fails, each time. So a reload doesn't help.
-If the list ever loads in Ravel, this finding is wrong or incomplete.
+**The real page fails the same way.** Two people reported it to Ladybird with this same error, word for word, from the real
+signed-in page: [issue 15593](https://github.com/LadybirdBrowser/ladybird/issues/15593) (open) and
+[17793](https://github.com/LadybirdBrowser/ladybird/issues/17793) (closed as its duplicate). Neither had the cause. The owner's
+own page was not looked at, but what they saw matches in each detail, and it doesn't depend on the account: any project
+with a server fails, each time. So a reload doesn't help.
 
 Not new: the Ravel of Dec 16 has the same message. `main` pins the same Ladybird commit as nightly 13. A newer
 Ladybird was not looked at.
@@ -50,16 +52,23 @@ Ladybird was not looked at.
 
 ## Fix
 
-Ladybird's message should say that the property has only a getter. The draft for upstream is
-`docs/upstream/ladybird-getter-only-message.md`.
+Ladybird's message should say that the property has only a getter. That is for Ladybird to fix; our explanation for issue
+15593 is in `docs/upstream/ladybird-getter-only-message.md`.
 
-Until then, a small engine patch would do, and it fits the queue's first rule (a bug that breaks a real site badly). In
-`put_on_cache_miss()` (`Libraries/LibJS/Rust/src/bytecode/property_access.rs`), where a failed put on an object throws
-`ReferenceNullishSetProperty`: walk the object and its prototypes while they are ordinary objects
-(`has_ordinary_named_property_lookup_and_set()`, so that no proxy trap runs), and if the property found is an accessor
-without a setter, add ` which has only a getter` to the message. Chrome uses the same words. Not written or built. Upstream
-tests that expect the old text for a getter-only property need the new one: `RegExp.legacy.js`, `svg-href.txt`,
-`track-members.txt`.
+Until then Ravel carries `pins/ladybird-patches/0002-getter-only-message.patch`. It changes the words of one error, and only
+where a write to an object has already failed and strict mode code gets the `TypeError`:
+
+- `put_on_cache_miss()` (`Libraries/LibJS/Rust/src/bytecode/property_access.rs`) looks the property up again, through the
+  object and its prototypes. If it finds an accessor without a setter, the message ends in ` which has only a getter`, as
+  in Chrome. In every other case the message stays as it was (frozen objects, read-only values, ...).
+- The lookup only reads storage. It stops at proxies and other special objects, so no page code can run, and it makes no
+  functions. A write that works, or fails outside strict mode, never gets there.
+- The other place in that file with the same message is for `undefined` and `null`, which have no getters: left alone.
+  Private names (`#x`) have a message of their own. Numbered properties (`object[0]`) keep the old message.
+
+`tests/ladybird-regressions/getter-only-message/run.sh` is the test, in the cloud test and for the nightly: 35 cases, of
+which 16 fail in nightly 13 and none in Chromium 155. We don't run Ladybird's own tests; three of them expect the old text for
+a property with only a getter (`RegExp.legacy.js`, `svg-href.txt`, `track-members.txt`).
 
 Hetzner could also fix it, by looking whether the property has a setter instead of reading the message.
 

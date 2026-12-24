@@ -8,9 +8,10 @@ an API Ravel uses (like `0001-download-request-hook.patch`) doesn't: without it 
 so the nightly stops with `build-broke`, and someone moves Ravel to upstream's way and deletes the
 patch by hand.
 
-Today the queue holds one patch:
+Today the queue holds two patches:
 
 - `0001-download-request-hook.patch` (RAV-57: the engine asks Ravel before it writes a download a page started, naming the view, so a flood of files can be held behind one prompt). Checked again on 2026-12-23 against Ladybird's newly reworked downloads: the engine still tells the embedder only a file name before it writes, so the patch stays, but smaller. It now notes which page a download is from in one place, just before the engine's own download steps, instead of passing it through every call, so 2 upstream lines change instead of 13.
+- `0002-getter-only-message.patch` (RAV-339: the error for setting a property that has only a getter says so, as in every other browser. console.hetzner.com reads that message, and without it never lists servers or load balancers). Only the words of that one error change. It drops away by itself once Ladybird names the reason in its own words.
 
 Besides it there is the NixOS packaging patch in `pins/patches/`, which is a distro packaging change, not an engine fix.
 
