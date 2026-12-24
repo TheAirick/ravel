@@ -39,7 +39,30 @@ cat > "$T/bin/ssh" <<'EOS'
 while [ $# -gt 0 ]; do case "$1" in -o|-i) shift 2 ;; *) break ;; esac; done
 shift # the host
 [ -z "${FAKE_NO_SSH:-}" ] || exit 255
-cd "$M" && HOME=$M PATH="$FAKES/mbin:$PATH" exec bash -c "$*"
+cd "$M" || exit 1
+export HOME=$M PATH="$FAKES/mbin:$PATH"
+if [[ $* == *runner.sh* ]]; then
+  if [ -n "${FAKE_PAUSE:-}" ]; then
+    touch ready
+    for _ in {1..200}; do [ ! -e ready ] && break; sleep 0.1; done
+  fi
+  case "${FAKE_REPLY:-}" in
+    empty) exit 255 ;;
+    dropped) bash -c "$*"; exit 255 ;;
+    missing|malformed|stale|truncated)
+      bash -c "$*" | tar -xf - || exit 1
+      case "$FAKE_REPLY" in
+        missing) rm out/result.txt ;;
+        malformed) echo extra >> out/result.txt ;;
+        stale) sed -i 's/arch-check-/old-/' out/result.txt ;;
+        truncated) dd if=/dev/zero of=out/zzz bs=1024 count=20 2>/dev/null ;;
+      esac
+      tar --sort=name -cf reply.tar out
+      if [ "$FAKE_REPLY" = truncated ]; then head -c -10240 reply.tar; else cat reply.tar; fi
+      exit 0 ;;
+  esac
+fi
+exec bash -c "$*"
 EOS
 cat > "$T/mbin/sudo" <<'EOS'
 #!/usr/bin/env bash
@@ -104,6 +127,7 @@ fi
 EOS
 cat > "$T/mbin/ninja" <<'EOS'
 #!/usr/bin/env bash
+[ -z "${FAKE_NINJA_OK:-}" ] || { echo "diagnostic succeeded"; exit 0; }
 echo "/work/src/ravel/shell/src/One.cpp:156:20: error: cannot initialize a variable"
 [ "${FAKE_BROWSER:-}" != disk ] || { echo "error: No space left on device"; exit 1; }
 echo "/work/src/ravel/shell/src/Two.cpp:9:1: error: no such function"
@@ -128,7 +152,8 @@ chmod +x "$T"/bin/* "$T"/mbin/*
 declare -A PIDS
 start() {
   local name=$1; shift
-  local vars=()
+  local vars=() options=(--no-lock --logs "$T/logs-$name")
+  [ -z "${SHARED:-}" ] || options=()
   while [ "$1" != -- ]; do vars+=("$1"); shift; done
   shift
   M=$T/m-$name
@@ -137,7 +162,7 @@ start() {
   env "${vars[@]}" M="$M" FAKES="$T" ARCH_MOUNTS_FILE="$M/mounts" PATH="$T/bin:$PATH" HOME="$T/home" \
     ARCH_CHECK_SSH_TRIES=1 ARCH_CHECK_RETRY_WAIT=0 RUNIC_CLOUD_CONFIG=/dev/null RUNIC_CLOUD_ACTIVE="$T/active" \
     RUNIC_CLOUD_KEEP=1 RUNIC_GCLOUD=/bin/false RUNIC_CLOUD_KEY="$T/other-key" RAVEL_CLOUD_LOCK="$T/lock" \
-    "${CHECKOUT:-$R}/scripts/arch-early-check.sh" --host fake@machine --key "$T/key" --no-lock --logs "$T/logs-$name" "$@" \
+    "${CHECKOUT:-$R}/scripts/arch-early-check.sh" --host fake@machine --key "$T/key" "${options[@]}" "$@" \
     > "$OUT_FILE" 2>&1 7>&- &
   PIDS[$name]=$!
 }
@@ -180,8 +205,29 @@ has "the logs came back" "$T/logs-ok/versions.txt" "openssl 4.1.1-1"
 [ -z "$(find "$M" -name '*.part.*')" ] && [ -s "$M/ravel-release-build/cache/archlinux-bootstrap-x86_64.tar.zst" ] \
   && pass "the download is kept for the next run" || fail "the download cache is wrong"
 
+# A holds the normal lock while B queues. Both use the same default log folder.
+SHARED=1 start first FAKE_PAUSE=1 --
+for _ in {1..150}; do [ -e "$T/m-first/ready" ] && break; sleep 0.1; done
+SHARED=1 start second FAKE_REPLY=empty --
+for _ in {1..150}; do grep -q 'waiting for' "$T/second.out" && break; sleep 0.1; done
+has "the second check queued behind the first" "$T/second.out" "waiting for"
+rm -f "$T/m-first/ready"
+expect first "the first check passed" 0 compiles "OpenSSL"
+expect second "a lost connection cannot reuse the first success" 12 not-checked ""
+has "the shared result records the failed connection" "$T/home/.cache/ravel/arch-early-check/result.txt" $'12\t'
+clean "after the lost connection"
+for reply in dropped missing malformed stale truncated; do start "$reply" FAKE_REPLY="$reply" --; done
+for reply in dropped missing malformed stale truncated; do
+  expect "$reply" "reject a $reply reply" 12 not-checked ""
+  [ ! -e "$T/logs-$reply/versions.txt" ] && pass "no logs published for $reply" || fail "published $reply logs"
+  clean "after a $reply reply"
+done
+
 # ---- 2. Ravel doesn't build: 10 ------------------------------------------------------------------------
 start browser FAKE_BROWSER=error --
+start retry FAKE_BROWSER=error FAKE_NINJA_OK=1 --
+expect retry "a successful diagnostic cannot erase the failure" 10 broken "the browser does not compile"
+has "the diagnostic actually succeeded" "$T/logs-retry/shell.log" "diagnostic succeeded"
 start rusttest FAKE_RUST=fail --
 start cargolock FAKE_RUST=lock --
 start gone FAKE_PACMAN=gone --

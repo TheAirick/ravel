@@ -63,7 +63,6 @@ main() {
   [ "$WORKTREE" = 0 ] || LABEL="worktree-$LABEL"
   mkdir -p "$LOGS" && LOGS=$(cd "$LOGS" && pwd) \
     || { result 12 "the log folder $LOGS could not be made"; return 12; }
-  rm -f "$LOGS"/{result.txt,errors.txt,progress.log,versions.txt,packages.log,engine.log,shell.log,rust.log}
 
   # shellcheck source=scripts/lib/cloud-vm.sh
   . "$ROOT/scripts/lib/cloud-vm.sh"
@@ -105,6 +104,9 @@ main() {
     echo "arch-early-check: --no-lock refused with the shared builder's key" >&2
     return 2
   fi
+  # Only clear the previous logs once we have our turn. Never read a verdict from this shared folder.
+  rm -f "$LOGS"/{result.txt,errors.txt,progress.log,versions.txt,packages.log,engine.log,shell.log,rust.log} \
+    || { result 12 "could not clear the old logs"; return 12; }
   local SSH=(cloud_nolock ssh "${SSH_OPTS[@]}" "$HOST") ok=0
   for _ in $(seq 1 "${ARCH_CHECK_SSH_TRIES:-30}"); do
     if "${SSH[@]}" true < /dev/null 2>/dev/null; then ok=1; break; fi
@@ -130,9 +132,12 @@ main() {
   exec 7> "$T/input"
   cat "$T/send.tar" >&7 2>/dev/null 9>&- &
   SEND_PID=$!
-  while kill -0 "$SSH_PID" 2>/dev/null && [ "$STOP" = 0 ]; do
-    wait "$SSH_PID"; rc=$?
-  done
+  # Even a connection that exited before we got here has a status to collect.
+  if [ "$STOP" = 0 ]; then wait "$SSH_PID"; rc=$?; fi
+  # Once SSH has returned, a later interrupt must still stop publication.
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
   if [ "$STOP" != 0 ]; then
     echo "arch-early-check: stopping; the machine cleans up first" >&2
     end_run
@@ -141,18 +146,26 @@ main() {
     return "$STOP"
   fi
   end_run
-  tar -C "$LOGS" --strip-components=1 -xf "$T/out.tar" 2>/dev/null
-  if [ ! -s "$LOGS/result.txt" ]; then
+  local code words id file reply="$T/reply/out"
+  # Only accept one complete record from this exact runner. A partial tar can already
+  # contain result.txt, and even a complete archive cannot override an SSH failure.
+  if ! { [ "$rc" = 0 ] && mkdir "$T/reply" &&
+         tar -C "$T/reply" -xf "$T/out.tar" out 2>/dev/null &&
+         [ -f "$reply/result.txt" ] && [ ! -L "$reply/result.txt" ] &&
+         IFS=$'\t' read -r code id words < "$reply/result.txt" &&
+         [[ $code =~ ^(0|10|12)$ && $id == "${RUN##*/}" && $words =~ [^[:space:]] && $words != *$'\t'* ]] &&
+         printf '%s\t%s\t%s\n' "$code" "$id" "$words" | cmp -s - "$reply/result.txt"; }; then
     leftovers "$RUN" "${SSH[@]}"
-    result 12 "the machine gave no result (connection lost, or it could not start; exit $rc)"
+    result 12 "the machine gave no valid result for this run (connection exit $rc)"
     return 12
   fi
-  local code words
-  IFS=$'\t' read -r code words < "$LOGS/result.txt"
-  case "$code" in 0|10) ;; *) code=12 ;; esac
-  if [ -s "$LOGS/errors.txt" ]; then
+  for file in errors.txt progress.log versions.txt packages.log engine.log shell.log rust.log; do
+    [ -f "$reply/$file" ] || continue
+    cp "$reply/$file" "$LOGS/$file" || { result 12 "could not save $file"; return 12; }
+  done
+  if [ -s "$reply/errors.txt" ]; then
     echo "What the compilers said (all of it: $LOGS):"
-    sed 's/^/  /' "$LOGS/errors.txt"
+    sed 's/^/  /' "$reply/errors.txt"
   fi
   result "$code" "$words"
   return "$code"
@@ -291,14 +304,15 @@ finish() {
     say 12 "Ravel compiles, but the check could not clean up after itself (see progress.log)"
   fi
   rm -f "$OUT/why-stopped"
-  tar -C "$RUN" -cf - out >&3 2>/dev/null
+  local status=0
+  tar -C "$RUN" -cf - out >&3 2>/dev/null || status=70
   cd / && remove_dir "$RUN"
-  exit 0
+  exit "$status"
 }
 
 # Fd 4: the connection's stderr, for the few lines people see; everything else goes to the logs.
 log() { echo "[arch-early-check $(date +%T)] $*" | tee -a "$OUT/progress.log" >&4 2>/dev/null || true; }
-say() { printf '%s\t%s\n' "$1" "$2" > "$OUT/result.txt"; }
+say() { printf '%s\t%s\t%s\n' "$1" "${RUN##*/}" "$2" > "$OUT/result.txt"; }
 machine() { say 12 "$1"; exit 12; } # not Ravel's fault
 broken() { say 10 "$1"; exit 10; }
 
@@ -399,10 +413,13 @@ EOS
   container_script "export CMAKE_BUILD_PARALLEL_LEVEL=$jobs" "$shell_steps" | sudo tee "$WORK/shell-steps.sh" > /dev/null
   # The PKGBUILD's build stops at the first error; then go on with the rest, to name them all.
   sudo tee "$WORK/shell.sh" > /dev/null <<'EOS'
-bash /work/shell-steps.sh && exit 0
-[ -e /work/src/build-shell/build.ninja ] || exit 1
-echo "== going on after the first error"
-ninja -C /work/src/build-shell -k 0
+bash /work/shell-steps.sh
+build_status=$?
+if [ "$build_status" != 0 ] && [ -e /work/src/build-shell/build.ninja ]; then
+  echo "== going on after the first error"
+  ninja -C /work/src/build-shell -k 0
+fi
+exit "$build_status"
 EOS
   container_script "cargo fetch --locked" | sudo tee "$WORK/fetch.sh" > /dev/null
   container_script "export CARGO_BUILD_JOBS=$(((jobs + 3) / 4))" "$rust_steps" "$test_steps" | sudo tee "$WORK/rust.sh" > /dev/null
