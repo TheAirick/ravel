@@ -285,6 +285,11 @@ else
   record "blended-tile-check.sh (software Vulkan)" FAIL 0 "no nixpkgs#mesa"
 fi
 
+# What setting a getter-only property tells a script (RAV-339): a page checks 35 cases. This is also the test that decides
+# when pins/ladybird-patches/0002-getter-only-message.patch can go.
+STEP_TIMEOUT=300 step "getter-only-message/run.sh" "$LOGS/getter-only-message.log" \
+  sandbox_run "$LOGS/getter-only-message.log" tests/ladybird-regressions/getter-only-message/run.sh --ravel "$RAVEL"
+
 # --verify-media-mpris registers org.mpris.MediaPlayer2.ravel on the session bus, so it runs
 # only on a throwaway private D-Bus (and without RAVEL_DISABLE_MPRIS=1).
 DBUS_RUN_SESSION=$(command -v dbus-run-session 2>/dev/null \

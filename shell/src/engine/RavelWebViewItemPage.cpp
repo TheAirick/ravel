@@ -86,6 +86,7 @@ void clearAllPageViewCallbacks(RavelPageView& view)
     view.on_request_before_unload = nullptr;
     view.on_input_method_state_change = nullptr;
     view.on_request_select_dropdown = nullptr;
+    view.on_update_select_dropdown = nullptr;
     view.on_close_select_dropdown = nullptr;
     view.on_request_file_picker = nullptr;
 }
@@ -1088,12 +1089,10 @@ void RavelWebViewItem::ensurePageView()
     // A <select> drawn as a drop-down box (and an <input list>'s suggestions) asks the browser to
     // show its options. The page keeps that select open, and refuses every other select of the tab,
     // until select_dropdown_closed() answers, so a request must always get an answer.
-    m_pageView->on_request_select_dropdown = [safeThis](u64 request_id, Gfx::IntRect select_rect, float item_font_size, Vector<Web::HTML::SelectItem> items) {
-        if (!safeThis || !safeThis->m_pageView)
-            return;
+    auto selectDropdownRequest = [](WebView::ViewImplementation const& view, Gfx::IntRect select_rect, float item_font_size, Vector<Web::HTML::SelectItem> const& items) {
         // The rect is in the page's device pixels, relative to this item (iframe and scroll offsets
         // already applied by the engine); QML wants item coordinates.
-        double const dpr = safeThis->m_pageView->device_pixel_ratio() > 0.0 ? safeThis->m_pageView->device_pixel_ratio() : 1.0;
+        double const dpr = view.device_pixel_ratio() > 0.0 ? view.device_pixel_ratio() : 1.0;
         QVariantMap request;
         request.insert(QStringLiteral("x"), select_rect.x() / dpr);
         request.insert(QStringLiteral("y"), select_rect.y() / dpr);
@@ -1103,7 +1102,19 @@ void RavelWebViewItem::ensurePageView()
         request.insert(QStringLiteral("items"), selectDropdownItemsToVariant(items));
         bool const isDataList = !items.is_empty() && items.first().has<Web::HTML::DataListSuggestion>();
         request.insert(QStringLiteral("kind"), isDataList ? QStringLiteral("datalist") : QStringLiteral("select"));
-        safeThis->showSelectDropdown(request_id, move(request));
+        return request;
+    };
+    m_pageView->on_request_select_dropdown = [safeThis, selectDropdownRequest](Gfx::IntRect select_rect, float item_font_size, Vector<Web::HTML::SelectItem> items) {
+        if (!safeThis || !safeThis->m_pageView)
+            return;
+        safeThis->showSelectDropdown(++safeThis->m_lastSelectDropdownRequestId, selectDropdownRequest(*safeThis->m_pageView, select_rect, item_font_size, items));
+    };
+
+    // Script changed the options while the box is open. A box that was already answered stays closed.
+    m_pageView->on_update_select_dropdown = [safeThis, selectDropdownRequest](Gfx::IntRect select_rect, float item_font_size, Vector<Web::HTML::SelectItem> items) {
+        if (!safeThis || !safeThis->m_pageView || !safeThis->m_selectDropdownRequestId.has_value())
+            return;
+        safeThis->showSelectDropdown(*safeThis->m_selectDropdownRequestId, selectDropdownRequest(*safeThis->m_pageView, select_rect, item_font_size, items));
     };
 
     // The page closed the box itself (the select went away, the page navigated, script blurred it).

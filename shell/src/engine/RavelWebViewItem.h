@@ -1031,6 +1031,7 @@ private:
     QTimer m_agentNavBeforeUnloadTimer;
     void restoreVisibilityAfterCloseCheck();
     std::optional<u64> m_selectDropdownRequestId;
+    u64 m_lastSelectDropdownRequestId { 0 };
     QVariantMap m_selectDropdown;
     int m_selectDropdownSerial { 0 };
     QRectF m_selectDropdownLastAnchor;

@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>The error for setting a getter-only property doesn't say that it has only a getter</title>
+<pre id="out"></pre>
+<script>
+"use strict";
+class Server { get address() { return "192.0.2.10"; } }
+
+let message = "(no error)";
+try { new Server().address = "x"; } catch (e) { message = e.name + ": " + e.message; }
+
+// The check console.hetzner.com makes before it ignores the error. It covers the wording of Chrome, Firefox and Safari.
+const recognised = ["getter", "read-only", "readonly property"].some(words => message.includes(words));
+document.getElementById("out").textContent = (recognised ? "PASS" : "FAIL") + "\n" + message;
+</script>
