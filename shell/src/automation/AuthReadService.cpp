@@ -796,15 +796,15 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
     m_jobs.push_back(std::move(job));
 
     // S3: Auto-dismiss JS modal dialogs and refuse external prompts immediately so offscreen reads never hang.
-    jobPtr->view->on_request_alert = [jobPtr](AK::Utf16String const&) {
+    jobPtr->view->on_request_alert = [jobPtr](URL::Origin const&, AK::Utf16String const&) {
         if (!jobPtr->finished && jobPtr->view)
             jobPtr->view->alert_closed();
     };
-    jobPtr->view->on_request_confirm = [jobPtr](AK::Utf16String const&) {
+    jobPtr->view->on_request_confirm = [jobPtr](URL::Origin const&, AK::Utf16String const&) {
         if (!jobPtr->finished && jobPtr->view)
             jobPtr->view->confirm_closed(false);
     };
-    jobPtr->view->on_request_prompt = [jobPtr](AK::Utf16String const&, AK::Utf16String const&) {
+    jobPtr->view->on_request_prompt = [jobPtr](URL::Origin const&, AK::Utf16String const&, AK::Utf16String const&) {
         if (!jobPtr->finished && jobPtr->view)
             jobPtr->view->prompt_closed({});
     };
