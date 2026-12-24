@@ -56,7 +56,8 @@ pass if the CPU drew the page.
 
 ## Ruled out
 
-- Ravel's own drawing of the page in its window: the frame is blank as it arrives from the engine.
+- Ravel's own drawing of the page in its window: one setting changed in the engine's drawing process alone, and the
+  blank tiles are gone.
 - Two tiles sharing one key: `LADYBIRD_VERIFY_TILE_KEYS=1` found nothing on 6 pages.
 - Opacity fades, layers, clipping, backdrop filters, canvas and media on their own: no blank tiles.
 - One nightly bringing it: a first comparison pointed at Dec 18, but repeated runs fail on Dec 16 and 17 too.
