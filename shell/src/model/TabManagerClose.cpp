@@ -1198,9 +1198,11 @@ std::optional<TabManager::ClosedTabRecord> TabManager::closedRecordForTab(int ta
             }
         }
     }
+    // Even the last page, now on its own, can still be named in an earlier closed
+    // page's layout. Reopening it must update that layout with the new tab number.
+    rec.splitTabId = tabId;
     if (auto const* sg = splitGroupById(closing.splitGroupId)) {
         rec.split = *sg;
-        rec.splitTabId = tabId;
         if (splitReturnStands(closing))
             rec.splitReturn = closing.splitReturn;
     }
@@ -1469,6 +1471,8 @@ void TabManager::rejoinReopenedSplit(ClosedTabRecord const& rec, int tabId)
         }
     }
 
+    if (rec.split.paneTabIds.isEmpty())
+        return;
     SplitLayout const rest = rec.split.without(rec.splitTabId);
     auto const* page = rest.paneTabIds.isEmpty() ? nullptr : tabById(rest.paneTabIds.first());
     if (!page || !page->stackId.isEmpty() || page->workspaceId != tabById(tabId)->workspaceId)
