@@ -268,6 +268,9 @@ var entries = [
     { id: "tabs_link_open_position", page: "tabs", card: "Opening", title: "Middle-clicked links open",
       desc: "Where new tabs from links appear.", keywords: ["middle click", "new tab"],
       key: "tabs.link_open_position", kind: "segmented" },
+    { id: "tabs_switch_on_middle_click", page: "tabs", card: "Opening", title: "Switch to the new tab on middle-click",
+      desc: "Leave this off to keep reading the current page when you middle-click a link.", keywords: ["middle click", "background", "foreground", "focus"],
+      key: "tabs.switch_on_middle_click", kind: "toggle" },
     { id: "tabs_inherit_folder", page: "tabs", card: "Opening", title: "Keep folder links in their folder",
       desc: "Links from a tab in a folder open in that folder.", keywords: ["groups"],
       key: "tabs.inherit_folder", kind: "toggle" },
@@ -1022,6 +1025,7 @@ function valueText(entry, cfg, launcher) {
     case "tabs_start_page_shortcut_labels": return onOff(cfg.startPageShortcutLabels)
     case "tabs_start_page_shortcuts": return labelFor(cfg.startPageShortcuts, ["essentials", "Your Essentials", "custom", "Your own", "both", "Both"])
     case "tabs_link_open_position": return labelFor(cfg.linkOpenPosition, ["below-active", "Below active tab", "bottom", "Bottom", "top", "Top"])
+    case "tabs_switch_on_middle_click": return onOff(cfg.switchOnMiddleClick)
     case "tabs_inherit_folder": return onOff(cfg.inheritFolder)
     case "sidebar_new_tab_position": return labelFor(cfg.newTabPosition, [])
     case "tabs_close_button_behavior": return labelFor(cfg.closeButtonBehavior, ["unload-then-close", "Unload first", "close", "Close tab"])

@@ -409,6 +409,8 @@ bool runVerifySettings(VerifyContext& ctx)
                             true, QStringLiteral("show_close_on_active = true"), QStringLiteral("false"), false },
                         { QStringLiteral("tabs"), QStringLiteral("settingsControl_tabs_link_open_position"), QStringLiteral("tabs"), QStringLiteral("link_open_position"),
                             QStringLiteral("top"), QStringLiteral("link_open_position = \"top\""), QStringLiteral("\"bottom\""), QStringLiteral("bottom") },
+                        { QStringLiteral("tabs"), QStringLiteral("settingsControl_tabs_switch_on_middle_click"), QStringLiteral("tabs"), QStringLiteral("switch_on_middle_click"),
+                            true, QStringLiteral("switch_on_middle_click = true"), QStringLiteral("false"), false },
                         { QStringLiteral("tabs"), QStringLiteral("settingsControl_tabs_inherit_folder"), QStringLiteral("tabs"), QStringLiteral("inherit_folder"),
                             false, QStringLiteral("inherit_folder = false"), QStringLiteral("true"), true },
                         { QStringLiteral("tabs"), QStringLiteral("settingsControl_sidebar_new_tab_position"), QStringLiteral("sidebar"), QStringLiteral("new_tab_position"),
@@ -2613,7 +2615,7 @@ bool runVerifySettings(VerifyContext& ctx)
                                 QStringLiteral("sidebar_side"), QStringLiteral("sidebar_density"), QStringLiteral("window_inset"), QStringLiteral("window_radius"),
                                 QStringLiteral("window_controls"), QStringLiteral("motion_mode") } },
                             { QStringLiteral("tabs"), { QStringLiteral("tabs_essential_glow"), QStringLiteral("tabs_close_button_behavior"), QStringLiteral("tabs_show_close_on_active"),
-                                QStringLiteral("tabs_hover_cards"), QStringLiteral("tabs_link_open_position"), QStringLiteral("tabs_inherit_folder"),
+                                QStringLiteral("tabs_hover_cards"), QStringLiteral("tabs_link_open_position"), QStringLiteral("tabs_switch_on_middle_click"), QStringLiteral("tabs_inherit_folder"),
                                 QStringLiteral("sidebar_new_tab_position"), QStringLiteral("tabs_archive_after"), QStringLiteral("sidebar_stack_popover_trigger"),
                                 QStringLiteral("tabs_collapsed_group_shows") } },
                             // RAV-48: "Unload inactive tabs after" and "Keep pinned & Essential tabs awake" became the
@@ -3364,6 +3366,15 @@ bool runVerifySettings(VerifyContext& ctx)
                                 && !shotDir84.isEmpty()) {
                                 pumpMs(120);
                                 rootWindow->grabWindow().save(QDir(shotDir84).filePath(QStringLiteral("settings-search-start-landed-tabs.png")));
+                            }
+
+                            openSearch(QStringLiteral("middle click"));
+                            clickSearchRow(findQuickItem(page, QStringLiteral("settingsSearchResult_tabs_switch_on_middle_click")));
+                            if (verifyLanded(QStringLiteral("middle-click-tabs"), QStringLiteral("tabs"),
+                                             QStringLiteral("tabs_switch_on_middle_click"), QStringLiteral("settingsControl_tabs_switch_on_middle_click"))
+                                && !shotDir84.isEmpty()) {
+                                pumpMs(120);
+                                rootWindow->grabWindow().save(QDir(shotDir84).filePath(QStringLiteral("settings-middle-click.png")));
                             }
 
                             openSearch(QStringLiteral("start"));

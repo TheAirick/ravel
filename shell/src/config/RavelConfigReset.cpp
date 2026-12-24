@@ -109,6 +109,10 @@ bool RavelConfig::resetKeyInState(ConfigState& s, QString const& section, QStrin
             s.linkOpenPosition = QStringLiteral("below-active");
             return true;
         }
+        if (key == QStringLiteral("switch_on_middle_click")) {
+            s.switchOnMiddleClick = false;
+            return true;
+        }
         if (key == QStringLiteral("inherit_folder")) {
             s.inheritFolder = true;
             return true;
@@ -507,6 +511,7 @@ void RavelConfig::resetCategory(QString const& category)
             { QStringLiteral("tabs"), QStringLiteral("close_button_behavior") },
             { QStringLiteral("tabs"), QStringLiteral("show_close_on_active") },
             { QStringLiteral("tabs"), QStringLiteral("link_open_position") },
+            { QStringLiteral("tabs"), QStringLiteral("switch_on_middle_click") },
             { QStringLiteral("tabs"), QStringLiteral("inherit_folder") },
             { QStringLiteral("tabs"), QStringLiteral("hover_cards") },
             { QStringLiteral("tabs"), QStringLiteral("new_tab_page") },
@@ -610,6 +615,7 @@ void RavelConfig::resetCategory(QString const& category)
             { QStringLiteral("tabs"), QStringLiteral("close_button_behavior") },
             { QStringLiteral("tabs"), QStringLiteral("show_close_on_active") },
             { QStringLiteral("tabs"), QStringLiteral("link_open_position") },
+            { QStringLiteral("tabs"), QStringLiteral("switch_on_middle_click") },
             { QStringLiteral("tabs"), QStringLiteral("inherit_folder") },
             { QStringLiteral("tabs"), QStringLiteral("hover_cards") },
             { QStringLiteral("tabs"), QStringLiteral("new_tab_page") },

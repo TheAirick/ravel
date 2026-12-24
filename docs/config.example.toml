@@ -47,6 +47,7 @@ close_button_behavior = "unload-then-close"
 show_close_on_active = false
 essential_glow = "favicon"
 link_open_position = "below-active"
+switch_on_middle_click = false
 inherit_folder = true
 hover_cards = true
 

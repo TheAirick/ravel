@@ -285,6 +285,7 @@ void RavelWebViewItem::sendSyntheticClickForTesting(
     if (!m_pageView)
         return;
     m_lastMouseModifiers = modifiers;
+    m_middleClickPending = button == Qt::MiddleButton;
     m_lastMouseButton = button;
     m_lastMouseEventTimer.start();
     if (button == Qt::LeftButton && !(modifiers & (Qt::ControlModifier | Qt::ShiftModifier)))
@@ -410,6 +411,7 @@ void RavelWebViewItem::mousePressEvent(QMouseEvent* event)
     m_lastClickPosition = event->position();
     m_lastClickButton = event->button();
     m_lastMouseModifiers = event->modifiers();
+    m_middleClickPending = event->button() == Qt::MiddleButton;
     m_lastMouseButton = event->button();
     m_lastMouseEventTimer.start();
     if (event->button() == Qt::LeftButton && !(event->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier)))
@@ -897,6 +899,7 @@ void RavelWebViewItem::cancelPendingVimProbe(bool replayKeys)
 
 void RavelWebViewItem::keyPressEvent(QKeyEvent* event)
 {
+    m_middleClickPending = false;
     if (!event->isAutoRepeat())
         disarmAgentFilePicker(0, AgentFilePickerDisarmReason::UserInput);
     // RAV-57 M6: only the keys that activate a focused link or button count as a user gesture for

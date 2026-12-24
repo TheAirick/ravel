@@ -294,6 +294,7 @@ public:
     WebView::ViewImplementation const* pageViewPtr() const;
     qlonglong engineViewId() const;
     String pageViewHandle() const;
+    bool takeMiddleClickForLink();
     bool recentClickHadCtrlOrMiddleModifier() const;
     bool recentUserGestureForLinkRouting() const;
     // Whether the person clicked or pressed Enter or Space here just before the latest load started.
@@ -960,6 +961,7 @@ private:
     Qt::KeyboardModifiers m_lastMouseModifiers { Qt::NoModifier };
     Qt::MouseButton m_lastMouseButton { Qt::NoButton };
     QElapsedTimer m_lastMouseEventTimer;
+    bool m_middleClickPending { false };
     QElapsedTimer m_lastLinkGestureTimer;
     QElapsedTimer m_lastAutomationKeyTimer;
     int m_clickCount { 0 };

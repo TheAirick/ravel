@@ -331,6 +331,22 @@ Column {
         }
 
         SettingsRow {
+            objectName: "settingsRow_tabs_switch_on_middle_click"
+            title: qsTr("Switch to the new tab on middle-click")
+            subtitle: qsTr("Leave this off to keep reading the current page when you middle-click a link.")
+            stacked: tabsRoot.stacked
+            clickableRow: true
+            rowEnabled: tabsRoot.controlsEnabled
+            onRowClicked: RavelConfig.setSwitchOnMiddleClick(!RavelConfig.switchOnMiddleClick)
+
+            SettingsToggle {
+                objectName: "settingsControl_tabs_switch_on_middle_click"
+                currentValue: RavelConfig.switchOnMiddleClick
+                onActivated: function(v) { RavelConfig.setSwitchOnMiddleClick(Boolean(v)) }
+            }
+        }
+
+        SettingsRow {
             objectName: "settingsRow_tabs_inherit_folder"
             title: qsTr("Keep folder links in their folder")
             subtitle: qsTr("Links from a tab in a folder open in that folder.")

@@ -17,6 +17,7 @@
 #include <QHash>
 #include <QImage>
 #include <QMetaObject>
+#include <QMouseEvent>
 #include <QObject>
 #include <QQmlApplicationEngine>
 #include <QQuickItem>
@@ -478,6 +479,20 @@ private:
             sendResponse(clientFd,
                 "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>REFERRER:" + referer + "</title></head>"
                 "<body><h1>Referrer destination</h1></body></html>");
+        } else if (path == "/middle-script" || path == "/middle-direct" || path == "/middle-redirect") {
+            m_onceSourceHits.fetch_add(1, std::memory_order_acq_rel);
+            QByteArray const dest = hostLocal + "/once-dest";
+            QByteArray const href = path == "/middle-redirect"
+                ? hostIp + "/url-redirect-302?q=" + QUrl::toPercentEncoding(QString::fromLatin1(dest))
+                : dest;
+            QByteArray handler;
+            if (path == "/middle-script")
+                handler = " onauxclick=\"event.preventDefault(); window.open(this.href, '_blank');\"";
+            if (path == "/middle-redirect")
+                handler = " onauxclick=\"event.preventDefault(); const w = window.open(this.href, '_blank');"
+                          " setTimeout(() => w?.focus(), 150);\"";
+            sendResponse(clientFd, "<!doctype html><a style='position:fixed;inset:0' href='"
+                + href + "'" + handler + ">Read more</a>");
         } else if (path == "/once-dest") {
             int const hit = m_onceDestHits.fetch_add(1, std::memory_order_acq_rel) + 1;
             sendResponse(clientFd,
@@ -2189,6 +2204,71 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
                 QStringLiteral("302(%1) meta(%2) noopRedir(%3) noopDir(%4) sameNorm(%5)")
                     .arg(d302, dMeta, dNoopRedir, dNoopDirect, dSameNormal));
         }
+
+        // RAV-357: enter through the window, including Qt Quick hit testing and both mouse events.
+        auto middleClick = [&](int source, QString const& route, bool foreground) {
+            dismissPeek();
+            QString const space = source == sbTab ? sbWs : QStringLiteral("default");
+            tabMgr->switchWorkspace(space);
+            server.resetHitCounters();
+            auto* view = loadAndReady(source, ipBase + route);
+            if (!view) {
+                check(false, QStringLiteral("357.load") + route);
+                return;
+            }
+            auto const before = currentTabIds();
+            int const sourceHits = server.onceSourceHits();
+            bool switched = false;
+            auto const conn = QObject::connect(tabMgr, &TabManager::activeTabChanged, tabMgr, [&]() {
+                switched |= tabMgr->activeTabId() != source;
+            });
+            QPointF const pos = view->mapToScene(QPointF(140, 140));
+            for (auto type : { QEvent::MouseButtonPress, QEvent::MouseButtonRelease }) {
+                QMouseEvent event(type, pos, rootWindow->mapToGlobal(pos), Qt::MiddleButton,
+                    type == QEvent::MouseButtonPress ? Qt::MiddleButton : Qt::NoButton, Qt::NoModifier);
+                QCoreApplication::sendEvent(rootWindow, &event);
+            }
+            int id = -1;
+            bool const arrived = waitUntil([&]() {
+                id = findNewTabId(before);
+                auto* dest = tabMgr->webViewForTab(id);
+                return dest && dest->committedUrl().startsWith(localBase + QStringLiteral("/once-dest"))
+                    && dest->title() == QStringLiteral("ONCE:1") && !dest->isLoading();
+            }, 5000);
+            pumpMs(300);
+            QObject::disconnect(conn);
+            auto const added = currentTabIds() - before;
+            auto const* tab = tabMgr->tabById(id);
+            check(arrived && added.size() == 1 && server.onceDestHits() == 1 && !peekActive()
+                    && server.onceSourceHits() == sourceHits && view->committedUrl() == ipBase + route
+                    && tab && !tab->isEssential && !tab->isPinned && tab->workspaceId == space
+                    && tab->webView && tab->webView->isPageViewPrivate() == (source == sbTab)
+                    && tabMgr->activeWorkspaceId() == space && switched == foreground
+                    && tabMgr->activeTabId() == (foreground ? id : source),
+                QStringLiteral("357.middle-%1-%2%3").arg(source).arg(foreground).arg(route),
+                QStringLiteral("source=%1 active=%2 new=%3 count=%4 hits=%5 switched=%6 arrived=%7")
+                    .arg(source).arg(tabMgr->activeTabId()).arg(id).arg(added.size()).arg(server.onceDestHits()).arg(switched).arg(arrived));
+            for (int newId : added)
+                tabMgr->closeTab(newId);
+        };
+        for (bool foreground : { false, true }) {
+            config->setSwitchOnMiddleClick(foreground);
+            config->flushPendingWrites();
+            RavelConfig reloaded(false);
+            reloaded.loadFromPaths(config->configFilePath(), config->themeFilePath(), false);
+            check(reloaded.lastConfigValid() && reloaded.switchOnMiddleClick() == foreground, QStringLiteral("357.reload-%1").arg(foreground));
+            middleClick(essTab, QStringLiteral("/once-source-blank-302"), foreground);
+            middleClick(essTab, QStringLiteral("/once-source-blank-meta"), foreground);
+            middleClick(essTab, QStringLiteral("/middle-script"), foreground);
+            middleClick(essTab, QStringLiteral("/middle-redirect"), foreground);
+            middleClick(pinTab, QStringLiteral("/once-source-intab-302"), foreground);
+            middleClick(ordTab, QStringLiteral("/middle-direct"), foreground);
+            middleClick(sbTab, QStringLiteral("/once-source-blank-302"), foreground);
+            middleClick(sbTab, QStringLiteral("/middle-script"), foreground);
+        }
+
+        config->resetKey(QStringLiteral("tabs"), QStringLiteral("switch_on_middle_click"));
+        check(!config->switchOnMiddleClick(), QStringLiteral("357.reset"));
 
         // 31. RAV-120: With new-tab Mini Ravel switch off, an Essential target=_blank
         // link while in a Sandboxed Space opens a normal tab in the shared Space (never sandboxed,

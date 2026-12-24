@@ -75,6 +75,7 @@ class RavelConfig : public QObject {
     Q_PROPERTY(bool showCloseOnActive READ showCloseOnActive WRITE setShowCloseOnActive NOTIFY configChanged)
     Q_PROPERTY(QString essentialGlow READ essentialGlow WRITE setEssentialGlow NOTIFY configChanged)
     Q_PROPERTY(QString linkOpenPosition READ linkOpenPosition WRITE setLinkOpenPosition NOTIFY configChanged)
+    Q_PROPERTY(bool switchOnMiddleClick READ switchOnMiddleClick WRITE setSwitchOnMiddleClick NOTIFY configChanged)
     Q_PROPERTY(bool inheritFolder READ inheritFolder WRITE setInheritFolder NOTIFY configChanged)
     Q_PROPERTY(bool tabHoverCards READ tabHoverCards WRITE setTabHoverCards NOTIFY configChanged)
     Q_PROPERTY(QString newTabPage READ newTabPage WRITE setNewTabPage NOTIFY configChanged)
@@ -436,6 +437,8 @@ public:
     Q_INVOKABLE void setEssentialGlow(QString const& mode);
     QString linkOpenPosition() const { return m_state.linkOpenPosition; }
     Q_INVOKABLE void setLinkOpenPosition(QString const& position);
+    bool switchOnMiddleClick() const { return m_state.switchOnMiddleClick; }
+    Q_INVOKABLE void setSwitchOnMiddleClick(bool enabled);
     bool inheritFolder() const { return m_state.inheritFolder; }
     Q_INVOKABLE void setInheritFolder(bool inherit);
     bool tabHoverCards() const { return m_state.tabHoverCards; }
@@ -792,6 +795,7 @@ private:
         bool showCloseOnActive { false };
         QString essentialGlow { QStringLiteral("favicon") };
         QString linkOpenPosition { QStringLiteral("below-active") };
+        bool switchOnMiddleClick { false };
         bool inheritFolder { true };
         bool tabHoverCards { true };
         QString newTabPage { QStringLiteral("start-page") };

@@ -497,6 +497,12 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                     } else {
                         target.linkOpenPosition = v;
                     }
+                } else if (key == QStringLiteral("switch_on_middle_click")) {
+                    bool enabled = false;
+                    if (!parse_toml_bool(rawValue, enabled))
+                        fail(QStringLiteral("tabs.switch_on_middle_click must be a boolean"));
+                    else
+                        target.switchOnMiddleClick = enabled;
                 } else if (key == QStringLiteral("inherit_folder")) {
                     bool inherit = true;
                     if (!parse_toml_bool(rawValue, inherit))

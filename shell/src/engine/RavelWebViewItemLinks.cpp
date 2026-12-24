@@ -397,6 +397,17 @@ void RavelWebViewItem::setCrossSiteLinkInterceptCallback(CrossSiteLinkInterceptC
     s_crossSiteLinkInterceptCallback = std::move(callback);
 }
 
+// A site can handle auxclick with window.open, which asks for a foreground tab.
+// Use the same gesture window as Mini Ravel, once, without changing modifier routing.
+bool RavelWebViewItem::takeMiddleClickForLink()
+{
+    if (!m_middleClickPending)
+        return false;
+    m_middleClickPending = false;
+    return m_lastMouseButton == Qt::MiddleButton && m_lastMouseModifiers == Qt::NoModifier
+        && recentClickHadCtrlOrMiddleModifier() && !recentAutomationInput();
+}
+
 bool RavelWebViewItem::recentClickHadCtrlOrMiddleModifier() const
 {
     if (!m_lastMouseEventTimer.isValid() || m_lastMouseEventTimer.elapsed() > 1500)
