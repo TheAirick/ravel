@@ -270,6 +270,16 @@ else
   record "ribbon-drawing-check.sh (software OpenGL)" FAIL 0 "no nixpkgs#weston or nixpkgs#mesa"
 fi
 
+# Pages drawn the way a graphics card draws them, on Mesa's software Vulkan (RAV-317): every other step here
+# has its pages drawn by the CPU, because the engine doesn't use a software driver unless it is told to.
+if [ -n "$MESA" ]; then
+  EXTRA_ENV="$SHELL_ENV MESA=$MESA" STEP_TIMEOUT=300 \
+    step "blended-tile-check.sh (software Vulkan)" "$LOGS/blended-tile.log" \
+    sandbox_run "$LOGS/blended-tile.log" scripts/blended-tile-check.sh "$RAVEL/bin/ravel-shell"
+else
+  record "blended-tile-check.sh (software Vulkan)" FAIL 0 "no nixpkgs#mesa"
+fi
+
 # --verify-media-mpris registers org.mpris.MediaPlayer2.ravel on the session bus, so it runs
 # only on a throwaway private D-Bus (and without RAVEL_DISABLE_MPRIS=1).
 DBUS_RUN_SESSION=$(command -v dbus-run-session 2>/dev/null \

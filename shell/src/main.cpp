@@ -1272,10 +1272,12 @@ int main(int argc, char* argv[])
         char temp_profile[] = "--temporary-profile";
         char profile_path_flag[] = "--profile-path";
         char disable_zygote_flag[] = "--disable-zygote";
+        char gpu_painting_flag[] = "--force-enable-features=gpu_painting";
         QByteArray persistent_profile_utf8;
-        char* synthetic_argv[5] = {
+        char* synthetic_argv[6] = {
             argc > 0 ? argv[0] : arg0_fallback,
             temp_profile,
+            nullptr,
             nullptr,
             nullptr,
             nullptr,
@@ -1301,6 +1303,10 @@ int main(int argc, char* argv[])
         // the launcher). Disable the zygote whenever the helper launcher is active.
         if (Ravel::helperLauncherActive())
             synthetic_argv[synthetic_argc++] = disable_zygote_flag;
+        // RAV-317: on a software Vulkan driver Ladybird draws pages with the CPU instead, which can't show
+        // bugs of its GPU drawing. scripts/blended-tile-check.sh asks for the GPU's way on Mesa's lavapipe.
+        if (renderCheck && qEnvironmentVariableIntValue("RAVEL_RENDER_CHECK_GPU_PAINTING") == 1)
+            synthetic_argv[synthetic_argc++] = gpu_painting_flag;
 
         Vector<AK::StringView> arg_views;
         for (int i = 0; i < synthetic_argc; ++i)
