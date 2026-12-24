@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QEventLoopLocker>
 #include <QObject>
 #include <QQmlEngine>
 #include <QSet>
@@ -11,6 +12,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 
 namespace WebView {
 class FileDownloaderObserver;
@@ -49,6 +51,9 @@ class DownloadsManager : public QObject {
     Q_PROPERTY(int activeCount READ activeCount NOTIFY downloadsChanged)
     Q_PROPERTY(bool hasUntouched READ hasUntouched NOTIFY downloadsChanged)
     Q_PROPERTY(QString downloadsDirectory READ downloadsDirectory NOTIFY downloadsDirectoryChanged)
+    // RAV-304: with only Mini Ravel open, closing it doesn't cut off a running download. Ravel goes on
+    // without a window and ends by itself when the last download has finished or failed.
+    Q_PROPERTY(bool finishBeforeRavelEnds MEMBER m_finishBeforeRavelEnds WRITE setFinishBeforeRavelEnds NOTIFY finishBeforeRavelEndsChanged)
 
 public:
     // Leave safe headroom inside Linux NAME_MAX (255 bytes) for collision suffixes.
@@ -66,6 +71,7 @@ public:
     int activeCount() const;
     bool hasUntouched() const;
     QString downloadsDirectory() const;
+    void setFinishBeforeRavelEnds(bool finish);
 
     Q_INVOKABLE void attachToWebApplication();
     Q_INVOKABLE void detachFromWebApplication();
@@ -124,12 +130,14 @@ public:
 signals:
     void downloadsChanged();
     void downloadsDirectoryChanged();
+    void finishBeforeRavelEndsChanged();
 
 private:
     int findIndexById(QString const& id) const;
     int findIndexByNativeId(quint64 nativeId) const;
     void emitDownloadsChangedImmediate();
     void scheduleCoalescedProgressEmit();
+    void updateRavelKeeper();
 
     QVector<DownloadItem> m_items;
     QSet<QString> m_reservedPaths;
@@ -138,6 +146,10 @@ private:
     std::unique_ptr<WebView::FileDownloaderObserver> m_observer;
     QTimer m_progressEmitTimer;
     bool m_progressEmitPending { false };
+    bool m_finishBeforeRavelEnds { false };
+    // While it exists, Qt doesn't end Ravel when its last window closes; when it goes and no window is
+    // open, Qt ends Ravel.
+    std::optional<QEventLoopLocker> m_ravelKeeper;
     QTimer m_detachedTimer; // follows the progress of detached downloads, which nothing reports
 };
 

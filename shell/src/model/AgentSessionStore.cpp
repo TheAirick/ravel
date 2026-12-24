@@ -416,7 +416,7 @@ void AgentSessionStore::replaceSession()
     if (!m_tabManager)
         return;
     m_replacingSession = true;
-    m_tabManager->clearSandbox();
+    m_tabManager->replaceSandboxLogins();
     m_replacingSession = false;
 }
 

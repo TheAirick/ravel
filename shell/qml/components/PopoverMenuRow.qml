@@ -330,7 +330,7 @@ Item {
         // RAV-76 / item 16: PopoverCard draws one gliding highlight Rectangle under the rows.
         color: "transparent"
 
-        // Optional colour dot ("Move to group")
+        // Optional colour dot ("Move to folder")
         Rectangle {
             id: groupDot
             visible: row.isAction && Boolean(row.modelData.dotColor)

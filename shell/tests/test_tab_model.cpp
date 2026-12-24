@@ -14354,6 +14354,143 @@ void test_rav281_cleared_sandbox_forgets_closed_tabs()
     }
 }
 
+// RAV-282: clearing Sandboxed logins, or deleting a Sandboxed Space, forgets its archived tabs too, in Undo
+// and on disk. Every other Space keeps its own.
+void test_rav282_cleared_sandbox_forgets_archived_tabs()
+{
+    using namespace Ravel;
+    auto url = [](QString const& name) { return QStringLiteral("https://%1.example/").arg(name); };
+    auto archived = [](TabManager const& m) {
+        QStringList names;
+        for (QVariant const& v : m.archivedTabs())
+            names << QUrl(v.toMap().value(QStringLiteral("url")).toString()).host().section(QLatin1Char('.'), 0, 0);
+        names.sort();
+        return names.join(QLatin1Char(' '));
+    };
+    struct Fixture {
+        QTemporaryDir dir;
+        RavelConfig cfg { false };
+        TabManager m;
+        QString plain, one, two;
+    };
+    // One tab auto-archived in each Space, then Clear in `last`, with a tab in a folder.
+    auto prepare = [&](Fixture& f, QString Fixture::* last) {
+        TabManager& m = f.m;
+        m.setConfigForTesting(&f.cfg);
+        m.setSessionPathForTesting(f.dir.filePath(QStringLiteral("session.json")));
+        m.createTab(url(QStringLiteral("home")), true);
+        f.plain = m.createWorkspace(QStringLiteral("Plain"));
+        f.one = m.createWorkspace(QStringLiteral("One"));
+        f.two = m.createWorkspace(QStringLiteral("Two"));
+        f.cfg.setSpaceLoginsMode(f.plain, QStringLiteral("shared"));
+        // One was an ordinary Space when its first tab was archived.
+        f.cfg.setSpaceLoginsMode(f.one, QStringLiteral("shared"));
+        f.cfg.setSpaceLoginsMode(f.two, QStringLiteral("sandboxed"));
+        qint64 const now = QDateTime::currentMSecsSinceEpoch();
+        for (auto const& [space, name] : { std::pair { f.plain, QStringLiteral("plain") }, std::pair { f.one, QStringLiteral("one") }, std::pair { f.two, QStringLiteral("two") } })
+            m.setTabLastActiveMsForTesting(m.createTabInWorkspace(space, url(name), false), now - 20LL * 3600LL * 1000LL);
+        m.runAutoArchivePass(now);
+        f.cfg.setSpaceLoginsMode(f.one, QStringLiteral("sandboxed"));
+        m.switchWorkspace(f.*last);
+        m.createTab(url(QStringLiteral("front")), true);
+        m.createTab(url(QStringLiteral("loose")), false);
+        QString const folder = m.createGroup(QStringLiteral("Trip"), /*isPinned=*/false);
+        m.createTabInGroup(folder, url(QStringLiteral("inside")), false);
+        m.clearTodayTabs();
+    };
+    auto archivedOnDisk = [&](Fixture& f) {
+        f.m.saveSessionNow();
+        RavelConfig cfg(false);
+        TabManager again;
+        again.setConfigForTesting(&cfg);
+        again.setSessionPathForTesting(f.dir.filePath(QStringLiteral("session.json")));
+        return again.loadSession() ? archived(again) : QStringLiteral("not loaded");
+    };
+
+    {
+        Fixture f;
+        prepare(f, &Fixture::two);
+        check(archived(f.m) == QStringLiteral("inside loose one plain two") && f.m.lastArchivedCount() == 2, "RAV-282: archived in every Space");
+        f.m.clearSandbox();
+        check(archived(f.m) == QStringLiteral("plain"), "RAV-282: clearing the logins forgets what Sandboxed Spaces archived, and nothing else");
+        check(archivedOnDisk(f) == QStringLiteral("plain"), "RAV-282: on disk too");
+        int const before = f.m.rowCount();
+        check(f.m.lastArchivedCount() == 0 && f.m.undoLastArchive() == 0 && f.m.rowCount() == before && f.m.groups().isEmpty(),
+            "RAV-282: Undo after Clear brings back no tab and no folder from before");
+        // What is cleared from now on can come back.
+        f.m.createTab(url(QStringLiteral("new")), false);
+        check(f.m.clearTodayTabs() == 1 && f.m.undoLastArchive() == 1, "RAV-282: Undo works again for tabs opened since");
+    }
+    {
+        Fixture f;
+        prepare(f, &Fixture::plain);
+        f.m.clearSandbox();
+        check(archived(f.m) == QStringLiteral("inside loose plain") && f.m.lastArchivedCount() == 2,
+            "RAV-282: an ordinary Space keeps its Archive and its Undo");
+        check(f.m.undoLastArchive() == 2 && f.m.groups().size() == 1 && archivedOnDisk(f) == QStringLiteral("plain"),
+            "RAV-282: and its Undo brings the tabs and their folder back");
+    }
+    {
+        // Logins that only make way for others, when a setting changes: nobody asked to forget anything.
+        Fixture f;
+        prepare(f, &Fixture::two);
+        f.m.replaceSandboxLogins();
+        check(archived(f.m) == QStringLiteral("inside loose one plain two") && f.m.lastArchivedCount() == 2,
+            "RAV-282: a changed setting that replaces the logins leaves the Archive alone");
+    }
+    {
+        Fixture f;
+        prepare(f, &Fixture::two);
+        check(f.m.deleteWorkspace(f.two) && archived(f.m) == QStringLiteral("one plain") && archivedOnDisk(f) == QStringLiteral("one plain"),
+            "RAV-282: deleting a Sandboxed Space forgets its archived tabs, and only those");
+        check(f.m.lastArchivedCount() == 0 && f.m.undoLastArchive() == 0 && f.m.groups().isEmpty(), "RAV-282: and Undo has nothing left to offer");
+    }
+}
+
+void test_rav289_new_folder_name()
+{
+    Ravel::TabManager m;
+    m.setAutoSaveEnabled(false);
+    m.createGroup(QString(), true);
+    check(m.groups().size() == 1 && m.groups().first().name == QStringLiteral("New Folder"), "RAV-289: a folder without a name is a New Folder");
+}
+
+// RAV-284: what Undo brings back is asleep; the tab in front stays as it was.
+void test_rav284_undo_brings_tabs_back_asleep()
+{
+    using namespace Ravel;
+    auto url = [](QString const& name) { return QStringLiteral("https://%1.example/").arg(name); };
+    RavelConfig cfg(false);
+    TabManager m;
+    m.setConfigForTesting(&cfg);
+    m.setAutoSaveEnabled(false);
+    int const front = m.createTab(url(QStringLiteral("front")), true);
+    for (int i = 0; i < 3; ++i)
+        m.createTab(url(QStringLiteral("t%1").arg(i)), false);
+    m.createTabInGroup(m.createGroup(QStringLiteral("Trip"), /*isPinned=*/false), url(QStringLiteral("t3")), false);
+    m.createTab(QStringLiteral("ravel://settings/general"), false);
+    check(m.clearTodayTabs() == 5 && m.undoLastArchive() == 5 && m.rowCount() == 6, "RAV-284: Undo brings all five back");
+    check(m.activeTabId() == front && m.tabById(front)->isLoaded, "RAV-284: the tab in front stays in front, awake");
+    int asleep = 0;
+    int first = -1;
+    bool settingsAwake = false;
+    for (auto const& tab : m.tabs()) {
+        if (tab.id == front)
+            continue;
+        if (!tab.internalPage.isEmpty()) {
+            settingsAwake = tab.isLoaded && tab.lifecycleState != LifecycleState::Discarded;
+            continue;
+        }
+        asleep += !tab.isLoaded && tab.lifecycleState == LifecycleState::Discarded && !tab.explicitlyUnloaded;
+        if (tab.url == url(QStringLiteral("t0")))
+            first = tab.id;
+    }
+    check(asleep == 4, "RAV-284: the pages come back asleep");
+    check(settingsAwake, "RAV-284: Ravel's own Settings page doesn't sleep");
+    m.activateTab(first);
+    check(m.tabById(first) && m.tabById(first)->isLoaded, "RAV-284: one wakes when it is opened");
+}
+
 // RAV-264: a page moves with its width, rows follow the pages, and taking out the page in front leaves
 // the rest on screen.
 void test_rav264_split_moves_and_take_out()
@@ -14484,6 +14621,9 @@ int main(int argc, char* argv[])
     test_rav264_split_moves_and_take_out();
     test_rav268_closed_folder_comes_back();
     test_rav281_cleared_sandbox_forgets_closed_tabs();
+    test_rav282_cleared_sandbox_forgets_archived_tabs();
+    test_rav284_undo_brings_tabs_back_asleep();
+    test_rav289_new_folder_name();
     test_config_reads_toml_like_raveld();
     test_archived_sandboxed_tabs_remember_it();
     test_saved_error_page_names_are_cleared();

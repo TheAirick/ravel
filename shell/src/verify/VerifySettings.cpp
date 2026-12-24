@@ -1718,7 +1718,9 @@ bool runVerifySettings(VerifyContext& ctx)
                             QMetaObject::invokeMethod(autoSignOutRow, "captionActionClicked");
                             pumpMs(40);
                             bool const asksOnce = autoSignOutRow->isVisible() && autoSignOutBanner->isVisible()
-                                && autoSignOutBanner->property("actionLabel").toString() == QStringLiteral("Sign out agents");
+                                && autoSignOutBanner->property("actionLabel").toString() == QStringLiteral("Sign out agents")
+                                && autoSignOutBanner->property("text").toString().startsWith(QStringLiteral("This signs out agents"))
+                                && autoSignOutBanner->property("text").toString().endsWith(QStringLiteral("archived tabs are forgotten."));
                             QMetaObject::invokeMethod(autoSignOutBanner, "secondaryActionClicked");
                             pumpMs(40);
                             bool const cancelled = !autoSignOutBanner->isVisible();
@@ -2550,6 +2552,36 @@ bool runVerifySettings(VerifyContext& ctx)
                         pumpMs(40);
                         bool const backToCurrent = updRow && updRow->property("updateState").toString() == QStringLiteral("current");
                         watcher->resetForTesting();
+                        // RAV-261: Release notes opens our own page, at this build if it is a nightly, in a normal tab.
+                        // The click goes to a tab list with no web pages behind it, so no real site is opened.
+                        {
+                            QString const version = Ravel::BuildInfo::version();
+                            bool const nightly = version.contains(QStringLiteral("-nightly.")) && !version.contains(QLatin1Char('+'));
+                            QString const expectedUrl = QStringLiteral("https://ravelbrowser.com/release-notes/")
+                                + (nightly ? QLatin1Char('#') + version : QString());
+                            Ravel::TabManager linkTabs;
+                            linkTabs.setConfigForTesting(config);
+                            linkTabs.setSessionPathForTesting(verifySandboxSessionPath + QStringLiteral(".rav261-links"));
+                            auto* notesRow = p ? findQuickItem(p, QStringLiteral("settingsRow_about_release_notes")) : nullptr;
+                            QQuickItem* about = notesRow;
+                            while (about && !about->property("copiedRowId").isValid())
+                                about = about->parentItem();
+                            QString openedUrl;
+                            bool normalTab = false;
+                            if (about) {
+                                QVariant const realTabs = about->property("tabManager");
+                                about->setProperty("tabManager", QVariant::fromValue<QObject*>(&linkTabs));
+                                QMetaObject::invokeMethod(notesRow, "rowClicked");
+                                about->setProperty("tabManager", realTabs);
+                                if (auto const* opened = linkTabs.tabById(linkTabs.activeTabId())) {
+                                    openedUrl = opened->url;
+                                    normalTab = !opened->isPinned && !opened->isEssential && opened->internalPage.isEmpty();
+                                }
+                            }
+                            std::cout << "  step18: Release notes opens " << openedUrl.toStdString() << "\n";
+                            if (openedUrl != expectedUrl || !normalTab)
+                                fail18(QStringLiteral("release notes opened '%1' (expected '%2') normalTab=%3").arg(openedUrl, expectedUrl).arg(normalTab));
+                        }
                         // Open-source licenses: every listed component's text is bundled in the binary
                         // (RAV-57: toml++ is compiled in to read config.toml and theme.toml).
                         for (char const* key : { "ladybird", "qt", "inter", "lucide", "tomlplusplus", "easylist" }) {

@@ -538,9 +538,12 @@ int TabManager::openUrlFromPeek(
     QString const& url,
     bool activate,
     QString const& peekSpaceId,
-    bool peekIsPrivate)
+    bool peekIsPrivate,
+    RavelWebViewItem::LinkNavigation navigation)
 {
     if (isInternalUrl(url) || is_blocked_about_webui_url(url, /*hasCertificateWarning=*/false))
+        return -1;
+    if (openNewTabInMiniRavel(url, std::move(navigation)))
         return -1;
     QString targetWorkspaceId;
     if (!peekSpaceId.isEmpty() && findWorkspaceIndexById(peekSpaceId) >= 0)
@@ -553,6 +556,25 @@ int TabManager::openUrlFromPeek(
         targetWorkspaceId = m_currentWorkspaceId;
     }
     return createTabInWorkspace(targetWorkspaceId, url, activate);
+}
+
+bool TabManager::openNewTabInMiniRavel(QString const& url, RavelWebViewItem::LinkNavigation navigation)
+{
+    if (!m_onlyMiniRavel)
+        return false;
+    auto* view = m_miniRavelTabId >= 0 ? webViewForTab(m_miniRavelTabId) : m_peekWebView.data();
+    // In a new tab a javascript: address has a blank page to run on. Here it would run on the open page,
+    // and a frame from another site can be the one asking.
+    if (!view || url.trimmed().startsWith(QStringLiteral("javascript:"), Qt::CaseInsensitive))
+        return true;
+    RavelWebViewItem::setPendingPeekNavigation(url, std::move(navigation), view->isPageViewPrivate());
+    view->loadUrl(url);
+    return true;
+}
+
+bool TabManager::openNewTabInMiniRavel(QString const& url)
+{
+    return openNewTabInMiniRavel(url, nullptr);
 }
 
 int TabManager::createPopupTabInWorkspace(QString const& workspaceId, bool activate)
@@ -592,12 +614,13 @@ void TabManager::bindToWebApplication()
             CredentialSecret const& secret,
             bool totpOnly,
             QString const& fieldKind,
-            QString& detailOut) -> CredentialManager::FillOutcome {
+            QString const& fieldToken,
+            CredentialManager::FillDone done) {
             if (!selfForCreds) {
-                detailOut = QStringLiteral("Browser window closed before autofill completed.");
-                return CredentialManager::FillOutcome::Failed;
+                done(CredentialManager::FillOutcome::Failed, QStringLiteral("Browser window closed before autofill completed."));
+                return;
             }
-            return selfForCreds->fillAutofillCredential(tabId, expectedOrigin, secret, totpOnly, fieldKind, detailOut);
+            selfForCreds->fillAutofillCredential(tabId, expectedOrigin, secret, totpOnly, fieldKind, fieldToken, std::move(done));
         });
 
     QPointer<TabManager> selfForPeek(this);
@@ -633,6 +656,18 @@ void TabManager::bindToWebApplication()
             }
             // RAV-192: a tab's page shown in Mini Ravel opens links like any other page there.
             fromPeek = fromPeek || isTabInMiniRavel(sourceTabId);
+            if (fromPeek && m_onlyMiniRavel) {
+                // The new page waits out of sight only until it says where it goes.
+                bool const isPrivate = parentIsPrivate.value_or(false);
+                return RavelWebViewItem::createStagingPageViewForNewTab(
+                    traversable, sourceUrl, isPrivate, /*routeSameSiteToPeek=*/true, /*forceBoundaryFallbackToPeek=*/true,
+                    /*hasOpener=*/false, /*createdFromUserGesture=*/false,
+                    [selfForPeek, activate, sourceSpaceId, isPrivate](QString const& targetUrl, RavelWebViewItem::LinkNavigation navigation) {
+                        if (selfForPeek)
+                            selfForPeek->openUrlFromPeek(targetUrl, activate, sourceSpaceId, isPrivate, std::move(navigation));
+                    },
+                    /*onPromoteToTab=*/nullptr);
+            }
             bool const hasOpener = (traversable.active_browsing_context().opener_browsing_context() != nullptr)
                 || traversable.active_browsing_context().is_auxiliary();
             bool const isPopupWindow = hints.popup
@@ -787,7 +822,8 @@ void TabManager::bindToWebApplication()
             auto const* sourceViewItem = selfForPeek->webViewForTab(sourceId);
             bool const hadCtrlOrMiddle = sourceViewItem && sourceViewItem->recentClickHadCtrlOrMiddleModifier();
             bool const hadAgentInput = sourceViewItem && sourceViewItem->recentAutomationInput();
-            auto linkNavigation = activate && !fromPeek ? RavelWebViewItem::makeLinkNavigation(navigation) : nullptr;
+            bool const staysInMiniRavel = fromPeek && selfForPeek->m_onlyMiniRavel;
+            auto linkNavigation = (activate && !fromPeek) || staysInMiniRavel ? RavelWebViewItem::makeLinkNavigation(navigation) : nullptr;
             QMetaObject::invokeMethod(
                 selfForPeek.data(),
                 [selfForPeek, serialized, activate, sourceId, fromPeek, peekSpaceId, peekIsPrivate, isUserActivation, isFormSubmission, hasDocumentResource, hadCtrlOrMiddle, hadAgentInput, linkNavigation = std::move(linkNavigation)]() {
@@ -796,7 +832,7 @@ void TabManager::bindToWebApplication()
                     if (isInternalUrl(serialized) || is_blocked_about_webui_url(serialized, /*hasCertificateWarning=*/false))
                         return;
                     if (fromPeek) {
-                        selfForPeek->openUrlFromPeek(serialized, activate, peekSpaceId, peekIsPrivate);
+                        selfForPeek->openUrlFromPeek(serialized, activate, peekSpaceId, peekIsPrivate, linkNavigation);
                         return;
                     }
                     if (sourceId >= 0 && activate && !hadCtrlOrMiddle && !hadAgentInput
@@ -890,49 +926,36 @@ void TabManager::bumpTabNavigationGenerationForTesting(int tabId)
     m_testNavGenOverrides[tabId] = m_testNavGenOverrides.value(tabId, 0) + 1;
 }
 
-CredentialManager::FillOutcome TabManager::fillAutofillCredential(
+void TabManager::fillAutofillCredential(
     int tabId,
     QString const& expectedOrigin,
     CredentialSecret const& secret,
     bool totpOnly,
     QString const& fieldKind,
-    QString& detailOut)
+    QString const& fieldToken,
+    CredentialManager::FillDone done)
 {
+    using Outcome = CredentialManager::FillOutcome;
     auto const* entry = tabById(tabId);
     if (!entry || !entry->isLoaded || !entry->internalPage.isEmpty()) {
-        detailOut = QStringLiteral("Tab is no longer active for autofill.");
-        return CredentialManager::FillOutcome::Failed;
+        done(Outcome::Failed, QStringLiteral("Tab is no longer active for autofill."));
+        return;
     }
     if (isTabSandboxedSession(*entry)) {
-        detailOut = QStringLiteral("Your saved logins are off in this Space.");
-        return CredentialManager::FillOutcome::AbortedOriginMismatch;
+        done(Outcome::AbortedOriginMismatch, QStringLiteral("Your saved logins are off in this Space."));
+        return;
     }
     if (m_activeTabId != tabId) {
-        detailOut = QStringLiteral("Switched away from tab before autofill completed.");
-        return CredentialManager::FillOutcome::AbortedOriginMismatch;
+        done(Outcome::AbortedOriginMismatch, QStringLiteral("Switched away from tab before autofill completed."));
+        return;
     }
     RavelWebViewItem* view = webViewForTab(tabId);
     if (!view || !view->hasLivePageView()) {
-        detailOut = QStringLiteral("Page is not ready for autofill.");
-        return CredentialManager::FillOutcome::Failed;
+        done(Outcome::Failed, QStringLiteral("Page is not ready for autofill."));
+        return;
     }
-    if (!CredentialMatcher::originsMatchExactly(view->url(), expectedOrigin)) {
-        detailOut = QStringLiteral("Page navigated to a different origin before autofill completed.");
-        return CredentialManager::FillOutcome::AbortedOriginMismatch;
-    }
-    bool const ok = view->fillCredentials(
-        expectedOrigin,
-        secret.username,
-        secret.password,
-        secret.totp,
-        totpOnly,
-        fieldKind);
-    if (!ok) {
-        detailOut = QStringLiteral("Page origin changed before autofill completed.");
-        return CredentialManager::FillOutcome::AbortedOriginMismatch;
-    }
-    return CredentialManager::FillOutcome::Succeeded;
+    // The view checks the origin of the frame the login box is in, and of every frame around it.
+    view->fillCredentials(expectedOrigin, secret, totpOnly, fieldKind, fieldToken, std::move(done));
 }
-
 
 } // namespace Ravel

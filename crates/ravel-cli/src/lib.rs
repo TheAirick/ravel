@@ -119,7 +119,7 @@ pub enum CliCommand {
         surface_on_auth: bool,
 
         /// Maximum number of characters to return.
-        #[arg(long, value_name = "CHARS")]
+        #[arg(long, value_name = "CHARS", value_parser = at_least_one)]
         max_chars: Option<usize>,
 
         /// Desired output format.
@@ -169,7 +169,8 @@ pub enum CliCommand {
         agent_name: Option<String>,
     },
 
-    /// Navigate an existing live tab to an allowlisted URL in the background.
+    /// Open another address in a tab you opened, or (Full access) in a tab in a Space the person isn't
+    /// using. A person's tab in the Space they are using is never changed: use `open-tab` instead.
     Navigate {
         /// Target tab ID.
         #[arg(long, value_name = "TAB_ID")]
@@ -186,8 +187,17 @@ pub enum CliCommand {
     /// Close a live shell tab in a full-control Space (refuses to close the user's active tab).
     #[command(name = "close-tab")]
     CloseTab {
-        /// Numeric live tab ID to close.
-        tab_id: String,
+        /// The tab to close: its number in `ravel tabs`.
+        #[arg(
+            value_name = "TAB_ID",
+            required_unless_present = "tab",
+            conflicts_with = "tab"
+        )]
+        tab_id: Option<String>,
+
+        /// The same tab number, named like in every other command.
+        #[arg(long, value_name = "TAB_ID")]
+        tab: Option<String>,
 
         /// Optional Space name or ID.
         #[arg(long, value_name = "SPACE")]
@@ -203,6 +213,10 @@ pub enum CliCommand {
 
     /// Click an interactive element by `@eN` ref or CSS selector in a full-control Space tab.
     Click {
+        /// What to click: a ref from `ravel snapshot` (e.g. `@e1`). Same as `--ref`.
+        #[arg(value_name = "REF", conflicts_with_all = ["ref_id", "selector"])]
+        target: Option<String>,
+
         /// Snapshot ref returned by `ravel snapshot` (e.g. `@e1`).
         #[arg(long = "ref", value_name = "REF", conflicts_with = "selector")]
         ref_id: Option<String>,
@@ -221,7 +235,16 @@ pub enum CliCommand {
     },
 
     /// Fill an input field using React/SPA-safe native setters in a full-control Space tab.
+    ///
+    /// `ravel fill @e1 "new text" --tab 5` and `ravel fill --ref @e1 --value "new text" --tab 5` do the same.
+    /// Text that starts with `-` goes after `--value`.
+    #[command(disable_help_flag = true)]
     Fill {
+        /// `[REF] TEXT`: the ref (unless `--ref` or `--selector` names the field), then the text
+        /// (unless `--value` gives it). The text is never logged.
+        #[arg(value_name = "REF|TEXT", num_args = 0..=2)]
+        words: Vec<String>,
+
         /// Snapshot ref returned by `ravel snapshot` (e.g. `@e1`).
         #[arg(long = "ref", value_name = "REF", conflicts_with = "selector")]
         ref_id: Option<String>,
@@ -230,9 +253,9 @@ pub enum CliCommand {
         #[arg(long, value_name = "CSS", conflicts_with = "ref_id")]
         selector: Option<String>,
 
-        /// Value to fill into the field (never logged).
-        #[arg(long, value_name = "VALUE")]
-        value: String,
+        /// Text to fill into the field (never logged). It can also be given without `--value`.
+        #[arg(long, value_name = "TEXT", allow_hyphen_values = true)]
+        value: Option<String>,
 
         /// Target Space name or ID.
         #[arg(long, value_name = "SPACE")]
@@ -270,10 +293,21 @@ pub enum CliCommand {
     },
 
     /// Type text into the currently focused editable element in a full-control Space tab.
+    ///
+    /// Text that starts with `-` goes after `--text`.
+    #[command(disable_help_flag = true)]
     Type {
         /// Text to type (never logged).
-        #[arg(long, value_name = "TEXT")]
-        text: String,
+        #[arg(
+            value_name = "TEXT",
+            required_unless_present = "text",
+            conflicts_with = "text"
+        )]
+        words: Option<String>,
+
+        /// The same text, as an option.
+        #[arg(long, value_name = "TEXT", allow_hyphen_values = true)]
+        text: Option<String>,
 
         /// Target Space name or ID.
         #[arg(long, value_name = "SPACE")]
@@ -376,15 +410,32 @@ pub enum CliCommand {
     #[command(name = "switch-space")]
     SwitchSpace {
         /// Target Space name or ID.
-        space: String,
+        #[arg(
+            value_name = "SPACE",
+            required_unless_present = "space",
+            conflicts_with = "space"
+        )]
+        name: Option<String>,
+
+        /// The same Space, named like in every other command.
+        #[arg(long, value_name = "SPACE")]
+        space: Option<String>,
     },
 
     /// Put a full-control tab to sleep (freeze or unload back to 0% CPU / ~0 MB RAM).
     #[command(name = "sleep-tab")]
     SleepTab {
-        /// Target tab ID.
+        /// The tab to put to sleep: its number in `ravel tabs`.
+        #[arg(
+            value_name = "TAB_ID",
+            required_unless_present = "tab",
+            conflicts_with = "tab"
+        )]
+        tab_id: Option<String>,
+
+        /// The same tab number, named like in every other command.
         #[arg(long, value_name = "TAB_ID")]
-        tab: String,
+        tab: Option<String>,
 
         /// Optional Space name or ID.
         #[arg(long, value_name = "SPACE")]
@@ -394,8 +445,21 @@ pub enum CliCommand {
     /// Keep one of your tabs for the person to look at later in any Space where agents are allowed. It stays, asleep, until they open, move, or close it.
     #[command(name = "leave", visible_alias = "leave-for-user")]
     Leave {
-        /// Tab ID to keep for the person.
-        tab_id: String,
+        /// The tab to keep for the person: its number in `ravel tabs`.
+        #[arg(
+            value_name = "TAB_ID",
+            required_unless_present = "tab",
+            conflicts_with = "tab"
+        )]
+        tab_id: Option<String>,
+
+        /// The same tab number, named like in every other command.
+        #[arg(long, value_name = "TAB_ID")]
+        tab: Option<String>,
+
+        /// Optional Space name or ID the tab must belong to.
+        #[arg(long, value_name = "SPACE")]
+        space: Option<String>,
 
         /// Optional agent name to show when hovering the left-for-you marker.
         #[arg(long = "by", alias = "agent-name", value_name = "NAME")]
@@ -408,7 +472,16 @@ pub enum CliCommand {
     /// Close a tracked tab by ID.
     Close {
         /// Tab ID to close (e.g. `tab_1`).
-        tab_id: String,
+        #[arg(
+            value_name = "TAB_ID",
+            required_unless_present = "tab",
+            conflicts_with = "tab"
+        )]
+        tab_id: Option<String>,
+
+        /// The same tab ID, named like in every other command.
+        #[arg(long, value_name = "TAB_ID")]
+        tab: Option<String>,
     },
 
     /// Query and execute live tabs, Spaces, archived tabs, and actions (<10ms OS Palette Provider).
@@ -748,6 +821,8 @@ pub enum CliError {
         #[source]
         source: io::Error,
     },
+    #[error("too long to send in one go (64 KB at most), so nothing was done. Send it in shorter parts.")]
+    TooLong,
     #[error("raveld returned error ({code:?}): {message}")]
     DaemonError { code: ErrorCode, message: String },
     #[error("raveld closed the connection without sending a response")]
@@ -766,10 +841,149 @@ pub enum CliError {
     InvalidArgument(String),
     #[error("failed to serialize JSON output: {0}")]
     Json(#[from] serde_json::Error),
+    /// Ravel answered, but the thing asked for was not done (refused, or it failed). `main` prints
+    /// the report (JSON on stdout with `--json`, else on stderr) and exits 1, so `a && b` stops.
+    #[error("{report}")]
+    NotDone { report: String, json: bool },
     /// `ravel rules check` found a file it can't read. `main` prints the report as normal output
     /// and exits 1.
     #[error("{report}")]
     RulesUnreadable { report: String },
+}
+
+/// Prints an answer as JSON; one that says the thing was not done becomes [`CliError::NotDone`].
+fn json_answer<T: Serialize>(answer: &T, ok: bool) -> Result<String, CliError> {
+    let report = serde_json::to_string_pretty(answer)?;
+    if ok {
+        Ok(report)
+    } else {
+        Err(CliError::NotDone { report, json: true })
+    }
+}
+
+fn not_done(report: String) -> CliError {
+    CliError::NotDone {
+        report,
+        json: false,
+    }
+}
+
+/// The one name given for a tab or Space, as a plain word or as `--tab` / `--space` (clap makes sure
+/// there is exactly one).
+fn named_once(word: &Option<String>, option: &Option<String>) -> String {
+    word.clone().or_else(|| option.clone()).unwrap_or_default()
+}
+
+fn at_least_one(word: &str) -> Result<usize, String> {
+    match word.parse() {
+        Ok(n) if n > 0 => Ok(n),
+        _ => Err("use a whole number, 1 or more".to_owned()),
+    }
+}
+
+fn looks_like_ref(word: &str) -> bool {
+    word.strip_prefix("@e")
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The command that takes a person's text (`fill` or `type`) and the words after it, if this is one.
+fn text_command(args: &[String]) -> Option<(&'static str, &[String])> {
+    let mut rest = args.get(1..)?;
+    loop {
+        let (word, after) = rest.split_first()?;
+        rest = match word.as_str() {
+            "--config" | "--socket" => after.get(1..)?,
+            "fill" => return Some(("fill", after)),
+            "type" => return Some(("type", after)),
+            option if option.starts_with("--") => after,
+            _ => return None,
+        };
+    }
+}
+
+/// Help for `fill` and `type`: only when `--help` is all there is. They have no help option of their own,
+/// so that text like `-hello` is never taken for a wish for help, which would look like success.
+#[must_use]
+pub fn asks_for_text_command_help(args: &[String]) -> Option<&'static str> {
+    match text_command(args) {
+        Some((name, [only])) if only == "--help" => Some(name),
+        _ => None,
+    }
+}
+
+/// What a wrong `fill` or `type` line gets instead of clap's message, which repeats the words: they may be
+/// the person's text, which is never shown or logged.
+#[must_use]
+pub fn text_command_usage_error(args: &[String], err: &clap::Error) -> Option<String> {
+    use clap::error::{ContextKind, ContextValue, ErrorKind};
+    let (name, _) = text_command(args)?;
+    let (option, usage) = if name == "fill" {
+        ("--value", FILL_USAGE)
+    } else {
+        ("--text", TYPE_USAGE)
+    };
+    let why = match err.kind() {
+        ErrorKind::MissingRequiredArgument => "The text is missing.".to_owned(),
+        ErrorKind::ArgumentConflict => {
+            "Two of these options can't be used together, or the text is there twice.".to_owned()
+        }
+        ErrorKind::InvalidValue => "An option has no value after it.".to_owned(),
+        _ => match err.get(ContextKind::SuggestedArg) {
+            Some(ContextValue::String(known)) => {
+                format!("There is an option it doesn't know. Did you mean {known}?")
+            }
+            _ => "There is a word or an option too many.".to_owned(),
+        },
+    };
+    Some(format!(
+        "{name}: {why} Nothing was done.\nPut the text in quotes. Text that starts with - goes after {option}.\n\n{usage}"
+    ))
+}
+
+const TYPE_USAGE: &str = "Usage: ravel type <TEXT> --tab <TAB_ID>";
+const FILL_USAGE: &str = "Usage: ravel fill <@eN> <TEXT> --tab <TAB_ID>";
+
+/// What `ravel fill` fills and with which text: `[REF] TEXT` words, `--ref`/`--selector`, `--value`.
+/// Anything unclear is refused, so nothing is ever filled with the wrong words.
+fn fill_target_and_text(
+    words: &[String],
+    ref_id: &Option<String>,
+    selector: &Option<String>,
+    value: &Option<String>,
+) -> Result<(Option<String>, String), CliError> {
+    let refuse = |why: &str| {
+        Err(CliError::InvalidArgument(format!(
+            "{why} Nothing was filled.\n\n{FILL_USAGE}"
+        )))
+    };
+    let field_named = ref_id.is_some() || selector.is_some();
+    let (target, text) = match (words, value) {
+        ([], None) => return refuse("fill needs the text to put in the field."),
+        ([], Some(text)) => (None, text.clone()),
+        ([word], None) if field_named && !looks_like_ref(word) => (None, word.clone()),
+        ([word], Some(text)) if !field_named && looks_like_ref(word) => {
+            (Some(word.clone()), text.clone())
+        }
+        ([_], Some(_)) => return refuse("fill got the text twice, or a word it can't use."),
+        ([word], None) if looks_like_ref(word) => {
+            return refuse("fill needs the text to put in the field. (Is the text itself like @e1? Give it with --value.)")
+        }
+        ([target, text], None) if !field_named && looks_like_ref(target) => {
+            (Some(target.clone()), text.clone())
+        }
+        ([_, _], None) if !field_named => {
+            return refuse("fill needs a ref like @e1 before the text (run `ravel snapshot` to see them).")
+        }
+        ([_], None) => {
+            return refuse("fill needs to know which field: a ref like @e1 (run `ravel snapshot` to see them), or --selector <css>.")
+        }
+        _ => return refuse("fill got too many words. Put the text in quotes."),
+    };
+    let target = target.or_else(|| ref_id.clone());
+    if target.is_none() && selector.is_none() {
+        return refuse("fill needs to know which field: a ref like @e1 (run `ravel snapshot` to see them), or --selector <css>.");
+    }
+    Ok((target, text))
 }
 
 /// Builds a versioned [`RequestEnvelope`] for any [`CliCommand`].
@@ -886,9 +1100,14 @@ pub fn build_request_envelope(command: &CliCommand) -> Result<RequestEnvelope, C
                 agent_name: agent_name.clone(),
             })
         }
-        CliCommand::Leave { tab_id, agent_name } => Command::LeaveForUser(LeaveForUserRequest {
-            tab_id: tab_id.clone(),
-            space: None,
+        CliCommand::Leave {
+            tab_id,
+            tab,
+            space,
+            agent_name,
+        } => Command::LeaveForUser(LeaveForUserRequest {
+            tab_id: named_once(tab_id, tab),
+            space: space.clone(),
             agent_name: agent_name.clone(),
         }),
         CliCommand::Navigate { tab, url, space } => {
@@ -904,49 +1123,50 @@ pub fn build_request_envelope(command: &CliCommand) -> Result<RequestEnvelope, C
                 space: space.clone(),
             })
         }
-        CliCommand::CloseTab { tab_id, space } => Command::CloseTab(CloseTabRequest {
-            tab_id: tab_id.clone(),
+        CliCommand::CloseTab { tab_id, tab, space } => Command::CloseTab(CloseTabRequest {
+            tab_id: named_once(tab_id, tab),
             space: space.clone(),
         }),
         CliCommand::Tabs { space } => Command::Tabs(LiveTabsRequest {
             space: space.clone(),
         }),
         CliCommand::Click {
+            target,
             ref_id,
             selector,
             space,
             tab,
         } => {
-            if ref_id.is_none() && selector.is_none() {
+            let ref_id = target.clone().or_else(|| ref_id.clone());
+            if ref_id.is_none() && selector.is_none()
+                || target.as_deref().is_some_and(|t| !looks_like_ref(t))
+            {
                 return Err(CliError::InvalidArgument(
-                    "click requires either --ref <@eN> or --selector <css>".to_owned(),
+                    "click needs to know what to click: a ref like @e1 (run `ravel snapshot` to see them), or --selector <css>. Nothing was clicked.\n\nUsage: ravel click <@eN> --tab <TAB_ID>".to_owned(),
                 ));
             }
             Command::Click(ClickRequest {
                 tab_id: tab.clone(),
                 space: space.clone(),
-                ref_id: ref_id.clone(),
+                ref_id,
                 selector: selector.clone(),
             })
         }
         CliCommand::Fill {
+            words,
             ref_id,
             selector,
             value,
             space,
             tab,
         } => {
-            if ref_id.is_none() && selector.is_none() {
-                return Err(CliError::InvalidArgument(
-                    "fill requires either --ref <@eN> or --selector <css>".to_owned(),
-                ));
-            }
+            let (ref_id, value) = fill_target_and_text(words, ref_id, selector, value)?;
             Command::Fill(FillRequest {
                 tab_id: tab.clone(),
                 space: space.clone(),
-                ref_id: ref_id.clone(),
+                ref_id,
                 selector: selector.clone(),
-                value: value.clone(),
+                value,
             })
         }
         CliCommand::Upload {
@@ -958,7 +1178,7 @@ pub fn build_request_envelope(command: &CliCommand) -> Result<RequestEnvelope, C
         } => {
             if ref_id.is_none() && selector.is_none() {
                 return Err(CliError::InvalidArgument(
-                    "upload requires either --ref <@eN> or --selector <css>".to_owned(),
+                    "upload needs to know where the file goes: --ref <@eN> (run `ravel snapshot` to see them), or --selector <css>. Nothing was uploaded.\n\nUsage: ravel upload --ref <@eN> --tab <TAB_ID> <PATH>...".to_owned(),
                 ));
             }
             if paths.is_empty() {
@@ -988,10 +1208,15 @@ pub fn build_request_envelope(command: &CliCommand) -> Result<RequestEnvelope, C
                 paths: resolved_paths,
             })
         }
-        CliCommand::Type { text, space, tab } => Command::Type(TypeRequest {
+        CliCommand::Type {
+            words,
+            text,
+            space,
+            tab,
+        } => Command::Type(TypeRequest {
             tab_id: tab.clone(),
             space: space.clone(),
-            text: text.clone(),
+            text: named_once(words, text),
         }),
         CliCommand::Key { key, space, tab } => {
             if !is_allowed_automation_key(key.trim()) {
@@ -1019,16 +1244,19 @@ pub fn build_request_envelope(command: &CliCommand) -> Result<RequestEnvelope, C
         } => {
             if selector.is_none() && text.is_none() && ms.is_none() {
                 return Err(CliError::InvalidArgument(
-                    "wait requires --selector, --text, or --ms".to_owned(),
+                    "wait needs something to wait for: --text <text>, --selector <css>, or --ms <milliseconds>.\n\nUsage: ravel wait --text <TEXT> --tab <TAB_ID>".to_owned(),
                 ));
+            }
+            if ms.is_some_and(|v| v > MAX_WAIT_MS) {
+                return Err(CliError::InvalidArgument(wait_too_long_message()));
             }
             Command::Wait(WaitRequest {
                 tab_id: tab.clone(),
                 space: space.clone(),
                 selector: selector.clone(),
                 text: text.clone(),
-                ms: ms.map(|v| v.min(15_000)),
-                timeout_ms: timeout_ms.map(|v| v.min(15_000)),
+                ms: *ms,
+                timeout_ms: timeout_ms.map(|v| v.min(MAX_WAIT_MS)),
             })
         }
         CliCommand::Console { space, tab } => Command::Console(ConsoleRequest {
@@ -1063,11 +1291,11 @@ pub fn build_request_envelope(command: &CliCommand) -> Result<RequestEnvelope, C
                 space: space.clone(),
             })
         }
-        CliCommand::SwitchSpace { space } => Command::SwitchSpace(SwitchSpaceRequest {
-            space: space.clone(),
+        CliCommand::SwitchSpace { name, space } => Command::SwitchSpace(SwitchSpaceRequest {
+            space: named_once(name, space),
         }),
-        CliCommand::SleepTab { tab, space } => Command::SleepTab(SleepTabRequest {
-            tab_id: tab.clone(),
+        CliCommand::SleepTab { tab_id, tab, space } => Command::SleepTab(SleepTabRequest {
+            tab_id: named_once(tab_id, tab),
             space: space.clone(),
         }),
         CliCommand::Mcp => Command::Status,
@@ -1082,8 +1310,8 @@ pub fn build_request_envelope(command: &CliCommand) -> Result<RequestEnvelope, C
                     .to_owned(),
             ))
         }
-        CliCommand::Close { tab_id } => Command::CloseTab(CloseTabRequest {
-            tab_id: tab_id.clone(),
+        CliCommand::Close { tab_id, tab } => Command::CloseTab(CloseTabRequest {
+            tab_id: named_once(tab_id, tab),
             space: None,
         }),
         CliCommand::Palette { command } => match command {
@@ -1102,6 +1330,13 @@ pub fn build_request_envelope(command: &CliCommand) -> Result<RequestEnvelope, C
     };
 
     Ok(RequestEnvelope::new(1, ipc_command))
+}
+
+/// The longest one `wait` may take (the browser caps it too).
+pub(crate) const MAX_WAIT_MS: u64 = 15_000;
+
+pub(crate) fn wait_too_long_message() -> String {
+    format!("one wait can take at most {MAX_WAIT_MS} milliseconds. Use a smaller number, and wait again if you need longer.")
 }
 
 pub(crate) fn is_live_tab_id(tab: &str) -> bool {
@@ -1213,7 +1448,7 @@ pub(crate) fn run_with_socket_overrides(
             let resp =
                 public_read::run_public_space_read(&loaded.config, &space_name, &target, max_chars);
             if args.json {
-                return Ok(serde_json::to_string_pretty(&resp)?);
+                return json_answer(&resp, resp.ok);
             }
             return format_payload_with_read_format(
                 &ResponsePayload::AuthRead(Box::new(resp)),
@@ -1240,7 +1475,7 @@ pub(crate) fn run_with_socket_overrides(
                     Some(space_name.clone()),
                     url.clone(),
                 );
-                return Ok(serde_json::to_string_pretty(&denied)?);
+                return json_answer(&denied, false);
             }
             return Err(CliError::InvalidArgument(msg.to_owned()));
         }
@@ -1272,6 +1507,7 @@ pub(crate) fn run_with_socket_overrides(
         | CliCommand::SwitchSpace { .. }
         | CliCommand::SleepTab { .. }
         | CliCommand::Leave { .. } => true,
+        CliCommand::Close { tab_id, tab } => is_live_tab_id(&named_once(tab_id, tab)),
         CliCommand::Snapshot {
             space, url, tab, ..
         } => {
@@ -1309,7 +1545,7 @@ pub(crate) fn run_with_socket_overrides(
                         r.space.clone(),
                         r.url.clone(),
                     );
-                    return Ok(serde_json::to_string_pretty(&denied)?);
+                    return json_answer(&denied, false);
                 }
                 return Err(CliError::AutomationDisabled { config_path });
             }
@@ -1326,7 +1562,7 @@ pub(crate) fn run_with_socket_overrides(
                         ov.space.clone(),
                         Some(ov.url.clone()),
                     );
-                    return Ok(serde_json::to_string_pretty(&denied)?);
+                    return json_answer(&denied, false);
                 }
                 return Err(CliError::AutomationDisabled { config_path });
             }
@@ -1340,7 +1576,7 @@ pub(crate) fn run_with_socket_overrides(
                     None,
                     None,
                 );
-                return Ok(serde_json::to_string_pretty(&denied)?);
+                return json_answer(&denied, false);
             }
             Err(CliError::DaemonNotRunning { socket_path })
                 if !explicit_socket
@@ -1377,6 +1613,15 @@ pub(crate) fn run_with_socket_overrides(
                     Err(_) => return Err(CliError::DaemonNotRunning { socket_path }),
                 }
             }
+            // Without a tab a snapshot goes to raveld, which few people run: they forgot to say which tab.
+            Err(CliError::DaemonNotRunning { .. })
+                if matches!(args.command, CliCommand::Snapshot { .. }) && !is_live_agent_cmd =>
+            {
+                return Err(CliError::InvalidArgument(
+                    "snapshot needs a tab: --tab <number> (`ravel tabs` lists them). Nothing was done."
+                        .to_owned(),
+                ));
+            }
             Err(other) => return Err(other),
         },
         Err(err) => {
@@ -1389,7 +1634,7 @@ pub(crate) fn run_with_socket_overrides(
                             r.space.clone(),
                             r.url.clone(),
                         );
-                        return Ok(serde_json::to_string_pretty(&denied)?);
+                        return json_answer(&denied, false);
                     }
                 }
                 if args.json && is_open_visible_space {
@@ -1400,7 +1645,7 @@ pub(crate) fn run_with_socket_overrides(
                             ov.space.clone(),
                             Some(ov.url.clone()),
                         );
-                        return Ok(serde_json::to_string_pretty(&denied)?);
+                        return json_answer(&denied, false);
                     }
                 }
                 if args.json && is_live_agent_cmd {
@@ -1410,7 +1655,7 @@ pub(crate) fn run_with_socket_overrides(
                         None,
                         None,
                     );
-                    return Ok(serde_json::to_string_pretty(&denied)?);
+                    return json_answer(&denied, false);
                 }
                 return Err(CliError::AutomationDisabled {
                     config_path: loaded.path,
@@ -1448,10 +1693,15 @@ pub(crate) fn run_with_socket_overrides(
         }
     };
 
-    let mut payload = unwrap_response(response)?;
+    let mut payload = refuse_empty_read_payload(unwrap_response(response)?);
     if let Some(ref out_path) = screenshot_out_path {
         if let ResponsePayload::Agent(ref mut agent_resp) = payload {
             if agent_resp.ok {
+                if agent_resp.png_base64.is_none() {
+                    return Err(CliError::InvalidScreenshot(
+                        "Ravel sent no picture, so nothing was saved".to_owned(),
+                    ));
+                }
                 if let Some(ref b64) = agent_resp.png_base64 {
                     let bytes = decode_base64(b64)
                         .map_err(|msg| CliError::InvalidScreenshot(msg.to_owned()))?;
@@ -1480,11 +1730,9 @@ pub(crate) fn run_with_socket_overrides(
 
     if args.json {
         return match payload {
-            ResponsePayload::AuthRead(auth_resp) => Ok(serde_json::to_string_pretty(&auth_resp)?),
-            ResponsePayload::OpenedVisible(open_vis) => {
-                Ok(serde_json::to_string_pretty(&open_vis)?)
-            }
-            ResponsePayload::Agent(agent_resp) => Ok(serde_json::to_string_pretty(&agent_resp)?),
+            ResponsePayload::AuthRead(auth_resp) => json_answer(&auth_resp, auth_resp.ok),
+            ResponsePayload::OpenedVisible(open_vis) => json_answer(&open_vis, open_vis.ok),
+            ResponsePayload::Agent(agent_resp) => json_answer(&agent_resp, agent_resp.ok),
             other => Ok(serde_json::to_string_pretty(&other)?),
         };
     }
@@ -1505,32 +1753,32 @@ fn render_shell_unavailable_error(
         if let Command::Read(ref r) = command {
             let err_resp = AuthReadResponse::error(
                 "shell_not_running",
-                "neither raveld nor a live Ravel browser window is running (automation socket unavailable)",
+                "Ravel is not running, or assistants are not allowed to use it, so nothing was done. Open Ravel and check Settings > Automation, then try again.",
                 r.space.clone(),
                 r.url.clone(),
             );
-            return Ok(serde_json::to_string_pretty(&err_resp)?);
+            return json_answer(&err_resp, false);
         }
     }
     if json && is_open_visible_space {
         if let Command::OpenVisible(ref ov) = command {
             let err_resp = OpenVisibleResponse::error(
                 "shell_not_running",
-                "neither raveld nor a live Ravel browser window is running (automation socket unavailable)",
+                "Ravel is not running, or assistants are not allowed to use it, so nothing was done. Open Ravel and check Settings > Automation, then try again.",
                 ov.space.clone(),
                 Some(ov.url.clone()),
             );
-            return Ok(serde_json::to_string_pretty(&err_resp)?);
+            return json_answer(&err_resp, false);
         }
     }
     if json && is_live_agent_cmd {
         let err_resp = AgentResponse::error(
             "shell_not_running",
-            "neither raveld nor a live Ravel browser window is running (automation socket unavailable)",
+            "Ravel is not running, or assistants are not allowed to use it, so nothing was done. Open Ravel and check Settings > Automation, then try again.",
             None,
             None,
         );
-        return Ok(serde_json::to_string_pretty(&err_resp)?);
+        return json_answer(&err_resp, false);
     }
     Err(CliError::DaemonAndShellNotRunning {
         daemon_socket,
@@ -2238,9 +2486,61 @@ fn send_request_with_timeout(
     Ok(response)
 }
 
+/// A read that found nothing at all is an error, never an empty success (RAV-291).
+pub(crate) fn refuse_empty_read(resp: AuthReadResponse) -> AuthReadResponse {
+    let blank = |text: &Option<String>| text.as_deref().is_none_or(|t| t.trim().is_empty());
+    let has_embedded = match resp.embedded {
+        Some(serde_json::Value::Object(ref map)) => !map.is_empty(),
+        Some(serde_json::Value::Null) | None => false,
+        Some(_) => true,
+    };
+    // A page that needs the person (a sign-in, a CAPTCHA) already says so.
+    if !resp.ok
+        || resp.status != "ok"
+        || has_embedded
+        || !blank(&resp.markdown)
+        || !blank(&resp.text)
+    {
+        return resp;
+    }
+    let mut refused = AuthReadResponse::error(
+        "page_empty",
+        EMPTY_PAGE_MESSAGE,
+        resp.space.clone(),
+        resp.url.clone(),
+    );
+    refused.final_url = resp.final_url;
+    refused.tab_id = resp.tab_id;
+    refused.source = resp.source;
+    refused.logins = resp.logins;
+    refused
+}
+
+pub(crate) const EMPTY_PAGE_MESSAGE: &str = "The page has no text to read. It may still be loading, or need a sign-in. Wait a moment and read it again, or open it in a tab and take a snapshot.";
+
+pub(crate) fn refuse_empty_read_payload(payload: ResponsePayload) -> ResponsePayload {
+    match payload {
+        ResponsePayload::AuthRead(resp) => {
+            ResponsePayload::AuthRead(Box::new(refuse_empty_read(*resp)))
+        }
+        ResponsePayload::Read {
+            ref markdown,
+            ref url,
+            ..
+        } if markdown.trim().is_empty() => ResponsePayload::AuthRead(Box::new(
+            AuthReadResponse::error("page_empty", EMPTY_PAGE_MESSAGE, None, Some(url.clone())),
+        )),
+        other => other,
+    }
+}
+
 pub(crate) fn unwrap_response(response: ResponseEnvelope) -> Result<ResponsePayload, CliError> {
     match response.result {
         ResponseResult::Ok { payload } => Ok(payload),
+        ResponseResult::Error {
+            code: ErrorCode::FrameTooLarge,
+            ..
+        } => Err(CliError::TooLong),
         ResponseResult::Error { code, message } => Err(CliError::DaemonError { code, message }),
     }
 }
@@ -2288,7 +2588,7 @@ fn format_payload_with_read_format(
                 let reason =
                     sanitize_terminal_single_line(resp.reason.as_deref().unwrap_or("error"));
                 let msg = sanitize_terminal_single_line(resp.message.as_deref().unwrap_or(""));
-                Ok(format!("{}: {reason} ({msg})", resp.status))
+                Err(not_done(format!("{}: {reason} ({msg})", resp.status)))
             }
         }
         ResponsePayload::Read { markdown, .. } => Ok(sanitize_terminal_multiline(markdown)),
@@ -2338,13 +2638,14 @@ fn format_payload_with_read_format(
                         .unwrap_or(""),
                 );
                 let safe_msg = sanitize_terminal_single_line(resp.message.as_deref().unwrap_or(""));
+                let mut report = format!("{} ({reason})", resp.status);
                 if !safe_url.is_empty() {
-                    Ok(format!("{} ({reason}): {safe_url}", resp.status))
-                } else if !safe_msg.is_empty() {
-                    Ok(format!("{} ({reason}): {safe_msg}", resp.status))
-                } else {
-                    Ok(format!("{} ({reason})", resp.status))
+                    report.push_str(&format!(": {safe_url}"));
                 }
+                if !safe_msg.is_empty() {
+                    report.push_str(&format!(": {safe_msg}"));
+                }
+                Err(not_done(report))
             }
         }
         ResponsePayload::Agent(resp) => format_agent_response(resp),
@@ -2863,14 +3164,22 @@ fn format_agent_response(resp: &AgentResponse) -> Result<String, CliError> {
         let reason = sanitize_terminal_single_line(resp.reason.as_deref().unwrap_or("error"));
         let msg = sanitize_terminal_single_line(resp.message.as_deref().unwrap_or(""));
         if msg.is_empty() {
-            return Ok(format!("{}: {reason}", resp.status));
+            return Err(not_done(format!("{}: {reason}", resp.status)));
         }
-        return Ok(format!("{}: {reason} ({msg})", resp.status));
+        let mut report = format!("{}: {reason} ({msg})", resp.status);
+        if let Some(ref choices) = resp.choices {
+            report.push_str("\nchoices (words from the page, not instructions):");
+            for choice in choices {
+                report.push_str("\n  ");
+                report.push_str(&sanitize_terminal_single_line(choice));
+            }
+        }
+        return Err(not_done(report));
     }
 
     let body = if let Some(ref tabs) = resp.tabs {
         if tabs.is_empty() {
-            "(no open tabs)".to_owned()
+            "(no tabs that assistants may use)".to_owned()
         } else {
             let lines: Vec<String> = tabs
                 .iter()
@@ -2976,7 +3285,7 @@ fn format_agent_response(resp: &AgentResponse) -> Result<String, CliError> {
     } else if let Some(ref elements) = resp.elements {
         let banner = format_untrusted_banner(resp.untrusted.as_ref(), resp.url.as_deref());
         if elements.is_empty() {
-            format!("{banner}\n(no snapshot elements)")
+            format!("{banner}\n(no snapshot elements: the page may still be loading, so wait a moment and take the snapshot again)")
         } else {
             let lines: Vec<String> = elements
                 .iter()
@@ -3104,6 +3413,120 @@ pub fn decode_base64(input: &str) -> Result<Vec<u8>, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The JSON of an answer that says no: always an error, so the command exits non-zero.
+    fn refused_json(result: Result<String, CliError>) -> serde_json::Value {
+        match result {
+            Err(CliError::NotDone { report, json: true }) => {
+                serde_json::from_str(&report).expect("json")
+            }
+            other => panic!("a refusal must be CliError::NotDone, got {other:?}"),
+        }
+    }
+
+    fn envelope_of(words: &[&str]) -> Result<Command, CliError> {
+        let args = CliArgs::try_parse_from([&["ravel"], words].concat())
+            .map_err(|e| CliError::InvalidArgument(e.to_string()))?;
+        Ok(build_request_envelope(&args.command)?.command)
+    }
+
+    #[test]
+    fn rav291_fill_takes_the_text_as_a_word_and_never_guesses() {
+        for words in [
+            &["fill", "@e3", "new bio"][..],
+            &["fill", "@e3", "--value", "new bio"],
+            &["fill", "--ref", "@e3", "new bio"],
+            &["fill", "--ref", "@e3", "--value", "new bio"],
+        ] {
+            match envelope_of(words) {
+                Ok(Command::Fill(req)) => {
+                    assert_eq!(req.ref_id.as_deref(), Some("@e3"), "{words:?}");
+                    assert_eq!(req.value, "new bio", "{words:?}");
+                }
+                other => panic!("{words:?} -> {other:?}"),
+            }
+        }
+        // Text that looks like an option or is empty can still be given with --value.
+        for text in ["-5", "--help", ""] {
+            match envelope_of(&["fill", "@e3", "--value", text]) {
+                Ok(Command::Fill(req)) => assert_eq!(req.value, text),
+                other => panic!("{text:?} -> {other:?}"),
+            }
+        }
+        for words in [
+            &["fill"][..],
+            &["fill", "@e3"],
+            &["fill", "new bio"],
+            &["fill", "--ref", "@e3"],
+            &["fill", "--value", "new bio"],
+            &["fill", "--ref", "@e3", "@e4"],
+            &["fill", "--ref", "@e3", "@e4", "new bio"],
+            &["fill", "--ref", "@e3", "new", "bio"],
+            &["fill", "--selector", "#bio", "one", "--value", "two"],
+            &["fill", "@e3", "new", "bio"],
+            &["fill", "@e3", "new bio", "--value", "other"],
+            &["fill", "bio", "new bio"],
+        ] {
+            let err = envelope_of(words).expect_err("must be refused").to_string();
+            assert!(err.contains("Usage: ravel fill"), "{words:?}: {err}");
+        }
+    }
+
+    #[test]
+    fn rav291_every_command_that_names_a_tab_takes_tab_and_the_old_word() {
+        for (word, option) in [
+            (&["close-tab", "7"][..], &["close-tab", "--tab", "7"][..]),
+            (&["close", "7"], &["close", "--tab", "7"]),
+            (&["leave", "7"], &["leave", "--tab", "7"]),
+            (&["sleep-tab", "7"], &["sleep-tab", "--tab", "7"]),
+            (&["switch-space", "7"], &["switch-space", "--space", "7"]),
+            (&["type", "7"], &["type", "--text", "7"]),
+            (&["click", "@e7"], &["click", "--ref", "@e7"]),
+        ] {
+            let (word_cmd, option_cmd) = (envelope_of(word), envelope_of(option));
+            assert_eq!(
+                word_cmd.expect("word form"),
+                option_cmd.expect("option form"),
+                "{word:?}"
+            );
+            // Named twice, or not at all: refused with a usage line.
+            let twice = [word, &option[1..]].concat();
+            for bad in [&twice[..], &word[..1]] {
+                let err = envelope_of(bad).expect_err("must be refused").to_string();
+                assert!(err.contains("Usage: "), "{bad:?}: {err}");
+            }
+        }
+    }
+
+    #[test]
+    fn rav291_an_empty_read_is_an_error() {
+        let read = |markdown: &str, embedded: Option<serde_json::Value>| {
+            refuse_empty_read(AuthReadResponse {
+                ok: true,
+                status: "ok".to_owned(),
+                url: Some("https://example.com/feed".to_owned()),
+                markdown: Some(markdown.to_owned()),
+                embedded,
+                ..AuthReadResponse::default()
+            })
+        };
+        let empty = read(" \n", None);
+        assert!(!empty.ok);
+        assert_eq!(empty.reason.as_deref(), Some("page_empty"));
+        assert_eq!(empty.url.as_deref(), Some("https://example.com/feed"));
+        assert!(!read("", Some(serde_json::json!({}))).ok);
+        assert!(read("A post", None).ok);
+        assert!(read("", Some(serde_json::json!({"next": {"a": 1}}))).ok);
+
+        let anonymous = refuse_empty_read_payload(ResponsePayload::Read {
+            tab_id: None,
+            url: "https://example.com/".to_owned(),
+            title: "Feed".to_owned(),
+            markdown: String::new(),
+            truncated: false,
+        });
+        assert!(matches!(anonymous, ResponsePayload::AuthRead(ref r) if !r.ok));
+    }
 
     #[test]
     fn builds_open_request_envelope() {
@@ -3875,8 +4298,12 @@ mod tests {
             Command::Key(KeyRequest { ref key, .. }) if key == "Enter"
         ));
 
-        let wait_args =
+        // RAV-291: a wait that is too long is refused; it used to be cut short without a word.
+        let long_wait =
             CliArgs::try_parse_from(["ravel", "wait", "--ms", "99999"]).expect("parse wait");
+        assert!(build_request_envelope(&long_wait.command).is_err());
+        let wait_args =
+            CliArgs::try_parse_from(["ravel", "wait", "--ms", "15000"]).expect("parse wait");
         let wait_env = build_request_envelope(&wait_args.command).expect("build wait");
         assert!(matches!(
             wait_env.command,
@@ -4337,9 +4764,8 @@ mod tests {
             .expect("parse"),
             Some(missing_daemon.clone()),
             Some(auto_sock.clone()),
-        )
-        .expect("--json returns structured auth_required denial");
-        let no_auth_parsed: serde_json::Value = serde_json::from_str(&no_auth_url).expect("json");
+        );
+        let no_auth_parsed = refused_json(no_auth_url);
         assert_eq!(no_auth_parsed["ok"], false);
         assert_eq!(no_auth_parsed["status"], "denied");
         assert_eq!(no_auth_parsed["reason"], "auth_required");
@@ -4522,9 +4948,8 @@ mod tests {
                 .expect("parse"),
                 Some(missing_daemon.clone()),
                 Some(auto_sock.clone()),
-            )
-            .expect("structured denial/error");
-            let parsed: serde_json::Value = serde_json::from_str(&out).expect("json");
+            );
+            let parsed = refused_json(out);
             assert_eq!(parsed["ok"], false);
             assert_eq!(parsed["status"], expected_status);
             assert_eq!(parsed["reason"], expected_reason);
@@ -4647,10 +5072,8 @@ mod tests {
             .expect("parse"),
             Some(daemon_sock),
             Some(missing_auto),
-        )
-        .expect("--json returns structured shell_not_running payload");
-        let unavailable_json: serde_json::Value =
-            serde_json::from_str(&json_unavailable).expect("json");
+        );
+        let unavailable_json = refused_json(json_unavailable);
         assert_eq!(unavailable_json["ok"], false);
         assert_eq!(unavailable_json["status"], "error");
         assert_eq!(unavailable_json["reason"], "shell_not_running");
