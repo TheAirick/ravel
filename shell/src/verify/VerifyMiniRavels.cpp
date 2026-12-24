@@ -339,6 +339,8 @@ struct Minis {
 };
 
 // For looking at, when a folder is given.
+bool wantsPictures() { return !qEnvironmentVariableIsEmpty("RAVEL_MINI_RAVELS_SHOTS"); }
+
 void picture(QQuickWindow* w, char const* name)
 {
     QString const folder = qEnvironmentVariable("RAVEL_MINI_RAVELS_SHOTS");
@@ -413,6 +415,7 @@ void sidebarCase(Minis& m)
     auto* const number = button ? button->findChild<QQuickItem*>(QStringLiteral("miniRavelCount")) : nullptr;
     g.check(hiddenAtFirst && button->isVisible() && number && number->property("text").toString() == QStringLiteral("2"),
         QStringLiteral("2.the-number-shows-only-while-one-is-open"));
+    picture(g.window, "quiet-sidebar");
     auto* const downloads = item("downloadsButton");
     QRectF const mine = button ? button->mapRectToScene(QRectF(0, 0, button->width(), button->height())) : QRectF();
     QRectF const theirs = downloads->mapRectToScene(QRectF(0, 0, downloads->width(), downloads->height()));
@@ -493,6 +496,13 @@ void elsewhereCase(Minis& m)
     g.check(found.contains(mini) && found.contains(QStringLiteral("mini:%1").arg(m.id(QStringLiteral("e"))))
             && found.contains(QStringLiteral("action:mini-ravels-as-tabs")) && found.contains(QStringLiteral("action:close-mini-ravels")),
         QStringLiteral("5.mini-finds-the-open-ones-and-both-actions"), joined(found));
+    if (auto* const box = wantsPictures() ? g.window->findChild<QObject*>(QStringLiteral("commandPalette")) : nullptr) {
+        QMetaObject::invokeMethod(g.window, "openCommandPalette");
+        QMetaObject::invokeMethod(box, "setQueryText", Q_ARG(QVariant, QStringLiteral("mini")));
+        picture(g.window, "palette");
+        QMetaObject::invokeMethod(g.window, "closeCommandPalette");
+        Gate::pumpMs(400);
+    }
     QByteArray const outside = QJsonDocument(palette->searchJson(QStringLiteral("mini"))).toJson();
     g.check(!m.rows().isEmpty() && !outside.contains("mini:") && !outside.contains("mini-ravels") && !outside.contains("id=a"),
         QStringLiteral("5.other-programs-do-not-see-them"));
@@ -574,6 +584,11 @@ void limitCase(Minis& m)
     m.link(QStringLiteral("n12"));
     Gate::waitUntil([&]() { return m.windows().size() == 12; }, 3000);
     picture(m.window(QStringLiteral("n12")), "limit-message");
+    if (wantsPictures() && m.openList(g.window)) {
+        picture(g.window, "list-with-12");
+        QMetaObject::invokeMethod(m.list(g.window), "close");
+        Gate::pumpMs(200);
+    }
     QString const said = Minis::toastIn(m.window(QStringLiteral("n12")), QStringLiteral("miniRavelNotice"));
     g.check(atLimit == 12 && m.open().size() == 12 && m.windows().size() == 12 && m.open().contains(QStringLiteral("n0"))
             && !m.open().contains(QStringLiteral("n1")) && g.hasRow(second) && g.tabs->webViewForTab(second)
