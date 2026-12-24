@@ -115,7 +115,8 @@ nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --
 # RAV-182: the welcome's ending with the ribbon's real shaders, on software OpenGL in a private, invisible Weston
 nix develop --command scripts/ribbon-drawing-check.sh
 # RAV-317: a page keeps its content where a box blends with what is below it, with the page drawn through Vulkan
-# (Mesa's software driver) as on a graphics card; every other check here has the CPU draw the page
+# (Mesa's software driver) as on a graphics card; every other check here has the CPU draw the page. Needs
+# /dev/udmabuf, which the cloud builder's kernel doesn't have: cloud-test skips it there, so run it on a desktop
 nix develop --command scripts/blended-tile-check.sh
 # RAV-101 honest timing budgets:
 # - --verify-motion steps budget scenarios at fixed 120 Hz (kFrameMs) and measures GUI-thread CPU
@@ -162,7 +163,8 @@ a runtime CPUID check), every C++ test binary (`ravel-*-tests`, including `ravel
 when present), the packaged `--smoke-test`, every `ravel-shell --verify-*` gate and every
 `python3 scripts/*.py` check listed in §4 (read from the commit under test, so a new gate needs no
 script change), `--verify-resume` on the tests-on shell, `--render-check=<local page>` with
-`--verify-frosted-peek`, `scripts/ribbon-drawing-check.sh`, `scripts/blended-tile-check.sh`, `--verify-media-mpris` on a private D-Bus, and `cargo test --workspace`.
+`--verify-frosted-peek`, `scripts/ribbon-drawing-check.sh`, `scripts/blended-tile-check.sh` (skipped on a machine without
+`/dev/udmabuf`, like the cloud builder), `--verify-media-mpris` on a private D-Bus, and `cargo test --workspace`.
 It prints one
 results table, naming the failing checks of any failed step, and exits non-zero if any step failed.
 
@@ -308,8 +310,8 @@ refuses, `main` moved after the run: run the nightly again. A reviewer looks onl
 | 12 | `infra-error` | Network, Nix, the cloud builder, a held lock, the cost cap, missing results (a cloud test or smoke that didn't finish, no baseline), `main` moved during the run, or the branch already exists | Try again later; nothing about the engine is known |
 | 13 | `incomplete` | Part of the run was skipped on purpose, or the base isn't `main`'s tip | Nothing to merge; run it in full |
 
-What the gate does **not** cover: everything runs headless and offscreen, so no real GPU, dma-buf or
-Wayland presentation path is tested (`scripts/blended-tile-check.sh` draws one page through software Vulkan). A bump that breaks only those passes; they are checked by
+What the gate does **not** cover: everything runs headless and offscreen, so no GPU, dma-buf or
+Wayland presentation path is tested A bump that breaks only those passes; they are checked by
 hand on a desktop.
 
 Patch queue (`pins/ladybird-patches/`, rules in its `README.md`): temporary engine fixes for
@@ -338,7 +340,7 @@ vcpkg overlay ports for a few dependencies that need patches beyond stock nixpkg
   Ladybird source tree. Ladybird relies on it: without it, a tile with both a blended box and an outlined
   shape shows only the page's background when a graphics card draws it. The port's other patches are listed
   there as not needed; the build fails when the port gains a patch that is in neither list, or loses this one.
-  `scripts/blended-tile-check.sh` checks the result.
+  `scripts/blended-tile-check.sh` checks the result; run it on a desktop after a change here.
 
 There is no `mimalloc` override any more: since Dec 21 2026 Ladybird uses its own allocator
 (`Libraries/LibAllocator`), built from its own source.

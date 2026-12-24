@@ -7,6 +7,7 @@
 # Mesa's software driver, takes a picture of the window, and looks for the page's 16 green cards. It is offscreen, uses
 # no graphics card, and its home and settings are throwaway.
 #
+# Mesa's driver needs /dev/udmabuf for the way the engine shares its pictures; the cloud builder's kernel has none.
 # Mesa comes from MESA (a store path) if set, else from the flake's own nixpkgs. BLENDED_TILE_DRIVER=system draws with
 # this machine's own Vulkan driver instead.
 # Exit: 0 every card is drawn, 1 some are missing, 2 the check couldn't run or the page was drawn with the CPU.
@@ -18,6 +19,7 @@ shell_bin=$(readlink -f "${1:-$root/build/shell/ravel-shell}")
 
 driver=()
 if [ "${BLENDED_TILE_DRIVER:-mesa}" = mesa ]; then
+  [ -w /dev/udmabuf ] || { echo "blended-tile-check: Mesa's software Vulkan driver needs /dev/udmabuf, which isn't usable here" >&2; exit 2; }
   mesa=${MESA:-$(nix build --no-link --print-out-paths --inputs-from "$root" nixpkgs#mesa | head -n 1)}
   icd=$(find "$mesa/share/vulkan/icd.d" -name 'lvp_icd*.json' 2>/dev/null | head -n 1)
   [ -n "$icd" ] || { echo "blended-tile-check: needs Mesa's software Vulkan driver" >&2; exit 2; }

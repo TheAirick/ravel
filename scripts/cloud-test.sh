@@ -272,7 +272,11 @@ fi
 
 # Pages drawn the way a graphics card draws them, on Mesa's software Vulkan (RAV-317): every other step here
 # has its pages drawn by the CPU, because the engine doesn't use a software driver unless it is told to.
-if [ -n "$MESA" ]; then
+# Mesa's driver can only share pictures the way the engine needs through /dev/udmabuf, which Debian's cloud
+# kernel leaves out (CONFIG_UDMABUF), so there this is skipped, never passed.
+if [ ! -w /dev/udmabuf ]; then
+  record "blended-tile-check.sh (software Vulkan)" SKIP 0 "no usable /dev/udmabuf (kernel without CONFIG_UDMABUF?); run it on a desktop"
+elif [ -n "$MESA" ]; then
   EXTRA_ENV="$SHELL_ENV MESA=$MESA" STEP_TIMEOUT=300 \
     step "blended-tile-check.sh (software Vulkan)" "$LOGS/blended-tile.log" \
     sandbox_run "$LOGS/blended-tile.log" scripts/blended-tile-check.sh "$RAVEL/bin/ravel-shell"
