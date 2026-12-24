@@ -292,6 +292,17 @@ QString TabManager::splitTabs(int targetTabId, int draggedTabId, bool insertBefo
 
 int TabManager::createSplitWithNewTab(int sourceTabId, QString const& url, bool activate, bool agentOpened)
 {
+    // An empty new tab goes away when another page comes to the front, and would take the one made here
+    // along (RAV-264). So it goes first. An empty tab already in a split is the new one; on its own it has
+    // nothing to sit beside.
+    if (activate && !agentOpened && url.trimmed().isEmpty()) {
+        auto const* source = tabById(sourceTabId);
+        if (source && source->isDraftTab)
+            return !source->splitGroupId.isEmpty() && activateTab(sourceTabId) ? sourceTabId : -1;
+        if (auto const* active = tabById(m_activeTabId); source && !source->isDraftTab && active && active->isDraftTab)
+            activateTab(sourceTabId);
+    }
+
     int const sourceRow = findIndexById(sourceTabId);
     if (sourceRow < 0)
         return -1;
@@ -408,29 +419,135 @@ bool TabManager::resetSplitPaneRatios(QString const& splitGroupId)
     return true;
 }
 
-bool TabManager::swapSplitPanes(QString const& splitGroupId, int indexA, int indexB)
+// RAV-264: the listed pages take the places they hold now, in the order given; pages left out (one that
+// is unloaded, so not on screen) stay where they are. Each page takes its width with it.
+bool TabManager::setSplitPaneOrder(QString const& splitGroupId, QVariantList const& tabIds)
 {
     auto* sg = mutableSplitGroupById(splitGroupId);
     if (!sg)
         return false;
-    int const n = static_cast<int>(sg->paneTabIds.size());
-    if (indexA < 0 || indexA >= n || indexB < 0 || indexB >= n || indexA == indexB)
+
+    int const count = static_cast<int>(sg->paneTabIds.size());
+    QVector<int> places;
+    QVector<int> from;
+    for (QVariant const& v : tabIds) {
+        int const index = static_cast<int>(sg->paneTabIds.indexOf(v.toInt()));
+        if (index < 0 || from.contains(index))
+            return false;
+        from.append(index);
+    }
+    places = from;
+    std::sort(places.begin(), places.end());
+    if (places == from)
         return false;
 
-    std::swap(sg->paneTabIds[indexA], sg->paneTabIds[indexB]);
+    QVector<int> const oldIds = sg->paneTabIds;
+    QVector<qreal> const oldRatios = normalizeSplitRatios(sg->paneRatios, count);
+    QVector<qreal> nextRatios = oldRatios;
+    for (int i = 0; i < places.size(); ++i) {
+        sg->paneTabIds[places.at(i)] = oldIds.at(from.at(i));
+        nextRatios[places.at(i)] = oldRatios.at(from.at(i));
+    }
+    sg->paneRatios = nextRatios;
+
+    // The rows follow, so Ctrl+Tab goes through the pages as they stand.
+    QVector<int> const order = sg->paneTabIds;
+    int firstRow = -1;
+    for (int id : order) {
+        int const row = findIndexById(id);
+        if (row >= 0 && (firstRow < 0 || row < firstRow))
+            firstRow = row;
+    }
+    for (int i = 0; i < order.size(); ++i) {
+        int const row = findIndexById(order.at(i));
+        int const target = (i == 0) ? firstRow : findIndexById(order.at(i - 1)) + 1;
+        if (row < 0 || target < 0)
+            continue;
+        int const desiredRow = (row < target) ? target - 1 : target;
+        if (row == desiredRow)
+            continue;
+        beginMoveRows(QModelIndex(), row, row, QModelIndex(), (row < desiredRow) ? desiredRow + 1 : desiredRow);
+        m_tabs.move(row, desiredRow);
+        endMoveRows();
+    }
+
     if (activeSplitGroupId() == splitGroupId)
         emit activeTabStateChanged();
     emit structureChanged();
     return true;
 }
 
-bool TabManager::unsplitTab(int tabId)
+// One place to the left (step < 0) or to the right; false at the end of the row.
+bool TabManager::moveSplitPane(int tabId, int step)
 {
-    int const row = findIndexById(tabId);
+    auto const* tab = tabById(tabId);
+    auto const* sg = tab ? splitGroupById(tab->splitGroupId) : nullptr;
+    if (!sg || step == 0)
+        return false;
+    int const index = static_cast<int>(sg->paneTabIds.indexOf(tabId));
+    int const target = index + (step < 0 ? -1 : 1);
+    if (index < 0 || target < 0 || target >= sg->paneTabIds.size())
+        return false;
+
+    QVector<int> order = sg->paneTabIds;
+    order.move(index, target);
+    QVariantList ids;
+    for (int id : order)
+        ids.append(id);
+    return setSplitPaneOrder(sg->id, ids);
+}
+
+// What the hover card, the menu and the palette say about the split a tab is in; empty when it isn't in one.
+QVariantMap TabManager::splitInfo(int tabId) const
+{
+    auto const* tab = tabById(tabId);
+    auto const* sg = tab && !tab->splitGroupId.isEmpty() ? splitGroupById(tab->splitGroupId) : nullptr;
+    if (!sg || sg->paneTabIds.size() < 2)
+        return {};
+    int const count = static_cast<int>(sg->paneTabIds.size());
+    bool uneven = false;
+    for (qreal ratio : normalizeSplitRatios(sg->paneRatios, count))
+        uneven = uneven || std::abs(ratio - 1.0 / count) > kEvenSplitTolerance;
+    return {
+        { QStringLiteral("id"), sg->id },
+        { QStringLiteral("index"), static_cast<int>(sg->paneTabIds.indexOf(tabId)) },
+        { QStringLiteral("count"), count },
+        { QStringLiteral("uneven"), uneven },
+        { QStringLiteral("pinned"), sg->isPinned },
+    };
+}
+
+// RAV-264: when the page in front is taken out, its neighbour takes over first, so what is left of the
+// split stays on screen. `keepInFront` is for leaving Split View with the page you are in. A half that
+// is unloaded is never woken for this: with no other page on screen, the tab stays in front.
+bool TabManager::unsplitTab(int tabId, bool keepInFront)
+{
+    int row = findIndexById(tabId);
     if (row < 0 || m_tabs.at(row).splitGroupId.isEmpty())
         return false;
 
     QString const splitId = m_tabs.at(row).splitGroupId;
+    if (auto const* sg = splitGroupById(splitId); sg && !keepInFront && tabId == m_activeTabId) {
+        int const index = static_cast<int>(sg->paneTabIds.indexOf(tabId));
+        auto awake = [&](int i) {
+            auto const* pane = (i >= 0 && i < sg->paneTabIds.size()) ? tabById(sg->paneTabIds.at(i)) : nullptr;
+            return pane && pane->isLoaded && !pane->explicitlyUnloaded;
+        };
+        int heir = -1;
+        for (int offset : { 1, -1, 2, -2 }) {
+            if (awake(index + offset)) {
+                heir = sg->paneTabIds.at(index + offset);
+                break;
+            }
+        }
+        if (heir >= 0) {
+            activateTab(heir);
+            // An empty new page goes away as soon as another page is in front.
+            row = findIndexById(tabId);
+            if (row < 0 || m_tabs.at(row).splitGroupId.isEmpty())
+                return true;
+        }
+    }
     QString const activeSplitBefore = activeSplitGroupId();
 
     // Find the last surviving member row so the detached tab lands directly below the split group.

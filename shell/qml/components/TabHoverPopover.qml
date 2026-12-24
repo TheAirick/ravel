@@ -59,6 +59,16 @@ GlassPopup {
     property bool canSplitTab: true
     property string splitDisabledReason: ""
 
+    // RAV-264: the card is about one half of a split: other tiles, and a line for the split itself.
+    property bool isSplitCard: false
+    property var splitInfo: ({})
+    readonly property int splitLineExtraH: hoverCard.isSplitCard ? 35 : 0
+    property alias askingToClose: splitLine.asking
+    // The last pointer position on the half the card is about, and how far it got toward the card since.
+    property real _aimX: -1
+    property real _aimY: -1
+    property real _aimReachedX: -1
+
     // RAV-48 §2.5 memory meter. meterInfo comes from TabLifecycleManager.tabSleepInfo(), meterMemory
     // from TabMemorySampler.tabMemory(); both refresh on a new sample, a lifecycle change, or once a
     // minute (times are whole minutes, so the text never changes faster than that).
@@ -95,7 +105,7 @@ GlassPopup {
 
     width: Theme.tabHoverCardW
     readonly property int zoomFooterExtraH: hoverCard.showZoomReadout ? (Theme.hoverMeterH + 4) : 0
-    height: Theme.hoverCardPad * 2 + 18 + 2 + 15 + 8 + Theme.hoverTileH + Theme.hoverMeterGap + Theme.hoverMeterH + hoverCard.zoomFooterExtraH
+    height: Theme.hoverCardPad * 2 + 18 + 2 + 15 + 8 + Theme.hoverTileH + Theme.hoverMeterGap + Theme.hoverMeterH + hoverCard.zoomFooterExtraH + hoverCard.splitLineExtraH
     onHeightChanged: if (hoverCard.visible) hoverCard.updatePlacement()
     transformOrigin: hoverCard.side === "right" ? Item.Right : Item.Left
 
@@ -143,7 +153,10 @@ GlassPopup {
     function bindFromRow(rowItem: Item): void {
         if (!rowItem)
             return
+        const splitBefore = hoverCard.visible && hoverCard.isSplitCard ? hoverCard.splitInfo : null
+        const other = hoverCard.tabId !== Number(rowItem.tabId)
         hoverCard.targetRowItem = rowItem
+        hoverCard.askingToClose = false
         hoverCard.tabId = rowItem.tabId !== undefined ? Number(rowItem.tabId) : -1
         hoverCard.tabTitle = rowItem.title !== undefined ? String(rowItem.title || "") : ""
         hoverCard.tabUrl = rowItem.url !== undefined ? String(rowItem.url || "") : ""
@@ -158,6 +171,57 @@ GlassPopup {
         hoverCard.refreshSplitEligibility()
         hoverCard.refreshMeter()
         hoverCard.refreshZoom()
+        hoverCard._aimX = -1
+        hoverCard._pendingRetarget = null
+        hoverCard.isSplitCard = rowItem.isSplitHalf !== undefined && Boolean(rowItem.isSplitHalf)
+        hoverCard.splitInfo = hoverCard.isSplitCard && hoverCard.tabManager ? hoverCard.tabManager.splitInfo(hoverCard.tabId) : ({})
+        // From half to half the card stays where it is; only its name slides along with the pointer.
+        if (other && splitBefore && hoverCard.isSplitCard && splitBefore.id === hoverCard.splitInfo.id)
+            headerArea.slideAcross(hoverCard.splitInfo.index > splitBefore.index ? 1 : -1)
+        if (hoverCard.pointerTracker)
+            hoverCard.noteAim(Number(hoverCard.pointerTracker.pointerX), Number(hoverCard.pointerTracker.pointerY))
+    }
+
+    // What the card says about the split. A card that is closing keeps what it said.
+    function refreshSplitInfo(): void {
+        if (!hoverCard.isSplitCard || hoverCard.stateName === "idle" || !hoverCard.tabManager)
+            return
+        const next = hoverCard.tabManager.splitInfo(hoverCard.tabId)
+        if (next.id !== undefined)
+            hoverCard.splitInfo = next
+    }
+
+    // The line under a split's card sits low, so on the way to it the pointer crosses the other half or
+    // the rows below. The card holds while the pointer keeps heading for it.
+    function headingForCard(px: real, py: real): bool {
+        if (!hoverCard.isSplitCard || hoverCard._aimX < 0)
+            return false
+        const right = hoverCard.side === "right"
+        const edgeX = right ? hoverCard.x + hoverCard.width : hoverCard.x
+        return PopoutGeometry.pointInTriangle(
+            px, py,
+            hoverCard._aimX, hoverCard._aimY,
+            edgeX, Math.min(hoverCard.y, hoverCard._aimY - 17),
+            edgeX, hoverCard.y + hoverCard.height + 8)
+    }
+
+    function noteAim(px: real, py: real): void {
+        const half = hoverCard.targetRowItem
+        if (!hoverCard.isSplitCard || !half)
+            return
+        const at = half.mapFromItem(null, px, py)
+        if (at.x >= 0 && at.y >= 0 && at.x < half.width && at.y < half.height) {
+            hoverCard._aimX = px
+            hoverCard._aimY = py
+            hoverCard._aimReachedX = px
+            return
+        }
+        const step = hoverCard.side === "right" ? hoverCard._aimReachedX - px : px - hoverCard._aimReachedX
+        if (step < 1.0)
+            return
+        hoverCard._aimReachedX = px
+        if (hoverCard._pendingRetarget && hoverCard.headingForCard(px, py))
+            retargetTimer.restart()
     }
 
     function refreshZoom(): void {
@@ -325,7 +389,15 @@ GlassPopup {
             }
             const movingTowardCard = hoverCard.pointerTracker
                 && (hoverCard.side === "right" ? (-dx >= 1.0) : (dx >= 1.0))
-            if (sameLine && movingTowardCard) {
+            const aiming = rowItem !== hoverCard.targetRowItem && hoverCard.pointerTracker
+                && (hoverCard.side === "right" ? dx <= -0.5 : dx >= 0.5)
+                && hoverCard.headingForCard(Number(hoverCard.pointerTracker.pointerX), Number(hoverCard.pointerTracker.pointerY))
+            if (aiming) {
+                graceTimer.stop()
+                bridgeMaxTimer.stop()
+                hoverCard.stateName = "open"
+            }
+            if (aiming || (sameLine && movingTowardCard)) {
                 hoverCard._pendingRetarget = rowItem
                 retargetTimer.restart()
                 return
@@ -365,7 +437,8 @@ GlassPopup {
         if (rowItem && rowItem === hoverCard._pendingRetarget) {
             retargetTimer.stop()
             hoverCard._pendingRetarget = null
-            if (hoverCard.stateName === "grace" && !hoverCard._pointerInsideCard && !cardHover.hovered)
+            if ((hoverCard.stateName === "grace" || (hoverCard.isSplitCard && hoverCard.stateName === "open"))
+                    && !hoverCard._pointerInsideCard && !cardHover.hovered)
                 hoverCard.enterGrace()
         }
         if (hoverCard.stateName === "arming") {
@@ -379,6 +452,9 @@ GlassPopup {
 
         if (hoverCard.stateName === "open" && (!rowItem || rowItem === hoverCard.targetRowItem)) {
             if (hoverCard._pointerInsideCard || cardHover.hovered)
+                return
+            // Already over another half or row, and held (see headingForCard).
+            if (hoverCard.isSplitCard && hoverCard._pendingRetarget)
                 return
             hoverCard.enterGrace()
         }
@@ -408,6 +484,8 @@ GlassPopup {
     }
 
     function handlePointerSample(px: real, py: real): void {
+        if (hoverCard.visible)
+            hoverCard.noteAim(px, py)
         if (hoverCard.stateName !== "grace" || !hoverCard.visible) {
             if (hoverCard._lastSampleX >= 0 && Math.abs(px - hoverCard._lastSampleX) >= 0.5)
                 hoverCard._lastMoveDx = px - hoverCard._lastSampleX
@@ -460,6 +538,11 @@ GlassPopup {
                     return true
             }
             return false
+        }
+        // The card's own button took the half away: let it close as it always does.
+        if (hoverCard.isSplitCard && confirmCloseTimer.running && within(hoverCard.targetRowItem)) {
+            hoverCard.targetRowItem = null
+            return
         }
         if (within(hoverCard.targetRowItem) || within(hoverCard._pendingRowItem) || within(hoverCard._pendingRetarget))
             hoverCard.dismiss(true)
@@ -516,6 +599,7 @@ GlassPopup {
     onSideChanged: hoverCard.dismiss(true)
 
     onClosed: {
+        hoverCard.askingToClose = false
         hoverCard._glideEnabled = false
         hoverCard._pointerInsideCard = false
     }
@@ -552,6 +636,8 @@ GlassPopup {
                 hoverCard.refreshMeter()
         }
         function onSleepLevelsChanged() { hoverCard.refreshMeter() }
+        function onStructureChanged() { hoverCard.refreshSplitInfo() }
+        function onSplitRatiosChanged() { hoverCard.refreshSplitInfo() }
         function onTabUnloaded(changedTabId) {
             if (changedTabId === hoverCard.tabId)
                 hoverCard.refreshMeter()
@@ -593,6 +679,8 @@ GlassPopup {
         onTriggered: {
             const r = hoverCard._pendingRetarget
             hoverCard._pendingRetarget = null
+            if (hoverCard.isSplitCard && (hoverCard._pointerInsideCard || cardHover.hovered))
+                return
             if (r && r.isHovered && hoverCard.visible && !hoverCard.suppressed) {
                 graceTimer.stop()
                 bridgeMaxTimer.stop()
@@ -757,6 +845,8 @@ GlassPopup {
             id: cardHover
             onHoveredChanged: {
                 hoverCard._pointerInsideCard = hovered
+                if (!hovered)
+                    hoverCard.askingToClose = false
                 if (hovered) {
                     if (hoverCard.stateName === "grace") {
                         hoverCard.stateName = "open"
@@ -773,6 +863,12 @@ GlassPopup {
             }
         }
 
+        // A click on an empty spot or a dimmed button stays on the card: the page under it never gets it.
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.AllButtons
+        }
+
         // ---- Header: favicon + fading bold title + muted domain + status pills (§4.1) ----
         Item {
             id: headerArea
@@ -783,6 +879,34 @@ GlassPopup {
             anchors.right: parent.right
             anchors.rightMargin: Theme.hoverCardPad
             height: 35
+
+            property real slideX: 0.0
+            transform: Translate { x: headerArea.slideX }
+            // toward: 1 when the pointer went right, -1 when it went left; the name comes in the same way.
+            function slideAcross(toward: int): void {
+                headerSlide.stop()
+                headerArea.slideX = Motion.reducedMotion ? 0.0 : -12.0 * toward
+                headerArea.opacity = 0.0
+                headerSlide.start()
+            }
+            ParallelAnimation {
+                id: headerSlide
+                NumberAnimation {
+                    target: headerArea
+                    property: "slideX"
+                    to: 0.0
+                    duration: Motion.tabHoverGlide
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.emilEaseOut
+                }
+                NumberAnimation {
+                    target: headerArea
+                    property: "opacity"
+                    to: 1.0
+                    duration: Motion.fade(95)
+                    easing.type: Easing.OutCubic
+                }
+            }
 
             // Favicon 16x16 aligned to the title line (18 px line -> center at y=9)
             Item {
@@ -897,12 +1021,13 @@ GlassPopup {
         // ---- 3 quick-action tiles: Pin · Essential · Split (§4.5) ----
         Row {
             id: tilesRow
+            visible: !hoverCard.isSplitCard
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
             anchors.leftMargin: Theme.hoverCardPad
             anchors.rightMargin: Theme.hoverCardPad
-            anchors.bottomMargin: Theme.hoverCardPad + Theme.hoverMeterH + Theme.hoverMeterGap + hoverCard.zoomFooterExtraH
+            anchors.bottomMargin: Theme.hoverCardPad + Theme.hoverMeterH + Theme.hoverMeterGap + hoverCard.zoomFooterExtraH + hoverCard.splitLineExtraH
             height: Theme.hoverTileH
             spacing: 6
 
@@ -977,6 +1102,97 @@ GlassPopup {
             }
         }
 
+        // ---- RAV-264: a split half's tiles: Pin split · Add a tab · Take out ----
+        Row {
+            id: splitTilesRow
+            visible: hoverCard.isSplitCard
+            anchors.fill: tilesRow
+            spacing: tilesRow.spacing
+
+            readonly property bool roomForTab: Number(hoverCard.splitInfo.count) < 3
+            readonly property int tileCount: roomForTab ? 3 : 2
+            readonly property int tileW: Math.floor((width - (tileCount - 1) * spacing) / tileCount)
+
+            PopoutTile {
+                id: splitPinTile
+                objectName: "splitCardTile_pin"
+                width: splitTilesRow.tileW
+                height: Theme.hoverTileH
+                radius: Theme.hoverTileRadius
+                iconName: hoverCard.tabIsPinned ? IconSet.unpinned : IconSet.pinned
+                label: hoverCard.tabIsPinned ? qsTr("Unpin split") : qsTr("Pin split")
+                active: hoverCard.tabIsPinned
+                keyboardFocusable: false
+                tooltipText: hoverCard.tabIsPinned ? qsTr("Unpin these tabs") : qsTr("Pin these tabs together")
+                onClicked: {
+                    const pinned = hoverCard.tabIsPinned
+                    splitPinTile.pulseConfirm()
+                    hoverCard.finishTileAction()
+                    hoverCard.tabManager.setTabPinned(hoverCard.tabId, !pinned)
+                }
+            }
+
+            PopoutTile {
+                id: splitAddTile
+                objectName: "splitCardTile_add"
+                visible: splitTilesRow.roomForTab
+                width: splitTilesRow.tileW
+                height: Theme.hoverTileH
+                radius: Theme.hoverTileRadius
+                iconName: IconSet.addTab
+                label: qsTr("Add a tab")
+                keyboardFocusable: false
+                tooltipText: qsTr("Add a tab to this split  Ctrl+Alt+S")
+                onClicked: {
+                    splitAddTile.pulseConfirm()
+                    hoverCard.finishTileAction()
+                    hoverCard.tabManager.createSplitWithNewTab(hoverCard.tabId)
+                    hoverCard.focusUrlBarRequested()
+                }
+            }
+
+            PopoutTile {
+                id: splitOutTile
+                objectName: "splitCardTile_out"
+                width: splitTilesRow.width - (splitTilesRow.tileCount - 1) * (splitTilesRow.tileW + splitTilesRow.spacing)
+                height: Theme.hoverTileH
+                radius: Theme.hoverTileRadius
+                iconName: IconSet.takeOut
+                label: qsTr("Take out")
+                keyboardFocusable: false
+                tooltipText: qsTr("Take this tab out of the split")
+                onClicked: {
+                    splitOutTile.pulseConfirm()
+                    hoverCard.finishTileAction()
+                    hoverCard.tabManager.unsplitTab(hoverCard.tabId)
+                }
+            }
+        }
+
+        // The card stays open for everything on this line but closing the split.
+        HoverCardSplitLine {
+            id: splitLine
+            objectName: "hoverCardSplitLine"
+            visible: hoverCard.isSplitCard
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.leftMargin: Math.max(0, Theme.hoverCardPad - 4)
+            anchors.rightMargin: Math.max(0, Theme.hoverCardPad - 4)
+            anchors.bottomMargin: 4
+            count: Number(hoverCard.splitInfo.count || 2)
+            place: Number(hoverCard.splitInfo.index || 0)
+            uneven: Boolean(hoverCard.splitInfo.uneven)
+            mirrored: hoverCard.side === "right"
+            onMoveRequested: function(step) { hoverCard.tabManager.moveSplitPane(hoverCard.tabId, step) }
+            onEvenRequested: hoverCard.tabManager.resetSplitPaneRatios(hoverCard.splitInfo.id)
+            onCloseRequested: {
+                const split = hoverCard.splitInfo.id
+                hoverCard.finishTileAction()
+                hoverCard.tabManager.requestCloseSplitGroup(split)
+            }
+        }
+
         // ---- RAV-48 §2.5 memory meter: glyph · number · state ............ what happens next ----
         Item {
             id: meterRow
@@ -986,7 +1202,7 @@ GlassPopup {
             anchors.bottom: parent.bottom
             anchors.leftMargin: Theme.hoverCardPad
             anchors.rightMargin: Theme.hoverCardPad
-            anchors.bottomMargin: Theme.hoverCardPad + hoverCard.zoomFooterExtraH
+            anchors.bottomMargin: Theme.hoverCardPad + hoverCard.zoomFooterExtraH + hoverCard.splitLineExtraH
             height: Theme.hoverMeterH
 
             // What is on screen; swapped mid cross-fade so the old text fades out first.
@@ -1153,7 +1369,7 @@ GlassPopup {
             anchors.bottom: parent.bottom
             anchors.leftMargin: Theme.hoverCardPad
             anchors.rightMargin: Theme.hoverCardPad
-            anchors.bottomMargin: Theme.hoverCardPad
+            anchors.bottomMargin: Theme.hoverCardPad + hoverCard.splitLineExtraH
             height: Theme.hoverMeterH
 
             WonderIcon {

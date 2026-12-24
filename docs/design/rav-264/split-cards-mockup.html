@@ -1,0 +1,564 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ravel: cards and a drag handle for Split View (RAV-264 mockup)</title>
+<!-- Design mockup only. Values from Theme.qml, Motion.qml and RavelConfig defaults. Icons: Lucide (ISC), from Ravel's icon set. Type: Inter (SIL OFL 1.1), cut down to the letters used. -->
+<style>
+@font-face { font-family: "Inter Mock"; font-weight: 400 700; src: url(data:font/woff2;base64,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) format("woff2"); }
+* { box-sizing: border-box; margin: 0; }
+[hidden] { display: none !important; }
+html { background: #6f737d; }
+body { padding: 14px; font: 13px/1.45 "Inter Mock", "Inter", system-ui, sans-serif; color: #15171c; -webkit-font-smoothing: antialiased; }
+button, input { font: inherit; color: inherit; }
+button { border: 0; background: none; padding: 0; cursor: pointer; }
+svg.i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; display: block; flex: none; }
+
+/* ---- mockup controls: not part of the design ---- */
+.bench { max-width: 1280px; margin: 0 auto 12px; display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; color: #fff; }
+.bench fieldset { border: 0; padding: 2px; display: flex; border-radius: 8px; background: rgb(0 0 0 / .28); }
+.bench legend { float: left; padding: 3px 4px 3px 8px; color: rgb(255 255 255 / .75); }
+.bench label { cursor: pointer; }
+.bench input { position: absolute; opacity: 0; pointer-events: none; }
+.bench span { display: block; padding: 3px 9px; border-radius: 6px; }
+.bench input:checked + span { background: #fff; color: #15171c; }
+.bench input:focus-visible + span, .bench button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.bench button { background: rgb(0 0 0 / .28); border-radius: 8px; padding: 5px 11px; }
+.say { max-width: 1280px; margin: 12px auto 0; color: #fff; display: flex; flex-wrap: wrap; gap: 4px 22px; }
+.stage { max-width: 1280px; margin: 0 auto; overflow-x: auto; border-radius: 12px; }
+
+/* ---- Ravel tokens (default density) ---- */
+.win {
+  --ink: 255 255 255; --glass: rgb(30 29 34 / .78); --glassSolid: #1e1d22; --card: rgb(33 32 39 / .90);
+  --t1: rgb(255 255 255 / .92); --row: rgb(255 255 255 / .86); --t2: rgb(255 255 255 / .62); --t3: rgb(255 255 255 / .42);
+  --ico: rgb(255 255 255 / .78); --hover: rgb(255 255 255 / .088); --act: rgb(255 255 255 / .12); --actRim: rgb(255 255 255 / .22);
+  --capOn: rgb(255 255 255 / .08); --halfOn: rgb(255 255 255 / .14);
+  --tile: rgb(255 255 255 / .065); --tileH: rgb(255 255 255 / .105); --tileRim: rgb(255 255 255 / .09);
+  --accent: 122 162 247; --accentWords: #7AA2F7; --danger: #F26D6D; --dangerWords: #f58787; --shadow: rgb(0 0 0 / .44); --canvas: #111318; --rim: rgb(255 255 255 / .07);
+  --page: #14171c; --page2: #1c2027; --pageInk: #e8eaee; --pageDim: #9aa2ae; --pageLine: #2a2f38; --pageBtn: #262b34;
+  --wall: radial-gradient(1000px 600px at 12% 10%, #3b4a63, transparent), radial-gradient(900px 700px at 90% 90%, #5a4258, transparent), #23262f;
+  color-scheme: dark; color: var(--t1);
+}
+.win[data-look=light] {
+  --ink: 0 0 0; --glass: rgb(243 242 245 / .80); --glassSolid: #f3f2f5; --card: rgb(246 245 248 / .92);
+  --t1: rgb(0 0 0 / .88); --row: rgb(0 0 0 / .82); --t2: rgb(0 0 0 / .60); --t3: rgb(0 0 0 / .42);
+  --ico: rgb(0 0 0 / .78); --hover: rgb(0 0 0 / .065); --act: rgb(255 255 255 / .84); --actRim: rgb(0 0 0 / .12);
+  --capOn: rgb(255 255 255 / .62); --halfOn: rgb(255 255 255 / .90);
+  --tile: rgb(0 0 0 / .045); --tileH: rgb(0 0 0 / .08); --tileRim: rgb(0 0 0 / .095);
+  --accentWords: #2f5fc4; --danger: #D93C3C; --dangerWords: #b92626; --shadow: rgb(0 0 0 / .24); --canvas: #fff; --rim: rgb(0 0 0 / .08);
+  --page: #fff; --page2: #f4f5f7; --pageInk: #1c2128; --pageDim: #5f6875; --pageLine: #e4e7eb; --pageBtn: #eceef1;
+  --wall: radial-gradient(1000px 600px at 12% 10%, #d3dae4, transparent), radial-gradient(900px 700px at 90% 90%, #e6dcd9, transparent), #d9dbdf;
+  color-scheme: light;
+}
+.win { position: relative; min-width: 940px; height: 760px; overflow: hidden; border-radius: 12px; background: var(--wall); user-select: none; -webkit-user-select: none; }
+.frame { position: absolute; inset: 0; background: linear-gradient(rgb(var(--accent) / .08), rgb(var(--accent) / .08)), var(--glass); }
+
+/* sidebar */
+.side { position: absolute; top: 0; bottom: 0; left: 0; width: 308px; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+.win[data-side=right] .side { left: auto; right: 0; }
+.win[data-bar=hidden] .side { z-index: 30; top: 6px; bottom: 6px; left: 6px; border-radius: 10px; background: linear-gradient(rgb(var(--accent) / .08), rgb(var(--accent) / .08)), var(--glassSolid); box-shadow: 0 6px 28px var(--shadow), inset 0 0 0 1px rgb(var(--ink) / .12); transform: translateX(-340px); visibility: hidden; transition: transform .11s cubic-bezier(.14,0,.53,1), visibility 0s .11s; }
+.win[data-bar=hidden][data-side=right] .side { left: auto; right: 6px; transform: translateX(340px); }
+.win[data-bar=hidden].peek .side { transform: none !important; visibility: visible; transition: transform .268s cubic-bezier(.2,.95,.3,1.04); }
+.win[data-bar=zero] .side { display: none; }
+.util { height: 32px; display: flex; align-items: center; gap: 7px; padding: 0 2px; color: rgb(var(--ink) / .58); }
+.util span { width: 28px; height: 28px; display: grid; place-items: center; }
+.util b { flex: 1; }
+.url { height: 34px; border-radius: 10px; background: rgb(var(--ink) / .09); display: flex; align-items: center; gap: 8px; padding: 0 12px; color: var(--t2); overflow: hidden; white-space: nowrap; }
+.ess { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.ess div { height: 40px; border-radius: 10px; background: var(--tile); box-shadow: inset 0 0 0 1px var(--tileRim); display: grid; place-items: center; }
+.list { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 3px; }
+.line { height: 17px; display: grid; align-items: center; padding: 0 8px; }
+.line::before { content: ""; height: 1px; background: rgb(var(--ink) / .1); }
+.fav { width: 16px; height: 16px; flex: none; border-radius: 4px; display: block; }
+.row { position: relative; height: 34px; border-radius: 8px; display: flex; align-items: center; gap: 7px; padding: 0 9px; color: var(--row); font-weight: 500; cursor: pointer; width: 100%; text-align: left; }
+.row:hover, .row.lit { background: var(--hover); }
+.row.on { background: var(--act); box-shadow: inset 0 0 0 1px var(--actRim); color: var(--t1); }
+.row.new { color: var(--t2); }
+.name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; -webkit-mask: linear-gradient(90deg, #000 calc(100% - 24px), transparent); mask: linear-gradient(90deg, #000 calc(100% - 24px), transparent); }
+.split { position: relative; height: 34px; border-radius: 8px; padding: 3px; display: flex; gap: 3px; background: rgb(var(--ink) / .06); box-shadow: inset 0 0 0 1px rgb(var(--ink) / .10); }
+.split.on { background: var(--capOn); box-shadow: inset 0 0 0 1px color-mix(in srgb, rgb(var(--accent)) 30%, var(--actRim)), 0 0 9px rgb(var(--accent) / .16); }
+.half { position: relative; flex: 1 1 0; min-width: 0; height: 28px; border-radius: 6px; background: rgb(var(--ink) / .06); display: flex; align-items: center; gap: 6px; padding: 0 5px 0 6px; font-size: 12px; font-weight: 500; color: var(--row); cursor: pointer; touch-action: none; }
+.half:hover, .half.lit { background: rgb(var(--ink) / .13); }
+.half.on { background: var(--halfOn); box-shadow: inset 0 0 0 1px rgb(var(--accent) / .55); color: var(--t1); }
+.half.on.lit, .half.on:hover { background: color-mix(in srgb, rgb(var(--ink)) 7%, var(--halfOn)); }
+.half .fav { width: 14px; height: 14px; }
+.half.zzz { color: rgb(var(--ink) / .5); }
+.half.zzz .fav { opacity: .55; }
+.half.held { z-index: 5; box-shadow: inset 0 0 0 1.5px rgb(var(--accent) / .7), 0 3px 10px var(--shadow); background: var(--glassSolid); cursor: grabbing; }
+.nap { position: absolute; right: 2px; top: 3px; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; opacity: 0; color: rgb(var(--ink) / .72); }
+.nap svg.i { width: 14px; height: 14px; }
+.half:hover .nap { opacity: 1; }
+.half:hover .name { margin-right: 18px; }
+.nap:hover { background: rgb(var(--ink) / .16); }
+.dots { height: 28px; display: flex; align-items: center; justify-content: center; gap: 9px; }
+.dots i { width: 7px; height: 7px; border-radius: 50%; background: rgb(var(--ink) / .26); }
+.dots i:first-child { background: rgb(var(--accent)); }
+
+/* pages */
+.canvas { position: absolute; top: 6px; bottom: 6px; left: 308px; right: 6px; }
+.win[data-side=right] .canvas { left: 6px; right: 308px; }
+.win[data-w=narrow] .side { width: 220px; }
+.win[data-w=narrow] .canvas { left: 220px; }
+.win[data-w=narrow][data-side=right] .canvas { left: 6px; right: 220px; }
+.win[data-bar=hidden] .canvas { left: 6px !important; right: 6px !important; }
+.win[data-bar=zero] .canvas { inset: 0 !important; }
+.win[data-bar=zero] .sheet { border-radius: 0; }
+.win[data-bar=zero] .strip { display: none; }
+.pane { position: absolute; top: 0; bottom: 0; }
+.sheet { position: absolute; inset: 0; border-radius: 10px; overflow: hidden; background: var(--page); color: var(--pageInk); }
+.sheet::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px var(--rim); pointer-events: none; z-index: 5; }
+.many .pane.on .sheet::after { box-shadow: inset 0 0 0 1.5px rgb(var(--accent) / .55); }
+.pane.lift { z-index: 10; }
+.pane.lift .sheet { box-shadow: 0 6px 28px var(--shadow); }
+.dragging, .dragging * { cursor: grabbing !important; }
+.dragging .sheet { pointer-events: none; }
+
+/* the handle: lives in the 6 px frame above the page, never on the page */
+.strip { position: absolute; left: 12px; right: 12px; top: -6px; height: 6px; cursor: grab; display: none; border-radius: 3px; touch-action: none; }
+.many .strip { display: grid; place-items: center; }
+.strip::before { content: ""; width: 44px; height: 3px; border-radius: 2px; background: rgb(var(--ink) / .36); opacity: 0; transition: opacity .2s, width .14s cubic-bezier(.22,1,.36,1), height .14s cubic-bezier(.22,1,.36,1), background-color .09s; }
+.near .strip::before { opacity: 1; transition-duration: .09s, .14s, .14s, .09s; }
+.strip.over::before, .strip:hover::before, .strip:focus-visible::before { opacity: 1; width: 64px; height: 4px; background: rgb(var(--ink) / .62); }
+.lift .strip::before { opacity: 1; width: 64px; height: 4px; background: rgb(var(--accent)); }
+.strip:focus-visible { outline: none; }
+.strip:focus-visible::before { box-shadow: 0 0 0 1px var(--glassSolid), 0 0 0 3px rgb(var(--accent) / .85); }
+.dragging .pane:not(.lift) .strip::before { opacity: 0; }
+.gut { position: absolute; top: 0; bottom: 0; width: 10px; z-index: 6; cursor: col-resize; display: grid; place-items: center; touch-action: none; }
+.gut::before { content: ""; width: 2px; height: 40px; border-radius: 1px; background: rgb(var(--ink) / .4); opacity: 0; transition: opacity .09s; }
+.gut:hover::before, .gut.held::before { opacity: 1; }
+.gut.held::before { background: rgb(var(--accent)); }
+.dragging .gut { display: none; }
+
+/* the card */
+.card { position: absolute; z-index: 50; width: 260px; padding: 8px; border-radius: 10px; background: linear-gradient(rgb(var(--accent) / .05), rgb(var(--accent) / .05)), var(--card); -webkit-backdrop-filter: blur(24px); backdrop-filter: blur(24px); box-shadow: 0 6px 28px var(--shadow), inset 0 0 0 1px rgb(var(--ink) / .12); transform-origin: left 17px; }
+.win[data-side=right] .card { transform-origin: right 17px; }
+.head { height: 35px; position: relative; }
+.head .fav { position: absolute; left: 0; top: 1px; }
+.head b { display: block; margin-left: 23px; height: 18px; line-height: 18px; font-weight: 600; }
+.head small { display: block; margin: 2px 0 0 23px; height: 15px; line-height: 15px; font-size: 11px; color: var(--t2); }
+.tiles { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 6px; margin-top: 8px; }
+.tile { height: 44px; border-radius: 8px; background: var(--tile); box-shadow: inset 0 0 0 1px var(--tileRim); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: 10px; line-height: 12px; font-weight: 500; color: var(--t2); transition: background-color .2s; }
+.tile svg { color: var(--ico); }
+.tile:hover { background: var(--tileH); transition-duration: .05s; }
+.tile:active { transform: scale(.97); }
+.tile.set { background: rgb(var(--accent) / .14); box-shadow: inset 0 0 0 1px rgb(var(--accent) / .30); color: var(--accentWords); }
+.tile.set svg { color: var(--accentWords); }
+.tile:disabled { opacity: .38; cursor: default; }
+.meter { height: 14px; margin-top: 6px; display: flex; align-items: center; font-size: 11px; line-height: 14px; color: var(--t3); white-space: nowrap; font-feature-settings: "tnum"; }
+.meter svg { width: 10px; height: 10px; margin: 0 10px 0 3px; }
+.meter b { font-weight: 500; color: var(--t2); }
+.meter i { font-style: normal; margin-left: auto; }
+.sect { margin: 8px -4px -4px; padding-top: 4px; position: relative; display: flex; align-items: center; height: 31px; }
+.sect::before { content: ""; position: absolute; top: 0; left: 4px; right: 4px; height: 1px; background: rgb(var(--ink) / .08); }
+.sect u { flex: 1; text-decoration: none; }
+.win[data-side=right] .sect { flex-direction: row-reverse; }
+.act { height: 26px; border-radius: 6px; padding: 0 7px; font-size: 11px; font-weight: 500; color: var(--t2); white-space: nowrap; transition: background-color .2s, color .2s; }
+.act:hover { background: rgb(var(--ink) / .08); color: var(--t1); transition-duration: .05s; }
+.act.end { color: rgb(var(--ink) / .5); }
+.act.end:hover { color: var(--t1); }
+.act.bad { color: var(--dangerWords); }
+.act.bad:hover { background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--dangerWords); }
+.step { display: flex; align-items: center; font-size: 11px; font-weight: 500; color: var(--t2); }
+.step .act { width: 26px; padding: 0; display: grid; place-items: center; }
+.step svg { width: 14px; height: 14px; }
+.step .act:disabled { opacity: .3; cursor: default; background: none; }
+.rows { margin: 6px -4px -4px; display: flex; flex-direction: column; }
+.rows .pick { height: 28px; border-radius: 6px; padding: 0 10px; text-align: left; font-weight: 500; color: var(--row); }
+.rows .pick:hover { background: rgb(var(--ink) / .08); }
+.rows .pick:disabled { opacity: .38; background: none; cursor: default; }
+.rows .pick.bad { color: var(--dangerWords); }
+.rows hr { border: 0; height: 1px; margin: 4px 10px; background: rgb(var(--ink) / .08); }
+.rows .two { display: flex; }
+.rows .two .pick { flex: 1; }
+.win :is(.row, .half, .act, .tile, .pick):focus-visible { outline: 2px solid rgb(var(--accent) / .85); outline-offset: 1px; }
+.win :is(.act, .pick):focus-visible { outline-offset: -2px; }
+.tip { position: absolute; z-index: 60; padding: 5px 10px; border-radius: 8px; font-size: 12px; background: var(--glassSolid); box-shadow: 0 3px 14px var(--shadow), inset 0 0 0 1px rgb(var(--ink) / .13); white-space: nowrap; pointer-events: none; }
+.tip kbd { font: inherit; font-size: 11px; margin-left: 6px; padding: 1px 5px; border-radius: 4px; background: rgb(var(--ink) / .10); color: var(--t2); }
+#cursor { position: absolute; z-index: 99; width: 22px; height: 22px; pointer-events: none; filter: drop-shadow(0 1px 2px rgb(0 0 0 / .5)); }
+
+/* made-up sites */
+.site { position: absolute; inset: 0; display: flex; flex-direction: column; font-size: 14px; }
+.top { height: 46px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 14px; border-bottom: 1px solid var(--pageLine); background: var(--page); white-space: nowrap; }
+.top strong { font-weight: 650; }
+.top nav { margin: 0 auto; display: flex; gap: 2px; }
+.top nav button { padding: 5px 10px; border-radius: 7px; color: var(--pageDim); }
+.top nav button:hover { background: var(--page2); }
+.top nav button.sel { background: var(--pageBtn); color: var(--pageInk); font-weight: 600; }
+.body { padding: 20px 22px; overflow: hidden; flex: 1; }
+.body h2 { font-size: 23px; line-height: 1.2; letter-spacing: -.015em; margin-bottom: 6px; text-wrap: balance; }
+.body p { color: var(--pageDim); max-width: 46ch; }
+.hills { height: 200px; flex: none; width: 100%; display: block; }
+.facts { display: flex; flex-wrap: wrap; gap: 8px 28px; margin: 16px 0; }
+.facts b { display: block; font-size: 17px; }
+.facts span { color: var(--pageDim); font-size: 12px; }
+.todo { list-style: none; padding: 0; margin-top: 14px; }
+.todo label { display: flex; gap: 10px; align-items: center; padding: 9px 0; border-bottom: 1px solid var(--pageLine); cursor: pointer; }
+.todo input { width: 16px; height: 16px; accent-color: #4b8f63; }
+.todo input:checked + span { color: var(--pageDim); text-decoration: line-through; }
+.day { display: grid; grid-template-columns: 74px 28px 1fr auto; gap: 8px; align-items: center; padding: 11px 0; border-bottom: 1px solid var(--pageLine); }
+.day em { font-style: normal; color: var(--pageDim); }
+.start { display: grid; place-content: center; justify-items: center; gap: 14px; height: 100%; padding: 0 20px; }
+.start input { width: min(320px, 90%); height: 38px; border-radius: 10px; border: 1px solid var(--pageLine); background: var(--page2); padding: 0 13px; outline: none; }
+.start input:focus { border-color: rgb(var(--accent)); }
+.start h2 { font-weight: 600; font-size: 18px; }
+.still *, .still *::before { transition: none !important; }
+</style>
+</head>
+<body>
+<form class="bench" id="bench" aria-label="Mockup controls">
+  <fieldset><legend>Split</legend><label><input type="radio" name="n" value="2" checked><span>2 pages</span></label><label><input type="radio" name="n" value="3"><span>3 pages</span></label></fieldset>
+  <fieldset><legend>Card</legend><label><input type="radio" name="card" value="a" checked><span>A (my pick)</span></label><label><input type="radio" name="card" value="b"><span>B</span></label></fieldset>
+  <fieldset><legend>Sidebar</legend><label><input type="radio" name="bar" value="shown" checked><span>Normal</span></label><label><input type="radio" name="bar" value="narrow"><span>Narrow</span></label><label><input type="radio" name="bar" value="hidden"><span>Hidden</span></label><label><input type="radio" name="bar" value="zero"><span>Zero-chrome</span></label></fieldset>
+  <fieldset><legend>Side</legend><label><input type="radio" name="side" value="left" checked><span>Left</span></label><label><input type="radio" name="side" value="right"><span>Right</span></label></fieldset>
+  <fieldset><legend>Look</legend><label><input type="radio" name="look" value="dark" checked><span>Dark</span></label><label><input type="radio" name="look" value="light"><span>Light</span></label></fieldset>
+  <fieldset><legend>Motion</legend><label><input type="radio" name="motion" value="full" checked><span>Full</span></label><label><input type="radio" name="motion" value="reduced"><span>Reduced</span></label></fieldset>
+  <button type="button" id="again">Start over</button>
+</form>
+<div class="stage"><div class="win" id="win">
+  <div class="frame"></div>
+  <div class="canvas" id="canvas"></div>
+  <aside class="side" id="side" aria-label="Sidebar"></aside>
+</div></div>
+<div class="say"><span id="hint"></span><span id="live" role="status" aria-live="polite"></span></div>
+
+<script>
+"use strict";
+const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const win = $("#win"), canvas = $("#canvas"), side = $("#side");
+const GAP = 6;
+const P = { // Lucide paths, as in Ravel's shared icon set; takeOut (arrow-down-from-line) is the one new icon
+  pin: '<path d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>',
+  unpin: '<path d="M12 17v5M15 9.34V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H7.89M2 2l20 20M9 9v1.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h11"/>',
+  star: '<path d="M11.53 2.3a.53.53 0 0 1 .95 0l2.31 4.68a2.12 2.12 0 0 0 1.6 1.16l5.16.76a.53.53 0 0 1 .3.9l-3.74 3.64a2.12 2.12 0 0 0-.61 1.88l.88 5.14a.53.53 0 0 1-.77.56l-4.62-2.43a2.12 2.12 0 0 0-1.97 0L6.4 21.01a.53.53 0 0 1-.77-.56l.88-5.14a2.12 2.12 0 0 0-.61-1.88L2.16 9.8a.53.53 0 0 1 .3-.91l5.16-.75a2.12 2.12 0 0 0 1.6-1.16z"/>',
+  split: '<path d="M5 3H19A2 2 0 0 1 21 5V19A2 2 0 0 1 19 21H5A2 2 0 0 1 3 19V5A2 2 0 0 1 5 3ZM12 3V21"/>',
+  plus: '<path d="M5 12H19M12 5V19"/>', minus: '<path d="M5 12H19"/>', close: '<path d="M18 6L6 18M6 6L18 18"/>',
+  left: '<path d="M12 19L5 12L12 5M19 12H5"/>', right: '<path d="M5 12H19M12 5L19 12L12 19"/>',
+  takeOut: '<path d="M19 3H5M12 21V7M6 15l6 6 6-6"/>',
+  sun: '<path d="M8 12A4 4 0 1 0 16 12A4 4 0 1 0 8 12ZM12 2V4M12 20V22M4.93 4.93L6.34 6.34M17.66 17.66L19.07 19.07M2 12H4M20 12H22M6.34 17.66L4.93 19.07M19.07 4.93L17.66 6.34"/>',
+  power: '<path d="M12 2v10M18.4 6.6a9 9 0 1 1-12.77.04"/>',
+  more: '<path d="M12 12h.01M19 12h.01M5 12h.01"/>', bar: '<path d="M5 3H19A2 2 0 0 1 21 5V19A2 2 0 0 1 19 21H5A2 2 0 0 1 3 19V5A2 2 0 0 1 5 3ZM9 3V21"/>',
+  again: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16M8 16H3v5"/>', globe: '<path d="M2 12A10 10 0 1 0 22 12A10 10 0 1 0 2 12ZM12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20M2 12h20"/>',
+};
+const ic = n => `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${P[n]}</svg>`;
+const fav = (bg, d) => `<svg class="fav" viewBox="0 0 16 16" aria-hidden="true"><rect width="16" height="16" rx="4" fill="${bg}"/>${d}</svg>`;
+const FAV = {
+  t1: fav("#3f7d58", '<path d="M2.5 12 6.5 5l2.4 4 1.3-2 3.3 5z" fill="#fff"/>'),
+  t2: fav("#d98c3a", '<path d="M4 5h1.5M7 5h5M4 8h1.5M7 8h5M4 11h1.5M7 11h5" stroke="#fff" stroke-width="1.5"/>'),
+  t3: fav("#4a86c9", '<circle cx="10" cy="6" r="2.6" fill="#ffd769"/><path d="M4 12a2.4 2.4 0 0 1 .4-4.7 3 3 0 0 1 5.7.8A2 2 0 0 1 10.600 12z" fill="#fff"/>'),
+  t4: fav("#8c5a78", '<path d="M3 8l5-4.300L13 8v4.500H9.600V9.500H6.400v3H3z" fill="#fff"/>'),
+  t5: fav("#5d6673", '<path d="M6.500 3 4 13M9.500 3 12 13M8 4v1.500M8 7.500V9M8 11v1.500" stroke="#fff" stroke-width="1.300"/>'),
+  t6: fav("#46617d", '<path d="M3 4.500c2-.8 3.600-.5 5 .6 1.400-1.100 3-1.400 5-.6v7c-2-.8-3.600-.5-5 .6-1.400-1.100-3-1.400-5-.6z" fill="#fff"/>'),
+};
+const hills = '<svg class="hills" viewBox="0 0 800 200" preserveAspectRatio="xMidYMax slice" aria-hidden="true"><rect width="800" height="200" fill="#a9c6d8"/><circle cx="610" cy="58" r="24" fill="#f6e3b0"/><path d="M0 120 130 50l90 60 110-80 140 100 120-60 210 90v60H0z" fill="#7fa3a0"/><path d="M0 150 180 96l140 60 160-50 150 50 170-44v88H0z" fill="#4e7f6b"/><path d="M0 178c140-30 220 12 380-8s260-24 420 4v26H0z" fill="#2f5c49"/><path d="M90 196c60-26 120-10 170-28s60-44 120-48 80 20 130 6" fill="none" stroke="#f3d27a" stroke-width="4" stroke-dasharray="2 9" stroke-linecap="round"/></svg>';
+const nav = (...a) => `<nav>${a.map((x, i) => `<button class="${i ? "" : "sel"}" data-nav>${x}</button>`).join("")}</nav>`;
+const T = {
+  t1: { t: "Cedar Loop trail guide", h: "trails.example", mb: 412, page: `<div class="site"><div class="top"><strong>Trails</strong>${nav("Map", "Photos", "Reviews")}</div>${hills}<div class="body"><h2>Cedar Loop</h2><p>An easy half-day walk through old cedars, with one steep stretch up to the lookout.</p><div class="facts"><div><b>9.4 km</b><span>Length</span></div><div><b>310 m</b><span>Climb</span></div><div><b>3 h</b><span>Usual time</span></div></div><p>Dogs are welcome on a lead. The last bus back leaves at 17:40.</p></div></div>` },
+  t2: { t: "Packing list", h: "notes.example", mb: 236, page: `<div class="site"><div class="top"><strong>Notes</strong>${nav("List", "Board")}</div><div class="body"><h2>Packing list</h2><p>For Saturday. Tick things off as they go in the bag.</p><ul class="todo">${["Rain jacket", "Water, two bottles", "Sandwiches", "Map, on paper", "Head torch", "Dog lead"].map((x, i) => `<li><label><input type="checkbox" ${i < 2 ? "checked" : ""}><span>${x}</span></label></li>`).join("")}</ul></div></div>` },
+  t3: { t: "Weekend weather", h: "weather.example", mb: 184, page: `<div class="site"><div class="top"><strong>Skies</strong>${nav("Days", "Hours")}</div><div class="body"><h2>Cedar Valley</h2><p>Dry on Saturday, with rain coming in late on Sunday.</p><div style="margin-top:12px">${[["Friday", "Cloud", "11°"], ["Saturday", "Sun", "16°"], ["Sunday", "Late rain", "13°"], ["Monday", "Rain", "10°"]].map(([a, b, c]) => `<div class="day"><b>${a}</b><span>${FAV.t3}</span><em>${b}</em><b>${c}</b></div>`).join("")}</div></div></div>` },
+  t4: { t: "Cabin by the lake", h: "stay.example", mb: 298, next: "Freezes in 4 min" },
+  t5: { t: "Road conditions", h: "roads.example", mb: 121, next: "Freezes in 7 min" },
+  t6: { t: "Reading list", h: "books.example", mb: 0, zzz: true, next: "Your spot is saved" },
+};
+const plain = t => `<div class="site"><div class="top"><strong>${t.t}</strong>${nav("Home", "About")}</div><div class="body"><h2>${t.t}</h2><p>An ordinary page, not in a split.</p></div></div>`;
+
+/* ---- state ---- */
+let S, seq = 0;
+const opt = { n: "2", card: "a", bar: "shown", side: "left", look: "dark", motion: "full" };
+const reduced = () => opt.motion === "reduced";
+function reset() {
+  const ids = opt.n === "3" ? ["t1", "t2", "t3"] : ["t1", "t2"];
+  S = { tabs: structuredClone(T), pinned: [{ id: "t6" }], today: [{ split: "s1", ids, w: ids.map(() => 1 / ids.length) }, ...["t3", "t4", "t5"].filter(i => !ids.includes(i)).map(id => ({ id }))], on: "t1", ess: 3, confirm: false };
+  canvas.innerHTML = ""; hideCard(true); draw();
+}
+const rowsAll = () => [...S.pinned, ...S.today];
+const splitOf = id => rowsAll().find(r => r.split && r.ids.includes(id));
+const listOf = row => S.pinned.includes(row) ? S.pinned : S.today;
+const rowOf = id => rowsAll().find(r => r.id === id || (r.split && r.ids.includes(id)));
+const awake = id => !S.tabs[id].zzz;
+const seen = () => { const s = splitOf(S.on); return s ? (s.ids.filter(awake).length ? s.ids.filter(awake) : [S.on]) : S.on ? [S.on] : []; };
+const say = t => { $("#live").textContent = t; };
+const uneven = s => Math.max(...s.w) - Math.min(...s.w) > .02;
+
+/* ---- drawing ---- */
+const kids = new Map();
+function draw({ glide = true } = {}) {
+  const old = new Map($$("[data-key]", side).map(e => [e.dataset.key, e.getBoundingClientRect()]));
+  const wasFocus = document.activeElement?.closest?.("#side [data-key]")?.dataset.key;
+  const tabRow = r => `<button class="row ${S.on === r.id ? "on" : ""}" data-tab="${r.id}" data-key="${r.id}">${FAV[r.id] || ic("globe")}<span class="name">${S.tabs[r.id].t}</span></button>`;
+  const splitRow = r => `<div class="split ${r.ids.includes(S.on) ? "on" : ""}" data-key="${r.split}" role="group" aria-label="Split View">${r.ids.map(id => `<div class="half ${S.on === id ? "on" : ""} ${awake(id) ? "" : "zzz"}" role="button" tabindex="0" data-tab="${id}" data-half="${r.split}" data-key="${id}">${FAV[id] || ic("globe")}<span class="name">${S.tabs[id].t}</span><button class="nap" tabindex="-1" data-nap="${id}" aria-label="${awake(id) ? "Unload" : "Close"}">${ic(awake(id) ? "minus" : "close")}</button></div>`).join("")}</div>`;
+  const rows = l => l.map(r => r.split ? splitRow(r) : tabRow(r)).join("");
+  side.innerHTML = `<div class="util"><span>${ic("more")}</span><span>${ic("bar")}</span><b></b><span>${ic("left")}</span><span>${ic("right")}</span><span>${ic("again")}</span></div>
+    <div class="url">${ic("globe")}<span>${S.on ? S.tabs[S.on].h : ""}</span></div>
+    <div class="ess">${["#5b8def", "#d9675b", "#56a37c", "#a678c8"].slice(0, S.ess).map((c, i) => `<div><svg class="fav" viewBox="0 0 16 16"><rect width="16" height="16" rx="${[4, 8, 5, 4][i]}" fill="${c}"/><circle cx="8" cy="8" r="3" fill="#fff"/></svg></div>`).join("")}</div>
+    <div class="list">${rows(S.pinned)}<div class="line"></div><button class="row new" data-new data-key="new">${ic("plus")}<span>New Tab</span></button>${rows(S.today)}</div>
+    <div class="dots"><i></i><i></i><i></i></div>`;
+  if (glide && !reduced()) for (const e of $$("[data-key]", side)) {
+    const o = old.get(e.dataset.key), n = e.getBoundingClientRect(); if (!o || !o.width) continue;
+    let dx = o.x - n.x, dy = o.y - n.y;
+    const dad = e.dataset.half && old.get(e.dataset.half);
+    if (dad) { const dn = e.parentNode.getBoundingClientRect(); dx -= dad.x - dn.x; dy -= dad.y - dn.y; }
+    if (Math.abs(dx) + Math.abs(dy) > 1) e.animate([{ transform: `translate(${dx}px,${dy}px)` }, { transform: "none" }], { duration: 220, easing: "cubic-bezier(.2,.9,.25,1)" });
+  }
+  if (wasFocus) $(`[data-key="${wasFocus}"]`, side)?.focus({ preventScroll: true });
+  light(); pages(glide);
+}
+function geometry(ids, W = canvas.clientWidth) {
+  const s = splitOf(ids[0]), sum = ids.reduce((a, id) => a + (s ? s.w[s.ids.indexOf(id)] : 1), 0), use = W - GAP * (ids.length - 1);
+  let x = 0; return ids.map((id, i) => { const w = i === ids.length - 1 ? W - x : Math.round(use * (s ? s.w[s.ids.indexOf(id)] : 1) / sum); const r = { id, x, w }; x += w + GAP; return r; });
+}
+function pages(glide) {
+  const ids = seen(), g = geometry(ids);
+  canvas.classList.toggle("many", ids.length > 1);
+  for (const [id, el] of kids) if (!S.tabs[id]) { el.remove(); kids.delete(id); }
+  for (const id of Object.keys(S.tabs)) {
+    let el = kids.get(id); const r = g.find(q => q.id === id);
+    if (!r) { if (el) el.style.display = "none"; continue; }
+    if (!el || !el.isConnected) {
+      el = document.createElement("div"); el.className = "pane"; el.dataset.pane = id;
+      el.innerHTML = `<div class="sheet">${S.tabs[id].page || plain(S.tabs[id])}</div><div class="strip" role="button" tabindex="0" data-strip="${id}"></div>`;
+      canvas.append(el); kids.set(id, el);
+    }
+    const was = el.style.display === "none" || !el.style.width ? null : el.getBoundingClientRect();
+    el.style.display = ""; el.style.transform = ""; el.style.transition = ""; el.style.left = r.x + "px"; el.style.width = r.w + "px";
+    el.classList.toggle("on", id === S.on);
+    $(".strip", el).setAttribute("aria-label", `Move ${S.tabs[id].t}. Drag, or press Left and Right.`);
+    if (!glide) continue;
+    const now = el.getBoundingClientRect();
+    if (!was) el.animate(reduced() ? [{ opacity: 0 }, { opacity: 1 }] : [{ opacity: .6, transform: "scale(.985)" }, { opacity: 1, transform: "none" }], { duration: reduced() ? 120 : 205, easing: "cubic-bezier(.32,.72,0,1)" });
+    else if (Math.abs(was.x - now.x) > 1 && Math.abs(was.width - now.width) < now.width * .04 + 2) el.animate(reduced() ? [{ opacity: .35 }, { opacity: 1 }] : [{ transform: `translateX(${was.x - now.x}px)` }, { transform: "none" }], { duration: reduced() ? 120 : 205, easing: "cubic-bezier(.32,.72,0,1)" });
+  }
+  $$(".gut", canvas).forEach(e => e.remove());
+  g.slice(0, -1).forEach((r, i) => { const e = document.createElement("div"); e.className = "gut"; e.dataset.gut = i; e.style.left = r.x + r.w - 2 + "px"; canvas.append(e); });
+}
+
+/* ---- what the controls do ---- */
+function toFront(id) { S.tabs[id].zzz = false; const s = splitOf(id); S.on = id; draw(); if (s) say(""); }
+function reorder(s, ids) { s.w = ids.map(id => s.w[s.ids.indexOf(id)]); s.ids = ids; }          // a page keeps its width when it moves
+function moveBy(id, d) {
+  const s = splitOf(id); if (!s) return; const a = [...s.ids], i = a.indexOf(id), j = i + d; if (j < 0 || j >= a.length) return;
+  a.splice(i, 1); a.splice(j, 0, id); reorder(s, a); draw();
+  say(`${S.tabs[id].t} is now ${j === 0 ? "on the left" : j === a.length - 1 ? "on the right" : "in the middle"}.`);
+}
+function takeOut(id, gone) {
+  const s = splitOf(id), l = listOf(s), i = s.ids.indexOf(id), at = l.indexOf(s);
+  s.ids.splice(i, 1); s.w.splice(i, 1); const sum = s.w.reduce((a, b) => a + b, 0); s.w = s.w.map(x => x / sum);
+  const next = s.ids[Math.min(i, s.ids.length - 1)];
+  if (S.on === id) { S.on = next; S.tabs[next].zzz = false; }                                       // what is left stays on screen
+  const left = s.ids.length > 1 ? s : { id: s.ids[0] };
+  l.splice(at, 1, left, ...(gone ? [] : [{ id }]));
+}
+function newTab(row) {
+  const id = "n" + ++seq; S.tabs[id] = { t: "New Tab", h: "New Tab", mb: 38, page: `<div class="start"><h2>What's next?</h2><input aria-label="Search or enter an address" placeholder="Search or enter an address"></div>` };
+  if (row) { if (!row.split) { const l = listOf(row), s = { split: "s" + ++seq, ids: [row.id], w: [1] }; l[l.indexOf(row)] = s; row = s; } row.ids.push(id); row.w = row.ids.map(() => 1 / row.ids.length); }
+  else S.today.unshift({ id });
+  S.on = id; draw(); $("input", kids.get(id))?.focus({ preventScroll: true });
+}
+const ACT = {
+  pin(id) { const r = rowOf(id), l = listOf(r); l.splice(l.indexOf(r), 1); if (l === S.pinned) S.today.unshift(r); else S.pinned.push(r); draw(); say(l === S.pinned ? "Unpinned." : r.split ? "Pinned together." : "Pinned."); done(); },
+  add(id) { done(); newTab(rowOf(id)); },
+  out(id) { takeOut(id); draw(); say(`${S.tabs[id].t} is out of the split, just below it.`); done(); },
+  swap(id) { const s = splitOf(id); moveBy(id, s.ids.indexOf(id) ? -1 : 1); refresh(); },
+  left(id) { moveBy(id, -1); refresh(); },
+  right(id) { moveBy(id, 1); refresh(); },
+  even(id) { const s = splitOf(id); s.w = s.ids.map(() => 1 / s.ids.length); draw(); refresh(); say("Same width."); },
+  ask() { S.confirm = true; refresh("keep"); },
+  keep() { S.confirm = false; refresh("ask"); },
+  shut(id) { const s = splitOf(id), l = listOf(s), n = s.ids.length, at = l.indexOf(s); l.splice(at, 1); s.ids.forEach(i => delete S.tabs[i]); if (s.ids.includes(S.on)) { const r = S.today[0] || S.pinned[0]; S.on = r ? r.id || r.ids[0] : ""; if (S.on) S.tabs[S.on].zzz = false; } done(); draw(); say(`Closed ${n} tabs. Ctrl+Shift+T should bring them back.`); },
+  ess(id) { const r = rowOf(id), l = listOf(r); l.splice(l.indexOf(r), 1); S.ess = Math.min(4, S.ess + 1); if (S.on === id) S.on = (S.today[0]?.ids || [S.today[0]?.id])[0]; draw(); done(); },
+  split(id) { done(); if (S.on === id) return newTab(rowOf(id)); let r = rowOf(S.on); const mine = rowOf(id), l = listOf(mine); l.splice(l.indexOf(mine), 1); if (!r.split) { const k = listOf(r), s = { split: "s" + ++seq, ids: [r.id], w: [1] }; k[k.indexOf(r)] = s; r = s; } r.ids.push(id); r.w = r.ids.map(() => 1 / r.ids.length); S.tabs[id].zzz = false; S.on = id; draw(); },
+};
+
+/* ---- the card ---- */
+let card = null, cardId = null, over = null, inCard = false, tDwell, tGrace, tMax, tAim, warmTill = 0, leaveAt = null, aimFrom = null, last = null, lastDx = 0, byKey = false;
+const b = (act, cls, inner, tip = "", more = "") => `<button class="${cls}" data-act="${act}" ${tip ? `data-tip="${tip}"` : ""} ${more}>${inner}</button>`;
+function headHtml(id) { const t = S.tabs[id]; return `${FAV[id] || `<span class="fav">${ic("globe")}</span>`}<b class="name">${t.t}</b><small>${t.h}</small>`; }
+function meterHtml(id) { const t = S.tabs[id], z = t.zzz; return `${ic(z ? "power" : "sun")}<b>${z ? 0 : t.mb} MB</b>&nbsp;· ${z ? "Unloaded" : "Awake"}<i>${z ? "Your spot is saved" : seen().includes(id) ? "Unload after 1 h" : t.next || "Freezes in 5 min"}</i>`; }
+function tilesHtml(id) {
+  const s = splitOf(id), pin = S.pinned.includes(rowOf(id));
+  if (s) return b("pin", "tile" + (pin ? " set" : ""), ic(pin ? "unpin" : "pin") + (pin ? "Unpin split" : "Pin split"), pin ? "Unpin these tabs" : "Pin these tabs together", `aria-pressed="${pin}"`)
+    + (s.ids.length < 3 ? b("add", "tile", ic("plus") + "Add a tab", "Add a tab to this split<kbd>Ctrl+Alt+S</kbd>") : "")
+    + b("out", "tile", ic("takeOut") + "Take out", "Take this tab out of the split");
+  const full = splitOf(S.on)?.ids.length >= 3;
+  return b("pin", "tile" + (pin ? " set" : ""), ic(pin ? "unpin" : "pin") + (pin ? "Unpin" : "Pin"), pin ? "Unpin tab" : "Pin tab") + b("ess", "tile", ic("star") + "Essential", "Add to Essentials") + b("split", "tile", ic("split") + "Split", full ? "Split View holds up to 3 tabs" : "Split with current tab", full ? "disabled" : "");
+}
+function sectHtml(id) {
+  const s = splitOf(id), n = s.ids.length, i = s.ids.indexOf(id), all = n === 2 ? "Close both tabs" : `Close all ${n} tabs`;
+  if (S.confirm) return b("shut", "act bad", all) + "<u></u>" + b("keep", "act", "Keep them");
+  const move = n === 2 ? b("swap", "act", "Swap sides") : `<span class="step" role="group" aria-label="Move this page">${b("left", "act", ic("left"), "Move left", 'aria-label="Move left"' + (i ? "" : " disabled"))}Move${b("right", "act", ic("right"), "Move right", 'aria-label="Move right"' + (i < n - 1 ? "" : " disabled"))}</span>`;
+  return move + (uneven(s) ? b("even", "act", "Even widths") : "") + "<u></u>" + b("ask", "act end", "Close split");
+}
+function rowsHtml(id) {
+  const s = splitOf(id), n = s.ids.length, i = s.ids.indexOf(id), p = (a, t, m = "") => b(a, "pick", t, "", m), pin = S.pinned.includes(s);
+  return p("pin", pin ? "Unpin split" : "Pin split") + (n === 2 ? p("swap", "Swap sides") : p("left", "Move left", i ? "" : "disabled") + p("right", "Move right", i < n - 1 ? "" : "disabled")) + (uneven(s) ? p("even", "Even widths") : "") + (n < 3 ? p("add", "Add another tab") : "") + p("out", "Take this one out") + "<hr>"
+    + (S.confirm ? `<div class="two">${b("shut", "pick bad", n === 2 ? "Close both tabs" : `Close all ${n} tabs`)}${p("keep", "Keep them")}</div>` : p("ask", "Close split"));
+}
+function bodyHtml(id) {
+  const s = splitOf(id);
+  if (s && opt.card === "b") return `<div class="meter">${meterHtml(id)}</div><div class="rows">${rowsHtml(id)}</div>`;
+  return `<div class="tiles">${tilesHtml(id)}</div><div class="meter">${meterHtml(id)}</div>${s ? `<div class="sect">${sectHtml(id)}</div>` : ""}`;
+}
+const tabEl = id => $(`#side [data-tab="${id}"]`);
+function light() { $$(".lit", side).forEach(e => e.classList.remove("lit")); if (card && cardId) tabEl(cardId)?.classList.add("lit"); }
+function place(glide) {
+  const e = tabEl(cardId); if (!e) return hideCard(true);
+  const w = win.getBoundingClientRect(), c = canvas.getBoundingClientRect(), sb = side.getBoundingClientRect(), g = 8;
+  const x = opt.side === "right" ? Math.min(c.right - g - 260, sb.left - g - 260) - w.left : Math.max(c.left + g, sb.right + g) - w.left;
+  let mid = e.offsetHeight / 2; for (let q = e; q && q !== win; q = q.offsetParent) mid += q.offsetTop;   // where the row will be, even while it is still sliding there
+  const y = Math.round(Math.max(c.top - w.top + g, Math.min(mid - 17, c.bottom - w.top - g - card.offsetHeight)));
+  const was = parseFloat(card.style.top); card.style.left = Math.round(x) + "px"; card.style.top = y + "px";
+  if (glide && !reduced() && Math.abs(was - y) > 1) card.animate([{ transform: `translateY(${was - y}px)` }, { transform: "none" }], { duration: 95, easing: "cubic-bezier(.22,1,.36,1)" });
+}
+function showCard(id) {
+  if (drag || !tabEl(id)) return; clearTimeout(tDwell);
+  if (card) return bind(id);
+  S.confirm = false; cardId = id; card = document.createElement("div"); card.className = "card"; card.setAttribute("role", "group"); card.setAttribute("aria-label", "Tab actions");
+  card.innerHTML = `<div class="head">${headHtml(id)}</div><div class="rest">${bodyHtml(id)}</div>`; win.append(card); place(); light();
+  const dx = opt.side === "right" ? 6 : -6;
+  card.animate(reduced() ? [{ opacity: 0 }, { opacity: 1 }] : [{ opacity: 0, transform: `translateX(${dx}px) scale(.97)` }, { opacity: 1, transform: "none" }], { duration: reduced() ? 120 : 180, easing: "cubic-bezier(.22,1,.36,1)" });
+}
+function bind(id) {
+  if (id === cardId) return; const a = splitOf(cardId), z = splitOf(id), same = a && a === z, dir = same ? Math.sign(z.ids.indexOf(id) - z.ids.indexOf(cardId)) : 0;
+  S.confirm = false; cardId = id; $(".head", card).innerHTML = headHtml(id); $(".rest", card).innerHTML = bodyHtml(id); place(true); light(); noTip();
+  const h = [...$(".head", card).children], e = { duration: 95, easing: "cubic-bezier(.22,1,.36,1)" };
+  if (same) { h.forEach(k => k.animate(reduced() ? [{ opacity: 0 }, { opacity: 1 }] : [{ opacity: 0, transform: `translateX(${dir * 12}px)` }, { opacity: 1, transform: "none" }], e)); $(".meter", card).animate([{ opacity: 0 }, { opacity: 1 }], { duration: 90 }); }
+}
+function refresh(focus) {
+  if (!card) return; const had = document.activeElement?.closest?.(".card [data-act]")?.dataset.act;
+  $(".rest", card).innerHTML = bodyHtml(cardId); place(); light(); noTip();
+  if (had) ($(`[data-act="${focus || had}"]:not(:disabled)`, card) || $("[data-act]:not(:disabled)", card))?.focus();
+}
+function hideCard(now) {
+  [tDwell, tGrace, tMax, tAim].forEach(clearTimeout); noTip(); if (!card) return; const c = card; card = null; cardId = null; inCard = false; S && (S.confirm = false); light();
+  warmTill = now ? 0 : performance.now() + 320;
+  if (now) c.remove(); else { c.style.pointerEvents = "none"; c.animate([{ opacity: 1 }, { opacity: 0, transform: reduced() ? "none" : "scale(.98)" }], { duration: 120, easing: "cubic-bezier(.55,0,1,.45)" }).onfinish = () => c.remove(); }
+}
+function done() { if (byKey) { const id = cardId; hideCard(true); tabEl(id)?.focus(); } else hideCard(false); }
+function point(id, x, y) {                                    // same rules as today's hover card
+  if (id === over) return; const prev = over; over = id; clearTimeout(tDwell); clearTimeout(tAim);
+  if (!id) { if (card && !inCard) grace(x, y); return; }
+  if (card) {
+    if (id === cardId) { clearTimeout(tGrace); clearTimeout(tMax); return; }
+    if (aiming(x, y)) return hold(id);
+    clearTimeout(tGrace); clearTimeout(tMax); return bind(id);
+  }
+  if (performance.now() < warmTill) return showCard(id);
+  tDwell = setTimeout(() => over === id && showCard(id), 420);
+}
+// On the way to the card the pointer crosses the other half, or the rows below. The card holds still while the pointer keeps heading for it.
+function aiming(x, y) { if (!card || !aimFrom) return false; const c = card.getBoundingClientRect(), R = opt.side === "right", ex = R ? c.right : c.left; return (R ? lastDx <= -1 : lastDx >= 1) && inTri(x, y, [aimFrom[0], aimFrom[1]], [ex, Math.min(c.top, aimFrom[1] - 17)], [ex, c.bottom + 8]); }
+function hold(id) { clearTimeout(tGrace); clearTimeout(tMax); clearTimeout(tAim); tAim = setTimeout(() => { if (over === id && card && id !== cardId) bind(id); }, 110); }
+const leave = () => { if (card && !inCard && over !== cardId) hideCard(false); };
+function grace(x, y) { leaveAt = [x, y]; clearTimeout(tGrace); clearTimeout(tMax); tGrace = setTimeout(leave, 180); tMax = setTimeout(leave, 450); }
+function inTri(px, py, a, b2, c) { const d = (p, q, r) => (p[0] - r[0]) * (q[1] - r[1]) - (q[0] - r[0]) * (p[1] - r[1]), p = [px, py], u = d(p, a, b2), v = d(p, b2, c), w = d(p, c, a); return !((u < 0 || v < 0 || w < 0) && (u > 0 || v > 0 || w > 0)); }
+
+/* ---- drag to change the order: one routine for pages and for the halves in the sidebar ---- */
+let drag = null;
+function startDrag(id, x, kind) {
+  const s = splitOf(id), ids = kind === "page" ? seen() : [...s.ids], box = kind === "page" ? canvas.getBoundingClientRect() : tabEl(id).parentNode.getBoundingClientRect();
+  const el = {}, w = {}, x0 = {}; ids.forEach(i => { el[i] = kind === "page" ? kids.get(i) : tabEl(i); w[i] = el[i].offsetWidth; x0[i] = el[i].offsetLeft; }); // where they belong, even while still settling
+  const pad = kind === "page" ? 0 : 3; drag = { id, x, kind, s, ids, order: [...ids], el, w, x0, slot: { ...x0 }, pos: x0[id], gap: kind === "page" ? GAP : 3, min: pad, max: box.width - w[id] - pad };
+  hideCard(true); over = null; win.classList.add("dragging"); el[id].classList.add(kind === "page" ? "lift" : "held");
+  if (kind === "page") { const sh = $(".sheet", el[id]); if (!reduced()) sh.animate([{ transform: "none" }, { transform: "scale(.985)" }], { duration: 120, easing: "cubic-bezier(.22,1,.36,1)", fill: "forwards" }); }
+}
+function moveDrag(x) {
+  const d = drag, soft = v => v < d.min ? d.min + (v - d.min) * .15 : v > d.max ? d.max + (v - d.max) * .15 : v; d.pos = soft(d.x0[d.id] + x - d.x);
+  for (let again = true; again;) {
+    again = false; const i = d.order.indexOf(d.id), r = d.order[i + 1], l = d.order[i - 1];
+    if (r && d.pos + d.w[d.id] > d.slot[r] + d.w[r] / 2) { [d.order[i], d.order[i + 1]] = [r, d.id]; again = true; }
+    else if (l && d.pos < d.slot[l] + d.w[l] / 2) { [d.order[i], d.order[i - 1]] = [l, d.id]; again = true; }
+    if (again) { let p = d.min; d.order.forEach(k => { d.slot[k] = p; p += d.w[k] + d.gap; }); }
+  }
+  for (const k of d.ids) { const e = d.el[k]; if (k === d.id) e.style.transform = `translateX(${d.pos - d.x0[k]}px)`; else { e.style.transition = reduced() ? "" : "transform .22s cubic-bezier(.2,.9,.25,1)"; e.style.transform = `translateX(${d.slot[k] - d.x0[k]}px)`; } }
+}
+function endDrag(keep) {
+  const d = drag; drag = null; if (!d) return; win.classList.remove("dragging"); const order = keep ? d.order : d.ids, changed = order.some((k, i) => k !== d.ids[i]);
+  if (d.kind === "page") $(".sheet", d.el[d.id]).getAnimations().forEach(a => a.cancel());
+  if (changed) { const full = [...d.s.ids], spots = full.map((k, i) => order.includes(k) ? i : -1).filter(i => i >= 0); spots.forEach((p, i) => full[p] = order[i]); reorder(d.s, full); const i = full.indexOf(d.id); say(`${S.tabs[d.id].t} is now ${i === 0 ? "on the left" : i === full.length - 1 ? "on the right" : "in the middle"}.`); }
+  draw();
+  if (d.kind === "page") { const e = d.el[d.id]; setTimeout(() => e.classList.remove("lift"), reduced() ? 0 : 205); if (!reduced()) $(".sheet", e).animate([{ transform: "scale(.985)" }, { transform: "none" }], { duration: 205, easing: "cubic-bezier(.32,.72,0,1)" }); }
+}
+
+/* ---- pointer ---- */
+let press = null, resize = null, tPeek;
+function near(x, y) {
+  $$(".pane", canvas).forEach(e => { const r = e.getBoundingClientRect(), hit = canvas.classList.contains("many") && x >= r.left && x <= r.right && y >= r.top - 6 && y <= r.top + 32; e.classList.toggle("near", hit); });
+}
+document.addEventListener("pointermove", e => {
+  const x = e.clientX, y = e.clientY; if (last) { const dx = x - last[0]; if (Math.abs(dx) >= .5) lastDx = dx; }
+  if (press && !drag && !resize && Math.abs(x - press.x) >= 8 && press.kind) { startDrag(press.id, press.x, press.kind); }
+  if (drag) { moveDrag(x); last = [x, y]; return; }
+  if (resize) { const { s, i, w, x: x0, W, a, z } = resize, d = (x - x0) / W, sum = w[a] + w[z], nl = Math.max(.18, Math.min(sum - .18, w[a] + d)); s.w[a] = nl; s.w[z] = sum - nl; pages(false); $(`[data-gut="${i}"]`, canvas)?.classList.add("held"); return; }
+  const t = e.target instanceof Element ? e.target : null, hit = t && win.contains(t) && !press ? t.closest("[data-tab]")?.dataset.tab : null;
+  inCard = !!(card && t && card.contains(t)); near(x, y);
+  if (inCard) { clearTimeout(tGrace); clearTimeout(tMax); clearTimeout(tAim); over = null; leaveAt = null; }
+  else {
+    if (card && !hit && over === null && !leaveAt) grace(x, y);
+    if (hit && hit === cardId) aimFrom = [x, y]; else if (hit && hit === over && card && aiming(x, y)) hold(hit);
+    point(hit || null, x, y); if (hit) leaveAt = null;
+    if (card && leaveAt && last) { const c = card.getBoundingClientRect(), ex = opt.side === "right" ? c.right : c.left; if ((opt.side === "right" ? last[0] - x : x - last[0]) >= 1 && inTri(x, y, leaveAt, [ex, c.top], [ex, c.bottom])) { clearTimeout(tGrace); tGrace = setTimeout(leave, 180); } }
+  }
+  if (opt.bar === "hidden") { const w = win.getBoundingClientRect(), sb = side.getBoundingClientRect(), edge = opt.side === "right" ? x > w.right - 18 : x < w.left + 18, inside = y >= w.top && y <= w.bottom && x >= w.left && x <= w.right, hold = (win.classList.contains("peek") && t && side.contains(t)) || card; if ((edge && inside) || hold) { clearTimeout(tPeek); tPeek = 0; if (edge) win.classList.add("peek"); } else if (win.classList.contains("peek") && !tPeek) tPeek = setTimeout(() => { tPeek = 0; if (!card) win.classList.remove("peek"); }, 250); }
+  tips(t, x, y); last = [x, y];
+});
+win.addEventListener("pointerdown", e => {
+  if (e.button) return; byKey = false; const strip = e.target.closest("[data-strip]"), half = e.target.closest("[data-half]"), gut = e.target.closest("[data-gut]");
+  if (e.target.closest("[data-nap]")) return;
+  if (gut) { const ids = seen(), s = splitOf(ids[0]), i = +gut.dataset.gut; resize = { s, i, w: [...s.w], x: e.clientX, W: canvas.clientWidth - GAP * (ids.length - 1), a: s.ids.indexOf(ids[i]), z: s.ids.indexOf(ids[i + 1]) }; e.preventDefault(); return; }
+  if (strip) { press = { id: strip.dataset.strip, x: e.clientX, kind: "page" }; e.preventDefault(); }
+  else if (half) { press = { id: half.dataset.tab, x: e.clientX, kind: "half" }; e.preventDefault(); hideCard(true); }
+  else if (e.target.closest(".row")) hideCard(true);
+  else if (card && !card.contains(e.target)) hideCard(true);
+  const pane = e.target.closest(".sheet") && e.target.closest("[data-pane]"); if (pane && pane.dataset.pane !== S.on) { S.on = pane.dataset.pane; const f = e.target.closest("input,button"); draw({ glide: false }); f?.focus?.(); }
+});
+document.addEventListener("pointerup", e => {
+  if (resize) { resize = null; $$(".gut", canvas).forEach(g => g.classList.remove("held")); return; }
+  if (drag) { press = null; endDrag(true); return; }
+  if (press) { const { id, kind } = press; press = null; if (kind === "half" && e.target.closest?.(`[data-tab="${id}"]`)) { toFront(id); over = id; } else if (kind === "page") toFront(id); }
+});
+document.addEventListener("pointercancel", () => { press = resize = null; endDrag(false); });
+document.addEventListener("pointerleave", () => { if (!drag) { near(-1, -1); point(null, 0, 0); } });
+win.addEventListener("dblclick", e => { const g = e.target.closest("[data-gut]"); if (g) { const s = splitOf(S.on); s.w = s.ids.map(() => 1 / s.ids.length); draw(); } });
+win.addEventListener("click", e => {
+  const a = e.target.closest("[data-act]"), nap = e.target.closest("[data-nap]"), n = e.target.closest("[data-nav]"), row = e.target.closest(".row");
+  if (a && !a.disabled && cardId) { if (!e.detail) byKey = true; return ACT[a.dataset.act](cardId); }
+  if (nap) { const id = nap.dataset.nap; hideCard(true); if (awake(id)) { S.tabs[id].zzz = true; const s = splitOf(id), up = s.ids.find(awake); if (S.on === id && up) S.on = up; say(`${S.tabs[id].t} is unloaded. Click its half to wake it.`); } else { takeOut(id, true); delete S.tabs[id]; } return draw(); }
+  if (n) { $$("button", n.parentNode).forEach(q => q.classList.toggle("sel", q === n)); return; }
+  if (e.target.closest("[data-new]")) return newTab();
+  if (row?.dataset.tab) toFront(row.dataset.tab);
+});
+
+/* ---- tooltips: Ravel's own, 450 ms ---- */
+let tip = null, tipFor = null, tTip;
+function noTip() { clearTimeout(tTip); tip?.remove(); tip = tipFor = null; }
+function tips(t) { const a = t?.closest?.("[data-tip]"); if (a === tipFor) return; noTip(); tipFor = a; if (a) tTip = setTimeout(() => showTip(a), 450); }
+function showTip(a) { if (!a.isConnected) return; tip = document.createElement("div"); tip.className = "tip"; tip.innerHTML = a.dataset.tip; win.append(tip); const w = win.getBoundingClientRect(), r = a.getBoundingClientRect(); tip.style.left = Math.max(6, Math.min(w.width - tip.offsetWidth - 6, r.left - w.left + r.width / 2 - tip.offsetWidth / 2)) + "px"; tip.style.top = r.bottom - w.top + 6 + "px"; }
+
+/* ---- keyboard ---- */
+document.addEventListener("focusin", e => { const t = e.target; if (!t.matches?.(":focus-visible")) return; const tab = t.closest?.("[data-tab]"); if (tab && win.contains(tab)) { byKey = true; showCard(tab.dataset.tab); } else if (card && !card.contains(t) && !t.closest?.("#side")) hideCard(true); });
+document.addEventListener("keydown", e => {
+  if (drag && e.key === "Escape") { press = null; endDrag(false); return; }
+  if (e.ctrlKey && e.altKey && e.shiftKey && (e.code === "BracketLeft" || e.code === "BracketRight")) { e.preventDefault(); moveBy(S.on, e.code === "BracketLeft" ? -1 : 1); return; }
+  const t = e.target, half = t.closest?.("[data-half]"), strip = t.closest?.("[data-strip]"), tab = t.closest?.("[data-tab]"), inside = card && card.contains(t), step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+  if (strip && (e.key === "ArrowLeft" || e.key === "ArrowRight")) { e.preventDefault(); const id = strip.dataset.strip; moveBy(id, step); $(".strip", kids.get(id)).focus(); return; }
+  if (inside) { const all = $$("[data-act]:not(:disabled)", card), i = all.indexOf(t.closest("[data-act]")); if (e.key === "Escape") { e.preventDefault(); if (S.confirm) return ACT.keep(); const id = cardId; tabEl(id)?.focus(); return; } if (step) { e.preventDefault(); all[(i + step + all.length) % all.length].focus(); } if (e.key === "Tab") { e.preventDefault(); all[(i + (e.shiftKey ? -1 : 1) + all.length) % all.length].focus(); } return; }
+  if (tab && card) { if (e.key === "ArrowDown") { e.preventDefault(); $("[data-act]:not(:disabled)", card)?.focus(); return; } if (e.key === "Escape") { hideCard(true); return; } }
+  if (half) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); hideCard(true); toFront(half.dataset.tab); } if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); const s = splitOf(half.dataset.tab), k = s.ids[s.ids.indexOf(half.dataset.tab) + step]; if (k) tabEl(k).focus(); } }
+});
+
+/* ---- mockup controls ---- */
+const HINT = { shown: "Point at a half of the split and wait a moment. Then move the pointer to the thin frame above a page, and drag.", hidden: "Push the pointer to the window's edge: the sidebar slides out, with the same cards.", zero: "No sidebar and no frame here, so no card and no handle. Press Ctrl+Alt+Shift+[ or ] to move the page you are in." }; HINT.narrow = HINT.shown;
+function apply() { for (const k of Object.keys(opt)) opt[k] = $(`#bench [name=${k}]:checked`).value; win.dataset.side = opt.side; win.dataset.look = opt.look; win.dataset.w = opt.bar === "narrow" ? "narrow" : "normal"; win.dataset.bar = opt.bar === "narrow" ? "shown" : opt.bar; win.classList.remove("peek"); $("#hint").textContent = HINT[opt.bar]; }
+$("#bench").addEventListener("change", e => { apply(); hideCard(true); if (e.target.name === "n") reset(); else draw({ glide: false }); });
+$("#bench").addEventListener("submit", e => e.preventDefault());
+$("#again").addEventListener("click", () => { apply(); reset(); });
+addEventListener("resize", () => { hideCard(true); pages(false); });
+apply(); reset();
+
+/* for the pictures and checks only */
+window.mock = { get S() { return S; }, opt, ACT, set(o) { for (const k in o) $(`#bench [name=${k}][value="${o[k]}"]`).checked = true; apply(); reset(); win.classList.add("still"); }, showCard, hideCard, bind, draw, takeOut, startDrag, moveDrag, endDrag, near, tabEl, kids, moveBy, splitOf,
+  get card() { return card; }, get cardId() { return cardId; }, settle() { document.getAnimations().forEach(a => { try { a.finish(); } catch {} }); },
+  cursor(x, y, kind = "arrow") { $("#cursor")?.remove(); if (x == null) return; const w = win.getBoundingClientRect(), d = { arrow: '<path d="M4 2l13 11-6 .7L8 19z"/>', hand: '<path d="M7 11V4.500a1.500 1.500 0 0 1 3 0V9V3.500a1.500 1.500 0 0 1 3 0V9V5a1.500 1.500 0 0 1 3 0v8c0 4-2 6.500-5.500 6.500S6 18 4.500 15L3 12a1.500 1.500 0 0 1 2.600-1.500z"/>', fist: '<path d="M6 11V8.500a1.400 1.400 0 0 1 2.700 0a1.400 1.400 0 0 1 2.700-.4a1.400 1.400 0 0 1 2.700.5a1.300 1.300 0 0 1 2.400.8V13c0 4-2 6-5.500 6S5.500 17.500 4.500 14.500C4 13 4.500 11.500 6 11z"/>' }[kind]; win.insertAdjacentHTML("beforeend", `<svg id="cursor" viewBox="0 0 22 22" style="left:${x - w.left - (kind === "arrow" ? 4 : 9)}px;top:${y - w.top - (kind === "arrow" ? 2 : 4)}px"><g fill="#fff" stroke="#111" stroke-width="1.300" stroke-linejoin="round">${d}</g></svg>`); } };
+</script>
+</body>
+</html>

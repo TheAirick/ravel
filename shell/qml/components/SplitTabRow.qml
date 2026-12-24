@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Shapes
 import Ravel.Shell
+import "SplitReorder.js" as SplitReorder
 
 // Single rounded capsule row showing 2–3 split-view mini-tabs side-by-side (RAV-29, RAV-32).
 Item {
@@ -24,10 +25,14 @@ Item {
     property bool dragDisplacementSnap: false
     property bool suppressHoverHighlight: false
     property bool forceHoverForTesting: false
-    // Intra-capsule horizontal drag-to-swap state (RAV-29)
+    // RAV-264: a half dragged sideways moves past the others, as the pages do. Where it started and
+    // where it would land now, or -1.
     property int intraDragPaneIndex: -1
     property int intraDragTargetIndex: -1
-    property real intraDragOffsetX: 0.0
+    property var _halfDrag: null
+    readonly property bool halfDragging: intraDragPaneIndex >= 0
+    // The tab an open hover card is about: its half stays lit.
+    property int cardTabId: -1
     // RAV-53 item 2: a pane is held down with the left button and hasn't become a drag. The whole
     // capsule presses on the spring; the pane still opens on release (Q3: "inside a split, wait
     // for release").
@@ -68,6 +73,10 @@ Item {
     signal dragMoved(real globalX, real globalY)
     signal dragEnded(real globalX, real globalY)
     signal hoverStateChanged(bool hovered)
+    // One half, for the hover card: what TabRow is to a tab (RAV-264).
+    signal halfHoverChanged(Item half, bool hovered)
+    signal halfGone(Item half)
+    signal pressedForHoverCard()
 
     readonly property bool isSoftwareRenderer:
         GraphicsInfo.api === GraphicsInfo.Software || GraphicsInfo.api === GraphicsInfo.Unknown
@@ -118,11 +127,8 @@ Item {
             splitRow.heldClick.rowGone()
         panePressed = false
         var hadExternalDrag = _activeDragCount > 0 && intraDragPaneIndex < 0
-        if (intraDragPaneIndex >= 0) {
-            intraDragPaneIndex = -1
-            intraDragTargetIndex = -1
-            intraDragOffsetX = 0.0
-        }
+        intraDragPaneIndex = -1
+        intraDragTargetIndex = -1
         if (_activeDragCount > 0)
             _activeDragCount = 0
         if (hadExternalDrag)
@@ -156,11 +162,134 @@ Item {
         splitHoverWakePill.opacity = 0.0
         splitRow.panePressed = false
         splitPressSpring.rest()
-        splitRow.intraDragPaneIndex = -1
-        splitRow.intraDragTargetIndex = -1
-        splitRow.intraDragOffsetX = 0.0
+        splitRow.cancelHalfDrag()
+        splitRow.stopHalves()
         splitRow.stopListMotion()
     }
+
+    // ---- RAV-264: the halves ----
+    // One delegate per tab for as long as the tab is in this split: it is moved, not made again, when
+    // the order or a title changes, so a press, a drag and an open hover card keep their half.
+    readonly property var paneById: {
+        var out = ({})
+        for (var i = 0; splitPanes && i < splitPanes.length; ++i)
+            out[Number(splitPanes[i].tabId)] = splitPanes[i]
+        return out
+    }
+    readonly property var halves: {
+        var panes = []
+        for (var i = 0; splitPanes && i < splitPanes.length; ++i)
+            panes.push({ tabId: Number(splitPanes[i].tabId), ratio: 1.0 / splitPanes.length })
+        return panes.length > 0 ? SplitReorder.layout(panes, halvesArea.width, halvesArea.gap) : null
+    }
+    property var _lastHalves: null
+
+    onSplitPanesChanged: splitRow.syncHalves()
+    onHalvesChanged: splitRow.halvesChangedFrom(splitRow._lastHalves)
+    Component.onCompleted: splitRow.syncHalves()
+
+    function syncHalves() {
+        var ids = []
+        for (var i = 0; splitPanes && i < splitPanes.length; ++i)
+            ids.push(Number(splitPanes[i].tabId))
+        for (var k = halfModel.count - 1; k >= 0; --k) {
+            if (ids.indexOf(halfModel.get(k).paneTabId) < 0)
+                halfModel.remove(k)
+        }
+        for (var at = 0; at < ids.length; ++at) {
+            var from = -1
+            for (var j = at; j < halfModel.count && from < 0; ++j) {
+                if (halfModel.get(j).paneTabId === ids[at])
+                    from = j
+            }
+            if (from < 0)
+                halfModel.insert(at, { paneTabId: ids[at] })
+            else if (from !== at)
+                halfModel.move(from, at, 1)
+        }
+    }
+
+    function halfForTab(tabId) {
+        for (var i = 0; i < paneRepeater.count; ++i) {
+            var half = paneRepeater.itemAt(i)
+            if (half && half.paneTabId === tabId)
+                return half
+        }
+        return null
+    }
+
+    function halvesChangedFrom(before) {
+        var now = splitRow.halves
+        splitRow._lastHalves = now
+        if (splitRow._halfDrag && (!now || !SplitReorder.sameOrder(now.ids, splitRow._halfDrag.ids)))
+            splitRow.cancelHalfDrag()
+        if (splitRow.pooled || !before || !now || !SplitReorder.sameMembers(before.ids, now.ids) || SplitReorder.sameOrder(before.ids, now.ids))
+            return
+        for (var i = 0; i < now.ids.length; ++i) {
+            var half = splitRow.halfForTab(now.ids[i])
+            if (half)
+                half.slideFrom(half.shift + before.x[now.ids[i]] - now.x[now.ids[i]])
+        }
+    }
+
+    function stopHalves() {
+        for (var i = 0; i < paneRepeater.count; ++i) {
+            if (paneRepeater.itemAt(i))
+                paneRepeater.itemAt(i).stopSliding()
+        }
+    }
+
+    function beginHalfDrag(tabId) {
+        if (!splitRow.halves || splitRow.halves.ids.indexOf(tabId) < 0)
+            return false
+        splitRow.stopHalves()
+        splitRow._halfDrag = SplitReorder.begin(tabId, splitRow.halves, halvesArea.gap)
+        splitRow.intraDragTargetIndex = splitRow._halfDrag.ids.indexOf(tabId)
+        splitRow.intraDragPaneIndex = splitRow.intraDragTargetIndex
+        return true
+    }
+
+    function moveHalfDrag(dx) {
+        var d = splitRow._halfDrag
+        if (!d)
+            return
+        var changed = SplitReorder.move(d, dx)
+        var held = splitRow.halfForTab(d.id)
+        if (held)
+            held.shift = d.pos - d.home[d.id]
+        if (!changed)
+            return
+        splitRow.intraDragTargetIndex = d.order.indexOf(d.id)
+        for (var i = 0; i < d.ids.length; ++i) {
+            var half = d.ids[i] === d.id ? null : splitRow.halfForTab(d.ids[i])
+            if (half)
+                half.slideTo(d.place[d.ids[i]] - d.home[d.ids[i]])
+        }
+    }
+
+    // Keeps the new order; Escape, a click after all, or a pull out of the row puts the halves back.
+    function endHalfDrag(keep) {
+        var d = splitRow._halfDrag
+        splitRow._halfDrag = null
+        splitRow.intraDragPaneIndex = -1
+        splitRow.intraDragTargetIndex = -1
+        if (!d)
+            return
+        if (keep && !SplitReorder.sameOrder(d.order, d.ids) && splitRow.tabManager
+                && splitRow.tabManager.setSplitPaneOrder(splitRow.splitGroupId, d.order))
+            return
+        for (var i = 0; i < d.ids.length; ++i) {
+            var half = splitRow.halfForTab(d.ids[i])
+            if (half)
+                half.slideTo(0)
+        }
+    }
+
+    function cancelHalfDrag() {
+        splitRow.endHalfDrag(false)
+    }
+
+    ListModel { id: halfModel }
 
     function stopListMotion() {
         splitRow.listFade = 1.0
@@ -300,71 +429,117 @@ Item {
             ? Qt.tint(Theme.tabActiveBorder, Theme.withA(Theme.workspaceAccent, Theme.dark ? 0.22 : 0.18))
             : Theme.inkA(0.10)
 
-        Row {
-            id: pillsRow
+        Item {
+            id: halvesArea
+            readonly property int gap: 3
             anchors.fill: parent
             anchors.margins: 3
-            spacing: 3
 
             Repeater {
                 id: paneRepeater
-                model: splitRow.splitPanes
+                model: halfModel
 
                 delegate: Rectangle {
                     id: miniPill
 
                     required property int index
-                    required property var modelData
+                    required property int paneTabId
+                    readonly property var pane: splitRow.paneById[paneTabId] || ({})
 
-                    readonly property int paneTabId: Number(modelData.tabId !== undefined ? modelData.tabId : -1)
-                    readonly property string paneTitle: String(modelData.title || "")
-                    readonly property string paneFavicon: String(modelData.faviconSource || "")
-                    readonly property bool paneActive: Boolean(modelData.isActive)
-                    readonly property bool paneLoading: Boolean(modelData.isLoading)
-                    readonly property bool paneLoaded: modelData.isLoaded !== undefined ? Boolean(modelData.isLoaded) : true
-                    readonly property bool paneAgentActive: Boolean(modelData.agentActive)
-                    readonly property bool paneAgentPaused: Boolean(modelData.agentPaused)
+                    readonly property string paneTitle: String(pane.title || "")
+                    readonly property string paneFavicon: String(pane.faviconSource || "")
+                    readonly property bool paneActive: Boolean(pane.isActive)
+                    readonly property bool paneLoading: Boolean(pane.isLoading)
+                    readonly property bool paneLoaded: pane.isLoaded !== undefined ? Boolean(pane.isLoaded) : true
+                    readonly property bool paneAgentActive: Boolean(pane.agentActive)
+                    readonly property bool paneAgentPaused: Boolean(pane.agentPaused)
                     readonly property bool pillHovered: pillHover.hovered || closeBtnMouse.containsMouse
                     // RAV-56: a pane that can never be unloaded (Settings) shows the close ×.
-                    readonly property bool paneCanUnload: modelData.canUnload !== undefined ? Boolean(modelData.canUnload) : paneLoaded
+                    readonly property bool paneCanUnload: pane.canUnload !== undefined ? Boolean(pane.canUnload) : paneLoaded
                     readonly property bool paneUnloadActive: paneLoaded && paneCanUnload && RavelConfig.closeButtonBehavior === "unload-then-close"
                     readonly property bool showPaneAction: pillHovered || (RavelConfig.showCloseOnActive && paneActive)
+                    readonly property bool held: splitRow._halfDrag !== null && splitRow._halfDrag.id === paneTabId
 
-                    readonly property bool isIntraDragged: splitRow.intraDragPaneIndex === index
-                    readonly property bool isIntraSwapTarget: splitRow.intraDragPaneIndex >= 0
-                        && splitRow.intraDragTargetIndex === index
-                        && splitRow.intraDragPaneIndex !== index
+                    // What the hover card reads from a row (TabHoverPopover.bindFromRow).
+                    readonly property bool isSplitHalf: true
+                    readonly property string splitGroupId: splitRow.splitGroupId
+                    readonly property int tabId: paneTabId
+                    readonly property string title: paneTitle
+                    readonly property string url: String(pane.url || "")
+                    readonly property string faviconSource: paneFavicon
+                    readonly property bool isPinned: splitRow.isPinned
+                    readonly property bool isActive: paneActive
+                    readonly property bool isLoaded: paneLoaded
+                    readonly property string lifecycleState: String(pane.lifecycleState || "awake")
+                    readonly property bool isAudible: Boolean(pane.isAudible)
+                    readonly property bool isMuted: Boolean(pane.isMuted)
+                    readonly property bool rowHovered: pillHovered
+                    readonly property bool isHovered: pillHovered
+
+                    onPillHoveredChanged: splitRow.halfHoverChanged(miniPill, pillHovered)
+                    Component.onDestruction: {
+                        if (splitRow && !splitRow._destroying)
+                            splitRow.halfGone(miniPill)
+                    }
+
+                    // Drawn this far from its place while it is dragged or slides there.
+                    property real shift: 0.0
+                    function stopSliding(): void {
+                        shiftAnim.stop()
+                        shift = 0.0
+                    }
+                    function slideFrom(from: real): void {
+                        shiftAnim.stop()
+                        shift = from
+                        slideTo(0.0)
+                    }
+                    function slideTo(to: real): void {
+                        shiftAnim.stop()
+                        if (Math.abs(shift - to) < 0.5 || Motion.scale === 0.0 || splitRow.pooled) {
+                            const moved = Math.abs(shift - to) >= 0.5
+                            shift = to
+                            if (moved && Motion.fadesAllowed && !splitRow.pooled)
+                                movedFade.restart()
+                            return
+                        }
+                        shiftAnim.to = to
+                        shiftAnim.restart()
+                    }
+                    NumberAnimation {
+                        id: shiftAnim
+                        target: miniPill
+                        property: "shift"
+                        duration: Motion.listMove
+                        easing.type: Easing.BezierSpline
+                        easing.bezierCurve: Motion.snappyCurve
+                    }
+                    NumberAnimation {
+                        id: movedFade
+                        target: miniPill
+                        property: "opacity"
+                        from: 0.35
+                        to: 1.0
+                        duration: Motion.fade(Motion.reducedFade)
+                        easing.type: Easing.OutCubic
+                    }
 
                     objectName: "splitMiniTab_" + paneTabId
-                    z: isIntraDragged ? 5 : 0
-                    opacity: isIntraDragged ? 0.90 : 1.0
-                    width: {
-                        var n = Math.max(1, splitRow.paneCount)
-                        var totalGaps = Math.max(0, n - 1) * pillsRow.spacing
-                        var baseW = Math.floor((pillsRow.width - totalGaps) / n)
-                        if (index === n - 1)
-                            return Math.max(20, pillsRow.width - totalGaps - baseW * (n - 1))
-                        return Math.max(20, baseW)
-                    }
-                    height: pillsRow.height
+                    z: held ? 5 : 0
+                    x: (splitRow.halves && splitRow.halves.x[paneTabId] !== undefined ? splitRow.halves.x[paneTabId] : 0) + shift
+                    width: splitRow.halves && splitRow.halves.width[paneTabId] !== undefined ? Math.max(20, splitRow.halves.width[paneTabId]) : 20
+                    height: halvesArea.height
                     radius: Math.max(4, Theme.radiusRow - 2)
-                    color: isIntraSwapTarget
-                        ? Theme.withA(Theme.workspaceAccent, 0.22)
-                        : (paneActive
-                            ? Theme.splitActivePaneFill
-                            : ((pillMouse.pressed && splitRow.panePressed)
-                                ? Theme.inkA(0.13)
-                                : (pillHovered ? Theme.inkA(0.10) : Theme.inkA(0.06))))
-                    border.width: (isIntraSwapTarget || isIntraDragged) ? 1.5 : (paneActive ? 1 : 0)
-                    border.color: isIntraSwapTarget
+                    readonly property color restingColor: paneActive
+                        ? Theme.splitActivePaneFill
+                        : ((pillMouse.pressed && splitRow.panePressed)
+                            ? Theme.inkA(0.13)
+                            : ((pillHovered || splitRow.cardTabId === paneTabId) ? Theme.inkA(0.10) : Theme.inkA(0.06)))
+                    // Solid while it is dragged: it passes over the other halves.
+                    color: held ? Theme.compositeOver(restingColor, Theme.glassSolid) : restingColor
+                    border.width: held ? 1.5 : (paneActive ? 1 : 0)
+                    border.color: held
                         ? Theme.withA(Theme.workspaceAccent, 0.85)
-                        : (isIntraDragged
-                            ? Theme.withA(Theme.workspaceAccent, 0.70)
-                            : (paneActive ? Theme.withA(Theme.workspaceAccent, 0.55) : "transparent"))
-
-                    transform: Translate {
-                        x: miniPill.isIntraDragged ? Math.round(splitRow.intraDragOffsetX * 0.35) : 0
-                    }
+                        : (paneActive ? Theme.withA(Theme.workspaceAccent, 0.55) : "transparent")
 
                     Behavior on color {
                         ColorAnimation {
@@ -389,26 +564,28 @@ Item {
                         anchors.fill: parent
                         acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
                         preventStealing: true
-                        cursorShape: dragMode === "intraSwap" ? Qt.ClosedHandCursor : Qt.PointingHandCursor
-                        property real pressCapsuleX: 0
+                        cursorShape: dragMode === "halves" ? Qt.ClosedHandCursor : Qt.PointingHandCursor
                         property real pressCapsuleY: 0
-                        property string dragMode: "none" // "none" | "intraSwap" | "external"
+                        property string dragMode: "none" // "none" | "halves" | "external"
                         property bool _countedDrag: false
 
-                        function resetIntraSwap() {
-                            splitRow.intraDragPaneIndex = -1
-                            splitRow.intraDragTargetIndex = -1
-                            splitRow.intraDragOffsetX = 0.0
+                        // Escape, or a change of the split itself, ended the drag under the pointer: the rest of
+                        // this press does nothing.
+                        Connections {
+                            target: splitRow
+                            function onHalfDraggingChanged() {
+                                if (!splitRow.halfDragging && pillMouse.dragMode === "halves")
+                                    pillMouse.dragMode = "over"
+                            }
                         }
 
                         onPressed: function(mouse) {
                             if (splitRow.pooled && dragMode === "none")
                                 return
+                            splitRow.pressedForHoverCard()
                             if (mouse.button !== Qt.LeftButton)
                                 return
-                            var inCapsule = miniPill.mapToItem(capsule, mouse.x, mouse.y)
-                            pressCapsuleX = inCapsule.x
-                            pressCapsuleY = inCapsule.y
+                            pressCapsuleY = miniPill.mapToItem(capsule, mouse.x, mouse.y).y
                             dragMode = "none"
                             splitRow.panePressed = true
                             if (splitRow.heldClick)
@@ -430,8 +607,7 @@ Item {
                         }
                         Component.onDestruction: {
                             var mode = dragMode
-                            // The pane is made again whenever anything about the split changes (a title
-                            // that arrives is enough), also under a press.
+                            // The tab left the split under the press, or its row went away.
                             if (mode === "none" && pressed && splitRow && splitRow.panePressed) {
                                 if (splitRow.heldClick)
                                     splitRow.heldClick.rowGone()
@@ -446,8 +622,8 @@ Item {
                             }
                             if (!splitRow || splitRow._destroying)
                                 return
-                            if (mode === "intraSwap")
-                                resetIntraSwap()
+                            if (mode === "halves")
+                                splitRow.cancelHalfDrag()
                             else if (mode === "external")
                                 splitRow.dragEnded(-1, -1)
                         }
@@ -463,13 +639,9 @@ Item {
                             // How far the hand moved; the row itself may have slid since the press.
                             var hand = splitRow.heldClick.moved(at)
                             if (dragMode === "none" && splitRow.heldClick.isDrag(at)) {
-                                // Predominantly horizontal drag inside a multi-pane SplitTabRow swaps pane order;
-                                // vertical drag out of the capsule moves/reorders the split row in the sidebar.
+                                // Sideways moves the half past the others; up or down moves the whole split.
                                 if (splitRow.paneCount >= 2 && Math.abs(hand.x) >= Math.abs(hand.y)) {
-                                    dragMode = "intraSwap"
-                                    splitRow.intraDragPaneIndex = miniPill.index
-                                    splitRow.intraDragTargetIndex = miniPill.index
-                                    splitRow.intraDragOffsetX = 0.0
+                                    dragMode = splitRow.beginHalfDrag(miniPill.paneTabId) ? "halves" : "over"
                                 } else {
                                     dragMode = "external"
                                     splitRow.dragStarted(
@@ -483,13 +655,12 @@ Item {
                                     return
                                 }
                             }
-                            if (dragMode === "intraSwap") {
-                                var pt = miniPill.mapToItem(capsule, mouse.x, mouse.y)
+                            if (dragMode === "halves") {
                                 var handY = pressCapsuleY + hand.y
                                 if (handY < -14 || handY > capsule.height + 14) {
                                     // Dragged vertically out of the split capsule -> hand off to sidebar row drag!
-                                    resetIntraSwap()
                                     dragMode = "external"
+                                    splitRow.cancelHalfDrag()
                                     splitRow.dragStarted(
                                         splitRow.splitGroupId,
                                         miniPill.paneTabId,
@@ -500,11 +671,7 @@ Item {
                                         at.y)
                                     return
                                 }
-                                var n = Math.max(1, splitRow.paneCount)
-                                var slotW = Math.max(1, pillsRow.width / n)
-                                var targetIdx = Math.max(0, Math.min(n - 1, Math.floor((pt.x - 3) / slotW)))
-                                splitRow.intraDragTargetIndex = targetIdx
-                                splitRow.intraDragOffsetX = Math.max(-pillsRow.width, Math.min(pillsRow.width, pt.x - pressCapsuleX))
+                                splitRow.moveHalfDrag(hand.x)
                             } else if (dragMode === "external") {
                                 splitRow.dragMoved(at.x, at.y)
                             }
@@ -518,9 +685,9 @@ Item {
                             var target = mouse.button === Qt.LeftButton && splitRow.heldClick ? splitRow.heldClick.take(at) : null
                             // A fast click whose slip started a swap or a drag, let go where the pane was
                             // pressed: still a click. (Escape has already ended the drag: then nothing.)
-                            if (target && !splitRow.pooled && dragMode === "intraSwap") {
+                            if (target && !splitRow.pooled && dragMode === "halves") {
                                 dragMode = "none"
-                                resetIntraSwap()
+                                splitRow.cancelHalfDrag()
                                 splitRow.activatePaneRequested(target.tabId)
                                 return
                             }
@@ -530,13 +697,13 @@ Item {
                                 splitRow.activatePaneRequested(target.tabId)
                                 return
                             }
-                            if (dragMode === "intraSwap") {
-                                var fromIdx = splitRow.intraDragPaneIndex
-                                var toIdx = splitRow.intraDragTargetIndex
+                            if (dragMode === "halves") {
                                 dragMode = "none"
-                                resetIntraSwap()
-                                if (fromIdx >= 0 && toIdx >= 0 && fromIdx !== toIdx && splitRow.tabManager)
-                                    splitRow.tabManager.swapSplitPanes(splitRow.splitGroupId, fromIdx, toIdx)
+                                splitRow.endHalfDrag(true)
+                                return
+                            }
+                            if (dragMode === "over") {
+                                dragMode = "none"
                                 return
                             }
                             if (dragMode === "external") {
@@ -563,9 +730,9 @@ Item {
 
                         onCanceled: {
                             splitRow.panePressed = false
-                            if (dragMode === "intraSwap") {
+                            if (dragMode === "halves" || dragMode === "over") {
                                 dragMode = "none"
-                                resetIntraSwap()
+                                splitRow.cancelHalfDrag()
                             } else if (dragMode === "external") {
                                 dragMode = "none"
                                 splitRow.dragEnded(-1, -1)
@@ -671,7 +838,7 @@ Item {
 
                         ToolTip.visible: closeBtnMouse.containsMouse
                         ToolTip.delay: 450
-                        ToolTip.text: miniPill.paneUnloadActive ? qsTr("Unload pane") : qsTr("Close pane")
+                        ToolTip.text: miniPill.paneUnloadActive ? qsTr("Unload tab") : qsTr("Close tab")
 
                         AnimatedCloseIcon {
                             id: splitActionGlyph

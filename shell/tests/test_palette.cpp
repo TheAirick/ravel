@@ -1438,6 +1438,74 @@ void testTypedAddressIsFirstRow()
 }
 
 // RAV-223: whole words, starts of words and unbroken pieces match; scattered letters don't.
+// RAV-264: the split actions are listed only for a page in a split, do what the hover card does, and
+// can't close anything or touch a Sandboxed Space from the socket.
+void testSplitActions()
+{
+    RavelConfig cfg(false);
+    TabManager mgr;
+    mgr.setConfigForTesting(&cfg);
+    PaletteProvider provider(/*standaloneForTesting=*/true);
+    provider.bind(&mgr, &cfg);
+
+    auto listed = [&](bool forSocket = false) {
+        QStringList out;
+        for (PaletteItemResult const& item : provider.searchItems(QString(), QStringLiteral("action"), 200, forSocket)) {
+            if (item.id.startsWith(QStringLiteral("action:split-")) && item.id != QStringLiteral("action:split-new-tab"))
+                out << item.id.mid(13);
+        }
+        out.sort();
+        return out;
+    };
+    auto run = [&](char const* what, bool socket = false) {
+        QString const id = QStringLiteral("action:split-") + QLatin1String(what);
+        return (socket ? provider.executeFromSocket(id) : provider.execute(id)).value(QStringLiteral("ok")).toBool();
+    };
+    auto order = [&](int id) {
+        auto const* t = mgr.tabById(id);
+        auto const* sg = t ? mgr.splitGroupById(t->splitGroupId) : nullptr;
+        return sg ? sg->paneTabIds : QVector<int>();
+    };
+
+    int const a = mgr.createTab(QStringLiteral("https://a.example/"), true);
+    int const b = mgr.createTab(QStringLiteral("https://b.example/"), false);
+    int const c = mgr.createTab(QStringLiteral("https://c.example/"), false);
+    expect(listed().isEmpty(), QStringLiteral("no split actions without a split (got %1)").arg(listed().join(QLatin1Char(' '))));
+    expect(!run("swap") && !run("close") && mgr.tabById(a), QStringLiteral("split actions refuse without a split"));
+
+    mgr.splitTabs(a, b, false, false);
+    mgr.activateTab(a);
+    expect(listed() == QStringList { QStringLiteral("close"), QStringLiteral("out"), QStringLiteral("pin"), QStringLiteral("swap") },
+        QStringLiteral("two even pages: close, out, pin, swap (got %1)").arg(listed().join(QLatin1Char(' '))));
+    expect(!listed(true).contains(QStringLiteral("close")), QStringLiteral("the socket never lists closing a split"));
+    expect(!run("close", true) && mgr.tabById(a) && mgr.tabById(b), QStringLiteral("the socket can't close a split"));
+    QVector<int> const before = order(a);
+    expect(run("swap") && order(a) == QVector<int> { before.at(1), before.at(0) }, QStringLiteral("Swap Sides swaps"));
+    expect(run("pin") && mgr.tabById(a)->isPinned && mgr.tabById(b)->isPinned && listed().contains(QStringLiteral("unpin")),
+        QStringLiteral("Pin Split pins both"));
+    expect(run("unpin") && !mgr.tabById(a)->isPinned && !mgr.tabById(b)->isPinned, QStringLiteral("Unpin Split unpins both"));
+
+    mgr.splitTabs(a, c, false, false);
+    mgr.setSplitPaneOrder(mgr.tabById(a)->splitGroupId, { a, b, c });
+    mgr.setSplitPaneRatios(mgr.tabById(a)->splitGroupId, { 0.5, 0.3, 0.2 });
+    mgr.activateTab(a);
+    expect(listed() == QStringList { QStringLiteral("close"), QStringLiteral("even"), QStringLiteral("move-right"), QStringLiteral("out"), QStringLiteral("pin") },
+        QStringLiteral("first of three uneven pages (got %1)").arg(listed().join(QLatin1Char(' '))));
+    expect(run("move-right") && order(a) == QVector<int> { b, a, c }, QStringLiteral("Move Right moves one place"));
+    expect(run("move-left") && order(a) == QVector<int> { a, b, c }, QStringLiteral("Move Left moves back"));
+    expect(run("even") && !listed().contains(QStringLiteral("even")), QStringLiteral("Even Widths evens them"));
+    expect(run("out") && mgr.tabById(a)->splitGroupId.isEmpty() && order(b) == QVector<int> { b, c }, QStringLiteral("Take Out leaves the others split"));
+
+    cfg.setSpaceLoginsMode(mgr.activeWorkspaceId(), QStringLiteral("sandboxed"));
+    mgr.activateTab(b);
+    expect(listed().contains(QStringLiteral("swap")) && listed(true).isEmpty(), QStringLiteral("a Sandboxed Space's split isn't listed for the socket"));
+    expect(!run("swap", true) && order(b) == QVector<int> { b, c }, QStringLiteral("the socket can't move a Sandboxed Space's pages"));
+    cfg.setSpaceLoginsMode(mgr.activeWorkspaceId(), QStringLiteral("shared"));
+
+    mgr.activateTab(b);
+    expect(run("close") && !mgr.tabById(b) && !mgr.tabById(c) && mgr.tabById(a), QStringLiteral("Close Split closes its tabs only"));
+}
+
 void testTextMatching()
 {
     auto score = [](char const* query, QString const& text) {
@@ -1527,6 +1595,7 @@ int main(int argc, char** argv)
     testEmptyQueryMruOrderAndRestartPersistence();
     testTypedAddressIsFirstRow();
     testTextMatching();
+    testSplitActions();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " palette test(s) failed\n";

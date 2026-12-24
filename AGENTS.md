@@ -97,6 +97,9 @@ nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --
 # RAV-263: dragging a tab never switches to it or wakes it: every kind of row and tile, every frame;
 # and a click opens the pressed tab even when the list moves under it
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-tab-drag
+# RAV-264: a split's hover cards, the handle in the frame above each page, moving halves, keys and menu;
+# no page changes size in any frame of a drag, and a site's own top bar keeps its clicks
+nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-split-view
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-start-page
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-theme-sync
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-crash
@@ -350,8 +353,9 @@ on fd 9 is checked by `scripts/tests/cloud-lock.sh` (see §5).
 `CHANGELOG.md` is Ravel's running list of builds, newest first, written for everyone: one bold
 sentence about what changed for the user, then one or two sentences of detail, grouped under
 **New**, **Fixed** and **Smaller**. Each build's header names the Ladybird engine date it was built
-with, and a build that moves to a newer engine opens with an **Engine** part: plain-English highlights
-from that Ladybird update, credited to the Ladybird team. The website (ravelbrowser.com) will render this file later; the browser itself doesn't.
+with, and a build that moves to a newer engine ends with an **Engine** part, after Ravel's own news:
+plain-English highlights from that Ladybird update, credited to the Ladybird team. The website shows
+this file at ravelbrowser.com/release-notes/ and depends on these part names; the browser only links to it.
 
 To avoid merge conflicts, branches never edit `CHANGELOG.md`. They add fragments instead, one per
 user-visible change (usually one per branch):
@@ -384,7 +388,7 @@ It used to start a second copy on the same profile, which could overwrite your s
   - More sites that use web fonts show the right letters.
   ```
 
-  In the build they render first, as `### Engine: Ladybird of <date>` with the line "Highlights from
+  In the build they render last, as `### Engine: Ladybird of <date>` with the line "Highlights from
   the Ladybird team's work on the engine:" above the bullets. A release refuses engine notes whose
   date doesn't match `pins/ladybird.json` (or `--engine-date`).
 - `python3 scripts/changelog.py --check` validates the fragments, `changes/nightly.json`, and

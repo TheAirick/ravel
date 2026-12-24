@@ -1839,6 +1839,21 @@ void testRav11VisibleCaptchaNoticeAndDomainHint()
     expect(!resNoAttn.contains(QStringLiteral("attention_requested")),
         QStringLiteral("attachVisibleCaptchaNotice omits attention_requested when false"));
 
+    // RAV-291: only a read that found nothing at all counts as empty; one that needs the person says so already.
+    QJsonObject const nothing { { QStringLiteral("ok"), true }, { QStringLiteral("status"), QStringLiteral("ok") },
+        { QStringLiteral("markdown"), QStringLiteral(" \n") }, { QStringLiteral("text"), QString() }, { QStringLiteral("embedded"), QJsonObject {} } };
+    expect(AuthReadPolicy::isEmptySuccess(nothing), QStringLiteral("a read with no text is empty"));
+    for (auto const& [key, value] : { std::pair { QStringLiteral("text"), QJsonValue(QStringLiteral("Hi")) },
+             std::pair { QStringLiteral("embedded"), QJsonValue(QJsonObject { { QStringLiteral("json_ld"), 1 } }) },
+             std::pair { QStringLiteral("status"), QJsonValue(QStringLiteral("needs_attention")) } }) {
+        QJsonObject something = nothing;
+        something.insert(key, value);
+        expect(!AuthReadPolicy::isEmptySuccess(something), QStringLiteral("not empty: ") + key);
+    }
+    QJsonObject const empty = AuthReadPolicy::buildPageEmptyJson(QStringLiteral("Work"), QStringLiteral("https://example.com/"), QString());
+    expect(!empty.value(QStringLiteral("ok")).toBool(true) && empty.value(QStringLiteral("reason")).toString() == QStringLiteral("page_empty"),
+        QStringLiteral("an empty page is an error"));
+
     QJsonObject const defCap = AuthReadPolicy::buildNeedsAttentionJson(
         QStringLiteral("captcha"), QStringLiteral("Personal"), QStringLiteral("https://example.com"), QStringLiteral("https://example.com"), false);
     expect(!defCap.value(QStringLiteral("ok")).toBool(true)
