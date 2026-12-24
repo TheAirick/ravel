@@ -3168,7 +3168,7 @@ void test_hover_overlay_and_qml_policy()
                                 Ravel::ChromeResolver::instance()->reload();
                                 QCoreApplication::processEvents();
                                 auto* toast = root->findChild<QQuickItem*>(QStringLiteral("chromeToastBanner"));
-                                auto* toastText = root->findChild<QQuickItem*>(QStringLiteral("chromeToastText"));
+                                auto* toastText = toast ? toast->findChild<QQuickItem*>(QStringLiteral("chromeToastText")) : nullptr;
                                 auto* restoredSidebar = root->findChild<QQuickItem*>(QStringLiteral("sidebar"));
                                 check(toast != nullptr && toast->property("showing").toBool()
                                         && toastText != nullptr
@@ -8382,27 +8382,33 @@ void test_hover_overlay_and_qml_policy()
                 check(sRoot != nullptr && sPeek != nullptr && sTabs != nullptr,
                     "RAV-31 standalone: exposes hidden Main window, PeekWindow, and TabManager");
                 if (sRoot && sPeek && sTabs) {
-                    auto* sPeekView = sPeek->findChild<Ravel::RavelWebViewItem*>(QStringLiteral("peekWebView"));
+                    // RAV-305: a link has a Mini Ravel of its own, which is gone once its page is a tab.
+                    QPointer<QQuickWindow> sLink = sRoot->findChild<QQuickWindow*>(QStringLiteral("miniRavelWindow"));
                     check(!sRoot->isVisible()
-                            && sPeek->isVisible()
-                            && sPeek->property("standaloneMode").toBool()
-                            && sPeek->property("peekActive").toBool()
-                            && sPeek->transientParent() == nullptr
-                            && sPeek->title().contains(QStringLiteral("Mini Ravel"))
-                            && !sPeek->title().contains(QStringLiteral("Peek"), Qt::CaseInsensitive)
-                            && sPeekView != nullptr,
-                        "RAV-31 standalone: hidden Main.qml starts PeekWindow visibly with transientParent == null and Mini Ravel title");
+                            && !sPeek->isVisible()
+                            && sLink && sLink->isVisible()
+                            && sLink->property("standaloneMode").toBool()
+                            && sLink->property("peekActive").toBool()
+                            && sLink->transientParent() == nullptr
+                            && sLink->title().contains(QStringLiteral("Mini Ravel"))
+                            && !sLink->title().contains(QStringLiteral("Peek"), Qt::CaseInsensitive)
+                            && sLink->property("activeWebView").value<QObject*>() != nullptr,
+                        "RAV-31 standalone: hidden Main.qml starts the link's window visibly with transientParent == null and Mini Ravel title");
 
                     // Promote from standalone Peek -> reveals Main.qml with the promoted tab and tears down Peek!
                     QVariant promotedVar;
-                    QMetaObject::invokeMethod(
-                        sPeek,
-                        "promoteToSpace",
-                        Q_RETURN_ARG(QVariant, promotedVar),
-                        Q_ARG(QVariant, sTabs->activeWorkspaceId()));
-                    waitUntilHidden(sPeek);
-                    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-                    QCoreApplication::processEvents();
+                    if (sLink) {
+                        QMetaObject::invokeMethod(
+                            sLink.data(),
+                            "promoteToSpace",
+                            Q_RETURN_ARG(QVariant, promotedVar),
+                            Q_ARG(QVariant, sTabs->activeWorkspaceId()));
+                    }
+                    wait_until([&]() {
+                        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+                        return sLink.isNull();
+                    },
+                        3000);
                     int const promotedId = promotedVar.toInt();
                     auto const* promotedTab = sTabs->tabById(promotedId);
                     check(promotedId > 0
@@ -8410,11 +8416,11 @@ void test_hover_overlay_and_qml_policy()
                             && promotedTab->url.contains(QStringLiteral("example.com/standalone-peek"))
                             && sRoot->isVisible()
                             && sTabs->activeTabId() == promotedId
+                            && sLink.isNull()
                             && !sPeek->isVisible()
                             && !sPeek->property("standaloneMode").toBool()
-                            && !sPeek->property("peekActive").toBool()
-                            && sPeek->findChild<Ravel::RavelWebViewItem*>(QStringLiteral("peekWebView")) == nullptr,
-                        "RAV-31 standalone: promoteToSpace reveals Main.qml with promoted tab and tears down PeekWindow cleanly");
+                            && !sPeek->property("peekActive").toBool(),
+                        "RAV-31 standalone: promoteToSpace reveals Main.qml with promoted tab and its Mini Ravel is gone");
 
                     // Re-opening Peek now in normal mode restores transientParent == Main.qml!
                     QMetaObject::invokeMethod(
