@@ -159,6 +159,9 @@ signals:
     void newTabRequested();
     void openSettingsRequested(QString const& section);
     void openPeekRequested();
+    void showMiniRavelRequested(int id);
+    void openMiniRavelsAsTabsRequested();
+    void closeMiniRavelsRequested();
     void toggleSidebarRequested();
     void openArchiveRequested();
     void newSpaceRequested();

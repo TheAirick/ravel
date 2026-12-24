@@ -85,7 +85,7 @@ void TabManager::focusTabForBeforeUnload(int tabId)
         return;
     // Its question shows over the page, in Mini Ravel.
     if (isTabInMiniRavel(tabId)) {
-        emit miniRavelRaiseRequested();
+        emit miniRavelRaiseRequested(tabId);
         return;
     }
     if (!tab->isEssential && tab->workspaceId != m_currentWorkspaceId)
@@ -847,8 +847,10 @@ void TabManager::recoverFromFailedRestart()
     QSet<int> visibleIds;
     if (m_activeTabId >= 0)
         visibleIds.insert(m_activeTabId);
-    if (m_miniRavelTabId >= 0)
-        visibleIds.insert(m_miniRavelTabId);
+    for (int const tabId : std::as_const(m_miniRavelTabs)) {
+        if (auto const* tab = tabById(tabId); tab && tab->miniRavelInSight)
+            visibleIds.insert(tabId);
+    }
     QString const activeSplitId = activeSplitGroupId();
     if (!activeSplitId.isEmpty()) {
         if (auto const* sg = splitGroupById(activeSplitId)) {
@@ -1041,8 +1043,7 @@ bool TabManager::closeTabInternal(int tabId, bool quiet)
 
     // Synchronously thaw BEFORE tearing down WebContent so IPC/exit never stalls on a frozen process.
     notifyBeforeTabWake(tabId);
-    if (isTabInMiniRavel(tabId))
-        endMiniRavelHosting(QStringLiteral("closed"));
+    endMiniRavelHosting(tabId, QStringLiteral("closed"));
     clearReaderModelSilent(m_tabs[removeRow]);
     m_testNavGenOverrides.remove(tabId);
     disconnectTabConnections(m_tabs[removeRow]);
@@ -1202,6 +1203,8 @@ std::optional<TabManager::ClosedTabRecord> TabManager::closedRecordForTab(int ta
     rec.sandboxed = isTabSandboxedSession(closing);
     rec.index = row;
     rec.closedAtMs = QDateTime::currentMSecsSinceEpoch();
+    rec.miniRavelLink = closing.miniRavelLink;
+    rec.wasLoaded = closing.isLoaded;
     return rec;
 }
 

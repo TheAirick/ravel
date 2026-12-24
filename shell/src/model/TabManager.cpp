@@ -981,6 +981,15 @@ int TabManager::createTabInternal(CreateTabOptions const& opts)
     entry.lastActiveMs = QDateTime::currentMSecsSinceEpoch();
     entry.lastIdleSinceMs = entry.lastActiveMs;
     applyInternalPageDefaults(entry);
+    if (opts.miniRavelLink && entry.internalPage.isEmpty()) {
+        entry.miniRavelLink = true;
+        entry.inMiniRavel = true;
+        entry.miniRavelAddress = entry.initialUrl;
+        entry.explicitlyUnloaded = false;
+        entry.lastUsedMs = stamp;
+        m_miniRavelTabs.insert(entry.id);
+        scheduleMiniRavelsChanged();
+    }
 
     if (shouldActivate && prevActiveRow >= 0) {
         m_tabs[prevActiveRow].isActive = false;
@@ -1548,7 +1557,7 @@ bool TabManager::activateTab(int tabId)
     auto const bringBack = qScopeGuard([this, fromMiniRavel, tabId]() {
         if (!fromMiniRavel || !isTabInMiniRavel(tabId))
             return;
-        endMiniRavelHosting(QStringLiteral("shown"));
+        endMiniRavelHosting(tabId, QStringLiteral("shown"));
         if (m_activeTabId == tabId)
             focusActiveWebView();
     });
@@ -1982,6 +1991,8 @@ QSet<int> TabManager::activeTabIdsInOtherWindows(QString const& forWindowKey) co
         if (it.key() != forWindowKey && it.value() >= 0)
             out.insert(it.value());
     }
+    out |= m_miniRavelTabs;
+    out.remove(m_landingMiniRavelTabId);
     return out;
 }
 
@@ -2535,6 +2546,8 @@ void TabManager::emitRowDataChanged(int row, QList<int> const& roles)
         return;
     QModelIndex const idx = index(row, 0);
     emit dataChanged(idx, idx, roles);
+    if (m_tabs.at(row).inMiniRavel)
+        scheduleMiniRavelsChanged();
 }
 
 

@@ -793,8 +793,7 @@ bool TabManager::closeGroup(QString const& groupId)
             removeTabFromSplitInternal(tabId);
         if (!m_tabs.at(row).stackId.isEmpty())
             removeTabFromStackInternal(tabId, /*insertBesideInEssentials=*/false);
-        if (isTabInMiniRavel(tabId))
-            endMiniRavelHosting(QStringLiteral("closed"));
+        endMiniRavelHosting(tabId, QStringLiteral("closed"));
         disconnectTabConnections(m_tabs[row]);
         if (m_tabs[row].webView)
             m_tabs[row].webView->shutdown();

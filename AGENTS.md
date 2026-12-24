@@ -108,6 +108,11 @@ nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --
 # RAV-304: with Ravel closed, a link from another app opens only Mini Ravel, and the saved session stays the
 # same file however that ends. Real shells in throwaway folders.
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-mini-ravel-start
+# RAV-305: every link from another app has its own Mini Ravel, and one list of the open ones (the sidebar's
+# number, a Mini Ravel's top bar, the palette): bring, open as tab, close, undo, limit, sleep, restart, assistants.
+nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-mini-ravels
+# The part that needs workspaces, in a private, invisible Sway and Niri: a Mini Ravel comes to where you are, alive.
+nix develop --command scripts/mini-ravel-desktop-check.sh
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-link-routing
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-unload
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-html-fullscreen

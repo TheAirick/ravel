@@ -1767,7 +1767,11 @@ int main(int argc, char* argv[])
                     &app,
                     [applyStartupBlockerPolicy]() { applyStartupBlockerPolicy(/*afterFirstFrame=*/true); },
                     Qt::QueuedConnection);
-                if (auto* peekWin = mainWindow->findChild<QQuickWindow*>(QStringLiteral("peekWindow"))) {
+                // The link Ravel was started with has a window of its own (RAV-305).
+                auto* peekWin = mainWindow->findChild<QQuickWindow*>(QStringLiteral("miniRavelWindow"));
+                if (!peekWin)
+                    peekWin = mainWindow->findChild<QQuickWindow*>(QStringLiteral("peekWindow"));
+                if (peekWin) {
                     blockerState->peekFrameConn = QObject::connect(
                         peekWin,
                         &QQuickWindow::frameSwapped,
@@ -1829,12 +1833,14 @@ int main(int argc, char* argv[])
                             safeRootObj,
                             "openExternalUrlInMainWindow",
                             Q_ARG(QVariant, QString()));
+                    } else if (action == QStringLiteral("peek") && config->peekEnabled() && !url.isEmpty()) {
+                        QMetaObject::invokeMethod(safeRootObj, "openLinkInMiniRavel", Q_ARG(QVariant, url));
                     } else if (action == QStringLiteral("peek") && config->peekEnabled()) {
                         QMetaObject::invokeMethod(
                             safeRootObj,
                             "openPeekWindow",
-                            Q_ARG(QVariant, url),
-                            Q_ARG(QVariant, url.isEmpty()));
+                            Q_ARG(QVariant, QString()),
+                            Q_ARG(QVariant, true));
                     } else {
                         QMetaObject::invokeMethod(
                             safeRootObj,
@@ -1983,7 +1989,6 @@ int main(int argc, char* argv[])
         }
 
         Ravel::GlassBridge glassBridge;
-        Ravel::GlassBridge peekGlassBridge;
         if (auto* rootWindow = qobject_cast<QQuickWindow*>(engine.rootObjects().first())) {
             QPointer<QQuickWindow> safeWindow(rootWindow);
             QPointer<QQuickItem> safeCanvas(rootWindow->findChild<QQuickItem*>(QStringLiteral("webCanvasFrame")));
@@ -2013,41 +2018,51 @@ int main(int argc, char* argv[])
             }
             QTimer::singleShot(0, &glassBridge, syncBlurRegion);
 
-            if (auto* peekWin = rootWindow->findChild<QQuickWindow*>(QStringLiteral("peekWindow"))) {
-                QPointer<QQuickWindow> safePeekWin(peekWin);
-                QPointer<QQuickItem> safePeekCanvas(peekWin->findChild<QQuickItem*>(QStringLiteral("peekCanvasContainer")));
-                QPointer<QQuickItem> safePeekFrame(peekWin->findChild<QQuickItem*>(QStringLiteral("peekWindowFrame")));
-                auto syncPeekBlur = [&peekGlassBridge, safePeekWin, safePeekCanvas, safePeekFrame, config]() {
-                    if (!safePeekWin)
-                        return;
+            // Each Mini Ravel window has blur of its own (RAV-305).
+            auto blurMiniRavel = [config](QQuickWindow* window) {
+                auto* blur = new Ravel::GlassBridge(window);
+                QPointer<QQuickItem> const canvas(window->findChild<QQuickItem*>(QStringLiteral("peekCanvasContainer")));
+                QPointer<QQuickItem> const frame(window->findChild<QQuickItem*>(QStringLiteral("peekWindowFrame")));
+                auto sync = [blur, window, canvas, frame, config]() {
                     // The compositor's blur can't fade, so it goes once Mini Ravel is mostly faded out
                     // instead of leaving a blurred shape behind (RAV-192).
-                    if (!safePeekWin->isVisible() || (safePeekFrame && safePeekFrame->opacity() < 0.5)) {
-                        peekGlassBridge.clearBlurRegion();
+                    if (!window->isVisible() || (frame && frame->opacity() < 0.5)) {
+                        blur->clearBlurRegion();
                         return;
                     }
                     QRect canvasRect;
-                    if (safePeekCanvas) {
+                    if (canvas) {
                         canvasRect = QRect(
-                            static_cast<int>(std::lround(safePeekCanvas->x())),
-                            static_cast<int>(std::lround(safePeekCanvas->y())),
-                            static_cast<int>(std::lround(safePeekCanvas->width())),
-                            static_cast<int>(std::lround(safePeekCanvas->height())));
+                            static_cast<int>(std::lround(canvas->x())),
+                            static_cast<int>(std::lround(canvas->y())),
+                            static_cast<int>(std::lround(canvas->width())),
+                            static_cast<int>(std::lround(canvas->height())));
                     }
-                    peekGlassBridge.updateBlurRegion(safePeekWin, canvasRect, config->glassAvailable());
+                    blur->updateBlurRegion(window, canvasRect, config->glassAvailable());
                 };
-                QObject::connect(peekWin, &QWindow::widthChanged, &peekGlassBridge, syncPeekBlur);
-                QObject::connect(peekWin, &QWindow::heightChanged, &peekGlassBridge, syncPeekBlur);
-                QObject::connect(peekWin, &QWindow::visibleChanged, &peekGlassBridge, syncPeekBlur);
-                QObject::connect(config, &Ravel::RavelConfig::configChanged, &peekGlassBridge, syncPeekBlur);
-                if (safePeekFrame)
-                    QObject::connect(safePeekFrame, &QQuickItem::opacityChanged, &peekGlassBridge, syncPeekBlur);
-                if (safePeekCanvas) {
-                    QObject::connect(safePeekCanvas, &QQuickItem::xChanged, &peekGlassBridge, syncPeekBlur);
-                    QObject::connect(safePeekCanvas, &QQuickItem::yChanged, &peekGlassBridge, syncPeekBlur);
-                    QObject::connect(safePeekCanvas, &QQuickItem::widthChanged, &peekGlassBridge, syncPeekBlur);
-                    QObject::connect(safePeekCanvas, &QQuickItem::heightChanged, &peekGlassBridge, syncPeekBlur);
+                QObject::connect(window, &QWindow::widthChanged, blur, sync);
+                QObject::connect(window, &QWindow::heightChanged, blur, sync);
+                QObject::connect(window, &QWindow::visibleChanged, blur, sync);
+                QObject::connect(config, &Ravel::RavelConfig::configChanged, blur, sync);
+                if (frame)
+                    QObject::connect(frame, &QQuickItem::opacityChanged, blur, sync);
+                if (canvas) {
+                    QObject::connect(canvas, &QQuickItem::xChanged, blur, sync);
+                    QObject::connect(canvas, &QQuickItem::yChanged, blur, sync);
+                    QObject::connect(canvas, &QQuickItem::widthChanged, blur, sync);
+                    QObject::connect(canvas, &QQuickItem::heightChanged, blur, sync);
                 }
+                sync();
+            };
+            for (auto* window : rootWindow->findChildren<QQuickWindow*>()) {
+                if (window->objectName() == QStringLiteral("peekWindow") || window->objectName() == QStringLiteral("miniRavelWindow"))
+                    blurMiniRavel(window);
+            }
+            if (auto* tabManager = rootWindow->findChild<Ravel::TabManager*>()) {
+                QObject::connect(tabManager, &Ravel::TabManager::miniRavelWindowOpened, tabManager, [blurMiniRavel](QObject* window) {
+                    if (auto* quickWindow = qobject_cast<QQuickWindow*>(window))
+                        blurMiniRavel(quickWindow);
+                });
             }
 
             // RAV-101: test-only GUI-thread slowdown hooks (compiled only when RAVEL_BUILD_TESTS=ON,

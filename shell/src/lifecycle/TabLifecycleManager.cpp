@@ -267,6 +267,12 @@ void TabLifecycleManager::bind(TabManager* tabManager, MediaController* mediaCon
                 recomputeStats();
             }));
 
+        m_managerConns.append(connect(m_tabManager, &TabManager::miniRavelSightChanged, this,
+            [this]() {
+                enforceExemptionsNow();
+                recomputeStats();
+            }));
+
         m_managerConns.append(connect(m_tabManager, &TabManager::structureChanged, this,
             [this]() {
                 if (m_tabManager && m_tabManager->isStructureChangeActiveTabOnly())
@@ -573,7 +579,7 @@ QSet<int> TabLifecycleManager::visibleTabIds() const
     if (m_tabManager->activeTabId() >= 0)
         out.insert(m_tabManager->activeTabId());
     for (auto const& tab : m_tabManager->tabs()) {
-        if (tab.isActive || m_tabManager->isTabInActiveSplit(tab.id) || tab.isInPip || tab.inMiniRavel)
+        if (tab.isActive || m_tabManager->isTabInActiveSplit(tab.id) || tab.isInPip || tab.miniRavelInSight)
             out.insert(tab.id);
     }
     if (m_mediaController && m_mediaController->pipActive() && m_mediaController->pipTabId() >= 0)
@@ -695,7 +701,7 @@ bool TabLifecycleManager::isTabExemptEntry(TabEntry const& tab, bool forFreeze) 
         return true;
     if (tab.isActive || m_tabManager->activeTabId() == tab.id)
         return true;
-    if (m_tabManager->isTabInActiveSplit(tab.id) || tab.inMiniRavel)
+    if (m_tabManager->isTabInActiveSplit(tab.id) || tab.miniRavelInSight)
         return true;
     if (m_mediaController && m_mediaController->pipActive() && m_mediaController->pipTabId() == tab.id)
         return true;
@@ -2053,7 +2059,7 @@ QString TabLifecycleManager::keptAwakeReason(int tabId) const
         return QStringLiteral("Ravel page");
     if (tab->agentActive || tab->agentBusy)
         return QStringLiteral("assistant at work");
-    if (tab->inMiniRavel)
+    if (tab->miniRavelInSight)
         return QStringLiteral("open in Mini Ravel");
     if (tab->isInPip || (m_mediaController && m_mediaController->pipActive() && m_mediaController->pipTabId() == tabId))
         return QStringLiteral("Picture-in-Picture");

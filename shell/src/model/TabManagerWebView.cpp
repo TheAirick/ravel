@@ -500,14 +500,24 @@ void TabManager::registerPeekWebView(
     QString const& workspaceId,
     bool isPrivate)
 {
-    m_peekWebView = view;
+    if (m_peekWebView != view) {
+        m_peekWebView = view;
+        noteMiniRavelUsed(kMiniRavelOwnPage);
+        if (view) {
+            for (auto const signal : { &RavelWebViewItem::urlChanged, &RavelWebViewItem::titleChanged, &RavelWebViewItem::faviconSourceChanged })
+                connect(view, signal, this, &TabManager::scheduleMiniRavelsChanged, Qt::UniqueConnection);
+        }
+    }
     m_peekWorkspaceId = workspaceId.trimmed();
     m_peekPrivateSession = isPrivate;
+    m_peekPageForRestart.reset();
+    scheduleMiniRavelsChanged();
 }
 
 void TabManager::clearPeekWebView(Ravel::RavelWebViewItem* view)
 {
     if (!view || m_peekWebView == view) {
+        scheduleMiniRavelsChanged();
         m_peekWebView = nullptr;
         m_peekWorkspaceId.clear();
         m_peekPrivateSession = false;

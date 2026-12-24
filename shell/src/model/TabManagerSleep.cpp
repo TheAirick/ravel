@@ -268,7 +268,9 @@ bool TabManager::unloadTab(int tabId)
     if (row < 0 || !canUnloadEntry(m_tabs[row]))
         return false;
 
-    settleMiniRavelTab(tabId);
+    // Out of sight, its window waits with the page asleep and loads it again when it is back in sight.
+    if (!m_tabs[row].miniRavelLink && m_tabs[row].miniRavelInSight)
+        settleMiniRavelTab(tabId);
     cancelPendingTabCloseTimer(tabId);
     notifyBeforeTabWake(tabId);
     exitTabHtmlFullscreen(tabId);

@@ -316,6 +316,9 @@ foreach(_comp
     MediaSpaceChip.qml
     MediaStackCard.qml
     MiniMediaPlayer.qml
+    MiniRavelButton.qml
+    MiniRavelList.qml
+    MiniRavels.qml
     NewTabRow.qml
     Ribbon.qml
     Welcome.qml
@@ -523,6 +526,7 @@ set(RAVEL_TABMANAGER_SOURCES
     src/model/TabManagerSession.cpp
     src/model/TabManagerSettings.cpp
     src/model/TabManagerMiniRavel.cpp
+    src/model/TabManagerMiniRavelList.cpp
     src/model/TabManagerSleep.cpp
     src/model/TabManagerSpaces.cpp
     src/model/TabManagerSplit.cpp
@@ -751,6 +755,8 @@ qt_add_qml_module(ravel-shell
         src/model/HistoryStore.cpp
         src/model/PeekGeometryStore.h
         src/model/PeekGeometryStore.cpp
+        src/model/WindowSight.h
+        src/model/WindowSight.cpp
         src/model/SessionCookiesStore.h
         src/model/AgentSessionFile.h
         src/model/AgentSessionFile.cpp
@@ -863,6 +869,9 @@ qt_add_qml_module(ravel-shell
         qml/components/MediaSpaceChip.qml
         qml/components/MediaStackCard.qml
         qml/components/MiniMediaPlayer.qml
+        qml/components/MiniRavelButton.qml
+        qml/components/MiniRavelList.qml
+        qml/components/MiniRavels.qml
         qml/components/NewTabRow.qml
         qml/components/Ribbon.qml
         qml/components/Welcome.qml

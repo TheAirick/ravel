@@ -84,10 +84,12 @@ void TabManager::setAutoSaveEnabled(bool enabled)
 
 void TabManager::leaveSavedSessionAlone(bool leave)
 {
-    if (leave)
+    if (leave) {
+        m_untouchedNextTabId = m_nextTabId;
         m_untouchedSession = serializeSessionToJson();
-    else
+    } else {
         m_untouchedSession.reset();
+    }
 }
 
 void TabManager::loadActiveTabLeftAsleep()
@@ -129,6 +131,7 @@ struct SessionSnapshot {
         QString sleepUnloadAfter;
         bool leftForUser { false };
         QString leftByAgent;
+        bool miniRavelLink { false };
     };
 
     int sidebarWidth { 308 };
@@ -176,7 +179,11 @@ std::shared_ptr<SessionSnapshot> TabManager::captureSessionSnapshot() const
     for (auto const& tab : m_tabs) {
         // RAV-42 §1.2, RAV-67 & RAV-146: Agent-opened (unless left for the user) and untouched draft
         // tabs are ephemeral and excluded from session.json.
-        if ((tab.agentOpened && !tab.leftForUser) || tab.isDraftTab) {
+        // RAV-305: nor are links in Mini Ravel with separate logins, or ones opened while only Mini Ravel
+        // runs, which leaves the saved session alone.
+        bool const miniRavelNotSaved = tab.miniRavelLink
+            && (isTabSandboxedSession(tab) || (m_untouchedSession && tab.id >= m_untouchedNextTabId));
+        if ((tab.agentOpened && !tab.leftForUser) || tab.isDraftTab || miniRavelNotSaved) {
             snap->agentOpenedTabIds.insert(tab.id);
             continue;
         }
@@ -204,7 +211,28 @@ std::shared_ptr<SessionSnapshot> TabManager::captureSessionSnapshot() const
         t.sleepUnloadAfter = tab.sleepUnloadAfter;
         t.leftForUser = tab.leftForUser;
         t.leftByAgent = tab.leftByAgent;
+        t.miniRavelLink = tab.miniRavelLink;
         snap->tabs.append(std::move(t));
+    }
+    // The page a link clicked in Ravel opened in Mini Ravel is no tab yet, but comes back like the others.
+    if (!m_untouchedSession) {
+        SessionSnapshot::Tab t;
+        if (hasMiniRavelOwnPage() && !isPeekViewPrivate()) {
+            t.url = m_peekWebView->url();
+            t.title = m_peekWebView->title();
+            t.faviconSource = m_peekWebView->faviconSource();
+            t.workspaceId = resolvedPeekWorkspaceId();
+        } else if (m_peekPageForRestart) {
+            t.url = m_peekPageForRestart->first;
+            t.workspaceId = m_peekPageForRestart->second;
+        }
+        if (isWebNavigableUrl(t.url) && !isWorkspaceSandboxed(t.workspaceId)) {
+            t.id = m_nextTabId;
+            t.lastActiveMs = QDateTime::currentMSecsSinceEpoch();
+            t.lastUsedMs = m_peekUsedMs;
+            t.miniRavelLink = true;
+            snap->tabs.append(std::move(t));
+        }
     }
     int savedActiveTabId = m_activeTabId;
     if (auto const* active = tabById(savedActiveTabId); active && (active->agentOpened || active->isDraftTab))
@@ -362,6 +390,8 @@ QJsonObject TabManager::sessionSnapshotToJson(SessionSnapshot const& snap)
             if (!tab.leftByAgent.isEmpty())
                 obj.insert(QStringLiteral("leftByAgent"), tab.leftByAgent);
         }
+        if (tab.miniRavelLink)
+            obj.insert(QStringLiteral("miniRavel"), true); // an older Ravel shows it as an ordinary tab
         tabsArr.append(obj);
     }
     root.insert(QStringLiteral("tabs"), tabsArr);
@@ -605,6 +635,9 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
             tab.leftForUser = false;
             tab.leftByAgent.clear();
         }
+        tab.miniRavelLink = obj.value(QStringLiteral("miniRavel")).toBool(false)
+            && !tab.leftForUser && !tab.isEssential && !tab.isPinned && tab.groupId.isEmpty() && tab.internalPage.isEmpty();
+        tab.inMiniRavel = tab.miniRavelLink;
         // Smart resume across a restart (Q4 b): where the user was in a tab Ravel had unloaded.
         // The tab reloads with the site's time parameter, then the restore script puts the scroll
         // and media positions back once it has loaded.
@@ -802,18 +835,18 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
     for (auto& ws : nextWorkspaces) {
         if (ws.lastActiveTabId >= 0) {
             int const idx = findNextTabIdx(ws.lastActiveTabId);
-            if (idx < 0 || nextTabs.at(idx).isEssential || nextTabs.at(idx).leftForUser || nextTabs.at(idx).workspaceId != ws.id)
+            if (idx < 0 || nextTabs.at(idx).isEssential || nextTabs.at(idx).leftForUser || nextTabs.at(idx).miniRavelLink || nextTabs.at(idx).workspaceId != ws.id)
                 ws.lastActiveTabId = -1;
         }
     }
 
     bool const hasExplicitActiveTabId = root.contains(QStringLiteral("activeTabId"));
     int nextActiveTabId = hasExplicitActiveTabId ? root.value(QStringLiteral("activeTabId")).toInt(-1) : -1;
-    if (int const checkIdx = findNextTabIdx(nextActiveTabId); checkIdx < 0 || nextTabs.at(checkIdx).leftForUser) {
+    if (int const checkIdx = findNextTabIdx(nextActiveTabId); checkIdx < 0 || nextTabs.at(checkIdx).leftForUser || nextTabs.at(checkIdx).miniRavelLink) {
         nextActiveTabId = -1;
         if (!hasExplicitActiveTabId) {
             for (auto const& tab : nextTabs) {
-                if (!tab.isEssential && !tab.explicitlyUnloaded && !tab.leftForUser && tab.workspaceId == nextActiveWsId) {
+                if (!tab.isEssential && !tab.explicitlyUnloaded && !tab.leftForUser && !tab.miniRavelLink && tab.workspaceId == nextActiveWsId) {
                     nextActiveTabId = tab.id;
                     break;
                 }
@@ -905,6 +938,16 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
     m_splitGroups = std::move(nextSplitGroups);
     m_essentialSlots = std::move(nextEssentialSlots);
     m_tabs = std::move(nextTabs);
+    m_miniRavelTabId = -1;
+    m_miniRavelTabs.clear();
+    for (auto& tab : m_tabs) {
+        // Not in a file Ravel wrote: a stack or split shows its tabs in the sidebar.
+        if (!tab.stackId.isEmpty() || !tab.splitGroupId.isEmpty())
+            tab.inMiniRavel = tab.miniRavelLink = false;
+        if (tab.miniRavelLink)
+            m_miniRavelTabs.insert(tab.id);
+    }
+    scheduleMiniRavelsChanged();
     m_archivedTabs = std::move(nextArchived);
     m_lastArchivedIds.clear();
     m_lastClearedFolders.clear();

@@ -5,6 +5,7 @@
 
 #include <QDateTime>
 #include <QPointer>
+#include <QScopedValueRollback>
 
 #include <memory>
 
@@ -37,7 +38,7 @@ bool TabManager::canMoveTabToMiniRavel(int tabId) const
 bool TabManager::requestMoveTabToMiniRavel(int tabId)
 {
     if (isTabInMiniRavel(tabId)) {
-        emit miniRavelRaiseRequested();
+        emit miniRavelRaiseRequested(tabId);
         return true;
     }
     if (!canMoveTabToMiniRavel(tabId))
@@ -69,8 +70,9 @@ bool TabManager::hostTabInMiniRavel(int tabId)
         return false;
 
     m_miniRavelTabId = tabId;
-    registerWindowActiveTab(QStringLiteral("mini-ravel"), tabId);
+    m_miniRavelTabs.insert(tabId);
     m_tabs[row].inMiniRavel = true;
+    m_tabs[row].miniRavelInSight = true;
     m_tabs[row].hoveredUrl.clear();
     if (m_hoveredPaneTabId == tabId)
         m_hoveredPaneTabId = -1;
@@ -90,44 +92,59 @@ bool TabManager::hostTabInMiniRavel(int tabId)
     return isTabInMiniRavel(tabId);
 }
 
-void TabManager::endMiniRavelHosting(QString const& how)
+void TabManager::endMiniRavelHosting(int tabId, QString const& how)
 {
-    int const tabId = m_miniRavelTabId;
-    if (tabId < 0)
+    if (!isTabInMiniRavel(tabId))
         return;
     exitTabHtmlFullscreen(tabId);
     emit miniRavelTabLeaving(tabId, how);
 
-    m_miniRavelTabId = -1;
-    unregisterWindowActiveTab(QStringLiteral("mini-ravel"));
+    m_miniRavelTabs.remove(tabId);
+    if (m_miniRavelTabId == tabId)
+        m_miniRavelTabId = -1;
     if (int const row = findIndexById(tabId); row >= 0) {
         m_tabs[row].inMiniRavel = false;
+        m_tabs[row].miniRavelLink = false;
+        m_tabs[row].miniRavelInSight = false;
         emitRowDataChanged(row, { InMiniRavelRole });
     }
     emit miniRavelTabChanged();
+    scheduleMiniRavelsChanged();
     emit miniRavelTabLeft(tabId, how);
+}
+
+void TabManager::returnMiniRavelTab(int tabId)
+{
+    if (!isTabInMiniRavel(tabId))
+        return;
+    endMiniRavelHosting(tabId, QStringLiteral("quiet"));
+    restartTabIdleTimer(tabId, QDateTime::currentMSecsSinceEpoch());
+    emit structureChanged();
 }
 
 void TabManager::returnMiniRavelTabQuietly()
 {
     int const tabId = m_miniRavelTabId;
-    if (tabId < 0)
+    auto const* tab = tabById(tabId);
+    if (!tab || !tab->miniRavelLink) {
+        returnMiniRavelTab(tabId);
         return;
-    endMiniRavelHosting(QStringLiteral("quiet"));
-    restartTabIdleTimer(tabId, QDateTime::currentMSecsSinceEpoch());
-    emit structureChanged();
+    }
+    // A link has no spot in the sidebar to go back to, so it stays a Mini Ravel.
+    m_miniRavelTabId = -1;
+    emit miniRavelTabChanged();
+    emit miniRavelNeedsWindow(tabId);
 }
 
 void TabManager::settleMiniRavelTab(int tabId)
 {
-    if (isTabInMiniRavel(tabId))
-        returnMiniRavelTabQuietly();
+    returnMiniRavelTab(tabId);
 }
 
-QVariantMap TabManager::miniRavelTabContext() const
+QVariantMap TabManager::miniRavelTabContext(int tabId) const
 {
     QVariantMap out;
-    auto const* tab = tabById(m_miniRavelTabId);
+    auto const* tab = tabById(tabId >= 0 ? tabId : m_miniRavelTabId);
     if (!tab)
         return out;
     out.insert(QStringLiteral("tabId"), tab->id);
@@ -158,14 +175,14 @@ bool TabManager::isTabInPrivateSession(int tabId) const
         : isTabSandboxedSession(*tab);
 }
 
-int TabManager::adoptMiniRavelPage(RavelWebViewItem* view, QString const& workspaceId)
+int TabManager::adoptMiniRavelPage(RavelWebViewItem* view, QString const& workspaceId, bool activate)
 {
     if (!view || !view->canHandOverPage() || view->isInReplacedSession() || !spaceSharesLogins(workspaceId, view->isPageViewPrivate()))
         return -1;
     QString const url = view->url();
     int newId = -1;
-    bool const taken = RavelWebViewItem::handPageOver(*view, [this, &newId, &workspaceId, &url]() {
-        newId = createTabInWorkspace(workspaceId, url, true);
+    bool const taken = RavelWebViewItem::handPageOver(*view, [&]() {
+        newId = createTabInWorkspace(workspaceId, url, activate);
     });
     if (taken)
         return newId;
@@ -175,11 +192,12 @@ int TabManager::adoptMiniRavelPage(RavelWebViewItem* view, QString const& worksp
     return -1;
 }
 
-int TabManager::openMiniRavelTabInSpace(QString const& workspaceId)
+int TabManager::openMiniRavelTabInSpace(QString const& workspaceId, int tabId)
 {
-    int const tabId = m_miniRavelTabId;
+    if (tabId < 0)
+        tabId = m_miniRavelTabId;
     auto const* tab = tabById(tabId);
-    if (!tab)
+    if (!tab || !isTabInMiniRavel(tabId))
         return -1;
 
     QString target = workspaceId.trimmed();
@@ -190,13 +208,11 @@ int TabManager::openMiniRavelTabInSpace(QString const& workspaceId)
     auto showInWindow = [&]() -> int {
         // Let the Space switch land on this tab at once instead of showing another one first.
         if (target != m_currentWorkspaceId) {
-            unregisterWindowActiveTab(QStringLiteral("mini-ravel"));
+            QScopedValueRollback const landing(m_landingMiniRavelTabId, tabId);
             if (auto const* cur = tabById(tabId); cur && !cur->isEssential)
                 setWorkspaceLastActiveTab(target, tabId);
-            if (!switchWorkspace(target)) {
-                registerWindowActiveTab(QStringLiteral("mini-ravel"), tabId);
+            if (!switchWorkspace(target))
                 return -1;
-            }
         }
         return activateTab(tabId) ? tabId : -1;
     };
@@ -228,7 +244,7 @@ int TabManager::openFreshFromMiniRavel(int tabId, QString const& workspaceId)
     QString const url = !tab->url.trimmed().isEmpty() ? tab->url : tab->initialUrl;
 
     if (tab->isEssential || tab->isPinned) {
-        returnMiniRavelTabQuietly();
+        returnMiniRavelTab(tabId);
         return createTabInWorkspace(workspaceId, url, true);
     }
 
@@ -257,18 +273,19 @@ int TabManager::openFreshFromMiniRavel(int tabId, QString const& workspaceId)
     return *newId;
 }
 
-bool TabManager::closeMiniRavelTab()
+bool TabManager::closeMiniRavelTab(int tabId)
 {
-    int const tabId = m_miniRavelTabId;
+    if (tabId < 0)
+        tabId = m_miniRavelTabId;
     auto const* tab = tabById(tabId);
     if (!tab)
         return true;
     if (tab->isEssential || tab->isPinned) {
-        returnMiniRavelTabQuietly();
+        returnMiniRavelTab(tabId);
         return true;
     }
     requestCloseTab(tabId);
-    return m_miniRavelTabId < 0;
+    return !isTabInMiniRavel(tabId);
 }
 
 } // namespace Ravel

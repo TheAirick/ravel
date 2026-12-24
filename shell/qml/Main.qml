@@ -108,7 +108,17 @@ Window {
     }
 
     // RAV-92: actual focus window (unlike Window.active, does not stay true when main has focus).
-    readonly property bool peekWindowFocused: peekWindow.visible && tabManager.focusWindow === peekWindow
+    readonly property bool peekWindowFocused: miniRavels.focused
+    readonly property alias miniRavels: miniRavels // RAV-305
+
+    // A link from another app. It opens in a Mini Ravel of its own, or brings the one that has it.
+    function openLinkInMiniRavel(url) {
+        if (!RavelConfig.peekEnabled
+                || (tabManager.isWorkspaceSandboxed(tabManager.activeWorkspaceId) && !tabManager.peekSupportsPrivate))
+            root.openPeekWindow(url, false)
+        else
+            miniRavels.openLink(url)
+    }
 
     function openPeekWindow(url, focusUrl) {
         var isInternal = Boolean(tabManager && url && tabManager.internalPageForUrl
@@ -140,7 +150,11 @@ Window {
         }
         if (commandPalette.activeOpen)
             commandPalette.openedPeekThisRun = true
+        // The start page and Settings are not in the list, and a link replaces the page it finds here.
+        var note = (url && peekWindow.miniRavelId < 0) ? miniRavels.makeRoom() : ""
         peekWindow.openPeekForSpace(url || "", Boolean(focusUrl), spaceId, wantPrivate)
+        if (note.length > 0)
+            peekWindow.showNotice(note, false)
     }
 
     function dismissPeekWindow() {
@@ -459,7 +473,7 @@ Window {
         peekWindow.standaloneMode = false
         if (!root.visible)
             root.visible = true
-        var targetSpace = peekWindow.activeSpaceId
+        var targetSpace = miniRavels.current.activeSpaceId
         var createdId = (targetSpace && targetSpace.length > 0 && targetSpace !== tabManager.activeWorkspaceId)
             ? tabManager.createTabInWorkspace(targetSpace, url.trim(), false)
             : tabManager.openUrlFromSource(url.trim(), false, tabManager.activeTabId, false)
@@ -1056,8 +1070,35 @@ Window {
         mainWindow: root
         mainWindowClosing: root.mainWindowClosing
         standaloneMode: root.startInPeekMode
+        miniRavels: miniRavels
         onPageMovedToTab: function(tabId) {
             webCanvas.settlePageIn(tabId)
+        }
+    }
+
+    MiniRavels {
+        id: miniRavels
+        objectName: "miniRavels"
+        tabManager: tabManager
+        primary: peekWindow
+        mainWindow: root
+        onlyMiniRavel: root.onlyMiniRavel
+        windowComponent: Component {
+            PeekWindow {
+                tabManager: miniRavels.tabManager
+                geometryStore: peekGeometryStore
+                mainWindow: root
+                mainWindowClosing: root.mainWindowClosing
+                miniRavels: root.miniRavels
+                onPageMovedToTab: function(tabId) {
+                    webCanvas.settlePageIn(tabId)
+                }
+            }
+        }
+        onNoticeRequested: function(text, canUndo) {
+            actionToast.pendingPrimaryAction = canUndo ? "undo-close-mini-ravels" : ""
+            actionToast.pendingSecondaryAction = ""
+            actionToast.showToast(text, true, canUndo ? qsTr("Undo") : "", "", "", canUndo ? 10000 : 6000)
         }
     }
 
@@ -1083,6 +1124,8 @@ Window {
         DownloadsManager.detachFromWebApplication()
         DownloadGuard.detachFromWebApplication()
         mediaController.exitPip(false)
+        tabManager.keepMiniRavelPageForRestart()
+        miniRavels.closeWindowsForQuit()
         if (peekWindow.peekActive) {
             peekWindow.completeDismissPeek(Boolean(!peekWindow.isSettingsMode
                 && peekWindow.activeWebView
@@ -1181,7 +1224,10 @@ Window {
             var startSpaceId = (!startIsInternal && tabManager) ? tabManager.activeWorkspaceId : ""
             var startPrivate = Boolean(!startIsInternal && tabManager && startSpaceId.length > 0
                 && tabManager.isWorkspaceSandboxed(startSpaceId))
-            peekWindow.openPeekForSpace(root.initialPeekUrl, root.initialPeekUrl.length === 0, startSpaceId, startPrivate)
+            if (root.initialPeekUrl.length > 0 && !startIsInternal)
+                miniRavels.openLink(root.initialPeekUrl)
+            else
+                peekWindow.openPeekForSpace(root.initialPeekUrl, root.initialPeekUrl.length === 0, startSpaceId, startPrivate)
         }
         if (!startPeek)
             root.showStartNotices()
@@ -1254,9 +1300,7 @@ Window {
                 pipCornerRadius: pipWindow.effectiveCornerRadius
                 pipTransitionExiting: pipWindow.pipTransitionExiting
                 pipTransitionTabId: pipWindow.transitionPipTabId
-                miniRavelHost: peekWindow.tabPageHost
-                miniRavelOverlayCovered: peekWindow.pageCovered
-                miniRavelInputBlocked: peekWindow.pageInputBlocked
+                miniRavels: root.miniRavels
                 inset: chromeHost && chromeHost.effectiveInset !== undefined ? Number(chromeHost.effectiveInset) : root.fallbackInset
                 cornerRadius: chromeHost && chromeHost.effectiveRadius !== undefined ? Number(chromeHost.effectiveRadius) : root.fallbackRadius
                 rimVisible: chromeHost && chromeHost.canvasRimVisible !== undefined ? Boolean(chromeHost.canvasRimVisible) : (!root.isZeroChrome && !root.isAnyFullscreen)
@@ -1615,6 +1659,10 @@ Window {
                 pendingPrimaryAction = ""
                 root.openSettings("rules")
                 actionToast.dismiss()
+            } else if (pendingPrimaryAction === "undo-close-mini-ravels") {
+                pendingPrimaryAction = ""
+                actionToast.dismiss()
+                miniRavels.undoClose()
             } else if (pendingPrimaryAction === "undo-space-move") {
                 pendingPrimaryAction = ""
                 pendingSecondaryAction = ""

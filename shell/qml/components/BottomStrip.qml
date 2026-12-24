@@ -32,10 +32,12 @@ Item {
     readonly property Item effectiveBackdropSource: backdropSourceItem
         ? backdropSourceItem
         : (Window.window && Window.window.popoverBackdropSource ? Window.window.popoverBackdropSource : null)
-    readonly property bool hasOpenOverlay: downloadsPopup._openIntent || workspaceEditorPopup._openIntent
+    readonly property var miniRavels: Window.window && Window.window.miniRavels ? Window.window.miniRavels : null
+    readonly property bool hasOpenOverlay: downloadsPopup._openIntent || workspaceEditorPopup._openIntent || miniRavelButton.list._openIntent
     readonly property bool showOrganizerToggle: Boolean(tabManager && tabManager.workspaceCount >= 2 && tabManager.nonAutomationWorkspaceCount() >= 2)
-    readonly property int sideSlotWidth: showOrganizerToggle ? (2 * Theme.utilityBtn + 4) : Theme.utilityBtn
-    readonly property bool stripHovered: bottomStripHover.hovered || dlMouse.containsMouse || addWsMouse.containsMouse || orgMouse.containsMouse || hoveredForTesting
+    // Always room for two buttons on each side (Mini Ravel's and Downloads'), so the dots never move.
+    readonly property int sideSlotWidth: 2 * Theme.utilityBtn + 4
+    readonly property bool stripHovered: bottomStripHover.hovered || dlMouse.containsMouse || miniRavelButton.hovered || addWsMouse.containsMouse || orgMouse.containsMouse || hoveredForTesting
     readonly property bool downloadsRevealed: hasUntouchedDownloads || stripHovered || downloadsPopup.visible
     readonly property bool newWorkspaceRevealed: stripHovered || workspaceEditorPopup.visible
     readonly property bool organizerRevealed: showOrganizerToggle && (stripHovered || organizerOpen || workspaceEditorPopup.visible)
@@ -292,6 +294,18 @@ Item {
             Layout.preferredWidth: bottomStrip.sideSlotWidth
             Layout.preferredHeight: Theme.utilityBtn
 
+            // RAV-305: only while a Mini Ravel is open.
+            MiniRavelButton {
+                id: miniRavelButton
+                objectName: "miniRavelButton"
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                width: Theme.utilityBtn + 4
+                visible: count > 0
+                miniRavels: bottomStrip.miniRavels
+                list.backdropSourceItem: bottomStrip.effectiveBackdropSource
+            }
+
             Rectangle {
                 id: downloadsBtn
                 objectName: "downloadsButton"
@@ -368,7 +382,7 @@ Item {
             dropState: bottomStrip.spaceDropState
             dropBlockedReason: bottomStrip.spaceDropBlockedReason
             dragActive: bottomStrip.dragActive
-            suppressTooltips: workspaceEditorPopup.visible || downloadsPopup.visible
+            suppressTooltips: workspaceEditorPopup.visible || downloadsPopup.visible || miniRavelButton.list.visible
             mediaPlayingWorkspaceIds: bottomStrip.mediaPlayingWorkspaceIds
             mediaLitWorkspaceId: bottomStrip.mediaLitWorkspaceId
             funnelWorkspaceId: bottomStrip.funnelWorkspaceId

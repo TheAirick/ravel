@@ -60,10 +60,11 @@ QJsonObject buildAuthNotAllowedJson(QString const& spaceName)
         spaceName);
 }
 
-// RAV-127: Single predicate for user Essentials (RAV-128 will exclude Automation Essentials here).
-bool isUserEssential(TabEntry const& tab)
+// RAV-127: Single predicate for tabs that are only the user's (RAV-128 will exclude Automation Essentials
+// here): Essentials, and links in Mini Ravel until they are opened as tabs (RAV-305).
+bool isOnlyForUser(TabEntry const& tab)
 {
-    return tab.isEssential;
+    return tab.isEssential || tab.miniRavelLink;
 }
 
 QJsonObject buildEssentialTabDeniedJson()
@@ -71,7 +72,7 @@ QJsonObject buildEssentialTabDeniedJson()
     return AuthReadPolicy::buildDeniedOrErrorJson(
         QStringLiteral("denied"),
         QStringLiteral("essential_tab"),
-        QStringLiteral("Essentials can't be used by agents."));
+        QStringLiteral("Essentials and Mini Ravel pages can't be used by agents."));
 }
 
 QJsonObject buildBlockedCaptchaJson(
@@ -1509,7 +1510,7 @@ void AgentBridgeService::setConfig(RavelConfig* config)
             } else if (!m_config->automationSpaceEnabled() && m_tabManager) {
                 QVector<int> autoTabIds;
                 for (TabEntry const& t : m_tabManager->tabs()) {
-                    if (!isUserEssential(t) && m_tabManager->isAutomationWorkspace(t.workspaceId))
+                    if (!isOnlyForUser(t) && m_tabManager->isAutomationWorkspace(t.workspaceId))
                         autoTabIds.append(t.id);
                 }
                 for (int tid : autoTabIds) {
@@ -1632,12 +1633,12 @@ void AgentBridgeService::setTabManager(TabManager* tabManager)
                 if (tid < 0)
                     continue;
                 if (essentialChanged) {
-                    if (auto const* tab = m_tabManager->tabById(tid); tab && isUserEssential(*tab)) {
+                    if (auto const* tab = m_tabManager->tabById(tid); tab && isOnlyForUser(*tab)) {
                         clearTabAgentTimer(tid);
                         cancelOpsForTab(
                             tid,
                             QStringLiteral("essential_tab"),
-                            QStringLiteral("Essentials can't be used by agents."),
+                            QStringLiteral("Essentials and Mini Ravel pages can't be used by agents."),
                             false);
                         if (auto* view = m_tabManager->webViewForTab(tid))
                             view->cancelPendingJsEvaluations();
@@ -1751,7 +1752,7 @@ void AgentBridgeService::syncConsoleCaptureForTab(int tabId)
     auto const* ws = m_tabManager->workspaceById(tab->workspaceId);
     QString const wsName = ws ? ws->name : tab->workspaceId;
     bool const allowed = cfg && cfg->automationEnabled()
-        && !isUserEssential(*tab)
+        && !isOnlyForUser(*tab)
         && !(m_tabManager->isAutomationWorkspace(tab->workspaceId) && !cfg->automationSpaceEnabled())
         && cfg->spaceAutomationTrust(tab->workspaceId, wsName) != QStringLiteral("off")
         && isTabAuthAllowed(tabId, tab->workspaceId, wsName);
@@ -1767,7 +1768,7 @@ void AgentBridgeService::syncConsoleCaptureForTab(int tabId)
         if (!safeThis)
             return false;
         auto const* liveTab = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(tabId) : nullptr;
-        if (!liveTab || isUserEssential(*liveTab))
+        if (!liveTab || isOnlyForUser(*liveTab))
             return false;
         RavelConfig* c = safeThis->effectiveConfig();
         if (!c || !c->automationEnabled())
@@ -1840,7 +1841,7 @@ void AgentBridgeService::markTabAgentDriven(int tabId)
 {
     if (!m_tabManager || tabId < 0)
         return;
-    if (auto const* tab = m_tabManager->tabById(tabId); !tab || isUserEssential(*tab))
+    if (auto const* tab = m_tabManager->tabById(tabId); !tab || isOnlyForUser(*tab))
         return;
     touchAgentTabUsage(tabId);
     m_tabManager->setTabAgentActive(tabId, true);
@@ -1848,7 +1849,7 @@ void AgentBridgeService::markTabAgentDriven(int tabId)
     // RAV-42 §1.2: Update background Space's lastActiveTabId so clicking the Space dot
     // lands directly on the tab the agent is driving (zero-reload Live Peek).
     if (auto const* tab = m_tabManager->tabById(tabId);
-        tab && !isUserEssential(*tab) && !tab->leftForUser && tab->workspaceId != m_tabManager->activeWorkspaceId()) {
+        tab && !isOnlyForUser(*tab) && !tab->leftForUser && tab->workspaceId != m_tabManager->activeWorkspaceId()) {
         m_tabManager->setWorkspaceLastActiveTab(tab->workspaceId, tabId);
     }
 
@@ -2094,7 +2095,7 @@ AgentBridgeService::ResolvedTarget AgentBridgeService::resolveTargetTab(
 
     if (hasTabId) {
         if (auto const* requestedTab = m_tabManager->tabById(requestedTabId);
-            requestedTab && isUserEssential(*requestedTab)) {
+            requestedTab && isOnlyForUser(*requestedTab)) {
             out.errorJson = buildEssentialTabDeniedJson();
             return out;
         }
@@ -2164,7 +2165,7 @@ AgentBridgeService::ResolvedTarget AgentBridgeService::resolveTargetTab(
                 resolvedSpaceName);
             return out;
         }
-        if (isUserEssential(*tab)) {
+        if (isOnlyForUser(*tab)) {
             out.errorJson = buildEssentialTabDeniedJson();
             return out;
         }
@@ -2217,7 +2218,7 @@ AgentBridgeService::ResolvedTarget AgentBridgeService::resolveTargetTab(
             auto const& allTabs = m_tabManager->tabs();
             for (int i = static_cast<int>(allTabs.size()) - 1; i >= 0; --i) {
                 TabEntry const& candidate = allTabs.at(i);
-                if (!isUserEssential(candidate)
+                if (!isOnlyForUser(candidate)
                     && candidate.workspaceId == resolvedSpaceId
                     && candidate.agentOpened
                     && candidate.internalPage.isEmpty()) {
@@ -2234,7 +2235,7 @@ AgentBridgeService::ResolvedTarget AgentBridgeService::resolveTargetTab(
             if (!tab && allowLeftForUser) {
                 for (int i = static_cast<int>(allTabs.size()) - 1; i >= 0; --i) {
                     TabEntry const& candidate = allTabs.at(i);
-                    if (!isUserEssential(candidate)
+                    if (!isOnlyForUser(candidate)
                         && candidate.workspaceId == resolvedSpaceId
                         && candidate.agentOpened
                         && candidate.internalPage.isEmpty()) {
@@ -2247,7 +2248,7 @@ AgentBridgeService::ResolvedTarget AgentBridgeService::resolveTargetTab(
         if (!tab && !requireFullControl) {
             if (auto const* active = m_tabManager->tabById(m_tabManager->activeTabId());
                 active && (active->workspaceId == resolvedSpaceId || resolvedSpaceId == m_tabManager->activeWorkspaceId())) {
-                if (isUserEssential(*active))
+                if (isOnlyForUser(*active))
                     skippedEssential = true;
                 else if (active->workspaceId == resolvedSpaceId) {
                     if (!allowLeftForUser && active->leftForUser)
@@ -2262,7 +2263,7 @@ AgentBridgeService::ResolvedTarget AgentBridgeService::resolveTargetTab(
                 ws && ws->lastActiveTabId >= 0) {
                 auto const* last = m_tabManager->tabById(ws->lastActiveTabId);
                 if (last && last->workspaceId == resolvedSpaceId) {
-                    if (isUserEssential(*last))
+                    if (isOnlyForUser(*last))
                         skippedEssential = true;
                     else if (!allowLeftForUser && last->leftForUser)
                         skippedLeftForUser = true;
@@ -2274,7 +2275,7 @@ AgentBridgeService::ResolvedTarget AgentBridgeService::resolveTargetTab(
         if (!tab && requireFullControl) {
             if (auto const* active = m_tabManager->tabById(m_tabManager->activeTabId());
                 active && (active->workspaceId == resolvedSpaceId || resolvedSpaceId == m_tabManager->activeWorkspaceId())) {
-                if (isUserEssential(*active))
+                if (isOnlyForUser(*active))
                     skippedEssential = true;
                 else if (active->workspaceId == resolvedSpaceId) {
                     if (!allowLeftForUser && active->leftForUser)
@@ -2287,7 +2288,7 @@ AgentBridgeService::ResolvedTarget AgentBridgeService::resolveTargetTab(
         if (!tab) {
             for (TabEntry const& candidate : m_tabManager->tabs()) {
                 if (candidate.workspaceId == resolvedSpaceId && candidate.internalPage.isEmpty()) {
-                    if (isUserEssential(candidate)) {
+                    if (isOnlyForUser(candidate)) {
                         skippedEssential = true;
                         continue;
                     }
@@ -2303,7 +2304,7 @@ AgentBridgeService::ResolvedTarget AgentBridgeService::resolveTargetTab(
         if (!tab) {
             for (TabEntry const& candidate : m_tabManager->tabs()) {
                 if (candidate.workspaceId == resolvedSpaceId) {
-                    if (isUserEssential(candidate)) {
+                    if (isOnlyForUser(candidate)) {
                         skippedEssential = true;
                         continue;
                     }
@@ -2332,7 +2333,7 @@ AgentBridgeService::ResolvedTarget AgentBridgeService::resolveTargetTab(
         }
     }
 
-    if (isUserEssential(*tab)) {
+    if (isOnlyForUser(*tab)) {
         out.errorJson = buildEssentialTabDeniedJson();
         return out;
     }
@@ -2551,7 +2552,7 @@ bool AgentBridgeService::wakeTabForAgentOp(
             spaceName);
         return false;
     }
-    if (isUserEssential(*tab)) {
+    if (isOnlyForUser(*tab)) {
         outErrorJson = buildEssentialTabDeniedJson();
         return false;
     }
@@ -2768,7 +2769,7 @@ void AgentBridgeService::ensureTabReadyForOp(
             target.spaceName));
         return;
     }
-    if (isUserEssential(*preTab)) {
+    if (isOnlyForUser(*preTab)) {
         makeWrappedCallback(false)(buildEssentialTabDeniedJson());
         return;
     }
@@ -2875,7 +2876,7 @@ void AgentBridgeService::ensureTabReadyForOp(
                                 target.spaceName));
                         return;
                     }
-                    if (isUserEssential(*wokeTab)) {
+                    if (isOnlyForUser(*wokeTab)) {
                         if (*wrappedShared)
                             (*wrappedShared)(buildEssentialTabDeniedJson());
                         return;
@@ -3478,7 +3479,7 @@ void AgentBridgeService::handleTabs(QJsonObject const& cmdObj, CompletionCallbac
     QJsonArray tabsArr;
     QSet<QString> distinctOrigins;
     for (TabEntry const& tab : m_tabManager->tabs()) {
-        if (isUserEssential(tab))
+        if (isOnlyForUser(tab))
             continue;
         if (!tab.internalPage.isEmpty() || tab.url.startsWith(QStringLiteral("ravel://"), Qt::CaseInsensitive))
             continue;
@@ -3521,7 +3522,7 @@ void AgentBridgeService::handleTabs(QJsonObject const& cmdObj, CompletionCallbac
         item.insert(QStringLiteral("is_active"), tab.isActive);
         bool const isVisibleToUser = (tab.workspaceId == m_tabManager->activeWorkspaceId())
             && (tab.isActive || m_tabManager->isTabInActiveSplit(tab.id));
-        item.insert(QStringLiteral("is_visible"), isVisibleToUser || tab.inMiniRavel);
+        item.insert(QStringLiteral("is_visible"), isVisibleToUser || tab.miniRavelInSight);
         item.insert(QStringLiteral("is_agent_opened"), tab.agentOpened);
         item.insert(QStringLiteral("left_for_user"), tab.leftForUser);
         if (!tab.leftByAgent.isEmpty())
@@ -3744,7 +3745,7 @@ void AgentBridgeService::handleNavigate(QJsonObject const& cmdObj, CompletionCal
             target.spaceName));
         return;
     }
-    if (isUserEssential(*tab)) {
+    if (isOnlyForUser(*tab)) {
         callback(buildEssentialTabDeniedJson());
         return;
     }
@@ -3796,7 +3797,7 @@ void AgentBridgeService::handleNavigate(QJsonObject const& cmdObj, CompletionCal
             return;
         }
         auto const* liveTab = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(target.tabId) : nullptr;
-        if (liveTab && isUserEssential(*liveTab)) {
+        if (liveTab && isOnlyForUser(*liveTab)) {
             wrappedCb(buildEssentialTabDeniedJson());
             return;
         }
@@ -3878,7 +3879,7 @@ void AgentBridgeService::handleCloseTab(QJsonObject const& cmdObj, CompletionCal
     }
 
     if (auto const* requestedTab = m_tabManager->tabById(tabId);
-        requestedTab && isUserEssential(*requestedTab)) {
+        requestedTab && isOnlyForUser(*requestedTab)) {
         callback(buildEssentialTabDeniedJson());
         return;
     }
@@ -3945,7 +3946,7 @@ void AgentBridgeService::handleCloseTab(QJsonObject const& cmdObj, CompletionCal
         return;
     }
 
-    if (isUserEssential(*tab)) {
+    if (isOnlyForUser(*tab)) {
         callback(buildEssentialTabDeniedJson());
         return;
     }
@@ -4072,7 +4073,7 @@ void AgentBridgeService::handleRead(QJsonObject const& cmdObj, CompletionCallbac
         callback(err);
         return;
     }
-    if (isUserEssential(*tab)) {
+    if (isOnlyForUser(*tab)) {
         QJsonObject err = buildEssentialTabDeniedJson();
         err.insert(QStringLiteral("type"), QStringLiteral("auth_read"));
         callback(err);
@@ -4157,7 +4158,7 @@ void AgentBridgeService::handleRead(QJsonObject const& cmdObj, CompletionCallbac
                             target.spaceName));
                         return;
                     }
-                    if (isUserEssential(*curTab)) {
+                    if (isOnlyForUser(*curTab)) {
                         safeThis->finishOpById(opId, buildEssentialTabDeniedJson());
                         return;
                     }
@@ -4229,7 +4230,7 @@ void AgentBridgeService::handleRead(QJsonObject const& cmdObj, CompletionCallbac
                             target.spaceName));
                         return;
                     }
-                    if (isUserEssential(*curTab)) {
+                    if (isOnlyForUser(*curTab)) {
                         safeThis->finishOpById(opId, buildEssentialTabDeniedJson());
                         return;
                     }
@@ -4388,7 +4389,7 @@ void AgentBridgeService::handleSnapshot(QJsonObject const& cmdObj, CompletionCal
             if (!safeThis || !safeThis->findOpById(opId))
                 return;
             if (auto const* curTab = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(target.tabId) : nullptr;
-                curTab && isUserEssential(*curTab)) {
+                curTab && isOnlyForUser(*curTab)) {
                 safeThis->finishOpById(opId, buildEssentialTabDeniedJson());
                 return;
             }
@@ -4528,7 +4529,7 @@ void AgentBridgeService::handleScreenshot(QJsonObject const& cmdObj, CompletionC
             return;
         }
         auto const* liveTab = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(target.tabId) : nullptr;
-        if (liveTab && isUserEssential(*liveTab)) {
+        if (liveTab && isOnlyForUser(*liveTab)) {
             wrappedCb(buildEssentialTabDeniedJson());
             return;
         }
@@ -4582,7 +4583,7 @@ void AgentBridgeService::handleScreenshot(QJsonObject const& cmdObj, CompletionC
             CompletionCallback cb = std::move(owned->callback);
 
             auto const* liveTab = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(target.tabId) : nullptr;
-            if (liveTab && isUserEssential(*liveTab)) {
+            if (liveTab && isOnlyForUser(*liveTab)) {
                 if (cb)
                     cb(buildEssentialTabDeniedJson());
                 return;
@@ -4655,7 +4656,7 @@ void AgentBridgeService::handleScreenshot(QJsonObject const& cmdObj, CompletionC
             auto const* activeTab = safeThis->m_tabManager
                 ? safeThis->m_tabManager->tabById(safeThis->m_tabManager->activeTabId())
                 : nullptr;
-            bool const activeIsEssential = activeTab && isUserEssential(*activeTab);
+            bool const activeIsEssential = activeTab && isOnlyForUser(*activeTab);
             bool const targetShownInWindow = safeThis->m_tabManager
                 && !activeIsEssential
                 && liveTab->workspaceId == safeThis->m_tabManager->activeWorkspaceId()
@@ -4726,7 +4727,7 @@ void AgentBridgeService::handleScreenshot(QJsonObject const& cmdObj, CompletionC
                 if (!safeThis || !safeThis->findOpById(opId))
                     return;
                 if (auto const* curTab = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(target.tabId) : nullptr;
-                    curTab && isUserEssential(*curTab)) {
+                    curTab && isOnlyForUser(*curTab)) {
                     safeThis->finishOpById(opId, buildEssentialTabDeniedJson());
                     return;
                 }
@@ -4878,7 +4879,7 @@ void AgentBridgeService::handleConsole(QJsonObject const& cmdObj, CompletionCall
         if (!safeThis || !view)
             return;
         if (auto const* liveTab = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(target.tabId) : nullptr;
-            liveTab && isUserEssential(*liveTab)) {
+            liveTab && isOnlyForUser(*liveTab)) {
             wrappedCb(buildEssentialTabDeniedJson());
             return;
         }
@@ -4968,7 +4969,7 @@ void AgentBridgeService::handleClick(QJsonObject const& cmdObj, CompletionCallba
             if (!safeThis || !safeThis->findOpById(opId))
                 return;
             if (auto const* curTab = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(target.tabId) : nullptr;
-                curTab && isUserEssential(*curTab)) {
+                curTab && isOnlyForUser(*curTab)) {
                 safeThis->finishOpById(opId, buildEssentialTabDeniedJson());
                 return;
             }
@@ -5175,7 +5176,7 @@ void AgentBridgeService::handleUpload(QJsonObject const& cmdObj, CompletionCallb
                 return;
             }
             if (auto const* curTab = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(target.tabId) : nullptr) {
-                if (isUserEssential(*curTab)) {
+                if (isOnlyForUser(*curTab)) {
                     safeThis->finishOpById(opId, buildEssentialTabDeniedJson());
                     return;
                 }
@@ -5302,7 +5303,7 @@ void AgentBridgeService::handleUpload(QJsonObject const& cmdObj, CompletionCallb
                     if (!safeThis || !safeThis->findOpById(opId))
                         return;
                     if (auto const* curTab = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(target.tabId) : nullptr;
-                        curTab && isUserEssential(*curTab)) {
+                        curTab && isOnlyForUser(*curTab)) {
                         safeThis->finishOpById(opId, buildEssentialTabDeniedJson());
                         return;
                     }
@@ -5566,7 +5567,7 @@ void AgentBridgeService::handleFill(QJsonObject const& cmdObj, CompletionCallbac
             if (!safeThis || !safeThis->findOpById(opId))
                 return;
             if (auto const* curTab = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(target.tabId) : nullptr;
-                curTab && isUserEssential(*curTab)) {
+                curTab && isOnlyForUser(*curTab)) {
                 safeThis->finishOpById(opId, buildEssentialTabDeniedJson());
                 return;
             }
@@ -5734,7 +5735,7 @@ void AgentBridgeService::handleType(QJsonObject const& cmdObj, CompletionCallbac
             if (!safeThis || !safeThis->findOpById(opId))
                 return;
             if (auto const* curTab = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(target.tabId) : nullptr;
-                curTab && isUserEssential(*curTab)) {
+                curTab && isOnlyForUser(*curTab)) {
                 safeThis->finishOpById(opId, buildEssentialTabDeniedJson());
                 return;
             }
@@ -5904,7 +5905,7 @@ void AgentBridgeService::handleKey(QJsonObject const& cmdObj, CompletionCallback
                             if (!safeThis || !safeThis->findOpById(opId))
                                 return;
                             if (auto const* curTab = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(target.tabId) : nullptr;
-                                curTab && isUserEssential(*curTab)) {
+                                curTab && isOnlyForUser(*curTab)) {
                                 safeThis->finishOpById(opId, buildEssentialTabDeniedJson());
                                 return;
                             }
@@ -6138,7 +6139,7 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
                 auto const& allTabs = m_tabManager->tabs();
                 for (int i = static_cast<int>(allTabs.size()) - 1; i >= 0; --i) {
                     TabEntry const& candidate = allTabs.at(i);
-                    if (!isUserEssential(candidate)
+                    if (!isOnlyForUser(candidate)
                         && !candidate.leftForUser
                         && candidate.workspaceId == resolvedSpaceId
                         && candidate.agentOpened
@@ -6249,7 +6250,7 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
                         QStringLiteral("error"), QStringLiteral("tab_not_found"), QStringLiteral("Tab was closed during wait.")));
                     return;
                 }
-                if (isUserEssential(*tab)) {
+                if (isOnlyForUser(*tab)) {
                     safeThis->finishOpById(opId, buildEssentialTabDeniedJson());
                     return;
                 }
@@ -6291,7 +6292,7 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
                         QStringLiteral("error"), QStringLiteral("tab_not_found"), QStringLiteral("Tab was closed during wait.")));
                     return;
                 }
-                if (isUserEssential(*tab)) {
+                if (isOnlyForUser(*tab)) {
                     safeThis->finishOpById(opId, buildEssentialTabDeniedJson());
                     return;
                 }
@@ -6344,7 +6345,7 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
                     QStringLiteral("error"), QStringLiteral("tab_not_found"), QStringLiteral("Tab was closed during wait.")));
                 return;
             }
-            if (isUserEssential(*tab)) {
+            if (isOnlyForUser(*tab)) {
                 safeThis->finishOpById(opId, buildEssentialTabDeniedJson());
                 return;
             }
@@ -6411,7 +6412,7 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
                     return;
                 opNow->pollInFlight = false;
                 if (auto const* tabNow = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(target.tabId) : nullptr;
-                    tabNow && isUserEssential(*tabNow)) {
+                    tabNow && isOnlyForUser(*tabNow)) {
                     safeThis->finishOpById(opId, buildEssentialTabDeniedJson());
                     return;
                 }
@@ -6516,7 +6517,7 @@ void AgentBridgeService::handleSplit(QJsonObject const& cmdObj, CompletionCallba
 
     if (hasTabId) {
         if (auto const* requestedTab = m_tabManager->tabById(reqTabId);
-            requestedTab && isUserEssential(*requestedTab)) {
+            requestedTab && isOnlyForUser(*requestedTab)) {
             callback(buildEssentialTabDeniedJson());
             return;
         }
@@ -6599,7 +6600,7 @@ void AgentBridgeService::handleSplit(QJsonObject const& cmdObj, CompletionCallba
                 QStringLiteral("error"), QStringLiteral("tab_not_found"), QStringLiteral("Target tab not found in requested Space."), spaceName));
             return;
         }
-        if (isUserEssential(*tab)) {
+        if (isOnlyForUser(*tab)) {
             callback(buildEssentialTabDeniedJson());
             return;
         }
@@ -6624,7 +6625,7 @@ void AgentBridgeService::handleSplit(QJsonObject const& cmdObj, CompletionCallba
             if (auto const* last = m_tabManager->tabById(ws->lastActiveTabId);
                 last && last->workspaceId == spaceId && last->internalPage.isEmpty()
                 && !last->agentPaused && !last->agentTakenOver) {
-                if (isUserEssential(*last))
+                if (isOnlyForUser(*last))
                     skippedEssential = true;
                 else if (last->leftForUser)
                     skippedLeftForUser = true;
@@ -6634,7 +6635,7 @@ void AgentBridgeService::handleSplit(QJsonObject const& cmdObj, CompletionCallba
         }
         if (sourceTabId < 0 && spaceId == m_tabManager->activeWorkspaceId()) {
             if (auto const* active = m_tabManager->tabById(m_tabManager->activeTabId());
-                active && isUserEssential(*active)) {
+                active && isOnlyForUser(*active)) {
                 skippedEssential = true;
             }
         }
@@ -6642,7 +6643,7 @@ void AgentBridgeService::handleSplit(QJsonObject const& cmdObj, CompletionCallba
             for (TabEntry const& t : m_tabManager->tabs()) {
                 if (t.workspaceId == spaceId && t.internalPage.isEmpty()
                     && !t.agentPaused && !t.agentTakenOver) {
-                    if (isUserEssential(t)) {
+                    if (isOnlyForUser(t)) {
                         skippedEssential = true;
                         continue;
                     }
@@ -6756,7 +6757,7 @@ void AgentBridgeService::handleSleepTab(QJsonObject const& cmdObj, CompletionCal
     }
 
     auto const* tabBefore = m_tabManager->tabById(target.tabId);
-    if (tabBefore && isUserEssential(*tabBefore)) {
+    if (tabBefore && isOnlyForUser(*tabBefore)) {
         callback(buildEssentialTabDeniedJson());
         return;
     }
@@ -6857,7 +6858,7 @@ void AgentBridgeService::handleLeaveForUser(QJsonObject const& cmdObj, Completio
             QStringLiteral("No open tab with id %1.").arg(tabId)));
         return;
     }
-    if (isUserEssential(*tab)) {
+    if (isOnlyForUser(*tab)) {
         callback(buildEssentialTabDeniedJson());
         return;
     }

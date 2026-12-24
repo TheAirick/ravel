@@ -185,6 +185,13 @@ struct TabEntry {
     // RAV-192: the tab's own live page is on show in Mini Ravel. Runtime only, never saved: the tab
     // keeps its place in m_tabs, so a quit or crash brings it back exactly where it was.
     bool inMiniRavel { false };
+    // RAV-305: a link that opened in a Mini Ravel of its own. It has no row in the sidebar, only in the
+    // list of open Mini Ravels, until it is opened as a tab. Saved, unlike `inMiniRavel`.
+    bool miniRavelLink { false };
+    // Its window can be seen, as far as the desktop tells. Out of sight, it sleeps like any other tab.
+    bool miniRavelInSight { false };
+    // The address the link asked for, before the site sent it elsewhere.
+    QString miniRavelAddress;
     bool htmlFullscreen { false };
     bool recentlySpawned { false };
     // Monotonic activation stamp for strict recent-sort ordering.
@@ -308,6 +315,9 @@ class TabManager : public QAbstractListModel {
     Q_PROPERTY(QObject* focusWindow READ focusWindow NOTIFY focusWindowChanged)
     // RAV-192: the tab whose live page Mini Ravel is showing, or -1.
     Q_PROPERTY(int miniRavelTabId READ miniRavelTabId NOTIFY miniRavelTabChanged)
+    Q_PROPERTY(QVariantList miniRavels READ miniRavels NOTIFY miniRavelsChanged)
+    Q_PROPERTY(int miniRavelCount READ miniRavelCount NOTIFY miniRavelsChanged)
+    Q_PROPERTY(int miniRavelLimit READ miniRavelLimit CONSTANT)
     Q_PROPERTY(bool peekSupportsPrivate READ peekSupportsPrivate WRITE setPeekSupportsPrivate NOTIFY peekSupportsPrivateChanged)
 
 public:
@@ -491,8 +501,9 @@ public:
     // RAV-192: moving a tab's own live page into Mini Ravel and back (TabManagerMiniRavel.cpp).
     // The tab entry never leaves the model and its RavelWebViewItem is never recreated: only the
     // window that shows it changes, so nothing reloads.
+    // The tab in the first Mini Ravel, the one that also shows the start page and links clicked in Ravel.
     int miniRavelTabId() const { return m_miniRavelTabId; }
-    Q_INVOKABLE bool isTabInMiniRavel(int tabId) const { return tabId >= 0 && tabId == m_miniRavelTabId; }
+    Q_INVOKABLE bool isTabInMiniRavel(int tabId) const { return m_miniRavelTabs.contains(tabId); }
     Q_INVOKABLE bool canMoveTabToMiniRavel(int tabId) const;
     // The user's "Open in Mini Ravel". Mini Ravel answers by calling hostTabInMiniRavel() once it is
     // free (a page of its own may first ask whether to leave the site).
@@ -501,16 +512,45 @@ public:
     // Puts the page back in its own spot without showing it (Mini Ravel needs the room, or a pinned
     // tab's or Essential's Mini Ravel was closed).
     Q_INVOKABLE void returnMiniRavelTabQuietly();
+    // The calls below are about the tab in the first Mini Ravel unless they name another.
     // "Open in <Space>". Live when the Space uses the same logins, otherwise a fresh load there.
     // Returns the tab now showing the page, or -1 while the page asks whether to leave the site.
-    Q_INVOKABLE int openMiniRavelTabInSpace(QString const& workspaceId);
+    Q_INVOKABLE int openMiniRavelTabInSpace(QString const& workspaceId, int tabId = -1);
     // The same for a page that started in Mini Ravel: the page moves live into a new tab of the
     // Space, or returns -1 when it may not (different logins, crashed), and the caller loads fresh.
-    Q_INVOKABLE int adoptMiniRavelPage(Ravel::RavelWebViewItem* view, QString const& workspaceId);
+    Q_INVOKABLE int adoptMiniRavelPage(Ravel::RavelWebViewItem* view, QString const& workspaceId, bool activate = true);
     // Closing Mini Ravel: an ordinary tab closes (and can be reopened); a saved spot keeps its page.
-    Q_INVOKABLE bool closeMiniRavelTab();
+    Q_INVOKABLE bool closeMiniRavelTab(int tabId = -1);
     // The Space, session and Essential state links from the page belong to.
-    Q_INVOKABLE QVariantMap miniRavelTabContext() const;
+    Q_INVOKABLE QVariantMap miniRavelTabContext(int tabId = -1) const;
+
+    // RAV-305: all open Mini Ravels, the last used one first (TabManagerMiniRavelList.cpp). Each is a tab,
+    // except a page that a link clicked in Ravel opened: that one has the id kMiniRavelOwnPage.
+    static constexpr int kMiniRavelOwnPage = 0;
+    static constexpr int kMaxMiniRavels = 12;
+    QVariantList miniRavels() const;
+    int miniRavelCount() const;
+    int miniRavelLimit() const { return kMaxMiniRavels; }
+    // A link from another app. Its tab starts asleep, and loads once its window is on screen.
+    Q_INVOKABLE int openMiniRavelLink(QString const& url);
+    // The open Mini Ravel that has this address and the logins of the Space on screen, or -1.
+    Q_INVOKABLE int miniRavelWithAddress(QString const& url) const;
+    // The one to turn into a tab when there are too many, or -1 when there is room or each is needed.
+    Q_INVOKABLE int miniRavelToMakeRoom() const;
+    Q_INVOKABLE bool miniRavelHasUnsentText(int id) const;
+    Q_INVOKABLE void noteMiniRavelUsed(int id);
+    Q_INVOKABLE void setMiniRavelInSight(int tabId, bool inSight);
+    Q_INVOKABLE bool isMiniRavelInSight(int tabId) const;
+    // Makes it an ordinary tab, in its Space and not shown. False when it isn't a tab yet.
+    Q_INVOKABLE bool settleMiniRavel(int tabId);
+    // The page that isn't a tab becomes one, live, in the same window, so it can sleep like the others.
+    Q_INVOKABLE bool turnMiniRavelPageIntoTab();
+    // Closes these without asking, and remembers them for undoCloseMiniRavels() (which returns the ones
+    // that had a page loaded, so their windows can open again).
+    Q_INVOKABLE void closeMiniRavels(QList<int> const& tabIds);
+    Q_INVOKABLE QList<int> undoCloseMiniRavels();
+    // The page that isn't a tab goes away with the main window, but comes back as a sleeping row.
+    Q_INVOKABLE void keepMiniRavelPageForRestart();
     // True when a page from (private) session `isPrivate` may move live into this Space.
     Q_INVOKABLE bool spaceSharesLogins(QString const& workspaceId, bool isPrivate) const;
     Q_INVOKABLE void registerPeekWebView(
@@ -996,12 +1036,17 @@ signals:
     void moveTabToMiniRavelRequested(int tabId);
     void miniRavelHostingStarting(int tabId);
     void miniRavelTabChanged();
+    void miniRavelsChanged();
+    void miniRavelSightChanged(int tabId);
+    void miniRavelWindowOpened(QObject* window); // sent by MiniRavels.qml for each window it makes
+    // The first Mini Ravel shows something else now, so this link needs a window of its own.
+    void miniRavelNeedsWindow(int tabId);
     // Just before and just after the page leaves Mini Ravel. `how`: "shown" (now in the main
     // window), "quiet" (back in its spot, not shown) or "closed" (its tab is closing).
     void miniRavelTabLeaving(int tabId, QString const& how);
     void miniRavelTabLeft(int tabId, QString const& how);
     // The page in Mini Ravel needs the user (Leave site question, or the user asked for it again).
-    void miniRavelRaiseRequested();
+    void miniRavelRaiseRequested(int tabId);
     // Mini Ravel's own page is in a session its Space doesn't use any more (RAV-130).
     void miniRavelPageMustClose();
     void tabUnloaded(int tabId);
@@ -1067,6 +1112,7 @@ private:
         bool askedByPerson { false }; // in Ravel itself, not in a page (RAV-193)
         QString titleOverride;
         QString faviconOverride;
+        bool miniRavelLink { false }; // RAV-305
     };
 
     int createTabInternal(CreateTabOptions const& opts);
@@ -1162,7 +1208,11 @@ private:
     void removeUntouchedDraftTabs(int* adjustIndex = nullptr);
     void deactivateActiveTabInternal();
     // RAV-192: ends hosting; `how` is "shown" | "quiet" | "closed" (see miniRavelTabLeft).
-    void endMiniRavelHosting(QString const& how);
+    void endMiniRavelHosting(int tabId, QString const& how);
+    void returnMiniRavelTab(int tabId);
+    void scheduleMiniRavelsChanged();
+    bool hasMiniRavelOwnPage() const;
+    bool miniRavelIsNeeded(int id) const;
     // Puts the page back first when its tab is about to be unloaded, re-filed or combined.
     void settleMiniRavelTab(int tabId);
     bool isTabInPrivateSession(int tabId) const;
@@ -1313,6 +1363,10 @@ private:
         bool sandboxed { false };
         int index { -1 };
         qint64 closedAtMs { 0 };
+        // RAV-305: which closeMiniRavels() closed it (0 = none), and whether it was an awake link there.
+        int miniRavelUndo { 0 };
+        bool miniRavelLink { false };
+        bool wasLoaded { false };
     };
 
     // A folder that is gone, and where it was among the folders.
@@ -1409,6 +1463,12 @@ private:
     QTimer m_startPageHandoffTimer;
     QHash<QString, int> m_windowActiveTabs;
     int m_miniRavelTabId { -1 };
+    QSet<int> m_miniRavelTabs; // every tab in a Mini Ravel, with that one
+    int m_landingMiniRavelTabId { -1 }; // on its way to the main window, so a Space switch may pick it
+    int m_miniRavelUndoBatch { 0 };
+    bool m_miniRavelsChangePending { false };
+    qint64 m_peekUsedMs { 0 };
+    std::optional<QPair<QString, QString>> m_peekPageForRestart; // address and Space
     int m_closedTabsRevision { 0 };
     int m_startPageShortcutsRevision { 0 };
     bool m_pinnedCollapsed { false };
@@ -1438,6 +1498,7 @@ private:
     bool m_restoringSession { false };
     bool m_sessionWriteProtected { false };
     std::optional<QJsonObject> m_untouchedSession; // see leaveSavedSessionAlone
+    int m_untouchedNextTabId { 0 };
     QString m_sessionNotice;
     QHash<QString, bool> m_lastWorkspaceSandboxed;
     QHash<QString, bool> m_lastWorkspaceAllowAuth;

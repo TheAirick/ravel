@@ -22,6 +22,7 @@
 #include <QQuickWindow>
 #include <QRgb>
 #include <QString>
+#include <QPointer>
 #include <QStringLiteral>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -78,8 +79,19 @@ struct VerifyPeekState final : std::enable_shared_from_this<VerifyPeekState> {
 
     QObject* rootObj { nullptr };
     QQuickWindow* rootWindow { nullptr };
-    QQuickWindow* peekWin { nullptr };
+    QPointer<QQuickWindow> peekWin; // the Mini Ravel this is about now
     TabManager* tabMgr { nullptr };
+
+    // The window of the link that came last (RAV-305).
+    QQuickWindow* newestLinkWindow() const
+    {
+        auto const windows = rootObj->findChildren<QQuickWindow*>(QStringLiteral("miniRavelWindow"));
+        return windows.isEmpty() ? nullptr : windows.last();
+    }
+    RavelWebViewItem* page() const
+    {
+        return peekWin ? qobject_cast<RavelWebViewItem*>(peekWin->property("activeWebView").value<QObject*>()) : nullptr;
+    }
 
     void cleanup()
     {
@@ -94,11 +106,11 @@ struct VerifyPeekState final : std::enable_shared_from_this<VerifyPeekState> {
         auto self = shared_from_this();
             rootObj = engine.rootObjects().first();
             rootWindow = qobject_cast<QQuickWindow*>(rootObj);
-            peekWin = rootObj->findChild<QQuickWindow*>(QStringLiteral("peekWindow"));
+            peekWin = newestLinkWindow();
             tabMgr = rootObj->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"));
             if (!rootWindow || !peekWin || !tabMgr || !shellHandoff.isListening()
                 || !verifyPeekTempDir || !verifyPeekTempDir->isValid()) {
-                std::cerr << "ravel-shell: verify-peek FAILED (missing rootWindow, peekWindow, tabManager, or active ShellHandoff listener)\n";
+                std::cerr << "ravel-shell: verify-peek FAILED (missing rootWindow, the link's Mini Ravel, tabManager, or active ShellHandoff listener)\n";
                 return false;
             }
 
@@ -207,7 +219,7 @@ struct VerifyPeekState final : std::enable_shared_from_this<VerifyPeekState> {
 
                 // Stage 1: Standalone Peek loads & renders /peek-1 in zero-copy qt-dmabuf (on Wayland).
                 if (peekVerifyStage == 1) {
-                    auto* peekView = peekWin->findChild<Ravel::RavelWebViewItem*>(QStringLiteral("peekWebView"));
+                    auto* peekView = page();
                     if (!peekWin->isVisible() || !peekView || !peekView->hasFrame() || peekView->isLoading())
                         return;
                     if (peekView->title() != QStringLiteral("Peek Page One"))
@@ -282,7 +294,8 @@ struct VerifyPeekState final : std::enable_shared_from_this<VerifyPeekState> {
                         failPeek(peekIpcError);
                         return;
                     }
-                    auto* peekView = peekWin->findChild<Ravel::RavelWebViewItem*>(QStringLiteral("peekWebView"));
+                    peekWin = newestLinkWindow(); // the second link has a window of its own
+                    auto* peekView = page();
                     if (!peekView || peekView->isLoading() || peekView->title() != QStringLiteral("Peek Page Two") || !peekView->hasFrame())
                         return;
                     if (!frameHasVariance(peekView->captureDisplayedFrameImage())) {
@@ -304,29 +317,29 @@ struct VerifyPeekState final : std::enable_shared_from_this<VerifyPeekState> {
                     do {
                         QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
                         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-                    } while (peekWin->isVisible() && easeOut.elapsed() < 3000);
+                    } while (peekWin && easeOut.elapsed() < 3000);
                     QCoreApplication::processEvents();
                     peekPromotedTabId = createdTabVar.toInt();
                     auto const* promotedTab = tabMgr->tabById(peekPromotedTabId);
-                    auto* leakedPeekView = peekWin->findChild<Ravel::RavelWebViewItem*>(QStringLiteral("peekWebView"));
+                    bool const windowLeft = peekWin; // it goes for good; the first link's stays
+                    auto* const firstLink = newestLinkWindow();
                     if (peekPromotedTabId < 0
                         || !promotedTab
                         || !rootWindow->isVisible()
                         || tabMgr->activeTabId() != peekPromotedTabId
                         || promotedTab->workspaceId != tabMgr->activeWorkspaceId()
                         || !promotedTab->url.contains(QStringLiteral("/peek-2"))
-                        || peekWin->isVisible()
-                        || peekWin->property("peekActive").toBool()
-                        || peekWin->property("standaloneMode").toBool()
-                        || leakedPeekView != nullptr) {
-                        failPeek(QStringLiteral("Standalone Promote failed (tabId=%1, mainVis=%2, peekVis=%3, standalone=%4, leaked=%5)")
+                        || windowLeft
+                        || !firstLink || !firstLink->isVisible()
+                        || firstLink->property("standaloneMode").toBool()) {
+                        failPeek(QStringLiteral("Standalone Promote failed (tabId=%1, mainVis=%2, windowLeft=%3, firstLinkStays=%4)")
                                      .arg(peekPromotedTabId)
                                      .arg(rootWindow->isVisible())
-                                     .arg(peekWin->isVisible())
-                                     .arg(peekWin->property("standaloneMode").toBool())
-                                     .arg(leakedPeekView != nullptr));
+                                     .arg(windowLeft)
+                                     .arg(firstLink && firstLink->isVisible()));
                         return;
                     }
+                    peekWin = rootObj->findChild<QQuickWindow*>(QStringLiteral("peekWindow"));
                     peekVerifyStage = 3;
                     rootWindow->update();
                     return;

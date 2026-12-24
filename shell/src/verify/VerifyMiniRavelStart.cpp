@@ -524,6 +524,19 @@ void closedAgain(Scenario& s)
         s.report(QStringLiteral("closed-at-once-by-the-desktop"), shell.ended() == 0 && untouched(), shell);
     }
     {
+        auto titled = [](char const* name) {
+            return [name](QJsonObject const& st) { return onlyMini(st) && st.value(QStringLiteral("title")).toString() == QLatin1String(name); };
+        };
+        Shell shell(s.env, { s.pages.url(QStringLiteral("link")) });
+        shell.until(titled("link"));
+        s.launch({ s.pages.url(QStringLiteral("link-2")) });
+        bool const both = shell.until(titled("link-2"));
+        shell.tell("dismiss");
+        bool const firstStays = shell.until(titled("link"));
+        shell.tell("dismiss");
+        s.report(QStringLiteral("ravel-ends-with-the-last-of-two"), both && firstStays && shell.ended() == 0 && untouched(), shell);
+    }
+    {
         Shell shell(s.env, {});
         bool const up = shell.until([](QJsonObject const& st) {
             return st.value(QStringLiteral("main")).toBool() && Scenario::tabNames(st, true).size() >= 2;
@@ -589,6 +602,8 @@ void dockClick(Scenario& s)
     QStringList const others = s.pages.others({ QStringLiteral("link"), QStringLiteral("link-2"), QStringLiteral("saved-active"), QStringLiteral("saved-beside") });
     s.report(QStringLiteral("and-loads-what-a-full-start-loads"), loaded && others.isEmpty(), others.join(QLatin1Char(' ')));
     shell.tell("dismiss");
+    shell.until([](QJsonObject const& now) { return now.value(QStringLiteral("title")).toString() == QStringLiteral("link"); });
+    shell.tell("dismiss"); // each link has a window of its own
     s.report(QStringLiteral("closing-mini-ravel-keeps-ravel"), shell.until([](QJsonObject const& now) {
         return now.value(QStringLiteral("main")).toBool() && !now.value(QStringLiteral("mini")).toBool();
     }), shell);
@@ -775,17 +790,28 @@ bool miniRavelStartSandboxOk(QString* why)
 bool runVerifyMiniRavelStartChild(VerifyContext& ctx)
 {
     auto* window = qobject_cast<QQuickWindow*>(ctx.engine->rootObjects().first());
-    auto* mini = window ? window->findChild<QQuickWindow*>(QStringLiteral("peekWindow")) : nullptr;
+    auto* first = window ? window->findChild<QQuickWindow*>(QStringLiteral("peekWindow")) : nullptr;
     auto* tabs = window ? window->findChild<TabManager*>(QStringLiteral("tabManager")) : nullptr;
     auto* toast = window ? window->findChild<QObject*>(QStringLiteral("actionToastBanner")) : nullptr;
-    if (!mini || !tabs || !toast)
+    if (!first || !tabs || !toast)
         return false;
+    // The Mini Ravel that opened last: a link has a window of its own (RAV-305).
+    auto openMini = [window, first]() {
+        auto* last = first;
+        for (auto* w : window->findChildren<QQuickWindow*>(QStringLiteral("miniRavelWindow")))
+            if (w->isVisible())
+                last = w;
+        return last;
+    };
 
     auto* timer = new QTimer(window);
     QObject::connect(timer, &QTimer::timeout, window, [=, last = QByteArray()]() mutable {
+        auto* const mini = openMini();
         QJsonArray list;
         for (int i = 0; i < tabs->rowCount(); ++i) {
             auto const* tab = tabs->tabAt(i);
+            if (tab->miniRavelLink)
+                continue;
             list.append(QJsonObject { { QStringLiteral("url"), tab->url }, { QStringLiteral("loaded"), tab->isLoaded || tab->webView } });
         }
         auto const* active = tabs->tabById(tabs->activeTabId());
@@ -818,6 +844,7 @@ bool runVerifyMiniRavelStartChild(VerifyContext& ctx)
             return;
         }
         for (QByteArray const& order : QByteArray(buf, n).split('\n')) {
+            auto* const mini = openMini();
             if (order == "dismiss") // Ctrl+W, Escape and the close button
                 QMetaObject::invokeMethod(mini, "dismissPeek");
             else if (order == "close-mini") // the desktop closes the window

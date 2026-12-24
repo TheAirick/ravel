@@ -1622,6 +1622,7 @@ void testEverySpawnPathUsesHostEnvironment()
                 { QStringLiteral("src/verify/FakeSecretService.cpp"), 1 }, // --verify-agent-logins: a private dbus-daemon
                 { QStringLiteral("src/verify/VerifySessionCookies.cpp"), 1 }, // --verify-session-cookies: ravel-shell itself
                 { QStringLiteral("src/verify/VerifyMiniRavelStart.cpp"), 2 }, // --verify-mini-ravel-start: ravel-shell itself (2)
+                { QStringLiteral("src/verify/VerifyMiniRavels.cpp"), 1 }, // --verify-mini-ravels: the test desktop's own swaymsg or niri
                 { QStringLiteral("src/verify/VerifyZoom.cpp"), 1 }, // --verify-zoom: ravel-shell itself (restart persistence)
                 { QStringLiteral("src/lifecycle/SmartResumeVerify.cpp"), 1 }, // --verify-resume: ravel-shell itself
                 { QStringLiteral("src/engine/SelectDropdownVerify.cpp"), 1 }, // --verify-select: ravel-shell itself at scale 1.33

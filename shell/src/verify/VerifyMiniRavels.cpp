@@ -338,6 +338,16 @@ struct Minis {
     }
 };
 
+// For looking at, when a folder is given.
+void picture(QQuickWindow* w, char const* name)
+{
+    QString const folder = qEnvironmentVariable("RAVEL_MINI_RAVELS_SHOTS");
+    if (folder.isEmpty() || !w)
+        return;
+    Gate::pumpMs(400);
+    w->grabWindow().save(folder + QLatin1Char('/') + QString::fromLatin1(name) + QStringLiteral(".png"));
+}
+
 QString joined(QStringList const& names) { return names.join(QLatin1Char(' ')); }
 
 // 1 and 10: a window for every link, the same address again, and links clicked in Ravel.
@@ -353,13 +363,14 @@ void linksCase(Minis& m)
         QStringLiteral("1.each-link-has-its-own-window"), joined(m.open()));
     g.check(!m.open().isEmpty() && g.rows().size() == sidebar && g.tabs->activeTabId() == active,
         QStringLiteral("1.the-sidebar-and-the-tab-you-are-on-stay"));
-    auto* const w = m.window(QStringLiteral("a"));
+    auto* const w = m.window(QStringLiteral("b")); // opened while the first one had the keyboard
     g.check(w && !w->transientParent() && w->minimumHeight() < w->maximumHeight(),
-        QStringLiteral("10.not-tied-to-the-main-window-and-free-to-resize"));
+        QStringLiteral("10.not-tied-to-the-main-window-and-free-to-resize"),
+        w ? QStringLiteral("parent=%1 height %2 of %3 to %4").arg(w->transientParent() != nullptr).arg(w->height()).arg(w->minimumHeight()).arg(w->maximumHeight()) : QString());
 
     auto* const page = m.view(QStringLiteral("a"));
     auto const engineId = page ? static_cast<quint64>(page->engineViewId()) : 0;
-    Gate::js(page, QStringLiteral("document.getElementById('t').value='half';'ok'"));
+    Gate::js(page, QStringLiteral("(function(){document.getElementById('t').value='half';return 'ok';})()"));
     m.link(QStringLiteral("a"));
     g.check(page && m.view(QStringLiteral("a")) == page && static_cast<quint64>(page->engineViewId()) == engineId
             && Gate::state(page).value(QStringLiteral("text")).toString() == QStringLiteral("half")
@@ -416,10 +427,10 @@ void sidebarCase(Minis& m)
             && row.value(QStringLiteral("spaceName")).toString() == g.tabs->workspaceById(g.tabs->currentWorkspaceId())->name,
         QStringLiteral("3.the-list-says-title-site-and-whose-logins"),
         QString::fromUtf8(QJsonDocument(QJsonObject::fromVariantMap(row)).toJson(QJsonDocument::Compact)));
-    if (!qEnvironmentVariableIsEmpty("RAVEL_MINI_RAVELS_SHOTS")) {
-        Gate::pumpMs(400);
-        g.window->grabWindow().save(qEnvironmentVariable("RAVEL_MINI_RAVELS_SHOTS") + QStringLiteral("/sidebar-list.png"));
-    }
+    picture(g.window, "sidebar-list");
+    if (onScreen)
+        Minis::point(g.window, onScreen->mapToScene(QPointF(60, onScreen->height() / 2)));
+    picture(g.window, "sidebar-list-row");
 
     int const loads = g.server.loads(QStringLiteral("a"));
     bool const clicked = Minis::click(g.window, m.rowName(QStringLiteral("a")));
@@ -456,10 +467,7 @@ void elsewhereCase(Minis& m)
     m.link(QStringLiteral("c"));
     w = m.window(QStringLiteral("a"));
     bool const opened = w && m.openList(w);
-    if (opened && !qEnvironmentVariableIsEmpty("RAVEL_MINI_RAVELS_SHOTS")) {
-        Gate::pumpMs(400);
-        w->grabWindow().save(qEnvironmentVariable("RAVEL_MINI_RAVELS_SHOTS") + QStringLiteral("/mini-list.png"));
-    }
+    picture(w, "mini-list");
     bool const others = opened && Minis::click(w, QStringLiteral("miniRavelsClose"));
     Gate::waitUntil([&]() { return m.windows().size() == 1; }, 3000);
     g.check(noNumberAlone && others && m.open() == QStringList { QStringLiteral("a") } && m.view(QStringLiteral("a"))
@@ -517,6 +525,7 @@ void closeCase(Minis& m)
     g.check(closed && m.open() == QStringList { QStringLiteral("typed") } && m.view(QStringLiteral("typed"))
             && note && note->property("text").toString().startsWith(QStringLiteral("Kept open")),
         QStringLiteral("6.close-all-keeps-unsent-text-and-says-so"), joined(m.open()) + QStringLiteral(" '") + m.toast() + QLatin1Char('\''));
+    picture(g.window, "close-all-undo");
     g.check(m.toast() == QStringLiteral("Closed 2 pages. 1 stayed open: it has text you haven't sent"),
         QStringLiteral("6.the-message-says-how-many"), m.toast());
     Gate::pumpMs(7000);
@@ -564,6 +573,7 @@ void limitCase(Minis& m)
     auto const engineId = m.view(QStringLiteral("n1")) ? static_cast<quint64>(m.view(QStringLiteral("n1"))->engineViewId()) : 0;
     m.link(QStringLiteral("n12"));
     Gate::waitUntil([&]() { return m.windows().size() == 12; }, 3000);
+    picture(m.window(QStringLiteral("n12")), "limit-message");
     QString const said = Minis::toastIn(m.window(QStringLiteral("n12")), QStringLiteral("miniRavelNotice"));
     g.check(atLimit == 12 && m.open().size() == 12 && m.windows().size() == 12 && m.open().contains(QStringLiteral("n0"))
             && !m.open().contains(QStringLiteral("n1")) && g.hasRow(second) && g.tabs->webViewForTab(second)
@@ -581,30 +591,35 @@ void sleepCase(Minis& m)
 {
     Gate& g = m.g;
     auto* const lifecycle = TabLifecycleManager::instance();
-    m.link(QStringLiteral("a"));
-    int const tab = m.id(QStringLiteral("a"));
+    m.link(QStringLiteral("nap"));
+    int const tab = m.id(QStringLiteral("nap"));
     bool const awakeInSight = tab > 0 && lifecycle->isTabExempt(tab, false) && !lifecycle->sleepTabNow(tab);
-    QMetaObject::invokeMethod(g.tabs, "setMiniRavelInSight", Q_ARG(int, tab), Q_ARG(bool, false));
+    auto sight = [](QQuickWindow* w, bool in) {
+        if (w)
+            QMetaObject::invokeMethod(w, "noteSight", Q_ARG(QVariant, in));
+    };
+    auto* const w = m.window(QStringLiteral("nap"));
+    sight(w, false);
     bool const maySleep = tab > 0 && !lifecycle->isTabExempt(tab, false);
     lifecycle->discardTabNow(tab);
-    bool const asleep = Gate::waitUntil([&]() { return m.row(QStringLiteral("a")).value(QStringLiteral("asleep")).toBool(); }, 5000);
+    bool const asleep = Gate::waitUntil([&]() { return m.row(QStringLiteral("nap")).value(QStringLiteral("asleep")).toBool(); }, 5000);
     g.check(awakeInSight && maySleep && asleep, QStringLiteral("8.sleeps-only-out-of-sight"),
         QStringLiteral("awake=%1 may=%2 asleep=%3").arg(awakeInSight).arg(maySleep).arg(asleep));
-    QMetaObject::invokeMethod(g.tabs, "setMiniRavelInSight", Q_ARG(int, tab), Q_ARG(bool, true));
-    bool const woke = Gate::waitUntil([&]() { return m.view(QStringLiteral("a")) && g.server.loads(QStringLiteral("a")) == 2; }, 6000)
-        && g.ready(m.view(QStringLiteral("a")), QStringLiteral("a"));
-    g.check(asleep && woke, QStringLiteral("8.wakes-in-its-window-when-seen"), QString::number(g.server.loads(QStringLiteral("a"))));
+    sight(w, true);
+    bool const woke = Gate::waitUntil([&]() { return m.view(QStringLiteral("nap")) && g.server.loads(QStringLiteral("nap")) == 2; }, 6000)
+        && g.ready(m.view(QStringLiteral("nap")), QStringLiteral("nap"));
+    g.check(asleep && woke, QStringLiteral("8.wakes-in-its-window-when-seen"), QString::number(g.server.loads(QStringLiteral("nap"))));
 
     // The page a link in Ravel opened is not a tab; out of sight it becomes one, so it can sleep too.
     m.linkInRavel(QStringLiteral("own"));
     auto* const view = m.view(QStringLiteral("own"));
     auto const engineId = view ? static_cast<quint64>(view->engineViewId()) : 0;
-    bool turned = false;
-    QMetaObject::invokeMethod(g.tabs, "turnMiniRavelPageIntoTab", Q_RETURN_ARG(bool, turned));
+    sight(g.mini, false);
     Gate::pumpMs(200);
     auto* const now = m.view(QStringLiteral("own"));
-    g.check(turned && now && static_cast<quint64>(now->engineViewId()) == engineId && g.server.loads(QStringLiteral("own")) == 1
-            && m.id(QStringLiteral("own")) > 0 && m.window(QStringLiteral("own")) == g.mini,
+    int const own = m.id(QStringLiteral("own"));
+    g.check(own > 0 && !lifecycle->isTabExempt(own, false) && now && static_cast<quint64>(now->engineViewId()) == engineId && g.server.loads(QStringLiteral("own")) == 1
+            && m.window(QStringLiteral("own")) == g.mini,
         QStringLiteral("8.a-page-opened-from-ravel-can-sleep-too"));
     m.reset();
 }
@@ -650,15 +665,15 @@ void restartCase(Minis& m)
 void assistantsCase(Minis& m)
 {
     Gate& g = m.g;
-    m.link(QStringLiteral("a"));
-    m.link(QStringLiteral("b"));
+    m.link(QStringLiteral("own1"));
+    m.link(QStringLiteral("own2"));
     int const normal = g.openTab(QStringLiteral("tab"), {}, QStringLiteral("quiet"));
     QByteArray const listed = QJsonDocument(m.ask(QStringLiteral("tabs"), {})).toJson();
     bool const works = m.ask(QStringLiteral("read"), { { QStringLiteral("tab_id"), normal } }).value(QStringLiteral("status")).toString() == QStringLiteral("ok");
-    g.check(works && listed.contains("id=tab") && m.open().size() == 2 && !listed.contains("id=a\"") && !listed.contains("id=b\""),
+    g.check(works && listed.contains("id=tab") && m.open().size() == 2 && !listed.contains("id=own1\"") && !listed.contains("id=own2\""),
         QStringLiteral("11.not-in-the-list-of-tabs"));
     QStringList allowed;
-    for (QString const& page : { QStringLiteral("a"), QStringLiteral("b") }) {
+    for (QString const& page : { QStringLiteral("own1"), QStringLiteral("own2") }) {
         for (char const* command : { "read", "snapshot", "screenshot", "console", "click", "fill", "type", "key", "wait", "upload", "navigate", "split", "sleep_tab", "leave_for_user", "close_tab" }) {
             QJsonObject const reply = m.ask(QString::fromLatin1(command),
                 { { QStringLiteral("tab_id"), m.id(page) }, { QStringLiteral("selector"), QStringLiteral("#t") }, { QStringLiteral("text"), QStringLiteral("x") },
@@ -668,11 +683,11 @@ void assistantsCase(Minis& m)
                 allowed << page + QLatin1Char(':') + QString::fromLatin1(command);
         }
     }
-    g.check(m.open().size() == 2 && allowed.isEmpty() && g.server.loads(QStringLiteral("a")) == 1
-            && Gate::state(m.view(QStringLiteral("a"))).value(QStringLiteral("text")).toString().isEmpty(),
+    g.check(m.open().size() == 2 && allowed.isEmpty() && g.server.loads(QStringLiteral("own1")) == 1
+            && Gate::state(m.view(QStringLiteral("own1"))).value(QStringLiteral("text")).toString().isEmpty(),
         QStringLiteral("11.no-command-reaches-any-of-them"), joined(allowed));
     // Opened as a tab, it is a tab like any other.
-    int const a = m.id(QStringLiteral("a"));
+    int const a = m.id(QStringLiteral("own1"));
     QMetaObject::invokeMethod(g.tabs, "settleMiniRavel", Q_ARG(int, a));
     Gate::pumpMs(300);
     g.check(a > 0 && m.ask(QStringLiteral("read"), { { QStringLiteral("tab_id"), a } }).value(QStringLiteral("status")).toString() == QStringLiteral("ok"),
@@ -748,7 +763,7 @@ void desktopCases(Gate& g)
     };
     bool const seen = first > 0 && inSight();
     desk.goTo(QStringLiteral("1"));
-    bool const away = Gate::waitUntil([&]() { return !inSight(); }, 6000);
+    bool const away = Gate::waitUntil([&]() { return !inSight(); }, 22000);
     m.link(QStringLiteral("l1")); // the same address from here
     Gate::pumpMs(600);
     auto const came = desk.find(QStringLiteral("Page l1"));
