@@ -641,6 +641,9 @@ void closedAgain(Scenario& s)
         s.report(QStringLiteral("plain-start-has-everything"), up && !st.value(QStringLiteral("mini")).toBool()
                 && Scenario::tabNames(st) == Scenario::savedNames()
                 && Scenario::tabNames(st, true) == QStringList({ QStringLiteral("saved-active"), QStringLiteral("saved-beside") }), shell);
+        // Any Ravel closed before a tab's first page arrives saves that tab without its address (a separate bug).
+        waitUntil([&]() { return s.pages.count(QStringLiteral("saved-active")) > 0 && s.pages.count(QStringLiteral("saved-beside")) > 0; }, 20000);
+        waitUntil([]() { return false; }, 700);
         shell.tell("close-main");
         s.report(QStringLiteral("and-saves-everything"), shell.ended() == 0 && placesOf(s.session()) == placesOf(saved), shell);
     }
