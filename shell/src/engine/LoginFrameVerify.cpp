@@ -287,9 +287,11 @@ private:
     // Says that the box is there, and everything that is ever typed into it.
     QByteArray watch(QString const& id) const
     {
-        QByteArray const to = https(kWww, QStringLiteral("/")).toLatin1();
+        // The Sandboxed Space's own session knows nothing of the certificate, so a plain page reports plainly.
+        QByteArray const to = "(location.protocol === 'http:' ? '" + http("127.0.0.1", QStringLiteral("/")).toLatin1() + "' : '"
+            + https(kWww, QStringLiteral("/")).toLatin1() + "')";
         QByteArray const name = id.toLatin1();
-        return "const say = (what, body) => fetch('" + to + "' + what + '?id=" + name + "', { method: 'POST', mode: 'no-cors', body });"
+        return "const say = (what, body) => fetch(" + to + " + what + '?id=" + name + "', { method: 'POST', mode: 'no-cors', body });"
                "const watchBox = (u, p) => {"
                "  const tell = () => say('typed', JSON.stringify({ origin: String(self.origin), u: u.value, p: p.value,"
                "    left: Object.getOwnPropertyNames(window).filter((n) => /ravel/i.test(n)).join(' ') }));"
@@ -621,11 +623,11 @@ struct Checks {
             QStringLiteral("box=%1 listed=%2 moved=%3 typed=%4 said='%5'").arg(there).arg(listed).arg(moved).arg(typed).arg(said));
     }
 
-    void sleptTab()
+    void sleptTab(QString const& name, char const* host)
     {
-        QString const name = QStringLiteral("slept");
         bool const there = open(name);
         int const before = sites.readyCount(name);
+        sites.forget(name);
         int const meanwhile = v.tabs.createTab(sites.https(kWww, QStringLiteral("/page?case=newsletter")), true, -1, true);
         pumpUntil([&] { return v.tabs.activeTabId() == meanwhile && view() && view()->title() == QStringLiteral("Case newsletter"); }, 8000);
         bool const slept = v.tabs.unloadTab(tab) && pumpUntil([&] { return v.tabs.isTabUnloaded(tab); }, 5000);
@@ -639,8 +641,8 @@ struct Checks {
         QString why;
         if (listed)
             pickFirst();
-        bool const ok = listed && filled(name, kSecure, &why);
-        v.report(QStringLiteral("14.slept-tab"), there && slept && back && ok,
+        bool const ok = listed && filled(name, host, &why);
+        v.report(QStringLiteral("14.slept-tab.") + name, there && slept && back && ok,
             QStringLiteral("box=%1 slept=%2 back=%3 listed=%4 said='%5' %6").arg(there).arg(slept).arg(back).arg(listed).arg(said, why));
         v.tabs.closeTab(meanwhile);
         pumpUntil([&] { return v.tabs.activeTabId() == tab; }, 2000);
@@ -764,7 +766,8 @@ struct Checks {
         clickInFrame();
         frameMovesAway(true);
         frameMovesAway(false);
-        sleptTab();
+        sleptTab(QStringLiteral("direct"), kWww);
+        sleptTab(QStringLiteral("slept"), kSecure);
         savedForSiblingHost();
         lockedFields();
         busyPage();
