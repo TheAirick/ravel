@@ -1350,6 +1350,8 @@ add_executable(ravel-presentation-tests
     src/engine/WheelInput.cpp
     src/engine/WindowPointerTracker.h
     src/engine/WindowPointerTracker.cpp
+    src/model/WindowSight.h
+    src/model/WindowSight.cpp
     src/importer/BookmarkParsers.h
     src/importer/BookmarkParsers.cpp
     src/importer/BrowserImportService.h

@@ -41,6 +41,7 @@
 #include "model/SitePrefsStore.h"
 #include "model/StartPageController.h"
 #include "model/TabManager.h"
+#include "model/WindowSight.h"
 #include "model/WorkspacesModel.h"
 #include "reader/ReaderText.h"
 
@@ -946,6 +947,7 @@ void test_hover_overlay_and_qml_policy()
     {
         qmlRegisterType<Ravel::RavelWebViewItem>("Ravel.Shell", 1, 0, "RavelWebViewItem");
         qmlRegisterType<Ravel::WindowPointerTracker>("Ravel.Shell", 1, 0, "WindowPointerTracker");
+        qmlRegisterType<Ravel::WindowSight>("Ravel.Shell", 1, 0, "WindowSight");
         qmlRegisterType<Ravel::TabManager>("Ravel.Shell", 1, 0, "TabManager");
         qmlRegisterType<Ravel::MediaController>("Ravel.Shell", 1, 0, "MediaController");
         qmlRegisterType<Ravel::MprisService>("Ravel.Shell", 1, 0, "MprisService");
