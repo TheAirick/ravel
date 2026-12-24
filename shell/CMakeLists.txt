@@ -305,6 +305,8 @@ foreach(_comp
     GlassHighlight.qml
     GlassPopup.qml
     HeldClick.qml
+    HoverCardAction.qml
+    HoverCardSplitLine.qml
     HexColorField.qml
     HistoryPopover.qml
     IconButton.qml
@@ -389,6 +391,8 @@ foreach(_comp
     SpaceSwitcher.qml
     SpaceTintHeader.qml
     SplitTabRow.qml
+    SplitPageHandles.qml
+    SplitReorder.js
     StackPopover.qml
     StartPage.qml
     StartPageWash.qml
@@ -501,6 +505,7 @@ set(RAVEL_VERIFY_SOURCES
     src/verify/VerifySmoke.cpp
     src/verify/VerifySpaceOrganizer.cpp
     src/verify/VerifyTabDrag.cpp
+    src/verify/VerifySplitView.cpp
     src/verify/VerifyThemeSync.cpp
     src/verify/VerifyTileFolders.cpp
     src/verify/VerifyWelcome.cpp
@@ -850,6 +855,8 @@ qt_add_qml_module(ravel-shell
         qml/components/GlassHighlight.qml
         qml/components/GlassPopup.qml
         qml/components/HeldClick.qml
+        qml/components/HoverCardAction.qml
+        qml/components/HoverCardSplitLine.qml
         qml/components/HexColorField.qml
         qml/components/HistoryPopover.qml
         qml/components/IconButton.qml
@@ -929,6 +936,7 @@ qt_add_qml_module(ravel-shell
         qml/components/SpaceSwitcher.qml
         qml/components/SpaceTintHeader.qml
         qml/components/SplitTabRow.qml
+        qml/components/SplitPageHandles.qml
         qml/components/StackPopover.qml
         qml/components/StartPage.qml
         qml/components/StartPageWash.qml
@@ -968,6 +976,7 @@ qt_add_qml_module(ravel-shell
         qml/components/SleepMenu.js
         qml/components/StartSuggestions.js
         qml/components/TileReflow.js
+        qml/components/SplitReorder.js
         qml/licenses/ladybird.txt
         qml/licenses/qt.txt
         qml/licenses/inter.txt

@@ -738,6 +738,9 @@ pub struct AgentResponse {
     pub entries: Option<Vec<serde_json::Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crashes: Option<Vec<serde_json::Value>>,
+    /// What a list on the page offers, when `fill` asked for something else. Page text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choices: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files: Option<Vec<serde_json::Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -314,6 +314,8 @@ public:
     static constexpr int kMaxStackMembers = 12;
     static constexpr int kMaxSplitPanes = 3;
     static constexpr qreal kMinSplitPaneRatio = 0.18;
+    // Widths closer to even than this count as even (a divider let go a pixel or two off).
+    static constexpr qreal kEvenSplitTolerance = 0.005;
     static constexpr int kMaxClosedTabs = 25;
     static constexpr int kMaxStartPageShortcuts = 24;
 
@@ -769,8 +771,10 @@ public:
         bool commitSession = true);
     Q_INVOKABLE void commitSplitPaneRatios();
     Q_INVOKABLE bool resetSplitPaneRatios(QString const& splitGroupId);
-    Q_INVOKABLE bool swapSplitPanes(QString const& splitGroupId, int indexA, int indexB);
-    Q_INVOKABLE bool unsplitTab(int tabId);
+    Q_INVOKABLE bool setSplitPaneOrder(QString const& splitGroupId, QVariantList const& tabIds);
+    Q_INVOKABLE bool moveSplitPane(int tabId, int step);
+    Q_INVOKABLE QVariantMap splitInfo(int tabId) const;
+    Q_INVOKABLE bool unsplitTab(int tabId, bool keepInFront = false);
     Q_INVOKABLE bool closeSplitGroup(QString const& splitGroupId);
     Q_INVOKABLE bool requestCloseSplitGroup(QString const& splitGroupId);
     Q_INVOKABLE bool setSplitGroupPinned(QString const& splitGroupId, bool pinned);

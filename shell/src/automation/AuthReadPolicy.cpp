@@ -1311,6 +1311,23 @@ QString AuthReadPolicy::captchaCheckFailedMessage()
     return QStringLiteral("Ravel couldn't check whether this page shows a CAPTCHA, so it did nothing here. Ask the person to look at the tab.");
 }
 
+bool AuthReadPolicy::isEmptySuccess(QJsonObject const& result)
+{
+    return result.value(QStringLiteral("status")).toString() == QStringLiteral("ok")
+        && result.value(QStringLiteral("markdown")).toString().trimmed().isEmpty()
+        && result.value(QStringLiteral("text")).toString().trimmed().isEmpty()
+        && result.value(QStringLiteral("embedded")).toObject().isEmpty();
+}
+
+QJsonObject AuthReadPolicy::buildPageEmptyJson(QString const& space, QString const& url, QString const& finalUrl)
+{
+    return buildDeniedOrErrorJson(
+        QStringLiteral("error"),
+        QStringLiteral("page_empty"),
+        QStringLiteral("The page has no text to read, even after waiting for it to draw. It may still be loading, or show only pictures. Wait a moment and read it again, or open it in a tab and take a snapshot."),
+        space, url, finalUrl);
+}
+
 QJsonObject AuthReadPolicy::buildNeedsAttentionJson(
     QString const& reason,
     QString const& space,
