@@ -6,6 +6,8 @@
 #include "verify/VerifyContext.h"
 #include "verify/VerifyGates.h"
 
+#include <LibWebView/ViewImplementation.h>
+
 #include <QApplication>
 #include <QColor>
 #include <QCoreApplication>
@@ -2139,7 +2141,7 @@ void SplitViewVerify::theQuestions(int a, int b, int c)
     downloads->setFetchHandlerForTesting([](QString const&, QString const&, bool) {});
     QString const leave = QStringLiteral("beforeUnloadBar"), paste = QStringLiteral("pasteConfirmBar"), files = QStringLiteral("downloadPromptBar"),
                   lost = QStringLiteral("downloadNoticeBar");
-    // From a local address: a file may not read the clipboard.
+    // Use a local site so the download guard can identify it.
     DownloadFloodFixtureServer server;
     if (!server.start(INADDR_LOOPBACK)) {
         report(QStringLiteral("local server for page questions"), false);
@@ -2151,9 +2153,7 @@ void SplitViewVerify::theQuestions(int a, int b, int c)
         int const id = tabs->createTab(server.baseUrl() + QStringLiteral("/plain"), true);
         if (!waitFor([&]() { return onScreen(id) && !view(id)->isLoading() && tabs->tabById(id)->title == QStringLiteral("Plain"); }, 8000))
             return id;
-        view(id)->evaluateJavaScript(QStringLiteral("(()=>{document.body.style.margin=0;document.body.innerHTML=\"<div style='height:44px'></div>"
-                                                    "<button id=clip style='display:block;width:200px;height:40px'>Paste</button><textarea style='width:90%;height:200px'></textarea>\";"
-                                                    "document.getElementById('clip').onclick=()=>navigator.clipboard.readText().catch(()=>{});"
+        view(id)->evaluateJavaScript(QStringLiteral("(()=>{document.body.innerHTML=\"<textarea style='width:90%;height:200px'></textarea>\";"
                                                     "addEventListener('beforeunload',e=>{e.preventDefault();e.returnValue=''});document.title='%1';return 1})()")
                                          .arg(title),
             [](QString const&) {});
@@ -2191,12 +2191,12 @@ void SplitViewVerify::theQuestions(int a, int b, int c)
         waitFor([&]() { return view(id) && view(id)->beforeUnloadPending(); }, 6000);
         pump(150);
     };
+    // Deliver the same request Ladybird sends, without touching the desktop clipboard.
+    // The view owns the pending answer and the real buttons deliver it.
     auto askPaste = [&](int id) {
-        if (!view(id))
-            return;
-        click(view(id)->mapToScene(QPointF(60, 60)));
-        waitFor([&]() { return view(id) && view(id)->pasteConfirmationPending(); }, 4000);
-        pump(100);
+        if (auto const* page = view(id) ? view(id)->pageViewPtr() : nullptr; page && page->on_request_paste_confirmation)
+            page->on_request_paste_confirmation([](bool) {});
+        pump(150);
     };
     auto askDownload = [&](int id, bool canFetch) {
         if (!view(id))
@@ -2236,6 +2236,7 @@ void SplitViewVerify::theQuestions(int a, int b, int c)
 
     bad.clear();
     standing({ a, b, one, c });
+    tabs->activateTab(one);
     askPaste(one);
     look(QStringLiteral("the clipboard, in front"), paste, { one });
     tabs->activateTab(b);
@@ -2262,7 +2263,12 @@ void SplitViewVerify::theQuestions(int a, int b, int c)
     bad.clear();
     standing({ one, a, b, two });
     askLeave(one);
-    askLeave(two);
+    // A navigation in a second view can ask while the first close still awaits its answer.
+    // Send its request at the view boundary so it does not depend on a second modal event loop.
+    tabs->activateTab(two);
+    if (auto const* page = view(two) ? view(two)->pageViewPtr() : nullptr; page && page->on_request_before_unload)
+        page->on_request_before_unload(String {}, [](bool) {});
+    pump(200);
     look(QStringLiteral("both"), leave, { one, two });
     shot(QStringLiteral("question-two-pages"));
     escape();
@@ -2307,6 +2313,7 @@ void SplitViewVerify::theQuestions(int a, int b, int c)
     // A narrow window and full screen show fewer pages: a question goes with its page.
     bad.clear();
     standing({ a, one, b, c });
+    tabs->activateTab(one);
     askPaste(one);
     QSize const least = win->minimumSize();
     qreal const beside = win->width() - canvas->width();

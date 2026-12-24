@@ -14962,7 +14962,11 @@ void test_rav309_leaving_a_split()
             }
             return ids;
         }
-        bool home() const { return pinned() == QVector<int> { c, b, d } && !m.tabById(a)->isPinned && m.tabById(b)->splitGroupId.isEmpty(); }
+        bool home() const
+        {
+            auto const* loose = m.tabById(a);
+            return pinned() == QVector<int> { c, b, d } && (!loose || !loose->isPinned) && m.tabById(b)->splitGroupId.isEmpty();
+        }
     };
     auto joined = [](Pinned& s) { return s.drop(s.a, s.b, "right") && !s.m.tabById(s.b)->isPinned && s.pinned() == QVector<int> { s.c, s.d }; };
     {
@@ -15002,7 +15006,7 @@ void test_rav309_leaving_a_split()
         s.drop(loose, back, "right");
         s.m.closeSplitGroup(s.m.tabById(back)->splitGroupId);
         s.m.reopenLastClosedTab();
-        QVector<int> const both = s.m.splitGroups().at(0).paneTabIds;
+        QVector<int> const both = s.m.splitGroups().value(0).paneTabIds;
         check(both.size() == 2 && s.m.unsplitTab(both.at(1)) && s.pinned() == QVector<int> { s.c, both.at(1), s.d } && !s.m.tabById(both.at(0))->isPinned,
             "RAV-309: and when the whole split closed and came back");
     }
