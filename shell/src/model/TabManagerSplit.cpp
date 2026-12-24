@@ -364,7 +364,7 @@ QString TabManager::splitChanges(int targetTabId, int draggedTabId) const
     if (!target || !dragged || (!dragged->splitGroupId.isEmpty() && dragged->splitGroupId == target->splitGroupId))
         return {};
     if (!dragged->groupId.isEmpty() && dragged->groupId != target->groupId)
-        return QStringLiteral("folder");
+        return dragged->isPinned && !target->isPinned ? QStringLiteral("unpinsFromFolder") : QStringLiteral("folder");
     return dragged->isPinned && !target->isPinned ? QStringLiteral("unpins") : QString();
 }
 

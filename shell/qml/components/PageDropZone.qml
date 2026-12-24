@@ -29,7 +29,7 @@ Item {
     property rect place: Qt.rect(0, 0, 0, 0)
     readonly property bool lands: side.length > 0 && refusal.length === 0
     readonly property bool shown: side.length > 0
-    // Letting go takes the tab off Pinned ("unpins"), or out of its folder ("folder").
+    // Letting go can unpin the tab, take it out of its folder, or both.
     readonly property string changes: lands && side !== "trade" && tabManager ? tabManager.splitChanges(targetTabId, tabId) : ""
     property string _key: ""
     property var _last: null

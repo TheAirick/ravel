@@ -366,6 +366,7 @@ Item {
 
         function splitLabel(changes) {
             return changes === "unpins" ? qsTr("Split, unpins this tab")
+                : changes === "unpinsFromFolder" ? qsTr("Split, unpins this tab and takes it out of its folder")
                 : changes === "folder" ? qsTr("Split, takes this tab out of its folder") : qsTr("Split")
         }
 

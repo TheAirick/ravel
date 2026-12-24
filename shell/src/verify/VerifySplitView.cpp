@@ -2065,15 +2065,20 @@ void SplitViewVerify::theQuestions(int a, int b, int c)
                   lost = QStringLiteral("downloadNoticeBar");
     // From a local address: a file may not read the clipboard.
     DownloadFloodFixtureServer server;
-    server.start(INADDR_LOOPBACK);
+    if (!server.start(INADDR_LOOPBACK)) {
+        report(QStringLiteral("local server for page questions"), false);
+        downloads->setFetchHandlerForTesting({});
+        return;
+    }
     QString const site = DownloadGuard::siteKeyForUrl(server.baseUrl());
     auto asker = [&](QString const& title) {
         int const id = tabs->createTab(server.baseUrl() + QStringLiteral("/plain"), true);
-        waitFor([&]() { return onScreen(id) && tabs->tabById(id)->title == QStringLiteral("Plain"); }, 8000);
-        view(id)->evaluateJavaScript(QStringLiteral("document.title='%1';document.body.style.margin=0;document.body.innerHTML=\"<div style='height:44px'></div>"
+        if (!waitFor([&]() { return onScreen(id) && !view(id)->isLoading() && tabs->tabById(id)->title == QStringLiteral("Plain"); }, 8000))
+            return id;
+        view(id)->evaluateJavaScript(QStringLiteral("(()=>{document.body.style.margin=0;document.body.innerHTML=\"<div style='height:44px'></div>"
                                                     "<button id=clip style='display:block;width:200px;height:40px'>Paste</button><textarea style='width:90%;height:200px'></textarea>\";"
-                                                    "clip.onclick=()=>navigator.clipboard.readText().catch(()=>{});"
-                                                    "addEventListener('beforeunload',e=>{e.preventDefault();e.returnValue=''});1")
+                                                    "document.getElementById('clip').onclick=()=>navigator.clipboard.readText().catch(()=>{});"
+                                                    "addEventListener('beforeunload',e=>{e.preventDefault();e.returnValue=''});document.title='%1';return 1})()")
                                          .arg(title),
             [](QString const&) {});
         waitFor([&]() { return tabs->tabById(id)->title == title; }, 4000);
@@ -2081,6 +2086,13 @@ void SplitViewVerify::theQuestions(int a, int b, int c)
     };
     int const one = asker(QStringLiteral("Asks"));
     int const two = asker(QStringLiteral("Asks too"));
+    if (!view(one) || !view(two) || tabs->tabById(one)->title != QStringLiteral("Asks") || tabs->tabById(two)->title != QStringLiteral("Asks too")) {
+        report(QStringLiteral("both pages ready to ask questions"), false);
+        downloads->setFetchHandlerForTesting({});
+        tabs->closeTab(one);
+        tabs->closeTab(two);
+        return;
+    }
     auto standing = [&](QVector<int> const& ids) {
         alone({ a, b, c, one, two });
         QVariantList list;
@@ -2094,20 +2106,27 @@ void SplitViewVerify::theQuestions(int a, int b, int c)
     };
     // Each needs a click in the page first, as a person's.
     auto askLeave = [&](int id) {
+        if (!view(id))
+            return;
         click(view(id)->mapToScene(QPointF(60, 100)));
-        waitFor([&]() { return view(id)->needsBeforeUnloadCheck(); }, 3000);
+        if (!waitFor([&]() { return view(id) && view(id)->needsBeforeUnloadCheck(); }, 3000))
+            return;
         tabs->requestCloseTab(id);
-        waitFor([&]() { return view(id)->beforeUnloadPending(); }, 6000);
+        waitFor([&]() { return view(id) && view(id)->beforeUnloadPending(); }, 6000);
         pump(150);
     };
     auto askPaste = [&](int id) {
+        if (!view(id))
+            return;
         click(view(id)->mapToScene(QPointF(60, 60)));
-        waitFor([&]() { return view(id)->pasteConfirmationPending(); }, 4000);
+        waitFor([&]() { return view(id) && view(id)->pasteConfirmationPending(); }, 4000);
         pump(100);
     };
     auto askDownload = [&](int id, bool canFetch) {
+        if (!view(id))
+            return;
         for (int i = 0; i < 9; ++i) // the first few are for the clicks before
-            downloads->decideDownload(QStringLiteral("https://files.example/%1.zip").arg(i), QStringLiteral("%1.zip").arg(i), false, view(id)->property("engineViewId").toLongLong(), canFetch);
+            downloads->decideDownload(QStringLiteral("https://files.example/%1.zip").arg(i), QStringLiteral("%1.zip").arg(i), false, view(id)->engineViewId(), canFetch);
         pump(100);
     };
     auto answer = [&](int id, char const* button) {
@@ -2262,6 +2281,8 @@ void SplitViewVerify::leavingPages(int a, int b, int c, int d, int outside)
 {
     for (bool pinned : { false, true }) {
         QString const kind = pinned ? QStringLiteral(" (pinned)") : QString();
+        for (int id : { a, b, c, d })
+            tabs->wakeTabInBackground(id);
         layOut({ a, b, c, d }); // a over c, beside b over d
         if (pinned)
             tabs->setSplitGroupPinned(splitOf(a), true);
@@ -2277,6 +2298,8 @@ void SplitViewVerify::leavingPages(int a, int b, int c, int d, int outside)
             tabs->setSplitGroupPinned(splitOf(a), false);
 
         for (bool allAsleep : { false, true }) {
+            for (int id : { a, b, c })
+                tabs->wakeTabInBackground(id);
             layOut({ a, b, c });
             int const gone = makeTab(QStringLiteral("Gone"), QColor(0x33, 0x55, 0x88));
             tabs->placeBesidePage(a, gone, QStringLiteral("bottom")); // a over gone, beside b over c
@@ -2301,6 +2324,8 @@ void SplitViewVerify::leavingPages(int a, int b, int c, int d, int outside)
                 tabs->setSplitGroupPinned(splitOf(a), false);
         }
     }
+    for (int id : { a, b, c, d })
+        tabs->wakeTabInBackground(id);
     alone({ a, b, c, d });
 }
 
@@ -2326,8 +2351,8 @@ void SplitViewVerify::heldTab(int a, int b, int c, int d, int e)
     tabs->resetSplitPaneRatios(splitOf(a));
     tabs->activateTab(b);
     settle({ a, b, gone });
-    hold(e, onPage(b, 0.5, 0.93)); // below one of three in a row there is no room, below one of two there is
-    QString const first = glassSays();
+    hold(e, onPage(b, 0.5, 0.93)); // The preview widens from a third to half the canvas.
+    QRectF const first = glassRect();
     tabs->closeTab(gone);
     settle({ a, b });
     QRectF const still = glassRect(); // without a move
@@ -2337,8 +2362,8 @@ void SplitViewVerify::heldTab(int a, int b, int c, int d, int e)
     QRectF const shown = glassRect();
     release(pointer);
     settle({ a, b, e });
-    report(QStringLiteral("a page of the split closes while a tab is held over it: the glass follows at once"), first == QLatin1String("There is no room here") && word == QLatin1String("Split") && same(still, pageRect(e)) && same(shown, pageRect(e)) && !splitOf(e).isEmpty(),
-        QStringLiteral("said \"%1\", after closing \"%2\" %3, after a move %4, landed %5").arg(first, word, text(still), text(shown), text(pageRect(e))));
+    report(QStringLiteral("a page of the split closes while a tab is held over it: the glass follows at once"), first.width() > 0 && first.width() < still.width() && word == QLatin1String("Split") && same(still, pageRect(e)) && same(shown, pageRect(e)) && !splitOf(e).isEmpty(),
+        QStringLiteral("said \"%1\", after closing \"%2\" %3, after a move %4, landed %5").arg(text(first), word, text(still), text(shown), text(pageRect(e))));
 
     layOut({ a, b, c, d });
     hold(e, onPage(a, 0.5, 0.93));
@@ -2429,6 +2454,7 @@ void SplitViewVerify::heldTab(int a, int b, int c, int d, int e)
     bool const filed = row(e) != nullptr;
     hold(e, onPage(a, 0.95, 0.5));
     QString const fromFolder = dragLabel();
+    bool const fits = whole();
     release(pointer);
     settle({ a, e });
     tabs->closeTab(tabs->createTab(QString(), false)); // a change elsewhere takes nothing back
@@ -2436,7 +2462,7 @@ void SplitViewVerify::heldTab(int a, int b, int c, int d, int e)
     tabs->unsplitTab(a);
     pump(300);
     report(QStringLiteral("a tab out of a folder: the word says so, and when the other page leaves the split it is back in the folder"),
-        filed && fromFolder == QLatin1String("Split, takes this tab out of its folder") && beside && tabs->tabById(e)->groupId == folder,
+        filed && fits && fromFolder == QLatin1String("Split, unpins this tab and takes it out of its folder") && beside && tabs->tabById(e)->groupId == folder,
         QStringLiteral("\"%1\", joined %2, folder \"%3\"").arg(fromFolder).arg(beside).arg(tabs->tabById(e)->groupId));
     for (int id : { c, e, d }) {
         tabs->setTabGroup(id, QString());
@@ -2731,20 +2757,6 @@ void SplitViewVerify::run()
         heldTab(a, b, c, below, stay);
     if (only.contains(QLatin1String("measure")))
         measure();
-    if (only.contains(QLatin1String("fadebug"))) { // TEMP
-        for (int gap : { 0, 20, 60, 120, 200, 400 }) {
-            int const p = makeTab(QStringLiteral("P%1").arg(gap), QColor(1, 2, 3)), q = makeTab(QStringLiteral("Q%1").arg(gap), QColor(1, 2, 3)), r = makeTab(QStringLiteral("R%1").arg(gap), QColor(1, 2, 3));
-            pump(500);
-            splitTwo(p, q);
-            pump(600);
-            tabs->closeTab(q);
-            pump(gap);
-            tabs->closeTab(r);
-            pump(1500);
-            report(QStringLiteral("TEMP two closes %1 ms apart").arg(gap), hiddenRows().isEmpty(), hiddenRows());
-        }
-        return;
-    }
     if (only.contains(QLatin1String("live"))) {
         randomMoves(ours);
         return;

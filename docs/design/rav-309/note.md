@@ -30,7 +30,7 @@ glass already has the name.
   others stay in the split and its row. A drop never makes a page smaller than 240 by 150 px.
   Dragging a gap stops at the same size.
 - **A pinned tab beside a loose page** is loose while they are together, and the word under the held tab says so
-  ("Split, unpins this tab", or "Split, takes this tab out of its folder"). When it leaves the split, or the
+  ("Split, unpins this tab", or "Split, unpins this tab and takes it out of its folder"). When it leaves the split, or the
   split ends, it goes back below the tab it stood under, also after a restart. If the whole split was moved to
   Pinned, a folder or another Space meanwhile, it stays there.
 - **A page's questions are part of the page**: they move, shrink and hide with it. On a page too narrow for one

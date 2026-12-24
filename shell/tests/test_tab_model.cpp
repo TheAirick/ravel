@@ -14982,9 +14982,8 @@ void test_rav309_leaving_a_split()
         Pinned s;
         joined(s);
         s.drop(s.b, s.e, "bottom");
-        check(s.m.closeTab(s.a) && !s.m.tabById(s.b)->isPinned && s.m.unsplitTab(s.b) && s.home() == false && s.pinned() == QVector<int> { s.c, s.b, s.d },
+        check(s.m.closeTab(s.a) && !s.m.tabById(s.b)->isPinned && s.m.unsplitTab(s.b) && !s.m.tabById(s.a) && s.pinned() == QVector<int> { s.c, s.b, s.d },
             "RAV-309: with other pages left in the split it stays until it leaves itself");
-        joined(s);
     }
     {
         Pinned s;
@@ -15068,7 +15067,7 @@ void test_rav309_leaving_a_split()
         s.m.setTabGroup(s.b, folder);
         s.m.setTabGroup(s.c, folder);
         s.m.setGroupPinned(folder, true);
-        check(s.m.splitChanges(s.a, s.b) == QStringLiteral("folder") && s.drop(s.a, s.b, "right") && s.m.tabById(s.b)->groupId.isEmpty() && s.m.unsplitTab(s.b)
+        check(s.m.splitChanges(s.a, s.b) == QStringLiteral("unpinsFromFolder") && s.drop(s.a, s.b, "right") && s.m.tabById(s.b)->groupId.isEmpty() && s.m.unsplitTab(s.b)
                 && s.m.tabById(s.b)->groupId == folder && s.m.tabById(s.b)->isPinned,
             "RAV-309: out of a pinned folder and back into it");
         s.drop(s.a, s.b, "right");

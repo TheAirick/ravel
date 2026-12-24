@@ -800,7 +800,7 @@ public:
     // the split, or a page of it that moves. dropPreview() says what that would give, without doing it:
     // the pages on screen as in activeSplitPanes, or why it can't be: "full", "room", "essential",
     // "stack" (the page is in another one than the tab), or "no" for a tab that never goes there.
-    // What joining that page's split takes from the tab: "unpins", "folder" (out of its folder), or nothing.
+    // Joining a split may unpin a tab, take it out of its folder, or both.
     Q_INVOKABLE QString splitChanges(int targetTabId, int draggedTabId) const;
     Q_INVOKABLE QVariantMap dropPreview(int targetTabId, int draggedTabId, QString const& side) const;
     Q_INVOKABLE QString placeBesidePage(int targetTabId, int draggedTabId, QString const& side);
