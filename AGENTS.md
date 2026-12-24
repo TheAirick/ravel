@@ -241,6 +241,29 @@ one) with fake `runic-cloud-build`, `gcloud` and `ssh`: it kills only the waitin
 `cloud-build.sh` and `cloud-test.sh` and expects exit 75 with no build step run. Run it after any
 change to `scripts/lib/cloud-vm.sh` or to how a script takes the lock.
 
+### Does Ravel still compile on Arch Linux? `scripts/arch-early-check.sh`
+
+Arch always has the newest OpenSSL, Qt, compilers and Rust, and a release builds a package on it. This check tells in
+about 5 to 7 minutes, instead of half an hour into a release, that an Arch update broke Ravel's build:
+
+```sh
+scripts/arch-early-check.sh                # HEAD; --rev REV or --worktree for something else
+```
+
+- It compiles the browser and the Rust programs, and runs the Rust tests, in a new Arch container with today's packages on
+  the cloud builder, with the commands and packages of `packaging/aur/ravel-browser/PKGBUILD`. It names every file that
+  fails, not only the first one. If those commands move in the PKGBUILD, `scripts/tests/arch-early-check.sh` fails.
+- It uses the Ladybird engine Nix already built there (a copy, never a mount) and never builds one: run it after a
+  `scripts/cloud-test.sh` of the same commit or the same Ladybird. So it does **not** show that the engine still builds on
+  Arch, nor that the package installs and runs; `scripts/build-release-assets.sh --only arch` does (about 30 minutes).
+- Exit 0: it compiles. 10: Ravel doesn't build on today's Arch; file a bug. 12 or 75: not checked, because of the
+  machine, a download or the missing engine; run it again later. Everything it makes there is removed, also when it is
+  stopped halfway.
+- The nightly Ladybird update runs it too, as one line ("Arch Linux: ...") in its report. That line never changes the
+  nightly's verdict or exit code.
+
+The container functions are shared with `scripts/build-release-assets.sh`: `scripts/lib/arch-container.sh`.
+
 ### Soak tests: `scripts/soak/cloud-soak.sh`
 
 `scripts/soak/cloud-soak.sh --run A|B` runs a tab-sleep soak of a real Ravel session on the cloud
@@ -303,6 +326,10 @@ deleted and the current pin tested again. In the smoke, a crash or hang always b
 (not a real site) that fails with no current-pin result to compare blocks too, and the
 `known-upstream-*` sentinels never block.
 
+The report's "Arch Linux:" line says whether Ravel still compiles on today's Arch (`scripts/arch-early-check.sh`, above),
+with the new pin, or with the current one when the new pin doesn't build. It never counts for the verdict: a **Warning**
+there is a bug to file, not a reason to hold back the bump.
+
 The report warns (it doesn't fail) about a step that passed on the new pin only after
 cloud-test's one timing retry but first time on the current pin, and says to file a backlog
 issue when the same step needed that two nights in a row.
@@ -360,7 +387,8 @@ There is no `mimalloc` override any more: since Dec 21 2026 Ladybird uses its ow
 These are dependency packaging overrides, not Ladybird source patches, so the patch-queue policy does
 not apply.
 
-Offline tests (no cloud): `python3 tests/ladybird-nightly/test_ladybird_nightly.py` (verdicts,
+Offline tests (no cloud): `scripts/tests/arch-early-check.sh` (the Arch check on a pretend machine: exit codes, and
+nothing left behind when it is stopped halfway), `python3 tests/ladybird-nightly/test_ladybird_nightly.py` (verdicts,
 exit codes, every way a pass could be faked, keep/drop/stop, report),
 `tests/ladybird-nightly/patch-queue-e2e.sh` (the queue end to end with fake patches) and
 `tests/ladybird-nightly/nightly-e2e.sh` (the whole nightly with fake upstream, builds, cloud tests
@@ -412,6 +440,9 @@ It used to start a second copy on the same profile, which could overwrite your s
   date doesn't match `pins/ladybird.json` (or `--engine-date`).
 - `python3 scripts/changelog.py --check` validates the fragments, `changes/nightly.json`, and
   `CHANGELOG.md` (a §4 gate).
+- Before cutting a release, run `scripts/arch-early-check.sh` on the commit to be released, after its full cloud test
+  (about 5 to 7 minutes on the cloud builder). Cut only when it exits 0. Exit 10 means the Arch
+  package won't build: fix that first. Exit 12 or 75 says nothing about Ravel: run it again.
 - Cutting a release (once per install): Bird runs `scripts/cut-nightly.sh` on local `main` right
   before handing the commit to Rune to install. It checks that `main` is clean, runs
   `python3 scripts/changelog.py --release nightly` (which folds the fragments into a new dated

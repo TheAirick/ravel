@@ -16,7 +16,8 @@
 #   --no-fallback, the own-VM daily cost cap, a --baseline-table of another commit, a failed build;
 #   and a damaged cached baseline (tested again), the shared spend ledger (reserved before a VM,
 #   settled after, worst case kept for a leftover, a damaged ledger refuses any VM), and a commit
-#   that fails (its branch is deleted). The own-VM path runs against the fake gcloud, which never
+#   that fails (its branch is deleted), and every outcome of the Arch check, which must change nothing
+#   but a line in the report. The own-VM path runs against the fake gcloud, which never
 #   creates anything.
 set -uo pipefail
 
@@ -35,6 +36,7 @@ export RAVEL_CLOUD_LOCK="$T/cloud-build.lock" LBN_LOCK_WAIT=2
 export RAVEL_SPOT_PROJECT=fake-project RAVEL_SPOT_ZONES=fake-zone
 LEDGER="$HOME/.cache/ravel/spot-spend.tsv"
 export LBN_CLOUD_BUILD="$T/bin/cloud-build" LBN_CLOUD_TEST="$T/bin/cloud-test" LBN_SMOKE="$T/bin/smoke"
+export LBN_ARCH_CHECK="$T/bin/arch-check"
 export LBN_UPDATE_PIN="$T/bin/update-pin" FAKE_SRC="$T/src" FAKE="$T"
 unset RAVEL_CLOUD_LOCK_HELD LBN_DAILY_CAP
 
@@ -123,6 +125,18 @@ case "$ravel" in *base*) table=${FAKE_SMOKE_BASE:-$FAKE/s-ok.md}; rc=${FAKE_SMOK
 [ "$table" != none ] && cp "$table" "$out"
 exit "$rc"
 EOF
+cat > "$T/bin/arch-check" <<'EOF'
+#!/usr/bin/env bash
+"$FAKE/bin/lockcheck" arch-check
+echo "$*" >> "$FAKE/arch-calls.log"
+while [ $# -gt 0 ]; do case "$1" in --logs) logs=$2; shift 2 ;; *) shift ;; esac; done
+rc=${FAKE_ARCH_RC:-0}
+if [ "$rc" != 75 ]; then
+  mkdir -p "$logs"; printf '%s\t%s\n' "$rc" "arch result $rc" > "$logs/result.txt"
+  [ "$rc" != 10 ] || echo "shell/src/One.cpp:1:1: error: arch says no" > "$logs/errors.txt"
+fi
+exit "$rc"
+EOF
 chmod +x "$T"/bin/*
 
 row() { printf '| %-34s | %-5s | %5ss | %s |\n' "$1" "$2" "$3" "${4:-x}"; }
@@ -151,7 +165,7 @@ nightly() {
   while [ $# -gt 0 ] && [ "$1" != -- ]; do envs+=("$1"); shift; done
   [ "${1:-}" = -- ] && shift
   n=$((n + 1))
-  rm -f "$T/lock.log" "$T/cloud-test-calls.log"
+  rm -f "$T/lock.log" "$T/cloud-test-calls.log" "$T/arch-calls.log"
   OUT=$(env "${envs[@]}" "$R/scripts/ladybird-nightly.sh" --date "${RUN_DATE:-2030-01-$(printf %02d "$n")}" \
           --state-dir "$T/state-${STATE_NAME:-$name}" "$@" 2>&1)
   RC=$?
@@ -173,8 +187,8 @@ expect "a complete run passes and makes a branch" pass 0 yes
   && pass "the bump branch is main's tip plus one commit (fast-forward only)" || fail "the branch is not on main's tip"
 git -C "$R" show "ladybird-nightly/2030-01-01:pins/ladybird.json" | grep -q "$NEW" \
   && pass "the commit moves the pin" || fail "the pin was not moved"
-[ "$(grep -c 'lock=held inherited=yes' "$T/lock.log")" = 5 ] && ! grep -q 'lock=free' "$T/lock.log" \
-  && pass "all 3 builds and both cloud tests ran with the shared lock held, and could use it" \
+[ "$(grep -c 'lock=held inherited=yes' "$T/lock.log")" = 6 ] && ! grep -q 'lock=free' "$T/lock.log" \
+  && pass "all 3 builds, both cloud tests and the Arch check ran with the shared lock held, and could use it" \
   || { fail "the lock was not held for every cloud step"; sed 's/^/      /' "$T/lock.log"; }
 flock -n "$RAVEL_CLOUD_LOCK" true && pass "the lock is free again after the run" || fail "the lock is still held"
 [ -z "$(ls -A "$T/active")" ] && pass "the run no longer counts as a VM user" || fail "VM user files left: $(ls "$T/active")"
@@ -312,6 +326,29 @@ nightly buildfail FAKE_BUILD_FAIL=ravel
 expect "a failing build of .#ravel is build-broke" build-broke 10 no
 grep -q 'error: builder for ravel failed' "$T"/state-buildfail/runs/*/report.md \
   && pass "the build-broke report includes the build error line" || fail "build error line missing from report"
+# ---- 11. the Arch check is a line in the report, whatever it says ------------------------------------------------
+arch_line() { # NAME TEXT DESCRIPTION
+  grep -h '^Arch Linux: ' "$T/state-$1"/runs/*/report.md | grep -qF -- "$2" && pass "$3" \
+    || fail "$3: $(grep -h '^Arch Linux: ' "$T/state-$1"/runs/*/report.md)"
+}
+arch_line full "arch result 0 (with the new pin)" "a passing run's report has the Arch line"
+grep -q -- "--rev $MAIN " "$T/arch-calls.log" && pass "when the new pin doesn't build, the current pin is checked on Arch" \
+  || fail "after a failed build the check was called with: $(cat "$T/arch-calls.log" 2>/dev/null)"
+arch_line buildfail "with the current pin, as the new one doesn't build" "and the report says so"
+for rc in 10 12 75 137; do
+  nightly "arch$rc" FAKE_ARCH_RC=$rc
+  expect "an Arch check that exits $rc changes nothing: pass, with a branch" pass 0 yes
+done
+arch_line arch10 '**Warning: arch result 10** (with the new pin). First of 1 error line(s): `shell/src/One.cpp:1:1: error: arch says no`' \
+  "Ravel not compiling on Arch is a warning that names the error"
+arch_line arch12 "not checked (with the new pin): arch result 12" "a machine problem is \"not checked\", not a warning"
+arch_line arch75 "not checked (with the new pin): the check ended with exit 75" "so is a check that left nothing behind"
+nightly archregress FAKE_ARCH_RC=0 FAKE_NEW_TABLE="$T/t-missing.md"
+expect "a good Arch check doesn't make a regression better" tests-regressed 11 no
+nightly archbroke FAKE_ARCH_RC=10 FAKE_BUILD_FAIL=ladybird-engine
+expect "a build that fails stays build-broke with a bad Arch check" build-broke 10 no
+nightly archnone LBN_ARCH_CHECK="$T/no-such-script"
+expect "a Ravel without the check script passes as before" pass 0 yes
 
 echo
 if [ "$fails" = 0 ]; then echo "nightly-e2e: all checks passed"; else echo "nightly-e2e: $fails check(s) failed"; fi

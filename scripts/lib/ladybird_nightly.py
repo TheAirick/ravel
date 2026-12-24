@@ -625,6 +625,35 @@ def spend_settle(path: Path, run_id: str, status: str, machine: str, minutes: in
 
 # ---- report -------------------------------------------------------------------------------------
 
+def arch_check(run: Path) -> dict | None:
+    """What scripts/arch-early-check.sh found (RAV-347), for one line in the report; never part of the
+    verdict. None when it didn't run. Anything unreadable is "not checked": this must not raise."""
+    p = (_read(run / "arch_check.tsv").strip().split("\t") + ["", "", ""])[:3]
+    if not p[0]:
+        return None
+    result = _read(run / "arch-check" / "result.txt").strip().partition("\t")
+    # The exit code decides; the words only count when they belong to it.
+    words = result[2].strip() if result[0] == p[1] else ""
+    errors = [e.strip() for e in _read(run / "arch-check" / "errors.txt").splitlines() if e.strip()]
+    return {"pin": "current" if p[0] == "base" else "new", "secs": int(p[2]) if p[2].isdecimal() else 0,
+            "state": {"0": "compiles", "10": "broken"}.get(p[1], "not-checked"),
+            "words": words or "the check ended with exit %s" % (p[1] or "?"),
+            "errors": errors[:40] if p[1] == "10" else []}
+
+
+def arch_line(a: dict) -> str:
+    pin = "with the current pin, as the new one doesn't build" if a["pin"] == "current" else "with the new pin"
+    if a["state"] == "compiles":
+        text = "%s (%s)" % (a["words"], pin)
+    elif a["state"] == "broken":
+        text = "**Warning: %s** (%s)" % (a["words"], pin)
+        if a["errors"]:
+            text += ". First of %d error line(s): `%s`" % (len(a["errors"]), a["errors"][0].replace("`", "'"))
+    else:
+        text = "not checked (%s): %s" % (pin, a["words"])
+    return "Arch Linux: %s. This does not count for the verdict." % text
+
+
 def _md_table(rows: dict) -> list[str]:
     lines = ["| Step | Result | Time | Detail |", "| --- | --- | --- | --- |"]
     for name, r in rows.items():
@@ -655,6 +684,9 @@ def render_report(f: dict) -> str:
             f["base_sha"][:12], " (%s's tip when the run started)" % f["main_ref"] if f.get("main_ref") else "",
             ", on %s" % f["backend"] if f.get("backend") else "", f.get("attempt", 1),
             ("; earlier: " + ", ".join(f["earlier"])) if f.get("earlier") else ""))
+        L.append("")
+    if f.get("arch"):
+        L.append(arch_line(f["arch"]))
         L.append("")
     hl = f.get("highlights") or []
     if hl:
@@ -868,6 +900,8 @@ def assemble(run: Path) -> dict:
       queue.tsv          name, state, test (pass/fail/error/none), decision, why, upstream
       upstream.log       git log --format='%H%x09%cs%x09%s' old..new
       highlights.txt     engine highlights, one per line
+      arch_check.tsv     which pin (new/base), exit code, seconds of scripts/arch-early-check.sh, and
+      arch-check/        its result.txt and errors.txt: a line in the report, never in the verdict
       notes.txt          notes for the report, one per line
     """
     m = _env(run / "meta.env")
@@ -985,6 +1019,7 @@ def assemble(run: Path) -> dict:
         patches.append({"name": p[0], "state": state, "test_without": None,
                         "test": "none", "decision": decision, "why": why, "upstream": ""})
     f["patches"] = patches
+    f["arch"] = arch_check(run)
     facts["patch_tests_failed"] = failed_kept
     if unresolved:
         facts["patch_unresolved"] = unresolved

@@ -67,5 +67,6 @@ jobs:
         run: |
           scripts/tests/cloud-test-steps.sh
           scripts/tests/cloud-lock.sh
+          scripts/tests/arch-early-check.sh
           tests/ladybird-nightly/patch-queue-e2e.sh
           tests/ladybird-nightly/nightly-e2e.sh
