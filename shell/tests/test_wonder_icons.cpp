@@ -201,7 +201,7 @@ int main(int argc, char** argv)
         diskNames.append(name);
     std::sort(diskNames.begin(), diskNames.end());
 
-    check(diskNames.size() == 74, QStringLiteral("Expected 74 Lucide SVGs, found %1").arg(diskNames.size()));
+    check(diskNames.size() == 75, QStringLiteral("Expected 75 Lucide SVGs, found %1").arg(diskNames.size()));
     check(jsNames == diskNames,
         QStringLiteral("WonderPaths.names (%1) matches on-disk SVG set (%2)")
             .arg(jsNames.size())
@@ -333,6 +333,8 @@ int main(int argc, char** argv)
         check(iconSet != nullptr, QStringLiteral("IconSet singleton instantiates cleanly"));
         if (iconSet) {
             QVariantMap const map = iconSet->property("map").toMap();
+            check(map.value(QStringLiteral("mini-ravel")).toString() == QStringLiteral("picture-in-picture-2"),
+                QStringLiteral("Mini Ravel uses the shared pop-out glyph"));
             QStringList const requiredMeanings = {
                 QStringLiteral("pinned"),
                 QStringLiteral("unpinned"),

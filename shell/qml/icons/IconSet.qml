@@ -26,7 +26,7 @@ QtObject {
     readonly property string settings: _pick("settings", "settings")
     readonly property string split: _pick("split", "split-view")
     readonly property string stack: _pick("stack", "layers")
-    readonly property string miniRavel: _pick("mini-ravel", "arrow-up-right")
+    readonly property string miniRavel: _pick("mini-ravel", "picture-in-picture-2")
     readonly property string fallback: _pick("fallback", "external-link")
     readonly property string download: _pick("download", "download")
     readonly property string search: _pick("search", "search")
