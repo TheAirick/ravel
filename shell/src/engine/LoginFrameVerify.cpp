@@ -153,9 +153,14 @@ private:
         X509_gmtime_adj(X509_getm_notBefore(m_cert), -3600);
         X509_gmtime_adj(X509_getm_notAfter(m_cert), 24 * 3600);
         X509_set_pubkey(m_cert, m_key);
-        X509_NAME* name = X509_get_subject_name(m_cert);
-        X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, reinterpret_cast<unsigned char const*>("Ravel login test"), -1, -1, 0);
-        X509_set_issuer_name(m_cert, name);
+        // A name of its own, copied into the certificate twice: since OpenSSL 4 the certificate's own name is read-only.
+        X509_NAME* name = X509_NAME_new();
+        bool const named = name
+            && X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, reinterpret_cast<unsigned char const*>("Ravel login test"), -1, -1, 0) == 1
+            && X509_set_subject_name(m_cert, name) == 1 && X509_set_issuer_name(m_cert, name) == 1;
+        X509_NAME_free(name);
+        if (!named)
+            return false;
         std::string const names = std::string("DNS:") + kWww + ",DNS:" + kSecure + ",DNS:" + kOwn + ",DNS:" + kOther;
         X509_EXTENSION* extension = X509V3_EXT_conf_nid(nullptr, nullptr, NID_subject_alt_name, names.c_str());
         if (!extension)
