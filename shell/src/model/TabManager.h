@@ -538,13 +538,15 @@ public:
     QVariantList miniRavels() const;
     int miniRavelCount() const;
     int miniRavelLimit() const { return kMaxMiniRavels; }
-    // A link from another app. Its tab starts asleep, and loads once its window is on screen.
-    Q_INVOKABLE int openMiniRavelLink(QString const& url);
-    // The open Mini Ravel that has this address and the logins of the Space on screen, or -1.
-    Q_INVOKABLE int miniRavelWithAddress(QString const& url) const;
+    // Link tabs start asleep and load when their window opens. -1 means a
+    // non-web address; -2 means no slot available in the requested session.
+    Q_INVOKABLE int openMiniRavelLink(QString const& url, QString const& space, bool isPrivate, bool fromRavel);
+    Q_INVOKABLE void cancelPendingPeekNavigation();
+    // The open Mini Ravel with this address in this Space and login session, or -1.
+    Q_INVOKABLE int miniRavelWithAddress(QString const& url, QString const& space, bool isPrivate) const;
     // The one to turn into a tab when there are too many, or -1 when there is room or each is needed.
-    // `newId` is one that is already there but may not be the one to go.
-    Q_INVOKABLE int miniRavelToMakeRoom(int newId = -1) const;
+    Q_INVOKABLE int miniRavelToMakeRoom() const;
+    Q_INVOKABLE bool miniRavelIsNeeded(int id) const;
     Q_INVOKABLE bool miniRavelHasUnsentText(int id) const;
     Q_INVOKABLE void noteMiniRavelUsed(int id);
     Q_INVOKABLE void setMiniRavelInSight(int tabId, bool inSight);
@@ -553,10 +555,10 @@ public:
     Q_INVOKABLE bool settleMiniRavel(int tabId);
     // The page that isn't a tab becomes one, live, in the same window, so it can sleep like the others.
     Q_INVOKABLE bool turnMiniRavelPageIntoTab();
-    // Closes these without asking, and remembers them for undoCloseMiniRavels() (which returns the ones
-    // that had a page loaded, so their windows can open again).
-    Q_INVOKABLE void closeMiniRavels(QList<int> const& tabIds);
-    Q_INVOKABLE QList<int> undoCloseMiniRavels();
+    // A close returns the batch number for its toast, or zero if nothing can be
+    // reopened. Undo returns IDs of awake pages that need their windows back.
+    Q_INVOKABLE int closeMiniRavels(QList<int> const& tabIds);
+    Q_INVOKABLE QList<int> undoCloseMiniRavels(int batch);
     // The page that isn't a tab goes away with the main window, but comes back as a sleeping row.
     Q_INVOKABLE void keepMiniRavelPageForRestart();
     // True when a page from (private) session `isPrivate` may move live into this Space.
@@ -1052,6 +1054,8 @@ signals:
     void miniRavelHostingStarting(int tabId);
     void miniRavelTabChanged();
     void miniRavelsChanged();
+    void miniRavelRoomRequested();
+    void miniRavelUndoEnded();
     void miniRavelSightChanged(int tabId);
     void miniRavelWindowOpened(QObject* window); // sent by MiniRavels.qml for each window it makes
     // The first Mini Ravel shows something else now, so this link needs a window of its own.
@@ -1220,7 +1224,7 @@ private:
     bool recordActiveTabInCollapsedAncestors(int tabId);
     void pruneCollapsedKeptTabs();
     void syncCollapsedKeptTabs();
-    bool closeTabInternal(int tabId, bool quiet);
+    bool closeTabInternal(int tabId, bool quiet, int miniRavelUndo = 0);
     int createDraftWebsiteTab(QString const& url);
     int newTabInsertIndexForWorkspace(QString const& workspaceId) const;
     void removeUntouchedDraftTabs(int* adjustIndex = nullptr);
@@ -1231,7 +1235,7 @@ private:
     int createMiniRavelTab(QString const& url, QString const& workspaceId);
     void scheduleMiniRavelsChanged();
     bool hasMiniRavelOwnPage() const;
-    bool miniRavelIsNeeded(int id) const;
+    bool admitMiniRavel();
     // Puts the page back first when its tab is about to be unloaded, re-filed or combined.
     void settleMiniRavelTab(int tabId);
     bool isTabInPrivateSession(int tabId) const;
@@ -1384,6 +1388,7 @@ private:
         qint64 closedAtMs { 0 };
         // RAV-305: which closeMiniRavels() closed it (0 = none), and whether it was an awake link there.
         int miniRavelUndo { 0 };
+        QString miniRavelUndoUrl; // cleared after ten seconds, never used by history
         bool miniRavelLink { false };
         bool wasLoaded { false };
     };
@@ -1520,7 +1525,8 @@ private:
     bool m_restoringSession { false };
     bool m_sessionWriteProtected { false };
     std::optional<QJsonObject> m_untouchedSession; // see leaveSavedSessionAlone
-    int m_untouchedNextTabId { 0 };
+    std::shared_ptr<SessionSnapshot const> m_standaloneStart;
+    QSet<int> m_standaloneLinks;
     QString m_sessionNotice;
     QHash<QString, bool> m_lastWorkspaceSandboxed;
     QHash<QString, bool> m_lastWorkspaceAllowAuth;

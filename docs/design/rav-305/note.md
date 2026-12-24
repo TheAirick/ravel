@@ -37,7 +37,13 @@ Pictures of the real thing, taken by its own check with test pages, beside the m
 | `built/close-all-undo.png` | 20 | Close all, with Undo. |
 | `built/limit-message.png` | none | The thirteenth turns the least recently used one into a tab. |
 
-Different from the mockup: no Gather; Undo after Close all loads the pages again; and the palette lists its commands first ("Open Mini Ravel" on top), then the open pages, where the mockup has the pages on top.
+Each link sent to Mini Ravel gets its own window, whether it came from Ravel or another app. Opening the same address in the same Space brings that window back without reloading. Following a normal link in the same tab still works as before. All the windows share one list for the sidebar, the top bar, the palette and the planned Gather action.
+
+Type **mini** in the palette to see open pages first. Enter brings the first one here. In the list, use the up and down arrows to pick a page, Tab or the left and right arrows to choose an action, then Space or Enter.
+
+At twelve windows, the least recently used available page becomes a tab. If every page is in use, close one first. Close all leaves pages with unsent text, calls, playing audio, active downloads or selected files open. Undo reloads the closed pages and lasts ten seconds. If newer windows filled the list, extra pages return as tabs. A pinned tab or Essential returns to its saved spot.
+
+Gather is a separate step. Its design is shown above.
 
 ## Getting you to Ravel's window
 

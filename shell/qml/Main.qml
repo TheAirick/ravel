@@ -151,11 +151,8 @@ Window {
         }
         if (commandPalette.activeOpen)
             commandPalette.openedPeekThisRun = true
-        // The start page and Settings are not in the list, and a link replaces the page it finds here.
-        var note = (url && peekWindow.miniRavelId < 0) ? miniRavels.makeRoom(-1) : ""
+        // The start page and Settings are not in the list.
         peekWindow.openPeekForSpace(url || "", Boolean(focusUrl), spaceId, wantPrivate)
-        if (note.length > 0)
-            peekWindow.showNotice(note, false)
     }
 
     function dismissPeekWindow() {
@@ -1111,10 +1108,19 @@ Window {
                 }
             }
         }
-        onNoticeRequested: function(text, canUndo) {
-            actionToast.pendingPrimaryAction = canUndo ? "undo-close-mini-ravels" : ""
+        property int sidebarUndo: 0
+        onUndoEnded: {
+            sidebarUndo = 0
+            if (actionToast.pendingPrimaryAction === "undo-close-mini-ravels") {
+                actionToast.pendingPrimaryAction = ""
+                actionToast.dismiss()
+            }
+        }
+        onNoticeRequested: function(text, batch) {
+            sidebarUndo = batch
+            actionToast.pendingPrimaryAction = batch ? "undo-close-mini-ravels" : ""
             actionToast.pendingSecondaryAction = ""
-            actionToast.showToast(text, true, canUndo ? qsTr("Undo") : "", "", "", canUndo ? 10000 : 6000)
+            actionToast.showToast(text, true, batch ? qsTr("Undo") : "", "", "", batch ? 10000 : 6000)
         }
     }
 
@@ -1678,7 +1684,7 @@ Window {
             } else if (pendingPrimaryAction === "undo-close-mini-ravels") {
                 pendingPrimaryAction = ""
                 actionToast.dismiss()
-                miniRavels.undoClose()
+                miniRavels.undoClose(miniRavels.sidebarUndo)
             } else if (pendingPrimaryAction === "undo-space-move") {
                 pendingPrimaryAction = ""
                 pendingSecondaryAction = ""

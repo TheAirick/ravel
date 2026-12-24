@@ -1,6 +1,6 @@
 ---
 kind: new
 ---
-Every link from another app opens its own Mini Ravel, and one list shows the ones that are open.
+Each link sent to Mini Ravel gets its own window, with one list for up to 12 pages.
 
-A small number at the bottom left of the sidebar opens the list, where you can bring one to where you are, keep it as a tab, or close them all and undo that for 10 seconds. Up to 12 can be open, and all but Sandboxed pages are in the list again after a restart.
+Open the list from the sidebar or a Mini Ravel, or type “mini” in the palette to bring a page back without reloading. Close all keeps busy pages open, and you have 10 seconds to undo it and reload the closed pages.

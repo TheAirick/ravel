@@ -732,7 +732,10 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
         }
     }
 
-    std::stable_sort(entries.begin(), entries.end(), [](SortEntry const& a, SortEntry const& b) {
+    bool const miniFirst = query.trimmed().compare(QStringLiteral("mini"), Qt::CaseInsensitive) == 0;
+    std::stable_sort(entries.begin(), entries.end(), [miniFirst](SortEntry const& a, SortEntry const& b) {
+        if (miniFirst && (a.item.kind == QStringLiteral("mini") || b.item.kind == QStringLiteral("mini")))
+            return a.item.kind != b.item.kind && a.item.kind == QStringLiteral("mini"); // retain list order
         if (a.item.score != b.item.score)
             return a.item.score > b.item.score;
         if (a.tieGroup != b.tieGroup)

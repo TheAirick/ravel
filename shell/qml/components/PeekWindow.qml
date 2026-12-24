@@ -53,7 +53,6 @@ Window {
     property int linkTabId: -1
     property bool _linkTabLeft: false
     property bool _tabLeaving: false
-    property bool _ownPageIsTab: false // the first Mini Ravel's own page became the hosted tab
     // Which row of the list this window is, or -1 for the start page and Settings.
     readonly property int miniRavelId: hostingTab ? hostedTabId
         : (peekActive && !_showsTab && internalPage === "" && _launchInitialUrl.length > 0 ? 0 : -1)
@@ -381,6 +380,10 @@ Window {
             return
         var wasInternal = peekWin.internalPage.length > 0
         var wasInternalOrStart = !peekWin.hostingTab && (wasInternal || peekWin._launchInitialUrl.length === 0)
+        if (wasInternalOrStart && miniRavels && !miniRavels.reservePage())
+            return
+        if (wasInternalOrStart && miniRavels)
+            miniRavels.reportRoom(peekWin)
         if (wasInternal && peekWin.sourceWorkspaceId.length === 0 && peekWin.tabManager) {
             var navSpaceId = peekWin.tabManager.activeWorkspaceId
             var navPrivate = Boolean(navSpaceId.length > 0 && peekWin.tabManager.isWorkspaceSandboxed(navSpaceId))
@@ -469,14 +472,29 @@ Window {
             return
         }
 
-        // A link clicked in Ravel takes the place of the one before it.
-        if (peekWin.hostingTab && peekWin._ownPageIsTab && nextUrl.length > 0 && peekWin.activeWebView
-                && peekWin.sourceWorkspaceId === nextSpaceId && peekWin.peekPrivateSession === nextPrivate
-                && peekWin.peekFromEssential === nextFromEssential) {
-            peekWin.tabManager.setMiniRavelInSight(peekWin.hostedTabId, true)
-            peekWin.activeWebView.loadUrl(nextUrl)
-            peekWin.bringHere()
-            return
+        if (nextUrl && miniRavels) {
+            var space = nextSpaceId || tabManager.activeWorkspaceId
+            var existing = tabManager.miniRavelWithAddress(nextUrl, space, nextPrivate)
+            if (existing >= 0) {
+                tabManager.cancelPendingPeekNavigation()
+                miniRavels.show(existing)
+                return
+            }
+            // Keep the first page in its window, including any half-filled form.
+            // Further links use the same list and live windows as external links.
+            if (miniRavelId >= 0) {
+                const link = tabManager.openMiniRavelLink(nextUrl, space, nextPrivate, true)
+                if (link >= 0)
+                    miniRavels.showNew(link)
+                else
+                    tabManager.cancelPendingPeekNavigation()
+                return
+            }
+            if (!miniRavels.reservePage()) {
+                tabManager.cancelPendingPeekNavigation()
+                return
+            }
+            miniRavels.reportRoom(peekWin)
         }
 
         // A tab's page showing here goes back to its own row; it is never replaced or closed.
@@ -587,12 +605,13 @@ Window {
             peekWin._showsTab = false
             return
         }
-        peekWin._ownPageIsTab = false
         peekWin.standaloneMode = false
         peekWin.showHostedTab(alreadyOpen)
+        if (miniRavels)
+            miniRavels.reportRoom(peekWin)
     }
 
-    // The window of a link from another app opens. Its page loads here, at the size it will have.
+    // A link window opens. Its page loads here, at the size it will have.
     function openLinkTab() {
         applyInitialGeometry()
         peekWin._showsTab = true
@@ -639,7 +658,6 @@ Window {
         peekWin.tabManager.returnMiniRavelTabQuietly()
         peekWin._keepOpenWhenTabLeaves = false
         peekWin._hostedTabView = null
-        peekWin._ownPageIsTab = false
         peekWin.peekActive = false
         peekWin._showsTab = false
     }
@@ -711,7 +729,6 @@ Window {
                 return
             peekWin._tabLeaving = false
             peekWin._linkTabLeft = peekWin.linkTabId >= 0
-            peekWin._ownPageIsTab = false
             peekWin._hostedTabView = null
             if (how === "shown")
                 peekWin.pageMovedToTab(tabId)
@@ -981,7 +998,6 @@ Window {
         // Only a tab can sleep, so the page this window opened itself becomes one.
         if (!inSight && !peekWin.hostingTab && webViewLoader.item && peekWin._pendingCloseAction.length === 0
                 && peekWin.tabManager.turnMiniRavelPageIntoTab()) {
-            peekWin._ownPageIsTab = true
             peekWin._showsTab = true
             peekWin.syncHostedTabView()
         }
@@ -1004,8 +1020,9 @@ Window {
         return true
     }
 
-    function showNotice(text, canUndo) {
-        noticeToast.showToast(text, true, canUndo ? qsTr("Undo") : "", "", "", canUndo ? 10000 : 6000)
+    function showNotice(text, undoBatch) {
+        noticeToast.batch = undoBatch
+        noticeToast.showToast(text, true, undoBatch ? qsTr("Undo") : "", "", "", undoBatch ? 10000 : 6000)
     }
 
     function showMainWindow() {
@@ -1103,6 +1120,10 @@ Window {
     }
 
     function requestCloseWithAction(action, promoteWs, settingsUrl, settingsFocus) {
+        if (action === "open-settings" && linkTabId >= 0 && miniRavels) {
+            miniRavels.primary.openPeek(settingsUrl, settingsFocus)
+            return -1
+        }
         if (!peekWin.needsLiveBeforeUnloadCheck()) {
             var cleanLive = Boolean(!peekWin.isSettingsMode && !peekWin.hostingTab && peekWin.activeWebView && peekWin.activeWebView.hasLivePage())
             if (action === "promote")
@@ -2379,9 +2400,19 @@ Window {
     ToastBanner {
         id: noticeToast
         objectName: "miniRavelNotice"
+        property int batch: 0
+        Connections {
+            target: peekWin.miniRavels
+            function onUndoEnded() {
+                if (noticeToast.batch) {
+                    noticeToast.batch = 0
+                    noticeToast.dismiss()
+                }
+            }
+        }
         onPrimaryActionClicked: {
             noticeToast.dismiss()
-            peekWin.miniRavels.undoClose()
+            peekWin.miniRavels.undoClose(noticeToast.batch)
         }
     }
 

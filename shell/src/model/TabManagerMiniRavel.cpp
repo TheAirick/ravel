@@ -54,6 +54,11 @@ bool TabManager::hostTabInMiniRavel(int tabId)
     if (!canMoveTabToMiniRavel(tabId))
         return false;
 
+    // A regular hosted tab returns to its row. A link keeps a window.
+    auto const* previous = tabById(m_miniRavelTabId);
+    if ((!previous || previous->miniRavelLink) && !admitMiniRavel())
+        return false;
+
     // Only one page fits: the one there now goes back to its own spot.
     returnMiniRavelTabQuietly();
     // Choosing a tab an agent left makes it the user's, as clicking its row does (RAV-146).
@@ -103,6 +108,8 @@ void TabManager::endMiniRavelHosting(int tabId, QString const& how)
     if (m_miniRavelTabId == tabId)
         m_miniRavelTabId = -1;
     if (int const row = findIndexById(tabId); row >= 0) {
+        if (m_standaloneStart && m_tabs[row].miniRavelLink)
+            m_standaloneLinks.insert(tabId);
         m_tabs[row].inMiniRavel = false;
         m_tabs[row].miniRavelLink = false;
         m_tabs[row].miniRavelInSight = false;

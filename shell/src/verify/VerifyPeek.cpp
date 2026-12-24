@@ -364,7 +364,7 @@ struct VerifyPeekState final : std::enable_shared_from_this<VerifyPeekState> {
                     QMetaObject::invokeMethod(
                         rootObj,
                         "openPeekWindow",
-                        Q_ARG(QVariant, peekPage1Url),
+                        Q_ARG(QVariant, peekPage1Url + QStringLiteral("#new-link")),
                         Q_ARG(QVariant, false));
                     QCoreApplication::processEvents();
                     if (!peekWin->isVisible()

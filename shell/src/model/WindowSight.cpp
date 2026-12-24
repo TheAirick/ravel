@@ -15,7 +15,6 @@ WindowSight::WindowSight(QObject* parent)
         if (m_inSight && m_window && m_window->isExposed() && !m_window->isActive())
             draw();
     });
-    m_drawTimer.start();
 }
 
 void WindowSight::draw()
@@ -33,6 +32,7 @@ void WindowSight::setWindow(QWindow* window)
     m_window = window;
     if (m_window)
         m_window->installEventFilter(this);
+    check();
     emit windowChanged();
 }
 
@@ -47,6 +47,10 @@ bool WindowSight::eventFilter(QObject* watched, QEvent* event)
 
 void WindowSight::check()
 {
+    if (!m_window || !m_window->isVisible())
+        m_drawTimer.stop();
+    else if (!m_drawTimer.isActive())
+        m_drawTimer.start();
     if (!m_window || !m_window->isExposed()) {
         if (m_inSight && !m_timer.isActive())
             m_timer.start(kAwayMs);

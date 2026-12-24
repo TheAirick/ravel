@@ -923,6 +923,10 @@ int TabManager::todayCount() const
 
 int TabManager::createTabInternal(CreateTabOptions const& opts)
 {
+    // Ask before allocating an ID or calculating insertion positions. Making room
+    // can itself move the primary window's page into a tab.
+    if (opts.miniRavelLink && !admitMiniRavel())
+        return -1;
     bool const shouldActivate = opts.activate && !opts.startUnloaded;
     int insertIdx = opts.insertIndex;
     if (shouldActivate && !opts.isDraftTab)

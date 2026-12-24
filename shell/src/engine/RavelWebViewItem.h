@@ -311,6 +311,7 @@ public:
     static LinkNavigation makeLinkNavigation(Web::HTML::PreparedNavigationDescriptor navigation);
     // The next Mini Ravel load of url uses navigation, once. A null navigation, or one to another address,
     // clears it, and the address loads as if it had been typed.
+    static void targetPendingPeekNavigation(int tabId);
     static void setPendingPeekNavigation(QString const& url, LinkNavigation navigation, bool isPrivate);
     // Links on their way into Mini Ravel, and ended page processes the engine still keeps a record of.
     static int liveLinkNavigationsForTesting();

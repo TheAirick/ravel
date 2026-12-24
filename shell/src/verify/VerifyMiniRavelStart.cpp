@@ -664,6 +664,35 @@ void closedAgain(Scenario& s)
     }
 }
 
+// RAV-305: opening a sleeping row and making room among twelve sleeping
+// rows must both leave the exact file intact through autosave and quit.
+void savedMinis(Scenario& s)
+{
+    for (int count : { 1, 12 }) {
+        auto root = QJsonDocument::fromJson(s.saveTabs()).object();
+        auto tabs = root.value(QStringLiteral("tabs")).toArray();
+        for (int i = 0; i < count; ++i) {
+            auto row = savedTab(7 + i, s.pages.url(QStringLiteral("mini-%1").arg(i)), QStringLiteral("default"));
+            row.insert(QStringLiteral("miniRavel"), true);
+            tabs.append(row);
+        }
+        root.insert(QStringLiteral("tabs"), tabs);
+        QByteArray const saved = QJsonDocument(root).toJson();
+        s.write(QStringLiteral("state/ravel/session.json"), saved);
+        QString const file = s.sessionFile();
+        QString const page = count == 1 ? QStringLiteral("mini-0") : QStringLiteral("thirteenth");
+        Shell shell(s.env, { s.pages.url(page) });
+        bool const shown = shell.until([&](QJsonObject const& st) {
+            return onlyMini(st) && st.value(QStringLiteral("title")).toString() == page && !st.value(QStringLiteral("loading")).toBool();
+        });
+        waitUntil([]() { return false; }, 1500);
+        bool const unchanged = s.sessionFile() == file && s.session() == saved;
+        shell.tell("dismiss");
+        s.report(QStringLiteral("same-file-with-%1-saved-links").arg(count), shell.ended() == 0 && shown
+                && unchanged && s.session() == saved && s.sessionFile() == file, shell);
+    }
+}
+
 // GOAL 5: killed at any moment of such a start.
 void killed(Scenario& s)
 {
@@ -1187,6 +1216,7 @@ int runVerifyMiniRavelStart()
     };
     QVector<Entry> const entries {
         { QStringLiteral("closed-again"), closedAgain },
+        { QStringLiteral("saved-minis"), savedMinis },
         { QStringLiteral("killed"), killed },
         { QStringLiteral("dock-click"), dockClick },
         { QStringLiteral("open-as-tab"), openAsTab },

@@ -436,14 +436,18 @@ void replaceAndRestartCase(Gate& g)
         QStringLiteral("25.after-a-crash-or-quit-the-tab-is-back-in-its-spot"),
         QStringLiteral("out=%1 restored=%2 same=%3 visible=%4").arg(out).arg(restored).arg(was == now).arg(visibleAgain));
 
-    // Something else opens in Mini Ravel: the tab's page goes home, alive.
-    QMetaObject::invokeMethod(g.mini, "openPeek", Q_ARG(QVariant, g.server.url(QStringLiteral("r3"))), Q_ARG(QVariant, false));
-    Gate::waitUntil([&]() { return g.miniView() && g.miniView()->url().endsWith(QStringLiteral("id=r3")); }, 5000);
+    // A different link takes a separate window. The first page can still return live.
+    QString const url = g.server.url(QStringLiteral("r3"));
+    QMetaObject::invokeMethod(g.mini, "openPeek", Q_ARG(QVariant, url), Q_ARG(QVariant, false));
+    int const link = g.tabs->miniRavelWithAddress(url, g.tabs->currentWorkspaceId(), false);
+    bool const separate = link > 0 && g.ready(g.tabs->webViewForTab(link), QStringLiteral("r3"))
+        && g.tabs->miniRavelTabId() == tab && g.miniView() == g.tabs->webViewForTab(tab);
+    g.tabs->closeTab(link);
+    g.tabs->activateTab(tab);
     auto* home = g.tabs->webViewForTab(tab);
-    g.check(out && g.rows() == rowsBefore && home && home->hasLivePage() && static_cast<quint64>(home->engineViewId()) == engineId
-            && g.server.loads(QStringLiteral("r1")) == 1 && g.miniView() && g.miniView() != home,
-        QStringLiteral("26.another-page-in-mini-ravel-sends-the-tab-home"), g.rows().join(QLatin1Char(' ')));
-    g.closeMini();
+    g.check(out && separate && g.rows() == rowsBefore && home && home->hasLivePage()
+            && static_cast<quint64>(home->engineViewId()) == engineId && g.server.loads(QStringLiteral("r1")) == 1,
+        QStringLiteral("26.another-link-keeps-the-first-window-and-the-tab-returns-live"), g.rows().join(QLatin1Char(' ')));
     Gate::waitUntil([&]() { return !g.mini->isVisible(); }, 3000);
 }
 
@@ -933,7 +937,15 @@ void linkCase(Gate& g)
         return Gate::waitUntil([&]() { return g.miniView() && g.tabs->miniRavelTabId() < 0 && g.miniView()->url().endsWith(QStringLiteral("id=") + id); }, 5000);
     };
 
-    // A link clicked while another tab's page is in Mini Ravel: that page goes home, live.
+    // A link clicked while another tab is in Mini Ravel leaves that window alone.
+    auto additionalLink = [&](QString const& id) {
+        int tab = -1;
+        Gate::waitUntil([&]() {
+            tab = g.tabs->miniRavelWithAddress(g.server.url(id, QStringLiteral("slow")), home, false);
+            return tab > 0 && g.tabs->webViewForTab(tab);
+        }, 5000);
+        return tab;
+    };
     {
         int const guest = g.openTab(QStringLiteral("lg"), home);
         auto const engineId = static_cast<quint64>(g.tabs->webViewForTab(guest)->engineViewId());
@@ -941,16 +953,18 @@ void linkCase(Gate& g)
         g.menuOpenInMini(guest);
         bool const hosted = g.tabs->miniRavelTabId() == guest;
         click(g.tabs->webViewForTab(source));
-        bool const shown = linkInMini(to(QStringLiteral("l1"))) && g.ready(g.miniView(), to(QStringLiteral("l1")));
+        int const link = additionalLink(to(QStringLiteral("l1")));
+        bool const shown = link > 0 && g.ready(g.tabs->webViewForTab(link), to(QStringLiteral("l1")));
         auto* back = g.tabs->webViewForTab(guest);
-        bool const guestHome = g.hasRow(guest) && back && static_cast<quint64>(back->engineViewId()) == engineId && back->hasLivePage()
+        bool const guestStays = g.tabs->miniRavelTabId() == guest && back && static_cast<quint64>(back->engineViewId()) == engineId && back->hasLivePage()
             && g.server.loads(QStringLiteral("lg")) == 1;
         bool const released = nothingHeld();
-        g.check(hosted && shown && guestHome && released && once(to(QStringLiteral("l1"))),
+        g.check(hosted && shown && guestStays && released && once(to(QStringLiteral("l1"))),
             QStringLiteral("45.link-clicked-while-a-tab-is-in-mini-ravel"),
-            QStringLiteral("hosted=%1 shown=%2 guestHome=%3 released=%4 loads=%5 from=%6").arg(hosted).arg(shown).arg(guestHome).arg(released)
+            QStringLiteral("hosted=%1 shown=%2 guestStays=%3 released=%4 loads=%5 from=%6").arg(hosted).arg(shown).arg(guestStays).arg(released)
                 .arg(g.server.loads(to(QStringLiteral("l1")))).arg(g.server.referrer(to(QStringLiteral("l1")))));
-        g.closeMini();
+        g.tabs->closeTab(link);
+        g.tabs->activateTab(guest);
         g.tabs->closeTab(source);
         g.tabs->closeTab(guest);
     }
@@ -991,8 +1005,7 @@ void linkCase(Gate& g)
         config->setPeekPinnedLinks(pinnedLinks);
     }
 
-    // RAV-210: a link to another site in an Essential's page that is in Mini Ravel. The Essential goes back
-    // to its tile with its page, and the link takes its place, unless the person turned that off.
+    // RAV-210: an Essential in Mini Ravel keeps its own page when a link opens beside it.
     {
         QString const pinnedLinks = config->peekPinnedLinks();
         config->setPeekPinnedLinks(QStringLiteral("peek"));
@@ -1014,7 +1027,8 @@ void linkCase(Gate& g)
         Gate::pumpMs(100);
         bool const hosted = g.tabs->miniRavelTabId() == essential;
         click(g.miniView());
-        bool const shown = linkInMini(to(QStringLiteral("l4"))) && g.ready(g.miniView(), to(QStringLiteral("l4")));
+        int const link = additionalLink(to(QStringLiteral("l4")));
+        bool const shown = link > 0 && g.ready(g.tabs->webViewForTab(link), to(QStringLiteral("l4")));
         bool const kept = essentialKept();
         bool const behind = g.tabs->activeTabId() == other && g.mini->property("peekFromEssential").toBool();
         bool const released = nothingHeld();
@@ -1022,10 +1036,9 @@ void linkCase(Gate& g)
             QStringLiteral("48.link-in-an-essential-in-mini-ravel-leaves-the-essential-on-its-page"),
             QStringLiteral("hosted=%1 shown=%2 kept=%3 behind=%4 released=%5 loads=%6 from=%7").arg(hosted).arg(shown).arg(kept).arg(behind)
                 .arg(released).arg(g.server.loads(to(QStringLiteral("l4")))).arg(g.server.referrer(to(QStringLiteral("l4")))));
-        g.closeMini();
+        g.tabs->closeTab(link);
 
         // Ctrl+click opens a tab as before, and the Essential stays in Mini Ravel.
-        g.menuOpenInMini(essential);
         Gate::pumpMs(100);
         if (auto* view = g.miniView()) {
             view->forceActiveFocus();

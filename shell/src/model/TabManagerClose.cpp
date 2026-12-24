@@ -987,7 +987,7 @@ bool TabManager::closeTabFromAgent(int tabId)
     return closeTabInternal(tabId, /*quiet=*/true);
 }
 
-bool TabManager::closeTabInternal(int tabId, bool quiet)
+bool TabManager::closeTabInternal(int tabId, bool quiet, int miniRavelUndo)
 {
     int const row = findIndexById(tabId);
     if (row < 0)
@@ -1010,6 +1010,12 @@ bool TabManager::closeTabInternal(int tabId, bool quiet)
     QString const activeSplitBefore = activeSplitGroupId();
 
     std::optional<ClosedTabRecord> closedRecord = closedRecordForTab(tabId);
+    // Only the ten-second Mini Ravel offer needs the exact route. Keep the
+    // ordinary history address sanitized, including after this offer expires.
+    if (closedRecord && miniRavelUndo) {
+        closedRecord->miniRavelUndo = miniRavelUndo;
+        closedRecord->miniRavelUndoUrl = QUrl(m_tabs.at(row).url).toString(QUrl::RemoveUserInfo);
+    }
 
     exitTabHtmlFullscreen(tabId);
     int const refreshedRow = findIndexById(tabId);

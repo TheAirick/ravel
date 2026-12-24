@@ -19,6 +19,13 @@ Rectangle {
     color: mouse.pressed ? Theme.fillPressed
         : ((mouse.containsMouse || listPopup.isOpen) ? Theme.fillButtonHover : "transparent")
 
+    activeFocusOnTab: visible
+    border.width: activeFocus ? 1 : 0
+    border.color: Theme.workspaceAccent
+    Keys.onReturnPressed: toggle()
+    Keys.onEnterPressed: toggle()
+    Keys.onSpacePressed: toggle()
+    Keys.onDownPressed: listPopup.openAt(button, true)
     Accessible.role: Accessible.Button
     Accessible.name: qsTr("Mini Ravel, %1 open").arg(count)
     Accessible.onPressAction: button.toggle()
@@ -27,7 +34,7 @@ Rectangle {
         if (listPopup.isOpen)
             listPopup.close()
         else
-            listPopup.openAt(button)
+            listPopup.openAt(button, true)
     }
 
     Row {

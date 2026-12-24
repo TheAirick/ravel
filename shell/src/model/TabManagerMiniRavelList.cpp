@@ -26,7 +26,7 @@ using namespace TabManagerInternal;
 namespace {
 
 constexpr quint32 kInUse = DiscardBlocker::PlayingAudio | DiscardBlocker::CapturingAudio | DiscardBlocker::CapturingVideo
-    | DiscardBlocker::SharingDisplay | DiscardBlocker::FileSelected;
+    | DiscardBlocker::SharingDisplay | DiscardBlocker::FileSelected | DiscardBlocker::PostResult;
 
 quint32 blockersOf(RavelWebViewItem const* view)
 {
@@ -96,9 +96,21 @@ void TabManager::scheduleMiniRavelsChanged()
         emit miniRavelsChanged(); }, Qt::QueuedConnection);
 }
 
-int TabManager::openMiniRavelLink(QString const& url)
+void TabManager::cancelPendingPeekNavigation()
 {
-    return isWebNavigableUrl(url.trimmed()) ? createMiniRavelTab(url, m_currentWorkspaceId) : -1;
+    RavelWebViewItem::setPendingPeekNavigation({}, nullptr, false);
+}
+
+int TabManager::openMiniRavelLink(QString const& url, QString const& space, bool isPrivate, bool fromRavel)
+{
+    if (!isWebNavigableUrl(url.trimmed()))
+        return -1;
+    if (!workspaceById(space) || isWorkspaceSandboxed(space) != isPrivate)
+        return -2;
+    int const id = createMiniRavelTab(url, space);
+    if (fromRavel && id >= 0)
+        RavelWebViewItem::targetPendingPeekNavigation(id);
+    return id < 0 ? -2 : id; // full, never fall back to replacing the primary page
 }
 
 bool TabManager::openNewTabInMiniRavel(QString const& url, QString const& workspaceId)
@@ -122,13 +134,11 @@ int TabManager::createMiniRavelTab(QString const& url, QString const& workspaceI
     return createTabInternal(opts);
 }
 
-int TabManager::miniRavelWithAddress(QString const& url) const
+int TabManager::miniRavelWithAddress(QString const& url, QString const& space, bool isPrivate) const
 {
     QUrl const wanted(url.trimmed());
-    bool const isPrivate = isWorkspaceSandboxed(m_currentWorkspaceId);
-    bool const forAssistants = isAutomationWorkspace(m_currentWorkspaceId);
     auto fits = [&](QString const& address, QString const& workspaceId, bool addressIsPrivate) {
-        return QUrl(address) == wanted && addressIsPrivate == isPrivate && isAutomationWorkspace(workspaceId) == forAssistants;
+        return QUrl(address) == wanted && addressIsPrivate == isPrivate && workspaceId == space;
     };
     for (auto const& tab : m_tabs) {
         if (!tab.inMiniRavel)
@@ -140,7 +150,8 @@ int TabManager::miniRavelWithAddress(QString const& url) const
             || (stillThere && fits(tab.miniRavelAddress, tab.workspaceId, isTabSandboxedSession(tab))))
             return tab.id;
     }
-    if (hasMiniRavelOwnPage() && fits(m_peekWebView->url(), resolvedPeekWorkspaceId(), isPeekViewPrivate()))
+    if (hasMiniRavelOwnPage() && fits(m_peekWebView->url().isEmpty() ? m_peekWebView->initialUrl() : m_peekWebView->url(),
+            resolvedPeekWorkspaceId(), isPeekViewPrivate()))
         return kMiniRavelOwnPage;
     return -1;
 }
@@ -164,14 +175,21 @@ bool TabManager::miniRavelIsNeeded(int id) const
     return tab && (tab->isAudible || (blockersOf(tab->webView) & kInUse) || downloads->hasActiveDownloadForTab(id));
 }
 
-int TabManager::miniRavelToMakeRoom(int newId) const
+bool TabManager::admitMiniRavel()
 {
-    if (miniRavelCount() < kMaxMiniRavels + (newId >= 0 ? 1 : 0))
+    if (miniRavelCount() >= kMaxMiniRavels)
+        emit miniRavelRoomRequested();
+    return miniRavelCount() < kMaxMiniRavels;
+}
+
+int TabManager::miniRavelToMakeRoom() const
+{
+    if (miniRavelCount() < kMaxMiniRavels)
         return -1;
     QVariantList const rows = miniRavels();
     for (auto it = rows.crbegin(); it != rows.crend(); ++it) {
         int const id = it->toMap().value(QStringLiteral("id")).toInt();
-        if (id != newId && !miniRavelIsNeeded(id))
+        if (!miniRavelIsNeeded(id))
             return id;
     }
     return -1;
@@ -249,22 +267,19 @@ bool TabManager::turnMiniRavelPageIntoTab()
     return true;
 }
 
-void TabManager::closeMiniRavels(QList<int> const& tabIds)
+int TabManager::closeMiniRavels(QList<int> const& tabIds)
 {
-    ++m_miniRavelUndoBatch;
-    auto rememberLast = [this](qsizetype before, int revision) {
-        // The list of closed tabs has a length limit, so its size alone doesn't tell.
-        if (m_closedTabs.size() > before || m_closedTabsRevision != revision)
-            m_closedTabs.last().tabs.first().miniRavelUndo = m_miniRavelUndoBatch;
-    };
+    emit miniRavelUndoEnded();
+    int const batch = ++m_miniRavelUndoBatch;
     for (int const id : tabIds) {
-        qsizetype const before = m_closedTabs.size();
-        int const revision = m_closedTabsRevision;
         if (id == kMiniRavelOwnPage) {
             if (!hasMiniRavelOwnPage())
                 continue;
             ClosedTabRecord rec;
-            rec.url = QUrl(m_peekWebView->url()).toString(QUrl::RemoveUserInfo | QUrl::RemoveFragment);
+            QString const address = m_peekWebView->url().isEmpty() ? m_peekWebView->initialUrl() : m_peekWebView->url();
+            rec.url = QUrl(address).toString(QUrl::RemoveUserInfo | QUrl::RemoveFragment);
+            rec.miniRavelUndo = batch;
+            rec.miniRavelUndoUrl = QUrl(address).toString(QUrl::RemoveUserInfo);
             rec.title = m_peekWebView->title();
             rec.faviconSource = m_peekWebView->faviconSource();
             rec.workspaceId = resolvedPeekWorkspaceId();
@@ -274,7 +289,6 @@ void TabManager::closeMiniRavels(QList<int> const& tabIds)
             ClosedTabsStep step;
             step.tabs.append(std::move(rec));
             rememberClosedStep(std::move(step));
-            rememberLast(before, revision);
             continue;
         }
         auto const* tab = isTabInMiniRavel(id) ? tabById(id) : nullptr;
@@ -284,16 +298,30 @@ void TabManager::closeMiniRavels(QList<int> const& tabIds)
             returnMiniRavelTab(id); // a saved spot keeps its page
             continue;
         }
-        closeTabInternal(id, /*quiet=*/true);
-        rememberLast(before, revision);
+        closeTabInternal(id, /*quiet=*/true, batch);
     }
+    if (std::none_of(m_closedTabs.cbegin(), m_closedTabs.cend(), [batch](auto const& step) { return step.first().miniRavelUndo == batch; }))
+        return 0;
+    QTimer::singleShot(10000, Qt::PreciseTimer, this, [this, batch]() {
+        for (auto& step : m_closedTabs) {
+            if (step.first().miniRavelUndo == batch) {
+                step.tabs.first().miniRavelUndoUrl.clear();
+                step.tabs.first().miniRavelUndo = 0;
+            }
+        }
+        if (batch == m_miniRavelUndoBatch)
+            emit miniRavelUndoEnded();
+    });
+    return batch;
 }
 
-QList<int> TabManager::undoCloseMiniRavels()
+QList<int> TabManager::undoCloseMiniRavels(int batch)
 {
+    if (!batch || batch != m_miniRavelUndoBatch)
+        return {};
     QVector<ClosedTabRecord> records;
     m_closedTabs.removeIf([&](ClosedTabsStep const& step) {
-        if (step.first().miniRavelUndo != m_miniRavelUndoBatch || m_miniRavelUndoBatch == 0)
+        if (step.first().miniRavelUndo != batch)
             return false;
         records.append(step.first());
         return true;
@@ -305,16 +333,18 @@ QList<int> TabManager::undoCloseMiniRavels()
     emit closedTabsChanged();
     QList<int> hadPage;
     for (auto const& rec : records) {
-        if (!workspaceById(rec.workspaceId))
+        if (!workspaceById(rec.workspaceId) || isWorkspaceSandboxed(rec.workspaceId) != rec.sandboxed)
             continue;
         CreateTabOptions opts;
-        opts.url = rec.url;
+        opts.url = rec.miniRavelUndoUrl;
         opts.titleOverride = rec.title;
         opts.faviconOverride = rec.faviconSource;
         opts.workspaceId = rec.workspaceId;
         opts.skipStartPage = true;
         opts.startUnloaded = true;
-        opts.miniRavelLink = rec.miniRavelLink;
+        // A newer window may occupy a slot. Restore any excess as ordinary
+        // tabs without evicting the pages the person just opened.
+        opts.miniRavelLink = rec.miniRavelLink && miniRavelCount() < kMaxMiniRavels;
         // A tab that had been moved into Mini Ravel goes back to its own spot in the sidebar.
         if (!rec.miniRavelLink && rec.index >= 0 && rec.index <= m_tabs.size())
             opts.insertIndex = rec.index;
@@ -323,7 +353,9 @@ QList<int> TabManager::undoCloseMiniRavels()
             opts.isPinned = group->isPinned;
         }
         int const id = createTabInternal(opts);
-        if (rec.miniRavelLink && rec.wasLoaded)
+        if (m_standaloneStart && rec.miniRavelLink)
+            m_standaloneLinks.insert(id);
+        if (opts.miniRavelLink && rec.wasLoaded)
             hadPage.append(id);
     }
     return hadPage;

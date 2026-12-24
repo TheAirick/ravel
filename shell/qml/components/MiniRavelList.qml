@@ -1,3 +1,5 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Controls
 import Ravel.Shell
@@ -26,7 +28,9 @@ GlassPopup {
     height: 2 * padding + header.height + listHeight + (footer.visible ? footer.height : 0)
 
     // Above the sidebar's button, below the one in a Mini Ravel.
-    function openAt(item) {
+    function openAt(item, byKeyboard) {
+        keyboardRow = byKeyboard ? 0 : -1
+        keyboardAction = 0
         list._anchor = item
         list.askingId = -1
         list.parent = Overlay.overlay || item.Window.contentItem
@@ -45,19 +49,105 @@ GlassPopup {
         list.syncBackdropOffset()
     }
 
-    function _close(id) {
-        if (list.miniRavels.hasUnsentText(id))
-            list.askingId = id
+    // The list can be longer than the popup. Keep the selected row on
+    // screen and expose the same controls that appear under the pointer.
+    property int keyboardRow: -1
+    property int keyboardAction: 0
+    function select(row, action) {
+        if (!rows.length)
+            return
+        var count = rows.length + (footer.visible ? 1 : 0)
+        if (row !== keyboardRow && askingId >= 0 && (!rows[row] || rows[row].id !== askingId))
+            askingId = -1
+        keyboardRow = (row + count) % count
+        keyboardAction = action
+        if (keyboardRow < rows.length) {
+            listView.currentIndex = keyboardRow
+            listView.positionViewAtIndex(keyboardRow, ListView.Contain)
+        }
+        keyboardHost.forceActiveFocus()
+    }
+
+    function moveAction(delta) {
+        if (keyboardRow < 0) {
+            select(0, 0)
+            return
+        }
+        if (askingId >= 0) {
+            keyboardAction = keyboardAction === 1 ? 2 : 1
+            return
+        }
+        var last = keyboardRow === rows.length ? 1 : 2
+        if (keyboardAction + delta > last)
+            select(keyboardRow + 1, 0)
+        else if (keyboardAction + delta < 0)
+            select(keyboardRow - 1, keyboardRow === 0 && footer.visible ? 1 : 2)
         else
+            select(keyboardRow, keyboardAction + delta)
+    }
+
+    function activate() {
+        if (keyboardRow < 0)
+            select(0, 0)
+        if (keyboardRow === rows.length && footer.visible) {
+            if (keyboardAction === 0)
+                openAll.clicked()
+            else
+                closeAll.clicked()
+            return
+        }
+        if (rows[keyboardRow])
+            activateRow(rows[keyboardRow].id, keyboardAction)
+    }
+
+    function activateRow(id, action) {
+        if (askingId === id) {
+            askingId = -1
+            if (action === 2)
+                miniRavels.closeThese([id], _hostWindow)
+            else
+                select(keyboardRow, 0)
+        } else if (action === 2) {
+            _close(id)
+        } else {
+            close()
+            if (action === 1)
+                miniRavels.openAsTab(id)
+            else
+                miniRavels.show(id)
+        }
+    }
+
+    function _close(id) {
+        if (list.miniRavels.inUse(id)) {
+            list.askingId = id
+            select(rows.findIndex(function(r) { return r.id === id }), 1)
+        } else
             list.miniRavels.closeThese([id], list._hostWindow)
     }
 
+    onPopupOpened: {
+        if (keyboardRow >= 0)
+            select(keyboardRow, 0)
+        else
+            keyboardHost.forceActiveFocus()
+    }
     onHeightChanged: _place()
     onRowsChanged: {
         if (rows.length === 0)
             close()
+        else if (_openIntent && keyboardRow >= 0) {
+            const askingRow = rows.findIndex(function(r) { return r.id === askingId })
+            if (askingRow >= 0)
+                select(askingRow, keyboardAction)
+            else {
+                askingId = -1
+                select(Math.min(keyboardRow, rows.length - 1), 0)
+            }
+        }
     }
     onClosed: {
+        keyboardRow = -1
         askingId = -1
         if (miniRavels)
             miniRavels.keptIds = []
@@ -76,6 +166,10 @@ GlassPopup {
         id: rowButton
         property string text: ""
         property bool strong: false
+        property bool selected: false
+        border.width: selected ? 1 : 0
+        border.color: Theme.workspaceAccent
+        Accessible.focused: selected
         signal clicked()
         width: label.implicitWidth + 14
         height: 22
@@ -103,6 +197,16 @@ GlassPopup {
     }
 
     contentItem: Column {
+        id: keyboardHost
+        Keys.onDownPressed: list.select(list.keyboardRow + 1, 0)
+        Keys.onUpPressed: list.select(Math.max(0, list.keyboardRow) - 1, 0)
+        Keys.onLeftPressed: list.moveAction(-1)
+        Keys.onRightPressed: list.moveAction(1)
+        Keys.onTabPressed: list.moveAction(1)
+        Keys.onBacktabPressed: list.moveAction(-1)
+        Keys.onSpacePressed: list.activate()
+        Keys.onReturnPressed: list.activate()
+        Keys.onEnterPressed: list.activate()
         Item {
             id: header
             width: parent.width
@@ -142,7 +246,12 @@ GlassPopup {
                 readonly property bool isThisOne: miniId === list.currentId
                 readonly property bool asking: miniId === list.askingId
                 readonly property bool kept: Boolean(list.miniRavels && list.miniRavels.keptIds.indexOf(miniId) >= 0)
-                readonly property bool hovered: rowHover.hovered
+                readonly property bool selected: list.keyboardRow === index
+                readonly property bool hovered: rowHover.hovered || selected
+                border.width: selected && list.keyboardAction === 0 ? 1 : 0
+                border.color: Theme.workspaceAccent
+                Accessible.focused: selected && list.keyboardAction === 0
+                Accessible.onPressAction: list.activateRow(miniId, 0)
 
                 objectName: "miniRavelRow_" + miniId
                 width: listView.width
@@ -159,10 +268,7 @@ GlassPopup {
                     id: rowMouse
                     anchors.fill: parent
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: {
-                        list.close()
-                        list.miniRavels.show(row.miniId)
-                    }
+                    onClicked: list.activateRow(row.miniId, 0)
                 }
 
                 TileFavicon {
@@ -196,7 +302,7 @@ GlassPopup {
                         width: parent.width
                         visible: row.asking || row.kept
                         objectName: "miniRavelRowNote"
-                        text: row.asking ? qsTr("Text you haven't sent") : qsTr("Kept open: text you haven't sent")
+                        text: row.asking ? qsTr("This page is in use") : qsTr("Kept open because it is in use")
                         color: Theme.settingsWarningTone
                     }
 
@@ -245,15 +351,18 @@ GlassPopup {
                         anchors.verticalCenter: parent.verticalCenter
                     }
                     RowButton {
+                        selected: row.selected && list.keyboardAction === 1
                         objectName: "miniRavelRowOpenAsTab"
                         visible: row.hovered && !row.asking
                         text: qsTr("Open as tab")
-                        onClicked: {
-                            list.close()
-                            list.miniRavels.openAsTab(row.miniId)
-                        }
+                        onClicked: list.activateRow(row.miniId, 1)
                     }
                     IconButton {
+                        active: row.selected && list.keyboardAction === 2
+                        Accessible.role: Accessible.Button
+                        Accessible.name: qsTr("Close")
+                        Accessible.focused: active
+                        Accessible.onPressAction: clicked()
                         objectName: "miniRavelRowClose"
                         visible: row.hovered && !row.asking
                         width: 22
@@ -265,20 +374,19 @@ GlassPopup {
                         onClicked: list._close(row.miniId)
                     }
                     RowButton {
+                        selected: row.selected && list.keyboardAction === 1
                         objectName: "miniRavelRowKeep"
                         visible: row.asking
                         strong: true
                         text: qsTr("Keep")
-                        onClicked: list.askingId = -1
+                        onClicked: list.activateRow(row.miniId, 1)
                     }
                     RowButton {
+                        selected: row.selected && list.keyboardAction === 2
                         objectName: "miniRavelRowCloseAnyway"
                         visible: row.asking
                         text: qsTr("Close")
-                        onClicked: {
-                            list.askingId = -1
-                            list.miniRavels.closeThese([row.miniId], list._hostWindow)
-                        }
+                        onClicked: list.activateRow(row.miniId, 2)
                     }
                 }
             }
@@ -297,6 +405,8 @@ GlassPopup {
                 color: Theme.glassDivider
             }
             RowButton {
+                id: openAll
+                selected: list.keyboardRow === list.rows.length && list.keyboardAction === 0
                 objectName: "miniRavelsOpenAsTabs"
                 anchors.left: parent.left
                 anchors.bottom: parent.bottom
@@ -309,6 +419,8 @@ GlassPopup {
                 }
             }
             RowButton {
+                id: closeAll
+                selected: list.keyboardRow === list.rows.length && list.keyboardAction === 1
                 objectName: "miniRavelsClose"
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom

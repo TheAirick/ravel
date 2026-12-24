@@ -2,7 +2,7 @@ import QtQuick
 import Ravel.Shell
 
 // The Mini Ravel windows (RAV-305). `primary` is the one that also shows the start page, Settings and
-// links clicked in Ravel. Every link from another app gets a window of its own, made here when it is
+// links clicked in Ravel. Every further link gets a window of its own, made here when it is
 // first shown. What is open, and its order, comes from TabManager (TabManagerMiniRavelList.cpp).
 //
 // "The current Mini Ravel" is the one with the keyboard, or else the one that had it last.
@@ -24,7 +24,9 @@ Item {
     readonly property var current: _lastFocused || primary
     readonly property bool focused: _isMiniRavel(tabManager.focusWindow) && tabManager.focusWindow.visible
 
-    signal noticeRequested(string text, bool canUndo)
+    property string roomNotice: ""
+    signal noticeRequested(string text, int batch)
+    signal undoEnded()
 
     function windows(): var {
         var all = [minis.primary]
@@ -47,23 +49,31 @@ Item {
     }
 
     function openLink(url) {
-        var open = tabManager.miniRavelWithAddress(url)
+        var space = tabManager.activeWorkspaceId
+        var privatePage = tabManager.isWorkspaceSandboxed(space)
+        var open = tabManager.miniRavelWithAddress(url, space, privatePage)
         if (open >= 0) {
             show(open)
             return
         }
-        var id = tabManager.openMiniRavelLink(url)
+        var id = tabManager.openMiniRavelLink(url, space, privatePage, false)
         if (id >= 0)
             showNew(id)
-        else
+        else if (id !== -2)
             primary.openPeek(url, false) // not a web page
     }
 
     function showNew(id) {
-        var note = makeRoom(id)
+        if (id < 0)
+            return
         show(id)
-        if (note.length > 0)
-            linkWindows[id].showNotice(note, false)
+        reportRoom(linkWindows[id])
+    }
+
+    function reportRoom(window) {
+        if (roomNotice && window)
+            window.showNotice(roomNotice, 0)
+        roomNotice = ""
     }
 
     // Brings it to the person, with a window if it has none.
@@ -109,11 +119,18 @@ Item {
         return rows.map(function(row) { return row.id }).filter(function(id) { return id !== exceptId })
     }
 
-    // For the new one, or for one about to open (-1). Returns what to tell the person about the one that
-    // became a tab, or "".
-    function makeRoom(newId): string {
-        var id = tabManager.miniRavelToMakeRoom(newId)
-        var row = id >= 0 ? _row(id) : null
+    // Called before a page takes a slot, including moves and new-tab links.
+    function reservePage(): bool {
+        roomNotice = makeRoom()
+        if (tabManager.miniRavelCount < tabManager.miniRavelLimit)
+            return true
+        _tell(current, qsTr("All 12 Mini Ravels are in use. Close one to open another."), 0)
+        return false
+    }
+
+    function makeRoom(): string {
+        var id = tabManager.miniRavelToMakeRoom()
+        var row = id >= 0 ? tabManager.miniRavels.find(function(r) { return r.id === id }) : null
         if (!row || !_settle(id))
             return ""
         var title = row.title.length > 40 ? row.title.slice(0, 39) + "\u2026" : row.title
@@ -152,7 +169,7 @@ Item {
         if (!mainWindow.visible)
             showMainWindow()
         var where = names.map(function(name) { return qsTr("%1 in %2").arg(perSpace[name]).arg(name) }).join(", ")
-        _tell(fromWindow, (done === 1 ? qsTr("1 page opened as a tab") : qsTr("%1 pages opened as tabs").arg(done)) + ": " + where, false)
+        _tell(fromWindow, (done === 1 ? qsTr("1 page opened as a tab") : qsTr("%1 pages opened as tabs").arg(done)) + ": " + where, 0)
     }
 
     function showMainWindow() {
@@ -161,17 +178,17 @@ Item {
         mainWindow.requestActivate()
     }
 
-    function hasUnsentText(id): bool {
-        return tabManager.miniRavelHasUnsentText(id)
+    function inUse(id): bool {
+        return tabManager.miniRavelIsNeeded(id)
     }
 
     function closeAll(exceptId, fromWindow) {
         var ids = _idsExcept(exceptId)
-        keptIds = ids.filter(hasUnsentText)
+        keptIds = ids.filter(inUse)
         closeThese(ids.filter(function(id) { return minis.keptIds.indexOf(id) < 0 }), fromWindow)
     }
 
-    // Closes them without asking. What has text that was not sent is asked about, or left out, before.
+    // Closes them without asking. A page still in use is asked about, or left out, before.
     function closeThese(ids, fromWindow) {
         var text = ""
         if (ids.length === 1 && keptIds.length === 0)
@@ -180,27 +197,31 @@ Item {
             text = ids.length === 1 ? qsTr("Closed 1 page.") : qsTr("Closed %1 pages.").arg(ids.length)
         if (keptIds.length > 0) {
             text += (text.length > 0 ? " " : "") + (keptIds.length === 1
-                ? qsTr("1 stayed open: it has text you haven't sent")
-                : qsTr("%1 stayed open: they have text you haven't sent").arg(keptIds.length))
+                ? qsTr("1 stayed open because it is in use.")
+                : qsTr("%1 stayed open because they are in use.").arg(keptIds.length))
         }
-        tabManager.closeMiniRavels(ids)
+        var batch = tabManager.closeMiniRavels(ids)
+        if (batch)
+            text += qsTr(" Undo reloads closed pages.")
+        else if (ids.length > 0)
+            text = qsTr("Saved tabs returned to the sidebar.")
         if (ids.indexOf(ownPage) >= 0)
             primary.completeDismissPeek(false)
-        _tell(fromWindow, text, ids.length > 0)
+        _tell(fromWindow, text, batch)
     }
 
-    function undoClose() {
-        tabManager.undoCloseMiniRavels().forEach(function(id) { minis.show(id) })
+    function undoClose(batch) {
+        tabManager.undoCloseMiniRavels(batch).forEach(function(id) { minis.show(id) })
     }
 
     // In the window the person did it in, unless that one is gone.
-    function _tell(window, text, canUndo) {
+    function _tell(window, text, batch) {
         if (_isMiniRavel(window) && window.visible && !window.exiting)
-            window.showNotice(text, canUndo)
+            window.showNotice(text, batch)
         else if (mainWindow.visible)
-            noticeRequested(text, canUndo)
+            noticeRequested(text, batch)
         else if (hasOtherWindow(null))
-            current.showNotice(text, canUndo)
+            windows().find(function(w) { return w.visible && !w.exiting }).showNotice(text, batch)
     }
 
     function closeWindowsForQuit() {
@@ -218,6 +239,8 @@ Item {
             if (window.miniRavelId >= 0)
                 minis.tabManager.noteMiniRavelUsed(window.miniRavelId)
         }
+        function onMiniRavelRoomRequested() { minis.reservePage() }
+        function onMiniRavelUndoEnded() { minis.undoEnded() }
         function onMiniRavelRaiseRequested(tabId) {
             minis.show(tabId)
         }

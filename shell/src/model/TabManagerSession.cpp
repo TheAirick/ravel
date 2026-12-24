@@ -85,9 +85,11 @@ void TabManager::setAutoSaveEnabled(bool enabled)
 void TabManager::leaveSavedSessionAlone(bool leave)
 {
     if (leave) {
-        m_untouchedNextTabId = m_nextTabId;
-        m_untouchedSession = serializeSessionToJson();
+        m_standaloneStart = captureSessionSnapshot();
+        m_untouchedSession = sessionSnapshotToJson(*m_standaloneStart);
     } else {
+        m_standaloneStart.reset();
+        m_standaloneLinks.clear();
         m_untouchedSession.reset();
     }
 }
@@ -181,8 +183,8 @@ std::shared_ptr<SessionSnapshot> TabManager::captureSessionSnapshot() const
         // tabs are ephemeral and excluded from session.json.
         // RAV-305: nor are links in Mini Ravel with separate logins, or ones opened while only Mini Ravel
         // runs, which leaves the saved session alone.
-        bool const miniRavelNotSaved = tab.miniRavelLink
-            && (isTabSandboxedSession(tab) || (m_untouchedSession && tab.id >= m_untouchedNextTabId));
+        bool const miniRavelNotSaved = (tab.miniRavelLink && (isTabSandboxedSession(tab) || m_standaloneStart))
+            || m_standaloneLinks.contains(tab.id);
         if ((tab.agentOpened && !tab.leftForUser) || tab.isDraftTab || miniRavelNotSaved) {
             snap->agentOpenedTabIds.insert(tab.id);
             continue;
@@ -214,8 +216,18 @@ std::shared_ptr<SessionSnapshot> TabManager::captureSessionSnapshot() const
         t.miniRavelLink = tab.miniRavelLink;
         snap->tabs.append(std::move(t));
     }
+    // While main is hidden, reuse the original sleeping rows even if a link was
+    // focused, closed or automatically returned to the sidebar. Keep unrelated edits.
+    if (m_standaloneStart) {
+        int index = 0;
+        for (auto const& original : m_standaloneStart->tabs) {
+            if (original.miniRavelLink && workspaceById(original.workspaceId))
+                snap->tabs.insert(std::min<qsizetype>(index, snap->tabs.size()), original);
+            ++index;
+        }
+    }
     // The page a link clicked in Ravel opened in Mini Ravel is no tab yet, but comes back like the others.
-    if (!m_untouchedSession) {
+    if (!m_standaloneStart) {
         SessionSnapshot::Tab t;
         if (hasMiniRavelOwnPage() && !isPeekViewPrivate()) {
             t.url = m_peekWebView->url();
@@ -942,7 +954,8 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
     m_miniRavelTabs.clear();
     for (auto& tab : m_tabs) {
         // Not in a file Ravel wrote: a stack or split shows its tabs in the sidebar.
-        if (!tab.stackId.isEmpty() || !tab.splitGroupId.isEmpty())
+        if (!tab.stackId.isEmpty() || !tab.splitGroupId.isEmpty() || isTabSandboxedSession(tab)
+            || m_miniRavelTabs.size() >= kMaxMiniRavels)
             tab.inMiniRavel = tab.miniRavelLink = false;
         if (tab.miniRavelLink)
             m_miniRavelTabs.insert(tab.id);

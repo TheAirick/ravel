@@ -8420,7 +8420,8 @@ void test_hover_overlay_and_qml_policy()
                             && sLink.isNull()
                             && !sPeek->isVisible()
                             && !sPeek->property("standaloneMode").toBool()
-                            && !sPeek->property("peekActive").toBool(),
+                            && !sPeek->property("peekActive").toBool()
+                            && !sPeek->findChild<Ravel::RavelWebViewItem*>(QStringLiteral("peekWebView")),
                         "RAV-31 standalone: promoteToSpace reveals Main.qml with promoted tab and its Mini Ravel is gone");
 
                     // Re-opening Peek now in normal mode restores transientParent == Main.qml!

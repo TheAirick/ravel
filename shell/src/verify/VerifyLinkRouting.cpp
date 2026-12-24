@@ -795,7 +795,24 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
         auto peekWebView = [&]() -> RavelWebViewItem* {
             return peekWin->property("activeWebView").value<RavelWebViewItem*>();
         };
+        // A link clicked while another Mini Ravel is showing has a second
+        // window. Follow that page through its own load, promotion and close.
+        auto linkWindow = [&]() -> QQuickWindow* {
+            for (auto* w : rootObj->findChildren<QQuickWindow*>(QStringLiteral("miniRavelWindow"))) {
+                if (w->isVisible() && w->property("peekActive").toBool())
+                    return w;
+            }
+            return nullptr;
+        };
+        auto latestView = [&]() -> RavelWebViewItem* {
+            auto* w = linkWindow();
+            return w ? w->property("activeWebView").value<RavelWebViewItem*>() : peekWebView();
+        };
         auto dismissPeek = [&]() {
+            if (auto* w = linkWindow()) {
+                QMetaObject::invokeMethod(w, "dismissPeek");
+                waitUntil([&]() { return !linkWindow(); }, 3000);
+            }
             if (peekWin->property("peekActive").toBool() || peekWin->isVisible()) {
                 QMetaObject::invokeMethod(peekWin, "dismissPeek");
                 waitUntil([&]() { return !peekWin->property("peekActive").toBool() && !peekWin->isVisible(); }, 3000);
@@ -1428,7 +1445,7 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
         }
 
         // 25. RAV-120: Context menu "Open Link in Mini Ravel" from a Sandboxed Space keeps the
-        // Space's private session (even replacing an open normal Peek window) and Open as tab (Ctrl+O)
+        // Space's private session alongside a normal Mini Ravel and Open as tab (Ctrl+O)
         // lands back in that Sandboxed Space with its private cookies.
         {
             auto const promoteConn2 = QObject::connect(
@@ -1449,8 +1466,7 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
                 }, 4000) && !sbcv->title().contains(QStringLiteral("rav113=normal_secret"));
             }
 
-            // Open a normal non-private Peek window first so replacing it from a Sandboxed Space
-            // proves context-menu Mini Ravel tears down the non-private view.
+            // An already open page with shared logins must stay in its own window.
             dismissPeek();
             QMetaObject::invokeMethod(
                 rootObj,
@@ -1503,16 +1519,18 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
                     QMetaObject::invokeMethod(webContextMenu, "closeInternally");
 
                     ctxOpened = waitUntil([&]() {
-                        auto* pv = peekWebView();
-                        return peekActive()
+                        auto* pv = latestView();
+                        return linkWindow() && peekActive() && peekWebView() && !peekWebView()->isPageViewPrivate()
                             && pv
                             && pv->url().startsWith(localBase + QStringLiteral("/read-cookie"))
                             && pv->title().startsWith(QStringLiteral("READ:"));
                     }, 6000);
-                    auto* pv = peekWebView();
+                    auto* pv = latestView();
                     peekIsPriv = pv && pv->isPageViewPrivate();
-                    peekSourceSpace = peekWin->property("sourceWorkspaceId").toString();
-                    peekActiveSpace = peekWin->property("activeSpaceId").toString();
+                    if (auto* link = linkWindow()) {
+                        peekSourceSpace = link->property("sourceWorkspaceId").toString();
+                        peekActiveSpace = link->property("activeSpaceId").toString();
+                    }
                     peekCookieTitle = pv ? pv->title() : QString();
 
                     // Switch main window away before Ctrl+O promote so Open as tab must follow Mini Ravel's Space.
@@ -1523,13 +1541,13 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
                         promoteSpy.reset();
                         QVariant ret;
                         QMetaObject::invokeMethod(
-                            peekWin,
+                            linkWindow(),
                             "promoteToSpace",
                             Q_RETURN_ARG(QVariant, ret),
-                            Q_ARG(QVariant, peekWin->property("activeSpaceId").toString()));
+                            Q_ARG(QVariant, peekActiveSpace));
                         promotedId = ret.toInt();
                         waitUntil([&]() {
-                            return (promotedId >= 0 || promoteSpy.tabId >= 0) && !peekWin->property("peekActive").toBool();
+                            return (promotedId >= 0 || promoteSpy.tabId >= 0) && !linkWindow();
                         }, 4000);
                         if (promotedId < 0)
                             promotedId = promoteSpy.tabId;
@@ -3037,7 +3055,7 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
             QString const none = QStringLiteral("REFERRER:none");
             auto peekShows = [&](QString const& route, QString const& title) {
                 return waitUntil([&]() {
-                    auto* pv = peekWebView();
+                    auto* pv = latestView();
                     return peekActive() && pv && !pv->isLoading()
                         && pv->url() == localBase + QStringLiteral("/referrer-dest?from=") + route
                         && pv->title() == title;
@@ -3052,7 +3070,7 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
                 auto* view = loadAndReady(tabId, ipBase + QLatin1Char('/') + route);
                 clickViewport(view);
                 bool const shown = view && peekShows(route, title);
-                bool const ok = shown && tabMgr->rowCount() == rowsBefore;
+                bool const ok = shown && tabMgr->rowCount() == rowsBefore + (keepPeek ? 1 : 0);
                 allOk = allOk && ok;
                 auto* pv = peekWebView();
                 details.append(QStringLiteral("%1(ok=%2 title=%3 rows=%4/%5)")
@@ -3061,8 +3079,8 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
 
             int const plainTab = tabMgr->createTab(ipBase + QStringLiteral("/referrer-blank"), true);
             runCase(QStringLiteral("blank"), plainTab, QStringLiteral("referrer-blank"), sent);
-            // Mini Ravel is still open: the next link reuses it.
-            runCase(QStringLiteral("windowOpenReuse"), plainTab, QStringLiteral("referrer-window-open"), sent, true);
+            // The first window stays open. The second carries the clicked link’s referrer too.
+            runCase(QStringLiteral("windowOpenAlongside"), plainTab, QStringLiteral("referrer-window-open"), sent, true);
             runCase(QStringLiteral("noreferrer"), plainTab, QStringLiteral("referrer-blank-noreferrer"), none);
             runCase(QStringLiteral("wrapped"), plainTab, QStringLiteral("referrer-blank-wrapped"), none);
             runCase(QStringLiteral("essentialSameTab"), essTab, QStringLiteral("referrer-same-tab"), sent);
@@ -3102,7 +3120,7 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
             };
             auto peekShows = [&](QString const& name, QString const& title, int timeoutMs = 8000) {
                 return waitUntil([&]() {
-                    auto* pv = peekWebView();
+                    auto* pv = latestView();
                     return peekActive() && pv && !pv->isLoading() && pv->committedUrl() == destUrl(name) && pv->title() == title;
                 }, timeoutMs);
             };
@@ -3121,7 +3139,7 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
             };
             auto linkIsLoading = [&](QString const& url) {
                 return waitUntil([&]() {
-                    auto* pv = peekWebView();
+                    auto* pv = latestView();
                     return peekActive() && pv && pv->url() == url && pv->isLoading();
                 }, 5000);
             };
@@ -3190,14 +3208,15 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
                     tabMgr->closeTab(tab);
                 };
                 runCase(QStringLiteral("fails"), QStringLiteral("http://localhost:1/nobody-listens"), [&]() {
-                    return waitUntil([&]() { return peekWebView() && !peekWebView()->isLoading(); }, 5000);
+                    return waitUntil([&]() { return latestView() && !latestView()->isLoading(); }, 5000);
                 });
                 runCase(QStringLiteral("stopped"), destUrl(QStringLiteral("stopped")), [&]() {
-                    peekWebView()->stopLoading();
+                    if (auto* page = latestView())
+                        page->stopLoading();
                     return true;
                 });
                 runCase(QStringLiteral("replaced"), destUrl(QStringLiteral("replaced")), [&]() {
-                    QMetaObject::invokeMethod(peekWin, "navigateTo", Q_ARG(QVariant, destUrl(QStringLiteral("replacement"))));
+                    QMetaObject::invokeMethod(linkWindow(), "navigateTo", Q_ARG(QVariant, destUrl(QStringLiteral("replacement"))));
                     return peekShows(QStringLiteral("replacement"), none);
                 });
                 runCase(QStringLiteral("closed"), destUrl(QStringLiteral("closed")), [&]() {
