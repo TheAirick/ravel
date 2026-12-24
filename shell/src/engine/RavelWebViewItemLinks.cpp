@@ -101,8 +101,13 @@ struct StagingNewTabView {
     bool decided { false };
     RavelWebViewItem::LinkNavigation linkNavigation;
     std::function<void(QString const& targetUrl, RavelWebViewItem::LinkNavigation navigation)> onRouteToPeek;
-    std::function<void()> onPromoteToTab;
+    std::function<void()> onPromoteToTab; // none: always routed
 };
+
+// How long a new page may stay blank before it becomes a tab, or is dropped when it can't: scripts often
+// open the page first and send it on once their server has answered.
+constexpr int kBlankPageBecomesTabMs = 750;
+constexpr int kBlankPageDroppedMs = 30000;
 
 quint64 s_nextStagingNewTabId = 0;
 
@@ -227,6 +232,14 @@ void decideStagingNewTabView(quint64 id)
     if (entry.fallbackTimer)
         entry.fallbackTimer->stop();
 
+    if (!entry.onPromoteToTab) {
+        if (inspected->retry.has_value())
+            entry.linkNavigation = RavelWebViewItem::makeLinkNavigation(inspected->retry.release_value());
+        entry.view->traversable().did_cancel_navigation(inspected->navigationId);
+        scheduleRouteStagingView(id, inspected->targetUrl);
+        return;
+    }
+
     if (RavelConfig::registrableDomainForUrl(effectiveUrl).isEmpty()
         || inspected->isFormSubmission
         || inspected->hasDocumentResource) {
@@ -317,10 +330,13 @@ String RavelWebViewItem::createStagingPageViewForNewTab(
             if (it == map.end() || !it->second || it->second->decided)
                 return;
             it->second->decided = true;
-            schedulePromoteStagingView(id);
+            if (it->second->onPromoteToTab)
+                schedulePromoteStagingView(id);
+            else
+                scheduleDropStagingView(id);
         });
         entry->fallbackTimer = timer;
-        timer->start(750);
+        timer->start(entry->onPromoteToTab ? kBlankPageBecomesTabMs : kBlankPageDroppedMs);
     }
 
     RavelPageView* rawView = entry->view.ptr();

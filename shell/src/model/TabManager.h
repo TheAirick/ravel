@@ -309,6 +309,8 @@ class TabManager : public QAbstractListModel {
     // RAV-192: the tab whose live page Mini Ravel is showing, or -1.
     Q_PROPERTY(int miniRavelTabId READ miniRavelTabId NOTIFY miniRavelTabChanged)
     Q_PROPERTY(bool peekSupportsPrivate READ peekSupportsPrivate WRITE setPeekSupportsPrivate NOTIFY peekSupportsPrivateChanged)
+    // RAV-304: Ravel was started by a link and only Mini Ravel is open; Main.qml sets it.
+    Q_PROPERTY(bool onlyMiniRavel MEMBER m_onlyMiniRavel NOTIFY onlyMiniRavelChanged)
 
 public:
     static constexpr int kMaxStackMembers = 12;
@@ -531,7 +533,13 @@ public:
         QString const& url,
         bool activate,
         QString const& peekSpaceId,
-        bool peekIsPrivate);
+        bool peekIsPrivate,
+        std::shared_ptr<HeldLinkNavigation const> navigation = nullptr);
+    // RAV-304: a page in Mini Ravel asks for a new tab while the main window isn't open. A tab there would
+    // open unseen, so the page opens in this Mini Ravel, and Back leads to the old one. Every such request
+    // comes through here (RAV-305 gives it a Mini Ravel of its own). False: the main window is open.
+    bool openNewTabInMiniRavel(QString const& url, std::shared_ptr<HeldLinkNavigation const> navigation);
+    Q_INVOKABLE bool openNewTabInMiniRavel(QString const& url); // from Mini Ravel's own menu
     Q_INVOKABLE int openUrlFromSource(
         QString const& url,
         bool activate,
@@ -1027,6 +1035,7 @@ signals:
     void openInPeekRequested(QString const& url, bool focusUrl);
     void openInPeekForSpaceRequested(QString const& url, bool focusUrl, QString const& workspaceId, bool isPrivate);
     void peekSupportsPrivateChanged();
+    void onlyMiniRavelChanged();
     void internalPageFocusRequested(int tabId);
     void internalPageErrorToast(QString const& message);
     // Emitted right before a Settings tab's history moves so the page can save its scroll/search.
@@ -1420,6 +1429,7 @@ private:
     QString m_todaySortMode { QStringLiteral("manual") };
     bool m_boundToWebApp { false };
     bool m_peekSupportsPrivate { true };
+    bool m_onlyMiniRavel { false };
     bool m_pendingPeekFromEssential { false };
     QPointer<RavelConfig> m_configOverride;
     QMetaObject::Connection m_configChangedConn;

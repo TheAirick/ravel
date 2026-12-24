@@ -2,11 +2,14 @@
 // Every start is a real shell on a throwaway profile, launched the way the desktop does it; the ones this
 // gate watches also get --verify-mini-ravel-start-child, which only makes them say what they show and take
 // orders (a window's close, Ctrl+O). The most important part: the saved session is the same file, byte for
-// byte, however such a start ends.
+// byte, however such a start ends. Every page comes from this gate's own server, which is also the proxy for
+// any other address, so nothing here can reach a real site, and a try fails the gate.
 #include "verify/VerifyGates.h"
 
 #include "config/OnboardingManager.h"
 #include "config/RavelConfig.h"
+#include "engine/RavelWebViewItem.h"
+#include "model/DownloadsManager.h"
 #include "model/SessionStore.h"
 #include "model/TabManager.h"
 #include "verify/VerifyContext.h"
@@ -27,6 +30,7 @@
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QSocketNotifier>
+#include <QSet>
 #include <QStringList>
 #include <QTemporaryDir>
 #include <QThread>
@@ -58,12 +62,17 @@ constexpr char const* kSandboxVar = "RAVEL_VERIFY_MINI_RAVEL_START_SANDBOX";
 constexpr char const* kStateMark = "MINI-START ";
 constexpr int kLimitMs = 45000; // far beyond anything below: only ends a run that hangs
 
-// Serves any path as a page with that name as its title, and remembers who asked for what.
+constexpr int kLinkRowHeight = 60;
+constexpr qsizetype kFileSize = 400000;
+
+// Serves any path as a page with that name as its title, and remembers who asked for what. "links" is a page
+// of links that ask for a new tab, one per row; "file-..." is a download that stops halfway until finish().
 class Pages final {
 public:
     struct Request {
         QString path;
         QString cookies;
+        QString method;
     };
 
     ~Pages()
@@ -71,6 +80,8 @@ public:
         m_stop = true;
         if (m_thread.joinable())
             m_thread.join();
+        for (std::thread& answer : m_answers)
+            answer.join();
         if (m_fd >= 0)
             ::close(m_fd);
     }
@@ -111,6 +122,26 @@ public:
         }
         return out;
     }
+    QString lastMethod(QString const& name) const
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        QString out;
+        for (Request const& r : m_requests)
+            out = r.path == name ? r.method : out;
+        return out;
+    }
+    // Other addresses Ravel tried to reach. They all end up here, as the proxy.
+    QStringList elsewhere() const
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_elsewhere;
+    }
+    // Sends the rest of a download; one called "file-that-fails" breaks off instead.
+    void finish(QString const& name)
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_finished.insert(name);
+    }
     QString cookiesOfLast(QString const& name) const
     {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -137,9 +168,54 @@ private:
             int const c = ::accept4(m_fd, nullptr, nullptr, SOCK_CLOEXEC);
             if (c < 0)
                 continue;
-            serve(c);
-            ::close(c);
+            m_answers.emplace_back([this, c]() {
+                serve(c);
+                ::close(c);
+            });
         }
+    }
+
+    static void sendAll(int c, QByteArray const& out)
+    {
+        qsizetype sent = 0;
+        while (sent < out.size()) {
+            ssize_t const n = ::send(c, out.constData() + sent, static_cast<size_t>(out.size() - sent), MSG_NOSIGNAL);
+            if (n <= 0)
+                break;
+            sent += n;
+        }
+    }
+
+    void sendFile(int c, QString const& name)
+    {
+        sendAll(c, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\""
+                + name.toLatin1() + ".bin\"\r\nConnection: close\r\nContent-Length: " + QByteArray::number(kFileSize) + "\r\n\r\n"
+                + QByteArray(kFileSize / 2, 'a'));
+        auto finished = [&]() {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            return m_finished.contains(name);
+        };
+        while (!m_stop && !finished())
+            QThread::msleep(10);
+        if (!name.endsWith(QStringLiteral("fails")))
+            sendAll(c, QByteArray(kFileSize - kFileSize / 2, 'b'));
+    }
+
+    static QByteArray linkRows()
+    {
+        QByteArray out = "<style>body{margin:0}a,button{display:block;width:100%;height:" + QByteArray::number(kLinkRowHeight)
+            + "px;margin:0;padding:0;border:0;overflow:hidden}form{margin:0}</style>";
+        for (char const* row : {
+                 "<a target=_blank href=/from-blank>new tab</a>",
+                 "<a href=/from-plain>plain</a>",
+                 "<button onclick=\"window.open('/from-script')\">script</button>",
+                 "<button onclick=\"window.open('/from-popup','w','width=400,height=400')\">small window</button>",
+                 "<button onclick=\"const w=window.open('about:blank');setTimeout(()=>{w.location='/from-later'},1500)\">later</button>",
+                 "<form method=post target=_blank action=/from-form><button>form</button></form>",
+                 "<a href=\"javascript:void(document.title='it-ran')\">javascript</a>",
+             })
+            out += row;
+        return out;
     }
 
     void serve(int c)
@@ -157,7 +233,16 @@ private:
                 break;
             req.append(buf, n);
         }
-        QString const name = QString::fromLatin1(req.left(req.indexOf('\n')).trimmed().split(' ').value(1).mid(1));
+        QByteArrayList const asked = req.left(req.indexOf('\n')).trimmed().split(' ');
+        if (asked.value(0) == "CONNECT" || (!asked.value(1).isEmpty() && !asked.value(1).startsWith('/'))) {
+            {
+                std::lock_guard<std::mutex> lock(m_mutex);
+                m_elsewhere.append(QString::fromLatin1(asked.value(1)));
+            }
+            sendAll(c, "HTTP/1.1 502 Not From Here\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+            return;
+        }
+        QString const name = QString::fromLatin1(asked.value(1).mid(1));
         QString cookies;
         for (QByteArray const& line : req.split('\n')) {
             if (line.toLower().startsWith("cookie:"))
@@ -170,27 +255,28 @@ private:
         bool const page = name != QStringLiteral("favicon.ico");
         if (page) {
             std::lock_guard<std::mutex> lock(m_mutex);
-            m_requests.append({ name, cookies });
+            m_requests.append({ name, cookies, QString::fromLatin1(asked.value(0)) });
         }
-        QByteArray const body = "<!DOCTYPE html><html><head><title>" + name.toLatin1() + "</title></head><body>" + name.toLatin1() + "</body></html>";
-        QByteArray const out = QByteArray(page ? "HTTP/1.1 200 OK" : "HTTP/1.1 404 Not Found")
+        if (name.startsWith(QStringLiteral("file-"))) {
+            sendFile(c, name);
+            return;
+        }
+        QByteArray const body = "<!DOCTYPE html><html><head><title>" + name.toLatin1() + "</title></head><body>"
+            + (name == QStringLiteral("links") ? linkRows() : name.toLatin1()) + "</body></html>";
+        sendAll(c, QByteArray(page ? "HTTP/1.1 200 OK" : "HTTP/1.1 404 Not Found")
             + "\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nConnection: close\r\n" + extra
-            + "Content-Length: " + QByteArray::number(body.size()) + "\r\n\r\n" + body;
-        qsizetype sent = 0;
-        while (sent < out.size()) {
-            ssize_t const n = ::send(c, out.constData() + sent, static_cast<size_t>(out.size() - sent), MSG_NOSIGNAL);
-            if (n <= 0)
-                break;
-            sent += n;
-        }
+            + "Content-Length: " + QByteArray::number(body.size()) + "\r\n\r\n" + body);
     }
 
     int m_fd { -1 };
     uint16_t m_port { 0 };
     std::atomic<bool> m_stop { false };
     std::thread m_thread;
+    std::vector<std::thread> m_answers;
     mutable std::mutex m_mutex;
     QVector<Request> m_requests;
+    QStringList m_elsewhere;
+    QSet<QString> m_finished;
 };
 
 bool waitUntil(std::function<bool()> const& pred, int ms)
@@ -238,13 +324,14 @@ public:
         }
         return m_state;
     }
-    bool until(std::function<bool(QJsonObject const&)> const& pred)
+    bool running() const { return m_process.state() == QProcess::Running; }
+    bool until(std::function<bool(QJsonObject const&)> const& pred, int ms = kLimitMs)
     {
         bool met = false;
         waitUntil([&]() {
             met = pred(state());
             return met || m_process.state() == QProcess::NotRunning;
-        }, kLimitMs);
+        }, ms);
         return met;
     }
     void tell(char const* order)
@@ -333,7 +420,7 @@ struct Scenario {
         : name(scenarioName)
     {
         QDir const root(dir.path());
-        for (char const* sub : { "home", "config/ravel", "state/ravel", "data", "cache", "run" })
+        for (char const* sub : { "home", "config/ravel", "state/ravel", "data", "cache", "run", "downloads" })
             root.mkpath(QString::fromLatin1(sub));
         for (char const* sub : { "run", "state/ravel" })
             QFile::setPermissions(root.filePath(QString::fromLatin1(sub)), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
@@ -349,7 +436,13 @@ struct Scenario {
         env.insert(QStringLiteral("XDG_RUNTIME_DIR"), root.filePath(QStringLiteral("run")));
         env.insert(QStringLiteral("QT_QPA_PLATFORM"), QStringLiteral("offscreen"));
         env.insert(QStringLiteral("RAVEL_DISABLE_MPRIS"), QStringLiteral("1"));
+        env.insert(QStringLiteral("RAVEL_DOWNLOADS_DIR"), root.filePath(QStringLiteral("downloads")));
         report(QStringLiteral("setup"), dir.isValid() && pages.start());
+        QString const proxy = pages.url(QString());
+        for (char const* var : { "http_proxy", "https_proxy", "all_proxy", "HTTPS_PROXY", "ALL_PROXY" })
+            env.insert(QString::fromLatin1(var), proxy);
+        for (char const* var : { "no_proxy", "NO_PROXY" })
+            env.insert(QString::fromLatin1(var), QStringLiteral("127.0.0.1"));
     }
 
     void report(QString const& what, bool ok, QString const& detail = {})
@@ -452,6 +545,16 @@ struct Scenario {
         }
         return p.exitStatus() == QProcess::NormalExit ? p.exitCode() : -1;
     }
+
+    // What the downloads folder holds, with sizes: a cut-off download leaves its half-finished file there.
+    QStringList downloaded() const
+    {
+        QStringList out;
+        for (QFileInfo const& f : QDir(dir.filePath(QStringLiteral("downloads"))).entryInfoList(QDir::Files | QDir::Hidden, QDir::Name))
+            out.append(QStringLiteral("%1=%2").arg(f.fileName()).arg(f.size()));
+        return out;
+    }
+    static QStringList whole(QString const& name) { return { QStringLiteral("%1.bin=%2").arg(name).arg(kFileSize) }; }
 
     // Processes on this profile: the shell and every helper it started inherit the sandbox variable.
     int processes() const
@@ -754,6 +857,169 @@ void damaged(Scenario& s)
     }) && Scenario::tabNames(shell.state()) == Scenario::savedNames(), shell);
 }
 
+bool shows(QJsonObject const& st, QString const& title)
+{
+    return onlyMini(st) && st.value(QStringLiteral("title")).toString() == title && !st.value(QStringLiteral("loading")).toBool();
+}
+
+// A link that asks for a new tab opens in the Mini Ravel there is, with Back, never unseen in the main window.
+void newTabLinks(Scenario& s)
+{
+    QByteArray const saved = s.saveTabs();
+    QString const file = s.sessionFile();
+    Shell shell(s.env, { s.pages.url(QStringLiteral("links")) });
+    s.report(QStringLiteral("page-is-there"), shell.until([](QJsonObject const& st) { return shows(st, QStringLiteral("links")); }), shell);
+    auto opens = [&](QString const& what, QByteArray const& order, QString const& target) {
+        waitUntil([]() { return false; }, 300); // the page takes clicks
+        shell.tell(order.constData());
+        bool const here = shell.until([&](QJsonObject const& st) { return shows(st, target) && st.value(QStringLiteral("back")).toBool(); }, 15000);
+        s.report(what + QStringLiteral("-opens-in-this-mini-ravel"), here && s.pages.count(target) == 1
+                && Scenario::tabNames(shell.state()) == Scenario::savedNames(), shell);
+        shell.tell("back");
+        s.report(what + QStringLiteral("-and-back"), here
+                && shell.until([](QJsonObject const& st) { return shows(st, QStringLiteral("links")); }, 15000), shell);
+    };
+    opens(QStringLiteral("new-tab-link"), "click 0", QStringLiteral("from-blank"));
+    opens(QStringLiteral("ctrl-click"), "click 1 ctrl", QStringLiteral("from-plain"));
+    s.pages.forget();
+    opens(QStringLiteral("middle-click"), "click 1 middle", QStringLiteral("from-plain"));
+    opens(QStringLiteral("script"), "click 2", QStringLiteral("from-script"));
+    opens(QStringLiteral("small-window"), "click 3", QStringLiteral("from-popup"));
+    opens(QStringLiteral("page-that-comes-later"), "click 4", QStringLiteral("from-later"));
+    opens(QStringLiteral("form"), "click 5", QStringLiteral("from-form"));
+    s.report(QStringLiteral("form-was-sent-as-a-form"), s.pages.lastMethod(QStringLiteral("from-form")) == QStringLiteral("POST"));
+    opens(QStringLiteral("menu"), "menu-new-tab " + s.pages.url(QStringLiteral("from-menu")).toLatin1(), QStringLiteral("from-menu"));
+    shell.tell("click 6 ctrl");
+    waitUntil([]() { return false; }, 700);
+    s.report(QStringLiteral("a-javascript-address-does-not-run-on-this-page"), shows(shell.state(), QStringLiteral("links")), shell);
+    shell.tell("dismiss");
+    s.report(QStringLiteral("closes-with-the-session-untouched"), shell.ended() == 0 && !shell.warned()
+            && s.session() == saved && s.sessionFile() == file, shell);
+}
+
+// Closing Mini Ravel doesn't cut off a download, and Ravel still ends by itself afterwards.
+void downloads(Scenario& s)
+{
+    QByteArray const saved = s.saveTabs();
+    QString const file = s.sessionFile();
+    auto running = [](QJsonObject const& st) { return st.value(QStringLiteral("downloads")).toInt() == 1; };
+    // Starts a download as a link from another app, and closes Mini Ravel while it runs.
+    auto startAndClose = [&](Shell& shell, QString const& name, char const* close) {
+        bool const started = shell.until([&](QJsonObject const& st) { return onlyMini(st) && running(st); });
+        shell.tell(close);
+        bool const closed = shell.until([](QJsonObject const& st) { return !st.value(QStringLiteral("mini")).toBool(); });
+        waitUntil([&]() { return !shell.running(); }, 1000);
+        s.report(name + QStringLiteral("-goes-on-without-a-window"), started && closed && shell.running()
+                && !shell.state().value(QStringLiteral("main")).toBool() && running(shell.state()), shell);
+    };
+    auto got = [&](QString const& name) {
+        bool const whole = waitUntil([&]() { return s.downloaded() == Scenario::whole(name); }, 10000);
+        s.report(name + QStringLiteral("-is-whole"), whole, s.downloaded().join(QLatin1Char(' ')));
+        QFile::remove(s.dir.filePath(QStringLiteral("downloads/%1.bin").arg(name)));
+    };
+    {
+        QString const name = QStringLiteral("file-alone");
+        Shell shell(s.env, { s.pages.url(name) });
+        startAndClose(shell, name, "dismiss");
+        s.pages.finish(name);
+        s.report(QStringLiteral("ravel-ends-when-it-is-done"), shell.ended() == 0 && !shell.warned(), shell);
+        got(name);
+        s.nothingRuns(QStringLiteral("nothing-keeps-running"));
+        s.report(QStringLiteral("session-same-file"), s.session() == saved && s.sessionFile() == file);
+    }
+    {
+        QString const name = QStringLiteral("file-that-fails");
+        Shell shell(s.env, { s.pages.url(name) });
+        startAndClose(shell, name, "close-mini");
+        s.pages.finish(name);
+        s.report(QStringLiteral("ravel-ends-when-it-fails"), shell.ended() == 0, shell);
+        for (QString const& left : QDir(s.dir.filePath(QStringLiteral("downloads"))).entryList(QDir::Files | QDir::Hidden))
+            QFile::remove(s.dir.filePath(QStringLiteral("downloads/")) + left);
+    }
+    {
+        QString const name = QStringLiteral("file-then-link");
+        Shell shell(s.env, { s.pages.url(name) });
+        startAndClose(shell, name, "dismiss");
+        int const link = s.launch({ s.pages.url(QStringLiteral("link")) });
+        s.report(QStringLiteral("a-new-link-finds-it"), link == 0
+                && shell.until([&](QJsonObject const& st) { return shows(st, QStringLiteral("link")) && running(st); }), shell);
+        s.pages.finish(name);
+        shell.until([](QJsonObject const& st) { return st.value(QStringLiteral("downloads")).toInt() == 0; });
+        waitUntil([&]() { return !shell.running(); }, 1000);
+        s.report(QStringLiteral("and-stays-open-when-it-is-done"), shell.running() && onlyMini(shell.state()), shell);
+        got(name);
+        shell.tell("dismiss");
+        s.report(QStringLiteral("and-closing-it-ends-ravel"), shell.ended() == 0, shell);
+    }
+    {
+        QString const name = QStringLiteral("file-then-ravel");
+        Shell shell(s.env, { s.pages.url(name) });
+        startAndClose(shell, name, "dismiss");
+        int const dock = s.launch();
+        s.report(QStringLiteral("starting-ravel-finds-it"), dock == 0 && shell.until([&](QJsonObject const& st) {
+            return st.value(QStringLiteral("main")).toBool() && running(st) && Scenario::tabNames(st) == Scenario::savedNames();
+        }), shell);
+        s.pages.finish(name);
+        shell.until([](QJsonObject const& st) { return st.value(QStringLiteral("downloads")).toInt() == 0; });
+        waitUntil([&]() { return !shell.running(); }, 1000);
+        s.report(QStringLiteral("and-ravel-stays"), shell.running() && shell.state().value(QStringLiteral("main")).toBool(), shell);
+        got(name);
+        shell.tell("close-main");
+        s.report(QStringLiteral("everything-saved"), shell.ended() == 0 && placesOf(s.session()) == placesOf(saved), shell);
+    }
+}
+
+// "Use Mini Ravel" in Settings, off and on again.
+void switchedOffAndOn(Scenario& s)
+{
+    s.saveTabs();
+    QString const link = s.pages.url(QStringLiteral("link"));
+    auto linkShown = [](QJsonObject const& st) { return shows(st, QStringLiteral("link")); };
+    auto turn = [](Shell& shell, bool on) {
+        shell.tell(on ? "mini-ravel on" : "mini-ravel off");
+        shell.until([&](QJsonObject const& st) { return st.value(QStringLiteral("enabled")).toBool() == on; });
+        waitUntil([]() { return false; }, 300);
+    };
+    {
+        Shell shell(s.env, { link });
+        shell.until(linkShown);
+        turn(shell, false);
+        s.report(QStringLiteral("off-opens-and-hides-nothing"), onlyMini(shell.state()), shell);
+        turn(shell, true);
+        s.report(QStringLiteral("on-opens-and-hides-nothing"), onlyMini(shell.state()), shell);
+        shell.tell("dismiss");
+        s.report(QStringLiteral("closing-mini-ravel-still-ends-ravel"), shell.ended() == 0, shell);
+    }
+    s.nothingRuns(QStringLiteral("nothing-keeps-running"));
+    {
+        Shell shell(s.env, { link });
+        shell.until(linkShown);
+        turn(shell, false);
+        int const next = s.launch({ s.pages.url(QStringLiteral("link-2")) });
+        s.report(QStringLiteral("off-means-the-next-link-opens-ravel"), next == 0 && shell.until([](QJsonObject const& st) {
+            return st.value(QStringLiteral("main")).toBool() && Scenario::tabNames(st) == Scenario::savedNames({ QStringLiteral("link-2") });
+        }), shell);
+        turn(shell, true);
+        s.report(QStringLiteral("on-leaves-the-open-main-window"), shell.state().value(QStringLiteral("main")).toBool(), shell);
+        shell.tell("dismiss");
+        shell.until([](QJsonObject const& st) { return !st.value(QStringLiteral("mini")).toBool(); });
+        waitUntil([&]() { return !shell.running(); }, 500);
+        s.report(QStringLiteral("and-so-does-closing-mini-ravel"), shell.running() && shell.state().value(QStringLiteral("main")).toBool(), shell);
+        shell.tell("close-main");
+        s.report(QStringLiteral("and-closing-ravel-ends-it"), shell.ended() == 0, shell);
+    }
+}
+
+// The proof for "nothing here can reach a real site": another address ends up at this gate's own server.
+// 192.0.2.1 is reserved for documentation, so it is nobody's even if that ever stops working.
+void noRealSites(Scenario& s)
+{
+    s.saveTabs();
+    Shell shell(s.env, { QStringLiteral("http://192.0.2.1/elsewhere") });
+    bool const caught = waitUntil([&]() { return !s.pages.elsewhere().isEmpty(); }, 20000);
+    s.report(QStringLiteral("another-address-comes-to-this-gate"), caught && s.pages.elsewhere().first().contains(QStringLiteral("192.0.2.1")), shell);
+}
+
 } // namespace
 
 bool miniRavelStartSandboxOk(QString* why)
@@ -795,6 +1061,10 @@ bool runVerifyMiniRavelStartChild(VerifyContext& ctx)
             { QStringLiteral("standalone"), mini->property("standaloneMode").toBool() },
             { QStringLiteral("title"), mini->property("currentTitle").toString() },
             { QStringLiteral("private"), mini->property("peekPrivateSession").toBool() },
+            { QStringLiteral("loading"), mini->property("isLoading").toBool() },
+            { QStringLiteral("back"), mini->property("canGoBack").toBool() },
+            { QStringLiteral("enabled"), RavelConfig::instance()->peekEnabled() },
+            { QStringLiteral("downloads"), DownloadsManager::instance()->activeCount() },
             { QStringLiteral("tabs"), list },
             { QStringLiteral("active"), active ? active->url : QString() },
             { QStringLiteral("activeTitle"), active && active->webView ? active->title : QString() },
@@ -828,6 +1098,20 @@ bool runVerifyMiniRavelStartChild(VerifyContext& ctx)
                 QMetaObject::invokeMethod(mini, "promoteToSpace", Q_ARG(QVariant, mini->property("activeSpaceId")));
             else if (order == "add-tab")
                 tabs->createTabInWorkspace(QStringLiteral("space-1"), QStringLiteral("http://127.0.0.1:9/added"), false);
+            else if (order.startsWith("click ")) { // a row of the "links" page
+                auto* page = mini->findChild<RavelWebViewItem*>(QStringLiteral("peekWebView"));
+                double const y = (order.split(' ').value(1).toInt() + 0.5) * kLinkRowHeight;
+                if (page)
+                    page->sendSyntheticClickForTesting(80, y, order.endsWith("middle") ? Qt::MiddleButton : Qt::LeftButton,
+                        order.endsWith("ctrl") ? Qt::ControlModifier : Qt::NoModifier);
+            } else if (order == "back") {
+                if (auto* page = mini->findChild<RavelWebViewItem*>(QStringLiteral("peekWebView")))
+                    page->goBack();
+            } else if (order.startsWith("menu-new-tab ")) { // "Open Link in New Tab" in Mini Ravel's page menu
+                mini->setProperty("_peekContextMenuData", QVariantMap { { QStringLiteral("linkUrl"), QString::fromLatin1(order.mid(13)) } });
+                QMetaObject::invokeMethod(mini, "handlePeekContextMenuAction", Q_ARG(QVariant, QStringLiteral("web:open-link-new-tab")));
+            } else if (order.startsWith("mini-ravel ")) // "Use Mini Ravel" in Settings
+                RavelConfig::instance()->setPeekEnabled(order.endsWith("on"));
             else if (order == "change-a-setting")
                 RavelConfig::instance()->setPeekNewTabLinks(!RavelConfig::instance()->peekNewTabLinks());
         }
@@ -852,6 +1136,10 @@ int runVerifyMiniRavelStart()
         { QStringLiteral("first-run"), firstRun },
         { QStringLiteral("first-run-then-dock"), firstRunThenDock },
         { QStringLiteral("damaged"), damaged },
+        { QStringLiteral("new-tab-links"), newTabLinks },
+        { QStringLiteral("downloads"), downloads },
+        { QStringLiteral("switched-off-and-on"), switchedOffAndOn },
+        { QStringLiteral("no-real-sites"), noRealSites },
     };
     std::atomic<int> checks { 0 };
     std::atomic<int> failures { 0 };
@@ -865,6 +1153,8 @@ int runVerifyMiniRavelStart()
                 Scenario scenario(entries.at(at).name);
                 if (scenario.failures == 0)
                     entries.at(at).body(scenario);
+                if (entries.at(at).body != noRealSites)
+                    scenario.report(QStringLiteral("asked-no-other-site"), scenario.pages.elsewhere().isEmpty(), scenario.pages.elsewhere().join(QLatin1Char(' ')));
                 checks += scenario.checks;
                 failures += scenario.failures;
             }
