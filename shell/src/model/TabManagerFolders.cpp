@@ -584,7 +584,7 @@ QString TabManager::createGroupInWorkspace(
     QString const trimmed = name.trimmed();
     TabGroupEntry group;
     group.id = QStringLiteral("group-%1").arg(m_nextGroupId++);
-    group.name = trimmed.isEmpty() ? QStringLiteral("New Group") : trimmed;
+    group.name = trimmed.isEmpty() ? QStringLiteral("New Folder") : trimmed;
     group.color = color;
     group.isPinned = resolvedPinned;
     group.isExpanded = true;

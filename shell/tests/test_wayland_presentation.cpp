@@ -88,6 +88,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <future>
 #include <iostream>
 #include <mutex>
@@ -12234,6 +12235,19 @@ void test_hover_overlay_and_qml_policy()
                                     && favBlock3 != nullptr && std::abs(favBlock3->opacity() - 0.55) < 0.02,
                                 "RAV-43: active tile sets TileSurface.active=true and unloaded tile dims favicon block to 0.55");
 
+                            // RAV-289: every menu says folder, never group.
+                            std::function<bool(QVariantList const&)> const saysGroup = [&](QVariantList const& items) {
+                                return std::any_of(items.cbegin(), items.cend(), [&](QVariant const& item) {
+                                    QVariantMap const map = item.toMap();
+                                    return (map.value(QStringLiteral("label")).toString() + map.value(QStringLiteral("header")).toString())
+                                               .contains(QStringLiteral("group"), Qt::CaseInsensitive)
+                                        || saysGroup(map.value(QStringLiteral("submenu")).toList());
+                                });
+                            };
+                            QVariant todayMenuItems;
+                            QMetaObject::invokeMethod(curSidebarList, "buildTodayMenuItems", Q_RETURN_ARG(QVariant, todayMenuItems));
+                            check(!todayMenuItems.toList().isEmpty() && !saysGroup(todayMenuItems.toList()), "RAV-289: the Today menu says folder");
+
                             // 8b. Folder menu in Grid mode -> "Switch to List View"
                             auto* curGrpRow = getGroupItem(bankGid);
                             if (grpMenuObj && curGrpRow) {
@@ -12247,12 +12261,13 @@ void test_hover_overlay_and_qml_policy()
                                     if (itemVar.toMap().value(QStringLiteral("label")).toString() == QStringLiteral("Switch to List View"))
                                         foundSwitchToList = true;
                                 }
+                                check(!saysGroup(gridMenuItems), "RAV-289: the folder's menu says folder");
                                 check(foundSwitchToList, "RAV-43: folder context menu offers 'Switch to List View' in grid mode");
                                 QMetaObject::invokeMethod(grpMenuObj, "close");
                                 QCoreApplication::processEvents();
                             }
 
-                            // 9. Tile context menu (A9 regression): pinned grid tile gets "Unpin tab" + "Remove from group"
+                            // 9. Tile context menu (A9 regression): pinned grid tile gets "Unpin tab" + "Remove from folder"
                             QObject* tabMenuObj = curSidebarList->findChild<QObject*>(QStringLiteral("tabContextMenu"));
                             if (tabMenuObj) {
                                 QVariantMap tileInfo;
@@ -12278,11 +12293,12 @@ void test_hover_overlay_and_qml_policy()
                                     QString const lbl = itemVar.toMap().value(QStringLiteral("label")).toString();
                                     if (lbl == QStringLiteral("Unpin tab"))
                                         hasUnpin = true;
-                                    if (lbl == QStringLiteral("Remove from group"))
+                                    if (lbl == QStringLiteral("Remove from folder"))
                                         hasRemoveFromGroup = true;
                                 }
                                 check(hasUnpin && hasRemoveFromGroup,
-                                    "RAV-43 A9 regression: pinned grid tile context menu includes 'Unpin tab' and 'Remove from group'");
+                                    "RAV-43 A9 regression: pinned grid tile context menu includes 'Unpin tab' and 'Remove from folder'");
+                                check(!saysGroup(tileMenuItems), "RAV-289: a tab's menu says folder");
                                 QMetaObject::invokeMethod(tabMenuObj, "close");
                                 QCoreApplication::processEvents();
                             }

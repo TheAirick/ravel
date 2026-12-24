@@ -485,7 +485,7 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
         grp.id = id;
         grp.name = obj.value(QStringLiteral("name")).toString().trimmed();
         if (grp.name.isEmpty())
-            grp.name = QStringLiteral("Group");
+            grp.name = QStringLiteral("Folder");
         grp.color = parse_optional_color(obj.value(QStringLiteral("color")).toString());
         grp.isPinned = obj.value(QStringLiteral("isPinned")).toBool(false);
         grp.isExpanded = obj.value(QStringLiteral("isExpanded")).toBool(true);

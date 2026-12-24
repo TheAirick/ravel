@@ -30,6 +30,11 @@ AutoDownloadPermission autoDownloadPermissionFromString(QString const& value);
 //   - A download right after a click, or Enter or Space outside a text field, in that view is
 //     saved: up to kMaxPendingClicks clicks wait kGestureWindowMs for their download each.
 //   - The first download a page starts is saved.
+//   - A download that fails with nothing saved doesn't count (RAV-285): the next one is the page's
+//     first again. The count is what is running or saved, so a page still saves one file by itself
+//     at most, however many it makes fail. It gets kFreeStartLimit such tries per kFreeStartWindowMs;
+//     past that, what it starts on its own is dropped without a question or an entry in the list, so
+//     an endless stream of failing downloads can't tire the browser. Clicks aren't limited.
 //   - More downloads the page starts on its own follow the site's permission: Ask holds them
 //     behind one prompt per burst (with the count), Allow saves them (at most kCapCount per
 //     kCapWindowMs, then it holds and asks again), Block drops them. While a prompt is up, every
@@ -51,6 +56,8 @@ public:
     static constexpr int kMaxPendingClicks = 5;
     static constexpr int kCapCount = 100;
     static constexpr qint64 kCapWindowMs = 10000;
+    static constexpr int kFreeStartLimit = 20;
+    static constexpr qint64 kFreeStartWindowMs = 120000;
     static constexpr int kUnattributedLimit = 3;
     static constexpr qint64 kUnattributedWindowMs = 60000;
     static constexpr int kHeldLimit = 1000;
@@ -78,7 +85,7 @@ public:
     enum class Verdict {
         Allow, // save it
         Hold, // keep it until the user answers the prompt (nothing is written)
-        Block, // the site's remembered Block
+        Block, // the site's remembered Block, or a page whose downloads keep failing
         AgentBlock, // more than one download in an agent view
         Drop, // no open view to ask, and over the budget for those
     };
@@ -86,6 +93,7 @@ public:
         Explicit,
         Click,
         FirstOnPage,
+        KeepsFailing, // too many first downloads that saved nothing, too fast
         SiteAllowed,
         SiteBlocked,
         Asked,
@@ -98,6 +106,7 @@ public:
         Verdict verdict { Verdict::Drop };
         Why why { Why::Unattributed };
         int viewKey { -1 };
+        quint64 pageId { 0 }; // the page it counts for (Allow only), for noteNothingSaved(); 0: none
     };
 
     struct PromptState {
@@ -152,6 +161,10 @@ public:
     // The engine is about to choose where to save a download.
     Decision decide(Request const& request, qint64 nowMs);
 
+    // A download decide() allowed failed with nothing saved: it no longer counts. Call it once per download.
+    // Does nothing when that page is gone (its view closed, or the user went to another page).
+    bool noteNothingSaved(quint64 pageId);
+
     PromptState prompt(int viewKey) const;
     Answer answerPrompt(int viewKey, bool allow, qint64 nowMs);
 
@@ -179,7 +192,9 @@ private:
         bool agentForTesting { false };
         QString site;
         QString pageUrl;
+        quint64 pageId { 0 }; // new whenever the count starts again; moves with the page
         int count { 0 }; // downloads saved (or dropped as Block) on this page
+        QVector<qint64> freeStarts; // when it started a first download; more than one only if they failed
         QVector<qint64> allowedTimes; // for the burst cap
         QVector<qint64> clicks; // gestures still waiting for their download
         qint64 lastGestureMs { -1 };
@@ -200,6 +215,7 @@ private:
     QHash<int, ViewState> m_views;
     QVector<qint64> m_unattributed[2]; // normal, private
     quint64 m_nextHeldSeq { 1 };
+    quint64 m_nextPageId { 1 };
     PermissionLookup m_permissionLookup;
     AgentLookup m_agentLookup;
 };

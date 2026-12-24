@@ -21,6 +21,7 @@
 #include <QTemporaryDir>
 
 #include <iostream>
+#include <algorithm>
 #include <memory>
 
 namespace {
@@ -404,6 +405,210 @@ void test_cap_and_limit()
     check(prompt.count == DownloadGate::kHeldLimit && prompt.more, "limit: at most 1000 are kept; the bar says 1000+");
 }
 
+// RAV-285: a download that fails before anything is saved gives its page the free download back, every time.
+void test_failed_download_does_not_count()
+{
+    Gate g;
+    g.view(1, kPage);
+    auto fail = [&](Gate& gate, int i) {
+        auto const decision = gate.gate.decide(req(1, dl(i)), i);
+        return decision.why == Why::FirstOnPage && gate.gate.noteNothingSaved(decision.pageId) && gate.gate.downloadCount(1) == 0;
+    };
+    bool allFree = true;
+    for (int i = 0; i < 5; ++i)
+        allFree = fail(g, i) && allFree;
+    check(allFree && !g.gate.prompt(1).pending, "failed: five dead links raise no question");
+    auto const real = g.gate.decide(req(1, dl(5)), 5);
+    check(real.verdict == Verdict::Allow && real.why == Why::FirstOnPage, "failed: the page's next download is saved");
+    check(g.gate.decide(req(1, dl(6)), 6).verdict == Verdict::Hold, "failed: the one after that waits for the user");
+
+    // The same in an agent tab.
+    Gate a;
+    a.agentTabs.insert(5);
+    a.view(1, kPage, 0, 5);
+    fail(a, 0);
+    fail(a, 1);
+    check(a.gate.decide(req(1, dl(2)), 2).verdict == Verdict::Allow && a.gate.agentBlockedCountForTab(5) == 0,
+        "failed: in an agent tab a good file after two dead links is saved");
+    check(a.gate.decide(req(1, dl(3)), 3).verdict == Verdict::AgentBlock && a.gate.agentBlockedCountForTab(5) == 1,
+        "failed: and the one after that is refused");
+
+    // A late failure is for the page that started it.
+    Gate n;
+    n.view(1, kPage);
+    auto const slow = n.gate.decide(req(1, dl(0)), 0);
+    n.gate.noteUserNavigation(1, 1);
+    n.gate.notePageUrl(1, QStringLiteral("https://other.example.org/"), 2);
+    n.gate.decide(req(1, dl(1)), 3);
+    check(!n.gate.noteNothingSaved(slow.pageId) && n.gate.decide(req(1, dl(2)), 4).verdict == Verdict::Hold,
+        "failed: a download the last page started gives the next page nothing");
+    n.view(2, kPage);
+    auto const moving = n.gate.decide(req(2, dl(3)), 5);
+    n.gate.addView(3, 5);
+    n.gate.movePage(2, 3);
+    check(n.gate.noteNothingSaved(moving.pageId) && n.gate.downloadCount(3) == 0, "failed: it finds its page in the view that moved to");
+
+    // One that was held or refused has no page to give anything back to.
+    check(n.gate.decide(req(1, dl(4)), 6).pageId == 0 && !n.gate.noteNothingSaved(0), "failed: a held download gives nothing back");
+}
+
+// RAV-285: a page can't start failing downloads without end; the limit never asks.
+void test_failing_downloads_are_limited()
+{
+    int const limit = DownloadGate::kFreeStartLimit;
+    qint64 const window = DownloadGate::kFreeStartWindowMs;
+    // Starts `n` downloads that all fail, 10 ms apart, moving itself around meanwhile. Returns how many were started.
+    auto stream = [](Gate& g, int n, qint64 from) {
+        int started = 0;
+        for (int i = 0; i < n; ++i) {
+            qint64 const t = from + i * 10;
+            auto const decision = g.gate.decide(req(1, dl(i)), t);
+            if (decision.verdict == Verdict::Allow) {
+                ++started;
+                g.gate.noteNothingSaved(decision.pageId);
+            }
+            g.gate.noteLoadStarted(1, t);
+            g.gate.notePageUrl(1, QStringLiteral("https://p%1.example.com/").arg(i), t);
+        }
+        return started;
+    };
+
+    Gate g;
+    g.view(1, kPage);
+    check(stream(g, 500, 0) == limit && !g.gate.prompt(1).pending, "limit: a stream of failing downloads stops, without a question");
+    auto const refused = g.gate.decide(req(1, dl(0)), 6000);
+    check(refused.verdict == Verdict::Block && refused.why == Why::KeepsFailing && g.gate.downloadCount(1) == 0,
+        "limit: what it starts then isn't saved and doesn't count");
+    g.gate.noteUserGesture(1, 6001);
+    auto const clicked = g.gate.decide(req(1, dl(1)), 6002);
+    check(clicked.why == Why::Click && g.gate.noteNothingSaved(clicked.pageId), "limit: a click still downloads");
+    g.gate.addView(2, 6003);
+    g.gate.movePage(1, 2);
+    check(g.gate.decide(req(2, dl(2)), 6004).why == Why::KeepsFailing, "limit: moving to another view doesn't lift it");
+    g.gate.movePage(2, 1);
+    check(g.gate.decide(req(1, dl(3)), window + 5000).why == Why::FirstOnPage, "limit: after a while the page may try again");
+
+    Gate n;
+    n.view(1, kPage);
+    stream(n, 100, 0);
+    n.gate.noteUserNavigation(1, 2000);
+    n.gate.notePageUrl(1, kPage, 2001);
+    check(n.gate.decide(req(1, dl(0)), 2002).why == Why::FirstOnPage, "limit: a page the user opens starts fresh");
+
+    Gate a;
+    a.agentTabs.insert(1);
+    a.view(1, kPage);
+    check(stream(a, 100, 0) == limit && a.gate.agentBlockedCountForTab(1) == 100 - limit,
+        "limit: in an agent tab the rest is refused and counted");
+
+    // A site the user allowed keeps its own cap.
+    Gate w;
+    w.permissions.insert(QStringLiteral("files.example.com"), AutoDownloadPermission::Allow);
+    w.view(1, kPage);
+    int started = 0;
+    for (int i = 0; i < limit + 5; ++i) {
+        auto const decision = w.gate.decide(req(1, dl(i)), i);
+        started += decision.verdict == Verdict::Allow;
+        w.gate.noteNothingSaved(decision.pageId);
+    }
+    check(started == limit + 5, "limit: an allowed site isn't held to it");
+}
+
+// RAV-285: the page's first download still runs when the user answers Block, and fails later.
+void test_block_while_the_first_is_running()
+{
+    for (bool const failsBeforeAnswer : { false, true }) {
+        Gate g;
+        g.view(1, kPage);
+        auto const slow = g.gate.decide(req(1, dl(0)), 0);
+        bool const asked = g.gate.decide(req(1, dl(1)), 1).verdict == Verdict::Hold;
+        if (failsBeforeAnswer)
+            g.gate.noteNothingSaved(slow.pageId);
+        auto const answer = g.gate.answerPrompt(1, false, 2);
+        g.permissions[answer.site] = answer.remembered;
+        if (!failsBeforeAnswer)
+            g.gate.noteNothingSaved(slow.pageId);
+        check(asked && answer.ok && g.gate.decide(req(1, dl(2)), 3).verdict == Verdict::Block,
+            failsBeforeAnswer ? "block: nothing more is saved when the first had failed before the answer"
+                              : "block: nothing more is saved when the first fails after the answer");
+    }
+}
+
+// RAV-285: whatever a page mixes (downloads that fail, break off, are canceled or work, pages that move
+// themselves or are moved to another view), it saves at most one file by itself, plus one per click.
+void test_one_file_by_itself()
+{
+    quint32 seed = 7;
+    auto rnd = [&seed](int n) {
+        seed = seed * 1103515245u + 12345u;
+        return static_cast<int>((seed >> 16) % static_cast<quint32>(n));
+    };
+    int worst = 0;
+    int worstBesidesClicks = 0;
+    int failures = 0;
+    int runsThatSaved = 0;
+    for (int run = 0; run < 20000; ++run) {
+        bool const agent = rnd(4) == 0;
+        bool const clicks = rnd(2) == 1;
+        Gate g;
+        if (agent)
+            g.agentTabs.insert(1);
+        g.view(1, kPage);
+        g.gate.addView(2, 0);
+        g.gate.setViewTabId(2, 1);
+        int key = 1;
+        QVector<quint64> running;
+        int saved = 0;
+        int clicked = 0;
+        qint64 t = 0;
+        for (int i = 0; i < 40; ++i) {
+            t += rnd(400);
+            switch (rnd(clicks ? 9 : 8)) {
+            case 0:
+            case 1:
+            case 2: {
+                auto const decision = g.gate.decide(req(key, dl(i)), t);
+                if (decision.verdict == Verdict::Allow)
+                    running.append(decision.pageId);
+                break;
+            }
+            case 3:
+            case 4: // fails with nothing saved
+                if (!running.isEmpty())
+                    failures += g.gate.noteNothingSaved(running.takeAt(rnd(static_cast<int>(running.size()))));
+                break;
+            case 5: // works, breaks off or is canceled: all of them count
+                if (!running.isEmpty()) {
+                    running.removeAt(rnd(static_cast<int>(running.size())));
+                    ++saved;
+                }
+                break;
+            case 6:
+                if (!clicks) // after a click, a load is the user leaving the page
+                    g.gate.noteLoadStarted(key, t);
+                g.gate.notePageUrl(key, QStringLiteral("https://p%1.example.com/").arg(i), t);
+                break;
+            case 7:
+                if (g.gate.movePage(key, 3 - key))
+                    key = 3 - key;
+                break;
+            case 8:
+                g.gate.noteUserGesture(key, t);
+                ++clicked;
+                break;
+            }
+        }
+        saved += static_cast<int>(running.size());
+        runsThatSaved += saved > 0;
+        if (clicks)
+            worstBesidesClicks = std::max(worstBesidesClicks, saved - (agent ? 0 : clicked));
+        else
+            worst = std::max(worst, saved);
+    }
+    check(failures > 20000 && runsThatSaved > 15000 && worst == 1, "mixed: a page saves at most one file by itself");
+    check(worstBesidesClicks == 1, "mixed: and one more per click");
+}
+
 // ---------------------------------------------------------------------------------------------
 // DownloadGuard: the shell glue, driven the way RavelWebApplication's hook drives it.
 
@@ -728,6 +933,55 @@ void test_guard_explicit_private_agent()
         "guard: an agent tab saves one file, blocks and counts 30, never shows the prompt");
 }
 
+// RAV-285, with the engine's reports: which download failed, and whether anything of it arrived.
+void test_guard_failed_download()
+{
+    GuardFixture fx;
+    DownloadGuard* guard = fx.guard;
+    quint64 id = 1000;
+    // The engine reports a download it couldn't get as added first, then as failed.
+    auto start = [&](qlonglong engineViewId, int i) {
+        if (!guard->decideDownload(dl(i), QStringLiteral("f"), false, engineViewId, true))
+            return quint64 { 0 };
+        guard->handleDownloadAdded(++id, dl(i), true);
+        return id;
+    };
+
+    auto view = fx.view(60, 7, kPage);
+    quint64 const failed = start(60, 0);
+    check(failed != 0 && guard->hasActiveDownloadForTab(7), "guard: the first download runs");
+    guard->handleDownloadFinished(failed, true, true);
+    quint64 const real = start(60, 1);
+    check(real != 0 && !guard->promptPending(view.get()), "guard: after one that saved nothing the next is saved without asking");
+    guard->handleDownloadFinished(real, false);
+    check(start(60, 2) == 0 && guard->promptCount(view.get()) == 1, "guard: and then Ravel asks");
+
+    // Some of the file had arrived, or the user canceled it: it counts.
+    auto partial = fx.view(61, 8, kPage);
+    guard->handleDownloadFinished(start(61, 3), true, false);
+    check(start(61, 4) == 0, "guard: a download that broke off halfway counts");
+    auto canceled = fx.view(62, 9, kPage);
+    guard->handleDownloadFinished(start(62, 5), false);
+    check(start(62, 6) == 0, "guard: a canceled download counts");
+
+    // Mini Ravel's page belongs to no tab.
+    auto mini = fx.view(63, -1, kPage);
+    guard->handleDownloadFinished(start(63, 7), true, true);
+    check(start(63, 8) != 0, "guard: the same in a view without a tab");
+
+    // Two pages start the same address and one of them fails: only that one gets its first back.
+    auto one = fx.view(64, 10, kPage);
+    auto other = fx.view(65, 11, kPage);
+    quint64 const dead = start(64, 20);
+    guard->handleDownloadFinished(start(65, 20), false);
+    guard->handleDownloadFinished(dead, true, true);
+    check(start(65, 21) == 0 && start(64, 22) != 0, "guard: a failure counts for the page that started it");
+    // Retry in the downloads list runs the same download again.
+    guard->handleDownloadAdded(dead, dl(20), true);
+    guard->handleDownloadFinished(dead, true, true);
+    check(start(64, 23) == 0, "guard: a retried download that fails again gives nothing more");
+}
+
 void test_guard_view_closed()
 {
     GuardFixture fx;
@@ -795,12 +1049,17 @@ int main(int argc, char** argv)
     test_navigation();
     test_agent_and_closing();
     test_cap_and_limit();
+    test_failed_download_does_not_count();
+    test_failing_downloads_are_limited();
+    test_block_while_the_first_is_running();
+    test_one_file_by_itself();
     test_guard_flood_allow_and_remember();
     test_guard_block_drip_and_site_controls();
     test_guard_blob_notice_and_idn();
     test_guard_two_tabs_and_unknown_view();
     test_guard_engine_view_cache();
     test_guard_explicit_private_agent();
+    test_guard_failed_download();
     test_guard_view_closed();
     test_guard_page_moves_to_another_view();
 

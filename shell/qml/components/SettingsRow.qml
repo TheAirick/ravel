@@ -270,7 +270,9 @@ Item {
 
                 Text {
                     visible: rowRoot.captionActionLabel.length > 0
+                    width: Math.min(implicitWidth, parent.width)
                     text: rowRoot.captionActionLabel
+                    wrapMode: Text.WordWrap
                     textFormat: Text.PlainText
                     color: Theme.workspaceAccent
                     font.family: Theme.fontFamily
@@ -377,7 +379,9 @@ Item {
 
                 Text {
                     visible: rowRoot.captionActionLabel.length > 0
+                    width: Math.min(implicitWidth, parent.width)
                     text: rowRoot.captionActionLabel
+                    wrapMode: Text.WordWrap
                     textFormat: Text.PlainText
                     color: Theme.workspaceAccent
                     font.family: Theme.fontFamily

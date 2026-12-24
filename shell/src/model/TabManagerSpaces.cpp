@@ -226,6 +226,14 @@ bool TabManager::hasSandboxedSpaceBesidesAutomation() const
 
 void TabManager::clearSandbox()
 {
+    // Before the pages below reload: Undo can't bring one back into the new logins.
+    if (forgetArchivedTabsOf([this](QString const& workspaceId) { return isWorkspaceSandboxed(workspaceId); }))
+        emit structureChanged();
+    replaceSandboxLogins();
+}
+
+void TabManager::replaceSandboxLogins()
+{
     if (WebView::Application::is_initialized())
         RavelWebApplication::the().reset_private_browsing_session();
     // RAV-54: let PrivateSessionKeeper drop the wiped jar before the views below are recreated.
@@ -1911,14 +1919,7 @@ bool TabManager::deleteWorkspace(QString const& id)
     }
 
     // Remove archived entries belonging to deleted workspace.
-    qsizetype const archivedBefore = m_archivedTabs.size();
-    m_archivedTabs.erase(
-        std::remove_if(m_archivedTabs.begin(), m_archivedTabs.end(), [&](ArchivedTabEntry const& entry) {
-            return entry.workspaceId == id;
-        }),
-        m_archivedTabs.end());
-    if (m_archivedTabs.size() != archivedBefore)
-        emit archiveChanged();
+    forgetArchivedTabsOf([&id](QString const& workspaceId) { return workspaceId == id; });
 
     // Tabs closed in an ordinary Space can still come back, in another one. What was closed in a Sandboxed
     // Space goes with it, also what was closed there before it became Sandboxed: no other Space may start
