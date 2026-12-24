@@ -962,7 +962,7 @@ Window {
 
     WindowSight {
         id: sight
-        mini: peekWin
+        window: peekWin
         onInSightChanged: peekWin.noteSight(inSight)
     }
 
