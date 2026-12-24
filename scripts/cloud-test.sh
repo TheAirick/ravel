@@ -9,6 +9,7 @@
 #   - --verify-resume, which needs the tests-on shell;
 #   - --render-check=<local page> with --verify-frosted-peek;
 #   - scripts/ribbon-drawing-check.sh: the welcome ribbon's shaders on software OpenGL;
+#   - scripts/blended-tile-check.sh: a page drawn through software Vulkan (skipped without /dev/udmabuf);
 #   - --verify-media-mpris on a throwaway private D-Bus (never the host session bus);
 #   - cargo test --workspace inside `nix develop`.
 # It prints one results table and exits non-zero if anything failed.

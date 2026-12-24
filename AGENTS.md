@@ -311,7 +311,7 @@ refuses, `main` moved after the run: run the nightly again. A reviewer looks onl
 | 13 | `incomplete` | Part of the run was skipped on purpose, or the base isn't `main`'s tip | Nothing to merge; run it in full |
 
 What the gate does **not** cover: everything runs headless and offscreen, so no GPU, dma-buf or
-Wayland presentation path is tested A bump that breaks only those passes; they are checked by
+Wayland presentation path is tested. A bump that breaks only those passes; they are checked by
 hand on a desktop.
 
 Patch queue (`pins/ladybird-patches/`, rules in its `README.md`): temporary engine fixes for
