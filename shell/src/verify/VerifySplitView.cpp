@@ -1540,16 +1540,22 @@ void SplitViewVerify::theDrops(int a, int b, int c, int d, int e)
     tabs->activateTab(b);
     waitFor([&]() { return onScreen(b); });
     pump(500);
-    QObject* const popover = win->findChild<QObject*>(QStringLiteral("stackPopover"));
+    // The earlier hidden-sidebar check creates a second StackPopover. Only the one
+    // belonging to the sidebar we are dragging from can have opened here.
+    QObject* const popover = sidebar()->findChild<QObject*>(QStringLiteral("stackPopover"));
     click(atRow(b));
-    bool const opened = waitFor([&]() { return popover->property("visible").toBool(); }, 4000);
+    bool const opened = popover && waitFor([&]() {
+        return popover->property("visible").toBool() && popover->property("stackId").toString() == stack;
+    }, 4000);
     int member = -1;
     auto const* st = tabs->stackById(stack);
     for (int i = 0; st && i < st->memberTabIds.size(); ++i) {
         if (st->memberTabIds.at(i) == d)
             member = i;
     }
-    auto const line = [&]() { return findInTree(popover->property("contentItem").value<QQuickItem*>(), QStringLiteral("stackMemberMouse_%1").arg(member)); };
+    auto const line = [&]() -> QQuickItem* {
+        return opened ? findInTree(popover->property("contentItem").value<QQuickItem*>(), QStringLiteral("stackMemberMouse_%1").arg(member)) : nullptr;
+    };
     bool const found = line();
     drop = dropOn(atRest(line), b, 0.5, 0.9);
     ok = opened && found && drop.label == QStringLiteral("Split") && drop.resized == 0 && exact(drop, d, { b, d }) && shape(b) == QStringLiteral("%1,%2 stacked").arg(b).arg(d)
