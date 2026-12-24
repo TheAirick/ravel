@@ -791,14 +791,19 @@ Item {
                                 Rectangle {
                                     visible: recentRow.index > 0
                                     anchors.top: parent.top
-                                    anchors.left: parent.left
-                                    anchors.right: parent.right
-                                    anchors.leftMargin: 36
+                                    anchors.left: recentContent.left
+                                    anchors.right: recentContent.right
                                     height: 1
+                                    // Scale after layout so each line covers a whole number of physical pixels.
+                                    transform: Scale {
+                                        readonly property real dpr: recentRow.Screen.devicePixelRatio
+                                        yScale: Math.max(1, Math.round(dpr)) / dpr
+                                    }
                                     color: Theme.settingsRowDivider
                                 }
 
                                 RowLayout {
+                                    id: recentContent
                                     anchors.fill: parent
                                     anchors.leftMargin: 12
                                     anchors.rightMargin: 12
