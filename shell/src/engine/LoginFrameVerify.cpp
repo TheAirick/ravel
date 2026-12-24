@@ -29,6 +29,7 @@
 #include <QVariant>
 
 #include <atomic>
+#include <initializer_list>
 #include <memory>
 #include <set>
 #include <thread>
@@ -275,7 +276,9 @@ private:
             html = casePage(query.queryItemValue(QStringLiteral("case")));
         else
             return "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n" + common + "\r\n";
-        return "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " + QByteArray::number(html.size()) + "\r\n" + common + "\r\n" + html;
+        // Asks for a process of its own, where the engine works out the frame's place another way.
+        return QByteArray("HTTP/1.1 200 OK\r\n") + (id == QStringLiteral("click-own-process") ? "Origin-Agent-Cluster: ?1\r\n" : "")
+            + "Content-Type: text/html; charset=utf-8\r\nContent-Length: " + QByteArray::number(html.size()) + "\r\n" + common + "\r\n" + html;
     }
 
     static QByteArray fields(QByteArray const& extra = {})
@@ -328,7 +331,7 @@ private:
             body = own("setTimeout(show, 700);");
         else if (name == QStringLiteral("same-origin"))
             body = frame(box(kWww));
-        else if (name == QStringLiteral("other-host") || name.startsWith(QStringLiteral("moves")) || name == QStringLiteral("slept") || name == QStringLiteral("click"))
+        else if (name == QStringLiteral("other-host") || name.startsWith(QStringLiteral("moves")) || name == QStringLiteral("slept") || name.startsWith(QStringLiteral("click")))
             body = frame(box(kSecure));
         else if (name == QStringLiteral("other-site"))
             body = frame(box(kOther));
@@ -579,24 +582,24 @@ struct Checks {
     }
 
     // Clicking a field: the list opens right under it, in a frame too, zoomed in or not.
-    void clickInFrame()
+    void clickInFrame(QString const& name, char const* host, int framesDeep, std::initializer_list<double> zooms)
     {
-        for (double zoom : { 1.0, 1.5 }) {
-            bool const there = open(QStringLiteral("click"));
+        for (double zoom : zooms) {
+            bool const there = open(name);
             view()->setZoomLevel(zoom);
             pumpMs(300);
-            QRectF const field((120 + 30) * zoom, (150 + 40) * zoom, 240 * zoom, 32 * zoom);
+            QRectF const field((120 * framesDeep + 30) * zoom, (150 * framesDeep + 40) * zoom, 240 * zoom, 32 * zoom);
             click(field.center());
             bool const listed = pumpUntil([&] { return popupShown() && entries() == 1; }, 4000);
             QPointF const wanted = view()->mapToScene(field.bottomLeft()) + QPointF(0, 4);
             QPointF const got(v.popup.property("x").toDouble(), v.popup.property("y").toDouble());
             bool const placed = (got - wanted).manhattanLength() <= 3.0;
             QString why;
-            sites.forget(QStringLiteral("click"));
+            sites.forget(name);
             if (listed)
                 pickFirst();
-            bool const ok = listed && filled(QStringLiteral("click"), kSecure, &why);
-            v.report(QStringLiteral("12.click-in-frame.zoom-%1").arg(zoom), there && ok && placed,
+            bool const ok = listed && filled(name, host, &why);
+            v.report(QStringLiteral("12.%1.zoom-%2").arg(name).arg(zoom), there && ok && placed,
                 QStringLiteral("box=%1 listed=%2 list at %3,%4 wanted %5,%6 %7").arg(there).arg(listed).arg(got.x()).arg(got.y()).arg(wanted.x()).arg(wanted.y()).arg(why));
             view()->setZoomLevel(1.0);
         }
@@ -763,7 +766,9 @@ struct Checks {
         refuses(QStringLiteral("plain-http"), QStringLiteral("isn't on a secure (HTTPS) connection"));
         refuses(QStringLiteral("foreign-newsletter"), QStringLiteral("No login or password field found on this page."), false);
 
-        clickInFrame();
+        clickInFrame(QStringLiteral("click"), kSecure, 1, { 1.0, 1.5 });
+        clickInFrame(QStringLiteral("click-own-process"), kSecure, 1, { 1.0, 1.5 });
+        clickInFrame(QStringLiteral("nested"), kWww, 2, { 1.0 });
         frameMovesAway(true);
         frameMovesAway(false);
         sleptTab(QStringLiteral("direct"), kWww);
