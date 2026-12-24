@@ -624,12 +624,14 @@ void TabManager::bindToWebApplication()
             bool sourceHadCtrlOrMiddle = false;
             bool sourceHadUserGesture = false;
             bool fromPeek = false;
+            bool linkWindow = false;
             RavelWebViewItem* sourceTabView = nullptr;
             if (auto const* sourceTab = tabById(sourceTabId)) {
                 sourceUrl = (sourceTab->webView && !sourceTab->webView->url().isEmpty())
                     ? sourceTab->webView->url()
                     : sourceTab->url;
                 sourceIsEssential = sourceTab->isEssential;
+                linkWindow = sourceTab->miniRavelLink && sourceTab->inMiniRavel;
                 sourceSpaceId = workspaceIdForTab(sourceTab->id);
                 if (sourceTab->webView) {
                     sourceTabView = sourceTab->webView;
@@ -668,15 +670,17 @@ void TabManager::bindToWebApplication()
             // so OAuth/sign-in and scripted pop-ups keep today's behaviour.
             bool const openerEligibleForStaging = !hasOpener
                 || (!hasNamedTarget && sourceHadUserGesture);
+            // Link windows keep new destinations beside their source even when main is open.
+            // A regular tab moved into Mini Ravel retains its normal tab gestures and routing.
             bool const shouldStage = !isPopupWindow
-                && !fromPeek
+                && (!fromPeek || linkWindow)
                 && openerEligibleForStaging
                 && activate
                 && sourceTabId >= 0
                 && !sourceUrl.isEmpty()
                 && !sourceHadCtrlOrMiddle
                 && !isTabAgentDriven(sourceTabId)
-                && newTabPeekEnabled
+                && (linkWindow || newTabPeekEnabled)
                 && !(isPrivate && !m_peekSupportsPrivate);
             bool const stageOpenerBoundaryFallback = hasOpener
                 && !fromPeek
@@ -688,7 +692,7 @@ void TabManager::bindToWebApplication()
             if (shouldStage || stageOpenerBoundaryFallback) {
                 if (sourceTabView && sourceHadUserGesture)
                     sourceTabView->consumeRecentUserGestureForLinkRouting();
-                bool const routeSameSiteToPeek = newTabPeekEnabled
+                bool const routeSameSiteToPeek = linkWindow || newTabPeekEnabled
                     || (essentialInSandboxedSpace && newTabPeekEnabled);
                 bool const forceBoundaryFallbackToPeek = stageOpenerBoundaryFallback || essentialHasNoSharedSpace;
                 return RavelWebViewItem::createStagingPageViewForNewTab(
@@ -699,11 +703,29 @@ void TabManager::bindToWebApplication()
                     forceBoundaryFallbackToPeek,
                     hasOpener,
                     sourceHadUserGesture,
-                    [selfForPeek, sourceTabId, sourceUrl, sourceIsEssential, sourceSpaceId, isPrivate, stageOpenerBoundaryFallback](QString const& targetUrl, RavelWebViewItem::LinkNavigation navigation) {
+                    [selfForPeek, sourceTabId, sourceUrl, sourceIsEssential, sourceSpaceId, isPrivate, stageOpenerBoundaryFallback, linkWindow](QString const& targetUrl, RavelWebViewItem::LinkNavigation navigation) {
                         if (!selfForPeek)
                             return;
                         if (is_blocked_about_webui_url(targetUrl, /*hasCertificateWarning=*/false))
                             return;
+                        if (linkWindow) {
+                            if (!selfForPeek->workspaceById(sourceSpaceId)
+                                || selfForPeek->isWorkspaceSandboxed(sourceSpaceId) != isPrivate
+                                || !isWebNavigableUrl(targetUrl))
+                                return;
+                            int const existing = selfForPeek->miniRavelWithAddress(targetUrl, sourceSpaceId, isPrivate);
+                            if (existing >= 0) {
+                                emit selfForPeek->miniRavelRaiseRequested(existing);
+                                return;
+                            }
+                            RavelWebViewItem::setPendingPeekNavigation(targetUrl, std::move(navigation), isPrivate);
+                            int const id = selfForPeek->openMiniRavelLink(targetUrl, sourceSpaceId, isPrivate, true);
+                            if (id >= 0)
+                                emit selfForPeek->miniRavelNewTabOpened(id);
+                            else
+                                selfForPeek->cancelPendingPeekNavigation();
+                            return;
+                        }
                         auto const* liveCfg = selfForPeek->effectiveConfig();
                         bool const livePeekAllowed = liveCfg && liveCfg->peekEnabled()
                             && (stageOpenerBoundaryFallback
@@ -717,9 +739,19 @@ void TabManager::bindToWebApplication()
                         }
                         selfForPeek->openLinkInPeek(targetUrl, std::move(navigation), sourceSpaceId, isPrivate, sourceIsEssential);
                     },
-                    [selfForPeek, sourceTabId, activate]() {
+                    [selfForPeek, sourceTabId, activate, linkWindow, sourceSpaceId, isPrivate]() {
                         if (!selfForPeek)
                             return;
+                        // Adopt forms and sign-ins intact, including their original opener.
+                        if (linkWindow) {
+                            if (!selfForPeek->workspaceById(sourceSpaceId)
+                                || selfForPeek->isWorkspaceSandboxed(sourceSpaceId) != isPrivate)
+                                return;
+                            int const id = selfForPeek->createPopupTabInWorkspace(sourceSpaceId, activate);
+                            if (selfForPeek->isTabInMiniRavel(id))
+                                emit selfForPeek->miniRavelNewTabOpened(id);
+                            return;
+                        }
                         selfForPeek->openUrlFromSource(QString(), activate, sourceTabId, /*skipStartPage=*/true);
                     });
             }

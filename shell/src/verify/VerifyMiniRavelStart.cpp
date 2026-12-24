@@ -220,6 +220,20 @@ private:
         return out;
     }
 
+    static QByteArray storeRows()
+    {
+        return "<style>body{margin:0}a,button{display:block;width:100%;height:" + QByteArray::number(kLinkRowHeight)
+            + "px;padding:0;border:0}</style>"
+              "<a target=_blank href=/community>Community</a>"
+              "<a target=_blank rel=noopener href=/video>Video</a>"
+              "<a target=_blank href=/redirect>Social</a>"
+              "<button onclick=\"window.open('/website')\">Website</button>"
+              "<a href=/plain>Same tab</a>"
+              "<a href=/control>Control</a>"
+              "<a href=/middle>Middle</a>"
+              "<button onclick=\"window.open('/from-popup','login','width=400,height=400')\">Sign in</button>";
+    }
+
     void serve(int c)
     {
         QByteArray req;
@@ -264,12 +278,16 @@ private:
             std::lock_guard<std::mutex> lock(m_mutex);
             m_requests.append({ name, cookies, asked.value(0) == "POST" ? QString::fromLatin1(req.mid(req.indexOf("\r\n\r\n") + 4)) : QString() });
         }
+        if (name == QStringLiteral("redirect")) {
+            sendAll(c, "HTTP/1.1 302 Found\r\nLocation: /social\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            return;
+        }
         if (name.startsWith(QStringLiteral("file-"))) {
             sendFile(c, name);
             return;
         }
         QByteArray const body = "<!DOCTYPE html><html><head><title>" + name.toLatin1() + "</title></head><body>"
-            + (name == QStringLiteral("links") ? linkRows() : name.toLatin1())
+            + (name == QStringLiteral("links") ? linkRows() : name == QStringLiteral("store") ? storeRows() : name.toLatin1())
             + (name == QStringLiteral("from-popup") ? "<script>if(opener)document.title+='-with-opener'</script>" : "") + "</body></html>";
         sendAll(c, QByteArray(page ? "HTTP/1.1 200 OK" : "HTTP/1.1 404 Not Found")
             + "\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nConnection: close\r\n" + extra
@@ -956,6 +974,66 @@ void newTabLinks(Scenario& s)
             && s.session() == saved && s.sessionFile() == file, shell);
 }
 
+// A store launched by another app opens its website and social links next to it.
+// Click the original window again while its destinations are still open.
+void storeLinks(Scenario& s)
+{
+    bool const main = s.name == QStringLiteral("store-with-main");
+    s.saveTabs();
+    QString const url = s.pages.url(QStringLiteral("store"));
+    Shell shell(s.env, main ? QStringList {} : QStringList { url });
+    if (main) {
+        bool const ready = shell.until([](auto const& st) { return st.value(QStringLiteral("main")).toBool(); });
+        s.report(QStringLiteral("external-handoff"), ready && s.launch({ url }) == 0, shell);
+    }
+    bool const shown = shell.until([](auto const& st) { return st.value(QStringLiteral("title")).toString() == QStringLiteral("store") && !st.value(QStringLiteral("loading")).toBool(); });
+    s.report(QStringLiteral("store-open"), shown, shell);
+    if (!shown)
+        return;
+    auto originalTabs = Scenario::tabNames(shell.state());
+    auto intact = [&](QJsonObject const& st, int count) {
+        return st.value(QStringLiteral("main")).toBool() == main && st.value(QStringLiteral("minis")).toInt() == count
+            && st.value(QStringLiteral("storeOpen")).toBool() && s.pages.count(QStringLiteral("store")) == 1
+            && Scenario::tabNames(st) == originalTabs;
+    };
+    QStringList const destinations { QStringLiteral("community"), QStringLiteral("video"), QStringLiteral("social"), QStringLiteral("website") };
+    for (int i = 0; i < destinations.size(); ++i) {
+        waitUntil([]() { return false; }, 300);
+        shell.tell(("store-click " + QByteArray::number(i)).constData());
+        QString const target = destinations.at(i);
+        bool const visible = shell.until([&](auto const& st) {
+            return st.value(QStringLiteral("title")).toString() == target && !st.value(QStringLiteral("loading")).toBool() && intact(st, i + 2);
+        }, 6000);
+        s.report(target + QStringLiteral("-in-own-window"), visible && s.pages.count(target) == 1, shell);
+        if (!visible)
+            return;
+    }
+    for (int i : { 1, 2, 3 }) {
+        shell.tell(("store-click " + QByteArray::number(i)).constData());
+        QString const target = destinations.at(i);
+        bool const brought = shell.until([&](auto const& st) { return st.value(QStringLiteral("raised")).toString() == target; }, 5000);
+        waitUntil([]() { return false; }, 300);
+        s.report(target + QStringLiteral("-repeat-brings-existing-window"), brought && intact(shell.state(), 5)
+                && s.pages.count(target) == 1 && s.pages.count(QStringLiteral("redirect")) == 1, shell);
+    }
+    if (main) {
+        for (int i : { 5, 6, 7 }) {
+            auto const target = i == 5 ? QStringLiteral("control") : i == 6 ? QStringLiteral("middle") : QStringLiteral("from-popup");
+            originalTabs.append(target);
+            originalTabs.sort();
+            shell.tell(i == 5 ? "store-click 5 ctrl" : i == 6 ? "store-click 6 middle" : "store-click 7");
+            bool const tab = shell.until([&](auto const& st) {
+                return intact(st, 5) && (i != 7 || st.value(QStringLiteral("activeTitle")).toString() == QStringLiteral("from-popup-with-opener"));
+            }, 5000);
+            s.report(target + QStringLiteral("-keeps-normal-tab-behavior"), tab, shell);
+        }
+    }
+    shell.tell("store-click 4");
+    bool const same = shell.until([&](auto const& st) { return !st.value(QStringLiteral("storeOpen")).toBool() && s.pages.count(QStringLiteral("plain")) == 1; }, 5000);
+    s.report(QStringLiteral("ordinary-link-stays-in-place"), same && shell.state().value(QStringLiteral("minis")).toInt() == 5
+            && Scenario::tabNames(shell.state()) == originalTabs, shell);
+}
+
 // Closing Mini Ravel doesn't cut off a download, and Ravel still ends by itself afterwards.
 void downloads(Scenario& s)
 {
@@ -1135,6 +1213,16 @@ bool runVerifyMiniRavelStartChild(VerifyContext& ctx)
         return open.isEmpty() ? first : open.last();
     };
 
+    auto store = [openMinis]() -> QQuickWindow* {
+        for (auto* w : openMinis())
+            if (w->property("currentTitle").toString() == QStringLiteral("store"))
+                return w;
+        return nullptr;
+    };
+    QObject::connect(tabs, &TabManager::miniRavelRaiseRequested, window, [tabs, window](int id) {
+        if (auto const* tab = tabs->tabById(id))
+            window->setProperty("raisedStoreLink", QUrl(tab->url).path().mid(1));
+    });
     auto* timer = new QTimer(window);
     QObject::connect(timer, &QTimer::timeout, window, [=, last = QByteArray()]() mutable {
         auto* const mini = openMini();
@@ -1154,6 +1242,8 @@ bool runVerifyMiniRavelStartChild(VerifyContext& ctx)
             { QStringLiteral("private"), mini->property("peekPrivateSession").toBool() },
             { QStringLiteral("loading"), mini->property("isLoading").toBool() },
             { QStringLiteral("minis"), openMinis().size() },
+            { QStringLiteral("storeOpen"), store() != nullptr },
+            { QStringLiteral("raised"), window->property("raisedStoreLink").toString() },
             { QStringLiteral("enabled"), RavelConfig::instance()->peekEnabled() },
             { QStringLiteral("downloads"), DownloadsManager::instance()->activeCount() },
             { QStringLiteral("tabs"), list },
@@ -1190,8 +1280,12 @@ bool runVerifyMiniRavelStartChild(VerifyContext& ctx)
                 QMetaObject::invokeMethod(mini, "promoteToSpace", Q_ARG(QVariant, mini->property("activeSpaceId")));
             else if (order == "add-tab")
                 tabs->createTabInWorkspace(QStringLiteral("space-1"), QStringLiteral("http://127.0.0.1:9/added"), false);
-            else if (order.startsWith("click ")) { // a row of the "links" page
-                auto* page = mini->property("activeWebView").value<RavelWebViewItem*>();
+            else if (order.startsWith("click ") || order.startsWith("store-click ")) {
+                auto* source = order.startsWith("store-click ") ? store() : mini;
+                if (!source)
+                    continue;
+                source->requestActivate();
+                auto* page = source->property("activeWebView").value<RavelWebViewItem*>();
                 double const y = (order.split(' ').value(1).toInt() + 0.5) * kLinkRowHeight;
                 if (page)
                     page->sendSyntheticClickForTesting(80, y, order.endsWith("middle") ? Qt::MiddleButton : Qt::LeftButton,
@@ -1227,6 +1321,8 @@ int runVerifyMiniRavelStart()
         { QStringLiteral("first-run-then-dock"), firstRunThenDock },
         { QStringLiteral("damaged"), damaged },
         { QStringLiteral("new-tab-links"), newTabLinks },
+        { QStringLiteral("store-with-main"), storeLinks },
+        { QStringLiteral("store-alone"), storeLinks },
         { QStringLiteral("downloads"), downloads },
         { QStringLiteral("switched-off-and-on"), switchedOffAndOn },
         { QStringLiteral("no-real-sites"), noRealSites },

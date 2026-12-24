@@ -37,7 +37,7 @@ Pictures of the real thing, taken by its own check with test pages, beside the m
 | `built/close-all-undo.png` | 20 | Close all, with Undo. |
 | `built/limit-message.png` | none | The thirteenth turns the least recently used one into a tab. |
 
-Each link sent to Mini Ravel gets its own window, whether it came from Ravel or another app. Opening the same address in the same Space brings that window back without reloading. Following a normal link in the same tab still works as before. All the windows share one list for the sidebar, the top bar, the palette and the planned Gather action.
+Each link sent to Mini Ravel gets its own window, whether it came from Ravel or another app. Opening the same address in the same Space brings that window back without reloading. On a page opened from another app, a link that asks for a new window opens beside it even when the main browser is already running. Following a normal link in the same tab still works as before. All the windows share one list for the sidebar, the top bar, the palette and the planned Gather action.
 
 Type **mini** in the palette to see open pages first. Enter brings the first one here. In the list, use the up and down arrows to pick a page, Tab or the left and right arrows to choose an action, then Space or Enter.
 
