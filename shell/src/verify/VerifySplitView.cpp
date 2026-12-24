@@ -427,6 +427,7 @@ struct SplitViewVerify {
         QString label;
         int resized { 0 }; // frames in which a page had another size
         bool keptFront { false };
+        bool stayedAsleep { false };
         bool cleared { false };
     };
     int shots { 0 };
@@ -441,7 +442,7 @@ struct SplitViewVerify {
     QString dragLabel() const;
     void alone(QVector<int> const& ids);
     void layOut(QVector<int> const& ids);
-    Drop dropOn(QPointF from, int target, qreal fx, qreal fy, bool letGo = true);
+    Drop dropOn(QPointF from, int target, qreal fx, qreal fy, bool letGo = true, int sleeping = -1);
     void theShapes(int a, int b, int c, int d);
     void theDrops(int a, int b, int c, int d, int e);
     void movingPages(int a, int b, int c, int d);
@@ -1319,7 +1320,7 @@ void SplitViewVerify::theShapes(int a, int b, int c, int d)
 }
 
 // Drags from `from` to a spot on a page and lets go there. `middle`: what the middle of the page said on the way.
-SplitViewVerify::Drop SplitViewVerify::dropOn(QPointF from, int target, qreal fx, qreal fy, bool letGo)
+SplitViewVerify::Drop SplitViewVerify::dropOn(QPointF from, int target, qreal fx, qreal fy, bool letGo, int sleeping)
 {
     Drop out;
     QVector<QPair<int, QSizeF>> sizes;
@@ -1334,6 +1335,18 @@ SplitViewVerify::Drop SplitViewVerify::dropOn(QPointF from, int target, qreal fx
     QPointF const middle = onPage(target, 0.5, 0.5);
     QPointF const spot = onPage(target, fx, fy);
     int const front = tabs->activeTabId();
+    // Watch every change from press to release, including a switch or wake that reverses itself.
+    QObject watch;
+    out.keptFront = true;
+    out.stayedAsleep = sleeping >= 0 && !loaded(sleeping);
+    QObject::connect(tabs, &TabManager::activeTabChanged, &watch, [&]() {
+        if (tabs->activeTabId() != front)
+            out.keptFront = false;
+    });
+    QObject::connect(tabs, &TabManager::tabLifecycleStateChanged, &watch, [&](int id, QString const&) {
+        if (id == sleeping)
+            out.stayedAsleep = false;
+    });
     moveTo(from);
     pump(20);
     press(from);
@@ -1348,10 +1361,12 @@ SplitViewVerify::Drop SplitViewVerify::dropOn(QPointF from, int target, qreal fx
     out.glass = glassRect();
     out.says = glassSays();
     out.label = dragLabel();
-    out.keptFront = tabs->activeTabId() == front;
     shot(QStringLiteral("drop-%1").arg(++shots));
     if (!letGo)
         escape();
+    QObject::disconnect(tabs, nullptr, &watch, nullptr);
+    out.keptFront &= tabs->activeTabId() == front;
+    out.stayedAsleep &= !loaded(sleeping);
     release(spot);
     pump(150);
     out.cleared = !glass() && dragLabel().isEmpty();
@@ -1379,8 +1394,11 @@ void SplitViewVerify::theDrops(int a, int b, int c, int d, int e)
         qreal fx, fy;
         char const* shape;
     };
-    for (Side const& side : { Side { "bottom", 0.5, 0.9, "%1,%2 stacked" }, Side { "top", 0.5, 0.1, "%2,%1 stacked" }, Side { "left", 0.05, 0.5, "%2,%1" },
-             Side { "right", 0.95, 0.5, "%1,%2" } }) {
+    Side const edges[] {
+        { "bottom", 0.5, 0.9, "%1,%2 stacked" }, { "top", 0.5, 0.1, "%2,%1 stacked" },
+        { "left", 0.05, 0.5, "%2,%1" }, { "right", 0.95, 0.5, "%1,%2" }
+    };
+    for (Side const& side : edges) {
         alone({ a, b, c, d, e });
         tabs->activateTab(a);
         waitFor([&]() { return onScreen(a); });
@@ -1433,6 +1451,43 @@ void SplitViewVerify::theDrops(int a, int b, int c, int d, int e)
         bool const in = quiet(into) && exact(into, d, { c, d }) && shape(c) == QStringLiteral("%1,%2 stacked").arg(d).arg(c) && tabs->tabById(d)->groupId == folder;
         report(QStringLiteral("a tab in a folder (%1) joins a loose page, and a loose tab joins a page in the folder").arg(QLatin1String(mode)), ok && in,
             told(drop, QStringLiteral("| into the folder %1, %2").arg(in).arg(shape(c))));
+    }
+    // RAV-263: the page edges also work for rows that stack in the sidebar. A sleeping
+    // tab stays asleep until the drop, including when Escape cancels the preview.
+    for (QString const& source : { QStringLiteral("pinned"), QStringLiteral("folder"), QStringLiteral("tile"), QStringLiteral("pinned folder") }) {
+        bool const filed = source != QStringLiteral("pinned");
+        bool const pinned = source.startsWith(QStringLiteral("pinned"));
+        QString const warning = !filed ? QStringLiteral("Split, unpins this tab")
+            : pinned ? QStringLiteral("Split, unpins this tab and takes it out of its folder")
+                     : QStringLiteral("Split, takes this tab out of its folder");
+        for (Side const& side : edges) {
+            fresh();
+            if (filed) {
+                tabs->setGroupPinned(folder, pinned);
+                tabs->setGroupViewMode(folder, source == QStringLiteral("tile") ? QStringLiteral("grid") : QStringLiteral("list"));
+                tabs->setTabGroup(b, folder);
+                tabs->setTabGroup(c, folder);
+                tabs->setGroupExpanded(folder, true);
+            } else {
+                tabs->setTabPinned(b, true);
+            }
+            tabs->unloadTab(b);
+            pump(500);
+            if (&side == &edges[0]) {
+                Drop const cancelled = dropOn(atRow(b), a, side.fx, side.fy, false, b);
+                report(QStringLiteral("Escape keeps the sleeping %1 tab in place").arg(source),
+                    quiet(cancelled) && cancelled.stayedAsleep && cancelled.label == warning && !loaded(b) && tabs->activeTabId() == a
+                        && splitOf(b).isEmpty() && tabs->tabById(b)->isPinned == pinned && tabs->tabById(b)->groupId == (filed ? folder : QString()),
+                    told(cancelled));
+                pump(300);
+            }
+            Drop const edge = dropOn(atRow(b), a, side.fx, side.fy, true, b);
+            bool const landed = exact(edge, b, { a, b });
+            report(QStringLiteral("sleeping %1 tab on the %2 edge wakes only on release").arg(source, QLatin1String(side.name)),
+                quiet(edge) && edge.stayedAsleep && edge.label == warning && landed && shape(a) == QString::fromLatin1(side.shape).arg(a).arg(b)
+                    && tabs->activeTabId() == b && loaded(b) && !tabs->tabById(b)->isPinned && tabs->tabById(b)->groupId.isEmpty(),
+                told(edge, QStringLiteral("asleep until release %1, landed %2").arg(edge.stayedAsleep).arg(landed)));
+        }
     }
     fresh();
     pump(300);
