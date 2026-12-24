@@ -50,6 +50,10 @@ nix develop --command python3 scripts/chaos/test_chaos_scoring.py
 nix develop --command python3 scripts/test_ladybird_sdk_scripts.py
 # 1e. Every package names the licence of the bundled font
 nix develop --command python3 scripts/test_licenses.py
+# 1f. A speed test result names the Ravel that was measured, not the checkout (RAV-308)
+nix develop --command python3 scripts/bench/test_speedometer.py
+# 1g. The release figures: verdicts, counting, the table, and full tests going first (RAV-307)
+nix develop --command python3 scripts/bench/test_build_figures.py
 
 # 2. Rust formatting, linting, and tests
 nix develop --command cargo fmt --all -- --check
@@ -349,8 +353,9 @@ on fd 9 is checked by `scripts/tests/cloud-lock.sh` (see §5).
 `CHANGELOG.md` is Ravel's running list of builds, newest first, written for everyone: one bold
 sentence about what changed for the user, then one or two sentences of detail, grouped under
 **New**, **Fixed** and **Smaller**. Each build's header names the Ladybird engine date it was built
-with, and a build that moves to a newer engine opens with an **Engine** part: plain-English highlights
-from that Ladybird update, credited to the Ladybird team. The website (ravelbrowser.com) will render this file later; the browser itself doesn't.
+with, and a build that moves to a newer engine ends with an **Engine** part, after Ravel's own news:
+plain-English highlights from that Ladybird update, credited to the Ladybird team. The website shows
+this file at ravelbrowser.com/release-notes/ and depends on these part names; the browser only links to it.
 
 To avoid merge conflicts, branches never edit `CHANGELOG.md`. They add fragments instead, one per
 user-visible change (usually one per branch):
@@ -383,7 +388,7 @@ It used to start a second copy on the same profile, which could overwrite your s
   - More sites that use web fonts show the right letters.
   ```
 
-  In the build they render first, as `### Engine: Ladybird of <date>` with the line "Highlights from
+  In the build they render last, as `### Engine: Ladybird of <date>` with the line "Highlights from
   the Ladybird team's work on the engine:" above the bullets. A release refuses engine notes whose
   date doesn't match `pins/ladybird.json` (or `--engine-date`).
 - `python3 scripts/changelog.py --check` validates the fragments, `changes/nightly.json`, and
@@ -397,6 +402,37 @@ It used to start a second copy on the same profile, which could overwrite your s
   (RAV-59) does **not** cut because it does not install anything. `nightly` means
   `<Cargo workspace version>-nightly.<N>`, starting after the 5 historical builds (`0.1.0-nightly.6`
   is next); the engine date comes from `pins/ladybird.json` and `--date` defaults to UTC today.
+- After each cut, measure the new build against the last one measured, and put the figures in its release notes on the
+  website, losses included.
+  1. In the Ravel repository, on `main`, with the release committed, run this in bash:
+
+     ```sh
+     new=$(git log -1 --format=%h --grep='^Release .*-nightly\.[0-9]*$')
+     N=$(git log -1 --format=%s "$new" | sed 's/.*nightly\.//')
+     dir=~/.cache/ravel/build-figures; mkdir -p "$dir"
+     # The last build measured: the newest other folder with a table in it. If there is none yet: nightly 13.
+     last=$(find "$dir" -path '*/nightly.*/build-figures.md' ! -path "*/nightly.$N/*" | sort -V | tail -n 1)
+     old=aedd21c; [ -z "$last" ] || old=$(sed -n 's/^This build: .*(\([0-9a-f]*\)).*/\1/p' "$last")
+     git log --no-walk=unsorted --format='%h %s' "$new" "$old"
+     ```
+
+     It prints two releases: the one you just cut, then an earlier one. If not, stop and find out why.
+  2. In the same terminal: `scripts/bench/build-figures.sh --new "$new" --old "$old" --out "$dir/nightly.$N"`. It takes about
+     25 minutes on the shared cloud builder, longer if a build isn't there yet or others are using it; a waiting full test
+     goes first. It is done when it says `wrote .../build-figures.md`. Otherwise there is no table, and the last lines
+     say why: if a build crashed, file a bug; if the machine was the reason, run the same command again.
+  3. Read `build-figures.md` in that folder, the warnings under the table first. With a warning the figures may still be
+     published: it goes along to the website. If it says that the new build crashed or failed, also file a bug.
+  4. In the website's own repository (`ravel-site`, on the branch the website is published from; ask Bird which), once the
+     release is on the public `main`: open `release-notes/speed.json` and `website.json` from that folder. Copy the one
+     entry of `website.json`, from `"0.1.0-nightly.<N>": {` to the `}` that closes it, to the top of `speed.json`, right after
+     its first `{`, and put a comma after it. Change nothing in it: it has the figures, our verdict for each row, every
+     warning, and what "about the same" can hide. The website shows them as they are.
+  5. There, run `python3 release-notes/build.py`, open `public/release-notes/index.html` and look that the new release has its
+     figures, and the warnings if there are any. If `build.py` says that `verdict` or `warnings` is not known, that copy of
+     the website is too old for these figures: ask Bird for the right branch.
+
+  How it works and what it can't show: `docs/benchmarking.md`, "Figures for every build".
 - Before each release, check the built-in search engines by hand on a brand-new profile:
   `python3 scripts/check-search-engines.py --ravel <store path or /usr>` (about 20 seconds; it uses the
   real sites, signed out, so it is not part of the automated test pass). Look at the table and the
