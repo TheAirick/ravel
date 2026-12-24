@@ -25,6 +25,7 @@ QtObject {
     readonly property string unload: _pick("unload", "power")
     readonly property string settings: _pick("settings", "settings")
     readonly property string split: _pick("split", "split-view")
+    readonly property string stack: _pick("stack", "layers")
     readonly property string miniRavel: _pick("mini-ravel", "arrow-up-right")
     readonly property string fallback: _pick("fallback", "external-link")
     readonly property string download: _pick("download", "download")
@@ -61,6 +62,7 @@ QtObject {
         "unload": unload,
         "settings": settings,
         "split": split,
+        "stack": stack,
         "mini-ravel": miniRavel,
         "fallback": fallback,
         "download": download,

@@ -5,7 +5,9 @@
 #include "model/StartPageController.h"
 #include "model/TabManager.h"
 #include "palette/PaletteProvider.h"
+#include "verify/RowHighlightCheck.h"
 
+#include <QAccessible>
 #include <QColor>
 #include <QCoreApplication>
 #include <QDir>
@@ -13,7 +15,10 @@
 #include <QEvent>
 #include <QImage>
 #include <QJSValue>
+#include <QMouseEvent>
 #include <QPainter>
+#include <QProcess>
+#include <QProcessEnvironment>
 #include <QQmlApplicationEngine>
 #include <QQuickItem>
 #include <QQuickWindow>
@@ -296,6 +301,279 @@ QRectF sceneRectOf(QQuickItem* item)
     return QRectF(tl.x(), tl.y(), item->width(), item->height());
 }
 
+// ---- RAV-314: the rows of Recently closed ----
+
+constexpr char const* kRecentRowsOnlyEnv = "RAVEL_VERIFY_RECENT_ROWS_ONLY";
+
+void collectVisibleTexts(QQuickItem* root, QStringList& out)
+{
+    if (!root || !root->isVisible() || root->opacity() < 0.01)
+        return;
+    QString const text = root->property("text").toString();
+    if (!text.isEmpty())
+        out.append(text);
+    for (QQuickItem* child : root->childItems())
+        collectVisibleTexts(child, out);
+}
+
+QStringList visibleTexts(QQuickItem* root)
+{
+    QStringList out;
+    collectVisibleTexts(root, out);
+    return out;
+}
+
+// Closes one thing of each kind, the last of `kinds` first, so they are listed in the order given.
+void seedRecentRows(TabManager* tabs, QStringList const& kinds)
+{
+    tabs->clearClosedTabsForTesting();
+    auto page = [&](QString const& host, QString const& title, QString const& color) {
+        int const id = tabs->createTab(QStringLiteral("about:blank"), false, -1, true);
+        tabs->setTabUrlForTesting(id, QStringLiteral("https://%1/").arg(host));
+        tabs->setTabPresentationForTesting(id, title, svgFavicon(color, title.left(1)));
+        return id;
+    };
+    for (auto it = kinds.crbegin(); it != kinds.crend(); ++it) {
+        if (*it == QStringLiteral("page")) {
+            tabs->closeTab(page(QStringLiteral("nixos.org"), QStringLiteral("NixOS Manual"), QStringLiteral("#5277C3")));
+        } else if (*it == QStringLiteral("split")) {
+            int const a = page(QStringLiteral("ladybird.org"), QStringLiteral("Ladybird Browser"), QStringLiteral("#4E9A06"));
+            int const b = page(QStringLiteral("docs.rs"), QStringLiteral("Docs.rs"), QStringLiteral("#D86327"));
+            int const third = page(QStringLiteral("kde.org"), QStringLiteral("KDE"), QStringLiteral("#1793D1"));
+            QString const split = tabs->splitTabs(a, b, false, false);
+            tabs->splitTabs(b, third, false, false);
+            tabs->requestCloseSplitGroup(split);
+        } else if (*it == QStringLiteral("stack")) {
+            int const a = page(QStringLiteral("lwn.net"), QStringLiteral("LWN"), QStringLiteral("#B03030"));
+            int const b = page(QStringLiteral("lobste.rs"), QStringLiteral("Lobsters"), QStringLiteral("#8B0000"));
+            tabs->setTabPinned(a, true);
+            tabs->setTabPinned(b, true);
+            QString const stack = tabs->stackTabs(a, b);
+            tabs->renameStack(stack, QStringLiteral("Reading"));
+            tabs->requestCloseStack(stack);
+        } else {
+            QString const folder = tabs->createGroup(QStringLiteral("Trip plans"), /*isPinned=*/true);
+            for (char const* host : { "one.example", "two.example" }) {
+                int const id = tabs->createTabInGroup(folder, QStringLiteral("about:blank"), false);
+                tabs->setTabUrlForTesting(id, QStringLiteral("https://%1/").arg(QString::fromLatin1(host)));
+            }
+            tabs->closeGroup(folder);
+        }
+    }
+}
+
+// The rightmost column with something drawn in `area` (window coordinates), or -1 for none.
+qreal inkRight(QImage const& img, QRectF const& area, qreal scale)
+{
+    int const x0 = std::max(0, qRound(area.left() * scale));
+    int const x1 = std::min(img.width() - 1, qRound(area.right() * scale) - 1);
+    int const y0 = std::max(0, qRound(area.top() * scale));
+    int const y1 = std::min(img.height() - 1, qRound(area.bottom() * scale) - 1);
+    if (x0 > x1 || y0 > y1)
+        return -1;
+    int const ground = qGray(img.pixel(x0, y0));
+    for (int x = x1; x >= x0; --x) {
+        for (int y = y0; y <= y1; ++y) {
+            if (std::abs(qGray(img.pixel(x, y)) - ground) > 24)
+                return (x + 1) / scale;
+        }
+    }
+    return -1;
+}
+
+// What each kind of row shows, and that the highlight of every row stays inside the box: 1, 2 and 4
+// rows, dark and light, at this window's scale. Every pointer move and click is a QMouseEvent sent to
+// the shell's own offscreen window.
+void checkRecentRows(Checks& c, QQuickWindow* window, TabManager* tabs, RavelConfig* config)
+{
+    QQuickItem* const content = window->contentItem();
+    QString const prevTheme = config->themeMode();
+    window->resize(1280, 800);
+    config->setChromeMode(QStringLiteral("sidebar"));
+    config->setMotionMode(QStringLiteral("off"));
+    config->setNewTabPage(QStringLiteral("start-page"));
+    config->setStartPageLayout(QStringLiteral("full"));
+
+    auto grab = [&]() {
+        window->requestUpdate();
+        pumpMs(60);
+        return window->grabWindow();
+    };
+    auto send = [&](QEvent::Type type, QPointF at, Qt::MouseButton button = Qt::NoButton, Qt::MouseButtons held = Qt::NoButton) {
+        QMouseEvent ev(type, at, window->mapToGlobal(at), button, held, Qt::NoModifier);
+        QCoreApplication::sendEvent(window, &ev);
+    };
+    auto rowAt = [&](int i) { return findVisibleItem(content, QStringLiteral("recentClosedRow_%1").arg(i)); };
+    QPointF const away(window->width() - 30, window->height() - 30);
+    qreal scale = 1;
+    QString const shotDir = qEnvironmentVariable("RAVEL_START_PAGE_SHOT_DIR").trimmed();
+    auto shoot = [&](QImage const& img, QRectF const& box, QString const& name) {
+        if (shotDir.isEmpty())
+            return;
+        QDir().mkpath(shotDir);
+        QRectF const part = box.adjusted(-16, -34, 16, 16);
+        img.copy(QRectF(part.topLeft() * scale, part.size() * scale).toRect())
+            .save(QDir(shotDir).filePath(QStringLiteral("recent-%1-%2x.png").arg(name).arg(qRound(scale))));
+    };
+    QList<QStringList> const sets {
+        { QStringLiteral("split") },
+        { QStringLiteral("stack"), QStringLiteral("folder") },
+        { QStringLiteral("page"), QStringLiteral("split"), QStringLiteral("stack"), QStringLiteral("folder") },
+    };
+
+    for (QString const& theme : { QStringLiteral("dark"), QStringLiteral("light") }) {
+        config->setThemeMode(theme);
+        QStringList wrong;
+        int measured = 0;
+        for (QStringList const& kinds : sets) {
+            send(QEvent::MouseMove, away);
+            seedRecentRows(tabs, kinds);
+            int const count = static_cast<int>(kinds.size());
+            bool const shown = pumpUntil([&]() { return rowAt(count - 1) && !rowAt(count); }, 1500);
+            if (!shown) {
+                wrong.append(QStringLiteral("%1 rows not shown").arg(count));
+                continue;
+            }
+            pumpMs(60);
+            QImage const idle = grab();
+            scale = qreal(idle.width()) / window->width();
+            QQuickItem* const box = rowAt(0)->parentItem()->parentItem();
+            QRectF const boxRect = sceneRectOf(box);
+            QString const name = QStringLiteral("%1-%2rows").arg(theme).arg(count);
+            shoot(idle, boxRect, name);
+            for (int i = 0; i < count; ++i) {
+                QRectF const rowRect = sceneRectOf(rowAt(i));
+                send(QEvent::MouseMove, rowRect.center());
+                bool const hovered = pumpUntil([&]() { return rowAt(i) && rowAt(i)->property("hovered").toBool(); }, 800);
+                QImage const lit = grab();
+                RowHighlight const hl = measureRowHighlight(idle, lit, boxRect, rowRect, box->property("radius").toReal(), scale);
+                ++measured;
+                if (!hovered || !hl.ok())
+                    wrong.append(QStringLiteral("row %1 of %2: hovered=%3 %4").arg(i + 1).arg(count).arg(hovered).arg(hl.text()));
+                shoot(lit, boxRect, QStringLiteral("%1-hover%2").arg(name).arg(i + 1));
+                send(QEvent::MouseMove, away);
+                pumpMs(20);
+            }
+        }
+        c.step(QStringLiteral("recent-rows.highlight-inside-the-box.%1").arg(theme), wrong.isEmpty() && measured == 7,
+            QStringLiteral("scale=%1 rows=%2 %3").arg(scale).arg(measured).arg(wrong.join(QStringLiteral("; "))));
+
+        // The last set is one row of each kind.
+        struct Expected {
+            char const* kind;
+            char const* words;
+            char const* icon; // in the place of the site; "" for none
+        };
+        Expected const expected[] {
+            { "page", "nixos.org", "" },
+            { "split", "Split of 3 tabs", "split-view" },
+            { "stack", "Stack of 2 tabs", "layers" },
+            { "folder", "Folder of 2 tabs", "" },
+        };
+        QImage const idle = grab();
+        qreal siteRight = -1;
+        for (int i = 0; i < 4; ++i) {
+            Expected const& e = expected[i];
+            QString const words = QString::fromLatin1(e.words);
+            bool const isPage = i == 0;
+            QQuickItem* const row = rowAt(i);
+            QQuickItem* const time = findVisibleItem(row, QStringLiteral("recentClosedTime"));
+            QQuickItem* const kindIcon = findVisibleItem(row, QStringLiteral("recentClosedKindIcon"));
+            QString const icon = kindIcon ? kindIcon->property("resolvedName").toString() : QString();
+            bool const wordsInRow = visibleTexts(row).contains(words);
+            QAccessibleInterface* const reader = row ? QAccessible::queryAccessibleInterface(row) : nullptr;
+            QString const told = reader ? reader->text(QAccessible::Name) : QString();
+
+            // The end of the site's name, the split's and the stack's icon are on one line; a folder has nothing there.
+            qreal right = -1;
+            if (row && time) {
+                QRectF const r = sceneRectOf(row);
+                qreal const timeLeft = sceneRectOf(time).left();
+                right = inkRight(idle, QRectF(timeLeft - 30, r.top() + 6, 28, r.height() - 12), scale);
+            }
+            if (isPage)
+                siteRight = right;
+            bool const linedUp = i == 3 ? (time && right < 0) : (right > 0 && std::abs(right - siteRight) <= 1.0);
+
+            // Pointing at the icon says the words, and the row stays lit.
+            bool tip = isPage;
+            bool stillLit = isPage;
+            if (!isPage) {
+                QQuickItem* const target = i == 3 ? findVisibleItem(row, QStringLiteral("recentClosedIcon")) : kindIcon;
+                if (target) {
+                    send(QEvent::MouseMove, sceneRectOf(target).center());
+                    tip = pumpUntil([&]() { return visibleTexts(content).contains(words); }, 1500);
+                    stillLit = row->property("hovered").toBool();
+                    if (i == 1)
+                        shoot(grab(), sceneRectOf(row->parentItem()->parentItem()), theme + QStringLiteral("-tooltip"));
+                    send(QEvent::MouseMove, away);
+                    tip = pumpUntil([&]() { return !visibleTexts(content).contains(words); }, 1500) && tip;
+                }
+            }
+            c.step(QStringLiteral("recent-rows.%1.%2").arg(QString::fromLatin1(e.kind), theme),
+                wordsInRow == isPage && icon == QString::fromLatin1(e.icon) && told.contains(words) && linedUp && tip && stillLit,
+                QStringLiteral("scale=%1 words=%2 icon='%3' told='%4' end=%5 siteEnd=%6 tooltip=%7 lit=%8")
+                    .arg(scale).arg(wordsInRow).arg(icon, told).arg(right).arg(siteRight).arg(tip).arg(stillLit));
+        }
+    }
+
+    // A click on the split's icon still brings the split back.
+    QQuickItem* const icon = findVisibleItem(rowAt(1), QStringLiteral("recentClosedKindIcon"));
+    int const before = tabs->rowCount();
+    if (icon) {
+        QPointF const at = sceneRectOf(icon).center();
+        send(QEvent::MouseMove, at);
+        send(QEvent::MouseButtonPress, at, Qt::LeftButton, Qt::LeftButton);
+        send(QEvent::MouseButtonRelease, at, Qt::LeftButton);
+    }
+    bool const back = pumpUntil([&]() { return tabs->rowCount() == before + 3; }, 1500);
+    c.step(QStringLiteral("recent-rows.click-on-the-icon"), icon && back, QStringLiteral("tabs %1 -> %2").arg(before).arg(tabs->rowCount()));
+    auto const* tab = tabs->tabById(tabs->activeTabId());
+    if (back && tab)
+        tabs->requestCloseSplitGroup(tab->splitGroupId);
+    send(QEvent::MouseMove, away);
+    tabs->clearClosedTabsForTesting();
+    config->setThemeMode(prevTheme);
+    pumpMs(40);
+}
+
+// The same rows in a second shell at twice the scale; its lines are passed on. Its verdict is its last
+// line, not its exit status (see runScaledChild in SelectDropdownVerify.cpp).
+void checkRecentRowsAtScale2(Checks& c)
+{
+    QProcess child;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert(QStringLiteral("QT_SCALE_FACTOR"), QStringLiteral("2"));
+    env.insert(QString::fromLatin1(kRecentRowsOnlyEnv), QStringLiteral("1"));
+    child.setProcessEnvironment(env);
+    child.setProcessChannelMode(QProcess::MergedChannels);
+    child.start(QCoreApplication::applicationFilePath(), { QStringLiteral("--verify-start-page") });
+    QByteArray output;
+    QElapsedTimer waited;
+    waited.start();
+    auto done = [&] {
+        return output.contains("ravel-shell: verify-start-page OK") || output.contains("ravel-shell: verify-start-page FAILED (");
+    };
+    child.waitForStarted(10000);
+    while (!done() && child.state() != QProcess::NotRunning && waited.elapsed() < 90000) {
+        child.waitForReadyRead(300);
+        output += child.readAll();
+    }
+    if (!child.waitForFinished(10000))
+        child.kill();
+    output += child.readAll();
+    int checks = 0;
+    for (QString const& line : QString::fromUtf8(output).split(QLatin1Char('\n'))) {
+        bool const failed = line.startsWith(QStringLiteral("FAIL "));
+        if (!failed && !line.startsWith(QStringLiteral("PASS ")))
+            continue;
+        ++checks;
+        c.step(QStringLiteral("2x.") + line.mid(5).section(QStringLiteral(" ("), 0, 0), !failed, line.section(QStringLiteral(" ("), 1).chopped(1));
+    }
+    c.step(QStringLiteral("recent-rows.scale-2-run"), done() && checks == 11, QStringLiteral("%1 checks in the second shell").arg(checks));
+}
+
+
 } // namespace
 
 void runStartPageVerify(QQmlApplicationEngine& engine)
@@ -321,6 +599,19 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
     config->setMotionMode(QStringLiteral("off"));
     config->flushPendingWrites();
     pumpMs(40);
+
+    auto finish = [&c]() {
+        if (c.failures == 0)
+            std::cout << "ravel-shell: verify-start-page OK (all checks passed)\n" << std::flush;
+        else
+            std::cerr << "ravel-shell: verify-start-page FAILED (" << c.failures << " check(s))\n" << std::flush;
+        QCoreApplication::exit(c.failures == 0 ? 0 : 1);
+    };
+    if (qEnvironmentVariableIsSet(kRecentRowsOnlyEnv)) {
+        checkRecentRows(c, window, tabs, config);
+        finish();
+        return;
+    }
 
     // ---- 1. Zero-tab startup renders calm QML StartPage with zero WebContent ----
     {
@@ -797,6 +1088,10 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
                 .arg(peekOk).arg(paletteNewTabOk).arg(paletteSearchBoxOk).arg(autoOk).arg(privateOk).arg(reopenClickOk).arg(ctrlShiftTOk)
                 .arg(multiWinOk).arg(zeroChromeOk).arg(splitDraftOk).arg(folderLineOk).arg(folderBackOk));
     }
+
+    // ---- 5b. RAV-314: what the rows of Recently closed show, and their highlight, at scale 1 and 2 ----
+    checkRecentRows(c, window, tabs, config);
+    checkRecentRowsAtScale2(c);
 
     // ---- 6. RAV-83: Start page glass / border / radius / shadow parity with TabHoverPopover ----
     {
@@ -1606,11 +1901,7 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
         pumpMs(40);
     }
 
-    if (c.failures == 0)
-        std::cout << "ravel-shell: verify-start-page OK (all checks passed)\n" << std::flush;
-    else
-        std::cerr << "ravel-shell: verify-start-page FAILED (" << c.failures << " check(s))\n" << std::flush;
-    QCoreApplication::exit(c.failures == 0 ? 0 : 1);
+    finish();
 }
 
 } // namespace Ravel

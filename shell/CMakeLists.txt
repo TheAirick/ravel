@@ -288,6 +288,7 @@ foreach(_comp
     ArchiveDrawer.qml
     AutofillPopup.qml
     BottomStrip.qml
+    CardRowHighlight.qml
     ChromeHost.qml
     CommandPalette.qml
     DraftTabRow.qml
@@ -472,6 +473,7 @@ set_source_files_properties(qml/icons/wonder/WonderPaths.js
 # to avoid merge friction with feature branches editing QML or src/motion/).
 set(RAVEL_VERIFY_SOURCES
     src/verify/LoopbackVerifyHttpServer.h
+    src/verify/RowHighlightCheck.h
     src/verify/LoopbackVerifyHttpServer.cpp
     src/verify/VerifyAgentBridge.cpp
     src/verify/VerifyAuthRead.cpp
@@ -837,6 +839,7 @@ qt_add_qml_module(ravel-shell
         qml/components/ArchiveDrawer.qml
         qml/components/AutofillPopup.qml
         qml/components/BottomStrip.qml
+        qml/components/CardRowHighlight.qml
         qml/components/ChromeHost.qml
         qml/components/CommandPalette.qml
         qml/components/DraftTabRow.qml

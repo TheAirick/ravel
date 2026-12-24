@@ -1049,6 +1049,7 @@ void test_hover_overlay_and_qml_policy()
                  "ArchiveDrawer",
                  "AutofillPopup",
                  "BottomStrip",
+                 "CardRowHighlight",
                  "ChromeHost",
                  "CommandPalette",
                  "DraftTabRow",

@@ -737,13 +737,13 @@ Item {
                 }
 
                 Rectangle {
+                    id: recentBox
                     width: parent.width
                     height: recentClosedListCol.implicitHeight
                     radius: 12
                     color: Theme.settingsCardFill
                     border.width: 1
                     border.color: Theme.settingsRowDivider
-                    clip: true
 
                     Column {
                         id: recentClosedListCol
@@ -756,16 +756,38 @@ Item {
                             delegate: Item {
                                 id: recentRow
                                 objectName: "recentClosedRow_" + index
-                                readonly property string line: recentTitle.text + ", " + recentDetail.text
                                 required property var modelData
                                 required property int index
-                                readonly property bool hovered: recentMouse.containsMouse
+                                readonly property bool hovered: recentHover.hovered
+                                readonly property string kind: String(modelData.kind || "page")
+                                readonly property bool isPage: kind === "page"
+                                // The site, or "Split of 3 tabs": an icon shows that one, with the words as its tooltip.
+                                readonly property string words: String(modelData.detail || modelData.host || "")
+                                readonly property string line: recentTitle.text + (words.length > 0 ? ", " + words : "")
+
+                                function reopen() {
+                                    searchInput.focus = false
+                                    if (startPage.tabManager)
+                                        startPage.tabManager.reopenClosedTabAt(Number(modelData.index))
+                                }
 
                                 width: recentClosedListCol.width
                                 height: 36
+                                Accessible.role: Accessible.Button
+                                Accessible.name: line
+                                Accessible.description: recTimeText.text
+                                Accessible.onPressAction: reopen()
 
-                                Rectangle {
-                                    anchors.fill: parent
+                                // Not the MouseArea's own hover: the icons' tooltips would take it, and the row would go dark.
+                                HoverHandler {
+                                    id: recentHover
+                                    cursorShape: Qt.PointingHandCursor
+                                }
+
+                                CardRowHighlight {
+                                    first: recentRow.index === 0
+                                    last: recentRow.index === startPage.recentClosed.length - 1
+                                    boxRadius: recentBox.radius
                                     color: recentRow.hovered ? Theme.fillRowHover : "transparent"
                                 }
 
@@ -809,6 +831,15 @@ Item {
                                             name: String(recentRow.modelData.icon || "globe")
                                             opticalSize: 15
                                             color: Theme.textTertiary
+
+                                            ToolTip.visible: folderHover.hovered
+                                            ToolTip.delay: 300
+                                            ToolTip.text: recentRow.words
+
+                                            HoverHandler {
+                                                id: folderHover
+                                                enabled: recentRow.kind === "folder"
+                                            }
                                         }
                                     }
 
@@ -827,11 +858,10 @@ Item {
                                     }
 
                                     Text {
-                                        id: recentDetail
-                                        visible: text.length > 0
+                                        visible: recentRow.isPage && text.length > 0
                                         Layout.maximumWidth: 160
                                         Layout.alignment: Qt.AlignVCenter
-                                        text: String(recentRow.modelData.detail || recentRow.modelData.host || "")
+                                        text: recentRow.words
                                         color: Theme.textTertiary
                                         font.family: Theme.fontFamily
                                         font.pixelSize: Theme.fontSmall
@@ -840,7 +870,24 @@ Item {
                                         textFormat: Text.PlainText
                                     }
 
+                                    // A split or a stack: its icon, ending where the site names end.
+                                    WonderIcon {
+                                        objectName: "recentClosedKindIcon"
+                                        visible: recentRow.kind === "split" || recentRow.kind === "stack"
+                                        Layout.alignment: Qt.AlignVCenter
+                                        name: recentRow.kind === "stack" ? IconSet.stack : IconSet.split
+                                        opticalSize: 16
+                                        color: Theme.textSecondary
+
+                                        ToolTip.visible: kindHover.hovered
+                                        ToolTip.delay: 300
+                                        ToolTip.text: recentRow.words
+
+                                        HoverHandler { id: kindHover }
+                                    }
+
                                     Item {
+                                        objectName: "recentClosedTime"
                                         visible: startPage.width >= 560
                                         Layout.preferredWidth: Math.max(48, recTimeText.implicitWidth)
                                         Layout.preferredHeight: 18
@@ -871,15 +918,8 @@ Item {
                                 }
 
                                 MouseArea {
-                                    id: recentMouse
                                     anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: {
-                                        searchInput.focus = false
-                                        if (startPage.tabManager)
-                                            startPage.tabManager.reopenClosedTabAt(Number(recentRow.modelData.index))
-                                    }
+                                    onClicked: recentRow.reopen()
                                 }
                             }
                         }
