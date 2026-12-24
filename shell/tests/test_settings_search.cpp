@@ -619,7 +619,7 @@ void test_space_logins_search()
         const bySignedIn = search("signed in", ctx).flat.map(e => e.id);
         const byShare = search("share saved logins", ctx).flat.map(e => e.id);
         const entry = expandTemplates(ctx).find(e => e.id === "space_logins_automation");
-        const domEntry = { id: "space_domains_default", page: "automation", card: "Personal", title: "Allowed websites", kind: "chips" };
+        const domEntry = search("allowed websites", ctx).flat.find(e => e.id === "space_domains_default");
         return {
             foundLogins: byLogins.includes("space_logins_default") && byLogins.includes("space_logins_automation"),
             foundSandboxed: bySandboxed.includes("space_logins_automation"),

@@ -23,7 +23,18 @@ Item {
     implicitHeight: Theme.settingsToggleH
     width: implicitWidth
     height: implicitHeight
-    activeFocusOnTab: enabled
+    activeFocusOnTab: true
+
+    Accessible.role: Accessible.CheckBox
+    Accessible.name: {
+        for (var p = parent; p; p = p.parent) {
+            if (p.displayTitle !== undefined)
+                return p.displayTitle
+        }
+        return ""
+    }
+    Accessible.checked: currentValue
+    Accessible.onPressAction: flip()
 
     Keys.onSpacePressed: flip()
     Keys.onReturnPressed: flip()

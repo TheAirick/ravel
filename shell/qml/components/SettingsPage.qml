@@ -58,9 +58,16 @@ Rectangle {
     // True while the content column shows results instead of the page.
     property bool showingResults: false
     readonly property bool searching: showingResults && searchQuery.trim().length > 0
-    readonly property var searchResult: searching
+    // Config notifications also refresh action and shortcut models. Replacing
+    // identical matches destroys focused editors and any open menu.
+    property var searchResult: ({ total: 0, groups: [], counts: {}, flat: [] })
+    readonly property var matches: searching
         ? SettingsIndex.search(searchQuery, settingsPage.searchContext())
         : ({ total: 0, groups: [], counts: {}, flat: [] })
+    onMatchesChanged: {
+        if (JSON.stringify(matches.flat) !== JSON.stringify(searchResult.flat))
+            searchResult = matches
+    }
     property int searchHighlight: 0
     readonly property string resultsTitle: !searching ? ""
         : (searchResult.total === 1 ? qsTr("1 result for \u201C%1\u201D").arg(searchQuery.trim())
@@ -292,7 +299,13 @@ Rectangle {
     }
 
     function handleSearchKey(event) {
-        if (event.key === Qt.Key_Down) {
+        if (event.key === Qt.Key_Tab && searching && !(event.modifiers & Qt.ShiftModifier)) {
+            var row = resultsView.itemForIndex(searchHighlight)
+            if (row) {
+                row.focusEditor()
+                event.accepted = true
+            }
+        } else if (event.key === Qt.Key_Down) {
             settingsPage.moveSearchHighlight(1)
             event.accepted = true
         } else if (event.key === Qt.Key_Up) {
@@ -880,11 +893,6 @@ Rectangle {
                 || (event.key === Qt.Key_Slash && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier)))) {
             settingsPage.focusSearch()
             event.accepted = true
-            return
-        }
-        if (settingsPage.searching && (event.key === Qt.Key_Down || event.key === Qt.Key_Up
-                || event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
-            settingsPage.handleSearchKey(event)
             return
         }
         if (event.key === Qt.Key_Escape && settingsPage.searching) {
@@ -1492,6 +1500,7 @@ Rectangle {
 
                         SettingsSearchResults {
                             id: resultsView
+                            pageHost: settingsPage
                             objectName: "settingsSearchResults"
                             visible: settingsPage.searching
                             width: parent.width
@@ -1502,6 +1511,10 @@ Rectangle {
                             sourceTabId: settingsPage.tabId
                             onActivated: function(index) { settingsPage.activateResult(index) }
                             onHovered: function(index) { if (index >= 0) settingsPage.searchHighlight = index }
+                            onFocused: function(index) {
+                                settingsPage.searchHighlight = index
+                                settingsPage.moveSearchHighlight(0)
+                            }
                         }
 
                         // ---- Page content (with its intro line, Q3) ----

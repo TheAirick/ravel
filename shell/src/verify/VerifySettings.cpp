@@ -57,6 +57,7 @@
 #include <QPainter>
 #include <QPoint>
 #include <QPointF>
+#include <QPointer>
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QQmlApplicationEngine>
@@ -1403,11 +1404,16 @@ bool runVerifySettings(VerifyContext& ctx)
                     auto* invalidBanner = findQuickItem(settingsPage, QStringLiteral("settingsInvalidConfigBanner"));
                     config->setWindowRadius(24);
                     config->flushPendingWrites();
-                    bool const step10Ok = !config->configEditable()
+                    QMetaObject::invokeMethod(settingsPage, "setSearchText", Q_ARG(QVariant, QStringLiteral("smooth")));
+                    pumpMs(60);
+                    auto* match = findQuickItem(settingsPage, QStringLiteral("settingsSearchResult_scrolling_smooth"));
+                    auto* disabled = findQuickItem(match, QStringLiteral("settingsControl_scrolling_smooth"));
+                    bool const step10Ok = disabled && !disabled->isEnabled() && !config->configEditable()
                         && invalidBanner && invalidBanner->isVisible()
                         && !settingsPage->property("controlsEditable").toBool()
                         && (readTempFile(verifySandboxConfigPath).toUtf8() == invalidBytes);
                     reportStep(QStringLiteral("10.invalid-config"), step10Ok);
+                    QMetaObject::invokeMethod(settingsPage, "clearSearch");
 
                     // Restore clean valid config for step 11
                     writeTempFile(verifySandboxConfigPath, "[theme]\nmode = \"dark\"\n");
@@ -3104,7 +3110,7 @@ bool runVerifySettings(VerifyContext& ctx)
                                 lastHoverPt = pt;
                                 pumpMs(40);
                             };
-                            auto clickSearchRow = [&](QQuickItem* item) {
+                            auto clickItemAt = [&](QQuickItem* item) {
                                 if (!item)
                                     return;
                                 auto* flickEl = findQuickItem(page, QStringLiteral("settingsContentFlickable"));
@@ -3125,6 +3131,9 @@ bool runVerifySettings(VerifyContext& ctx)
                                 QCoreApplication::sendEvent(rootWindow, &press);
                                 QCoreApplication::sendEvent(rootWindow, &release);
                                 pumpMs(40);
+                            };
+                            auto clickSearchRow = [&](QQuickItem* item) {
+                                clickItemAt(findQuickItem(item, QStringLiteral("settingsShowInSection")));
                             };
                             auto collectVisibleTexts = [](QQuickItem* root) -> QStringList {
                                 QStringList out;
@@ -3235,6 +3244,168 @@ bool runVerifySettings(VerifyContext& ctx)
                                 pumpMs(120);
                                 return callPage("searchResultIds").toStringList();
                             };
+
+                            // RAV-358. Drive the real window, including the label, switch,
+                            // Tab chain and popup. Only the last button should jump.
+                            {
+                                QStringList problems;
+                                auto check = [&](bool ok, char const* what) {
+                                    if (!ok)
+                                        problems.append(QString::fromLatin1(what));
+                                };
+                                auto key = [&](int code, QString const& text = {}, Qt::KeyboardModifiers mods = Qt::NoModifier) {
+                                    QKeyEvent press(QEvent::KeyPress, code, mods, text);
+                                    QKeyEvent release(QEvent::KeyRelease, code, mods, text);
+                                    QCoreApplication::sendEvent(rootWindow, &press);
+                                    QCoreApplication::sendEvent(rootWindow, &release);
+                                    pumpMs(40);
+                                };
+                                auto result = [&](char const* id) {
+                                    return findQuickItem(page, QStringLiteral("settingsSearchResult_") + QString::fromLatin1(id));
+                                };
+                                auto control = [&](char const* id) {
+                                    return findQuickItem(result(id), QStringLiteral("settingsControl_") + QString::fromLatin1(id));
+                                };
+                                auto focusMatch = [&]() {
+                                    if (auto* field = findQuickItem(page, QStringLiteral("settingsSearchField")))
+                                        field->forceActiveFocus();
+                                    key(Qt::Key_Tab);
+                                };
+                                auto searching = [&](QString const& query) {
+                                    return page->property("searching").toBool() && page->property("searchQuery").toString() == query;
+                                };
+                                bool const smoothBefore = config->scrollingSmooth();
+                                int const insetBefore = config->windowInset();
+                                QString const urlBefore = config->newTabUrl();
+                                QString const accentBefore = config->themeAccent();
+                                int const history = tabMgr->settingsHistoryLength(searchTab);
+                                config->setScrollingSmooth(true);
+                                config->flushPendingWrites();
+                                auto const smooth = QStringLiteral("smooth");
+                                auto const idsBefore = openSearch(smooth);
+                                QPointer<QQuickItem> toggle = control("scrolling_smooth");
+                                auto* flick = findQuickItem(page, QStringLiteral("settingsContentFlickable"));
+                                auto scroll = [&]() { return flick ? flick->property("contentY").toReal() : -1.0; };
+                                auto const scrollBefore = scroll();
+                                int flips = 0;
+                                bool last = config->scrollingSmooth();
+                                auto subscription = QObject::connect(config, &RavelConfig::configChanged, page, [&]() {
+                                    if (last != config->scrollingSmooth()) {
+                                        ++flips;
+                                        last = config->scrollingSmooth();
+                                    }
+                                });
+                                focusMatch();
+                                check(toggle && toggle->hasActiveFocus() && flips == 0, "Tab to switch");
+                                key(Qt::Key_Space, QStringLiteral(" "));
+                                check(toggle && toggle->hasActiveFocus() && flips == 1 && !config->scrollingSmooth(), "Space once");
+                                clickItemAt(toggle);
+                                check(flips == 2 && config->scrollingSmooth(), "pointer switch once");
+                                auto* label = findVisibleQuickItem(result("scrolling_smooth"), QStringLiteral("settingsRowLabel"));
+                                clickItemAt(label);
+                                config->flushPendingWrites();
+                                check(flips == 3 && !config->scrollingSmooth()
+                                    && readTempFile(verifySandboxConfigPath).contains(QStringLiteral("smooth = false")), "pointer label once and save");
+                                check(toggle && toggle == control("scrolling_smooth") && searching(smooth)
+                                    && callPage("searchResultIds").toStringList() == idsBefore && scroll() == scrollBefore
+                                    && tabMgr->settingsHistoryLength(searchTab) == history, "edit retained matches, scroll and history");
+                                config->setMotionMode(QStringLiteral("reduced"));
+                                pumpMs(80);
+                                clickItemAt(toggle);
+                                clickItemAt(findVisibleQuickItem(result("scrolling_smooth"), QStringLiteral("settingsRowLabel")));
+                                check(toggle && !toggle->isEnabled() && flips == 3 && searching(smooth), "disabled under reduced motion");
+                                config->setMotionMode(QStringLiteral("full"));
+                                config->flushPendingWrites();
+                                auto const disk = readTempFile(verifySandboxConfigPath);
+                                clickSearchRow(result("scrolling_smooth"));
+                                pumpMs(180);
+                                check(!page->property("searching").toBool() && flips == 3
+                                    && disk == readTempFile(verifySandboxConfigPath), "arrow navigates without writing");
+                                QObject::disconnect(subscription);
+                                tabMgr->goBack();
+                                pumpMs(180);
+                                check(searching(smooth), "Back restores search");
+
+                                auto const start = QStringLiteral("start");
+                                openSearch(start);
+                                focusMatch();
+                                key(Qt::Key_Space, QStringLiteral(" "));
+                                key(Qt::Key_Down);
+                                key(Qt::Key_Escape);
+                                check(searching(start) && config->startPageLayout() == QStringLiteral("full"), "menu Escape stays in search");
+                                clickItemAt(control("tabs_start_page_layout"));
+                                key(Qt::Key_Down);
+                                key(Qt::Key_Return);
+                                pumpMs(300);
+                                check(searching(start) && config->startPageLayout() == QStringLiteral("search-only")
+                                    && result("tabs_start_page_shortcut_labels") && !result("tabs_start_page_shortcut_labels")->property("hasEditor").toBool(),
+                                    "dropdown updates dependent result");
+                                config->setStartPageLayout(QStringLiteral("full"));
+                                openSearch(QStringLiteral("new tabs open"));
+                                focusMatch();
+                                key(Qt::Key_Right);
+                                check(config->newTabPage() == QStringLiteral("website")
+                                    && searching(QStringLiteral("new tabs open")), "segment keyboard");
+                                openSearch(start);
+                                pumpMs(320);
+                                clickItemAt(control("tabs_new_tab_url"));
+                                key(Qt::Key_A, {}, Qt::ControlModifier);
+                                key(Qt::Key_X, QStringLiteral("https://example.test/"));
+                                key(Qt::Key_Return);
+                                check(searching(start) && config->newTabUrl().startsWith(QStringLiteral("https://example.test")), "text Enter edits only");
+                                key(Qt::Key_A, {}, Qt::ControlModifier);
+                                key(Qt::Key_X, QStringLiteral("file:///tmp/invalid"));
+                                auto* urlRow = findQuickItem(result("tabs_new_tab_url"), QStringLiteral("settingsRow_tabs_new_tab_url"));
+                                check(urlRow && urlRow->property("captionDanger").toBool()
+                                    && config->newTabUrl().startsWith(QStringLiteral("https://example.test")), "invalid address retained previous value");
+                                config->setNewTabPage(QStringLiteral("start-page"));
+                                config->setNewTabUrl(urlBefore);
+                                openSearch(QStringLiteral("window inset"));
+                                focusMatch();
+                                key(insetBefore == 32 ? Qt::Key_Left : Qt::Key_Right);
+                                check(config->windowInset() != insetBefore && searching(QStringLiteral("window inset")), "slider key");
+                                config->setWindowInset(insetBefore);
+                                openSearch(QStringLiteral("accent color"));
+                                focusMatch();
+                                key(Qt::Key_Tab);
+                                key(Qt::Key_Space, QStringLiteral(" "));
+                                check(config->themeAccent().compare(QStringLiteral("#7AA2F7"), Qt::CaseInsensitive) == 0
+                                    && searching(QStringLiteral("accent color")), "swatch keyboard");
+                                config->setThemeAccent(accentBefore);
+
+                                rootWindow->resize(660, 900);
+                                pumpMs(120);
+                                openSearch(smooth);
+                                auto* narrow = control("scrolling_smooth");
+                                auto* arrow = findQuickItem(result("scrolling_smooth"), QStringLiteral("settingsShowInSection"));
+                                check(page->property("isNarrow").toBool() && narrow && arrow
+                                    && narrow->mapToItem(arrow, QPointF(narrow->width(), 0)).x() <= 0, "narrow targets separate");
+                                clickItemAt(narrow);
+                                check(searching(smooth) && config->scrollingSmooth(), "narrow switch");
+                                if (!shotDir84.isEmpty())
+                                    rootWindow->grabWindow().save(QDir(shotDir84).filePath(QStringLiteral("settings-search-narrow.png")));
+                                rootWindow->resize(1600, 1000);
+                                config->flushPendingWrites();
+                                pumpMs(160);
+
+                                // Replace the disposable file between a click and its debounced
+                                // save. The pending edit must not overwrite someone else's error.
+                                auto const clean = readTempFile(verifySandboxConfigPath).toUtf8();
+                                QByteArray const broken("[scrolling\n");
+                                clickItemAt(control("scrolling_smooth"));
+                                writeTempFile(verifySandboxConfigPath, broken);
+                                config->flushPendingWrites();
+                                check(config->saveState() == QStringLiteral("blocked") && config->hasUnsavedChanges()
+                                    && readTempFile(verifySandboxConfigPath).toUtf8() == broken && searching(smooth), "save conflict");
+                                writeTempFile(verifySandboxConfigPath, clean);
+                                config->flushPendingWrites();
+                                check(!config->hasUnsavedChanges() && readTempFile(verifySandboxConfigPath).contains(QStringLiteral("smooth = false")),
+                                    "save retry");
+                                config->setScrollingSmooth(smoothBefore);
+                                config->flushPendingWrites();
+                                pumpMs(160);
+                                reportStep(QStringLiteral("19a.inline-settings"), problems.isEmpty(), problems.join(QStringLiteral("; ")));
+                            }
 
                             // Reset hover away from results first.
                             QHoverEvent awayHv(QEvent::HoverMove, QPointF(4.0, 4.0), QPointF(4.0, 4.0), lastHoverPt, Qt::NoModifier);
@@ -3485,10 +3656,9 @@ bool runVerifySettings(VerifyContext& ctx)
                                     auto* sr = findQuickItem(page, QStringLiteral("settingsSearchResult_") + id);
                                     if (!sr)
                                         continue;
-                                    if (auto* valItem = findQuickItem(sr, QStringLiteral("settingsSearchResultValue"))) {
-                                        QString const v = valItem->property("text").toString().trimmed();
-                                        if (rawDurRe.match(v).hasMatch())
-                                            fail19(QStringLiteral("RAV-84 raw duration in sleep result %1: '%2'").arg(id, v));
+                                    for (auto const& text : collectVisibleTexts(sr)) {
+                                        if (rawDurRe.match(text.trimmed()).hasMatch())
+                                            fail19(QStringLiteral("RAV-84 raw duration in sleep result %1: '%2'").arg(id, text));
                                     }
                                 }
                             }
@@ -3656,6 +3826,8 @@ bool runVerifySettings(VerifyContext& ctx)
 
                             //    (g) Light-mode review screenshots (Nit #7).
                             if (!shotDir84.isEmpty()) {
+                                openSearch(QStringLiteral("smooth"));
+                                rootWindow->grabWindow().save(QDir(shotDir84).filePath(QStringLiteral("settings-search-smooth-dark.png")));
                                 config->setThemeMode(QStringLiteral("light"));
                                 config->flushPendingWrites();
                                 pumpMs(120);

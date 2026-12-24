@@ -2,10 +2,35 @@ import QtQuick
 import Ravel.Shell
 import "SettingsIndex.js" as SettingsIndex
 
-// RAV-51 §5.3: Settings search results, grouped by page in rail order. Read-only on purpose:
-// a result jumps to its row, where the setting is changed in context.
+// Each group owns its section's row definitions. Only matches instantiate controls.
 Column {
     id: resultsRoot
+
+    required property Item pageHost
+    readonly property var definitions: ({
+        general: generalRows,
+        appearance: appearanceRows,
+        tabs: tabsRows,
+        performance: performanceRows,
+        passwords: passwordsRows,
+        privacy: privacyRows,
+        boosts: boostsRows,
+        media: mediaRows,
+        fallback: fallbackRows,
+        shortcuts: shortcutsRows,
+        automation: automationRows
+    })
+    Component { id: generalRows; SettingsGeneralRows { inSearch: true } }
+    Component { id: appearanceRows; SettingsAppearanceRows { inSearch: true } }
+    Component { id: tabsRows; SettingsTabsRows { inSearch: true } }
+    Component { id: performanceRows; SettingsPerformanceRows { inSearch: true } }
+    Component { id: passwordsRows; SettingsPasswordsRows { inSearch: true } }
+    Component { id: privacyRows; SettingsPrivacyRows { inSearch: true } }
+    Component { id: boostsRows; SettingsBoostsRows { inSearch: true } }
+    Component { id: mediaRows; SettingsMediaRows { inSearch: true } }
+    Component { id: fallbackRows; SettingsFallbackRows { inSearch: true } }
+    Component { id: shortcutsRows; SettingsShortcutsRows { inSearch: true } }
+    Component { id: automationRows; SettingsAutomationRows { inSearch: true } }
 
     property var result: ({ total: 0, groups: [], counts: {}, flat: [] })
     property string query: ""
@@ -15,8 +40,23 @@ Column {
     property real _lastSceneHoverX: -1
     property real _lastSceneHoverY: -1
 
-    signal activated(int flatIndex)
     signal hovered(int flatIndex)
+    signal focused(int flatIndex)
+    signal activated(int flatIndex)
+
+    Connections {
+        target: resultsRoot.Window.window
+        enabled: resultsRoot.visible
+        function onActiveFocusItemChanged() {
+            for (var item = resultsRoot.Window.window.activeFocusItem; item; item = item.parent) {
+                if (item.objectName.startsWith("settingsSearchResult_")) {
+                    if (resultsRoot.itemForIndex(item.flatIndex) === item)
+                        resultsRoot.focused(item.flatIndex)
+                    break
+                }
+            }
+        }
+    }
 
     function handleRowPointer(rowItem, localX, localY, flatIdx) {
         if (flatIdx < 0 || !rowItem)
@@ -75,6 +115,18 @@ Column {
                         return it
                 }
                 return null
+            }
+
+            Loader {
+                id: rows
+                visible: false
+                sourceComponent: resultsRoot.definitions[groupCol.modelData.page] || null
+                onLoaded: {
+                    item.tabManager = Qt.binding(() => resultsRoot.tabManager)
+                    item.controlsEnabled = Qt.binding(() => resultsRoot.pageHost.controlsEditable)
+                    item.clampContainer = resultsRoot.pageHost
+                    item.stacked = Qt.binding(() => groupCol.width < 480)
+                }
             }
 
             // Group label: 16 px tile, page name, count.
@@ -155,18 +207,35 @@ Column {
                                     : resultsRoot.flatIndexOf(modelData))
                             readonly property bool keyboardHighlighted: flatIndex >= 0 && flatIndex === resultsRoot.highlightIndex
                             readonly property bool actionable: Boolean(modelData && modelData.kind !== "where" && String(modelData.page || "").length > 0)
-                            readonly property var detail: SettingsIndex.detailFor(modelData, resultsRoot.query, RavelConfig)
-                            readonly property string detailTail: detail.quote.length > 0 ? detail.quote : String(detail.hint || "")
-                            readonly property string swatchColor: modelData.kind === "shortcut" ? "" : SettingsIndex.colorSwatch(modelData, RavelConfig)
-                            readonly property string value: {
-                                if (modelData.kind === "shortcut")
-                                    return ""
-                                var _fbDep = modelData.id === "fallback_browser" ? FallbackLauncher.availableBrowsers : null
-                                return SettingsIndex.valueText(modelData, RavelConfig, FallbackLauncher)
+                            readonly property string query: resultsRoot.query
+                            readonly property Component editor: rows.item ? rows.item.componentFor(modelData) : null
+                            readonly property bool hasEditor: !!editor && editorHost.implicitHeight > 0
+                            readonly property bool picker: modelData.id === "appearance_app_icon"
+
+                            function focusEditor() {
+                                var row = editors.itemAt(0)
+                                if (row && row.visible && row.rowEnabled !== false && row.focusControl)
+                                    row.focusControl()
+                                else {
+                                    var target = SettingsIndex.firstFocusable(editorHost) || jump
+                                    if (target.visible)
+                                        target.forceActiveFocus(Qt.TabFocusReason)
+                                }
                             }
+
+                            readonly property var detail: {
+                                // Per-Space policy is exposed through invokables.
+                                if (modelData.page === "automation")
+                                    void RavelConfig.automationRevision
+                                return SettingsIndex.detailFor(modelData, resultsRoot.query, RavelConfig)
+                            }
+                            readonly property string detailTail: modelData.id === "fallback_custom_command" && rows.item?.customCommandOpen
+                                ? detail.quote : detail.hint || detail.quote
+                            readonly property string breadcrumb: [detail.card, detailTail].filter(Boolean).join(" · ")
                             objectName: "settingsSearchResult_" + modelData.id
                             width: itemColumn.width
-                            height: Math.max(Theme.settingsRowMinHSub, textCol.implicitHeight + 2 * Theme.settingsRowPadY)
+                            height: hasEditor ? editorHost.implicitHeight + (picker ? textCol.implicitHeight + Theme.settingsRowPadY : 0)
+                                : Math.max(Theme.settingsRowMinHSub, textCol.implicitHeight + 2 * Theme.settingsRowPadY + trailing.extraHeight)
 
                             Rectangle {
                                 visible: resultRow.index > 0 && !resultRow.keyboardHighlighted
@@ -190,142 +259,131 @@ Column {
 
                             Column {
                                 id: textCol
+                                visible: !resultRow.hasEditor || resultRow.picker
                                 anchors.left: parent.left
                                 anchors.leftMargin: Theme.settingsRowPadX
-                                anchors.right: trailing.left
+                                anchors.right: trailing.visible && !trailing.below ? trailing.left : jump.left
                                 anchors.rightMargin: 12
-                                anchors.verticalCenter: parent.verticalCenter
+                                y: resultRow.picker ? Theme.settingsRowPadY : (parent.height - height - trailing.extraHeight) / 2
                                 spacing: 2
 
-                                // Title with every matched word part marked.
-                                Row {
-                                    width: parent.width
-                                    height: 18
-                                    clip: true
-
-                                    Repeater {
-                                        model: SettingsIndex.highlightRuns(resultRow.modelData.title, resultsRoot.query)
-
-                                        delegate: Item {
-                                            required property var modelData
-                                            width: runText.implicitWidth
-                                            height: 18
-
-                                            Rectangle {
-                                                visible: parent.modelData.hit
-                                                anchors.fill: runText
-                                                anchors.topMargin: 1
-                                                anchors.bottomMargin: 1
-                                                radius: 3
-                                                color: Theme.settingsMatchFill
-                                            }
-
-                                            Text {
-                                                id: runText
-                                                anchors.verticalCenter: parent.verticalCenter
-                                                text: parent.modelData.text
-                                                textFormat: Text.PlainText
-                                                color: parent.modelData.hit ? Theme.textActive : Theme.textPrimary
-                                                font.family: Theme.fontFamily
-                                                font.pixelSize: 13
-                                                font.hintingPreference: Font.PreferNoHinting
-                                            }
-                                        }
-                                    }
-                                }
-
-                                Row {
-                                    id: detailRow
-                                    visible: resultRow.detail.card.length > 0 || resultRow.detailTail.length > 0
-                                    width: parent.width
-                                    spacing: 0
-                                    clip: true
-
-                                    Text {
-                                        id: cardText
-                                        text: resultRow.detail.card + (resultRow.detail.card.length > 0 && resultRow.detailTail.length > 0 ? " · " : "")
-                                        textFormat: Text.PlainText
-                                        color: Theme.textTertiary
-                                        font.family: Theme.fontFamily
-                                        font.pixelSize: 11
-                                        font.hintingPreference: Font.PreferNoHinting
-                                    }
-
-                                    Text {
-                                        visible: resultRow.detailTail.length > 0
-                                        width: Math.max(0, detailRow.width - cardText.implicitWidth)
-                                        text: resultRow.detailTail
-                                        textFormat: Text.PlainText
-                                        color: Theme.textTertiary
-                                        font.family: Theme.fontFamily
-                                        font.pixelSize: 11
-                                        font.hintingPreference: Font.PreferNoHinting
-                                        elide: Text.ElideRight
-                                    }
-                                }
-                            }
-
-                            Row {
-                                id: trailing
-                                anchors.right: parent.right
-                                anchors.rightMargin: Theme.settingsRowPadX
-                                anchors.verticalCenter: parent.verticalCenter
-                                spacing: 8
-
-                                Rectangle {
-                                    objectName: "settingsSearchResultSwatch"
-                                    visible: resultRow.swatchColor.length > 0
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    width: 10
-                                    height: 10
-                                    radius: 5
-                                    color: visible ? resultRow.swatchColor : "transparent"
-                                    border.width: 1
-                                    border.color: Theme.inkA(0.20)
-                                }
-
                                 Text {
-                                    objectName: "settingsSearchResultValue"
-                                    visible: resultRow.value.length > 0
-                                    width: Math.min(implicitWidth, Math.max(Theme.settingsSearchValueMinW, Math.round(resultRow.width * Theme.settingsSearchValueMaxRatio)))
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    text: resultRow.value
-                                    textFormat: Text.PlainText
-                                    color: Theme.textSecondary
+                                    width: parent.width
+                                    text: visible ? SettingsIndex.markedTitle(resultRow.modelData.title, resultsRoot.query, Theme.settingsMatchFill) : ""
+                                    textFormat: Text.RichText
+                                    color: Theme.textPrimary
                                     font.family: Theme.fontFamily
                                     font.pixelSize: 13
                                     font.hintingPreference: Font.PreferNoHinting
-                                    elide: Text.ElideRight
+                                    wrapMode: Text.Wrap
                                 }
 
-                                SettingsKeyCaps {
-                                    visible: resultRow.modelData.kind === "shortcut"
-                                        && (resultRow.modelData.sequences || []).length > 0
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    sequence: visible ? String(resultRow.modelData.sequences[0]) : ""
-                                }
-
-                                WonderIcon {
-                                    visible: resultRow.actionable
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    name: "chevron-right"
-                                    opticalSize: 14
+                                Text {
+                                    width: parent.width
+                                    text: resultRow.breadcrumb
+                                    visible: text.length > 0
+                                    textFormat: Text.PlainText
                                     color: Theme.textTertiary
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: 11
+                                    font.hintingPreference: Font.PreferNoHinting
+                                    wrapMode: Text.Wrap
                                 }
                             }
 
-                            MouseArea {
-                                id: resultMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: resultRow.actionable ? Qt.PointingHandCursor : Qt.ArrowCursor
-                                onEntered: resultsRoot.handleRowPointer(resultRow, mouseX, mouseY, resultRow.flatIndex)
-                                onPositionChanged: function(mouse) {
-                                    resultsRoot.handleRowPointer(resultRow, mouse.x, mouse.y, resultRow.flatIndex)
+                            SettingsKeyCaps {
+                                id: trailing
+                                readonly property bool below: width + 180 > jump.x
+                                readonly property real extraHeight: visible && below ? height + 5 : 0
+                                visible: resultRow.modelData.kind === "shortcut"
+                                    && (resultRow.modelData.sequences || []).length > 0
+                                x: below ? textCol.x : jump.x - width - 6
+                                y: below ? textCol.y + textCol.height + 5 : (parent.height - height) / 2
+                                sequence: visible ? String(resultRow.modelData.sequences[0]) : ""
+                            }
+
+                            Column {
+                                id: editorHost
+                                width: jump.x
+                                y: resultRow.picker ? textCol.implicitHeight + Theme.settingsRowPadY : 0
+
+                                Repeater {
+                                    id: editors
+                                    model: resultRow.editor ? [resultRow.modelData] : []
+                                    delegate: resultRow.editor
+                                    onItemAdded: function(index, item) {
+                                        if (item.searchResultRow !== undefined)
+                                            item.searchResultRow = resultRow
+                                    }
                                 }
-                                onClicked: {
-                                    if (resultRow.actionable && resultRow.flatIndex >= 0)
+
+                                // A query can match the selector without its conditional field.
+                                // Keep the field available when choosing Custom in that case.
+                                Repeater {
+                                    readonly property string childId: resultRow.modelData.id === "fallback_browser"
+                                        ? "fallback_custom_command" : resultRow.modelData.id === "search_engine" ? "search_custom_url" : ""
+                                    model: childId && !groupCol.modelData.items.some(e => e.id === childId) ? 1 : 0
+                                    delegate: childId && rows.item ? rows.item["row_" + childId] : null
+                                }
+                            }
+
+                            HoverHandler {
+                                onPointChanged: if (hovered)
+                                    resultsRoot.handleRowPointer(resultRow, point.position.x, point.position.y, resultRow.flatIndex)
+                                onHoveredChanged: if (hovered)
+                                    resultsRoot.handleRowPointer(resultRow, point.position.x, point.position.y, resultRow.flatIndex)
+                            }
+
+                            // Non-settings retain label navigation. An editor owns its entire
+                            // area, including when temporarily hidden by a parent preference.
+                            MouseArea {
+                                width: jump.x
+                                height: parent.height
+                                enabled: !resultRow.editor && resultRow.actionable
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: jump.openSection()
+                            }
+
+                            Rectangle {
+                                id: jump
+                                objectName: "settingsShowInSection"
+                                visible: resultRow.actionable
+                                width: visible ? 30 : 0
+                                height: 30
+                                anchors.right: parent.right
+                                anchors.rightMargin: 5
+                                anchors.verticalCenter: parent.verticalCenter
+                                radius: Theme.settingsControlRadius
+                                color: jumpMouse.containsMouse ? Theme.settingsRowHover : "transparent"
+                                border.width: activeFocus ? 2 : 0
+                                border.color: Theme.focusRing
+                                activeFocusOnTab: true
+                                Accessible.role: Accessible.Button
+                                Accessible.name: qsTr("Show in section")
+                                Accessible.description: resultRow.modelData.title
+                                Accessible.onPressAction: openSection()
+                                Keys.onSpacePressed: openSection()
+                                Keys.onReturnPressed: openSection()
+                                Keys.onEnterPressed: openSection()
+
+                                function openSection() {
+                                    if (resultRow.actionable)
                                         resultsRoot.activated(resultRow.flatIndex)
+                                }
+
+                                WonderIcon {
+                                    anchors.centerIn: parent
+                                    name: "chevron-right"
+                                    opticalSize: 14
+                                    color: Theme.textSecondary
+                                }
+
+                                MouseArea {
+                                    id: jumpMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: jump.openSection()
                                 }
                             }
                         }
@@ -335,28 +393,34 @@ Column {
         }
     }
 
-    // ---- Keyboard hint ----
-    Row {
+    // Keep each hint with its keys when the column wraps in Split View.
+    Flow {
         objectName: "settingsSearchHint"
         visible: !resultsRoot.empty
+        width: Math.min(resultsRoot.width, moveHint.width + editHint.width + openHint.width + clearHint.width + 3 * spacing)
         anchors.horizontalCenter: parent.horizontalCenter
-        spacing: 6
+        spacing: 10
 
-        component HintText: Text {
-            anchors.verticalCenter: parent ? parent.verticalCenter : undefined
-            color: Theme.textTertiary
-            font.family: Theme.fontFamily
-            font.pixelSize: 11
-            font.hintingPreference: Font.PreferNoHinting
+        component Hint: Row {
+            property string key
+            property string label
+            spacing: 6
+            SettingsKeyCaps { visible: parent.key === "Down"; sequence: "Up" }
+            SettingsKeyCaps { sequence: parent.key }
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text: parent.label
+                color: Theme.textTertiary
+                font.family: Theme.fontFamily
+                font.pixelSize: 11
+                font.hintingPreference: Font.PreferNoHinting
+            }
         }
 
-        SettingsKeyCaps { anchors.verticalCenter: parent.verticalCenter; sequence: "Up" }
-        SettingsKeyCaps { anchors.verticalCenter: parent.verticalCenter; sequence: "Down" }
-        HintText { text: qsTr("move ·") }
-        SettingsKeyCaps { anchors.verticalCenter: parent.verticalCenter; sequence: "Return" }
-        HintText { text: qsTr("open setting ·") }
-        SettingsKeyCaps { anchors.verticalCenter: parent.verticalCenter; sequence: "Esc" }
-        HintText { text: qsTr("clear search") }
+        Hint { id: moveHint; key: "Down"; label: qsTr("move") }
+        Hint { id: editHint; key: "Tab"; label: qsTr("edit") }
+        Hint { id: openHint; key: "Return"; label: qsTr("open setting") }
+        Hint { id: clearHint; key: "Esc"; label: qsTr("clear search") }
     }
 
     // ---- No results ----

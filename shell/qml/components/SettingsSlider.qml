@@ -60,7 +60,7 @@ Item {
     implicitHeight: 28
     width: parent ? Math.min(parent.width, 280) : 220
     height: 28
-    activeFocusOnTab: enabled
+    activeFocusOnTab: true
 
     Keys.onLeftPressed: stepBy(-1)
     Keys.onRightPressed: stepBy(1)
