@@ -562,6 +562,8 @@ int TabManager::openUrlFromPeek(
     } else if (targetWorkspaceId.isEmpty()) {
         targetWorkspaceId = m_currentWorkspaceId;
     }
+    if (openNewTabInMiniRavel(url, targetWorkspaceId))
+        return -1;
     return createTabInWorkspace(targetWorkspaceId, url, activate);
 }
 
@@ -574,9 +576,10 @@ int TabManager::createPopupTabInWorkspace(QString const& workspaceId, bool activ
     bool const needsSwitch = (targetWorkspaceId != m_currentWorkspaceId);
     CreateTabOptions opts;
     opts.url = QString();
-    opts.activate = activate && !needsSwitch;
+    opts.activate = activate && !needsSwitch && !m_onlyMiniRavel;
     opts.skipStartPage = true;
     opts.workspaceId = targetWorkspaceId;
+    opts.miniRavelLink = m_onlyMiniRavel;
     return createTabInternal(opts);
 }
 
@@ -732,6 +735,10 @@ void TabManager::bindToWebApplication()
             if (entry && entry->webView && entry->webView->hasLivePageView()) {
                 String const handle = entry->webView->pageViewHandle();
                 QString const createdSpaceId = entry->workspaceId;
+                if (entry->miniRavelLink) {
+                    QMetaObject::invokeMethod(this, [this, newTabId]() { emit miniRavelNewTabOpened(newTabId); }, Qt::QueuedConnection);
+                    return handle;
+                }
                 if (fromPeek && activate && !createdSpaceId.isEmpty() && createdSpaceId != m_currentWorkspaceId) {
                     if (auto* targetWs = mutableWorkspaceById(createdSpaceId))
                         targetWs->lastActiveTabId = newTabId;

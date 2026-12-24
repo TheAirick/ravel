@@ -319,11 +319,15 @@ class TabManager : public QAbstractListModel {
     Q_PROPERTY(int miniRavelCount READ miniRavelCount NOTIFY miniRavelsChanged)
     Q_PROPERTY(int miniRavelLimit READ miniRavelLimit CONSTANT)
     Q_PROPERTY(bool peekSupportsPrivate READ peekSupportsPrivate WRITE setPeekSupportsPrivate NOTIFY peekSupportsPrivateChanged)
+    // RAV-304: Ravel was started by a link and only Mini Ravel is open; Main.qml sets it.
+    Q_PROPERTY(bool onlyMiniRavel MEMBER m_onlyMiniRavel NOTIFY onlyMiniRavelChanged)
 
 public:
     static constexpr int kMaxStackMembers = 12;
     static constexpr int kMaxSplitPanes = 3;
     static constexpr qreal kMinSplitPaneRatio = 0.18;
+    // Widths closer to even than this count as even (a divider let go a pixel or two off).
+    static constexpr qreal kEvenSplitTolerance = 0.005;
     static constexpr int kMaxClosedTabs = 25;
     static constexpr int kMaxStartPageShortcuts = 24;
 
@@ -536,7 +540,8 @@ public:
     // The open Mini Ravel that has this address and the logins of the Space on screen, or -1.
     Q_INVOKABLE int miniRavelWithAddress(QString const& url) const;
     // The one to turn into a tab when there are too many, or -1 when there is room or each is needed.
-    Q_INVOKABLE int miniRavelToMakeRoom() const;
+    // `newId` is one that is already there but may not be the one to go.
+    Q_INVOKABLE int miniRavelToMakeRoom(int newId = -1) const;
     Q_INVOKABLE bool miniRavelHasUnsentText(int id) const;
     Q_INVOKABLE void noteMiniRavelUsed(int id);
     Q_INVOKABLE void setMiniRavelInSight(int tabId, bool inSight);
@@ -570,6 +575,10 @@ public:
         bool activate,
         QString const& peekSpaceId,
         bool peekIsPrivate);
+    // RAV-304: a page in Mini Ravel asks for a new tab while the main window isn't open. A tab there would
+    // open unseen, so the page gets a Mini Ravel of its own, in that Space. (One that a page opens itself,
+    // like a sign-in window, goes through createPopupTabInWorkspace.) False: the main window is open.
+    Q_INVOKABLE bool openNewTabInMiniRavel(QString const& url, QString const& workspaceId);
     Q_INVOKABLE int openUrlFromSource(
         QString const& url,
         bool activate,
@@ -809,8 +818,10 @@ public:
         bool commitSession = true);
     Q_INVOKABLE void commitSplitPaneRatios();
     Q_INVOKABLE bool resetSplitPaneRatios(QString const& splitGroupId);
-    Q_INVOKABLE bool swapSplitPanes(QString const& splitGroupId, int indexA, int indexB);
-    Q_INVOKABLE bool unsplitTab(int tabId);
+    Q_INVOKABLE bool setSplitPaneOrder(QString const& splitGroupId, QVariantList const& tabIds);
+    Q_INVOKABLE bool moveSplitPane(int tabId, int step);
+    Q_INVOKABLE QVariantMap splitInfo(int tabId) const;
+    Q_INVOKABLE bool unsplitTab(int tabId, bool keepInFront = false);
     Q_INVOKABLE bool closeSplitGroup(QString const& splitGroupId);
     Q_INVOKABLE bool requestCloseSplitGroup(QString const& splitGroupId);
     Q_INVOKABLE bool setSplitGroupPinned(QString const& splitGroupId, bool pinned);
@@ -1041,6 +1052,8 @@ signals:
     void miniRavelWindowOpened(QObject* window); // sent by MiniRavels.qml for each window it makes
     // The first Mini Ravel shows something else now, so this link needs a window of its own.
     void miniRavelNeedsWindow(int tabId);
+    // A page in Mini Ravel opened this one, so it needs a window of its own.
+    void miniRavelNewTabOpened(int tabId);
     // Just before and just after the page leaves Mini Ravel. `how`: "shown" (now in the main
     // window), "quiet" (back in its spot, not shown) or "closed" (its tab is closing).
     void miniRavelTabLeaving(int tabId, QString const& how);
@@ -1068,6 +1081,7 @@ signals:
     void openInPeekRequested(QString const& url, bool focusUrl);
     void openInPeekForSpaceRequested(QString const& url, bool focusUrl, QString const& workspaceId, bool isPrivate);
     void peekSupportsPrivateChanged();
+    void onlyMiniRavelChanged();
     void internalPageFocusRequested(int tabId);
     void internalPageErrorToast(QString const& message);
     // Emitted right before a Settings tab's history moves so the page can save its scroll/search.
@@ -1210,6 +1224,7 @@ private:
     // RAV-192: ends hosting; `how` is "shown" | "quiet" | "closed" (see miniRavelTabLeft).
     void endMiniRavelHosting(int tabId, QString const& how);
     void returnMiniRavelTab(int tabId);
+    int createMiniRavelTab(QString const& url, QString const& workspaceId);
     void scheduleMiniRavelsChanged();
     bool hasMiniRavelOwnPage() const;
     bool miniRavelIsNeeded(int id) const;
@@ -1476,6 +1491,7 @@ private:
     QString m_todaySortMode { QStringLiteral("manual") };
     bool m_boundToWebApp { false };
     bool m_peekSupportsPrivate { true };
+    bool m_onlyMiniRavel { false };
     bool m_pendingPeekFromEssential { false };
     QPointer<RavelConfig> m_configOverride;
     QMetaObject::Connection m_configChangedConn;

@@ -2587,11 +2587,11 @@ void test_split_view_model_and_persistence()
     check(sgPtr && std::abs(sgPtr->paneRatios.at(0) - (1.0 / 3.0)) < 1e-6,
         "RAV-29: resetSplitPaneRatios restores equal 1/3 widths");
 
-    // 6. swapSplitPanes & focusNextSplitPane / focusPreviousSplitPane
-    check(mgr.swapSplitPanes(sg1, 0, 2), "RAV-29: swapSplitPanes swaps first and third pane");
+    // 6. setSplitPaneOrder & focusNextSplitPane / focusPreviousSplitPane
+    check(mgr.setSplitPaneOrder(sg1, { t3, t2, t1 }), "RAV-29: setSplitPaneOrder swaps first and third pane");
     sgPtr = mgr.splitGroupById(sg1);
     check(sgPtr && sgPtr->paneTabIds == QVector<int>({ t3, t2, t1 }),
-        "RAV-29: swapSplitPanes updates pane order accurately");
+        "RAV-29: setSplitPaneOrder updates pane order accurately");
     mgr.activateTab(t3);
     mgr.focusNextSplitPane();
     check(mgr.activeTabId() == t2, "RAV-29: focusNextSplitPane moves pane 0 -> pane 1");
@@ -14351,6 +14351,123 @@ void test_rav281_cleared_sandbox_forgets_closed_tabs()
     }
 }
 
+// RAV-264: a page moves with its width, rows follow the pages, and taking out the page in front leaves
+// the rest on screen.
+void test_rav264_split_moves_and_take_out()
+{
+    using Order = QVector<int>;
+    Ravel::TabManager m;
+    m.setAutoSaveEnabled(false);
+    auto tab = [&](char const* name) { return m.createTab(QStringLiteral("https://%1.example.com").arg(QLatin1String(name)), false); };
+    int const a = tab("a");
+    int const b = tab("b");
+    int const c = tab("c");
+    int const below = tab("below");
+    QString const sg = m.splitTabs(a, b);
+    m.splitTabs(a, c);
+    m.setSplitPaneRatios(sg, { 0.5, 0.3, 0.2 });
+
+    auto order = [&]() { auto const* g = m.splitGroupById(sg); return g ? g->paneTabIds : Order {}; };
+    auto ratioOf = [&](Ravel::TabManager const& from, int id) {
+        auto const* g = from.splitGroupById(sg);
+        qsizetype const i = g ? g->paneTabIds.indexOf(id) : -1;
+        return i >= 0 ? g->paneRatios.at(i) : -1.0;
+    };
+    auto keepsWidths = [&](Ravel::TabManager const& from) {
+        return std::abs(ratioOf(from, a) - 0.5) < 1e-6 && std::abs(ratioOf(from, b) - 0.3) < 1e-6 && std::abs(ratioOf(from, c) - 0.2) < 1e-6;
+    };
+    auto rows = [&]() {
+        Order out;
+        for (auto const& t : m.tabs()) {
+            if (t.splitGroupId == sg)
+                out.append(t.id);
+        }
+        return out;
+    };
+
+    check(order() == Order({ a, b, c }) && !m.moveSplitPane(a, -1) && !m.moveSplitPane(c, 1),
+        "RAV-264: a page at the end of the row can't move further");
+    check(m.moveSplitPane(a, 1) && order() == Order({ b, a, c }) && keepsWidths(m) && rows() == order(),
+        "RAV-264: a page moves one place and takes its width and its row with it");
+    check(m.setSplitPaneOrder(sg, { c, b }) && order() == Order({ c, a, b }) && keepsWidths(m) && rows() == order(),
+        "RAV-264: reordering some of the pages leaves the others where they are");
+    check(!m.setSplitPaneOrder(sg, { c, a, b }) && !m.setSplitPaneOrder(sg, { c, c }) && !m.setSplitPaneOrder(sg, { c, below })
+            && !m.moveSplitPane(below, 1) && order() == Order({ c, a, b }),
+        "RAV-264: the same order, a page twice and a page from elsewhere change nothing");
+    auto info = m.splitInfo(b);
+    check(info.value(QStringLiteral("id")).toString() == sg && info.value(QStringLiteral("index")).toInt() == 2
+            && info.value(QStringLiteral("count")).toInt() == 3 && info.value(QStringLiteral("uneven")).toBool()
+            && !info.value(QStringLiteral("pinned")).toBool() && m.splitInfo(below).isEmpty(),
+        "RAV-264: splitInfo tells the place, the count and that widths differ");
+
+    // A restart, and closing and bringing back.
+    Ravel::TabManager again;
+    again.setAutoSaveEnabled(false);
+    check(again.restoreSessionFromJson(m.serializeSessionToJson(), false) && again.splitGroupById(sg)
+            && again.splitGroupById(sg)->paneTabIds == Order({ c, a, b }) && keepsWidths(again),
+        "RAV-264: order and widths are the same after a restart");
+    {
+        check(again.closeSplitGroup(sg) && again.reopenLastClosedTab() >= 0, "RAV-264: a closed split comes back");
+        QStringList urls;
+        QList<double> widths;
+        for (auto const& g : again.splitGroups()) {
+            for (int i = 0; i < g.paneTabIds.size(); ++i) {
+                auto const* t = again.tabById(g.paneTabIds.at(i));
+                urls << (t->url.isEmpty() ? t->initialUrl : t->url).mid(8, 1);
+                widths << g.paneRatios.at(i);
+            }
+        }
+        check(urls == QStringList({ QStringLiteral("c"), QStringLiteral("a"), QStringLiteral("b") }) && widths.size() == 3
+                && std::abs(widths.at(0) - 0.2) < 1e-6 && std::abs(widths.at(1) - 0.5) < 1e-6 && std::abs(widths.at(2) - 0.3) < 1e-6,
+            "RAV-264: brought back with the order and widths it was moved to");
+    }
+
+    m.resetSplitPaneRatios(sg);
+    check(!m.splitInfo(b).value(QStringLiteral("uneven")).toBool(), "RAV-264: nothing to even out once widths are even");
+
+    // Taking out the page in front: its right neighbour takes over, and the tab lands below the split.
+    m.activateTab(a);
+    int activeChanges = 0;
+    QObject::connect(&m, &Ravel::TabManager::activeTabChanged, &m, [&]() { ++activeChanges; });
+    check(m.unsplitTab(a) && m.activeTabId() == b && activeChanges == 1 && order() == Order({ c, b }) && m.activeSplitGroupId() == sg,
+        "RAV-264: taking out the page in front leaves the other two on screen");
+    Order all;
+    for (auto const& t : m.tabs())
+        all.append(t.id);
+    check(all.indexOf(a) == all.indexOf(b) + 1 && all.indexOf(b) == all.indexOf(c) + 1 && all.indexOf(below) > all.indexOf(a),
+        "RAV-264: the tab taken out is just below the split");
+
+    // The last page has no right neighbour: the left one takes over.
+    check(m.unsplitTab(b) && m.activeTabId() == c && m.splitGroups().isEmpty() && m.tabById(b)->splitGroupId.isEmpty(),
+        "RAV-264: of two pages, the other one stays and both are ordinary tabs");
+
+    // A pinned split keeps both pinned; an unloaded half is not woken to take over.
+    QString const pinned = m.splitTabs(b, c);
+    m.setTabPinned(b, true);
+    m.activateTab(c);
+    m.unloadTab(b);
+    check(!m.tabById(b)->isLoaded && m.unsplitTab(c) && m.activeTabId() == c && !m.tabById(b)->isLoaded && m.tabById(b)->explicitlyUnloaded
+            && m.tabById(b)->isPinned && m.tabById(c)->isPinned && !m.splitGroupById(pinned),
+        "RAV-264: taking out the only page on screen wakes nothing, and both stay pinned");
+
+    // Leaving Split View with the page you are in keeps it in front.
+    m.splitTabs(a, below);
+    m.activateTab(a);
+    check(m.unsplitTab(a, true) && m.activeTabId() == a && m.splitGroups().isEmpty(), "RAV-264: leaving Split View keeps the page you are in");
+
+    // A third page added next to an empty new one.
+    m.activateTab(a);
+    int const blank = m.createSplitWithNewTab(a);
+    int const second = m.createSplitWithNewTab(a);
+    check(blank >= 0 && second >= 0 && m.tabById(second) && m.activeTabId() == second && m.activeTabIsSplit(),
+        "RAV-264: a tab can be added while an empty new one is in front");
+    check(m.createSplitWithNewTab(second) == second && m.activeTabId() == second && m.splitInfo(second).value("count").toInt() == 2,
+        "RAV-264: adding a tab next to an empty new one goes to that one");
+    int const alone = m.createTabInGroup(m.createGroup("Folder"), QString(), true);
+    check(m.tabById(alone) && m.createSplitWithNewTab(alone) == -1 && m.tabById(alone) && m.activeTabId() == alone,
+        "RAV-264: an empty new tab on its own can't be split, and stays");
+}
+
 int main(int argc, char* argv[])
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -14361,6 +14478,7 @@ int main(int argc, char* argv[])
 
     test_tab_creation_switching_and_closing();
     test_rav265_closed_together_comes_back_together();
+    test_rav264_split_moves_and_take_out();
     test_rav268_closed_folder_comes_back();
     test_rav281_cleared_sandbox_forgets_closed_tabs();
     test_config_reads_toml_like_raveld();

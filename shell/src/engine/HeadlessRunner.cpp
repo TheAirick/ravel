@@ -658,9 +658,34 @@ int run_headless(char const* argv0, QString const& rawUrl, HeadlessMode mode, in
             };
         }
 
+        // RAV-291: a page that draws itself by script may show nothing yet when its load finishes. Look
+        // again for up to 5 seconds before saying it is empty.
+        Function<void()> run_extraction;
+        int empty_looks_left = target_is_blank ? 0 : 10;
+        auto look_again_timer = Core::Timer::create_single_shot(AK::Duration::from_milliseconds(500), [&]() {
+            if (!finished)
+                run_extraction();
+        });
+        auto shows_nothing_yet = [&](WebView::DebuggerValue const& value) {
+            if (mode != HeadlessMode::Read && mode != HeadlessMode::PublicRead)
+                return false;
+            if (value.type != WebView::DebuggerValueType::String)
+                return false;
+            auto parsed = JsonValue::from_string(value.text.to_utf8());
+            if (parsed.is_error() || !parsed.value().is_object())
+                return false;
+            auto const markdown = parsed.value().as_object().get_string("markdown"sv);
+            return !markdown.has_value() || markdown->bytes_as_string_view().is_whitespace();
+        };
+
         auto on_script_result = [&](WebView::DebuggerValue value) {
             if (finished || !eval_requested)
                 return;
+            if (empty_looks_left > 0 && shows_nothing_yet(value)) {
+                --empty_looks_left;
+                look_again_timer->start();
+                return;
+            }
             finished = true;
             timeout_timer->stop();
 
@@ -764,6 +789,10 @@ int run_headless(char const* argv0, QString const& rawUrl, HeadlessMode mode, in
                 return;
             eval_requested = true;
 
+            run_extraction();
+        };
+
+        run_extraction = [&]() {
             auto script_or_error = AK::String::from_utf8(
                 (mode == HeadlessMode::Read || mode == HeadlessMode::PublicRead) ? kMarkdownExtractScript : kSnapshotExtractScript);
             if (script_or_error.is_error()) {
@@ -790,6 +819,7 @@ int run_headless(char const* argv0, QString const& rawUrl, HeadlessMode mode, in
             exit_code = exec_result.value();
 
         timeout_timer->stop();
+        look_again_timer->stop();
         if (sigterm_handler_id != 0)
             Core::EventLoop::unregister_signal(sigterm_handler_id);
         if (sigint_handler_id != 0)

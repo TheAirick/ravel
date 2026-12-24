@@ -52,12 +52,15 @@ Item {
             show(open)
             return
         }
-        var note = makeRoom()
         var id = tabManager.openMiniRavelLink(url)
-        if (id < 0) {
+        if (id >= 0)
+            showNew(id)
+        else
             primary.openPeek(url, false) // not a web page
-            return
-        }
+    }
+
+    function showNew(id) {
+        var note = makeRoom(id)
         show(id)
         if (note.length > 0)
             linkWindows[id].showNotice(note, false)
@@ -106,9 +109,10 @@ Item {
         return rows.map(function(row) { return row.id }).filter(function(id) { return id !== exceptId })
     }
 
-    // Returns what to tell the person about the one that became a tab, or "".
-    function makeRoom(): string {
-        var id = tabManager.miniRavelToMakeRoom()
+    // For the new one, or for one about to open (-1). Returns what to tell the person about the one that
+    // became a tab, or "".
+    function makeRoom(newId): string {
+        var id = tabManager.miniRavelToMakeRoom(newId)
         var row = id >= 0 ? _row(id) : null
         if (!row || !_settle(id))
             return ""
@@ -216,6 +220,9 @@ Item {
         }
         function onMiniRavelRaiseRequested(tabId) {
             minis.show(tabId)
+        }
+        function onMiniRavelNewTabOpened(tabId) {
+            minis.showNew(tabId)
         }
         // The first window shows something else now.
         function onMiniRavelNeedsWindow(tabId) {

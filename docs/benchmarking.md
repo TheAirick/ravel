@@ -10,6 +10,7 @@ Everything lives in `scripts/bench/`:
 | --- | --- |
 | `speedometer.sh` | the entry point (a thin wrapper) |
 | `speedometer.py` | the harness itself: Python 3, standard library only |
+| `build-figures.sh` | the small speed and memory table for every release (see [Figures for every build](#figures-for-every-build)) |
 
 ## Quick start
 
@@ -141,8 +142,10 @@ other benchmarks and records anything it finds in that run's `disturbed_by` list
 - the CPU model and logical CPUs, governor, energy-performance preference, boost, `amd_pstate`
   status, kernel and memory;
 - the load before and after the whole benchmark, plus load and the peak load for each run;
-- the Ravel commit (and whether `shell/`, `crates/` or the pins have uncommitted changes), the
-  Ladybird pin, and the exact Nix store paths measured;
+- which Ravel was measured (`ravel`): the version and commit the program itself reports, and the
+  Ladybird library its process had loaded. What can't be read is `unknown`. The commit of the
+  checkout the harness ran from is kept apart, under `checkout`. Files from before December 23, 2026
+  have the checkout's commit under `ravel`, which is the wrong label for a `--ravel-bin` build;
 - the compositor and its GPU, each browser's presentation path, the window size and the page's
   real viewport (`innerWidth`/`innerHeight`);
 - the network isolation and the thresholds used.
@@ -365,6 +368,52 @@ scripts/bench/speedometer.sh run --browser ravel,ladybird --iterations 5 --suite
 ```
 
 `--skip-gate` results are for checking that things work, not for decisions.
+
+## Figures for every build
+
+`scripts/bench/build-figures.sh --new <rev> --old <rev> --out <folder>` compares two Ravel builds on the
+cloud builder and writes a table for the release notes (`build-figures.md`), the same figures as an entry for
+the website (`website.json`) and every single run (`build-figures.json`). About 25 minutes when both builds are
+cached there; waiting for the shared machine comes on top. The two parts hold the machine's own run lock
+(`~/ravel-cloud-test/run.lock` there), so no full test runs beside them; one that is already running is waited for.
+The release step that uses it is in `AGENTS.md` §6.
+
+- **Pages.** 20 pages of 0.8 to 3.5 MB made by `build_figures_pages.py` and served from the machine itself: long
+  articles, picture galleries, feeds and app-like pages. They are the same every time, and no real site is involved.
+  Ravel runs with its default settings in throwaway profiles.
+- **Speed.** 10 turns, new then old, then old then new, and so on, after a warm-up turn that doesn't count. In each
+  turn a build runs Speedometer 3.1 once, then starts with a 20-tab session (until its page is drawn and its window
+  answers commands) and opens 7 new tabs (until the search field has the keyboard and is drawn; the middle one counts).
+  A turn that failed, or that a build on the shared machine disturbed, is measured again. The table says how often, and
+  names the build if it was the build itself that crashed or failed.
+- **Memory and idle processor use.** 5 sessions of each build, in pairs that open at the same moment. All 20 tabs are
+  opened, then left alone. Memory is read 20 seconds later (just opened), after 5 to 8 minutes (settled: background
+  tabs are frozen) and once the default 15 minutes have unloaded them. Processor use is the 90 seconds before "settled".
+  Every Ravel process counts, swap too, at full size. Ten Ravels would fill the machine's swap, which makes Ravel
+  unload early, so nothing is swapped out during this part. That hardly changes the total (the same for nightly 13,
+  3% less for nightly 12), but this table can't show how well Ravel squeezes sleeping tabs.
+- **No table without a whole Ravel.** If a Ravel ends, crashes or loses a page in the memory part, or if its memory can't
+  be read, the run fails and names the build. It never counts as little memory.
+- **Verdicts.** "Better" or "worse" needs all three: a change of at least 2% (and 15 ms for the start, 2 ms for a new
+  tab, 15 MB, or 0.05 points of processor use), at least three times the usual scatter between runs, and an exact rank
+  test below 1%. Everything else is "about the same". Losses and wins go through the same rule.
+- **What "about the same" can hide.** Not every real loss shows. Nine times in ten the table shows a loss of 3% in page
+  speed, 5% (about 50 ms) at the start, 2.2 ms (a third) for a new tab, 4% of memory before unloading, 10% after
+  unloading, and 0.07 points of processor use, which is nearly double. A real 5% loss after unloading is missed about two
+  times in three. The table says this for each row (`CAN_MISS` in `build_figures.py`, worked out by
+  `docs/investigations/rav-307-build-figures/can_miss.py`; work it out again when the measuring changes). Small losses
+  also add up from build to build without ever showing, so compare with a much older release now and then.
+- **Warnings.** What could make the figures less certain is listed under the table: a build that crashed or failed, a
+  disturbed turn, a part that was cut off, another project's build, runs that differed more than usual, different numbers
+  of tabs asleep or unloaded, and a row without a verdict (settled memory, when tabs had unloaded before it was read).
+  `website.json` gets the same list (`warnings`) and our verdict for each row (`verdict`); a row without a verdict is left
+  out there, and its warning says why.
+- **What it can't say.** The machine draws without a graphics card, so the figures only compare Ravel builds with each
+  other. Never put them next to other browsers or results from a PC.
+
+Checked on Dec 23, 2026: nightly 12 against itself was "about the same" in every row, and a nightly 12 made slower and
+heavier on purpose was "worse" in every row. Those tables, and what the check doesn't cover, are in
+`docs/investigations/rav-307-build-figures.md`.
 
 ## First baseline (2026-12-15)
 

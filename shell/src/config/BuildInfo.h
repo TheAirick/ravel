@@ -54,7 +54,11 @@ public:
     static QString engineDate();
     static QString qtVersion();
     static QString builtWith();
+    // The release notes page on our website, at the running build (RAV-261).
     static QString releaseNotesUrl();
+    // The same page for any version: at that build for exactly "X.Y.Z-nightly.N" (as in CHANGELOG.md),
+    // at the top for everything else ("+dev" test builds, plain versions, unknown text).
+    static QString releaseNotesUrlForVersion(QString const& version);
     static QString repositoryUrl();
     static QString websiteUrl();
 

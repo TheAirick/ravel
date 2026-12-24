@@ -334,6 +334,94 @@ namespace Ravel {
         }
         walk(rootEl);
     }
+    // What an element is called: for the snapshot, and for the check that keeps assistants off a challenge.
+    function ravelCleanText(str, maxLen) {
+        const s = ravelStripInvisible(str, false);
+        return maxLen && s.length > maxLen ? s.slice(0, maxLen) : s;
+    }
+    function ravelLabelAccessibleText(lbl, excludeEl, maxLen) {
+        if (!lbl || lbl.nodeType !== 1) return '';
+        const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'HEAD', 'INPUT', 'TEXTAREA', 'SELECT', 'OPTION']);
+        function walk(node) {
+            if (!node) return '';
+            if (node.nodeType === 3) return node.nodeValue || '';
+            if (node.nodeType !== 1) return '';
+            if (excludeEl && node === excludeEl) return '';
+            const tag = (node.tagName || '').toUpperCase();
+            if (SKIP.has(tag)) return '';
+            if (node.hidden || (node.hasAttribute && node.hasAttribute('hidden'))) return '';
+            if (node.inert || (node.hasAttribute && node.hasAttribute('inert'))) return '';
+            if (node.getAttribute && node.getAttribute('aria-hidden') === 'true') return '';
+            if (typeof getComputedStyle === 'function') {
+                try {
+                    const st = getComputedStyle(node);
+                    if (st) {
+                        if (st.display === 'none' || st.visibility === 'hidden' || st.visibility === 'collapse') return '';
+                        const op = parseFloat(st.opacity);
+                        if (!Number.isNaN(op) && op <= 0.05) return '';
+                        const fs = parseFloat(st.fontSize);
+                        if (!Number.isNaN(fs) && fs < 2) return '';
+                        if (ravelColorAlpha(st.color) < 0.05) return '';
+                    }
+                } catch (_) {}
+            }
+            let out = '';
+            for (const ch of Array.from(node.childNodes || [])) {
+                const piece = walk(ch);
+                if (piece) out += (out && !out.endsWith(' ') && !piece.startsWith(' ') ? ' ' : '') + piece;
+            }
+            return out;
+        }
+        return ravelCleanText(walk(lbl), maxLen || 160);
+    }
+    function ravelAccessibleName(el) {
+        const aria = ravelCleanText(el.getAttribute('aria-label') || '', 160);
+        if (aria) return { name: aria, nameSource: 'aria' };
+        const root = (typeof el.getRootNode === 'function' ? el.getRootNode() : document) || document;
+        const labelledBy = ravelCleanText(el.getAttribute('aria-labelledby') || '', 120);
+        if (labelledBy) {
+            const parts = labelledBy.split(/\s+/).map(id => {
+                const refEl = (typeof root.getElementById === 'function' ? root.getElementById(id) : null) || document.getElementById(id);
+                return refEl ? ravelLabelAccessibleText(refEl, el) : '';
+            }).filter(Boolean);
+            if (parts.length > 0) return { name: parts.join(' ').slice(0, 160), nameSource: 'aria' };
+        }
+        if (el.id) {
+            try {
+                const lbl = (typeof root.querySelector === 'function' ? root.querySelector('label[for="' + CSS.escape(el.id) + '"]') : null)
+                    || document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
+                if (lbl) {
+                    const lt = ravelLabelAccessibleText(lbl, el);
+                    if (lt) return { name: lt, nameSource: 'aria' };
+                }
+            } catch (_) {}
+        }
+        if (typeof el.closest === 'function') {
+            const wrapLbl = el.closest('label');
+            if (wrapLbl && wrapLbl !== el) {
+                const lt = ravelLabelAccessibleText(wrapLbl, el);
+                if (lt) return { name: lt, nameSource: 'aria' };
+            }
+        }
+        const ph = ravelCleanText(el.getAttribute('placeholder') || '', 120);
+        if (ph) return { name: ph, nameSource: '' };
+        const titleAttr = ravelCleanText(el.getAttribute('title') || '', 120);
+        if (titleAttr) return { name: titleAttr, nameSource: '' };
+        const tag = (el.tagName || '').toLowerCase();
+        if (tag === 'input') {
+            const t = ('' + (el.type || '')).toLowerCase();
+            if (t === 'submit' || t === 'button' || t === 'reset') {
+                return { name: ravelCleanText(el.value || '', 120), nameSource: '' };
+            }
+            if (t === 'image' && el.alt) return { name: ravelCleanText(el.alt, 120), nameSource: '' };
+            return { name: ravelCleanText(el.name || '', 120), nameSource: '' };
+        }
+        const text = ravelCleanText(ravelExtractVisibleText(el), 160);
+        if (text) return { name: text, nameSource: '' };
+        // A button with only a picture is called what the picture is.
+        const alts = Array.from(el.querySelectorAll('img[alt]')).filter(img => ravelTextVisibility(img) === 'visible').map(img => img.alt);
+        return { name: ravelCleanText(alts.join(' '), 160), nameSource: '' };
+    }
 )RAVEL_VIS_JS"
 
 #if RAVEL_HAS_AK_STRINGVIEW
@@ -443,6 +531,7 @@ inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBI
             const docQs = docProto && docProto.querySelector;
             const docGetById = docProto && docProto.getElementById;
             const docElFromPoint = docProto && docProto.elementFromPoint;
+            const docElsFromPoint = docProto && docProto.elementsFromPoint;
             const docBody = getGetter([docProto, htmlDocProto], 'body');
             const docEl = getGetter([docProto, htmlDocProto], 'documentElement');
             const docTitle = getGetter([docProto, htmlDocProto], 'title');
@@ -529,6 +618,9 @@ inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBI
                 invisibleTags: new RegExpCtor('^(?:BUTTON|INPUT|A|FORM|BODY|HTML|MAIN|SECTION|ARTICLE|SCRIPT|STYLE|NOSCRIPT|LINK|META)$', 'i'),
                 noneRe: new RegExpCtor('^none$', 'i'),
                 hiddenVisRe: new RegExpCtor('^(?:hidden|collapse)$', 'i'),
+                alphaRe: new RegExpCtor('^(?:rgba|hsla)|/', 'i'),
+                challengeName: new RegExpCtor('(?:you(?:.re| are)|i(?:.m| am)) (?:a |not a )?(?:human|robot|bot)|not a (?:robot|bot)|are human|captcha|turnstile|cloudflare', 'i'),
+                numberRe: new RegExpCtor('[0-9.]+', 'g'),
                 invisibleSizeRe: new RegExpCtor('^invisible$', 'i'),
                 fixedRe: new RegExpCtor('^fixed$', 'i'),
                 clipOvRe: new RegExpCtor('^(?:hidden|clip)$', 'i'),
@@ -750,6 +842,7 @@ inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBI
                 docQs,
                 docGetById,
                 docElFromPoint,
+                docElsFromPoint,
                 docBody,
                 docEl,
                 docTitle,
@@ -1325,37 +1418,258 @@ inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBI
         return out;
     }
 
+    // How much of what a person sees belongs to a challenge: `hits(el, x, y)` says whether the topmost
+    // element at a point does. Points outside the window can't be asked, so `asked` may be 0.
+    function ravelAskPoints(R, left, top, right, bottom, steps, hits) {
+        const l = R.max(left, 0);
+        const t = R.max(top, 0);
+        const r = R.min(right, R.winNum(R.winInnerW, 'innerWidth'));
+        const b = R.min(bottom, R.winNum(R.winInnerH, 'innerHeight'));
+        let asked = 0;
+        let hit = 0;
+        if (r - l < 8 || b - t < 8) return { asked, hit };
+        for (let y = 0; y < steps; ++y) {
+            for (let x = 0; x < steps; ++x) {
+                const px = l + (r - l) * (x + 0.5) / steps;
+                const py = t + (b - t) * (y + 0.5) / steps;
+                const el = R.apply(R.docElFromPoint, document, [px, py]);
+                if (!el) continue;
+                ++asked;
+                if (hits(el, px, py)) ++hit;
+            }
+        }
+        return { asked, hit };
+    }
+
+    // Whether an element hides what is behind it, for sure: its own colour, as faint as everything around it
+    // makes it. A picture or a gradient may be see-through, so it doesn't count.
+    function ravelIsOpaque(R, el) {
+        const color = R.css(R.apply(R.getStyle, window, [el]), 'background-color');
+        const parts = R.match(color, R.re.numberRe);
+        if (!parts || parts.length < 3) return false;
+        let opacity = R.test(R.re.alphaRe, color) ? R.parseFloat(parts[parts.length - 1]) : 1;
+        for (let cur = el; cur && R.nodeTypeOf(cur) === 1; cur = R.parentEl(cur)) {
+            const st = R.apply(R.getStyle, window, [cur]);
+            const own = R.parseFloat(R.css(st, 'opacity'));
+            opacity *= (R.isNaN(own) ? 1 : own) * ravelCapFilterOpacity(R, st);
+        }
+        return opacity >= 0.5;
+    }
+
+    // Whether a person can see a point of `el`: nothing solid is over it there. What is over it may still
+    // take the clicks, and an element that lets clicks through isn't in the list at all.
+    function ravelIsSeenAt(R, el, x, y) {
+        const stack = R.apply(R.docElsFromPoint, document, [x, y]);
+        for (let i = 0; i < R.listLength(stack); ++i) {
+            const at = R.listAt(stack, i);
+            if (at === R.helperFrame) continue;
+            if (at === el || R.apply(R.nodeContains, at, [el]) === true) return true;
+            if (ravelIsOpaque(R, at)) return false;
+        }
+        return true;
+    }
+
+    // RAV-291: sites keep a challenge frame on ordinary pages for later, behind the page or a few pixels
+    // small. A person can't see it, so it isn't a challenge now. One in a form or in a known CAPTCHA box
+    // always counts, and so does any that shows, however small it is and whatever see-through thing lies
+    // over it. (Acting on the frame itself is refused either way: ravelIsCaptchaTarget.)
+    function ravelIsBackgroundFrame(R, el) {
+        if (!ravelIsCaptchaIframe(R, el) || ravelElementForm(R, el)) return false;
+        if (R.apply(R.elClosest, el, [__RAVEL_CAP_CANDIDATE_SEL + ',dialog,[role="dialog"]'])) return false;
+        const rect = R.apply(R.elGetRect, el, []);
+        if (!rect || typeof R.docElsFromPoint !== 'function') return false;
+        // One that lets clicks through is never found at a point: it counts, unless it is put behind the page.
+        const st = R.apply(R.getStyle, window, [el]);
+        if (R.test(R.re.noneRe, R.css(st, 'pointer-events')) && !(R.parseFloat(R.css(st, 'z-index')) < 0)) return false;
+        const seen = ravelAskPoints(R, rect.left, rect.top, rect.right, rect.bottom, 5,
+            function(hit, x, y) { return ravelIsSeenAt(R, el, x, y); });
+        return seen.asked > 0 && seen.hit === 0;
+    }
+
+    // Whether a click in the middle of an element would reach it, so nothing lies over it.
+    function ravelIsOnTop(R, el) {
+        const rect = R.apply(R.elGetRect, el, []);
+        if (!rect) return false;
+        const hit = R.apply(R.docElFromPoint, document, [rect.left + rect.width / 2, rect.top + rect.height / 2]);
+        return !!hit && (hit === el || R.apply(R.nodeContains, el, [hit]) === true);
+    }
+
+    // `over`: count only what lies in this rectangle.
+    function ravelVisibleControlCount(R, root, widgets, enough, onTop, over) {
+        const all = R.apply(R.elQsa, root, ['a[href],button,[role="button"],[role="link"],[role="tab"]']);
+        const n = R.listLength(all);
+        let count = 0;
+        for (let i = 0; i < n && count < enough; ++i) {
+            const c = R.listAt(all, i);
+            if (!c || ravelIsInsideAny(R, c, widgets) || !ravelCaptchaElVisible(R, c, 8) || (onTop && !ravelIsOnTop(R, c))) continue;
+            if (over) {
+                const rect = R.apply(R.elGetRect, c, []);
+                const x = rect.left + rect.width / 2;
+                const y = rect.top + rect.height / 2;
+                if (x < over.left || x > over.right || y < over.top || y > over.bottom) continue;
+            }
+            ++count;
+        }
+        return count;
+    }
+
+    // A page a person can use: a field, or a main part or post with several links or buttons of its own
+    // (a challenge page has at most a few, around the challenge). `onTop`: only what nothing lies over.
+    function ravelHasUsablePage(R, ordinaryFields, widgets, onTop) {
+        for (let i = 0; i < ordinaryFields.length; ++i) {
+            if (!onTop || ravelIsOnTop(R, ordinaryFields[i])) return true;
+        }
+        const parts = R.apply(R.docQsa, document, ['main,[role="main"],article,[role="article"],[role="feed"]']);
+        const n = R.min(R.listLength(parts), 40);
+        for (let i = 0; i < n; ++i) {
+            const part = R.listAt(parts, i);
+            if (!part || ravelIsInsideAny(R, part, widgets)) continue;
+            let holdsChallenge = false;
+            for (let j = 0; j < widgets.length && !holdsChallenge; ++j)
+                holdsChallenge = R.apply(R.nodeContains, part, [widgets[j]]) === true;
+            if (!holdsChallenge && ravelCaptchaElVisible(R, part, 16) && ravelVisibleControlCount(R, part, widgets, 5, onTop) >= 5)
+                return true;
+        }
+        return false;
+    }
+
+    // A challenge drawn over most of the window, whatever is behind it: the frame itself, or the
+    // backdrop it sits on (a floating box with nothing else to use in it). Not one that only shows
+    // through the gaps of a page whose own links, buttons or fields are on top.
+    function ravelChallengeCoversPage(R, widgets, ordinaryFields) {
+        if (!widgets.length) return false;
+        const known = [];
+        const isBackdrop = [];
+        const hits = function(el) {
+            if (ravelIsInsideAny(R, el, widgets)) return true;
+            const at = R.indexOfArr(known, el);
+            if (at !== -1) return isBackdrop[at];
+            let holds = false;
+            for (let i = 0; i < widgets.length && !holds; ++i)
+                holds = R.apply(R.nodeContains, el, [widgets[i]]) === true;
+            let backdrop = holds && el !== R.apply(R.docBody, document, []) && el !== R.apply(R.docEl, document, []);
+            for (let i = 0; i < ordinaryFields.length && backdrop; ++i)
+                backdrop = R.apply(R.nodeContains, el, [ordinaryFields[i]]) !== true;
+            if (backdrop) {
+                const position = R.css(R.apply(R.getStyle, window, [el]), 'position');
+                backdrop = (position === 'fixed' || position === 'absolute')
+                    && ravelCaptchaVisibleText(R, el, 500, widgets).length < 500
+                    && ravelVisibleControlCount(R, el, widgets, 5, false) < 5;
+            }
+            R.push(known, el);
+            R.push(isBackdrop, backdrop);
+            return backdrop;
+        };
+        const seen = ravelAskPoints(R, 0, 0, R.winNum(R.winInnerW, 'innerWidth'), R.winNum(R.winInnerH, 'innerHeight'), 6, hits);
+        return seen.asked > 0 && seen.hit >= seen.asked * 0.6 && !ravelHasUsablePage(R, ordinaryFields, widgets, true);
+    }
+
+    // Whether every challenge lies behind a page in use: links and buttons of the page are on top of it.
+    function ravelIsBehindThePage(R, widgets) {
+        const body = R.apply(R.docBody, document, []);
+        for (let i = 0; i < widgets.length; ++i) {
+            if (!ravelIsCaptchaIframe(R, widgets[i])) return false;
+            const rect = R.apply(R.elGetRect, widgets[i], []);
+            if (!rect || ravelVisibleControlCount(R, body, widgets, 5, true, rect) < 5) return false;
+        }
+        return widgets.length > 0;
+    }
+
+    // interstitial: the challenge is the page, so nothing else can be read or used.
+    // widget: a challenge on a page that can be used, or an unclear case: give the page, with a warning,
+    // and refuse the challenge and what sends a form. `widgets.unsure`: something says there is a challenge,
+    // but not where it is, so any form may be its form (ravelIsNearUnsureChallenge).
+    // What says that a challenge is showing (an id, a title, a phrase) never ends in 'none'.
     function ravelDetectCaptchaState(R) {
-        const widgets = ravelFindVisibleCaptchaWidgets(R);
-        const ordinaryFields = ravelFindOrdinaryFields(R, widgets);
-        const hasForm = ordinaryFields.length > 0;
+        const found = ravelFindVisibleCaptchaWidgets(R);
+        const widgets = [];
+        for (let i = 0; i < found.length; ++i) {
+            if (!ravelIsBackgroundFrame(R, found[i])) R.push(widgets, found[i]);
+        }
+        const ordinaryFields = ravelFindOrdinaryFields(R, found);
+        if (ravelChallengeCoversPage(R, widgets, ordinaryFields)) return { state: 'interstitial', widgets };
+        const hasField = ordinaryFields.length > 0;
+        let unsure = false;
 
         const interstitialIds = ['cf-challenge-running', 'challenge-running', 'challenge-form'];
         for (let i = 0; i < interstitialIds.length; ++i) {
             const el = R.apply(R.docGetById, document, [interstitialIds[i]]);
             if (el && (ravelCaptchaElVisible(R, el, 1) || ravelCaptchaVisibleText(R, el, 256).length > 0)) {
-                if (!hasForm) return { state: 'interstitial', widgets };
+                if (!hasField) return { state: 'interstitial', widgets };
+                unsure = true;
+                let holdsField = false;
+                for (let j = 0; j < ordinaryFields.length && !holdsField; ++j)
+                    holdsField = R.apply(R.nodeContains, el, [ordinaryFields[j]]) === true;
+                if (!holdsField && R.indexOfArr(widgets, el) === -1) R.push(widgets, el);
             }
         }
 
         const titleText = R.str(R.apply(R.docTitle, document, []));
         const body = R.apply(R.docBody, document, []);
-        const nonWidgetBodyText = ravelCaptchaVisibleText(R, body, 4096, widgets);
-        if (!hasForm && ((R.test(R.re.interstitial, titleText) && nonWidgetBodyText.length < 1500)
-            || (R.test(R.re.interstitial, nonWidgetBodyText) && nonWidgetBodyText.length < 1200))) {
-            return { state: 'interstitial', widgets };
+        const nonWidgetBodyText = ravelCaptchaVisibleText(R, body, 4096, found);
+        if ((R.test(R.re.interstitial, titleText) && nonWidgetBodyText.length < 1500)
+            || (R.test(R.re.interstitial, nonWidgetBodyText) && nonWidgetBodyText.length < 1200)) {
+            if (!hasField) return { state: 'interstitial', widgets };
+            unsure = unsure || widgets.length === 0;
+        }
+        if (unsure) {
+            widgets.unsure = true;
+            return { state: 'widget', widgets };
         }
 
         if (widgets.length > 0) {
-            if (!hasForm && nonWidgetBodyText.length < 500) {
+            if (!hasField && nonWidgetBodyText.length < 500 && !ravelIsBehindThePage(R, widgets)) {
                 return { state: 'interstitial', widgets };
             }
             return { state: 'widget', widgets };
         }
+        // Only a frame in the background, and hardly a page yet: say so, but don't refuse.
+        if (found.length > 0 && nonWidgetBodyText.length < 500 && !ravelHasUsablePage(R, ordinaryFields, found, false))
+            return { state: 'widget', widgets: found };
         return { state: 'none', widgets: [] };
     }
 
+    // Everything a control is called: its snapshot name, and each other way to name it, as one of them may say
+    // "Verify you are human" and another only "Check". What a person wrote in a field is not its name.
+    function ravelControlNames(R, control) {
+        const field = R.apply(R.elMatches, control, ['textarea,select,[contenteditable]:not([contenteditable="false"]),'
+            + 'input:not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="image"]):not([type="checkbox"]):not([type="radio"])']);
+        let names = R.attr(control, 'aria-label') + ' ' + R.attr(control, 'title') + ' ' + R.attr(control, 'placeholder')
+            + ' ' + R.attr(control, 'alt') + ' ' + ravelFieldLabelText(R, control);
+        if (field) return { field, names };
+        names += ' ' + R.attr(control, 'value') + ' ' + ravelCaptchaVisibleText(R, control, 256);
+        const shown = ravelAccessibleName(control).name;
+        if (shown !== R.attr(control, 'name')) names += ' ' + shown; // nobody sees the name attribute
+        const inside = R.apply(R.elQsa, control, ['[alt],[aria-label],[title],title']);
+        for (let i = 0; i < R.min(R.listLength(inside), 50); ++i) {
+            const el = R.listAt(inside, i);
+            names += ' ' + R.attr(el, 'alt') + ' ' + R.attr(el, 'aria-label') + ' ' + R.attr(el, 'title')
+                + (R.lower(R.tag(el)) === 'title' ? ' ' + R.str(el.textContent) : '');
+        }
+        return { field, names };
+    }
+
+    // On a page with a challenge somewhere: an assistant may use links and fields, but no control that names
+    // the challenge, no button or box without a name, and nothing that is not a control at all (it may hold a
+    // closed shadow root).
+    function ravelIsNearUnsureChallenge(R, el) {
+        if (el === R.apply(R.docBody, document, []) || el === R.apply(R.docEl, document, [])) return false;
+        const control = R.apply(R.elClosest, el, ['a[href],button,input,select,textarea,label,summary,[role="button"],[role="link"],[role="tab"],'
+            + '[role="textbox"],[role="checkbox"],[role="radio"],[role="combobox"],[role="menuitem"],[contenteditable]:not([contenteditable="false"])']);
+        if (!control) return true;
+        let said;
+        try { said = ravelControlNames(R, control); } catch (_) { return true; }
+        if (R.test(R.re.interstitial, said.names) || R.test(R.re.challengeName, said.names)) return true;
+        return !said.field && !R.apply(R.elMatches, control, ['a[href]']) && R.trim(said.names) === '';
+    }
+
     function ravelIsCaptchaTarget(R, el, widgets) {
+        if (ravelIsCaptchaPart(R, el, widgets)) return true;
+        return !!(widgets.unsure && el && el !== R.helperFrame && R.nodeTypeOf(el) === 1 && ravelIsNearUnsureChallenge(R, el));
+    }
+
+    // Part of a challenge that was found. For reading: a snapshot leaves only this out.
+    function ravelIsCaptchaPart(R, el, widgets) {
         if (!el || el === R.helperFrame || R.nodeTypeOf(el) !== 1) return false;
         if (ravelIsInsideAny(R, el, widgets)) return true;
         if (ravelIsCaptchaIframe(R, el) && !ravelIsInvisibleChallengeEl(R, el)) return true;
@@ -1406,7 +1720,7 @@ inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBI
 
     function ravelGuardedFormsInfo(R, widgets) {
         const forms = [];
-        let hasUnscoped = false;
+        let hasUnscoped = widgets.unsure === true;
         for (let i = 0; i < widgets.length; ++i) {
             const f = ravelElementForm(R, widgets[i]);
             if (!f) {

@@ -553,8 +553,9 @@ struct TabDragVerify {
         if (!onScreen(id))
             return false;
         for (auto const& p : pages) {
+            // Low on the page: the hover card of the tab under the pointer may cover its middle.
             if (p.first == id)
-                return near(colorAt(img, at(view(id))), p.second);
+                return near(colorAt(img, at(view(id), 0.5, 0.85)), p.second);
         }
         return false;
     }
@@ -902,7 +903,7 @@ void TabDragVerify::run()
         bool const swapped = paneX(sp2) < paneX(sp1) && stayedHome();
         report(QStringLiteral("a fast flick onto the other pane still swaps them"), kept && swapped,
             QStringLiteral("slips left the panes in order %1, the flick swapped them and opened nothing %2").arg(kept).arg(swapped));
-        tabs->swapSplitPanes(tabs->tabById(sp1)->splitGroupId, 0, 1);
+        tabs->moveSplitPane(sp1, -1);
         pump(200);
     }
 

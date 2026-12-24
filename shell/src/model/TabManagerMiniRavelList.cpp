@@ -98,13 +98,26 @@ void TabManager::scheduleMiniRavelsChanged()
 
 int TabManager::openMiniRavelLink(QString const& url)
 {
-    if (!isWebNavigableUrl(url.trimmed()))
-        return -1;
+    return isWebNavigableUrl(url.trimmed()) ? createMiniRavelTab(url, m_currentWorkspaceId) : -1;
+}
+
+bool TabManager::openNewTabInMiniRavel(QString const& url, QString const& workspaceId)
+{
+    if (!m_onlyMiniRavel)
+        return false;
+    // A javascript: address has no page to run on.
+    if (!url.trimmed().startsWith(QStringLiteral("javascript:"), Qt::CaseInsensitive))
+        emit miniRavelNewTabOpened(createMiniRavelTab(url, workspaceId));
+    return true;
+}
+
+int TabManager::createMiniRavelTab(QString const& url, QString const& workspaceId)
+{
     CreateTabOptions opts;
     opts.url = url.trimmed();
     opts.skipStartPage = true;
     opts.startUnloaded = true;
-    opts.workspaceId = m_currentWorkspaceId;
+    opts.workspaceId = workspaceId;
     opts.miniRavelLink = true;
     return createTabInternal(opts);
 }
@@ -151,14 +164,14 @@ bool TabManager::miniRavelIsNeeded(int id) const
     return tab && (tab->isAudible || (blockersOf(tab->webView) & kInUse) || downloads->hasActiveDownloadForTab(id));
 }
 
-int TabManager::miniRavelToMakeRoom() const
+int TabManager::miniRavelToMakeRoom(int newId) const
 {
-    if (miniRavelCount() < kMaxMiniRavels)
+    if (miniRavelCount() < kMaxMiniRavels + (newId >= 0 ? 1 : 0))
         return -1;
     QVariantList const rows = miniRavels();
     for (auto it = rows.crbegin(); it != rows.crend(); ++it) {
         int const id = it->toMap().value(QStringLiteral("id")).toInt();
-        if (!miniRavelIsNeeded(id))
+        if (id != newId && !miniRavelIsNeeded(id))
             return id;
     }
     return -1;

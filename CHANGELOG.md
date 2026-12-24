@@ -1,21 +1,10 @@
 # What's new in Ravel
 
 Every Ravel build, newest first, in plain words. Each build names the Ladybird
-engine it was built with, and a build with a newer engine starts with highlights
+engine it was built with, and a build with a newer engine also has highlights
 from the Ladybird team's work on it.
 
 ## 0.1.0-nightly.13 · December 23, 2026 · Ladybird engine of December 23, 2026
-
-### Engine: Ladybird of December 23, 2026
-
-Highlights from the Ladybird team's work on the engine:
-
-- Tabs you switch away from let go of some of the memory used to draw them sooner.
-- The Ladybird team reports faster scripts, such as ones that search and replace text or copy lists.
-- Charts and other drawings on a page skip drawing work that nobody would see.
-- Pages keep running while the helpers that play their sound and video or decode their pictures start.
-- Some pages built as grids line up closer to how other browsers show them.
-- Text files on your computer with unusual endings open as text.
 
 ### Fixed
 
@@ -36,6 +25,17 @@ Highlights from the Ladybird team's work on the engine:
 ### Smaller
 
 - **If Ravel is stuck and can't open a link from another app, your desktop now tells you.** After 30 seconds without an answer, a message names the site and says the link was not opened. Your desktop needs to support notifications.
+
+### Engine: Ladybird of December 23, 2026
+
+Highlights from the Ladybird team's work on the engine:
+
+- Tabs you switch away from let go of some of the memory used to draw them sooner.
+- The Ladybird team reports faster scripts, such as ones that search and replace text or copy lists.
+- Charts and other drawings on a page skip drawing work that nobody would see.
+- Pages keep running while the helpers that play their sound and video or decode their pictures start.
+- Some pages built as grids line up closer to how other browsers show them.
+- Text files on your computer with unusual endings open as text.
 
 ## 0.1.0-nightly.12 · December 22, 2026 · Ladybird engine of December 22, 2026
 
@@ -59,17 +59,6 @@ Highlights from the Ladybird team's work on the engine:
 
 ## 0.1.0-nightly.11 · December 22, 2026 · Ladybird engine of December 22, 2026
 
-### Engine: Ladybird of December 22, 2026
-
-Highlights from the Ladybird team's work on the engine:
-
-- Pages can now ask to share your screen. Your desktop's own dialog asks you first, every time.
-- Many common script operations run faster, on sites from web mail to online editors.
-- Ladybird has its own memory manager now, built to give unused memory back to your computer.
-- Japanese and Chinese pages show emphasis marks and upright numbers in vertical text.
-- Downloaded files get the same names as in other browsers.
-- HDR photos show the right brightness on ordinary screens.
-
 ### New
 
 - **Tabs move into Mini Ravel and back without reloading.** Your scroll position, typed text and playing video come along, and the tab returns to its old spot instead of leaving a copy. Pages that start in Mini Ravel become tabs the same way, except in Spaces with separate logins, where they load fresh.
@@ -92,6 +81,17 @@ Highlights from the Ladybird team's work on the engine:
 - **On a new account, a Boost file you add by hand shows up right away.** Ravel only noticed it after a restart if its settings folder didn't exist yet.
 - **Ravel starts even if your system names one of its folders without a full path.** It ignores such a setting, as Linux rules ask, and uses the usual folder. Settings and tabs already saved in the other folder stay there but aren't read; run from a terminal, Ravel names the setting, the reason and the folder it uses.
 
+### Engine: Ladybird of December 22, 2026
+
+Highlights from the Ladybird team's work on the engine:
+
+- Pages can now ask to share your screen. Your desktop's own dialog asks you first, every time.
+- Many common script operations run faster, on sites from web mail to online editors.
+- Ladybird has its own memory manager now, built to give unused memory back to your computer.
+- Japanese and Chinese pages show emphasis marks and upright numbers in vertical text.
+- Downloaded files get the same names as in other browsers.
+- HDR photos show the right brightness on ordinary screens.
+
 ## 0.1.0-nightly.10 · December 21, 2026 · Ladybird engine of December 20, 2026
 
 ### New
@@ -106,15 +106,6 @@ Highlights from the Ladybird team's work on the engine:
 - **Heavy sites load and update faster with Ravel's built-in ad and cookie blocking turned on.** Nearly 300 cookie-banner and ad hiding rules now use faster matching inside the browser engine, cutting page-load and DOM-update overhead on busy sites with no reduction in what gets blocked.
 
 ## 0.1.0-nightly.9 · December 21, 2026 · Ladybird engine of December 20, 2026
-
-### Engine: Ladybird of December 20, 2026
-
-Highlights from the Ladybird team's work on the engine:
-
-- 67 changes to how pages are laid out and styled.
-- 66 changes to how pages and web features behave.
-- 21 changes to how fast and how correctly pages run scripts.
-- 14 changes to audio and video playback.
 
 ### New
 
@@ -143,6 +134,15 @@ Highlights from the Ladybird team's work on the engine:
 - **Opening a sleeping YouTube tab now resumes cleanly without playing, pausing, and reloading.** Videos that were paused before sleep stay paused instead of starting briefly and pausing when the page finishes loading, videos that were playing keep playing without an extra seek or rebuffer, and clicking play works on the first try.
 - **Busy sites now share one network connection instead of opening several at once.** Ravel's web engine now includes the network library fixes used in official Ladybird builds, reducing extra handshakes and request stalls on sites that load many items from the same server.
 
+### Engine: Ladybird of December 20, 2026
+
+Highlights from the Ladybird team's work on the engine:
+
+- 67 changes to how pages are laid out and styled.
+- 66 changes to how pages and web features behave.
+- 21 changes to how fast and how correctly pages run scripts.
+- 14 changes to audio and video playback.
+
 ## 0.1.0-nightly.8 · December 19, 2026 · Ladybird engine of December 19, 2026
 
 ### New
@@ -164,15 +164,6 @@ Highlights from the Ladybird team's work on the engine:
 
 ## 0.1.0-nightly.7 · December 19, 2026 · Ladybird engine of December 19, 2026
 
-### Engine: Ladybird of December 19, 2026
-
-Highlights from the Ladybird team's work on the engine:
-
-- Passwords and sign-in tokens sent to websites are no longer saved in the page cache on disk.
-- Clicking a page to stop middle-button auto-scrolling no longer clicks links underneath.
-- File downloads work on sites like GitHub releases that attach strict sandbox headers.
-- Faster page layout, script execution, and accessibility tree building across sites.
-
 ### New
 
 - **Space cards in Automation settings now carry a soft wash of each Space's colour.** The gentle left-to-right tint behind each Space's header makes it easier to tell your Spaces apart at a glance while keeping text clear in both dark and light modes.
@@ -190,21 +181,16 @@ Highlights from the Ladybird team's work on the engine:
 
 - **Ravel stays quieter while idle and shows its window faster when you open it.** The unresponsive-page check now pauses when hidden or minimised and checks a quiet visible page far less often, while still catching hung tabs. On launch, the window draws before ad-block lists are built, keeping the first page filtered, and the Nix package skips a redundant startup check.
 
-## 0.1.0-nightly.6 · December 19, 2026 · Ladybird engine of December 17, 2026
-
-### Engine: Ladybird of December 17, 2026
+### Engine: Ladybird of December 19, 2026
 
 Highlights from the Ladybird team's work on the engine:
 
-- 76 changes to how pages and web features behave.
-- 73 changes to how fast and how correctly pages run scripts.
-- 72 changes to how pages are laid out and styled.
-- 14 changes to how pages and images are drawn.
-- Pages with extremely deeply nested HTML no longer crash the tab.
-- Color emoji now show up on Linux even when no emoji font is installed.
-- Many speed-ups to how quickly pages run their scripts.
-- More animated SVG graphics now play correctly.
-- Selecting and copying long passages of text is faster.
+- Passwords and sign-in tokens sent to websites are no longer saved in the page cache on disk.
+- Clicking a page to stop middle-button auto-scrolling no longer clicks links underneath.
+- File downloads work on sites like GitHub releases that attach strict sandbox headers.
+- Faster page layout, script execution, and accessibility tree building across sites.
+
+## 0.1.0-nightly.6 · December 19, 2026 · Ladybird engine of December 17, 2026
 
 ### New
 
@@ -276,6 +262,20 @@ Highlights from the Ladybird team's work on the engine:
 - **Idle or slow programs can no longer tie up the local automation service.** Connections that stall are closed, so other scripts and the command-line tool still get an answer.
 - **The open-source licenses page now lists toml++.** Ravel now uses it to read its settings files, so its license ships with Ravel too.
 - **Outside NixOS, Ravel tells you when NVIDIA's own driver means it has to draw with the processor.** The notice suggests nixGL or your distro's Ravel package for faster drawing. Laptops that also have an Intel or AMD graphics chip draw with that chip and see no notice.
+
+### Engine: Ladybird of December 17, 2026
+
+Highlights from the Ladybird team's work on the engine:
+
+- 76 changes to how pages and web features behave.
+- 73 changes to how fast and how correctly pages run scripts.
+- 72 changes to how pages are laid out and styled.
+- 14 changes to how pages and images are drawn.
+- Pages with extremely deeply nested HTML no longer crash the tab.
+- Color emoji now show up on Linux even when no emoji font is installed.
+- Many speed-ups to how quickly pages run their scripts.
+- More animated SVG graphics now play correctly.
+- Selecting and copying long passages of text is faster.
 
 ## 0.1.0-nightly.20261216 · December 16, 2026 · Ladybird engine of December 12, 2026
 

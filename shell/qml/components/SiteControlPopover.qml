@@ -680,7 +680,8 @@ GlassPopup {
                                 return
                             const tid = Number(siteControls.tabManager.activeTabId)
                             if (Boolean(siteControls.site.activeTabIsSplit)) {
-                                siteControls.tabManager.unsplitTab(tid)
+                                // The page you are in fills the window (RAV-264).
+                                siteControls.tabManager.unsplitTab(tid, true)
                                 siteControls.refresh()
                             } else {
                                 siteControls._suppressFocusReturnOnClose = true

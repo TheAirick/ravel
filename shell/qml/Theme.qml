@@ -290,6 +290,13 @@ QtObject {
     readonly property int windowResizeCorner: 12
 
     readonly property int canvasInset: RavelConfig.windowInset
+
+    // ---- RAV-264 the handle in the frame above each page of a split ----
+    readonly property int splitHandleMinFrame: 4    // a thinner frame has no room for it
+    readonly property int splitHandleNear: 32       // the bar shows this close to a page's top
+    readonly property int splitHandleCorner: 12     // not grabbed this close to a page's corners
+    readonly property int splitHandleResizeEdge: 2  // what is left of the frame for resizing a floating window
+    readonly property int splitDragStart: 8         // sideways, for pages
     readonly property int canvasRadius: RavelConfig.windowRadius
 
     // ---- RAV-40 pop-out cards nested inside the web canvas ----

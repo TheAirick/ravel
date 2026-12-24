@@ -234,6 +234,15 @@ Item {
         sequence: "Ctrl+Alt+["
         onActivated: shortcutsRoot.tabManager.focusPreviousSplitPane()
     }
+    // RAV-264: move the page you are in. With Shift held most layouts send { and }.
+    Shortcut {
+        sequences: ["Ctrl+Alt+Shift+[", "Ctrl+Alt+Shift+{", "Ctrl+Alt+{"]
+        onActivated: shortcutsRoot.tabManager.moveSplitPane(shortcutsRoot.tabManager.activeTabId, -1)
+    }
+    Shortcut {
+        sequences: ["Ctrl+Alt+Shift+]", "Ctrl+Alt+Shift+}", "Ctrl+Alt+}"]
+        onActivated: shortcutsRoot.tabManager.moveSplitPane(shortcutsRoot.tabManager.activeTabId, 1)
+    }
 
     // Passive observer to distinguish OS key auto-repeat from separate key presses so held
     // Ctrl+Alt+Left/Right throttles to ~120 ms per step while separate taps never drop (RAV-108 / 01a28fb4).

@@ -1671,6 +1671,8 @@ Item {
     }
 
     MouseArea {
+        id: topResizeEdge
+        objectName: "topResizeEdge"
         visible: host.floatingResizeEnabled
         anchors.top: parent.top
         anchors.left: parent.left
@@ -1680,6 +1682,18 @@ Item {
         height: Theme.windowResizeEdge
         cursorShape: Qt.SizeVerCursor
         z: 30
+        // RAV-264: above the pages of a split the frame is mostly their handle; the outermost pixels
+        // still resize the window.
+        containmentMask: QtObject {
+            function contains(point: point): bool {
+                const inside = point.x >= 0 && point.x <= topResizeEdge.width && point.y >= 0 && point.y <= topResizeEdge.height
+                const canvas = host.webCanvas
+                if (!inside || !canvas || !canvas.pageHandlesShown)
+                    return inside
+                const x = topResizeEdge.x + point.x
+                return point.y < Theme.splitHandleResizeEdge || x < canvas.x || x > canvas.x + canvas.width
+            }
+        }
         onPressed: if (host.targetWindow) host.targetWindow.startSystemResize(Qt.TopEdge)
     }
 

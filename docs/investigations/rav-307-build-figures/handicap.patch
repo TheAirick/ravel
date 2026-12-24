@@ -1,0 +1,105 @@
+From a7cddece537f5591a8071f63fdf91eabefa74de4 Mon Sep 17 00:00:00 2001
+From: TheAirick <230731104+TheAirick@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 11:28:08 -0800
+Subject: [PATCH] RAV-307 proof only, never merged: nightly 12 made slower and
+ heavier on purpose
+
+---
+ shell/qml/components/ChromeHost.qml |  3 +++
+ shell/src/main.cpp                  | 10 ++++++++++
+ shell/tools/ravel-helper-launcher.c | 30 +++++++++++++++++++++++++++++
+ 3 files changed, 43 insertions(+)
+
+diff --git a/shell/qml/components/ChromeHost.qml b/shell/qml/components/ChromeHost.qml
+index 8b276a8..8c08aed 100644
+--- a/shell/qml/components/ChromeHost.qml
++++ b/shell/qml/components/ChromeHost.qml
+@@ -689,6 +689,9 @@ Item {
+     function openNewTabAndFocusUrl() {
+         if (!host.tabManager)
+             return
++        // RAV-307 proof only, never merged: a new tab takes 20 ms longer.
++        var handicapUntil = Date.now() + 20
++        while (Date.now() < handicapUntil) {}
+         host.tabManager.beginDraft()
+         if (RavelConfig.newTabPage === "search-box") {
+             if (host.targetWindow && host.targetWindow.openAddressSearchBox)
+diff --git a/shell/src/main.cpp b/shell/src/main.cpp
+index 78828c8..fcfa331 100644
+--- a/shell/src/main.cpp
++++ b/shell/src/main.cpp
+@@ -388,6 +388,16 @@ int main(int argc, char* argv[])
+     }
+ 
+     QApplication app(argc, argv);
++    // RAV-307 proof only, never merged: 150 ms later to start, 60 MB heavier.
++    static std::string const s_handicapBallast = [] {
++        std::string ballast(60 * 1024 * 1024, '\0');
++        unsigned noise = 1;
++        for (char& byte : ballast)
++            byte = static_cast<char>((noise = noise * 1103515245u + 12345u) >> 16);
++        return ballast;
++    }();
++    if (s_handicapBallast.back() != 'x')
++        usleep(150 * 1000);
+     QString const rawLaunchArg0 = (argc > 0 && argv[0]) ? QFile::decodeName(argv[0]) : QString();
+     QString const initialLaunchArg0 = (!rawLaunchArg0.isEmpty() && rawLaunchArg0.contains(QLatin1Char('/')))
+         ? QDir::cleanPath(QFileInfo(rawLaunchArg0).absoluteFilePath())
+diff --git a/shell/tools/ravel-helper-launcher.c b/shell/tools/ravel-helper-launcher.c
+index 6aebe81..fd8612e 100644
+--- a/shell/tools/ravel-helper-launcher.c
++++ b/shell/tools/ravel-helper-launcher.c
+@@ -31,6 +31,10 @@
+ #include <string.h>
+ #include <time.h>
+ #include <unistd.h>
++#include <signal.h>
++#include <sys/mman.h>
++#include <sys/prctl.h>
++#include <sys/random.h>
+ 
+ static long long const kMaxWaitNs = 500LL * 1000 * 1000;
+ 
+@@ -55,6 +59,30 @@ static int inTabScope(void)
+     return strstr(buf, "/ravel-tab-process-") != NULL;
+ }
+ 
++// RAV-307 proof only, never merged: every renderer drags 12 MB along and stands still about a tenth of the time.
++static void dragAlong(void)
++{
++    pid_t const renderer = getpid();
++    if (fork() != 0)
++        return;
++    prctl(PR_SET_PDEATHSIG, SIGKILL);
++    prctl(PR_SET_NAME, "ravel-handicap");
++    close_range(3, ~0U, 0);
++    size_t const size = 12 * 1024 * 1024;
++    char* mem = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++    for (size_t i = 0; mem != MAP_FAILED && i < size; i += 4096)
++        if (getrandom(mem + i, 4096, 0) < 0)
++            break;
++    while (getppid() == renderer) {
++        struct timespec still = { 0, 2 * 1000 * 1000 }, run = { 0, 14 * 1000 * 1000 };
++        kill(renderer, SIGSTOP);
++        nanosleep(&still, NULL);
++        kill(renderer, SIGCONT);
++        nanosleep(&run, NULL);
++    }
++    _exit(0);
++}
++
+ int main(int argc, char** argv)
+ {
+     (void)argc;
+@@ -102,6 +130,8 @@ int main(int argc, char** argv)
+         }
+     }
+ 
++    if (strcmp(name, "ladybird-render") == 0)
++        dragAlong();
+     execv(path, argv);
+     int const pinnedErr = errno;
+     // The pinned file can't be run (a /proc this user can't read the shell's fds in): the real helper
+-- 
+2.55.0
+

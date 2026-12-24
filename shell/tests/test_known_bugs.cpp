@@ -309,9 +309,16 @@ QString random_space(FuzzState& st, Ravel::TabManager const& m)
 
 void random_op(FuzzState& st, Ravel::TabManager& m)
 {
-    int const op = st.pick(33);
+    int const op = st.pick(34);
     auto url = [&]() { return QStringLiteral("https://site%1.example/").arg(++st.urlCounter); };
     switch (op) {
+    case 33: {
+        int const t = random_tab(st, m);
+        int const step = st.coin() ? 1 : -1;
+        bool const ok = m.moveSplitPane(t, step);
+        st.log << QStringLiteral("moveSplitPane(%1, %2) -> %3").arg(t).arg(step).arg(ok);
+        break;
+    }
     case 0:
     case 1: {
         QString const u = url();

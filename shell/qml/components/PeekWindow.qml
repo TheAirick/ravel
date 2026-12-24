@@ -610,6 +610,8 @@ Window {
         peekWin.peekPrivateSession = Boolean(context.isPrivate)
         peekWin.peekFromEssential = Boolean(context.isEssential)
         peekWin.focusUrlOnOpen = false
+        if (peekWin.mainWindow && peekWin.mainWindow.visible)
+            peekWin.standaloneMode = false
         peekWin.syncHostedTabView()
         if (!alreadyOpen && Motion.miniRavelFadeIn > 0) {
             peekWin.cardOpacity = 0.0
@@ -897,7 +899,6 @@ Window {
         peekWin.closeSpacePicker(true)
         if (peekWebContextMenu.visible || peekWebContextMenu._openIntent)
             peekWebContextMenu.closeInternally()
-        var wasStandalone = peekWin.standaloneMode
         if (detachClean && webViewLoader.item && webViewLoader.item.hasLivePage())
             webViewLoader.item.detachForCleanClose(peekWin.closeTimeoutMs)
         teardownWebView()
@@ -913,14 +914,22 @@ Window {
             peekWin.stopTransitions()
         }
         peekWin.dismissed()
-        if (wasStandalone && !peekWin.mainWindowClosing && peekWin.mainWindow && !peekWin.mainWindow.visible) {
-            if (!peekWin.miniRavels || !peekWin.miniRavels.hasOtherWindow(peekWin)) {
-                peekWin.mainWindow.close()
-                Qt.quit()
-            }
-        } else if (!wasStandalone && peekWin._besideMain && !peekWin.mainWindowClosing && peekWin.mainWindow && peekWin.mainWindow.visible) {
+        if (peekWin.mainWindowClosing || !peekWin.mainWindow)
+            return
+        if (!peekWin.mainWindow.visible)
+            peekWin.endRavel()
+        else if (peekWin._besideMain)
             peekWin.mainWindow.requestActivate()
-        }
+    }
+
+    // This window has closed and the main window isn't open. If it was the last Mini Ravel, nothing of Ravel
+    // can be seen: it ends. With a download running, DownloadsManager ends it once that is done; a new link
+    // opens a window again.
+    function endRavel() {
+        if (DownloadsManager.activeCount > 0 || (peekWin.miniRavels && peekWin.miniRavels.hasOtherWindow(peekWin)))
+            return
+        peekWin.mainWindow.close()
+        Qt.quit()
     }
 
     // Opens this window on the workspace the person is on. Niri and GNOME open a window that belongs to
@@ -1339,10 +1348,8 @@ Window {
             webViewLoader.item.detachForCleanClose(peekWin.closeTimeoutMs)
         teardownWebView()
         close.accepted = true
-        if (peekWin.standaloneMode && !peekWin.mainWindowClosing && peekWin.mainWindow && !peekWin.mainWindow.visible) {
-            peekWin.mainWindow.close()
-            Qt.quit()
-        }
+        if (!peekWin.mainWindowClosing && peekWin.mainWindow && !peekWin.mainWindow.visible)
+            peekWin.endRavel()
     }
 
     Component.onDestruction: {

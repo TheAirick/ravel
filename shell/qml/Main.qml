@@ -71,7 +71,8 @@ Window {
     height: Theme.windowDefaultHeight
     minimumWidth: Theme.windowMinWidth
     minimumHeight: Theme.windowMinHeight
-    visible: !(startInPeekMode && RavelConfig.peekEnabled)
+    // Decided once, at the start: the "Use Mini Ravel" switch must not open or hide this window later.
+    visible: !startInPeekMode
     flags: Qt.Window | Qt.FramelessWindowHint
     color: isZeroChrome ? Theme.canvasBackdrop : "transparent"
     title: tabManager.activeTitle.length > 0 ? (tabManager.activeTitle + " — Ravel") : qsTr("Ravel")
@@ -151,7 +152,7 @@ Window {
         if (commandPalette.activeOpen)
             commandPalette.openedPeekThisRun = true
         // The start page and Settings are not in the list, and a link replaces the page it finds here.
-        var note = (url && peekWindow.miniRavelId < 0) ? miniRavels.makeRoom() : ""
+        var note = (url && peekWindow.miniRavelId < 0) ? miniRavels.makeRoom(-1) : ""
         peekWindow.openPeekForSpace(url || "", Boolean(focusUrl), spaceId, wantPrivate)
         if (note.length > 0)
             peekWindow.showNotice(note, false)
@@ -470,6 +471,8 @@ Window {
     function openUrlFromPeekInMainWindow(url) {
         if (!url || !tabManager || !tabManager.isWebNavigableUrl(url))
             return -1
+        if (tabManager.openNewTabInMiniRavel(url.trim(), miniRavels.current.activeSpaceId))
+            return -1
         peekWindow.standaloneMode = false
         if (!root.visible)
             root.visible = true
@@ -754,6 +757,8 @@ Window {
     }
 
     function hasEscapeAction() {
+        if (webCanvas.pageDragActive)
+            return true
         if (webCanvas.selectPopupOpen)
             return true
         if (webCanvas.beforeUnloadBarVisible)
@@ -802,6 +807,10 @@ Window {
     }
 
     function handleEscapeAction() {
+        if (webCanvas.pageDragActive) {
+            webCanvas.cancelPageDrag()
+            return
+        }
         if (webCanvas.selectPopupOpen && webCanvas.selectPopupItem) {
             webCanvas.selectPopupItem.dismissByKeyboard()
             return
@@ -886,6 +895,7 @@ Window {
     TabManager {
         id: tabManager
         objectName: "tabManager"
+        onlyMiniRavel: root.onlyMiniRavel
         onOpenInPeekRequested: function(url, focusUrl) {
             root.openPeekWindow(url, focusUrl)
         }
@@ -1028,6 +1038,12 @@ Window {
             root.mainWindowClosing = false
             root.becomeFullRavel()
         }
+    }
+
+    Binding {
+        target: DownloadsManager
+        property: "finishBeforeRavelEnds"
+        value: root.onlyMiniRavel
     }
 
     // The main window opens after a start with only Mini Ravel: from here on it is a full start.
@@ -1193,7 +1209,7 @@ Window {
         TabLifecycleManager.bind(tabManager, mediaController)
         PaletteProvider.bind(tabManager, RavelConfig, TabLifecycleManager, FallbackLauncher, null, HistoryStore)
         var restored = false
-        var startPeek = root.startInPeekMode && RavelConfig.peekEnabled
+        var startPeek = root.startInPeekMode
         if (root.sessionPersistenceEnabled && !root.resetSession)
             restored = tabManager.loadSession(startPeek || root.initialUrl.length > 0)
         if (!startPeek) {

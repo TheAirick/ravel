@@ -185,6 +185,23 @@ int main(int argc, char* argv[])
             == QStringLiteral("0.1.0 (test build)"),
         "formatDisplayVersion: maps base +dev to (test build)");
 
+    // RAV-261: release notes open our own page, at a build only for exactly "X.Y.Z-nightly.N".
+    QString const notesPage = QStringLiteral("https://ravelbrowser.com/release-notes/");
+    for (char const* build : { "0.1.0-nightly.13", "1.20.3-nightly.6" }) {
+        check(Ravel::BuildInfo::releaseNotesUrlForVersion(QString::fromUtf8(build))
+                == notesPage + QLatin1Char('#') + QString::fromUtf8(build),
+            "releaseNotesUrlForVersion: a nightly opens the page at that build");
+    }
+    for (char const* other : { "", "0.1.0", "0.1.0+dev", "0.1.0-nightly.13+dev", "0.1.0-nightly", "0.1.0-nightly.0",
+             "0.1.0-nightly.013", "0.1.0-nightly.13.2", "0.1.0-rc.1", "0.1-nightly.13", "01.1.0-nightly.13",
+             "v0.1.0-nightly.13", "0.1.0-nightly.13\n", " 0.1.0-nightly.13", "0.1.0-nightly.13#x", "0.1.0-nightly.13/../x" }) {
+        check(Ravel::BuildInfo::releaseNotesUrlForVersion(QString::fromUtf8(other)) == notesPage,
+            "releaseNotesUrlForVersion: anything else opens the page at the top");
+    }
+    check(Ravel::BuildInfo::repositoryUrl() == QStringLiteral("https://github.com/TheAirick/ravel")
+            && Ravel::BuildInfo::reportProblemUrl().startsWith(QStringLiteral("https://github.com/TheAirick/ravel/issues/new?")),
+        "links to the GitHub page itself stay as they are");
+
     // -------------------------------------------------------------------------
     // 5. Runtime wrapper env override + immediate unset (for Nix symlinkJoin)
     // -------------------------------------------------------------------------
@@ -207,6 +224,8 @@ int main(int argc, char* argv[])
                 && Ravel::BuildInfo::buildDate().timeZone() == QTimeZone::utc()
                 && Ravel::BuildInfo::buildRev() == QStringLiteral("abc1234"),
             "initFromEnvironment: exposes runtime version, UTC date, and short hash");
+        check(Ravel::BuildInfo::releaseNotesUrl() == notesPage + QStringLiteral("#0.1.0-nightly.12"),
+            "releaseNotesUrl: opens at the running build");
         check(Ravel::BuildInfo::versionLine() == QStringLiteral("Version 0.1.0-nightly.12 · built Dec 18, 2026")
                 && !Ravel::BuildInfo::versionLine().contains(QStringLiteral("abc1234")),
             "initFromEnvironment: About line uses runtime nightly version and UTC date without hash");
@@ -235,6 +254,7 @@ int main(int argc, char* argv[])
                 && devReportBody.contains(QStringLiteral("Ravel 0.1.0-nightly.12+dev"))
                 && Ravel::BuildInfo::cliVersion().startsWith(QStringLiteral("0.1.0-nightly.12+dev")),
             "initFromEnvironment: About shows (test build) while copy/report/CLI keep +dev");
+        check(Ravel::BuildInfo::releaseNotesUrl() == notesPage, "releaseNotesUrl: a developer build opens at the top");
 
         // Explicit invalid runtime values must fall back to plain version rather than leaking compiled-in stamp.
         qputenv("RAVEL_BUILD_VERSION", "bad\nver");
