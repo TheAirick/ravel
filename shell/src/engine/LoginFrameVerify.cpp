@@ -277,7 +277,7 @@ private:
         else
             return "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n" + common + "\r\n";
         // Asks for a process of its own, where the engine works out the frame's place another way.
-        return QByteArray("HTTP/1.1 200 OK\r\n") + (id == QStringLiteral("click-own-process") ? "Origin-Agent-Cluster: ?1\r\n" : "")
+        return QByteArray("HTTP/1.1 200 OK\r\n") + (id == QStringLiteral("click-own-process") || query.queryItemValue(QStringLiteral("case")) == QStringLiteral("slow") ? "Origin-Agent-Cluster: ?1\r\n" : "")
             + "Content-Type: text/html; charset=utf-8\r\nContent-Length: " + QByteArray::number(html.size()) + "\r\n" + common + "\r\n" + html;
     }
 
@@ -308,7 +308,8 @@ private:
         return "<!DOCTYPE html><meta charset=utf-8><title>Login box</title><style>body{margin:0;background:#fff}"
                "input{position:absolute;left:30px;width:240px;height:32px;box-sizing:border-box}#u{top:40px}#p{top:90px}</style>"
                "<form action=\"/signed-in\">" + fields(extra) + "</form><script>" + watch(id)
-            + "watchBox(document.getElementById('u'), document.getElementById('p'));</script>";
+            + "watchBox(document.getElementById('u'), document.getElementById('p'));"
+              "addEventListener('message', (e) => { if (e.data === 'hide') document.forms[0].style.opacity = 0; });</script>";
     }
 
     QByteArray casePage(QString const& name) const
@@ -357,6 +358,28 @@ private:
                 + "'; document.body.append(f); }, 500);</script>";
         else if (name == QStringLiteral("newsletter-and-frame"))
             body = "<input type=\"email\" id=\"news\" placeholder=\"Email\">" + frame(box(kSecure));
+        else if (name == QStringLiteral("own-hidden-and-frame"))
+            body = "<form style=\"opacity:0\"><input name=\"username\" autocomplete=\"username\"></form>" + frame(box(kSecure));
+        else if (name == QStringLiteral("two-step") || name == QStringLiteral("two-step-nested"))
+            // A box in a frame, and the first step of a sign-in in the page itself, shown later.
+            body = "<form id=\"step\" style=\"display:none\"><input id=\"first\" name=\"username\" autocomplete=\"username\""
+                   " style=\"position:absolute;left:30px;top:20px;width:240px;height:32px\"><button>Next</button></form><div id=\"around\">"
+                + frame(name == QStringLiteral("two-step") ? box(kSecure) : https(kWww, QStringLiteral("/page?case=in-") + name).toLatin1()) + "</div>";
+        else if (name == QStringLiteral("in-two-step-nested"))
+            body = frame(https(kSecure, QStringLiteral("/box?id=") + name.mid(3)).toLatin1());
+        else if (name == QStringLiteral("one-place"))
+            body = "<iframe src=\"/page?case=plain\"></iframe>" + frame(box(kSecure));
+        else if (name == QStringLiteral("one-leaves"))
+            body = frame(box(kWww)) + "<iframe id=\"slow\" style=\"top:400px;height:60px\" src=\""
+                + https(kSecure, QStringLiteral("/page?case=slow")).toLatin1() + "\"></iframe>";
+        else if (name == QStringLiteral("slow"))
+            body = "<script>addEventListener('message', (e) => { const end = performance.now() + e.data; while (performance.now() < end) {} });</script>";
+        else if (name == QStringLiteral("many")) {
+            for (int i = 0; i < 40; ++i)
+                body += "<iframe style=\"left:" + QByteArray::number(560 + i % 8 * 24) + "px;top:" + QByteArray::number(150 + i / 8 * 24)
+                    + "px;width:20px;height:20px\" src=\"/page?case=plain\"></iframe>";
+            body += frame(box(kSecure));
+        }
         else if (name == QStringLiteral("foreign-newsletter"))
             body = frame(https(kOther, QStringLiteral("/page?case=newsletter")).toLatin1());
         else if (name == QStringLiteral("newsletter"))
@@ -651,6 +674,217 @@ struct Checks {
         pumpUntil([&] { return v.tabs.activeTabId() == tab; }, 2000);
     }
 
+    // What a search tells, without the list.
+    QVariantMap look()
+    {
+        QVariantMap got;
+        bool done = false;
+        view()->probeAutofillField(true, [&](QVariantMap const& answer) { got = answer; done = true; }, 1500);
+        pumpUntil([&] { return done; }, 4000);
+        return got;
+    }
+
+    QString js(QString const& code)
+    {
+        QString out;
+        bool done = false;
+        view()->evaluateJavaScript(code, [&](QString const& r) { out = r; done = true; });
+        pumpUntil([&] { return done; }, 3000);
+        return out;
+    }
+
+    struct Fill {
+        CredentialFillOutcome outcome { CredentialFillOutcome::Succeeded };
+        QString said;
+        int sent { 0 }; // logins that went to the page's process
+    };
+
+    // Asks the page to fill the bank's login into the box a search found; `meanwhile` happens right after that.
+    Fill fill(QVariantMap const& found, QString const& origin, std::function<void()> const& meanwhile = {})
+    {
+        CredentialSecret secret;
+        secret.username = kUser;
+        secret.password = kPassword;
+        Fill result;
+        bool done = false;
+        int const before = view()->fillScriptsSentForTesting();
+        view()->fillCredentials(origin, secret, false, QStringLiteral("username"), found.value(QStringLiteral("fieldToken")).toString(),
+            [&](CredentialFillOutcome outcome, QString const& said) { result.outcome = outcome; result.said = said; done = true; });
+        if (meanwhile)
+            meanwhile();
+        if (!pumpUntil([&] { return done; }, 6000))
+            result.said = QStringLiteral("no answer");
+        pumpMs(200);
+        result.sent = view()->fillScriptsSentForTesting() - before;
+        return result;
+    }
+
+    // A frame that stops being seen gets no login: not from a list that was open already, not from a new search,
+    // and a box the person sees in the page itself is found instead.
+    void hiddenFrame(QString const& name, QString const& how, QString const& hide)
+    {
+        QString const secure = sites.https(kSecure, QString());
+        QString const step = QStringLiteral("19.hidden-frame.") + how;
+        bool const there = open(name);
+        sites.forget(name);
+        QVariantMap const before = look();
+        view()->runJavaScript(hide);
+        pumpMs(250);
+        Fill const late = fill(before, secure);
+        v.report(step + QStringLiteral(".after-the-search"),
+            there && before.value(QStringLiteral("origin")).toString() == secure && late.outcome == CredentialFillOutcome::Failed
+                && late.said.contains(QStringLiteral("isn't in sight")) && late.sent == 0 && !sites.wasTyped(name),
+            QStringLiteral("box=%1 found=%2 typed=%3 sent=%4 said='%5'").arg(there).arg(before.value(QStringLiteral("origin")).toString()).arg(sites.wasTyped(name)).arg(late.sent).arg(late.said));
+
+        ask();
+        QString const wanted = how == QStringLiteral("no-size") ? QStringLiteral("No login or password field found") : QStringLiteral("hidden, covered or scrolled away");
+        v.report(step + QStringLiteral(".search"), there && !popupShown() && toastText().contains(wanted),
+            QStringLiteral("listed=%1 said='%2'").arg(popupShown()).arg(toastText()));
+        pageBoxFirst(step + QStringLiteral(".page-box"), name);
+    }
+
+    // The first step of a sign-in in the page itself, next to a frame with username and password.
+    void pageBoxFirst(QString const& step, QString const& name)
+    {
+        closePopup();
+        view()->runJavaScript(QStringLiteral("document.getElementById('step').style.display = 'block'; scrollTo(0, 0);"));
+        pumpMs(150);
+        ask();
+        QString const host = v.popup.property("displayHost").toString();
+        if (popupShown() && entries() == 1)
+            pickFirst();
+        QString value;
+        pumpUntil([&] { value = js(QStringLiteral("document.getElementById('first').value")); return value.contains(kUser); }, 3000);
+        v.report(step, host == QString::fromLatin1(kWww) && value.contains(kUser) && !sites.wasTyped(name),
+            QStringLiteral("host=%1 value=%2 frame typed=%3 said='%4'").arg(host, value).arg(sites.wasTyped(name)).arg(toastText()));
+    }
+
+    void hiddenFrames()
+    {
+        QString const f = QStringLiteral("document.getElementById('f').style.");
+        QString const around = QStringLiteral("document.getElementById('around').style.");
+        QString const page = QStringLiteral("two-step");
+        hiddenFrame(page, QStringLiteral("visibility"), f + QStringLiteral("visibility = 'hidden';"));
+        hiddenFrame(page, QStringLiteral("see-through"), around + QStringLiteral("opacity = 0;"));
+        hiddenFrame(page, QStringLiteral("off-the-page"), f + QStringLiteral("left = '-9000px';"));
+        hiddenFrame(page, QStringLiteral("no-size"), f + QStringLiteral("width = 0; ") + f + QStringLiteral("height = 0;"));
+        hiddenFrame(page, QStringLiteral("covered"), QStringLiteral("{ const d = document.createElement('div'); d.style = 'position:absolute;left:100px;top:130px;width:500px;height:300px;background:#fff'; document.body.append(d); }"));
+        hiddenFrame(page, QStringLiteral("cut-off"), around + QStringLiteral("cssText = 'position:absolute;left:0;top:0;width:60px;height:60px;overflow:hidden';"));
+        hiddenFrame(page, QStringLiteral("scrolled-away"), QStringLiteral("document.body.style.height = '6000px'; scrollTo(0, 3000);"));
+        hiddenFrame(page, QStringLiteral("fields-in-it"), QStringLiteral("document.getElementById('f').contentWindow.postMessage('hide', '*');"));
+        // Not displayed any more, with another frame shown in the very same place.
+        hiddenFrame(page, QStringLiteral("swapped"), QStringLiteral("{ const g = document.createElement('iframe'); g.src = '/page?case=plain'; ") + f
+                + QStringLiteral("display = 'none'; document.getElementById('around').append(g); }"));
+        hiddenFrame(QStringLiteral("two-step-nested"), QStringLiteral("frame-around-it"), around + QStringLiteral("opacity = 0;"));
+
+        open(page);
+        sites.forget(page);
+        pageBoxFirst(QStringLiteral("19.page-box-before-frame"), page);
+        sites.forget(QStringLiteral("own-hidden-and-frame"));
+        fills(QStringLiteral("own-hidden-and-frame"), kSecure);
+
+        // Two frames in one place: Ravel can't tell which of them is in front until the person clicks.
+        for (char const* name : { "one-place", "many" }) {
+            QString const id = QString::fromLatin1(name);
+            bool const there = open(id);
+            pumpUntil([&] { return !view()->isLoading(); }, 10000);
+            sites.forget(id);
+            ask();
+            QString const said = toastText();
+            bool const listedAtOnce = popupShown();
+            closePopup();
+            click(QPointF(120 + 60, 150 + 56));
+            bool const listed = pumpUntil([&] { return popupShown() && entries() == 1; }, 4000);
+            closePopup();
+            ask();
+            bool const listedByHand = popupShown() && entries() == 1;
+            QString why;
+            if (listedByHand)
+                pickFirst();
+            bool const ok = listedByHand && filled(id, kSecure, &why);
+            v.report(QStringLiteral("20.click-tells-which.") + id,
+                there && !listedAtOnce && said.contains(QStringLiteral("then try again")) && listed && ok,
+                QStringLiteral("box=%1 listed=%2 said='%3' listed after the click=%4 by hand=%5 %6").arg(there).arg(listedAtOnce).arg(said).arg(listed).arg(listedByHand).arg(why));
+        }
+    }
+
+    // Things change between the search and the answer, or between picking a login and writing it.
+    void changesMeanwhile()
+    {
+        QString const secure = sites.https(kSecure, QString());
+        QString const www = sites.https(kWww, QString());
+        QString const other = sites.https(kOther, QStringLiteral("/page?case=newsletter"));
+        QString const name = QStringLiteral("other-host");
+        auto refused = [&](QString const& step, QString const& box, bool there, QVariantMap const& found, Fill const& got) {
+            v.report(QStringLiteral("21.") + step,
+                there && !found.value(QStringLiteral("fieldToken")).toString().isEmpty() && got.outcome == CredentialFillOutcome::AbortedOriginMismatch && got.sent == 0 && !sites.wasTyped(box),
+                QStringLiteral("box=%1 found=%2 typed=%3 sent=%4 said='%5'").arg(there).arg(found.value(QStringLiteral("origin")).toString()).arg(sites.wasTyped(box)).arg(got.sent).arg(got.said));
+        };
+
+        // The same address again, and another page of the same origin: not the document the login was picked for.
+        for (char const* more : { "", " + '&again=1'" }) {
+            bool const there = open(name);
+            QVariantMap const found = look();
+            int const before = sites.readyCount(name);
+            view()->runJavaScript(QStringLiteral("{ const f = document.getElementById('f'); f.src = f.src%1; }").arg(QString::fromLatin1(more)));
+            bool const again = pumpUntil([&] { return sites.readyCount(name) > before; }, 6000);
+            pumpMs(150);
+            sites.forget(name);
+            refused(*more ? QStringLiteral("frame-shows-another-page") : QStringLiteral("frame-loads-again"), name, there && again, found, fill(found, secure));
+        }
+        {
+            bool const there = open(QStringLiteral("direct"));
+            sites.forget(QStringLiteral("direct"));
+            QVariantMap const found = look();
+            refused(QStringLiteral("login-of-another-origin"), QStringLiteral("direct"), there, found, fill(found, secure));
+
+            // The script by itself, in a page of another origin than it was made for.
+            QString script = RavelWebViewItem::buildSafeFillScript(secure, kUser, kPassword, {}, false, {});
+            script.chop(1);
+            QString const said = js(QStringLiteral("JSON.stringify(") + script + QStringLiteral(")"));
+            pumpMs(200);
+            v.report(QStringLiteral("21.script-in-another-origin"), there && said.contains(QStringLiteral("origin")) && !sites.wasTyped(QStringLiteral("direct")), said);
+        }
+        // The address names another site, while the page and its frame are still there.
+        for (bool atOnce : { false, true }) {
+            bool const there = open(name);
+            sites.forget(name);
+            QString const address = view()->url();
+            QVariantMap const found = look();
+            auto leave = [&] { view()->setPendingUrlForNavigationRaceTesting(other); };
+            if (!atOnce)
+                leave();
+            Fill const got = fill(found, secure, atOnce ? std::function<void()>(leave) : nullptr);
+            refused(atOnce ? QStringLiteral("page-leaves-while-filling") : QStringLiteral("page-leaves-before-filling"), name, there, found, got);
+            view()->setPendingUrlForNavigationRaceTesting(address);
+        }
+        {
+            bool const there = open(name);
+            QString const address = view()->url();
+            QVariantMap got;
+            bool done = false;
+            view()->probeAutofillField(true, [&](QVariantMap const& answer) { got = answer; done = true; }, 1500);
+            view()->setPendingUrlForNavigationRaceTesting(other);
+            pumpUntil([&] { return done; }, 4000);
+            view()->setPendingUrlForNavigationRaceTesting(address);
+            v.report(QStringLiteral("21.page-leaves-while-searching"), there && done && !got.value(QStringLiteral("eligible")).toBool() && got.value(QStringLiteral("reason")).toString() == QStringLiteral("loading"),
+                QStringLiteral("box=%1 answered=%2 origin=%3 reason=%4").arg(there).arg(done).arg(got.value(QStringLiteral("origin")).toString(), got.value(QStringLiteral("reason")).toString()));
+        }
+        {
+            // The frame answers and goes to another site while the search still waits for a slow one.
+            QString const elsewhere = QStringLiteral("one-leaves-elsewhere");
+            bool const there = open(QStringLiteral("one-leaves"));
+            pumpUntil([&] { return !view()->isLoading(); }, 5000);
+            view()->runJavaScript(QStringLiteral("document.getElementById('slow').contentWindow.postMessage(1300, '*'); setTimeout(() => { document.getElementById('f').src = '%1'; }, 200);")
+                                      .arg(sites.https(kOther, QStringLiteral("/box?id=") + elsewhere)));
+            pumpMs(60);
+            QVariantMap const got = look();
+            bool const moved = sites.readyCount(elsewhere) > 0;
+            v.report(QStringLiteral("21.frame-leaves-while-searching"), there && moved && !got.value(QStringLiteral("eligible")).toBool() && got.value(QStringLiteral("reason")).toString() == QStringLiteral("loading"),
+                QStringLiteral("box=%1 moved=%2 origin=%3 reason=%4").arg(there).arg(moved).arg(got.value(QStringLiteral("origin")).toString(), got.value(QStringLiteral("reason")).toString()));
+        }
+    }
+
     // A home page with a box of its own, while the login is saved for the bank's sign-in page.
     void savedForSiblingHost()
     {
@@ -665,7 +899,8 @@ struct Checks {
         pumpMs(300);
         bool const typed = sites.wasTyped(name);
         v.report(QStringLiteral("15.saved-for-another-host-says-so"),
-            there && !listed && !typed && said.contains(QString::fromLatin1(kSecure)) && said.contains(QString::fromLatin1(kWww)),
+            there && !listed && !typed
+                && said == QStringLiteral("Your saved login is for %1. This page is %2, so Ravel doesn't fill it here.").arg(QString::fromLatin1(kSecure), QString::fromLatin1(kWww)),
             QStringLiteral("box=%1 listed=%2 typed=%3 said='%4'").arg(there).arg(listed).arg(typed).arg(said));
         saveBankLoginFor({ QStringLiteral("bank.localhost"), QStringLiteral("127.0.0.1") });
     }
@@ -777,6 +1012,8 @@ struct Checks {
         lockedFields();
         busyPage();
         sandboxedSpace();
+        hiddenFrames();
+        changesMeanwhile();
         closePopup();
         v.tabs.closeTab(tab);
         pumpMs(50);

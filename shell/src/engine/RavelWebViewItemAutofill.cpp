@@ -26,6 +26,9 @@ namespace Ravel {
 // each frame is judged here, by its own origin and never by what a page says, and a script runs in exactly the one
 // document that was judged. The engine does that for extensions; Ravel uses the same call, in a world of its own that
 // neither the page nor an extension can see into.
+//
+// The person has to see the box. A frame doesn't know whether the page around it shows it, so before a login is
+// listed for a box in a frame, and again before one is written there, every document around it is asked.
 
 namespace {
 
@@ -35,6 +38,7 @@ using FrameTrust = CredentialMatcher::FrameTrust;
 constexpr size_t kMaxFramesAsked = 32;
 constexpr int kInlineSearchMs = 600;
 constexpr int kManualSearchMs = 1500;
+constexpr int kSightCheckMs = 500;
 constexpr int kFillAnswerMs = 4000;
 
 // What both scripts share. A box may be built from web components, each field in a shadow root of its own, so the
@@ -57,22 +61,23 @@ QString const& findFieldsJs()
       return el;
     };
     const isInput = (el) => !!el && el.localName === 'input';
-    const collectInputs = (intoShadows) => {
+    const collect = (tags, intoShadows) => {
       const found = new Set();
       if (intoShadows) {
         let left = 30000;
         const walk = (root, depth) => {
           for (const el of root.querySelectorAll('*')) {
             if (left-- <= 0) return;
-            if (isInput(el)) found.add(el);
+            if (tags.includes(el.localName)) found.add(el);
             else if (el.shadowRoot && depth < 16) walk(el.shadowRoot, depth + 1);
           }
         };
         walk(document, 0);
       }
-      for (const el of document.querySelectorAll('input')) found.add(el);
+      for (const el of document.querySelectorAll(tags.join(','))) found.add(el);
       return Array.from(found);
     };
+    const collectInputs = (intoShadows) => collect(['input'], intoShadows);
     const parentOf = (n) => n.parentNode || n.host || null;
     const formOf = (el) => {
       if (el.form) return el.form;
@@ -125,6 +130,54 @@ QString const& findFieldsJs()
       }
       return NOTHING;
     };
+    // Whether a person sees it where it is now: not see-through, and not hidden, covered, cut off or scrolled away.
+    const chainOf = (el) => {
+      const chain = [];
+      for (let n = el; n; n = n.assignedSlot || parentOf(n)) chain.push(n);
+      return chain;
+    };
+    const isSeeThrough = (el) => {
+      let left = 1;
+      for (const n of chainOf(el)) {
+        const opacity = n.nodeType === 1 ? parseFloat(window.getComputedStyle(n).opacity) : NaN;
+        if (opacity >= 0) left *= opacity;
+      }
+      return left < 0.1;
+    };
+    const elementAt = (x, y) => {
+      let at = document.elementFromPoint(x, y);
+      for (let guard = 0; at && at.shadowRoot && guard < 16; ++guard) {
+        const inner = at.shadowRoot.elementFromPoint(x, y);
+        if (!inner || inner === at) break;
+        at = inner;
+      }
+      return at;
+    };
+    const isOnTop = (r, isIt) => [0.25, 0.5, 0.75].filter((part) => {
+      const at = elementAt(r.left + r.width * part, r.top + r.height / 2);
+      return !!at && isIt(at);
+    }).length >= 2;
+    const isSeen = (el) => {
+      if (isSeeThrough(el)) return false;
+      const r = el.getBoundingClientRect();
+      const around = chainOf(el);
+      // A label or an icon drawn inside the field doesn't cover it.
+      const isPartOf = (at) => {
+        if (around.includes(at)) return false;
+        if (Array.from(el.labels || []).some((label) => label.contains(at))) return true;
+        const a = at.getBoundingClientRect();
+        return a.left >= r.left - 2 && a.top >= r.top - 2 && a.right <= r.right + 2 && a.bottom <= r.bottom + 2;
+      };
+      return isOnTop(r, (at) => at === el || isPartOf(at));
+    };
+    // Surely part of a login box, where an email field alone may be a newsletter's.
+    const isClear = (el) => {
+      const kind = classify(el, false).kind;
+      if (kind !== 'username') return kind !== '';
+      const form = formOf(el);
+      const about = form ? ['id', 'name', 'action'].map((name) => form.getAttribute(name) || '').join(' ') : '';
+      return autocompleteOf(el).includes('username') || /(user.?name|user.?id|log.?in|sign.?in)/.test(wordsOf(el) + ' ' + about.toLowerCase());
+    };
     // The usable fields that belong to the same login box as `anchor`: the first of each kind in its form, or
     // without a form the closest ones that are in no form either.
     const boxOf = (anchor, all) => {
@@ -156,15 +209,23 @@ QString const& findFieldsJs()
       if (!box.username) box.username = weakBefore || weakAny;
       return box;
     };
-    // The login box of a document when nothing in it has the focus: one with a password first, so that a newsletter's
-    // email field is not taken for it.
+    // The login box of a document when nothing in it has the focus: one the person sees first, then one with a
+    // password, so that a newsletter's email field is not taken for it.
     const firstBox = (all) => {
-      const password = all.find((el) => classify(el, true).kind === 'password');
-      if (password) return boxOf(password, all);
-      const username = all.find((el) => classify(el, false).kind === 'username');
-      if (username) return boxOf(username, all);
-      const otp = all.find((el) => classify(el, false).kind === 'otp');
-      return otp ? boxOf(otp, all) : null;
+      const clear = all.filter(isClear);
+      for (const some of [clear.filter(isSeen), clear, all]) {
+        for (const kind of ['password', 'username', 'otp']) {
+          const el = some.find((one) => classify(one, false).kind === kind);
+          if (el) return boxOf(el, all);
+        }
+      }
+      return null;
+    };
+    const targetOf = (box) => box ? box.username || box.password || box.otp : null;
+    // The field the search found, or if the page has drawn its box anew since, the one that has the focus.
+    const fieldNow = (all) => {
+      const remembered = globalThis.ravelLoginField ? globalThis.ravelLoginField.deref() : null;
+      return [remembered, deepActiveElement()].find((el) => all.includes(el) && classify(el, all.some(isPassword)).kind) || null;
     };
     const kindIn = (box, el) => ['username', 'password', 'otp'].find((k) => box[k] === el) || '';
 )JS");
@@ -177,16 +238,14 @@ QString searchScript(QString const& mode)
 {
     return QStringLiteral("(() => { try { const mode = '") + mode + QStringLiteral("';") + findFieldsJs()
         + QStringLiteral(R"JS(
-    const origins = { location: String(location.origin), own: String(self.origin) };
     const active = deepActiveElement();
-    if (mode === 'focused' && !isInput(active)) return { found: false, origins };
+    if (mode === 'focused' && !isInput(active)) return { found: false };
     const inShadow = !!active && active.getRootNode() !== document;
     const inputs = collectInputs(mode !== 'focused' || inShadow);
     const all = inputs.filter(isUsable);
     if (mode === 'look') {
       const box = firstBox(all);
-      const named = (el) => autocompleteOf(el).includes('username') || /(user.?name|user.?id|log.?in|sign.?in)/.test(wordsOf(el));
-      return { login: !!box && (!!box.password || (!!box.username && named(box.username))) };
+      return { login: !!box && (!!box.password || (!!box.username && isClear(box.username))) };
     }
     let target = null, kind = '', box = null;
     if (isInput(active) && isUsable(active)) {
@@ -195,16 +254,63 @@ QString searchScript(QString const& mode)
     }
     if (!target && mode === 'any') {
       box = firstBox(all);
-      if (box) { target = box.username || box.password || box.otp; kind = kindIn(box, target); }
+      if (box) { target = targetOf(box); kind = kindIn(box, target); }
     }
     if (!target) {
       const readOnly = inputs.some((el) => el.readOnly && !el.disabled && classify(el, false).strong && isShown(el));
-      return { found: false, readOnly, origins };
+      return { found: false, readOnly };
     }
     globalThis.ravelLoginField = new WeakRef(target);
     const r = target.getBoundingClientRect();
-    return { found: true, origins, kind, focused: target === active, x: r.left, y: r.top, width: r.width, height: r.height,
+    return { found: true, kind, focused: target === active, seen: isSeen(target), clear: !!box.password || isClear(target), x: r.left, y: r.top, width: r.width, height: r.height,
              username: !!box.username, password: !!box.password, otp: !!box.otp };
+  } catch (_) { return { failed: true }; }
+})())JS");
+}
+
+// Where the field is that the fill script would start from, and whether it is seen in its own document.
+QString fieldPlaceScript()
+{
+    return QStringLiteral("(() => { try {") + findFieldsJs() + QStringLiteral(R"JS(
+    const all = collectInputs(true).filter(isUsable);
+    const target = fieldNow(all) || targetOf(firstBox(all));
+    if (!target) return { found: false };
+    const r = target.getBoundingClientRect();
+    return { found: true, seen: isSeen(target), x: r.left, y: r.top, width: r.width, height: r.height };
+  } catch (_) { return { failed: true }; }
+})())JS");
+}
+
+// Runs in the document around a frame: does it show the frame, at the place of the field? `asked` has the frame's
+// place (`frame`: left, top, width, height), whether it has the focus, whether another frame of this document was
+// last seen at the same place, and the field's place in the frame (`field`). The engine names frames to this
+// process, not to scripts, so the frame is told by its place; if that isn't certain, it doesn't count as seen.
+QString frameSightScript(QJsonObject const& asked)
+{
+    return QStringLiteral("(() => { try { const p = ") + QString::fromUtf8(QJsonDocument(asked).toJson(QJsonDocument::Compact))
+        + QStringLiteral(";") + findFieldsJs() + QStringLiteral(R"JS(
+    const tags = ['iframe', 'frame', 'object', 'embed'];
+    const px = (length) => parseFloat(length) || 0;
+    // The frame's viewport: its content box. Its size is told as it is before any transform, its corner after.
+    const placeOf = (el) => {
+      const r = el.getBoundingClientRect();
+      const cs = window.getComputedStyle(el);
+      const sx = el.offsetWidth ? r.width / el.offsetWidth : 1;
+      const sy = el.offsetHeight ? r.height / el.offsetHeight : 1;
+      return { sx, sy, left: r.left + sx * (el.clientLeft + px(cs.paddingLeft)), top: r.top + sy * (el.clientTop + px(cs.paddingTop)),
+               width: el.clientWidth - px(cs.paddingLeft) - px(cs.paddingRight), height: el.clientHeight - px(cs.paddingTop) - px(cs.paddingBottom) };
+    };
+    const isThere = (el) => {
+      const at = placeOf(el);
+      return ['left', 'top', 'width', 'height'].every((side) => Math.abs(at[side] - p.frame[side]) <= 1.5);
+    };
+    const there = collect(tags, true).filter(isThere);
+    const active = deepActiveElement();
+    const el = p.focused && there.includes(active) ? active : (there.length === 1 && !p.twin ? there[0] : null);
+    if (!el || isSeeThrough(el)) return { seen: false };
+    const at = placeOf(el);
+    const r = { left: at.left + at.sx * p.field.x, top: at.top + at.sy * p.field.y, width: at.sx * p.field.width, height: at.sy * p.field.height };
+    return { seen: isOnTop(r, (hit) => hit === el), x: r.left, y: r.top, width: r.width, height: r.height };
   } catch (_) { return { failed: true }; }
 })())JS");
 }
@@ -214,7 +320,7 @@ struct LoginFrame {
     Web::HTML::CrossProcessId navigable;
     Web::HTML::CrossProcessId document;
     FrameTrust trust { FrameTrust::Unverifiable };
-    QString origin;      // of the frame's own document, if it is allowed
+    QString origin;      // of the frame's own document, if a login can have it
     QString blockedHost; // of the frame that is not, if it has one
     bool isPage { false };
 };
@@ -250,8 +356,6 @@ LoginFrame judge(WebView::CanonicalNavigable const& navigable, QString const& pa
         if (at == &navigable)
             frame.origin = CredentialMatcher::parseEligibleOrigin(origin).origin;
     }
-    if (frame.trust != FrameTrust::Allowed)
-        frame.origin.clear();
     return frame;
 }
 
@@ -306,6 +410,13 @@ QPointF offsetOf(RavelPageView& view, LoginFrame const& frame)
     return QPointF(offset.x().value() / dpr, offset.y().value() / dpr);
 }
 
+// The engine's device pixels, in CSS pixels.
+double devicePixelsPerCssPixel(RavelPageView& view)
+{
+    double const dpr = view.device_pixel_ratio() > 0.0 ? view.device_pixel_ratio() : 1.0;
+    return dpr * (view.zoom_level() > 0.0 ? view.zoom_level() : 1.0);
+}
+
 struct FrameAnswer {
     bool answered { false }; // false: the document went away, or its process did
     QJsonObject value;
@@ -350,6 +461,83 @@ void runInFrame(RavelPageView& view, LoginFrame const& frame, QString& script, s
     });
 }
 
+QRectF rectIn(QJsonObject const& answer)
+{
+    return { answer.value(QStringLiteral("x")).toDouble(), answer.value(QStringLiteral("y")).toDouble(),
+        answer.value(QStringLiteral("width")).toDouble(), answer.value(QStringLiteral("height")).toDouble() };
+}
+
+using ViewNow = std::function<RavelPageView*()>; // nullptr once the page's view is gone
+
+// Whether the person can see `field`, a place in the viewport of the frame `child`: every document around it is
+// asked in turn. If one of them went away meanwhile, it can't.
+void askWhetherInSight(ViewNow const& viewNow, Web::HTML::CrossProcessId child, QRectF const& field, std::function<void(bool)> done)
+{
+    auto* view = viewNow();
+    auto const navigable = view ? view->traversable().find(child) : OptionalNone {};
+    if (!navigable.has_value()) {
+        done(false);
+        return;
+    }
+    auto const* parent = navigable->parent();
+    if (!parent) {
+        done(true);
+        return;
+    }
+    auto const& rect = navigable->viewport_rect();
+    if (!rect.has_value()) {
+        // It was never laid out.
+        done(false);
+        return;
+    }
+    // Both places count from the same corner, unless the frame around this one has a process of its own.
+    auto corner = rect->location();
+    if (parent->parent() && !parent->has_remote_host()) {
+        if (!parent->viewport_rect().has_value()) {
+            done(false);
+            return;
+        }
+        corner.translate_by(-parent->viewport_rect()->x(), -parent->viewport_rect()->y());
+    }
+    bool focused = false;
+    if (auto const id = view->traversable().focused_navigable_id(); id.has_value()) {
+        auto const holder = view->traversable().find(*id);
+        for (auto const* at = holder.has_value() ? &*holder : nullptr; at && !focused; at = at->parent())
+            focused = at == &*navigable;
+    }
+    bool twin = false;
+    for (auto const& sibling : parent->children())
+        twin = twin || (sibling.ptr() != &*navigable && sibling->viewport_rect().has_value() && *sibling->viewport_rect() == *rect);
+
+    double const scale = devicePixelsPerCssPixel(*view);
+    QJsonObject const asked {
+        { QStringLiteral("frame"), QJsonObject {
+                                       { QStringLiteral("left"), corner.x().value() / scale },
+                                       { QStringLiteral("top"), corner.y().value() / scale },
+                                       { QStringLiteral("width"), rect->width().value() / scale },
+                                       { QStringLiteral("height"), rect->height().value() / scale },
+                                   } },
+        { QStringLiteral("focused"), focused },
+        { QStringLiteral("twin"), twin },
+        { QStringLiteral("field"), QJsonObject {
+                                       { QStringLiteral("x"), field.x() },
+                                       { QStringLiteral("y"), field.y() },
+                                       { QStringLiteral("width"), field.width() },
+                                       { QStringLiteral("height"), field.height() },
+                                   } },
+    };
+    LoginFrame around;
+    around.navigable = parent->id();
+    around.document = parent->active_document().id();
+    QString script = frameSightScript(asked);
+    runInFrame(*view, around, script, [viewNow, around, done = std::move(done)](FrameAnswer const& answer) mutable {
+        if (answer.value.value(QStringLiteral("seen")).toBool())
+            askWhetherInSight(viewNow, around.navigable, rectIn(answer.value), std::move(done));
+        else
+            done(false);
+    });
+}
+
 QString reasonFor(FrameTrust trust)
 {
     switch (trust) {
@@ -365,24 +553,36 @@ QString reasonFor(FrameTrust trust)
     return QStringLiteral("none");
 }
 
+// A login box that was found. The one with the highest rank wins, then the first one.
+struct FoundBox {
+    LoginFrame frame;
+    QJsonObject box;
+    int rank { 0 };
+    size_t index { 0 };
+};
+
 // One look for a login box: first in the frames that may be filled, then, asked for by hand and in vain, whether
 // one of the others has a login box, to say why it stays empty.
 struct LoginSearch {
+    enum class Stage {
+        Asking,
+        Choosing,
+        LookingAtBlocked,
+    };
+
     QVariantMap answer; // what goes back if nothing is found
-    QString pageOrigin;
     bool manual { false };
     std::function<void(QVariantMap)> callback;
     QPointer<QTimer> timer;
 
+    Stage stage { Stage::Asking };
     std::vector<LoginFrame> blocked;
+    std::vector<FoundBox> found;
     int waiting { 0 };
-    bool lookingAtBlocked { false };
     bool sawReadOnly { false };
+    bool sawHidden { false };
+    bool tooMany { false };
     bool someWentAway { false };
-    std::optional<LoginFrame> bestFrame;
-    QJsonObject best;
-    int bestRank { 0 };
-    size_t bestIndex { 0 };
 
     void settle(QVariantMap const& result)
     {
@@ -452,7 +652,6 @@ void RavelWebViewItem::probeAutofillField(
 
     ParsedAutofillOrigin const parsedOrigin = CredentialMatcher::parseEligibleOrigin(m_url);
     auto search = std::make_shared<LoginSearch>();
-    search->pageOrigin = parsedOrigin.origin;
     search->manual = manualTrigger;
     search->callback = std::move(callback);
     search->answer = {
@@ -502,7 +701,7 @@ void RavelWebViewItem::probeAutofillField(
     auto const focused = traversable.focused_navigable_id();
     if (manualTrigger) {
         traversable.for_each_in_inclusive_subtree([&](WebView::CanonicalNavigable const& navigable) {
-            // A frame that isn't shown has no login box to fill.
+            // Saves asking the many frames that sites use without showing them. What counts is askWhetherInSight().
             if (navigable.parent()) {
                 auto const& rect = navigable.viewport_rect();
                 if (!rect.has_value() || rect->width().value() < 4 || rect->height().value() < 4)
@@ -512,6 +711,11 @@ void RavelWebViewItem::probeAutofillField(
             auto& list = frame.trust == FrameTrust::Allowed ? toAsk : search->blocked;
             if (list.size() < kMaxFramesAsked)
                 list.push_back(frame);
+            else if (frame.trust == FrameTrust::Allowed) {
+                search->tooMany = true;
+                if (focused.has_value() && *focused == frame.navigable)
+                    list.back() = frame;
+            }
             return IterationDecision::Continue;
         });
     } else {
@@ -526,30 +730,23 @@ void RavelWebViewItem::probeAutofillField(
 
     QPointer<RavelWebViewItem> self(this);
 
-    // The frame may have gone elsewhere since it was asked, and the page too.
-    auto tellBest = [self, search]() -> bool {
-        if (!search->bestFrame)
-            return false;
-        if (!self || !self->m_pageView || !CredentialMatcher::originsMatchExactly(self->m_url, search->pageOrigin)) {
-            search->giveUp(QStringLiteral("loading"));
-            return true;
-        }
-        auto& view = *self->m_pageView;
-        auto const frame = frameAgain(view, *search->bestFrame, search->pageOrigin);
+    ViewNow const viewNow = [self]() -> RavelPageView* {
+        return self && self->m_pageView && self->m_pageView->has_traversable() ? self->m_pageView.ptr() : nullptr;
+    };
+
+    auto tell = [self, search, viewNow](FoundBox const& found) {
+        auto* view = viewNow();
+        // The frame may have gone elsewhere since it was asked, and the page too.
+        std::optional<LoginFrame> frame;
+        if (view)
+            frame = frameAgain(*view, found.frame, CredentialMatcher::parseEligibleOrigin(self->m_url).origin);
         if (!frame || frame->trust != FrameTrust::Allowed) {
             search->giveUp(QStringLiteral("loading"));
-            return true;
+            return;
         }
-        QJsonObject const& box = search->best;
-        double const zoom = view.zoom_level() > 0.0 ? view.zoom_level() : 1.0;
-        QPointF const offset = offsetOf(view, *frame);
-        QRectF const rect = mapCssRectToLogicalItem(
-            QRectF(
-                box.value(QStringLiteral("x")).toDouble() + offset.x() / zoom,
-                box.value(QStringLiteral("y")).toDouble() + offset.y() / zoom,
-                box.value(QStringLiteral("width")).toDouble(),
-                box.value(QStringLiteral("height")).toDouble()),
-            zoom, self->width(), self->height());
+        QJsonObject const& box = found.box;
+        double const zoom = view->zoom_level() > 0.0 ? view->zoom_level() : 1.0;
+        QRectF const rect = mapCssRectToLogicalItem(rectIn(box).translated(offsetOf(*view, *frame) / zoom), zoom, self->width(), self->height());
         QVariantMap out = search->answer;
         out.insert(QStringLiteral("eligible"), true);
         out.insert(QStringLiteral("reason"), QString());
@@ -564,26 +761,28 @@ void RavelWebViewItem::probeAutofillField(
         out.insert(QStringLiteral("hasPasswordField"), box.value(QStringLiteral("password")).toBool());
         out.insert(QStringLiteral("hasOtpField"), box.value(QStringLiteral("otp")).toBool());
         search->settle(out);
-        return true;
     };
 
     auto nothingFound = [self, search]() {
         bool const underWay = search->someWentAway || (self && self->isLoading());
-        search->giveUp(search->sawReadOnly ? QStringLiteral("readOnly")
-                : underWay                 ? QStringLiteral("loading")
-                                           : QStringLiteral("none"));
+        search->giveUp(search->sawHidden ? QStringLiteral("hidden")
+                : search->sawReadOnly    ? QStringLiteral("readOnly")
+                : underWay               ? QStringLiteral("loading")
+                : search->tooMany        ? QStringLiteral("tooMany")
+                                         : QStringLiteral("none"));
     };
 
-    auto lookAtBlocked = [self, search, nothingFound]() {
-        search->lookingAtBlocked = true;
-        if (!search->manual || search->blocked.empty() || !self || !self->m_pageView || !self->m_pageView->has_traversable()) {
+    auto lookAtBlocked = [viewNow, search, nothingFound]() {
+        search->stage = LoginSearch::Stage::LookingAtBlocked;
+        auto* view = viewNow();
+        if (!search->manual || search->blocked.empty() || !view) {
             nothingFound();
             return;
         }
         search->waiting = static_cast<int>(search->blocked.size());
         for (LoginFrame const& frame : search->blocked) {
             QString script = searchScript(QStringLiteral("look"));
-            runInFrame(*self->m_pageView, frame, script, [search, frame, nothingFound](FrameAnswer const& answer) {
+            runInFrame(*view, frame, script, [search, frame, nothingFound](FrameAnswer const& answer) {
                 --search->waiting;
                 if (answer.value.value(QStringLiteral("login")).toBool())
                     search->giveUp(reasonFor(frame.trust), frame.blockedHost);
@@ -593,16 +792,47 @@ void RavelWebViewItem::probeAutofillField(
         }
     };
 
+    // The best box that the person can see. The page's own boxes need no document around them asked.
+    auto choose = std::make_shared<std::function<void()>>();
+    std::weak_ptr<std::function<void()>> const chooseNext = choose;
+    *choose = [viewNow, search, tell, lookAtBlocked, chooseNext]() {
+        if (!search->callback)
+            return;
+        search->stage = LoginSearch::Stage::Choosing;
+        auto const best = std::min_element(search->found.begin(), search->found.end(), [](FoundBox const& a, FoundBox const& b) {
+            return a.rank != b.rank ? a.rank > b.rank : a.index < b.index;
+        });
+        if (best == search->found.end()) {
+            lookAtBlocked();
+            return;
+        }
+        FoundBox const found = *best;
+        search->found.erase(best);
+        askWhetherInSight(viewNow, found.frame.navigable, rectIn(found.box), [search, found, tell, again = chooseNext.lock()](bool inSight) {
+            if (!search->callback)
+                return;
+            if (inSight) {
+                tell(found);
+                return;
+            }
+            search->sawHidden = search->sawHidden || found.box.value(QStringLiteral("clear")).toBool();
+            (*again)();
+        });
+    };
+
     auto* timer = new QTimer(this);
     timer->setSingleShot(true);
     search->timer = timer;
-    connect(timer, &QTimer::timeout, this, [search, tellBest, nothingFound]() {
-        if (tellBest())
-            return;
-        if (search->lookingAtBlocked)
+    connect(timer, &QTimer::timeout, this, [search, nothingFound, choose]() {
+        if (search->stage == LoginSearch::Stage::LookingAtBlocked) {
             nothingFound();
-        else
+        } else if (search->stage == LoginSearch::Stage::Asking && !search->found.empty()) {
+            // One frame that doesn't answer doesn't hold up the others.
+            search->timer->start(kSightCheckMs);
+            (*choose)();
+        } else {
             search->giveUp(QStringLiteral("busy"));
+        }
     });
     timer->start(std::clamp(timeoutMs, 50, 2000));
 
@@ -611,30 +841,34 @@ void RavelWebViewItem::probeAutofillField(
         LoginFrame const frame = toAsk[index];
         bool const hasFocus = focused.has_value() ? *focused == frame.navigable : frame.isPage;
         QString script = searchScript(manualTrigger ? QStringLiteral("any") : QStringLiteral("focused"));
-        runInFrame(*m_pageView, frame, script, [search, frame, index, hasFocus, tellBest, lookAtBlocked](FrameAnswer const& answer) {
+        // The engine answers for the document that was judged or not at all, and a document keeps its origin, so the
+        // answer needs no look at the origin of its own.
+        runInFrame(*m_pageView, frame, script, [search, frame, index, hasFocus, choose](FrameAnswer const& answer) {
             --search->waiting;
             QJsonObject const& box = answer.value;
             if (!answer.answered)
                 search->someWentAway = true;
             if (box.value(QStringLiteral("readOnly")).toBool())
                 search->sawReadOnly = true;
-            QJsonObject const origins = box.value(QStringLiteral("origins")).toObject();
-            if (box.value(QStringLiteral("found")).toBool()
-                && origins.value(QStringLiteral("location")).toString() == origins.value(QStringLiteral("own")).toString()
-                && CredentialMatcher::originsMatchExactly(origins.value(QStringLiteral("location")).toString(), frame.origin)) {
-                // The field the person is in, then a box with a password, then the first one of the page.
-                int const rank = (hasFocus && box.value(QStringLiteral("focused")).toBool()) ? 3
-                    : box.value(QStringLiteral("password")).toBool()                          ? 2
-                                                                                               : 1;
-                if (rank > search->bestRank || (rank == search->bestRank && index < search->bestIndex)) {
-                    search->bestRank = rank;
-                    search->bestIndex = index;
-                    search->best = box;
-                    search->bestFrame = frame;
+            if (box.value(QStringLiteral("found")).toBool()) {
+                bool const clear = box.value(QStringLiteral("clear")).toBool();
+                bool const seen = box.value(QStringLiteral("seen")).toBool();
+                if (!frame.isPage && !seen) {
+                    search->sawHidden = search->sawHidden || clear;
+                } else {
+                    // The field the person is in, then a login box in the page itself, then one in a frame. A lone
+                    // email field, or a box of the page that isn't in sight, comes after a login box that is.
+                    int const rank = (hasFocus && box.value(QStringLiteral("focused")).toBool()) ? 6
+                        : (frame.isPage && clear && seen)                                        ? 5
+                        : frame.isPage                                                           ? 2
+                        : box.value(QStringLiteral("password")).toBool()                         ? 4
+                        : clear                                                                  ? 3
+                                                                                                 : 1;
+                    search->found.push_back({ frame, box, rank, index });
                 }
             }
-            if (search->callback && search->waiting == 0 && !tellBest())
-                lookAtBlocked();
+            if (search->stage == LoginSearch::Stage::Asking && search->waiting == 0)
+                (*choose)();
         });
     }
 }
@@ -676,10 +910,8 @@ QString RavelWebViewItem::buildSafeFillScript(
       return true;
     };
     const all = collectInputs(true).filter(isUsable);
-    // The field the search found, or if the page has drawn its box anew since, the one that has the focus.
-    const remembered = globalThis.ravelLoginField ? globalThis.ravelLoginField.deref() : null;
+    const anchor = fieldNow(all);
     globalThis.ravelLoginField = undefined;
-    const anchor = [remembered, deepActiveElement()].find((el) => all.includes(el) && classify(el, all.some(isPassword)).kind);
     const box = (anchor ? boxOf(anchor, all) : firstBox(all)) || {};
     let filled = false;
     if (p.totpOnly === true) {
@@ -712,18 +944,26 @@ void RavelWebViewItem::fillCredentials(
     }
     QString const changed = QStringLiteral("The page changed before the login was filled in, so nothing was filled.");
 
-    // SECURITY: the frame is judged again now, with every frame around it. It must be the very document the login box
-    // was found in, on the origin the login was picked for; the script goes to that document only, and checks its
-    // origin once more before it writes anything.
-    ParsedAutofillOrigin const page = CredentialMatcher::parseEligibleOrigin(m_url);
-    std::optional<LoginFrame> frame;
-    if (page.eligible) {
+    // SECURITY: the frame is judged again, with every frame around it. It must be the very document the login box was
+    // found in, on the origin the login was picked for.
+    auto mayFillNow = [this, expectedOrigin, fieldToken]() -> std::optional<LoginFrame> {
+        if (!m_pageView || !m_pageView->has_traversable())
+            return {};
+        // No frame is allowed in a page that isn't eligible.
+        QString const pageOrigin = CredentialMatcher::parseEligibleOrigin(m_url).origin;
+        std::optional<LoginFrame> frame;
         if (fieldToken.isEmpty())
-            frame = judge(m_pageView->traversable(), page.origin);
+            frame = judge(m_pageView->traversable(), pageOrigin);
         else if (auto const named = frameOfToken(fieldToken))
-            frame = frameAgain(*m_pageView, *named, page.origin);
-    }
-    if (!frame || frame->trust != FrameTrust::Allowed || !CredentialMatcher::originsMatchExactly(frame->origin, expectedOrigin)) {
+            frame = frameAgain(*m_pageView, *named, pageOrigin);
+        if (!frame || frame->trust != FrameTrust::Allowed)
+            return {};
+        if (!CredentialMatcher::originsMatchExactly(frame->origin, expectedOrigin))
+            return {};
+        return frame;
+    };
+    auto const frame = mayFillNow();
+    if (!frame) {
         done(Outcome::AbortedOriginMismatch, changed);
         return;
     }
@@ -746,14 +986,57 @@ void RavelWebViewItem::fillCredentials(
     });
     timer->start(kFillAnswerMs);
 
-    QString script = buildSafeFillScript(frame->origin, secret.username, secret.password, secret.totp, totpOnly, targetFieldKind);
-    runInFrame(*m_pageView, *frame, script, [settle, changed](FrameAnswer const& answer) {
-        if (answer.value.value(QStringLiteral("filled")).toBool())
-            settle(Outcome::Succeeded, {});
-        else if (!answer.answered || answer.value.value(QStringLiteral("reason")).toString() == QStringLiteral("origin"))
+    QPointer<RavelWebViewItem> self(this);
+    QString const noBox = QStringLiteral("The login box is no longer on this page, so nothing was filled.");
+    auto write = [self, mayFillNow, settle, changed, noBox, tell, expectedOrigin, secret, totpOnly, targetFieldKind]() {
+        if (!*tell)
+            return;
+        // SECURITY: judged once more, since the page had time to change. The script goes to that document only, and
+        // checks for itself that it is on the origin the login was picked for.
+        auto const now = self ? mayFillNow() : std::nullopt;
+        if (!now) {
             settle(Outcome::AbortedOriginMismatch, changed);
-        else
-            settle(Outcome::Failed, QStringLiteral("The login box is no longer on this page, so nothing was filled."));
+            return;
+        }
+        ++self->m_fillScriptsSentForTesting;
+        QString script = buildSafeFillScript(expectedOrigin, secret.username, secret.password, secret.totp, totpOnly, targetFieldKind);
+        runInFrame(*self->m_pageView, *now, script, [settle, changed, noBox](FrameAnswer const& answer) {
+            if (answer.value.value(QStringLiteral("filled")).toBool())
+                settle(Outcome::Succeeded, {});
+            else if (!answer.answered || answer.value.value(QStringLiteral("reason")).toString() == QStringLiteral("origin"))
+                settle(Outcome::AbortedOriginMismatch, changed);
+            else
+                settle(Outcome::Failed, noBox);
+        });
+    };
+    if (frame->isPage) {
+        write();
+        return;
+    }
+
+    // A box in a frame is filled only while the person can see it.
+    ViewNow const viewNow = [self]() -> RavelPageView* {
+        return self && self->m_pageView && self->m_pageView->has_traversable() ? self->m_pageView.ptr() : nullptr;
+    };
+    auto const hidden = [settle]() {
+        settle(Outcome::Failed, QStringLiteral("The login box isn't in sight any more, so nothing was filled."));
+    };
+    QString place = fieldPlaceScript();
+    runInFrame(*m_pageView, *frame, place, [viewNow, id = frame->navigable, write, settle, hidden, changed, noBox](FrameAnswer const& answer) {
+        if (!answer.answered) {
+            settle(Outcome::AbortedOriginMismatch, changed);
+        } else if (!answer.value.value(QStringLiteral("found")).toBool()) {
+            settle(Outcome::Failed, noBox);
+        } else if (!answer.value.value(QStringLiteral("seen")).toBool()) {
+            hidden();
+        } else {
+            askWhetherInSight(viewNow, id, rectIn(answer.value), [write, hidden](bool inSight) {
+                if (inSight)
+                    write();
+                else
+                    hidden();
+            });
+        }
     });
 }
 

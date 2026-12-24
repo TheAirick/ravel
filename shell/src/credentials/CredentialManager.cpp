@@ -595,12 +595,14 @@ void CredentialManager::answerOriginQueryFromCache(PendingOriginQuery const& que
     QString status;
     if (out.isEmpty()) {
         status = QStringLiteral("No saved logins for %1").arg(query.origin.host);
-        // RAV-316: a bank's home page asks for the login that is saved for its sign-in page. Say so, and what helps.
+        // RAV-316: a bank's home page asks for the login that is saved for its sign-in page. Say so, and no
+        // more: strangers can have a host of their own on the same site (company names under okta.com), so advice to
+        // save the login for this host too would help a fake page.
         for (CredentialEntry const& entry : m_cachedEntries) {
             QString const sibling = CredentialMatcher::siblingHostOfEntry(entry, query.origin);
             if (sibling.isEmpty())
                 continue;
-            status = QStringLiteral("Your saved login is for %1, not %2. To use it here, add %2 to it in your password manager.")
+            status = QStringLiteral("Your saved login is for %1. This page is %2, so Ravel doesn't fill it here.")
                          .arg(sibling, query.origin.host);
             break;
         }

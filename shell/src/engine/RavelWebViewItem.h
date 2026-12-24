@@ -458,16 +458,18 @@ public:
     // Looks for a login box: in the frame that has the focus, or (manualTrigger) in the page and all its frames.
     // The answer has the field's place in this item, the origin of the frame it is in, and a fieldToken that names
     // that very frame and document for fillCredentials(). If nothing can be filled, `reason` says why (with
-    // blockedHost): otherSite, notSecure, unverifiable, loading, busy, readOnly or none.
+    // blockedHost): otherSite, notSecure, unverifiable, hidden, loading, busy, readOnly, tooMany or none.
     Q_INVOKABLE void probeAutofillField(bool manualTrigger = false);
     void probeAutofillField(
         bool manualTrigger,
         std::function<void(QVariantMap)> callback,
         int timeoutMs = 600);
     int autofillProbeCountForTesting() const { return m_autofillProbeCountForTesting; }
+    // How often a login was sent to a page's process at all.
+    int fillScriptsSentForTesting() const { return m_fillScriptsSentForTesting; }
     int vimProbeCountForTesting() const { return m_vimProbeCountForTesting; }
     // Fills the login box of the frame fieldToken names (empty: of the page itself), if its origin is still
-    // expectedOrigin. `done` is told once the page has answered.
+    // expectedOrigin and a box in a frame is in sight. `done` is told once the page has answered.
     void fillCredentials(
         QString const& expectedOrigin,
         CredentialSecret const& secret,
@@ -882,6 +884,7 @@ private:
     quint64 m_pendingLateAutofillProbeNavGen { 0 };
     quint64 m_inlineAutofillGeneration { 0 };
     int m_autofillProbeCountForTesting { 0 };
+    int m_fillScriptsSentForTesting { 0 };
     int m_vimProbeCountForTesting { 0 };
     QTimer m_jsEvalTimeoutTimer;
     void syncCrashStateFromPageView(bool active);

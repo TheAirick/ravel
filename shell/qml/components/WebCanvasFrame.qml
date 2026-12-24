@@ -336,6 +336,10 @@ Item {
             return qsTr("The login box on this page isn't on a secure (HTTPS) connection, so Ravel won't fill it.")
         case "unverifiable":
             return qsTr("Ravel can't tell which site the login box on this page belongs to, so it won't fill it.")
+        case "hidden":
+            return qsTr("The login box on this page is hidden, covered or scrolled away, so Ravel left it alone. If you can see it, click its field, then try again.")
+        case "tooMany":
+            return qsTr("This page has too many parts for Ravel to search them all. Click the username or password field, then try again.")
         case "loading":
             return qsTr("This page is still loading. Try again in a moment.")
         case "busy":
