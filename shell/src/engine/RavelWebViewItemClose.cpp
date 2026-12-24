@@ -231,6 +231,7 @@ void RavelWebViewItem::unloadPageViewInternal(OwnPtr<RavelPageView>* handover)
         m_pageView->on_input_method_state_change = nullptr;
         m_pageView->on_console_message = nullptr;
         m_pageView->on_request_select_dropdown = nullptr;
+        m_pageView->on_update_select_dropdown = nullptr;
         m_pageView->on_close_select_dropdown = nullptr;
         cancelPendingPasteConfirmation(false);
         cancelPendingBeforeUnload(false);

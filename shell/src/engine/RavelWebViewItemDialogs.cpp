@@ -66,7 +66,6 @@ void RavelWebViewItem::chooseSelectDropdownItem(int itemId)
 {
     if (!m_selectDropdownRequestId.has_value())
         return;
-    u64 const requestId = *m_selectDropdownRequestId;
     m_selectDropdownLastAnchor = QRectF(
         m_selectDropdown.value(QStringLiteral("x")).toDouble(),
         m_selectDropdown.value(QStringLiteral("y")).toDouble(),
@@ -84,7 +83,7 @@ void RavelWebViewItem::chooseSelectDropdownItem(int itemId)
     Optional<u32> choice;
     if (itemId >= 0)
         choice = static_cast<u32>(itemId);
-    m_pageView->select_dropdown_closed(requestId, choice);
+    m_pageView->select_dropdown_closed(choice);
 }
 
 QStringList RavelWebViewItem::buildFilePickerNameFilters(Web::HTML::FileFilter const& acceptedFileTypes)

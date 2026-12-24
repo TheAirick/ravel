@@ -13722,6 +13722,7 @@ void test_rav265_closed_together_comes_back_together()
         QVariantMap const line = listed.value(0).toMap();
         check(line.value(QStringLiteral("title")).toString() == QStringLiteral("Page A + Page B + Page C")
                 && line.value(QStringLiteral("detail")).toString() == QStringLiteral("Split of 3 tabs")
+                && line.value(QStringLiteral("kind")).toString() == QStringLiteral("split")
                 && line.value(QStringLiteral("tabCount")).toInt() == 3,
             "RAV-265: that line names every tab and says it was a split");
 
@@ -13763,7 +13764,8 @@ void test_rav265_closed_together_comes_back_together()
         QVariantList const listed = m.closedTabsForWorkspace(QStringLiteral("default"), 10);
         QVariantMap const line = listed.value(0).toMap();
         check(listed.size() == 2 && line.value(QStringLiteral("title")).toString() == QStringLiteral("Reading")
-                && line.value(QStringLiteral("detail")).toString() == QStringLiteral("Stack of 2 tabs"),
+                && line.value(QStringLiteral("detail")).toString() == QStringLiteral("Stack of 2 tabs")
+                && line.value(QStringLiteral("kind")).toString() == QStringLiteral("stack"),
             "RAV-265: a stack closed as a whole is one line with the stack's name");
 
         int const shown = m.reopenClosedTabAt(line.value(QStringLiteral("index")).toInt());
@@ -13961,6 +13963,7 @@ void test_rav268_closed_folder_comes_back()
             "RAV-268: a closed folder is one line in Recently Closed");
         check(line.value(QStringLiteral("title")).toString() == QStringLiteral("Work")
                 && line.value(QStringLiteral("detail")).toString() == QStringLiteral("Folder of 6 tabs")
+                && line.value(QStringLiteral("kind")).toString() == QStringLiteral("folder")
                 && line.value(QStringLiteral("tabCount")).toInt() == 6
                 && line.value(QStringLiteral("icon")).toString() == QStringLiteral("folder"),
             "RAV-268: that line has the folder's name, how many tabs, and the folder icon");
