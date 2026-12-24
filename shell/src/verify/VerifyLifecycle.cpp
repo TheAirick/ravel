@@ -825,6 +825,23 @@ bool runVerifyLifecycle(VerifyContext& ctx)
                         && stuckView->isLoading();
                     tabMgr->setTabLastActivatedMsForTesting(stuck, QDateTime::currentMSecsSinceEpoch() - 6LL * 60LL * 1000LL);
                     lifecycle->runLifecycleSweepNow();
+                    // RAV-359: come back before the asynchronous history/snapshot replies. The
+                    // outstanding image must still be loading, even after those callbacks settle.
+                    bool const pending = lifecycle->isDiscardInFlight(stuck);
+                    tabMgr->activateTab(stuck);
+                    bool const settled = pumpUntil([&]() { return !lifecycle->isDiscardInFlight(stuck); }, 5000);
+                    reportStep(QStringLiteral("4g.return-during-unload-preserves-load"),
+                        frozenLoading && pending && settled && tabMgr->activeTabId() == stuck
+                            && !lifecycle->freezer().isPidFrozen(stuckPid)
+                            && tabMgr->webViewForTab(stuck) == stuckView && stuckView->webContentPid() == stuckPid
+                            && stuckView->isLoading()
+                            && evalJsSync(stuckView, QStringLiteral("String(window.__heavyReady && document.readyState !== 'complete')")) == QStringLiteral("true"));
+
+                    // Leave it hidden this time. The same stuck load must still be reclaimed.
+                    tabMgr->activateTab(tabB);
+                    lifecycle->freezeTabNow(stuck);
+                    tabMgr->setTabLastActivatedMsForTesting(stuck, QDateTime::currentMSecsSinceEpoch() - 6LL * 60LL * 1000LL);
+                    lifecycle->runLifecycleSweepNow();
                     bool const unloaded = pumpUntil([&]() { return tabMgr->isTabUnloaded(stuck); }, 10000);
                     bool const exited = unloaded && pumpUntil([&]() {
                         return !QFileInfo::exists(QStringLiteral("/proc/%1").arg(static_cast<qint64>(stuckPid)));

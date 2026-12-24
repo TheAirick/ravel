@@ -1702,6 +1702,7 @@ void TabLifecycleManager::discardTabAsync(int tabId, DiscardReason reason)
     auto const* tab = m_tabManager->tabById(tabId);
     if (!tab || isTabExemptEntry(*tab, /*forFreeze=*/false))
         return;
+    bool stopIfStillLoading = false;
     if (reason != DiscardReason::UserRequest) {
         quint32 blockers = automaticDiscardBlockers(tabId, reason);
         bool const livePage = m_stopLoadingForTesting ? true : (tab->webView && tab->webView->hasLivePageView());
@@ -1716,7 +1717,6 @@ void TabLifecycleManager::discardTabAsync(int tabId, DiscardReason reason)
         bool const allowStopStuckLoading = reason != DiscardReason::MemoryPressure
             || hiddenMs >= kStuckLoadingPressureMinHiddenMs
             || wasFrozen;
-        bool stoppedNow = false;
         if (blockers == DiscardBlocker::Loading && !livePage) {
             blockers = DiscardBlocker::None; // no page: nothing is loading
         } else if (blockers == DiscardBlocker::Loading && allowStopStuckLoading && m_loadStoppedAtMs.contains(tabId)) {
@@ -1724,28 +1724,13 @@ void TabLifecycleManager::discardTabAsync(int tabId, DiscardReason reason)
             blockers = DiscardBlocker::None;
             std::cerr << "ravel-shell: tab " << tabId << " still loading after its load was stopped; unloading it\n";
         } else if (blockers == DiscardBlocker::Loading && allowStopStuckLoading) {
-            // Only called for a tab hidden its whole Unload-after time (or 10 minutes, under memory
-            // pressure): a page still loading by then is stuck, and a frozen one can never finish.
-            // Stop the load (it must run to hear that), then ask again.
-            thawTabSync(tabId);
-            if (m_stopLoadingForTesting)
-                m_stopLoadingForTesting(tabId);
-            else
-                tab->webView->stopLoading();
-            m_loadStoppedAtMs.insert(tabId, currentTimeMs());
-            stoppedNow = true;
-            blockers = automaticDiscardBlockers(tabId, reason);
-            std::cerr << "ravel-shell: tab " << tabId << " was still loading when due to unload; stopped its load"
-                      << (blockers == DiscardBlocker::None ? "\n" : " (kept loaded for now)\n");
+            // RAV-359: stopping a load is irreversible. A person may return while the page
+            // saves its state, so wait until the final hidden-tab check before cancelling it.
+            stopIfStillLoading = true;
+            blockers = DiscardBlocker::None;
         }
         if (blockers != DiscardBlocker::None) {
             noteKeptLoaded(tabId, blockers);
-            if (stoppedNow) {
-                // It was thawed only to hear the stop: freeze it again, and try again after a back-off
-                // (the stop may need the renderer to answer). The sweep doesn't thaw it meanwhile.
-                m_discardRetryAfterMs.insert(tabId, currentTimeMs() + kStuckLoadingRetryMs);
-                refreezeAfterDeclinedDiscard(tabId);
-            }
             return;
         }
     } else {
@@ -1757,7 +1742,7 @@ void TabLifecycleManager::discardTabAsync(int tabId, DiscardReason reason)
     thawTabSync(tabId);
 
     if (!tab->webView || !tab->webView->hasLivePageView()) {
-        finishDiscard(tabId, reason, DiscardPreparation::NothingToSave, DiscardSnapshot {});
+        finishDiscard(tabId, reason, DiscardPreparation::NothingToSave, DiscardSnapshot {}, stopIfStillLoading);
         return;
     }
 
@@ -1766,18 +1751,29 @@ void TabLifecycleManager::discardTabAsync(int tabId, DiscardReason reason)
     m_discardInFlightTabs.insert(tabId);
     m_discardInFlightSinceMs.insert(tabId, currentTimeMs());
     QPointer<RavelWebViewItem> view = tab->webView;
-    view->beginDiscard(reason, [this, tabId, reason, view](DiscardPreparation preparation, DiscardSnapshot snap) {
+    qint64 const activation = tab->lastActivatedMs;
+    quint64 const navigation = view->navigationGeneration();
+    view->beginDiscard(reason, [this, tabId, reason, view, stopIfStillLoading, activation, navigation](DiscardPreparation preparation, DiscardSnapshot snap) {
         if (!m_discardInFlightTabs.contains(tabId)) {
             // Cancelled meanwhile (the tab was closed, woken or unloaded another way).
             if (view && (preparation == DiscardPreparation::Ready || preparation == DiscardPreparation::CaptureTimedOut))
                 view->declineDiscard();
             return;
         }
-        finishDiscard(tabId, reason, preparation, std::move(snap));
+        auto const* current = m_tabManager ? m_tabManager->tabById(tabId) : nullptr;
+        if (stopIfStillLoading && (!current || current->lastActivatedMs != activation
+                || !view || current->webView != view || view->navigationGeneration() != navigation)) {
+            m_discardInFlightTabs.remove(tabId);
+            m_discardInFlightSinceMs.remove(tabId);
+            if (view)
+                view->declineDiscard();
+            return;
+        }
+        finishDiscard(tabId, reason, preparation, std::move(snap), stopIfStillLoading);
     });
 }
 
-void TabLifecycleManager::finishDiscard(int tabId, DiscardReason reason, DiscardPreparation preparation, DiscardSnapshot snapshot)
+void TabLifecycleManager::finishDiscard(int tabId, DiscardReason reason, DiscardPreparation preparation, DiscardSnapshot snapshot, bool stopIfStillLoading)
 {
     m_discardInFlightTabs.remove(tabId);
     m_discardInFlightSinceMs.remove(tabId);
@@ -1810,9 +1806,25 @@ void TabLifecycleManager::finishDiscard(int tabId, DiscardReason reason, Discard
         // be uploaded (chosen in a picker or dropped onto the page), keeps the tab loaded.
         quint32 blockers = automaticDiscardBlockers(tabId, reason)
             | (snapshot.filesPending ? quint32(DiscardBlocker::FileSelected) : quint32(DiscardBlocker::None));
+        if (stopIfStillLoading && blockers == DiscardBlocker::Loading && (m_stopLoadingForTesting || view)) {
+            if (m_stopLoadingForTesting)
+                m_stopLoadingForTesting(tabId);
+            else
+                view->stopLoading();
+            m_loadStoppedAtMs.insert(tabId, currentTimeMs());
+            blockers = automaticDiscardBlockers(tabId, reason);
+            if (blockers != DiscardBlocker::None) {
+                if (view)
+                    view->declineDiscard();
+                noteKeptLoaded(tabId, blockers);
+                m_discardRetryAfterMs.insert(tabId, currentTimeMs() + kStuckLoadingRetryMs);
+                refreezeAfterDeclinedDiscard(tabId);
+                return;
+            }
+        }
         if (!view || !view->hasLivePageView())
             blockers &= ~quint32(DiscardBlocker::Loading); // no page: nothing is loading
-        // If discardTabAsync already stopped a stuck load after its retry back-off (the tab stayed
+        // After the retry back-off for a previously stopped load (if the tab stayed
         // hidden since), don't bounce it back here on a lingering Loading flag.
         if (m_loadStoppedAtMs.contains(tabId)
             && cur->lastActivatedMs <= m_loadStoppedAtMs.value(tabId)
