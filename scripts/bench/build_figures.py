@@ -71,6 +71,9 @@ FIGURES = (
 # Dec 23, 2026, for 10 speed and 5 memory runs per build. Work it out again when the measuring changes.
 CAN_MISS = {"speedometer": (3, "%"), "start_ms": (5, "%"), "new_tab_ms": (2.2, "ms"), "mem_opened_mb": (4, "%"),
             "mem_settled_mb": (4, "%"), "mem_unloaded_mb": (10, "%"), "idle_cpu_pct": (0.07, "points")}
+NAMES = {key: name for key, name, *_ in FIGURES}
+VERDICTS = ("better", "worse", "about the same")
+CANT_TELL = "can't tell"
 SHORT = ("page speed", "the start", "a new tab", "memory just opened", "settled memory", "memory after unloading", "processor use")
 CAVEAT = ("Measured on a cloud machine that draws without a graphics card. The figures only compare these two Ravel "
           "builds with each other: never put them next to other browsers or results from a PC.")
@@ -302,10 +305,14 @@ def cmd_speed(a, stores: dict[str, str]) -> dict:
     return {"runs": runs, "repeated": repeated}
 
 
-def what_went_wrong(repeated: list[dict]) -> list[str]:
-    """In plain words, why speed turns were measured again: each build's own failures apart from disturbances."""
+def what_went_wrong(repeated: list[dict], again: bool = False) -> list[str]:
+    """In plain words, why speed turns were measured again: each build's own failures apart from disturbances.
+    again: also say that they were."""
     def turns(n: int) -> str:
         return f"{n} speed turn{'' if n == 1 else 's'}"
+
+    def end(n: int) -> str:
+        return ("; that turn was measured again." if n == 1 else "; those turns were measured again.") if again else "."
 
     out, own = [], 0
     for b, name in (("new", "This build"), ("old", "The last build")):
@@ -314,11 +321,11 @@ def what_went_wrong(repeated: list[dict]) -> list[str]:
         crashed = sum(x.get("crashed", False) for x in mine)
         did = [f"crashed in {turns(crashed)}"] * bool(crashed) + [f"failed in {turns(len(mine) - crashed)}"] * (len(mine) > crashed)
         if did:
-            out.append(f"{name} {' and '.join(did)}.")
+            out.append(f"{name} {' and '.join(did)}{end(len(mine))}")
         own += len(mine)
     if len(repeated) > own:
         n = len(repeated) - own
-        out.append(f"{turns(n)} {'was' if n == 1 else 'were'} disturbed by something else on the machine.")
+        out.append(f"{turns(n)} {'was' if n == 1 else 'were'} disturbed by something else on the machine{end(n)}")
     return out
 
 
@@ -601,6 +608,34 @@ def can_miss(key: str, old_median: float) -> str:
     return f"{size}%" if unit == "%" else f"{size} {unit} ({size / old_median * 100:.0f}%)" if old_median else f"{size} {unit}"
 
 
+def warnings(doc: dict, rows: dict[str, dict], cut_off: int) -> list[str]:
+    """Everything a reader must know before trusting these figures, as finished sentences. The one source for the table
+    and for the website's entry. A row without a verdict must be named here, with the reason."""
+    mem = doc["memory"]["runs"]
+    said = {(when, state): {b: tabs_text(mem[b], when, state) for b in mem}
+            for when, state in (("settled", "unloaded"), ("settled", "frozen"), ("unloaded", "unloaded"))}
+    out = what_went_wrong(doc["speed"]["repeated"], again=True)
+    if cut_off:
+        out.append("The cloud machine went away during the measurement; the part that was cut off was measured again from its beginning.")
+    if doc["memory"]["other_builds_meanwhile"]:
+        out.append("Another project was building on the machine during the memory part.")
+    early, frozen, late = said.values()
+    if rows["mem_settled_mb"]["verdict"] == CANT_TELL:
+        out.append(f"\"{NAMES['mem_settled_mb']}\" can't be compared: before that moment, {early['new']} tabs had already unloaded in "
+                   f"this build and {early['old']} in the last.")
+    elif frozen["new"] != frozen["old"]:
+        out.append(f"The builds didn't have the same number of tabs asleep when settled: {frozen['new']} of 20 were frozen in this build and "
+                   f"{frozen['old']} in the last.")
+    if late["new"] != late["old"]:
+        out.append(f"The builds didn't unload the same number of tabs: {late['new']} of 20 in this build and {late['old']} in the last.")
+    for key, name, unit, digits, *_ in FIGURES:
+        (size, by), needed = CAN_MISS[key], rows[key]["smallest_change_that_counts"]
+        if rows[key]["verdict"] != CANT_TELL and needed > (size * rows[key]["old"]["median"] / 100 if by == "%" else size):
+            out.append(f"\"{name}\" differed more than usual from run to run: a loss smaller than {needed:.{digits}f}"
+                       f"{' points' if unit == '%' else f' {unit}'.rstrip()} can't show at all.")
+    return out
+
+
 def report(doc: dict, commits: dict[str, str] | None = None, cut_off: int = 0) -> tuple[dict, str]:
     same_builds(doc, commits or {})
     new, old = values(doc, "new"), values(doc, "old")
@@ -609,9 +644,9 @@ def report(doc: dict, commits: dict[str, str] | None = None, cut_off: int = 0) -
     asleep = {b: tabs_text(mem[b], "settled", "frozen") for b in mem}
     early = {b: tabs_text(mem[b], "settled", "unloaded") for b in mem}
     late = {b: tabs_text(mem[b], "unloaded", "unloaded") for b in mem}
-    too_early = early != {"new": "0", "old": "0"}
-    if too_early:
-        rows["mem_settled_mb"]["verdict"] = "can't tell"
+    if early != {"new": "0", "old": "0"}:
+        rows["mem_settled_mb"]["verdict"] = CANT_TELL
+    warned = warnings(doc, rows, cut_off)
 
     def cell(s: dict, unit: str, digits: int) -> str:
         u = f" {unit}" if unit and unit != "%" else unit
@@ -619,34 +654,17 @@ def report(doc: dict, commits: dict[str, str] | None = None, cut_off: int = 0) -
 
     lines = [f"This build: Ravel {build_name(doc, 'new')}", "", f"Last build: Ravel {build_name(doc, 'old')}", "",
              "| Figure | This build | Last build | Change | Verdict | Can miss a loss under |", "| --- | --- | --- | --- | --- | --- |"]
-    unsteady = []
     for key, name, unit, digits, *_ in FIGURES:
         r = rows[key]
         change = "-" if r["difference_pct"] is None else f"{r['difference_pct']:+.1f}%"
         r["can_miss_a_loss_under"] = can_miss(key, r["old"]["median"])
         lines.append(f"| {name} | {cell(r['new'], unit, digits)} | {cell(r['old'], unit, digits)} | {change} | {r['verdict']} | "
                      f"{r['can_miss_a_loss_under']} |")
-        size, by = CAN_MISS[key]
-        needed = r["smallest_change_that_counts"]
-        if needed > (size * r["old"]["median"] / 100 if by == "%" else size):
-            unsteady.append(f"\"{name}\" ({needed:.{digits}f}{' points' if unit == '%' else f' {unit}'.rstrip()})")
-    notes = what_went_wrong(doc["speed"]["repeated"])
-    if notes:
-        notes.append(f"{'That turn was' if len(doc['speed']['repeated']) == 1 else 'Those turns were'} measured again.")
-    if cut_off:
-        notes.append("The cloud machine went away during the measurement; the part that was cut off was measured again from its beginning.")
-    if doc["memory"]["other_builds_meanwhile"]:
-        notes.append("Another project was building on the machine during the memory part.")
-    if too_early:
-        notes.append(f"Before \"settled\", {early['new']} tabs had already unloaded in this build and {early['old']} in the last, so that row "
-                     "can't say which build is better.")
-    if notes:
-        lines += ["", " ".join(notes)]
+    if warned:
+        lines += ["", "**Warnings**", "", *(f"- {w}" for w in warned)]
     lines += ["", "**What \"about the same\" can hide.** It doesn't mean that nothing changed. The last column is the smallest loss a row shows "
               "at least nine times in ten; a smaller one can go unnoticed. Memory after unloading is the least certain: a real 5% loss "
               "there is missed about two times in three. A small loss in every build adds up without ever showing."]
-    if unsteady:
-        lines[-1] += " In this comparison the runs differed more than usual, so a loss smaller than this can't show at all: " + ", ".join(unsteady) + "."
     lines += ["", f"Each figure is the middle value of {len(new['speedometer'])} runs for speed and {len(new['mem_opened_mb'])} for memory and "
               "processor use, with the lowest and highest in brackets. The builds took turns for speed and ran side by side for memory. "
               "\"Better\" and \"worse\" need a change of at least 2% that is also clearly larger than the usual difference between runs. "
@@ -655,7 +673,7 @@ def report(doc: dict, commits: dict[str, str] | None = None, cut_off: int = 0) -
               "and an unloaded tab loads again when you go back to it. "
               f"Settled: {asleep['new']} of 20 tabs frozen and {early['new']} unloaded in this build, {asleep['old']} and {early['old']} in the last. "
               f"At the end: {late['new']} unloaded in this build, {late['old']} in the last.", "", CAVEAT]
-    out = {"schema": SCHEMA, "caveat": CAVEAT, "builds": {b: {"name": build_name(doc, b), "store_path": doc["speed"]["stores"][b],
+    out = {"schema": SCHEMA, "caveat": CAVEAT, "warnings": warned, "builds": {b: {"name": build_name(doc, b), "store_path": doc["speed"]["stores"][b],
                                                               **doc["speed"]["runs"][b][0]["ravel"]} for b in ("new", "old")},
            "figures": {k: {"name": n, "unit": u, "higher_is_better": up, **rows[k]} for k, n, u, _, up, _, _ in FIGURES},
            "speed": doc["speed"], "memory": doc["memory"]}
@@ -663,15 +681,17 @@ def report(doc: dict, commits: dict[str, str] | None = None, cut_off: int = 0) -
 
 
 def website_entry(out: dict) -> dict:
-    """The same figures as an entry for release-notes/speed.json of the website, which works out its own words."""
+    """The same figures, verdicts and warnings as an entry for release-notes/speed.json of the website."""
     rows = []
     for key, name, unit, digits, up, *_ in FIGURES:
         f, u = out["figures"][key], {"": " points", "%": "%"}.get(unit, f" {unit}")
-        if f["verdict"] == "can't tell":
+        if f["verdict"] not in VERDICTS:
+            if not any(name in w for w in out["warnings"]):
+                raise SystemExit(f"\"{name}\" has no verdict, and no warning says why")
             continue
         before, after = ({"value": f"{s['median']:.{digits}f}{u}", "spread": f"{s['high'] - s['low']:.{digits}f}{u}", "runs": s["runs"]}
                          for s in (f["old"], f["new"]))
-        rows.append({"what": name, "better": "higher" if up else "lower", "before": before, "after": after})
+        rows.append({"what": name, "better": "higher" if up else "lower", "verdict": f["verdict"], "before": before, "after": after})
     hides = ", ".join(f"{f['can_miss_a_loss_under']} for {short}" for short, f in zip(SHORT, out["figures"].values()))
     return {out["builds"]["new"]["version"]: {
         "against": out["builds"]["old"]["version"],
@@ -679,6 +699,7 @@ def website_entry(out: dict) -> dict:
         "note": "About the same doesn't mean that nothing changed. A loss smaller than this can go unnoticed: " + hides
                 + ". A real 5% loss of memory after unloading is missed about two times in three. " + CAVEAT,
         "source": f"Ravel repository, scripts/bench/build-figures.sh, {out['builds']['new']['commit']} against {out['builds']['old']['commit']}.",
+        "warnings": out["warnings"],
         "rows": rows}}
 
 

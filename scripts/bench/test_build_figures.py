@@ -13,6 +13,7 @@ import json
 import os
 import random
 import re
+import resource
 import shutil
 import signal
 import subprocess
@@ -28,6 +29,8 @@ from unittest import mock
 
 import build_figures as bf
 import build_figures_pages as pages
+
+resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # the crashes made here on purpose leave no core dumps
 
 HERE = Path(__file__).resolve().parent
 
@@ -128,7 +131,7 @@ class Report(unittest.TestCase):
         doc["speed"]["repeated"] = [{"turn": 3, "build": "", "crashed": False, "why": "a build"}]
         md = bf.report(copy.deepcopy(doc))[1]
         for words in ("without a graphics card", "never put them next to other browsers", "19 unloaded in this build",
-                      "1 speed turn was disturbed by something else on the machine. That turn was measured again."):
+                      "- 1 speed turn was disturbed by something else on the machine; that turn was measured again.\n"):
             self.assertIn(words, md)
 
 
@@ -142,18 +145,19 @@ class Report(unittest.TestCase):
         doc = results()
         for i, x in enumerate(doc["speed"]["runs"]["old"]):
             x["start_ms"] += 60 * (i % 2)
-        self.assertRegex(bf.report(doc)[1], r"differed more than usual.*: \"Start until the window[^\"]*\" \(\d+ ms\)\.")
+        self.assertRegex(bf.report(doc)[1], r"- \"Start until the window[^\"]*\" differed more than usual from run to run: a loss smaller than \d+ ms can't")
 
     def test_a_builds_own_failures_are_named(self):
         doc = results()
         doc["speed"]["repeated"] = ([{"turn": 2, "build": "new", "crashed": True, "why": "x"}] * 3 + [{"turn": 4, "build": "new", "crashed": False, "why": "x"}]
                                     + [{"turn": 5, "build": "old", "crashed": True, "why": "x"}, {"turn": 6, "build": "", "crashed": False, "why": "x"}])
         md = bf.report(doc)[1]
-        self.assertIn("This build crashed in 3 speed turns and failed in 1 speed turn. The last build crashed in 1 speed turn. "
-                      "1 speed turn was disturbed by something else on the machine. Those turns were measured again.", md)
+        self.assertIn("- This build crashed in 3 speed turns and failed in 1 speed turn; those turns were measured again.\n"
+                      "- The last build crashed in 1 speed turn; that turn was measured again.\n"
+                      "- 1 speed turn was disturbed by something else on the machine; that turn was measured again.\n", md)
         # The results of Dec 23, 2026 name the build only at the start of the reason.
         doc["speed"]["repeated"] = [{"turn": 0, "why": "new: Ravel did not come up"}, {"turn": 0, "why": "python3 (benchmark)"}]
-        self.assertIn("This build failed in 1 speed turn. 1 speed turn was disturbed", bf.report(doc)[1])
+        self.assertIn("- This build failed in 1 speed turn; that turn was measured again.\n- 1 speed turn was disturbed", bf.report(doc)[1])
 
     def test_tabs_unloaded_too_early_give_no_verdict(self):
         doc = results(1.5)
@@ -161,6 +165,76 @@ class Report(unittest.TestCase):
         out, md = bf.report(doc)
         self.assertEqual(out["figures"]["mem_settled_mb"]["verdict"], "can't tell")
         self.assertIn("0 to 10 tabs had already unloaded in this build and 0 in the last", md)
+
+    def website(self, doc: dict, cut_off: int = 0) -> tuple[dict, str]:
+        """The website's entry and the table, both read back from the files that report writes."""
+        with tempfile.TemporaryDirectory() as t, redirect_stdout(io.StringIO()):
+            for k in ("speed", "memory"):
+                (Path(t) / f"{k}.json").write_text(json.dumps(doc[k]))
+            bf.cmd_report(types.SimpleNamespace(dir=Path(t), new="", old="", cut_off=cut_off))
+            (entry,) = json.loads((Path(t) / "website.json").read_text()).values()
+            return entry, (Path(t) / "build-figures.md").read_text()
+
+    def test_every_warning_reaches_the_website(self):
+        def turns(d):
+            d["speed"]["repeated"] = [{"turn": 2, "build": "new", "crashed": True, "why": "x"}, {"turn": 3, "build": "old", "crashed": False, "why": "x"},
+                                      {"turn": 4, "build": "", "crashed": False, "why": "x"}]
+
+        def uneven(d):
+            for i, x in enumerate(d["speed"]["runs"]["old"]):
+                x["start_ms"] += 60 * (i % 2)
+
+        def tabs(when, states):
+            return lambda d: d["memory"]["runs"]["new"][0][when].update(tabs=states)
+
+        def other(d):
+            d["memory"]["other_builds_meanwhile"] = ["cargo"]
+
+        early = tabs("settled", {"active": 1, "frozen": 9, "unloaded": 10})
+        cases = {  # what happened: (how, how often a part was cut off, the words of each warning)
+            "nothing": (lambda d: None, 0, []),
+            "turns": (turns, 0, ["This build crashed in 1 speed turn;", "The last build failed in 1 speed turn;", "1 speed turn was disturbed by something else"]),
+            "cut off": (lambda d: None, 1, ["The cloud machine went away during the measurement;"]),
+            "another build": (other, 0, ["Another project was building on the machine"]),
+            "uneven runs": (uneven, 0, ["\"Start until the window shows its page and answers\" differed more than usual"]),
+            "unloaded early": (early, 0, ["\"Memory, 20 tabs settled, before unloading\" can't be compared: before that moment, 0 to 10 tabs"]),
+            "awake": (tabs("settled", {"active": 1, "awake": 19}), 0, ["0 to 19 of 20 were frozen in this build and 19 in the last"]),
+            "never unloaded": (tabs("unloaded", {"active": 1, "frozen": 19}), 0, ["0 to 19 of 20 in this build and 19 in the last"]),
+            "all": (lambda d: (turns(d), other(d), uneven(d), early(d)), 2,
+                    ["This build crashed", "The last build failed", "1 speed turn was", "The cloud machine", "Another project", "can't be compared", "differed more"]),
+        }
+        for what, (change, cut_off, words) in cases.items():
+            with self.subTest(what):
+                doc = results()
+                change(doc)
+                entry, md = self.website(doc, cut_off)
+                self.assertEqual(len(entry["warnings"]), len(words), entry["warnings"])
+                for said, w in zip(entry["warnings"], words):
+                    self.assertIn(w, said)
+                    self.assertTrue(said.endswith("."))
+                # The table has the same ones, and no others.
+                self.assertEqual([line[2:] for line in md.splitlines() if line.startswith("- ")], entry["warnings"])
+                # A row is only ever missing when a warning names it.
+                gone = {name for _, name, *_ in bf.FIGURES} - {x["what"] for x in entry["rows"]}
+                self.assertEqual(gone, {"Memory, 20 tabs settled, before unloading"} if what in ("unloaded early", "all") else set())
+                for name in gone:
+                    self.assertTrue(any(name in w for w in entry["warnings"]))
+
+    def test_no_row_disappears_without_a_word(self):
+        out = bf.report(results())[0]
+        out["figures"]["start_ms"]["verdict"] = "can't tell"
+        with self.assertRaisesRegex(SystemExit, "Start until .* has no verdict, and no warning says why"):
+            bf.website_entry(out)
+
+    def test_the_website_gets_our_verdicts(self):
+        for slower, verdict in ((1.0, "about the same"), (1.5, "worse"), (0.5, "better")):
+            entry, md = self.website(results(slower))
+            table = {c[1].strip(): c[5].strip() for c in (line.split("|") for line in md.splitlines()) if len(c) == 8}
+            self.assertEqual(len(entry["rows"]), len(bf.FIGURES))
+            for row in entry["rows"]:
+                self.assertEqual(row["verdict"], table[row["what"]])
+                self.assertEqual(row["better"], "higher" if "higher is better" in row["what"] else "lower")
+            self.assertLessEqual(sum(x["verdict"] != verdict for x in entry["rows"]), 1, entry)  # (0.05 points is a lot for idle use)
 
     def test_results_of_other_builds_are_refused(self):
         doc = results()
@@ -256,6 +330,7 @@ class FromRawToTable(unittest.TestCase):
         entry = site[out["builds"]["new"]["version"]]
         self.assertEqual(entry["against"], out["builds"]["old"]["version"])
         self.assertEqual([r["what"] for r in entry["rows"]], [name for _, name, *_ in bf.FIGURES])
+        self.assertEqual([x["verdict"] for x in entry["rows"]], [line.split("|")[5].strip() for line in TABLE.splitlines() if line.count("|") == 7][2:])
         for row, (key, *_) in zip(entry["rows"], bf.FIGURES):
             f = out["figures"][key]
             for side, b in (("before", "old"), ("after", "new")):
@@ -471,11 +546,16 @@ class Crashes(unittest.TestCase):
 class PretendCloud(unittest.TestCase):
     """build-figures.sh from its arguments to the table, on a cloud machine that is only a folder here."""
 
-    def run_it(self, fail: str = "") -> tuple[int, Path, str]:
+    def run_it(self, fail: str = "", first: str = "", busy: str = "", built: str = "", until: str = "") -> tuple[int, Path, str]:
+        """fail: a part that fails. first: what the first part meets: the machine goes away ("gone"), or another job takes
+        the machine's run lock just before it ("taken"). busy: another job has that lock when it all begins, and
+        ends once somebody waits for it ("ends") or never ("stays"). built: the commit that is really built. until: what
+        the machine says about how long it stays up."""
         t = tempfile.TemporaryDirectory()
         self.addCleanup(t.cleanup)
         tmp = Path(t.name)
         bench, vm, out = tmp / "repo" / "scripts" / "bench", tmp / "vm", tmp / "out"
+        lock = vm / "ravel-cloud-test" / "run.lock"
         shutil.copytree(HERE, bench, ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copytree(HERE.parent / "lib", bench.parent / "lib")
         (bench / "build_figures.py").rename(bench / "real_figures.py")
@@ -487,6 +567,12 @@ part, a = sys.argv[1], dict(zip(sys.argv[2::2], sys.argv[3::2]))
 if part == "report":
     runpy.run_path(str(Path(__file__).with_name("real_figures.py")), run_name="__main__")
 print("measuring", part)
+import fcntl
+try:
+    fcntl.flock(open("../../ravel-cloud-test/run.lock", "a"), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    sys.exit("anyone could take the run lock during the measurement")
+except BlockingIOError:
+    pass
 raw = json.loads({json.dumps(raw)!r})[part]
 which = lambda store: "new" if store.startswith("/nix/store/aaaa") else "old"
 Path(a["--out"]).mkdir(exist_ok=True)
@@ -499,17 +585,18 @@ if part == {fail!r}:
         fakes = {
             "git": """case "$*" in *rev-parse*NEW*) printf 'a%.0s' $(seq 40) ;; *rev-parse*OLD*) printf 'b%.0s' $(seq 40) ;;
 *"worktree add"*) mkdir -p "$6"; echo "$7" > "$6/commit" ;; *"worktree remove"*) rm -rf "$6" ;; esac""",
-            "gcloud": """case "$*" in *natIP*) echo 192.0.2.1 ;; *csv*) echo "$(date -Is),14400" ;; *status*) echo RUNNING ;; esac""",
+            "gcloud": f"""case "$*" in *natIP*) echo 192.0.2.1 ;; *csv*) echo "{until or '$(date -Is),14400'}" ;; *status*) echo RUNNING ;; esac""",
             "ssh": f"""while [ $# -gt 0 ]; do case "$1" in -N) exec {shutil.which('sleep')} 60 ;; *@*) shift; break ;; esac; shift; done
 cmd=${{*//\\/tmp\\/ravel-figures-/{vm}/tmp/ravel-figures-}}; cd {vm} && HOME={vm} exec bash -c "$cmd" """,
-            "systemd-run": """while [ "$1" != /bin/bash ]; do shift; done; "$@" """,
-            "systemctl": "echo inactive", "nix-store": "", "nix": "exit 1", "sleep": "",
+            "systemd-run": f"""while [ "$1" != /bin/bash ]; do shift; done
+[ -e {tmp}/not-first ] || {{ touch {tmp}/not-first; case "{first}" in gone) exit 0 ;; taken) exec flock {lock} "$@" ;; esac; }}; "$@" """,
+            "systemctl": "echo inactive", "nix-store": "", "nix": "exit 1", "sleep": f"[ $1 != 30 ] || touch {tmp}/waited",
             "python3": f"""[ "$1" = -c ] && exit 0; exec {sys.executable} "$@" """}
         (tmp / "bin").mkdir()
         (vm / "ravel-figures" / "git" / "bin").mkdir(parents=True)
         (vm / "ravel-figures" / "git" / "bin" / "git").write_text("#!/bin/sh\n")
         (vm / "ravel-figures" / "git" / "bin" / "git").chmod(0o755)
-        (bench.parent / "cloud-build.sh").write_text("#!/usr/bin/env bash\necho /nix/store/$(cat $1/commit)-ravel-0.1.0\n")
+        (bench.parent / "cloud-build.sh").write_text("#!/usr/bin/env bash\necho /nix/store/" + (built or "$(cat $1/commit)") + "-ravel-0.1.0\n")
         (bench.parent / "cloud-build.sh").chmod(0o755)
         for name, body in fakes.items():
             (tmp / "bin" / name).write_text("#!/usr/bin/env bash\n" + body + "\n")
@@ -518,6 +605,24 @@ cmd=${{*//\\/tmp\\/ravel-figures-/{vm}/tmp/ravel-figures-}}; cd {vm} && HOME={vm
         env = dict(os.environ, PATH=f"{tmp / 'bin'}:{os.environ['PATH']}", TMPDIR=str(tmp), RUNIC_CLOUD_ACTIVE=str(tmp / "active"), RAVEL_CLOUD_LOCK=str(tmp / "lock"),
                    RUNIC_CLOUD_KEY=str(tmp / "key"), RUNIC_GCLOUD=str(tmp / "bin" / "gcloud"), RUNIC_CLOUD_VM="none", RUNIC_CLOUD_PROJECT="none",
                    RUNIC_CLOUD_ZONE="none", RUNIC_CLOUD_USER="none", RUNIC_CLOUD_KEEP="1")
+        if busy:
+            sh = bench / "build-figures.sh"
+            self.assertIn("RUN_LOCK_WAIT=90 ", sh.read_text())
+            sh.write_text(sh.read_text().replace("RUN_LOCK_WAIT=90 ", "RUN_LOCK_WAIT=2 " if busy == "stays" else "RUN_LOCK_WAIT=9999 "))
+            lock.parent.mkdir()
+            other = open(lock, "w")  # noqa: SIM115 (the other job)
+            self.addCleanup(other.close)
+            fcntl.flock(other, fcntl.LOCK_EX)
+
+            def end():
+                give_up = time.monotonic() + 40
+                while not (tmp / "waited").exists() and time.monotonic() < give_up:
+                    time.sleep(0.02)
+                self.measured_meanwhile = (tmp / "not-first").exists()
+                fcntl.flock(other, fcntl.LOCK_UN)
+
+            if busy == "ends":
+                threading.Thread(target=end, daemon=True).start()
         r = subprocess.run(["bash", str(bench / "build-figures.sh"), "--new", "NEW", "--old", "OLD", "--out", str(out)], env=env, capture_output=True,
                            text=True, timeout=60, check=False)
         return r.returncode, out, r.stderr
@@ -526,6 +631,47 @@ cmd=${{*//\\/tmp\\/ravel-figures-/{vm}/tmp/ravel-figures-}}; cd {vm} && HOME={vm
         code, out, said = self.run_it()
         self.assertEqual(code, 0, said)
         self.assertEqual((out / "build-figures.md").read_text()[:len(TABLE)], TABLE)
+        self.assertEqual(self.warned(out), [])
+
+    def warned(self, out: Path) -> list[str]:
+        (entry,) = json.loads((out / "website.json").read_text()).values()
+        return entry["warnings"]
+
+    def test_a_part_that_was_cut_off_is_told(self):
+        code, out, said = self.run_it(first="gone")
+        self.assertEqual(code, 0, said)
+        self.assertEqual(self.warned(out), ["The cloud machine went away during the measurement; the part that was cut off was measured again "
+                                            "from its beginning."])
+
+    def test_another_job_on_the_machine_is_waited_for(self):
+        code, out, said = self.run_it(busy="ends")
+        self.assertEqual(code, 0, said)
+        self.assertIn("another job is running on the VM", said)
+        self.assertFalse(self.measured_meanwhile)
+        self.assertEqual((out / "build-figures.md").read_text()[:len(TABLE)], TABLE)
+        code, out, said = self.run_it(busy="stays")
+        self.assertNotEqual(code, 0)
+        self.assertIn("did not end within 2 minutes", said)
+        self.assertNotIn("measuring", said)
+        self.assertFalse((out / "build-figures.md").exists())
+
+    def test_a_job_that_comes_just_before_a_part_is_waited_for(self):
+        code, out, said = self.run_it(first="taken")
+        self.assertEqual(code, 0, said)
+        self.assertIn("took its run lock first", said)
+        self.assertEqual(said.count("measuring speed"), 1)
+        self.assertEqual((out / "build-figures.md").read_text()[:len(TABLE)], TABLE)
+
+    def test_a_table_of_another_build_is_refused(self):
+        code, out, said = self.run_it(built="b" * 40)  # both columns would be the old build
+        self.assertNotEqual(code, 0)
+        self.assertIn("the new build should be aaaa", said)
+        self.assertFalse((out / "build-figures.md").exists())
+
+    def test_an_unknown_end_of_the_machine_is_not_a_long_time(self):
+        code, _, said = self.run_it(until=",")
+        self.assertNotEqual(code, 0)
+        self.assertIn("can't find out how long the VM stays up", said)
 
     def test_a_failed_part_gives_no_table(self):
         for part in ("speed", "memory"):
@@ -544,6 +690,17 @@ class Pages(unittest.TestCase):
 
 class Command(unittest.TestCase):
     SH = str(HERE / "build-figures.sh")
+
+    def test_the_builds_asked_for_are_the_ones_measured(self):
+        for part in ("speed", "memory"):
+            with tempfile.TemporaryDirectory() as t, redirect_stdout(io.StringIO()), mock.patch.object(bf.signal, "signal"), \
+                    mock.patch.object(bf.showcase.Run, "wait_user_session"), mock.patch.object(bf.showcase, "machine_info", dict), \
+                    mock.patch.object(bf, f"cmd_{part}", lambda _a, stores: {"measured": stores}), \
+                    mock.patch.object(sys, "argv", ["x", part, "--new", "/store/n/", "--old", "/store/o", "--out", t]):
+                self.assertEqual(bf.main(), 0)
+                doc = json.loads((Path(t) / f"{part}.json").read_text())
+            self.assertEqual(doc["measured"], {"new": "/store/n", "old": "/store/o"})
+            self.assertEqual(doc["stores"], doc["measured"])
 
     def test_arguments(self):
         for args in ([], ["--new", "HEAD"], ["--new", "HEAD", "--old", "HEAD", "--out", "/nonexistent/x", "--speed-runs", "9"],

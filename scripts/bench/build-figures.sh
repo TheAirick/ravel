@@ -19,7 +19,9 @@
 #      before the lock is taken, and again between the two parts.
 #   2. Under ~/.cache/ravel/cloud-build.lock: builds both commits through scripts/cloud-build.sh and runs
 #      scripts/bench/build_figures.py there, "speed" and then "memory", as user services.
-#   3. The VM stops 4 hours after each start, and Google can take it away at any time. A part only starts
+#   3. Each part holds the VM's own run lock (~/ravel-cloud-test/run.lock) from its beginning to its end, so no full
+#      test can run beside it. If another job has that lock, the part waits for it, up to 90 minutes.
+#   4. The VM stops 4 hours after each start, and Google can take it away at any time. A part only starts
 #      with enough time left, and a part that was cut off runs again from its beginning.
 # Exit code: 0 with a table (whatever the verdicts), anything else without one.
 set -uo pipefail
@@ -28,6 +30,8 @@ NIXPKGS=github:NixOS/nixpkgs/aa994752b26810444f71141fd14eb427c0748824 # only for
 SENT=(build_figures.py build_figures_pages.py speedometer.py tab-showcase/drivers.py tab-showcase/showcase.py tab-showcase/probes.py tab-showcase/sites.py)
 SPEED_MIN=15 # VM minutes a part needs at most
 MEMORY_MIN=30
+RUN_LOCK=ravel-cloud-test/run.lock # on the VM: full tests and other long runs hold it, even when their local script is gone
+RUN_LOCK_WAIT=90 # minutes to wait for it
 
 say() { echo "build-figures: $*" >&2; }
 
@@ -37,7 +41,7 @@ main() {
   local new="" old="" out="" speed_runs=10 cut_off=0
   while [ $# -gt 0 ]; do
     case "$1" in
-      -h|--help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; return 0 ;;
+      -h|--help) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; return 0 ;;
       --new|--old|--out|--speed-runs)
         [ $# -ge 2 ] || { say "$1 needs a value"; return 2; }
         case "$1" in
@@ -81,6 +85,10 @@ main() {
       build_both "$new" "$old" || return 1
       run_part "$part" "$runs" "$out"
       rc=$?
+      if [ "$rc" = 75 ]; then
+        say "another job on the VM took its run lock first (try $try of 3)"
+        continue
+      fi
       [ "$rc" = 71 ] || break
       cut_off=$((cut_off + 1))
       say "the VM went away during the $part part (try $try of 3)"
@@ -139,13 +147,14 @@ vm_minutes_left() {
   got=$(cloud_nolock "$GCLOUD" compute instances describe "$CLOUD_VM" --project="$CLOUD_PROJECT" --zone="$CLOUD_ZONE" \
     --format='csv[no-heading](lastStartTimestamp,scheduling.maxRunDuration.seconds)' 2>/dev/null)
   started=${got%%,*} max=${got##*,}
-  started=$(date -d "${started:-x}" +%s 2>/dev/null) || return
+  [ -n "$started" ] && started=$(date -d "$started" +%s 2>/dev/null) || return
   echo $(( (started + ${max:-864000} - $(date +%s)) / 60 ))
 }
 
-# Hold the lock, with the VM up for at least $1 more minutes and connected. Full tests go first.
+# Hold the lock, with the VM up for at least $1 more minutes, connected, and nobody else holding its run lock.
+# Full tests go first.
 get_vm() {
-  local need=$1 left waited=0 unread=0
+  local need=$1 left waited=0 unread=0 busy=0
   while true; do
     if [ "$LOCKED" = 0 ] || full_test_waits; then
       let_go
@@ -159,17 +168,30 @@ get_vm() {
       full_test_waits && continue
     fi
     cloud_vm_start || { say "the VM could not start"; return 1; }
+    if [ -z "$KEEPER" ] || [ "$HOST" != "$CLOUD_HOST" ]; then
+      HOST=$CLOUD_HOST
+      connect || { say "$HOST can't be reached; trying again"; sleep 20; continue; }
+    fi
+    # Before anything that could restart the VM: a job that outlived its local script counts as nobody's here.
+    # shellcheck disable=SC2029 # expanded here on purpose
+    "${SSH[@]}" "mkdir -p ${RUN_LOCK%/*} && flock -n -E 75 $RUN_LOCK true"
+    case $? in
+      0) ;;
+      75)
+        [ "$busy" != 0 ] || say "another job is running on the VM (it holds $RUN_LOCK there); waiting for it"
+        busy=$((busy + 1))
+        [ "$busy" -le $((RUN_LOCK_WAIT * 2)) ] || { say "that job did not end within $RUN_LOCK_WAIT minutes"; return 1; }
+        sleep 30
+        continue ;;
+      *) stop_keeper; say "$HOST can't be reached; trying again"; sleep 20; continue ;;
+    esac
     left=$(vm_minutes_left)
     if [ -z "$left" ]; then
       unread=$((unread + 1))
       [ "$unread" -lt 5 ] || { say "can't find out how long the VM stays up"; return 1; }
       sleep 20
     elif [ "$left" -ge "$need" ]; then
-      [ -n "$KEEPER" ] && [ "$HOST" = "$CLOUD_HOST" ] && return 0
-      HOST=$CLOUD_HOST
-      connect && return 0
-      say "$HOST can't be reached; trying again"
-      sleep 20
+      return 0
     elif others_use_vm; then
       say "the VM stops itself in $left min and others are using it; waiting for its next start"
       let_go
@@ -237,7 +259,9 @@ build_both() {
     cd $RDIR; PATH=\$HOME/ravel-figures/git/bin:\$PATH python3 -c 'import speedometer; speedometer.fetch_speedometer()'" < "$SCRIPTS" >&2
 }
 
-# Run one part on the VM, showing its log. 71: the VM went away.
+# Run one part on the VM, showing its log. 71: the VM went away. 75: another job has the VM's run lock.
+# The part holds that lock from beginning to end, so no other job can start beside it. (If only the flock process
+# died, its exit code would fail the part. -o: a helper left running can't keep the lock.)
 run_part() {
   local part=$1 runs=$2 out=$3 shown=0 misses=0 text body rc=""
   UNIT=ravel-figures-$part-$$
@@ -245,7 +269,7 @@ run_part() {
   # build_figures.py cleans up after itself. ExecStopPost does it too, in case that was killed: no Ravel is
   # left running, and this user's apps may use swap again.
   # shellcheck disable=SC2029
-  "${SSH[@]}" "cd $RDIR && rm -rf $part.rc $part.log && : > $part.log && echo 'cd \$HOME/$RDIR && python3 build_figures.py $part --new $NEW --old $OLD --out out --runs $runs > $part.log 2>&1; echo \$? > $part.rc' > $part.sh &&
+  "${SSH[@]}" "cd $RDIR && rm -rf $part.rc $part.log && : > $part.log && echo 'cd \$HOME/$RDIR && flock -n -o -E 75 \$HOME/$RUN_LOCK python3 build_figures.py $part --new $NEW --old $OLD --out out --runs $runs > $part.log 2>&1; echo \$? > $part.rc' > $part.sh &&
     systemd-run --user --quiet --collect --unit=$UNIT -p LimitNOFILE=65536 -p TimeoutStopSec=60 \
       -p 'ExecStopPost=-/usr/bin/systemctl --user stop ravel-figures-*.scope' \
       -p 'ExecStopPost=-/usr/bin/systemctl --user set-property --runtime app.slice MemorySwapMax=infinity' \
@@ -273,6 +297,7 @@ run_part() {
   done
   UNIT=""
   [ "$rc" = gone ] && { BUILT_ON=""; return 71; }
+  [ "$rc" = 75 ] && return 75
   [ "$rc" = 0 ] || return 1
   # shellcheck disable=SC2029
   "${SSH[@]}" "cat $RDIR/out/$part.json" > "$out/$part.json"

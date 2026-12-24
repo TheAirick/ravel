@@ -374,7 +374,9 @@ scripts/bench/speedometer.sh run --browser ravel,ladybird --iterations 5 --suite
 `scripts/bench/build-figures.sh --new <rev> --old <rev> --out <folder>` compares two Ravel builds on the
 cloud builder and writes a table for the release notes (`build-figures.md`), the same figures as an entry for
 the website (`website.json`) and every single run (`build-figures.json`). About 25 minutes when both builds are
-cached there; waiting for the shared machine comes on top. The release step that uses it is in `AGENTS.md` §6.
+cached there; waiting for the shared machine comes on top. The two parts hold the machine's own run lock
+(`~/ravel-cloud-test/run.lock` there), so no full test runs beside them; one that is already running is waited for.
+The release step that uses it is in `AGENTS.md` §6.
 
 - **Pages.** 20 pages of 0.8 to 3.5 MB made by `build_figures_pages.py` and served from the machine itself: long
   articles, picture galleries, feeds and app-like pages. They are the same every time, and no real site is involved.
@@ -401,6 +403,11 @@ cached there; waiting for the shared machine comes on top. The release step that
   times in three. The table says this for each row (`CAN_MISS` in `build_figures.py`, worked out by
   `docs/investigations/rav-307-build-figures/can_miss.py`; work it out again when the measuring changes). Small losses
   also add up from build to build without ever showing, so compare with a much older release now and then.
+- **Warnings.** What could make the figures less certain is listed under the table: a build that crashed or failed, a
+  disturbed turn, a part that was cut off, another project's build, runs that differed more than usual, different numbers
+  of tabs asleep or unloaded, and a row without a verdict (settled memory, when tabs had unloaded before it was read).
+  `website.json` gets the same list (`warnings`) and our verdict for each row (`verdict`); a row without a verdict is left
+  out there, and its warning says why.
 - **What it can't say.** The machine draws without a graphics card, so the figures only compare Ravel builds with each
   other. Never put them next to other browsers or results from a PC.
 

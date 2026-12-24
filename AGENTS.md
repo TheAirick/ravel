@@ -421,14 +421,16 @@ It used to start a second copy on the same profile, which could overwrite your s
      25 minutes on the shared cloud builder, longer if a build isn't there yet or others are using it; a waiting full test
      goes first. It is done when it says `wrote .../build-figures.md`. Otherwise there is no table, and the last lines
      say why: if a build crashed, file a bug; if the machine was the reason, run the same command again.
-  3. Read `build-figures.md` in that folder.
+  3. Read `build-figures.md` in that folder, the warnings under the table first. With a warning the figures may still be
+     published: it goes along to the website. If it says that the new build crashed or failed, also file a bug.
   4. In the website's own repository (`ravel-site`, on the branch the website is published from; ask Bird which), once the
      release is on the public `main`: open `release-notes/speed.json` and `website.json` from that folder. Copy the one
      entry of `website.json`, from `"0.1.0-nightly.<N>": {` to the `}` that closes it, to the top of `speed.json`, right after
-     its first `{`, and put a comma after it. Change nothing in it: its note says what "about the same" can hide.
-  5. There, run `python3 release-notes/build.py`, open `public/release-notes/index.html` and compare the new release's rows with
-     `build-figures.md`. The website finds its own words ("3% faster", "15% less"), but a row must be "about the same" in both
-     or in neither. If one differs, don't publish; ask Bird.
+     its first `{`, and put a comma after it. Change nothing in it: it has the figures, our verdict for each row, every
+     warning, and what "about the same" can hide. The website shows them as they are.
+  5. There, run `python3 release-notes/build.py`, open `public/release-notes/index.html` and look that the new release has its
+     figures, and the warnings if there are any. If `build.py` says that `verdict` or `warnings` is not known, that copy of
+     the website is too old for these figures: ask Bird for the right branch.
 
   How it works and what it can't show: `docs/benchmarking.md`, "Figures for every build".
 - Before each release, check the built-in search engines by hand on a brand-new profile:
