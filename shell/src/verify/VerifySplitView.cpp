@@ -428,6 +428,7 @@ struct SplitViewVerify {
         int resized { 0 }; // frames in which a page had another size
         bool keptFront { false };
         bool stayedAsleep { false };
+        bool outlined { false };
         bool cleared { false };
     };
     int shots { 0 };
@@ -1361,6 +1362,25 @@ SplitViewVerify::Drop SplitViewVerify::dropOn(QPointF from, int target, qreal fx
     out.glass = glassRect();
     out.says = glassSays();
     out.label = dragLabel();
+    // RAV-263: check the rendered outline. A correctly sized but covered preview is no help.
+    if (out.label.startsWith(QLatin1String("Split")) && !out.glass.isEmpty()) {
+        QImage const image = win->grabWindow();
+        auto contrast = [&](QPointF edge, QPointF inward) {
+            auto point = [&](qreal distance) {
+                return ((edge + inward * distance) * image.devicePixelRatio()).toPoint();
+            };
+            if (!image.valid(point(1)) || !image.valid(point(7)))
+                return false;
+            QColor const line = image.pixelColor(point(1));
+            QColor const fill = image.pixelColor(point(7));
+            return std::max({ std::abs(line.red() - fill.red()), std::abs(line.green() - fill.green()), std::abs(line.blue() - fill.blue()) }) >= 20;
+        };
+        QRectF const r = out.glass;
+        qreal const x = r.left() + r.width() * 0.25;
+        qreal const y = r.top() + r.height() * 0.25;
+        out.outlined = contrast({ x, r.top() }, { 0, 1 }) && contrast({ x, r.bottom() }, { 0, -1 })
+            && contrast({ r.left(), y }, { 1, 0 }) && contrast({ r.right(), y }, { -1, 0 });
+    }
     shot(QStringLiteral("drop-%1").arg(++shots));
     if (!letGo)
         escape();
@@ -1375,16 +1395,17 @@ SplitViewVerify::Drop SplitViewVerify::dropOn(QPointF from, int target, qreal fx
 
 void SplitViewVerify::theDrops(int a, int b, int c, int d, int e)
 {
-    auto quiet = [](Drop const& drop) { return drop.middleQuiet && drop.resized == 0 && drop.keptFront && drop.cleared; };
+    auto quiet = [](Drop const& drop) { return drop.middleQuiet && drop.resized == 0 && drop.keptFront && drop.cleared && drop.outlined; };
     auto told = [&](Drop const& drop, QString const& more = {}) {
         return QStringLiteral("split %1, middle quiet %2, resized %3, front kept %4, cleared %5, label \"%6\", glass \"%7\" %8x%9 %10")
             .arg(shape(a)).arg(drop.middleQuiet).arg(drop.resized).arg(drop.keptFront).arg(drop.cleared).arg(drop.label, drop.says)
-            .arg(drop.glass.width()).arg(drop.glass.height()).arg(more);
+            .arg(drop.glass.width()).arg(drop.glass.height()).arg(more) + QStringLiteral(" outline %1").arg(drop.outlined);
     };
     // The glass covers just the place the page then has.
     auto exact = [&](Drop const& drop, int id, QVector<int> const& all) {
         settle(all);
         QRectF const got = pageRect(id);
+        shot(QStringLiteral("landed-%1").arg(shots));
         return std::abs(got.x() - drop.glass.x()) < 1.5 && std::abs(got.y() - drop.glass.y()) < 1.5 && std::abs(got.width() - drop.glass.width()) < 1.5
             && std::abs(got.height() - drop.glass.height()) < 1.5;
     };
