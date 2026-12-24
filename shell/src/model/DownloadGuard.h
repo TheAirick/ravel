@@ -112,7 +112,8 @@ public:
     // "engineViewId" property), -1 if the engine didn't say. True: save it now.
     bool decideDownload(QString const& url, QString const& filename, bool isPrivate, qint64 engineViewId, bool isGet);
     void handleDownloadAdded(quint64 downloadId, QString const& url, bool active);
-    void handleDownloadFinished(quint64 downloadId, bool failed);
+    // nothingSaved: it failed before any of it arrived.
+    void handleDownloadFinished(quint64 downloadId, bool failed, bool nothingSaved = false);
     void handleDownloadRemoved(quint64 downloadId);
 
     // Testing.
@@ -174,8 +175,10 @@ private:
         QString url;
         int tabId { -1 };
         qint64 atMs { 0 };
+        quint64 pageId { 0 }; // DownloadGate::Decision::pageId
     };
     QHash<quint64, int> m_activeDownloadsById;
+    QHash<quint64, quint64> m_pageByDownload; // running download id -> the page it counts for
     QVector<PendingAllowedDownload> m_pendingAllowedDownloads;
     QSet<int> m_testActiveDownloadTabs;
     QHash<quint64, QPair<int, QString>> m_refetches; // released download id -> view key, file name

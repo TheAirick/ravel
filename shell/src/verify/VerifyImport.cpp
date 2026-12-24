@@ -2,6 +2,7 @@
 #include "engine/RavelWebViewItem.h"
 #include "importer/BrowserImportService.h"
 #include "model/TabManager.h"
+#include "verify/RowHighlightCheck.h"
 #include "verify/VerifyContext.h"
 #include "verify/VerifyGates.h"
 
@@ -23,6 +24,7 @@
 #include <QLatin1Char>
 #include <QList>
 #include <QMetaObject>
+#include <QMouseEvent>
 #include <QQmlApplicationEngine>
 #include <QQmlError>
 #include <QQuickItem>
@@ -1072,12 +1074,72 @@ bool runVerifyImport(VerifyContext& ctx)
                         .arg(realHomeUntouched)
                         .arg(qmlWarnings.size()));
 
+                // ---- Check 18: the first and last browser's highlight stays inside the rounded box, and the pointer is a hand (RAV-314) ----
+                QQuickItem* const card = importCat ? findQuickItem(importCat, QStringLiteral("importCard_sources")) : nullptr;
+                QList<QQuickItem*> browsers;
+                if (card) {
+                    for (QQuickItem* row : card->childItems().constFirst()->childItems()) {
+                        if (row->objectName().startsWith(QStringLiteral("importSource_")) && row->isVisible())
+                            browsers.append(row);
+                    }
+                }
+                int highlights = 0;
+                int hands = 0;
+                int hoveredRows = 0;
+                QStringList spilled;
+                if (browsers.size() >= 2) {
+                    auto rectOf = [](QQuickItem* item) { return QRectF(item->mapToScene(QPointF(0, 0)), QSizeF(item->width(), item->height())); };
+                    auto pointAt = [&](QPointF at) {
+                        QMouseEvent ev(QEvent::MouseMove, at, rootWindow->mapToGlobal(at), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                        QCoreApplication::sendEvent(rootWindow, &ev);
+                    };
+                    auto grab = [&]() {
+                        rootWindow->requestUpdate();
+                        pumpMs(60);
+                        return rootWindow->grabWindow();
+                    };
+                    auto measure = [&](QString const& what, QImage const& before, QImage const& after, QQuickItem* row) {
+                        RowHighlight const hl = measureRowHighlight(before, after, rectOf(card), rectOf(row),
+                            card->property("radius").toReal(), qreal(before.width()) / rootWindow->width());
+                        ++highlights;
+                        if (!hl.ok())
+                            spilled.append(QStringLiteral("%1 %2: %3").arg(row->objectName(), what, hl.text()));
+                    };
+                    QPointF const away(rootWindow->width() - 4, rootWindow->height() - 4);
+                    pointAt(away);
+                    importCat->setProperty("selectedSourceId", QString());
+                    pumpMs(250);
+                    QImage const plain = grab();
+                    for (QQuickItem* row : { browsers.constFirst(), browsers.constLast() }) {
+                        importCat->setProperty("selectedSourceId", row->property("activeSid"));
+                        measure(QStringLiteral("selected"), plain, grab(), row);
+                        importCat->setProperty("selectedSourceId", QString());
+                        if (row->property("isDisabled").toBool())
+                            continue;
+                        // Over the browser's letter tile, then the middle of the row.
+                        bool hand = true;
+                        for (qreal const x : { rectOf(row).left() + 30, rectOf(row).center().x() }) {
+                            pointAt(QPointF(x, rectOf(row).center().y()));
+                            pumpMs(20);
+                            pointAt(QPointF(x + 1, rectOf(row).center().y()));
+                            hand = hand && rootWindow->cursor().shape() == Qt::PointingHandCursor;
+                        }
+                        ++hoveredRows;
+                        hands += hand ? 1 : 0;
+                        measure(QStringLiteral("hovered"), plain, grab(), row);
+                        pointAt(away);
+                        pumpMs(60);
+                    }
+                }
+                reportStep(QStringLiteral("browser-row-highlight"), highlights >= 3 && spilled.isEmpty() && hoveredRows > 0 && hands == hoveredRows,
+                    QStringLiteral("browsers=%1 highlights=%2 hands=%3/%4 %5").arg(browsers.size()).arg(highlights).arg(hands).arg(hoveredRows).arg(spilled.join(QStringLiteral("; "))));
+
                 if (importFailures > 0 || !qmlWarnings.isEmpty()) {
                     std::cerr << "ravel-shell: verify-import FAILED (" << importFailures
                               << " check(s) failed, warnings=" << qmlWarnings.size() << ")\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-import OK (17/17 checks passed, warnings=0)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-import OK (18/18 checks passed, warnings=0)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
     });

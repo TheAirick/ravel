@@ -3,6 +3,7 @@
 #include "config/RavelConfig.h"
 #include "engine/RavelWebViewItem.h"
 #include "model/DownloadGuard.h"
+#include "model/DownloadsManager.h"
 #include "model/TabManager.h"
 
 #include <QCoreApplication>
@@ -17,6 +18,7 @@
 #include <QQmlError>
 #include <QQuickItem>
 #include <QQuickWindow>
+#include <QSet>
 #include <QStringList>
 #include <QThread>
 #include <QUrlQuery>
@@ -164,6 +166,9 @@ void DownloadFloodFixtureServer::stop()
     m_stop.store(true);
     if (m_thread.joinable())
         m_thread.join();
+    for (int const fd : m_stalled)
+        ::close(fd);
+    m_stalled.clear();
     if (m_listenFd >= 0) {
         ::close(m_listenFd);
         m_listenFd = -1;
@@ -261,6 +266,56 @@ void DownloadFloodFixtureServer::handleClient(int fd)
               "document.body.appendChild(a);a.click();}window.__clicked=true;},250);"
               "</script></body></html>";
         resp = htmlResponse(body);
+    } else if (path == "/fail-first") {
+        int const dead = std::clamp(query.queryItemValue(QStringLiteral("n")).toInt(), 1, 100);
+        QByteArray body = pageHead("Fail First", "linear-gradient(135deg,#475569,#0f766e)") + "<h1>Broken links, and two good ones</h1>";
+        for (int i = 0; i < dead + 2; ++i) {
+            QByteArray const index = QByteArray::number(i);
+            body += "<a id=\"l" + index + "\" download href=\"" + (i < dead ? "/dead" : "/dl") + "?t=" + tag + "&i=" + index + "\">" + index + "</a>";
+        }
+        body += "<a id=\"lstall\" download href=\"/stall?t=" + tag + "\">stall</a><script>window.__probe='fail-" + tag + "';"
+                "window.__start=i=>{document.getElementById('l'+i).click();return 'started';};</script></body></html>";
+        resp = htmlResponse(body);
+    } else if (path == "/fail-frame") {
+        resp = htmlResponse(pageHead("Fail In A Frame", "#0f766e") + "<iframe style=\"width:90%;height:80%;border:0\" src=\"/fail-first?n=2&t=" + tag
+            + "\" onload=\"window.__probe='frame-" + tag + "'\"></iframe>"
+              "<script>window.__start=i=>document.querySelector('iframe').contentWindow.__start(i);</script></body></html>");
+    } else if (path == "/fail-popup") {
+        resp = htmlResponse(pageHead("Fail In A Window", "#7c3aed") + "<h1>Click to open the links in a window</h1>"
+              "<script>window.__probe='popup-" + tag + "';window.__open=()=>{window.__w=window.open('/fail-first?n=2&t=" + tag
+            + "','_blank','width=500,height=400');return window.__w?'opened':'refused';};"
+              "document.addEventListener('click',()=>window.__open());</script></body></html>");
+    } else if (path == "/dead") {
+        ::close(fd);
+        return;
+    } else if (path == "/stall") {
+        QByteArray const start = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nCache-Control: no-store\r\n"
+                                                   "Content-Disposition: attachment; filename=\"")
+            + tag + QByteArrayLiteral("-stall.txt\"\r\nConnection: close\r\nContent-Length: 1000000\r\n\r\n") + QByteArray(64 * 1024, 'x');
+        (void)::send(fd, start.constData(), static_cast<size_t>(start.size()), MSG_NOSIGNAL);
+        m_stalled.push_back(fd);
+        return;
+    } else if (path == "/sw/worker.js") {
+        QByteArray const script = QByteArrayLiteral(
+            "let running;"
+            "addEventListener('install',()=>skipWaiting());"
+            "addEventListener('activate',e=>e.waitUntil(clients.claim()));"
+            "addEventListener('message',()=>running&&running.error(new Error('stopped')));"
+            "addEventListener('fetch',e=>{if(new URL(e.request.url).pathname!=='/sw/file')return;"
+            "e.respondWith(new Response(new ReadableStream({start(c){running=c;}}),"
+            "{headers:{'Content-Type':'application/octet-stream','Content-Disposition':'attachment; filename=\"slow.txt\"'}}));});");
+        resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: ")
+            + QByteArray::number(script.size()) + QByteArrayLiteral("\r\n\r\n") + script;
+    } else if (path == "/sw/page") {
+        resp = htmlResponse(pageHead("Slow First File", "#334155") + "<h1>A first file that never gets anywhere</h1>"
+              "<a id=\"l0\" download href=\"/dl?t=" + tag + "&i=0\">0</a><a id=\"l1\" download href=\"/dl?t=" + tag + "&i=1\">1</a>"
+              "<script>window.__start=i=>{document.getElementById('l'+i).click();return 'started';};"
+              "window.__slow=()=>{setTimeout(()=>{location.href='/sw/file?t=" + tag + "';},50);return 'started';};"
+              "window.__fail=()=>{navigator.serviceWorker.controller.postMessage('fail');return 'failing';};"
+              "const ready=()=>{if(navigator.serviceWorker.controller)window.__probe='sw-" + tag + "';};"
+              "navigator.serviceWorker.addEventListener('controllerchange',ready);"
+              "navigator.serviceWorker.register('/sw/worker.js').then(ready,e=>{window.__error=String(e);});"
+              "</script></body></html>");
     } else if (path == "/plain") {
         resp = htmlResponse(pageHead("Plain", "#334155") + "<h1>Nothing to download here</h1><script>window.__probe='plain';</script></body></html>");
     } else if (path == "/dl") {
@@ -544,7 +599,131 @@ void runDownloadFloodVerify(QQmlApplicationEngine& engine, DownloadFloodFixtureS
         QMetaObject::invokeMethod(nb, "allowClicked");
     Harness::pumpUntil([&]() { return !findVisibleItem(window->contentItem(), QStringLiteral("downloadNoticeBar")); }, 3000);
 
-    h.step(QStringLiteral("20.no-qml-warnings"), qmlWarnings.isEmpty(), QStringLiteral("%1 warning(s)").arg(qmlWarnings.size()));
+    // ---- 9. Downloads that fail with nothing saved leave the page its first one (RAV-285) ----
+    guard->resetSitePermissions(siteKeyB);
+    auto inList = [&](QString const& state, QString const& urlPart) {
+        QStringList ids;
+        for (QVariant const& v : DownloadsManager::instance()->items()) {
+            QVariantMap const item = v.toMap();
+            if (item.value(QStringLiteral("state")).toString() == state && item.value(QStringLiteral("url")).toString().contains(urlPart))
+                ids.append(item.value(QStringLiteral("id")).toString());
+        }
+        return ids;
+    };
+    auto failedDownloads = [&](QString const& tag) {
+        return static_cast<int>(inList(QStringLiteral("failed"), QStringLiteral("/dead?t=%1&").arg(tag)).size());
+    };
+    auto start = [&](QString const& link) {
+        return Harness::evalJs(view, QStringLiteral("window.__start(%1)").arg(link)) == QStringLiteral("started");
+    };
+    // In the page `view` shows: two dead links, then a good one that is saved, then one that waits for an answer.
+    auto twoDeadOneSavedThenAsks = [&](QString const& tag) {
+        bool ok = true;
+        for (int i = 0; i < 2; ++i)
+            ok = ok && start(QString::number(i)) && Harness::pumpUntil([&]() { return failedDownloads(tag) == i + 1; }, 20000) && !pending();
+        ok = ok && start(QStringLiteral("2")) && Harness::pumpUntil([&]() { return saved(tag) == 1; }, 20000) && !pending();
+        ok = ok && start(QStringLiteral("3")) && Harness::pumpUntil([&]() { return heldCount() == 1; }, 20000);
+        Harness::pumpMs(500);
+        return ok && saved(tag) == 1 && partials() == 0;
+    };
+    auto counts = [&](QString const& tag) {
+        return QStringLiteral("failed=%1 saved=%2 held=%3").arg(failedDownloads(tag)).arg(saved(tag)).arg(heldCount());
+    };
+    bool const failedOnes = load(baseB + QStringLiteral("/fail-first?n=2&t=h"), QStringLiteral("fail-h")) && twoDeadOneSavedThenAsks(QStringLiteral("h"));
+    h.step(QStringLiteral("20.failed-downloads-are-not-the-first"), failedOnes, counts(QStringLiteral("h")));
+    bool const inFrame = load(baseB + QStringLiteral("/fail-frame?t=i"), QStringLiteral("frame-i")) && twoDeadOneSavedThenAsks(QStringLiteral("i"));
+    h.step(QStringLiteral("21.same-in-a-frame"), inFrame, counts(QStringLiteral("i")));
+
+    // A canceled one had its chance.
+    bool const stalled = load(baseB + QStringLiteral("/fail-first?n=2&t=j"), QStringLiteral("fail-j")) && start(QStringLiteral("0"))
+        && Harness::pumpUntil([&]() { return failedDownloads(QStringLiteral("j")) == 1; }, 20000) && start(QStringLiteral("'stall'"))
+        && Harness::pumpUntil([&]() { return inList(QStringLiteral("downloading"), QStringLiteral("/stall?t=j")).size() == 1; }, 20000);
+    bool const canceled = stalled && DownloadsManager::instance()->cancelDownload(inList(QStringLiteral("downloading"), QStringLiteral("/stall?t=j")).first())
+        && Harness::pumpUntil([&]() { return inList(QStringLiteral("cancelled"), QStringLiteral("/stall?t=j")).size() == 1; }, 5000);
+    bool const asksAfterCancel = canceled && start(QStringLiteral("2")) && Harness::pumpUntil([&]() { return heldCount() == 1; }, 20000);
+    Harness::pumpMs(500);
+    h.step(QStringLiteral("22.a-canceled-one-counts"), asksAfterCancel && saved(QStringLiteral("j")) == 0 && partials() == 0,
+        QStringLiteral("stalled=%1 canceled=%2 %3").arg(stalled).arg(canceled).arg(counts(QStringLiteral("j"))));
+
+    // Failing without end: it stops by itself, nobody is asked, and a good one doesn't get through either.
+    int const limit = DownloadGate::kFreeStartLimit;
+    int const dead = limit * 2;
+    bool const streamed = load(baseB + QStringLiteral("/fail-first?n=%1&t=k").arg(dead), QStringLiteral("fail-k"))
+        && Harness::evalJs(view, QStringLiteral("(()=>{for(let i=0;i<%1;i++)window.__start(i);return 'started';})()").arg(dead)) == QStringLiteral("started")
+        && Harness::pumpUntil([&]() { return failedDownloads(QStringLiteral("k")) >= limit; }, 20000);
+    Harness::pumpMs(1500);
+    bool const goodOne = streamed && start(QString::number(dead));
+    Harness::pumpMs(1500);
+    h.step(QStringLiteral("23.a-stream-of-failures-stops"),
+        goodOne && failedDownloads(QStringLiteral("k")) == limit && saved(QStringLiteral("k")) == 0 && !pending() && !bar(),
+        QStringLiteral("limit=%1 %2").arg(limit).arg(counts(QStringLiteral("k"))));
+
+    // A window the page opens: only after a click, with a count of its own that the opener can't renew.
+    auto tabIds = [&]() {
+        QSet<int> ids;
+        for (auto const& t : tabs->tabs())
+            ids.insert(t.id);
+        return ids;
+    };
+    bool const loadedPopup = load(baseB + QStringLiteral("/fail-popup?t=m"), QStringLiteral("popup-m"));
+    QSet<int> const before = tabIds();
+    QString const withoutClick = loadedPopup ? Harness::evalJs(view, QStringLiteral("window.__open()")) : QString();
+    Harness::pumpMs(1000);
+    bool const noneOpened = loadedPopup && tabIds() == before;
+    RavelWebViewItem* const opener = view;
+    if (noneOpened) {
+        QPointF const centre = view->mapToScene(QPointF(view->width() * 0.5, view->height() * 0.6));
+        QPointF const global = window->mapToGlobal(centre);
+        QMouseEvent press(QEvent::MouseButtonPress, centre, centre, global, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent release(QEvent::MouseButtonRelease, centre, centre, global, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(window, &press);
+        QCoreApplication::sendEvent(window, &release);
+    }
+    int popupTab = -1;
+    bool const opened = noneOpened && Harness::pumpUntil([&]() {
+        QSet<int> const added = tabIds() - before;
+        popupTab = added.isEmpty() ? -1 : *added.cbegin();
+        view = popupTab >= 0 ? tabs->webViewForTab(popupTab) : nullptr;
+        return view && !view->isLoading() && Harness::evalJs(view, QStringLiteral("window.__probe || ''"), 800) == QStringLiteral("fail-m");
+    }, 20000);
+    bool const popupCounts = opened && view != opener && twoDeadOneSavedThenAsks(QStringLiteral("m"));
+    QString const popupDetail = counts(QStringLiteral("m"));
+    // The opener sends the window to a new page: what it held goes, its count stays.
+    bool const moved = popupCounts
+        && Harness::evalJs(opener, QStringLiteral("(()=>{window.__w.location.href='%1/fail-first?n=2&t=n';return 'moved';})()").arg(baseB)) == QStringLiteral("moved")
+        && Harness::pumpUntil([&]() { return !view->isLoading() && Harness::evalJs(view, QStringLiteral("window.__probe || ''"), 800) == QStringLiteral("fail-n"); }, 20000);
+    int const heldBefore = heldCount();
+    bool const stillAsks = moved && start(QStringLiteral("2")) && Harness::pumpUntil([&]() { return heldCount() == heldBefore + 1; }, 20000);
+    Harness::pumpMs(500);
+    h.step(QStringLiteral("24.same-in-a-window-the-page-opens"), popupCounts && stillAsks && saved(QStringLiteral("n")) == 0,
+        QStringLiteral("without a click=%1 opened=%2 %3; moved=%4 held=%5 saved=%6")
+            .arg(withoutClick).arg(opened).arg(popupDetail).arg(moved).arg(heldCount()).arg(saved(QStringLiteral("n"))));
+    if (popupTab >= 0)
+        tabs->closeTab(popupTab);
+    tabs->activateTab(tab);
+    Harness::pumpMs(300);
+
+    // Block while the page's first file has no byte yet; that one then fails. Nothing more is saved.
+    guard->resetSitePermissions(siteKeyB);
+    bool const worker = load(baseB + QStringLiteral("/sw/page?t=p"), QStringLiteral("sw-p"));
+    int const viewKey = guard->viewKeyFor(view);
+    bool const firstRuns = worker && Harness::evalJs(view, QStringLiteral("window.__slow()")) == QStringLiteral("started")
+        && Harness::pumpUntil([&]() { return guard->gateForTesting().downloadCount(viewKey) == 1; }, 10000);
+    bool const secondWaits = firstRuns && start(QStringLiteral("0")) && Harness::pumpUntil([&]() { return heldCount() == 1 && bar() != nullptr; }, 10000);
+    if (secondWaits)
+        QMetaObject::invokeMethod(bar(), "denyClicked");
+    bool const answered = secondWaits && Harness::pumpUntil([&]() { return !pending(); }, 5000)
+        && Harness::evalJs(view, QStringLiteral("window.__fail()")) == QStringLiteral("failing")
+        && Harness::pumpUntil([&]() { return inList(QStringLiteral("failed"), QStringLiteral("/sw/file?t=p")).size() == 1; }, 10000);
+    bool const triesAgain = answered && start(QStringLiteral("1"));
+    Harness::pumpMs(2000);
+    h.step(QStringLiteral("25.block-holds-when-the-first-fails-later"),
+        triesAgain && saved(QStringLiteral("p")) == 0 && !pending() && guard->sitePermission(siteKeyB) == QStringLiteral("block"),
+        QStringLiteral("worker=%1 (%2) first runs=%3 second waits=%4 failed after the answer=%5 saved=%6")
+            .arg(worker).arg(worker ? QString() : Harness::evalJs(view, QStringLiteral("window.__error || ''")))
+            .arg(firstRuns).arg(secondWaits).arg(answered).arg(saved(QStringLiteral("p"))));
+
+    h.step(QStringLiteral("26.no-qml-warnings"), qmlWarnings.isEmpty(), QStringLiteral("%1 warning(s)").arg(qmlWarnings.size()));
     for (auto const& w : qmlWarnings)
         std::cerr << "  QML warning: " << w.toString().toStdString() << "\n";
 
@@ -554,7 +733,8 @@ void runDownloadFloodVerify(QQmlApplicationEngine& engine, DownloadFloodFixtureS
         return;
     }
     std::cout << "ravel-shell: verify-download-flood OK (first file saved, burst held and asked once, Allow saves all and is "
-                 "remembered, Block saves nothing more and is remembered, leaving the page drops held files, a click allows one more)\n"
+                 "remembered, Block saves nothing more and is remembered, leaving the page drops held files, a click allows one more, "
+                 "failed ones aren't the page's first and stop after a while)\n"
               << std::flush;
     QCoreApplication::exit(0);
 }

@@ -13,6 +13,9 @@ bool sessionCookiesRestartSandboxOk(QString* why = nullptr);
 bool agentLoginsSandboxOk(QString* why = nullptr);
 void runVerifyAgentLoginsPhase(QQmlApplicationEngine& engine, QString const& phase, QString const& fixtureBase);
 int runVerifyAgentLogins();
+bool miniRavelStartSandboxOk(QString* why = nullptr);
+int runVerifyMiniRavelStart();
+bool runVerifyMiniRavelStartChild(VerifyContext& ctx);
 void runVerifySessionCookiesPhase(QQmlApplicationEngine& engine, QString const& phase, QString const& fixtureBase);
 
 // Return false to abort main() with exit code 1 before app.exec().

@@ -167,6 +167,9 @@ public:
 
     // RAV-259: for a page refused because the check itself couldn't run, not because of a CAPTCHA.
     static QString captchaCheckFailedMessage();
+    // RAV-291: a read that found nothing at all is an error, never an empty success.
+    static bool isEmptySuccess(QJsonObject const& result);
+    static QJsonObject buildPageEmptyJson(QString const& space, QString const& url, QString const& finalUrl);
     static QJsonObject buildNeedsAttentionJson(
         QString const& reason,
         QString const& space,

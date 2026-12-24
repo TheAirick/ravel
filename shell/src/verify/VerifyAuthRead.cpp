@@ -403,6 +403,32 @@ bool runVerifyAuthRead(VerifyContext& ctx)
                         .arg(emptyShellElapsedMs)
                         .arg(authReadService.activeJobCount()));
 
+                // Step 4b (RAV-291): a page built like X's draws everything by script seconds after the load, under a
+                // strict policy: it is waited for. One that never draws is an error, never an empty success.
+                auto readUrl = [&](QString const& path) {
+                    return sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("read") },
+                        { QStringLiteral("auth"), true },
+                        { QStringLiteral("space"), QStringLiteral("Automation") },
+                        { QStringLiteral("url"), baseUrl + path },
+                        { QStringLiteral("timeout_ms"), 12000 },
+                    });
+                };
+                QJsonObject const lateResp = readUrl(QStringLiteral("/xlike-home"));
+                QJsonObject const neverResp = readUrl(QStringLiteral("/xlike-empty"));
+                bool const lateOk = lateResp.value(QStringLiteral("ok")).toBool(false)
+                    && lateResp.value(QStringLiteral("status")).toString() == QStringLiteral("ok")
+                    && lateResp.value(QStringLiteral("markdown")).toString().contains(QStringLiteral("Post number 3"));
+                bool const neverOk = !neverResp.value(QStringLiteral("ok")).toBool(true)
+                    && neverResp.value(QStringLiteral("reason")).toString() == QStringLiteral("page_empty")
+                    && !neverResp.value(QStringLiteral("message")).toString().isEmpty();
+                reportStep(
+                    QStringLiteral("4b.late-page-is-waited-for-and-empty-is-an-error"),
+                    lateOk && neverOk,
+                    QStringLiteral("late=%1/%2 never=%3/%4")
+                        .arg(lateResp.value(QStringLiteral("status")).toString(), lateResp.value(QStringLiteral("reason")).toString(),
+                            neverResp.value(QStringLiteral("status")).toString(), neverResp.value(QStringLiteral("reason")).toString()));
+
                 // Step 5: Login redirect & CAPTCHA -> needs_attention (silent by default, surfaced when requested)
                 int const tabsBeforeAttention = tabMgr->rowCount();
                 QJsonObject const loginSilent = sendAutomationJson(QJsonObject {

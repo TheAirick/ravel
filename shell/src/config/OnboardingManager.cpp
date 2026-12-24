@@ -124,6 +124,14 @@ bool OnboardingManager::shouldAutoShow() const
     return !QFileInfo::exists(effectiveConfigPath()) && !QFileInfo::exists(effectiveSessionPath());
 }
 
+void OnboardingManager::waitForMainWindow()
+{
+    if (m_unfinished || !shouldAutoShow())
+        return;
+    m_unfinished = true;
+    writeState();
+}
+
 void OnboardingManager::show()
 {
     if (m_open)

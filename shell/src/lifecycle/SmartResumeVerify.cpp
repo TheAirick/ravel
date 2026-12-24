@@ -1631,7 +1631,8 @@ void runSmartResumeVerify(QQmlApplicationEngine& engine, ResumeFixtureServer con
             ok = ok && QDir().mkpath(QDir(dir).filePath(sub));
         QFile::setPermissions(QDir(dir).filePath(QStringLiteral("run")), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
         if (QFile cfg(QDir(dir).filePath(QStringLiteral("config/ravel/config.toml"))); ok && cfg.open(QIODevice::WriteOnly))
-            cfg.write("# --verify-resume restart sandbox\n[lifecycle]\nenabled = true\npsi_discard = false\n");
+            cfg.write("# --verify-resume restart sandbox\n[lifecycle]\nenabled = true\npsi_discard = false\n"
+                      "[peek]\nopen_external_links_in_peek = false\n"); // its page opens in a tab, not in Mini Ravel
 
         QProcessEnvironment penv = QProcessEnvironment::systemEnvironment();
         penv.remove(QStringLiteral("RAVEL_NO_SESSION"));

@@ -11,6 +11,9 @@ Window {
     property bool sessionPersistenceEnabled: false
     property bool resetSession: false
     property bool initialShowOnboarding: false
+    // This start shows only Mini Ravel (RAV-304). True until the main window opens, if it ever does.
+    property bool onlyMiniRavel: false
+    property bool welcomeWaits: false // a first run: the welcome comes with the main window
 
     readonly property bool isZeroChrome: RavelConfig.chromeMode === "none"
     readonly property Item popoverBackdropSource: windowContentLayer
@@ -68,7 +71,8 @@ Window {
     height: Theme.windowDefaultHeight
     minimumWidth: Theme.windowMinWidth
     minimumHeight: Theme.windowMinHeight
-    visible: !(startInPeekMode && RavelConfig.peekEnabled)
+    // Decided once, at the start: the "Use Mini Ravel" switch must not open or hide this window later.
+    visible: !startInPeekMode
     flags: Qt.Window | Qt.FramelessWindowHint
     color: isZeroChrome ? Theme.canvasBackdrop : "transparent"
     title: tabManager.activeTitle.length > 0 ? (tabManager.activeTitle + " — Ravel") : qsTr("Ravel")
@@ -452,6 +456,8 @@ Window {
 
     function openUrlFromPeekInMainWindow(url) {
         if (!url || !tabManager || !tabManager.isWebNavigableUrl(url))
+            return -1
+        if (tabManager.openNewTabInMiniRavel(url.trim()))
             return -1
         peekWindow.standaloneMode = false
         if (!root.visible)
@@ -875,6 +881,7 @@ Window {
     TabManager {
         id: tabManager
         objectName: "tabManager"
+        onlyMiniRavel: root.onlyMiniRavel
         onOpenInPeekRequested: function(url, focusUrl) {
             root.openPeekWindow(url, focusUrl)
         }
@@ -1013,8 +1020,41 @@ Window {
     property bool mainWindowClosing: false
 
     onVisibleChanged: {
-        if (visible)
+        if (visible) {
             root.mainWindowClosing = false
+            root.becomeFullRavel()
+        }
+    }
+
+    Binding {
+        target: DownloadsManager
+        property: "finishBeforeRavelEnds"
+        value: root.onlyMiniRavel
+    }
+
+    // The main window opens after a start with only Mini Ravel: from here on it is a full start.
+    function becomeFullRavel() {
+        if (!root.onlyMiniRavel)
+            return
+        root.onlyMiniRavel = false
+        peekWindow.standaloneMode = false
+        tabManager.leaveSavedSessionAlone(false)
+        root.showStartNotices()
+        if (root.welcomeWaits)
+            OnboardingManager.show()
+        // Later, because whoever opened the window may be about to show a page of its own in it.
+        Qt.callLater(function() { tabManager.loadActiveTabLeftAsleep() })
+    }
+
+    function showStartNotices() {
+        if (Chrome.lastError.length > 0)
+            chromeToast.showMessage(Chrome.lastError)
+        if (tabManager.sessionNotice.length > 0) {
+            actionToast.pendingPrimaryAction = ""
+            actionToast.pendingSecondaryAction = ""
+            actionToast.showToast(tabManager.sessionNotice, true, "", "", "info")
+            tabManager.clearSessionNotice()
+        }
     }
 
     PipWindow {
@@ -1126,7 +1166,7 @@ Window {
         TabLifecycleManager.bind(tabManager, mediaController)
         PaletteProvider.bind(tabManager, RavelConfig, TabLifecycleManager, FallbackLauncher, null, HistoryStore)
         var restored = false
-        var startPeek = root.startInPeekMode && RavelConfig.peekEnabled
+        var startPeek = root.startInPeekMode
         if (root.sessionPersistenceEnabled && !root.resetSession)
             restored = tabManager.loadSession(startPeek || root.initialUrl.length > 0)
         if (!startPeek) {
@@ -1138,6 +1178,12 @@ Window {
             } else {
                 tabManager.enterRestingStartPage(true)
             }
+        } else {
+            root.onlyMiniRavel = true
+            if (!restored)
+                tabManager.enterRestingStartPage(true)
+            if (root.sessionPersistenceEnabled && !root.resetSession)
+                tabManager.leaveSavedSessionAlone(true)
         }
         if (root.sessionPersistenceEnabled) {
             tabManager.setAutoSaveEnabled(true)
@@ -1153,14 +1199,8 @@ Window {
                 && tabManager.isWorkspaceSandboxed(startSpaceId))
             peekWindow.openPeekForSpace(root.initialPeekUrl, root.initialPeekUrl.length === 0, startSpaceId, startPrivate)
         }
-        if (Chrome.lastError.length > 0)
-            chromeToast.showMessage(Chrome.lastError)
-        if (tabManager.sessionNotice.length > 0) {
-            actionToast.pendingPrimaryAction = ""
-            actionToast.pendingSecondaryAction = ""
-            actionToast.showToast(tabManager.sessionNotice, true, "", "", "info")
-            tabManager.clearSessionNotice()
-        }
+        if (!startPeek)
+            root.showStartNotices()
         if (root.initialShowOnboarding)
             OnboardingManager.show()
     }

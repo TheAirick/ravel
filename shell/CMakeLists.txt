@@ -67,8 +67,9 @@ find_path(RAVEL_TOMLPP_INCLUDE_DIR toml++/toml.hpp REQUIRED)
 include_directories(SYSTEM "${RAVEL_TOMLPP_INCLUDE_DIR}")
 
 # RAV-130: AES-256-GCM for the agents' saved logins (src/model/AgentSessionFile.cpp). The engine
-# already links the same libcrypto, so no extra library ships.
-find_package(OpenSSL 3.0 REQUIRED COMPONENTS Crypto)
+# already links the same libcrypto, so no extra library ships. SSL (from the same package) is for the https
+# pages of --verify-autofill (RAV-316).
+find_package(OpenSSL 3.0 REQUIRED COMPONENTS Crypto SSL)
 
 set(RAVEL_HAS_WAYLAND_DMABUF FALSE)
 set(RAVEL_HAS_EGL_DMABUF FALSE)
@@ -288,6 +289,7 @@ foreach(_comp
     ArchiveDrawer.qml
     AutofillPopup.qml
     BottomStrip.qml
+    CardRowHighlight.qml
     ChromeHost.qml
     CommandPalette.qml
     DraftTabRow.qml
@@ -475,6 +477,7 @@ set_source_files_properties(qml/icons/wonder/WonderPaths.js
 # to avoid merge friction with feature branches editing QML or src/motion/).
 set(RAVEL_VERIFY_SOURCES
     src/verify/LoopbackVerifyHttpServer.h
+    src/verify/RowHighlightCheck.h
     src/verify/LoopbackVerifyHttpServer.cpp
     src/verify/VerifyAgentBridge.cpp
     src/verify/VerifyAuthRead.cpp
@@ -502,6 +505,7 @@ set(RAVEL_VERIFY_SOURCES
     src/verify/VerifyReader.cpp
     src/verify/VerifyRenderCheck.cpp
     src/verify/VerifyRicingOnboarding.cpp
+    src/verify/VerifyMiniRavelStart.cpp
     src/verify/VerifySessionCookies.cpp
     src/verify/VerifySettings.cpp
     src/verify/VerifySmoke.cpp
@@ -730,6 +734,8 @@ qt_add_qml_module(ravel-shell
         src/engine/DownloadFloodVerify.cpp
         src/engine/AddressRetryVerify.h
         src/engine/AddressRetryVerify.cpp
+        src/engine/LoginFrameVerify.h
+        src/engine/LoginFrameVerify.cpp
         src/engine/FailedHostLookups.h
         src/engine/FailedHostLookups.cpp
         src/engine/BeforeUnloadVerify.h
@@ -842,6 +848,7 @@ qt_add_qml_module(ravel-shell
         qml/components/ArchiveDrawer.qml
         qml/components/AutofillPopup.qml
         qml/components/BottomStrip.qml
+        qml/components/CardRowHighlight.qml
         qml/components/ChromeHost.qml
         qml/components/CommandPalette.qml
         qml/components/DraftTabRow.qml
@@ -1125,6 +1132,7 @@ target_compile_options(ravel-shell PRIVATE
 
 target_link_libraries(ravel-shell PRIVATE
     OpenSSL::Crypto
+    OpenSSL::SSL
     Qt6::Core
     Qt6::Gui
     Qt6::Widgets
