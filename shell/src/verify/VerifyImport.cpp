@@ -1074,7 +1074,7 @@ bool runVerifyImport(VerifyContext& ctx)
                         .arg(realHomeUntouched)
                         .arg(qmlWarnings.size()));
 
-                // ---- Check 17: the first and last browser's highlight stays inside the rounded box (RAV-314) ----
+                // ---- Check 18: the first and last browser's highlight stays inside the rounded box, and the pointer is a hand (RAV-314) ----
                 QQuickItem* const card = importCat ? findQuickItem(importCat, QStringLiteral("importCard_sources")) : nullptr;
                 QList<QQuickItem*> browsers;
                 if (card) {
@@ -1084,6 +1084,8 @@ bool runVerifyImport(VerifyContext& ctx)
                     }
                 }
                 int highlights = 0;
+                int hands = 0;
+                int hoveredRows = 0;
                 QStringList spilled;
                 if (browsers.size() >= 2) {
                     auto rectOf = [](QQuickItem* item) { return QRectF(item->mapToScene(QPointF(0, 0)), QSizeF(item->width(), item->height())); };
@@ -1114,14 +1116,23 @@ bool runVerifyImport(VerifyContext& ctx)
                         importCat->setProperty("selectedSourceId", QString());
                         if (row->property("isDisabled").toBool())
                             continue;
-                        pointAt(rectOf(row).center());
+                        // Over the browser's letter tile, then the middle of the row.
+                        bool hand = true;
+                        for (qreal const x : { rectOf(row).left() + 30, rectOf(row).center().x() }) {
+                            pointAt(QPointF(x, rectOf(row).center().y()));
+                            pumpMs(20);
+                            pointAt(QPointF(x + 1, rectOf(row).center().y()));
+                            hand = hand && rootWindow->cursor().shape() == Qt::PointingHandCursor;
+                        }
+                        ++hoveredRows;
+                        hands += hand ? 1 : 0;
                         measure(QStringLiteral("hovered"), plain, grab(), row);
                         pointAt(away);
                         pumpMs(60);
                     }
                 }
-                reportStep(QStringLiteral("browser-row-highlight"), highlights >= 3 && spilled.isEmpty(),
-                    QStringLiteral("browsers=%1 highlights=%2 %3").arg(browsers.size()).arg(highlights).arg(spilled.join(QStringLiteral("; "))));
+                reportStep(QStringLiteral("browser-row-highlight"), highlights >= 3 && spilled.isEmpty() && hoveredRows > 0 && hands == hoveredRows,
+                    QStringLiteral("browsers=%1 highlights=%2 hands=%3/%4 %5").arg(browsers.size()).arg(highlights).arg(hands).arg(hoveredRows).arg(spilled.join(QStringLiteral("; "))));
 
                 if (importFailures > 0 || !qmlWarnings.isEmpty()) {
                     std::cerr << "ravel-shell: verify-import FAILED (" << importFailures

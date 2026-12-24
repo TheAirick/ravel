@@ -13,6 +13,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QEvent>
+#include <QFile>
 #include <QImage>
 #include <QJSValue>
 #include <QMouseEvent>
@@ -24,6 +25,7 @@
 #include <QQuickWindow>
 #include <QSGRendererInterface>
 #include <QStringList>
+#include <QTemporaryDir>
 #include <QThread>
 #include <QUrl>
 
@@ -323,13 +325,33 @@ QStringList visibleTexts(QQuickItem* root)
     return out;
 }
 
-// Closes one thing of each kind, the last of `kinds` first, so they are listed in the order given.
-void seedRecentRows(TabManager* tabs, QStringList const& kinds)
+QQuickItem* findVisibleText(QQuickItem* root, QString const& text)
+{
+    if (!root || !root->isVisible() || root->opacity() < 0.01)
+        return nullptr;
+    for (QQuickItem* child : root->childItems()) {
+        if (QQuickItem* const found = findVisibleText(child, text))
+            return found;
+    }
+    return root->property("text").toString() == text ? root : nullptr;
+}
+
+// Closes one thing of each kind, the last of `kinds` first, so they are listed in the order given. The
+// addresses are real sites, only to be shown; a check that opens a row gives `localFolder`, for pages
+// written there (a data: page is not kept in Recently closed).
+void seedRecentRows(TabManager* tabs, QStringList const& kinds, QString const& localFolder = {})
 {
     tabs->clearClosedTabsForTesting();
     auto page = [&](QString const& host, QString const& title, QString const& color) {
         int const id = tabs->createTab(QStringLiteral("about:blank"), false, -1, true);
-        tabs->setTabUrlForTesting(id, QStringLiteral("https://%1/").arg(host));
+        QString url = QStringLiteral("https://%1/").arg(host);
+        if (!localFolder.isEmpty()) {
+            QFile file(QDir(localFolder).filePath(host + QStringLiteral(".html")));
+            if (file.open(QIODevice::WriteOnly))
+                file.write(QStringLiteral("<title>%1</title><h1>%1</h1>").arg(title).toUtf8());
+            url = QUrl::fromLocalFile(file.fileName()).toString();
+        }
+        tabs->setTabUrlForTesting(id, url);
         tabs->setTabPresentationForTesting(id, title, svgFavicon(color, title.left(1)));
         return id;
     };
@@ -403,6 +425,13 @@ void checkRecentRows(Checks& c, QQuickWindow* window, TabManager* tabs, RavelCon
         QMouseEvent ev(type, at, window->mapToGlobal(at), button, held, Qt::NoModifier);
         QCoreApplication::sendEvent(window, &ev);
     };
+    // The pointer's shape at a place, once it rests there: a hand says that a click does something.
+    auto handAt = [&](QPointF at) {
+        send(QEvent::MouseMove, at);
+        pumpMs(20);
+        send(QEvent::MouseMove, at + QPointF(1, 0));
+        return window->cursor().shape() == Qt::PointingHandCursor;
+    };
     auto rowAt = [&](int i) { return findVisibleItem(content, QStringLiteral("recentClosedRow_%1").arg(i)); };
     QPointF const away(window->width() - 30, window->height() - 30);
     qreal scale = 1;
@@ -443,19 +472,19 @@ void checkRecentRows(Checks& c, QQuickWindow* window, TabManager* tabs, RavelCon
             shoot(idle, boxRect, name);
             for (int i = 0; i < count; ++i) {
                 QRectF const rowRect = sceneRectOf(rowAt(i));
-                send(QEvent::MouseMove, rowRect.center());
+                bool const hand = handAt(rowRect.center());
                 bool const hovered = pumpUntil([&]() { return rowAt(i) && rowAt(i)->property("hovered").toBool(); }, 800);
                 QImage const lit = grab();
                 RowHighlight const hl = measureRowHighlight(idle, lit, boxRect, rowRect, box->property("radius").toReal(), scale);
                 ++measured;
-                if (!hovered || !hl.ok())
-                    wrong.append(QStringLiteral("row %1 of %2: hovered=%3 %4").arg(i + 1).arg(count).arg(hovered).arg(hl.text()));
+                bool const handAway = handAt(away);
+                if (!hovered || !hand || handAway || !hl.ok())
+                    wrong.append(QStringLiteral("row %1 of %2: hovered=%3 hand=%4 handAway=%5 %6")
+                            .arg(i + 1).arg(count).arg(hovered).arg(hand).arg(handAway).arg(hl.text()));
                 shoot(lit, boxRect, QStringLiteral("%1-hover%2").arg(name).arg(i + 1));
-                send(QEvent::MouseMove, away);
-                pumpMs(20);
             }
         }
-        c.step(QStringLiteral("recent-rows.highlight-inside-the-box.%1").arg(theme), wrong.isEmpty() && measured == 7,
+        c.step(QStringLiteral("recent-rows.highlight-and-pointer.%1").arg(theme), wrong.isEmpty() && measured == 7,
             QStringLiteral("scale=%1 rows=%2 %3").arg(scale).arg(measured).arg(wrong.join(QStringLiteral("; "))));
 
         // The last set is one row of each kind.
@@ -495,30 +524,43 @@ void checkRecentRows(Checks& c, QQuickWindow* window, TabManager* tabs, RavelCon
                 siteRight = right;
             bool const linedUp = i == 3 ? (time && right < 0) : (right > 0 && std::abs(right - siteRight) <= 1.0);
 
-            // Pointing at the icon says the words, and the row stays lit.
+            // Pointing at the icon says the words, the row stays lit and the pointer stays a hand: over the
+            // icon, before and while its tooltip shows, and where the tooltip was, over a row again.
             bool tip = isPage;
             bool stillLit = isPage;
+            bool handOnIcon = isPage;
+            bool handOnTip = isPage;
             if (!isPage) {
                 QQuickItem* const target = i == 3 ? findVisibleItem(row, QStringLiteral("recentClosedIcon")) : kindIcon;
                 if (target) {
-                    send(QEvent::MouseMove, sceneRectOf(target).center());
+                    QPointF const at = sceneRectOf(target).center();
+                    handOnIcon = handAt(at);
                     tip = pumpUntil([&]() { return visibleTexts(content).contains(words); }, 1500);
+                    handOnIcon = handAt(at) && handOnIcon;
                     stillLit = row->property("hovered").toBool();
                     if (i == 1)
                         shoot(grab(), sceneRectOf(row->parentItem()->parentItem()), theme + QStringLiteral("-tooltip"));
+                    if (QQuickItem* const tipText = findVisibleText(content, words)) {
+                        QPointF const onTip = sceneRectOf(tipText).center();
+                        handOnTip = sceneRectOf(row->parentItem()).contains(onTip) && handAt(onTip);
+                    }
                     send(QEvent::MouseMove, away);
                     tip = pumpUntil([&]() { return !visibleTexts(content).contains(words); }, 1500) && tip;
                 }
             }
             c.step(QStringLiteral("recent-rows.%1.%2").arg(QString::fromLatin1(e.kind), theme),
-                wordsInRow == isPage && icon == QString::fromLatin1(e.icon) && told.contains(words) && linedUp && tip && stillLit,
-                QStringLiteral("scale=%1 words=%2 icon='%3' told='%4' end=%5 siteEnd=%6 tooltip=%7 lit=%8")
-                    .arg(scale).arg(wordsInRow).arg(icon, told).arg(right).arg(siteRight).arg(tip).arg(stillLit));
+                wordsInRow == isPage && icon == QString::fromLatin1(e.icon) && told.contains(words) && linedUp && tip && stillLit && handOnIcon && handOnTip,
+                QStringLiteral("scale=%1 words=%2 icon='%3' told='%4' end=%5 siteEnd=%6 tooltip=%7 lit=%8 handOnIcon=%9 handOnTooltip=%10")
+                    .arg(scale).arg(wordsInRow).arg(icon, told).arg(right).arg(siteRight).arg(tip).arg(stillLit).arg(handOnIcon).arg(handOnTip));
         }
     }
 
-    // A click on the split's icon still brings the split back.
-    QQuickItem* const icon = findVisibleItem(rowAt(1), QStringLiteral("recentClosedKindIcon"));
+    // A click on the split's icon still brings the split back. Its pages load, so they are local ones.
+    QTemporaryDir const localPages;
+    seedRecentRows(tabs, { QStringLiteral("split") }, localPages.path());
+    pumpUntil([&]() { return rowAt(0) && !rowAt(1); }, 1500);
+    pumpMs(60);
+    QQuickItem* const icon = findVisibleItem(rowAt(0), QStringLiteral("recentClosedKindIcon"));
     int const before = tabs->rowCount();
     if (icon) {
         QPointF const at = sceneRectOf(icon).center();
@@ -527,8 +569,10 @@ void checkRecentRows(Checks& c, QQuickWindow* window, TabManager* tabs, RavelCon
         send(QEvent::MouseButtonRelease, at, Qt::LeftButton);
     }
     bool const back = pumpUntil([&]() { return tabs->rowCount() == before + 3; }, 1500);
-    c.step(QStringLiteral("recent-rows.click-on-the-icon"), icon && back, QStringLiteral("tabs %1 -> %2").arg(before).arg(tabs->rowCount()));
     auto const* tab = tabs->tabById(tabs->activeTabId());
+    bool const local = tab && tab->url.startsWith(QStringLiteral("file://"));
+    c.step(QStringLiteral("recent-rows.click-on-the-icon"), icon && back && local,
+        QStringLiteral("tabs %1 -> %2 local=%3").arg(before).arg(tabs->rowCount()).arg(local));
     if (back && tab)
         tabs->requestCloseSplitGroup(tab->splitGroupId);
     send(QEvent::MouseMove, away);

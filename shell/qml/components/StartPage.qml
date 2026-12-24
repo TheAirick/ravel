@@ -779,10 +779,7 @@ Item {
                                 Accessible.onPressAction: reopen()
 
                                 // Not the MouseArea's own hover: the icons' tooltips would take it, and the row would go dark.
-                                HoverHandler {
-                                    id: recentHover
-                                    cursorShape: Qt.PointingHandCursor
-                                }
+                                HoverHandler { id: recentHover }
 
                                 CardRowHighlight {
                                     first: recentRow.index === 0
@@ -919,6 +916,7 @@ Item {
 
                                 MouseArea {
                                     anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
                                     onClicked: recentRow.reopen()
                                 }
                             }
