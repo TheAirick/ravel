@@ -329,6 +329,7 @@ foreach(_comp
     PageProblemCard.qml
     PagerTabRow.qml
     PaletteResultRow.qml
+    PeekContextMenu.qml
     PeekWindow.qml
     PermissionPromptBar.qml
     PipWindow.qml
@@ -880,6 +881,7 @@ qt_add_qml_module(ravel-shell
         qml/components/WelcomeOption.qml
         qml/components/WelcomeRow.qml
         qml/components/PaletteResultRow.qml
+        qml/components/PeekContextMenu.qml
         qml/components/PeekWindow.qml
         qml/components/PermissionPromptBar.qml
         qml/components/PipWindow.qml
