@@ -1642,21 +1642,25 @@ void SplitViewVerify::movingPages(int a, int b, int c, int d)
     struct Move {
         QRectF glass;
         int resized { 0 };
-        int sawIt { 0 };
+        QStringList events;
         bool ran { false };
     };
     QVector<int> const ids { a, b, c, d };
     auto move = [&](int id, QPointF to, std::function<void()> const& there = {}) {
         Move out;
-        QVector<QSizeF> sizes;
-        int before = 0;
-        for (int i : ids) {
-            sizes << view(i)->size();
-            before += counted(i, QLatin1Char('m')) + counted(i, QLatin1Char('r')) + counted(i, QLatin1Char('d')) + counted(i, QLatin1Char('q'));
-        }
+        // Let the pointer arrive on the handle before measuring the drag. The approach
+        // can move over a page, and pages report those events asynchronously in their titles.
         QPointF const from = at(handle(id));
         moveTo(from);
-        pump(60);
+        pump(250);
+        QVector<QSizeF> sizes;
+        QString const counters = QStringLiteral("mrdq");
+        QVector<int> before;
+        for (int i : ids) {
+            sizes << view(i)->size();
+            for (QChar counter : counters)
+                before << counted(i, counter);
+        }
         press(from);
         auto look = [&]() {
             for (int i = 0; i < ids.size(); ++i)
@@ -1669,9 +1673,15 @@ void SplitViewVerify::movingPages(int a, int b, int c, int d)
         if (there)
             there();
         pump(80);
-        for (int i : ids)
-            before -= counted(i, QLatin1Char('m')) + counted(i, QLatin1Char('r')) + counted(i, QLatin1Char('d')) + counted(i, QLatin1Char('q'));
-        out.sawIt = -before;
+        int index = 0;
+        for (int i : ids) {
+            for (QChar counter : counters) {
+                int const old = before.at(index++);
+                int const now = counted(i, counter);
+                if (old < 0 || now != old)
+                    out.events << QStringLiteral("page %1 %2: %3 to %4").arg(i).arg(counter).arg(old).arg(now);
+            }
+        }
         release(pointer);
         pump(500);
         return out;
@@ -1690,7 +1700,7 @@ void SplitViewVerify::movingPages(int a, int b, int c, int d)
     report(QStringLiteral("a page dropped on another trades places with it"),
         m.ran && shape(a) == QStringLiteral("%1,%2 / %3,%4").arg(d).arg(c).arg(b).arg(a) && lands(m, a) && pageRect(a) == was && m.resized == 0 && rest(ids),
         QStringLiteral("%1, frames with another size %2, at rest %3").arg(shape(a)).arg(m.resized).arg(rest(ids)));
-    report(QStringLiteral("while a page is carried the pages under it feel nothing"), m.sawIt == 0, QStringLiteral("%1 events").arg(m.sawIt));
+    report(QStringLiteral("while a page is carried the pages under it feel nothing"), m.events.isEmpty(), m.events.join(QStringLiteral(", ")));
 
     // Low handles: the middle of the gap above a lower page.
     layOut({ a, b, c });
