@@ -594,7 +594,11 @@ void closeCase(Minis& m)
     if (QObject* toast = g.window->findChild<QObject*>(QStringLiteral("actionToastBanner")))
         QMetaObject::invokeMethod(toast, "primaryActionClicked");
     Gate::waitUntil([&]() { return m.windows().size() == 3; }, 5000);
-    g.check(stillThere && m.windows().size() == 3 && m.open().size() == 3 && g.tabs->tabs().size() == tabs,
+    // Undo reloads both pages. Their titles update the list delegates, so wait for the
+    // actual pages before hovering a row and checking its close confirmation.
+    bool const reloaded = g.ready(m.view(QStringLiteral("a")), QStringLiteral("a"))
+        && g.ready(m.view(QStringLiteral("b")), QStringLiteral("b"));
+    g.check(stillThere && reloaded && m.windows().size() == 3 && m.open().size() == 3 && g.tabs->tabs().size() == tabs,
         QStringLiteral("6.undo-brings-them-back"), joined(m.open()));
 
     // Closing just that one asks, in the row and in its own window.
