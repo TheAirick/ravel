@@ -2,6 +2,7 @@
 
 #include "lifecycle/DiscardSnapshot.h"
 #include "lifecycle/SleepPolicy.h"
+#include "model/SplitLayout.h"
 
 #include "credentials/CredentialManager.h"
 #include "credentials/CredentialTypes.h"
@@ -104,10 +105,9 @@ inline QString normalizeGroupViewMode(QString const& raw, bool* okOut = nullptr)
     return v == QLatin1String("grid") ? QStringLiteral("grid") : QStringLiteral("list");
 }
 
-struct SplitGroupEntry {
+// The pages and where they stand (SplitLayout), and where the split itself lives.
+struct SplitGroupEntry : SplitLayout {
     QString id;
-    QVector<int> paneTabIds;
-    QVector<qreal> paneRatios;
     QString workspaceId { QStringLiteral("default") };
     bool isPinned { false };
     QString groupId;
@@ -312,10 +312,8 @@ class TabManager : public QAbstractListModel {
 
 public:
     static constexpr int kMaxStackMembers = 12;
-    static constexpr int kMaxSplitPanes = 3;
-    static constexpr qreal kMinSplitPaneRatio = 0.18;
-    // Widths closer to even than this count as even (a divider let go a pixel or two off).
-    static constexpr qreal kEvenSplitTolerance = 0.005;
+    static constexpr int kMaxSplitPanes = SplitLayout::kMaxPages;
+    static constexpr qreal kMinSplitPaneRatio = SplitLayout::kMinRatio;
     static constexpr int kMaxClosedTabs = 25;
     static constexpr int kMaxStartPageShortcuts = 24;
 
@@ -764,15 +762,28 @@ public:
     Q_INVOKABLE QString splitTabs(int targetTabId, int draggedTabId, bool insertBefore = false, bool activate = true);
     Q_INVOKABLE int createSplitWithNewTab(int sourceTabId, QString const& url = QString(), bool activate = true, bool agentOpened = false);
     Q_INVOKABLE bool setSplitPaneRatios(QString const& splitGroupId, QVariantList const& ratios, bool commitSession = true);
-    Q_INVOKABLE bool setVisibleSplitPaneRatios(
-        QString const& splitGroupId,
-        QVariantList const& visibleTabIds,
-        QVariantList const& visibleRatios,
-        bool commitSession = true);
+    // RAV-309: moves the gap between two pages that share a line, or between their two lines. `share` is
+    // what the first gets of the two together. Any page of each side will do, so an unloaded page that
+    // isn't on screen doesn't matter.
+    Q_INVOKABLE bool resizeSplit(QString const& splitGroupId, int beforeTabId, int afterTabId, qreal share, bool commitSession = true);
     Q_INVOKABLE void commitSplitPaneRatios();
     Q_INVOKABLE bool resetSplitPaneRatios(QString const& splitGroupId);
     Q_INVOKABLE bool setSplitPaneOrder(QString const& splitGroupId, QVariantList const& tabIds);
-    Q_INVOKABLE bool moveSplitPane(int tabId, int step);
+    // One place "left", "right", "up" or "down"; false when no page is there.
+    Q_INVOKABLE bool moveSplitPane(int tabId, QString const& side);
+    Q_INVOKABLE bool tradeSplitPanes(int tabId, int otherTabId);
+    // The two pages of a split of two.
+    Q_INVOKABLE bool swapSplitPanes(QString const& splitGroupId);
+    // RAV-309: a tab put next to a page, on its "left", "right", "top" or "bottom" side; one more page in
+    // the split, or a page of it that moves. dropPreview() says what that would give, without doing it:
+    // the pages on screen as in activeSplitPanes, or why it can't be: "full", "room", "essential",
+    // "stack" (the page is in another one than the tab), or "no" for a tab that never goes there.
+    Q_INVOKABLE QVariantMap dropPreview(int targetTabId, int draggedTabId, QString const& side) const;
+    Q_INVOKABLE QString placeBesidePage(int targetTabId, int draggedTabId, QString const& side);
+    Q_INVOKABLE QVariantList tradePreview(int tabId, int otherTabId) const;
+    // Lays out two, three or four tabs of one Space as one split in the usual shape for that many: side
+    // by side, one large with two beside it, or two by two in reading order. The first is in front.
+    Q_INVOKABLE QString layOutTabs(QVariantList const& tabIds, bool activate = true);
     Q_INVOKABLE QVariantMap splitInfo(int tabId) const;
     Q_INVOKABLE bool unsplitTab(int tabId, bool keepInFront = false);
     Q_INVOKABLE bool closeSplitGroup(QString const& splitGroupId);
@@ -1144,7 +1155,15 @@ private:
     void removeTabFromStackInternal(int tabId, bool insertBesideInEssentials);
     void removeTabFromSplitInternal(int tabId);
     void wakeSplitGroupPanes(QString const& splitGroupId);
-    static QVector<qreal> normalizeSplitRatios(QVector<qreal> const& ratios, int count);
+    // The pages of a split that are awake, so on screen.
+    SplitLayout shownSplitLayout(SplitLayout const& layout) const;
+    QVariantList panesOnScreen(SplitLayout const& shown) const;
+    QString splitRefusal(int targetTabId, int draggedTabId, bool leavesStack = false) const;
+    QString joinSplit(int targetTabId, int draggedTabId, std::function<std::optional<SplitLayout>(SplitLayout const&)> const& place, bool activate);
+    bool applySplitLayout(QString const& splitGroupId, SplitLayout const& next);
+    void moveSplitRowsInOrder(QVector<int> const& order);
+    void moveTabRowBeside(int tabId, int otherTabId, bool after);
+    SplitLayout frontLayout() const;
     void removeEssentialSlotKey(QString const& slotKey);
     bool isTabAwake(TabEntry const& tab) const;
     bool isTabInCollapsedFolder(TabEntry const& tab) const;
@@ -1306,6 +1325,8 @@ private:
         QString stackName;
         int stackSiblingTabId { -1 };
         int stackMemberIndex { -1 };
+        SplitLayout split; // the split it was a page of, with it
+        int splitTabId { -1 }; // its number there
         bool isPinned { false };
         bool isEssential { false };
         bool sandboxed { false };
@@ -1328,7 +1349,7 @@ private:
         // share its logins too.
         QVector<ClosedTabRecord> tabs;
         int shownIndex { 0 }; // which of them was in front
-        QVector<qreal> paneRatios;
+        SplitLayout layout; // of a split, with places in `tabs` for pages
         int essentialSlot { -1 };
 
         // Only for a folder: the folder itself first, then the ones inside it. A folder's
@@ -1336,12 +1357,11 @@ private:
         QVector<RemovedFolder> folders;
         struct Inside {
             QVector<int> tabs;
-            QVector<qreal> paneRatios; // of a split
-            QString stackId;           // of a stack, with its name and the tab last used in it
+            QString stackId; // with its name and the tab last used in it
             QString stackName;
             int stackShown { -1 };
         };
-        QVector<Inside> splits;
+        QVector<SplitLayout> splits;
         QVector<Inside> stacks;
 
         ClosedTabRecord const& first() const { return tabs.first(); }
@@ -1353,7 +1373,8 @@ private:
     int reopenClosedFolder(ClosedTabsStep const& step);
     int clearDraftsBeforeReopening(ClosedTabsStep const& step);
     void attachReopenedStack(QVector<int> const& ids, TabStackEntry stack, int essentialSlot);
-    void attachReopenedSplit(QVector<int> const& ids, QVector<qreal> const& ratios);
+    void attachReopenedSplit(SplitLayout const& layout);
+    void rejoinReopenedSplit(ClosedTabRecord const& rec, int tabId);
     std::optional<ClosedTabRecord> closedRecordForTab(int tabId) const;
     ClosedTabsStep closedStepForTabs(ClosedTabsStep::Kind kind, QVector<int> const& tabIds, int preferredShownTabId) const;
     ClosedTabsStep closedStepForFolder(QString const& groupId) const;

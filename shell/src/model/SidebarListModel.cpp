@@ -677,6 +677,8 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
             m.insert(QStringLiteral("isAudible"), p->isAudible);
             m.insert(QStringLiteral("isMuted"), p->isMuted);
             m.insert(QStringLiteral("isInPip"), p->isInPip);
+            m.insert(QStringLiteral("line"), sg.lineOf(paneId));
+            m.insert(QStringLiteral("columns"), sg.columns);
             panes.append(m);
         }
 
@@ -1123,13 +1125,19 @@ void SidebarListModel::updateTileLayoutMetrics()
 {
     int lines = 0;
     int grids = 0;
+    int stackedSplits = 0;
     for (auto const& row : m_rows) {
+        if (row.kind == QLatin1String("split")) {
+            auto const* sg = m_tabManager ? m_tabManager->splitGroupById(row.splitGroupId) : nullptr;
+            stackedSplits += sg && sg->isStacked();
+        }
         if (row.kind == QLatin1String("tileGrid") && row.tileCount > 0) {
             ++grids;
             lines += (row.tileCount + 2) / 3;
         }
     }
-    if (lines != m_tileLineCount || grids != m_tileGridCount) {
+    if (lines != m_tileLineCount || grids != m_tileGridCount || stackedSplits != m_stackedSplitCount) {
+        m_stackedSplitCount = stackedSplits;
         m_tileLineCount = lines;
         m_tileGridCount = grids;
         emit tileLayoutChanged();

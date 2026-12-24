@@ -2,6 +2,7 @@ import QtQuick
 import Qt.labs.qmlmodels
 import Ravel.Shell
 import "SleepMenu.js" as SleepMenu
+import "SplitWords.js" as SplitWords
 
 // Unified scrolling sidebar list (Pinned -> Divider -> Today -> New Tab, §2.2, §2.6–§2.9, §3.5, §4.1, §4.4, §5.3, RAV-32).
 // Holds the single clipping ListView, whole-folder hover/drag halo, zero-lag gliding hover pill,
@@ -61,6 +62,7 @@ Item {
     readonly property int estimatedContentHeight: listModel.count * (Theme.rowH + Theme.rowGap)
         + listModel.tileLineCount * (Theme.folderTileH + Theme.tileGap)
         + listModel.tileGridCount * (2 * Theme.folderGridPadY - Theme.rowH)
+        + listModel.stackedSplitCount * (Theme.splitRowH(Theme.rowH, true) - Theme.rowH)
     readonly property bool listOverflows: height > 0
         && (estimatedContentHeight + Theme.rowH + Theme.rowGap) > height
     readonly property int rowCount: listModel.count
@@ -1651,19 +1653,23 @@ Item {
         // RAV-264: everything the hover card has, in the same words.
         var items = []
         items.push({ id: "pin-split", label: split.pinned ? qsTr("Unpin split") : qsTr("Pin split") })
-        if (!sidebarList.organizerMode && paneCount < 3)
+        if (!sidebarList.organizerMode && paneCount < 4)
             items.push({ id: "split-new", label: qsTr("Add a tab"), shortcut: "Ctrl+Alt+S" })
         items.push({ id: "unsplit-pane", label: qsTr("Take out") })
         items.push({ separator: true })
         if (!sidebarList.organizerMode) {
             if (paneCount > 2) {
-                items.push({ id: "move-left", label: qsTr("Move left"), shortcut: "Ctrl+Alt+Shift+[", enabled: Number(split.index) > 0 })
-                items.push({ id: "move-right", label: qsTr("Move right"), shortcut: "Ctrl+Alt+Shift+]", enabled: Number(split.index) < paneCount - 1 })
+                items.push({ id: "move-left", label: qsTr("Move left"), shortcut: "Ctrl+Alt+Shift+[", enabled: Boolean(split.left) })
+                items.push({ id: "move-right", label: qsTr("Move right"), shortcut: "Ctrl+Alt+Shift+]", enabled: Boolean(split.right) })
+                if (split.shape === "both") {
+                    items.push({ id: "move-up", label: qsTr("Move up"), shortcut: "Ctrl+Alt+Shift+PgUp", enabled: Boolean(split.up) })
+                    items.push({ id: "move-down", label: qsTr("Move down"), shortcut: "Ctrl+Alt+Shift+PgDown", enabled: Boolean(split.down) })
+                }
             } else {
-                items.push({ id: "swap-sides", label: qsTr("Swap sides") })
+                items.push({ id: "swap-sides", label: SplitWords.swap(split.shape) })
             }
             if (split.uneven)
-                items.push({ id: "even-widths", label: qsTr("Even widths") })
+                items.push({ id: "even-widths", label: SplitWords.even(split.shape) })
             items.push({ separator: true })
         }
         var splitMoveSub = buildMoveSpaceSubmenu("split", splitGroupId, "move-split-space:")
@@ -1684,7 +1690,6 @@ Item {
         splitContextMenu.targetSplitGroupId = splitGroupId
         splitContextMenu.targetPaneTabId = paneTabId
         splitContextMenu.targetPinned = Boolean(split.pinned)
-        splitContextMenu.targetIndex = Number(split.index || 0)
         splitContextMenu.targetAnchor = anchorItem
         splitContextMenu.menuItems = items
         splitContextMenu.openAt(anchorItem, localX, localY)
@@ -3089,7 +3094,6 @@ Item {
         property string targetSplitGroupId: ""
         property int targetPaneTabId: -1
         property bool targetPinned: false
-        property int targetIndex: 0
         property Item targetAnchor: null
 
         onMenuItemTriggered: function(actionId) {
@@ -3104,9 +3108,9 @@ Item {
             } else if (actionId.indexOf("move-pane-space:") === 0 && targetPaneTabId >= 0) {
                 sidebarList.requestMove("tab", String(targetPaneTabId), actionId.slice("move-pane-space:".length), targetAnchor, { _unsplitBeforeMove: true })
             } else if (actionId === "swap-sides") {
-                sidebarList.tabManager.moveSplitPane(targetPaneTabId, targetIndex > 0 ? -1 : 1)
-            } else if (actionId === "move-left" || actionId === "move-right") {
-                sidebarList.tabManager.moveSplitPane(targetPaneTabId, actionId === "move-left" ? -1 : 1)
+                sidebarList.tabManager.swapSplitPanes(targetSplitGroupId)
+            } else if (["move-left", "move-right", "move-up", "move-down"].indexOf(actionId) >= 0) {
+                sidebarList.tabManager.moveSplitPane(targetPaneTabId, actionId.slice("move-".length))
             } else if (actionId === "even-widths") {
                 sidebarList.tabManager.resetSplitPaneRatios(targetSplitGroupId)
             } else if (actionId === "unsplit-pane" && targetPaneTabId >= 0) {

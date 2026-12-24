@@ -87,6 +87,8 @@ class SidebarListModel : public QAbstractListModel {
     Q_PROPERTY(bool deferWorkspaceChanges READ deferWorkspaceChanges WRITE setDeferWorkspaceChanges NOTIFY deferWorkspaceChangesChanged)
     Q_PROPERTY(int tileLineCount READ tileLineCount NOTIFY tileLayoutChanged)
     Q_PROPERTY(int tileGridCount READ tileGridCount NOTIFY tileLayoutChanged)
+    // RAV-309: split rows with a page above another, which take two lines.
+    Q_PROPERTY(int stackedSplitCount READ stackedSplitCount NOTIFY tileLayoutChanged)
 
 public:
     enum Roles {
@@ -165,6 +167,7 @@ public:
 
     int tileLineCount() const { return m_tileLineCount; }
     int tileGridCount() const { return m_tileGridCount; }
+    int stackedSplitCount() const { return m_stackedSplitCount; }
 
     void setArchiveClockOverrideForTesting(qint64 nowMs);
 
@@ -213,6 +216,7 @@ private:
     bool m_dirty { false };
     int m_tileLineCount { 0 };
     int m_tileGridCount { 0 };
+    int m_stackedSplitCount { 0 };
     QVector<SidebarRow> m_rows;
 };
 

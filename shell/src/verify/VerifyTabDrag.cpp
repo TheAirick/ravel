@@ -384,9 +384,9 @@ struct TabDragVerify {
         goHome();
         QString const before = everything();
         QPointF const from = s.point();
-        // On the page, but clear of the point its colour is read at: the drag's own label follows
-        // the pointer.
-        QPointF const page(pagePoint.x(), pagePoint.y() - 220);
+        // In the middle part of the page, where letting go does nothing (RAV-309), but clear of the point
+        // its colour is read at: the drag's own label follows the pointer.
+        QPointF const page(pagePoint.x(), pagePoint.y() - win->height() * 0.14);
         beginWatch(s.id);
         lift(from, hold);
         QPointF const mid = from + QPointF(6, 46);
@@ -903,7 +903,7 @@ void TabDragVerify::run()
         bool const swapped = paneX(sp2) < paneX(sp1) && stayedHome();
         report(QStringLiteral("a fast flick onto the other pane still swaps them"), kept && swapped,
             QStringLiteral("slips left the panes in order %1, the flick swapped them and opened nothing %2").arg(kept).arg(swapped));
-        tabs->moveSplitPane(sp1, -1);
+        tabs->moveSplitPane(sp1, QStringLiteral("left"));
         pump(200);
     }
 

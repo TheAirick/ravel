@@ -163,17 +163,17 @@ function shortcutGroups(config) {
                     custom: true
                 },
                 {
-                    label: "Split with new tab",
+                    label: "Add a tab in Split View",
                     sequences: ["Ctrl+Alt+S"],
                     covered: ["Ctrl+Alt+S"]
                 },
                 {
-                    label: "Next pane",
+                    label: "Next page in Split View",
                     sequences: ["Ctrl+Alt+]"],
                     covered: ["Ctrl+Alt+]"]
                 },
                 {
-                    label: "Previous pane",
+                    label: "Previous page in Split View",
                     sequences: ["Ctrl+Alt+["],
                     covered: ["Ctrl+Alt+["]
                 },
@@ -186,6 +186,16 @@ function shortcutGroups(config) {
                     label: "Move page right in Split View",
                     sequences: ["Ctrl+Alt+Shift+]"],
                     covered: ["Ctrl+Alt+Shift+]", "Ctrl+Alt+Shift+}", "Ctrl+Alt+}"]
+                },
+                {
+                    label: "Move page up in Split View",
+                    sequences: ["Ctrl+Alt+Shift+PgUp"],
+                    covered: ["Ctrl+Alt+Shift+PgUp"]
+                },
+                {
+                    label: "Move page down in Split View",
+                    sequences: ["Ctrl+Alt+Shift+PgDown"],
+                    covered: ["Ctrl+Alt+Shift+PgDown"]
                 }
             ]
         },

@@ -295,8 +295,10 @@ QtObject {
     readonly property int splitHandleMinFrame: 4    // a thinner frame has no room for it
     readonly property int splitHandleNear: 32       // the bar shows this close to a page's top
     readonly property int splitHandleCorner: 12     // not grabbed this close to a page's corners
+    readonly property int splitHandleLowWidth: 120  // RAV-309: of the gap above a page that is under another
     readonly property int splitHandleResizeEdge: 2  // what is left of the frame for resizing a floating window
-    readonly property int splitDragStart: 8         // sideways, for pages
+    readonly property int splitDragStart: 8         // for pages
+    readonly property int splitDragFree: 36         // RAV-309: this far down a page leaves its row and goes anywhere
     readonly property int canvasRadius: RavelConfig.windowRadius
 
     // ---- RAV-40 pop-out cards nested inside the web canvas ----
@@ -377,6 +379,12 @@ QtObject {
     readonly property int fontSizeLg: favicon
     readonly property int topBarHeight: 46
     readonly property int rowHeight: rowH
+
+    // RAV-309: a sidebar row whose split has a page above another shows its map on two lines, each as high
+    // as a half is in a row of one line.
+    function splitRowH(oneLine: int, stacked: bool): int {
+        return stacked ? 2 * oneLine - 3 : oneLine
+    }
     readonly property int urlBarHeight: urlPillH
     readonly property int navButtonSize: utilityBtn
     readonly property int loadingBarHeight: loadingLineH

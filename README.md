@@ -130,7 +130,7 @@ Ravel is a standalone, open-source web browser made to work across Linux distros
 - **Stacked Essentials** — Compact icon tiles pinned across all Spaces; drag tiles together to create stacked groups with clean dropdown pickers.
 - **Tile-Grid Folders** — Toggle any pinned folder between a classic vertical list and a 3-column icon tile grid.
 - **Side-by-Side Space Organizer (`Ctrl+Shift+O`)** — Dual-sidebar Space organizer, right-click *Move to Space*, Space-dot drag-and-drop, Shared ↔ Sandboxed boundary confirmation, and one-click Undo.
-- **Split View** — Side-by-side multi-pane browsing with resizable ratios inside any Space.
+- **Split View** — Up to four pages side by side or one above another, inside any Space. Drag tabs, pages and the gaps between them.
 - **Mini Ravel** — Lightweight floating quick-browse window for `xdg-open` links from external apps, promotable into a full tab in one click.
 - **Two-Tone URL Pill & Site Controls Pop-Out** — Clean host/path hierarchy paired with a sidebar-adjacent pop-out for per-site tools, Reader Mode, Boosts, zoom, and fallback rules.
 - **Ask Before Multiple Downloads** — A page's first download goes through; more without a click wait for one "wants to download multiple files" question, and the Allow or Block is remembered per site in Site Controls. The answer belongs to the site in the address bar, so frames from other sites inside its pages share it, as in Chrome.

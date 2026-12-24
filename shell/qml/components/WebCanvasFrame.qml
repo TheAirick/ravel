@@ -627,7 +627,10 @@ Item {
     readonly property var splitPanes: canvasFrame.tabManager ? canvasFrame.tabManager.activeSplitPanes : []
     readonly property var splitPaneIds: canvasFrame.tabManager ? canvasFrame.tabManager.activeSplitPaneIds : []
     readonly property bool isHtmlFullscreen: canvasFrame.tabManager ? Boolean(canvasFrame.tabManager.activeHtmlFullscreen) : false
-    readonly property int visiblePaneCount: (!isHtmlFullscreen && splitPaneIds && splitPaneIds.length >= 2) ? splitPaneIds.length : 1
+    // RAV-309: the pages there is room for, usually all of them (SplitReorder.fitting).
+    readonly property var frontPanes: SplitReorder.fitting(splitPanes, viewStack.width, viewStack.height)
+    readonly property bool splitSqueezed: Boolean(frontPanes && frontPanes.length > 0 && frontPanes[0].squeezed)
+    readonly property int visiblePaneCount: (!isHtmlFullscreen && frontPanes && frontPanes.length >= 2) ? frontPanes.length : 1
     readonly property bool isSplitView: visiblePaneCount >= 2
     readonly property int paneGap: Theme.canvasInset
     readonly property bool activePaneReaderCovered: {
@@ -643,13 +646,13 @@ Item {
     }
 
     // RAV-264: where the pages of the split are, found by tab and read from splitPanes alone, so a new
-    // order moves every page in one step and never gives one another page's width for a moment.
-    readonly property var paneRow: !isHtmlFullscreen && splitPanes && splitPanes.length >= 2
-        ? SplitReorder.layout(splitPanes, viewStack.width, paneGap) : null
+    // order moves every page in one step and never gives one another page's size for a moment.
+    readonly property var paneRow: !isHtmlFullscreen && frontPanes && frontPanes.length >= 2
+        ? SplitReorder.layout(frontPanes, viewStack.width, viewStack.height, paneGap) : null
     readonly property bool pageDragActive: pageHandles.dragging
     readonly property alias pageHandlesItem: pageHandles
     // The frame has room for the handles (none in Zero-Chrome, full screen or a very thin frame).
-    readonly property bool pageHandlesShown: isSplitView && paneRow !== null && !fullscreenAnimating
+    readonly property bool pageHandlesShown: isSplitView && paneRow !== null && !splitSqueezed && !fullscreenAnimating
         && inset >= Theme.splitHandleMinFrame
 
     function cancelPageDrag() {
@@ -665,61 +668,53 @@ Item {
         return null
     }
 
-    function paneLayoutForTab(tabId, totalW) {
-        var row = canvasFrame.paneRow
-        if (row && totalW !== viewStack.width)
-            row = SplitReorder.layout(canvasFrame.splitPanes, totalW, canvasFrame.paneGap)
-        if (!row || row.width[tabId] === undefined)
-            return { x: 0, width: Math.max(2, totalW) }
-        return { x: row.x[tabId], width: row.width[tabId] }
-    }
-
-    function paneLayoutForIndex(paneIdx, totalW) {
-        var row = canvasFrame.paneRow
-        if (!row || paneIdx < 0 || paneIdx >= row.ids.length)
-            return { x: 0, width: Math.max(2, totalW) }
-        return paneLayoutForTab(row.ids[paneIdx], totalW)
-    }
-
-    function paneIndexForTab(tid) {
-        if (canvasFrame.isHtmlFullscreen || !canvasFrame.isSplitView)
-            return (canvasFrame.tabManager && canvasFrame.tabManager.activeTabId === tid) ? 0 : -1
-        var ids = canvasFrame.splitPaneIds
-        for (var i = 0; i < ids.length; ++i) {
-            if (Number(ids[i]) === tid)
-                return i
+    // RAV-309: a tab dragged from the sidebar is over the pages. "split" when letting go puts it beside the
+    // page there, "trade" when a page of this split would trade places with that one, "refused" when it
+    // can't go there and the glass says why, "nothing" in the middle of a page, "" when the pointer isn't
+    // over the pages. `cannot` names something that never joins a split.
+    function aimTabDrop(gx, gy, tabId, title, favicon, cannot) {
+        var at = viewStack.mapFromGlobal(gx, gy)
+        if (at.x < 0 || at.y < 0 || at.x > viewStack.width || at.y > viewStack.height || canvasFrame.isHtmlFullscreen
+                || !canvasFrame.tabManager) {
+            pageDropZone.clear()
+            return ""
         }
-        return -1
+        pageDropZone.aim(at.x, at.y, tabId, title, favicon, Boolean(canvasFrame.tabManager.isTabInActiveSplit(tabId)), cannot)
+        if (!pageDropZone.lands)
+            return pageDropZone.shown ? "refused" : "nothing"
+        return pageDropZone.side === "trade" ? "trade" : "split"
     }
 
-    function activePaneX() {
-        if (!canvasFrame.isSplitView || !canvasFrame.tabManager)
-            return 0
-        var idx = paneIndexForTab(canvasFrame.tabManager.activeTabId)
-        return idx >= 0 ? paneLayoutForIndex(idx, viewStack.width).x : 0
+    function dropAimedTab() {
+        if (!pageDropZone.drop())
+            return false
+        canvasFrame.tabManager.focusActiveWebView()
+        return true
     }
 
-    function activePaneWidth() {
-        if (!canvasFrame.isSplitView || !canvasFrame.tabManager)
-            return viewStack.width
-        var idx = paneIndexForTab(canvasFrame.tabManager.activeTabId)
-        return idx >= 0 ? paneLayoutForIndex(idx, viewStack.width).width : viewStack.width
+    function clearTabDrop() {
+        if (!canvasFrame.pageDragActive)
+            pageDropZone.clear()
     }
 
-    function hoveredPaneX() {
-        if (!canvasFrame.isSplitView || !canvasFrame.tabManager)
-            return 0
-        var targetId = canvasFrame.tabManager.activeHoveredTabId
-        var idx = paneIndexForTab(targetId >= 0 ? targetId : canvasFrame.tabManager.activeTabId)
-        return idx >= 0 ? paneLayoutForIndex(idx, viewStack.width).x : 0
+    // A page held by its handle is over the sidebar: letting go takes it out of the split.
+    readonly property bool pageOverSidebar: pageHandles.leaving
+
+    function paneRectForTab(tabId, totalW, totalH) {
+        var row = canvasFrame.paneRow
+        if (row && (totalW !== viewStack.width || totalH !== viewStack.height))
+            row = SplitReorder.layout(SplitReorder.fitting(canvasFrame.splitPanes, totalW, totalH), totalW, totalH, canvasFrame.paneGap)
+        if (!row || row.width[tabId] === undefined)
+            return { x: 0, y: 0, width: Math.max(2, totalW), height: Math.max(2, totalH) }
+        return SplitReorder.rectOf(row, tabId)
     }
 
-    function hoveredPaneWidth() {
-        if (!canvasFrame.isSplitView || !canvasFrame.tabManager)
-            return viewStack.width
-        var targetId = canvasFrame.tabManager.activeHoveredTabId
-        var idx = paneIndexForTab(targetId >= 0 ? targetId : canvasFrame.tabManager.activeTabId)
-        return idx >= 0 ? paneLayoutForIndex(idx, viewStack.width).width : viewStack.width
+    // The page in front, and the page the pointer is on.
+    readonly property var activePaneRect: paneRectForTab(canvasFrame.tabManager ? canvasFrame.tabManager.activeTabId : -1,
+        viewStack.width, viewStack.height)
+    readonly property var hoveredPaneRect: {
+        var hovered = canvasFrame.tabManager ? canvasFrame.tabManager.activeHoveredTabId : -1
+        return hovered >= 0 ? paneRectForTab(hovered, viewStack.width, viewStack.height) : activePaneRect
     }
 
     function syncSplitViewportsToCanvasSize(finalW, finalH) {
@@ -735,8 +730,8 @@ Item {
             var slot = tabRepeater.itemAt(i)
             if (!slot || !slot.paneVisible || !slot.webViewItem)
                 continue
-            var geom = canvasFrame.paneLayoutForTab(slot.tabId, finalW)
-            slot.webViewItem.syncViewportToSize(geom.width, Math.max(2, finalH))
+            var geom = canvasFrame.paneRectForTab(slot.tabId, finalW, finalH)
+            slot.webViewItem.syncViewportToSize(geom.width, geom.height)
         }
     }
 
@@ -749,7 +744,7 @@ Item {
         color: Theme.canvasBackdrop
     }
 
-    // Live multi-tab stack: hosts 1 (normal/fullscreen) or 2–3 (Split View) simultaneously visible RavelWebViewItems.
+    // Live multi-tab stack: hosts 1 (normal/fullscreen) or 2–4 (Split View) simultaneously visible RavelWebViewItems.
     // No opaque full-width backdrop in Split View so the 6 px gutter lets blurred Wayland glass show subtly.
     Item {
         id: viewStack
@@ -786,52 +781,68 @@ Item {
                 // RAV-264: this page while it is dragged past the others, or slides to its new place. Only the
                 // picture moves; the page's own size never changes, so no site lays itself out again.
                 property real pageShift: 0.0
+                property real pageShiftY: 0.0
                 property real pageLift: 0.0
                 property bool pageRaised: false
                 property bool _pageSettling: false
+                // RAV-309: over the other pages the picture is small, and hangs from the pointer.
+                property real pageShrink: 0.0
+                property real pageHeldX: 0.0
 
-                function lift(): void {
+                function _run(anim: NumberAnimation, to: real, duration: int, curve: var): void {
+                    anim.to = to
+                    anim.duration = duration
+                    anim.easing.bezierCurve = curve
+                    anim.restart()
+                }
+                function lift(heldX: real): void {
                     pageRaised = true
+                    pageHeldX = heldX
                     _pageSettling = false
-                    pageLiftAnim.to = 1.0
-                    pageLiftAnim.duration = Motion.dragLift
-                    pageLiftAnim.easing.bezierCurve = Motion.emilEaseOut
-                    pageLiftAnim.restart()
+                    _run(pageLiftAnim, 1.0, Motion.dragLift, Motion.emilEaseOut)
+                }
+                function shrink(small: bool): void {
+                    _run(pageShrinkAnim, small ? 1.0 : 0.0, Motion.dragLift, Motion.emilEaseOut)
                 }
                 function settle(): void {
                     _pageSettling = true
-                    pageLiftAnim.to = 0.0
-                    pageLiftAnim.duration = Motion.pageSettle
-                    pageLiftAnim.easing.bezierCurve = Motion.drawerCurve
-                    pageLiftAnim.restart()
+                    _run(pageLiftAnim, 0.0, Motion.pageSettle, Motion.drawerCurve)
+                    if (pageShrink > 0.0)
+                        _run(pageShrinkAnim, 0.0, Motion.pageSettle, Motion.drawerCurve)
                 }
                 function stopSliding(): void {
                     pageShiftAnim.stop()
+                    pageShiftYAnim.stop()
                     pageShift = 0.0
+                    pageShiftY = 0.0
                 }
-                // Drawn `from` away from its place, sliding home.
-                function slideFrom(from: real): void {
+                // Drawn away from its place, sliding home.
+                function slideFrom(x: real, y: real): void {
                     pageShiftAnim.stop()
-                    pageShift = from
+                    pageShiftYAnim.stop()
+                    pageShift = x
+                    pageShiftY = y
                     slideTo(0.0)
                 }
+                // Along the row; up and down it always goes back to its place.
                 function slideTo(to: real): void {
-                    if (Math.abs(pageShift - to) < 0.5) {
-                        pageShiftAnim.stop()
+                    const still = Motion.scale === 0.0
+                    const far = Math.abs(pageShift - to) >= 0.5
+                    const farY = Math.abs(pageShiftY) >= 0.5
+                    pageShiftAnim.stop()
+                    pageShiftYAnim.stop()
+                    const duration = _pageSettling ? Motion.pageSettle : Motion.listMove
+                    const curve = _pageSettling ? Motion.drawerCurve : Motion.snappyCurve
+                    if (far && !still)
+                        _run(pageShiftAnim, to, duration, curve)
+                    else
                         pageShift = to
-                        return
-                    }
-                    if (Motion.scale === 0.0) {
-                        pageShiftAnim.stop()
-                        pageShift = to
-                        if (Motion.fadesAllowed)
-                            pageMovedFade.restart()
-                        return
-                    }
-                    pageShiftAnim.to = to
-                    pageShiftAnim.duration = _pageSettling ? Motion.pageSettle : Motion.listMove
-                    pageShiftAnim.easing.bezierCurve = _pageSettling ? Motion.drawerCurve : Motion.snappyCurve
-                    pageShiftAnim.restart()
+                    if (farY && !still)
+                        _run(pageShiftYAnim, 0.0, duration, curve)
+                    else
+                        pageShiftY = 0.0
+                    if (still && (far || farY) && Motion.fadesAllowed)
+                        pageMovedFade.restart()
                 }
 
                 transform: [
@@ -841,13 +852,34 @@ Item {
                         xScale: 1.0 - (1.0 - Motion.pageSettleScale) * paneBody.pageLift * Motion.scale
                         yScale: xScale
                     },
-                    Translate { x: paneBody.pageShift }
+                    Scale {
+                        origin.x: paneBody.pageHeldX
+                        origin.y: 0
+                        xScale: 1.0 - (1.0 - Motion.pageHeldScale) * paneBody.pageShrink
+                        yScale: xScale
+                    },
+                    Translate {
+                        x: paneBody.pageShift
+                        y: paneBody.pageShiftY
+                    }
                 ]
 
                 NumberAnimation {
                     id: pageShiftAnim
                     target: paneBody
                     property: "pageShift"
+                    easing.type: Easing.BezierSpline
+                }
+                NumberAnimation {
+                    id: pageShiftYAnim
+                    target: paneBody
+                    property: "pageShiftY"
+                    easing.type: Easing.BezierSpline
+                }
+                NumberAnimation {
+                    id: pageShrinkAnim
+                    target: paneBody
+                    property: "pageShrink"
                     easing.type: Easing.BezierSpline
                 }
                 NumberAnimation {
@@ -1669,7 +1701,8 @@ Item {
                 required property bool readerOn
                 required property bool inMiniRavel
 
-                readonly property bool paneVisible: paneIndex >= 0
+                readonly property bool paneVisible: paneIndex >= 0 && (!canvasFrame.splitSqueezed
+                    || canvasFrame.frontPanes.some(function(pane) { return Number(pane.tabId) === tabSlot.tabId }))
                 // True one-way latches (initialized to false, latched imperatively so discarding
                 // an already-loaded tab never destroys its RavelWebViewItem / paneBody).
                 property bool everLoaded: false
@@ -1693,8 +1726,8 @@ Item {
                 }
 
                 readonly property var paneGeom: paneVisible
-                    ? canvasFrame.paneLayoutForTab(tabId, viewStack.width)
-                    : ({ x: 0, width: Math.max(2, viewStack.width) })
+                    ? canvasFrame.paneRectForTab(tabId, viewStack.width, viewStack.height)
+                    : ({ x: 0, y: 0, width: Math.max(2, viewStack.width), height: viewStack.height })
                 readonly property Item pageBody: paneContentLoader.item
                 readonly property Item webViewItem: paneContentLoader.item ? paneContentLoader.item.webViewItem : null
                 readonly property Item internalPageItem: paneContentLoader.item ? paneContentLoader.item.internalPageItem : null
@@ -1702,9 +1735,9 @@ Item {
                 readonly property bool readerCoversWebView: Boolean(paneContentLoader.item && paneContentLoader.item.readerCoversWebView)
 
                 x: paneGeom.x
-                y: 0
+                y: paneGeom.y
                 width: paneGeom.width
-                height: viewStack.height
+                height: paneGeom.height
                 visible: paneVisible
                 z: pageBody && pageBody.pageRaised ? 10 : 0
 
@@ -1717,7 +1750,25 @@ Item {
                     }
                 }
 
+                Behavior on y {
+                    enabled: canvasFrame.fullscreenAnimating && Motion.scale > 0
+                    NumberAnimation {
+                        duration: Motion.fullscreenMs
+                        easing.type: Easing.BezierSpline
+                        easing.bezierCurve: Motion.emilEaseOut
+                    }
+                }
+
                 Behavior on width {
+                    enabled: canvasFrame.fullscreenAnimating && Motion.scale > 0
+                    NumberAnimation {
+                        duration: Motion.fullscreenMs
+                        easing.type: Easing.BezierSpline
+                        easing.bezierCurve: Motion.emilEaseOut
+                    }
+                }
+
+                Behavior on height {
                     enabled: canvasFrame.fullscreenAnimating && Motion.scale > 0
                     NumberAnimation {
                         duration: Motion.fullscreenMs
@@ -1736,32 +1787,53 @@ Item {
             }
         }
 
-        // Draggable Split View dividers centered on each 6 px transparent gutter (RAV-29)
+        PageDropZone {
+            id: pageDropZone
+            objectName: "pageDropZone"
+            anchors.fill: parent
+            z: 5
+            tabManager: canvasFrame.tabManager
+            row: canvasFrame.paneRow ? canvasFrame.paneRow
+                : SplitReorder.layout(canvasFrame.frontPanes, viewStack.width, viewStack.height, canvasFrame.paneGap)
+            gap: canvasFrame.paneGap
+            squeezed: canvasFrame.splitSqueezed
+            cornerRadius: canvasFrame.cornerRadius
+            bodyForTab: canvasFrame.pageBodyForTab
+        }
+
+        // Draggable Split View dividers centered on each 6 px transparent gutter (RAV-29), between pages and
+        // between the two lines of pages (RAV-309).
         Repeater {
             id: dividerRepeater
-            model: canvasFrame.isSplitView ? (canvasFrame.visiblePaneCount - 1) : 0
+            model: canvasFrame.paneRow && !canvasFrame.splitSqueezed ? canvasFrame.paneRow.gaps.length : 0
 
             delegate: Item {
                 id: splitDivider
                 required property int index
                 objectName: "splitDivider_" + index
 
-                readonly property var leftGeom: canvasFrame.paneLayoutForIndex(index, viewStack.width)
-                readonly property real gapCenterX: leftGeom.x + leftGeom.width + (canvasFrame.paneGap * 0.5)
+                readonly property var between: canvasFrame.paneRow && index < canvasFrame.paneRow.gaps.length
+                    ? canvasFrame.paneRow.gaps[index] : null
+                readonly property bool upright: !between || between.vertical
+                readonly property int grabSize: 10
 
-                x: Math.round(gapCenterX - width * 0.5)
-                y: 0
-                width: 10
-                height: viewStack.height
+                x: !between ? 0 : (upright ? Math.round(between.x + (between.width - grabSize) * 0.5) : between.x)
+                y: !between ? 0 : (upright ? between.y : Math.round(between.y + (between.height - grabSize) * 0.5))
+                width: !between ? 0 : (upright ? grabSize : between.width)
+                height: !between ? 0 : (upright ? between.height : grabSize)
                 z: 15
-                visible: !canvasFrame.pageDragActive
+                visible: !canvasFrame.pageDragActive && !pageDropZone.shown
 
                 Rectangle {
                     id: dividerPill
                     objectName: "splitDividerPill_" + splitDivider.index
-                    anchors.centerIn: parent
-                    width: Theme.resizeGripWidth
-                    height: Theme.resizeGripHeight
+                    // In a gap that lies flat the middle is the handle of the page below, so the grip goes with
+                    // the pointer.
+                    x: splitDivider.upright ? Math.round((parent.width - width) * 0.5)
+                        : Math.round(Math.max(4, Math.min(parent.width - width - 4, dividerMouse.mouseX - width * 0.5)))
+                    y: Math.round((parent.height - height) * 0.5)
+                    width: splitDivider.upright ? Theme.resizeGripWidth : Theme.resizeGripHeight
+                    height: splitDivider.upright ? Theme.resizeGripHeight : Theme.resizeGripWidth
                     radius: 1
                     color: dividerMouse.dragging
                         ? Theme.withA(Theme.workspaceAccent, 0.65)
@@ -1791,67 +1863,48 @@ Item {
                     anchors.fill: parent
                     hoverEnabled: true
                     preventStealing: true
-                    cursorShape: Qt.SplitHCursor
+                    cursorShape: splitDivider.upright ? Qt.SplitHCursor : Qt.SplitVCursor
 
-                    property real startGlobalX: 0
-                    property var startRatios: []
+                    property real startAt: 0
+                    // The size of what is on each side when the press began.
+                    property real sizeBefore: 0
+                    property real sizeAfter: 0
                     property bool dragging: false
 
+                    function along(mouse) {
+                        var at = mapToGlobal(mouse.x, mouse.y)
+                        return splitDivider.upright ? at.x : at.y
+                    }
+
+                    function finish() {
+                        var wasDragging = dragging
+                        dragging = false
+                        canvasFrame.splitResizing = false
+                        if (wasDragging && canvasFrame.tabManager)
+                            canvasFrame.tabManager.commitSplitPaneRatios()
+                    }
+
                     onPressed: function(mouse) {
-                        startGlobalX = mapToGlobal(mouse.x, mouse.y).x
-                        var snapshot = []
-                        var panes = canvasFrame.splitPanes
-                        for (var i = 0; i < panes.length; ++i)
-                            snapshot.push(Number(panes[i].ratio || (1.0 / panes.length)))
-                        startRatios = snapshot
+                        if (!splitDivider.between)
+                            return
+                        startAt = along(mouse)
+                        var sizes = splitDivider.upright ? canvasFrame.paneRow.width : canvasFrame.paneRow.height
+                        sizeBefore = sizes[splitDivider.between.before]
+                        sizeAfter = sizes[splitDivider.between.after]
                         dragging = true
                         canvasFrame.splitResizing = true
                     }
 
                     onPositionChanged: function(mouse) {
-                        if (!pressed || !dragging || !canvasFrame.tabManager)
+                        if (!pressed || !dragging || !canvasFrame.tabManager || !splitDivider.between)
                             return
-                        var idx = splitDivider.index
-                        if (idx < 0 || idx + 1 >= startRatios.length)
-                            return
-                        var usableW = Math.max(2, viewStack.width - (canvasFrame.visiblePaneCount - 1) * canvasFrame.paneGap)
-                        var currentGlobalX = mapToGlobal(mouse.x, mouse.y).x
-                        var deltaRatio = (currentGlobalX - startGlobalX) / usableW
-
-                        var minRatio = 0.18
-                        var pairSum = startRatios[idx] + startRatios[idx + 1]
-                        var nextLeft = Math.max(minRatio, Math.min(pairSum - minRatio, startRatios[idx] + deltaRatio))
-                        var nextRight = pairSum - nextLeft
-
-                        var nextRatios = startRatios.slice()
-                        nextRatios[idx] = nextLeft
-                        nextRatios[idx + 1] = nextRight
-                        var visIds = []
-                        var curPanes = canvasFrame.splitPanes
-                        for (var p = 0; p < curPanes.length; ++p)
-                            visIds.push(Number(curPanes[p].tabId))
-                        canvasFrame.tabManager.setVisibleSplitPaneRatios(
-                            canvasFrame.tabManager.activeSplitGroupId,
-                            visIds,
-                            nextRatios,
-                            false)
+                        canvasFrame.tabManager.resizeSplit(canvasFrame.tabManager.activeSplitGroupId,
+                            splitDivider.between.before, splitDivider.between.after,
+                            (sizeBefore + along(mouse) - startAt) / (sizeBefore + sizeAfter), false)
                     }
 
-                    onReleased: {
-                        var wasDragging = dragging
-                        dragging = false
-                        canvasFrame.splitResizing = false
-                        if (wasDragging && canvasFrame.tabManager)
-                            canvasFrame.tabManager.commitSplitPaneRatios()
-                    }
-
-                    onCanceled: {
-                        var wasDragging = dragging
-                        dragging = false
-                        canvasFrame.splitResizing = false
-                        if (wasDragging && canvasFrame.tabManager)
-                            canvasFrame.tabManager.commitSplitPaneRatios()
-                    }
+                    onReleased: finish()
+                    onCanceled: finish()
 
                     onDoubleClicked: {
                         dragging = false
@@ -1969,12 +2022,11 @@ Item {
         Rectangle {
             id: hoverPreviewPill
             objectName: "hoverPreviewPill"
-            x: canvasFrame.hoveredPaneX() + Theme.spaceSm
-            anchors.bottom: parent.bottom
-            anchors.bottomMargin: Theme.spaceSm
+            x: canvasFrame.hoveredPaneRect.x + Theme.spaceSm
+            y: canvasFrame.hoveredPaneRect.y + canvasFrame.hoveredPaneRect.height - height - Theme.spaceSm
             z: 20
             height: Theme.rowHeight - Theme.spaceXs
-            width: Math.min(hoverText.implicitWidth + Theme.spaceMd, Math.max(24, canvasFrame.hoveredPaneWidth() - Theme.spaceMd))
+            width: Math.min(hoverText.implicitWidth + Theme.spaceMd, Math.max(24, canvasFrame.hoveredPaneRect.width - Theme.spaceMd))
             radius: Theme.radiusSm
             color: Theme.popover
             border.width: Theme.borderWidth
@@ -2013,6 +2065,8 @@ Item {
         splitGroupId: canvasFrame.tabManager ? canvasFrame.tabManager.activeSplitGroupId : ""
         row: canvasFrame.paneRow
         gap: canvasFrame.paneGap
+        dropZone: pageDropZone
+        pages: canvasFrame.splitPanes
         frameHeight: canvasFrame.inset
         bodyForTab: canvasFrame.pageBodyForTab
         hintBlocked: canvasFrame.splitResizing || canvasFrame.sidebarPeeking || canvasFrame.sidebarHasOpenOverlay
@@ -2182,10 +2236,10 @@ Item {
         objectName: "vimHintOverlay"
         z: 25
         tabManager: canvasFrame.tabManager
-        x: canvasFrame.activePaneX()
-        y: 0
-        width: canvasFrame.activePaneWidth()
-        height: viewStack.height
+        x: canvasFrame.activePaneRect.x
+        y: canvasFrame.activePaneRect.y
+        width: canvasFrame.activePaneRect.width
+        height: canvasFrame.activePaneRect.height
     }
 
     Connections {
@@ -2201,7 +2255,7 @@ Item {
         objectName: "findBar"
         tabManager: canvasFrame.tabManager
         backdropSourceItem: viewStack
-        x: Math.max(12, Math.round(canvasFrame.activePaneX() + canvasFrame.activePaneWidth() - width - 14))
-        y: 12
+        x: Math.max(12, Math.round(canvasFrame.activePaneRect.x + canvasFrame.activePaneRect.width - width - 14))
+        y: canvasFrame.activePaneRect.y + 12
     }
 }

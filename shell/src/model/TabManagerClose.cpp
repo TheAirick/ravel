@@ -1018,13 +1018,7 @@ bool TabManager::closeTabInternal(int tabId, bool quiet)
     QString const closingSplitId = m_tabs.at(refreshedRow).splitGroupId;
     if (!closingSplitId.isEmpty()) {
         if (auto const* sg = splitGroupById(closingSplitId)) {
-            int const pIdx = sg->paneTabIds.indexOf(tabId);
-            if (pIdx >= 0) {
-                if (pIdx + 1 < sg->paneTabIds.size())
-                    splitSiblingFallbackId = sg->paneTabIds.at(pIdx + 1);
-                else if (pIdx - 1 >= 0)
-                    splitSiblingFallbackId = sg->paneTabIds.at(pIdx - 1);
-            }
+            splitSiblingFallbackId = sg->nearest(tabId).value(0, -1);
         }
         removeTabFromSplitInternal(tabId);
     }
@@ -1195,6 +1189,10 @@ std::optional<TabManager::ClosedTabRecord> TabManager::closedRecordForTab(int ta
             }
         }
     }
+    if (auto const* sg = splitGroupById(closing.splitGroupId)) {
+        rec.split = *sg;
+        rec.splitTabId = tabId;
+    }
     rec.isPinned = closing.isPinned;
     rec.isEssential = closing.isEssential;
     // RAV-42 §1.2 & RAV-67 & RAV-146: Closed agent tabs can be reopened too. One that ran with
@@ -1215,6 +1213,7 @@ TabManager::ClosedTabsStep TabManager::closedStepForTabs(
     int const shownTabId = (!tabIds.contains(m_activeTabId) && tabIds.contains(preferredShownTabId))
         ? preferredShownTabId
         : frontTabAmong(tabIds);
+    QVector<int> kept;
     for (int const tabId : tabIds) {
         auto rec = closedRecordForTab(tabId);
         if (!rec)
@@ -1222,6 +1221,11 @@ TabManager::ClosedTabsStep TabManager::closedStepForTabs(
         if (tabId == shownTabId)
             step.shownIndex = static_cast<int>(step.tabs.size());
         step.tabs.append(std::move(*rec));
+        kept.append(tabId);
+    }
+    if (kind == ClosedTabsStep::Kind::Split && !kept.isEmpty()) {
+        if (auto const* sg = splitGroupById(tabById(kept.first())->splitGroupId))
+            step.layout = sg->renamed([&](int id) { return static_cast<int>(kept.indexOf(id)); });
     }
     // The rest were Ravel's own pages or empty: what is left is one ordinary closed tab.
     if (step.tabs.size() == 1) {
@@ -1292,13 +1296,9 @@ TabManager::ClosedTabsStep TabManager::closedStepForFolder(QString const& groupI
     for (auto& removed : step.folders)
         removed.folder.collapsedKeptTabIds = placesOf(removed.folder.collapsedKeptTabIds);
     for (auto const& sg : m_splitGroups) {
-        ClosedTabsStep::Inside split;
-        split.tabs = placesOf(sg.paneTabIds);
-        if (split.tabs.size() < 2)
-            continue;
-        if (split.tabs.size() == sg.paneTabIds.size())
-            split.paneRatios = sg.paneRatios;
-        step.splits.append(std::move(split));
+        SplitLayout const split = sg.renamed([&](int id) { return static_cast<int>(tabIds.indexOf(id)); });
+        if (split.count() >= 2)
+            step.splits.append(split);
     }
     for (auto const& st : m_stacks) {
         ClosedTabsStep::Inside stack;
@@ -1426,22 +1426,46 @@ void TabManager::attachReopenedStack(QVector<int> const& ids, TabStackEntry stac
     }
 }
 
-void TabManager::attachReopenedSplit(QVector<int> const& ids, QVector<qreal> const& ratios)
+void TabManager::attachReopenedSplit(SplitLayout const& layout)
 {
-    TabEntry const& pane = *tabById(ids.first());
+    TabEntry const& pane = *tabById(layout.paneTabIds.first());
     SplitGroupEntry sg;
+    static_cast<SplitLayout&>(sg) = layout;
     sg.id = QStringLiteral("split-%1").arg(m_nextSplitGroupId++);
-    sg.paneTabIds = ids;
-    sg.paneRatios = normalizeSplitRatios(ratios, static_cast<int>(ids.size()));
     sg.workspaceId = pane.workspaceId;
     sg.isPinned = pane.isPinned;
     sg.groupId = pane.groupId;
     m_splitGroups.append(sg);
-    for (int const id : ids) {
+    for (int const id : layout.paneTabIds) {
         int const row = findIndexById(id);
         m_tabs[row].splitGroupId = sg.id;
         emitRowDataChanged(row, { SplitGroupIdRole });
     }
+}
+
+// RAV-309: a page closed out of a split goes back to its place, with the sizes as they were, while the rest
+// of the split still stands as it left it. Otherwise it is a tab of its own.
+void TabManager::rejoinReopenedSplit(ClosedTabRecord const& rec, int tabId)
+{
+    auto const renamed = [&](SplitLayout const& split) {
+        return split.renamed([&](int id) { return id == rec.splitTabId ? tabId : id; });
+    };
+    // Pages closed before it out of the same split know it by its old number.
+    for (auto& step : m_closedTabs) {
+        for (auto& earlier : step.tabs) {
+            if (earlier.split.contains(rec.splitTabId))
+                earlier.split = renamed(earlier.split);
+        }
+    }
+
+    SplitLayout const rest = rec.split.without(rec.splitTabId);
+    auto const* page = rest.paneTabIds.isEmpty() ? nullptr : tabById(rest.paneTabIds.first());
+    if (!page || !page->stackId.isEmpty() || page->workspaceId != tabById(tabId)->workspaceId)
+        return;
+    auto const* sg = splitGroupById(page->splitGroupId);
+    bool const stands = sg ? (sg->paneTabIds == rest.paneTabIds && sg->sameShape(rest)) : rest.count() == 1;
+    if (stands)
+        joinSplit(page->id, tabId, [&](SplitLayout const&) { return std::optional(renamed(rec.split)); }, true);
 }
 
 int TabManager::reopenClosedFolder(ClosedTabsStep const& step)
@@ -1520,7 +1544,7 @@ int TabManager::reopenClosedFolder(ClosedTabsStep const& step)
         attachReopenedStack(idsAt(stack.tabs), entry, -1);
     }
     for (auto const& split : step.splits)
-        attachReopenedSplit(idsAt(split.tabs), split.paneRatios);
+        attachReopenedSplit(split.renamed([&](int place) { return ids.at(place); }));
     for (auto const& removed : step.folders) {
         if (auto* folder = mutableGroupById(folderIds.value(removed.folder.id)))
             folder->collapsedKeptTabIds = idsAt(removed.folder.collapsedKeptTabIds);
@@ -1599,7 +1623,7 @@ int TabManager::reopenClosedTogether(ClosedTabsStep const& step)
         stack.mruTabId = shownId;
         attachReopenedStack(ids, stack, step.essentialSlot);
     } else {
-        attachReopenedSplit(ids, step.paneRatios);
+        attachReopenedSplit(step.layout.renamed([&](int place) { return ids.at(place); }));
     }
 
     activateTab(shownId);
@@ -1640,7 +1664,11 @@ int TabManager::reopenClosedTab(ClosedTabRecord const& rec)
     opts.titleOverride = rec.title;
     opts.faviconOverride = rec.faviconSource;
     int const reopenedId = createTabInternal(opts);
-    if (reopenedId < 0 || rec.stackId.isEmpty())
+    if (reopenedId < 0)
+        return reopenedId;
+    if (rec.splitTabId >= 0)
+        rejoinReopenedSplit(rec, reopenedId);
+    if (rec.stackId.isEmpty())
         return reopenedId;
 
     // Re-attach back into its original Essential or Pinned Stack when still alive

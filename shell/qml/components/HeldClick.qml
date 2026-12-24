@@ -21,6 +21,7 @@ Item {
     // The button is down and it isn't a drag.
     readonly property bool holding: _press !== null && !dragging
     property bool dragging: false
+    readonly property int pressedTabId: _press !== null ? _press.tabId : -1
 
     // { tabId, stackId }: stackId is "" unless a stack was pressed; tabId is then the tab it showed.
     signal releasedElsewhere(var target)

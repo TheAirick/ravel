@@ -2558,7 +2558,7 @@ void test_split_view_model_and_persistence()
     check(splitRowCount == 1 && individualSplitMemberRows == 0 && idxT1 >= 0 && idxT1 == idxT2,
         "RAV-29: SidebarListModel emits single 'split' row with zero duplicate tab rows and maps both panes via rowIndexForTab");
 
-    // 4. Extend to 3-pane split group, reject 4th pane
+    // 4. Extend to 3-pane split group; the fourth page is checked in test_rav309_split_shapes
     QString const sg1Ext = mgr.splitTabs(t1, t3);
     check(sg1Ext == sg1, "RAV-29: adding 3rd tab extends existing split group");
     QVariantList panes3 = mgr.activeSplitPanes();
@@ -2567,8 +2567,6 @@ void test_split_view_model_and_persistence()
             && std::abs(panes3.at(1).toMap().value(QStringLiteral("ratio")).toDouble() - (1.0 / 3.0)) < 1e-6
             && std::abs(panes3.at(2).toMap().value(QStringLiteral("ratio")).toDouble() - (1.0 / 3.0)) < 1e-6,
         "RAV-29: 3-pane split rebalances ratios to 1/3 each");
-    check(mgr.splitTabs(t1, t4).isEmpty(), "RAV-29: 4th pane split is rejected (max 3 panes)");
-    check(mgr.createSplitWithNewTab(t1) == -1, "RAV-29: createSplitWithNewTab rejected when already 3 panes");
     check(sidebar.rowIndexForTab(t3) == sidebar.rowIndexForTab(t1),
         "RAV-29: SidebarListModel maps 3rd pane to the same single 'split' row");
 
@@ -14385,14 +14383,14 @@ void test_rav264_split_moves_and_take_out()
         return out;
     };
 
-    check(order() == Order({ a, b, c }) && !m.moveSplitPane(a, -1) && !m.moveSplitPane(c, 1),
+    check(order() == Order({ a, b, c }) && !m.moveSplitPane(a, QStringLiteral("left")) && !m.moveSplitPane(c, QStringLiteral("right")),
         "RAV-264: a page at the end of the row can't move further");
-    check(m.moveSplitPane(a, 1) && order() == Order({ b, a, c }) && keepsWidths(m) && rows() == order(),
+    check(m.moveSplitPane(a, QStringLiteral("right")) && order() == Order({ b, a, c }) && keepsWidths(m) && rows() == order(),
         "RAV-264: a page moves one place and takes its width and its row with it");
     check(m.setSplitPaneOrder(sg, { c, b }) && order() == Order({ c, a, b }) && keepsWidths(m) && rows() == order(),
         "RAV-264: reordering some of the pages leaves the others where they are");
     check(!m.setSplitPaneOrder(sg, { c, a, b }) && !m.setSplitPaneOrder(sg, { c, c }) && !m.setSplitPaneOrder(sg, { c, below })
-            && !m.moveSplitPane(below, 1) && order() == Order({ c, a, b }),
+            && !m.moveSplitPane(below, QStringLiteral("right")) && order() == Order({ c, a, b }),
         "RAV-264: the same order, a page twice and a page from elsewhere change nothing");
     auto info = m.splitInfo(b);
     check(info.value(QStringLiteral("id")).toString() == sg && info.value(QStringLiteral("index")).toInt() == 2
@@ -14468,6 +14466,321 @@ void test_rav264_split_moves_and_take_out()
         "RAV-264: an empty new tab on its own can't be split, and stays");
 }
 
+// RAV-309: a split as text, "a b | c d" for two rows and "a b / c d" for two columns of pages.
+QString split_text(Ravel::TabManager const& m, int id)
+{
+    auto const* t = m.tabById(id);
+    auto const* sg = t ? m.splitGroupById(t->splitGroupId) : nullptr;
+    if (!sg)
+        return QStringLiteral("alone");
+    if (!sg->isValid())
+        return QStringLiteral("broken");
+    QString out;
+    int at = 0;
+    for (int line = 0; line < sg->lineCounts.size(); ++line) {
+        if (line > 0)
+            out += sg->columns ? QStringLiteral(" / ") : QStringLiteral(" | ");
+        for (int i = 0; i < sg->lineCounts.at(line); ++i, ++at) {
+            auto const* page = m.tabById(sg->paneTabIds.at(at));
+            QString const url = page->url.isEmpty() ? page->initialUrl : page->url;
+            out += (i > 0 ? QStringLiteral(" ") : QString()) + url.mid(8, 1);
+        }
+    }
+    return sg->columns && sg->lineCounts.size() == 1 ? out + QStringLiteral(" stacked") : out;
+}
+
+struct SplitTabs {
+    Ravel::TabManager m;
+    int a, b, c, d, e;
+
+    SplitTabs()
+    {
+        m.setAutoSaveEnabled(false);
+        a = tab("a");
+        b = tab("b");
+        c = tab("c");
+        d = tab("d");
+        e = tab("e");
+        m.activateTab(a);
+    }
+    int tab(char const* name) { return m.createTab(QStringLiteral("https://%1.example.com").arg(QLatin1String(name)), false); }
+    QString at(int id) const { return split_text(m, id); }
+    QString reason(int target, int tab, char const* side) const
+    {
+        return m.dropPreview(target, tab, QLatin1String(side)).value(QStringLiteral("reason")).toString();
+    }
+    // What the glass shows is what the drop gives.
+    bool drop(int target, int tab, char const* side)
+    {
+        QVariantMap const said = m.dropPreview(target, tab, QLatin1String(side));
+        if (m.placeBesidePage(target, tab, QLatin1String(side)).isEmpty())
+            return false;
+        m.activateTab(target);
+        return said.value(QStringLiteral("panes")).toList().size() == m.activeSplitPanes().size() && samePlaces(said.value(QStringLiteral("panes")).toList());
+    }
+    bool samePlaces(QVariantList const& said) const
+    {
+        QVariantList const now = m.activeSplitPanes();
+        for (int i = 0; i < now.size(); ++i) {
+            for (char const* key : { "tabId", "ratio", "line", "lineRatio", "columns" }) {
+                if (now.at(i).toMap().value(QLatin1String(key)) != said.at(i).toMap().value(QLatin1String(key)))
+                    return false;
+            }
+        }
+        return true;
+    }
+};
+
+void test_rav309_split_shapes()
+{
+    using Ravel::SplitLayout;
+    {
+        SplitTabs s;
+        check(s.drop(s.a, s.b, "bottom") && s.at(s.a) == QStringLiteral("a b stacked"), "RAV-309: a tab dropped on the bottom edge goes below");
+        check(s.drop(s.a, s.c, "right") && s.at(s.a) == QStringLiteral("a c | b"), "RAV-309: beside the upper of two stacked pages: two above a wide one");
+        check(s.drop(s.b, s.d, "left") && s.at(s.a) == QStringLiteral("a d / c b"), "RAV-309: the fourth beside the wide page makes two by two");
+        check(s.reason(s.a, s.e, "right") == QStringLiteral("full") && s.m.placeBesidePage(s.a, s.e, QStringLiteral("right")).isEmpty()
+                && s.m.splitTabs(s.a, s.e).isEmpty() && s.m.createSplitWithNewTab(s.a) == -1 && s.at(s.e) == QStringLiteral("alone"),
+            "RAV-309: four pages are the most");
+        QVector<int> rows;
+        for (auto const& t : s.m.tabs()) {
+            if (!t.splitGroupId.isEmpty())
+                rows.append(t.id);
+        }
+        check(rows == s.m.splitGroupById(s.m.tabById(s.a)->splitGroupId)->paneTabIds, "RAV-309: the tabs stand in the list in the order of the pages");
+        check(s.m.unsplitTab(s.d) && s.at(s.a) == QStringLiteral("a / c b"), "RAV-309: taking one of four out gives its room to the page it shared a side with");
+        check(s.m.unsplitTab(s.a) && s.at(s.c) == QStringLiteral("c b stacked"), "RAV-309: taking the large page out leaves the two one above the other");
+    }
+    {
+        SplitTabs s;
+        check(s.drop(s.a, s.b, "top") && s.at(s.a) == QStringLiteral("b a stacked"), "RAV-309: dropped on the top edge goes above");
+    }
+    {
+        SplitTabs s;
+        s.m.splitTabs(s.a, s.b);
+        check(s.at(s.a) == QStringLiteral("a b") && s.m.splitTabs(s.a, s.c) == s.m.tabById(s.a)->splitGroupId && s.at(s.a) == QStringLiteral("a b c"),
+            "RAV-309: added with a button, three stand side by side as before");
+        check(!s.m.splitTabs(s.a, s.d).isEmpty() && s.m.splitInfo(s.d).value(QStringLiteral("count")).toInt() == 4 && s.m.splitGroupById(s.m.tabById(s.a)->splitGroupId)->isValid()
+                && s.at(s.a).contains(QLatin1Char('/')),
+            "RAV-309: a fourth added with a button makes two by two");
+    }
+    {
+        SplitTabs s;
+        s.m.splitTabs(s.a, s.b);
+        s.drop(s.b, s.c, "bottom");
+        check(s.at(s.a) == QStringLiteral("a / b c"), "RAV-309: below the right one of two: one large with two stacked on the right");
+        check(s.drop(s.a, s.d, "top") && s.at(s.a) == QStringLiteral("d a / b c"), "RAV-309: above the large one: two by two");
+        SplitTabs t;
+        t.m.splitTabs(t.a, t.b);
+        check(t.drop(t.a, t.c, "bottom") && t.at(t.a) == QStringLiteral("a c / b"), "RAV-309: two stacked on the left of one large");
+        SplitTabs u;
+        u.drop(u.a, u.b, "bottom");
+        check(u.drop(u.b, u.c, "right") && u.at(u.a) == QStringLiteral("a | b c"), "RAV-309: one wide with two below");
+        // Three stacked pages, or three in a line and one more, aren't shapes.
+        SplitTabs v;
+        v.drop(v.a, v.b, "bottom");
+        check(v.reason(v.b, v.c, "bottom") == QStringLiteral("room") && v.reason(v.a, v.c, "top") == QStringLiteral("room") && v.at(v.c) == QStringLiteral("alone")
+                && v.m.placeBesidePage(v.b, v.c, QStringLiteral("bottom")).isEmpty(),
+            "RAV-309: three pages never stand one above another");
+    }
+
+    // The call Gather uses.
+    {
+        SplitTabs s;
+        QString const two = s.m.layOutTabs({ s.b, s.a });
+        check(!two.isEmpty() && s.at(s.a) == QStringLiteral("b a") && s.m.activeTabId() == s.b, "RAV-309: two tabs laid out: side by side, the first in front");
+        s.m.layOutTabs({ s.a, s.b, s.c });
+        auto const* three = s.m.splitGroupById(s.m.tabById(s.a)->splitGroupId);
+        check(s.at(s.a) == QStringLiteral("a / b c") && three && std::abs(three->lineRatios.at(0) - 0.6) < 1e-6 && s.m.splitGroups().size() == 1,
+            "RAV-309: three laid out: one large with two stacked beside it");
+        s.m.layOutTabs({ s.a, s.b, s.c, s.d }, false);
+        check(s.at(s.a) == QStringLiteral("a c / b d") && s.m.splitGroups().size() == 1, "RAV-309: four laid out two by two, read left to right");
+        QString const before = s.at(s.a);
+        check(s.m.layOutTabs({ s.a }).isEmpty() && s.m.layOutTabs({ s.a, s.a }).isEmpty() && s.m.layOutTabs({ s.a, 9999 }).isEmpty()
+                && s.m.layOutTabs({ s.a, s.b, s.c, s.d, s.e }).isEmpty() && s.at(s.a) == before,
+            "RAV-309: one tab, the same twice, one that isn't there and five change nothing");
+        s.m.setTabEssential(s.e, true);
+        check(s.m.layOutTabs({ s.a, s.e }).isEmpty() && s.at(s.a) == before, "RAV-309: an Essential isn't laid out");
+    }
+
+    // Every size stays in range, whatever is asked for.
+    SplitLayout wild = SplitLayout::forGathered({ 1, 2, 3, 4 });
+    wild.resize(1, 3, 0.999);
+    wild.resize(1, 2, -5);
+    check(wild.isValid() && std::abs(wild.lineRatios.at(0) - SplitLayout::kMinRatio) < 1e-6, "RAV-309: a gap can't be dragged past the smallest share");
+}
+
+void test_rav309_drops_and_moves()
+{
+    {
+        // Within a split: the keys, trading places, and dropping a page on another's edge.
+        SplitTabs s;
+        s.m.layOutTabs({ s.a, s.b, s.c, s.d }); // a b over c d
+        auto const* sg = s.m.splitGroupById(s.m.tabById(s.a)->splitGroupId);
+        auto info = [&](int id, char const* key) { return s.m.splitInfo(id).value(QLatin1String(key)); };
+        check(info(s.a, "shape") == QStringLiteral("both") && !info(s.a, "left").toBool() && !info(s.a, "up").toBool() && info(s.a, "right").toBool()
+                && info(s.a, "down").toBool() && info(s.d, "left").toBool() && info(s.d, "up").toBool() && !info(s.d, "down").toBool(),
+            "RAV-309: the arrows follow which sides have a page");
+        check(s.m.moveSplitPane(s.a, QStringLiteral("down")) && s.at(s.a) == QStringLiteral("c a / b d") && s.m.moveSplitPane(s.a, QStringLiteral("right"))
+                && s.at(s.a) == QStringLiteral("c d / b a") && !s.m.moveSplitPane(s.a, QStringLiteral("down")) && s.m.moveSplitPane(s.a, QStringLiteral("up"))
+                && s.at(s.a) == QStringLiteral("c d / a b"),
+            "RAV-309: one place down, right and up, and no further than the edge");
+        check(!s.m.moveSplitPane(s.a, QStringLiteral("sideways")) && !s.m.moveSplitPane(s.e, QStringLiteral("up")), "RAV-309: other words and a tab outside a split do nothing");
+        check(s.m.tradeSplitPanes(s.a, s.d) && s.at(s.a) == QStringLiteral("c a / d b") && !s.m.tradeSplitPanes(s.a, s.a) && !s.m.tradeSplitPanes(s.a, s.e),
+            "RAV-309: any two pages trade places");
+        check(s.drop(s.b, s.c, "right") == false && s.m.dropPreview(s.a, s.a, QStringLiteral("left")).value(QStringLiteral("reason")) == QStringLiteral("no"),
+            "RAV-309: a third column has no room, and a page has no place beside itself");
+        s.m.unsplitTab(s.d); // c a / b
+        check(s.at(s.a) == QStringLiteral("c a / b") && s.drop(s.b, s.c, "bottom") && s.at(s.a) == QStringLiteral("a / b c"),
+            "RAV-309: a page dropped on another page's edge leaves its place and goes there");
+        check(s.m.activeTabId() == s.b && s.m.activeSplitPanes().size() == 3 && sg != nullptr, "RAV-309: all three stay on screen");
+        s.m.unsplitTab(s.c);
+        check(s.at(s.a) == QStringLiteral("a b") && s.m.placeBesidePage(s.b, s.a, QStringLiteral("bottom")).size() > 0 && s.at(s.a) == QStringLiteral("b a stacked")
+                && s.m.splitInfo(s.a).value(QStringLiteral("shape")) == QStringLiteral("stack"),
+            "RAV-309: side by side becomes stacked by dropping one below the other");
+        check(s.m.swapSplitPanes(s.m.tabById(s.a)->splitGroupId) && s.at(s.a) == QStringLiteral("a b stacked"), "RAV-309: two stacked pages swap places");
+    }
+    {
+        // Resizing: only the two sides of the gap change, and even evens everything.
+        SplitTabs s;
+        s.m.layOutTabs({ s.a, s.b, s.c, s.d });
+        QString const id = s.m.tabById(s.a)->splitGroupId;
+        auto now = [&]() { return Ravel::SplitLayout(*s.m.splitGroupById(id)); };
+        int structure = 0;
+        QObject::connect(&s.m, &Ravel::TabManager::structureChanged, &s.m, [&]() { ++structure; });
+        check(s.m.resizeSplit(id, s.a, s.b, 0.7, false) && std::abs(now().lineRatios.at(0) - 0.7) < 1e-6 && s.m.resizeSplit(id, s.a, s.c, 0.3, false)
+                && std::abs(now().paneRatios.at(0) - 0.3) < 1e-6 && std::abs(now().paneRatios.at(2) - 0.5) < 1e-6 && structure == 0,
+            "RAV-309: a gap between columns and one inside a column resize on their own, without rebuilding the list");
+        check(s.m.splitInfo(s.d).value(QStringLiteral("uneven")).toBool() && s.m.resetSplitPaneRatios(id) && now().isEven() && !s.m.splitInfo(s.d).value(QStringLiteral("uneven")).toBool(),
+            "RAV-309: even sizes evens both ways");
+    }
+    {
+        // A tab from anywhere: it takes the place in the list of the page it is dropped on.
+        SplitTabs s;
+        QString const folder = s.m.createGroup(QStringLiteral("Folder"));
+        s.m.setTabPinned(s.b, true);
+        s.m.setTabGroup(s.c, folder);
+        check(s.drop(s.a, s.b, "right") && !s.m.tabById(s.b)->isPinned, "RAV-309: a pinned tab dropped on a loose page joins it as a loose tab");
+        s.m.unsplitTab(s.b);
+        s.m.setTabPinned(s.b, true);
+        check(s.drop(s.b, s.a, "bottom") && s.m.tabById(s.a)->isPinned && s.m.tabById(s.b)->isPinned, "RAV-309: dropped on a pinned page it is pinned too");
+        s.m.unsplitTab(s.a);
+        s.m.setTabPinned(s.a, true);
+        check(s.drop(s.b, s.a, "bottom") && s.m.tabById(s.a)->isPinned && s.m.tabById(s.b)->isPinned, "RAV-309: pinned beside pinned stays pinned");
+        check(s.drop(s.c, s.d, "top") && s.m.tabById(s.d)->groupId == folder, "RAV-309: dropped on a page in a folder it goes into the folder");
+        check(s.drop(s.c, s.b, "left") && s.at(s.b) == QStringLiteral("d | b c") && s.at(s.a) == QStringLiteral("alone") && s.m.tabById(s.b)->groupId == folder,
+            "RAV-309: a half of another split leaves it and joins");
+    }
+    {
+        // Stacks: one tab leaves its stack; a page in a stack, and an Essential, take no tab.
+        SplitTabs s;
+        for (int id : { s.b, s.c, s.d })
+            s.m.setTabPinned(id, true);
+        s.m.stackTabs(s.b, s.c);
+        s.m.stackTabs(s.b, s.d);
+        check(s.reason(s.a, s.c, "bottom").isEmpty() && s.drop(s.a, s.c, "bottom") && s.m.tabById(s.c)->stackId.isEmpty() && s.at(s.a) == QStringLiteral("a c stacked")
+                && !s.m.tabById(s.b)->stackId.isEmpty() && !s.m.tabById(s.d)->stackId.isEmpty(),
+            "RAV-309: one tab of a stack leaves it and joins the page");
+        check(s.reason(s.b, s.a, "left") == QStringLiteral("stack") && !s.drop(s.b, s.a, "left") && s.m.splitTabs(s.a, s.b).isEmpty(), "RAV-309: a page in a stack takes no tab");
+        check(s.drop(s.b, s.d, "right") && s.at(s.b) == QStringLiteral("b d") && s.m.stacks().isEmpty() && s.m.tabById(s.b)->isPinned && s.m.tabById(s.d)->isPinned,
+            "RAV-309: a tab dropped on the page of its own stack: both leave it and are a pinned split");
+        s.m.setTabEssential(s.e, true);
+        check(s.reason(s.a, s.e, "left") == QStringLiteral("essential") && s.reason(s.e, s.a, "left") == QStringLiteral("essential") && !s.drop(s.a, s.e, "left")
+                && s.m.tabById(s.e)->isEssential,
+            "RAV-309: an Essential stays out of splits");
+        int const far = s.m.createTabInWorkspace(s.m.createWorkspace(QStringLiteral("Other")), QStringLiteral("https://f.example.com"), false);
+        check(s.reason(s.a, far, "left") == QStringLiteral("no") && !s.drop(s.a, far, "left"), "RAV-309: a tab of another Space doesn't join by a drop");
+    }
+    {
+        // An asleep page isn't on screen: the others share its room, and a drop wakes the split.
+        SplitTabs s;
+        s.m.layOutTabs({ s.a, s.b, s.c });
+        s.m.unloadTab(s.b);
+        QVariantList const shown = s.m.activeSplitPanes();
+        check(shown.size() == 2 && s.m.splitInfo(s.a).value(QStringLiteral("count")).toInt() == 3 && s.at(s.a) == QStringLiteral("a / b c"),
+            "RAV-309: a page asleep keeps its place, the others show");
+        check(s.drop(s.c, s.d, "bottom") == false && s.drop(s.a, s.d, "bottom") && s.m.activeSplitPanes().size() == 4 && s.at(s.a) == QStringLiteral("a d / b c"),
+            "RAV-309: a tab that joins makes the whole split show");
+    }
+}
+
+void test_rav309_shapes_are_kept()
+{
+    SplitTabs s;
+    s.m.layOutTabs({ s.a, s.b, s.c, s.d });
+    QString const id = s.m.tabById(s.a)->splitGroupId;
+    s.m.resizeSplit(id, s.a, s.b, 0.7);
+    s.m.resizeSplit(id, s.a, s.c, 0.3);
+    Ravel::SplitLayout const was = *s.m.splitGroupById(id);
+    QJsonObject const root = QJsonDocument::fromJson(QJsonDocument(s.m.serializeSessionToJson()).toJson()).object();
+
+    Ravel::TabManager again;
+    again.setAutoSaveEnabled(false);
+    check(again.restoreSessionFromJson(root, false) && again.splitGroupById(id) && again.splitGroupById(id)->sameShape(was) && split_text(again, s.a) == QStringLiteral("a c / b d"),
+        "RAV-309: shape and sizes are the same after a restart");
+
+    // What an older Ravel reads is still there and says every page; what it never wrote may be missing.
+    auto splitsOf = [](QJsonObject const& from) { return from.value(QStringLiteral("splitGroups")).toArray(); };
+    QJsonObject split = splitsOf(root).at(0).toObject();
+    check(split.value(QStringLiteral("paneTabIds")).toArray().size() == 4 && split.value(QStringLiteral("paneRatios")).toArray().size() == 4 && split.contains(QStringLiteral("layout")),
+        "RAV-309: pages and sizes are saved where an older version looks for them");
+    auto restoredWith = [&](QJsonValue const& layout) {
+        QJsonObject changed = split;
+        if (layout.isUndefined())
+            changed.remove(QStringLiteral("layout"));
+        else
+            changed.insert(QStringLiteral("layout"), layout);
+        QJsonObject file = root;
+        file.insert(QStringLiteral("splitGroups"), QJsonArray { changed });
+        Ravel::TabManager m;
+        m.setAutoSaveEnabled(false);
+        bool const ok = m.restoreSessionFromJson(file, false);
+        auto const* sg = m.splitGroupById(id);
+        return ok && sg && sg->isValid() && sg->count() == 4 && m.tabs().size() == s.m.tabs().size();
+    };
+    check(restoredWith(QJsonValue(QJsonValue::Undefined)) && restoredWith(7) && restoredWith(QJsonObject {})
+            && restoredWith(QJsonObject { { QStringLiteral("lines"), QStringLiteral("columns") }, { QStringLiteral("counts"), QJsonArray { 9, -5 } }, { QStringLiteral("sizes"), QJsonArray { 0, QStringLiteral("x") } } }),
+        "RAV-309: a missing or damaged shape loses no page");
+
+    // A plain row is saved exactly as before.
+    SplitTabs plain;
+    plain.m.splitTabs(plain.a, plain.b);
+    check(!splitsOf(plain.m.serializeSessionToJson()).at(0).toObject().contains(QStringLiteral("layout")),
+        "RAV-309: side by side is saved as it always was");
+
+    // Pinned, in a folder, in another Space.
+    check(s.m.setSplitGroupPinned(id, true) && s.m.splitGroupById(id)->sameShape(was), "RAV-309: pinning keeps the shape");
+    QString const folder = s.m.createGroup(QStringLiteral("Work"));
+    check(s.m.setSplitGroupFolder(id, folder) && s.m.splitGroupById(id)->sameShape(was) && s.at(s.a) == QStringLiteral("a c / b d"), "RAV-309: a folder keeps the shape");
+    QString const space = s.m.createWorkspace(QStringLiteral("Other"));
+    check(s.m.moveSplitGroupToWorkspace(id, space).value(QStringLiteral("ok")).toBool(), "RAV-309: the split moves to another Space");
+    int inSpace = -1;
+    for (auto const& sg : s.m.splitGroups()) {
+        if (sg.workspaceId == space)
+            inSpace = sg.paneTabIds.first();
+    }
+    check(split_text(s.m, inSpace) == QStringLiteral("a c / b d") && s.m.splitGroupById(s.m.tabById(inSpace)->splitGroupId)->sameShape(was),
+        "RAV-309: and keeps its shape and sizes there");
+
+    // Closed and brought back: the whole split, and one page of it.
+    check(again.closeSplitGroup(id) && again.reopenLastClosedTab() >= 0 && again.splitGroups().size() == 1 && again.splitGroups().at(0).sameShape(was),
+        "RAV-309: a closed split comes back in its shape");
+    SplitTabs one;
+    one.m.layOutTabs({ one.a, one.b, one.c, one.d });
+    one.m.resizeSplit(one.m.tabById(one.a)->splitGroupId, one.a, one.b, 0.7);
+    check(one.m.closeTab(one.d) && one.at(one.a) == QStringLiteral("a c / b") && one.m.reopenLastClosedTab() >= 0 && one.at(one.a) == QStringLiteral("a c / b d")
+            && std::abs(one.m.splitGroupById(one.m.tabById(one.a)->splitGroupId)->lineRatios.at(0) - 0.7) < 1e-6,
+        "RAV-309: a closed page comes back to its place, and the sizes are as they were");
+    check(one.m.closeTab(one.a) && one.m.closeTab(one.c) && one.at(one.b).startsWith(QStringLiteral("b ")) && one.m.reopenLastClosedTab() >= 0 && one.m.reopenLastClosedTab() >= 0
+            && one.m.splitGroups().size() == 1 && one.m.splitGroups().at(0).count() == 4 && one.m.splitGroups().at(0).paneTabIds.indexOf(one.b) == 2,
+        "RAV-309: two pages closed one after the other both come back to their places");
+    one.m.closeTab(one.b);
+    one.m.unsplitTab(one.m.splitGroups().at(0).paneTabIds.last());
+    int const back = one.m.reopenLastClosedTab();
+    check(back >= 0 && one.m.tabById(back)->splitGroupId.isEmpty() && one.m.splitGroups().at(0).count() == 2,
+        "RAV-309: when the split has changed since, it is a tab of its own");
+}
+
 int main(int argc, char* argv[])
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -14479,6 +14792,9 @@ int main(int argc, char* argv[])
     test_tab_creation_switching_and_closing();
     test_rav265_closed_together_comes_back_together();
     test_rav264_split_moves_and_take_out();
+    test_rav309_split_shapes();
+    test_rav309_drops_and_moves();
+    test_rav309_shapes_are_kept();
     test_rav268_closed_folder_comes_back();
     test_rav281_cleared_sandbox_forgets_closed_tabs();
     test_config_reads_toml_like_raveld();

@@ -253,7 +253,6 @@ GlassPopup {
             hoverCard.splitDisabledReason = qsTr("Split View unavailable")
             return
         }
-        const panes = hoverCard.tabManager.activeSplitPanes !== undefined ? hoverCard.tabManager.activeSplitPanes : []
         const activeId = hoverCard.tabManager.activeTabId !== undefined ? Number(hoverCard.tabManager.activeTabId) : -1
         const activeIsEss = (activeId >= 0 && typeof hoverCard.tabManager.isTabEssential === "function")
             ? Boolean(hoverCard.tabManager.isTabEssential(activeId))
@@ -267,9 +266,9 @@ GlassPopup {
         if (inActiveSplit) {
             hoverCard.canSplitTab = false
             hoverCard.splitDisabledReason = qsTr("Already in Split View")
-        } else if (panes.length >= 3) {
+        } else if (hoverCard.tabManager.splitInfo(activeId).count >= 4) {
             hoverCard.canSplitTab = false
-            hoverCard.splitDisabledReason = qsTr("Split View holds up to 3 tabs")
+            hoverCard.splitDisabledReason = qsTr("Split View holds up to 4 tabs")
         } else if (activeIsEss) {
             hoverCard.canSplitTab = false
             hoverCard.splitDisabledReason = qsTr("Can't split with an Essential tab")
@@ -1083,7 +1082,7 @@ GlassPopup {
                 enabled: hoverCard.canSplitTab
                 keyboardFocusable: false
                 tooltipText: hoverCard.canSplitTab
-                    ? (hoverCard.tabIsActive ? qsTr("Split with new tab") : qsTr("Split with current tab"))
+                    ? (hoverCard.tabIsActive ? qsTr("Add a tab in Split View") : qsTr("Split with current tab"))
                     : hoverCard.splitDisabledReason
                 onClicked: {
                     if (!hoverCard.tabManager || hoverCard.tabId < 0 || !hoverCard.canSplitTab)
@@ -1109,7 +1108,7 @@ GlassPopup {
             anchors.fill: tilesRow
             spacing: tilesRow.spacing
 
-            readonly property bool roomForTab: Number(hoverCard.splitInfo.count) < 3
+            readonly property bool roomForTab: Number(hoverCard.splitInfo.count) < 4
             readonly property int tileCount: roomForTab ? 3 : 2
             readonly property int tileW: Math.floor((width - (tileCount - 1) * spacing) / tileCount)
 
@@ -1180,11 +1179,10 @@ GlassPopup {
             anchors.leftMargin: Math.max(0, Theme.hoverCardPad - 4)
             anchors.rightMargin: Math.max(0, Theme.hoverCardPad - 4)
             anchors.bottomMargin: 4
-            count: Number(hoverCard.splitInfo.count || 2)
-            place: Number(hoverCard.splitInfo.index || 0)
-            uneven: Boolean(hoverCard.splitInfo.uneven)
+            info: hoverCard.splitInfo
             mirrored: hoverCard.side === "right"
-            onMoveRequested: function(step) { hoverCard.tabManager.moveSplitPane(hoverCard.tabId, step) }
+            onMoveRequested: function(side) { hoverCard.tabManager.moveSplitPane(hoverCard.tabId, side) }
+            onSwapRequested: hoverCard.tabManager.swapSplitPanes(hoverCard.splitInfo.id)
             onEvenRequested: hoverCard.tabManager.resetSplitPaneRatios(hoverCard.splitInfo.id)
             onCloseRequested: {
                 const split = hoverCard.splitInfo.id

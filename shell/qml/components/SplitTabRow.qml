@@ -4,7 +4,8 @@ import QtQuick.Shapes
 import Ravel.Shell
 import "SplitReorder.js" as SplitReorder
 
-// Single rounded capsule row showing 2–3 split-view mini-tabs side-by-side (RAV-29, RAV-32).
+// One rounded capsule with a mini tab for each page of a split: a small map of how they stand (RAV-29, RAV-32,
+// RAV-309). Side by side is one line; with a page above another it is two.
 Item {
     id: splitRow
 
@@ -81,13 +82,14 @@ Item {
     readonly property bool isSoftwareRenderer:
         GraphicsInfo.api === GraphicsInfo.Software || GraphicsInfo.api === GraphicsInfo.Unknown
     readonly property int paneCount: splitPanes ? splitPanes.length : 0
+    readonly property bool stacked: SplitReorder.isStacked(splitPanes)
     readonly property int pillLeftInset: depth > 0 ? Math.round(14 + (depth - 1) * Theme.indentStep) : 0
     readonly property int pillRightInset: depth > 0 ? 6 : 0
     readonly property real pillX: pillLeftInset
     readonly property real pillWidth: Math.max(0, width - pillLeftInset - pillRightInset)
     readonly property bool rowHovered: forceHoverForTesting || splitRowHover.hovered
 
-    height: isPeek ? Math.max(24, Theme.rowH - 3) : Theme.rowH
+    height: Theme.splitRowH(isPeek ? Math.max(24, Theme.rowH - 3) : Theme.rowH, stacked)
     visible: !pooled || holdingDrag
     opacity: pooled ? 0.0 : ((isBeingDragged ? 0.35 : 1.0) * listFade * travelOpacity)
 
@@ -177,10 +179,8 @@ Item {
         return out
     }
     readonly property var halves: {
-        var panes = []
-        for (var i = 0; splitPanes && i < splitPanes.length; ++i)
-            panes.push({ tabId: Number(splitPanes[i].tabId), ratio: 1.0 / splitPanes.length })
-        return panes.length > 0 ? SplitReorder.layout(panes, halvesArea.width, halvesArea.gap) : null
+        return splitPanes && splitPanes.length > 0
+            ? SplitReorder.layout(SplitReorder.evenPanes(splitPanes), halvesArea.width, halvesArea.height, halvesArea.gap) : null
     }
     property var _lastHalves: null
 
@@ -221,14 +221,15 @@ Item {
     function halvesChangedFrom(before) {
         var now = splitRow.halves
         splitRow._lastHalves = now
-        if (splitRow._halfDrag && (!now || !SplitReorder.sameOrder(now.ids, splitRow._halfDrag.ids)))
+        if (splitRow._halfDrag && (!now || !SplitReorder.samePlaces(now, splitRow._halfDrag.row)))
             splitRow.cancelHalfDrag()
-        if (splitRow.pooled || !before || !now || !SplitReorder.sameMembers(before.ids, now.ids) || SplitReorder.sameOrder(before.ids, now.ids))
+        if (splitRow.pooled || !before || !now || !SplitReorder.sameMembers(before.ids, now.ids) || SplitReorder.samePlaces(before, now))
             return
         for (var i = 0; i < now.ids.length; ++i) {
             var half = splitRow.halfForTab(now.ids[i])
             if (half)
-                half.slideFrom(half.shift + before.x[now.ids[i]] - now.x[now.ids[i]])
+                half.slideFrom(half.shift + before.x[now.ids[i]] - now.x[now.ids[i]],
+                    half.shiftY + before.y[now.ids[i]] - now.y[now.ids[i]])
         }
     }
 
@@ -243,20 +244,37 @@ Item {
         if (!splitRow.halves || splitRow.halves.ids.indexOf(tabId) < 0)
             return false
         splitRow.stopHalves()
-        splitRow._halfDrag = SplitReorder.begin(tabId, splitRow.halves, halvesArea.gap)
-        splitRow.intraDragTargetIndex = splitRow._halfDrag.ids.indexOf(tabId)
+        // On one line the halves make room for each other; on two lines the held one trades places with the
+        // one it is let go on.
+        splitRow._halfDrag = {
+            id: tabId, row: splitRow.halves, over: -1,
+            slide: splitRow.stacked ? null : SplitReorder.begin(tabId, splitRow.halves, halvesArea.gap)
+        }
+        splitRow.intraDragTargetIndex = splitRow.halves.ids.indexOf(tabId)
         splitRow.intraDragPaneIndex = splitRow.intraDragTargetIndex
         return true
     }
 
-    function moveHalfDrag(dx) {
-        var d = splitRow._halfDrag
-        if (!d)
+    // Moved by dx, dy since the press; the pointer is at px, py of the halves.
+    function moveHalfDrag(dx, dy, px, py) {
+        var held = splitRow._halfDrag
+        if (!held)
             return
+        var item = splitRow.halfForTab(held.id)
+        if (!held.slide) {
+            if (item) {
+                item.shift = dx
+                item.shiftY = dy
+            }
+            var over = SplitReorder.pageAt(held.row, px, py)
+            held.over = over === held.id ? -1 : over
+            splitRow.intraDragTargetIndex = held.row.ids.indexOf(held.over >= 0 ? held.over : held.id)
+            return
+        }
+        var d = held.slide
         var changed = SplitReorder.move(d, dx)
-        var held = splitRow.halfForTab(d.id)
-        if (held)
-            held.shift = d.pos - d.home[d.id]
+        if (item)
+            item.shift = d.pos - d.home[d.id]
         if (!changed)
             return
         splitRow.intraDragTargetIndex = d.order.indexOf(d.id)
@@ -275,11 +293,14 @@ Item {
         splitRow.intraDragTargetIndex = -1
         if (!d)
             return
-        if (keep && !SplitReorder.sameOrder(d.order, d.ids) && splitRow.tabManager
-                && splitRow.tabManager.setSplitPaneOrder(splitRow.splitGroupId, d.order))
-            return
-        for (var i = 0; i < d.ids.length; ++i) {
-            var half = splitRow.halfForTab(d.ids[i])
+        if (keep && splitRow.tabManager) {
+            if (d.slide ? (!SplitReorder.sameOrder(d.slide.order, d.slide.ids)
+                    && splitRow.tabManager.setSplitPaneOrder(splitRow.splitGroupId, d.slide.order))
+                    : (d.over >= 0 && splitRow.tabManager.tradeSplitPanes(d.id, d.over)))
+                return
+        }
+        for (var i = 0; i < d.row.ids.length; ++i) {
+            var half = splitRow.halfForTab(d.row.ids[i])
             if (half)
                 half.slideTo(0)
         }
@@ -330,7 +351,7 @@ Item {
         }
     }
 
-    // Crisp 1.5px rounded outline when dragging a 3rd tab over a 2-pane SplitTabRow
+    // Crisp 1.5px rounded outline when dragging another tab over a split with room for it
     Rectangle {
         objectName: "splitRowDropOutline"
         visible: splitRow.splitDropTargetActive
@@ -484,34 +505,50 @@ Item {
 
                     // Drawn this far from its place while it is dragged or slides there.
                     property real shift: 0.0
+                    property real shiftY: 0.0
                     function stopSliding(): void {
                         shiftAnim.stop()
                         shift = 0.0
+                        shiftY = 0.0
                     }
-                    function slideFrom(from: real): void {
+                    function slideFrom(x: real, y: real): void {
                         shiftAnim.stop()
-                        shift = from
+                        shift = x
+                        shiftY = y
                         slideTo(0.0)
                     }
+                    // Along the line; up and down it always goes back to its place.
                     function slideTo(to: real): void {
                         shiftAnim.stop()
-                        if (Math.abs(shift - to) < 0.5 || Motion.scale === 0.0 || splitRow.pooled) {
-                            const moved = Math.abs(shift - to) >= 0.5
+                        const moved = Math.abs(shift - to) >= 0.5 || Math.abs(shiftY) >= 0.5
+                        if (!moved || Motion.scale === 0.0 || splitRow.pooled) {
                             shift = to
+                            shiftY = 0.0
                             if (moved && Motion.fadesAllowed && !splitRow.pooled)
                                 movedFade.restart()
                             return
                         }
-                        shiftAnim.to = to
+                        shiftXAnim.to = to
                         shiftAnim.restart()
                     }
-                    NumberAnimation {
+                    ParallelAnimation {
                         id: shiftAnim
-                        target: miniPill
-                        property: "shift"
-                        duration: Motion.listMove
-                        easing.type: Easing.BezierSpline
-                        easing.bezierCurve: Motion.snappyCurve
+                        NumberAnimation {
+                            id: shiftXAnim
+                            target: miniPill
+                            property: "shift"
+                            duration: Motion.listMove
+                            easing.type: Easing.BezierSpline
+                            easing.bezierCurve: Motion.snappyCurve
+                        }
+                        NumberAnimation {
+                            target: miniPill
+                            property: "shiftY"
+                            to: 0.0
+                            duration: Motion.listMove
+                            easing.type: Easing.BezierSpline
+                            easing.bezierCurve: Motion.snappyCurve
+                        }
                     }
                     NumberAnimation {
                         id: movedFade
@@ -527,7 +564,13 @@ Item {
                     z: held ? 5 : 0
                     x: (splitRow.halves && splitRow.halves.x[paneTabId] !== undefined ? splitRow.halves.x[paneTabId] : 0) + shift
                     width: splitRow.halves && splitRow.halves.width[paneTabId] !== undefined ? Math.max(20, splitRow.halves.width[paneTabId]) : 20
-                    height: halvesArea.height
+                    y: (splitRow.halves && splitRow.halves.y[paneTabId] !== undefined ? splitRow.halves.y[paneTabId] : 0) + shiftY
+                    height: splitRow.halves && splitRow.halves.height[paneTabId] !== undefined ? splitRow.halves.height[paneTabId] : halvesArea.height
+                    // Two lines high: its name may take both.
+                    readonly property bool tall: splitRow.stacked && height > halvesArea.height * 0.75
+                    readonly property bool tradeTarget: splitRow.halfDragging && splitRow.stacked && splitRow.halves
+                        && splitRow.intraDragTargetIndex !== splitRow.intraDragPaneIndex
+                        && splitRow.halves.ids[splitRow.intraDragTargetIndex] === paneTabId
                     radius: Math.max(4, Theme.radiusRow - 2)
                     readonly property color restingColor: paneActive
                         ? Theme.splitActivePaneFill
@@ -536,8 +579,8 @@ Item {
                             : ((pillHovered || splitRow.cardTabId === paneTabId) ? Theme.inkA(0.10) : Theme.inkA(0.06)))
                     // Solid while it is dragged: it passes over the other halves.
                     color: held ? Theme.compositeOver(restingColor, Theme.glassSolid) : restingColor
-                    border.width: held ? 1.5 : (paneActive ? 1 : 0)
-                    border.color: held
+                    border.width: held || tradeTarget ? 1.5 : (paneActive ? 1 : 0)
+                    border.color: held || tradeTarget
                         ? Theme.withA(Theme.workspaceAccent, 0.85)
                         : (paneActive ? Theme.withA(Theme.workspaceAccent, 0.55) : "transparent")
 
@@ -639,8 +682,9 @@ Item {
                             // How far the hand moved; the row itself may have slid since the press.
                             var hand = splitRow.heldClick.moved(at)
                             if (dragMode === "none" && splitRow.heldClick.isDrag(at)) {
-                                // Sideways moves the half past the others; up or down moves the whole split.
-                                if (splitRow.paneCount >= 2 && Math.abs(hand.x) >= Math.abs(hand.y)) {
+                                // Sideways moves the half past the others; up or down moves the whole split,
+                                // once it leaves the row if the row has two lines.
+                                if (splitRow.paneCount >= 2 && (splitRow.stacked || Math.abs(hand.x) >= Math.abs(hand.y))) {
                                     dragMode = splitRow.beginHalfDrag(miniPill.paneTabId) ? "halves" : "over"
                                 } else {
                                     dragMode = "external"
@@ -657,8 +701,10 @@ Item {
                             }
                             if (dragMode === "halves") {
                                 var handY = pressCapsuleY + hand.y
-                                if (handY < -14 || handY > capsule.height + 14) {
-                                    // Dragged vertically out of the split capsule -> hand off to sidebar row drag!
+                                var inCapsule = capsule.mapFromGlobal(at.x, at.y)
+                                if (handY < -14 || handY > capsule.height + 14 || inCapsule.x < -24 || inCapsule.x > capsule.width + 24) {
+                                    // Out of the capsule: from here on it is the sidebar's drag, of the whole split
+                                    // in the list and of this one tab over the pages (RAV-309).
                                     dragMode = "external"
                                     splitRow.cancelHalfDrag()
                                     splitRow.dragStarted(
@@ -671,7 +717,8 @@ Item {
                                         at.y)
                                     return
                                 }
-                                splitRow.moveHalfDrag(hand.x)
+                                var inHalves = halvesArea.mapFromGlobal(at.x, at.y)
+                                splitRow.moveHalfDrag(hand.x, hand.y, inHalves.x, inHalves.y)
                             } else if (dragMode === "external") {
                                 splitRow.dragMoved(at.x, at.y)
                             }
@@ -799,6 +846,7 @@ Item {
 
                     // FadeText title (zero ellipsis!)
                     FadeText {
+                        visible: !miniPill.tall
                         x: 6 + 14 + 6
                         width: Math.max(0, miniPill.width - x - 5)
                         height: parent.height
@@ -811,13 +859,33 @@ Item {
                         fontWeight: Theme.fontWeightMedium
                     }
 
+                    Text {
+                        objectName: "splitMiniTallTitle"
+                        visible: miniPill.tall
+                        anchors.verticalCenter: parent.verticalCenter
+                        x: 6 + 14 + 6
+                        width: Math.max(0, miniPill.width - x - (miniPill.showPaneAction ? 25 : 5))
+                        text: miniPill.paneTitle.length > 0 ? miniPill.paneTitle : qsTr("New Tab")
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 2
+                        elide: Text.ElideRight
+                        color: miniPill.paneActive
+                            ? (miniPill.paneLoaded ? Theme.textActive : Theme.textSecondary)
+                            : (miniPill.paneLoaded ? Theme.textRow : Theme.inkA(Theme.dark ? 0.50 : 0.48))
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Math.max(11, Theme.fontBody - 1)
+                        font.weight: Theme.fontWeightMedium
+                        font.hintingPreference: Font.PreferNoHinting
+                    }
+
                     // Crisp 22x22 circular hover-only unload ("–") -> close ("×") button with 13px stroked vector icon (RAV-32)
                     Rectangle {
                         id: miniCloseBtn
                         objectName: "splitMiniClose_" + miniPill.paneTabId
                         readonly property string actionKind: miniPill.paneUnloadActive ? "unload" : "close"
 
-                        width: Math.min(Theme.closeBtnSize, Math.max(18, miniPill.height - 2))
+                        width: Math.min(Theme.closeBtnSize, Math.max(18, Math.min(miniPill.height, Theme.rowH - 6) - 2))
                         height: width
                         radius: width / 2
                         anchors.right: parent.right
@@ -871,7 +939,7 @@ Item {
             }
         }
 
-        // Subtle split badge shown on the right when dragging a 3rd tab over a 2-pane split row
+        // Subtle split badge shown on the right when dragging another tab over a split with room for it
         WonderIcon {
             visible: opacity > 0.001
             opacity: splitRow.splitDropTargetActive ? 1.0 : 0.0
