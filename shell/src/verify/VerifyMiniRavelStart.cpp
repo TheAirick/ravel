@@ -39,6 +39,7 @@
 #include <QVariant>
 #include <QVector>
 
+#include <algorithm>
 #include <arpa/inet.h>
 #include <atomic>
 #include <csignal>
@@ -72,7 +73,7 @@ public:
     struct Request {
         QString path;
         QString cookies;
-        QString method;
+        QString sent; // what a form sent, or empty
     };
 
     ~Pages()
@@ -122,12 +123,12 @@ public:
         }
         return out;
     }
-    QString lastMethod(QString const& name) const
+    QString sentWithLast(QString const& name) const
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         QString out;
         for (Request const& r : m_requests)
-            out = r.path == name ? r.method : out;
+            out = r.path == name ? r.sent : out;
         return out;
     }
     // Other addresses Ravel tried to reach. They all end up here, as the proxy.
@@ -211,7 +212,7 @@ private:
                  "<button onclick=\"window.open('/from-script')\">script</button>",
                  "<button onclick=\"window.open('/from-popup','w','width=400,height=400')\">small window</button>",
                  "<button onclick=\"const w=window.open('about:blank');setTimeout(()=>{w.location='/from-later'},1500)\">later</button>",
-                 "<form method=post target=_blank action=/from-form><button>form</button></form>",
+                 "<form method=post target=_blank action=/from-form><input type=hidden name=typed value=kept><button>form</button></form>",
                  "<a href=\"javascript:void(document.title='it-ran')\">javascript</a>",
              })
             out += row;
@@ -223,7 +224,12 @@ private:
         QByteArray req;
         QElapsedTimer t;
         t.start();
-        while (t.elapsed() < 2000 && !req.contains("\r\n\r\n")) {
+        auto complete = [&]() {
+            qsizetype const head = req.indexOf("\r\n\r\n");
+            qsizetype const length = req.left(std::max<qsizetype>(head, 0)).toLower().indexOf("content-length:");
+            return head >= 0 && (length < 0 || req.size() - head - 4 >= req.mid(length + 15, 12).split('\r').first().trimmed().toInt());
+        };
+        while (t.elapsed() < 2000 && !complete()) {
             pollfd p { c, POLLIN, 0 };
             if (::poll(&p, 1, 100) <= 0)
                 continue;
@@ -255,7 +261,7 @@ private:
         bool const page = name != QStringLiteral("favicon.ico");
         if (page) {
             std::lock_guard<std::mutex> lock(m_mutex);
-            m_requests.append({ name, cookies, QString::fromLatin1(asked.value(0)) });
+            m_requests.append({ name, cookies, asked.value(0) == "POST" ? QString::fromLatin1(req.mid(req.indexOf("\r\n\r\n") + 4)) : QString() });
         }
         if (name.startsWith(QStringLiteral("file-"))) {
             sendFile(c, name);
@@ -887,7 +893,7 @@ void newTabLinks(Scenario& s)
     opens(QStringLiteral("small-window"), "click 3", QStringLiteral("from-popup"));
     opens(QStringLiteral("page-that-comes-later"), "click 4", QStringLiteral("from-later"));
     opens(QStringLiteral("form"), "click 5", QStringLiteral("from-form"));
-    s.report(QStringLiteral("form-was-sent-as-a-form"), s.pages.lastMethod(QStringLiteral("from-form")) == QStringLiteral("POST"));
+    s.report(QStringLiteral("form-was-sent-as-a-form"), s.pages.sentWithLast(QStringLiteral("from-form")) == QStringLiteral("typed=kept"), shell);
     opens(QStringLiteral("menu"), "menu-new-tab " + s.pages.url(QStringLiteral("from-menu")).toLatin1(), QStringLiteral("from-menu"));
     shell.tell("click 6 ctrl");
     waitUntil([]() { return false; }, 700);
