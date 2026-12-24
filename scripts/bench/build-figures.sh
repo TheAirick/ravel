@@ -4,16 +4,15 @@
 #   scripts/bench/build-figures.sh --new <rev> --old <rev> --out <folder>
 #   scripts/bench/build-figures.sh --new HEAD --old 13af707 --out /tmp/figures
 #
-# Writes <folder>/build-figures.md (the table) and build-figures.json (every single run). About 30 minutes
-# on the shared cloud builder once both builds are cached there. What is measured, and when a difference
-# counts: docs/benchmarking.md, "Figures for every build".
+# Writes <folder>/build-figures.md (the table), website.json (the same for the website) and build-figures.json
+# (every single run). About 25 minutes on the shared cloud builder once both builds are cached there. What is
+# measured, and when a difference counts: docs/benchmarking.md, "Figures for every build".
 #
 # Options:
 #   --new REV, --old REV   the build to judge and the one to compare it with: commits of this repository
 #   --out FOLDER           where the results go
-#   --speed-runs N         counted turns of the speed part (default 10, at least 5)
-#   --memory-runs N        sessions per build in the memory part (default 5, at least 5; the machine
-#                          has room for 5 of each)
+#   --speed-runs N         counted turns of the speed part (default and at least 10). The memory part always
+#                          has 5 sessions of each build: the machine has no room for more
 #
 # What happens (nothing runs on this machine except writing the table):
 #   1. Counts itself as a user of the VM. A waiting full test (scripts/cloud-test.sh) always goes first:
@@ -35,30 +34,27 @@ say() { echo "build-figures: $*" >&2; }
 main() {
   HERE=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
   ROOT=$(cd "$HERE/../.." && pwd)
-  local new="" old="" out="" speed_runs=10 memory_runs=5
+  local new="" old="" out="" speed_runs=10 cut_off=0
   while [ $# -gt 0 ]; do
     case "$1" in
-      -h|--help) sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; return 0 ;;
-      --new|--old|--out|--speed-runs|--memory-runs)
+      -h|--help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; return 0 ;;
+      --new|--old|--out|--speed-runs)
         [ $# -ge 2 ] || { say "$1 needs a value"; return 2; }
         case "$1" in
           --new) new=$2 ;; --old) old=$2 ;; --out) out=$2 ;;
-          --speed-runs) speed_runs=$2 ;; --memory-runs) memory_runs=$2 ;;
+          --speed-runs) speed_runs=$2 ;;
         esac
         shift 2 ;;
       *) say "unknown argument: $1"; return 2 ;;
     esac
   done
   [ -n "$new" ] && [ -n "$old" ] && [ -n "$out" ] || { say "--new, --old and --out are all needed (see --help)"; return 2; }
-  local n
-  for n in "$speed_runs" "$memory_runs"; do
-    case "$n" in ''|*[!0-9]*) say "bad number of runs: $n"; return 2 ;; esac
-    [ "$n" -ge 5 ] || { say "at least 5 runs, or no verdict means anything"; return 2; }
-  done
+  case "$speed_runs" in ''|*[!0-9]*) say "bad number of runs: $speed_runs"; return 2 ;; esac
+  [ "$speed_runs" -ge 10 ] || { say "at least 10 speed runs, or the table can miss more than it says"; return 2; }
   new=$(git -C "$ROOT" rev-parse --verify --quiet "$new^{commit}") || { say "--new is not a commit here"; return 2; }
   old=$(git -C "$ROOT" rev-parse --verify --quiet "$old^{commit}") || { say "--old is not a commit here"; return 2; }
   mkdir -p "$out" && out=$(cd "$out" && pwd) || return 70
-  rm -f "$out"/{speed,memory,build-figures}.json "$out/build-figures.md"
+  rm -f "$out"/{speed,memory,build-figures}.json "$out/build-figures.md" "$out/website.json"
 
   # shellcheck source=scripts/lib/cloud-vm.sh
   . "$ROOT/scripts/lib/cloud-vm.sh"
@@ -78,7 +74,7 @@ main() {
 
   local part need runs try rc
   for part in speed memory; do
-    if [ "$part" = speed ]; then need=$SPEED_MIN runs=$speed_runs; else need=$MEMORY_MIN runs=$memory_runs; fi
+    if [ "$part" = speed ]; then need=$SPEED_MIN runs=$speed_runs; else need=$MEMORY_MIN runs=5; fi
     rc=71
     for try in 1 2 3; do
       get_vm "$need" || return 69
@@ -86,6 +82,7 @@ main() {
       run_part "$part" "$runs" "$out"
       rc=$?
       [ "$rc" = 71 ] || break
+      cut_off=$((cut_off + 1))
       say "the VM went away during the $part part (try $try of 3)"
       let_go
     done
@@ -93,7 +90,7 @@ main() {
   done
   "${SSH[@]}" "rm -rf $RDIR"
   let_go
-  python3 "$HERE/build_figures.py" report --dir "$out" || return 1
+  python3 "$HERE/build_figures.py" report --dir "$out" --new "$new" --old "$old" --cut-off "$cut_off" || return 1
   say "wrote $out/build-figures.md and build-figures.json"
 }
 
@@ -136,19 +133,19 @@ let_go() {
   LOCKED=0
 }
 
-# Minutes until Google stops the VM (0 when that can't be read).
+# Minutes until Google stops the VM (nothing when that can't be read).
 vm_minutes_left() {
   local got started max
   got=$(cloud_nolock "$GCLOUD" compute instances describe "$CLOUD_VM" --project="$CLOUD_PROJECT" --zone="$CLOUD_ZONE" \
     --format='csv[no-heading](lastStartTimestamp,scheduling.maxRunDuration.seconds)' 2>/dev/null)
   started=${got%%,*} max=${got##*,}
-  started=$(date -d "${started:-x}" +%s 2>/dev/null) || { echo 0; return; }
+  started=$(date -d "${started:-x}" +%s 2>/dev/null) || return
   echo $(( (started + ${max:-864000} - $(date +%s)) / 60 ))
 }
 
 # Hold the lock, with the VM up for at least $1 more minutes and connected. Full tests go first.
 get_vm() {
-  local need=$1 left waited=0
+  local need=$1 left waited=0 unread=0
   while true; do
     if [ "$LOCKED" = 0 ] || full_test_waits; then
       let_go
@@ -163,7 +160,11 @@ get_vm() {
     fi
     cloud_vm_start || { say "the VM could not start"; return 1; }
     left=$(vm_minutes_left)
-    if [ "$left" -ge "$need" ]; then
+    if [ -z "$left" ]; then
+      unread=$((unread + 1))
+      [ "$unread" -lt 5 ] || { say "can't find out how long the VM stays up"; return 1; }
+      sleep 20
+    elif [ "$left" -ge "$need" ]; then
       [ -n "$KEEPER" ] && [ "$HOST" = "$CLOUD_HOST" ] && return 0
       HOST=$CLOUD_HOST
       connect && return 0
