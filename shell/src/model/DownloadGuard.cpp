@@ -42,7 +42,8 @@ public:
     {
         if (!m_guard || WebView::FileDownloader::status_is_active(download.status))
             return;
-        m_guard->handleDownloadFinished(download.id, download.status == WebView::FileDownloader::DownloadStatus::Failed);
+        bool const failed = download.status == WebView::FileDownloader::DownloadStatus::Failed;
+        m_guard->handleDownloadFinished(download.id, failed, failed && download.downloaded_size == 0);
     }
 
     void download_removed(u64 id, WebView::IsPrivate) override
@@ -95,6 +96,8 @@ char const* whyName(DownloadGate::Why why)
         return "after a click";
     case DownloadGate::Why::FirstOnPage:
         return "the page's first";
+    case DownloadGate::Why::KeepsFailing:
+        return "its downloads keep failing";
     case DownloadGate::Why::SiteAllowed:
         return "site allowed";
     case DownloadGate::Why::SiteBlocked:
@@ -447,7 +450,7 @@ bool DownloadGuard::decideDownload(QString const& url, QString const& filename, 
                 m_pendingAllowedDownloads.end());
             if (m_pendingAllowedDownloads.size() >= 128)
                 m_pendingAllowedDownloads.removeFirst();
-            m_pendingAllowedDownloads.append(PendingAllowedDownload { url, tabId, t });
+            m_pendingAllowedDownloads.append(PendingAllowedDownload { url, tabId, t, decision.pageId });
         }
     }
     if (traceOn())
@@ -539,15 +542,20 @@ void DownloadGuard::handleDownloadAdded(quint64 downloadId, QString const& url, 
             continue;
         if (entry.url == url) {
             m_activeDownloadsById.insert(downloadId, entry.tabId);
+            if (entry.pageId != 0)
+                m_pageByDownload.insert(downloadId, entry.pageId);
             m_pendingAllowedDownloads.removeAt(i);
             return;
         }
     }
 }
 
-void DownloadGuard::handleDownloadFinished(quint64 downloadId, bool failed)
+void DownloadGuard::handleDownloadFinished(quint64 downloadId, bool failed, bool nothingSaved)
 {
     m_activeDownloadsById.remove(downloadId);
+    quint64 const pageId = m_pageByDownload.take(downloadId);
+    if (failed && nothingSaved && m_gate.noteNothingSaved(pageId) && traceOn())
+        std::cerr << "ravel-shell: downloads trace: a download failed with nothing saved; it doesn't count for its page\n";
     auto it = m_refetches.find(downloadId);
     if (it == m_refetches.end())
         return;
@@ -560,6 +568,7 @@ void DownloadGuard::handleDownloadFinished(quint64 downloadId, bool failed)
 void DownloadGuard::handleDownloadRemoved(quint64 downloadId)
 {
     m_activeDownloadsById.remove(downloadId);
+    m_pageByDownload.remove(downloadId);
 }
 
 void DownloadGuard::addNotice(int viewKey, QStringList const& files)
@@ -797,6 +806,7 @@ void DownloadGuard::resetForTesting()
     m_clockForTesting = {};
     m_fetchForTesting = {};
     m_activeDownloadsById.clear();
+    m_pageByDownload.clear();
     m_pendingAllowedDownloads.clear();
     m_testActiveDownloadTabs.clear();
     m_refetches.clear();

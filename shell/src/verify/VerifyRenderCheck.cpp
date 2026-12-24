@@ -2,6 +2,7 @@
 
 #include "config/RavelConfig.h"
 #include "engine/GlassBridge.h"
+#include "engine/RavelWebApplication.h"
 #include "engine/RavelWebViewItem.h"
 #include "lifecycle/CgroupFreezer.h"
 #include "lifecycle/TabLifecycleManager.h"
@@ -511,6 +512,9 @@ struct RenderCheckState final : std::enable_shared_from_this<RenderCheckState> {
                               << ", shellRssKb=" << shellRssKb
                               << ", shellPssKb=" << shellPssKb;
                 }
+                // RAV-317: whether the engine drew the page through the GPU (or a software Vulkan driver) or with the CPU.
+                std::cout << ", gpuPainting="
+                          << (Ravel::RavelWebApplication::the().compositor_gpu_painting_enabled() ? "true" : "false");
                 if (!renderCheckShot.isEmpty()) {
                     QFileInfo const shotInfo(renderCheckShot);
                     QDir().mkpath(shotInfo.absolutePath());

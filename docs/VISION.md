@@ -24,8 +24,8 @@ Not an "AI browser" with forced chat sidebars. Ravel is a **customizable, Linux-
 - **Fluid Collapsible Sidebar & Workspaces:**
   - Isolated Workspaces (cookies, storage, history, theme accent, custom icon/color) with instant keyboard/gesture switching.
   - **Essential Tabs (Top Grid):** Always-visible global or per-profile icon grid at the very top of the sidebar (e.g., Mail, Calendar, Cloud Drives).
-  - **Pinned Tabs & Collapsible Tab Groups:** Persistent per-Workspace pinned tabs and collapsible Tab Groups below Essentials. Collapsing a group hides all *inactive* tabs in that group while keeping the currently active tab visible.
-  - **Smart Middle-Click Tab Placement:** Middle-clicking a link opens the new tab directly below the source tab and automatically inherits its Tab Group.
+  - **Pinned Tabs & Collapsible Folders:** Persistent per-Workspace pinned tabs and collapsible folders below Essentials. Collapsing a folder hides all *inactive* tabs in that folder while keeping the currently active tab visible.
+  - **Smart Middle-Click Tab Placement:** Middle-clicking a link opens the new tab directly below the source tab and automatically joins its folder.
   - **Stacked Essential & Pinned Tabs (Drag-to-Stack):** Drag any tab onto an existing Essential or Pinned tab to stack them together into a compact slot with a crisp popover switcher.
   - **Auto Picture-in-Picture (PiP) with Persistent Geometry:** Toggleable Auto-PiP (global + per-site override) that pops playing video into a floating Wayland PiP window when switching tabs/Workspaces and remembers its last position and size.
   - **Ephemeral Tabs & Auto-Archive:** Active tabs below a clean divider that archive automatically after inactivity to prevent tab hoarding.

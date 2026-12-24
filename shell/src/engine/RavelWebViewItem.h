@@ -5,6 +5,7 @@
 #include "DmaBufTextureImporter.h"
 #include "ViewportResizeCoalescer.h"
 #include "automation/UploadPolicy.h"
+#include "credentials/CredentialTypes.h"
 #include "lifecycle/DiscardBlockers.h"
 #include "lifecycle/DiscardSnapshot.h"
 
@@ -454,20 +455,28 @@ public:
     void extractReaderArticle(
         std::function<void(QString rawJson, quint64 navGen, QString url)> callback);
     Q_INVOKABLE void triggerContextMenuForTesting(QVariantMap const& context);
+    // Looks for a login box: in the frame that has the focus, or (manualTrigger) in the page and all its frames.
+    // The answer has the field's place in this item, the origin of the frame it is in, and a fieldToken that names
+    // that very frame and document for fillCredentials(). If nothing can be filled, `reason` says why (with
+    // blockedHost): otherSite, notSecure, unverifiable, hidden, loading, busy, readOnly, tooMany or none.
     Q_INVOKABLE void probeAutofillField(bool manualTrigger = false);
     void probeAutofillField(
         bool manualTrigger,
         std::function<void(QVariantMap)> callback,
         int timeoutMs = 600);
     int autofillProbeCountForTesting() const { return m_autofillProbeCountForTesting; }
+    // How often a login was sent to a page's process at all.
+    int fillScriptsSentForTesting() const { return m_fillScriptsSentForTesting; }
     int vimProbeCountForTesting() const { return m_vimProbeCountForTesting; }
-    bool fillCredentials(
+    // Fills the login box of the frame fieldToken names (empty: of the page itself), if its origin is still
+    // expectedOrigin and a box in a frame is in sight. `done` is told once the page has answered.
+    void fillCredentials(
         QString const& expectedOrigin,
-        QString const& username,
-        QString const& password,
-        QString const& totp,
-        bool totpOnly = false,
-        QString const& targetFieldKind = QString());
+        CredentialSecret const& secret,
+        bool totpOnly,
+        QString const& targetFieldKind,
+        QString const& fieldToken,
+        CredentialFillDone done);
     // Simulates the pre-commit window after loadUrl() where m_url names a new origin
     // while the previous document is still active in WebContent (M1 navigation-race test).
     void setPendingUrlForNavigationRaceTesting(QString const& pendingUrl);
@@ -695,7 +704,6 @@ private:
     void handleContextMenuRequest(WebView::ContextMenuRequest const& request);
     void emitContextMenuWithSelection(QVariantMap ctx, QString const& rawSelectedText);
     void scheduleAutofillFocusProbe();
-    void runSensitiveJavaScript(QString& script);
     void dispatchNextJsEvaluation();
     void updateWebContentPid();
     bool refreshHostingPids();
@@ -876,6 +884,7 @@ private:
     quint64 m_pendingLateAutofillProbeNavGen { 0 };
     quint64 m_inlineAutofillGeneration { 0 };
     int m_autofillProbeCountForTesting { 0 };
+    int m_fillScriptsSentForTesting { 0 };
     int m_vimProbeCountForTesting { 0 };
     QTimer m_jsEvalTimeoutTimer;
     void syncCrashStateFromPageView(bool active);

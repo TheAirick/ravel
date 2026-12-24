@@ -2,6 +2,7 @@
 #include "credentials/CredentialBackends.h"
 #include "credentials/CredentialManager.h"
 #include "credentials/CredentialMatcher.h"
+#include "engine/LoginFrameVerify.h"
 #include "engine/RavelWebViewItem.h"
 #include "model/TabManager.h"
 #include "verify/LoopbackVerifyHttpServer.h"
@@ -46,6 +47,7 @@
 #include <QVariantMap>
 #include <QVector>
 
+#include <algorithm>
 #include <atomic>
 #include <fcntl.h>
 #include <functional>
@@ -73,10 +75,12 @@ bool runVerifyAutofill(VerifyContext& ctx)
         auto const& realRuntimeMtimeBefore = ctx.snapshots.realRuntimeMtimeBefore;
         auto* rootObj = engine.rootObjects().first();
                 int afFailures = 0;
+                int afChecks = 0;
                 auto reportStep = [&](QString const& name, bool ok, QString const& detail) {
                     std::cout << "ravel-shell: verify-autofill [" << name.toStdString() << "] "
                               << (ok ? "PASS" : "FAIL") << " (" << detail.toStdString() << ")\n"
                               << std::flush;
+                    ++afChecks;
                     if (!ok)
                         ++afFailures;
                 };
@@ -1276,6 +1280,13 @@ bool runVerifyAutofill(VerifyContext& ctx)
                         .arg(pendingRaceBlockedInDom ? "true" : "false")
                         .arg((plainHttpRefused && httpQueryEmpty) ? "true" : "false"));
 
+                // Steps 10 to 18 (RAV-316): login boxes in frames, made late, behind redirects, in a slept tab.
+                if (auto* window = qobject_cast<QQuickWindow*>(rootObj)) {
+                    LoginFrameVerify { *tabMgr, *credMgr, *config, *window, *autofillPopup, *actionToast, reportStep }.run();
+                } else {
+                    reportStep(QStringLiteral("10.login-sites"), false, QStringLiteral("no window"));
+                }
+
                 // Step 9: ZERO secret strings on disk (session.json, config.toml, site-prefs.json) or logs,
                 //         ZERO QML warnings, ZERO touches to real ~/.config/ravel or $XDG_RUNTIME_DIR/ravel
                 tabMgr->setSessionPathForTesting(verifySandboxSessionPath);
@@ -1284,13 +1295,17 @@ bool runVerifyAutofill(VerifyContext& ctx)
                 credMgr->clearTestingOverrides();
                 QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
 
+                QStringList const secrets = QStringList { testPass, testPass2, testTotp } + LoginFrameVerify::secrets();
+                auto holdsSecret = [&secrets](auto const& text, auto const& as) {
+                    return std::any_of(secrets.begin(), secrets.end(), [&](QString const& secret) { return text.contains(as(secret)); });
+                };
                 bool secretOnDisk = false;
                 QDirIterator dirIt(verifyConfigSandboxDir->path(), QDir::Files, QDirIterator::Subdirectories);
                 while (dirIt.hasNext()) {
                     QFile f(dirIt.next());
                     if (f.open(QIODevice::ReadOnly)) {
                         QByteArray const data = f.readAll();
-                        if (data.contains(testPass.toUtf8()) || data.contains(testPass2.toUtf8()) || data.contains(testTotp.toUtf8()))
+                        if (holdsSecret(data, [](QString const& secret) { return secret.toUtf8(); }))
                             secretOnDisk = true;
                     }
                 }
@@ -1298,7 +1313,7 @@ bool runVerifyAutofill(VerifyContext& ctx)
                 {
                     QMutexLocker lock(&s_logMutex);
                     for (QString const& line : s_capturedLogs) {
-                        if (line.contains(testPass) || line.contains(testPass2) || line.contains(testTotp))
+                        if (holdsSecret(line, [](QString const& secret) { return secret; }))
                             secretInLogs = true;
                     }
                 }
@@ -1328,7 +1343,7 @@ bool runVerifyAutofill(VerifyContext& ctx)
                     std::cerr << "ravel-shell: verify-autofill FAILED (" << afFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-autofill OK (11/11 checks passed, warnings=0)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-autofill OK (" << afChecks << "/" << afChecks << " checks passed, warnings=0)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
     });

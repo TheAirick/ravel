@@ -1718,7 +1718,9 @@ bool runVerifySettings(VerifyContext& ctx)
                             QMetaObject::invokeMethod(autoSignOutRow, "captionActionClicked");
                             pumpMs(40);
                             bool const asksOnce = autoSignOutRow->isVisible() && autoSignOutBanner->isVisible()
-                                && autoSignOutBanner->property("actionLabel").toString() == QStringLiteral("Sign out agents");
+                                && autoSignOutBanner->property("actionLabel").toString() == QStringLiteral("Sign out agents")
+                                && autoSignOutBanner->property("text").toString().startsWith(QStringLiteral("This signs out agents"))
+                                && autoSignOutBanner->property("text").toString().endsWith(QStringLiteral("archived tabs are forgotten."));
                             QMetaObject::invokeMethod(autoSignOutBanner, "secondaryActionClicked");
                             pumpMs(40);
                             bool const cancelled = !autoSignOutBanner->isVisible();

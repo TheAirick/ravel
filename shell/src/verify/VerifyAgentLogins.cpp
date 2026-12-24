@@ -252,6 +252,19 @@ bool showsAll(QQuickItem* item, QString const& wanted)
     return std::any_of(children.cbegin(), children.cend(), [&](QQuickItem* child) { return showsAll(child, wanted); });
 }
 
+// The text is shown and doesn't run out of `box` sideways.
+bool fitsIn(QQuickItem* box, QQuickItem* item, QString const& wanted)
+{
+    if (!item || !item->isVisible())
+        return false;
+    if (item->property("text").toString() == wanted) {
+        QRectF const area = item->mapRectToItem(box, QRectF(0, 0, std::max(item->width(), item->property("contentWidth").toReal()), item->height()));
+        return area.left() >= -0.5 && area.right() <= box->width() + 0.5;
+    }
+    auto const children = item->childItems();
+    return std::any_of(children.cbegin(), children.cend(), [&](QQuickItem* child) { return fitsIn(box, child, wanted); });
+}
+
 struct Child {
     TabManager* tabs;
     RavelConfig* config;
@@ -780,6 +793,21 @@ void childSettingsSandboxed(Child& c)
         says.contains(QStringLiteral("Sandboxed Spaces are signed out too")) && !says.contains(QStringLiteral("stay as they are"))
             && signOutRow && showsAll(signOutRow, says),
         says);
+    // The question it asks (RAV-282): the agents share your logins here, so only their saved ones go.
+    auto question = [&]() {
+        if (auto* const asking = row(signOut))
+            QMetaObject::invokeMethod(asking, "captionActionClicked");
+        pump(100);
+        auto* const banner = row("settingsBanner_space_sign_out_automation");
+        QString const words = banner && banner->isVisible() ? banner->property("text").toString() : QString();
+        if (banner)
+            QMetaObject::invokeMethod(banner, "secondaryActionClicked");
+        pump(100);
+        return words;
+    };
+    QString const both = QStringLiteral("signs out all Sandboxed Spaces. Their open tabs reload and their archived tabs are forgotten.");
+    QString const underShare = question();
+    c.check(QStringLiteral("sign-out-question-under-share"), underShare == QStringLiteral("This deletes the agents' own logins and ") + both, underShare);
     c.check(QStringLiteral("person-before-sign-out"), personSignedIn());
     c.check(QStringLiteral("sign-out"), c.store->signOutAgents());
     c.check(QStringLiteral("and-that-is-what-happens"), !personSignedIn());
@@ -842,6 +870,23 @@ void childSettingsSandboxed(Child& c)
     c.check(QStringLiteral("person-before-ai-on"), signsPersonIn());
     c.config->setAutomationEnabled(true);
     c.check(QStringLiteral("ai-on-with-private-does-sign-the-person-out"), c.waitForState(QStringLiteral("private"), 5000) && !personSignedIn(), c.store->state());
+    QString const withPrivate = question();
+    c.check(QStringLiteral("sign-out-question-with-private"),
+        withPrivate == QStringLiteral("This signs out agents and all Sandboxed Spaces. Their open tabs reload and their archived tabs are forgotten."), withPrivate);
+
+    // Clear Sandbox says that it covers every Sandboxed Space, in full, also in a narrow window.
+    c.config->setSpaceAutomationTrust(research, QStringLiteral("read-only"));
+    QByteArray const researchLogins = "settingsRow_space_logins_" + research.toUtf8();
+    c.window->resize(560, 900);
+    if (auto* const clearRow = row(researchLogins.constData()))
+        QMetaObject::invokeMethod(clearRow, "captionActionClicked");
+    auto* const clearRow = row(researchLogins.constData());
+    QString const again = clearRow ? clearRow->property("captionActionLabel").toString() : QString();
+    c.check(QStringLiteral("clear-sandbox-question"),
+        again == QStringLiteral("Click again to sign out all Sandboxed Spaces and forget their archived tabs") && fitsIn(clearRow, clearRow, again), again);
+    c.window->resize(1180, 900);
+    c.config->setSpaceAutomationTrust(research, QStringLiteral("off"));
+    pump(100);
     c.config->setAutomationEnabled(false);
     c.config->setAutomationSpaceEnabled(false);
     pump(100);

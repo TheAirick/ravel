@@ -433,9 +433,12 @@ public:
     QString defaultSharedWorkspaceId() const;
     bool isTabSandboxedSession(TabEntry const& tab) const;
     Q_INVOKABLE bool hasAnySandboxedSpace() const;
-    // Starts a new private session. Every page of the old one moves to it, in tabs and in Mini Ravel, or
-    // goes if its Space has none any more.
+    // Someone asked to clear the Sandboxed logins: replaceSandboxLogins(), and the tabs archived in
+    // Sandboxed Spaces are forgotten (RAV-282).
     Q_INVOKABLE void clearSandbox();
+    // Starts a new private session. Every page of the old one moves to it, in tabs and in Mini Ravel, or
+    // goes if its Space has none any more. The Archive stays: a changed setting can lead here too.
+    void replaceSandboxLogins();
     // RAV-130: the agents' logins can only be kept while no other Space uses the private session.
     Q_INVOKABLE bool hasSandboxedSpaceBesidesAutomation() const;
     bool isStructureChangeActiveTabOnly() const { return m_structureChangeActiveTabOnly; }
@@ -902,13 +905,14 @@ public:
     Q_INVOKABLE void detachWebView(int tabId, Ravel::RavelWebViewItem* view);
     Q_INVOKABLE void bindToWebApplication();
     Q_INVOKABLE void focusActiveWebView();
-    CredentialManager::FillOutcome fillAutofillCredential(
+    void fillAutofillCredential(
         int tabId,
         QString const& expectedOrigin,
         CredentialSecret const& secret,
         bool totpOnly,
         QString const& fieldKind,
-        QString& detailOut);
+        QString const& fieldToken,
+        CredentialManager::FillDone done);
 
     // RAV-44 / RAV-46: Single-transaction deferred batch import (0 WebContent spawns)
     struct ImportApplyResult {
@@ -1431,6 +1435,8 @@ private:
     int frontTabAmong(QVector<int> const& tabIds) const;
     void rememberClosedStep(ClosedTabsStep step);
     void forgetClosedSteps(std::function<bool(ClosedTabRecord const&)> const& matches);
+    // Also from Undo, with the folders it would bring back. False when nothing was archived there.
+    bool forgetArchivedTabsOf(std::function<bool(QString const& workspaceId)> const& matches);
 
     struct ImportBatchRecord {
         QString batchId;

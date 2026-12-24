@@ -216,9 +216,75 @@
                         '';
                     }
                   );
+                # RAV-317: Ladybird also patches Skia in its vcpkg overlay port, and counts on it:
+                # its compositor lets Skia merge render passes on Vulkan only because
+                # dont-merge-dmsaa-and-texture-barrier-ops-tasks.patch refuses the one merge that
+                # drops every draw of a surface. Without it, tiles of pages that use
+                # mix-blend-mode came out blank. nixpkgs builds the same Skia commit without it.
+                # The port's other patches only fit vcpkg's build or other platforms, so they are
+                # listed by name: a patch in neither list, or one that went away, stops the build
+                # until someone has decided which it is. Scoped only to .#ladybird-engine.
+                ladybirdSkiaPatchesApplied = [
+                  "dont-merge-dmsaa-and-texture-barrier-ops-tasks"
+                ];
+                ladybirdSkiaPatchesNotNeeded = [
+                  "bentleyottmann-build"
+                  "graphite"
+                  "vulkan-headers"
+                  "pdfsubsetfont-uwp"
+                  "skparagraph-dllexport"
+                  "use-pkgconfig-to-find-gl"
+                  "dont-use-response-file"
+                  "fix-bsd"
+                  "allow-disabling-lib-dl"
+                  "always-build-pathops"
+                  "skstrendswith-dllexport"
+                  "dawn"
+                  "skcms-dllexport"
+                  "fix-direct3d"
+                  "direct3d-plane-slice"
+                  "metal-draw-uploads"
+                  "direct3d-heap-size"
+                ];
+                ladybirdSkia = pkgs.skia.overrideAttrs (prev: {
+                  postPatch =
+                    (prev.postPatch or "")
+                    + ''
+                      overlay_dir="${overriddenSrc}/Meta/CMake/vcpkg/overlay-ports/skia"
+                      applied=" "
+                      for p in "$overlay_dir"/*.patch; do
+                        name="$(basename "$p" .patch | sed -E 's/^[0-9]+-//')"
+                        case " ${toString ladybirdSkiaPatchesApplied} " in
+                          *" $name "*)
+                            echo "Applying Ladybird Skia overlay patch: $(basename "$p")"
+                            patch -p1 < "$p"
+                            applied="$applied$name "
+                            continue
+                            ;;
+                        esac
+                        case " ${toString ladybirdSkiaPatchesNotNeeded} " in
+                          *" $name "*) ;;
+                          *)
+                            echo "error: Ladybird has a Skia patch flake.nix doesn't know: $(basename "$p"); add it to ladybirdSkiaPatchesApplied or ladybirdSkiaPatchesNotNeeded" >&2
+                            exit 1
+                            ;;
+                        esac
+                      done
+                      for name in ${toString ladybirdSkiaPatchesApplied}; do
+                        case "$applied" in
+                          *" $name "*) ;;
+                          *)
+                            echo "error: Ladybird no longer has the Skia patch $name; if the Skia built here includes it, drop it from ladybirdSkiaPatchesApplied" >&2
+                            exit 1
+                            ;;
+                        esac
+                      done
+                    '';
+                });
                 ladybirdEngineUnwrapped =
                   (pkgs.ladybird.override {
                     curlFull = ladybirdCurl;
+                    skia = ladybirdSkia;
                   }).overrideAttrs (prev: {
                   version = ladybirdPin.version;
                   src = overriddenSrc;
@@ -384,6 +450,7 @@
                     unwrapped = ladybirdEngineUnwrapped;
                     curl = ladybirdCurl;
                     nghttp2 = ladybirdNghttp2;
+                    skia = ladybirdSkia;
                   };
                 }
                 ''
