@@ -53,6 +53,7 @@ QString const kOtherPassword = QStringLiteral("0ther;site#77");
 
 constexpr char kWww[] = "www.bank.localhost";
 constexpr char kSecure[] = "secure.bank.localhost";
+constexpr char kOwn[] = "own.bank.localhost"; // each frame in a process of its own
 constexpr char kOther[] = "www.other.localhost";
 
 // What a login box wrote down when something was typed or filled in.
@@ -155,7 +156,7 @@ private:
         X509_NAME* name = X509_get_subject_name(m_cert);
         X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, reinterpret_cast<unsigned char const*>("Ravel login test"), -1, -1, 0);
         X509_set_issuer_name(m_cert, name);
-        std::string const names = std::string("DNS:") + kWww + ",DNS:" + kSecure + ",DNS:" + kOther;
+        std::string const names = std::string("DNS:") + kWww + ",DNS:" + kSecure + ",DNS:" + kOwn + ",DNS:" + kOther;
         X509_EXTENSION* extension = X509V3_EXT_conf_nid(nullptr, nullptr, NID_subject_alt_name, names.c_str());
         if (!extension)
             return false;
@@ -276,8 +277,9 @@ private:
             html = casePage(query.queryItemValue(QStringLiteral("case")));
         else
             return "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n" + common + "\r\n";
-        // Asks for a process of its own, where the engine works out the frame's place another way.
-        return QByteArray("HTTP/1.1 200 OK\r\n") + (id == QStringLiteral("click-own-process") || query.queryItemValue(QStringLiteral("case")) == QStringLiteral("slow") ? "Origin-Agent-Cluster: ?1\r\n" : "")
+        // Asks for a process of its own, where the engine works out the frame's place another way. It gets one only on
+        // a host that this tab never showed without asking, so nothing else is on that host.
+        return QByteArray("HTTP/1.1 200 OK\r\n") + ((id + query.queryItemValue(QStringLiteral("case"))).contains(QStringLiteral("own-process")) ? "Origin-Agent-Cluster: ?1\r\n" : "")
             + "Content-Type: text/html; charset=utf-8\r\nContent-Length: " + QByteArray::number(html.size()) + "\r\n" + common + "\r\n" + html;
     }
 
@@ -330,6 +332,10 @@ private:
             body = own("show();");
         else if (name == QStringLiteral("late") || name == QStringLiteral("home-late"))
             body = own("setTimeout(show, 700);");
+        else if (name == QStringLiteral("click-own-process") || name == QStringLiteral("in-click-own-process-nested"))
+            body = frame(https(kOwn, QStringLiteral("/box?id=") + (name.startsWith(QStringLiteral("in-")) ? name.mid(3) : name)).toLatin1());
+        else if (name == QStringLiteral("click-own-process-nested"))
+            body = frame(https(kOwn, QStringLiteral("/page?case=in-") + name).toLatin1());
         else if (name == QStringLiteral("same-origin"))
             body = frame(box(kWww));
         else if (name == QStringLiteral("other-host") || name.startsWith(QStringLiteral("moves")) || name == QStringLiteral("slept") || name.startsWith(QStringLiteral("click")))
@@ -371,8 +377,8 @@ private:
             body = "<iframe src=\"/page?case=plain\"></iframe>" + frame(box(kSecure));
         else if (name == QStringLiteral("one-leaves"))
             body = frame(box(kWww)) + "<iframe id=\"slow\" style=\"top:400px;height:60px\" src=\""
-                + https(kSecure, QStringLiteral("/page?case=slow")).toLatin1() + "\"></iframe>";
-        else if (name == QStringLiteral("slow"))
+                + https(kOwn, QStringLiteral("/page?case=slow-own-process")).toLatin1() + "\"></iframe>";
+        else if (name == QStringLiteral("slow-own-process"))
             body = "<script>addEventListener('message', (e) => { const end = performance.now() + e.data; while (performance.now() < end) {} });</script>";
         else if (name == QStringLiteral("many")) {
             for (int i = 0; i < 40; ++i)
@@ -959,7 +965,7 @@ struct Checks {
             v.report(QStringLiteral("10.login-sites"), false, QStringLiteral("the test's web server did not start"));
             return;
         }
-        for (char const* host : { kWww, kSecure, kOther }) {
+        for (char const* host : { kWww, kSecure, kOwn, kOther }) {
             WebView::Application::request_server_manager().trust_certificate(WebView::Application::default_session(),
                 { .host = ByteString(host),
                     .port = sites.httpsPort(),
@@ -1002,7 +1008,8 @@ struct Checks {
         refuses(QStringLiteral("foreign-newsletter"), QStringLiteral("No login or password field found on this page."), false);
 
         clickInFrame(QStringLiteral("click"), kSecure, 1, { 1.0, 1.5 });
-        clickInFrame(QStringLiteral("click-own-process"), kSecure, 1, { 1.0, 1.5 });
+        clickInFrame(QStringLiteral("click-own-process"), kOwn, 1, { 1.0, 1.5 });
+        clickInFrame(QStringLiteral("click-own-process-nested"), kOwn, 2, { 1.25 });
         clickInFrame(QStringLiteral("nested"), kWww, 2, { 1.0 });
         frameMovesAway(true);
         frameMovesAway(false);

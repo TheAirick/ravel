@@ -15,7 +15,7 @@ class RavelConfig;
 class TabManager;
 
 // RAV-316, part of `--verify-autofill`: login boxes in every place a site can put one, on pages of its own https
-// server (www.bank.localhost, secure.bank.localhost and another site). Replaces the password manager with a fake
+// server (three hosts under bank.localhost and another site). Replaces the password manager with a fake
 // one that knows only made-up logins, and leaves it in place.
 struct LoginFrameVerify {
     TabManager& tabs;
