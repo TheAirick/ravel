@@ -7,6 +7,8 @@
 #include <QVariantMap>
 #include <QVector>
 
+#include <functional>
+
 #if defined(__linux__) || defined(__GLIBC__)
 #include <strings.h>
 #endif
@@ -44,6 +46,14 @@ inline void secureWipeByteArray(QByteArray& value)
     value.clear();
     value.squeeze();
 }
+
+// What became of filling a login, and what tells it once the page has answered.
+enum class CredentialFillOutcome {
+    Succeeded,
+    AbortedOriginMismatch,
+    Failed,
+};
+using CredentialFillDone = std::function<void(CredentialFillOutcome outcome, QString const& detail)>;
 
 // Non-secret credential metadata stored in the in-memory origin index (5-minute TTL).
 // NEVER stores passwords, TOTP seeds, or tokens.

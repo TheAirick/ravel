@@ -592,9 +592,19 @@ void CredentialManager::answerOriginQueryFromCache(PendingOriginQuery const& que
     out.reserve(matched.size());
     for (CredentialEntry const& entry : matched)
         out.append(entry.toVariantMap());
-    QString const status = out.isEmpty()
-        ? QStringLiteral("No saved logins for %1").arg(query.origin.host)
-        : QString();
+    QString status;
+    if (out.isEmpty()) {
+        status = QStringLiteral("No saved logins for %1").arg(query.origin.host);
+        // RAV-316: a bank's home page asks for the login that is saved for its sign-in page. Say so, and what helps.
+        for (CredentialEntry const& entry : m_cachedEntries) {
+            QString const sibling = CredentialMatcher::siblingHostOfEntry(entry, query.origin);
+            if (sibling.isEmpty())
+                continue;
+            status = QStringLiteral("Your saved login is for %1, not %2. To use it here, add %2 to it in your password manager.")
+                         .arg(sibling, query.origin.host);
+            break;
+        }
+    }
     emit originQueryReady(query.tabId, query.origin.origin, out, status);
 }
 
@@ -680,7 +690,8 @@ void CredentialManager::fillCredential(
     QString const& providerId,
     QString const& itemId,
     bool totpOnly,
-    QString const& fieldKind)
+    QString const& fieldKind,
+    QString const& fieldToken)
 {
     auto* cfg = RavelConfig::instance();
     if (cfg && !cfg->credentialsEnabled()) {
@@ -736,7 +747,7 @@ void CredentialManager::fillCredential(
     auto alive = m_alive;
     QPointer<CredentialManager> self(this);
 
-    spawnBackgroundWorker([alive, self, tabId, expectedOrigin, displayHost, effectiveProviderId, programPath, itemId, totpOnly, cachedUsername, explicitFieldKind, testBackend, ssClient]() {
+    spawnBackgroundWorker([alive, self, tabId, expectedOrigin, displayHost, effectiveProviderId, programPath, itemId, totpOnly, cachedUsername, explicitFieldKind, fieldToken, testBackend, ssClient]() {
         auto secret = std::make_shared<CredentialSecret>();
         QString err;
         bool ok = false;
@@ -763,7 +774,7 @@ void CredentialManager::fillCredential(
 
         QMetaObject::invokeMethod(
             self,
-            [alive, self, tabId, expectedOrigin, displayHost, totpOnly, explicitFieldKind, ok, secret, err]() {
+            [alive, self, tabId, expectedOrigin, displayHost, totpOnly, explicitFieldKind, fieldToken, ok, secret, err]() {
                 struct ScopeWipe {
                     std::shared_ptr<CredentialSecret> s;
                     ~ScopeWipe()
@@ -803,27 +814,32 @@ void CredentialManager::fillCredential(
                     return;
                 }
 
-                QString detail;
-                FillOutcome const outcome = self->m_fillTabCallback(
+                // The page answers later; `answered` keeps it to one answer.
+                auto answered = std::make_shared<bool>(false);
+                self->m_fillTabCallback(
                     tabId,
                     expectedOrigin,
                     *secret,
                     totpOnly,
                     explicitFieldKind,
-                    detail);
+                    fieldToken,
+                    [alive, self, answered, tabId, displayHost, totpOnly](FillOutcome outcome, QString const& detail) {
+                        if (*answered || !alive->load(std::memory_order_acquire) || !self)
+                            return;
+                        *answered = true;
+                        if (outcome == FillOutcome::Succeeded) {
+                            emit self->autofillSucceeded(tabId, displayHost, totpOnly);
+                        } else if (outcome == FillOutcome::AbortedOriginMismatch) {
+                            emit self->autofillAborted(
+                                tabId,
+                                detail.isEmpty() ? QStringLiteral("Page changed before autofill completed.") : detail);
+                        } else {
+                            emit self->autofillFailed(
+                                tabId,
+                                detail.isEmpty() ? QStringLiteral("Could not fill login on this page.") : detail);
+                        }
+                    });
                 secret->wipe();
-
-                if (outcome == FillOutcome::Succeeded) {
-                    emit self->autofillSucceeded(tabId, displayHost, totpOnly);
-                } else if (outcome == FillOutcome::AbortedOriginMismatch) {
-                    emit self->autofillAborted(
-                        tabId,
-                        detail.isEmpty() ? QStringLiteral("Page changed before autofill completed.") : detail);
-                } else {
-                    emit self->autofillFailed(
-                        tabId,
-                        detail.isEmpty() ? QStringLiteral("Could not fill login on this page.") : detail);
-                }
             },
             Qt::QueuedConnection);
     });

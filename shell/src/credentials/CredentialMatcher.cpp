@@ -1,5 +1,7 @@
 #include "credentials/CredentialMatcher.h"
 
+#include "config/RavelConfig.h"
+
 #include <QSet>
 #include <QUrl>
 
@@ -357,6 +359,48 @@ bool CredentialMatcher::originsMatchExactly(QString const& urlA, QString const& 
     return a.eligible && b.eligible && a.origin == b.origin;
 }
 
+bool CredentialMatcher::isSameSite(QString const& hostA, QString const& hostB)
+{
+    QString const a = normalizeHost(hostA);
+    QString const b = normalizeHost(hostB);
+    if (a.isEmpty() || b.isEmpty())
+        return false;
+    if (a == b)
+        return true;
+    if (isIpAddress(a) || isIpAddress(b))
+        return false;
+    QString const siteA = RavelConfig::registrableDomainForUrl(QStringLiteral("https://") + a);
+    QString const siteB = RavelConfig::registrableDomainForUrl(QStringLiteral("https://") + b);
+    return !siteA.isEmpty() && siteA == siteB && !isKnownPublicSuffix(siteA);
+}
+
+CredentialMatcher::FrameTrust CredentialMatcher::judgeFrame(
+    QString const& pageOrigin,
+    QString const& documentUrl,
+    QString const& documentOrigin)
+{
+    QUrl const made(documentUrl.trimmed(), QUrl::StrictMode);
+    QUrl const owner(documentOrigin.trimmed(), QUrl::StrictMode);
+    auto isWeb = [](QUrl const& url) {
+        QString const scheme = url.scheme().toLower();
+        return url.isValid() && !url.host().isEmpty() && (scheme == QStringLiteral("https") || scheme == QStringLiteral("http"));
+    };
+    if (!isWeb(made) || !isWeb(owner))
+        return FrameTrust::Unverifiable;
+
+    ParsedAutofillOrigin const page = parseEligibleOrigin(pageOrigin);
+    ParsedAutofillOrigin const frame = parseEligibleOrigin(documentOrigin);
+    if (!page.eligible)
+        return FrameTrust::Unverifiable;
+    if (!frame.eligible)
+        return isSameSite(page.host, owner.host(QUrl::FullyEncoded)) ? FrameTrust::NotSecure : FrameTrust::OtherSite;
+    if (!originsMatchExactly(documentUrl, documentOrigin))
+        return FrameTrust::Unverifiable;
+    if (page.scheme != frame.scheme || !isSameSite(page.host, frame.host))
+        return FrameTrust::OtherSite;
+    return FrameTrust::Allowed;
+}
+
 bool CredentialMatcher::hostsMatch(QString const& pageHostRaw, QString const& entryHostRaw)
 {
     QString const pageHost = normalizeHost(pageHostRaw);
@@ -408,6 +452,18 @@ bool CredentialMatcher::entryMatchesOrigin(CredentialEntry const& entry, ParsedA
             return true;
     }
     return false;
+}
+
+QString CredentialMatcher::siblingHostOfEntry(CredentialEntry const& entry, ParsedAutofillOrigin const& origin)
+{
+    if (!origin.eligible || !isValidItemId(entry.itemId) || entryMatchesOrigin(entry, origin))
+        return {};
+    for (QString const& rawHost : entry.hosts) {
+        QString const host = normalizeHost(rawHost);
+        if (!host.isEmpty() && isSameSite(host, origin.host))
+            return host;
+    }
+    return {};
 }
 
 QVector<CredentialEntry> CredentialMatcher::filterEntriesForOrigin(

@@ -5,6 +5,7 @@
 #include "DmaBufTextureImporter.h"
 #include "ViewportResizeCoalescer.h"
 #include "automation/UploadPolicy.h"
+#include "credentials/CredentialTypes.h"
 #include "lifecycle/DiscardBlockers.h"
 #include "lifecycle/DiscardSnapshot.h"
 
@@ -454,6 +455,10 @@ public:
     void extractReaderArticle(
         std::function<void(QString rawJson, quint64 navGen, QString url)> callback);
     Q_INVOKABLE void triggerContextMenuForTesting(QVariantMap const& context);
+    // Looks for a login box: in the frame that has the focus, or (manualTrigger) in the page and all its frames.
+    // The answer has the field's place in this item, the origin of the frame it is in, and a fieldToken that names
+    // that very frame and document for fillCredentials(). If nothing can be filled, `reason` says why (with
+    // blockedHost): otherSite, notSecure, unverifiable, loading, busy, readOnly or none.
     Q_INVOKABLE void probeAutofillField(bool manualTrigger = false);
     void probeAutofillField(
         bool manualTrigger,
@@ -461,13 +466,15 @@ public:
         int timeoutMs = 600);
     int autofillProbeCountForTesting() const { return m_autofillProbeCountForTesting; }
     int vimProbeCountForTesting() const { return m_vimProbeCountForTesting; }
-    bool fillCredentials(
+    // Fills the login box of the frame fieldToken names (empty: of the page itself), if its origin is still
+    // expectedOrigin. `done` is told once the page has answered.
+    void fillCredentials(
         QString const& expectedOrigin,
-        QString const& username,
-        QString const& password,
-        QString const& totp,
-        bool totpOnly = false,
-        QString const& targetFieldKind = QString());
+        CredentialSecret const& secret,
+        bool totpOnly,
+        QString const& targetFieldKind,
+        QString const& fieldToken,
+        CredentialFillDone done);
     // Simulates the pre-commit window after loadUrl() where m_url names a new origin
     // while the previous document is still active in WebContent (M1 navigation-race test).
     void setPendingUrlForNavigationRaceTesting(QString const& pendingUrl);
@@ -695,7 +702,6 @@ private:
     void handleContextMenuRequest(WebView::ContextMenuRequest const& request);
     void emitContextMenuWithSelection(QVariantMap ctx, QString const& rawSelectedText);
     void scheduleAutofillFocusProbe();
-    void runSensitiveJavaScript(QString& script);
     void dispatchNextJsEvaluation();
     void updateWebContentPid();
     bool refreshHostingPids();

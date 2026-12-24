@@ -52,18 +52,18 @@ public:
     static constexpr qint64 kDefaultIndexTtlMs = 5 * 60 * 1000; // 5 minutes
     static constexpr qint64 kDefaultFailureBackoffMs = 5000; // 5-second backoff on consecutive index failures
 
-    enum class FillOutcome {
-        Succeeded,
-        AbortedOriginMismatch,
-        Failed,
-    };
-    using FillTabCallback = std::function<FillOutcome(
+    using FillOutcome = CredentialFillOutcome;
+    using FillDone = CredentialFillDone;
+    // `fieldToken` names the frame the login box is in (see RavelWebViewItem::probeAutofillField), empty for the
+    // page itself. `secret` is only there during the call.
+    using FillTabCallback = std::function<void(
         int tabId,
         QString const& expectedOrigin,
         CredentialSecret const& secret,
         bool totpOnly,
         QString const& fieldKind,
-        QString& detailOut)>;
+        QString const& fieldToken,
+        FillDone done)>;
 
     explicit CredentialManager(bool autoRefreshProviders, QObject* parent = nullptr);
     ~CredentialManager() override;
@@ -93,7 +93,8 @@ public:
         QString const& providerId,
         QString const& itemId,
         bool totpOnly = false,
-        QString const& fieldKind = QString());
+        QString const& fieldKind = QString(),
+        QString const& fieldToken = QString());
 
     Q_INVOKABLE bool isTabEligibleForAutofill(int tabId, QString const& url) const;
     Q_INVOKABLE static bool isOriginEligible(QString const& url);

@@ -855,13 +855,14 @@ public:
     Q_INVOKABLE void detachWebView(int tabId, Ravel::RavelWebViewItem* view);
     Q_INVOKABLE void bindToWebApplication();
     Q_INVOKABLE void focusActiveWebView();
-    CredentialManager::FillOutcome fillAutofillCredential(
+    void fillAutofillCredential(
         int tabId,
         QString const& expectedOrigin,
         CredentialSecret const& secret,
         bool totpOnly,
         QString const& fieldKind,
-        QString& detailOut);
+        QString const& fieldToken,
+        CredentialManager::FillDone done);
 
     // RAV-44 / RAV-46: Single-transaction deferred batch import (0 WebContent spawns)
     struct ImportApplyResult {
