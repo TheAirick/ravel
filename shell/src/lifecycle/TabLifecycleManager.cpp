@@ -2,6 +2,7 @@
 
 #include "config/RavelConfig.h"
 #include "engine/RavelWebViewItem.h"
+#include "lifecycle/DiscardBridge.h"
 #include "media/MediaController.h"
 #include "model/TabManager.h"
 
@@ -1807,10 +1808,16 @@ void TabLifecycleManager::finishDiscard(int tabId, DiscardReason reason, Discard
         quint32 blockers = automaticDiscardBlockers(tabId, reason)
             | (snapshot.filesPending ? quint32(DiscardBlocker::FileSelected) : quint32(DiscardBlocker::None));
         if (stopIfStillLoading && blockers == DiscardBlocker::Loading && (m_stopLoadingForTesting || view)) {
-            if (m_stopLoadingForTesting)
+            if (m_stopLoadingForTesting) {
                 m_stopLoadingForTesting(tabId);
-            else
+            } else {
+                // A stopped script cannot be resumed if the engine refuses the save.
+                if (!upstreamReady || !DiscardBridge::canStopLoading(view->pageViewPtr(), reason)) {
+                    view->declineDiscard();
+                    return;
+                }
                 view->stopLoading();
+            }
             m_loadStoppedAtMs.insert(tabId, currentTimeMs());
             blockers = automaticDiscardBlockers(tabId, reason);
             if (blockers != DiscardBlocker::None) {

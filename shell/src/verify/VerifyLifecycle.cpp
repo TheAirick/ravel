@@ -24,6 +24,7 @@
 #include <QIODevice>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QKeyEvent>
 #include <QLatin1Char>
 #include <QList>
 #include <QMap>
@@ -40,6 +41,8 @@
 #include <QString>
 #include <QStringList>
 #include <QStringLiteral>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
@@ -854,6 +857,108 @@ bool runVerifyLifecycle(VerifyContext& ctx)
                                 Ravel::DiscardBlocker::names(lifecycle->lastDiscardBlockers(stuck)).join(QLatin1Char(','))));
                     tabMgr->closeTab(stuck);
                     pumpMs(150);
+                }
+
+                // RAV-359: showing a split through its other pane cancels the engine's discard
+                // request without activating this tab. Hold both the script and the snapshot
+                // response so this tests the exact ordering, independent of machine speed.
+                {
+                    QPointer<QTcpSocket> script;
+                    QPointer<QTcpSocket> capture;
+                    QTcpServer server;
+                    auto respond = [](QTcpSocket* socket, QByteArray const& type, QByteArray const& body) {
+                        if (!socket)
+                            return;
+                        socket->write("HTTP/1.1 200 OK\r\nContent-Type: " + type + "\r\nConnection: close\r\nContent-Length: "
+                            + QByteArray::number(body.size()) + "\r\n\r\n" + body);
+                        socket->disconnectFromHost();
+                    };
+                    QObject::connect(&server, &QTcpServer::newConnection, &server, [&]() {
+                        while (auto* socket = server.nextPendingConnection()) {
+                            QObject::connect(socket, &QTcpSocket::readyRead, &server, [&, socket]() {
+                                if (!socket->canReadLine())
+                                    return;
+                                QByteArray const line = socket->readLine();
+                                socket->disconnect(&server);
+                                if (line.startsWith("GET /late.js "))
+                                    script = socket;
+                                else if (line.startsWith("GET /saving "))
+                                    capture = socket;
+                                else if (line.startsWith("GET /page "))
+                                    respond(socket, "text/html", QByteArrayLiteral(
+                                        "<!doctype html><input id=draft><script>"
+                                        "const query = document.querySelectorAll.bind(document);"
+                                        "document.querySelectorAll = function(s) {"
+                                        " if (s === 'iframe, frame') {"
+                                        "  document.querySelectorAll = query;"
+                                        "  const wait = new XMLHttpRequest(); wait.open('GET','/saving',false); wait.send();"
+                                        " } return query(s); };"
+                                        "</script><script src='/late.js'></script>"));
+                                else
+                                    respond(socket, "text/plain", "");
+                            });
+                        }
+                    });
+                    bool const listening = server.listen(QHostAddress::LocalHost);
+                    int const mate = tabMgr->createTab(lifecycleFormUrl, true, -1, true);
+                    int const pane = tabMgr->createTab(QStringLiteral("http://127.0.0.1:%1/page").arg(server.serverPort()), true, -1, true);
+                    QPointer<RavelWebViewItem> page;
+                    bool const ready = listening && pumpUntil([&]() {
+                        page = tabMgr->webViewForTab(pane);
+                        return page && script && page->isLoading() && page->hasFrame();
+                    });
+                    bool const split = ready && !tabMgr->splitTabs(mate, pane).isEmpty();
+                    tabMgr->setTabSleepLevel(pane, QStringLiteral("unload"), QStringLiteral("5m"));
+                    auto hideAndAge = [&]() {
+                        tabMgr->activateTab(tabB);
+                        tabMgr->setTabLastActivatedMsForTesting(pane, QDateTime::currentMSecsSinceEpoch() - 360000);
+                        lifecycle->runLifecycleSweepNow();
+                    };
+                    hideAndAge();
+                    bool const saving = split && pumpUntil([&]() { return !capture.isNull(); })
+                        && lifecycle->isDiscardInFlight(pane);
+                    tabMgr->activateTab(mate);
+                    bool const shown = page && page->isVisible() && tabMgr->activeTabId() == mate;
+                    tabMgr->activateTab(tabB);
+                    bool const hiddenAgain = page && !page->isVisible() && lifecycle->isDiscardInFlight(pane);
+                    respond(capture, "text/plain", "ok");
+                    bool const settled = pumpUntil([&]() { return !lifecycle->isDiscardInFlight(pane); });
+                    tabMgr->activateTab(pane);
+                    bool const preserved = page && page->isLoading() && !tabMgr->isTabUnloaded(pane);
+                    qint64 const pagePid = page ? page->webContentPid() : 0;
+                    respond(script, "text/javascript", "window.lateDone = true;");
+                    bool const ran = pumpUntil([&]() {
+                        return page && !page->isLoading() && evalJsSync(page, QStringLiteral("String(window.lateDone)")) == QStringLiteral("true");
+                    });
+                    reportStep(QStringLiteral("4g.split-return-finishes-script"), saving && shown && hiddenAgain && settled && preserved && ran,
+                        QStringLiteral("saving=%1 shown=%2 hidden=%3 settled=%4 loading=%5 ran=%6")
+                            .arg(saving).arg(shown).arg(hiddenAgain).arg(settled).arg(preserved).arg(ran));
+
+                    // A real edit must keep the page loaded across the next idle deadline.
+                    if (page) {
+                        page->forceActiveFocus();
+                        evalJsSync(page, QStringLiteral("document.getElementById('draft').focus()"));
+                        QKeyEvent down(QEvent::KeyPress, Qt::Key_X, Qt::NoModifier, QStringLiteral("x"));
+                        QKeyEvent up(QEvent::KeyRelease, Qt::Key_X, Qt::NoModifier, QStringLiteral("x"));
+                        QCoreApplication::sendEvent(rootWindow, &down);
+                        QCoreApplication::sendEvent(rootWindow, &up);
+                    }
+                    auto hasDraft = [&]() {
+                        return page && evalJsSync(page, QStringLiteral("document.getElementById('draft').value")) == QStringLiteral("x");
+                    };
+                    bool const typed = pumpUntil([&]() {
+                        return page && (page->discardBlockers(DiscardReason::Inactivity) & DiscardBlocker::UserEdits)
+                            && hasDraft();
+                    });
+                    hideAndAge();
+                    bool const protectedDraft = !lifecycle->isDiscardInFlight(pane) && !tabMgr->isTabUnloaded(pane);
+                    tabMgr->activateTab(pane);
+                    bool const kept = page && page->webContentPid() == pagePid && hasDraft();
+                    reportStep(QStringLiteral("4g.split-draft-survives"), typed && protectedDraft && kept,
+                        QStringLiteral("typed=%1 loaded=%2 kept=%3").arg(typed).arg(protectedDraft).arg(kept));
+                    tabMgr->activateTab(tabB);
+                    tabMgr->closeTab(pane);
+                    tabMgr->closeTab(mate);
                 }
 
                 // ---- Step 4c (RAV-48 / RAV-70): chosen files keep a tab loaded; stale POST result unloads safely ----
