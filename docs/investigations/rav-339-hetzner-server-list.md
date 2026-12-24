@@ -31,8 +31,7 @@ signed-in page: [issue 15593](https://github.com/LadybirdBrowser/ladybird/issues
 own page was not looked at, but what they saw matches in each detail, and it doesn't depend on the account: any project
 with a server fails, each time. So a reload doesn't help.
 
-Not new: the Ravel of Dec 16 has the same message. `main` pins the same Ladybird commit as nightly 13. A newer
-Ladybird was not looked at.
+Not new: the Ravel of Dec 16 has the same message, and so does Ladybird of Dec 24 (`ef58971a`).
 
 ## Ruled out
 
@@ -66,8 +65,15 @@ where a write to an object has already failed and strict mode code gets the `Typ
 - The other place in that file with the same message is for `undefined` and `null`, which have no getters: left alone.
   Private names (`#x`) have a message of their own. Numbered properties (`object[0]`) keep the old message.
 
-`tests/ladybird-regressions/getter-only-message/run.sh` is the test, in the cloud test and for the nightly: 35 cases, of
-which 16 fail in nightly 13 and none in Chromium 155. We don't run Ladybird's own tests; three of them expect the old text for
+`tests/ladybird-regressions/getter-only-message/run.sh` is the test, in the cloud test and for the nightly: 35 cases.
+Built on Ladybird `ef58971a` (Dec 24), whose own message is still the old one:
+
+| | Test | Copy of Hetzner's page, nothing changed |
+| --- | --- | --- |
+| without the patch | 16 of 35 fail (nightly 13: the same 16) | "An unknown error has occurred", no server |
+| with the patch | all pass (Chromium 155: all pass) | the server and the load balancer are listed, no error |
+
+We don't run Ladybird's own tests; three of them expect the old text for
 a property with only a getter (`RegExp.legacy.js`, `svg-href.txt`, `track-members.txt`).
 
 Hetzner could also fix it, by looking whether the property has a setter instead of reading the message.
