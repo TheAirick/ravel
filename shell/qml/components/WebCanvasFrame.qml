@@ -325,6 +325,31 @@ Item {
         return items
     }
 
+    // Why there is nothing to fill, in plain words (RAV-316).
+    function _noLoginBoxText(reason, blockedHost) {
+        switch (reason) {
+        case "otherSite":
+            return blockedHost.length > 0
+                ? qsTr("The login box on this page belongs to another site (%1), so Ravel won't fill it.").arg(blockedHost)
+                : qsTr("The login box on this page belongs to another site, so Ravel won't fill it.")
+        case "notSecure":
+            return qsTr("The login box on this page isn't on a secure (HTTPS) connection, so Ravel won't fill it.")
+        case "unverifiable":
+            return qsTr("Ravel can't tell which site the login box on this page belongs to, so it won't fill it.")
+        case "hidden":
+            return qsTr("The login box on this page is hidden, covered or scrolled away, so Ravel left it alone. If you can see it, click its field, then try again.")
+        case "tooMany":
+            return qsTr("This page has too many parts for Ravel to search them all. Click the username or password field, then try again.")
+        case "loading":
+            return qsTr("This page is still loading. Try again in a moment.")
+        case "busy":
+            return qsTr("This page isn't answering right now. Try again in a moment.")
+        case "readOnly":
+            return qsTr("The login box is locked until you click it. Click it, then try again.")
+        }
+        return qsTr("No login or password field found on this page.")
+    }
+
     function handleAutofillFieldDetected(webView, ctx) {
         if (!webView || !ctx)
             return
@@ -346,7 +371,8 @@ Item {
                 if (!CredentialManager.isOriginEligible(pageUrl)) {
                     canvasFrame.webContextToastRequested(qsTr("Password autofill is only available on HTTPS pages."), false)
                 } else {
-                    canvasFrame.webContextToastRequested(qsTr("No login or password field found on this page."), true)
+                    var reason = String(ctx.reason || "none")
+                    canvasFrame.webContextToastRequested(_noLoginBoxText(reason, String(ctx.blockedHost || "")), reason === "none")
                 }
             } else if (autofillPopup.visible && _activeAutofillView === webView) {
                 autofillPopup.closeInternally()
@@ -2094,7 +2120,7 @@ Item {
             var tid = Number(ctx.tabId !== undefined ? ctx.tabId : -1)
             var origin = String(ctx.origin || "")
             var kind = String(ctx.fieldKind || "")
-            CredentialManager.fillCredential(tid, origin, providerId, itemId, Boolean(totpOnly), kind)
+            CredentialManager.fillCredential(tid, origin, providerId, itemId, Boolean(totpOnly), kind, String(ctx.fieldToken || ""))
             if (canvasFrame.tabManager)
                 canvasFrame.tabManager.focusActiveWebView()
         }
@@ -2171,7 +2197,8 @@ Item {
                 width: Number(ctx.width || 240),
                 height: Number(ctx.height || 34)
             }
-            var host = CredentialManager.displayHostForUrl(String(ctx.url || origin))
+            // The site of the login box, which may be in a frame of the page.
+            var host = CredentialManager.displayHostForUrl(String(origin))
             autofillPopup.openForField(view, rect, origin, host, entries, kind, String(statusMessage || ""), manual)
         }
     }

@@ -592,12 +592,13 @@ void TabManager::bindToWebApplication()
             CredentialSecret const& secret,
             bool totpOnly,
             QString const& fieldKind,
-            QString& detailOut) -> CredentialManager::FillOutcome {
+            QString const& fieldToken,
+            CredentialManager::FillDone done) {
             if (!selfForCreds) {
-                detailOut = QStringLiteral("Browser window closed before autofill completed.");
-                return CredentialManager::FillOutcome::Failed;
+                done(CredentialManager::FillOutcome::Failed, QStringLiteral("Browser window closed before autofill completed."));
+                return;
             }
-            return selfForCreds->fillAutofillCredential(tabId, expectedOrigin, secret, totpOnly, fieldKind, detailOut);
+            selfForCreds->fillAutofillCredential(tabId, expectedOrigin, secret, totpOnly, fieldKind, fieldToken, std::move(done));
         });
 
     QPointer<TabManager> selfForPeek(this);
@@ -890,49 +891,36 @@ void TabManager::bumpTabNavigationGenerationForTesting(int tabId)
     m_testNavGenOverrides[tabId] = m_testNavGenOverrides.value(tabId, 0) + 1;
 }
 
-CredentialManager::FillOutcome TabManager::fillAutofillCredential(
+void TabManager::fillAutofillCredential(
     int tabId,
     QString const& expectedOrigin,
     CredentialSecret const& secret,
     bool totpOnly,
     QString const& fieldKind,
-    QString& detailOut)
+    QString const& fieldToken,
+    CredentialManager::FillDone done)
 {
+    using Outcome = CredentialManager::FillOutcome;
     auto const* entry = tabById(tabId);
     if (!entry || !entry->isLoaded || !entry->internalPage.isEmpty()) {
-        detailOut = QStringLiteral("Tab is no longer active for autofill.");
-        return CredentialManager::FillOutcome::Failed;
+        done(Outcome::Failed, QStringLiteral("Tab is no longer active for autofill."));
+        return;
     }
     if (isTabSandboxedSession(*entry)) {
-        detailOut = QStringLiteral("Your saved logins are off in this Space.");
-        return CredentialManager::FillOutcome::AbortedOriginMismatch;
+        done(Outcome::AbortedOriginMismatch, QStringLiteral("Your saved logins are off in this Space."));
+        return;
     }
     if (m_activeTabId != tabId) {
-        detailOut = QStringLiteral("Switched away from tab before autofill completed.");
-        return CredentialManager::FillOutcome::AbortedOriginMismatch;
+        done(Outcome::AbortedOriginMismatch, QStringLiteral("Switched away from tab before autofill completed."));
+        return;
     }
     RavelWebViewItem* view = webViewForTab(tabId);
     if (!view || !view->hasLivePageView()) {
-        detailOut = QStringLiteral("Page is not ready for autofill.");
-        return CredentialManager::FillOutcome::Failed;
+        done(Outcome::Failed, QStringLiteral("Page is not ready for autofill."));
+        return;
     }
-    if (!CredentialMatcher::originsMatchExactly(view->url(), expectedOrigin)) {
-        detailOut = QStringLiteral("Page navigated to a different origin before autofill completed.");
-        return CredentialManager::FillOutcome::AbortedOriginMismatch;
-    }
-    bool const ok = view->fillCredentials(
-        expectedOrigin,
-        secret.username,
-        secret.password,
-        secret.totp,
-        totpOnly,
-        fieldKind);
-    if (!ok) {
-        detailOut = QStringLiteral("Page origin changed before autofill completed.");
-        return CredentialManager::FillOutcome::AbortedOriginMismatch;
-    }
-    return CredentialManager::FillOutcome::Succeeded;
+    // The view checks the origin of the frame the login box is in, and of every frame around it.
+    view->fillCredentials(expectedOrigin, secret, totpOnly, fieldKind, fieldToken, std::move(done));
 }
-
 
 } // namespace Ravel

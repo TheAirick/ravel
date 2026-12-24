@@ -18,6 +18,7 @@
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QThread>
 
 #include <atomic>
@@ -608,10 +609,10 @@ void testSecretServiceMetadataOnlyIndexingAndSingleFetch()
     // Explicit fill fetches ONLY the single selected object path!
     QString filledUser;
     QString filledPw;
-    mgr.setFillTabCallback([&](int, QString const&, Ravel::CredentialSecret const& s, bool, QString const&, QString&) {
+    mgr.setFillTabCallback([&](int, QString const&, Ravel::CredentialSecret const& s, bool, QString const&, QString const&, Ravel::CredentialManager::FillDone done) {
         filledUser = s.username;
         filledPw = s.password;
-        return Ravel::CredentialManager::FillOutcome::Succeeded;
+        done(Ravel::CredentialManager::FillOutcome::Succeeded, {});
     });
     bool ssSucceeded = false;
     QObject::connect(&mgr, &Ravel::CredentialManager::autofillSucceeded,
@@ -758,16 +759,22 @@ void testCredentialManagerDetectionAndSecurityFlow()
         QString filledPw;
         QString filledTotp;
         QString receivedFieldKind;
-        mgr.setFillTabCallback([&](int, QString const& expectedOrigin, Ravel::CredentialSecret const& s, bool totpOnly, QString const& fieldKind, QString& detail) {
+        QString receivedFieldToken;
+        mgr.setFillTabCallback([&](int, QString const& expectedOrigin, Ravel::CredentialSecret const& s, bool totpOnly, QString const& fieldKind, QString const& fieldToken, Ravel::CredentialManager::FillDone done) {
             if (!Ravel::CredentialMatcher::originsMatchExactly(currentTabUrl, expectedOrigin)) {
-                detail = QStringLiteral("Origin navigated away");
-                return Ravel::CredentialManager::FillOutcome::AbortedOriginMismatch;
+                done(Ravel::CredentialManager::FillOutcome::AbortedOriginMismatch, QStringLiteral("Origin navigated away"));
+                return;
             }
+            receivedFieldToken = fieldToken;
             receivedFieldKind = fieldKind;
             filledTotp = s.totp;
             if (!totpOnly)
                 filledPw = s.password;
-            return Ravel::CredentialManager::FillOutcome::Succeeded;
+            // The page answers later, and RAV-316: only its first answer counts.
+            QTimer::singleShot(30, [done] {
+                done(Ravel::CredentialManager::FillOutcome::Succeeded, {});
+                done(Ravel::CredentialManager::FillOutcome::Failed, {});
+            });
         });
 
         bool succeeded = false;
@@ -777,8 +784,11 @@ void testCredentialManagerDetectionAndSecurityFlow()
                 succeeded = true;
                 succeededHost = host;
             });
-        mgr.fillCredential(12, QStringLiteral("https://github.com"), QStringLiteral("1password"), QStringLiteral("gh-1"), false, QStringLiteral("password"));
+        mgr.fillCredential(12, QStringLiteral("https://github.com"), QStringLiteral("1password"), QStringLiteral("gh-1"), false, QStringLiteral("password"), QStringLiteral("2:7:2:9"));
+        expect(waitUntil([&]() { return !filledPw.isEmpty(); }) && !succeeded,
+            QStringLiteral("RAV-316: a fill is not called done before the page has answered"));
         expect(waitUntil([&]() { return succeeded; }), QStringLiteral("explicit fillCredential succeeds"));
+        expect(receivedFieldToken == QStringLiteral("2:7:2:9"), QStringLiteral("RAV-316: the frame of the login box reaches the fill"));
         expect(filledPw == secretPw
                 && filledTotp.isEmpty()
                 && receivedFieldKind == QStringLiteral("password")
@@ -842,6 +852,60 @@ void testCredentialManagerDetectionAndSecurityFlow()
         }
         expect(!leakedToDisk, QStringLiteral("zero plaintext secrets written anywhere on disk"));
     }
+}
+
+void testFramesAndSites()
+{
+    using Matcher = Ravel::CredentialMatcher;
+    using Trust = Matcher::FrameTrust;
+    struct Case {
+        char const* page;
+        char const* url;
+        char const* origin;
+        Trust trust;
+    };
+    Case const cases[] = {
+        { "https://www.bank.com", "https://www.bank.com/login", "https://www.bank.com", Trust::Allowed },
+        { "https://www.bank.com", "https://secure.bank.com/box?x=1", "https://secure.bank.com", Trust::Allowed },
+        { "https://www.bank.com", "https://secure.bank.com:8443/", "https://secure.bank.com:8443", Trust::Allowed },
+        { "https://www.bank.co.uk", "https://login.bank.co.uk/", "https://login.bank.co.uk", Trust::Allowed },
+        { "http://127.0.0.1:8001", "http://127.0.0.1:8002/", "http://127.0.0.1:8002", Trust::Allowed },
+        // String endings are not sites.
+        { "https://www.bank.com", "https://evilbank.com/", "https://evilbank.com", Trust::OtherSite },
+        { "https://bank.com", "https://bank.com.evil.net/", "https://bank.com.evil.net", Trust::OtherSite },
+        { "https://a.co.uk", "https://b.co.uk/", "https://b.co.uk", Trust::OtherSite },
+        { "https://alice.github.io", "https://bob.github.io/", "https://bob.github.io", Trust::OtherSite },
+        { "https://alice.pages.dev", "https://bob.pages.dev/", "https://bob.pages.dev", Trust::OtherSite },
+        { "https://a.squarespace.com", "https://b.squarespace.com/", "https://b.squarespace.com", Trust::OtherSite },
+        { "http://127.0.0.1:8001", "http://127.0.0.2:8001/", "http://127.0.0.2:8001", Trust::OtherSite },
+        { "https://localhost:1", "http://localhost:2/", "http://localhost:2", Trust::OtherSite },
+        // No https.
+        { "https://www.bank.com", "http://www.bank.com/", "http://www.bank.com", Trust::NotSecure },
+        { "https://www.bank.com", "http://evil.net/", "http://evil.net", Trust::OtherSite },
+        // No site of their own, whatever they inherit or say.
+        { "https://www.bank.com", "https://www.bank.com/login", "null", Trust::Unverifiable },
+        { "https://www.bank.com", "about:srcdoc", "https://www.bank.com", Trust::Unverifiable },
+        { "https://www.bank.com", "about:blank", "https://www.bank.com", Trust::Unverifiable },
+        { "https://www.bank.com", "blob:https://www.bank.com/1b2c", "https://www.bank.com", Trust::Unverifiable },
+        { "https://www.bank.com", "data:text/html,x", "null", Trust::Unverifiable },
+        { "https://www.bank.com", "https://www.bank.com/", "https://secure.bank.com", Trust::Unverifiable },
+        { "https://www.bank.com", "", "", Trust::Unverifiable },
+        { "http://www.bank.com", "http://www.bank.com/", "http://www.bank.com", Trust::Unverifiable },
+    };
+    for (Case const& c : cases) {
+        expect(Matcher::judgeFrame(QString::fromLatin1(c.page), QString::fromLatin1(c.url), QString::fromLatin1(c.origin)) == c.trust,
+            QStringLiteral("RAV-316: frame %1 (origin %2) in %3").arg(QString::fromLatin1(c.url), QString::fromLatin1(c.origin), QString::fromLatin1(c.page)));
+    }
+
+    Ravel::CredentialEntry entry;
+    entry.itemId = QStringLiteral("bank-1");
+    entry.hosts = { QStringLiteral("other.net"), QStringLiteral("https://signin.bank.com/x") };
+    auto sibling = [&](char const* page) { return Matcher::siblingHostOfEntry(entry, Matcher::parseEligibleOrigin(QString::fromLatin1(page))); };
+    expect(sibling("https://www.bank.com") == QStringLiteral("signin.bank.com"), QStringLiteral("RAV-316: a login saved for a sibling host is named"));
+    expect(sibling("https://signin.bank.com").isEmpty(), QStringLiteral("RAV-316: a login that is offered needs no such word"));
+    expect(sibling("https://www.bank.net").isEmpty(), QStringLiteral("RAV-316: another site's login is not named"));
+    expect(!Matcher::entryMatchesOrigin(entry, Matcher::parseEligibleOrigin(QStringLiteral("https://www.bank.com"))),
+        QStringLiteral("RAV-316: a login for a sibling host is still never offered"));
 }
 
 void testCredentialsConfigRoundTripAndReset()
@@ -1463,6 +1527,7 @@ int main(int argc, char** argv)
     testSubprocessGetsHostEnvironment();
     testSecretServiceMetadataOnlyIndexingAndSingleFetch();
     testCredentialManagerDetectionAndSecurityFlow();
+    testFramesAndSites();
     testCredentialsConfigRoundTripAndReset();
     testIndexFailureRecoveryAndLargeVaultCaps();
     testOnePasswordAfterRavelRestartsItself();
