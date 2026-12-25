@@ -789,14 +789,17 @@ Item {
                                 }
 
                                 Rectangle {
+                                    objectName: "recentClosedDivider"
                                     visible: recentRow.index > 0
                                     anchors.top: parent.top
                                     anchors.left: recentContent.left
                                     anchors.right: recentContent.right
                                     height: 1
-                                    // Scale after layout so each line covers a whole number of physical pixels.
+                                    // Scale after layout so each line covers a whole number of physical pixels. It is the
+                                    // window's ratio, because on Wayland the screen says 2 for every scale between 1 and 2.
                                     transform: Scale {
-                                        readonly property real dpr: recentRow.Screen.devicePixelRatio
+                                        readonly property var win: recentRow.Window.window
+                                        readonly property real dpr: (win && win.devicePixelRatio > 0) ? win.devicePixelRatio : 1.0
                                         yScale: Math.max(1, Math.round(dpr)) / dpr
                                     }
                                     color: Theme.settingsRowDivider

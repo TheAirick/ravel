@@ -28,6 +28,7 @@
 #include <QTemporaryDir>
 #include <QThread>
 #include <QUrl>
+#include <QtMath>
 
 #include <algorithm>
 #include <cmath>
@@ -403,9 +404,57 @@ qreal inkRight(QImage const& img, QRectF const& area, qreal scale)
     return -1;
 }
 
-// What each kind of row shows, and that the highlight of every row stays inside the box: 1, 2 and 4
-// rows, dark and light, at this window's scale. Every pointer move and click is a QMouseEvent sent to
-// the shell's own offscreen window.
+// RAV-353: the line drawn at a row's top edge, in drawn pixels.
+struct RowLine {
+    int thick { 0 };
+    int left { 0 }; // its first column
+    int right { 0 }; // the column after its last
+    bool whole { true }; // no gaps, and every row of pixels has the same ends
+};
+
+// `edge` is that top edge and `box` the rounded box, in window coordinates. Icons and words stay further
+// than 6 px from a row's edge, so only the line can differ from the bare box above and below it.
+RowLine measureRowLine(QImage const& img, QRectF const& box, qreal edge, qreal scale)
+{
+    RowLine out;
+    int const y0 = qRound((edge - 6) * scale);
+    int const y1 = qRound((edge + 6) * scale);
+    int const x0 = qCeil((box.left() + 2) * scale);
+    int const x1 = qFloor((box.right() - 2) * scale) - 1;
+    if (y0 < 0 || y1 >= img.height() || x0 < 0 || x1 >= img.width() || x0 >= x1)
+        return out;
+    auto drawn = [&](int x, int y) {
+        QRgb const a = img.pixel(x, y0);
+        QRgb const b = img.pixel(x, y1);
+        QRgb const p = img.pixel(x, y);
+        return std::max({ std::abs(2 * qRed(p) - qRed(a) - qRed(b)), std::abs(2 * qGreen(p) - qGreen(a) - qGreen(b)),
+                   std::abs(2 * qBlue(p) - qBlue(a) - qBlue(b)) }) >= 10; // the line: about 30; the glow's grain: up to 3
+    };
+    for (int y = y0 + 1; y < y1; ++y) {
+        if (!drawn((x0 + x1) / 2, y))
+            continue;
+        int first = -1;
+        int last = -1;
+        int count = 0;
+        for (int x = x0; x <= x1; ++x) {
+            if (!drawn(x, y))
+                continue;
+            first = first < 0 ? x : first;
+            last = x;
+            ++count;
+        }
+        if (out.thick++ == 0) {
+            out.left = first;
+            out.right = last + 1;
+        }
+        out.whole = out.whole && count == last + 1 - first && first == out.left && last + 1 == out.right;
+    }
+    return out;
+}
+
+// What each kind of row shows, that the lines between rows are equally thick with 12 px left free at both
+// sides, and that the highlight of every row stays inside the box: 1, 2 and 4 rows, dark and light, at this
+// window's scale. Every pointer move and click is a QMouseEvent sent to the shell's own offscreen window.
 void checkRecentRows(Checks& c, QQuickWindow* window, TabManager* tabs, RavelConfig* config)
 {
     QQuickItem* const content = window->contentItem();
@@ -500,6 +549,23 @@ void checkRecentRows(Checks& c, QQuickWindow* window, TabManager* tabs, RavelCon
             { "folder", "Folder of 2 tabs", "" },
         };
         QImage const idle = grab();
+
+        // Three lines, and none above the first row. On Wayland at 1.2, 1.6 or 1.8 they came out 1 and 2 pixels thick.
+        QStringList lines;
+        bool even = rowAt(0) && !findVisibleItem(rowAt(0), QStringLiteral("recentClosedDivider"));
+        int thick = 0;
+        for (int i = 1; i < 4 && rowAt(i); ++i) {
+            QRectF const box = sceneRectOf(rowAt(i)->parentItem()->parentItem());
+            RowLine const line = measureRowLine(idle, box, sceneRectOf(rowAt(i)).top(), scale);
+            thick = i == 1 ? line.thick : thick;
+            even = even && line.whole && line.thick == thick && std::abs(line.thick - scale) <= 0.51
+                && std::abs(line.left - (box.left() + 12) * scale) <= 1 && std::abs((box.right() - 12) * scale - line.right) <= 1;
+            lines.append(QStringLiteral("%1px(left=%2 right=%3 whole=%4)").arg(line.thick)
+                    .arg(line.left - box.left() * scale, 0, 'f', 1).arg(box.right() * scale - line.right, 0, 'f', 1).arg(line.whole));
+        }
+        c.step(QStringLiteral("recent-rows.lines.%1").arg(theme), even && lines.size() == 3,
+            QStringLiteral("scale=%1 margin=%2 %3").arg(scale).arg(12 * scale).arg(lines.join(QLatin1Char(' '))));
+
         qreal siteRight = -1;
         for (int i = 0; i < 4; ++i) {
             Expected const& e = expected[i];
@@ -581,13 +647,13 @@ void checkRecentRows(Checks& c, QQuickWindow* window, TabManager* tabs, RavelCon
     pumpMs(40);
 }
 
-// The same rows in a second shell at twice the scale; its lines are passed on. Its verdict is its last
+// The same rows in a second shell at another scale; its lines are passed on. Its verdict is its last
 // line, not its exit status (see runScaledChild in SelectDropdownVerify.cpp).
-void checkRecentRowsAtScale2(Checks& c)
+void checkRecentRowsAtScale(Checks& c, QString const& factor)
 {
     QProcess child;
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-    env.insert(QStringLiteral("QT_SCALE_FACTOR"), QStringLiteral("2"));
+    env.insert(QStringLiteral("QT_SCALE_FACTOR"), factor);
     env.insert(QString::fromLatin1(kRecentRowsOnlyEnv), QStringLiteral("1"));
     child.setProcessEnvironment(env);
     child.setProcessChannelMode(QProcess::MergedChannels);
@@ -612,9 +678,9 @@ void checkRecentRowsAtScale2(Checks& c)
         if (!failed && !line.startsWith(QStringLiteral("PASS ")))
             continue;
         ++checks;
-        c.step(QStringLiteral("2x.") + line.mid(5).section(QStringLiteral(" ("), 0, 0), !failed, line.section(QStringLiteral(" ("), 1).chopped(1));
+        c.step(factor + QStringLiteral("x.") + line.mid(5).section(QStringLiteral(" ("), 0, 0), !failed, line.section(QStringLiteral(" ("), 1).chopped(1));
     }
-    c.step(QStringLiteral("recent-rows.scale-2-run"), done() && checks == 11, QStringLiteral("%1 checks in the second shell").arg(checks));
+    c.step(QStringLiteral("recent-rows.scale-%1-run").arg(factor), done() && checks == 13, QStringLiteral("%1 checks in the second shell").arg(checks));
 }
 
 
@@ -1133,9 +1199,11 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
                 .arg(multiWinOk).arg(zeroChromeOk).arg(splitDraftOk).arg(folderLineOk).arg(folderBackOk));
     }
 
-    // ---- 5b. RAV-314: what the rows of Recently closed show, and their highlight, at scale 1 and 2 ----
+    // ---- 5b. RAV-314: what the rows of Recently closed show, and their highlight, at scale 1, 1.6 and 2 ----
     checkRecentRows(c, window, tabs, config);
-    checkRecentRowsAtScale2(c);
+    // At 1.6 a line of 1 px that isn't fitted to whole pixels is drawn 1 or 2 pixels thick, depending on the row.
+    checkRecentRowsAtScale(c, QStringLiteral("1.6"));
+    checkRecentRowsAtScale(c, QStringLiteral("2"));
 
     // ---- 6. RAV-83: Start page glass / border / radius / shadow parity with TabHoverPopover ----
     {
