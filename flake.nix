@@ -327,6 +327,19 @@
 
                     sed -i '/iconutil/d' UI/CMakeLists.txt
 
+                    # RAV-59: since Dec 25 2026 upstream builds its Rust crates from a recording of
+                    # cargo (LADYBIRD_CARGO_REPLAY). While recording, cargo runs
+                    # Meta/CargoReplay/recorder.py itself, and its "#!/usr/bin/env python3" names a
+                    # program the Nix sandbox doesn't have. Point the scripts there at this build's
+                    # python3. Sources from before that don't have the folder.
+                    if [ -d Meta/CargoReplay ]; then
+                      patchShebangs --build Meta/CargoReplay
+                      if find Meta/CargoReplay -type f -perm -0100 -exec head -qn1 {} + | grep -F '/usr/bin/env'; then
+                        echo "error: a script in Ladybird's Meta/CargoReplay still starts through /usr/bin/env, which the sandbox doesn't have; is its interpreter in nativeBuildInputs? (flake.nix)" >&2
+                        exit 1
+                      fi
+                    fi
+
                     # New Rust releases can deprecate APIs used by upstream crates.
                     substituteInPlace Meta/CMake/rust_crate.cmake \
                       --replace-fail 'set(RUSTC_TARGET_FLAGS -Dwarnings ' 'set(RUSTC_TARGET_FLAGS '

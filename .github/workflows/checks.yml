@@ -59,6 +59,7 @@ jobs:
         run: |
           python3 scripts/test_build_block_lists.py
           python3 scripts/test_ladybird_sdk_scripts.py
+          python3 scripts/test_ladybird_cargo_replay.py
           python3 scripts/test_licenses.py
           python3 scripts/chaos/test_chaos_scoring.py
           python3 scripts/tests/test_stamp_arch_pkgbuild.py

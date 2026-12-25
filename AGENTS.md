@@ -48,6 +48,8 @@ nix develop --command python3 scripts/test_changelog.py
 nix develop --command python3 scripts/chaos/test_chaos_scoring.py
 # 1d. The two SDK recipes (flake.nix; packaging/scripts/make-ladybird-sdk.sh for AUR and Flatpak) make the same headers
 nix develop --command python3 scripts/test_ladybird_sdk_scripts.py
+# 1d2. Ladybird's recorded Rust builds: its scripts start in the Nix sandbox, and the CPU check still sees Rust's flags
+nix develop --command python3 scripts/test_ladybird_cargo_replay.py
 # 1e. Every package names the licence of the bundled font
 nix develop --command python3 scripts/test_licenses.py
 # 1f. A speed test result names the Ravel that was measured, not the checkout (RAV-308)
