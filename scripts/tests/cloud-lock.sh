@@ -5,8 +5,8 @@
 # runic-cloud-build, gcloud and ssh record whether a build step ran.
 #   scripts/tests/cloud-lock.sh
 #
-#   1. Another process holds the lock; scripts/cloud-build.sh and scripts/cloud-test.sh queue for
-#      it; only their waiting `flock` child is killed. Each must exit 75 and run nothing.
+#   1. Another process holds the lock; scripts/cloud-build.sh, scripts/cloud-test.sh and
+#      scripts/arch-early-check.sh queue for it; only their waiting `flock` child is killed. Each must exit 75 and run nothing.
 #   2. RAVEL_CLOUD_LOCK_HELD=1 is not trusted on its own: fd 9 closed, fd 9 on another file, or fd 9
 #      on the lock file while someone else holds the lock -> exit 75, nothing run.
 #   3. The normal paths still work: a free lock, a lock that is released while queued, and a lock
@@ -138,6 +138,7 @@ main() {
   local cb=$root/scripts/cloud-build.sh ct=$root/scripts/cloud-test.sh
   interrupted "cloud-build.sh" "$cb" . ravel
   interrupted "cloud-test.sh --host" "$ct" --host fake@ravel-cloud-lock.invalid --skip-cargo
+  interrupted "arch-early-check.sh" "$root/scripts/arch-early-check.sh" --logs "$T/arch-logs"
 
   # --- RAVEL_CLOUD_LOCK_HELD=1 must be backed by a real lock on fd 9 ------------------------------
   local rc

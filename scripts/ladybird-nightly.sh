@@ -60,7 +60,12 @@
 # scripts/cloud-build.sh of .#ladybird-engine, .#ravel, .#ravel-tests (each GC-rooted on the builder
 # and here, under ~/.cache/ravel/gc-roots/ladybird-nightly-<date>-*, the newest 7 dates kept) ->
 # patch regression tests -> scripts/cloud-test.sh --worktree (and the same on --base for the
-# baseline, with --copy-back) -> scripts/ladybird-smoke.sh on both builds -> report.
+# baseline, with --copy-back) -> scripts/arch-early-check.sh -> scripts/ladybird-smoke.sh on both
+# builds -> report.
+#
+# scripts/arch-early-check.sh (RAV-347: does Ravel still compile on today's Arch Linux?) is one line in
+# the report. It never changes the verdict or the exit code, whatever comes out of it. It runs on the new
+# pin; when the new pin doesn't build, on the current one, if that engine is on the machine.
 #
 # A pass needs all of it: both builds, a cloud-test table of the new pin that agrees with its exit
 # code, the current pin's table, every step that passed there still passing (a missing row or
@@ -131,7 +136,7 @@ while [ $# -gt 0 ]; do
     --ravel) RAVEL_ARG=${2:-}; shift 2 ;;
     --engine) ENGINE_ARG=${2:-}; shift 2 ;;
     --apply-drops) APPLY_DROPS=1; shift ;;
-    -h|--help) sed -n '2,85p' "$0" | sed 's/^# \{0,1\}//'; return 0 ;;
+    -h|--help) sed -n '2,/^set -uo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; return 0 ;;
     *) echo "ladybird-nightly: unknown argument: $1 (see --help)" >&2; return 2 ;;
   esac
 done
@@ -340,6 +345,7 @@ for attr in ladybird-engine ravel ravel-tests; do
   printf '%s\t%s\t%s\t%s\n' "$attr" "$rc" $((SECONDS - start)) "$out" >> "$RUN/build.tsv"
   if [ "$rc" != 0 ]; then
     note "Full .#$attr build log: $RUN/build-$attr.log"
+    case "$rc" in 69|70|71|75) ;; *) arch_check base ;; esac # not when the machine itself is the problem
     finish; return $?
   fi
   nix-store --add-root "$GCROOTS/ladybird-nightly-$DATE-$attr" --indirect --realise "$out" >/dev/null 2>&1 \
@@ -363,6 +369,7 @@ if [ -s "$RUN/queue-check.tsv" ]; then
     [ "$decision" = stop ] && echo "patch $name: $why (log: $RUN/patch-tests/$name.log)" >> "$RUN/patch_stop.txt"
   done < "$RUN/queue.tsv"
   if [ "$qrc" = 10 ]; then
+    arch_check base
     finish; return $?
   fi
 fi
@@ -415,6 +422,8 @@ else
   fi
 fi
 
+arch_check new
+
 # The cloud part is over: let the shared builder go (or delete the own VM). The smoke runs here.
 shared_release
 [ "$OWN_VM" = 1 ] && own_vm_down
@@ -464,6 +473,24 @@ fi
 
 finish
 return $?
+}
+
+# arch_check new|base: scripts/arch-early-check.sh on the bump (new) or on the current pin (base), on the machine
+# this run already has. Leaves arch_check.tsv (which, exit code, seconds) and its logs for the report. Always 0:
+# it must not touch the verdict.
+arch_check() {
+  local script=${LBN_ARCH_CHECK:-$WT/scripts/arch-early-check.sh} args=(--worktree) rc start=$SECONDS
+  if [ ! -x "$script" ]; then
+    note "This Ravel has no scripts/arch-early-check.sh, so Arch Linux was not checked."
+    return 0
+  fi
+  [ "$1" = new ] || args=(--rev "$BASE_SHA")
+  log "does Ravel compile on today's Arch Linux? ($1 pin; only a line in the report)"
+  (cd "$WT" && "$script" "${args[@]}" "${TEST_HOST[@]}" --logs "$RUN/arch-check") > "$RUN/arch-check.log" 2>&1 8>&-
+  rc=$?
+  printf '%s\t%s\t%s\n' "$1" "$rc" $((SECONDS - start)) > "$RUN/arch_check.tsv"
+  log "Arch Linux: $(tail -n 1 "$RUN/arch-check.log")"
+  return 0
 }
 
 # cache_put FILE CACHE: cache a complete results table, with its checksum next to it.

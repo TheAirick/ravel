@@ -633,6 +633,47 @@ class Assemble(unittest.TestCase):
         self.assertEqual(ln.render_fragment(f["highlights"]),
                          "---\nkind: engine\n---\n- Pages with very deep nesting no longer crash.\n")
 
+    def arch(self, tsv, result=None, errors=None, **files):
+        """A complete run (or files) with what scripts/arch-early-check.sh left."""
+        run = {"build.tsv": self.BUILD, "test_rc.txt": "1\n", "tests-new.md": TABLE_BASE,
+               "tests-base.md": TABLE_BASE, "smoke_rc.txt": "0\n", "smoke-new.md": self.SMOKE,
+               "smoke-base.md": self.SMOKE, "meta.env": "smoke_base_fresh=1\n", "arch_check.tsv": tsv}
+        run.update(files)
+        d = self.run_dir(run)
+        (d / "arch-check").mkdir()
+        for name, text in (("result.txt", result), ("errors.txt", errors)):
+            if text is not None:
+                (d / "arch-check" / name).write_bytes(text if isinstance(text, bytes) else text.encode())
+        f = ln.assemble(d)
+        line = [x for x in ln.render_report(f).splitlines() if x.startswith("Arch Linux: ")]
+        self.assertEqual(len(line), 1)
+        return f, line[0]
+
+    def test_arch_check_is_only_a_line(self):
+        plain = self.full()
+        self.assertNotIn("Arch Linux", ln.render_report(plain))
+        cases = [("new\t0\t300\n", "0\tRavel compiles on today's Arch\n", None, "compiles", "compiles on today's Arch (with the new pin)"),
+                 ("new\t10\t300\n", "10\tthe browser does not compile\n", "a.cpp:1: error: `x`\nb\n", "broken",
+                  "**Warning: the browser does not compile** (with the new pin). First of 2 error line(s): `a.cpp:1: error: 'x'`"),
+                 ("new\t12\t9\n", "12\tthe mirror is down\n", None, "not-checked", "not checked (with the new pin): the mirror is down"),
+                 ("new\t75\t9\n", None, None, "not-checked", "the check ended with exit 75"),
+                 # Words that belong to another exit code are not believed, and rubbish never stops the report.
+                 ("new\t137\t9\n", "0\tRavel compiles\n", None, "not-checked", "the check ended with exit 137"),
+                 ("new\n", "", None, "not-checked", "exit ?"),
+                 ("new\tx\t\u00b2\n", b"\xff\xfe\x00", b"\xff", "not-checked", "exit x")]
+        for tsv, result, errors, state, words in cases:
+            with self.subTest(tsv=tsv):
+                f, line = self.arch(tsv, result, errors)
+                self.assertEqual((f["verdict"], f["reason"], f["exit_code"]), (plain["verdict"], plain["reason"], 0))
+                self.assertEqual(f["arch"]["state"], state)
+                self.assertIn(words, line)
+                self.assertIn("does not count for the verdict", line)
+
+    def test_arch_check_on_the_current_pin_after_build_broke(self):
+        f, line = self.arch("base\t0\t300\n", "0\tRavel compiles\n", **{"build.tsv": "ladybird-engine\t1\t1200\t\n"})
+        self.assertEqual((f["verdict"], f["exit_code"]), ("build-broke", 10))
+        self.assertIn("with the current pin, as the new one doesn't build", line)
+
     def test_regressed(self):
         f = self.full(**{"tests-new.md": table(**{"ravel-shell --verify-reader": ("FAIL", 30)})})
         self.assertEqual((f["verdict"], f["exit_code"]), ("tests-regressed", 11))

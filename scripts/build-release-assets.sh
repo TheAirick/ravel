@@ -174,9 +174,10 @@ PY
   [ "${st[0]}" = 0 ] && [ "${st[1]}" = 0 ] || { echo "build-release-assets: sending the source commit failed" >&2; return 70; }
 
   RUNNER=$(mktemp)
-  cat > "$RUNNER" <<'REMOTE'
-#!/usr/bin/env bash
-set -euo pipefail
+  # What runs on the build machine: the shared container functions, then this script's own part.
+  { printf '#!/usr/bin/env bash\nset -euo pipefail\n'; cat "$ROOT/scripts/lib/arch-container.sh"; } > "$RUNNER" \
+    || { echo "build-release-assets: cannot read scripts/lib/arch-container.sh" >&2; return 70; }
+  cat >> "$RUNNER" <<'REMOTE'
 
 export NIX_CONFIG="experimental-features = nix-command flakes"
 BASE="$HOME/ravel-release-build"
@@ -194,121 +195,18 @@ flock 8
 log() { echo "[release-assets] $*" | tee -a "$REPORT"; }
 : > "$REPORT"
 
-# Arch containers: pacman-key leaves a gpg-agent running inside each one. Unmounting lazily under it
-# keeps the whole workspace alive (up to 20 GB of tmpfs) after the script is gone, so stop it first,
-# unmount for real, and check at the end that nothing was left behind (RAV-196).
-WORKSPACE_LEAK=0
-
-# procs_inside DIR: PIDs whose root, working directory, program or open files are in DIR.
-procs_inside() {
-  { sudo find /proc/[0-9]*/{root,cwd,exe,fd} -maxdepth 1 -type l \( -lname "$1" -o -lname "$1/*" \) \
-      -printf '%h\n' 2>/dev/null || true; } | cut -d/ -f3 | sort -un
-}
-
-report_leak() {
-  local p
-  WORKSPACE_LEAK=1
-  log "ERROR: $1"
-  shift
-  for p in "$@"; do log "  still running: PID $p ($(cat "/proc/$p/comm" 2>/dev/null || echo gone))"; done
-}
-
-# stop_arch_container ROOTFS: stop the container's own gpg-agent, and wait until nothing runs in there.
-stop_arch_container() {
-  local rootfs=$1 left=""
-  if [ -x "$rootfs/usr/bin/gpgconf" ]; then
-    sudo chroot "$rootfs" /usr/bin/gpgconf --homedir /etc/pacman.d/gnupg --kill all >/dev/null 2>&1 || true
-  fi
-  for _ in $(seq 1 20); do
-    left=$(procs_inside "$rootfs")
-    [ -n "$left" ] || return 0
-    sleep 0.5
-  done
-  # shellcheck disable=SC2086 # one PID per word
-  report_leak "processes are still running inside $rootfs" $left
-}
-
-# unmount_dir DIR: a real unmount; detaching a mount that is still in use counts as a leak.
-unmount_dir() {
-  mountpoint -q "$1" || return 0
-  for _ in 1 2 3 4 5; do
-    sudo umount "$1" 2>/dev/null && return 0
-    sleep 1
-  done
-  report_leak "$1 is still in use; detached it"
-  sudo umount -l "$1" 2>/dev/null || true
-}
-
-close_arch_container() {
-  local rootfs=$1 m
-  stop_arch_container "$rootfs"
-  for m in "$rootfs/work" "$rootfs/dev/pts" "$rootfs/dev" "$rootfs/sys" "$rootfs/proc" "$rootfs"; do
-    unmount_dir "$m"
-  done
-}
-
-# tmpfs pages count as Shmem, so this shows whether an in-memory workspace was really given back.
-shmem_mb() { awk '/^Shmem:/ {print int($2 / 1024)}' /proc/meminfo; }
-
-check_workspace_released() {
-  local left now=0
-  left=$(procs_inside "$RUN/arch-build"; procs_inside "$RUN/verify-arch")
-  # shellcheck disable=SC2086 # one PID per word
-  [ -z "$left" ] || report_leak "processes still use the Arch workspace" $left
-  for _ in $(seq 1 10); do
-    now=$(shmem_mb)
-    [ "$now" -gt $((SHMEM_START + 1024)) ] || break
-    sleep 1
-  done
-  [ "$now" -le $((SHMEM_START + 1024)) ] \
-    || report_leak "the in-memory workspace was not given back (shared memory ${SHMEM_START} MB before, ${now} MB now)"
-  [ "$WORKSPACE_LEAK" = 1 ] \
-    || log "Arch workspace released: no process left, shared memory ${SHMEM_START} MB before, ${now} MB now"
-}
-
-# Sweep any old incomplete run directories left by previous interrupted runs (unmounting first).
-for old in "$BASE"/runs/*; do
-  [ -e "$old" ] || continue
-  [ "$old" = "$RUN" ] && continue
-  for old_rootfs in "$old"/{arch-build,verify-arch}/rootfs/root.x86_64; do
-    if [ -d "$old_rootfs" ]; then stop_arch_container "$old_rootfs"; fi
-  done
-  awk -v pfx="$old/" 'index($2, pfx) == 1 || $2 == substr(pfx, 1, length(pfx)-1) {print $2}' /proc/mounts \
-    | sort -r | while IFS= read -r m; do
-      sudo umount -l "$m" 2>/dev/null || true
-    done
-  sudo chmod -R u+w "$old" 2>/dev/null || true
-  sudo rm -rf "$old" 2>/dev/null || true
-done
-
+sweep_run_dirs '*'
 WORKSPACE_LEAK=0 # leftovers of an earlier run are reported above, but are not this run's failure
 SHMEM_START=$(shmem_mb)
 
-# Track every active container, mount or temp rootfs so EXIT cleans everything even on failure.
-ARCH_CONTAINERS=()
-CLEANUP_MOUNTS=()
-CLEANUP_DIRS=()
+# EXIT cleans up every container, mount and temp folder, even on failure (scripts/lib/arch-container.sh).
 cleanup() {
   local rc=$?
   set +e
-  local i
-  for i in "${ARCH_CONTAINERS[@]}"; do
-    stop_arch_container "$i"
-  done
-  for (( i=${#CLEANUP_MOUNTS[@]}-1; i>=0; i-- )); do
-    unmount_dir "${CLEANUP_MOUNTS[$i]}"
-  done
-  for (( i=${#CLEANUP_DIRS[@]}-1; i>=0; i-- )); do
-    local d="${CLEANUP_DIRS[$i]}"
-    [ -e "$d" ] && sudo chmod -R u+w "$d" 2>/dev/null
-    [ -e "$d" ] && sudo rm -rf "$d" 2>/dev/null
-  done
-  if [ "${#ARCH_CONTAINERS[@]}" -gt 0 ]; then
-    check_workspace_released
-    if [ "$WORKSPACE_LEAK" = 1 ] && [ "$rc" = 0 ]; then
-      log "ERROR: failing the run because of the leak above; the finished files are still in $OUT on this machine"
-      rc=1
-    fi
+  release_arch_workspace
+  if [ "$WORKSPACE_LEAK" = 1 ] && [ "$rc" = 0 ]; then
+    log "ERROR: failing the run because of the leak above; the finished files are still in $OUT on this machine"
+    rc=1
   fi
   exit "$rc"
 }
@@ -353,48 +251,6 @@ check_labels() {
     return 1
   fi
   log "Version labels in $where: PASS (browser, ravel and raveld show $BUILD_LABEL (${BUILD_SHA:0:7}, $BUILD_DATE))"
-}
-
-fetch_cached() {
-  local url=$1 dest=$2
-  if [ -s "$dest" ]; then
-    return 0
-  fi
-  local tmp="${dest}.part.$$"
-  curl -fsSL "$url" -o "$tmp"
-  mv -f "$tmp" "$dest"
-}
-
-ensure_arch_bootstrap() {
-  fetch_cached \
-    "https://geo.mirror.pkgbuild.com/iso/latest/archlinux-bootstrap-x86_64.tar.zst" \
-    "$CACHE/archlinux-bootstrap-x86_64.tar.zst"
-}
-
-mount_arch_rootfs() {
-  local rootfs=$1 work_host=$2
-  ARCH_CONTAINERS+=("$rootfs")
-  sudo mount --bind "$rootfs" "$rootfs"
-  CLEANUP_MOUNTS+=("$rootfs")
-  sudo mkdir -p "$rootfs/work"
-  sudo mount --bind /proc "$rootfs/proc"; CLEANUP_MOUNTS+=("$rootfs/proc")
-  sudo mount --bind /sys "$rootfs/sys"; CLEANUP_MOUNTS+=("$rootfs/sys")
-  sudo mount --bind /dev "$rootfs/dev"; CLEANUP_MOUNTS+=("$rootfs/dev")
-  sudo mount --bind /dev/pts "$rootfs/dev/pts"; CLEANUP_MOUNTS+=("$rootfs/dev/pts")
-  sudo mount --bind "$work_host" "$rootfs/work"; CLEANUP_MOUNTS+=("$rootfs/work")
-  sudo cp -L /etc/resolv.conf "$rootfs/etc/resolv.conf"
-}
-
-init_arch_pacman() {
-  local rootfs=$1
-  sudo chroot "$rootfs" /bin/bash -euo pipefail -c '
-    echo "Server = https://geo.mirror.pkgbuild.com/\$repo/os/\$arch" > /etc/pacman.d/mirrorlist
-    sed -i "s/^#DisableSandbox/DisableSandbox/" /etc/pacman.conf || true
-    grep -q "^DisableSandbox" /etc/pacman.conf || sed -i "/^\[options\]/a DisableSandbox" /etc/pacman.conf
-    sed -i "s/^CheckSpace/#CheckSpace/" /etc/pacman.conf
-    pacman-key --init >/dev/null 2>&1
-    pacman-key --populate archlinux >/dev/null 2>&1
-  '
 }
 
 build_arch_asset() {
