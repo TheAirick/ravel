@@ -709,6 +709,17 @@ void runAddressRetryVerify(QQmlApplicationEngine& engine, AddressRetryFixtureSer
             }, 3000);
             QMetaObject::invokeMethod(palette, "executeIndexWithOptions", Q_ARG(QVariant, row), Q_ARG(QVariant, newTab));
         };
+        // The address retry above still has its own window. A palette search opens beside it.
+        auto searchWindow = [&]() -> QQuickWindow* {
+            for (auto* w : root->findChildren<QQuickWindow*>(QStringLiteral("miniRavelWindow")))
+                if (w->isVisible())
+                    return w;
+            return nullptr;
+        };
+        auto searchView = [&]() -> RavelWebViewItem* {
+            auto* w = searchWindow();
+            return w ? w->property("activeWebView").value<RavelWebViewItem*>() : nullptr;
+        };
         struct Search {
             char const* from;
             std::function<void(QString const&)> run;
@@ -721,7 +732,7 @@ void runAddressRetryVerify(QQmlApplicationEngine& engine, AddressRetryFixtureSer
                  { "start page", [&](QString const& words) { tabs->commitDraft(words); }, active },
                  { "address bar", [&](QString const& words) { tabs->navigateActive(words); }, active },
                  { "palette, new tab", [&](QString const& words) { fromPalette(words, true); }, active },
-                 { "palette, Mini Ravel", [&](QString const& words) { fromPalette(words, false); }, peekView },
+                 { "palette, Mini Ravel", [&](QString const& words) { fromPalette(words, false); }, searchView },
              }) {
             QString const words = QStringLiteral("linux browser %1").arg(seen.size());
             int const before = server.lookups(site);
@@ -734,6 +745,8 @@ void runAddressRetryVerify(QQmlApplicationEngine& engine, AddressRetryFixtureSer
             allGood = allGood && failed && asked == 1;
             seen.append(QStringLiteral("%1: errorShown=%2 asked=%3").arg(QLatin1String(search.from)).arg(failed).arg(asked));
         }
+        if (auto* w = searchWindow())
+            QMetaObject::invokeMethod(w, "dismissPeek");
         QMetaObject::invokeMethod(peekWindow, "dismissPeek");
         Harness::pumpMs(300);
         h.step(QStringLiteral("2.search"), allGood, seen.join(QStringLiteral("; ")));

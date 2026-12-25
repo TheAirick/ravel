@@ -334,14 +334,15 @@ struct Child {
         return answer;
     }
 
-    // Mini Ravel's own page (no tab has it), once it shows the path; nullptr if there is none.
+    // The first link has its own view. Further links have a tab-backed window.
     RavelWebViewItem* miniRavelPage(QString const& path, int timeoutMs = 20000)
     {
         RavelWebViewItem* found = nullptr;
         pumpUntil([&]() {
             found = nullptr;
             for (auto* view : RavelWebViewRegistry::instance()->views()) {
-                if (tabs->isPeekWebView(view) && view->hasLivePageView() && !view->isLoading() && view->committedUrl().endsWith(path))
+                if ((tabs->isPeekWebView(view) || tabs->isTabInMiniRavel(view->tabId()))
+                    && view->hasLivePageView() && !view->isLoading() && view->committedUrl().endsWith(path))
                     found = view;
             }
             return found != nullptr;
@@ -563,7 +564,7 @@ void childLeavesNothing(Child& c)
     c.finish();
 }
 
-// A page in Mini Ravel belongs to no tab, and follows the agents' session all the same.
+// Both kinds of Mini Ravel window follow the agents' session.
 void childMiniRavel(Child& c)
 {
     QString const path = QStringLiteral("/who?as=agent&in=mini");
