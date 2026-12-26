@@ -8,6 +8,7 @@
 
 #include "automation/AgentBridgeService.h"
 #include "config/RavelConfig.h"
+#include "lifecycle/DiscardBlockers.h"
 #include "lifecycle/TabLifecycleManager.h"
 #include "palette/PaletteProvider.h"
 #include "verify/MiniRavelFixture.h"
@@ -209,9 +210,9 @@ struct Minis {
         Gate::pumpMs(60);
     }
     // A link clicked in Ravel that opens in Mini Ravel.
-    void linkInRavel(QString const& page)
+    void linkInRavel(QString const& page, QString const& kind = QStringLiteral("quiet"))
     {
-        QMetaObject::invokeMethod(g.window, "openPeekWindow", Q_ARG(QVariant, g.server.url(page, QStringLiteral("quiet"))), Q_ARG(QVariant, false));
+        QMetaObject::invokeMethod(g.window, "openPeekWindow", Q_ARG(QVariant, g.server.url(page, kind)), Q_ARG(QVariant, false));
         Gate::waitUntil([&]() { return view(page) != nullptr; }, 2500);
         if (view(page))
             g.ready(view(page), page);
@@ -714,6 +715,255 @@ void settingsCase(Minis& m)
     m.reset();
 }
 
+// Text a person typed in a page, with real clicks and keys, and all that makes it still that page.
+struct Draft {
+    Minis& m;
+    QString page;
+    quint64 engineId { 0 };
+    QJsonValue born;
+    QString space;
+    bool typed { false };
+
+    Draft(Minis& minis, QString const& id)
+        : m(minis)
+        , page(id)
+    {
+        auto* const v = m.view(page);
+        auto* const w = m.window(page);
+        if (!v || !w)
+            return;
+        w->requestActivate();
+        Gate::pumpMs(100);
+        v->forceActiveFocus();
+        QJsonArray const at = QJsonDocument::fromJson(Gate::js(v, QStringLiteral("(function(){var r=document.getElementById('t').getBoundingClientRect();"
+            "return JSON.stringify([r.left+40,r.top+r.height/2]);})()")).toUtf8()).array();
+        QPointF const field = v->mapToScene(at.isEmpty() ? QPointF(120, 157) : QPointF(at.at(0).toDouble(), at.at(1).toDouble()));
+        QMouseEvent press(QEvent::MouseButtonPress, field, field, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent release(QEvent::MouseButtonRelease, field, field, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(w, &press);
+        QCoreApplication::sendEvent(w, &release);
+        Gate::waitUntil([&]() { return Gate::js(v, QStringLiteral("String(document.activeElement&&document.activeElement.id)")).contains(QLatin1Char('t')); }, 2000);
+        Gate::pumpMs(200);
+        for (QChar const c : QStringLiteral("draft")) {
+            for (QEvent::Type type : { QEvent::KeyPress, QEvent::KeyRelease }) {
+                QKeyEvent key(type, Qt::Key_A + (c.toUpper().unicode() - 'A'), Qt::NoModifier, QString(c));
+                QCoreApplication::sendEvent(v, &key);
+            }
+            Gate::pumpMs(20);
+        }
+        engineId = static_cast<quint64>(v->engineViewId());
+        space = m.row(page).value(QStringLiteral("workspaceId")).toString();
+        typed = Gate::waitUntil([&]() { return Gate::state(v).value(QStringLiteral("text")).toString() == QStringLiteral("draft"); }, 2000)
+            && Gate::waitUntil([&]() { return v->discardBlockers(DiscardReason::Inactivity) & DiscardBlocker::UserEdits; }, 3000)
+            && m.g.tabs->miniRavelIsNeeded(m.id(page));
+        born = Gate::state(v).value(QStringLiteral("born"));
+    }
+
+    // Still the same live page, with its text, its logins and a window on screen.
+    bool kept() const
+    {
+        auto* const v = m.view(page);
+        QJsonObject const now = Gate::state(v);
+        return typed && v && v->hasLivePage() && static_cast<quint64>(v->engineViewId()) == engineId && now.value(QStringLiteral("born")) == born
+            && now.value(QStringLiteral("text")).toString() == QStringLiteral("draft") && m.g.server.loads(page) == 1
+            && m.g.tabs->miniRavelHasUnsentText(m.id(page)) && m.row(page).value(QStringLiteral("workspaceId")).toString() == space;
+    }
+    QString toString() const
+    {
+        auto* const v = m.view(page);
+        return QStringLiteral("typed=%1 text='%2' engine %3 -> %4 loads %5 list=[%6] windows=%7").arg(typed)
+            .arg(Gate::state(v).value(QStringLiteral("text")).toString()).arg(engineId).arg(v ? static_cast<quint64>(v->engineViewId()) : 0)
+            .arg(m.g.server.loads(page)).arg(m.open().join(QLatin1Char(' '))).arg(m.windows().size());
+    }
+};
+
+// 12: unsent text in the first Mini Ravel's own page stays when something else shows there.
+void draftCase(Minis& m)
+{
+    Gate& g = m.g;
+    QString const home = g.tabs->currentWorkspaceId();
+    auto emptyMini = [&]() {
+        QMetaObject::invokeMethod(g.window, "openPeekWindow", Q_ARG(QVariant, QString()), Q_ARG(QVariant, true)); // Ctrl+Shift+L
+        Gate::pumpMs(900);
+    };
+    auto question = [&](QQuickWindow* w) {
+        auto* const bar = w ? w->findChild<QQuickItem*>(QStringLiteral("peekBeforeUnloadBar")) : nullptr;
+        return bar && bar->isVisible();
+    };
+    auto startPage = [&]() { return Minis::find(g.mini->contentItem(), QStringLiteral("peekStartPage")) != nullptr; };
+
+    {
+        m.linkInRavel(QStringLiteral("same-space"));
+        Draft const draft(m, QStringLiteral("same-space"));
+        emptyMini();
+        g.check(draft.kept() && m.window(draft.page) == g.mini && m.windows().size() == 1,
+            QStringLiteral("12.D0-empty-mini-in-the-same-space-keeps-the-draft"), draft.toString());
+        m.reset();
+    }
+
+    QString const other = g.tabs->createWorkspace(QStringLiteral("Draft Other"), QString(), QColor(QStringLiteral("#F7768E")));
+    for (QString const& kind : { QStringLiteral("quiet"), QStringLiteral("ask") }) {
+        QString const page = QStringLiteral("other-space-") + kind;
+        m.linkInRavel(page, kind);
+        Draft const draft(m, page);
+        bool const asks = m.view(page) && m.view(page)->needsBeforeUnloadCheck();
+        g.tabs->switchWorkspace(other);
+        emptyMini();
+        auto* const w = m.window(page);
+        g.check(draft.kept() && draft.space == home && asks == (kind == QStringLiteral("ask")) && w && w != g.mini && !question(w)
+                && m.windows().size() == 2 && startPage() && g.mini->property("resolvedSpaceId").toString() == other,
+            QStringLiteral("12.D1-empty-mini-from-another-space-keeps-the-draft-") + kind,
+            draft.toString() + QStringLiteral(" asks=%1 start page=%2").arg(asks).arg(startPage()));
+        g.tabs->switchWorkspace(home);
+        m.reset();
+    }
+
+    { // Already asking whether to leave: the page and its question stay.
+        m.linkInRavel(QStringLiteral("asking"), QStringLiteral("ask"));
+        Draft const draft(m, QStringLiteral("asking"));
+        QMetaObject::invokeMethod(g.mini, "dismissPeek");
+        bool const asked = Gate::waitUntil([&]() { return question(g.mini); }, 5000);
+        g.tabs->switchWorkspace(other);
+        emptyMini();
+        bool const stillAsks = question(g.mini) && m.window(draft.page) == g.mini;
+        QMetaObject::invokeMethod(g.mini->findChild<QQuickItem*>(QStringLiteral("peekBeforeUnloadBar")), "denyClicked");
+        Gate::pumpMs(200);
+        g.check(asked && stillAsks && draft.kept(), QStringLiteral("12.D1-an-open-question-stays-with-its-page"),
+            draft.toString() + QStringLiteral(" asked=%1 still=%2").arg(asked).arg(stillAsks));
+        g.tabs->switchWorkspace(home);
+        m.reset();
+    }
+    g.tabs->deleteWorkspace(other);
+
+    int const mover = g.openTab(QStringLiteral("mover"), {}, QStringLiteral("quiet"));
+    for (QString const& kind : { QStringLiteral("quiet"), QStringLiteral("ask") }) {
+        QString const page = QStringLiteral("moved-over-") + kind;
+        m.linkInRavel(page, kind);
+        Draft const draft(m, page);
+        g.menuOpenInMini(mover);
+        Gate::pumpMs(900);
+        auto* const w = m.window(page);
+        g.check(draft.kept() && w && w != g.mini && !question(w) && m.window(QStringLiteral("mover")) == g.mini
+                && g.server.loads(QStringLiteral("mover")) == 1 && m.windows().size() == 2,
+            QStringLiteral("12.D2-moving-a-tab-to-mini-keeps-the-draft-") + kind, draft.toString());
+        g.tabs->returnMiniRavelTabQuietly();
+        m.reset();
+    }
+    {
+        m.link(QStringLiteral("link-draft"));
+        Draft const draft(m, QStringLiteral("link-draft"));
+        auto* const w = m.window(draft.page);
+        g.menuOpenInMini(mover);
+        Gate::pumpMs(900);
+        g.check(draft.kept() && w && m.window(draft.page) == w && m.window(QStringLiteral("mover")) == g.mini,
+            QStringLiteral("12.D2b-moving-a-tab-keeps-a-draft-in-a-link-window"), draft.toString());
+        g.tabs->returnMiniRavelTabQuietly();
+        m.reset();
+    }
+    { // No room for the tab: it stays in the sidebar, and the draft where it was.
+        m.linkInRavel(QStringLiteral("full"));
+        Draft const draft(m, QStringLiteral("full"));
+        QList<int> busy;
+        for (int i = 0; i < 11; ++i) {
+            busy.append(g.tabs->openMiniRavelLink(g.server.url(QStringLiteral("busy-%1").arg(i), QStringLiteral("quiet")), home, false, false));
+            g.tabs->setTabAudibleForTesting(busy.last(), true);
+        }
+        g.menuOpenInMini(mover);
+        Gate::pumpMs(500);
+        g.check(g.tabs->miniRavelCount() == 12 && !g.tabs->isTabInMiniRavel(mover) && draft.kept() && m.window(draft.page) == g.mini,
+            QStringLiteral("12.D2-a-full-list-leaves-the-tab-and-the-draft-alone"), draft.toString());
+        for (int id : busy)
+            g.tabs->setTabAudibleForTesting(id, false);
+        m.reset();
+    }
+    g.tabs->closeTab(mover);
+    Gate::pumpMs(200);
+
+    {
+        m.linkInRavel(QStringLiteral("first"));
+        Draft const draft(m, QStringLiteral("first"));
+        m.link(QStringLiteral("beside"));
+        auto* const beside = m.window(QStringLiteral("beside"));
+        if (beside) {
+            beside->setProperty("standaloneMode", true);
+            beside->requestActivate();
+            Gate::pumpMs(150);
+        }
+        Minis::key(beside, Qt::Key_Comma, Qt::ControlModifier);
+        Gate::pumpMs(600);
+        auto* const w = m.window(draft.page);
+        g.check(draft.kept() && w && w != g.mini && w != beside && g.mini->property("isSettingsMode").toBool()
+                && beside && m.window(QStringLiteral("beside")) == beside && m.windows().size() == 3,
+            QStringLiteral("12.D3-settings-from-a-link-window-keeps-the-draft"),
+            draft.toString() + QStringLiteral(" settings=%1").arg(g.mini->property("isSettingsMode").toBool()));
+        m.reset();
+    }
+}
+
+// 13: a link the site sends on to another address still means the page it opened.
+void redirectCase(Minis& m)
+{
+    Gate& g = m.g;
+    QString const moved = QStringLiteral("moved");
+    {
+        m.link(QStringLiteral("from-app"), moved);
+        Draft const draft(m, QStringLiteral("from-app"));
+        auto* const w = m.window(draft.page);
+        m.link(draft.page, moved);
+        Gate::pumpMs(600);
+        g.check(draft.kept() && m.windows().size() == 1 && m.window(draft.page) == w,
+            QStringLiteral("13.R1-the-same-link-from-another-app-brings-its-window"), draft.toString());
+        m.reset();
+    }
+
+    QString const page = QStringLiteral("in-ravel");
+    m.linkInRavel(page, moved);
+    Draft const draft(m, page);
+    QString const home = g.tabs->currentWorkspaceId();
+    QString const link = g.server.url(page, moved);
+    g.window->requestActivate();
+    Gate::pumpMs(100);
+    m.linkInRavel(page, moved);
+    Gate::pumpMs(600);
+    g.check(draft.kept() && m.windows().size() == 1 && m.window(page) == g.mini && QApplication::focusWindow() == g.mini,
+        QStringLiteral("13.R2-the-same-link-in-ravel-brings-its-window"), draft.toString());
+    // The same link from another app or Space, and another link to the same site.
+    QString const other = g.tabs->createWorkspace(QStringLiteral("Redirect Other"), QString(), QColor(QStringLiteral("#F7768E")));
+    g.check(g.tabs->miniRavelWithAddress(link, home, false) == 0 && g.tabs->miniRavelWithAddress(link, other, false) < 0
+            && g.tabs->miniRavelWithAddress(link, home, true) < 0
+            && g.tabs->miniRavelWithAddress(g.server.url(QStringLiteral("in-ravel2"), moved), home, false) < 0,
+        QStringLiteral("13.only-that-link-in-that-space-with-those-logins"));
+    g.tabs->deleteWorkspace(other);
+    m.linkInRavel(QStringLiteral("in-ravel2"), moved);
+    g.check(draft.kept() && m.windows().size() == 2 && m.window(QStringLiteral("in-ravel2")) != g.mini,
+        QStringLiteral("13.another-link-has-its-own-window"), draft.toString());
+
+    // Out of sight the page becomes a tab. The link still finds it.
+    QMetaObject::invokeMethod(g.mini, "noteSight", Q_ARG(QVariant, false));
+    int const asTab = m.id(page);
+    m.linkInRavel(page, moved);
+    Gate::pumpMs(400);
+    g.check(asTab > 0 && draft.kept() && m.windows().size() == 2 && g.tabs->miniRavelWithAddress(link, home, false) == asTab,
+        QStringLiteral("13.found-after-the-page-became-a-tab"), draft.toString());
+    m.reset();
+    g.check(g.tabs->miniRavelWithAddress(link, home, false) < 0, QStringLiteral("13.not-found-once-closed"));
+
+    // The person types another address: the link no longer means this page, whether or not the new one is up yet.
+    QString const left = QStringLiteral("left");
+    QString const leftLink = g.server.url(left, moved);
+    m.linkInRavel(left, moved);
+    bool const before = g.tabs->miniRavelWithAddress(leftLink, home, false) == 0;
+    QMetaObject::invokeMethod(g.mini, "navigateTo", Q_ARG(QVariant, g.server.url(QStringLiteral("elsewhere"), QStringLiteral("quiet"))));
+    bool const atOnce = g.tabs->miniRavelWithAddress(leftLink, home, false) < 0;
+    bool const there = Gate::waitUntil([&]() { return m.view(QStringLiteral("elsewhere")) != nullptr; }, 3000)
+        && g.ready(m.view(QStringLiteral("elsewhere")), QStringLiteral("elsewhere"));
+    m.linkInRavel(left, moved);
+    g.check(before && atOnce && there && g.server.loads(left) == 2 && m.windows().size() == 2 && m.window(QStringLiteral("elsewhere")) == g.mini,
+        QStringLiteral("13.not-found-after-going-somewhere-else"),
+        QStringLiteral("before=%1 at once=%2 there=%3 loads %4 list=[%5]").arg(before).arg(atOnce).arg(there).arg(g.server.loads(left)).arg(joined(m.open())));
+    m.reset();
+}
+
 void undoCase(Minis& m)
 {
     auto& g = m.g;
@@ -1019,7 +1269,8 @@ void allCases(Gate& g, AgentBridgeService* bridge)
         char const* name;
         void (*run)(Minis&);
     } const cases[] = { { "links", linksCase }, { "sidebar", sidebarCase }, { "elsewhere", elsewhereCase }, { "close", closeCase },
-        { "file", fileCase }, { "keyboard", keyboardCase }, { "settings", settingsCase }, { "undo", undoCase },
+        { "file", fileCase }, { "keyboard", keyboardCase }, { "settings", settingsCase }, { "drafts", draftCase },
+        { "redirects", redirectCase }, { "undo", undoCase },
         { "limit", limitCase }, { "sleep", sleepCase }, { "restart", restartCase }, { "assistants", assistantsCase }, { "leak", leakCase } };
     QStringList const only = qEnvironmentVariable("RAVEL_MINI_RAVELS_ONLY").split(QLatin1Char(','), Qt::SkipEmptyParts);
     for (auto const& c : cases)

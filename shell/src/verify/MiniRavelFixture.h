@@ -198,6 +198,10 @@ private:
             body = "<!DOCTYPE html><html><head><title>Link</title></head><body><script>window.__page='" + id + "'</script>"
                 "<a " + QByteArray(path == "/link" ? "target=\"_blank\" " : "") + "style=\"position:fixed;inset:0;display:block\" href=\"" + url(QString::fromLatin1(id) + QStringLiteral("-to"), QStringLiteral("slow")).toUtf8()
                 + "\">open</a></body></html>";
+        } else if (path == "/moved") {
+            // A link that the site sends on to another address.
+            status = "302 Found";
+            extra = "Location: /quiet?id=" + id + "\r\n";
         } else if (path == "/page" || path == "/ask" || path == "/quiet" || path == "/slow") {
             if (path == "/slow")
                 QThread::msleep(350);
