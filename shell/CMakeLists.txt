@@ -1266,6 +1266,423 @@ qt_add_resources(ravel-shell "ravel_verify_fixtures"
         tests/fixtures/resume-wake.webm
 )
 
+# RAV-365: compile shared C++ test code once via OBJECT libraries grouped strictly by
+# compatible feature guards, compile definitions, include paths, and link dependencies.
+# Consumers link these directly so every object (including AUTOMOC outputs) links with
+# the exact same flags, guards, and link order as before while avoiding duplicate compiles.
+function(_ravel_configure_config_test_obj_lib target)
+    target_include_directories(${target} PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
+    )
+    target_compile_options(${target} PRIVATE -Wall -Wextra)
+    target_link_libraries(${target} PRIVATE
+        Qt6::Core
+        Qt6::Gui
+        Qt6::Qml
+        Qt6::Quick
+        Ravel::Ladybird
+        ${RAVEL_WAYLAND_LINK_LIBS}
+    )
+    if(Qt6WaylandClient_FOUND)
+        target_compile_definitions(${target} PRIVATE RAVEL_HAS_QT_WAYLAND=1)
+    endif()
+    if(RAVEL_HAS_WAYLAND_CLIENT)
+        target_compile_definitions(${target} PRIVATE RAVEL_HAS_WAYLAND_CLIENT=1)
+    endif()
+    if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
+        target_compile_definitions(${target} PRIVATE RAVEL_HAS_EXT_BACKGROUND_EFFECT=1)
+    endif()
+endfunction()
+
+function(_ravel_configure_full_test_obj_lib target)
+    set_target_properties(${target} PROPERTIES AUTOMOC ON)
+    target_include_directories(${target} PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/actions"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/boosts"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/credentials"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/importer"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/ipc"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/lifecycle"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/media"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/model"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/palette"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/reader"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/vim"
+    )
+    target_compile_options(${target} PRIVATE -Wall -Wextra)
+    target_link_libraries(${target} PRIVATE
+        Qt6::Core
+        Qt6::Gui
+        Qt6::Widgets
+        Qt6::Qml
+        Qt6::Quick
+        Qt6::QuickControls2
+        Qt6::Sql
+        Qt6::Svg
+        Ravel::Ladybird
+        ravel-shaders
+        ${RAVEL_WAYLAND_LINK_LIBS}
+        ${RAVEL_EGL_LINK_LIBS}
+    )
+    if(Qt6DBus_FOUND)
+        target_link_libraries(${target} PRIVATE Qt6::DBus)
+        target_compile_definitions(${target} PRIVATE RAVEL_HAS_QT_DBUS=1)
+    endif()
+    if(Qt6WaylandClient_FOUND)
+        target_compile_definitions(${target} PRIVATE RAVEL_HAS_QT_WAYLAND=1)
+    endif()
+    if(RAVEL_HAS_WAYLAND_CLIENT)
+        target_compile_definitions(${target} PRIVATE RAVEL_HAS_WAYLAND_CLIENT=1)
+    endif()
+    if(RAVEL_HAS_WAYLAND_DMABUF)
+        target_compile_definitions(${target} PRIVATE RAVEL_HAS_WAYLAND_DMABUF=1)
+    endif()
+    if(RAVEL_HAS_EGL_DMABUF)
+        target_compile_definitions(${target} PRIVATE RAVEL_HAS_EGL_DMABUF=1)
+    endif()
+    if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
+        target_compile_definitions(${target} PRIVATE RAVEL_HAS_EXT_BACKGROUND_EFFECT=1)
+    endif()
+endfunction()
+
+# Config/TOML/Glass core shared across all 21 config and full test targets (plus ravel-scroll-bench).
+# RavelConfigSave.cpp is split out below because it includes HostEnvironment.h (which guards
+# openUrlThroughPortal() on RAVEL_HAS_QT_DBUS), and WaylandGpu.cpp is split out because it guards
+# DMA-BUF probing on RAVEL_HAS_WAYLAND_DMABUF.
+set(_ravel_test_config_base_sources ${RAVEL_CONFIG_SOURCES})
+list(REMOVE_ITEM _ravel_test_config_base_sources src/config/RavelConfigSave.cpp)
+add_library(ravel-test-config-base-objs OBJECT
+    src/config/ConfigTomlEditor.h
+    src/config/ConfigTomlEditor.cpp
+    ${_ravel_test_config_base_sources}
+    src/config/SafeFileRead.h
+    src/config/SafeFileRead.cpp
+    src/config/TomlLite.h
+    src/config/TomlReader.h
+    src/config/TomlReader.cpp
+    src/engine/EmbeddedMetadata.h
+    src/engine/EmbeddedMetadata.cpp
+    src/engine/GlassBridge.h
+    src/engine/GlassBridge.cpp
+)
+set_target_properties(ravel-test-config-base-objs PROPERTIES AUTOMOC ON)
+_ravel_configure_config_test_obj_lib(ravel-test-config-base-objs)
+
+add_library(ravel-test-config-save-nodbus-objs OBJECT
+    src/config/RavelConfigSave.cpp
+)
+set_target_properties(ravel-test-config-save-nodbus-objs PROPERTIES AUTOMOC OFF)
+_ravel_configure_config_test_obj_lib(ravel-test-config-save-nodbus-objs)
+
+add_library(ravel-test-config-save-dbus-objs OBJECT
+    src/config/RavelConfigSave.cpp
+)
+set_target_properties(ravel-test-config-save-dbus-objs PROPERTIES AUTOMOC OFF)
+_ravel_configure_config_test_obj_lib(ravel-test-config-save-dbus-objs)
+if(Qt6DBus_FOUND)
+    target_link_libraries(ravel-test-config-save-dbus-objs PRIVATE Qt6::DBus)
+    target_compile_definitions(ravel-test-config-save-dbus-objs PRIVATE RAVEL_HAS_QT_DBUS=1)
+endif()
+
+add_library(ravel-test-wayland-gpu-nodmabuf-objs OBJECT
+    src/engine/WaylandGpu.h
+    src/engine/WaylandGpu.cpp
+)
+set_target_properties(ravel-test-wayland-gpu-nodmabuf-objs PROPERTIES AUTOMOC OFF)
+_ravel_configure_config_test_obj_lib(ravel-test-wayland-gpu-nodmabuf-objs)
+
+add_library(ravel-test-launcher-discovery-objs OBJECT
+    src/palette/LauncherDiscovery.h
+    src/palette/LauncherDiscovery.cpp
+)
+set_target_properties(ravel-test-launcher-discovery-objs PROPERTIES AUTOMOC OFF)
+target_include_directories(ravel-test-launcher-discovery-objs PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/palette"
+)
+target_compile_options(ravel-test-launcher-discovery-objs PRIVATE -Wall -Wextra)
+target_link_libraries(ravel-test-launcher-discovery-objs PRIVATE Qt6::Core)
+
+add_library(ravel-test-credentials-objs OBJECT
+    src/credentials/CredentialBackends.h
+    src/credentials/CredentialBackends.cpp
+    src/credentials/CredentialManager.h
+    src/credentials/CredentialManager.cpp
+    src/credentials/CredentialMatcher.h
+    src/credentials/CredentialMatcher.cpp
+    src/credentials/CredentialTypes.h
+    src/credentials/SecretServiceClient.h
+    src/credentials/SecretServiceClient.cpp
+)
+set_target_properties(ravel-test-credentials-objs PROPERTIES AUTOMOC ON)
+_ravel_configure_config_test_obj_lib(ravel-test-credentials-objs)
+target_include_directories(ravel-test-credentials-objs PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/credentials"
+)
+if(Qt6DBus_FOUND)
+    target_link_libraries(ravel-test-credentials-objs PRIVATE Qt6::DBus)
+    target_compile_definitions(ravel-test-credentials-objs PRIVATE RAVEL_HAS_QT_DBUS=1)
+endif()
+
+add_library(ravel-test-engine-base-objs OBJECT
+    src/engine/EventLoopManagerQt.h
+    src/engine/EventLoopManagerQt.cpp
+    src/engine/RavelWebApplication.h
+    src/engine/RavelWebApplication.cpp
+    src/engine/WaylandGpu.h
+    src/engine/WaylandGpu.cpp
+    src/engine/WheelInput.h
+    src/engine/WheelInput.cpp
+)
+set_target_properties(ravel-test-engine-base-objs PROPERTIES AUTOMOC ON)
+target_include_directories(ravel-test-engine-base-objs PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
+)
+target_compile_options(ravel-test-engine-base-objs PRIVATE -Wall -Wextra)
+target_link_libraries(ravel-test-engine-base-objs PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Widgets
+    Ravel::Ladybird
+    ${RAVEL_WAYLAND_LINK_LIBS}
+)
+if(Qt6WaylandClient_FOUND)
+    target_compile_definitions(ravel-test-engine-base-objs PRIVATE RAVEL_HAS_QT_WAYLAND=1)
+endif()
+if(RAVEL_HAS_WAYLAND_CLIENT)
+    target_compile_definitions(ravel-test-engine-base-objs PRIVATE RAVEL_HAS_WAYLAND_CLIENT=1)
+endif()
+if(RAVEL_HAS_WAYLAND_DMABUF)
+    target_compile_definitions(ravel-test-engine-base-objs PRIVATE RAVEL_HAS_WAYLAND_DMABUF=1)
+endif()
+
+add_library(ravel-test-shell-core-objs OBJECT
+    src/config/BrowserDiscovery.h
+    src/config/BrowserDiscovery.cpp
+    src/config/FallbackLauncher.h
+    src/config/FallbackLauncher.cpp
+    src/engine/BackingStoreRelease.h
+    src/engine/ContentBlockerBridge.h
+    src/engine/ContentBlockerBridge.cpp
+    src/engine/DisplayMetadata.h
+    src/engine/DmaBufTextureImporter.h
+    src/engine/DmaBufTextureImporter.cpp
+    src/engine/FaviconPalette.h
+    src/engine/FaviconPalette.cpp
+    src/engine/HoverOverlayRenderer.h
+    src/engine/HoverOverlayRenderer.cpp
+    src/engine/CrashDiagnostics.h
+    src/engine/CrashDiagnostics.cpp
+    src/engine/CrashLogStore.h
+    src/engine/CrashLogStore.cpp
+    src/automation/UploadPolicy.h
+    src/automation/UploadPolicy.cpp
+    src/engine/FailedHostLookups.cpp
+    src/model/DownloadGate.h
+    src/model/DownloadGate.cpp
+    src/model/DownloadGuard.h
+    src/model/DownloadGuard.cpp
+    src/vim/VimHintController.h
+    src/vim/VimHintController.cpp
+    src/engine/RoundedWebViewNode.h
+    src/engine/RoundedWebViewNode.cpp
+    src/engine/ViewportResizeCoalescer.h
+    src/engine/WaylandPageSurface.h
+    src/engine/WaylandPageSurface.cpp
+    src/lifecycle/DiscardBlockers.h
+    src/lifecycle/DiscardSnapshot.h
+    src/lifecycle/DiscardSnapshot.cpp
+    src/lifecycle/DiscardBridge.h
+    src/lifecycle/DiscardBridge.cpp
+    src/lifecycle/SleepPolicy.h
+    src/lifecycle/SleepPolicy.cpp
+    src/model/SessionStore.h
+    src/model/SessionStore.cpp
+    src/model/OpenFileLimit.h
+    src/model/OpenFileLimit.cpp
+    src/importer/ImportSafety.h
+    src/importer/ImportSafety.cpp
+    src/importer/ImportTypes.h
+    src/model/TabManager.h
+    ${RAVEL_TABMANAGER_SOURCES}
+    src/reader/ReaderArticleModel.h
+    src/reader/ReaderArticleModel.cpp
+    src/reader/ReaderExtractor.h
+    src/reader/ReaderExtractor.cpp
+    src/reader/ReaderText.h
+    src/reader/ReaderText.cpp
+)
+_ravel_configure_full_test_obj_lib(ravel-test-shell-core-objs)
+
+# Kept separate from ravel-test-shell-core-objs so ravel-scroll-bench can compile
+# RAVEL_WEBVIEWITEM_SOURCES directly with RAVEL_SCROLL_BENCH=1 instrumentation.
+add_library(ravel-test-webview-objs OBJECT
+    ${RAVEL_WEBVIEWITEM_SOURCES}
+)
+_ravel_configure_full_test_obj_lib(ravel-test-webview-objs)
+
+add_library(ravel-test-history-objs OBJECT
+    src/model/HistoryStore.h
+    src/model/HistoryStore.cpp
+)
+_ravel_configure_full_test_obj_lib(ravel-test-history-objs)
+
+add_library(ravel-test-downloads-siteprefs-objs OBJECT
+    src/model/DownloadsManager.h
+    src/model/DownloadsManager.cpp
+    src/model/SitePrefsStore.h
+    src/model/SitePrefsStore.cpp
+)
+_ravel_configure_full_test_obj_lib(ravel-test-downloads-siteprefs-objs)
+
+add_library(ravel-test-lifecycle-objs OBJECT
+    src/lifecycle/CgroupFreezer.h
+    src/lifecycle/CgroupFreezer.cpp
+    src/lifecycle/PsiMemoryMonitor.h
+    src/lifecycle/PsiMemoryMonitor.cpp
+    src/lifecycle/TabLifecycleManager.h
+    src/lifecycle/TabLifecycleManager.cpp
+    src/media/MediaController.h
+    src/media/MediaController.cpp
+)
+_ravel_configure_full_test_obj_lib(ravel-test-lifecycle-objs)
+
+add_library(ravel-test-lifecycle-extra-objs OBJECT
+    src/engine/HelperLauncherDir.h
+    src/engine/HelperLauncherDir.cpp
+    src/lifecycle/TabMemorySampler.h
+    src/lifecycle/TabMemorySampler.cpp
+    src/media/MprisService.h
+    src/media/MprisService.cpp
+)
+_ravel_configure_full_test_obj_lib(ravel-test-lifecycle-extra-objs)
+
+add_library(ravel-test-palette-objs OBJECT
+    src/model/WorkspacesModel.h
+    src/model/WorkspacesModel.cpp
+    src/palette/PaletteProvider.h
+    src/palette/PaletteProvider.cpp
+    src/palette/PaletteServer.h
+    src/palette/PaletteServer.cpp
+)
+_ravel_configure_full_test_obj_lib(ravel-test-palette-objs)
+
+add_library(ravel-test-tabmodel-extra-objs OBJECT
+    src/config/ChromeResolver.h
+    src/config/ChromeResolver.cpp
+    src/config/SystemThemeBridge.h
+    src/config/SystemThemeBridge.cpp
+    src/config/UpdateWatcher.h
+    src/config/UpdateWatcher.cpp
+    src/engine/StartPageWashItem.h
+    src/engine/StartPageWashItem.cpp
+    src/engine/WindowPointerTracker.h
+    src/engine/WindowPointerTracker.cpp
+    src/importer/BookmarkParsers.h
+    src/importer/BookmarkParsers.cpp
+    src/importer/BrowserImportService.h
+    src/importer/BrowserImportService.cpp
+    src/importer/BrowserProfileDiscovery.h
+    src/importer/BrowserProfileDiscovery.cpp
+    src/importer/ImportPlanner.h
+    src/importer/ImportPlanner.cpp
+    src/importer/ProfileSnapshot.h
+    src/importer/ProfileSnapshot.cpp
+    src/ipc/ShellHandoff.h
+    src/ipc/ShellHandoff.cpp
+    src/media/HyprlandPipPlacement.h
+    src/media/HyprlandPipPlacement.cpp
+    src/media/MprisService.h
+    src/media/MprisService.cpp
+    src/media/PipGeometryStore.h
+    src/media/PipGeometryStore.cpp
+    src/model/AgentSessionFile.h
+    src/model/AgentSessionFile.cpp
+    src/model/AgentSessionStore.h
+    src/model/AgentSessionStore.cpp
+    src/model/EssentialsModel.h
+    src/model/EssentialsModel.cpp
+    src/model/PeekGeometryStore.h
+    src/model/PeekGeometryStore.cpp
+    src/model/SessionCookiesStore.h
+    src/model/SessionCookiesStore.cpp
+    src/model/SidebarListModel.h
+    src/model/SidebarListModel.cpp
+    src/model/StartPageController.h
+    src/model/StartPageController.cpp
+)
+_ravel_configure_full_test_obj_lib(ravel-test-tabmodel-extra-objs)
+target_link_libraries(ravel-test-tabmodel-extra-objs PRIVATE OpenSSL::Crypto)
+
+add_library(ravel-test-presentation-extra-objs OBJECT
+    src/actions/ContextActionParser.h
+    src/actions/ContextActionParser.cpp
+    src/actions/ContextActionsManager.h
+    src/actions/ContextActionsManager.cpp
+    src/boosts/BoostsManager.h
+    src/boosts/BoostsManager.cpp
+    src/config/AppIconManager.h
+    src/config/AppIconManager.cpp
+    src/config/AppIconOverride.h
+    src/config/AppIconOverride.cpp
+    src/config/OnboardingManager.h
+    src/config/OnboardingManager.cpp
+    src/config/BuildInfo.h
+    src/config/BuildInfo.cpp
+    src/model/WindowSight.h
+    src/model/WindowSight.cpp
+    src/lifecycle/TabMemorySampler.h
+    src/lifecycle/TabMemorySampler.cpp
+    src/rules/RuleApprovals.h
+    src/rules/RuleApprovals.cpp
+    src/rules/RulesFile.h
+    src/rules/RulesFile.cpp
+    src/rules/RulesManager.h
+    src/rules/RulesManager.cpp
+)
+_ravel_configure_full_test_obj_lib(ravel-test-presentation-extra-objs)
+target_include_directories(ravel-test-presentation-extra-objs PRIVATE "${_ravel_build_stamp_dir}")
+target_compile_definitions(ravel-test-presentation-extra-objs PRIVATE ${_ravel_build_info_defs})
+add_dependencies(ravel-test-presentation-extra-objs ravel-build-stamp)
+
+set(_ravel_test_config_nodbus_objs
+    ravel-test-config-base-objs
+    ravel-test-config-save-nodbus-objs
+    ravel-test-wayland-gpu-nodmabuf-objs
+)
+set(_ravel_test_config_dbus_nodmabuf_objs
+    ravel-test-config-base-objs
+    ravel-test-config-save-dbus-objs
+    ravel-test-wayland-gpu-nodmabuf-objs
+)
+set(_ravel_test_full_base_objs
+    ravel-test-config-base-objs
+    ravel-test-config-save-dbus-objs
+    ravel-test-credentials-objs
+    ravel-test-engine-base-objs
+    ravel-test-shell-core-objs
+    ravel-test-webview-objs
+)
+set(_ravel_test_tabmodel_objs
+    ${_ravel_test_full_base_objs}
+    ravel-test-launcher-discovery-objs
+    ravel-test-history-objs
+    ravel-test-downloads-siteprefs-objs
+    ravel-test-lifecycle-objs
+    ravel-test-palette-objs
+    ravel-test-tabmodel-extra-objs
+)
+set(_ravel_test_presentation_objs
+    ${_ravel_test_tabmodel_objs}
+    ravel-test-presentation-extra-objs
+)
+
 add_executable(ravel-url-tests
     tests/test_url_parsing.cpp
 )
@@ -1309,178 +1726,6 @@ add_test(NAME ravel-wonder-icons-tests COMMAND ravel-wonder-icons-tests)
 
 add_executable(ravel-presentation-tests
     tests/test_wayland_presentation.cpp
-    src/actions/ContextActionParser.h
-    src/actions/ContextActionParser.cpp
-    src/actions/ContextActionsManager.h
-    src/actions/ContextActionsManager.cpp
-    src/boosts/BoostsManager.h
-    src/boosts/BoostsManager.cpp
-    src/config/AppIconManager.h
-    src/config/AppIconManager.cpp
-    src/config/AppIconOverride.h
-    src/config/AppIconOverride.cpp
-    src/config/BrowserDiscovery.h
-    src/config/BrowserDiscovery.cpp
-    src/config/ChromeResolver.h
-    src/config/ChromeResolver.cpp
-    src/config/ConfigTomlEditor.h
-    src/config/ConfigTomlEditor.cpp
-    src/config/FallbackLauncher.h
-    src/config/FallbackLauncher.cpp
-    src/config/OnboardingManager.h
-    src/config/OnboardingManager.cpp
-    ${RAVEL_CONFIG_SOURCES}
-    src/config/SafeFileRead.h
-    src/config/SafeFileRead.cpp
-    src/config/SystemThemeBridge.h
-    src/config/SystemThemeBridge.cpp
-    src/config/TomlLite.h
-    src/config/TomlReader.h
-    src/config/TomlReader.cpp
-    src/config/UpdateWatcher.h
-    src/config/BuildInfo.h
-    src/config/BuildInfo.cpp
-    src/config/UpdateWatcher.cpp
-    src/credentials/CredentialBackends.h
-    src/credentials/CredentialBackends.cpp
-    src/credentials/CredentialManager.h
-    src/credentials/CredentialManager.cpp
-    src/credentials/CredentialMatcher.h
-    src/credentials/CredentialMatcher.cpp
-    src/credentials/CredentialTypes.h
-    src/credentials/SecretServiceClient.h
-    src/credentials/SecretServiceClient.cpp
-    src/engine/BackingStoreRelease.h
-    src/engine/ContentBlockerBridge.h
-    src/engine/ContentBlockerBridge.cpp
-    src/engine/DisplayMetadata.h
-    src/engine/DmaBufTextureImporter.h
-    src/engine/DmaBufTextureImporter.cpp
-    src/engine/EmbeddedMetadata.h
-    src/engine/EmbeddedMetadata.cpp
-    src/engine/EventLoopManagerQt.h
-    src/engine/EventLoopManagerQt.cpp
-    src/engine/FaviconPalette.h
-    src/engine/FaviconPalette.cpp
-    src/engine/GlassBridge.h
-    src/engine/GlassBridge.cpp
-    src/engine/HoverOverlayRenderer.h
-    src/engine/HoverOverlayRenderer.cpp
-    src/engine/RavelWebApplication.h
-    src/engine/RavelWebApplication.cpp
-    src/engine/CrashDiagnostics.h
-    src/engine/CrashDiagnostics.cpp
-    src/engine/CrashLogStore.h
-    src/engine/CrashLogStore.cpp
-    src/automation/UploadPolicy.h
-    src/automation/UploadPolicy.cpp
-    ${RAVEL_WEBVIEWITEM_SOURCES}
-    src/engine/FailedHostLookups.cpp
-    src/model/DownloadGate.h
-    src/model/DownloadGate.cpp
-    src/model/DownloadGuard.h
-    src/model/DownloadGuard.cpp
-    src/vim/VimHintController.h
-    src/vim/VimHintController.cpp
-    src/engine/RoundedWebViewNode.h
-    src/engine/RoundedWebViewNode.cpp
-    src/engine/ViewportResizeCoalescer.h
-    src/engine/WaylandGpu.h
-    src/engine/WaylandGpu.cpp
-    src/engine/WaylandPageSurface.h
-    src/engine/WaylandPageSurface.cpp
-    src/engine/WheelInput.h
-    src/engine/WheelInput.cpp
-    src/engine/WindowPointerTracker.h
-    src/engine/WindowPointerTracker.cpp
-    src/model/WindowSight.h
-    src/model/WindowSight.cpp
-    src/importer/BookmarkParsers.h
-    src/importer/BookmarkParsers.cpp
-    src/importer/BrowserImportService.h
-    src/importer/BrowserImportService.cpp
-    src/importer/BrowserProfileDiscovery.h
-    src/importer/BrowserProfileDiscovery.cpp
-    src/importer/ImportPlanner.h
-    src/importer/ImportPlanner.cpp
-    src/importer/ImportSafety.h
-    src/importer/ImportSafety.cpp
-    src/importer/ImportTypes.h
-    src/importer/ProfileSnapshot.h
-    src/importer/ProfileSnapshot.cpp
-    src/ipc/ShellHandoff.h
-    src/ipc/ShellHandoff.cpp
-    src/lifecycle/CgroupFreezer.h
-    src/lifecycle/CgroupFreezer.cpp
-    src/lifecycle/DiscardBlockers.h
-    src/lifecycle/DiscardSnapshot.h
-    src/lifecycle/DiscardSnapshot.cpp
-    src/lifecycle/DiscardBridge.h
-    src/lifecycle/DiscardBridge.cpp
-    src/lifecycle/SleepPolicy.h
-    src/lifecycle/SleepPolicy.cpp
-    src/lifecycle/PsiMemoryMonitor.h
-    src/lifecycle/PsiMemoryMonitor.cpp
-    src/lifecycle/TabLifecycleManager.h
-    src/lifecycle/TabLifecycleManager.cpp
-    src/lifecycle/TabMemorySampler.h
-    src/lifecycle/TabMemorySampler.cpp
-    src/media/HyprlandPipPlacement.h
-    src/media/HyprlandPipPlacement.cpp
-    src/media/MediaController.h
-    src/media/MediaController.cpp
-    src/media/MprisService.h
-    src/media/MprisService.cpp
-    src/media/PipGeometryStore.h
-    src/media/PipGeometryStore.cpp
-    src/model/DownloadsManager.h
-    src/model/DownloadsManager.cpp
-    src/model/EssentialsModel.h
-    src/model/EssentialsModel.cpp
-    src/model/HistoryStore.h
-    src/model/HistoryStore.cpp
-    src/model/PeekGeometryStore.h
-    src/model/PeekGeometryStore.cpp
-    src/model/SessionCookiesStore.h
-    src/model/AgentSessionFile.h
-    src/model/AgentSessionFile.cpp
-    src/model/AgentSessionStore.h
-    src/model/AgentSessionStore.cpp
-    src/model/SessionCookiesStore.cpp
-    src/model/SessionStore.h
-    src/model/SessionStore.cpp
-    src/model/OpenFileLimit.h
-    src/model/OpenFileLimit.cpp
-    src/model/SidebarListModel.h
-    src/model/SidebarListModel.cpp
-    src/model/SitePrefsStore.h
-    src/model/SitePrefsStore.cpp
-    src/model/StartPageController.h
-    src/model/StartPageController.cpp
-    src/engine/StartPageWashItem.h
-    src/engine/StartPageWashItem.cpp
-    src/model/TabManager.h
-    ${RAVEL_TABMANAGER_SOURCES}
-    src/model/WorkspacesModel.h
-    src/model/WorkspacesModel.cpp
-    src/palette/LauncherDiscovery.h
-    src/palette/LauncherDiscovery.cpp
-    src/palette/PaletteProvider.h
-    src/palette/PaletteProvider.cpp
-    src/palette/PaletteServer.h
-    src/palette/PaletteServer.cpp
-    src/reader/ReaderArticleModel.h
-    src/reader/ReaderArticleModel.cpp
-    src/reader/ReaderExtractor.h
-    src/reader/ReaderExtractor.cpp
-    src/reader/ReaderText.h
-    src/reader/ReaderText.cpp
-    src/rules/RuleApprovals.h
-    src/rules/RuleApprovals.cpp
-    src/rules/RulesFile.h
-    src/rules/RulesFile.cpp
-    src/rules/RulesManager.h
-    src/rules/RulesManager.cpp
 )
 
 set_target_properties(ravel-presentation-tests PROPERTIES
@@ -1544,6 +1789,7 @@ target_compile_options(ravel-presentation-tests PRIVATE
 )
 
 target_link_libraries(ravel-presentation-tests PRIVATE
+    ${_ravel_test_presentation_objs}
     OpenSSL::Crypto
     Qt6::Core
     Qt6::Gui
@@ -1588,154 +1834,6 @@ add_test(NAME ravel-presentation-tests COMMAND ravel-presentation-tests)
 
 add_executable(ravel-tabmodel-tests
     tests/test_tab_model.cpp
-    src/config/BrowserDiscovery.h
-    src/config/BrowserDiscovery.cpp
-    src/config/ChromeResolver.h
-    src/config/ChromeResolver.cpp
-    src/config/ConfigTomlEditor.h
-    src/config/ConfigTomlEditor.cpp
-    src/config/FallbackLauncher.h
-    src/config/FallbackLauncher.cpp
-    ${RAVEL_CONFIG_SOURCES}
-    src/config/SafeFileRead.h
-    src/config/SafeFileRead.cpp
-    src/config/SystemThemeBridge.h
-    src/config/SystemThemeBridge.cpp
-    src/config/TomlLite.h
-    src/config/TomlReader.h
-    src/config/TomlReader.cpp
-    src/config/UpdateWatcher.h
-    src/config/UpdateWatcher.cpp
-    src/credentials/CredentialBackends.h
-    src/credentials/CredentialBackends.cpp
-    src/credentials/CredentialManager.h
-    src/credentials/CredentialManager.cpp
-    src/credentials/CredentialMatcher.h
-    src/credentials/CredentialMatcher.cpp
-    src/credentials/CredentialTypes.h
-    src/credentials/SecretServiceClient.h
-    src/credentials/SecretServiceClient.cpp
-    src/engine/BackingStoreRelease.h
-    src/engine/ContentBlockerBridge.h
-    src/engine/ContentBlockerBridge.cpp
-    src/engine/DisplayMetadata.h
-    src/engine/DmaBufTextureImporter.h
-    src/engine/DmaBufTextureImporter.cpp
-    src/engine/EmbeddedMetadata.h
-    src/engine/EmbeddedMetadata.cpp
-    src/engine/EventLoopManagerQt.h
-    src/engine/EventLoopManagerQt.cpp
-    src/engine/FaviconPalette.h
-    src/engine/FaviconPalette.cpp
-    src/engine/GlassBridge.h
-    src/engine/GlassBridge.cpp
-    src/engine/HoverOverlayRenderer.h
-    src/engine/HoverOverlayRenderer.cpp
-    src/engine/RavelWebApplication.h
-    src/engine/RavelWebApplication.cpp
-    src/engine/CrashDiagnostics.h
-    src/engine/CrashDiagnostics.cpp
-    src/engine/CrashLogStore.h
-    src/engine/CrashLogStore.cpp
-    src/automation/UploadPolicy.h
-    src/automation/UploadPolicy.cpp
-    ${RAVEL_WEBVIEWITEM_SOURCES}
-    src/engine/FailedHostLookups.cpp
-    src/model/DownloadGate.h
-    src/model/DownloadGate.cpp
-    src/model/DownloadGuard.h
-    src/model/DownloadGuard.cpp
-    src/vim/VimHintController.h
-    src/vim/VimHintController.cpp
-    src/engine/RoundedWebViewNode.h
-    src/engine/RoundedWebViewNode.cpp
-    src/engine/ViewportResizeCoalescer.h
-    src/engine/WaylandGpu.h
-    src/engine/WaylandGpu.cpp
-    src/engine/WaylandPageSurface.h
-    src/engine/WaylandPageSurface.cpp
-    src/engine/WheelInput.h
-    src/engine/WheelInput.cpp
-    src/engine/WindowPointerTracker.h
-    src/engine/WindowPointerTracker.cpp
-    src/importer/BookmarkParsers.h
-    src/importer/BookmarkParsers.cpp
-    src/importer/BrowserImportService.h
-    src/importer/BrowserImportService.cpp
-    src/importer/BrowserProfileDiscovery.h
-    src/importer/BrowserProfileDiscovery.cpp
-    src/importer/ImportPlanner.h
-    src/importer/ImportPlanner.cpp
-    src/importer/ImportSafety.h
-    src/importer/ImportSafety.cpp
-    src/importer/ImportTypes.h
-    src/importer/ProfileSnapshot.h
-    src/importer/ProfileSnapshot.cpp
-    src/ipc/ShellHandoff.h
-    src/ipc/ShellHandoff.cpp
-    src/lifecycle/CgroupFreezer.h
-    src/lifecycle/CgroupFreezer.cpp
-    src/lifecycle/DiscardBlockers.h
-    src/lifecycle/DiscardSnapshot.h
-    src/lifecycle/DiscardSnapshot.cpp
-    src/lifecycle/DiscardBridge.h
-    src/lifecycle/DiscardBridge.cpp
-    src/lifecycle/SleepPolicy.h
-    src/lifecycle/SleepPolicy.cpp
-    src/lifecycle/PsiMemoryMonitor.h
-    src/lifecycle/PsiMemoryMonitor.cpp
-    src/lifecycle/TabLifecycleManager.h
-    src/lifecycle/TabLifecycleManager.cpp
-    src/media/HyprlandPipPlacement.h
-    src/media/HyprlandPipPlacement.cpp
-    src/media/MediaController.h
-    src/media/MediaController.cpp
-    src/media/MprisService.h
-    src/media/MprisService.cpp
-    src/media/PipGeometryStore.h
-    src/media/PipGeometryStore.cpp
-    src/model/DownloadsManager.h
-    src/model/DownloadsManager.cpp
-    src/model/EssentialsModel.h
-    src/model/EssentialsModel.cpp
-    src/model/HistoryStore.h
-    src/model/HistoryStore.cpp
-    src/model/PeekGeometryStore.h
-    src/model/PeekGeometryStore.cpp
-    src/model/SessionCookiesStore.h
-    src/model/AgentSessionFile.h
-    src/model/AgentSessionFile.cpp
-    src/model/AgentSessionStore.h
-    src/model/AgentSessionStore.cpp
-    src/model/SessionCookiesStore.cpp
-    src/model/SessionStore.h
-    src/model/SessionStore.cpp
-    src/model/OpenFileLimit.h
-    src/model/OpenFileLimit.cpp
-    src/model/SidebarListModel.h
-    src/model/SidebarListModel.cpp
-    src/model/SitePrefsStore.h
-    src/model/SitePrefsStore.cpp
-    src/model/StartPageController.h
-    src/model/StartPageController.cpp
-    src/engine/StartPageWashItem.h
-    src/engine/StartPageWashItem.cpp
-    src/model/TabManager.h
-    ${RAVEL_TABMANAGER_SOURCES}
-    src/model/WorkspacesModel.h
-    src/model/WorkspacesModel.cpp
-    src/palette/LauncherDiscovery.h
-    src/palette/LauncherDiscovery.cpp
-    src/palette/PaletteProvider.h
-    src/palette/PaletteProvider.cpp
-    src/palette/PaletteServer.h
-    src/palette/PaletteServer.cpp
-    src/reader/ReaderArticleModel.h
-    src/reader/ReaderArticleModel.cpp
-    src/reader/ReaderExtractor.h
-    src/reader/ReaderExtractor.cpp
-    src/reader/ReaderText.h
-    src/reader/ReaderText.cpp
 )
 
 set_target_properties(ravel-tabmodel-tests PROPERTIES
@@ -1765,6 +1863,7 @@ target_compile_options(ravel-tabmodel-tests PRIVATE
 )
 
 target_link_libraries(ravel-tabmodel-tests PRIVATE
+    ${_ravel_test_tabmodel_objs}
     OpenSSL::Crypto
     Qt6::Core
     Qt6::Gui
@@ -1809,20 +1908,6 @@ add_test(NAME ravel-tabmodel-tests COMMAND ravel-tabmodel-tests)
 
 add_executable(ravel-config-writer-tests
     tests/test_config_writer.cpp
-    src/config/ConfigTomlEditor.h
-    src/config/ConfigTomlEditor.cpp
-    ${RAVEL_CONFIG_SOURCES}
-    src/config/SafeFileRead.h
-    src/config/SafeFileRead.cpp
-    src/config/TomlLite.h
-    src/config/TomlReader.h
-    src/config/TomlReader.cpp
-    src/engine/GlassBridge.h
-    src/engine/GlassBridge.cpp
-    src/engine/EmbeddedMetadata.h
-    src/engine/EmbeddedMetadata.cpp
-    src/engine/WaylandGpu.h
-    src/engine/WaylandGpu.cpp
 )
 
 set_target_properties(ravel-config-writer-tests PROPERTIES
@@ -1845,6 +1930,7 @@ target_compile_options(ravel-config-writer-tests PRIVATE
 )
 
 target_link_libraries(ravel-config-writer-tests PRIVATE
+    ${_ravel_test_config_nodbus_objs}
     Qt6::Core
     Qt6::Gui
     Qt6::Qml
@@ -1870,20 +1956,6 @@ add_test(NAME ravel-config-writer-tests COMMAND ravel-config-writer-tests)
 # RAV-57 M2: shell vs Rust config.toml parity on tests/fixtures/config-parity (+ fuzz corpus).
 add_executable(ravel-config-parity-tests
     tests/test_config_parity.cpp
-    src/config/ConfigTomlEditor.h
-    src/config/ConfigTomlEditor.cpp
-    ${RAVEL_CONFIG_SOURCES}
-    src/config/SafeFileRead.h
-    src/config/SafeFileRead.cpp
-    src/config/TomlLite.h
-    src/config/TomlReader.h
-    src/config/TomlReader.cpp
-    src/engine/GlassBridge.h
-    src/engine/GlassBridge.cpp
-    src/engine/EmbeddedMetadata.h
-    src/engine/EmbeddedMetadata.cpp
-    src/engine/WaylandGpu.h
-    src/engine/WaylandGpu.cpp
 )
 
 set_target_properties(ravel-config-parity-tests PROPERTIES
@@ -1906,6 +1978,7 @@ target_compile_options(ravel-config-parity-tests PRIVATE
 )
 
 target_link_libraries(ravel-config-parity-tests PRIVATE
+    ${_ravel_test_config_nodbus_objs}
     Qt6::Core
     Qt6::Gui
     Qt6::Qml
@@ -1932,22 +2005,8 @@ add_executable(ravel-browser-discovery-tests
     tests/test_browser_discovery.cpp
     src/config/BrowserDiscovery.h
     src/config/BrowserDiscovery.cpp
-    src/config/ConfigTomlEditor.h
-    src/config/ConfigTomlEditor.cpp
     src/config/FallbackLauncher.h
     src/config/FallbackLauncher.cpp
-    ${RAVEL_CONFIG_SOURCES}
-    src/config/SafeFileRead.h
-    src/config/SafeFileRead.cpp
-    src/config/TomlLite.h
-    src/config/TomlReader.h
-    src/config/TomlReader.cpp
-    src/engine/GlassBridge.h
-    src/engine/GlassBridge.cpp
-    src/engine/EmbeddedMetadata.h
-    src/engine/EmbeddedMetadata.cpp
-    src/engine/WaylandGpu.h
-    src/engine/WaylandGpu.cpp
 )
 
 set_target_properties(ravel-browser-discovery-tests PROPERTIES
@@ -1966,6 +2025,7 @@ target_compile_options(ravel-browser-discovery-tests PRIVATE
 )
 
 target_link_libraries(ravel-browser-discovery-tests PRIVATE
+    ${_ravel_test_config_nodbus_objs}
     Qt6::Core
     Qt6::Gui
     Qt6::Qml
@@ -1990,106 +2050,6 @@ add_test(NAME ravel-browser-discovery-tests COMMAND ravel-browser-discovery-test
 
 add_executable(ravel-lifecycle-tests
     tests/test_lifecycle.cpp
-    src/config/BrowserDiscovery.h
-    src/config/BrowserDiscovery.cpp
-    src/config/ConfigTomlEditor.h
-    src/config/ConfigTomlEditor.cpp
-    src/config/FallbackLauncher.h
-    src/config/FallbackLauncher.cpp
-    ${RAVEL_CONFIG_SOURCES}
-    src/config/SafeFileRead.h
-    src/config/SafeFileRead.cpp
-    src/config/TomlLite.h
-    src/config/TomlReader.h
-    src/config/TomlReader.cpp
-    src/credentials/CredentialBackends.h
-    src/credentials/CredentialBackends.cpp
-    src/credentials/CredentialManager.h
-    src/credentials/CredentialManager.cpp
-    src/credentials/CredentialMatcher.h
-    src/credentials/CredentialMatcher.cpp
-    src/credentials/CredentialTypes.h
-    src/credentials/SecretServiceClient.h
-    src/credentials/SecretServiceClient.cpp
-    src/engine/BackingStoreRelease.h
-    src/engine/ContentBlockerBridge.h
-    src/engine/ContentBlockerBridge.cpp
-    src/engine/DisplayMetadata.h
-    src/engine/DmaBufTextureImporter.h
-    src/engine/DmaBufTextureImporter.cpp
-    src/engine/EmbeddedMetadata.h
-    src/engine/EmbeddedMetadata.cpp
-    src/engine/EventLoopManagerQt.h
-    src/engine/EventLoopManagerQt.cpp
-    src/engine/FaviconPalette.h
-    src/engine/FaviconPalette.cpp
-    src/engine/GlassBridge.h
-    src/engine/GlassBridge.cpp
-    src/engine/HelperLauncherDir.h
-    src/engine/HelperLauncherDir.cpp
-    src/engine/HoverOverlayRenderer.h
-    src/engine/HoverOverlayRenderer.cpp
-    src/engine/RavelWebApplication.h
-    src/engine/RavelWebApplication.cpp
-    src/engine/CrashDiagnostics.h
-    src/engine/CrashDiagnostics.cpp
-    src/engine/CrashLogStore.h
-    src/engine/CrashLogStore.cpp
-    src/automation/UploadPolicy.h
-    src/automation/UploadPolicy.cpp
-    ${RAVEL_WEBVIEWITEM_SOURCES}
-    src/engine/FailedHostLookups.cpp
-    src/model/DownloadGate.h
-    src/model/DownloadGate.cpp
-    src/model/DownloadGuard.h
-    src/model/DownloadGuard.cpp
-    src/vim/VimHintController.h
-    src/vim/VimHintController.cpp
-    src/engine/RoundedWebViewNode.h
-    src/engine/RoundedWebViewNode.cpp
-    src/engine/ViewportResizeCoalescer.h
-    src/engine/WaylandGpu.h
-    src/engine/WaylandGpu.cpp
-    src/engine/WaylandPageSurface.h
-    src/engine/WaylandPageSurface.cpp
-    src/engine/WheelInput.h
-    src/engine/WheelInput.cpp
-    src/lifecycle/CgroupFreezer.h
-    src/lifecycle/CgroupFreezer.cpp
-    src/lifecycle/DiscardBlockers.h
-    src/lifecycle/DiscardSnapshot.h
-    src/lifecycle/DiscardSnapshot.cpp
-    src/lifecycle/DiscardBridge.h
-    src/lifecycle/DiscardBridge.cpp
-    src/lifecycle/SleepPolicy.h
-    src/lifecycle/SleepPolicy.cpp
-    src/lifecycle/PsiMemoryMonitor.h
-    src/lifecycle/PsiMemoryMonitor.cpp
-    src/lifecycle/TabLifecycleManager.h
-    src/lifecycle/TabLifecycleManager.cpp
-    src/lifecycle/TabMemorySampler.h
-    src/lifecycle/TabMemorySampler.cpp
-    src/media/MediaController.h
-    src/media/MediaController.cpp
-    src/media/MprisService.h
-    src/media/MprisService.cpp
-    src/model/HistoryStore.h
-    src/model/HistoryStore.cpp
-    src/model/SessionStore.h
-    src/model/SessionStore.cpp
-    src/model/OpenFileLimit.h
-    src/model/OpenFileLimit.cpp
-    src/importer/ImportSafety.h
-    src/importer/ImportSafety.cpp
-    src/importer/ImportTypes.h
-    src/model/TabManager.h
-    ${RAVEL_TABMANAGER_SOURCES}
-    src/reader/ReaderArticleModel.h
-    src/reader/ReaderArticleModel.cpp
-    src/reader/ReaderExtractor.h
-    src/reader/ReaderExtractor.cpp
-    src/reader/ReaderText.h
-    src/reader/ReaderText.cpp
 )
 
 set_target_properties(ravel-lifecycle-tests PROPERTIES
@@ -2113,6 +2073,10 @@ target_compile_options(ravel-lifecycle-tests PRIVATE
 )
 
 target_link_libraries(ravel-lifecycle-tests PRIVATE
+    ${_ravel_test_full_base_objs}
+    ravel-test-history-objs
+    ravel-test-lifecycle-objs
+    ravel-test-lifecycle-extra-objs
     Qt6::Core
     Qt6::Gui
     Qt6::Widgets
@@ -2160,13 +2124,10 @@ endif()
 add_test(NAME ravel-lifecycle-tests COMMAND ravel-lifecycle-tests)
 add_dependencies(ravel-lifecycle-tests ravel-helper-launcher)
 
-# RAV-48 step 5: the rules file. Same sources as the lifecycle tests (RulesManager reads tabs from
-# TabManager), plus the rules parser, manager and the starter template.
-get_target_property(_ravel_rules_test_sources ravel-lifecycle-tests SOURCES)
-list(REMOVE_ITEM _ravel_rules_test_sources tests/test_lifecycle.cpp)
+# RAV-48 step 5: the rules file. Same shared objects as the lifecycle tests (RulesManager reads
+# tabs from TabManager), plus the rules parser, manager and the starter template.
 add_executable(ravel-rules-tests
     tests/test_rules.cpp
-    ${_ravel_rules_test_sources}
     src/rules/RuleApprovals.h
     src/rules/RuleApprovals.cpp
     src/rules/RulesFile.h
@@ -2211,108 +2172,6 @@ add_test(NAME ravel-rules-tests COMMAND ravel-rules-tests)
 
 add_executable(ravel-palette-tests
     tests/test_palette.cpp
-    src/config/BrowserDiscovery.h
-    src/config/BrowserDiscovery.cpp
-    src/config/ConfigTomlEditor.h
-    src/config/ConfigTomlEditor.cpp
-    src/config/FallbackLauncher.h
-    src/config/FallbackLauncher.cpp
-    ${RAVEL_CONFIG_SOURCES}
-    src/config/SafeFileRead.h
-    src/config/SafeFileRead.cpp
-    src/config/TomlLite.h
-    src/config/TomlReader.h
-    src/config/TomlReader.cpp
-    src/credentials/CredentialBackends.h
-    src/credentials/CredentialBackends.cpp
-    src/credentials/CredentialManager.h
-    src/credentials/CredentialManager.cpp
-    src/credentials/CredentialMatcher.h
-    src/credentials/CredentialMatcher.cpp
-    src/credentials/CredentialTypes.h
-    src/credentials/SecretServiceClient.h
-    src/credentials/SecretServiceClient.cpp
-    src/engine/BackingStoreRelease.h
-    src/engine/ContentBlockerBridge.h
-    src/engine/ContentBlockerBridge.cpp
-    src/engine/DisplayMetadata.h
-    src/engine/DmaBufTextureImporter.h
-    src/engine/DmaBufTextureImporter.cpp
-    src/engine/EmbeddedMetadata.h
-    src/engine/EmbeddedMetadata.cpp
-    src/engine/EventLoopManagerQt.h
-    src/engine/EventLoopManagerQt.cpp
-    src/engine/FaviconPalette.h
-    src/engine/FaviconPalette.cpp
-    src/engine/GlassBridge.h
-    src/engine/GlassBridge.cpp
-    src/engine/HoverOverlayRenderer.h
-    src/engine/HoverOverlayRenderer.cpp
-    src/engine/RavelWebApplication.h
-    src/engine/RavelWebApplication.cpp
-    src/engine/CrashDiagnostics.h
-    src/engine/CrashDiagnostics.cpp
-    src/engine/CrashLogStore.h
-    src/engine/CrashLogStore.cpp
-    src/automation/UploadPolicy.h
-    src/automation/UploadPolicy.cpp
-    ${RAVEL_WEBVIEWITEM_SOURCES}
-    src/engine/FailedHostLookups.cpp
-    src/model/DownloadGate.h
-    src/model/DownloadGate.cpp
-    src/model/DownloadGuard.h
-    src/model/DownloadGuard.cpp
-    src/vim/VimHintController.h
-    src/vim/VimHintController.cpp
-    src/engine/RoundedWebViewNode.h
-    src/engine/RoundedWebViewNode.cpp
-    src/engine/ViewportResizeCoalescer.h
-    src/engine/WaylandGpu.h
-    src/engine/WaylandGpu.cpp
-    src/engine/WaylandPageSurface.h
-    src/engine/WaylandPageSurface.cpp
-    src/engine/WheelInput.h
-    src/engine/WheelInput.cpp
-    src/lifecycle/CgroupFreezer.h
-    src/lifecycle/CgroupFreezer.cpp
-    src/lifecycle/DiscardBlockers.h
-    src/lifecycle/DiscardSnapshot.h
-    src/lifecycle/DiscardSnapshot.cpp
-    src/lifecycle/DiscardBridge.h
-    src/lifecycle/DiscardBridge.cpp
-    src/lifecycle/SleepPolicy.h
-    src/lifecycle/SleepPolicy.cpp
-    src/lifecycle/PsiMemoryMonitor.h
-    src/lifecycle/PsiMemoryMonitor.cpp
-    src/lifecycle/TabLifecycleManager.h
-    src/lifecycle/TabLifecycleManager.cpp
-    src/media/MediaController.h
-    src/media/MediaController.cpp
-    src/model/HistoryStore.h
-    src/model/HistoryStore.cpp
-    src/model/SessionStore.h
-    src/model/SessionStore.cpp
-    src/model/OpenFileLimit.h
-    src/model/OpenFileLimit.cpp
-    src/importer/ImportSafety.h
-    src/importer/ImportSafety.cpp
-    src/importer/ImportTypes.h
-    src/model/TabManager.h
-    ${RAVEL_TABMANAGER_SOURCES}
-    src/model/WorkspacesModel.h
-    src/model/WorkspacesModel.cpp
-    src/palette/LauncherDiscovery.h
-    src/palette/LauncherDiscovery.cpp
-    src/palette/PaletteProvider.h
-    src/palette/PaletteProvider.cpp
-    src/palette/PaletteServer.h
-    src/palette/PaletteServer.cpp
-    src/reader/ReaderArticleModel.h
-    src/reader/ReaderArticleModel.cpp
-    src/reader/ReaderExtractor.h
-    src/reader/ReaderExtractor.cpp
-    src/reader/ReaderText.h
-    src/reader/ReaderText.cpp
 )
 
 set_target_properties(ravel-palette-tests PROPERTIES
@@ -2336,6 +2195,11 @@ target_compile_options(ravel-palette-tests PRIVATE
 )
 
 target_link_libraries(ravel-palette-tests PRIVATE
+    ${_ravel_test_full_base_objs}
+    ravel-test-launcher-discovery-objs
+    ravel-test-history-objs
+    ravel-test-lifecycle-objs
+    ravel-test-palette-objs
     Qt6::Core
     Qt6::Gui
     Qt6::Widgets
@@ -2385,24 +2249,8 @@ add_executable(ravel-actions-tests
     src/actions/ContextActionsManager.cpp
     src/config/BrowserDiscovery.h
     src/config/BrowserDiscovery.cpp
-    src/config/ConfigTomlEditor.h
-    src/config/ConfigTomlEditor.cpp
     src/config/FallbackLauncher.h
     src/config/FallbackLauncher.cpp
-    ${RAVEL_CONFIG_SOURCES}
-    src/config/SafeFileRead.h
-    src/config/SafeFileRead.cpp
-    src/config/TomlLite.h
-    src/config/TomlReader.h
-    src/config/TomlReader.cpp
-    src/engine/GlassBridge.h
-    src/engine/GlassBridge.cpp
-    src/engine/EmbeddedMetadata.h
-    src/engine/EmbeddedMetadata.cpp
-    src/engine/WaylandGpu.h
-    src/engine/WaylandGpu.cpp
-    src/palette/LauncherDiscovery.h
-    src/palette/LauncherDiscovery.cpp
 )
 
 set_target_properties(ravel-actions-tests PROPERTIES
@@ -2425,6 +2273,8 @@ target_compile_options(ravel-actions-tests PRIVATE
 )
 
 target_link_libraries(ravel-actions-tests PRIVATE
+    ${_ravel_test_config_dbus_nodmabuf_objs}
+    ravel-test-launcher-discovery-objs
     Qt6::Core
     Qt6::Gui
     Qt6::Qml
@@ -2463,29 +2313,6 @@ add_test(NAME ravel-actions-tests COMMAND ravel-actions-tests)
 
 add_executable(ravel-credentials-tests
     tests/test_credentials.cpp
-    src/config/ConfigTomlEditor.h
-    src/config/ConfigTomlEditor.cpp
-    ${RAVEL_CONFIG_SOURCES}
-    src/config/SafeFileRead.h
-    src/config/SafeFileRead.cpp
-    src/config/TomlLite.h
-    src/config/TomlReader.h
-    src/config/TomlReader.cpp
-    src/credentials/CredentialBackends.h
-    src/credentials/CredentialBackends.cpp
-    src/credentials/CredentialManager.h
-    src/credentials/CredentialManager.cpp
-    src/credentials/CredentialMatcher.h
-    src/credentials/CredentialMatcher.cpp
-    src/credentials/CredentialTypes.h
-    src/credentials/SecretServiceClient.h
-    src/credentials/SecretServiceClient.cpp
-    src/engine/GlassBridge.h
-    src/engine/GlassBridge.cpp
-    src/engine/EmbeddedMetadata.h
-    src/engine/EmbeddedMetadata.cpp
-    src/engine/WaylandGpu.h
-    src/engine/WaylandGpu.cpp
 )
 
 set_target_properties(ravel-credentials-tests PROPERTIES
@@ -2505,6 +2332,8 @@ target_compile_options(ravel-credentials-tests PRIVATE
 )
 
 target_link_libraries(ravel-credentials-tests PRIVATE
+    ${_ravel_test_config_dbus_nodmabuf_objs}
+    ravel-test-credentials-objs
     Qt6::Core
     Qt6::Gui
     Qt6::Qml
@@ -2534,98 +2363,6 @@ add_test(NAME ravel-credentials-tests COMMAND ravel-credentials-tests)
 
 add_executable(ravel-essentials-tests
     tests/test_essentials.cpp
-    src/config/BrowserDiscovery.h
-    src/config/BrowserDiscovery.cpp
-    src/config/ConfigTomlEditor.h
-    src/config/ConfigTomlEditor.cpp
-    src/config/FallbackLauncher.h
-    src/config/FallbackLauncher.cpp
-    ${RAVEL_CONFIG_SOURCES}
-    src/config/SafeFileRead.h
-    src/config/SafeFileRead.cpp
-    src/config/TomlLite.h
-    src/config/TomlReader.h
-    src/config/TomlReader.cpp
-    src/credentials/CredentialBackends.h
-    src/credentials/CredentialBackends.cpp
-    src/credentials/CredentialManager.h
-    src/credentials/CredentialManager.cpp
-    src/credentials/CredentialMatcher.h
-    src/credentials/CredentialMatcher.cpp
-    src/credentials/CredentialTypes.h
-    src/credentials/SecretServiceClient.h
-    src/credentials/SecretServiceClient.cpp
-    src/engine/BackingStoreRelease.h
-    src/engine/ContentBlockerBridge.h
-    src/engine/ContentBlockerBridge.cpp
-    src/engine/DisplayMetadata.h
-    src/engine/DmaBufTextureImporter.h
-    src/engine/DmaBufTextureImporter.cpp
-    src/engine/EmbeddedMetadata.h
-    src/engine/EmbeddedMetadata.cpp
-    src/engine/EventLoopManagerQt.h
-    src/engine/EventLoopManagerQt.cpp
-    src/engine/FaviconPalette.h
-    src/engine/FaviconPalette.cpp
-    src/engine/GlassBridge.h
-    src/engine/GlassBridge.cpp
-    src/engine/HoverOverlayRenderer.h
-    src/engine/HoverOverlayRenderer.cpp
-    src/engine/RavelWebApplication.h
-    src/engine/RavelWebApplication.cpp
-    src/engine/CrashDiagnostics.h
-    src/engine/CrashDiagnostics.cpp
-    src/engine/CrashLogStore.h
-    src/engine/CrashLogStore.cpp
-    src/automation/UploadPolicy.h
-    src/automation/UploadPolicy.cpp
-    ${RAVEL_WEBVIEWITEM_SOURCES}
-    src/engine/FailedHostLookups.cpp
-    src/model/DownloadGate.h
-    src/model/DownloadGate.cpp
-    src/model/DownloadGuard.h
-    src/model/DownloadGuard.cpp
-    src/vim/VimHintController.h
-    src/vim/VimHintController.cpp
-    src/engine/RoundedWebViewNode.h
-    src/engine/RoundedWebViewNode.cpp
-    src/engine/ViewportResizeCoalescer.h
-    src/engine/WaylandGpu.h
-    src/engine/WaylandGpu.cpp
-    src/engine/WaylandPageSurface.h
-    src/engine/WaylandPageSurface.cpp
-    src/engine/WheelInput.h
-    src/engine/WheelInput.cpp
-    src/lifecycle/DiscardBlockers.h
-    src/lifecycle/DiscardSnapshot.h
-    src/lifecycle/DiscardSnapshot.cpp
-    src/lifecycle/DiscardBridge.h
-    src/lifecycle/DiscardBridge.cpp
-    src/lifecycle/SleepPolicy.h
-    src/lifecycle/SleepPolicy.cpp
-    src/model/DownloadsManager.h
-    src/model/DownloadsManager.cpp
-    src/model/HistoryStore.h
-    src/model/HistoryStore.cpp
-    src/model/SessionStore.h
-    src/model/SessionStore.cpp
-    src/model/OpenFileLimit.h
-    src/model/OpenFileLimit.cpp
-    src/model/SitePrefsStore.h
-    src/model/SitePrefsStore.cpp
-    src/importer/ImportSafety.h
-    src/importer/ImportSafety.cpp
-    src/importer/ImportTypes.h
-    src/model/TabManager.h
-    ${RAVEL_TABMANAGER_SOURCES}
-    src/palette/LauncherDiscovery.h
-    src/palette/LauncherDiscovery.cpp
-    src/reader/ReaderArticleModel.h
-    src/reader/ReaderArticleModel.cpp
-    src/reader/ReaderExtractor.h
-    src/reader/ReaderExtractor.cpp
-    src/reader/ReaderText.h
-    src/reader/ReaderText.cpp
 )
 
 set_target_properties(ravel-essentials-tests PROPERTIES
@@ -2648,6 +2385,10 @@ target_compile_options(ravel-essentials-tests PRIVATE
 )
 
 target_link_libraries(ravel-essentials-tests PRIVATE
+    ${_ravel_test_full_base_objs}
+    ravel-test-launcher-discovery-objs
+    ravel-test-history-objs
+    ravel-test-downloads-siteprefs-objs
     Qt6::Core
     Qt6::Gui
     Qt6::Widgets
@@ -2690,18 +2431,18 @@ endif()
 add_test(NAME ravel-essentials-tests COMMAND ravel-essentials-tests)
 
 # RAV-57 M6: the multiple-downloads gate (DownloadGate, fake clock) and its shell glue
-# (DownloadGuard with a SitePrefsStore and fake views). Same sources and settings as
+# (DownloadGuard with a SitePrefsStore and fake views). Same shared objects and settings as
 # ravel-essentials-tests, so the two never drift apart.
-get_target_property(_ravel_download_gate_sources ravel-essentials-tests SOURCES)
-list(REMOVE_ITEM _ravel_download_gate_sources tests/test_essentials.cpp)
-add_executable(ravel-download-gate-tests tests/test_download_gate.cpp ${_ravel_download_gate_sources})
+add_executable(ravel-download-gate-tests tests/test_download_gate.cpp)
 set_target_properties(ravel-download-gate-tests PROPERTIES AUTOMOC ON)
-foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK_LIBRARIES)
+foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS)
     get_target_property(_ravel_value ravel-essentials-tests ${_ravel_prop})
     if(_ravel_value)
         set_property(TARGET ravel-download-gate-tests PROPERTY ${_ravel_prop} "${_ravel_value}")
     endif()
 endforeach()
+get_target_property(_ravel_download_gate_libs ravel-essentials-tests LINK_LIBRARIES)
+target_link_libraries(ravel-download-gate-tests PRIVATE ${_ravel_download_gate_libs})
 add_test(NAME ravel-download-gate-tests COMMAND ravel-download-gate-tests)
 
 add_executable(ravel-auth-read-tests
@@ -2710,20 +2451,6 @@ add_executable(ravel-auth-read-tests
     src/automation/AuthReadPolicy.cpp
     src/automation/AutomationServer.h
     src/automation/AutomationServer.cpp
-    src/config/ConfigTomlEditor.h
-    src/config/ConfigTomlEditor.cpp
-    ${RAVEL_CONFIG_SOURCES}
-    src/config/SafeFileRead.h
-    src/config/SafeFileRead.cpp
-    src/config/TomlLite.h
-    src/config/TomlReader.h
-    src/config/TomlReader.cpp
-    src/engine/GlassBridge.h
-    src/engine/GlassBridge.cpp
-    src/engine/EmbeddedMetadata.h
-    src/engine/EmbeddedMetadata.cpp
-    src/engine/WaylandGpu.h
-    src/engine/WaylandGpu.cpp
 )
 
 set_target_properties(ravel-auth-read-tests PROPERTIES
@@ -2743,6 +2470,7 @@ target_compile_options(ravel-auth-read-tests PRIVATE
 )
 
 target_link_libraries(ravel-auth-read-tests PRIVATE
+    ${_ravel_test_config_nodbus_objs}
     Qt6::Core
     Qt6::Gui
     Qt6::Qml
@@ -2795,94 +2523,8 @@ add_executable(ravel-boosts-vim-tests
     src/config/AppIconManager.cpp
     src/config/AppIconOverride.h
     src/config/AppIconOverride.cpp
-    src/config/BrowserDiscovery.h
-    src/config/BrowserDiscovery.cpp
-    src/config/ConfigTomlEditor.h
-    src/config/ConfigTomlEditor.cpp
-    src/config/FallbackLauncher.h
-    src/config/FallbackLauncher.cpp
     src/config/OnboardingManager.h
     src/config/OnboardingManager.cpp
-    ${RAVEL_CONFIG_SOURCES}
-    src/config/SafeFileRead.h
-    src/config/SafeFileRead.cpp
-    src/config/TomlLite.h
-    src/config/TomlReader.h
-    src/config/TomlReader.cpp
-    src/credentials/CredentialBackends.h
-    src/credentials/CredentialBackends.cpp
-    src/credentials/CredentialManager.h
-    src/credentials/CredentialManager.cpp
-    src/credentials/CredentialMatcher.h
-    src/credentials/CredentialMatcher.cpp
-    src/credentials/CredentialTypes.h
-    src/credentials/SecretServiceClient.h
-    src/credentials/SecretServiceClient.cpp
-    src/engine/BackingStoreRelease.h
-    src/engine/ContentBlockerBridge.h
-    src/engine/ContentBlockerBridge.cpp
-    src/engine/DisplayMetadata.h
-    src/engine/DmaBufTextureImporter.h
-    src/engine/DmaBufTextureImporter.cpp
-    src/engine/EmbeddedMetadata.h
-    src/engine/EmbeddedMetadata.cpp
-    src/engine/EventLoopManagerQt.h
-    src/engine/EventLoopManagerQt.cpp
-    src/engine/FaviconPalette.h
-    src/engine/FaviconPalette.cpp
-    src/engine/GlassBridge.h
-    src/engine/GlassBridge.cpp
-    src/engine/HoverOverlayRenderer.h
-    src/engine/HoverOverlayRenderer.cpp
-    src/engine/RavelWebApplication.h
-    src/engine/RavelWebApplication.cpp
-    src/engine/CrashDiagnostics.h
-    src/engine/CrashDiagnostics.cpp
-    src/engine/CrashLogStore.h
-    src/engine/CrashLogStore.cpp
-    src/automation/UploadPolicy.h
-    src/automation/UploadPolicy.cpp
-    ${RAVEL_WEBVIEWITEM_SOURCES}
-    src/engine/FailedHostLookups.cpp
-    src/model/DownloadGate.h
-    src/model/DownloadGate.cpp
-    src/model/DownloadGuard.h
-    src/model/DownloadGuard.cpp
-    src/engine/RoundedWebViewNode.h
-    src/engine/RoundedWebViewNode.cpp
-    src/engine/ViewportResizeCoalescer.h
-    src/engine/WaylandGpu.h
-    src/engine/WaylandGpu.cpp
-    src/engine/WaylandPageSurface.h
-    src/engine/WaylandPageSurface.cpp
-    src/engine/WheelInput.h
-    src/engine/WheelInput.cpp
-    src/lifecycle/DiscardBlockers.h
-    src/lifecycle/DiscardSnapshot.h
-    src/lifecycle/DiscardSnapshot.cpp
-    src/lifecycle/DiscardBridge.h
-    src/lifecycle/DiscardBridge.cpp
-    src/lifecycle/SleepPolicy.h
-    src/lifecycle/SleepPolicy.cpp
-    src/model/SessionStore.h
-    src/model/SessionStore.cpp
-    src/model/OpenFileLimit.h
-    src/model/OpenFileLimit.cpp
-    src/importer/ImportSafety.h
-    src/importer/ImportSafety.cpp
-    src/importer/ImportTypes.h
-    src/model/TabManager.h
-    ${RAVEL_TABMANAGER_SOURCES}
-    src/palette/LauncherDiscovery.h
-    src/palette/LauncherDiscovery.cpp
-    src/reader/ReaderArticleModel.h
-    src/reader/ReaderArticleModel.cpp
-    src/reader/ReaderExtractor.h
-    src/reader/ReaderExtractor.cpp
-    src/reader/ReaderText.h
-    src/reader/ReaderText.cpp
-    src/vim/VimHintController.h
-    src/vim/VimHintController.cpp
 )
 
 set_target_properties(ravel-boosts-vim-tests PROPERTIES
@@ -2908,6 +2550,8 @@ target_compile_options(ravel-boosts-vim-tests PRIVATE
 )
 
 target_link_libraries(ravel-boosts-vim-tests PRIVATE
+    ${_ravel_test_full_base_objs}
+    ravel-test-launcher-discovery-objs
     Qt6::Core
     Qt6::Gui
     Qt6::Widgets
@@ -3043,22 +2687,8 @@ add_test(NAME ravel-app-icon-tests COMMAND ravel-app-icon-tests)
 
 add_executable(ravel-update-watcher-tests
     tests/test_update_watcher.cpp
-    src/config/ConfigTomlEditor.h
-    src/config/ConfigTomlEditor.cpp
-    ${RAVEL_CONFIG_SOURCES}
-    src/config/SafeFileRead.h
-    src/config/SafeFileRead.cpp
-    src/config/TomlLite.h
-    src/config/TomlReader.h
-    src/config/TomlReader.cpp
     src/config/UpdateWatcher.h
     src/config/UpdateWatcher.cpp
-    src/engine/GlassBridge.h
-    src/engine/GlassBridge.cpp
-    src/engine/EmbeddedMetadata.h
-    src/engine/EmbeddedMetadata.cpp
-    src/engine/WaylandGpu.h
-    src/engine/WaylandGpu.cpp
 )
 
 set_target_properties(ravel-update-watcher-tests PROPERTIES
@@ -3077,6 +2707,7 @@ target_compile_options(ravel-update-watcher-tests PRIVATE
 )
 
 target_link_libraries(ravel-update-watcher-tests PRIVATE
+    ${_ravel_test_config_nodbus_objs}
     Qt6::Core
     Qt6::Gui
     Qt6::Qml
@@ -3138,41 +2769,43 @@ add_test(NAME ravel-build-info-tests COMMAND ravel-build-info-tests)
 # reproduces and fails on an unexpected pass, so a fix moves its check into the real suite.
 # `--fuzz N` runs the seeded TabManager structure fuzzer; ravel-tabmodel-fuzz runs 3000 sessions
 # of 200 steps and fails on any model invariant break.
-# Same sources and settings as ravel-tabmodel-tests, so the two never drift apart.
-get_target_property(_ravel_known_bugs_sources ravel-tabmodel-tests SOURCES)
-list(REMOVE_ITEM _ravel_known_bugs_sources tests/test_tab_model.cpp)
-add_executable(ravel-known-bugs-tests tests/test_known_bugs.cpp ${_ravel_known_bugs_sources})
-foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK_LIBRARIES)
+# Same shared objects and settings as ravel-tabmodel-tests, so the two never drift apart.
+get_target_property(_ravel_tabmodel_test_libs ravel-tabmodel-tests LINK_LIBRARIES)
+add_executable(ravel-known-bugs-tests tests/test_known_bugs.cpp)
+foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS)
     get_target_property(_ravel_value ravel-tabmodel-tests ${_ravel_prop})
     if(_ravel_value)
         set_property(TARGET ravel-known-bugs-tests PROPERTY ${_ravel_prop} "${_ravel_value}")
     endif()
 endforeach()
+target_link_libraries(ravel-known-bugs-tests PRIVATE ${_ravel_tabmodel_test_libs})
 add_test(NAME ravel-known-bugs-tests COMMAND ravel-known-bugs-tests)
 add_test(NAME ravel-tabmodel-fuzz COMMAND ravel-known-bugs-tests --fuzz 3000 --steps 200)
 set_tests_properties(ravel-tabmodel-fuzz PROPERTIES TIMEOUT 300)
 
-add_executable(ravel-session-cookies-tests tests/test_session_cookies.cpp ${_ravel_known_bugs_sources})
+add_executable(ravel-session-cookies-tests tests/test_session_cookies.cpp)
 set_target_properties(ravel-session-cookies-tests PROPERTIES AUTOMOC ON)
-foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK_LIBRARIES)
+foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS)
     get_target_property(_ravel_value ravel-tabmodel-tests ${_ravel_prop})
     if(_ravel_value)
         set_property(TARGET ravel-session-cookies-tests PROPERTY ${_ravel_prop} "${_ravel_value}")
     endif()
 endforeach()
+target_link_libraries(ravel-session-cookies-tests PRIVATE ${_ravel_tabmodel_test_libs})
 add_dependencies(ravel-session-cookies-tests ravel-build-stamp)
 add_test(NAME ravel-session-cookies-tests COMMAND ravel-session-cookies-tests)
 
 # RAV-383: Ladybird's settings through engine/EngineSettings.h: what is saved, and that crash reports, update checks and
 # list downloads stay off on a profile that allows them. Its own lookup server stands in for the network.
-add_executable(ravel-engine-settings-tests tests/test_engine_settings.cpp ${_ravel_known_bugs_sources})
+add_executable(ravel-engine-settings-tests tests/test_engine_settings.cpp)
 set_target_properties(ravel-engine-settings-tests PROPERTIES AUTOMOC ON)
-foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK_LIBRARIES)
+foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS)
     get_target_property(_ravel_value ravel-tabmodel-tests ${_ravel_prop})
     if(_ravel_value)
         set_property(TARGET ravel-engine-settings-tests PROPERTY ${_ravel_prop} "${_ravel_value}")
     endif()
 endforeach()
+target_link_libraries(ravel-engine-settings-tests PRIVATE ${_ravel_tabmodel_test_libs})
 add_dependencies(ravel-engine-settings-tests ravel-build-stamp)
 add_test(NAME ravel-engine-settings-tests COMMAND ravel-engine-settings-tests)
 
@@ -3180,20 +2813,20 @@ add_test(NAME ravel-engine-settings-tests COMMAND ravel-engine-settings-tests)
 add_executable(ravel-agent-session-tests
     tests/test_agent_session.cpp
     src/verify/FakeSecretService.h
-    src/verify/FakeSecretService.cpp
-    ${_ravel_known_bugs_sources})
+    src/verify/FakeSecretService.cpp)
 set_target_properties(ravel-agent-session-tests PROPERTIES AUTOMOC ON)
-foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK_LIBRARIES)
+foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS)
     get_target_property(_ravel_value ravel-tabmodel-tests ${_ravel_prop})
     if(_ravel_value)
         set_property(TARGET ravel-agent-session-tests PROPERTY ${_ravel_prop} "${_ravel_value}")
     endif()
 endforeach()
+target_link_libraries(ravel-agent-session-tests PRIVATE ${_ravel_tabmodel_test_libs})
 add_dependencies(ravel-agent-session-tests ravel-build-stamp)
 add_test(NAME ravel-agent-session-tests COMMAND ravel-agent-session-tests)
 
 # RAV-194: everything Ravel saves, on an account with an empty home folder.
-add_executable(ravel-fresh-account-tests tests/test_fresh_account.cpp ${_ravel_known_bugs_sources}
+add_executable(ravel-fresh-account-tests tests/test_fresh_account.cpp
     src/boosts/BoostsManager.h
     src/boosts/BoostsManager.cpp
     src/config/OnboardingManager.h
@@ -3205,12 +2838,13 @@ add_executable(ravel-fresh-account-tests tests/test_fresh_account.cpp ${_ravel_k
     src/rules/RulesFile.cpp
 )
 set_target_properties(ravel-fresh-account-tests PROPERTIES AUTOMOC ON)
-foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK_LIBRARIES)
+foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS)
     get_target_property(_ravel_value ravel-tabmodel-tests ${_ravel_prop})
     if(_ravel_value)
         set_property(TARGET ravel-fresh-account-tests PROPERTY ${_ravel_prop} "${_ravel_value}")
     endif()
 endforeach()
+target_link_libraries(ravel-fresh-account-tests PRIVATE ${_ravel_tabmodel_test_libs})
 add_test(NAME ravel-fresh-account-tests COMMAND ravel-fresh-account-tests)
 
 # RAV-195: Ravel's own text on systems without Inter. The test brings its own fonts, so it doesn't
@@ -3246,14 +2880,6 @@ set_tests_properties(ravel-relative-xdg-folders-test PROPERTIES TIMEOUT 300)
 # RAV-69: wheel input calculation (upstream UI/Qt/WheelInput.cpp parity) & touchpad scroll momentum.
 add_executable(ravel-wheel-input-tests
     tests/test_wheel_input.cpp
-    src/engine/EventLoopManagerQt.h
-    src/engine/EventLoopManagerQt.cpp
-    src/engine/RavelWebApplication.h
-    src/engine/RavelWebApplication.cpp
-    src/engine/WaylandGpu.h
-    src/engine/WaylandGpu.cpp
-    src/engine/WheelInput.h
-    src/engine/WheelInput.cpp
 )
 
 set_target_properties(ravel-wheel-input-tests PROPERTIES
@@ -3271,6 +2897,7 @@ target_compile_options(ravel-wheel-input-tests PRIVATE
 )
 
 target_link_libraries(ravel-wheel-input-tests PRIVATE
+    ravel-test-engine-base-objs
     Qt6::Core
     Qt6::Gui
     Qt6::Widgets
@@ -3366,15 +2993,17 @@ add_test(NAME ravel-crash-diagnostics-tests COMMAND ravel-crash-diagnostics-test
 # RAV-69: per-screen display metadata (refresh rate, display_id, scale, PiP/Peek, sleeping tab safety).
 get_target_property(_ravel_display_metadata_sources ravel-presentation-tests SOURCES)
 list(REMOVE_ITEM _ravel_display_metadata_sources tests/test_wayland_presentation.cpp)
+get_target_property(_ravel_presentation_test_libs ravel-presentation-tests LINK_LIBRARIES)
 add_executable(ravel-display-metadata-tests tests/test_display_metadata.cpp ${_ravel_display_metadata_sources})
 set_target_properties(ravel-display-metadata-tests PROPERTIES AUTOMOC ON)
 add_dependencies(ravel-display-metadata-tests ravel-build-stamp)
-foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK_LIBRARIES)
+foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS)
     get_target_property(_ravel_value ravel-presentation-tests ${_ravel_prop})
     if(_ravel_value)
         set_property(TARGET ravel-display-metadata-tests PROPERTY ${_ravel_prop} "${_ravel_value}")
     endif()
 endforeach()
+target_link_libraries(ravel-display-metadata-tests PRIVATE ${_ravel_presentation_test_libs})
 add_test(NAME ravel-display-metadata-tests COMMAND ravel-display-metadata-tests)
 set_tests_properties(ravel-display-metadata-tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
 
@@ -3398,16 +3027,23 @@ set_tests_properties(ravel-welcome-ribbon-tests PROPERTIES ENVIRONMENT "QT_QPA_P
 # RAV-69: test-only in-process scroll benchmark harness (not part of shipping ravel-shell, not a ctest
 # unit test, and EXCLUDE_FROM_ALL so default RAVEL_BUILD_TESTS=ON / ravel-tests builds skip it; build
 # on demand via `cmake --build build/shell --target ravel-scroll-bench`).
-get_target_property(_ravel_scroll_bench_sources ravel-presentation-tests SOURCES)
-list(REMOVE_ITEM _ravel_scroll_bench_sources tests/test_wayland_presentation.cpp)
-add_executable(ravel-scroll-bench EXCLUDE_FROM_ALL tests/scroll_bench_main.cpp ${_ravel_scroll_bench_sources})
+# Compiles RAVEL_WEBVIEWITEM_SOURCES directly so RAVEL_SCROLL_BENCH=1 instruments RavelWebViewItem*
+# while reusing all non-WebViewItem shared test object libraries.
+set(_ravel_scroll_bench_libs ${_ravel_presentation_test_libs})
+list(REMOVE_ITEM _ravel_scroll_bench_libs ravel-test-webview-objs)
+add_executable(ravel-scroll-bench EXCLUDE_FROM_ALL
+    tests/scroll_bench_main.cpp
+    ${_ravel_display_metadata_sources}
+    ${RAVEL_WEBVIEWITEM_SOURCES}
+)
 set_target_properties(ravel-scroll-bench PROPERTIES AUTOMOC ON)
 add_dependencies(ravel-scroll-bench ravel-build-stamp)
-foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK_LIBRARIES)
+foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS)
     get_target_property(_ravel_value ravel-presentation-tests ${_ravel_prop})
     if(_ravel_value)
         set_property(TARGET ravel-scroll-bench PROPERTY ${_ravel_prop} "${_ravel_value}")
     endif()
 endforeach()
+target_link_libraries(ravel-scroll-bench PRIVATE ${_ravel_scroll_bench_libs})
 target_compile_definitions(ravel-scroll-bench PRIVATE RAVEL_SCROLL_BENCH=1)
 endif()
