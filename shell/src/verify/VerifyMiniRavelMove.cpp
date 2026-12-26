@@ -498,6 +498,132 @@ private:
 
 // ---- Cases ----
 
+// RAV-356: use the real sidebar delegate and deliver input only to the offscreen window.
+void hoverCardCase(Gate& g)
+{
+    auto* list = g.window->findChild<QObject*>(QStringLiteral("sidebarList"));
+    auto* card = g.window->findChild<QObject*>(QStringLiteral("tabHoverPopover"));
+    int const tab = g.openTab(QStringLiteral("hover"));
+    auto* view = g.tabs->webViewForTab(tab);
+    g.tabs->setTabMuted(tab, true);
+    view->setZoomLevel(1.25);
+    Gate::pumpMs(250);
+    g.setUpPage(view, QStringLiteral("unsent"));
+    int const other = g.openTab(QStringLiteral("other"));
+    g.window->requestActivate();
+    Gate::pumpMs(350);
+    auto const before = Gate::state(view);
+    int const loads = g.server.loads(QStringLiteral("hover"));
+    auto const count = g.tabs->tabs().size();
+    auto show = [&](int id, bool settle = true) {
+        QVariant row;
+        if (!list || !card || !QMetaObject::invokeMethod(list, "rowItemForTab", Q_RETURN_ARG(QVariant, row), Q_ARG(QVariant, id))
+            || !row.value<QObject*>() || !QMetaObject::invokeMethod(card, "openForRow", Q_ARG(QVariant, row)))
+            return false;
+        if (settle)
+            Gate::pumpMs(240);
+        return card->property("visible").toBool() && card->property("tabId").toInt() == id;
+    };
+    if (!show(tab)) {
+        g.check(false, QStringLiteral("hover.open-inactive-card"));
+        return;
+    }
+    auto const dir = qEnvironmentVariable("RAVEL_MINI_RAVEL_FRAMES_DIR");
+    auto* body = card->property("contentItem").value<QQuickItem*>();
+    auto shot = [&](QString const& name) {
+        if (dir.isEmpty() || !body)
+            return;
+        QImage const image = g.window->grabWindow();
+        qreal const dpr = qreal(image.width()) / g.window->width();
+        QRectF const rect = body->mapRectToScene(body->boundingRect()).adjusted(-12, -12, 12, 12);
+        image.copy(QRectF(rect.topLeft() * dpr, rect.size() * dpr).toAlignedRect()).save(dir + "/" + name + ".png");
+    };
+    shot(QStringLiteral("normal"));
+    card->setProperty("tabTitle", QStringLiteral("A long project title with notes about the next release and more"));
+    card->setProperty("tabUrl", QStringLiteral("https://very-long-host-name.example.org"));
+    card->setProperty("tabArchiveMinutesRemaining", 12);
+    Gate::pumpMs(200);
+    shot(QStringLiteral("busy"));
+    auto* button = card->findChild<QQuickItem*>(QStringLiteral("tabHoverMiniRavel"));
+    if (!button || !button->isVisible()) {
+        g.check(false, QStringLiteral("hover.button-on-live-tab"));
+        return;
+    }
+    auto const bounds = body->boundingRect();
+    auto* config = RavelConfig::instance();
+    config->setPeekEnabled(false);
+    Gate::pumpMs(80);
+    bool const hidden = !button->isVisible() && body->boundingRect() == bounds;
+    config->setPeekEnabled(true);
+    Gate::pumpMs(80);
+    g.check(hidden && button->isVisible() && body->boundingRect() == bounds
+            && button->property("text").toString() == QStringLiteral("Open in Mini Ravel"),
+        QStringLiteral("hover.setting-hides-action-without-resizing"));
+    auto mouse = [&](QEvent::Type type) {
+        QPointF const at = button->mapToScene(button->boundingRect().center());
+        QMouseEvent event(type, at, g.window->mapToGlobal(at), type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton,
+            type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(g.window, &event);
+    };
+    auto key = [&](Qt::Key code) {
+        for (auto type : { QEvent::KeyPress, QEvent::KeyRelease }) {
+            QKeyEvent event(type, code, Qt::NoModifier);
+            QCoreApplication::sendEvent(g.window, &event);
+        }
+    };
+    mouse(QEvent::MouseMove);
+    Gate::pumpMs(180);
+    shot(QStringLiteral("hover"));
+    g.check(button->property("hovered").toBool() && !g.miniView(), QStringLiteral("hover.pointing-does-not-move"));
+    mouse(QEvent::MouseButtonPress);
+    // Release immediately on the new target, before the pointer-leave timer can close the card.
+    bool const pressed = button->property("pressed").toBool();
+    bool const retargeted = show(other, false);
+    mouse(QEvent::MouseButtonRelease);
+    Gate::pumpMs(100);
+    g.check(pressed && retargeted && !g.miniView() && g.hasRow(tab) && g.hasRow(other),
+        QStringLiteral("hover.retarget-cancels-press"));
+    if (!show(tab)) {
+        g.check(false, QStringLiteral("hover.reopen"));
+        return;
+    }
+    mouse(QEvent::MouseMove);
+    mouse(QEvent::MouseButtonPress);
+    mouse(QEvent::MouseButtonRelease);
+    Gate::pumpMs(400);
+    auto intact = [&]() {
+        auto const now = Gate::state(view);
+        return now.value("born") == before.value("born") && now.value("text").toString() == "unsent"
+            && now.value("y").toInt() == 900 && g.server.loads(QStringLiteral("hover")) == loads
+            && g.tabs->tabs().size() == count;
+    };
+    g.check(g.miniView() == view && !g.hasRow(tab) && g.tabs->activeTabId() == other && intact(),
+        QStringLiteral("hover.click-moves-only-inactive-live-page"));
+    if (g.miniView() != view)
+        return;
+    int const back = g.openInSpace(g.tabs->currentWorkspaceId());
+    Gate::pumpMs(400);
+    g.check(back == tab && g.tabs->webViewForTab(back) == view && intact(), QStringLiteral("hover.return-keeps-form-and-scroll"));
+    g.window->requestActivate();
+    Gate::pumpMs(120);
+    if (!show(tab)) {
+        g.check(false, QStringLiteral("hover.open-for-keyboard"));
+        return;
+    }
+    mouse(QEvent::MouseMove);
+    key(Qt::Key_Tab);
+    Gate::pumpMs(150);
+    shot(QStringLiteral("focus"));
+    g.check(button->hasActiveFocus() && !g.miniView(), QStringLiteral("hover.tab-focus-only"));
+    key(Qt::Key_Return);
+    Gate::pumpMs(400);
+    g.check(g.miniView() == view && intact(), QStringLiteral("hover.return-key-moves-live-page"));
+    if (g.miniView())
+        g.openInSpace(g.tabs->currentWorkspaceId());
+    g.tabs->closeTab(other);
+    g.tabs->closeTab(tab);
+}
+
 void looseTabCase(Gate& g)
 {
     int const first = g.openTab(QStringLiteral("a1"));
@@ -1543,6 +1669,8 @@ bool runVerifyMiniRavelMove(VerifyContext& ctx)
 
         QString const only = qEnvironmentVariable("RAVEL_MINI_RAVEL_ONLY");
         auto wants = [&](char const* name) { return only.isEmpty() || only.split(QLatin1Char(',')).contains(QLatin1String(name)); };
+        if (wants("hover"))
+            hoverCardCase(g);
         if (wants("loose"))
             looseTabCase(g);
         if (wants("folder"))

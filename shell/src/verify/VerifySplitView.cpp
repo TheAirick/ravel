@@ -422,7 +422,7 @@ void SplitViewVerify::theCard(int a, int b, int below)
     report(QStringLiteral("two pages: the words on the card"),
         said == QStringList { QStringLiteral("Pin split"), QStringLiteral("Add a tab"), QStringLiteral("Take out"), QStringLiteral("Swap sides"),
             QStringLiteral("Even widths"), QStringLiteral("Close split") }
-            && !line("left") && !line("right") && !inCard(QStringLiteral("tabHoverTile_essential")),
+            && !inCard(QStringLiteral("tabHoverMiniRavel")) && !line("left") && !line("right") && !inCard(QStringLiteral("tabHoverTile_essential")),
         said.join(QStringLiteral(" | ")));
 
     // From half to half: the card stays put, the name comes in the way the pointer goes.

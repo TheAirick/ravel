@@ -20,6 +20,8 @@ Item {
     property string primaryObjectName: ""
     property string secondaryObjectName: ""
     property bool elideLeftPrimary: false
+    // Single-line headers with adjacent controls need an overflow cue without the fade shader.
+    property bool elideRightOnSoftware: false
     property real fadeWidth: Theme.fadeW
     property real rightInset: 0
 
@@ -75,14 +77,15 @@ Item {
             objectName: fadeRoot.primaryObjectName
             x: 0
             anchors.verticalCenter: parent.verticalCenter
-            width: fadeRoot.elideLeftPrimary ? fadeRoot.availableWidth : implicitWidth
+            width: elide !== Text.ElideNone ? fadeRoot.availableWidth : implicitWidth
             text: fadeRoot.text
             color: fadeRoot.color
             font.family: Theme.fontFamily
             font.pixelSize: fadeRoot.fontPixelSize
             font.weight: fadeRoot.fontWeight
             font.hintingPreference: Font.PreferNoHinting
-            elide: fadeRoot.elideLeftPrimary ? Text.ElideLeft : Text.ElideNone
+            elide: fadeRoot.elideLeftPrimary ? Text.ElideLeft
+                : (fadeRoot.elideRightOnSoftware && fadeRoot.isSoftwareRenderer ? Text.ElideRight : Text.ElideNone)
             wrapMode: Text.NoWrap
             textFormat: Text.PlainText
         }

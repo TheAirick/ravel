@@ -145,9 +145,11 @@ bool WindowPointerTracker::eventFilter(QObject* watched, QEvent* event)
     case QEvent::HoverLeave:
         setHoveredInternal(false);
         break;
-    case QEvent::KeyPress:
-        emit keyPressed();
+    case QEvent::KeyPress: {
+        auto const* key = static_cast<QKeyEvent const*>(event);
+        emit keyPressed(key->key(), key->modifiers().toInt());
         break;
+    }
     default:
         break;
     }

@@ -1,10 +1,11 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Templates as T
 import Ravel.Shell
 import "PopoutGeometry.js" as PopoutGeometry
 
 // Part C: Sidebar tab hover quick-action pop-out card & state machine (RAV-40 §4).
-// Focus-less frosted card nested inside the web canvas edge beside the hovered tab row,
+// Initially unfocused frosted card nested inside the web canvas edge beside the hovered tab row,
 // with 420 ms dwell, instant y-glide retargeting, 180 ms grace + bridge triangle, and 320 ms warm window.
 GlassPopup {
     id: hoverCard
@@ -136,7 +137,7 @@ GlassPopup {
     readonly property string subtitleSummary: {
         var s = hoverCard.displayDomain
         const pills = hoverCard.statusPills
-        for (var i = 0; i < pills.length; ++i)
+        for (let i = 0; i < pills.length; ++i)
             s += " \u00B7 " + String(pills[i].text)
         return s
     }
@@ -155,6 +156,11 @@ GlassPopup {
             return
         const splitBefore = hoverCard.visible && hoverCard.isSplitCard ? hoverCard.splitInfo : null
         const other = hoverCard.tabId !== Number(rowItem.tabId)
+        if (other) {
+            miniButton.pressedTab = -1
+            if (miniButton.activeFocus)
+                miniButton.focus = false
+        }
         hoverCard.targetRowItem = rowItem
         hoverCard.askingToClose = false
         hoverCard.tabId = rowItem.tabId !== undefined ? Number(rowItem.tabId) : -1
@@ -732,7 +738,16 @@ GlassPopup {
     Connections {
         target: (hoverCard.visible && hoverCard.pointerTracker) ? hoverCard.pointerTracker : null
         ignoreUnknownSignals: true
-        function onKeyPressed() {
+        function onKeyPressed(key, modifiers) {
+            // Only an explicit Tab over the card moves focus away from the page.
+            if (key === Qt.Key_Tab && !modifiers && miniButton.enabled
+                    && cardHover.hovered && !miniButton.activeFocus) {
+                miniButton.forceActiveFocus(Qt.TabFocusReason)
+                return
+            }
+            if (miniButton.activeFocus && (key === Qt.Key_Return || key === Qt.Key_Enter
+                    || key === Qt.Key_Space || key === Qt.Key_Escape))
+                return
             hoverCard.dismiss(true)
         }
     }
@@ -937,14 +952,81 @@ GlassPopup {
                 }
             }
 
+            readonly property real textRight: miniButton.visible ? miniButton.x - 4 : width
+
+            T.AbstractButton {
+                id: miniButton
+                objectName: "tabHoverMiniRavel"
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                width: Theme.utilityBtn
+                height: width
+                hoverEnabled: true
+                focusPolicy: Qt.NoFocus
+                text: qsTr("Open in Mini Ravel")
+                Accessible.name: text
+                ToolTip.text: text
+                ToolTip.delay: 450
+                ToolTip.visible: visible && (hovered || activeFocus)
+                HoverHandler { cursorShape: Qt.PointingHandCursor }
+
+                // Check the live page again on release. Never fall back to opening its URL.
+                property int pressedTab: -1
+                function canMove(): bool {
+                    const row = hoverCard.targetRowItem
+                    const tabs = hoverCard.tabManager
+                    const id = hoverCard.tabId
+                    if (!RavelConfig.peekEnabled || !tabs || !row || row.tabId !== id
+                            || row.isLoaded === false || hoverCard.isSplitCard || row.isStack
+                            || !tabs.canMoveTabToMiniRavel(id) || tabs.isTabInMiniRavel(id))
+                        return false
+                    const view = tabs.webViewForTab(id)
+                    return !!view && view.hasLivePage()
+                }
+                visible: hoverCard.visible && canMove()
+                enabled: visible && hoverCard.stateName === "open" && !hoverCard.suppressed
+                onPressed: pressedTab = hoverCard.tabId
+                onCanceled: pressedTab = -1
+                onClicked: {
+                    const target = pressedTab
+                    pressedTab = -1
+                    if (enabled && target === hoverCard.tabId && canMove()) {
+                        hoverCard.dismiss(true)
+                        hoverCard.tabManager.requestMoveTabToMiniRavel(target)
+                    }
+                }
+
+                Keys.onEscapePressed: hoverCard.dismiss(true)
+                Keys.onTabPressed: event => { event.accepted = true }
+                Keys.onReturnPressed: event => { if (!event.isAutoRepeat) click() }
+                Keys.onEnterPressed: event => { if (!event.isAutoRepeat) click() }
+
+                background: Rectangle {
+                    radius: Theme.radiusButton
+                    color: miniButton.down ? Theme.fillPressed
+                        : (miniButton.hovered || miniButton.activeFocus ? Theme.fillButtonHover : "transparent")
+                    border.width: miniButton.activeFocus ? 2 : 0
+                    border.color: Theme.focusRing
+                }
+                contentItem: Item {
+                    WonderIcon {
+                        anchors.centerIn: parent
+                        name: IconSet.miniRavel
+                        opticalSize: 16
+                        color: miniButton.hovered || miniButton.activeFocus ? Theme.iconPrimary : Theme.iconMuted
+                    }
+                }
+            }
+
             FadeText {
                 id: titleText
                 objectName: "tabHoverTitle"
                 x: favBox.width + 7
                 y: 0
-                width: Math.max(0, headerArea.width - x)
+                width: Math.max(0, headerArea.textRight - x)
                 height: 18
                 text: hoverCard.displayTitle
+                elideRightOnSoftware: miniButton.visible
                 color: Theme.textPrimary
                 fontPixelSize: Theme.fontBody
                 fontWeight: Theme.fontWeightSemiBold
@@ -957,7 +1039,7 @@ GlassPopup {
                 property string text: hoverCard.subtitleSummary
                 x: favBox.width + 7
                 y: 20
-                width: Math.max(0, headerArea.width - x)
+                width: Math.max(0, headerArea.textRight - x)
                 height: 15
                 spacing: 0
                 clip: true
@@ -973,10 +1055,19 @@ GlassPopup {
                     font.hintingPreference: Font.PreferNoHinting
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
-                    width: Math.min(implicitWidth, Math.max(40, subtitleRow.width - (hoverCard.statusPills.length > 0 ? 70 : 0)))
+                    width: {
+                        let space = subtitleRow.width
+                        for (let i = 0; i < statusRepeater.count; ++i) {
+                            const pill = statusRepeater.itemAt(i)
+                            if (pill)
+                                space -= pill.implicitWidth
+                        }
+                        return Math.min(implicitWidth, Math.max(0, space))
+                    }
                 }
 
                 Repeater {
+                    id: statusRepeater
                     model: hoverCard.statusPills
 
                     delegate: Row {

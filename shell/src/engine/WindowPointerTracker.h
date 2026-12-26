@@ -47,7 +47,7 @@ signals:
     void hoveredChanged();
     void pointerChanged();
     void pointerMoved(qreal x, qreal y);
-    void keyPressed();
+    void keyPressed(int key, int modifiers);
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
