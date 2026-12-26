@@ -34,6 +34,12 @@ quint32 blockersOf(RavelWebViewItem const* view)
     return (view && view->hasLivePageView()) ? view->discardBlockers(DiscardReason::Inactivity) : quint32(DiscardBlocker::None);
 }
 
+// What miniRavelAddress is for a tab, for the page a link clicked in Ravel opened (PeekWindow.qml keeps it).
+QString linkAddressOf(RavelWebViewItem const& view)
+{
+    return view.property("linkAddress").toString();
+}
+
 }
 
 bool TabManager::hasMiniRavelOwnPage() const
@@ -140,19 +146,24 @@ int TabManager::miniRavelWithAddress(QString const& url, QString const& space, b
     auto fits = [&](QString const& address, QString const& workspaceId, bool addressIsPrivate) {
         return QUrl(address) == wanted && addressIsPrivate == isPrivate && workspaceId == space;
     };
+    // A site often sends a link on to another address. The link still means this page until the person
+    // goes somewhere else in it.
+    auto linkFits = [&](QString const& linkAddress, bool canGoBack, QString const& workspaceId, bool addressIsPrivate) {
+        return !canGoBack && !linkAddress.isEmpty() && fits(linkAddress, workspaceId, addressIsPrivate);
+    };
     for (auto const& tab : m_tabs) {
         if (!tab.inMiniRavel)
             continue;
-        // A site often sends a link on to another address. The link still means this page until the person
-        // goes somewhere else in it.
-        bool const stillThere = !tab.canGoBack && !tab.miniRavelAddress.isEmpty();
         if (fits(!tab.url.isEmpty() ? tab.url : tab.initialUrl, tab.workspaceId, isTabSandboxedSession(tab))
-            || (stillThere && fits(tab.miniRavelAddress, tab.workspaceId, isTabSandboxedSession(tab))))
+            || linkFits(tab.miniRavelAddress, tab.canGoBack, tab.workspaceId, isTabSandboxedSession(tab)))
             return tab.id;
     }
-    if (hasMiniRavelOwnPage() && fits(m_peekWebView->url().isEmpty() ? m_peekWebView->initialUrl() : m_peekWebView->url(),
-            resolvedPeekWorkspaceId(), isPeekViewPrivate()))
-        return kMiniRavelOwnPage;
+    if (hasMiniRavelOwnPage()) {
+        auto const& view = *m_peekWebView;
+        if (fits(view.url().isEmpty() ? view.initialUrl() : view.url(), resolvedPeekWorkspaceId(), isPeekViewPrivate())
+            || linkFits(linkAddressOf(view), view.canGoBack(), resolvedPeekWorkspaceId(), isPeekViewPrivate()))
+            return kMiniRavelOwnPage;
+    }
     return -1;
 }
 
@@ -247,6 +258,7 @@ bool TabManager::turnMiniRavelPageIntoTab()
     opts.workspaceId = workspaceId;
     opts.miniRavelLink = true;
     qint64 const usedMs = m_peekUsedMs;
+    QString const linkAddress = linkAddressOf(*view);
     int newId = -1;
     bool const taken = RavelWebViewItem::handPageOver(*view, [&]() {
         m_miniRavelTabId = m_nextTabId; // the first Mini Ravel's window keeps showing it
@@ -261,6 +273,7 @@ bool TabManager::turnMiniRavelPageIntoTab()
     clearPeekWebView();
     if (auto* tab = mutableTabById(newId)) {
         tab->lastUsedMs = usedMs;
+        tab->miniRavelAddress = linkAddress;
         tab->miniRavelInSight = true;
     }
     emit miniRavelTabChanged();

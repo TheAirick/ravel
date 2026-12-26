@@ -419,6 +419,8 @@ Window {
             return
         }
         if (peekWin.activeWebView) {
+            if (webViewLoader.item)
+                webViewLoader.item.linkAddress = "" // no longer the page the link was for
             peekWin.activeWebView.loadUrlFromPerson(resolved)
             peekWin.activeWebView.forceActiveFocus()
         }
@@ -2216,6 +2218,8 @@ Window {
                 RavelWebViewItem {
                     id: peekWebView
                     objectName: "peekWebView"
+                    // What the link asked for, before the site sent it elsewhere (TabManager::miniRavelWithAddress).
+                    property string linkAddress: ""
                     anchors.fill: parent
                     initialUrl: peekWin._launchInitialUrl
                     skipInitialStartPage: peekWin._launchInitialUrl.length > 0
@@ -2228,6 +2232,7 @@ Window {
                     privateSession: peekWin.peekPrivateSession
                     essentialTab: peekWin.peekFromEssential
                     Component.onCompleted: {
+                        linkAddress = peekWin._launchInitialUrl
                         if (peekWin.tabManager && peekWin.tabManager.registerPeekWebView)
                             peekWin.tabManager.registerPeekWebView(peekWebView, peekWin.resolvedSpaceId, peekWin.peekPrivateSession)
                     }
