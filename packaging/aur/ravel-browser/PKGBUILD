@@ -149,7 +149,11 @@ build() {
       echo "error: Ladybird configured without USE_VULKAN_DMABUF_IMAGES=ON (check glslang/vulkan-headers/libdrm)" >&2
       return 1
     fi
-    if grep -rlE --include='*.ninja' -- '-march=native|target-cpu=native' Build/release | grep -q .; then
+    # Since Dec 25 2026 Ladybird keeps its Rust commands in scripts of their own, outside the ninja files.
+    if {
+      grep -rlE --include='*.ninja' -- '-march=native|target-cpu=native' Build/release
+      grep -rlsE -- '-march=native|target-cpu=native' Build/release/cargo/replay/commands
+    } | grep -q .; then
       echo "error: Ladybird build still uses -march=native / target-cpu=native" >&2
       return 1
     fi

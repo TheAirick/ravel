@@ -12,6 +12,7 @@
 #include "vim/VimHintController.h"
 #include "engine/BackingStoreRelease.h"
 #include "engine/DmaBufTextureImporter.h"
+#include "engine/EngineSettings.h"
 #include "engine/FaviconPalette.h"
 #include "engine/HoverOverlayRenderer.h"
 #include "importer/ImportTypes.h"
@@ -264,8 +265,11 @@ void test_off_wayland_and_zero_telemetry()
     auto web_app = app_or_error.release_value();
 
 #if defined(LADYBIRD_HAS_UPDATE_CHECK)
-    check(!WebView::Application::settings().update_checks_enabled(),
-        "zero-telemetry: upstream UpdateChecker update_checks_enabled is disabled");
+    auto const engine_settings = Ravel::EngineSettings::read(WebView::Application::settings());
+    auto const background_networking = engine_settings.get_object("backgroundNetworking"sv);
+    auto const features = background_networking.has_value() ? background_networking->get_object("features"sv) : Optional<JsonObject const&> {};
+    check(features.has_value() && features->get_bool("updateChecks"sv) == false,
+        "zero-telemetry: upstream UpdateChecker update checks are disabled by themselves");
     check(!WebView::Application::settings().automatic_update_checks_allowed(),
         "zero-telemetry: automatic update checks are disallowed");
 #endif

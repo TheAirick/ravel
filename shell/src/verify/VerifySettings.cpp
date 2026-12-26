@@ -8,6 +8,7 @@
 #include "config/RavelConfig.h"
 #include "config/UpdateWatcher.h"
 #include "engine/CrashLogStore.h"
+#include "engine/EngineSettings.h"
 #include "engine/FaviconPalette.h"
 #include "engine/RavelWebApplication.h"
 #include "engine/RavelWebViewItem.h"
@@ -4869,19 +4870,43 @@ bool runVerifySettings(VerifyContext& ctx)
                 {
                     QStringList step23Fail;
                     auto& engSettings = WebView::Application::settings();
-                    engSettings.set_crash_report_sending(WebView::CrashReportSending::AskMe);
-                    engSettings.set_background_networking_enabled(true);
-                    engSettings.set_filter_list_updates_enabled(true);
+                    // Counts what the engine reports, to know that it took each change below before Ravel undid it: a
+                    // change it ignored would also leave every lock on.
+                    struct ChangeCounter final : public WebView::SettingsObserver {
+                        using WebView::SettingsObserver::SettingsObserver;
+                        void crash_report_sending_changed() override { ++crash; }
+                        void background_networking_settings_changed() override { ++background; }
+                        int crash { 0 };
+                        int background { 0 };
+                    };
+                    ChangeCounter counter { engSettings };
+                    // One at a time, so that a download of filter lists is not allowed for a moment.
+                    auto const turnOn = [&](char const* name, AK::StringView json, int const& count) {
+                        int const before = count;
+                        Ravel::EngineSettings::change(engSettings, MUST(JsonValue::from_string(json)).as_object());
+                        if (count < before + 2)
+                            step23Fail << QStringLiteral("the engine ignored the change to %1, so its lock was not tested").arg(QLatin1String(name));
+                    };
+                    turnOn("crash reports", R"({"crashReportSending":"ask"})"sv, counter.crash);
+                    turnOn("background networking", R"({"backgroundNetworking":{"enabled":true}})"sv, counter.background);
+                    turnOn("filter list updates", R"({"backgroundNetworking":{"features":{"contentBlockerSubscriptionUpdates":true}}})"sv, counter.background);
 #if defined(LADYBIRD_HAS_UPDATE_CHECK)
-                    engSettings.set_update_checks_enabled(true);
+                    turnOn("update checks", R"({"backgroundNetworking":{"features":{"updateChecks":true}}})"sv, counter.background);
 #endif
                     pumpMs(30);
 
+                    // What the engine would save: the features also have to be off by themselves, not only through the main switch.
+                    JsonObject const engJson = Ravel::EngineSettings::read(engSettings);
+                    auto const featureOff = [&](AK::StringView name) {
+                        auto const background = engJson.get_object("backgroundNetworking"sv);
+                        auto const features = background.has_value() ? background->get_object("features"sv) : Optional<JsonObject const&> {};
+                        return features.has_value() && features->get_bool(name) == false;
+                    };
                     bool const crashOff = engSettings.crash_report_sending() == WebView::CrashReportSending::NeverSend;
                     bool const bgOff = !engSettings.background_networking_enabled();
-                    bool const filterOff = !engSettings.filter_list_updates_enabled();
+                    bool const filterOff = featureOff("contentBlockerSubscriptionUpdates"sv) && !engSettings.automatic_filter_list_updates_allowed();
 #if defined(LADYBIRD_HAS_UPDATE_CHECK)
-                    bool const updateOff = !engSettings.update_checks_enabled();
+                    bool const updateOff = featureOff("updateChecks"sv) && !engSettings.automatic_update_checks_allowed();
 #else
                     bool const updateOff = true;
 #endif

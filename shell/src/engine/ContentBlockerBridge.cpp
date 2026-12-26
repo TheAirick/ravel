@@ -1,5 +1,6 @@
 #include "engine/ContentBlockerBridge.h"
 #include "config/PrivateFolders.h"
+#include "engine/EngineSettings.h"
 #include "engine/StringUtils.h"
 
 #include <AK/JsonArray.h>
@@ -308,8 +309,8 @@ void ContentBlockerBridge::applyPolicy(
         seedBundledLists(targetListsDir, policy.updateListsDaily, &wroteAnyFile);
     }
 
-    JsonValue serialized = app.settings().serialize_json();
-    JsonObject root = serialized.is_object() ? serialized.as_object() : JsonObject {};
+    JsonObject const current = EngineSettings::read(app.settings());
+    JsonObject root = current;
 
     JsonObject backgroundNetworking;
     if (auto existing = root.get_object("backgroundNetworking"sv); existing.has_value())
@@ -328,38 +329,40 @@ void ContentBlockerBridge::applyPolicy(
     for (QString const& site : policy.allowedSites)
         disabledSites.must_append(ak_string_from_qstring(site));
 
-    JsonObject builtInLists;
-    for (auto const& list : app.settings().content_blocker_lists()) {
-        if (!list.built_in)
-            continue;
-        bool listEnabled = false;
-        if (list.identifier == "easyList"sv || list.identifier == "easyPrivacy"sv)
-            listEnabled = policy.blockAdsAndTrackers;
-        else if (list.identifier == "easyListCookie"sv)
-            listEnabled = policy.hideCookiePopups;
-        builtInLists.set(list.identifier, listEnabled);
-    }
-
     JsonObject contentBlockers;
     if (auto existing = root.get_object("contentBlockers"sv); existing.has_value())
         contentBlockers = *existing;
+
+    // Every list Ladybird comes with is named here, also those that are off.
+    JsonObject builtInLists;
+    if (auto existing = contentBlockers.get_object("builtInLists"sv); existing.has_value()) {
+        existing->for_each_member([&](String const& identifier, JsonValue const&) {
+            bool listEnabled = false;
+            if (identifier == "easyList"sv || identifier == "easyPrivacy"sv)
+                listEnabled = policy.blockAdsAndTrackers;
+            else if (identifier == "easyListCookie"sv)
+                listEnabled = policy.hideCookiePopups;
+            builtInLists.set(identifier, listEnabled);
+        });
+    }
+
     contentBlockers.set("enabled"sv, enableAnyBlocking);
     contentBlockers.set("disabledSites"sv, move(disabledSites));
     contentBlockers.set("builtInLists"sv, move(builtInLists));
     root.set("contentBlockers"sv, move(contentBlockers));
 
     if (wroteAnyFile && enableAnyBlocking && app.settings().content_blocker_enabled()) {
-        JsonObject resetRoot = serialized.is_object() ? serialized.as_object() : JsonObject {};
+        JsonObject resetRoot = current;
         JsonObject resetCb;
         if (auto existingCb = resetRoot.get_object("contentBlockers"sv); existingCb.has_value())
             resetCb = *existingCb;
         resetCb.set("enabled"sv, false);
         resetCb.set("builtInLists"sv, JsonObject {});
         resetRoot.set("contentBlockers"sv, move(resetCb));
-        app.settings().replace_with_json(JsonValue { move(resetRoot) }, WebView::Settings::PersistChange::No);
+        EngineSettings::replace_unsaved(app.settings(), resetRoot);
     }
 
-    app.settings().replace_with_json(JsonValue { move(root) }, WebView::Settings::PersistChange::No);
+    EngineSettings::replace_unsaved(app.settings(), root);
 }
 
 bool ContentBlockerBridge::isStartupPolicyPending()

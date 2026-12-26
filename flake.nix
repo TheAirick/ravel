@@ -327,6 +327,19 @@
 
                     sed -i '/iconutil/d' UI/CMakeLists.txt
 
+                    # RAV-59: since Dec 25 2026 upstream builds its Rust crates from a recording of
+                    # cargo (LADYBIRD_CARGO_REPLAY). While recording, cargo runs
+                    # Meta/CargoReplay/recorder.py itself, and its "#!/usr/bin/env python3" names a
+                    # program the Nix sandbox doesn't have. Point the scripts there at this build's
+                    # python3. Sources from before that don't have the folder.
+                    if [ -d Meta/CargoReplay ]; then
+                      patchShebangs --build Meta/CargoReplay
+                      if find Meta/CargoReplay -type f -perm -0100 -exec head -qn1 {} + | grep -F '/usr/bin/env'; then
+                        echo "error: a script in Ladybird's Meta/CargoReplay still starts through /usr/bin/env, which the sandbox doesn't have; is its interpreter in nativeBuildInputs? (flake.nix)" >&2
+                        exit 1
+                      fi
+                    fi
+
                     # New Rust releases can deprecate APIs used by upstream crates.
                     substituteInPlace Meta/CMake/rust_crate.cmake \
                       --replace-fail 'set(RUSTC_TARGET_FLAGS -Dwarnings ' 'set(RUSTC_TARGET_FLAGS '
@@ -422,9 +435,26 @@
                   # Fail the build if upstream renames the options again or anything still asks
                   # for the build machine's CPU, instead of silently shipping a non-portable engine.
                   postConfigure = (prev.postConfigure or "") + ''
-                    if grep -rlE -- '-march=native|target-cpu=native' --include='*.ninja' . | grep -q .; then
-                      echo "error: Ladybird build still uses -march=native / target-cpu=native" >&2
-                      exit 1
+                    # grep exits 0 when it finds something, 1 when it doesn't, and with more when it
+                    # couldn't read everything. Only 1 lets the build go on. No pipe into another
+                    # grep: stdenv sets pipefail, which made a match look like nothing found.
+                    refuseNativeCpu() {
+                      local files status=0
+                      files=$(grep -rlE -e '-march=native|target-cpu=native' "$@") || status=$?
+                      if [ -n "$files" ]; then
+                        echo "error: Ladybird build still uses -march=native / target-cpu=native in:" >&2
+                        echo "$files" >&2
+                        exit 1
+                      elif [ "$status" != 1 ]; then
+                        echo "error: could not check Ladybird's build for native CPU flags (grep exit $status)" >&2
+                        exit 1
+                      fi
+                    }
+                    refuseNativeCpu --include='*.ninja' .
+                    # The Rust commands of LADYBIRD_CARGO_REPLAY are in scripts of their own. Builds
+                    # without it don't have cargo/replay; one that has it must have the commands.
+                    if [ -e cargo/replay ]; then
+                      refuseNativeCpu cargo/replay/commands
                     fi
                   '';
                 });
