@@ -38,6 +38,16 @@ QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --smoke-test
 QT_QPA_PLATFORM=offscreen ctest --test-dir build/shell --output-on-failure
 ```
 
+While iterating on a shell area (such as Mini Ravel or Split View), you can run a fast partial subset of offscreen checks locally before a full test pass:
+
+```sh
+scripts/focused-check.sh mini-ravel
+scripts/focused-check.sh split-view
+scripts/focused-check.sh mini-ravel split-view
+```
+
+This helper builds `ravel-shell` and `ravel-helper-launcher` once with bounded jobs and runs only the chosen offscreen checks in fresh private sandboxes. It is a partial check only; see [docs/focused-checks.md](docs/focused-checks.md) for options, coverage limits, and when ready related edits can share one final full cloud test.
+
 ### Only changing the Rust code?
 
 The `ravel` command and the background helper (`crates/`) need neither the engine nor Nix, only [Rust](https://rustup.rs) and a C compiler:
