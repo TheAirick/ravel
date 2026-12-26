@@ -135,7 +135,7 @@ public:
     Result const& lastResult() const { return m_result; }
     bool sampleInFlight() const { return m_inFlight; }
 
-    void bind(TabLifecycleManager* lifecycle) { m_lifecycle = lifecycle; }
+    void bind(TabLifecycleManager* lifecycle);
     // Tests: a fake /proc tree and a fake view → pids map; the shell pid to account for.
     void setSourceForTesting(QString procRoot, std::function<QHash<int, QSet<pid_t>>()> viewPids, pid_t shellPid);
     // Tests: run sampling on the calling thread (no worker), so results arrive synchronously.

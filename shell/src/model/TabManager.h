@@ -25,6 +25,9 @@
 #include <memory>
 #include <optional>
 
+Q_MOC_INCLUDE("config/RavelConfig.h")
+Q_MOC_INCLUDE("engine/RavelWebViewItem.h")
+
 namespace WebView {
 class ViewImplementation;
 }

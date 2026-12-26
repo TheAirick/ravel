@@ -457,6 +457,11 @@ QVariantMap TabMemorySampler::totals() const
     return out;
 }
 
+void TabMemorySampler::bind(TabLifecycleManager* lifecycle)
+{
+    m_lifecycle = lifecycle;
+}
+
 void TabMemorySampler::setSourceForTesting(QString procRoot, std::function<QHash<int, QSet<pid_t>>()> viewPids, pid_t shellPid)
 {
     m_procRootForTesting = std::move(procRoot);
