@@ -3829,6 +3829,74 @@ bool runVerifySettings(VerifyContext& ctx)
                                     pumpMs(180);
                                 }
                                 reportStep(QStringLiteral("19a.hint-characters"), problems.isEmpty(), problems.join(QStringLiteral("; ")));
+
+                                // RAV-389: search and the Tabs page show the same middle-click switch, not only an arrow to
+                                // it. One click in either flips it once, shows in the other and is saved.
+                                problems.clear();
+                                {
+                                    char const* const id = "tabs_switch_on_middle_click";
+                                    auto const query = QStringLiteral("middle click");
+                                    bool const before = config->switchOnMiddleClick();
+                                    config->setSwitchOnMiddleClick(false);
+                                    config->flushPendingWrites();
+                                    int flips = 0;
+                                    bool last = false;
+                                    auto const changes = QObject::connect(config, &RavelConfig::configChanged, page, [&]() {
+                                        if (last != config->switchOnMiddleClick()) {
+                                            ++flips;
+                                            last = config->switchOnMiddleClick();
+                                        }
+                                    });
+                                    auto inTabs = [&](QString const& prefix, char const* row) {
+                                        return findQuickItem(findQuickItem(page, QStringLiteral("settingsCategory_tabs")), prefix + QString::fromLatin1(row));
+                                    };
+                                    auto shows = [&](QQuickItem* sw, bool on) {
+                                        return sw && sw->isVisible() && sw->isEnabled() && sw->property("currentValue").toBool() == on;
+                                    };
+                                    // A second reader of the same file, as after a restart.
+                                    auto saved = [&](bool on) {
+                                        config->flushPendingWrites();
+                                        Ravel::RavelConfig reread(false);
+                                        reread.loadFromPaths(verifySandboxConfigPath, config->themeFilePath(), false);
+                                        return reread.switchOnMiddleClick() == on && config->switchOnMiddleClick() == on
+                                            && readTempFile(verifySandboxConfigPath).contains(QStringLiteral("switch_on_middle_click = %1").arg(on ? QStringLiteral("true") : QStringLiteral("false")));
+                                    };
+
+                                    openSearch(query);
+                                    QPointer<QQuickItem> const found = control(id);
+                                    check(result(id) && result(id)->property("hasEditor").toBool() && shows(found, false), "search shows the switch, off");
+                                    clickItemAt(found);
+                                    check(flips == 1 && shows(found, true) && saved(true), "one click in search turns it on and saves");
+                                    check(searching(query) && found && found == control(id), "the click stays in search");
+                                    if (!shotDir84.isEmpty()) {
+                                        pumpMs(300);
+                                        rootWindow->grabWindow().save(QDir(shotDir84).filePath(QStringLiteral("settings-middle-click-search.png")));
+                                    }
+
+                                    openSearch({});
+                                    callPage("navigateTo", QStringLiteral("tabs"));
+                                    pumpMs(300);
+                                    auto const rowPrefix = QStringLiteral("settingsRow_");
+                                    auto rowY = [&](char const* row) {
+                                        auto* item = inTabs(rowPrefix, row);
+                                        return item ? item->mapToItem(page, QPointF(0, 0)).y() : -1.0;
+                                    };
+                                    check(rowY("tabs_link_open_position") < rowY(id) && rowY(id) < rowY("tabs_inherit_folder"), "place in Opening");
+                                    QPointer<QQuickItem> const section = inTabs(QStringLiteral("settingsControl_"), id);
+                                    check(shows(section, true), "Tabs shows the change made in search");
+                                    clickItemAt(section);
+                                    check(flips == 2 && shows(section, false) && saved(false), "one click in Tabs turns it off and saves");
+
+                                    openSearch(query);
+                                    check(shows(control(id), false), "search shows the change made in Tabs");
+                                    QObject::disconnect(changes);
+                                    config->setSwitchOnMiddleClick(before);
+                                    config->flushPendingWrites();
+                                    openSearch({});
+                                    tabMgr->goBack();
+                                    pumpMs(180);
+                                }
+                                reportStep(QStringLiteral("19a.middle-click-switch"), problems.isEmpty(), problems.join(QStringLiteral("; ")));
                             }
 
                             // Reset hover away from results first.
