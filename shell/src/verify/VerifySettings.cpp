@@ -3561,6 +3561,70 @@ bool runVerifySettings(VerifyContext& ctx)
                                         && hasKeyboard(control("space_trust_automation")) && qAbs(top("space_trust_automation") - trustTop) <= 1.0,
                                         "focus and place survive a new Space");
                                     tabMgr->deleteWorkspace(extra);
+                                    reportStep(QStringLiteral("19a.changing-results"), problems.isEmpty(), problems.join(QStringLiteral("; ")));
+
+                                    // The same in a window taller than the results, such as full height at 1440p.
+                                    problems.clear();
+                                    config->setAutomationEnabled(false);
+                                    config->setAutomationSpaceEnabled(true);
+                                    if (flick)
+                                        rootWindow->resize(1600, rootWindow->height() + 1400 - qRound(flick->height()));
+                                    pumpMs(600);
+                                    // How far the results reach past the bottom of the view; negative when they end above it.
+                                    auto end = [&]() { return flick ? flick->property("ownHeight").toReal() - flick->height() : 0.0; };
+                                    check(tabTo("automation_enabled"), "Tab reaches the assistants switch");
+                                    check(flick && qAbs(flick->height() - 1400.0) <= 1.0 && scroll() == 0.0 && room() == 0.0, "starts at the top of a 1400 px view");
+                                    qreal const tallTop = top("automation_enabled");
+                                    auto stays = [&](char const* what) {
+                                        if (qAbs(top("automation_enabled") - tallTop) > 1.0)
+                                            problems.append(QStringLiteral("%1: moved from %2 to %3").arg(QString::fromLatin1(what)).arg(tallTop).arg(top("automation_enabled")));
+                                    };
+                                    auto const tallFewer = ids();
+                                    key(Qt::Key_Space, QStringLiteral(" "));
+                                    pumpMs(600);
+                                    auto const tallMore = ids();
+                                    qreal const tallAt = scroll();
+                                    check(tallMore.size() > tallFewer.size() && end() < 0.0, "more results, still shorter than the view");
+                                    check(hasKeyboard(control("automation_enabled")), "the switch keeps the keyboard");
+                                    stays("assistants on");
+
+                                    key(Qt::Key_Tab);
+                                    key(Qt::Key_Return);
+                                    pumpMs(180);
+                                    check(!page->property("searching").toBool() && room() == 0.0, "the section has no extra room");
+                                    tabMgr->goBack();
+                                    pumpMs(300);
+                                    check(searching(automationId) && ids() == tallMore && tallAt > 0.0 && qAbs(scroll() - tallAt) <= 1.0, "Back shows the same results and place");
+                                    stays("Back");
+
+                                    // Something below getting taller uses up the room and moves nothing.
+                                    auto* hint = findQuickItem(page, QStringLiteral("settingsSearchHint"));
+                                    qreal const endBefore = end();
+                                    if (hint)
+                                        hint->setHeight(hint->height() + 20.0);
+                                    pumpMs(100);
+                                    check(qAbs(end() - endBefore - 20.0) <= 1.0, "the results grow at the bottom");
+                                    stays("growing below");
+
+                                    if (flick)
+                                        flick->setProperty("contentY", tallAt / 2);
+                                    check(qAbs(scroll() - tallAt / 2) <= 1.0 && qAbs(room() - (scroll() - end())) <= 1.0, "room shrinks on the way up");
+                                    if (flick)
+                                        flick->setProperty("contentY", 0.0);
+                                    check(room() == 0.0, "no room left at the top");
+                                    if (hint)
+                                        hint->resetHeight();
+                                    clickItemAt(control("automation_enabled"));
+                                    pumpMs(600);
+                                    check(ids() == tallFewer && scroll() == 0.0 && room() == 0.0, "assistants off is back at the top");
+                                    stays("assistants off");
+
+                                    check(tabTo("automation_enabled"), "Tab reaches the assistants switch again");
+                                    flipTwice("automation_enabled", "automation_enabled", false, true);
+                                    flipTwice("automation_enabled", "automation_enabled", true, true);
+                                    check(scroll() == 0.0 && room() == 0.0, "back at the top once the added results are gone");
+                                    rootWindow->resize(1600, 1000);
+                                    pumpMs(160);
 
                                     if (!hadAutomationSpace && hasAutomationSpace())
                                         tabMgr->deleteWorkspace(automationId);
@@ -3569,7 +3633,7 @@ bool runVerifySettings(VerifyContext& ctx)
                                     config->flushPendingWrites();
                                     pumpMs(160);
                                 }
-                                reportStep(QStringLiteral("19a.changing-results"), problems.isEmpty(), problems.join(QStringLiteral("; ")));
+                                reportStep(QStringLiteral("19a.changing-results-tall"), problems.isEmpty(), problems.join(QStringLiteral("; ")));
 
                                 // Typing the saved hint letters again clears an earlier error and writes nothing.
                                 problems.clear();

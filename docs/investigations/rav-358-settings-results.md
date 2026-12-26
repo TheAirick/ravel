@@ -23,7 +23,8 @@ else the highlighted one. It stops following when the person scrolls or moves to
 another result. A new search makes all its rows again.
 
 The results can end too soon for the page to scroll that far. It then makes room
-below them (`heldRoom`), so the switch stays under the pointer. The room shrinks
+below them (`heldRoom`), so the switch stays under the pointer. In a window taller
+than the results, that includes the space they leave empty. The room shrinks
 as the person scrolls up, is never there on a section, and comes back with Back
 when the results are still the same.
 
@@ -74,5 +75,7 @@ The existing search sweep still checks navigation and focus for every indexed
 destination. Set RAVEL_SETTINGS_SHOT_DIR when running the gate to capture the
 light and dark search views and the narrow switch. Step
 19a.changing-results flips the assistants switches with the keyboard and the
-pointer and checks place, focus, highlight and Back. Step 19a.hint-characters
-checks that a refused entry clears once the saved letters are typed again.
+pointer and checks place, focus, highlight and Back. Step
+19a.changing-results-tall repeats the main checks in a 1400 px view, taller than
+the results. Step 19a.hint-characters checks that a refused entry clears once the
+saved letters are typed again.

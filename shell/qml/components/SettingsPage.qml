@@ -124,13 +124,14 @@ Rectangle {
     }
 
     function keepHeldRow() {
-        var end = Math.max(0, contentFlick.ownHeight - contentFlick.height)
+        // Negative when the results end above the bottom of the view: that gap needs room too.
+        var end = contentFlick.ownHeight - contentFlick.height
         if (settingsPage.heldRow) {
             var y = Math.max(0, settingsPage.heldTop - settingsPage._heldAt)
-            settingsPage.heldRoom = Math.max(0, y - end)
+            settingsPage.heldRoom = y > 0 ? Math.max(0, y - end) : 0
             contentFlick.contentY = y
         } else if (settingsPage.heldRoom > 0) {
-            settingsPage.heldRoom = settingsPage.searching
+            settingsPage.heldRoom = settingsPage.searching && contentFlick.contentY > 0
                 ? Math.max(0, Math.min(settingsPage.heldRoom, contentFlick.contentY - end)) : 0
         }
     }
