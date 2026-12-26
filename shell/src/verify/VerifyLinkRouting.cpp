@@ -2430,7 +2430,56 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
                 click(view, Qt::LeftButton, onLink);
                 pumpMs(250);
                 click(view, Qt::MiddleButton, onBlank);
-            }, oneInFront);
+            }, miniRavel);
+
+            // The page has answered the first click, and is busy with a script that opens its link when the second comes.
+            auto onLeft = [](QString const& what) { return QStringLiteral("a.onclick = e => { e.preventDefault(); %1 };").arg(what); };
+            QString const deferred = QStringLiteral("setTimeout(() => { busy(300); show(); }, 0);");
+            auto firstThenSecond = [&](Qt::MouseButton first, Qt::MouseButton second, QPointF secondAt) {
+                return [&, first, second, secondAt](RavelWebViewItem* view) {
+                    rest(view, onLink);
+                    click(view, first, onLink);
+                    pumpMs(60);
+                    click(view, second, secondAt);
+                };
+            };
+            for (bool foreground : { false, true }) {
+                QString const suffix = foreground ? QStringLiteral("-front") : QString();
+                Result const middleTab = foreground ? oneInFront : oneBehind;
+                clicks(QStringLiteral("middle-then-left-deferred") + suffix, foreground, onMiddle(deferred), firstThenSecond(Qt::MiddleButton, Qt::LeftButton, onBlank), middleTab);
+                clicks(QStringLiteral("middle-then-key-deferred") + suffix, foreground, onMiddle(deferred), middleThenKey(60), middleTab);
+                clicks(QStringLiteral("left-then-middle-deferred") + suffix, foreground, onLeft(deferred), firstThenSecond(Qt::LeftButton, Qt::MiddleButton, onBlank), miniRavel);
+                // Two links: each goes where its own click sends it.
+                Result const both { 1, foreground, true };
+                clicks(QStringLiteral("middle-link-then-left-link-deferred") + suffix, foreground, onMiddle(deferred) + leftOpens,
+                    firstThenSecond(Qt::MiddleButton, Qt::LeftButton, onLink), both);
+                clicks(QStringLiteral("left-link-then-middle-link-deferred") + suffix, foreground, onLeft(deferred) + onMiddle(QStringLiteral("show();")),
+                    firstThenSecond(Qt::LeftButton, Qt::MiddleButton, onLink), both);
+            }
+            // The left button is still down on the blank area when the page gets busy, and comes up meanwhile.
+            clicks(QStringLiteral("middle-then-held-left-deferred"), false, onMiddle(QStringLiteral("setTimeout(() => { busy(300); show(); }, 400);")), [&](RavelWebViewItem* view) {
+                rest(view, onLink);
+                click(view, Qt::MiddleButton, onLink);
+                rest(view, onBlank);
+                mouse(view, QEvent::MouseButtonPress, Qt::LeftButton, onBlank);
+                pumpMs(500);
+                mouse(view, QEvent::MouseButtonRelease, Qt::LeftButton, onBlank);
+            }, oneBehind);
+            // Both clicks are answered before the timer opens the first one's link.
+            clicks(QStringLiteral("left-then-blank-middle-timer"), false, onLeft(QStringLiteral("setTimeout(show, 500);")), [&](RavelWebViewItem* view) {
+                rest(view, onLink);
+                click(view, Qt::LeftButton, onLink);
+                rest(view, onBlank);
+                click(view, Qt::MiddleButton, onBlank);
+            }, miniRavel);
+            // A site that opens links at the press.
+            clicks(QStringLiteral("mousedown-middle-then-left"), false,
+                QStringLiteral("a.onmousedown = () => { busy(200); show(); }; a.onclick = a.onauxclick = e => e.preventDefault();"),
+                firstThenSecond(Qt::MiddleButton, Qt::LeftButton, onLink), { 1, false, true });
+            // A pop-up with a size of its own stays one.
+            clicks(QStringLiteral("left-popup-then-middle-deferred"), false,
+                onLeft(QStringLiteral("setTimeout(() => { busy(300); window.open(a.href, '_blank', 'width=300,height=200'); }, 0);")),
+                firstThenSecond(Qt::LeftButton, Qt::MiddleButton, onBlank), oneInFront);
             // Only a plain middle-click is covered.
             clicks(QStringLiteral("shift-middle"), false, onMiddle(QStringLiteral("show();")), [&](RavelWebViewItem* view) {
                 click(view, Qt::MiddleButton, onLink, Qt::ShiftModifier);

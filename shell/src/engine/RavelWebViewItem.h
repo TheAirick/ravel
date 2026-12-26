@@ -298,8 +298,10 @@ public:
     WebView::ViewImplementation const* pageViewPtr() const;
     qlonglong engineViewId() const;
     String pageViewHandle() const;
-    // Whether the link the page is opening now is a plain middle-click's, which then can't open another.
-    bool takeMiddleClickForLink();
+    // Whose the link the page is opening now is: a plain middle-click's, or a person's recent plain left-click's,
+    // whatever was pressed since. That click then can't open another.
+    enum class LinkClick { Other, PlainLeft, PlainMiddle };
+    LinkClick takeClickForLink();
     bool recentClickHadCtrlOrMiddleModifier() const;
     bool recentUserGestureForLinkRouting() const;
     // Whether the person clicked or pressed Enter or Space here just before the latest load started.
@@ -966,17 +968,19 @@ private:
     Qt::KeyboardModifiers m_lastMouseModifiers { Qt::NoModifier };
     Qt::MouseButton m_lastMouseButton { Qt::NoButton };
     QElapsedTimer m_lastMouseEventTimer;
-    // RAV-357: the clicks the page has yet to answer, oldest first, and the middle-clicks it answered lately without
-    // opening their link. The engine sends a page its input in order and says when the page is done with each part.
+    // RAV-357: the clicks the page has yet to answer, oldest first, and those it answered lately that can still open a
+    // link. The engine sends a page its input in order and says when the page is done with each part.
     struct PageClick {
         Web::UIEvents::MouseButton button {};
-        bool plainMiddle { false };
+        bool plain { false }; // no modifier key
         bool onLink { false };
         bool otherInputSince { false };
         bool opened { false };
         quint64 press { 0 };
         quint64 release { 0 }; // 0 while the button is held
         QElapsedTimer age; // since the press, the release, or the page's answer to it
+        QElapsedTimer linkGesture; // m_lastLinkGestureTimer at the release
+        bool isPlain(Web::UIEvents::MouseButton which) const { return plain && button == which; }
     };
     void notePagePress(Web::UIEvents::MouseButton button, Qt::KeyboardModifiers modifiers);
     void notePageRelease(Web::UIEvents::MouseButton button, Qt::KeyboardModifiers modifiers);
