@@ -43,6 +43,8 @@ Column {
     signal hovered(int flatIndex)
     signal focused(int flatIndex)
     signal activated(int flatIndex)
+    // A result got taller or shorter; the ones below it have not moved yet.
+    signal rowHeightChanged()
 
     Connections {
         target: resultsRoot.Window.window
@@ -358,6 +360,8 @@ Column {
                             width: itemColumn.width
                             height: hasEditor ? editorHost.implicitHeight + (picker ? textCol.implicitHeight + Theme.settingsRowPadY : 0)
                                 : Math.max(Theme.settingsRowMinHSub, textCol.implicitHeight + 2 * Theme.settingsRowPadY + trailing.extraHeight)
+
+                            onHeightChanged: resultsRoot.rowHeightChanged()
 
                             Rectangle {
                                 visible: resultRow.index > 0 && !resultRow.keyboardHighlighted

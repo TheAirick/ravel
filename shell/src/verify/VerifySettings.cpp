@@ -83,6 +83,7 @@
 #include <QVariantList>
 #include <QVariantMap>
 #include <QVector>
+#include <QWheelEvent>
 
 #include <algorithm>
 #include <cmath>
@@ -3463,6 +3464,146 @@ bool runVerifySettings(VerifyContext& ctx)
                                         }
                                     };
 
+                                    // More edits right after assistants is turned on, while there is room below the results. They
+                                    // leave the list the same and only make results taller or shorter.
+                                    auto editsStay = [&]() {
+                                        auto say = [&](QString const& what) { problems.append(what); };
+                                        auto turnOn = [&]() {
+                                            config->setAutomationEnabled(false);
+                                            config->setAutomationSpaceEnabled(true);
+                                            config->setSpaceAutomationTrust(automationId, QStringLiteral("read-only"));
+                                            config->setSpaceAutomationAllowAuth(automationId, false);
+                                            config->setSpaceLoginsMode(automationId, QStringLiteral("own"));
+                                            pumpMs(160);
+                                            openSearch(smooth);
+                                            check(tabTo("automation_enabled"), "edits: Tab reaches the assistants switch");
+                                            key(Qt::Key_Space, QStringLiteral(" "));
+                                            pumpMs(600);
+                                            check(room() > 0.0, "edits: room below the results");
+                                            return ids();
+                                        };
+                                        auto const list = turnOn();
+                                        char const* const logins = "space_logins_automation";
+                                        char const* const access = "space_trust_automation";
+                                        // A segment, or a button of the login confirmation, by its words.
+                                        auto button = [&](char const* id, QString const& words) {
+                                            std::function<QQuickItem*(QQuickItem*)> find = [&](QQuickItem* item) -> QQuickItem* {
+                                                if (!item || !item->isVisible())
+                                                    return nullptr;
+                                                if (item->property("text").toString() == words)
+                                                    return item->parentItem();
+                                                for (auto* child : item->childItems()) {
+                                                    if (auto* found = find(child))
+                                                        return found;
+                                                }
+                                                return nullptr;
+                                            };
+                                            return find(result(id));
+                                        };
+                                        auto asking = [&]() { return button(logins, QStringLiteral("Cancel")) != nullptr; };
+                                        auto edit = [&](char const* id, char const* focus, char const* what, std::function<void()> const& act) {
+                                            qreal const y = top(id);
+                                            qreal const below = flick ? flick->property("ownHeight").toReal() : 0.0;
+                                            qreal const roomBefore = room();
+                                            qreal const scrollBefore = scroll();
+                                            QPointer<QQuickItem> const focused = control(focus);
+                                            act();
+                                            qreal drift = 0.0;
+                                            for (int i = 0; i < 40; ++i) {
+                                                drift = std::max(drift, qAbs(top(id) - y));
+                                                pumpMs(15);
+                                            }
+                                            std::cout << "  19a edit at " << (flick ? qRound(flick->height()) : 0) << " px, " << what << ": row " << y << " -> " << top(id)
+                                                      << ", most off " << drift << ", results " << below << " -> " << (flick ? flick->property("ownHeight").toReal() : 0.0)
+                                                      << ", room " << roomBefore << " -> " << room() << "\n";
+                                            // At 988 px there is no extra room yet when Access is in view.
+                                            if (scrollBefore <= 0.0 || (roomBefore <= 0.0 && (id == logins || flick->height() > 1000.0)))
+                                                say(QStringLiteral("%1: not scrolled, or no extra room").arg(QString::fromLatin1(what)));
+                                            if (qAbs(top(id) - y) > 1.0 || drift > 1.0)
+                                                say(QStringLiteral("%1: moved from %2 to %3, at most %4").arg(QString::fromLatin1(what)).arg(y).arg(top(id)).arg(drift));
+                                            if (ids() != list)
+                                                say(QStringLiteral("%1: the list changed").arg(QString::fromLatin1(what)));
+                                            if (!focused || focused != control(focus) || !hasKeyboard(focused))
+                                                say(QStringLiteral("%1: lost the keyboard").arg(QString::fromLatin1(what)));
+                                        };
+                                        // Clear of the header, without using up the room.
+                                        auto show = [&](char const* id) {
+                                            if (flick && top(id) < 80.0)
+                                                flick->setProperty("contentY", scroll() + top(id) - 80.0);
+                                            pumpMs(600);
+                                        };
+                                        auto trust = [&]() { return config->spaceAutomationTrust(automationId); };
+                                        auto kept = [&]() { return config->spaceEffectiveLoginsMode(automationId) == QStringLiteral("own"); };
+
+                                        show(logins);
+                                        edit(logins, "automation_enabled", "pointer, Logins to Private", [&]() { clickItemAt(button(logins, QStringLiteral("Private"))); });
+                                        check(asking() && kept(), "pointer: Private asks first");
+                                        edit(logins, "automation_enabled", "pointer, Cancel", [&]() { clickItemAt(button(logins, QStringLiteral("Cancel"))); });
+                                        check(!asking() && kept(), "pointer: Cancel keeps the logins");
+                                        show(access);
+                                        edit(access, "automation_enabled", "pointer, Access to Off", [&]() { clickItemAt(button(access, QStringLiteral("Off"))); });
+                                        check(trust() == QStringLiteral("off") && !result(logins)->property("hasEditor").toBool(), "pointer: Access is Off");
+                                        edit(access, "automation_enabled", "pointer, Access to Read-only", [&]() { clickItemAt(button(access, QStringLiteral("Read-only"))); });
+                                        check(trust() == QStringLiteral("read-only") && result(logins)->property("hasEditor").toBool(), "pointer: Access is back");
+
+                                        auto backTo = [&](char const* id) {
+                                            for (int i = 0; i < 40 && !hasKeyboard(control(id)); ++i)
+                                                key(Qt::Key_Backtab, {}, Qt::ShiftModifier);
+                                            pumpMs(600);
+                                            return hasKeyboard(control(id));
+                                        };
+                                        check(turnOn() == list, "edits: the same results again");
+                                        check(backTo(logins), "Shift+Tab reaches Logins");
+                                        edit(logins, logins, "keys, Logins to Private", [&]() { key(Qt::Key_Right); });
+                                        check(asking() && kept(), "keys: Private asks first");
+                                        edit(logins, logins, "keys, Logins back", [&]() { key(Qt::Key_Left); });
+                                        check(!asking() && kept(), "keys: going back keeps the logins");
+                                        check(backTo(access), "Shift+Tab reaches Access");
+                                        edit(access, access, "keys, Access to Off", [&]() { key(Qt::Key_Left); });
+                                        check(trust() == QStringLiteral("off"), "keys: Access is Off");
+
+                                        // Back returns here, a section has no room, and scrolling up leaves none behind.
+                                        qreal const at = scroll();
+                                        qreal const accessTop = top(access);
+                                        check(at > 0.0 && room() > 0.0, "edits: still scrolled, with room");
+                                        clickSearchRow(result(access));
+                                        pumpMs(180);
+                                        check(!page->property("searching").toBool() && room() == 0.0, "edits: the section has no extra room");
+                                        tabMgr->goBack();
+                                        pumpMs(700);
+                                        check(ids() == list && qAbs(scroll() - at) <= 1.0 && qAbs(top(access) - accessTop) <= 1.0, "edits: Back shows the same place");
+                                        if (flick)
+                                            flick->setProperty("contentY", at / 2);
+                                        pumpMs(100);
+                                        check(qAbs(scroll() - at / 2) <= 1.0, "edits: the page scrolls up");
+                                        // The wheel right after an edit still scrolls; the row isn't pulled back.
+                                        clickItemAt(button(access, QStringLiteral("Read-only")));
+                                        qreal const beforeWheel = scroll();
+                                        check(trust() == QStringLiteral("read-only") && page->property("heldRow").value<QQuickItem*>() == result(access),
+                                            "edits: the row is held just after an edit");
+                                        if (flick) {
+                                            QPointF const pt = flick->mapToScene(QPointF(flick->width() / 2, flick->height() / 2));
+                                            QWheelEvent turn(pt, pt, QPoint(), QPoint(0, 120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+                                            QCoreApplication::sendEvent(rootWindow, &turn);
+                                        }
+                                        pumpMs(700);
+                                        std::cout << "  19a wheel right after an edit: scroll " << beforeWheel << " -> " << scroll() << ", room " << room() << "\n";
+                                        // One notch is about 72 px, more than what is left to the top.
+                                        check(beforeWheel > 10.0 && scroll() < 1.0 && room() == 0.0, "edits: the wheel scrolls as far as usual right after an edit");
+                                        if (flick)
+                                            flick->setProperty("contentY", 0.0);
+                                        pumpMs(100);
+                                        check(scroll() == 0.0 && room() == 0.0, "edits: no room left at the top");
+                                        config->setSpaceAutomationTrust(automationId, QStringLiteral("off"));
+                                        pumpMs(600);
+                                        check(scroll() == 0.0 && room() == 0.0, "edits: a change elsewhere leaves the top alone");
+                                        clickSearchRow(result(access));
+                                        pumpMs(180);
+                                        tabMgr->goBack();
+                                        pumpMs(700);
+                                        check(ids() == list && scroll() == 0.0 && room() == 0.0, "edits: Back to the top stays at the top");
+                                    };
+
                                     config->setAutomationEnabled(false);
                                     config->setAutomationSpaceEnabled(true);
                                     pumpMs(160);
@@ -3561,6 +3702,8 @@ bool runVerifySettings(VerifyContext& ctx)
                                         && hasKeyboard(control("space_trust_automation")) && qAbs(top("space_trust_automation") - trustTop) <= 1.0,
                                         "focus and place survive a new Space");
                                     tabMgr->deleteWorkspace(extra);
+                                    pumpMs(160);
+                                    editsStay();
                                     reportStep(QStringLiteral("19a.changing-results"), problems.isEmpty(), problems.join(QStringLiteral("; ")));
 
                                     // The same in a window taller than the results, such as full height at 1440p.
@@ -3623,6 +3766,7 @@ bool runVerifySettings(VerifyContext& ctx)
                                     flipTwice("automation_enabled", "automation_enabled", false, true);
                                     flipTwice("automation_enabled", "automation_enabled", true, true);
                                     check(scroll() == 0.0 && room() == 0.0, "back at the top once the added results are gone");
+                                    editsStay();
                                     rootWindow->resize(1600, 1000);
                                     pumpMs(160);
 

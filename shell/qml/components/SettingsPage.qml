@@ -77,14 +77,14 @@ Rectangle {
                 _leftRoom = heldRoom
             }
             heldRow = null
+            layoutTimer.restart()
             resultsView.clearRows()
             searchResult = matches
             return
         }
         // A setting changed here or elsewhere adds or removes results. Leave the one in use where it is.
         var current = searchResult.flat[searchHighlight]
-        holdRow(resultsView.pressedRow || heldRow || resultsView.focusedRow()
-            || (highlightPicked ? resultsView.itemForIndex(searchHighlight) : null))
+        holdRow(rowInUse())
         resultsView.keepFocus()
         searchResult = matches
         // Until the person picks a result, the first one is highlighted.
@@ -95,8 +95,8 @@ Rectangle {
     // False until the pointer, the arrows or Tab choose a result.
     property bool highlightPicked: false
 
-    // The page scrolls along while results come and go above `heldRow`, for as long as rows are
-    // still being laid out and unfolding, or until the person scrolls or moves on.
+    // The page scrolls along while results come and go or change height around `heldRow`, for as long as
+    // rows are still being laid out and unfolding, or until the person scrolls or moves on.
     property Item heldRow: null
     property real _heldAt: 0
     // Empty space below the results, when they are too short to scroll that far without it.
@@ -112,6 +112,21 @@ Rectangle {
         for (var item = row; item && item !== contentFlick.contentItem; item = item.parent)
             y += item.y
         return y
+    }
+
+    function rowInUse() {
+        return resultsView.pressedRow || settingsPage.heldRow || resultsView.focusedRow()
+            || (settingsPage.highlightPicked ? resultsView.itemForIndex(settingsPage.searchHighlight) : null)
+    }
+
+    // A change can also leave the same results and only make some taller or shorter. This runs before the
+    // rows move to make up for it. Scrolling, a new search, Back and a resized window set the place themselves.
+    function holdForNewHeight() {
+        if (!settingsPage.searching || contentFlick.moving || vScroll.pressed || layoutTimer.running || settleTimer.running)
+            return
+        var row = settingsPage.rowInUse()
+        if (row)
+            settingsPage.holdRow(row)
     }
 
     function holdRow(row) {
@@ -130,7 +145,8 @@ Rectangle {
             var y = Math.max(0, settingsPage.heldTop - settingsPage._heldAt)
             settingsPage.heldRoom = y > 0 ? Math.max(0, y - end) : 0
             contentFlick.contentY = y
-        } else if (settingsPage.heldRoom > 0) {
+        } else if (settingsPage.heldRoom > 0 && !(settingsPage.searching && contentFlick.moving)) {
+            // Not during a wheel turn or flick: a new content height would stop it halfway.
             settingsPage.heldRoom = settingsPage.searching && contentFlick.contentY > 0
                 ? Math.max(0, Math.min(settingsPage.heldRoom, contentFlick.contentY - end)) : 0
         }
@@ -140,6 +156,12 @@ Rectangle {
         id: heldTimer
         interval: 500
         onTriggered: settingsPage.heldRow = null
+    }
+
+    // Rows are still finding their height after a new search or Back, and wrap again in a resized window.
+    Timer {
+        id: layoutTimer
+        interval: 100
     }
     readonly property string resultsTitle: !searching ? ""
         : (searchResult.total === 1 ? qsTr("1 result for \u201C%1\u201D").arg(searchQuery.trim())
@@ -1256,9 +1278,14 @@ Rectangle {
                 boundsBehavior: Flickable.StopAtBounds
                 clip: true
                 onOwnHeightChanged: settingsPage.keepHeldRow()
-                onHeightChanged: settingsPage.keepHeldRow()
+                onWidthChanged: layoutTimer.restart()
+                onHeightChanged: {
+                    layoutTimer.restart()
+                    settingsPage.keepHeldRow()
+                }
                 onContentYChanged: if (!settingsPage.heldRow) settingsPage.keepHeldRow()
                 onMovementStarted: settingsPage.heldRow = null
+                onMovementEnded: settingsPage.keepHeldRow()
 
                 HoverHandler {
                     id: flickHover
@@ -1593,6 +1620,7 @@ Rectangle {
                             highlightIndex: settingsPage.searchHighlight
                             tabManager: settingsPage.tabManager
                             sourceTabId: settingsPage.tabId
+                            onRowHeightChanged: settingsPage.holdForNewHeight()
                             onActivated: function(index) { settingsPage.activateResult(index) }
                             onHovered: function(index) {
                                 if (index < 0)

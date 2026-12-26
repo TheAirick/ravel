@@ -22,10 +22,16 @@ page scrolls with the row in use: the pressed one, else the one with the keyboar
 else the highlighted one. It stops following when the person scrolls or moves to
 another result. A new search makes all its rows again.
 
+The same goes for a change that keeps the list and only makes some results taller
+or shorter, such as a confirmation that closes or Access set to Off. Each result
+reports its new height before the results below it move, so the page still knows
+where the row in use was (`holdForNewHeight`). A new search, Back and a resized
+window also give rows new heights; these don't count as a change.
+
 The results can end too soon for the page to scroll that far. It then makes room
 below them (`heldRoom`), so the switch stays under the pointer. In a window taller
 than the results, that includes the space they leave empty. The room shrinks
-as the person scrolls up, is never there on a section, and comes back with Back
+as the person scrolls up (after a wheel turn or flick ends, not during it), is never there on a section, and comes back with Back
 when the results are still the same.
 
 Until the person picks a result with the pointer, the arrows or Tab, the first
@@ -77,5 +83,8 @@ light and dark search views and the narrow switch. Step
 19a.changing-results flips the assistants switches with the keyboard and the
 pointer and checks place, focus, highlight and Back. Step
 19a.changing-results-tall repeats the main checks in a 1400 px view, taller than
-the results. Step 19a.hint-characters checks that a refused entry clears once the
+the results. Both also open and cancel the Private logins confirmation and set
+Access to Off with the pointer and the keyboard, while there is room below the
+results, and check that the edited row does not move, the wheel still scrolls and
+Back returns to the same place. Step 19a.hint-characters checks that a refused entry clears once the
 saved letters are typed again.
