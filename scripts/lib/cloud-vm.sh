@@ -9,15 +9,126 @@
 #
 # Configuration, read the way runic-cloud-build reads it, so both always use the same VM:
 #   RUNIC_CLOUD_VM, RUNIC_CLOUD_PROJECT, RUNIC_CLOUD_ZONE, RUNIC_CLOUD_USER, RUNIC_CLOUD_KEY from the
-#   environment, else from cloud-builder.env (RUNIC_CLOUD_CONFIG, else `runic-paths config
-#   cloud-builder.env`), else runic-cloud-build's own defaults; RUNIC_GCLOUD (the gcloud binary);
-#   RUNIC_CLOUD_ACTIVE (the active directory), RUNIC_CLOUD_KEEP=1 (never stop the VM);
+#   environment, else from cloud-builder.env (RUNIC_CLOUD_CONFIG, else runic-cloud-build's path
+#   resolution for `config cloud-builder.env`), else runic-cloud-build's own defaults; RUNIC_GCLOUD
+#   (the gcloud binary); RUNIC_CLOUD_ACTIVE (the active directory, else resolved via RUNIC_PATHS_BIN,
+#   `runic-paths`, `runic_paths.py`, or the matching RunicOS XDG cache layout before falling back to
+#   `${TMPDIR:-/tmp}/runic-cloud-active`), RUNIC_CLOUD_KEEP=1 (never stop the VM);
 #   RAVEL_CLOUD_LOCK (default ~/.cache/ravel/cloud-build.lock).
+#
+# Limitation (RAV-343 / active directory parity): Ravel scripts export RUNIC_CLOUD_ACTIVE to child
+# runic-cloud-build processes so both share the exact same directory even in minimal-PATH workers.
+# An unrelated RunicOS caller running runic-cloud-build directly with neither RUNIC_CLOUD_ACTIVE,
+# runic-paths nor python3 on PATH still uses runic-cloud-build's own ${TMPDIR:-/tmp} fallback.
 
-# _cloud_load_env_file: cloud-builder.env, with runic-cloud-build's rules (the environment wins).
+# _cloud_extra_bin_path: standard user and Nix bin directories searched by runic-cloud-build when a
+# worker inherits a minimal PATH.
+_cloud_extra_bin_path() {
+  local u="${USER:-$(id -un 2>/dev/null || true)}" p=""
+  if [ -n "${HOME:-}" ]; then
+    p="$HOME/.local/bin:$HOME/.nix-profile/bin:$HOME/.local/state/nix/profile/bin"
+  fi
+  [ -n "$u" ] && p="${p:+${p}:}/etc/profiles/per-user/$u/bin"
+  p="${p:+${p}:}/nix/var/nix/profiles/default/bin:/run/current-system/sw/bin"
+  printf '%s' "$p"
+}
+
+# _cloud_runic_path ACCESSOR NAME [RCB_PATH]: resolve a RunicOS path the same way runic-cloud-build's
+# runic_path() does, so Ravel and RunicOS agree on the active directory and config file even when
+# `runic-paths` (or `python3`) is missing from a worker's PATH.
+_cloud_runic_path() {
+  local accessor=$1 name=$2 rcb=${3:-} helper py py_helper found_py=0 search_path
+  search_path="${PATH:+$PATH:}$(_cloud_extra_bin_path)"
+
+  if [ -n "${RUNIC_PATHS_BIN:-}" ] && [ -x "$RUNIC_PATHS_BIN" ]; then
+    "$RUNIC_PATHS_BIN" "$accessor" "$name" && return 0
+  fi
+  helper=$(PATH="$search_path" command -v runic-paths 2>/dev/null || true)
+  if [ -n "$helper" ] && [ -x "$helper" ]; then
+    "$helper" "$accessor" "$name" && return 0
+  fi
+
+  local rcb_py=""
+  [ -n "$rcb" ] && rcb_py="$(dirname "$(dirname "$rcb")")/scripts/runic_paths.py"
+  py=$(PATH="$search_path" command -v python3 2>/dev/null || true)
+  for py_helper in \
+    "${RUNIC_PATHS_PY:-}" \
+    "$rcb_py" \
+    "${HOME:+$HOME/.local/lib/chios/helpers/scripts/runic_paths.py}" \
+    "/run/current-system/sw/lib/runic/runic_paths.py"; do
+    if [ -n "$py_helper" ] && [ -f "$py_helper" ]; then
+      found_py=1
+      if [ -n "$py" ] && [ -x "$py" ]; then
+        "$py" "$py_helper" "$accessor" "$name" && return 0
+      fi
+    fi
+  done
+
+  # Fallback when neither runic-paths nor python3 is available on PATH: mirror runic_paths.py's
+  # DataHome lookup order for the two paths cloud-vm.sh uses.
+  case "${HOME:-}" in
+    /*) ;;
+    *) return 1 ;;
+  esac
+  local cand
+  case "$accessor:$name" in
+    cache:cloud/active)
+      local cache_home="$HOME/.cache"
+      case "${XDG_CACHE_HOME:-}" in /*) cache_home=$XDG_CACHE_HOME ;; esac
+      for cand in \
+        "$cache_home/runic/cloud/active" \
+        "$cache_home/chios/cloud/active" \
+        "$cache_home/chios-cloud/active" \
+        "$cache_home/runic-cloud/active"; do
+        if [ -e "$cand" ] || [ -L "$cand" ]; then
+          printf '%s\n' "$cand"
+          return 0
+        fi
+      done
+      if [ "$found_py" = 1 ]; then
+        printf '%s\n' "$cache_home/runic/cloud/active"
+        return 0
+      fi
+      ;;
+    config:cloud-builder.env)
+      local config_home="$HOME/.config" default_root="$HOME/Runic" legacy_root="$HOME/Chi"
+      local target_root="$default_root" data_root val="${RUNIC_DATA_HOME:-}"
+      case "${XDG_CONFIG_HOME:-}" in /*) config_home=$XDG_CONFIG_HOME ;; esac
+      if [ -n "$val" ]; then
+        case "$val" in
+          /*) target_root=$val ;;
+          *)
+            case "/$val/" in
+              *//*|*/./*|*/../*) target_root=$default_root ;;
+              *) target_root="$HOME/$val" ;;
+            esac
+            ;;
+        esac
+      fi
+      if [ "$target_root" = "$default_root" ] && ! { [ -e "$default_root/.chios" ] || [ -L "$default_root/.chios" ]; } \
+          && { [ -e "$legacy_root" ] || [ -L "$legacy_root" ]; }; then
+        data_root=$legacy_root
+      else
+        data_root=$target_root
+      fi
+      for cand in \
+        "$data_root/config/cloud-builder.env" \
+        "$config_home/runic/cloud-builder.env" \
+        "$config_home/chios/cloud-builder.env"; do
+        if [ -e "$cand" ] || [ -L "$cand" ]; then
+          printf '%s\n' "$cand"
+          return 0
+        fi
+      done
+      ;;
+  esac
+  return 1
+}
+
+# _cloud_load_env_file [RCB_PATH]: cloud-builder.env, with runic-cloud-build's rules (env wins).
 _cloud_load_env_file() {
-  local cfg line key val
-  cfg=${RUNIC_CLOUD_CONFIG:-$(runic-paths config cloud-builder.env 2>/dev/null || true)}
+  local rcb=${1:-} cfg line key val
+  cfg=${RUNIC_CLOUD_CONFIG:-$(_cloud_runic_path config cloud-builder.env "$rcb" 2>/dev/null || true)}
   [ -n "$cfg" ] && [ -r "$cfg" ] || return 0
   while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in ''|\#*) continue ;; esac
@@ -37,12 +148,12 @@ _cloud_load_env_file() {
 }
 
 cloud_vm_config() {
-  _cloud_load_env_file
   local rcb
   rcb=$(command -v runic-cloud-build 2>/dev/null || true)
-  [ -n "$rcb" ] && rcb=$(readlink -f "$rcb")
+  [ -n "$rcb" ] && rcb=$(readlink -f "$rcb" 2>/dev/null || printf '%s' "$rcb")
+  _cloud_load_env_file "$rcb"
   _cloud_rcb_default() { # runic-cloud-build's default for NAME=${ENV:-default}
-    [ -n "$rcb" ] || return 0
+    [ -n "$rcb" ] && [ -r "$rcb" ] || return 0
     sed -n "s/^$1=\${$2:-\(.*\)}\$/\1/p" "$rcb" | head -n1
   }
   CLOUD_PROJECT=${RUNIC_CLOUD_PROJECT:-$(_cloud_rcb_default P RUNIC_CLOUD_PROJECT)}
@@ -53,7 +164,7 @@ cloud_vm_config() {
   CLOUD_KEY=${RUNIC_CLOUD_KEY:-$HOME/.ssh/runic_builder}
   CLOUD_LOCK=${RAVEL_CLOUD_LOCK:-$HOME/.cache/ravel/cloud-build.lock}
   # Resolve the active directory exactly as runic-cloud-build does, and hand it the result.
-  CLOUD_ACT=${RUNIC_CLOUD_ACTIVE:-$(runic-paths cache cloud/active 2>/dev/null || printf '%s' "${TMPDIR:-/tmp}/runic-cloud-active")}
+  CLOUD_ACT=${RUNIC_CLOUD_ACTIVE:-$(_cloud_runic_path cache cloud/active "$rcb" 2>/dev/null || printf '%s' "${TMPDIR:-/tmp}/runic-cloud-active")}
   export RUNIC_CLOUD_ACTIVE=$CLOUD_ACT
   if [ -n "${RUNIC_GCLOUD:-}" ] && [ -x "$RUNIC_GCLOUD" ]; then
     GCLOUD=$RUNIC_GCLOUD
@@ -62,6 +173,47 @@ cloud_vm_config() {
     GCLOUD=$(command -v gcloud 2>/dev/null || ls /nix/store/*-google-cloud-sdk-*/bin/gcloud 2>/dev/null | head -n1)
   fi
   CLOUD_ME=""
+}
+
+# cloud_rcb_where_cloud: query runic-cloud-build's documented --where API ("place<TAB>why<TAB>kind")
+# in forced-cloud mode (RUNIC_BUILD_WHERE=cloud). Presence and game checks are skipped in forced-cloud
+# mode, so place=pc and kind=fallback proves the cloud builder is unavailable by rule (for example,
+# this month's spending limit is used up) without parsing the human-readable why field. Sets
+# CLOUD_WHERE_PLACE, CLOUD_WHERE_WHY and CLOUD_WHERE_KIND and returns 0 only on a valid 3-column
+# reply; returns 1 otherwise so callers fall back safely to normal transient retry handling.
+cloud_rcb_where_cloud() {
+  # shellcheck disable=SC2034 # read by callers such as scripts/cloud-build.sh
+  CLOUD_WHERE_PLACE=""
+  # shellcheck disable=SC2034
+  CLOUD_WHERE_WHY=""
+  # shellcheck disable=SC2034
+  CLOUD_WHERE_KIND=""
+  local out line place rest why kind
+  out=$(RUNIC_BUILD_WHERE=cloud cloud_nolock runic-cloud-build --where 2>/dev/null) || return 1
+  line=${out%%$'\n'*}
+  case "$line" in
+    *$'\t'*$'\t'*) ;;
+    *) return 1 ;;
+  esac
+  place=${line%%$'\t'*}
+  rest=${line#*$'\t'}
+  why=${rest%%$'\t'*}
+  kind=${rest#*$'\t'}
+  case "$kind" in
+    *$'\t'*) return 1 ;;
+  esac
+  case "$place:$kind" in
+    cloud:cloud|pc:fallback|pc:away)
+      # shellcheck disable=SC2034
+      CLOUD_WHERE_PLACE=$place
+      # shellcheck disable=SC2034
+      CLOUD_WHERE_WHY=$why
+      # shellcheck disable=SC2034
+      CLOUD_WHERE_KIND=$kind
+      return 0
+      ;;
+  esac
+  return 1
 }
 
 cloud_vm_configured() {

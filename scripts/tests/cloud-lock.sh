@@ -137,6 +137,7 @@ main() {
 
   local cb=$root/scripts/cloud-build.sh ct=$root/scripts/cloud-test.sh
   interrupted "cloud-build.sh" "$cb" . ravel
+  interrupted "cloud-build.sh --cloud" "$cb" --cloud . ravel
   interrupted "cloud-test.sh --host" "$ct" --host fake@ravel-cloud-lock.invalid --skip-cargo
   interrupted "arch-early-check.sh" "$root/scripts/arch-early-check.sh" --logs "$T/arch-logs"
 
@@ -146,6 +147,11 @@ main() {
   run_env RAVEL_CLOUD_LOCK_HELD=1 "$cb" . ravel > /dev/null 2> "$T/err" 9>&-; rc=$?
   check "HELD=1, fd 9 closed: exits 75 (got $rc)" [ "$rc" = 75 ]
   check "HELD=1, fd 9 closed: no build step ran" nothing_ran
+
+  rm -f "$T/ran"
+  run_env RAVEL_CLOUD_LOCK_HELD=1 "$cb" --cloud . ravel > /dev/null 2> "$T/err" 9>&-; rc=$?
+  check "HELD=1 (--cloud), fd 9 closed: exits 75 (got $rc)" [ "$rc" = 75 ]
+  check "HELD=1 (--cloud), fd 9 closed: no build step ran" nothing_ran
 
   rm -f "$T/ran"
   : > "$T/other-file"
@@ -159,6 +165,19 @@ main() {
   release_holder
   check "HELD=1, fd 9 on the lock file but someone else holds it: exits 75 (got $rc)" [ "$rc" = 75 ]
   check "HELD=1, lock held by someone else: no build step ran" nothing_ran
+
+  # --- explicit local-only routes do not block on the cloud lock or register VM use --------------
+  rm -f "$T/ran"
+  rm -rf "$T/active" && mkdir -p "$T/active"
+  hold_lock || fails=$((fails + 1))
+  run_env "$cb" --local . ravel > /dev/null 2> "$T/err"; rc=$?
+  check "explicit --local runs while cloud lock is held (exit $rc)" ran runic-cloud-build
+  check "explicit --local leaves active dir untouched" [ -z "$(ls -A "$T/active" 2>/dev/null)" ]
+  rm -f "$T/ran"
+  run_env "$cb" --local-ref .#ravel > /dev/null 2> "$T/err"; rc=$?
+  release_holder
+  check "explicit --local-ref runs while cloud lock is held (exit $rc)" ran runic-cloud-build
+  check "explicit --local-ref leaves active dir untouched" [ -z "$(ls -A "$T/active" 2>/dev/null)" ]
 
   # --- the normal paths still build -------------------------------------------------------------
   # (The fake runic-cloud-build exits 1, so cloud-build.sh exits 1 after running it.)
