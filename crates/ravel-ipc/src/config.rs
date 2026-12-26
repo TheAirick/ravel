@@ -741,6 +741,7 @@ const KNOWN_SECTION_FIELDS: &[(&str, &[&str])] = &[
             "show_close_on_active",
             "essential_glow",
             "link_open_position",
+            "switch_on_middle_click",
             "inherit_folder",
             "hover_cards",
             "new_tab_page",
@@ -1783,6 +1784,7 @@ pub struct TabsConfig {
     pub show_close_on_active: bool,
     pub essential_glow: EssentialGlowMode,
     pub link_open_position: LinkOpenPosition,
+    pub switch_on_middle_click: bool,
     pub inherit_folder: bool,
     pub hover_cards: bool,
     pub new_tab_page: NewTabPage,
@@ -1802,6 +1804,7 @@ impl Default for TabsConfig {
             show_close_on_active: false,
             essential_glow: EssentialGlowMode::Favicon,
             link_open_position: LinkOpenPosition::BelowActive,
+            switch_on_middle_click: false,
             inherit_folder: true,
             hover_cards: true,
             new_tab_page: NewTabPage::StartPage,
@@ -2769,6 +2772,7 @@ mod tests {
         assert!(cfg.theme.include.is_empty());
         assert_eq!(cfg.tabs.essential_glow, EssentialGlowMode::Favicon);
         assert_eq!(cfg.tabs.link_open_position, LinkOpenPosition::BelowActive);
+        assert!(!cfg.tabs.switch_on_middle_click);
         assert!(cfg.tabs.inherit_folder);
         assert!(cfg.tabs.hover_cards);
         assert_eq!(cfg.tabs.new_tab_page, NewTabPage::StartPage);
@@ -3251,6 +3255,7 @@ mod tests {
             [tabs]
             essential_glow = "workspace"
             link_open_position = "top"
+            switch_on_middle_click = true
             inherit_folder = false
             hover_cards = false
 
@@ -3270,6 +3275,7 @@ mod tests {
         assert_eq!(cfg.theme.include, "~/.config/ravel/omarchy.toml");
         assert_eq!(cfg.tabs.essential_glow, EssentialGlowMode::Workspace);
         assert_eq!(cfg.tabs.link_open_position, LinkOpenPosition::Top);
+        assert!(cfg.tabs.switch_on_middle_click);
         assert!(!cfg.tabs.inherit_folder);
         assert!(!cfg.tabs.hover_cards);
         assert_eq!(cfg.fallback.browser, "chromium");

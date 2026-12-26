@@ -439,6 +439,7 @@ public:
     Q_INVOKABLE bool isTabInSandboxedSpace(int tabId) const;
     Q_INVOKABLE bool isActiveContextSandboxed() const;
     Q_INVOKABLE QString workspaceIdForTab(int tabId) const;
+    Q_INVOKABLE bool switchOnMiddleClick(int sourceTabId) const;
     QString defaultSharedWorkspaceId() const;
     bool isTabSandboxedSession(TabEntry const& tab) const;
     Q_INVOKABLE bool hasAnySandboxedSpace() const;

@@ -123,6 +123,17 @@ void RavelConfig::setLinkOpenPosition(QString const& position)
         [position](ConfigState& s) { s.linkOpenPosition = position; });
 }
 
+void RavelConfig::setSwitchOnMiddleClick(bool enabled)
+{
+    if (m_state.switchOnMiddleClick == enabled)
+        return;
+    commitSetting(
+        QStringLiteral("tabs"),
+        QStringLiteral("switch_on_middle_click"),
+        ConfigTomlValue::fromLiteral(enabled ? QStringLiteral("true") : QStringLiteral("false")),
+        [enabled](ConfigState& s) { s.switchOnMiddleClick = enabled; });
+}
+
 void RavelConfig::setInheritFolder(bool inherit)
 {
     if (m_state.inheritFolder == inherit)

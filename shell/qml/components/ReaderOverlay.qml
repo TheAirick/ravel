@@ -321,7 +321,7 @@ FocusScope {
                 if (mouse.button === Qt.MiddleButton && overlay.hoveredLinkUrl.length > 0 && overlay.tabManager) {
                     var safe = ReaderText.safeLink(overlay.hoveredLinkUrl)
                     if (safe.length > 0)
-                        overlay.tabManager.openUrlFromSource(safe, false, overlay.tabId, false)
+                        overlay.tabManager.openUrlFromSource(safe, overlay.tabManager.switchOnMiddleClick(overlay.tabId), overlay.tabId, false)
                 }
             }
         }

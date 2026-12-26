@@ -58,6 +58,8 @@ SettingsTabsRows {
 
         Repeater { model: 1; delegate: tabsRoot.row_tabs_link_open_position }
 
+        Repeater { model: 1; delegate: tabsRoot.row_tabs_switch_on_middle_click }
+
         Repeater { model: 1; delegate: tabsRoot.row_tabs_inherit_folder }
 
         Repeater { model: 1; delegate: tabsRoot.row_sidebar_new_tab_position }

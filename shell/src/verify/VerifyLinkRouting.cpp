@@ -16,7 +16,9 @@
 #include <QFile>
 #include <QHash>
 #include <QImage>
+#include <QKeyEvent>
 #include <QMetaObject>
+#include <QMouseEvent>
 #include <QObject>
 #include <QQmlApplicationEngine>
 #include <QQuickItem>
@@ -478,6 +480,30 @@ private:
             sendResponse(clientFd,
                 "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>REFERRER:" + referer + "</title></head>"
                 "<body><h1>Referrer destination</h1></body></html>");
+        } else if (path == "/middle-script" || path == "/middle-direct" || path == "/middle-redirect") {
+            m_onceSourceHits.fetch_add(1, std::memory_order_acq_rel);
+            QByteArray const dest = hostLocal + "/once-dest";
+            QByteArray const href = path == "/middle-redirect"
+                ? hostIp + "/url-redirect-302?q=" + QUrl::toPercentEncoding(QString::fromLatin1(dest))
+                : dest;
+            QByteArray handler;
+            if (path == "/middle-script")
+                handler = " onauxclick=\"event.preventDefault(); window.open(this.href, '_blank');\"";
+            if (path == "/middle-redirect")
+                handler = " onauxclick=\"event.preventDefault(); const w = window.open(this.href, '_blank');"
+                          " setTimeout(() => w?.focus(), 150);\"";
+            sendResponse(clientFd, "<!doctype html><a style='position:fixed;inset:0' href='"
+                + href + "'" + handler + ">Read more</a>");
+        } else if (path == "/clicks") {
+            // A link above a blank area. The page's own script comes with the address; busy(ms) keeps the page from
+            // answering, as a slow site does.
+            QUrlQuery const query(QString::fromUtf8(fullPath.mid(qIdx + 1)));
+            sendResponse(clientFd,
+                "<!doctype html><title>Clicks</title>"
+                "<a id=a style='position:fixed;left:0;top:0;right:0;height:300px' href='" + hostLocal + "/once-dest'>Read more</a>"
+                "<script>const busy = ms => { const end = performance.now() + ms; while (performance.now() < end); };"
+                "const show = () => window.open(a.href, '_blank');"
+                + query.queryItemValue(QStringLiteral("js"), QUrl::FullyDecoded).toUtf8() + "</script>");
         } else if (path == "/once-dest") {
             int const hit = m_onceDestHits.fetch_add(1, std::memory_order_acq_rel) + 1;
             sendResponse(clientFd,
@@ -2206,6 +2232,277 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
                 QStringLiteral("30.essential-gmail-redirect-and-noopener-in-normal-space"),
                 QStringLiteral("302(%1) meta(%2) noopRedir(%3) noopDir(%4) sameNorm(%5)")
                     .arg(d302, dMeta, dNoopRedir, dNoopDirect, dSameNormal));
+        }
+
+        // RAV-357: enter through the window, including Qt Quick hit testing and both mouse events.
+        auto middleClick = [&](int source, QString const& route, bool foreground) {
+            dismissPeek();
+            QString const space = source == sbTab ? sbWs : QStringLiteral("default");
+            tabMgr->switchWorkspace(space);
+            server.resetHitCounters();
+            auto* view = loadAndReady(source, ipBase + route);
+            if (!view) {
+                check(false, QStringLiteral("357.load") + route);
+                return;
+            }
+            auto const before = currentTabIds();
+            int const sourceHits = server.onceSourceHits();
+            bool switched = false;
+            auto const conn = QObject::connect(tabMgr, &TabManager::activeTabChanged, tabMgr, [&]() {
+                switched |= tabMgr->activeTabId() != source;
+            });
+            QPointF const pos = view->mapToScene(QPointF(140, 140));
+            for (auto type : { QEvent::MouseButtonPress, QEvent::MouseButtonRelease }) {
+                QMouseEvent event(type, pos, rootWindow->mapToGlobal(pos), Qt::MiddleButton,
+                    type == QEvent::MouseButtonPress ? Qt::MiddleButton : Qt::NoButton, Qt::NoModifier);
+                QCoreApplication::sendEvent(rootWindow, &event);
+            }
+            int id = -1;
+            bool const arrived = waitUntil([&]() {
+                id = findNewTabId(before);
+                auto* dest = tabMgr->webViewForTab(id);
+                return dest && dest->committedUrl().startsWith(localBase + QStringLiteral("/once-dest"))
+                    && dest->title() == QStringLiteral("ONCE:1") && !dest->isLoading();
+            }, 5000);
+            pumpMs(300);
+            QObject::disconnect(conn);
+            auto const added = currentTabIds() - before;
+            auto const* tab = tabMgr->tabById(id);
+            check(arrived && added.size() == 1 && server.onceDestHits() == 1 && !peekActive()
+                    && server.onceSourceHits() == sourceHits && view->committedUrl() == ipBase + route
+                    && tab && !tab->isEssential && !tab->isPinned && tab->workspaceId == space
+                    && tab->webView && tab->webView->isPageViewPrivate() == (source == sbTab)
+                    && tabMgr->activeWorkspaceId() == space && switched == foreground
+                    && tabMgr->activeTabId() == (foreground ? id : source),
+                QStringLiteral("357.middle-%1-%2%3").arg(source).arg(foreground).arg(route),
+                QStringLiteral("source=%1 active=%2 new=%3 count=%4 hits=%5 switched=%6 arrived=%7")
+                    .arg(source).arg(tabMgr->activeTabId()).arg(id).arg(added.size()).arg(server.onceDestHits()).arg(switched).arg(arrived));
+            for (int newId : added)
+                tabMgr->closeTab(newId);
+        };
+        for (bool foreground : { false, true }) {
+            config->setSwitchOnMiddleClick(foreground);
+            config->flushPendingWrites();
+            RavelConfig reloaded(false);
+            reloaded.loadFromPaths(config->configFilePath(), config->themeFilePath(), false);
+            check(reloaded.lastConfigValid() && reloaded.switchOnMiddleClick() == foreground, QStringLiteral("357.reload-%1").arg(foreground));
+            middleClick(essTab, QStringLiteral("/once-source-blank-302"), foreground);
+            middleClick(essTab, QStringLiteral("/once-source-blank-meta"), foreground);
+            middleClick(essTab, QStringLiteral("/middle-script"), foreground);
+            middleClick(essTab, QStringLiteral("/middle-redirect"), foreground);
+            middleClick(pinTab, QStringLiteral("/once-source-intab-302"), foreground);
+            middleClick(ordTab, QStringLiteral("/middle-direct"), foreground);
+            middleClick(sbTab, QStringLiteral("/once-source-blank-302"), foreground);
+            middleClick(sbTab, QStringLiteral("/middle-script"), foreground);
+        }
+
+        config->resetKey(QStringLiteral("tabs"), QStringLiteral("switch_on_middle_click"));
+        check(!config->switchOnMiddleClick(), QStringLiteral("357.reset"));
+
+        // RAV-357: other input while a page is still busy with a middle-click, and middle-clicks that open nothing.
+        {
+            QPointF const onLink(140, 140);
+            QPointF const onBlank(200, 450);
+            auto mouse = [&](RavelWebViewItem* view, QEvent::Type type, Qt::MouseButton button, QPointF at, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+                QPointF const pos = view->mapToScene(at);
+                QMouseEvent event(type, pos, rootWindow->mapToGlobal(pos), type == QEvent::MouseMove ? Qt::NoButton : button,
+                    type == QEvent::MouseButtonPress ? button : Qt::NoButton, modifiers);
+                QCoreApplication::sendEvent(rootWindow, &event);
+            };
+            auto click = [&](RavelWebViewItem* view, Qt::MouseButton button, QPointF at, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+                mouse(view, QEvent::MouseMove, button, at, modifiers);
+                mouse(view, QEvent::MouseButtonPress, button, at, modifiers);
+                mouse(view, QEvent::MouseButtonRelease, button, at, modifiers);
+            };
+            // A person's pointer gets there a while before the click.
+            auto rest = [&](RavelWebViewItem* view, QPointF at) {
+                mouse(view, QEvent::MouseMove, Qt::NoButton, at);
+                waitUntil([&]() { return view->hoveredUrl().isEmpty() == (at == onBlank); }, 1000);
+            };
+            auto key = [&](RavelWebViewItem* view) {
+                for (auto type : { QEvent::KeyPress, QEvent::KeyRelease }) {
+                    QKeyEvent event(type, Qt::Key_J, Qt::NoModifier, QStringLiteral("j"));
+                    QCoreApplication::sendEvent(view, &event);
+                }
+            };
+            // What the clicks led to: how many tabs, whether one of them came to the front, and Mini Ravel.
+            struct Result {
+                int tabs { 0 };
+                bool switched { false };
+                bool peek { false };
+            };
+            auto clicks = [&](QString const& name, bool foreground, QString const& js, std::function<void(RavelWebViewItem*)> const& act, Result const& expected) {
+                dismissPeek();
+                config->setSwitchOnMiddleClick(foreground);
+                tabMgr->switchWorkspace(QStringLiteral("default"));
+                auto* view = loadAndReady(ordTab, ipBase + QStringLiteral("/clicks?js=") + QString::fromLatin1(QUrl::toPercentEncoding(js)));
+                if (!view) {
+                    check(false, QStringLiteral("357.load-") + name);
+                    return;
+                }
+                auto const before = currentTabIds();
+                Result got;
+                auto const conn = QObject::connect(tabMgr, &TabManager::activeTabChanged, tabMgr, [&]() {
+                    got.switched |= tabMgr->activeTabId() != ordTab;
+                });
+                act(view);
+                waitUntil([&]() {
+                    return (currentTabIds() - before).size() >= expected.tabs && got.switched == expected.switched && peekActive() == expected.peek;
+                }, 3000);
+                pumpMs(350); // nothing more may open
+                QObject::disconnect(conn);
+                auto const added = currentTabIds() - before;
+                got.tabs = added.size();
+                got.peek = peekActive();
+                check(got.tabs == expected.tabs && got.switched == expected.switched && got.peek == expected.peek, QStringLiteral("357.") + name,
+                    QStringLiteral("tabs=%1/%2 switched=%3/%4 peek=%5/%6 (got/expected)").arg(got.tabs).arg(expected.tabs)
+                        .arg(got.switched).arg(expected.switched).arg(got.peek).arg(expected.peek));
+                dismissPeek();
+                for (int id : added)
+                    tabMgr->closeTab(id);
+                tabMgr->activateTab(ordTab);
+            };
+            auto onMiddle = [](QString const& what) { return QStringLiteral("a.onauxclick = e => { e.preventDefault(); %1 };").arg(what); };
+            QString const leftOpens = QStringLiteral("a.onclick = e => { e.preventDefault(); show(); };");
+            QString const leftOpensLate = QStringLiteral("a.onclick = e => { e.preventDefault(); setTimeout(show, 150); };");
+            Result const oneBehind { 1, false, false };
+            Result const oneInFront { 1, true, false };
+            Result const miniRavel { 0, false, true };
+
+            // The page answers each middle-click only after the next input arrived.
+            auto twoMiddle = [&](int gap) {
+                return [&, gap](RavelWebViewItem* view) {
+                    rest(view, onLink);
+                    click(view, Qt::MiddleButton, onLink);
+                    pumpMs(gap);
+                    click(view, Qt::MiddleButton, onLink);
+                };
+            };
+            auto middleThenKey = [&](int gap) {
+                return [&, gap](RavelWebViewItem* view) {
+                    rest(view, onLink);
+                    click(view, Qt::MiddleButton, onLink);
+                    pumpMs(gap);
+                    key(view);
+                };
+            };
+            auto middleThenBlankLeft = [&](int gap) {
+                return [&, gap](RavelWebViewItem* view) {
+                    rest(view, onLink);
+                    click(view, Qt::MiddleButton, onLink);
+                    pumpMs(gap);
+                    click(view, Qt::LeftButton, onBlank);
+                };
+            };
+            QString const slow200 = onMiddle(QStringLiteral("busy(200); show();"));
+            clicks(QStringLiteral("two-middle-slow"), false, onMiddle(QStringLiteral("busy(300); show();")), twoMiddle(250), { 2, false, false });
+            clicks(QStringLiteral("middle-then-key-slow"), false, slow200, middleThenKey(150), oneBehind);
+            clicks(QStringLiteral("middle-then-left-slow"), false, slow200, middleThenBlankLeft(60), oneBehind);
+            clicks(QStringLiteral("middle-then-key-slow-front"), true, slow200, middleThenKey(150), oneInFront);
+            clicks(QStringLiteral("middle-then-left-slow-front"), true, slow200, middleThenBlankLeft(60), oneInFront);
+
+            // The page opens the link from a timer, long after it finished with the click itself.
+            QString const later = onMiddle(QStringLiteral("setTimeout(show, 300);"));
+            clicks(QStringLiteral("middle-then-key-timer"), false, later, middleThenKey(150), oneBehind);
+            clicks(QStringLiteral("middle-then-left-timer"), false, later, middleThenBlankLeft(150), oneBehind);
+
+            // One tab per click, however often the page asks.
+            clicks(QStringLiteral("one-tab-per-click"), false, onMiddle(QStringLiteral("show(); show();")), twoMiddle(120), { 2, false, false });
+
+            // A middle-click that opened nothing leaves what comes after it alone.
+            auto thenLeft = [&](QPointF middleAt, int gap) {
+                return [&, middleAt, gap](RavelWebViewItem* view) {
+                    rest(view, middleAt);
+                    click(view, Qt::MiddleButton, middleAt);
+                    pumpMs(gap);
+                    click(view, Qt::LeftButton, onLink);
+                };
+            };
+            QString const unused = onMiddle(QString());
+            clicks(QStringLiteral("unused-middle-then-left"), false, unused + leftOpens, thenLeft(onLink, 200), miniRavel);
+            clicks(QStringLiteral("blank-middle-then-left-timer"), false, leftOpensLate, thenLeft(onBlank, 200), miniRavel);
+            clicks(QStringLiteral("expired-middle-then-left-timer"), false, unused + leftOpensLate, thenLeft(onLink, 1700), miniRavel);
+            clicks(QStringLiteral("blank-middle-then-key-opens"), false, QStringLiteral("onkeydown = show;"), [&](RavelWebViewItem* view) {
+                rest(view, onBlank);
+                click(view, Qt::MiddleButton, onBlank);
+                pumpMs(200);
+                key(view);
+            }, oneInFront);
+            clicks(QStringLiteral("cancelled-middle-then-left"), false, onMiddle(QStringLiteral("show();")) + leftOpensLate, [&](RavelWebViewItem* view) {
+                mouse(view, QEvent::MouseMove, Qt::MiddleButton, onLink);
+                mouse(view, QEvent::MouseButtonPress, Qt::MiddleButton, onLink);
+                pumpMs(60);
+                view->ungrabMouse();
+                pumpMs(60);
+                click(view, Qt::LeftButton, onLink);
+            }, miniRavel);
+            clicks(QStringLiteral("unused-middle-then-new-page"), false, unused, [&](RavelWebViewItem* view) {
+                rest(view, onLink);
+                click(view, Qt::MiddleButton, onLink);
+                pumpMs(60);
+                loadAndReady(ordTab, ipBase + QStringLiteral("/clicks?js=") + QString::fromLatin1(QUrl::toPercentEncoding(leftOpensLate)));
+                click(view, Qt::LeftButton, onLink);
+            }, miniRavel);
+            // The page is still busy with an ordinary click when a middle-click on nothing comes in.
+            clicks(QStringLiteral("slow-left-then-blank-middle"), false, QStringLiteral("a.onclick = e => { e.preventDefault(); busy(300); show(); };"), [&](RavelWebViewItem* view) {
+                click(view, Qt::LeftButton, onLink);
+                pumpMs(250);
+                click(view, Qt::MiddleButton, onBlank);
+            }, miniRavel);
+
+            // The page has answered the first click, and is busy with a script that opens its link when the second comes.
+            auto onLeft = [](QString const& what) { return QStringLiteral("a.onclick = e => { e.preventDefault(); %1 };").arg(what); };
+            QString const deferred = QStringLiteral("setTimeout(() => { busy(300); show(); }, 0);");
+            auto firstThenSecond = [&](Qt::MouseButton first, Qt::MouseButton second, QPointF secondAt) {
+                return [&, first, second, secondAt](RavelWebViewItem* view) {
+                    rest(view, onLink);
+                    click(view, first, onLink);
+                    pumpMs(60);
+                    click(view, second, secondAt);
+                };
+            };
+            for (bool foreground : { false, true }) {
+                QString const suffix = foreground ? QStringLiteral("-front") : QString();
+                Result const middleTab = foreground ? oneInFront : oneBehind;
+                clicks(QStringLiteral("middle-then-left-deferred") + suffix, foreground, onMiddle(deferred), firstThenSecond(Qt::MiddleButton, Qt::LeftButton, onBlank), middleTab);
+                clicks(QStringLiteral("middle-then-key-deferred") + suffix, foreground, onMiddle(deferred), middleThenKey(60), middleTab);
+                clicks(QStringLiteral("left-then-middle-deferred") + suffix, foreground, onLeft(deferred), firstThenSecond(Qt::LeftButton, Qt::MiddleButton, onBlank), miniRavel);
+                // Two links: each goes where its own click sends it.
+                Result const both { 1, foreground, true };
+                clicks(QStringLiteral("middle-link-then-left-link-deferred") + suffix, foreground, onMiddle(deferred) + leftOpens,
+                    firstThenSecond(Qt::MiddleButton, Qt::LeftButton, onLink), both);
+                clicks(QStringLiteral("left-link-then-middle-link-deferred") + suffix, foreground, onLeft(deferred) + onMiddle(QStringLiteral("show();")),
+                    firstThenSecond(Qt::LeftButton, Qt::MiddleButton, onLink), both);
+            }
+            // The left button is still down on the blank area when the page gets busy, and comes up meanwhile.
+            clicks(QStringLiteral("middle-then-held-left-deferred"), false, onMiddle(QStringLiteral("setTimeout(() => { busy(300); show(); }, 400);")), [&](RavelWebViewItem* view) {
+                rest(view, onLink);
+                click(view, Qt::MiddleButton, onLink);
+                rest(view, onBlank);
+                mouse(view, QEvent::MouseButtonPress, Qt::LeftButton, onBlank);
+                pumpMs(500);
+                mouse(view, QEvent::MouseButtonRelease, Qt::LeftButton, onBlank);
+            }, oneBehind);
+            // Both clicks are answered before the timer opens the first one's link.
+            clicks(QStringLiteral("left-then-blank-middle-timer"), false, onLeft(QStringLiteral("setTimeout(show, 500);")), [&](RavelWebViewItem* view) {
+                rest(view, onLink);
+                click(view, Qt::LeftButton, onLink);
+                rest(view, onBlank);
+                click(view, Qt::MiddleButton, onBlank);
+            }, miniRavel);
+            // A site that opens links at the press.
+            clicks(QStringLiteral("mousedown-middle-then-left"), false,
+                QStringLiteral("a.onmousedown = () => { busy(200); show(); }; a.onclick = a.onauxclick = e => e.preventDefault();"),
+                firstThenSecond(Qt::MiddleButton, Qt::LeftButton, onLink), { 1, false, true });
+            // A pop-up with a size of its own stays one.
+            clicks(QStringLiteral("left-popup-then-middle-deferred"), false,
+                onLeft(QStringLiteral("setTimeout(() => { busy(300); window.open(a.href, '_blank', 'width=300,height=200'); }, 0);")),
+                firstThenSecond(Qt::LeftButton, Qt::MiddleButton, onBlank), oneInFront);
+            // Only a plain middle-click is covered.
+            clicks(QStringLiteral("shift-middle"), false, onMiddle(QStringLiteral("show();")), [&](RavelWebViewItem* view) {
+                click(view, Qt::MiddleButton, onLink, Qt::ShiftModifier);
+            }, oneInFront);
+            config->resetKey(QStringLiteral("tabs"), QStringLiteral("switch_on_middle_click"));
         }
 
         // 31. RAV-120: With new-tab Mini Ravel switch off, an Essential target=_blank

@@ -19,6 +19,7 @@
 #include <QPointer>
 #include <QTimer>
 
+#include <algorithm>
 #include <unordered_map>
 
 namespace Ravel {
@@ -373,6 +374,138 @@ void RavelWebViewItem::setCrossSiteLinkInterceptCallback(CrossSiteLinkInterceptC
     s_crossSiteLinkInterceptCallback = std::move(callback);
 }
 
+// RAV-357: a site can open a middle-clicked link itself with window.open, which always asks for a tab in front, and
+// can take its time over it. Which click an opened link belongs to has to be worked out here:
+// - While the page is answering a click, what it opens is that click's, whatever was pressed since.
+// - Otherwise a script opens it late. It belongs to a click the page answered lately on a link, a middle-click first, or
+//   to a middle-click anywhere when nothing else was pressed since (a page can make a link of anything).
+// A click that waits for its answer may only be waiting for such a script to finish. So a late click on a link goes before
+// one whose press is unanswered (sites open links at the release) and before a left-click that isn't on a link.
+static constexpr qint64 kLateLinkMs = 1500;
+static constexpr qint64 kLinkGestureMs = 2000;
+static constexpr qint64 kPageAnswerMs = 30000; // as long as the engine lets a click wait for a busy page
+
+bool RavelWebViewItem::pageStillAnswers(PageClick const& click) const
+{
+    return click.press > m_pageClickInputsAnswered || click.release > m_pageClickInputsAnswered;
+}
+
+void RavelWebViewItem::noteOtherPageInput()
+{
+    for (auto& click : m_pageClicks)
+        click.otherInputSince = true;
+}
+
+void RavelWebViewItem::notePagePress(Web::UIEvents::MouseButton button, Qt::KeyboardModifiers modifiers)
+{
+    bool const plain = modifiers == Qt::NoModifier;
+    if (!plain || button != Web::UIEvents::MouseButton::Middle)
+        noteOtherPageInput();
+    m_pageClicks.removeIf([this](PageClick const& click) {
+        bool const waiting = click.release == 0 || pageStillAnswers(click);
+        return click.age.elapsed() > (waiting ? kPageAnswerMs : kLateLinkMs);
+    });
+    PageClick click;
+    click.button = button;
+    click.plain = plain;
+    click.press = ++m_pageClickInputs;
+    click.age.start();
+    m_pageClicks.append(click);
+}
+
+void RavelWebViewItem::notePageRelease(Web::UIEvents::MouseButton button, Qt::KeyboardModifiers modifiers)
+{
+    for (auto& click : m_pageClicks) {
+        if (click.button != button || click.release != 0)
+            continue;
+        click.release = ++m_pageClickInputs;
+        click.plain &= modifiers == Qt::NoModifier;
+        click.age.start();
+        click.linkGesture = m_lastLinkGestureTimer;
+        return;
+    }
+}
+
+void RavelWebViewItem::notePageAnswered(Web::UIEvents::MouseButton button, bool release)
+{
+    auto const it = std::find_if(m_pageClicks.begin(), m_pageClicks.end(), [&](PageClick const& click) {
+        bool const pressAnswered = click.press <= m_pageClickInputsAnswered;
+        return click.button == button && pageStillAnswers(click) && pressAnswered == release;
+    });
+    if (it == m_pageClicks.end())
+        return;
+    // All input before this has been answered too.
+    m_pageClickInputsAnswered = release ? it->release : it->press;
+    // The page says what the pointer is on once it draws again, which can be after it answered the press.
+    it->onLink |= !m_hoveredUrl.isEmpty();
+    if (release)
+        it->age.start();
+    m_pageClicks.removeIf([this](PageClick const& click) {
+        if (click.release == 0 || pageStillAnswers(click))
+            return false;
+        bool const opensLinks = click.isPlain(Web::UIEvents::MouseButton::Middle)
+            || (click.onLink && (click.button == Web::UIEvents::MouseButton::Primary || click.button == Web::UIEvents::MouseButton::Middle));
+        return click.opened || !opensLinks;
+    });
+}
+
+// The press was taken away from the page: no click comes of it, only what the page does at the press itself.
+void RavelWebViewItem::dropPressedPageClicks()
+{
+    for (auto& click : m_pageClicks) {
+        if (click.release != 0)
+            continue;
+        click.release = click.press;
+        click.opened = true;
+    }
+    m_pageClicks.removeIf([this](PageClick const& click) { return click.opened && !pageStillAnswers(click); });
+}
+
+// Another page has come: what the last one answered opens nothing any more.
+void RavelWebViewItem::dropAnsweredPageClicks()
+{
+    m_pageClicks.removeIf([this](PageClick const& click) { return click.release != 0 && !pageStillAnswers(click); });
+}
+
+RavelWebViewItem::LinkClick RavelWebViewItem::takeClickForLink()
+{
+    using Web::UIEvents::MouseButton;
+    auto const none = m_pageClicks.end();
+    auto const findLate = [&](auto const& matches) {
+        return std::find_if(m_pageClicks.begin(), none, [&](PageClick const& click) {
+            return !pageStillAnswers(click) && !click.opened && click.age.elapsed() <= kLateLinkMs && matches(click);
+        });
+    };
+    auto found = std::find_if(m_pageClicks.begin(), none, [this](PageClick const& click) {
+        return pageStillAnswers(click) && click.age.elapsed() <= kPageAnswerMs;
+    });
+    bool const waiting = found != none;
+    bool const atPress = waiting && found->press > m_pageClickInputsAnswered;
+    if (!waiting || atPress || (!found->onLink && found->button != MouseButton::Middle)) {
+        auto late = findLate([](PageClick const& click) { return click.onLink && click.isPlain(MouseButton::Middle); });
+        if (late == none)
+            late = findLate([](PageClick const& click) { return click.onLink; });
+        if (late == none && !waiting)
+            late = findLate([](PageClick const& click) { return click.isPlain(MouseButton::Middle) && !click.otherInputSince; });
+        if (late != none)
+            found = late;
+    }
+    if (found == none)
+        return LinkClick::Other;
+
+    auto result = LinkClick::Other;
+    if (found->isPlain(MouseButton::Middle))
+        result = LinkClick::PlainMiddle;
+    else if (found->isPlain(MouseButton::Primary) && found->linkGesture.isValid() && found->linkGesture.elapsed() <= kLinkGestureMs)
+        result = LinkClick::PlainLeft;
+    // Still at the press: an earlier key can be what opens this, so the click keeps its own link until it ends.
+    if (found->press > m_pageClickInputsAnswered)
+        found->opened = true;
+    else
+        m_pageClicks.erase(found);
+    return recentAutomationInput() ? LinkClick::Other : result;
+}
+
 bool RavelWebViewItem::recentClickHadCtrlOrMiddleModifier() const
 {
     if (!m_lastMouseEventTimer.isValid() || m_lastMouseEventTimer.elapsed() > 1500)
@@ -384,7 +517,7 @@ bool RavelWebViewItem::recentClickHadCtrlOrMiddleModifier() const
 bool RavelWebViewItem::recentUserGestureForLinkRouting() const
 {
     return m_lastLinkGestureTimer.isValid()
-        && m_lastLinkGestureTimer.elapsed() <= 2000
+        && m_lastLinkGestureTimer.elapsed() <= kLinkGestureMs
         && !recentAutomationInput();
 }
 

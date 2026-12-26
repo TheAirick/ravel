@@ -583,6 +583,14 @@ int TabManager::createPopupTabInWorkspace(QString const& workspaceId, bool activ
     return createTabInternal(opts);
 }
 
+bool TabManager::switchOnMiddleClick(int sourceTabId) const
+{
+    auto const* config = effectiveConfig();
+    // An Essential shown over a Sandboxed Space opens shared tabs elsewhere.
+    return config && config->switchOnMiddleClick() && sourceTabId == m_activeTabId
+        && workspaceIdForTab(sourceTabId) == m_currentWorkspaceId;
+}
+
 void TabManager::bindToWebApplication()
 {
     if (m_boundToWebApp)
@@ -656,6 +664,17 @@ void TabManager::bindToWebApplication()
                 || hints.height.has_value()
                 || hints.picture_in_picture_window.has_value();
             bool const hasNamedTarget = !traversable.target_name().is_empty();
+            if (!fromPeek && !isPopupWindow && !hasNamedTarget && sourceTabView) {
+                // Whatever was clicked since.
+                auto const click = sourceTabView->takeClickForLink();
+                if (click == RavelWebViewItem::LinkClick::PlainMiddle) {
+                    activate = switchOnMiddleClick(sourceTabId);
+                    sourceHadCtrlOrMiddle = true;
+                } else if (click == RavelWebViewItem::LinkClick::PlainLeft) {
+                    sourceHadCtrlOrMiddle = false;
+                    sourceHadUserGesture = true;
+                }
+            }
             auto const* cfg = effectiveConfig();
             bool const isPrivate = parentIsPrivate.value_or(false);
             bool const essentialInSandboxedSpace = sourceIsEssential && isWorkspaceSandboxed(m_currentWorkspaceId);
@@ -792,10 +811,12 @@ void TabManager::bindToWebApplication()
     RavelWebApplication::the().set_open_url_in_new_tab_handler(
         [this](URL::URL const& url, Web::HTML::ActivateTab activate_tab, WebView::ViewImplementation const* source_view) {
             QString const serialized = qstring_from_ak_string(url.serialize());
-            bool const activate = (activate_tab == Web::HTML::ActivateTab::Yes);
             int const sourceId = tabIdForPageView(source_view);
             bool const fromMiniRavelTab = isTabInMiniRavel(sourceId);
             bool const fromPeek = fromMiniRavelTab || ((sourceId < 0) && isPeekPageView(source_view));
+            auto* source = webViewForTab(sourceId);
+            bool const activate = !fromPeek && source && source->takeClickForLink() == RavelWebViewItem::LinkClick::PlainMiddle
+                ? switchOnMiddleClick(sourceId) : activate_tab == Web::HTML::ActivateTab::Yes;
             QString const peekSpaceId = fromMiniRavelTab ? workspaceIdForTab(sourceId)
                                                          : (fromPeek ? resolvedPeekWorkspaceId() : QString());
             bool const peekIsPrivate = fromMiniRavelTab ? isTabInPrivateSession(sourceId) : (fromPeek && isPeekViewPrivate());
@@ -822,7 +843,6 @@ void TabManager::bindToWebApplication()
                 return;
             auto const& navigation = fromPage.descriptor;
             QString const serialized = qstring_from_ak_string(navigation.url.serialize());
-            bool const activate = (activate_tab == Web::HTML::ActivateTab::Yes);
             int const sourceId = selfForPeek->tabIdForPageView(source_view);
             bool const fromMiniRavelTab = selfForPeek->isTabInMiniRavel(sourceId);
             bool const fromPeek = fromMiniRavelTab || ((sourceId < 0) && selfForPeek->isPeekPageView(source_view));
@@ -834,8 +854,15 @@ void TabManager::bindToWebApplication()
             bool const isUserActivation = (navigation.user_involvement == Web::HTML::UserNavigationInvolvement::Activation);
             bool const isFormSubmission = (navigation.csp_navigation_type == Web::ContentSecurityPolicy::Directives::NavigationType::FormSubmission);
             bool const hasDocumentResource = !navigation.document_resource.has<Empty>();
-            auto const* sourceViewItem = selfForPeek->webViewForTab(sourceId);
-            bool const hadCtrlOrMiddle = sourceViewItem && sourceViewItem->recentClickHadCtrlOrMiddleModifier();
+            auto* sourceViewItem = selfForPeek->webViewForTab(sourceId);
+            auto const click = !fromPeek && !isFormSubmission && !hasDocumentResource && sourceViewItem
+                ? sourceViewItem->takeClickForLink()
+                : RavelWebViewItem::LinkClick::Other;
+            bool const fromMiddleClick = click == RavelWebViewItem::LinkClick::PlainMiddle;
+            bool const activate = fromMiddleClick ? selfForPeek->switchOnMiddleClick(sourceId)
+                                                  : activate_tab == Web::HTML::ActivateTab::Yes;
+            bool const hadCtrlOrMiddle = fromMiddleClick
+                || (click != RavelWebViewItem::LinkClick::PlainLeft && sourceViewItem && sourceViewItem->recentClickHadCtrlOrMiddleModifier());
             bool const hadAgentInput = sourceViewItem && sourceViewItem->recentAutomationInput();
             auto linkNavigation = activate && !fromPeek ? RavelWebViewItem::makeLinkNavigation(navigation) : nullptr;
             QMetaObject::invokeMethod(
