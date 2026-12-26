@@ -16,6 +16,7 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QGuiApplication>
+#include <QHash>
 #include <QImage>
 #include <QKeyEvent>
 #include <QMetaObject>
@@ -457,6 +458,8 @@ struct SplitViewVerify {
     QString askedWrong(QString const& name, QVector<int> const& ids) const;
     void theQuestions(int a, int b, int c);
     void leavingPages(int a, int b, int c, int d, int outside);
+    QString namesOutOfPlace(int id) const;
+    void theNames();
     void heldTab(int a, int b, int c, int d, int e);
     void randomMoves(QVector<int> const& ours);
     void measure();
@@ -2056,6 +2059,207 @@ void SplitViewVerify::sidebarMap(int a, int b, int c, int d)
     pump(300);
 }
 
+// What is wrong with the names in the sidebar row of this tab's split: each half shows its own page's name, inside
+// that half, and nothing else in the sidebar writes there. Empty when all is well.
+QString SplitViewVerify::namesOutOfPlace(int id) const
+{
+    QQuickItem* const split = row(id);
+    if (!split || !half(id))
+        return QStringLiteral("no split row");
+    QRectF const place = split->mapRectToScene(QRectF(0, 0, split->width(), split->height())).adjusted(1, 1, -1, -1);
+    QStringList wrong;
+    QHash<int, int> names;
+    // `seen` is what clips and layers on the way down leave of the picture.
+    std::function<void(QQuickItem*, qreal, QRectF)> const look = [&](QQuickItem* it, qreal opacity, QRectF seen) {
+        opacity *= it->opacity();
+        if (!it->isVisible() || opacity < 0.02)
+            return;
+        QRectF const box = it->mapRectToScene(QRectF(0, 0, it->width(), it->height()));
+        QObject* const layer = it->property("layer").value<QObject*>();
+        if (it->clip() || (layer && layer->property("enabled").toBool()))
+            seen &= box;
+        QString const says = it->inherits("QQuickText") ? it->property("text").toString() : QString();
+        QRectF const drawn = QRectF(box.topLeft(), QSizeF(it->property("contentWidth").toReal(), box.height())) & seen;
+        if (says.size() > 1 && drawn.intersects(place)) {
+            int of = -1;
+            QQuickItem* owner = it;
+            while (owner && owner != split && !owner->objectName().startsWith(QLatin1String("splitMiniTab_")))
+                owner = owner->parentItem();
+            if (owner && owner != split)
+                of = owner->property("paneTabId").toInt();
+            auto const* const t = tabs->tabById(of);
+            QRectF const own = owner ? owner->mapRectToScene(QRectF(0, 0, owner->width(), owner->height())) : QRectF();
+            if (!t || row(of) != split || says != t->title || !own.adjusted(-0.5, -0.5, 0.5, 0.5).contains(drawn)) {
+                QQuickItem* from = it;
+                while (from->parentItem() && !from->property("rowKey").isValid())
+                    from = from->parentItem();
+                wrong << QStringLiteral("\"%1\" at %2..%3 (row %4, opacity %5, pooled %6, fade %7)").arg(says.left(24)).arg(drawn.left()).arg(drawn.right())
+                             .arg(from->property("rowKey").toString()).arg(opacity).arg(from->property("pooled").toString(), from->property("listFade").toString());
+            } else {
+                ++names[of];
+            }
+        }
+        for (QQuickItem* child : it->childItems())
+            look(child, opacity, seen);
+    };
+    look(sidebar(), 1.0, QRectF(0, 0, win->width(), win->height()));
+    for (int pane : order(id)) {
+        if (names.value(pane) != 1)
+            wrong << QStringLiteral("%1 names on the half of %2").arg(names.value(pane)).arg(pane);
+    }
+    return wrong.join(QStringLiteral("; "));
+}
+
+// RAV-399: the pair's row shows one name in each half, and no name of a row that made way for it. The order of the
+// tabs matters: the row left behind was the upper one, when the lower tab was dropped on its page.
+void SplitViewVerify::theNames()
+{
+    auto page = [&](QString const& file, QString const& title) {
+        int const id = tabs->createTab(pageFile(file, QStringLiteral("<title>%1</title><body style='background:#456'>").arg(title.toHtmlEscaped())), true);
+        waitFor([&]() { return onScreen(id) && tabs->tabById(id)->title == title; }, 8000);
+        pump(250);
+        return id;
+    };
+    int const paper = page(QStringLiteral("paper"), QStringLiteral("Paper: a small shop for folded things"));
+    int const forge = page(QStringLiteral("forge"), QStringLiteral("Someone/paper: The plans for folded things"));
+    int const shop = page(QStringLiteral("shop"), QStringLiteral("Names.example • Login"));
+    int const cloud = page(QStringLiteral("cloud"), QStringLiteral("paper.example | paper.example settings"));
+    QVector<int> const four { paper, forge, shop, cloud };
+    QString const folder = tabs->createGroup(QStringLiteral("Paper"), true);
+    tabs->setGroupExpanded(folder, true);
+    QStringList wrong;
+    // One change at a time, each once the rows of the last one are drawn: a row moved while it still fades in stays
+    // invisible, and an invisible name left behind would count as none.
+    auto apart = [&](QString const& home) {
+        auto drawn = [&]() {
+            pump(40); // the row is there
+            return waitFor([&]() { return hiddenRows().isEmpty(); }, 1500);
+        };
+        bool seen = drawn();
+        for (int id : four) {
+            if (!splitOf(id).isEmpty()) {
+                alone({ id });
+                seen &= drawn();
+            }
+        }
+        for (int id : four) {
+            if (tabs->tabById(id)->groupId != home) {
+                tabs->setTabGroup(id, home);
+                seen &= drawn();
+            }
+        }
+        for (int i = 1; i < four.size(); ++i) {
+            tabs->reorderTabRelative(four.at(i), four.at(i - 1), true);
+            seen &= drawn();
+        }
+        pump(250);
+        if (!seen || !hiddenRows().isEmpty())
+            wrong << QStringLiteral("not every row was drawn before: %1").arg(hiddenRows());
+    };
+    int looked = 0;
+    auto look = [&](QString const& what, int id) {
+        ++looked;
+        QString const bad = namesOutOfPlace(id);
+        if (!bad.isEmpty()) {
+            wrong << QStringLiteral("%1: %2").arg(what, bad);
+            shot(QStringLiteral("names-wrong-%1").arg(looked));
+        }
+    };
+    auto told = [&](char const* what) {
+        report(QLatin1String(what), wrong.isEmpty() && looked > 0, QStringLiteral("%1 of %2 wrong %3").arg(wrong.size()).arg(looked).arg(wrong.mid(0, 4).join(QStringLiteral(" || "))));
+        wrong.clear();
+        looked = 0;
+    };
+
+    // Every tab dropped on every other's page, on each edge in turn. Loose: only a lower tab on an upper one's page.
+    struct Edge {
+        char const* name;
+        qreal fx, fy;
+    };
+    Edge const edges[] { { "right", 0.95, 0.5 }, { "left", 0.05, 0.5 }, { "bottom", 0.5, 0.9 }, { "top", 0.5, 0.1 } };
+    int turn = 0;
+    for (QString const& home : { folder, QString() }) {
+        for (int front : four) {
+            for (int held : four) {
+                if (held == front || (home.isEmpty() && held < front))
+                    continue;
+                apart(home);
+                tabs->activateTab(front);
+                waitFor([&]() { return onScreen(front); });
+                Edge const& edge = edges[turn++ % 4];
+                dropOn(atRow(held), front, edge.fx, edge.fy);
+                pump(300);
+                QString const what = QStringLiteral("%1 on the %2 of %3").arg(four.indexOf(held)).arg(QLatin1String(edge.name)).arg(four.indexOf(front));
+                look(what, front);
+                shot(QStringLiteral("names-%1").arg(turn));
+            }
+        }
+        told(home.isEmpty() ? "names: a loose tab dropped on another's page: each half has its own name and nothing else"
+                            : "names: a tab dropped on a page of its pinned folder: each half has its own name and nothing else");
+    }
+
+    // The same pairs from the hover card or the menu, and what can change afterwards.
+    for (int front : four) {
+        for (int other : four) {
+            if (other <= front)
+                continue;
+            apart(folder);
+            tabs->activateTab(front);
+            tabs->splitTabs(front, other);
+            pump(300);
+            look(QStringLiteral("%1 with %2").arg(four.indexOf(front)).arg(four.indexOf(other)), front);
+        }
+    }
+    told("names: a pair made without a drag: each half has its own name and nothing else");
+
+    apart(folder);
+    tabs->activateTab(shop);
+    for (int again = 0; again < 6; ++again) { // while the rows of the last change still move
+        int const other = again % 2 ? cloud : forge;
+        tabs->splitTabs(shop, other, again % 3 == 0);
+        pump(25);
+        tabs->unsplitTab(other, true);
+        pump(again * 20);
+    }
+    tabs->splitTabs(shop, forge, true);
+    pump(320);
+    look(QStringLiteral("made again at once"), shop);
+    for (int id : { shop, forge }) {
+        tabs->activateTab(id);
+        pump(200);
+        look(QStringLiteral("in front"), shop);
+        moveTo(at(half(id)));
+        pump(250);
+        look(QStringLiteral("pointed at"), shop);
+        away();
+    }
+    int const wide = ctx.config->sidebarWidth();
+    for (int width : { 220, 400, wide }) {
+        ctx.config->setSidebarWidth(width);
+        pump(350);
+        look(QStringLiteral("sidebar %1, half %2").arg(width).arg(half(shop)->width()), shop);
+        shot(QStringLiteral("names-wide-%1").arg(width));
+    }
+    tabs->activateTab(shop);
+    view(shop)->runJavaScript(QStringLiteral("document.title='A much longer name than before, for the same page'"));
+    bool const renamed = waitFor([&]() { return tabs->tabById(shop)->title.startsWith(QLatin1String("A much")); });
+    pump(60);
+    look(renamed ? QStringLiteral("a new name") : QStringLiteral("the page kept its old name"), shop);
+    tabs->splitTabs(shop, cloud);
+    pump(350);
+    look(QStringLiteral("three"), shop);
+    layOut({ shop, forge, cloud });
+    look(QStringLiteral("one large with two stacked"), shop);
+    shot(QStringLiteral("names-stacked"));
+    told("names: made again at once, in front, pointed at, narrow and wide, a new name, three pages and stacked");
+
+    alone(four);
+    for (int id : four)
+        tabs->closeTab(id);
+    tabs->closeGroup(folder);
+    pump(300);
+}
+
 void SplitViewVerify::smallWindow(int a, int b, int c, int d, int e)
 {
     layOut({ a, b, c, d });
@@ -2846,6 +3050,8 @@ void SplitViewVerify::run()
         arrowsAndKeys(a, b, c, below);
     if (wanted("map"))
         sidebarMap(a, b, c, below);
+    if (wanted("names"))
+        theNames();
     if (wanted("small"))
         smallWindow(a, b, c, below, stay);
     if (wanted("questions"))
