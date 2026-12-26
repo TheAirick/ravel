@@ -2017,6 +2017,9 @@ Item {
         readonly property string kind: sidebarList.removeKindFor(removeTrans.ViewTransition.item)
         readonly property bool reduced: Motion.reducedMotion
         ParallelAnimation {
+            // RAV-399: never over at once. A row that goes in no time (its stand-in flies) made Qt 6.12's ListView
+            // skip the next row that leaves in the same change: that one stayed, drawn under the new split's names.
+            PauseAnimation { duration: 1 }
             NumberAnimation {
                 property: "listFade"
                 to: 0.0
