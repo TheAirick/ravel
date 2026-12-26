@@ -3112,6 +3112,19 @@ endforeach()
 add_dependencies(ravel-session-cookies-tests ravel-build-stamp)
 add_test(NAME ravel-session-cookies-tests COMMAND ravel-session-cookies-tests)
 
+# RAV-383: Ladybird's settings through engine/EngineSettings.h: what is saved, and that crash reports, update checks and
+# list downloads stay off on a profile that allows them. Its own lookup server stands in for the network.
+add_executable(ravel-engine-settings-tests tests/test_engine_settings.cpp ${_ravel_known_bugs_sources})
+set_target_properties(ravel-engine-settings-tests PROPERTIES AUTOMOC ON)
+foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK_LIBRARIES)
+    get_target_property(_ravel_value ravel-tabmodel-tests ${_ravel_prop})
+    if(_ravel_value)
+        set_property(TARGET ravel-engine-settings-tests PROPERTY ${_ravel_prop} "${_ravel_value}")
+    endif()
+endforeach()
+add_dependencies(ravel-engine-settings-tests ravel-build-stamp)
+add_test(NAME ravel-engine-settings-tests COMMAND ravel-engine-settings-tests)
+
 # RAV-130: the encrypted file and the keyring client, against a fake keyring on a private D-Bus.
 add_executable(ravel-agent-session-tests
     tests/test_agent_session.cpp

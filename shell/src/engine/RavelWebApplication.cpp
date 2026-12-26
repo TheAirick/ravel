@@ -1,10 +1,12 @@
 #include "RavelWebApplication.h"
 
+#include "EngineSettings.h"
 #include "EventLoopManagerQt.h"
 #include "StringUtils.h"
 #include "WaylandGpu.h"
 #include "model/UrlDisplayParts.h"
 
+#include <AK/Format.h>
 #include <AK/LexicalPath.h>
 #include <AK/ScopeGuard.h>
 #include <AK/Vector.h>
@@ -227,7 +229,9 @@ Core::EventLoop& RavelWebApplication::create_platform_event_loop()
         enforce_zero_telemetry_defaults();
         // RAV-81: runs after Settings::create() and before launch_services() opens CookieJar, so
         // Ladybird chooses PreviousSessionCookies::Restore only when Ravel will restore tabs.
-        settings().set_restore_previous_session(m_restore_session_cookies == RestoreSessionCookies::Yes);
+        JsonObject session;
+        session.set("restorePreviousSession"sv, m_restore_session_cookies == RestoreSessionCookies::Yes);
+        EngineSettings::change(settings(), session);
     }
 
     if (m_event_loop_mode == EventLoopMode::QtGui) {
@@ -270,18 +274,36 @@ void RavelWebApplication::enforce_zero_telemetry_defaults()
     // report submission disabled, and keep automatic filter-list downloads & background
     // networking off unless Ravel's own [privacy].update_lists_daily opt-in is enabled.
     bool const allow_filter_updates = m_allow_filter_list_updates;
+    JsonObject features;
+    features.set("contentBlockerSubscriptionUpdates"sv, allow_filter_updates);
 #if defined(LADYBIRD_HAS_UPDATE_CHECK)
-    if (settings().update_checks_enabled())
-        settings().set_update_checks_enabled(false);
+    features.set("updateChecks"sv, false);
+#endif
+    JsonObject background_networking;
+    background_networking.set("enabled"sv, allow_filter_updates);
+    background_networking.set("features"sv, move(features));
+    JsonObject locks;
+    locks.set("backgroundNetworking"sv, move(background_networking));
+    locks.set("crashReportSending"sv, "never"sv);
+    EngineSettings::change(settings(), locks);
+
+    // Ladybird ignores a name it doesn't know, so look at what it decides by. If a lock didn't hold, nothing may use
+    // the network in the background at all, filter lists included.
+    bool background_locks_hold = allow_filter_updates || !settings().automatic_filter_list_updates_allowed();
+#if defined(LADYBIRD_HAS_UPDATE_CHECK)
+    background_locks_hold = background_locks_hold && !settings().automatic_update_checks_allowed();
+#endif
+    if (!background_locks_hold) {
+        warnln("ravel-shell: Ladybird didn't take Ravel's background network settings, so background networking is off");
+        settings().set_background_networking_enabled(false);
+    }
+    if (settings().crash_report_sending() != WebView::CrashReportSending::NeverSend)
+        warnln("ravel-shell: Ladybird didn't take Ravel's setting to never send crash reports");
+
+#if defined(LADYBIRD_HAS_UPDATE_CHECK)
     if (auto* checker = update_checker())
         checker->settings_changed();
 #endif
-    if (settings().filter_list_updates_enabled() != allow_filter_updates)
-        settings().set_filter_list_updates_enabled(allow_filter_updates);
-    if (settings().background_networking_enabled() != allow_filter_updates)
-        settings().set_background_networking_enabled(allow_filter_updates);
-    if (settings().crash_report_sending() != WebView::CrashReportSending::NeverSend)
-        settings().set_crash_report_sending(WebView::CrashReportSending::NeverSend);
 }
 
 Optional<Gfx::GpuDeviceIdentity> RavelWebApplication::platform_presentation_gpu_device() const

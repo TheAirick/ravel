@@ -1,6 +1,7 @@
 #include "engine/AddressRetryVerify.h"
 
 #include "config/RavelConfig.h"
+#include "engine/EngineSettings.h"
 #include "engine/FailedHostLookups.h"
 #include "engine/RavelWebViewItem.h"
 #include "model/HistoryStore.h"
@@ -599,9 +600,8 @@ void runAddressRetryVerify(QQmlApplicationEngine& engine, AddressRetryFixtureSer
         QCoreApplication::exit(1);
         return;
     }
-    WebView::Application::settings().set_dns_settings(
-        WebView::DNSOverUDP { .server_address = "127.0.0.1", .port = server.lookupPort(), .validate_dnssec_locally = false },
-        /*override_by_command_line=*/true);
+    EngineSettings::use_dns_server(WebView::Application::settings(),
+        WebView::DNSOverUDP { .server_address = "127.0.0.1", .port = server.lookupPort(), .validate_dnssec_locally = false });
 
     // A name of its own for every case, so that nothing is remembered from another one.
     auto host = [](char const* name) { return QStringLiteral("%1.example").arg(QLatin1String(name)); };
