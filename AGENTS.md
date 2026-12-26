@@ -310,6 +310,12 @@ After a pass there, the new engine is copied to the shared builder if that is up
 `scripts/cloud-test.sh --host U@H --key FILE --no-lock` (`--no-lock` is refused without `--host`
 and `--key`, or with the shared builder's key).
 
+**Where the last checks run.** The patch tests and both smokes run on this PC. When it can't copy the
+build back from the shared builder (it only takes signed packages, say), they run on the builder instead,
+under the same lock, by the same code (`scripts/lib/ladybird-builder-checks.sh`), both pins' smokes there; the
+report has a note. If they can't run there either, the verdict is `infra-error`: a check that didn't run
+is never a pass, never drops a patch and never blames the engine.
+
 **What it does.** It resolves the commit, updates `pins/ladybird.json`
 (`scripts/update-ladybird-pin.sh`: rev, version, date, `src_hash`, `cargo_deps_hash`), checks the
 patch queue, builds `.#ladybird-engine`, `.#ravel` and `.#ravel-tests` (GC-rooted on the builder and
@@ -356,7 +362,7 @@ refuses, `main` moved after the run: run the nightly again. A reviewer looks onl
 | 0 | `pass` (or `up-to-date`) | Builds, and everything that passed on the current pin still passes | `git merge --ff-only ladybird-nightly/<date>` (only if branch is not `-`) |
 | 10 | `build-broke` | The engine or the shell doesn't build (often a LibWebView API change), or a patch no longer applies and its bug is still there (or its header or test is incomplete) | Fix the shell side or rebase the patch in small `RAV-59:` commits, then run again |
 | 11 | `tests-regressed` | It builds, but a check that passed on the current pin fails now (cloud test, smoke, or a kept patch's test), or the pin already regressed on this base | Read the report's "Broke" line; reduce the case and draft an upstream report |
-| 12 | `infra-error` | Network, Nix, the cloud builder, a held lock, the cost cap, missing results (a cloud test or smoke that didn't finish, no baseline), `main` moved during the run, or the branch already exists | Try again later; nothing about the engine is known |
+| 12 | `infra-error` | Network, Nix, the cloud builder, a held lock, the cost cap, missing results (a cloud test or smoke that didn't finish, no baseline), a build that is nowhere the remaining checks can run, `main` moved during the run, or the branch already exists | Try again later; nothing about the engine is known |
 | 13 | `incomplete` | Part of the run was skipped on purpose, or the base isn't `main`'s tip | Nothing to merge; run it in full |
 
 What the gate does **not** cover: everything runs headless and offscreen, so no GPU, dma-buf or
@@ -368,8 +374,8 @@ crashes, security problems or bugs that break real sites badly, each small, each
 issue (Bird files it; Ladybird takes bug reports but not pull requests from non-maintainers), a
 regression test and a drop condition. `flake.nix` applies them in name order, after the packaging
 patch in `pins/patches/`. On every bump a patch that no longer applies, or that upstream already
-contains, is left out and its regression test is run (locally, offscreen, throwaway HOME; never in
-the cloud, since the shared lock is held meanwhile) on the engine
+contains, is left out and its regression test is run (offscreen, throwaway HOME, on this PC or where the
+build is, see above; the test itself never uses the cloud, since the shared lock is held meanwhile) on the engine
 built without it: if it passes the patch is dropped automatically; if it still fails, or can't run
 (exit 77), the run stops with `build-broke`. A patch header without `Why:`, `Test:` or `Drop-when:`
 stops it too.

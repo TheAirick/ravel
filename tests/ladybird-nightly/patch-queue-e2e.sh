@@ -273,6 +273,13 @@ for pair in pass:0 up-to-date:0 build-broke:10 tests-regressed:11 infra-error:12
   [ "$(lbn_verdict_exit "$v")" = "$want" ] && pass "verdict $v exits $want" || fail "verdict $v should exit $want"
 done
 
+# ---- 10. the Ravel a cloud-test table is about (its smoke runs on that very build) ------------------
+h=chp3kv8kiw1wjnb7xmg0g0ifl0svlndh-ravel-0.1.0
+printf '| nix build .#ravel .#ravel-tests    | PASS  |  2173s | %s |\n| x | PASS | 1s | %s |\n' "$h" "$h" > "$T/table.md"
+[ "$(lbn_table_ravel "$T/table.md")" = "/nix/store/$h" ] && pass "a table's build row gives its Ravel" || fail "no Ravel from the table"
+printf '| nix build .#ravel .#ravel-tests    | FAIL  |  2173s | %s |\n| nix build .#ravel | PASS | 1s | log x |\n' "$h" > "$T/table.md"
+[ -z "$(lbn_table_ravel "$T/table.md")" ] && pass "a failed build row, or one without a store path, gives none" || fail "a Ravel from a bad row"
+
 echo
 if [ "$fails" = 0 ]; then echo "patch-queue-e2e: all checks passed"; else echo "patch-queue-e2e: $fails check(s) failed"; fi
 [ "$fails" = 0 ]

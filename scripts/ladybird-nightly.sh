@@ -61,7 +61,8 @@
 # and here, under ~/.cache/ravel/gc-roots/ladybird-nightly-<date>-*, the newest 7 dates kept) ->
 # patch regression tests -> scripts/cloud-test.sh --worktree (and the same on --base for the
 # baseline, with --copy-back) -> scripts/arch-early-check.sh -> scripts/ladybird-smoke.sh on both
-# builds -> report.
+# builds -> report. The patch tests and the smoke run here; when this PC can't copy the build back (it only
+# takes signed packages, say), they run on the shared builder instead, both smokes there, under the same lock.
 #
 # scripts/arch-early-check.sh (RAV-347: does Ravel still compile on today's Arch Linux?) is one line in
 # the report. It never changes the verdict or the exit code, whatever comes out of it. It runs on the new
@@ -84,8 +85,8 @@
 #   10  build-broke: the engine or the shell does not build, or a patch no longer applies and
 #       the bug it fixes is still there (or its header or test is incomplete)
 #   11  tests-regressed: it builds, but a check that passed on the current pin fails now
-#   12  infra-error: network, Nix, the cloud builder, a busy/locked state, missing results, or
-#       main moved during the run; try again later
+#   12  infra-error: network, Nix, the cloud builder, a busy/locked state, missing results, a build that
+#       is nowhere the remaining checks can run, or main moved during the run; try again later
 #   13  incomplete: part of the run was skipped on purpose, or the base isn't main's tip
 #   2   usage
 set -uo pipefail
@@ -325,7 +326,7 @@ if [ "$OWN_VM" = 1 ]; then
 fi
 
 # ---- 5. build -----------------------------------------------------------------------------------
-local GCROOTS="$HOME/.cache/ravel/gc-roots" attr out rc start RAVEL_NEW="" ENGINE_NEW=""
+local GCROOTS="$HOME/.cache/ravel/gc-roots" attr out rc start RAVEL_NEW="" ENGINE_NEW="" ON_BUILDER=0
 mkdir -p "$GCROOTS"
 : > "$RUN/build.tsv"
 for attr in ladybird-engine ravel ravel-tests; do
@@ -334,35 +335,57 @@ for attr in ladybird-engine ravel ravel-tests; do
     log "build .#$attr on the run's own VM"
     out=$(vm_build "$attr" "$RUN/build-$attr.log")
     rc=$?
-    [ "$rc" = 0 ] && [ -n "$out" ] && [ "$attr" != ravel-tests ] && { vm_copy_back "$out" || rc=70; }
+    if [ "$rc" = 0 ] && [ -n "$out" ] && [ "$attr" != ravel-tests ] && ! vm_copy_back "$out"; then
+      echo "the run's own VM built .#$attr, but this PC could not copy it back (see $RUN/vm-copy.log), and the patch tests and the smoke need it here" \
+        > "$RUN/infra.txt"
+    fi
   else
     log "cloud build .#$attr (shared builder, lock held)"
     # pipefail: the status is cloud-build.sh's when it fails.
     out=$("${LBN_CLOUD_BUILD:-$ROOT/scripts/cloud-build.sh}" "$WT" "$attr" 2>"$RUN/build-$attr.log" 8>&- | tail -n1)
     rc=$?
+    # runic-cloud-build's "built, but the copy back failed or was refused"; older ones exit 0 for that.
+    [ "$rc" = 65 ] && [ -n "$out" ] && rc=0
   fi
   [ "$rc" = 0 ] && [ -z "$out" ] && rc=1
   printf '%s\t%s\t%s\t%s\n' "$attr" "$rc" $((SECONDS - start)) "$out" >> "$RUN/build.tsv"
   if [ "$rc" != 0 ]; then
     note "Full .#$attr build log: $RUN/build-$attr.log"
-    case "$rc" in 69|70|71|75) ;; *) arch_check base ;; esac # not when the machine itself is the problem
+    case "$rc" in 65|69|70|71|75) ;; *) arch_check base ;; esac # not when the machine itself is the problem
     finish; return $?
   fi
-  nix-store --add-root "$GCROOTS/ladybird-nightly-$DATE-$attr" --indirect --realise "$out" >/dev/null 2>&1 \
-    || note "Could not GC-root $out locally."
+  if [ -s "$RUN/infra.txt" ]; then
+    finish; return $?
+  fi
+  if [ -e "$out" ]; then
+    nix-store --add-root "$GCROOTS/ladybird-nightly-$DATE-$attr" --indirect --realise "$out" >/dev/null 2>&1 \
+      || note "Could not GC-root $out locally."
+  elif [ "$attr" != ravel-tests ]; then # those only ever run in the cloud
+    log ".#$attr was built, but this PC doesn't have it (see $RUN/build-$attr.log)"
+    ON_BUILDER=1
+  fi
   case "$attr" in
     ladybird-engine) ENGINE_NEW=$out ;;
     ravel) RAVEL_NEW=$out ;;
   esac
 done
 lbn_prune_roots "$GCROOTS" 7
+if [ "$ON_BUILDER" = 1 ]; then
+  note "This PC could not copy the new build back from the builder, so the patch tests and the smoke use the one on the builder."
+fi
 
 # ---- 6. patch regression tests ------------------------------------------------------------------
 if [ -s "$RUN/queue-check.tsv" ]; then
   log "running the patch regression tests"
-  LBN_TEST_ROOT=$WT RAVEL_OUT=$RAVEL_NEW LADYBIRD_OUT=$ENGINE_NEW lbn_resolve_queue "$RUN/patches" \
-    "$RUN/queue-check.tsv" "$RUN/queue.tsv" "$RUN/patch-tests" 9>&-
-  local qrc=$?
+  local qrc
+  if [ "$ON_BUILDER" = 1 ]; then
+    on_builder "patch tests" patches "$RAVEL_NEW" "$ENGINE_NEW" || { finish; return $?; }
+    qrc=$(cat "$RUN/patches.rc")
+  else
+    LBN_TEST_ROOT=$WT RAVEL_OUT=$RAVEL_NEW LADYBIRD_OUT=$ENGINE_NEW lbn_resolve_queue "$RUN/patches" \
+      "$RUN/queue-check.tsv" "$RUN/queue.tsv" "$RUN/patch-tests" 9>&-
+    qrc=$?
+  fi
   while IFS=$'\t' read -r name state _ decision why _; do
     log "patch $name: $decision ($why)"
     [ "$decision" = drop ] && note "Dropped $name: $why."
@@ -424,30 +447,55 @@ fi
 
 arch_check new
 
-# The cloud part is over: let the shared builder go (or delete the own VM). The smoke runs here.
-shared_release
-[ "$OWN_VM" = 1 ] && own_vm_down
+# The cloud part is over: let the shared builder go (or delete the own VM). The smoke runs here,
+# unless this PC doesn't have the build: then both smokes run on the builder, still under its lock.
+if [ "$ON_BUILDER" = 0 ]; then
+  shared_release
+  [ "$OWN_VM" = 1 ] && own_vm_down
+fi
 
 # ---- 8. smoke -----------------------------------------------------------------------------------
 local SMOKE=${LBN_SMOKE:-$ROOT/scripts/ladybird-smoke.sh}
 if [ "$SKIP_SMOKE" = 0 ]; then
-  local smoke_args=() smoke_cached="$STATE/baselines/$base_key-smoke.md" sbrc why
-  [ "$NO_SITES" = 1 ] && { smoke_args+=(--no-sites); smoke_cached="$STATE/baselines/$base_key-smoke-nosites.md"; }
-  smoke_args+=(--chaos-dir "${CHAOS_DIR:-$WT/scripts/chaos}")
+  # Smokes from the builder and from here are never compared with each other: each has its own cache.
+  local smoke_args=() smoke_cached="$STATE/baselines/$base_key-smoke" sbrc why
+  [ "$NO_SITES" = 1 ] && { smoke_args+=(--no-sites); smoke_cached+=-nosites; }
+  [ "$ON_BUILDER" = 1 ] && smoke_cached+=-builder
+  smoke_cached+=.md
   log "smoke on the new pin"
-  "$SMOKE" --ravel "$RAVEL_NEW" --out "$RUN/smoke-new.md" --logs "$RUN/smoke-new" \
-    "${smoke_args[@]}" > "$RUN/smoke-new.log" 2>&1 8>&- 9>&-
-  echo $? > "$RUN/smoke_rc.txt"
-  local RAVEL_BASE=""
+  if [ "$ON_BUILDER" = 1 ]; then
+    on_builder "smoke of the new pin" smoke smoke-new "$RAVEL_NEW" "${smoke_args[@]}" || { finish; return $?; }
+    cp "$RUN/smoke-new.rc" "$RUN/smoke_rc.txt"
+  else
+    smoke_args+=(--chaos-dir "${CHAOS_DIR:-$WT/scripts/chaos}")
+    "$SMOKE" --ravel "$RAVEL_NEW" --out "$RUN/smoke-new.md" --logs "$RUN/smoke-new" \
+      "${smoke_args[@]}" > "$RUN/smoke-new.log" 2>&1 8>&- 9>&-
+    echo $? > "$RUN/smoke_rc.txt"
+  fi
+  local RAVEL_BASE="" base_ran=0
   RAVEL_BASE=$(sed -n 's/^RAVEL_OUT=//p' "$RUN/cloud-test-base.log" 2>/dev/null | tail -n1)
+  if [ -z "$RAVEL_BASE" ] && [ "$ON_BUILDER" = 1 ]; then
+    RAVEL_BASE=$(lbn_table_ravel "$RUN/tests-base.md") # the very build an earlier run tested there
+  fi
   if [ -z "$RAVEL_BASE" ]; then
     RAVEL_BASE=$(nix eval --raw "git+file://$ROOT?rev=$BASE_SHA#ravel.outPath" 2>/dev/null)
   fi
-  if [ -n "$RAVEL_BASE" ] && [ -x "$RAVEL_BASE/bin/ravel-shell" ]; then
+  if [ -n "$RAVEL_BASE" ] && [ "$ON_BUILDER" = 1 ]; then
+    log "smoke on the current pin"
+    on_builder "smoke of the current pin" smoke smoke-base "$RAVEL_BASE" "${smoke_args[@]}"
+    case $? in
+      0) base_ran=1; sbrc=$(cat "$RUN/smoke-base.rc") ;;
+      72) rm -f "$RUN/infra.txt"; note "The current pin's Ravel ($RAVEL_BASE) is no longer on the builder." ;;
+      *) finish; return $? ;;
+    esac
+  elif [ -n "$RAVEL_BASE" ] && [ -x "$RAVEL_BASE/bin/ravel-shell" ]; then
     log "smoke on the current pin"
     "$SMOKE" --ravel "$RAVEL_BASE" --out "$RUN/smoke-base.md" --logs "$RUN/smoke-base" \
       "${smoke_args[@]}" > "$RUN/smoke-base.log" 2>&1 8>&- 9>&-
     sbrc=$?
+    base_ran=1
+  fi
+  if [ "$base_ran" = 1 ]; then
     if why=$(lbn_py table-check "$RUN/smoke-base.md" --rc "$sbrc"); then
       # shellcheck disable=SC2034 # read by finish() as ${!name}
       META_smoke_base_fresh=1
@@ -473,6 +521,26 @@ fi
 
 finish
 return $?
+}
+
+# on_builder WHAT CHECK ARG...: run one check on the shared builder (lbn_builder_check), its results in $RUN.
+# Anything that keeps it from running is written to infra.txt: it says nothing about the engine.
+# 0 = it ran; 72 = the build it needs isn't on the builder either; 1 = the machine.
+on_builder() {
+  local what=$1 rc
+  shift
+  log "$what: on the shared builder"
+  if ! lbn_builder_open "$RUN" "$WT" "${CHAOS_DIR:-$WT/scripts/chaos}" 2>>"$RUN/builder.log" 8>&-; then
+    echo "this PC doesn't have the build, and the $what could not run on the builder: $(tail -n 1 "$RUN/builder.log")" > "$RUN/infra.txt"
+    return 1
+  fi
+  lbn_builder_check "$RUN" "$@" >>"$RUN/builder.log" 2>&1 8>&-
+  rc=$?
+  case "$rc" in
+    0) return 0 ;;
+    72) echo "the $what could not run: the build is neither on this PC nor on the builder" > "$RUN/infra.txt"; return 72 ;;
+    *) echo "the $what did not finish on the builder (exit $rc; see $RUN/builder.log)" > "$RUN/infra.txt"; return 1 ;;
+  esac
 }
 
 # arch_check new|base: scripts/arch-early-check.sh on the bump (new) or on the current pin (base), on the machine
@@ -560,6 +628,7 @@ shared_take() {
 # shared_release: give the lock back and stop counting as a VM user (the last one out stops it).
 shared_release() {
   [ "${SHARED:-0}" = 1 ] || return 0
+  lbn_builder_close
   exec 9>&-
   unset RAVEL_CLOUD_LOCK_HELD
   cloud_vm_release

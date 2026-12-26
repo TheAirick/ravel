@@ -16,8 +16,9 @@
 #   --no-fallback, the own-VM daily cost cap, a --baseline-table of another commit, a failed build;
 #   and a damaged cached baseline (tested again), the shared spend ledger (reserved before a VM,
 #   settled after, worst case kept for a leftover, a damaged ledger refuses any VM), and a commit
-#   that fails (its branch is deleted), and every outcome of the Arch check, which must change nothing
-#   but a line in the report. The own-VM path runs against the fake gcloud, which never
+#   that fails (its branch is deleted), every outcome of the Arch check, which must change nothing
+#   but a line in the report, and a PC that can't copy the build back (RAV-393): the patch tests and both
+#   smokes then run on a pretend builder, or the run says that it couldn't check. The own-VM path runs against the fake gcloud, which never
 #   creates anything.
 set -uo pipefail
 
@@ -65,6 +66,10 @@ echo "two" > "$R/second.txt" && git -C "$R" add -A && git -C "$R" commit -q -m "
 cat > "$T/bin/gcloud" <<'EOF'
 #!/usr/bin/env bash
 echo "gcloud $*" >> "$FAKE/gcloud.log"
+# FAKE_BUILDER=1: the shared builder starts and has an address.
+if [ -n "${FAKE_BUILDER:-}" ]; then
+  case "$*" in *"instances describe"*natIP*) echo 192.0.2.1; exit 0 ;; *"instances start"*) exit 0 ;; esac
+fi
 # FAKE_LEFTOVER=1: an instance with the run's label is still listed after the run.
 if [ -n "${FAKE_LEFTOVER:-}" ] && [ "$1 $2 $3" = "compute instances list" ]; then
   echo "ravel-nightly-left us-west1-b RUNNING"; exit 0
@@ -91,9 +96,14 @@ cat > "$T/bin/cloud-build" <<'EOF'
 #!/usr/bin/env bash
 "$FAKE/bin/lockcheck" "build-$2"
 [ "${FAKE_BUILD_FAIL:-}" = "$2" ] && { echo "error: builder for $2 failed" >&2; exit 1; }
-mkdir -p "$FAKE/out/$2/bin"
-[ "$2" = ravel ] && { printf '#!/bin/sh\n' > "$FAKE/out/$2/bin/ravel-shell"; chmod +x "$FAKE/out/$2/bin/ravel-shell"; }
-echo "$FAKE/out/$2"
+# FAKE_REFUSED=RC: built, but the copy back was refused: the paths named exist only on the fake builder
+# (the fake ssh), and the exit code is the old runic-cloud-build's (0) or the new one's (65).
+out=out real=out
+[ -n "${FAKE_REFUSED:-}" ] && { out=refused real=builder-out; }
+mkdir -p "$FAKE/$real/$2/bin"
+[ "$2" = ravel ] && { printf '#!/bin/sh\n' > "$FAKE/$real/$2/bin/ravel-shell"; chmod +x "$FAKE/$real/$2/bin/ravel-shell"; }
+echo "$FAKE/$out/$2"
+exit "${FAKE_REFUSED:-0}"
 EOF
 cat > "$T/bin/cloud-test" <<'EOF'
 #!/usr/bin/env bash
@@ -109,8 +119,10 @@ done
 echo "$which" >> "$FAKE/cloud-test-calls.log"
 if [ "$which" = new ]; then table=${FAKE_NEW_TABLE:-$FAKE/t-base.md}; rc=${FAKE_NEW_RC:-1}
 else table=${FAKE_BASE_TABLE:-$FAKE/t-base.md}; rc=${FAKE_BASE_RC:-1}
-  mkdir -p "$FAKE/out/ravel-base/bin"; printf '#!/bin/sh\n' > "$FAKE/out/ravel-base/bin/ravel-shell"
-  chmod +x "$FAKE/out/ravel-base/bin/ravel-shell"; echo "RAVEL_OUT=$FAKE/out/ravel-base"
+  o=out r=out
+  [ -n "${FAKE_REFUSED:-}" ] && { o=refused r=builder-out; }
+  mkdir -p "$FAKE/$r/ravel-base/bin"; printf '#!/bin/sh\n' > "$FAKE/$r/ravel-base/bin/ravel-shell"
+  chmod +x "$FAKE/$r/ravel-base/bin/ravel-shell"; echo "RAVEL_OUT=$FAKE/$o/ravel-base"
 fi
 [ "$which" = new ] && [ -n "${FAKE_MOVE_MAIN:-}" ] && git -C "$FAKE/ravel" commit -q --allow-empty -m "someone merged"
 [ "$table" != none ] && [ -n "$out" ] && { echo "Ravel cloud test of $label on fake, now"; cat "$table"; } > "$out"
@@ -120,6 +132,8 @@ cat > "$T/bin/smoke" <<'EOF'
 #!/usr/bin/env bash
 ravel="" out=""
 while [ $# -gt 0 ]; do case "$1" in --ravel) ravel=$2; shift 2 ;; --out) out=$2; shift 2 ;; *) shift ;; esac; done
+echo "$(basename "$ravel") on=${FAKE_ON:-pc} home=$HOME lock=$(flock -n "$RAVEL_CLOUD_LOCK" true && echo free || echo held)" >> "$FAKE/smoke.log"
+[ -x "$ravel/bin/ravel-shell" ] || { echo "no ravel-shell" >&2; exit 2; }
 case "$ravel" in *base*) table=${FAKE_SMOKE_BASE:-$FAKE/s-ok.md}; rc=${FAKE_SMOKE_BASE_RC:-0} ;;
                  *) table=${FAKE_SMOKE_NEW:-$FAKE/s-ok.md}; rc=${FAKE_SMOKE_NEW_RC:-0} ;; esac
 [ "$table" != none ] && cp "$table" "$out"
@@ -137,7 +151,22 @@ if [ "$rc" != 75 ]; then
 fi
 exit "$rc"
 EOF
-chmod +x "$T"/bin/*
+# The builder: commands run here, with the refused builds in place only meanwhile. FAKE_SSH_LOST=PATTERN:
+# the connection is lost when a command matches it.
+mkdir "$T/ssh-bin"
+cat > "$T/ssh-bin/ssh" <<'EOF'
+#!/usr/bin/env bash
+while [ $# -gt 0 ]; do case "$1" in -i|-o) shift 2 ;; *) break ;; esac; done
+shift
+[ -n "${FAKE_SSH_LOST:-}" ] && [[ "$*" == *$FAKE_SSH_LOST* ]] && exit 255
+mkdir -p "$FAKE/builder-home"
+[ -n "${FAKE_NOT_THERE:-}" ] || ln -sfn builder-out "$FAKE/refused"
+cd "$FAKE/builder-home" && FAKE_ON=builder bash -c "$*"
+rc=$?
+rm -f "$FAKE/refused"
+exit "$rc"
+EOF
+chmod +x "$T"/bin/* "$T/ssh-bin/ssh"
 
 row() { printf '| %-34s | %-5s | %5ss | %s |\n' "$1" "$2" "$3" "${4:-x}"; }
 {
@@ -165,7 +194,7 @@ nightly() {
   while [ $# -gt 0 ] && [ "$1" != -- ]; do envs+=("$1"); shift; done
   [ "${1:-}" = -- ] && shift
   n=$((n + 1))
-  rm -f "$T/lock.log" "$T/cloud-test-calls.log" "$T/arch-calls.log"
+  rm -f "$T/lock.log" "$T/cloud-test-calls.log" "$T/arch-calls.log" "$T/smoke.log" "$T/patch-tests.log"
   OUT=$(env "${envs[@]}" "$R/scripts/ladybird-nightly.sh" --date "${RUN_DATE:-2030-01-$(printf %02d "$n")}" \
           --state-dir "$T/state-${STATE_NAME:-$name}" "$@" 2>&1)
   RC=$?
@@ -349,6 +378,86 @@ nightly archbroke FAKE_ARCH_RC=10 FAKE_BUILD_FAIL=ladybird-engine
 expect "a build that fails stays build-broke with a bad Arch check" build-broke 10 no
 nightly archnone LBN_ARCH_CHECK="$T/no-such-script"
 expect "a Ravel without the check script passes as before" pass 0 yes
+
+# ---- 12. a PC that can't copy the build back (RAV-393) --------------------------------------------------------------
+# The queue gets a patch that no longer applies. Its test passes with FAKE/bug-gone, and says where it ran.
+cp "$SRC_ROOT/scripts/lib/ladybird-builder-checks.sh" "$R/scripts/lib/"
+cp "$T/bin/smoke" "$R/scripts/ladybird-smoke.sh" # sent to the builder from the checkout
+cat > "$R/pins/ladybird-patches/0001-fake.patch" <<EOF
+Why: fake.
+Test: echo "ravel=\$RAVEL_OUT home=\$HOME" >> $T/patch-tests.log; [ -x "\$RAVEL_OUT/bin/ravel-shell" ] && [ -d "\$LADYBIRD_OUT" ] || exit 77; [ -e $T/bug-gone ]
+Drop-when: never.
+
+diff --git a/none.cpp b/none.cpp
+--- a/none.cpp
++++ b/none.cpp
+@@ -1 +1 @@
+-old
++new
+EOF
+git -C "$R" add -A && git -C "$R" commit -q -m "a queue, and what the builder needs"
+REFUSED=(PATH="$T/ssh-bin:$PATH" FAKE_BUILDER=1 RUNIC_CLOUD_PROJECT=p RUNIC_CLOUD_ZONE=z RUNIC_CLOUD_VM=v RUNIC_CLOUD_USER=u)
+report() { cat "$T/state-$1"/runs/*/report.md; }
+nothing_left() { ! grep -qs "$T" /tmp/lbn-??????/patches/0001-fake.patch; }
+
+touch "$T/bug-gone"
+nightly here
+expect "(setup) with the build on this PC, the patch's test passes and it is dropped" pass 0 yes
+grep -q "ravel=$T/out/ravel " "$T/patch-tests.log" && [ "$(grep -c 'on=pc .* lock=free' "$T/smoke.log")" = 2 ] \
+  && pass "both smokes ran here, with the builder's lock given back" || { fail "where it ran"; cat "$T/patch-tests.log" "$T/smoke.log"; }
+
+for rc in 0 65; do
+  nightly "refused$rc" "${REFUSED[@]}" FAKE_REFUSED=$rc
+  expect "a refused copy (runic-cloud-build exit $rc): checked on the builder, and passes" pass 0 yes
+  grep -q "ravel=$T/refused/ravel home=/tmp/" "$T/patch-tests.log" && pass "the patch's test ran there on the exact build, in a throwaway HOME" \
+    || { fail "patch test"; cat "$T/patch-tests.log"; }
+  [ "$(grep -c '^ravel\(-base\)\? on=builder home=/tmp/lbn-....../home lock=held' "$T/smoke.log")" = 2 ] && [ "$(grep -c . "$T/smoke.log")" = 2 ] \
+    && pass "so did both pins' smokes, with the lock held" || { fail "smokes"; cat "$T/smoke.log"; }
+  branch="ladybird-nightly/2030-01-$(printf %02d "$n")"
+  git -C "$R" show "$branch:pins/ladybird.json" >/dev/null && ! git -C "$R" show "$branch:pins/ladybird-patches/0001-fake.patch" >/dev/null 2>&1 \
+    && pass "the patch is dropped in the bump" || fail "the patch is still there"
+done
+[ -n "$(find "$T/state-refused0/baselines" -name '*-smoke-builder.md')" ] && [ -z "$(find "$T/state-refused0/baselines" -name '*-smoke.md')" ] \
+  && pass "a smoke from the builder is cached apart from this PC's" || fail "smoke cache: $(ls "$T/state-refused0/baselines")"
+report refused0 | grep -q 'use the one on the builder' && pass "the report says where they ran" || fail "no note in the report"
+flock -n "$RAVEL_CLOUD_LOCK" true && [ -z "$(ls -A "$T/active")" ] && nothing_left \
+  && pass "lock, VM user file and the directory on the builder are gone" || fail "something was left behind"
+STATE_NAME=refused0 nightly refusedcached "${REFUSED[@]}" FAKE_REFUSED=0
+expect "with the current pin's results from an earlier run" pass 0 yes
+[ "$(cut -d' ' -f1 "$T/smoke.log")" = ravel ] && report refused0 | grep -q "current pin's smoke from an earlier run" \
+  && pass "only the new pin's smoke runs, compared with the builder's cached one" || { fail "cached smoke"; cat "$T/smoke.log"; }
+nightly refusedregress "${REFUSED[@]}" FAKE_REFUSED=0 FAKE_SMOKE_NEW="$T/s-crash.md" FAKE_SMOKE_NEW_RC=1
+expect "a smoke that crashes on the builder is tests-regressed" tests-regressed 11 no
+nightly refusedtests "${REFUSED[@]}" FAKE_REFUSED=0 FAKE_NEW_TABLE="$T/t-missing.md"
+expect "a cloud-test regression is one there too" tests-regressed 11 no
+nightly refusednosmoke "${REFUSED[@]}" FAKE_REFUSED=0 FAKE_SMOKE_NEW=none FAKE_SMOKE_NEW_RC=2
+expect "a smoke that couldn't run its cases there is infra-error" infra-error 12 no
+nightly refusedbuildfail "${REFUSED[@]}" FAKE_REFUSED=0 FAKE_BUILD_FAIL=ravel
+expect "a build that really fails stays build-broke" build-broke 10 no
+
+rm "$T/bug-gone"
+nightly refusedbug "${REFUSED[@]}" FAKE_REFUSED=0
+expect "a patch whose bug is still there on the builder is build-broke" build-broke 10 no
+report refusedbug | grep -q '| conflict | .* | \*\*stop\*\*: .*still' && pass "with its test's result in the report" || { fail "queue row"; report refusedbug | grep 0001-; }
+touch "$T/bug-gone"
+
+never_checked() { # NAME: nothing was tested, dropped or blamed on the engine
+  [ ! -e "$T/patch-tests.log" ] && [ ! -e "$T/smoke.log" ] && [ ! -e "$T/cloud-test-calls.log" ] && [ ! -e "$T/arch-calls.log" ] \
+    && report "$1" | grep -q '| \*\*pending\*\*' && nothing_left && pass "nothing was tested without a build, and no patch dropped" \
+    || { fail "$1: something ran, or was decided"; report "$1" | grep 0001-; }
+}
+nightly notthere "${REFUSED[@]}" FAKE_REFUSED=0 FAKE_NOT_THERE=1
+expect "a build that is on neither machine is infra-error" infra-error 12 no
+never_checked notthere
+report notthere | grep -q 'neither on this PC nor on the builder' && pass "the reason says so" || fail "no reason"
+nightly lostsend "${REFUSED[@]}" FAKE_REFUSED=65 FAKE_SSH_LOST=/src
+expect "a builder that can't be sent the checks is infra-error" infra-error 12 no
+never_checked lostsend
+nightly lostpatch "${REFUSED[@]}" FAKE_REFUSED=0 FAKE_SSH_LOST=' patches '
+expect "a connection lost during the patch tests is infra-error" infra-error 12 no
+never_checked lostpatch
+nightly lostsmoke "${REFUSED[@]}" FAKE_REFUSED=0 FAKE_SSH_LOST=' smoke-base '
+expect "a connection lost during the current pin's smoke is infra-error" infra-error 12 no
 
 echo
 if [ "$fails" = 0 ]; then echo "nightly-e2e: all checks passed"; else echo "nightly-e2e: $fails check(s) failed"; fi

@@ -76,6 +76,9 @@ class Verdicts(unittest.TestCase):
     def test_infra_wins_over_everything_else(self):
         self.assertEqual(self.v(infra="no network", build_rc=1, regressions=["x"]), "infra-error")
 
+    def test_build_rc_65_is_infra(self):
+        self.assertEqual(ln.verdict({"build_rc": 65, "build_step": "x"})[0], "infra-error")
+
     def test_build_rc_69_is_infra(self):
         self.assertEqual(self.v(build_rc=69), "infra-error")
 
@@ -791,6 +794,17 @@ class Assemble(unittest.TestCase):
     def test_patch_stop(self):
         d = self.run_dir({"build.tsv": self.BUILD, "patch_stop.txt": "patch 0003-c.patch: still fails\n"})
         self.assertEqual(ln.assemble(d)["verdict"], "build-broke")
+
+    def test_built_but_checks_could_not_run(self):
+        """RAV-393: a build this PC can't have is no engine fault, and its patches aren't called unbuilt."""
+        d = self.run_dir({"build.tsv": self.BUILD, "infra.txt": "the patch tests could not run: no build here\n",
+                          "queue-check.tsv": "0001-a.patch\tapplies\t\n0002-b.patch\tconflict\tx\n"})
+        f = ln.assemble(d)
+        self.assertEqual((f["verdict"], f["exit_code"]), ("infra-error", 12))
+        self.assertEqual([(p["decision"], p["test"]) for p in f["patches"]], [("keep", "none"), ("pending", "none")])
+        md = ln.render_report(f)
+        self.assertIn("the run stopped before its test", md)
+        self.assertNotIn("did not finish", md)
 
     def test_infra(self):
         d = self.run_dir({"infra.txt": "could not fetch Ladybird master\n"})

@@ -1,6 +1,6 @@
 # shellcheck shell=bash
-# Patch-queue helpers for scripts/ladybird-nightly.sh (RAV-59), sourced. No network, no Nix:
-# tests/ladybird-nightly/patch-queue-e2e.sh runs them against small fake patches.
+# Patch-queue helpers for scripts/ladybird-nightly.sh (RAV-59), sourced. No network, no Nix (but for the
+# lbn_builder_* functions): tests/ladybird-nightly/patch-queue-e2e.sh runs them against small fake patches.
 #
 # The queue is pins/ladybird-patches/NNNN-short-name.patch, applied in name order on top of the
 # pinned Ladybird source (flake.nix). On a bump each patch is checked against the new source:
@@ -155,6 +155,75 @@ lbn_resolve_queue() {
   done < "$queue"
   [ "$stop" = 0 ] || return 10
   return 0
+}
+
+# ---- checks on the shared builder (RAV-393) -------------------------------------------------------
+# For a PC that can't have what the builder built (one that takes only signed packages, say): the patch tests and
+# the smoke then run on the builder, by the same code, with nothing copied back but their results.
+# They need scripts/lib/cloud-vm.sh sourced and configured, and the builder's lock held on fd 9.
+
+# lbn_builder_open RUN CHECKOUT CHAOS_DIR: send the scripts, tests and patch queue of a run to a
+# throwaway directory on the builder. Again: nothing to do. Prints why (stderr) when it can't.
+lbn_builder_open() {
+  local run=$1 checkout=$2 chaos=$3 tools ok=0 _
+  [ -z "${LBN_BUILDER_DIR:-}" ] || return 0
+  tools=$(cd "$LBN_LIB_DIR/../.." && pwd)
+  [ "${RAVEL_CLOUD_LOCK_HELD:-}" = 1 ] && (cloud_vm_lock) \
+    || { echo "the builder's lock is not held" >&2; return 1; }
+  cloud_vm_start || { echo "the builder did not start" >&2; return 1; }
+  LBN_BUILDER_SSH=(cloud_nolock ssh -i "$CLOUD_KEY" -o BatchMode=yes -o StrictHostKeyChecking=accept-new
+    -o ConnectTimeout=10 -o ServerAliveInterval=30 "$CLOUD_HOST")
+  for _ in $(seq 1 30); do
+    "${LBN_BUILDER_SSH[@]}" true 2>/dev/null && { ok=1; break; }
+    sleep 5
+  done
+  [ "$ok" = 1 ] || { echo "the builder is not reachable over SSH" >&2; return 1; }
+  # Short, as sockets are made below it; in /tmp, so a run that lost contact leaves nothing past the next boot.
+  LBN_BUILDER_DIR=$("${LBN_BUILDER_SSH[@]}" 'd=$(mktemp -d /tmp/lbn-XXXXXX) && mkdir -p "$d/src" "$d/tools" "$d/chaos/scripts/chaos" && echo "$d"')
+  [[ "$LBN_BUILDER_DIR" =~ ^/tmp/lbn-[A-Za-z0-9]{6}$ ]] \
+    || { LBN_BUILDER_DIR=""; echo "no throwaway directory on the builder" >&2; return 1; }
+  if ! { _lbn_send "$checkout" src flake.nix flake.lock scripts tests pins \
+         && _lbn_send "$tools" tools scripts tests \
+         && { [ ! -d "$chaos" ] || tar -C "$chaos" --exclude=__pycache__ -cf - . \
+                | "${LBN_BUILDER_SSH[@]}" "tar -m -C $LBN_BUILDER_DIR/chaos/scripts/chaos -xf -"; } \
+         && tar -C "$run" -cf - patches queue-check.tsv | "${LBN_BUILDER_SSH[@]}" "tar -m -C $LBN_BUILDER_DIR -xf -"; }; then
+    lbn_builder_close
+    echo "sending the checks to the builder failed" >&2
+    return 1
+  fi
+}
+
+# _lbn_send CHECKOUT NAME PATH...: a git checkout's files under PATH, without what git ignores.
+_lbn_send() {
+  local from=$1 to=$2
+  shift 2
+  git -C "$from" ls-files -z -co --exclude-standard -- "$@" | tar -C "$from" --null -T - -cf - \
+    | "${LBN_BUILDER_SSH[@]}" "tar -m -C $LBN_BUILDER_DIR/$to -xf -"
+}
+
+# lbn_builder_check RUN WHAT ARG...: run scripts/lib/ladybird-builder-checks.sh WHAT ARG... there
+# (after any cloud test that outlived its script) and fetch the results into RUN, also when it failed.
+# 0 = it ran and its results are here; 72 = the build isn't on the builder; else the machine.
+lbn_builder_check() {
+  local run=$1 rc
+  shift
+  "${LBN_BUILDER_SSH[@]}" "mkdir -p ravel-cloud-test && flock -o -w 900 -E 75 ravel-cloud-test/run.lock bash $LBN_BUILDER_DIR/tools/scripts/lib/ladybird-builder-checks.sh $(printf '%q ' "$@")"
+  rc=$?
+  [ "$rc" != 72 ] || return 72
+  "${LBN_BUILDER_SSH[@]}" "tar -C $LBN_BUILDER_DIR/out -cf - ." | tar -C "$run" -xf - || return 71
+  return "$rc"
+}
+
+# lbn_builder_close: remove the throwaway directory (its path was checked when it was made).
+lbn_builder_close() {
+  [ -n "${LBN_BUILDER_DIR:-}" ] || return 0
+  "${LBN_BUILDER_SSH[@]}" "rm -rf $LBN_BUILDER_DIR" 2>/dev/null
+  LBN_BUILDER_DIR=""
+}
+
+# lbn_table_ravel TABLE: the store path of the Ravel a cloud-test table is about (its build row).
+lbn_table_ravel() {
+  sed -n -E 's#^\| nix build \.\#ravel .*\| PASS .*\| ([a-z0-9]{32}-ravel-[^ |/]+) \|$#/nix/store/\1#p' "$1" 2>/dev/null | head -n 1
 }
 
 # lbn_decide STATE TEST(pass|fail|none): "decision<TAB>why".

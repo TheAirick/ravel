@@ -33,7 +33,8 @@ EXIT_CODES = {
 }
 
 # Exit codes of scripts/cloud-build.sh / cloud-test.sh that mean "the machine", not "the code".
-INFRA_RCS = {69, 70, 71, 75, 129, 130, 143}
+# 65 is runic-cloud-build's "built, but it could not be copied back".
+INFRA_RCS = {65, 69, 70, 71, 75, 129, 130, 143}
 
 # cloud-test.sh exits 0 when every step passed and 1 when a step failed; anything else (a usage
 # error, no D-Bus, an OOM kill, a dropped SSH connection) means its table can't be trusted.
@@ -1012,7 +1013,8 @@ def assemble(run: Path) -> dict:
             decision, why = "keep", "applies cleanly (regression test did not run)"
         else:
             unresolved.append("%s (%s, never tested)" % (p[0], state))
-            why = "not tested (build did not finish)"
+            why = "not tested (%s)" % ("the run stopped before its test" if facts.get("build_rc") == 0
+                                       else "build did not finish")
             if detail:
                 why += ": " + detail
             decision = "pending"
