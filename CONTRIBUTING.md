@@ -46,7 +46,7 @@ scripts/focused-check.sh split-view
 scripts/focused-check.sh mini-ravel split-view
 ```
 
-This helper builds `ravel-shell` and `ravel-helper-launcher` once with bounded jobs and runs only the chosen offscreen checks in fresh private sandboxes. It is a partial check only; see [docs/focused-checks.md](docs/focused-checks.md) for options, coverage limits, and when ready related edits can share one final full cloud test.
+This helper verifies the build directory matches this checkout and current SDK, builds `ravel-shell` and `ravel-helper-launcher` once with bounded jobs, and runs only the chosen preset's offscreen checks in fresh private sandboxes. It is a partial check only; see [docs/focused-checks.md](docs/focused-checks.md) for coverage limits and when ready related edits can share one final full cloud test.
 
 ### Only changing the Rust code?
 
