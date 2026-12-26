@@ -57,6 +57,7 @@
 #include <QPainter>
 #include <QPoint>
 #include <QPointF>
+#include <QPointer>
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QQmlApplicationEngine>
@@ -82,6 +83,7 @@
 #include <QVariantList>
 #include <QVariantMap>
 #include <QVector>
+#include <QWheelEvent>
 
 #include <algorithm>
 #include <cmath>
@@ -1403,11 +1405,16 @@ bool runVerifySettings(VerifyContext& ctx)
                     auto* invalidBanner = findQuickItem(settingsPage, QStringLiteral("settingsInvalidConfigBanner"));
                     config->setWindowRadius(24);
                     config->flushPendingWrites();
-                    bool const step10Ok = !config->configEditable()
+                    QMetaObject::invokeMethod(settingsPage, "setSearchText", Q_ARG(QVariant, QStringLiteral("smooth")));
+                    pumpMs(60);
+                    auto* match = findQuickItem(settingsPage, QStringLiteral("settingsSearchResult_scrolling_smooth"));
+                    auto* disabled = findQuickItem(match, QStringLiteral("settingsControl_scrolling_smooth"));
+                    bool const step10Ok = disabled && !disabled->isEnabled() && !config->configEditable()
                         && invalidBanner && invalidBanner->isVisible()
                         && !settingsPage->property("controlsEditable").toBool()
                         && (readTempFile(verifySandboxConfigPath).toUtf8() == invalidBytes);
                     reportStep(QStringLiteral("10.invalid-config"), step10Ok);
+                    QMetaObject::invokeMethod(settingsPage, "clearSearch");
 
                     // Restore clean valid config for step 11
                     writeTempFile(verifySandboxConfigPath, "[theme]\nmode = \"dark\"\n");
@@ -3104,7 +3111,7 @@ bool runVerifySettings(VerifyContext& ctx)
                                 lastHoverPt = pt;
                                 pumpMs(40);
                             };
-                            auto clickSearchRow = [&](QQuickItem* item) {
+                            auto clickItemAt = [&](QQuickItem* item) {
                                 if (!item)
                                     return;
                                 auto* flickEl = findQuickItem(page, QStringLiteral("settingsContentFlickable"));
@@ -3125,6 +3132,9 @@ bool runVerifySettings(VerifyContext& ctx)
                                 QCoreApplication::sendEvent(rootWindow, &press);
                                 QCoreApplication::sendEvent(rootWindow, &release);
                                 pumpMs(40);
+                            };
+                            auto clickSearchRow = [&](QQuickItem* item) {
+                                clickItemAt(findQuickItem(item, QStringLiteral("settingsShowInSection")));
                             };
                             auto collectVisibleTexts = [](QQuickItem* root) -> QStringList {
                                 QStringList out;
@@ -3235,6 +3245,589 @@ bool runVerifySettings(VerifyContext& ctx)
                                 pumpMs(120);
                                 return callPage("searchResultIds").toStringList();
                             };
+
+                            // RAV-358. Drive the real window, including the label, switch,
+                            // Tab chain and popup. Only the last button should jump.
+                            {
+                                QStringList problems;
+                                auto check = [&](bool ok, char const* what) {
+                                    if (!ok)
+                                        problems.append(QString::fromLatin1(what));
+                                };
+                                auto key = [&](int code, QString const& text = {}, Qt::KeyboardModifiers mods = Qt::NoModifier) {
+                                    QKeyEvent press(QEvent::KeyPress, code, mods, text);
+                                    QKeyEvent release(QEvent::KeyRelease, code, mods, text);
+                                    QCoreApplication::sendEvent(rootWindow, &press);
+                                    QCoreApplication::sendEvent(rootWindow, &release);
+                                    pumpMs(40);
+                                };
+                                auto result = [&](char const* id) {
+                                    return findQuickItem(page, QStringLiteral("settingsSearchResult_") + QString::fromLatin1(id));
+                                };
+                                auto control = [&](char const* id) {
+                                    return findQuickItem(result(id), QStringLiteral("settingsControl_") + QString::fromLatin1(id));
+                                };
+                                auto focusMatch = [&]() {
+                                    if (auto* field = findQuickItem(page, QStringLiteral("settingsSearchField")))
+                                        field->forceActiveFocus();
+                                    key(Qt::Key_Tab);
+                                };
+                                auto searching = [&](QString const& query) {
+                                    return page->property("searching").toBool() && page->property("searchQuery").toString() == query;
+                                };
+                                bool const smoothBefore = config->scrollingSmooth();
+                                int const insetBefore = config->windowInset();
+                                QString const urlBefore = config->newTabUrl();
+                                QString const accentBefore = config->themeAccent();
+                                int const history = tabMgr->settingsHistoryLength(searchTab);
+                                config->setScrollingSmooth(true);
+                                config->flushPendingWrites();
+                                auto const smooth = QStringLiteral("smooth");
+                                auto const idsBefore = openSearch(smooth);
+                                QPointer<QQuickItem> toggle = control("scrolling_smooth");
+                                auto* flick = findQuickItem(page, QStringLiteral("settingsContentFlickable"));
+                                auto scroll = [&]() { return flick ? flick->property("contentY").toReal() : -1.0; };
+                                auto const scrollBefore = scroll();
+                                int flips = 0;
+                                bool last = config->scrollingSmooth();
+                                auto subscription = QObject::connect(config, &RavelConfig::configChanged, page, [&]() {
+                                    if (last != config->scrollingSmooth()) {
+                                        ++flips;
+                                        last = config->scrollingSmooth();
+                                    }
+                                });
+                                focusMatch();
+                                check(toggle && toggle->hasActiveFocus() && flips == 0, "Tab to switch");
+                                key(Qt::Key_Space, QStringLiteral(" "));
+                                check(toggle && toggle->hasActiveFocus() && flips == 1 && !config->scrollingSmooth(), "Space once");
+                                clickItemAt(toggle);
+                                check(flips == 2 && config->scrollingSmooth(), "pointer switch once");
+                                auto* label = findVisibleQuickItem(result("scrolling_smooth"), QStringLiteral("settingsRowLabel"));
+                                clickItemAt(label);
+                                config->flushPendingWrites();
+                                check(flips == 3 && !config->scrollingSmooth()
+                                    && readTempFile(verifySandboxConfigPath).contains(QStringLiteral("smooth = false")), "pointer label once and save");
+                                check(toggle && toggle == control("scrolling_smooth") && searching(smooth)
+                                    && callPage("searchResultIds").toStringList() == idsBefore && scroll() == scrollBefore
+                                    && tabMgr->settingsHistoryLength(searchTab) == history, "edit retained matches, scroll and history");
+                                config->setMotionMode(QStringLiteral("reduced"));
+                                pumpMs(80);
+                                clickItemAt(toggle);
+                                clickItemAt(findVisibleQuickItem(result("scrolling_smooth"), QStringLiteral("settingsRowLabel")));
+                                check(toggle && !toggle->isEnabled() && flips == 3 && searching(smooth), "disabled under reduced motion");
+                                config->setMotionMode(QStringLiteral("full"));
+                                config->flushPendingWrites();
+                                auto const disk = readTempFile(verifySandboxConfigPath);
+                                clickSearchRow(result("scrolling_smooth"));
+                                pumpMs(180);
+                                check(!page->property("searching").toBool() && flips == 3
+                                    && disk == readTempFile(verifySandboxConfigPath), "arrow navigates without writing");
+                                QObject::disconnect(subscription);
+                                tabMgr->goBack();
+                                pumpMs(180);
+                                check(searching(smooth), "Back restores search");
+
+                                auto const start = QStringLiteral("start");
+                                openSearch(start);
+                                focusMatch();
+                                key(Qt::Key_Space, QStringLiteral(" "));
+                                key(Qt::Key_Down);
+                                key(Qt::Key_Escape);
+                                check(searching(start) && config->startPageLayout() == QStringLiteral("full"), "menu Escape stays in search");
+                                clickItemAt(control("tabs_start_page_layout"));
+                                key(Qt::Key_Down);
+                                key(Qt::Key_Return);
+                                pumpMs(300);
+                                check(searching(start) && config->startPageLayout() == QStringLiteral("search-only")
+                                    && result("tabs_start_page_shortcut_labels") && !result("tabs_start_page_shortcut_labels")->property("hasEditor").toBool(),
+                                    "dropdown updates dependent result");
+                                config->setStartPageLayout(QStringLiteral("full"));
+                                openSearch(QStringLiteral("new tabs open"));
+                                focusMatch();
+                                key(Qt::Key_Right);
+                                check(config->newTabPage() == QStringLiteral("website")
+                                    && searching(QStringLiteral("new tabs open")), "segment keyboard");
+                                openSearch(start);
+                                pumpMs(320);
+                                clickItemAt(control("tabs_new_tab_url"));
+                                key(Qt::Key_A, {}, Qt::ControlModifier);
+                                key(Qt::Key_X, QStringLiteral("https://example.test/"));
+                                key(Qt::Key_Return);
+                                check(searching(start) && config->newTabUrl().startsWith(QStringLiteral("https://example.test")), "text Enter edits only");
+                                key(Qt::Key_A, {}, Qt::ControlModifier);
+                                key(Qt::Key_X, QStringLiteral("file:///tmp/invalid"));
+                                auto* urlRow = findQuickItem(result("tabs_new_tab_url"), QStringLiteral("settingsRow_tabs_new_tab_url"));
+                                check(urlRow && urlRow->property("captionDanger").toBool()
+                                    && config->newTabUrl().startsWith(QStringLiteral("https://example.test")), "invalid address retained previous value");
+                                config->setNewTabPage(QStringLiteral("start-page"));
+                                config->setNewTabUrl(urlBefore);
+                                openSearch(QStringLiteral("window inset"));
+                                focusMatch();
+                                key(insetBefore == 32 ? Qt::Key_Left : Qt::Key_Right);
+                                check(config->windowInset() != insetBefore && searching(QStringLiteral("window inset")), "slider key");
+                                config->setWindowInset(insetBefore);
+                                openSearch(QStringLiteral("accent color"));
+                                focusMatch();
+                                key(Qt::Key_Tab);
+                                key(Qt::Key_Space, QStringLiteral(" "));
+                                check(config->themeAccent().compare(QStringLiteral("#7AA2F7"), Qt::CaseInsensitive) == 0
+                                    && searching(QStringLiteral("accent color")), "swatch keyboard");
+                                config->setThemeAccent(accentBefore);
+
+                                rootWindow->resize(660, 900);
+                                pumpMs(120);
+                                openSearch(smooth);
+                                auto* narrow = control("scrolling_smooth");
+                                auto* arrow = findQuickItem(result("scrolling_smooth"), QStringLiteral("settingsShowInSection"));
+                                check(page->property("isNarrow").toBool() && narrow && arrow
+                                    && narrow->mapToItem(arrow, QPointF(narrow->width(), 0)).x() <= 0, "narrow targets separate");
+                                clickItemAt(narrow);
+                                check(searching(smooth) && config->scrollingSmooth(), "narrow switch");
+                                if (!shotDir84.isEmpty())
+                                    rootWindow->grabWindow().save(QDir(shotDir84).filePath(QStringLiteral("settings-search-narrow.png")));
+                                rootWindow->resize(1600, 1000);
+                                config->flushPendingWrites();
+                                pumpMs(160);
+
+                                // Replace the disposable file between a click and its debounced
+                                // save. The pending edit must not overwrite someone else's error.
+                                auto const clean = readTempFile(verifySandboxConfigPath).toUtf8();
+                                QByteArray const broken("[scrolling\n");
+                                clickItemAt(control("scrolling_smooth"));
+                                writeTempFile(verifySandboxConfigPath, broken);
+                                config->flushPendingWrites();
+                                check(config->saveState() == QStringLiteral("blocked") && config->hasUnsavedChanges()
+                                    && readTempFile(verifySandboxConfigPath).toUtf8() == broken && searching(smooth), "save conflict");
+                                writeTempFile(verifySandboxConfigPath, clean);
+                                config->flushPendingWrites();
+                                check(!config->hasUnsavedChanges() && readTempFile(verifySandboxConfigPath).contains(QStringLiteral("smooth = false")),
+                                    "save retry");
+                                config->setScrollingSmooth(smoothBefore);
+                                config->flushPendingWrites();
+                                pumpMs(160);
+                                reportStep(QStringLiteral("19a.inline-settings"), problems.isEmpty(), problems.join(QStringLiteral("; ")));
+
+                                // Turning assistants on adds results for each Space above the switch. The switch keeps
+                                // its place on screen and the keyboard, however it is flipped.
+                                problems.clear();
+                                {
+                                    bool const automationBefore = config->automationEnabled();
+                                    bool const spaceBefore = config->automationSpaceEnabled();
+                                    auto const automationId = QStringLiteral("automation");
+                                    auto hasAutomationSpace = [&]() {
+                                        auto const& spaces = tabMgr->workspaces();
+                                        return std::any_of(spaces.begin(), spaces.end(), [&](auto const& ws) { return ws.id == automationId; });
+                                    };
+                                    bool const hadAutomationSpace = hasAutomationSpace();
+                                    auto ids = [&]() { return callPage("searchResultIds").toStringList(); };
+                                    auto top = [&](char const* id) {
+                                        auto* row = result(id);
+                                        return row && flick ? row->mapToItem(flick, QPointF(0, 0)).y() : -9999.0;
+                                    };
+                                    auto* field = findQuickItem(page, QStringLiteral("settingsSearchField"));
+                                    // Some controls, such as Off / Read-only / Full, keep the focus in a part of theirs.
+                                    auto hasKeyboard = [&](QQuickItem* item) {
+                                        auto* active = rootWindow->activeFocusItem();
+                                        return item && active && (item == active || item->isAncestorOf(active));
+                                    };
+                                    // From the first result down, one Tab at a time.
+                                    auto tabTo = [&](char const* id) {
+                                        openSearch(automationId);
+                                        focusMatch();
+                                        for (int i = 0; i < 40 && !hasKeyboard(control(id)); ++i)
+                                            key(Qt::Key_Tab);
+                                        return hasKeyboard(control(id));
+                                    };
+                                    auto room = [&]() { return page->property("heldRoom").toReal(); };
+                                    // Flips a switch twice; `focus` is where the keyboard is and has to stay.
+                                    auto flipTwice = [&](char const* id, char const* focus, bool pointer, bool resultsChange) {
+                                        QPointer<QQuickItem> const sw = control(id);
+                                        QPointer<QQuickItem> const focused = control(focus);
+                                        for (int press = 1; press <= 2; ++press) {
+                                            QString const what = QStringLiteral("%1 %2 press %3").arg(QString::fromLatin1(id), pointer ? QStringLiteral("pointer") : QStringLiteral("Space")).arg(press);
+                                            bool const was = sw && sw->property("currentValue").toBool();
+                                            auto const count = ids().size();
+                                            qreal const y = top(id);
+                                            if (pointer)
+                                                clickItemAt(sw);
+                                            else
+                                                key(Qt::Key_Space, QStringLiteral(" "));
+                                            pumpMs(600);
+                                            if (!sw || sw != control(id) || sw->property("currentValue").toBool() == was)
+                                                problems.append(what + QStringLiteral(": switch replaced or not flipped"));
+                                            if (resultsChange && ids().size() == count)
+                                                problems.append(what + QStringLiteral(": results did not change"));
+                                            if (qAbs(top(id) - y) > 1.0)
+                                                problems.append(what + QStringLiteral(": moved from %1 to %2").arg(y).arg(top(id)));
+                                            if (!hasKeyboard(focused))
+                                                problems.append(what + QStringLiteral(": lost the keyboard"));
+                                        }
+                                    };
+
+                                    // More edits right after assistants is turned on, while there is room below the results. They
+                                    // leave the list the same and only make results taller or shorter.
+                                    auto editsStay = [&]() {
+                                        auto say = [&](QString const& what) { problems.append(what); };
+                                        auto turnOn = [&]() {
+                                            config->setAutomationEnabled(false);
+                                            config->setAutomationSpaceEnabled(true);
+                                            config->setSpaceAutomationTrust(automationId, QStringLiteral("read-only"));
+                                            config->setSpaceAutomationAllowAuth(automationId, false);
+                                            config->setSpaceLoginsMode(automationId, QStringLiteral("own"));
+                                            pumpMs(160);
+                                            openSearch(smooth);
+                                            check(tabTo("automation_enabled"), "edits: Tab reaches the assistants switch");
+                                            key(Qt::Key_Space, QStringLiteral(" "));
+                                            pumpMs(600);
+                                            check(room() > 0.0, "edits: room below the results");
+                                            return ids();
+                                        };
+                                        auto const list = turnOn();
+                                        char const* const logins = "space_logins_automation";
+                                        char const* const access = "space_trust_automation";
+                                        // A segment, or a button of the login confirmation, by its words.
+                                        auto button = [&](char const* id, QString const& words) {
+                                            std::function<QQuickItem*(QQuickItem*)> find = [&](QQuickItem* item) -> QQuickItem* {
+                                                if (!item || !item->isVisible())
+                                                    return nullptr;
+                                                if (item->property("text").toString() == words)
+                                                    return item->parentItem();
+                                                for (auto* child : item->childItems()) {
+                                                    if (auto* found = find(child))
+                                                        return found;
+                                                }
+                                                return nullptr;
+                                            };
+                                            return find(result(id));
+                                        };
+                                        auto asking = [&]() { return button(logins, QStringLiteral("Cancel")) != nullptr; };
+                                        auto edit = [&](char const* id, char const* focus, char const* what, std::function<void()> const& act) {
+                                            qreal const y = top(id);
+                                            qreal const below = flick ? flick->property("ownHeight").toReal() : 0.0;
+                                            qreal const roomBefore = room();
+                                            qreal const scrollBefore = scroll();
+                                            QPointer<QQuickItem> const focused = control(focus);
+                                            act();
+                                            qreal drift = 0.0;
+                                            for (int i = 0; i < 40; ++i) {
+                                                drift = std::max(drift, qAbs(top(id) - y));
+                                                pumpMs(15);
+                                            }
+                                            std::cout << "  19a edit at " << (flick ? qRound(flick->height()) : 0) << " px, " << what << ": row " << y << " -> " << top(id)
+                                                      << ", most off " << drift << ", results " << below << " -> " << (flick ? flick->property("ownHeight").toReal() : 0.0)
+                                                      << ", room " << roomBefore << " -> " << room() << "\n";
+                                            // At 988 px there is no extra room yet when Access is in view.
+                                            if (scrollBefore <= 0.0 || (roomBefore <= 0.0 && (id == logins || flick->height() > 1000.0)))
+                                                say(QStringLiteral("%1: not scrolled, or no extra room").arg(QString::fromLatin1(what)));
+                                            if (qAbs(top(id) - y) > 1.0 || drift > 1.0)
+                                                say(QStringLiteral("%1: moved from %2 to %3, at most %4").arg(QString::fromLatin1(what)).arg(y).arg(top(id)).arg(drift));
+                                            if (ids() != list)
+                                                say(QStringLiteral("%1: the list changed").arg(QString::fromLatin1(what)));
+                                            if (!focused || focused != control(focus) || !hasKeyboard(focused))
+                                                say(QStringLiteral("%1: lost the keyboard").arg(QString::fromLatin1(what)));
+                                        };
+                                        // Clear of the header, without using up the room.
+                                        auto show = [&](char const* id) {
+                                            if (flick && top(id) < 80.0)
+                                                flick->setProperty("contentY", scroll() + top(id) - 80.0);
+                                            pumpMs(600);
+                                        };
+                                        auto trust = [&]() { return config->spaceAutomationTrust(automationId); };
+                                        auto kept = [&]() { return config->spaceEffectiveLoginsMode(automationId) == QStringLiteral("own"); };
+
+                                        show(logins);
+                                        edit(logins, "automation_enabled", "pointer, Logins to Private", [&]() { clickItemAt(button(logins, QStringLiteral("Private"))); });
+                                        check(asking() && kept(), "pointer: Private asks first");
+                                        edit(logins, "automation_enabled", "pointer, Cancel", [&]() { clickItemAt(button(logins, QStringLiteral("Cancel"))); });
+                                        check(!asking() && kept(), "pointer: Cancel keeps the logins");
+                                        show(access);
+                                        edit(access, "automation_enabled", "pointer, Access to Off", [&]() { clickItemAt(button(access, QStringLiteral("Off"))); });
+                                        check(trust() == QStringLiteral("off") && !result(logins)->property("hasEditor").toBool(), "pointer: Access is Off");
+                                        edit(access, "automation_enabled", "pointer, Access to Read-only", [&]() { clickItemAt(button(access, QStringLiteral("Read-only"))); });
+                                        check(trust() == QStringLiteral("read-only") && result(logins)->property("hasEditor").toBool(), "pointer: Access is back");
+
+                                        auto backTo = [&](char const* id) {
+                                            for (int i = 0; i < 40 && !hasKeyboard(control(id)); ++i)
+                                                key(Qt::Key_Backtab, {}, Qt::ShiftModifier);
+                                            pumpMs(600);
+                                            return hasKeyboard(control(id));
+                                        };
+                                        check(turnOn() == list, "edits: the same results again");
+                                        check(backTo(logins), "Shift+Tab reaches Logins");
+                                        edit(logins, logins, "keys, Logins to Private", [&]() { key(Qt::Key_Right); });
+                                        check(asking() && kept(), "keys: Private asks first");
+                                        edit(logins, logins, "keys, Logins back", [&]() { key(Qt::Key_Left); });
+                                        check(!asking() && kept(), "keys: going back keeps the logins");
+                                        check(backTo(access), "Shift+Tab reaches Access");
+                                        edit(access, access, "keys, Access to Off", [&]() { key(Qt::Key_Left); });
+                                        check(trust() == QStringLiteral("off"), "keys: Access is Off");
+
+                                        // Back returns here, a section has no room, and scrolling up leaves none behind.
+                                        qreal const at = scroll();
+                                        qreal const accessTop = top(access);
+                                        check(at > 0.0 && room() > 0.0, "edits: still scrolled, with room");
+                                        clickSearchRow(result(access));
+                                        pumpMs(180);
+                                        check(!page->property("searching").toBool() && room() == 0.0, "edits: the section has no extra room");
+                                        tabMgr->goBack();
+                                        pumpMs(700);
+                                        check(ids() == list && qAbs(scroll() - at) <= 1.0 && qAbs(top(access) - accessTop) <= 1.0, "edits: Back shows the same place");
+                                        if (flick)
+                                            flick->setProperty("contentY", at / 2);
+                                        pumpMs(100);
+                                        check(qAbs(scroll() - at / 2) <= 1.0, "edits: the page scrolls up");
+                                        // The wheel right after an edit still scrolls; the row isn't pulled back.
+                                        clickItemAt(button(access, QStringLiteral("Read-only")));
+                                        qreal const beforeWheel = scroll();
+                                        check(trust() == QStringLiteral("read-only") && page->property("heldRow").value<QQuickItem*>() == result(access),
+                                            "edits: the row is held just after an edit");
+                                        if (flick) {
+                                            QPointF const pt = flick->mapToScene(QPointF(flick->width() / 2, flick->height() / 2));
+                                            QWheelEvent turn(pt, pt, QPoint(), QPoint(0, 120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+                                            QCoreApplication::sendEvent(rootWindow, &turn);
+                                        }
+                                        pumpMs(700);
+                                        std::cout << "  19a wheel right after an edit: scroll " << beforeWheel << " -> " << scroll() << ", room " << room() << "\n";
+                                        // One notch is about 72 px, more than what is left to the top.
+                                        check(beforeWheel > 10.0 && scroll() < 1.0 && room() == 0.0, "edits: the wheel scrolls as far as usual right after an edit");
+                                        if (flick)
+                                            flick->setProperty("contentY", 0.0);
+                                        pumpMs(100);
+                                        check(scroll() == 0.0 && room() == 0.0, "edits: no room left at the top");
+                                        config->setSpaceAutomationTrust(automationId, QStringLiteral("off"));
+                                        pumpMs(600);
+                                        check(scroll() == 0.0 && room() == 0.0, "edits: a change elsewhere leaves the top alone");
+                                        clickSearchRow(result(access));
+                                        pumpMs(180);
+                                        tabMgr->goBack();
+                                        pumpMs(700);
+                                        check(ids() == list && scroll() == 0.0 && room() == 0.0, "edits: Back to the top stays at the top");
+                                    };
+
+                                    config->setAutomationEnabled(false);
+                                    config->setAutomationSpaceEnabled(true);
+                                    pumpMs(160);
+                                    openSearch(automationId);
+                                    check(tabTo("automation_enabled"), "Tab reaches the assistants switch");
+                                    flipTwice("automation_enabled", "automation_enabled", false, true);
+                                    flipTwice("automation_enabled", "automation_enabled", true, true);
+                                    check(scroll() == 0.0 && room() == 0.0, "back at the top once the added results are gone");
+
+                                    // These results end too soon to scroll that far, so the page makes room below them. Back
+                                    // returns to the same place, and the room goes away on the way up.
+                                    check(tabTo("automation_enabled"), "Tab reaches the assistants switch again");
+                                    qreal const switchTop = top("automation_enabled");
+                                    key(Qt::Key_Space, QStringLiteral(" "));
+                                    pumpMs(600);
+                                    qreal const heldAt = scroll();
+                                    qreal const madeRoom = room();
+                                    check(madeRoom > 0.0 && qAbs(top("automation_enabled") - switchTop) <= 1.0, "room below keeps the switch in place");
+                                    auto const longer = ids();
+                                    key(Qt::Key_Tab);
+                                    key(Qt::Key_Return);
+                                    pumpMs(180);
+                                    check(!page->property("searching").toBool() && room() == 0.0, "the section has no extra room");
+                                    tabMgr->goBack();
+                                    pumpMs(300);
+                                    check(ids() == longer && qAbs(scroll() - heldAt) <= 1.0 && qAbs(top("automation_enabled") - switchTop) <= 1.0,
+                                        "Back keeps the place below the results' own end");
+                                    if (flick)
+                                        flick->setProperty("contentY", heldAt - madeRoom / 2);
+                                    check(qAbs(room() - madeRoom / 2) <= 1.0 && qAbs(scroll() - (heldAt - madeRoom / 2)) <= 1.0, "room shrinks on the way up");
+                                    if (flick)
+                                        flick->setProperty("contentY", 0.0);
+                                    check(room() == 0.0, "no room left at the top");
+
+                                    // The pointer on one switch, the keyboard on another.
+                                    openSearch(smooth);
+                                    openSearch(automationId);
+                                    check(tabTo("automation_enabled"), "Tab reaches the assistants switch when on");
+                                    flipTwice("automation_space_enabled", "automation_enabled", true, true);
+                                    check(tabTo("automation_space_enabled"), "Tab reaches the Automation Space switch");
+                                    flipTwice("automation_space_enabled", "automation_space_enabled", false, true);
+
+                                    // With assistants off, the other switches are disabled, so the keyboard can't be on one.
+                                    qreal const pointerTop = top("automation_enabled");
+                                    clickItemAt(control("automation_enabled"));
+                                    pumpMs(600);
+                                    check(!config->automationEnabled() && control("automation_space_enabled") && !control("automation_space_enabled")->isEnabled()
+                                        && hasKeyboard(page), "a disabled switch leaves the keyboard on the page");
+                                    // The results above are gone and the page is at its top, so the switch can only be higher up.
+                                    qreal const offTop = top("automation_enabled");
+                                    check(qAbs(offTop - std::min(pointerTop, offTop + scroll())) <= 1.0, "place kept as far as the page scrolls");
+                                    clickItemAt(control("automation_enabled"));
+                                    pumpMs(600);
+                                    openSearch(smooth);
+                                    openSearch(automationId);
+                                    check(tabTo("automation_space_enabled"), "Tab reaches the Automation Space switch when on again");
+
+                                    // Tab, arrows and Back go by the results now shown.
+                                    auto const shown = ids();
+                                    check(shown.value(page->property("searchHighlight").toInt()) == QStringLiteral("automation_space_enabled"),
+                                        "highlight follows its result");
+                                    key(Qt::Key_Tab);
+                                    auto* spaceArrow = findQuickItem(result("automation_space_enabled"), QStringLiteral("settingsShowInSection"));
+                                    check(spaceArrow && spaceArrow->hasActiveFocus(), "Tab goes on to the arrow");
+                                    qreal const leftAt = scroll();
+                                    key(Qt::Key_Return);
+                                    pumpMs(180);
+                                    check(!page->property("searching").toBool(), "arrow opens the section");
+                                    tabMgr->goBack();
+                                    pumpMs(300);
+                                    check(searching(automationId) && ids() == shown && qAbs(scroll() - leftAt) <= 1.0, "Back shows the same results and place");
+
+                                    // A change from elsewhere, while typing: the list stays at the top and the field keeps the keyboard.
+                                    openSearch(smooth);
+                                    check(!result("automation_enabled") && ids() == idsBefore, "a new search leaves no old rows");
+                                    if (field)
+                                        field->forceActiveFocus();
+                                    openSearch(automationId);
+                                    check(scroll() == 0.0, "a new search starts at the top");
+                                    config->setAutomationEnabled(false);
+                                    pumpMs(600);
+                                    auto const fewer = ids();
+                                    config->setAutomationEnabled(true);
+                                    pumpMs(600);
+                                    check(ids().size() > fewer.size() && scroll() == 0.0 && field && field->hasActiveFocus()
+                                        && page->property("searchHighlight").toInt() == 0, "typing is not disturbed");
+
+                                    // A new Space makes the controls of every Space again; the focused one gets its focus back.
+                                    config->setSpaceAutomationTrust(automationId, QStringLiteral("read-only"));
+                                    pumpMs(160);
+                                    check(tabTo("space_trust_automation"), "Tab reaches a Space's access");
+                                    qreal const trustTop = top("space_trust_automation");
+                                    QString const extra = tabMgr->createWorkspace(QStringLiteral("Extra"));
+                                    pumpMs(600);
+                                    check(ids().contains(QStringLiteral("space_trust_") + extra) && control("space_trust_automation")
+                                        && hasKeyboard(control("space_trust_automation")) && qAbs(top("space_trust_automation") - trustTop) <= 1.0,
+                                        "focus and place survive a new Space");
+                                    tabMgr->deleteWorkspace(extra);
+                                    pumpMs(160);
+                                    editsStay();
+                                    reportStep(QStringLiteral("19a.changing-results"), problems.isEmpty(), problems.join(QStringLiteral("; ")));
+
+                                    // The same in a window taller than the results, such as full height at 1440p.
+                                    problems.clear();
+                                    config->setAutomationEnabled(false);
+                                    config->setAutomationSpaceEnabled(true);
+                                    if (flick)
+                                        rootWindow->resize(1600, rootWindow->height() + 1400 - qRound(flick->height()));
+                                    pumpMs(600);
+                                    // How far the results reach past the bottom of the view; negative when they end above it.
+                                    auto end = [&]() { return flick ? flick->property("ownHeight").toReal() - flick->height() : 0.0; };
+                                    check(tabTo("automation_enabled"), "Tab reaches the assistants switch");
+                                    check(flick && qAbs(flick->height() - 1400.0) <= 1.0 && scroll() == 0.0 && room() == 0.0, "starts at the top of a 1400 px view");
+                                    qreal const tallTop = top("automation_enabled");
+                                    auto stays = [&](char const* what) {
+                                        if (qAbs(top("automation_enabled") - tallTop) > 1.0)
+                                            problems.append(QStringLiteral("%1: moved from %2 to %3").arg(QString::fromLatin1(what)).arg(tallTop).arg(top("automation_enabled")));
+                                    };
+                                    auto const tallFewer = ids();
+                                    key(Qt::Key_Space, QStringLiteral(" "));
+                                    pumpMs(600);
+                                    auto const tallMore = ids();
+                                    qreal const tallAt = scroll();
+                                    check(tallMore.size() > tallFewer.size() && end() < 0.0, "more results, still shorter than the view");
+                                    check(hasKeyboard(control("automation_enabled")), "the switch keeps the keyboard");
+                                    stays("assistants on");
+
+                                    key(Qt::Key_Tab);
+                                    key(Qt::Key_Return);
+                                    pumpMs(180);
+                                    check(!page->property("searching").toBool() && room() == 0.0, "the section has no extra room");
+                                    tabMgr->goBack();
+                                    pumpMs(300);
+                                    check(searching(automationId) && ids() == tallMore && tallAt > 0.0 && qAbs(scroll() - tallAt) <= 1.0, "Back shows the same results and place");
+                                    stays("Back");
+
+                                    // Something below getting taller uses up the room and moves nothing.
+                                    auto* hint = findQuickItem(page, QStringLiteral("settingsSearchHint"));
+                                    qreal const endBefore = end();
+                                    if (hint)
+                                        hint->setHeight(hint->height() + 20.0);
+                                    pumpMs(100);
+                                    check(qAbs(end() - endBefore - 20.0) <= 1.0, "the results grow at the bottom");
+                                    stays("growing below");
+
+                                    if (flick)
+                                        flick->setProperty("contentY", tallAt / 2);
+                                    check(qAbs(scroll() - tallAt / 2) <= 1.0 && qAbs(room() - (scroll() - end())) <= 1.0, "room shrinks on the way up");
+                                    if (flick)
+                                        flick->setProperty("contentY", 0.0);
+                                    check(room() == 0.0, "no room left at the top");
+                                    if (hint)
+                                        hint->resetHeight();
+                                    clickItemAt(control("automation_enabled"));
+                                    pumpMs(600);
+                                    check(ids() == tallFewer && scroll() == 0.0 && room() == 0.0, "assistants off is back at the top");
+                                    stays("assistants off");
+
+                                    check(tabTo("automation_enabled"), "Tab reaches the assistants switch again");
+                                    flipTwice("automation_enabled", "automation_enabled", false, true);
+                                    flipTwice("automation_enabled", "automation_enabled", true, true);
+                                    check(scroll() == 0.0 && room() == 0.0, "back at the top once the added results are gone");
+                                    editsStay();
+                                    rootWindow->resize(1600, 1000);
+                                    pumpMs(160);
+
+                                    if (!hadAutomationSpace && hasAutomationSpace())
+                                        tabMgr->deleteWorkspace(automationId);
+                                    config->setAutomationSpaceEnabled(spaceBefore);
+                                    config->setAutomationEnabled(automationBefore);
+                                    config->flushPendingWrites();
+                                    pumpMs(160);
+                                }
+                                reportStep(QStringLiteral("19a.changing-results-tall"), problems.isEmpty(), problems.join(QStringLiteral("; ")));
+
+                                // Typing the saved hint letters again clears an earlier error and writes nothing.
+                                problems.clear();
+                                {
+                                    bool const vimBefore = config->vimEnabled();
+                                    config->setVimEnabled(true);
+                                    config->flushPendingWrites();
+                                    QString const letters = config->vimHintChars();
+                                    auto retype = [&](QString const& where, std::function<QQuickItem*()> const& root) {
+                                        auto* input = findQuickItem(root(), QStringLiteral("settingsControl_vim_hint_chars"));
+                                        auto* row = findQuickItem(root(), QStringLiteral("settingsRow_vim_hint_chars"));
+                                        if (!input || !row) {
+                                            problems.append(where + QStringLiteral(": no Hint characters field"));
+                                            return;
+                                        }
+                                        auto type = [&](QString const& text) {
+                                            input->forceActiveFocus();
+                                            key(Qt::Key_A, {}, Qt::ControlModifier);
+                                            for (QChar const c : text)
+                                                key(Qt::Key_A + (c.toLower().unicode() - 'a'), QString(c));
+                                            key(Qt::Key_Return);
+                                        };
+                                        int writes = 0;
+                                        auto const file = readTempFile(verifySandboxConfigPath);
+                                        auto const changes = QObject::connect(config, &RavelConfig::configChanged, page, [&]() { ++writes; });
+                                        type(QStringLiteral("ab"));
+                                        bool const refused = !row->property("caption").toString().isEmpty() && config->vimHintChars() == letters;
+                                        type(letters);
+                                        bool const cleared = row->property("caption").toString().isEmpty() && input->property("text").toString() == letters;
+                                        QObject::disconnect(changes);
+                                        if (!refused)
+                                            problems.append(where + QStringLiteral(": two letters not refused"));
+                                        if (!cleared)
+                                            problems.append(where + QStringLiteral(": error stays: ") + row->property("caption").toString());
+                                        if (writes != 0 || config->hasUnsavedChanges() || file != readTempFile(verifySandboxConfigPath))
+                                            problems.append(where + QStringLiteral(": wrote the settings file"));
+                                    };
+                                    openSearch(QStringLiteral("hint characters"));
+                                    retype(QStringLiteral("search"), [&]() { return result("vim_hint_chars"); });
+                                    openSearch({});
+                                    callPage("navigateTo", QStringLiteral("shortcuts"));
+                                    pumpMs(300);
+                                    retype(QStringLiteral("section"), [&]() { return findQuickItem(page, QStringLiteral("settingsCategory_shortcuts")); });
+                                    tabMgr->goBack();
+                                    config->setVimEnabled(vimBefore);
+                                    config->flushPendingWrites();
+                                    pumpMs(180);
+                                }
+                                reportStep(QStringLiteral("19a.hint-characters"), problems.isEmpty(), problems.join(QStringLiteral("; ")));
+                            }
 
                             // Reset hover away from results first.
                             QHoverEvent awayHv(QEvent::HoverMove, QPointF(4.0, 4.0), QPointF(4.0, 4.0), lastHoverPt, Qt::NoModifier);
@@ -3485,10 +4078,9 @@ bool runVerifySettings(VerifyContext& ctx)
                                     auto* sr = findQuickItem(page, QStringLiteral("settingsSearchResult_") + id);
                                     if (!sr)
                                         continue;
-                                    if (auto* valItem = findQuickItem(sr, QStringLiteral("settingsSearchResultValue"))) {
-                                        QString const v = valItem->property("text").toString().trimmed();
-                                        if (rawDurRe.match(v).hasMatch())
-                                            fail19(QStringLiteral("RAV-84 raw duration in sleep result %1: '%2'").arg(id, v));
+                                    for (auto const& text : collectVisibleTexts(sr)) {
+                                        if (rawDurRe.match(text.trimmed()).hasMatch())
+                                            fail19(QStringLiteral("RAV-84 raw duration in sleep result %1: '%2'").arg(id, text));
                                     }
                                 }
                             }
@@ -3656,6 +4248,8 @@ bool runVerifySettings(VerifyContext& ctx)
 
                             //    (g) Light-mode review screenshots (Nit #7).
                             if (!shotDir84.isEmpty()) {
+                                openSearch(QStringLiteral("smooth"));
+                                rootWindow->grabWindow().save(QDir(shotDir84).filePath(QStringLiteral("settings-search-smooth-dark.png")));
                                 config->setThemeMode(QStringLiteral("light"));
                                 config->flushPendingWrites();
                                 pumpMs(120);

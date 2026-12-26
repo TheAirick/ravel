@@ -4,70 +4,18 @@ import Ravel.Shell
 import "SettingsShortcutCatalog.js" as ShortcutCatalog
 
 // Category E: Command Palette & Launcher settings (RAV-8) + Shortcuts reference (§2.6 E).
-Column {
+SettingsShortcutsRows {
     id: shortcutsRoot
 
-    property bool stacked: false
-    property bool controlsEnabled: true
-    property Item clampContainer: null
-    property var tabManager: null
-    property string vimHintCharsError: ""
     property var groups: ShortcutCatalog.shortcutGroups(RavelConfig)
 
     function refreshShortcutGroups() {
         shortcutsRoot.groups = ShortcutCatalog.shortcutGroups(RavelConfig)
     }
 
-    function applyVimHintChars(rawValue) {
-        var trimmed = String(rawValue || "").trim()
-        if (RavelConfig.setVimHintChars(trimmed)) {
-            shortcutsRoot.vimHintCharsError = ""
-            if (vimHintCharsInput.text !== RavelConfig.vimHintChars)
-                vimHintCharsInput.text = RavelConfig.vimHintChars
-        } else {
-            shortcutsRoot.vimHintCharsError = qsTr("Use at least 4 unique letters (a\u2013z).")
-        }
-    }
-
     Connections {
         target: RavelConfig
-        function onConfigChanged() {
-            shortcutsRoot.refreshShortcutGroups()
-            if (!vimHintCharsInput.activeFocus && vimHintCharsInput.text !== RavelConfig.vimHintChars) {
-                vimHintCharsInput.text = RavelConfig.vimHintChars
-                shortcutsRoot.vimHintCharsError = ""
-            }
-        }
-    }
-
-    readonly property var builtinContextActions: ContextActionsManager.builtinActions || []
-    readonly property var customContextActions: ContextActionsManager.customActions || []
-
-    function formatActionScopesSubtitle(action) {
-        if (!action)
-            return ""
-        var scopes = action.scopes || []
-        var names = []
-        for (var i = 0; i < scopes.length; ++i) {
-            var s = String(scopes[i])
-            if (s === "page")
-                names.push(qsTr("Pages"))
-            else if (s === "link")
-                names.push(qsTr("Links"))
-            else if (s === "selection")
-                names.push(qsTr("Selection"))
-            else if (s === "image")
-                names.push(qsTr("Images"))
-            else if (s === "video")
-                names.push(qsTr("Videos"))
-            else
-                names.push(s)
-        }
-        var summary = names.join(", ")
-        var prog = String(action.resolvedProgram || "")
-        if (prog.length > 0)
-            return summary.length > 0 ? (summary + " \u00B7 " + prog) : prog
-        return summary
+        function onConfigChanged() { shortcutsRoot.refreshShortcutGroups() }
     }
 
     Component.onCompleted: {
@@ -82,78 +30,20 @@ Column {
         objectName: "settingsCard_actions"
         groupTitle: qsTr("Right-Click Actions")
 
-        SettingsRow {
-            objectName: "settingsRow_actions_enabled"
-            title: qsTr("Enable right-click actions")
-            subtitle: qsTr("Show built-in and custom Send-To-Anything actions in web page right-click menus.")
-            stacked: shortcutsRoot.stacked
-            showDivider: false
-            clickableRow: true
-            rowEnabled: shortcutsRoot.controlsEnabled
-            onRowClicked: RavelConfig.setActionsEnabled(!RavelConfig.actionsEnabled)
-
-            SettingsToggle {
-                objectName: "settingsControl_actions_enabled"
-                enabled: shortcutsRoot.controlsEnabled
-                currentValue: RavelConfig.actionsEnabled
-                onActivated: function(val) {
-                    RavelConfig.setActionsEnabled(Boolean(val))
-                }
-            }
-        }
+        Repeater { model: 1; delegate: shortcutsRoot.row_actions_enabled }
 
         Repeater {
             id: builtinActionsRepeater
             model: shortcutsRoot.builtinContextActions
 
-            delegate: SettingsRow {
-                id: builtinActionRow
-                required property var modelData
-                objectName: "settingsRow_action_" + String(modelData.id || "")
-                title: String(modelData.label || modelData.id || "")
-                subtitle: shortcutsRoot.formatActionScopesSubtitle(modelData)
-                stacked: shortcutsRoot.stacked
-                showDivider: true
-                clickableRow: true
-                rowEnabled: shortcutsRoot.controlsEnabled && RavelConfig.actionsEnabled
-                onRowClicked: ContextActionsManager.setActionEnabled(String(modelData.id || ""), !Boolean(modelData.enabled))
-
-                SettingsToggle {
-                    objectName: "settingsControl_action_" + String(builtinActionRow.modelData.id || "")
-                    enabled: shortcutsRoot.controlsEnabled && RavelConfig.actionsEnabled
-                    currentValue: Boolean(builtinActionRow.modelData.enabled)
-                    onActivated: function(val) {
-                        ContextActionsManager.setActionEnabled(String(builtinActionRow.modelData.id || ""), Boolean(val))
-                    }
-                }
-            }
+            delegate: shortcutsRoot.row_action_
         }
 
         Repeater {
             id: customActionsRepeater
             model: shortcutsRoot.customContextActions
 
-            delegate: SettingsRow {
-                id: customActionRow
-                required property var modelData
-                objectName: "settingsRow_customAction_" + String(modelData.id || "")
-                title: String(modelData.label || modelData.id || "")
-                subtitle: qsTr("Custom \u00B7 %1").arg(shortcutsRoot.formatActionScopesSubtitle(modelData))
-                stacked: shortcutsRoot.stacked
-                showDivider: true
-                clickableRow: true
-                rowEnabled: shortcutsRoot.controlsEnabled && RavelConfig.actionsEnabled && Boolean(modelData.tomlEnabled)
-                onRowClicked: ContextActionsManager.setActionEnabled(String(modelData.id || ""), !Boolean(modelData.enabled))
-
-                SettingsToggle {
-                    objectName: "settingsControl_customAction_" + String(customActionRow.modelData.id || "")
-                    enabled: shortcutsRoot.controlsEnabled && RavelConfig.actionsEnabled && Boolean(customActionRow.modelData.tomlEnabled)
-                    currentValue: Boolean(customActionRow.modelData.enabled)
-                    onActivated: function(val) {
-                        ContextActionsManager.setActionEnabled(String(customActionRow.modelData.id || ""), Boolean(val))
-                    }
-                }
-            }
+            delegate: shortcutsRoot.row_customAction_
         }
 
         // Actions folder row with Open Actions Folder button
@@ -257,74 +147,9 @@ Column {
         objectName: "settingsCard_vim"
         groupTitle: qsTr("Vim Link Hints")
 
-        SettingsRow {
-            objectName: "settingsRow_vim_enabled"
-            title: qsTr("Enable Vim link hints")
-            subtitle: qsTr("Press f to follow a link or button, Shift+F to open a link in a background tab, and Esc to cancel.")
-            stacked: shortcutsRoot.stacked
-            showDivider: false
-            clickableRow: true
-            rowEnabled: shortcutsRoot.controlsEnabled
-            onRowClicked: RavelConfig.setVimEnabled(!RavelConfig.vimEnabled)
+        Repeater { model: 1; delegate: shortcutsRoot.row_vim_enabled }
 
-            SettingsToggle {
-                objectName: "settingsControl_vim_enabled"
-                enabled: shortcutsRoot.controlsEnabled
-                currentValue: RavelConfig.vimEnabled
-                onActivated: function(val) {
-                    RavelConfig.setVimEnabled(Boolean(val))
-                }
-            }
-        }
-
-        SettingsRow {
-            objectName: "settingsRow_vim_hint_chars"
-            title: qsTr("Hint characters")
-            subtitle: qsTr("Letters used to label visible links (at least 4 unique letters).")
-            caption: shortcutsRoot.vimHintCharsError
-            captionActionLabel: (shortcutsRoot.vimHintCharsError.length > 0 || RavelConfig.vimHintChars !== "asdfghjkl")
-                ? qsTr("Reset default")
-                : ""
-            onCaptionActionClicked: {
-                shortcutsRoot.vimHintCharsError = ""
-                RavelConfig.resetKey("vim", "hint_chars")
-                vimHintCharsInput.text = RavelConfig.vimHintChars
-            }
-            stacked: shortcutsRoot.stacked
-            showDivider: true
-            rowEnabled: shortcutsRoot.controlsEnabled && RavelConfig.vimEnabled
-
-            Rectangle {
-                width: shortcutsRoot.stacked ? Math.min(parent.width, 220) : 168
-                height: 30
-                radius: 6
-                color: Theme.fillMuted
-                border.width: 1
-                border.color: shortcutsRoot.vimHintCharsError.length > 0
-                    ? Theme.danger
-                    : (vimHintCharsInput.activeFocus ? Theme.focusRing : Theme.stroke)
-
-                TextInput {
-                    id: vimHintCharsInput
-                    objectName: "settingsControl_vim_hint_chars"
-                    anchors.fill: parent
-                    anchors.leftMargin: 8
-                    anchors.rightMargin: 8
-                    verticalAlignment: TextInput.AlignVCenter
-                    text: RavelConfig.vimHintChars
-                    color: Theme.textPrimary
-                    selectionColor: Theme.workspaceAccent
-                    selectedTextColor: Theme.accentText
-                    font.family: "monospace"
-                    font.pixelSize: Theme.fontSmall + 1
-                    font.hintingPreference: Font.PreferNoHinting
-                    clip: true
-                    enabled: shortcutsRoot.controlsEnabled && RavelConfig.vimEnabled
-                    onEditingFinished: shortcutsRoot.applyVimHintChars(text)
-                    onAccepted: shortcutsRoot.applyVimHintChars(text)
-                }
-            }
-        }
+        Repeater { model: 1; delegate: shortcutsRoot.row_vim_hint_chars }
     }
 
     // ---- Keyboard Shortcuts Reference ----

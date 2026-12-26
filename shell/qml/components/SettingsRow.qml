@@ -8,10 +8,23 @@ import "SettingsIndex.js" as SettingsIndex
 Item {
     id: rowRoot
 
+    // Search supplies the matched name and breadcrumb. The section still owns
+    // the control, validation captions, dependencies and safety notices.
+    property Item searchResultRow: null
+    readonly property string displayTitle: searchResultRow ? searchResultRow.modelData.title : title
+    readonly property string displaySubtitle: {
+        if (!searchResultRow)
+            return subtitle
+        var crumb = searchResultRow.breadcrumb
+        if (subtitle && (!rowEnabled || subtitleInFull || showHelpInSearch))
+            return crumb + "\n" + subtitle
+        return crumb
+    }
     property string title: ""
     property string subtitle: ""
     // Help is two lines at most, except where cutting it off would hide a warning.
     property bool subtitleInFull: false
+    property bool showHelpInSearch: false
     property string caption: ""
     property bool captionDanger: false
     property string captionActionLabel: ""
@@ -32,7 +45,7 @@ Item {
     property string infoTip: ""
     property bool rowExpanded: true
     property bool _motionReady: false
-    readonly property real indentX: indent ? Theme.settingsRowIndent : 0
+    readonly property real indentX: indent && !searchResultRow ? Theme.settingsRowIndent : 0
     readonly property string rowId: objectName.indexOf("settingsRow_") === 0 ? objectName.slice(12) : ""
     readonly property string trailingGlyph: kind === "link" ? "arrow-up-right" : (kind === "page" ? "chevron-right" : "")
     default property alias controlData: controlSlot.data
@@ -134,7 +147,7 @@ Item {
     // Full-width divider, inset 1 px so it doesn't paint over the card rim.
     Rectangle {
         objectName: "settingsRowDivider"
-        visible: rowRoot.showDivider && !rowRoot.highlighted
+        visible: !rowRoot.searchResultRow && rowRoot.showDivider && !rowRoot.highlighted
         anchors.top: parent.top
         anchors.left: parent.left
         anchors.right: parent.right
@@ -155,7 +168,7 @@ Item {
         topRightRadius: rowRoot.firstInCard ? rowRoot.innerRadius : 0
         bottomLeftRadius: rowRoot.lastInCard ? rowRoot.innerRadius : 0
         bottomRightRadius: rowRoot.lastInCard ? rowRoot.innerRadius : 0
-        color: !rowRoot.wholeRowTarget ? "transparent"
+        color: rowRoot.searchResultRow || !rowRoot.wholeRowTarget ? "transparent"
             : (rowMouse.pressed ? Theme.settingsRowPress
                 : (rowMouse.containsMouse ? Theme.settingsRowHover : Theme.withA(Theme.settingsRowHover, 0)))
         Behavior on color {
@@ -176,8 +189,12 @@ Item {
 
     MouseArea {
         id: rowMouse
-        anchors.fill: parent
-        enabled: rowRoot.clickableRow && rowRoot.rowEnabled
+        // Leave the switch itself and the separate jump button out of the label target.
+        width: !rowRoot.searchResultRow ? parent.width
+            : rowRoot.effectiveStacked ? parent.width : wideControlAnchor.x
+        height: rowRoot.searchResultRow && rowRoot.effectiveStacked
+            ? stackedLayout.y + stackedControlAnchor.y : parent.height
+        enabled: rowRoot.clickableRow && rowRoot.rowEnabled && (!rowRoot.searchResultRow || rowRoot.rowExpanded)
         hoverEnabled: rowRoot.clickableRow
         cursorShape: rowRoot.clickableRow && rowRoot.rowEnabled ? Qt.PointingHandCursor : Qt.ArrowCursor
         onClicked: rowRoot.rowClicked()
@@ -224,17 +241,17 @@ Item {
             }
 
             Text {
-                visible: rowRoot.subtitle.length > 0
+                visible: rowRoot.displaySubtitle.length > 0
                 width: parent.width
-                text: rowRoot.subtitle
+                text: rowRoot.displaySubtitle
                 textFormat: Text.PlainText
-                color: Theme.textSecondary
+                color: rowRoot.searchResultRow ? Theme.textTertiary : Theme.textSecondary
                 font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontSmall + 1
+                font.pixelSize: rowRoot.searchResultRow ? 11 : Theme.fontSmall + 1
                 font.weight: Theme.fontWeightRegular
                 font.hintingPreference: Font.PreferNoHinting
                 wrapMode: Text.WordWrap
-                maximumLineCount: rowRoot.subtitleInFull ? 20 : 2
+                maximumLineCount: rowRoot.subtitleInFull || rowRoot.searchResultRow ? 20 : 2
                 elide: Text.ElideRight
             }
 
@@ -333,17 +350,17 @@ Item {
             }
 
             Text {
-                visible: rowRoot.subtitle.length > 0
+                visible: rowRoot.displaySubtitle.length > 0
                 width: parent.width
-                text: rowRoot.subtitle
+                text: rowRoot.displaySubtitle
                 textFormat: Text.PlainText
-                color: Theme.textSecondary
+                color: rowRoot.searchResultRow ? Theme.textTertiary : Theme.textSecondary
                 font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontSmall + 1
+                font.pixelSize: rowRoot.searchResultRow ? 11 : Theme.fontSmall + 1
                 font.weight: Theme.fontWeightRegular
                 font.hintingPreference: Font.PreferNoHinting
                 wrapMode: Text.WordWrap
-                maximumLineCount: rowRoot.subtitleInFull ? 20 : 2
+                maximumLineCount: rowRoot.subtitleInFull || rowRoot.searchResultRow ? 20 : 2
                 elide: Text.ElideRight
             }
 
@@ -415,7 +432,7 @@ Item {
         readonly property real availableWidth: rowRoot.availableControlWidth
         parent: rowRoot.effectiveStacked ? stackedControlAnchor : wideControlAnchor
         anchors.fill: parent
-        enabled: rowRoot.rowEnabled
+        enabled: rowRoot.rowEnabled && rowRoot.rowExpanded
         implicitWidth: rowRoot.contentImplicitWidth
         implicitHeight: rowRoot.contentImplicitHeight
     }
@@ -437,8 +454,10 @@ Item {
                     parent.width
                         - (newTag.visible ? newTag.width + 8 : 0)
                         - (infoBtn.visible ? infoBtn.width + 6 : 0)))
-            text: parent.row ? parent.row.title : ""
-            textFormat: Text.PlainText
+            text: parent.row && parent.row.searchResultRow
+                ? SettingsIndex.markedTitle(parent.row.displayTitle, parent.row.searchResultRow.query, Theme.settingsMatchFill)
+                : (parent.row ? parent.row.title : "")
+            textFormat: parent.row && parent.row.searchResultRow ? Text.RichText : Text.PlainText
             color: Theme.textPrimary
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontBody

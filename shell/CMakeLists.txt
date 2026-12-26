@@ -373,6 +373,19 @@ foreach(_comp
     SettingsPrivacy.qml
     SettingsRail.qml
     SettingsRow.qml
+    SettingsRows.qml
+    SettingsSpaceRows.qml
+    SettingsGeneralRows.qml
+    SettingsTabsRows.qml
+    SettingsAppearanceRows.qml
+    SettingsMediaRows.qml
+    SettingsPrivacyRows.qml
+    SettingsFallbackRows.qml
+    SettingsPasswordsRows.qml
+    SettingsShortcutsRows.qml
+    SettingsBoostsRows.qml
+    SettingsPerformanceRows.qml
+    SettingsAutomationRows.qml
     SettingsRules.qml
     SettingsSaveStatus.qml
     SettingsResetFooter.qml
@@ -936,6 +949,19 @@ qt_add_qml_module(ravel-shell
         qml/components/SettingsPrivacy.qml
         qml/components/SettingsRail.qml
         qml/components/SettingsRow.qml
+        qml/components/SettingsRows.qml
+        qml/components/SettingsSpaceRows.qml
+        qml/components/SettingsGeneralRows.qml
+        qml/components/SettingsTabsRows.qml
+        qml/components/SettingsAppearanceRows.qml
+        qml/components/SettingsMediaRows.qml
+        qml/components/SettingsPrivacyRows.qml
+        qml/components/SettingsFallbackRows.qml
+        qml/components/SettingsPasswordsRows.qml
+        qml/components/SettingsShortcutsRows.qml
+        qml/components/SettingsBoostsRows.qml
+        qml/components/SettingsPerformanceRows.qml
+        qml/components/SettingsAutomationRows.qml
         qml/components/SettingsRules.qml
         qml/components/SettingsSaveStatus.qml
         qml/components/SettingsResetFooter.qml

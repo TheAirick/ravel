@@ -81,7 +81,7 @@ Item {
         color: Theme.inkA(0.055)
         border.width: 1
         border.color: Theme.settingsControlRim
-        activeFocusOnTab: segRoot.enabled && visible
+        activeFocusOnTab: true
 
         // Focus ring (2 px, offset 2)
         Rectangle {

@@ -53,7 +53,7 @@ Column {
             visible: swatchesRoot.showSystemSwatch
             width: Theme.settingsSwatchSize + 4
             height: Theme.settingsSwatchSize + 4
-            activeFocusOnTab: visible && swatchesRoot.enabled
+            activeFocusOnTab: true
 
             Keys.onSpacePressed: swatchesRoot.activated("system")
             Keys.onReturnPressed: swatchesRoot.activated("system")
@@ -132,7 +132,7 @@ Column {
             visible: swatchesRoot.showClearSwatch
             width: Theme.settingsSwatchSize + 4
             height: Theme.settingsSwatchSize + 4
-            activeFocusOnTab: visible && swatchesRoot.enabled
+            activeFocusOnTab: true
 
             Keys.onSpacePressed: swatchesRoot.activated("")
             Keys.onReturnPressed: swatchesRoot.activated("")
@@ -193,7 +193,7 @@ Column {
 
                 width: Theme.settingsSwatchSize + 4
                 height: Theme.settingsSwatchSize + 4
-                activeFocusOnTab: swatchesRoot.enabled
+                activeFocusOnTab: true
 
                 Keys.onSpacePressed: swatchesRoot.activated(swatchItem.modelData)
                 Keys.onReturnPressed: swatchesRoot.activated(swatchItem.modelData)
@@ -239,7 +239,7 @@ Column {
             id: customBtn
             width: Theme.settingsSwatchSize + 4
             height: Theme.settingsSwatchSize + 4
-            activeFocusOnTab: swatchesRoot.enabled
+            activeFocusOnTab: true
 
             Keys.onSpacePressed: toggleCustom()
             Keys.onReturnPressed: toggleCustom()

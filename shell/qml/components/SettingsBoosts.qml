@@ -3,31 +3,13 @@ import QtQuick.Layouts
 import Ravel.Shell
 
 // RAV-51 Site Boosts page (moved out of Appearance): Enable, custom scripts, and one row per site.
-Column {
+SettingsBoostsRows {
     id: boostsRoot
 
-    property bool stacked: false
-    property bool controlsEnabled: true
-    property Item clampContainer: null
     property var pageHost: null
 
-    readonly property var boostDomains: BoostsManager.discoveredDomains || []
     property string boostCreateFeedback: ""
     property bool boostCreateFeedbackError: false
-
-    function formatBoostKinds(entry) {
-        if (!entry)
-            return ""
-        var hasCss = Boolean(entry.hasCss)
-        var hasJs = Boolean(entry.hasJs)
-        if (hasCss && hasJs)
-            return qsTr("Style \u00B7 Script")
-        if (hasCss)
-            return qsTr("Style")
-        if (hasJs)
-            return qsTr("Script")
-        return ""
-    }
 
     function submitCreateBoost() {
         var res = BoostsManager.createStarterBoost(boostDomainInput.text)
@@ -53,45 +35,9 @@ Column {
         objectName: "settingsCard_boosts"
         groupTitle: qsTr("Site Boosts")
 
-        SettingsRow {
-            objectName: "settingsRow_boosts_enabled"
-            title: qsTr("Enable Site Boosts")
-            subtitle: qsTr("Apply your custom per-site styles automatically with live reload.")
-            stacked: boostsRoot.stacked
-            showDivider: false
-            clickableRow: true
-            rowEnabled: boostsRoot.controlsEnabled
-            onRowClicked: RavelConfig.setBoostsEnabled(!RavelConfig.boostsEnabled)
+        Repeater { model: 1; delegate: boostsRoot.row_boosts_enabled }
 
-            SettingsToggle {
-                objectName: "settingsControl_boosts_enabled"
-                enabled: boostsRoot.controlsEnabled
-                currentValue: RavelConfig.boostsEnabled
-                onActivated: function(val) {
-                    RavelConfig.setBoostsEnabled(Boolean(val))
-                }
-            }
-        }
-
-        SettingsRow {
-            objectName: "settingsRow_boosts_allow_js"
-            title: qsTr("Allow custom scripts")
-            subtitle: qsTr("Off by default for safety. Lets matching script files run when a page finishes loading.")
-            stacked: boostsRoot.stacked
-            showDivider: true
-            clickableRow: true
-            rowEnabled: boostsRoot.controlsEnabled && RavelConfig.boostsEnabled
-            onRowClicked: RavelConfig.setBoostsAllowJs(!RavelConfig.boostsAllowJs)
-
-            SettingsToggle {
-                objectName: "settingsControl_boosts_allow_js"
-                enabled: boostsRoot.controlsEnabled && RavelConfig.boostsEnabled
-                currentValue: RavelConfig.boostsAllowJs
-                onActivated: function(val) {
-                    RavelConfig.setBoostsAllowJs(Boolean(val))
-                }
-            }
-        }
+        Repeater { model: 1; delegate: boostsRoot.row_boosts_allow_js }
     }
 
     // ---- Sites: one row per boosted domain ----
@@ -103,28 +49,7 @@ Column {
             id: boostDomainsRepeater
             model: boostsRoot.boostDomains
 
-            delegate: SettingsRow {
-                id: boostDomainRow
-                required property var modelData
-                objectName: "settingsRow_boost_" + String(modelData.domain || "")
-                title: String(modelData.domain || "")
-                subtitle: boostsRoot.formatBoostKinds(modelData)
-                required property int index
-                stacked: boostsRoot.stacked
-                showDivider: index > 0
-                clickableRow: true
-                rowEnabled: boostsRoot.controlsEnabled && RavelConfig.boostsEnabled
-                onRowClicked: BoostsManager.setDomainEnabled(String(modelData.domain || ""), !Boolean(modelData.enabled))
-
-                SettingsToggle {
-                    objectName: "settingsControl_boost_" + String(boostDomainRow.modelData.domain || "")
-                    enabled: boostsRoot.controlsEnabled && RavelConfig.boostsEnabled
-                    currentValue: Boolean(boostDomainRow.modelData.enabled)
-                    onActivated: function(val) {
-                        BoostsManager.setDomainEnabled(String(boostDomainRow.modelData.domain || ""), Boolean(val))
-                    }
-                }
-            }
+            delegate: boostsRoot.row_boost_
         }
 
         // Create starter boost & open boosts folder row (responsive down to 280 px)
@@ -304,7 +229,6 @@ Column {
             }
         }
     }
-
 
     SettingsResetFooter {
         label: qsTr("Reset Site Boosts")

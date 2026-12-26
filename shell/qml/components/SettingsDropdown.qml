@@ -124,10 +124,14 @@ Item {
         if (!host)
             return
 
+        triggerBtn.forceActiveFocus()
         menuPopup.parent = host
         updatePopupGeometry(host, false)
         menuPopup.open()
     }
+
+    onEnabledChanged: if (!enabled) menuPopup.close()
+    onVisibleChanged: if (!visible) menuPopup.close()
 
     onModelChanged: {
         if (menuPopup.visible && menuPopup.parent)
@@ -150,7 +154,7 @@ Item {
         border.color: triggerBtn.activeFocus
             ? Theme.focusRing
             : (selectedEntry && selectedEntry.stale ? Theme.danger : Theme.settingsControlRim)
-        activeFocusOnTab: dropdown.enabled
+        activeFocusOnTab: true
 
         Keys.onSpacePressed: dropdown.openMenu()
         Keys.onReturnPressed: dropdown.openMenu()
@@ -221,14 +225,66 @@ Item {
         z: 140
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
-        background: Rectangle {
+        background: FrostedBackdrop {
+            active: menuPopup.visible
+            sourceItem: menuPopup.parent
+            sourceOffsetX: menuPopup.x
+            sourceOffsetY: menuPopup.y
             radius: Theme.radiusControl
-            color: Theme.popover
-            border.width: 1
-            border.color: Theme.popoverStroke
+            opaqueFallbackColor: Theme.popover
+        }
+
+        onOpened: {
+            list.forceActiveFocus()
+            list.current = -1
+            for (var i = 0; i < choices.count; ++i) {
+                if (choices.itemAt(i).isSelected && !choices.itemAt(i).isDisabled) {
+                    list.select(i)
+                    return
+                }
+            }
+            list.move(1)
         }
 
         contentItem: Flickable {
+            id: list
+            property int current: -1
+            readonly property int count: choices.count + (footer.visible ? 1 : 0)
+
+            function select(index) {
+                var row = index === choices.count ? footer : choices.itemAt(index)
+                if (!row || !row.visible || row.isDisabled)
+                    return false
+                current = index
+                contentY = Math.max(0, Math.min(row.y, Math.max(contentY, row.y + row.height - height)))
+                return true
+            }
+
+            function move(delta) {
+                for (var i = 1; i <= count; ++i)
+                    if (select((current + i * delta + count) % count))
+                        return
+            }
+
+            Keys.onPressed: function(event) {
+                if (event.key === Qt.Key_Down || event.key === Qt.Key_Up) {
+                    move(event.key === Qt.Key_Down ? 1 : -1)
+                } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                    if (current === choices.count && footer.visible)
+                        footer.choose()
+                    else if (choices.itemAt(current))
+                        choices.itemAt(current).choose()
+                } else if (event.key === Qt.Key_Escape) {
+                    menuPopup.close()
+                } else if (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
+                    menuPopup.close()
+                    triggerBtn.nextItemInFocusChain(event.key === Qt.Key_Tab).forceActiveFocus(Qt.TabFocusReason)
+                } else {
+                    return
+                }
+                event.accepted = true
+            }
+
             clip: true
             contentWidth: width
             contentHeight: menuColumn.implicitHeight
@@ -245,10 +301,25 @@ Item {
                 }
 
                 Repeater {
+                    id: choices
                     model: dropdown.model
 
                     delegate: Rectangle {
                         id: optRow
+                        required property int index
+                        border.width: list.current === index ? 1 : 0
+                        border.color: Theme.focusRing
+                        Accessible.role: Accessible.MenuItem
+                        Accessible.name: String(modelData.label || "")
+                        Accessible.onPressAction: choose()
+
+                        function choose() {
+                            if (!dropdown.enabled || isDisabled || !menuPopup.visible)
+                                return
+                            menuPopup.close()
+                            dropdown.activated(modelData.value)
+                        }
+
                         required property var modelData
                         readonly property bool isSelected: String(modelData.value) === String(dropdown.currentValue)
                         readonly property bool isDisabled: Boolean(modelData.disabled)
@@ -322,10 +393,7 @@ Item {
                             hoverEnabled: true
                             enabled: !optRow.isDisabled
                             cursorShape: optRow.isDisabled ? Qt.ArrowCursor : Qt.PointingHandCursor
-                            onClicked: {
-                                menuPopup.close()
-                                dropdown.activated(optRow.modelData.value)
-                            }
+                            onClicked: optRow.choose()
                         }
                     }
                 }
@@ -339,7 +407,14 @@ Item {
                 }
 
                 Rectangle {
+                    id: footer
                     visible: dropdown.footerActionLabel.length > 0
+                    border.width: list.current === choices.count ? 1 : 0
+                    border.color: Theme.focusRing
+                    function choose() {
+                        menuPopup.close()
+                        dropdown.footerTriggered()
+                    }
                     width: menuColumn.width
                     height: 30
                     radius: 6
@@ -366,10 +441,7 @@ Item {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            menuPopup.close()
-                            dropdown.footerTriggered()
-                        }
+                        onClicked: footer.choose()
                     }
                 }
             }

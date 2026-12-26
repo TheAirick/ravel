@@ -625,6 +625,8 @@ function expandTemplates(ctx) {
                    desc: sid === "automation" ? "Its own, kept, Private, or Share saved logins." : "Off, Sandboxed (no logins), or Share saved logins.",
                    keywords: ["automation", "agent", "logins", "signed in", "signed out", "stay signed in", "sandbox", "sandboxed", "private", "cookies", "share saved logins"],
                    key: "automation.spaces." + sid + ".logins", kind: "segmented" })
+        out.push({ id: "space_domains_" + sid, page: "automation", card: sname, title: "Allowed websites in " + sname,
+                   desc: "", keywords: ["automation", "agent", "domains"], key: "automation.spaces." + sid + ".domains", kind: "chips" })
         if (sid === "automation")
             out.push({ id: "space_sign_out_" + sid, page: "automation", card: sname, title: "Sign out agents",
                        desc: "Signs agents out of every website and deletes their saved logins.",
@@ -771,6 +773,14 @@ function highlightRuns(title, query) {
 
 function escapeHtml(s) {
     return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+}
+
+// Space names, action labels and domains are plain text, even in a marked title.
+function markedTitle(title, query, fill) {
+    return highlightRuns(title, query).map(function(run) {
+        var label = escapeHtml(run.text)
+        return run.hit ? '<span style="background-color:' + fill + '">' + label + '</span>' : label
+    }).join("")
 }
 
 function isFocusableControl(k) {
