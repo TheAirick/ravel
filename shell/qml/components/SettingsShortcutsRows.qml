@@ -202,7 +202,8 @@ SettingsRows {
                 font.hintingPreference: Font.PreferNoHinting
                 clip: true
                 enabled: shortcutsRoot.controlsEnabled && RavelConfig.vimEnabled
-                onEditingFinished: if (enabled && text !== RavelConfig.vimHintChars) shortcutsRoot.applyVimHintChars(text)
+                // Also when the saved letters are typed again: that clears an earlier error and writes nothing.
+                onEditingFinished: if (enabled) shortcutsRoot.applyVimHintChars(text)
             }
         }
     }

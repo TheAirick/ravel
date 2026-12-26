@@ -58,17 +58,88 @@ Rectangle {
     // True while the content column shows results instead of the page.
     property bool showingResults: false
     readonly property bool searching: showingResults && searchQuery.trim().length > 0
-    // Config notifications also refresh action and shortcut models. Replacing
-    // identical matches destroys focused editors and any open menu.
+    // Config notifications also refresh action and shortcut models, mostly with
+    // the same matches.
     property var searchResult: ({ total: 0, groups: [], counts: {}, flat: [] })
     readonly property var matches: searching
         ? SettingsIndex.search(searchQuery, settingsPage.searchContext())
         : ({ total: 0, groups: [], counts: {}, flat: [] })
+    property string _resultsFor: ""         // the search the rows on screen belong to
     onMatchesChanged: {
-        if (JSON.stringify(matches.flat) !== JSON.stringify(searchResult.flat))
+        var words = searching ? searchQuery.trim() : ""
+        var sameSearch = words === _resultsFor
+        _resultsFor = words
+        if (JSON.stringify(matches.flat) === JSON.stringify(searchResult.flat))
+            return
+        if (!sameSearch) {
+            if (searchResult.total > 0) {
+                _leftResults = JSON.stringify(searchResult.flat)
+                _leftRoom = heldRoom
+            }
+            heldRow = null
+            resultsView.clearRows()
             searchResult = matches
+            return
+        }
+        // A setting changed here or elsewhere adds or removes results. Leave the one in use where it is.
+        var current = searchResult.flat[searchHighlight]
+        holdRow(resultsView.pressedRow || heldRow || resultsView.focusedRow()
+            || (highlightPicked ? resultsView.itemForIndex(searchHighlight) : null))
+        resultsView.keepFocus()
+        searchResult = matches
+        // Until the person picks a result, the first one is highlighted.
+        var at = current && highlightPicked ? matches.flat.findIndex(function(entry) { return entry.id === current.id }) : 0
+        searchHighlight = at >= 0 ? at : Math.max(0, Math.min(searchHighlight, matches.total - 1))
     }
     property int searchHighlight: 0
+    // False until the pointer, the arrows or Tab choose a result.
+    property bool highlightPicked: false
+
+    // The page scrolls along while results come and go above `heldRow`, for as long as rows are
+    // still being laid out and unfolding, or until the person scrolls or moves on.
+    property Item heldRow: null
+    property real _heldAt: 0
+    // Empty space below the results, when they are too short to scroll that far without it.
+    // It goes away as the person scrolls up. Back brings it back with the same results.
+    property real heldRoom: 0
+    property string _leftResults: ""
+    property real _leftRoom: 0
+    readonly property real heldTop: rowTop(heldRow)
+    onHeldTopChanged: if (heldRow) settingsPage.keepHeldRow()
+
+    function rowTop(row) {
+        var y = 0
+        for (var item = row; item && item !== contentFlick.contentItem; item = item.parent)
+            y += item.y
+        return y
+    }
+
+    function holdRow(row) {
+        if (row !== settingsPage.heldRow) {
+            settingsPage.heldRow = null
+            settingsPage._heldAt = settingsPage.rowTop(row) - contentFlick.contentY
+            settingsPage.heldRow = row
+        }
+        heldTimer.restart()
+    }
+
+    function keepHeldRow() {
+        var end = Math.max(0, contentFlick.ownHeight - contentFlick.height)
+        if (settingsPage.heldRow) {
+            var y = Math.max(0, settingsPage.heldTop - settingsPage._heldAt)
+            settingsPage.heldRoom = Math.max(0, y - end)
+            contentFlick.contentY = y
+        } else if (settingsPage.heldRoom > 0) {
+            settingsPage.heldRoom = settingsPage.searching
+                ? Math.max(0, Math.min(settingsPage.heldRoom, contentFlick.contentY - end)) : 0
+        }
+    }
+
+    Timer {
+        id: heldTimer
+        interval: 500
+        onTriggered: settingsPage.heldRow = null
+    }
     readonly property string resultsTitle: !searching ? ""
         : (searchResult.total === 1 ? qsTr("1 result for \u201C%1\u201D").arg(searchQuery.trim())
             : qsTr("%1 results for \u201C%2\u201D").arg(searchResult.total).arg(searchQuery.trim()))
@@ -254,6 +325,8 @@ Rectangle {
         settingsPage.searchQuery = String(text || "")
         settingsPage.showingResults = settingsPage.searchQuery.trim().length > 0
         settingsPage.searchHighlight = 0
+        settingsPage.highlightPicked = false
+        settingsPage.heldRow = null
         if (settingsPage.showingResults) {
             contentFlick.contentY = 0
             if (FallbackLauncher.ensureDiscovered !== undefined)
@@ -285,6 +358,8 @@ Rectangle {
         var n = settingsPage.searchResult.total
         if (n <= 0)
             return
+        settingsPage.heldRow = null
+        settingsPage.highlightPicked = true
         settingsPage.searchHighlight = (settingsPage.searchHighlight + delta + n) % n
         var item = resultsView.itemForIndex(settingsPage.searchHighlight)
         if (item) {
@@ -592,6 +667,8 @@ Rectangle {
         } else if (anchor.length > 0 && settingsPage.currentAnchor === anchor && !settingsPage.showingResults) {
             settingsPage.jumpToAnchor(anchor)
         } else if (restoreY > 0) {
+            if (settingsPage.searching && JSON.stringify(settingsPage.searchResult.flat) === settingsPage._leftResults)
+                settingsPage.heldRoom = settingsPage._leftRoom
             contentFlick.contentY = Math.max(0, Math.min(restoreY, contentFlick.contentHeight - contentFlick.height))
         }
     }
@@ -1173,9 +1250,14 @@ Rectangle {
                 objectName: "settingsContentFlickable"
                 anchors.fill: parent
                 contentWidth: width
-                contentHeight: centerWrapper.y + centerColumn.implicitHeight + 40
+                readonly property real ownHeight: centerWrapper.y + centerColumn.implicitHeight + 40
+                contentHeight: ownHeight + settingsPage.heldRoom
                 boundsBehavior: Flickable.StopAtBounds
                 clip: true
+                onOwnHeightChanged: settingsPage.keepHeldRow()
+                onHeightChanged: settingsPage.keepHeldRow()
+                onContentYChanged: if (!settingsPage.heldRow) settingsPage.keepHeldRow()
+                onMovementStarted: settingsPage.heldRow = null
 
                 HoverHandler {
                     id: flickHover
@@ -1185,6 +1267,7 @@ Rectangle {
                     id: vScroll
                     objectName: "settingsVerticalScrollBar"
                     readonly property bool needsScroll: contentFlick.contentHeight > contentFlick.height + 1
+                    onPressedChanged: settingsPage.heldRow = null
                     anchors.right: parent.right
                     anchors.rightMargin: 3
                     anchors.top: parent.top
@@ -1510,7 +1593,12 @@ Rectangle {
                             tabManager: settingsPage.tabManager
                             sourceTabId: settingsPage.tabId
                             onActivated: function(index) { settingsPage.activateResult(index) }
-                            onHovered: function(index) { if (index >= 0) settingsPage.searchHighlight = index }
+                            onHovered: function(index) {
+                                if (index < 0)
+                                    return
+                                settingsPage.searchHighlight = index
+                                settingsPage.highlightPicked = true
+                            }
                             onFocused: function(index) {
                                 settingsPage.searchHighlight = index
                                 settingsPage.moveSearchHighlight(0)

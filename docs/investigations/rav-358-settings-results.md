@@ -13,6 +13,30 @@ and restart notices on the row. Set `showHelpInSearch` for important instruction
 or privacy notices. The search view supplies the title, match marks, breadcrumb
 and separate Show in section button.
 
+## Results that come and go
+
+A setting can add or remove results while it is being changed. Turning assistants
+on adds results for each Space, above the switch itself. Within one search, rows
+are kept by index id, so only the results that changed are made or removed. The
+page scrolls with the row in use: the pressed one, else the one with the keyboard,
+else the highlighted one. It stops following when the person scrolls or moves to
+another result. A new search makes all its rows again.
+
+The results can end too soon for the page to scroll that far. It then makes room
+below them (`heldRoom`), so the switch stays under the pointer. The room shrinks
+as the person scrolls up, is never there on a section, and comes back with Back
+when the results are still the same.
+
+Until the person picks a result with the pointer, the arrows or Tab, the first
+one stays highlighted. With assistants off, the other assistants settings are
+disabled, so Tab passes them by. If one of them had the keyboard, the page gets it.
+
+One limit is left: when results above go away and the page is already at its top,
+the row moves up, because there is nothing left to scroll.
+
+Adding a Space makes the controls of every Space again, because the Spaces list is
+reset. If one of them had the keyboard, its replacement gets it back.
+
 ## Coverage at the time of this change
 
 | Section | Fixed settings | Live settings |
@@ -48,4 +72,7 @@ It checks editing and navigation separately, including saves, a conflicting file
 edit, recovery, conditional controls, keyboard menu dismissal and narrow layout.
 The existing search sweep still checks navigation and focus for every indexed
 destination. Set RAVEL_SETTINGS_SHOT_DIR when running the gate to capture the
-light and dark search views and the narrow switch.
+light and dark search views and the narrow switch. Step
+19a.changing-results flips the assistants switches with the keyboard and the
+pointer and checks place, focus, highlight and Back. Step 19a.hint-characters
+checks that a refused entry clears once the saved letters are typed again.
