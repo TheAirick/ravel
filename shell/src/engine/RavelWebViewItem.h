@@ -21,6 +21,10 @@ namespace WebView {
 struct ContextMenuRequest;
 }
 
+namespace Web::UIEvents {
+enum MouseButton : u8;
+}
+
 namespace Web::HTML {
 struct PreparedNavigationDescriptor;
 struct FileFilter;
@@ -294,6 +298,7 @@ public:
     WebView::ViewImplementation const* pageViewPtr() const;
     qlonglong engineViewId() const;
     String pageViewHandle() const;
+    // Whether the link the page is opening now is a plain middle-click's, which then can't open another.
     bool takeMiddleClickForLink();
     bool recentClickHadCtrlOrMiddleModifier() const;
     bool recentUserGestureForLinkRouting() const;
@@ -961,7 +966,28 @@ private:
     Qt::KeyboardModifiers m_lastMouseModifiers { Qt::NoModifier };
     Qt::MouseButton m_lastMouseButton { Qt::NoButton };
     QElapsedTimer m_lastMouseEventTimer;
-    bool m_middleClickPending { false };
+    // RAV-357: the clicks the page has yet to answer, oldest first, and the middle-clicks it answered lately without
+    // opening their link. The engine sends a page its input in order and says when the page is done with each part.
+    struct PageClick {
+        Web::UIEvents::MouseButton button {};
+        bool plainMiddle { false };
+        bool onLink { false };
+        bool otherInputSince { false };
+        bool opened { false };
+        quint64 press { 0 };
+        quint64 release { 0 }; // 0 while the button is held
+        QElapsedTimer age; // since the press, the release, or the page's answer to it
+    };
+    void notePagePress(Web::UIEvents::MouseButton button, Qt::KeyboardModifiers modifiers);
+    void notePageRelease(Web::UIEvents::MouseButton button, Qt::KeyboardModifiers modifiers);
+    void notePageAnswered(Web::UIEvents::MouseButton button, bool release);
+    void noteOtherPageInput();
+    void dropPressedPageClicks();
+    void dropAnsweredPageClicks();
+    bool pageStillAnswers(PageClick const& click) const;
+    QList<PageClick> m_pageClicks;
+    quint64 m_pageClickInputs { 0 };
+    quint64 m_pageClickInputsAnswered { 0 };
     QElapsedTimer m_lastLinkGestureTimer;
     QElapsedTimer m_lastAutomationKeyTimer;
     int m_clickCount { 0 };

@@ -683,8 +683,10 @@ void TabManager::bindToWebApplication()
                 || hints.height.has_value()
                 || hints.picture_in_picture_window.has_value();
             bool const hasNamedTarget = !traversable.target_name().is_empty();
-            if (!fromPeek && !isPopupWindow && !hasNamedTarget && sourceTabView && sourceTabView->takeMiddleClickForLink())
+            if (!fromPeek && !isPopupWindow && !hasNamedTarget && sourceTabView && sourceTabView->takeMiddleClickForLink()) {
                 activate = switchOnMiddleClick(sourceTabId);
+                sourceHadCtrlOrMiddle = true; // whatever was clicked since
+            }
             auto const* cfg = effectiveConfig();
             bool const isPrivate = parentIsPrivate.value_or(false);
             bool const essentialInSandboxedSpace = sourceIsEssential && isWorkspaceSandboxed(m_currentWorkspaceId);
@@ -831,10 +833,11 @@ void TabManager::bindToWebApplication()
             bool const isFormSubmission = (navigation.csp_navigation_type == Web::ContentSecurityPolicy::Directives::NavigationType::FormSubmission);
             bool const hasDocumentResource = !navigation.document_resource.has<Empty>();
             auto* sourceViewItem = selfForPeek->webViewForTab(sourceId);
-            bool const activate = !fromPeek && !isFormSubmission && !hasDocumentResource
-                    && sourceViewItem && sourceViewItem->takeMiddleClickForLink()
-                ? selfForPeek->switchOnMiddleClick(sourceId) : activate_tab == Web::HTML::ActivateTab::Yes;
-            bool const hadCtrlOrMiddle = sourceViewItem && sourceViewItem->recentClickHadCtrlOrMiddleModifier();
+            bool const fromMiddleClick = !fromPeek && !isFormSubmission && !hasDocumentResource
+                && sourceViewItem && sourceViewItem->takeMiddleClickForLink();
+            bool const activate = fromMiddleClick ? selfForPeek->switchOnMiddleClick(sourceId)
+                                                  : activate_tab == Web::HTML::ActivateTab::Yes;
+            bool const hadCtrlOrMiddle = fromMiddleClick || (sourceViewItem && sourceViewItem->recentClickHadCtrlOrMiddleModifier());
             bool const hadAgentInput = sourceViewItem && sourceViewItem->recentAutomationInput();
             bool const staysInMiniRavel = fromPeek && selfForPeek->m_onlyMiniRavel;
             auto linkNavigation = (activate && !fromPeek) || staysInMiniRavel ? RavelWebViewItem::makeLinkNavigation(navigation) : nullptr;

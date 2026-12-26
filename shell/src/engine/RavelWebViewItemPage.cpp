@@ -89,6 +89,7 @@ void clearAllPageViewCallbacks(RavelPageView& view)
     view.on_update_select_dropdown = nullptr;
     view.on_close_select_dropdown = nullptr;
     view.on_request_file_picker = nullptr;
+    view.on_finish_handling_mouse_event = nullptr;
 }
 
 } // namespace RavelWebViewItemInternal
@@ -690,6 +691,7 @@ void RavelWebViewItem::ensurePageView()
         if (!safeCommitThis || !safeCommitThis->m_pageView)
             return;
         safeCommitThis->releaseSettledLinkNavigationsSoon();
+        safeCommitThis->dropAnsweredPageClicks();
         QString committed;
         if (safeCommitThis->m_pageView->has_traversable()) {
             committed = qstring_from_ak_string(safeCommitThis->m_pageView->url().serialize());
@@ -725,6 +727,11 @@ void RavelWebViewItem::ensurePageView()
             m_themeColor = next;
             emit themeColorChanged();
         }
+    };
+
+    m_pageView->on_finish_handling_mouse_event = [this](Web::MouseEvent const& event, Web::EventResult) {
+        if (event.type == Web::MouseEvent::Type::MouseDown || event.type == Web::MouseEvent::Type::MouseUp)
+            notePageAnswered(event.button, event.type == Web::MouseEvent::Type::MouseUp);
     };
 
     m_pageView->on_link_hover = [this](URL::URL const& hovered) {
@@ -940,6 +947,7 @@ void RavelWebViewItem::ensurePageView()
         if (!safeThis)
             return;
         safeThis->releaseSettledLinkNavigationsSoon();
+        safeThis->m_pageClicks.clear();
         safeThis->releaseCrashDiagnostics();
         safeThis->m_lastCrashedPid = safeThis->m_webContentPid;
         safeThis->m_lastCrashTimestampMs = CrashDiagnostics::nowMonotonicMs();

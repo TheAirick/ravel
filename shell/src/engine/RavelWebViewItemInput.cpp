@@ -223,6 +223,8 @@ void RavelWebViewItem::sendAgentPointerClickCss(qreal cssX, qreal cssY)
     if (!m_pageView)
         return;
     m_lastLinkGestureTimer.invalidate(); // what follows isn't the person's doing
+    notePagePress(Web::UIEvents::MouseButton::Primary, Qt::NoModifier);
+    notePageRelease(Web::UIEvents::MouseButton::Primary, Qt::NoModifier);
     double const dpr = m_pageView->device_pixel_ratio() > 0.0 ? m_pageView->device_pixel_ratio() : 1.0;
     double const zoom = m_zoomLevel > 0.0 ? m_zoomLevel : 1.0;
     double const scale = dpr * zoom;
@@ -285,7 +287,8 @@ void RavelWebViewItem::sendSyntheticClickForTesting(
     if (!m_pageView)
         return;
     m_lastMouseModifiers = modifiers;
-    m_middleClickPending = button == Qt::MiddleButton;
+    notePagePress(to_web_mouse_button(button), modifiers);
+    notePageRelease(to_web_mouse_button(button), modifiers);
     m_lastMouseButton = button;
     m_lastMouseEventTimer.start();
     if (button == Qt::LeftButton && !(modifiers & (Qt::ControlModifier | Qt::ShiftModifier)))
@@ -411,7 +414,7 @@ void RavelWebViewItem::mousePressEvent(QMouseEvent* event)
     m_lastClickPosition = event->position();
     m_lastClickButton = event->button();
     m_lastMouseModifiers = event->modifiers();
-    m_middleClickPending = event->button() == Qt::MiddleButton;
+    notePagePress(button, event->modifiers());
     m_lastMouseButton = event->button();
     m_lastMouseEventTimer.start();
     if (event->button() == Qt::LeftButton && !(event->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier)))
@@ -488,6 +491,7 @@ void RavelWebViewItem::mouseReleaseEvent(QMouseEvent* event)
         static_cast<int>(std::lround(event->globalPosition().y() * dpr)),
     };
 
+    notePageRelease(button, event->modifiers());
     m_pageView->enqueue_input_event(Web::MouseEvent {
         Web::MouseEvent::Type::MouseUp,
         pos,
@@ -561,6 +565,7 @@ void RavelWebViewItem::mouseUngrabEvent()
     m_mouseButtonsPressed = Qt::NoButton;
     setKeepMouseGrab(false);
     if (hadButtons && m_pageView) {
+        dropPressedPageClicks();
         m_pageView->enqueue_input_event(Web::MouseEvent {
             Web::MouseEvent::Type::MouseCancel,
             { 0, 0 },
@@ -899,7 +904,7 @@ void RavelWebViewItem::cancelPendingVimProbe(bool replayKeys)
 
 void RavelWebViewItem::keyPressEvent(QKeyEvent* event)
 {
-    m_middleClickPending = false;
+    noteOtherPageInput();
     if (!event->isAutoRepeat())
         disarmAgentFilePicker(0, AgentFilePickerDisarmReason::UserInput);
     // RAV-57 M6: only the keys that activate a focused link or button count as a user gesture for
