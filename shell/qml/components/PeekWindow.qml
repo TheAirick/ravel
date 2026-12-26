@@ -468,7 +468,8 @@ Window {
         copiedResetTimer.stop()
 
         if (isInternal) {
-            requestCloseWithAction("open-settings", "", nextUrl, wantFocusUrl)
+            if (_asksToLeave() || keepOwnPage())
+                requestCloseWithAction("open-settings", "", nextUrl, wantFocusUrl)
             return
         }
 
@@ -497,14 +498,17 @@ Window {
             miniRavels.reportRoom(peekWin)
         }
 
-        // A tab's page showing here goes back to its own row; it is never replaced or closed.
-        peekWin.returnHostedTab()
-
         var wasSettings = peekWin.isSettingsMode
         var contextChanged = wasSettings
             || peekWin.sourceWorkspaceId !== nextSpaceId
             || peekWin.peekPrivateSession !== nextPrivate
             || peekWin.peekFromEssential !== nextFromEssential
+
+        // From another Space this window starts over, so a page in use here gets its own window first.
+        if (contextChanged && !keepOwnPage())
+            return
+        // A tab's page showing here goes back to its own row; it is never replaced or closed.
+        peekWin.returnHostedTab()
 
         if (peekWin.peekActive && peekWin.visible && !contextChanged) {
             // Reuse the single clean Peek WebView cleanly without leaking any WebContent process.
@@ -558,7 +562,8 @@ Window {
 
     // ---- A tab's live page in Mini Ravel (RAV-192) ----
 
-    // "Open in Mini Ravel" on a tab. A page of Mini Ravel's own closes first and may ask to stay.
+    // "Open in Mini Ravel" on a tab. A page of Mini Ravel's own that is in use moves to its own window;
+    // any other closes first.
     function openTab(tabId) {
         if (!peekWin.tabManager)
             return
@@ -567,6 +572,8 @@ Window {
             peekWin.requestActivate()
             return
         }
+        if (!_asksToLeave() && !keepOwnPage())
+            return
         peekWin._pendingHostTabId = tabId
         requestCloseWithAction("host-tab", "", "", false)
     }
@@ -600,6 +607,8 @@ Window {
         var hosted = peekWin.tabManager.hostTabInMiniRavel(tabId)
         peekWin._keepOpenWhenTabLeaves = false
         if (!hosted) {
+            if (peekWin.hostingTab)
+                return // no room for one more, so the page that was here stays
             if (alreadyOpen)
                 completeDismissPeek(false)
             peekWin._showsTab = false
@@ -644,6 +653,27 @@ Window {
         peekWin.raise()
         peekWin.requestActivate()
         Qt.callLater(function() { if (peekWin.activeWebView) peekWin.activeWebView.forceActiveFocus() })
+    }
+
+    // The page is already closing, or asking whether to leave: that answer decides.
+    function _asksToLeave(): bool {
+        return peekWin._pendingCloseAction.length > 0
+            || Boolean(peekWin.activeWebView && peekWin.activeWebView.beforeUnloadPending)
+    }
+
+    // Something else is about to show here. A page in use (unsent text, a call, a download) becomes a link's
+    // tab, live, and returnHostedTab() then gives it a window of its own. False when it can't: it comes to
+    // the person and nothing may replace it.
+    function keepOwnPage(): bool {
+        if (peekWin.hostingTab || !webViewLoader.item || !peekWin.miniRavels || !peekWin.tabManager.miniRavelIsNeeded(0))
+            return true
+        if (!peekWin.tabManager.turnMiniRavelPageIntoTab()) {
+            peekWin.bringHere()
+            return false
+        }
+        peekWin._showsTab = true
+        peekWin.syncHostedTabView()
+        return true
     }
 
     // Puts a tab's page back in its own row, without showing it, because Mini Ravel shows something else.
