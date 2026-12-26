@@ -15080,6 +15080,148 @@ void test_rav309_leaving_a_split()
     }
 }
 
+// A pinned tab beside a loose page is only lent to that split: what archives the page sends the tab home.
+void test_rav309_archiving_beside_a_pinned_tab()
+{
+    qint64 const now = QDateTime::currentMSecsSinceEpoch();
+    qint64 const hour = 3600LL * 1000LL;
+    using Ids = QVector<int>;
+    auto idsOf = [](Ravel::TabManager const& m, bool pinned) {
+        Ids ids;
+        for (auto const& t : m.tabs()) {
+            if (t.isPinned == pinned && !t.isEssential)
+                ids.append(t.id);
+        }
+        return ids;
+    };
+    auto urlsOf = [](Ravel::TabManager const& m) {
+        QStringList names;
+        for (auto const& t : m.tabs()) {
+            if (!t.isPinned && !t.isEssential)
+                names.append(QUrl(t.url).host().section(QLatin1Char('.'), 0, 0));
+        }
+        return names.join(QLatin1Char(' '));
+    };
+    // Pinned c, b, d. Today a, e, f, with b lent to a and f in front.
+    struct Lent : SplitTabs {
+        Ravel::RavelConfig cfg { false };
+        int f;
+        explicit Lent(bool stacked = false)
+        {
+            cfg.loadFromTomlStrings(QStringLiteral("[tabs]\narchive_after = \"12h\"\n"));
+            m.setConfigForTesting(&cfg);
+            f = tab("f");
+            for (int id : { c, b, d })
+                m.setTabPinned(id, true);
+            m.reorderTabRelative(b, c, true);
+            m.reorderTabRelative(d, b, true);
+            if (stacked) {
+                m.stackTabs(c, d);
+                m.reorderTabRelative(b, d, true);
+            }
+        }
+        ~Lent() { m.setConfigForTesting(nullptr); }
+        bool lend() { return drop(a, b, "right") && !m.tabById(b)->isPinned && m.activateTab(f); }
+    };
+
+    enum Way { Clear, ClearButton, Expiry, RestoredExpiry };
+    for (Way const way : { Clear, ClearButton, Expiry, RestoredExpiry }) {
+        for (bool const stacked : { false, true }) {
+            static char const* const names[] = { "Clear", "the Clear button", "13 hours", "a restart and 13 hours" };
+            auto say = [&](char const* what) {
+                return QStringLiteral("RAV-309: %1%2: %3").arg(QLatin1String(names[way]), stacked ? QStringLiteral(" (below a stack)") : QString(), QLatin1String(what)).toUtf8();
+            };
+            Lent s(stacked);
+            Ids const pinned = idsOf(s.m, true);
+            QString const space = s.m.tabById(s.b)->workspaceId;
+            check(pinned == (stacked ? Ids { s.c, s.d, s.b } : Ids { s.c, s.b, s.d }) && s.lend() && urlsOf(s.m) == QStringLiteral("a b e f"), say("the pinned tab is beside the page").constData());
+
+            Ravel::TabManager later;
+            later.setAutoSaveEnabled(false);
+            later.setConfigForTesting(&s.cfg);
+            if (way == RestoredExpiry)
+                check(later.restoreSessionFromJson(QJsonDocument::fromJson(QJsonDocument(s.m.serializeSessionToJson()).toJson()).object(), false) && later.activeTabId() == s.f, say("the session comes back").constData());
+            Ravel::TabManager& m = way == RestoredExpiry ? later : s.m;
+            Ravel::RavelWebViewItem view;
+            m.attachWebView(s.b, &view);
+            bool const loaded = m.tabById(s.b)->isLoaded;
+
+            if (way == Clear)
+                m.clearTodayTabs();
+            else if (way == ClearButton)
+                m.requestClearTodayTabs();
+            else
+                m.runAutoArchivePass(now + 13 * hour);
+
+            auto home = [&] {
+                auto const* tab = m.tabById(s.b);
+                return tab && tab->isPinned && tab->splitGroupId.isEmpty() && tab->groupId.isEmpty() && !tab->splitReturn && tab->workspaceId == space
+                    && tab->webView == &view && tab->isLoaded == loaded && idsOf(m, true) == pinned;
+            };
+            check(home(), say("it is back in its place in Pinned, the same tab and page").constData());
+            if (stacked)
+                check(m.tabById(s.c) && !m.tabById(s.c)->stackId.isEmpty() && m.tabById(s.c)->stackId == m.tabById(s.d)->stackId, say("the stack above it is whole").constData());
+            check(m.lastArchivedCount() == 2 && m.archivedCount() == 2 && urlsOf(m) == QStringLiteral("f") && m.splitGroups().isEmpty() && m.activeTabId() == s.f,
+                say("the ordinary tabs are archived, and only those").constData());
+            check(m.undoLastArchive() == 2 && home() && urlsOf(m) == QStringLiteral("a e f") && m.archivedCount() == 0,
+                say("Undo brings those back in their order, and the pinned tab stays one pinned tab").constData());
+        }
+    }
+
+    for (bool const restored : { false, true }) {
+        Lent s;
+        s.lend();
+        Ravel::TabManager later;
+        later.setAutoSaveEnabled(false);
+        later.setConfigForTesting(&s.cfg);
+        if (restored)
+            later.restoreSessionFromJson(s.m.serializeSessionToJson(), false);
+        Ravel::TabManager& m = restored ? later : s.m;
+        check(m.runAutoArchivePass(now + 11 * hour) == 0 && urlsOf(m) == QStringLiteral("a b e f") && split_text(m, s.a) == QStringLiteral("a b") && !m.tabById(s.b)->isPinned,
+            restored ? "RAV-309: 11 hours after a restart nothing changes" : "RAV-309: after 11 hours nothing changes");
+    }
+    {
+        // The split goes on without the archived page: the tab stays in it, and Undo still counts it in Today.
+        for (bool const clears : { true, false }) {
+            Lent s;
+            int const g = s.tab("g");
+            s.lend();
+            s.drop(s.b, g, "bottom");
+            s.m.activateTab(s.f);
+            s.m.setTabAudibleForTesting(g, true);
+            QString const before = urlsOf(s.m);
+            clears ? s.m.clearTodayTabs() : s.m.runAutoArchivePass(now + 13 * hour);
+            auto const* lent = s.m.tabById(s.b);
+            check(lent && !lent->isPinned && !lent->splitGroupId.isEmpty() && lent->splitGroupId == s.m.tabById(g)->splitGroupId && !s.m.tabById(s.a) && !s.m.tabById(s.e),
+                clears ? "RAV-309: Clear leaves it in a split that another page keeps going" : "RAV-309: 13 hours leave it in a split that another page keeps going");
+            check(s.m.undoLastArchive() == 2 && urlsOf(s.m) == before && s.m.unsplitTab(s.b) && idsOf(s.m, true) == Ids { s.c, s.b, s.d },
+                "RAV-309: Undo gives the same order, and it still knows its place");
+        }
+    }
+    {
+        // Lent into a loose folder, and out of a pinned one.
+        Lent s;
+        QString const loose = s.m.createGroup(QStringLiteral("Loose"));
+        QString const work = s.m.createGroup(QStringLiteral("Work"));
+        s.m.setTabGroup(s.a, loose);
+        s.m.setTabGroup(s.b, work);
+        s.m.setGroupPinned(work, true);
+        check(s.lend() && s.m.tabById(s.b)->groupId == loose, "RAV-309: a tab of a pinned folder is beside a page in a loose one");
+        s.m.clearTodayTabs();
+        auto isBack = [&] { return s.m.tabById(s.b) && s.m.tabById(s.b)->isPinned && s.m.tabById(s.b)->groupId == work; };
+        check(isBack() && !s.m.groupById(loose), "RAV-309: Clear sends it back to its folder and leaves no empty one");
+        s.m.undoLastArchive();
+        check(isBack() && s.m.groupById(loose) && urlsOf(s.m).split(QLatin1Char(' ')).size() == 3, "RAV-309: and Undo brings back the loose folder without it");
+    }
+    {
+        // A pinned tab that the person moved with its split is an ordinary tab by now.
+        Lent s;
+        s.lend();
+        s.m.setSplitGroupFolder(s.m.tabById(s.b)->splitGroupId, s.m.createGroup(QStringLiteral("Folder")));
+        check(s.m.runAutoArchivePass(now + 13 * hour) == 3 && !s.m.tabById(s.b), "RAV-309: moved into a loose folder on purpose, it is archived like the rest");
+    }
+}
+
 int main(int argc, char* argv[])
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -15095,6 +15237,7 @@ int main(int argc, char* argv[])
     test_rav309_drops_and_moves();
     test_rav309_shapes_are_kept();
     test_rav309_leaving_a_split();
+    test_rav309_archiving_beside_a_pinned_tab();
     test_rav268_closed_folder_comes_back();
     test_rav281_cleared_sandbox_forgets_closed_tabs();
     test_rav282_cleared_sandbox_forgets_archived_tabs();
