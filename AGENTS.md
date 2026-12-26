@@ -99,6 +99,9 @@ nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-tab-drag
 # RAV-264: a split's hover cards, the handle in the frame above each page, moving halves, keys and menu;
 # no page changes size in any frame of a drag, and a site's own top bar keeps its clicks
+# RAV-309: every shape of up to four pages, dropping each kind of tab on a page's edge, the gaps, the
+# sidebar's map, windows too small for the shape, and each page's questions over that page only
+# (RAVEL_SPLIT_VIEW_ONLY=live: 45 s of random moves, not part of the gate)
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-split-view
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-start-page
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-theme-sync

@@ -1,0 +1,139 @@
+import QtQuick
+import Ravel.Shell
+
+// RAV-309: what one page asks the person, over that page and nothing else, whichever page is in front:
+// reading the clipboard, saving several files, and leaving with changes. Fills its page. A question the
+// page has no height left for waits until the one above it is answered.
+Item {
+    id: questions
+
+    property Item view: null
+    // The top right corner that the find bar covers.
+    property real cornerWidth: 0
+    property real cornerHeight: 0
+
+    readonly property bool asksPaste: Boolean(view && view.pasteConfirmationPending)
+    readonly property bool asksLeave: Boolean(view && view.beforeUnloadPending)
+    readonly property var downloads: questions.downloadsOf(questions.view, DownloadGuard.revision)
+    readonly property bool asksDownload: Number(downloads.count) > 0
+    // Files the person allowed that couldn't be fetched again (blob: or data: addresses, or a request that
+    // failed); the page has to start them again.
+    readonly property bool tellsDownload: !asksDownload && Number(downloads.notice) > 0
+
+    readonly property real widest: Math.max(asksPaste ? pasteConfirmBar.width : 0, asksDownload ? downloadPromptBar.width : 0,
+        tellsDownload ? downloadNoticeBar.width : 0, asksLeave ? beforeUnloadBar.width : 0)
+    readonly property real first: Theme.spaceSm
+        + (cornerWidth > 0 && (width + widest) / 2 + Theme.spaceSm > width - cornerWidth ? cornerHeight : 0)
+    readonly property real second: first + (asksPaste ? pasteConfirmBar.height + Theme.spaceSm : 0)
+    readonly property real third: second + (asksDownload ? downloadPromptBar.height + Theme.spaceSm
+        : tellsDownload ? downloadNoticeBar.height + Theme.spaceSm : 0)
+
+    clip: true
+
+    function downloadsOf(view: var, revision: int): var {
+        if (!view || revision < 0)
+            return { count: 0, site: "", more: false, notice: 0, noticeFiles: [] }
+        return {
+            count: DownloadGuard.promptCount(view),
+            site: DownloadGuard.promptSite(view),
+            more: DownloadGuard.promptMore(view),
+            notice: DownloadGuard.noticeCount(view),
+            noticeFiles: DownloadGuard.noticeFiles(view)
+        }
+    }
+
+    function fits(at: real, size: real): bool {
+        return at <= questions.first || at + size <= questions.height
+    }
+
+    // "<site>" in bold, then "wants to download multiple files · 12 files".
+    function downloadPromptMessage(count: int, more: bool): string {
+        const files = more ? qsTr("%1+ files").arg(count) : (count === 1 ? qsTr("1 file") : qsTr("%1 files").arg(count))
+        return qsTr("wants to download multiple files") + " \u00B7 " + files
+    }
+
+    // "2 files from this page couldn't be saved (a.zip, b.zip). Start them again from the page."
+    // The names are left out when they don't fit.
+    function downloadNoticeMessage(count: int, files: var): string {
+        const names = (files || []).join(", ")
+        const list = names.length > 0 && names.length <= 60 ? " (" + names + ")" : ""
+        return count === 1
+            ? qsTr("1 file from this page couldn't be saved%1. Start it again from the page.").arg(list)
+            : qsTr("%1 files from this page couldn't be saved%2. Start them again from the page.").arg(count).arg(list)
+    }
+
+    // Only for a page's own script that reads the clipboard (navigator.clipboard.read*()).
+    PermissionPromptBar {
+        id: pasteConfirmBar
+        objectName: "pasteConfirmBar"
+        visible: questions.asksPaste
+        wraps: true
+        y: questions.first
+        anchors.horizontalCenter: parent.horizontalCenter
+        iconName: "copy"
+        message: qsTr("Allow this page to read your clipboard?")
+        allowText: qsTr("Allow Paste")
+        denyText: qsTr("Deny")
+        allowObjectName: "pasteConfirmAllowButton"
+        denyObjectName: "pasteConfirmDenyButton"
+        onAllowClicked: questions.view.answerPasteConfirmation(true)
+        onDenyClicked: questions.view.answerPasteConfirmation(false)
+    }
+
+    // RAV-57 M6: a page started more downloads without a fresh click; they wait here.
+    PermissionPromptBar {
+        id: downloadPromptBar
+        objectName: "downloadPromptBar"
+        visible: questions.asksDownload && questions.fits(y, height)
+        wraps: true
+        y: questions.second
+        anchors.horizontalCenter: parent.horizontalCenter
+        iconName: "download"
+        subject: String(questions.downloads.site || "").length > 0 ? String(questions.downloads.site) : qsTr("This page")
+        message: questions.downloadPromptMessage(questions.downloads.count, questions.downloads.more)
+        allowText: qsTr("Allow")
+        denyText: qsTr("Block")
+        subjectObjectName: "downloadPromptSite"
+        messageObjectName: "downloadPromptMessage"
+        allowObjectName: "downloadPromptAllowButton"
+        denyObjectName: "downloadPromptBlockButton"
+        onAllowClicked: DownloadGuard.answerPrompt(questions.view, true)
+        onDenyClicked: DownloadGuard.answerPrompt(questions.view, false)
+    }
+
+    PermissionPromptBar {
+        id: downloadNoticeBar
+        objectName: "downloadNoticeBar"
+        visible: questions.tellsDownload && questions.fits(y, height)
+        wraps: true
+        y: questions.second
+        anchors.horizontalCenter: parent.horizontalCenter
+        iconName: "download"
+        message: questions.downloadNoticeMessage(questions.downloads.notice, questions.downloads.noticeFiles)
+        allowText: qsTr("OK")
+        denyText: ""
+        messageObjectName: "downloadNoticeMessage"
+        allowObjectName: "downloadNoticeOkButton"
+        onAllowClicked: DownloadGuard.dismissNotice(questions.view)
+    }
+
+    // RAV-73: Leave or Stay when a page asks before it closes.
+    PermissionPromptBar {
+        id: beforeUnloadBar
+        objectName: "beforeUnloadBar"
+        visible: questions.asksLeave && questions.fits(y, height)
+        wraps: true
+        y: questions.third
+        anchors.horizontalCenter: parent.horizontalCenter
+        iconName: "warning"
+        emphasizeDeny: true
+        message: qsTr("This page has changes that may not be saved.")
+        allowText: qsTr("Leave")
+        denyText: qsTr("Stay")
+        messageObjectName: "beforeUnloadMessage"
+        allowObjectName: "beforeUnloadLeaveButton"
+        denyObjectName: "beforeUnloadStayButton"
+        onAllowClicked: questions.view.answerBeforeUnload(true)
+        onDenyClicked: questions.view.answerBeforeUnload(false)
+    }
+}

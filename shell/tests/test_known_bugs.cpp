@@ -39,6 +39,7 @@
 #include <cstring>
 #include <functional>
 #include <iostream>
+#include <utility>
 
 namespace {
 
@@ -160,6 +161,8 @@ QVector<Violation> check_invariants(Ravel::TabManager const& m)
     }
 
     for (auto const& sg : m.splitGroups()) {
+        if (!sg.isValid())
+            add(QStringLiteral("split-shape"), sg.id);
         if (sg.paneTabIds.size() < 2)
             add(QStringLiteral("split-under-two-panes"), QStringLiteral("%1 panes=%2").arg(sg.id).arg(sg.paneTabIds.size()));
         if (!sg.paneRatios.isEmpty() && sg.paneRatios.size() != sg.paneTabIds.size())
@@ -241,9 +244,14 @@ QString structure_fingerprint(Ravel::TabManager const& m)
     }
     for (auto const& sg : m.splitGroups()) {
         QStringList panes;
-        for (int id : sg.paneTabIds)
-            panes << QString::number(id);
-        lines << QStringLiteral("split %1 ws=%2 pinned=%3 folder=%4 [%5]").arg(sg.id, sg.workspaceId).arg(sg.isPinned).arg(sg.groupId, panes.join(QLatin1Char(',')));
+        for (int i = 0; i < sg.paneTabIds.size(); ++i)
+            panes << QStringLiteral("%1:%2").arg(sg.paneTabIds.at(i)).arg(sg.paneRatios.at(i), 0, 'f', 3);
+        QStringList linesOfPages;
+        for (int i = 0; i < sg.lineCounts.size(); ++i)
+            linesOfPages << QStringLiteral("%1:%2").arg(sg.lineCounts.at(i)).arg(sg.lineRatios.at(i), 0, 'f', 3);
+        lines << QStringLiteral("split %1 ws=%2 pinned=%3 folder=%4 [%5] %6 [%7]")
+                     .arg(sg.id, sg.workspaceId).arg(sg.isPinned)
+                     .arg(sg.groupId, panes.join(QLatin1Char(',')), sg.columns ? QStringLiteral("columns") : QStringLiteral("rows"), linesOfPages.join(QLatin1Char(',')));
     }
     lines << QStringLiteral("slots %1").arg(m.essentialSlots().join(QLatin1Char(',')));
     for (auto const& t : m.tabs()) {
@@ -270,7 +278,16 @@ struct FuzzState {
     }
     int pick(int n) { return n <= 0 ? 0 : static_cast<int>(rng.bounded(n)); }
     bool coin() { return rng.bounded(2) == 0; }
+    int any(QVector<int> const& ids) { return ids.isEmpty() ? -1 : ids.at(pick(static_cast<int>(ids.size()))); }
+    // What an action itself got wrong.
+    QStringList wrong;
 };
+
+QString random_side(FuzzState& st)
+{
+    static QStringList const sides { QStringLiteral("left"), QStringLiteral("right"), QStringLiteral("up"), QStringLiteral("down") };
+    return sides.at(st.pick(4));
+}
 
 int random_tab(FuzzState& st, Ravel::TabManager const& m)
 {
@@ -309,14 +326,56 @@ QString random_space(FuzzState& st, Ravel::TabManager const& m)
 
 void random_op(FuzzState& st, Ravel::TabManager& m)
 {
-    int const op = st.pick(34);
+    int const op = st.pick(38);
     auto url = [&]() { return QStringLiteral("https://site%1.example/").arg(++st.urlCounter); };
     switch (op) {
     case 33: {
         int const t = random_tab(st, m);
-        int const step = st.coin() ? 1 : -1;
-        bool const ok = m.moveSplitPane(t, step);
-        st.log << QStringLiteral("moveSplitPane(%1, %2) -> %3").arg(t).arg(step).arg(ok);
+        QString const side = random_side(st);
+        bool const ok = m.moveSplitPane(t, side);
+        st.log << QStringLiteral("moveSplitPane(%1, %2) -> %3").arg(t).arg(side).arg(ok);
+        break;
+    }
+    // RAV-309: pages above each other. A drop gives exactly what its preview said.
+    case 34:
+    case 35: {
+        QString const in = random_split(st, m);
+        int const target = !in.isEmpty() && st.pick(4) > 0 ? st.any(m.splitGroupById(in)->paneTabIds) : random_tab(st, m);
+        int const t = random_tab(st, m);
+        QString const side = random_side(st);
+        QVariantMap const said = m.dropPreview(target, t, side);
+        QString const sg = m.placeBesidePage(target, t, side);
+        st.log << QStringLiteral("placeBesidePage(%1, %2, %3) -> %4").arg(target).arg(t).arg(side, sg);
+        if (sg.isEmpty() != !said.value(QStringLiteral("reason")).toString().isEmpty())
+            st.wrong << QStringLiteral("drop-not-as-shown: said \"%1\"").arg(said.value(QStringLiteral("reason")).toString());
+        break;
+    }
+    case 36: {
+        QString const id = random_split(st, m);
+        if (id.isEmpty())
+            break;
+        auto const pages = m.splitGroupById(id)->paneTabIds;
+        int const a = st.any(pages);
+        int const b = st.any(pages);
+        if (st.coin()) {
+            bool const ok = m.tradeSplitPanes(a, b);
+            st.log << QStringLiteral("tradeSplitPanes(%1, %2) -> %3").arg(a).arg(b).arg(ok);
+        } else {
+            qreal const share = st.pick(120) / 100.0 - 0.1;
+            bool const ok = m.resizeSplit(id, a, b, share);
+            st.log << QStringLiteral("resizeSplit(%1, %2, %3, %4) -> %5").arg(id).arg(a).arg(b).arg(share).arg(ok);
+        }
+        break;
+    }
+    case 37: {
+        QVariantList ids;
+        QStringList names;
+        for (int i = 0, n = 2 + st.pick(3); i < n; ++i) {
+            ids << random_tab(st, m);
+            names << ids.last().toString();
+        }
+        QString const sg = m.layOutTabs(ids, st.coin());
+        st.log << QStringLiteral("layOutTabs(%1) -> %2").arg(names.join(QLatin1Char(' ')), sg);
         break;
     }
     case 0:
@@ -564,7 +623,9 @@ int run_fuzz(int sessions, int steps, int firstSeed)
                           << (a ? (" ws=" + a->workspaceId.toStdString() + (a->isEssential ? " ess" : "")) : std::string(" none"))
                           << " current=" << m.activeWorkspaceId().toStdString() << "]\n";
             }
-            QVector<Violation> const bad = check_invariants(m);
+            QVector<Violation> bad = check_invariants(m);
+            for (QString const& wrong : std::exchange(st.wrong, {}))
+                bad.append({ wrong.section(QLatin1Char(':'), 0, 0), wrong });
             QString kindHit;
             for (auto const& v : bad) {
                 if (!firstByKind.contains(v.kind)) {

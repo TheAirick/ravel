@@ -356,6 +356,19 @@ Item {
         // (the slot rule depends on where it is now) and cleared when the pointer leaves that grid.
         property string gridSlotOwner: ""
         property int gridSlotIndex: -1
+        // RAV-309: over the pages: WebCanvasFrame.aimTabDrop's answer. "" when the pointer isn't there.
+        property string pageDrop: ""
+        // Letting go here makes this.
+        readonly property string dropLabel: pageDrop === "split" || (dwellReady && dwellKind === "splitTab")
+            ? splitLabel(sidebar.tabManager && tabId >= 0 ? (pageDrop === "split" ? sidebar.canvasItem.tabDropChanges
+                : sidebar.tabManager.splitChanges(dwellTargetTabId, tabId)) : "")
+            : (dwellReady && (dwellKind === "essentialStack" || dwellKind === "pinnedStack") ? qsTr("Stack") : "")
+
+        function splitLabel(changes) {
+            return changes === "unpins" ? qsTr("Split, unpins this tab")
+                : changes === "unpinsFromFolder" ? qsTr("Split, unpins this tab and takes it out of its folder")
+                : changes === "folder" ? qsTr("Split, takes this tab out of its folder") : qsTr("Split")
+        }
 
         function dragKind() {
             if (isGroup)
@@ -407,6 +420,9 @@ Item {
             _cachedCrossReason = ""
             gridSlotOwner = ""
             gridSlotIndex = -1
+            pageDrop = ""
+            if (sidebar.canvasItem)
+                sidebar.canvasItem.clearTabDrop()
             bottomStrip.spaceDropTargetWorkspaceId = ""
             bottomStrip.spaceDropState = ""
             bottomStrip.spaceDropBlockedReason = ""
@@ -816,7 +832,7 @@ Item {
                 && lHit.tabId >= 0 && lHit.tabId !== dragState.tabId
                 && (!lHit.isPinned || !dragState.isPinned)
             var validSplitRowTarget = lHit.kind === "split"
-                && lHit.splitGroupId.length > 0 && lHit.splitPaneCount < 3
+                && lHit.splitGroupId.length > 0 && lHit.splitPaneCount < 4
                 && lHit.tabId >= 0 && lHit.tabId !== dragState.tabId
             if (validStandaloneTarget || validSplitRowTarget) {
                 dragState.dwellInsertLeft = (lHit.relX < 0.5)
@@ -892,6 +908,30 @@ Item {
         }
     }
 
+    // The pages changed while a tab is held over them.
+    Connections {
+        target: sidebar.canvasItem
+        ignoreUnknownSignals: true
+        function onTabDropStateChanged() {
+            if (dragState.pageDrop.length > 0)
+                dragState.pageDrop = sidebar.canvasItem.tabDropState
+        }
+    }
+
+    // RAV-309: a tab over the pages in the window lands on the edge of one. Any tab does: loose, pinned, in a
+    // folder, a half of a split, or one tab out of a stack. A whole stack and an Essential stay out, and
+    // a folder has nothing to do there.
+    function _aimAtPages(gx, gy, inSidebar) {
+        if (!sidebar.canvasItem || dragState.isGroup)
+            return ""
+        if (inSidebar || listUnderPointer(gx, gy)) {
+            sidebar.canvasItem.clearTabDrop()
+            return ""
+        }
+        var cannot = dragState.sourceKind === "essential" ? "essential" : (dragState.dragKind() === "stack" ? "stack" : "")
+        return sidebar.canvasItem.aimTabDrop(gx, gy, dragState.tabId, dragState.title, dragState.faviconSource, cannot)
+    }
+
     function _updateDragPositionInner(gx, gy) {
         dragState.lastGlobalX = gx
         dragState.lastGlobalY = gy
@@ -913,6 +953,9 @@ Item {
             bottomStrip.spaceDropTargetWorkspaceId = dotHit.workspaceId
             bottomStrip.spaceDropState = dotState
             bottomStrip.spaceDropBlockedReason = dragState.crossBlockedReason
+            dragState.pageDrop = ""
+            if (sidebar.canvasItem)
+                sidebar.canvasItem.clearTabDrop()
             dragState.clearDwell()
             return
         } else {
@@ -920,6 +963,17 @@ Item {
             bottomStrip.spaceDropState = ""
             bottomStrip.spaceDropBlockedReason = ""
             dragState.dotTargetAccent = "transparent"
+        }
+
+        // 0b. The pages (RAV-309)
+        dragState.pageDrop = _aimAtPages(gx, gy, sidebar.contains(pLocal))
+        if (dragState.pageDrop.length > 0) {
+            dragState.clearDwell()
+            dragState.targetListKey = ""
+            dragState.targetWorkspaceId = ""
+            dragState.crossState = ""
+            dragState.crossBlockedReason = ""
+            return
         }
 
         // 1. Check Essentials grid hit (accepts Essential, popoverUnstack, and any single Today/Pinned tab; rejects folders/stacks/splits)
@@ -1054,6 +1108,14 @@ Item {
                 bottomStrip.pulseSpaceDotAbsorb(wsId)
                 requestMove(dKind, dEntityId, wsId, dotItem || bottomStrip, dOpts)
             }
+            dragState.reset()
+            return
+        }
+
+        // 0b. On the pages: what the glass there shows, or nothing (RAV-309)
+        if (dragState.pageDrop.length > 0) {
+            sidebar.noteDropDeparture()
+            sidebar.canvasItem.dropAimedTab()
             dragState.reset()
             return
         }
@@ -1570,6 +1632,25 @@ Item {
                 }
             }
 
+            // A page held by its handle is over the sidebar: letting go takes it out of the split (RAV-309).
+            Rectangle {
+                objectName: "takeOutHint"
+                anchors.fill: parent
+                radius: Theme.radiusControl
+                color: Theme.withA(Theme.workspaceAccent, 0.10)
+                border.width: 2
+                border.color: Theme.withA(Theme.workspaceAccent, 0.85)
+                opacity: sidebar.canvasItem && sidebar.canvasItem.pageOverSidebar ? 1.0 : 0.0
+                visible: opacity > 0.001
+
+                Behavior on opacity {
+                    NumberAnimation {
+                        duration: Motion.fade(Motion.quick)
+                        easing.type: Easing.OutCubic
+                    }
+                }
+            }
+
             // Dark-glass Archive Drawer sliding up over the list region (§4.4)
             ArchiveDrawer {
                 id: archiveDrawer
@@ -1729,13 +1810,15 @@ Item {
         title: dragState.title
         faviconSource: dragState.faviconSource
         tileMode: dragState.sourceKind === "essential" || dragState.fromTile
-        chipMode: dragState.active && dragState.dwellReady && dragState.dwellKind === "splitTab"
+        chipMode: dragState.active && (dragState.pageDrop.length > 0
+            || (dragState.dwellReady && dragState.dwellKind === "splitTab"))
+        dropLabel: dragState.dropLabel
         folderMode: dragState.isGroup
         folderColor: dragState.folderColor
         folderTabCount: dragState.folderTabCount
         badgeAccent: (dragState.targetListKey === "dot" && dragState.crossState === "accept") ? dragState.dotTargetAccent : "transparent"
         showLockBadge: dragState.crossState === "confirm"
-        blockedVisual: dragState.crossState === "blocked"
+        blockedVisual: dragState.crossState === "blocked" || dragState.pageDrop === "refused"
     }
 
     // Sidebar resize handle on the canvas-facing edge (§1.4; hidden while floating in peek mode)

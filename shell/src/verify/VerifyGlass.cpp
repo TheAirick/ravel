@@ -1384,7 +1384,7 @@ Item {
                 { 19, "Settings dropdown",          "settingsControl_search_engine_popup",  false, "card",  false, false, rowH,  false },
                 { 20, "Start page suggestions",     "startPageSuggestions",                 false, "card",  false, false, rowH2, false },
                 { 21, "Start page add shortcut",    "startPageAddShortcutPopup",            false, "card",  false, false, 0,     false },
-                { 22, "Permission prompt bar",      "pasteConfirmBar",                      false, "card",  false, false, 0,     false },
+                { 22, "Permission prompt bar",      "peekPasteConfirmBar",                  false, "card",  false, false, 0,     true  },
                 { 23, "Auto-PiP menu",              "miniPlayerAutoPipPopup",               false, "card",  false, false, 0,     false },
                 { 24, "Mini Ravel Space picker",    "peekSpacePickerPopover",               false, "card",  false, false, rowH,  true  },
                 { 25, "Link hover URL pill",        "hoverPreviewPill",                     false, "tip",   true,  false, 0,     false },

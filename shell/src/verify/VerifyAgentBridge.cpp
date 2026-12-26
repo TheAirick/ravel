@@ -608,6 +608,41 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         .arg(awakeRes.value(QStringLiteral("status")).toString(), awakeRes.value(QStringLiteral("reason")).toString(),
                             tabMgr->tabLifecycleState(awakeTab)));
 
+                // Check 5b (RAV-309): a split of four in front of the person. An assistant can't add a fifth, and
+                // can't close or leave any of the four.
+                {
+                    QVariantList four;
+                    for (int i = 0; i < 4; ++i)
+                        four << tabMgr->createTabInWorkspace(fullSpaceId, agentAppUrl + QStringLiteral("?four=%1").arg(i), false);
+                    tabMgr->switchWorkspace(fullSpaceId);
+                    bool const laidOut = !tabMgr->layOutTabs(four).isEmpty();
+                    for (QVariant const& id : four)
+                        waitTabReady(id.toInt(), QStringLiteral("/agent-app"));
+                    QJsonObject const fifth = sendAutomationJson(QJsonObject {
+                        { QStringLiteral("type"), QStringLiteral("split") },
+                        { QStringLiteral("space"), QStringLiteral("FullControlSpace") },
+                        { QStringLiteral("tab_id"), four.first().toInt() },
+                        { QStringLiteral("url"), splitUrl },
+                    });
+                    QStringList refused;
+                    for (QVariant const& id : four) {
+                        QJsonObject const closed = sendAutomationJson(QJsonObject {
+                            { QStringLiteral("type"), QStringLiteral("close_tab") },
+                            { QStringLiteral("tab_id"), id.toInt() },
+                        });
+                        if (tabMgr->tabById(id.toInt()))
+                            refused << closed.value(QStringLiteral("reason")).toString();
+                    }
+                    bool const noFifth = fifth.value(QStringLiteral("reason")).toString() == QStringLiteral("split_failed");
+                    reportStep(QStringLiteral("5b.split-of-four"),
+                        laidOut && noFifth && refused.count(QStringLiteral("user_active_tab")) == 4
+                            && tabMgr->splitInfo(four.first().toInt()).value(QStringLiteral("count")).toInt() == 4,
+                        QStringLiteral("laidOut=%1 fifth=%2 close=%3").arg(laidOut).arg(fifth.value(QStringLiteral("reason")).toString(), refused.join(QLatin1Char(','))));
+                    tabMgr->switchWorkspace(roSpaceId);
+                    for (QVariant const& id : four)
+                        tabMgr->closeTab(id.toInt());
+                }
+
                 // Check 6 (Opus 5.5 security hardening regressions: M1-M4, S1-S3, Quick Nits)
                 QString const sensitiveUrl = baseUrl + QStringLiteral("/agent-sensitive");
                 QString const hostileUrl = baseUrl + QStringLiteral("/agent-hostile");

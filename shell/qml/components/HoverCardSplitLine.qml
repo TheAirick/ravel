@@ -1,20 +1,23 @@
 import QtQuick
 import Ravel.Shell
+import "SplitWords.js" as SplitWords
 
-// RAV-264: the line under a split half's hover card: change sides or move, make the widths even, and
+// RAV-264: the line under a split half's hover card: change places or move, make the sizes even, and
 // close the split. Close split asks in place: the line turns into "Close both tabs" and "Keep them",
 // with Keep them under the pointer, so a double click keeps the tabs.
 Item {
     id: line
 
-    property int count: 2
-    property int place: 0
-    property bool uneven: false
+    // TabManager.splitInfo() of the tab.
+    property var info: ({})
+    readonly property int count: Number(info.count || 2)
+    readonly property string shape: String(info.shape || "row")
     // Sidebar on the right: Close split stays furthest from the sidebar.
     property bool mirrored: false
     property bool asking: false
 
-    signal moveRequested(int step)
+    signal moveRequested(string side)
+    signal swapRequested()
     signal evenRequested()
     signal closeRequested()
 
@@ -41,8 +44,8 @@ Item {
         HoverCardAction {
             objectName: "splitLine_swap"
             visible: !line.asking && line.count === 2
-            text: qsTr("Swap sides")
-            onClicked: line.moveRequested(line.place > 0 ? -1 : 1)
+            text: SplitWords.swap(line.shape)
+            onClicked: line.swapRequested()
         }
 
         // Left stays left, whichever side the sidebar is on.
@@ -53,10 +56,28 @@ Item {
                 objectName: "splitLine_left"
                 iconName: IconSet.moveLeft
                 tooltipText: qsTr("Move left")
-                enabled: line.place > 0
-                onClicked: line.moveRequested(-1)
+                enabled: Boolean(line.info.left)
+                onClicked: line.moveRequested("left")
+            }
+            HoverCardAction {
+                objectName: "splitLine_up"
+                visible: line.shape === "both"
+                iconName: IconSet.moveUp
+                tooltipText: qsTr("Move up")
+                enabled: Boolean(line.info.up)
+                onClicked: line.moveRequested("up")
+            }
+            HoverCardAction {
+                objectName: "splitLine_down"
+                visible: line.shape === "both"
+                iconName: IconSet.moveDown
+                tooltipText: qsTr("Move down")
+                enabled: Boolean(line.info.down)
+                onClicked: line.moveRequested("down")
             }
             Text {
+                // Four arrows say it themselves.
+                visible: line.shape !== "both"
                 anchors.verticalCenter: parent.verticalCenter
                 text: qsTr("Move")
                 color: Theme.textSecondary
@@ -70,15 +91,15 @@ Item {
                 objectName: "splitLine_right"
                 iconName: IconSet.moveRight
                 tooltipText: qsTr("Move right")
-                enabled: line.place < line.count - 1
-                onClicked: line.moveRequested(1)
+                enabled: Boolean(line.info.right)
+                onClicked: line.moveRequested("right")
             }
         }
 
         HoverCardAction {
             objectName: "splitLine_even"
-            visible: !line.asking && line.uneven
-            text: qsTr("Even widths")
+            visible: !line.asking && Boolean(line.info.uneven)
+            text: SplitWords.even(line.shape)
             onClicked: line.evenRequested()
         }
 

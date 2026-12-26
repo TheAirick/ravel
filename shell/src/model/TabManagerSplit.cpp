@@ -8,69 +8,9 @@
 #include <QVariantList>
 
 #include <algorithm>
-#include <cmath>
+#include <utility>
 
 namespace Ravel {
-
-QVector<qreal> TabManager::normalizeSplitRatios(QVector<qreal> const& ratios, int count)
-{
-    if (count <= 0)
-        return {};
-    if (count == 1)
-        return { 1.0 };
-
-    qreal const minR = std::min(kMinSplitPaneRatio, 1.0 / static_cast<qreal>(count));
-    QVector<qreal> vals(count, 1.0 / static_cast<qreal>(count));
-    if (ratios.size() == count) {
-        for (int i = 0; i < count; ++i) {
-            qreal const v = ratios.at(i);
-            vals[i] = (std::isfinite(v) && v > 0.0) ? v : minR;
-        }
-    }
-
-    QVector<bool> locked(count, false);
-    for (int iter = 0; iter < count; ++iter) {
-        int lockedCount = 0;
-        qreal unlockedSum = 0.0;
-        for (int i = 0; i < count; ++i) {
-            if (locked.at(i))
-                ++lockedCount;
-            else
-                unlockedSum += vals.at(i);
-        }
-        qreal const remainingBudget = std::max<qreal>(0.0, 1.0 - static_cast<qreal>(lockedCount) * minR);
-        int const unlockedCount = count - lockedCount;
-        if (unlockedCount <= 0)
-            break;
-
-        bool anyNewlyLocked = false;
-        for (int i = 0; i < count; ++i) {
-            if (locked.at(i))
-                continue;
-            qreal const scaled = (unlockedSum > 0.0)
-                ? (vals.at(i) / unlockedSum) * remainingBudget
-                : (remainingBudget / static_cast<qreal>(unlockedCount));
-            if (scaled < minR - 1e-9) {
-                vals[i] = minR;
-                locked[i] = true;
-                anyNewlyLocked = true;
-            } else {
-                vals[i] = scaled;
-            }
-        }
-        if (!anyNewlyLocked)
-            break;
-    }
-
-    qreal sum = 0.0;
-    for (qreal v : vals)
-        sum += v;
-    if (sum > 0.0 && std::abs(sum - 1.0) > 1e-9) {
-        vals.last() = std::max(minR, vals.last() + (1.0 - sum));
-    }
-    return vals;
-}
-
 
 void TabManager::removeTabFromSplitInternal(int tabId)
 {
@@ -90,12 +30,7 @@ void TabManager::removeTabFromSplitInternal(int tabId)
         return;
 
     SplitGroupEntry& sg = m_splitGroups[sgIdx];
-    int const paneIdx = sg.paneTabIds.indexOf(tabId);
-    if (paneIdx >= 0) {
-        sg.paneTabIds.remove(paneIdx);
-        if (paneIdx < sg.paneRatios.size())
-            sg.paneRatios.remove(paneIdx);
-    }
+    static_cast<SplitLayout&>(sg) = sg.without(tabId);
 
     if (sg.paneTabIds.size() <= 1) {
         if (!sg.paneTabIds.isEmpty()) {
@@ -106,10 +41,102 @@ void TabManager::removeTabFromSplitInternal(int tabId)
             }
         }
         m_splitGroups.remove(sgIdx);
-        return;
     }
+}
 
-    sg.paneRatios = normalizeSplitRatios(sg.paneRatios, static_cast<int>(sg.paneTabIds.size()));
+int TabManager::nearestAwakeSplitPage(int tabId) const
+{
+    auto const* tab = tabById(tabId);
+    auto const* sg = tab ? splitGroupById(tab->splitGroupId) : nullptr;
+    if (!sg)
+        return -1;
+    int empty = -1; // an empty new tab only when there is nothing else
+    for (int const id : sg->nearest(tabId)) {
+        if (!isTabAwake(id))
+            continue;
+        if (!tabById(id)->isDraftTab)
+            return id;
+        empty = id;
+    }
+    return empty;
+}
+
+bool TabManager::splitReturnStands(TabEntry const& tab)
+{
+    return tab.splitReturn && !tab.isEssential && tab.stackId.isEmpty() && tab.workspaceId == tab.splitReturn->workspaceId
+        && tab.isPinned == tab.splitReturn->nowPinned && tab.groupId == tab.splitReturn->nowGroupId;
+}
+
+// Taken just before the tab gets the place of `target`.
+std::optional<SplitReturn> TabManager::splitReturnFor(int tabId, TabEntry const& target) const
+{
+    int const row = findIndexById(tabId);
+    TabEntry const& tab = m_tabs.at(row);
+    std::optional<SplitReturn> back;
+    if (tab.isPinned && (!target.isPinned || tab.groupId != target.groupId)) {
+        back.emplace();
+        back->groupId = tab.groupId;
+        for (int i = row - 1; i >= 0; --i) {
+            auto const& other = m_tabs.at(i);
+            if (other.isPinned && !other.isEssential && other.groupId == tab.groupId && other.workspaceId == tab.workspaceId)
+                back->above.append(other.id);
+        }
+    } else if (splitReturnStands(tab)) {
+        back = tab.splitReturn; // straight from one split into another
+    }
+    if (back) {
+        back->workspaceId = target.workspaceId;
+        back->nowPinned = target.isPinned;
+        back->nowGroupId = target.groupId;
+    }
+    return back;
+}
+
+void TabManager::returnTabsFromSplits()
+{
+    QVector<int> ids;
+    for (auto const& tab : m_tabs) {
+        if (tab.splitReturn && tab.splitGroupId.isEmpty())
+            ids.append(tab.id);
+    }
+    for (int const id : ids) {
+        TabEntry& tab = m_tabs[findIndexById(id)];
+        bool const stands = splitReturnStands(tab);
+        SplitReturn const back = *std::exchange(tab.splitReturn, std::nullopt);
+        if (!stands)
+            continue;
+        auto const* folder = groupById(back.groupId);
+        tab.isPinned = true;
+        tab.groupId = folder && folder->isPinned && folder->workspaceId == tab.workspaceId ? back.groupId : QString();
+        emitRowDataChanged(findIndexById(id), { IsPinnedRole, GroupIdRole });
+
+        QString const groupId = tab.groupId;
+        QString const workspaceId = tab.workspaceId;
+        auto isThere = [&](TabEntry const& other) {
+            return other.id != id && other.isPinned && !other.isEssential && other.groupId == groupId && other.workspaceId == workspaceId;
+        };
+        int above = -1;
+        for (int const other : back.above) {
+            if (auto const* entry = tabById(other); entry && isThere(*entry)) {
+                above = other;
+                break;
+            }
+        }
+        if (above >= 0) {
+            // Below all of a split or a stack, never between its tabs.
+            QString const split = tabById(above)->splitGroupId;
+            QString const stack = tabById(above)->stackId;
+            for (auto const& other : m_tabs) {
+                if (other.id != id && ((!split.isEmpty() && other.splitGroupId == split) || (!stack.isEmpty() && other.stackId == stack)))
+                    above = other.id;
+            }
+            moveTabRowBeside(id, above, /*after=*/true);
+            continue;
+        }
+        auto const first = std::find_if(m_tabs.cbegin(), m_tabs.cend(), isThere);
+        if (first != m_tabs.cend())
+            moveTabRowBeside(id, first->id, /*after=*/false);
+    }
 }
 
 void TabManager::wakeSplitGroupPanes(QString const& splitGroupId)
@@ -150,32 +177,47 @@ void TabManager::wakeSplitGroupPanes(QString const& splitGroupId)
 
 QString TabManager::splitTabs(int targetTabId, int draggedTabId, bool insertBefore, bool activate)
 {
-    if (targetTabId == draggedTabId)
-        return {};
+    return joinSplit(targetTabId, draggedTabId, [&](SplitLayout const& now) { return now.withAdded(draggedTabId, insertBefore); }, activate);
+}
 
-    int const targetRowInit = findIndexById(targetTabId);
-    int const draggedRowInit = findIndexById(draggedTabId);
-    if (targetRowInit < 0 || draggedRowInit < 0)
-        return {};
-
-    TabEntry const targetInit = m_tabs.at(targetRowInit);
-    TabEntry const draggedInit = m_tabs.at(draggedRowInit);
-
-    if (targetInit.isEssential || draggedInit.isEssential)
-        return {};
+// Why a tab can't go beside another: "no" for one that never does, "full", or nothing.
+QString TabManager::splitRefusal(int targetTabId, int draggedTabId, bool leavesStack) const
+{
+    auto const* target = tabById(targetTabId);
+    auto const* dragged = tabById(draggedTabId);
+    if (!target || !dragged || targetTabId == draggedTabId)
+        return QStringLiteral("no");
+    if (target->isEssential || dragged->isEssential)
+        return QStringLiteral("essential");
+    // Dropped on a page of its own stack, both leave it: a tab is in a stack or in a split, never both.
+    if (leavesStack ? !target->stackId.isEmpty() && target->stackId != dragged->stackId
+                    : !target->stackId.isEmpty() || !dragged->stackId.isEmpty())
+        return QStringLiteral("stack");
     // One-door rule (§2.4): refuse cross-Space split creation.
-    if (targetInit.workspaceId != draggedInit.workspaceId)
+    if (target->workspaceId != dragged->workspaceId)
+        return QStringLiteral("no");
+    if (target->splitGroupId.isEmpty() || target->splitGroupId == dragged->splitGroupId)
         return {};
-    if (!targetInit.stackId.isEmpty() || !draggedInit.stackId.isEmpty())
+    auto const* sg = splitGroupById(target->splitGroupId);
+    return sg && sg->count() >= kMaxSplitPanes ? QStringLiteral("full") : QString();
+}
+
+// A tab from outside joins a page, or the split the page is in; `place` says where in the layout.
+QString TabManager::joinSplit(int targetTabId, int draggedTabId,
+    std::function<std::optional<SplitLayout>(SplitLayout const&)> const& place, bool activate)
+{
+    if (!splitRefusal(targetTabId, draggedTabId).isEmpty())
         return {};
+    TabEntry const targetInit = *tabById(targetTabId);
+    TabEntry const draggedInit = *tabById(draggedTabId);
     if (!targetInit.splitGroupId.isEmpty() && targetInit.splitGroupId == draggedInit.splitGroupId)
         return {};
-
-    if (!targetInit.splitGroupId.isEmpty()) {
-        auto const* existingSg = splitGroupById(targetInit.splitGroupId);
-        if (existingSg && existingSg->paneTabIds.size() >= kMaxSplitPanes)
-            return {};
-    }
+    auto layoutNow = [&]() -> SplitLayout {
+        auto const* sg = splitGroupById(targetInit.splitGroupId);
+        return sg ? SplitLayout(*sg) : SplitLayout::row({ targetTabId });
+    };
+    if (!place(layoutNow()))
+        return {};
 
     settleMiniRavelTab(targetTabId);
     settleMiniRavelTab(draggedTabId);
@@ -199,74 +241,42 @@ QString TabManager::splitTabs(int targetTabId, int draggedTabId, bool insertBefo
     if (draggedWasLeft)
         m_tabs[draggedRow].explicitlyUnloaded = false;
 
-    QString const targetWorkspace = m_tabs.at(targetRow).workspaceId;
-    bool const targetPinned = m_tabs.at(targetRow).isPinned;
-    QString const targetGroupId = m_tabs.at(targetRow).groupId;
-    QString const existingTargetSplitId = m_tabs.at(targetRow).splitGroupId;
-
+    m_tabs[draggedRow].splitReturn = splitReturnFor(draggedTabId, m_tabs.at(targetRow));
     // Align dragged tab's Space, Pinned state, and folder to match target tab.
-    m_tabs[draggedRow].workspaceId = targetWorkspace;
-    m_tabs[draggedRow].isPinned = targetPinned;
-    m_tabs[draggedRow].groupId = targetGroupId;
+    m_tabs[draggedRow].workspaceId = m_tabs.at(targetRow).workspaceId;
+    m_tabs[draggedRow].isPinned = m_tabs.at(targetRow).isPinned;
+    m_tabs[draggedRow].groupId = m_tabs.at(targetRow).groupId;
     emitRowDataChanged(draggedRow, { WorkspaceIdRole, WorkspaceProfileKeyRole, WorkspaceSandboxedRole, IsPinnedRole, GroupIdRole });
 
-    QString resultSplitId;
-    if (!existingTargetSplitId.isEmpty()) {
-        auto* sg = mutableSplitGroupById(existingTargetSplitId);
-        if (!sg || sg->paneTabIds.size() >= kMaxSplitPanes)
-            return {};
-        if (insertBefore)
-            sg->paneTabIds.prepend(draggedTabId);
-        else
-            sg->paneTabIds.append(draggedTabId);
-        sg->paneRatios = normalizeSplitRatios({}, static_cast<int>(sg->paneTabIds.size()));
-        sg->workspaceId = targetWorkspace;
-        sg->isPinned = targetPinned;
-        sg->groupId = targetGroupId;
-        resultSplitId = sg->id;
-
-        m_tabs[draggedRow].splitGroupId = resultSplitId;
-        emitRowDataChanged(draggedRow, { SplitGroupIdRole });
-    } else {
-        SplitGroupEntry sg;
-        sg.id = QStringLiteral("split-%1").arg(m_nextSplitGroupId++);
-        if (insertBefore)
-            sg.paneTabIds = { draggedTabId, targetTabId };
-        else
-            sg.paneTabIds = { targetTabId, draggedTabId };
-        sg.paneRatios = { 0.5, 0.5 };
-        sg.workspaceId = targetWorkspace;
-        sg.isPinned = targetPinned;
-        sg.groupId = targetGroupId;
-        resultSplitId = sg.id;
-        m_splitGroups.append(sg);
-
+    QString resultSplitId = m_tabs.at(targetRow).splitGroupId;
+    std::optional<SplitLayout> const next = place(layoutNow());
+    if (!next)
+        return {};
+    if (resultSplitId.isEmpty()) {
+        SplitGroupEntry created;
+        created.id = resultSplitId = QStringLiteral("split-%1").arg(m_nextSplitGroupId++);
+        m_splitGroups.append(created);
         m_tabs[targetRow].splitGroupId = resultSplitId;
-        m_tabs[draggedRow].splitGroupId = resultSplitId;
         emitRowDataChanged(targetRow, { SplitGroupIdRole });
-        emitRowDataChanged(draggedRow, { SplitGroupIdRole });
     }
+    auto* sg = mutableSplitGroupById(resultSplitId);
+    if (!sg)
+        return {};
+    static_cast<SplitLayout&>(*sg) = *next;
+    sg->workspaceId = m_tabs.at(targetRow).workspaceId;
+    sg->isPinned = m_tabs.at(targetRow).isPinned;
+    sg->groupId = m_tabs.at(targetRow).groupId;
+    m_tabs[draggedRow].splitGroupId = resultSplitId;
+    emitRowDataChanged(draggedRow, { SplitGroupIdRole });
 
-    // Keep dragged tab adjacent to target split group in m_tabs so Ctrl+Tab order matches pane order.
-    if (auto const* sg = splitGroupById(resultSplitId); sg && sg->paneTabIds.size() >= 2) {
-        int const peerId = insertBefore
-            ? sg->paneTabIds.at(1)
-            : sg->paneTabIds.at(sg->paneTabIds.size() - 2);
-        int const curDraggedRow = findIndexById(draggedTabId);
-        int const peerRow = findIndexById(peerId);
-        if (curDraggedRow >= 0 && peerRow >= 0) {
-            int desiredRow = insertBefore ? peerRow : (peerRow + 1);
-            if (curDraggedRow < desiredRow)
-                --desiredRow;
-            desiredRow = std::clamp(desiredRow, 0, static_cast<int>(m_tabs.size()) - 1);
-            if (curDraggedRow != desiredRow) {
-                int const destRow = (curDraggedRow < desiredRow) ? (desiredRow + 1) : desiredRow;
-                beginMoveRows(QModelIndex(), curDraggedRow, curDraggedRow, QModelIndex(), destRow);
-                m_tabs.move(curDraggedRow, desiredRow);
-                endMoveRows();
-            }
-        }
-    }
+    // The new page goes to its neighbour's row first, so that the split stays where it is in the sidebar.
+    QVector<int> const order = next->paneTabIds;
+    int const index = static_cast<int>(order.indexOf(draggedTabId));
+    if (index == 0)
+        moveTabRowBeside(draggedTabId, order.at(1), /*after=*/false);
+    else
+        moveTabRowBeside(draggedTabId, order.at(index - 1), /*after=*/true);
+    moveSplitRowsInOrder(order);
 
     // Activate newly joined pane only when requested AND in the active Space
     // (RAV-42 G1: background agent splits; RAV-47 I-3: organizer splits never activate non-active Space tabs).
@@ -274,11 +284,9 @@ QString TabManager::splitTabs(int targetTabId, int draggedTabId, bool insertBefo
     if (shouldActivate) {
         // RAV-263: the person asked to see these side by side, so panes they had put to sleep wake with
         // the split; otherwise the dropped page would open beside an empty pane, or alone.
-        if (auto const* sg = splitGroupById(resultSplitId)) {
-            for (int paneId : sg->paneTabIds) {
-                if (int const pane = findIndexById(paneId); pane >= 0)
-                    m_tabs[pane].explicitlyUnloaded = false;
-            }
+        for (int paneId : order) {
+            if (int const pane = findIndexById(paneId); pane >= 0)
+                m_tabs[pane].explicitlyUnloaded = false;
         }
         activateTab(draggedTabId);
     }
@@ -288,6 +296,170 @@ QString TabManager::splitTabs(int targetTabId, int draggedTabId, bool insertBefo
     emit workspacesChanged();
     emit structureChanged();
     return resultSplitId;
+}
+
+void TabManager::moveTabRowBeside(int tabId, int otherTabId, bool after)
+{
+    int const row = findIndexById(tabId);
+    int const other = findIndexById(otherTabId);
+    if (row < 0 || other < 0 || row == other)
+        return;
+    int const before = after ? other + 1 : other;
+    int const desiredRow = row < before ? before - 1 : before;
+    if (row == desiredRow)
+        return;
+    beginMoveRows(QModelIndex(), row, row, QModelIndex(), row < desiredRow ? desiredRow + 1 : desiredRow);
+    m_tabs.move(row, desiredRow);
+    endMoveRows();
+}
+
+// The rows of a split stand together in the order of its pages, so Ctrl+Tab goes through them as they stand.
+void TabManager::moveSplitRowsInOrder(QVector<int> const& order)
+{
+    int first = -1;
+    for (int const id : order) {
+        int const row = findIndexById(id);
+        if (row >= 0 && (first < 0 || row < first))
+            first = row;
+    }
+    if (first < 0)
+        return;
+    if (int const there = m_tabs.at(first).id; there != order.first())
+        moveTabRowBeside(order.first(), there, /*after=*/false);
+    for (int i = 1; i < order.size(); ++i)
+        moveTabRowBeside(order.at(i), order.at(i - 1), /*after=*/true);
+}
+
+// The same pages in other places or sizes.
+bool TabManager::applySplitLayout(QString const& splitGroupId, SplitLayout const& next)
+{
+    auto* sg = mutableSplitGroupById(splitGroupId);
+    if (!sg || next.count() != sg->count() || (next.sameShape(*sg) && next.paneTabIds == sg->paneTabIds))
+        return false;
+    static_cast<SplitLayout&>(*sg) = next;
+    moveSplitRowsInOrder(next.paneTabIds);
+    if (activeSplitGroupId() == splitGroupId)
+        emit activeTabStateChanged();
+    emit structureChanged();
+    return true;
+}
+
+static std::optional<SplitSide> splitSideFromName(QString const& name)
+{
+    if (name == QLatin1String("left"))
+        return SplitSide::Left;
+    if (name == QLatin1String("right"))
+        return SplitSide::Right;
+    if (name == QLatin1String("top") || name == QLatin1String("up"))
+        return SplitSide::Top;
+    if (name == QLatin1String("bottom") || name == QLatin1String("down"))
+        return SplitSide::Bottom;
+    return std::nullopt;
+}
+
+QString TabManager::splitChanges(int targetTabId, int draggedTabId) const
+{
+    auto const* target = tabById(targetTabId);
+    auto const* dragged = tabById(draggedTabId);
+    if (!target || !dragged || (!dragged->splitGroupId.isEmpty() && dragged->splitGroupId == target->splitGroupId))
+        return {};
+    if (!dragged->groupId.isEmpty() && dragged->groupId != target->groupId)
+        return dragged->isPinned && !target->isPinned ? QStringLiteral("unpinsFromFolder") : QStringLiteral("folder");
+    return dragged->isPinned && !target->isPinned ? QStringLiteral("unpins") : QString();
+}
+
+QVariantMap TabManager::dropPreview(int targetTabId, int draggedTabId, QString const& side) const
+{
+    auto refused = [](QString const& reason) { return QVariantMap { { QStringLiteral("reason"), reason } }; };
+    auto const place = splitSideFromName(side);
+    QString const refusal = place ? splitRefusal(targetTabId, draggedTabId, /*leavesStack=*/true) : QStringLiteral("no");
+    if (!refusal.isEmpty())
+        return refused(refusal);
+    TabEntry const& target = *tabById(targetTabId);
+    auto const* sg = splitGroupById(target.splitGroupId);
+    bool const moves = sg && sg->contains(draggedTabId);
+    // An empty new tab goes away when another page comes to the front.
+    if (target.isDraftTab && !moves)
+        return refused(QStringLiteral("no"));
+    SplitLayout now = sg ? SplitLayout(*sg) : SplitLayout::row({ targetTabId });
+    if (auto const* front = tabById(m_activeTabId); !moves && front && front->isDraftTab)
+        now = now.without(front->id);
+    auto const next = now.with(targetTabId, draggedTabId, *place);
+    if (!next)
+        return refused(QStringLiteral("room"));
+    // A tab that joins wakes the whole split; a page that moves leaves it as it is.
+    return {
+        { QStringLiteral("reason"), QString() },
+        { QStringLiteral("panes"), panesOnScreen(moves ? shownSplitLayout(*next) : *next) },
+    };
+}
+
+QString TabManager::placeBesidePage(int targetTabId, int draggedTabId, QString const& side)
+{
+    if (!dropPreview(targetTabId, draggedTabId, side).value(QStringLiteral("reason")).toString().isEmpty())
+        return {};
+    SplitSide const place = *splitSideFromName(side);
+    QString const splitId = tabById(targetTabId)->splitGroupId;
+    if (auto const* sg = splitGroupById(splitId); sg && sg->contains(draggedTabId)) {
+        applySplitLayout(splitId, *sg->with(targetTabId, draggedTabId, place));
+        return splitId;
+    }
+    if (auto const* front = tabById(m_activeTabId); front && front->isDraftTab)
+        activateTab(targetTabId);
+    // One tab out of a stack leaves it, as when it is dropped in the list.
+    unstackTab(draggedTabId);
+    unstackTab(targetTabId);
+    return joinSplit(targetTabId, draggedTabId,
+        [&](SplitLayout const& now) { return now.with(targetTabId, draggedTabId, place); }, true);
+}
+
+QVariantList TabManager::tradePreview(int tabId, int otherTabId) const
+{
+    auto const* tab = tabById(tabId);
+    auto const* sg = tab ? splitGroupById(tab->splitGroupId) : nullptr;
+    if (!sg || !sg->contains(otherTabId) || tabId == otherTabId)
+        return {};
+    return panesOnScreen(shownSplitLayout(sg->traded(tabId, otherTabId)));
+}
+
+bool TabManager::tradeSplitPanes(int tabId, int otherTabId)
+{
+    auto const* tab = tabById(tabId);
+    auto const* sg = tab ? splitGroupById(tab->splitGroupId) : nullptr;
+    return sg && sg->contains(otherTabId) && applySplitLayout(sg->id, sg->traded(tabId, otherTabId));
+}
+
+bool TabManager::swapSplitPanes(QString const& splitGroupId)
+{
+    auto const* sg = splitGroupById(splitGroupId);
+    return sg && sg->count() == 2 && tradeSplitPanes(sg->paneTabIds.first(), sg->paneTabIds.last());
+}
+
+QString TabManager::layOutTabs(QVariantList const& tabIds, bool activate)
+{
+    QVector<int> ids;
+    for (QVariant const& v : tabIds) {
+        int const id = v.toInt();
+        QString const refusal = ids.isEmpty() ? QString() : splitRefusal(ids.first(), id);
+        // A full split is fine: each leaves the split it was in.
+        if (ids.contains(id) || (!refusal.isEmpty() && refusal != QLatin1String("full")))
+            return {};
+        ids.append(id);
+    }
+    if (ids.size() < 2 || ids.size() > kMaxSplitPanes)
+        return {};
+    for (int const id : ids)
+        removeTabFromSplitInternal(id);
+    QString splitId;
+    for (int i = 1; i < ids.size(); ++i) {
+        splitId = joinSplit(ids.first(), ids.at(i), [&](SplitLayout const& now) { return now.withAdded(ids.at(i), false); }, false);
+        if (splitId.isEmpty())
+            return {};
+    }
+    applySplitLayout(splitId, SplitLayout::forGathered(ids));
+    if (activate && tabById(ids.first())->workspaceId == m_currentWorkspaceId)
+        activateTab(ids.first());
+    return splitId;
 }
 
 int TabManager::createSplitWithNewTab(int sourceTabId, QString const& url, bool activate, bool agentOpened)
@@ -348,54 +520,20 @@ bool TabManager::setSplitPaneRatios(QString const& splitGroupId, QVariantList co
     if (!sg || sg->paneTabIds.size() < 2 || ratios.size() != sg->paneTabIds.size())
         return false;
 
-    QVector<qreal> raw;
-    raw.reserve(ratios.size());
-    for (QVariant const& v : ratios)
-        raw.append(v.toReal());
-
-    sg->paneRatios = normalizeSplitRatios(raw, static_cast<int>(sg->paneTabIds.size()));
+    for (int i = 0; i < ratios.size(); ++i)
+        sg->paneRatios[i] = ratios.at(i).toReal();
+    sg->normalize();
     emit splitRatiosChanged();
     if (commitSession)
         scheduleSessionSave();
     return true;
 }
 
-bool TabManager::setVisibleSplitPaneRatios(
-    QString const& splitGroupId,
-    QVariantList const& visibleTabIds,
-    QVariantList const& visibleRatios,
-    bool commitSession)
+bool TabManager::resizeSplit(QString const& splitGroupId, int beforeTabId, int afterTabId, qreal share, bool commitSession)
 {
     auto* sg = mutableSplitGroupById(splitGroupId);
-    if (!sg || sg->paneTabIds.size() < 2 || visibleTabIds.size() != visibleRatios.size() || visibleTabIds.size() < 2)
+    if (!sg || !sg->resize(beforeTabId, afterTabId, share))
         return false;
-    if (visibleTabIds.size() == sg->paneTabIds.size())
-        return setSplitPaneRatios(splitGroupId, visibleRatios, commitSession);
-
-    QVector<qreal> fullRatios = normalizeSplitRatios(sg->paneRatios, static_cast<int>(sg->paneTabIds.size()));
-    QVector<int> visIndices;
-    QVector<qreal> visRaw;
-    visIndices.reserve(visibleTabIds.size());
-    visRaw.reserve(visibleRatios.size());
-    for (int i = 0; i < visibleTabIds.size(); ++i) {
-        int const tid = visibleTabIds.at(i).toInt();
-        int const origIdx = sg->paneTabIds.indexOf(tid);
-        if (origIdx < 0)
-            return false;
-        visIndices.append(origIdx);
-        visRaw.append(visibleRatios.at(i).toReal());
-    }
-    QVector<qreal> const visNorm = normalizeSplitRatios(visRaw, static_cast<int>(visIndices.size()));
-    qreal sleepingSum = 0.0;
-    for (int i = 0; i < fullRatios.size(); ++i) {
-        if (!visIndices.contains(i))
-            sleepingSum += fullRatios.at(i);
-    }
-    qreal const awakeBudget = std::max(0.2, 1.0 - sleepingSum);
-    for (int i = 0; i < visIndices.size(); ++i)
-        fullRatios[visIndices.at(i)] = visNorm.at(i) * awakeBudget;
-
-    sg->paneRatios = normalizeSplitRatios(fullRatios, static_cast<int>(sg->paneTabIds.size()));
     emit splitRatiosChanged();
     if (commitSession)
         scheduleSessionSave();
@@ -413,22 +551,21 @@ bool TabManager::resetSplitPaneRatios(QString const& splitGroupId)
     if (!sg || sg->paneTabIds.size() < 2)
         return false;
 
-    sg->paneRatios = normalizeSplitRatios({}, static_cast<int>(sg->paneTabIds.size()));
+    sg->makeEven();
     emit splitRatiosChanged();
     scheduleSessionSave();
     return true;
 }
 
 // RAV-264: the listed pages take the places they hold now, in the order given; pages left out (one that
-// is unloaded, so not on screen) stay where they are. Each page takes its width with it.
+// is unloaded, so not on screen) stay where they are. In a row each page takes its width with it; in the
+// other shapes the places keep their sizes.
 bool TabManager::setSplitPaneOrder(QString const& splitGroupId, QVariantList const& tabIds)
 {
-    auto* sg = mutableSplitGroupById(splitGroupId);
+    auto const* sg = splitGroupById(splitGroupId);
     if (!sg)
         return false;
 
-    int const count = static_cast<int>(sg->paneTabIds.size());
-    QVector<int> places;
     QVector<int> from;
     for (QVariant const& v : tabIds) {
         int const index = static_cast<int>(sg->paneTabIds.indexOf(v.toInt()));
@@ -436,65 +573,25 @@ bool TabManager::setSplitPaneOrder(QString const& splitGroupId, QVariantList con
             return false;
         from.append(index);
     }
-    places = from;
+    QVector<int> places = from;
     std::sort(places.begin(), places.end());
-    if (places == from)
-        return false;
 
-    QVector<int> const oldIds = sg->paneTabIds;
-    QVector<qreal> const oldRatios = normalizeSplitRatios(sg->paneRatios, count);
-    QVector<qreal> nextRatios = oldRatios;
+    SplitLayout next = *sg;
     for (int i = 0; i < places.size(); ++i) {
-        sg->paneTabIds[places.at(i)] = oldIds.at(from.at(i));
-        nextRatios[places.at(i)] = oldRatios.at(from.at(i));
+        next.paneTabIds[places.at(i)] = sg->paneTabIds.at(from.at(i));
+        if (sg->isRow())
+            next.paneRatios[places.at(i)] = sg->paneRatios.at(from.at(i));
     }
-    sg->paneRatios = nextRatios;
-
-    // The rows follow, so Ctrl+Tab goes through the pages as they stand.
-    QVector<int> const order = sg->paneTabIds;
-    int firstRow = -1;
-    for (int id : order) {
-        int const row = findIndexById(id);
-        if (row >= 0 && (firstRow < 0 || row < firstRow))
-            firstRow = row;
-    }
-    for (int i = 0; i < order.size(); ++i) {
-        int const row = findIndexById(order.at(i));
-        int const target = (i == 0) ? firstRow : findIndexById(order.at(i - 1)) + 1;
-        if (row < 0 || target < 0)
-            continue;
-        int const desiredRow = (row < target) ? target - 1 : target;
-        if (row == desiredRow)
-            continue;
-        beginMoveRows(QModelIndex(), row, row, QModelIndex(), (row < desiredRow) ? desiredRow + 1 : desiredRow);
-        m_tabs.move(row, desiredRow);
-        endMoveRows();
-    }
-
-    if (activeSplitGroupId() == splitGroupId)
-        emit activeTabStateChanged();
-    emit structureChanged();
-    return true;
+    return applySplitLayout(splitGroupId, next);
 }
 
-// One place to the left (step < 0) or to the right; false at the end of the row.
-bool TabManager::moveSplitPane(int tabId, int step)
+bool TabManager::moveSplitPane(int tabId, QString const& side)
 {
     auto const* tab = tabById(tabId);
     auto const* sg = tab ? splitGroupById(tab->splitGroupId) : nullptr;
-    if (!sg || step == 0)
-        return false;
-    int const index = static_cast<int>(sg->paneTabIds.indexOf(tabId));
-    int const target = index + (step < 0 ? -1 : 1);
-    if (index < 0 || target < 0 || target >= sg->paneTabIds.size())
-        return false;
-
-    QVector<int> order = sg->paneTabIds;
-    order.move(index, target);
-    QVariantList ids;
-    for (int id : order)
-        ids.append(id);
-    return setSplitPaneOrder(sg->id, ids);
+    auto const toward = splitSideFromName(side);
+    int const other = sg && toward ? sg->neighbour(tabId, *toward) : -1;
+    return other >= 0 && tradeSplitPanes(tabId, other);
 }
 
 // What the hover card, the menu and the palette say about the split a tab is in; empty when it isn't in one.
@@ -504,15 +601,19 @@ QVariantMap TabManager::splitInfo(int tabId) const
     auto const* sg = tab && !tab->splitGroupId.isEmpty() ? splitGroupById(tab->splitGroupId) : nullptr;
     if (!sg || sg->paneTabIds.size() < 2)
         return {};
-    int const count = static_cast<int>(sg->paneTabIds.size());
-    bool uneven = false;
-    for (qreal ratio : normalizeSplitRatios(sg->paneRatios, count))
-        uneven = uneven || std::abs(ratio - 1.0 / count) > kEvenSplitTolerance;
+    auto canMove = [&](SplitSide side) { return sg->neighbour(tabId, side) >= 0; };
     return {
         { QStringLiteral("id"), sg->id },
         { QStringLiteral("index"), static_cast<int>(sg->paneTabIds.indexOf(tabId)) },
-        { QStringLiteral("count"), count },
-        { QStringLiteral("uneven"), uneven },
+        { QStringLiteral("count"), sg->count() },
+        // "row", "stack" (two, one above the other) or "both" (two lines).
+        { QStringLiteral("shape"),
+            sg->isRow() ? QStringLiteral("row") : (sg->count() == 2 ? QStringLiteral("stack") : QStringLiteral("both")) },
+        { QStringLiteral("left"), canMove(SplitSide::Left) },
+        { QStringLiteral("right"), canMove(SplitSide::Right) },
+        { QStringLiteral("up"), canMove(SplitSide::Top) },
+        { QStringLiteral("down"), canMove(SplitSide::Bottom) },
+        { QStringLiteral("uneven"), !sg->isEven() },
         { QStringLiteral("pinned"), sg->isPinned },
     };
 }
@@ -527,20 +628,8 @@ bool TabManager::unsplitTab(int tabId, bool keepInFront)
         return false;
 
     QString const splitId = m_tabs.at(row).splitGroupId;
-    if (auto const* sg = splitGroupById(splitId); sg && !keepInFront && tabId == m_activeTabId) {
-        int const index = static_cast<int>(sg->paneTabIds.indexOf(tabId));
-        auto awake = [&](int i) {
-            auto const* pane = (i >= 0 && i < sg->paneTabIds.size()) ? tabById(sg->paneTabIds.at(i)) : nullptr;
-            return pane && pane->isLoaded && !pane->explicitlyUnloaded;
-        };
-        int heir = -1;
-        for (int offset : { 1, -1, 2, -2 }) {
-            if (awake(index + offset)) {
-                heir = sg->paneTabIds.at(index + offset);
-                break;
-            }
-        }
-        if (heir >= 0) {
+    if (!keepInFront && tabId == m_activeTabId) {
+        if (int const heir = nearestAwakeSplitPage(tabId); heir >= 0) {
             activateTab(heir);
             // An empty new page goes away as soon as another page is in front.
             row = findIndexById(tabId);
@@ -574,6 +663,7 @@ bool TabManager::unsplitTab(int tabId, bool keepInFront)
         }
     }
 
+    returnTabsFromSplits();
     if (splitId == activeSplitBefore)
         emit activeTabStateChanged();
     emit structureChanged();
@@ -588,8 +678,6 @@ bool TabManager::closeSplitGroup(QString const& splitGroupId)
 
     SplitGroupEntry const sg = m_splitGroups.at(sgIdx);
     ClosedTabsStep closedStep = closedStepForTabs(ClosedTabsStep::Kind::Split, sg.paneTabIds, -1);
-    if (closedStep.tabs.size() == sg.paneTabIds.size())
-        closedStep.paneRatios = sg.paneRatios;
     m_splitGroups.remove(sgIdx);
 
     QSet<int> memberSet(sg.paneTabIds.begin(), sg.paneTabIds.end());

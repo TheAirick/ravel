@@ -669,7 +669,7 @@ GlassPopup {
                         iconName: IconSet.split
                         active: Boolean(siteControls.site.activeTabIsSplit)
                         enabled: !Boolean(siteControls.site.activeTabIsEssential)
-                            && (Boolean(siteControls.site.activeTabIsSplit) || Number(siteControls.site.activeSplitCount) < 3)
+                            && (Boolean(siteControls.site.activeTabIsSplit) || Number(siteControls.site.activeSplitCount) < 4)
                         tooltipText: Boolean(siteControls.site.activeTabIsSplit)
                             ? qsTr("Exit Split View")
                             : qsTr("Split View  Ctrl+Alt+S")

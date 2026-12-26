@@ -29,7 +29,7 @@ constexpr ActionSpec kAllowedActions[] = {
     { "settings", "Open Settings", "Appearance, tabs, shortcuts, and launcher", "Ctrl+," },
     { "toggle-sidebar", "Toggle Sidebar", "Show or hide the tab sidebar", "" },
     { "toggle-theme", "Switch Theme (Light / Dark / System)", "Cycle Ravel's color scheme", "" },
-    { "split-new-tab", "Split View with New Tab", "Open a new pane beside the active tab", "Ctrl+Alt+S" },
+    { "split-new-tab", "Split View: Add a Tab", "Put a new tab beside the page you are in", "Ctrl+Alt+S" },
     { "open-peek", "Open Mini Ravel", "Open the floating quick-browse window", "Ctrl+Shift+L" },
     { "open-fallback", "Open Current Page in Fallback Browser", "Hand off the active page to your fallback browser", "Ctrl+Shift+F" },
     { "site-controls", "Site Controls", "Open tools and per-site settings for this page", "" },
@@ -44,10 +44,12 @@ constexpr ActionSpec kAllowedActions[] = {
 // RAV-264: what the hover card of a split offers, for the page you are in, in the same words. Listed
 // only while they would do something. Closing the split is never offered to, or taken from, palette.sock.
 constexpr ActionSpec kSplitActions[] = {
-    { "split-swap", "Swap Sides", "Swap the two pages of this split", "" },
+    { "split-swap", "Swap Sides", "Swap the two pages of this split", "" }, // "Swap Places" when stacked
     { "split-move-left", "Move Left", "Move this page to the left in the split", "Ctrl+Alt+Shift+[" },
     { "split-move-right", "Move Right", "Move this page to the right in the split", "Ctrl+Alt+Shift+]" },
-    { "split-even", "Even Widths", "Give the pages of this split the same width", "" },
+    { "split-move-up", "Move Up", "Move this page up in the split", "Ctrl+Alt+Shift+PgUp" },
+    { "split-move-down", "Move Down", "Move this page down in the split", "Ctrl+Alt+Shift+PgDown" },
+    { "split-even", "Even Widths", "Give the pages of this split the same size", "" }, // see splitActionTitle
     { "split-out", "Take Out", "Take this tab out of the split", "" },
     { "split-pin", "Pin Split", "Pin these tabs together", "" },
     { "split-unpin", "Unpin Split", "Unpin the tabs of this split", "" },
@@ -58,15 +60,12 @@ bool splitActionApplies(QVariantMap const& split, QString const& slug, bool forS
 {
     if (split.isEmpty())
         return false;
-    int const index = split.value(QStringLiteral("index")).toInt();
     int const count = split.value(QStringLiteral("count")).toInt();
     bool const pinned = split.value(QStringLiteral("pinned")).toBool();
     if (slug == QLatin1String("split-swap"))
         return count == 2;
-    if (slug == QLatin1String("split-move-left"))
-        return count > 2 && index > 0;
-    if (slug == QLatin1String("split-move-right"))
-        return count > 2 && index < count - 1;
+    if (slug.startsWith(QLatin1String("split-move-")))
+        return count > 2 && split.value(slug.mid(11)).toBool();
     if (slug == QLatin1String("split-even"))
         return split.value(QStringLiteral("uneven")).toBool();
     if (slug == QLatin1String("split-pin"))
@@ -76,6 +75,17 @@ bool splitActionApplies(QVariantMap const& split, QString const& slug, bool forS
     if (slug == QLatin1String("split-close"))
         return !forSocket;
     return slug == QLatin1String("split-out");
+}
+
+// The same words as on the hover card, which follow the shape of the split.
+QString splitActionTitle(ActionSpec const& spec, QVariantMap const& split)
+{
+    QString const shape = split.value(QStringLiteral("shape")).toString();
+    if (shape != QLatin1String("row") && qstrcmp(spec.slug, "split-swap") == 0)
+        return QStringLiteral("Swap Places");
+    if (shape != QLatin1String("row") && qstrcmp(spec.slug, "split-even") == 0)
+        return shape == QLatin1String("stack") ? QStringLiteral("Even Heights") : QStringLiteral("Even Sizes");
+    return QString::fromLatin1(spec.title);
 }
 
 bool hasControlChars(QString const& s)
@@ -669,7 +679,7 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
             QString const slug = QString::fromLatin1(spec.slug);
             if (!splitActionApplies(split, slug, forSocket))
                 continue;
-            QString const title = QString::fromLatin1(spec.title);
+            QString const title = splitActionTitle(spec, split);
             QString const subtitle = QString::fromLatin1(spec.subtitle);
             int const score = scoreItem(title, subtitle, QStringLiteral("Action"), 470, 0);
             if (score <= 0)
@@ -1132,11 +1142,9 @@ QVariantMap PaletteProvider::execute(QString const& itemId)
             QString const splitId = split.value(QStringLiteral("id")).toString();
             bool ok = true;
             if (target == QStringLiteral("split-swap"))
-                ok = m_tabManager->moveSplitPane(tabId, split.value(QStringLiteral("index")).toInt() > 0 ? -1 : 1);
-            else if (target == QStringLiteral("split-move-left"))
-                ok = m_tabManager->moveSplitPane(tabId, -1);
-            else if (target == QStringLiteral("split-move-right"))
-                ok = m_tabManager->moveSplitPane(tabId, 1);
+                ok = m_tabManager->swapSplitPanes(splitId);
+            else if (target.startsWith(QStringLiteral("split-move-")))
+                ok = m_tabManager->moveSplitPane(tabId, target.mid(11));
             else if (target == QStringLiteral("split-even"))
                 ok = m_tabManager->resetSplitPaneRatios(splitId);
             else if (target == QStringLiteral("split-out"))
@@ -1146,7 +1154,7 @@ QVariantMap PaletteProvider::execute(QString const& itemId)
             else
                 m_tabManager->setTabPinned(tabId, target == QStringLiteral("split-pin"));
             emit raiseMainWindowRequested();
-            return makeExecResult(ok, trimmed, target, ok ? QString::fromLatin1(spec.title) : QStringLiteral("Could not change the split"));
+            return makeExecResult(ok, trimmed, target, ok ? splitActionTitle(spec, split) : QStringLiteral("Could not change the split"));
         }
         if (target == QStringLiteral("open-peek")) {
             if (receivers(SIGNAL(openPeekRequested())) > 0) {

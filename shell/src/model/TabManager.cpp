@@ -77,6 +77,7 @@ TabManager::TabManager(QObject* parent)
     connect(&m_quitTimer, &QTimer::timeout, this, &TabManager::onQuitTimeout);
     m_debugSessionSave = qEnvironmentVariableIntValue("RAVEL_DEBUG_SESSION_SAVE") > 0;
 
+    connect(this, &TabManager::structureChanged, this, &TabManager::returnTabsFromSplits);
     connect(this, &TabManager::structureChanged, this, &TabManager::syncCollapsedKeptTabs);
     connect(this, &TabManager::structureChanged, this, &TabManager::scheduleSessionSave);
     connect(this, &TabManager::activeTabChanged, this, &TabManager::scheduleSessionSave);
@@ -732,87 +733,69 @@ bool TabManager::activeTabIsSplit() const
     return !activeSplitGroupId().isEmpty();
 }
 
-QVariantList TabManager::activeSplitPanes() const
+SplitLayout TabManager::shownSplitLayout(SplitLayout const& layout) const
+{
+    return layout.only([this](int id) {
+        auto const* pane = tabById(id);
+        return pane && pane->isLoaded;
+    });
+}
+
+// What the canvas draws: for each page its share of its line, and its line's share of the split.
+QVariantList TabManager::panesOnScreen(SplitLayout const& shown) const
 {
     QVariantList out;
+    for (int i = 0; i < shown.count(); ++i) {
+        int const id = shown.paneTabIds.at(i);
+        auto const* tab = tabById(id);
+        if (!tab)
+            continue;
+        int const line = shown.lineOf(id);
+        out.append(QVariantMap {
+            { QStringLiteral("tabId"), id },
+            { QStringLiteral("ratio"), shown.paneRatios.at(i) },
+            { QStringLiteral("line"), line },
+            { QStringLiteral("lineRatio"), shown.lineRatios.at(line) },
+            { QStringLiteral("columns"), shown.columns },
+            { QStringLiteral("paneIndex"), i },
+            { QStringLiteral("paneCount"), shown.count() },
+            { QStringLiteral("isActivePane"), id == m_activeTabId },
+            { QStringLiteral("lastUsed"), tab->lastVisitedMs },
+            { QStringLiteral("title"), tab->title },
+            { QStringLiteral("url"), tab->url },
+            { QStringLiteral("faviconSource"), tab->faviconSource },
+            { QStringLiteral("isLoading"), tab->isLoading },
+            { QStringLiteral("isLoaded"), tab->isLoaded },
+        });
+    }
+    return out;
+}
+
+// The page or pages in front. Only the awake pages of a split are drawn: the others take the room of one
+// that is unloaded, which stays in the split and dimmed in the sidebar (RAV-29). With all of them
+// unloaded, the active one shows its sleeping card.
+SplitLayout TabManager::frontLayout() const
+{
     auto const* active = tabById(m_activeTabId);
     if (!active)
-        return out;
-
-    auto makePaneMap = [&](TabEntry const& tab, qreal ratio, qreal startRatio, int paneIndex, int paneCount, int splitPaneIndex) {
-        QVariantMap m;
-        m.insert(QStringLiteral("tabId"), tab.id);
-        m.insert(QStringLiteral("ratio"), ratio);
-        m.insert(QStringLiteral("startRatio"), startRatio);
-        m.insert(QStringLiteral("paneIndex"), paneIndex);
-        m.insert(QStringLiteral("paneCount"), paneCount);
-        m.insert(QStringLiteral("splitPaneIndex"), splitPaneIndex);
-        m.insert(QStringLiteral("isActivePane"), tab.id == m_activeTabId);
-        m.insert(QStringLiteral("title"), tab.title);
-        m.insert(QStringLiteral("url"), tab.url);
-        m.insert(QStringLiteral("faviconSource"), tab.faviconSource);
-        m.insert(QStringLiteral("isLoading"), tab.isLoading);
-        m.insert(QStringLiteral("isLoaded"), tab.isLoaded);
-        return m;
-    };
-
-    if (!active->splitGroupId.isEmpty()) {
-        if (auto const* sg = splitGroupById(active->splitGroupId); sg && sg->paneTabIds.size() >= 2) {
-            // Render ONLY awake (loaded) panes on the canvas so unloading a split sibling lets the
-            // remaining awake pane(s) expand smoothly to fill 100% of the canvas width while the
-            // sleeping pane stays paired & dimmed in SplitTabRow (RAV-29).
-            QVector<TabEntry const*> awakePanes;
-            QVector<qreal> rawRatios;
-            QVector<int> origIndices;
-            for (int i = 0; i < sg->paneTabIds.size(); ++i) {
-                if (auto const* pane = tabById(sg->paneTabIds.at(i)); pane && pane->isLoaded) {
-                    awakePanes.append(pane);
-                    rawRatios.append(i < sg->paneRatios.size() ? sg->paneRatios.at(i) : (1.0 / static_cast<qreal>(sg->paneTabIds.size())));
-                    origIndices.append(i);
-                }
-            }
-            if (awakePanes.size() >= 2) {
-                QVector<qreal> const normRatios = normalizeSplitRatios(rawRatios, static_cast<int>(awakePanes.size()));
-                qreal acc = 0.0;
-                int const count = static_cast<int>(awakePanes.size());
-                for (int i = 0; i < count; ++i) {
-                    out.append(makePaneMap(*awakePanes.at(i), normRatios.at(i), acc, i, count, origIndices.at(i)));
-                    acc += normRatios.at(i);
-                }
-                return out;
-            }
-            if (awakePanes.size() == 1) {
-                out.append(makePaneMap(*awakePanes.first(), 1.0, 0.0, 0, 1, origIndices.first()));
-                return out;
-            }
-            // All panes in this split group are explicitly unloaded: show a single clean sleeping reload card for the active pane.
-            int const activeOrigIdx = sg->paneTabIds.indexOf(active->id);
-            out.append(makePaneMap(*active, 1.0, 0.0, 0, 1, activeOrigIdx >= 0 ? activeOrigIdx : 0));
-            return out;
-        }
+        return {};
+    if (auto const* sg = active->splitGroupId.isEmpty() ? nullptr : splitGroupById(active->splitGroupId)) {
+        if (SplitLayout const shown = shownSplitLayout(*sg); shown.count() > 0)
+            return shown;
     }
+    return SplitLayout::row({ active->id });
+}
 
-    out.append(makePaneMap(*active, 1.0, 0.0, 0, 1, 0));
-    return out;
+QVariantList TabManager::activeSplitPanes() const
+{
+    return panesOnScreen(frontLayout());
 }
 
 QVariantList TabManager::activeSplitPaneIds() const
 {
     QVariantList ids;
-    auto const* active = tabById(m_activeTabId);
-    if (!active)
-        return ids;
-    if (!active->splitGroupId.isEmpty()) {
-        if (auto const* sg = splitGroupById(active->splitGroupId); sg && sg->paneTabIds.size() >= 2) {
-            for (int tid : sg->paneTabIds) {
-                if (auto const* pane = tabById(tid); pane && pane->isLoaded)
-                    ids.append(tid);
-            }
-            if (!ids.isEmpty())
-                return ids;
-        }
-    }
-    ids.append(active->id);
+    for (int const id : frontLayout().paneTabIds)
+        ids.append(id);
     return ids;
 }
 

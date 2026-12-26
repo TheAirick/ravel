@@ -6746,7 +6746,7 @@ void AgentBridgeService::handleSplit(QJsonObject const& cmdObj, CompletionCallba
     int const newTabId = m_tabManager->createSplitWithNewTab(sourceTabId, dec.normalizedUrl, /*activate=*/false, /*agentOpened=*/true);
     if (newTabId < 0) {
         callback(AuthReadPolicy::buildDeniedOrErrorJson(
-            QStringLiteral("error"), QStringLiteral("split_failed"), QStringLiteral("Could not open Split View pane (pane limit may be reached)."), spaceName));
+            QStringLiteral("error"), QStringLiteral("split_failed"), QStringLiteral("Could not add a page to Split View (it may already have four)."), spaceName));
         return;
     }
 

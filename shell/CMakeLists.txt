@@ -328,6 +328,8 @@ foreach(_comp
     WelcomeOption.qml
     WelcomeRow.qml
     PageProblemCard.qml
+    PageDropZone.qml
+    PageQuestions.qml
     PagerTabRow.qml
     PaletteResultRow.qml
     PeekWindow.qml
@@ -395,6 +397,7 @@ foreach(_comp
     SplitTabRow.qml
     SplitPageHandles.qml
     SplitReorder.js
+    SplitWords.js
     StackPopover.qml
     StartPage.qml
     StartPageWash.qml
@@ -404,6 +407,7 @@ foreach(_comp
     TabRow.qml
     TileFavicon.qml
     TileReflow.js
+    SplitTileMap.qml
     TileStackFavicons.qml
     TileSurface.qml
     ToastBanner.qml
@@ -519,6 +523,8 @@ set(RAVEL_VERIFY_SOURCES
 
 # RAV-77: TabManager partial implementation files (shared by ravel-shell and test targets).
 set(RAVEL_TABMANAGER_SOURCES
+    src/model/SplitLayout.h
+    src/model/SplitLayout.cpp
     src/model/TabManager.cpp
     src/model/TabManagerAgent.cpp
     src/model/TabManagerClose.cpp
@@ -934,6 +940,8 @@ qt_add_qml_module(ravel-shell
         qml/components/SiteControlRow.qml
         qml/components/SoftShadow.qml
         qml/components/PageProblemCard.qml
+        qml/components/PageDropZone.qml
+        qml/components/PageQuestions.qml
         qml/components/PagerTabRow.qml
         qml/components/SpaceMoveConfirmCard.qml
         qml/components/SpaceOrganizerColumn.qml
@@ -950,6 +958,7 @@ qt_add_qml_module(ravel-shell
         qml/components/TabHoverPopover.qml
         qml/components/TabRow.qml
         qml/components/TileFavicon.qml
+        qml/components/SplitTileMap.qml
         qml/components/TileStackFavicons.qml
         qml/components/TileSurface.qml
         qml/components/ToastBanner.qml
@@ -983,6 +992,7 @@ qt_add_qml_module(ravel-shell
         qml/components/StartSuggestions.js
         qml/components/TileReflow.js
         qml/components/SplitReorder.js
+        qml/components/SplitWords.js
         qml/licenses/ladybird.txt
         qml/licenses/qt.txt
         qml/licenses/inter.txt

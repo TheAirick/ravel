@@ -314,24 +314,13 @@ bool TabManager::unloadTab(int tabId)
     emit tabLifecycleStateChanged(tabId, lifecycleStateToString(LifecycleState::Discarded));
 
     if (wasActive) {
-        int preferredSplitSib = -1;
-        if (!targetSplitGroupId.isEmpty()) {
-            if (auto const* sg = splitGroupById(targetSplitGroupId)) {
-                for (int paneId : sg->paneTabIds) {
-                    if (paneId != tabId) {
-                        preferredSplitSib = paneId;
-                        break;
-                    }
-                }
-            }
-        }
         int const literalPrev = (m_previousVisitedTabId != tabId && tabById(m_previousVisitedTabId) != nullptr)
             ? m_previousVisitedTabId
             : -1;
         int const nextAwakeTabId = pickNextTabId(
             targetWorkspaceId,
             { tabId },
-            preferredSplitSib,
+            nearestAwakeSplitPage(tabId),
             QStringLiteral("main"),
             /*allowEssentials=*/true,
             literalPrev,

@@ -120,6 +120,7 @@ struct SessionSnapshot {
         QString groupId;
         QString stackId;
         QString splitGroupId;
+        std::optional<SplitReturn> splitReturn;
         QString workspaceId;
         qint64 lastActiveMs { 0 };
         qint64 lastUsedMs { 0 };
@@ -191,6 +192,8 @@ std::shared_ptr<SessionSnapshot> TabManager::captureSessionSnapshot() const
         t.groupId = tab.groupId;
         t.stackId = tab.stackId;
         t.splitGroupId = tab.splitGroupId;
+        if (!tab.splitGroupId.isEmpty() && splitReturnStands(tab))
+            t.splitReturn = tab.splitReturn;
         t.workspaceId = tab.workspaceId;
         t.lastActiveMs = tab.lastActiveMs;
         t.lastUsedMs = tab.lastUsedMs;
@@ -304,21 +307,23 @@ QJsonObject TabManager::sessionSnapshotToJson(SessionSnapshot const& snap)
 
     QJsonArray splitGroupsArr;
     for (auto const& sg : snap.splitGroups) {
+        SplitLayout const layout = sg.only([&](int id) { return !snap.agentOpenedTabIds.contains(id); });
+        if (layout.count() < 2)
+            continue;
         QJsonArray paneIds;
         QJsonArray ratios;
-        for (int i = 0; i < sg.paneTabIds.size(); ++i) {
-            int const paneId = sg.paneTabIds.at(i);
-            if (snap.agentOpenedTabIds.contains(paneId))
-                continue;
-            paneIds.append(paneId);
-            ratios.append(i < sg.paneRatios.size() ? sg.paneRatios.at(i) : 0.0);
+        for (int i = 0; i < layout.count(); ++i) {
+            paneIds.append(layout.paneTabIds.at(i));
+            ratios.append(layout.paneRatios.at(i));
         }
-        if (paneIds.size() < 2)
-            continue;
         QJsonObject obj;
         obj.insert(QStringLiteral("id"), sg.id);
         obj.insert(QStringLiteral("paneTabIds"), paneIds);
         obj.insert(QStringLiteral("paneRatios"), ratios);
+        // RAV-309: only for a split that isn't a plain row. A Ravel from before it reads past this and
+        // puts the first three pages side by side; a fourth becomes a tab of its own.
+        if (!layout.isRow())
+            obj.insert(QStringLiteral("layout"), layout.shapeToJson());
         obj.insert(QStringLiteral("workspaceId"), sg.workspaceId);
         obj.insert(QStringLiteral("isPinned"), sg.isPinned);
         obj.insert(QStringLiteral("groupId"), sg.groupId);
@@ -345,6 +350,13 @@ QJsonObject TabManager::sessionSnapshotToJson(SessionSnapshot const& snap)
         obj.insert(QStringLiteral("groupId"), tab.groupId);
         obj.insert(QStringLiteral("stackId"), tab.stackId);
         obj.insert(QStringLiteral("splitGroupId"), tab.splitGroupId);
+        if (tab.splitReturn) {
+            QJsonArray above;
+            for (int const id : tab.splitReturn->above)
+                above.append(id);
+            obj.insert(QStringLiteral("splitReturn"),
+                QJsonObject { { QStringLiteral("groupId"), tab.splitReturn->groupId }, { QStringLiteral("above"), above } });
+        }
         obj.insert(QStringLiteral("workspaceId"), tab.workspaceId);
         obj.insert(QStringLiteral("lastActiveMs"), tab.lastActiveMs);
         if (tab.lastUsedMs > 0)
@@ -591,6 +603,13 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
             tab.sleepLevel.clear();
             tab.sleepUnloadAfter.clear();
         }
+        if (QJsonValue const saved = obj.value(QStringLiteral("splitReturn")); saved.isObject()) {
+            SplitReturn back;
+            back.groupId = saved.toObject().value(QStringLiteral("groupId")).toString();
+            for (auto const& above : saved.toObject().value(QStringLiteral("above")).toArray())
+                back.above.append(above.toInt(-1));
+            tab.splitReturn = back;
+        }
         applyInternalPageDefaults(tab);
         if (obj.value(QStringLiteral("leftForUser")).toBool(false)
             && !tab.isEssential
@@ -711,11 +730,14 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
         QString const validGrpId = seenGroupIds.contains(grpId) ? grpId : QString();
 
         QVector<int> validPanes;
+        QVector<int> paneAt; // for each saved place, the tab that is there, or -1
         QVector<qreal> rawRatios;
         QJsonArray const paneIdsArr = obj.value(QStringLiteral("paneTabIds")).toArray();
         QJsonArray const ratiosArr = obj.value(QStringLiteral("paneRatios")).toArray();
-        for (int i = 0; i < paneIdsArr.size(); ++i) {
+        for (int i = 0; i < paneIdsArr.size() && validPanes.size() < kMaxSplitPanes; ++i) {
             int const tid = paneIdsArr.at(i).toInt(-1);
+            paneAt.append(-1);
+            rawRatios.append(ratiosArr.at(i).toDouble(0.0));
             if (tid <= 0 || assignedSplitTabs.contains(tid) || assignedStackTabs.contains(tid) || validPanes.contains(tid))
                 continue;
             int const tabIdx = findNextTabIdx(tid);
@@ -725,9 +747,7 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
             if (tab.isEssential || !tab.stackId.isEmpty() || tab.workspaceId != wsId)
                 continue;
             validPanes.append(tid);
-            rawRatios.append(i < ratiosArr.size() ? ratiosArr.at(i).toDouble(0.0) : 0.0);
-            if (validPanes.size() >= kMaxSplitPanes)
-                break;
+            paneAt.last() = tid;
         }
         if (validPanes.size() < 2)
             continue;
@@ -735,10 +755,16 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
         seenSplitGroupIds.insert(id);
         maxSplitNum = std::max(maxSplitNum, numeric_suffix_for_prefix(id, QStringLiteral("split-")));
 
+        // Read as it was saved, then without the pages that are gone.
+        SplitLayout saved;
+        for (int i = 0; i < paneAt.size(); ++i)
+            saved.paneTabIds.append(i);
+        saved.paneRatios = rawRatios;
+        saved.readShape(obj.value(QStringLiteral("layout")).toObject());
+
         SplitGroupEntry sg;
+        static_cast<SplitLayout&>(sg) = saved.renamed([&](int place) { return paneAt.at(place); });
         sg.id = id;
-        sg.paneTabIds = validPanes;
-        sg.paneRatios = normalizeSplitRatios(rawRatios, static_cast<int>(validPanes.size()));
         sg.workspaceId = wsId;
         sg.isPinned = isPinned;
         sg.groupId = validGrpId;
@@ -761,6 +787,16 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
             }
         }
         nextSplitGroups.append(sg);
+    }
+
+    for (auto& tab : nextTabs) {
+        if (tab.splitGroupId.isEmpty())
+            tab.splitReturn.reset();
+        if (tab.splitReturn) {
+            tab.splitReturn->workspaceId = tab.workspaceId;
+            tab.splitReturn->nowPinned = tab.isPinned;
+            tab.splitReturn->nowGroupId = tab.groupId;
+        }
     }
 
     // 5. Essential slots ordering (honor saved order, then append any unindexed Essentials)

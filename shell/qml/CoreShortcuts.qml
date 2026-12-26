@@ -237,11 +237,20 @@ Item {
     // RAV-264: move the page you are in. With Shift held most layouts send { and }.
     Shortcut {
         sequences: ["Ctrl+Alt+Shift+[", "Ctrl+Alt+Shift+{", "Ctrl+Alt+{"]
-        onActivated: shortcutsRoot.tabManager.moveSplitPane(shortcutsRoot.tabManager.activeTabId, -1)
+        onActivated: shortcutsRoot.tabManager.moveSplitPane(shortcutsRoot.tabManager.activeTabId, "left")
     }
     Shortcut {
         sequences: ["Ctrl+Alt+Shift+]", "Ctrl+Alt+Shift+}", "Ctrl+Alt+}"]
-        onActivated: shortcutsRoot.tabManager.moveSplitPane(shortcutsRoot.tabManager.activeTabId, 1)
+        onActivated: shortcutsRoot.tabManager.moveSplitPane(shortcutsRoot.tabManager.activeTabId, "right")
+    }
+    // RAV-309: and up or down, where pages stand above each other.
+    Shortcut {
+        sequence: "Ctrl+Alt+Shift+PgUp"
+        onActivated: shortcutsRoot.tabManager.moveSplitPane(shortcutsRoot.tabManager.activeTabId, "up")
+    }
+    Shortcut {
+        sequence: "Ctrl+Alt+Shift+PgDown"
+        onActivated: shortcutsRoot.tabManager.moveSplitPane(shortcutsRoot.tabManager.activeTabId, "down")
     }
 
     // Passive observer to distinguish OS key auto-repeat from separate key presses so held

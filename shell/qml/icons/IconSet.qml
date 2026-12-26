@@ -49,6 +49,8 @@ QtObject {
     readonly property string takeOut: _pick("take-out", "arrow-down-from-line")
     readonly property string moveLeft: _pick("move-left", "arrow-left")
     readonly property string moveRight: _pick("move-right", "arrow-right")
+    readonly property string moveUp: _pick("move-up", "arrow-up")
+    readonly property string moveDown: _pick("move-down", "arrow-down")
 
     readonly property var map: ({
         "pinned": pinned,
@@ -85,7 +87,9 @@ QtObject {
         "add-tab": addTab,
         "take-out": takeOut,
         "move-left": moveLeft,
-        "move-right": moveRight
+        "move-right": moveRight,
+        "move-up": moveUp,
+        "move-down": moveDown
     })
 
     function resolve(meaningOrGlyph) {

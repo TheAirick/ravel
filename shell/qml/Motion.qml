@@ -240,6 +240,7 @@ QtObject {
     readonly property real miniRavelScale: 0.96
     readonly property int pageSettle: peekGrow                      // drawerCurve
     readonly property int pageSettleFade: fade(205)
+    readonly property real pageHeldScale: 0.42                      // RAV-309: a page carried over the others
     readonly property int splitHandleIn: fade(90)                  // RAV-264: the bar above a page
     readonly property int splitHandleOut: fade(200)
     readonly property real pageSettleScale: 0.985

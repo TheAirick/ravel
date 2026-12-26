@@ -22,6 +22,8 @@ Rectangle {
     property string messageObjectName: ""
     property string allowObjectName: ""
     property string denyObjectName: ""
+    // Where the message doesn't fit in one line, show all of it on more lines with the buttons below.
+    property bool wraps: false
     // The widest the bar may get (the message is shortened in the middle past that).
     property real maxWidth: parent ? parent.width - (promptBar.compact ? 20 : 24) : 480
 
@@ -30,74 +32,83 @@ Rectangle {
 
     readonly property int buttonHeight: promptBar.compact ? 24 : 26
     readonly property int sidePadding: promptBar.compact ? 10 : 12
-    readonly property real fixedWidth: promptIcon.width + allowBtn.width
-        + (denyBtn.visible ? denyBtn.width + promptRow.spacing : 0)
-        + 2 * promptRow.spacing + 2 * promptBar.sidePadding
+    readonly property int spacing: promptBar.compact ? 8 : 10
+    readonly property real fixedWidth: promptIcon.width + buttons.width + 2 * promptBar.spacing + 2 * promptBar.sidePadding
     readonly property real textRoom: Math.max(80, promptBar.maxWidth - promptBar.fixedWidth
-        - (promptSubject.visible ? textRow.spacing : 0))
+        - (promptSubject.visible ? textBlock.columnSpacing : 0))
+    readonly property bool wrapped: promptBar.wraps && promptBar.textRoom
+        < promptMessage.implicitWidth + (promptSubject.visible ? Math.min(60, promptSubject.implicitWidth) : 0)
+    readonly property real wrappedRoom: Math.max(80, promptBar.maxWidth - promptIcon.width - promptBar.spacing - 2 * promptBar.sidePadding)
 
     z: 25
-    height: promptBar.compact ? 36 : 38
-    width: Math.min(promptBar.maxWidth, promptRow.implicitWidth + 2 * promptBar.sidePadding)
+    height: promptBar.wrapped ? textBlock.height + buttons.height + 26 : (promptBar.compact ? 36 : 38)
+    width: Math.min(promptBar.maxWidth, promptBar.wrapped
+        ? Math.max(buttons.width, textBlock.x - promptBar.sidePadding + textBlock.width) + 2 * promptBar.sidePadding
+        : promptBar.fixedWidth + textBlock.width)
     radius: Theme.radiusControl
     color: Theme.popover
     border.width: Theme.borderWidth
     border.color: Theme.popoverStroke
 
+    WonderIcon {
+        id: promptIcon
+        x: promptBar.sidePadding
+        y: promptBar.wrapped ? textBlock.y : Math.round((promptBar.height - height) / 2)
+        name: promptBar.iconName
+        opticalSize: 16
+        color: Theme.iconSecondary
+    }
+
+    Grid {
+        id: textBlock
+        x: promptIcon.x + promptIcon.width + promptBar.spacing
+        y: promptBar.wrapped ? 10 : Math.round((promptBar.height - height) / 2)
+        columns: promptBar.wrapped ? 1 : 2
+        columnSpacing: 4
+        verticalItemAlignment: Grid.AlignVCenter
+
+        Text {
+            id: promptSubject
+            objectName: promptBar.subjectObjectName
+            visible: promptBar.subject.length > 0
+            width: Math.min(implicitWidth, promptBar.wrapped ? promptBar.wrappedRoom
+                : Math.max(60, promptBar.textRoom - promptMessage.implicitWidth))
+            text: promptBar.subject
+            elide: Text.ElideLeft
+            textFormat: Text.PlainText
+            color: Theme.textPrimary
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSmall + 1
+            font.weight: Theme.fontWeightSemiBold
+            font.hintingPreference: Font.PreferNoHinting
+        }
+
+        Text {
+            id: promptMessage
+            objectName: promptBar.messageObjectName
+            width: Math.min(implicitWidth, promptBar.wrapped ? promptBar.wrappedRoom
+                : Math.max(80, promptBar.textRoom - (promptSubject.visible ? promptSubject.width : 0)))
+            text: promptBar.message
+            wrapMode: promptBar.wrapped ? Text.Wrap : Text.NoWrap
+            elide: promptBar.wrapped ? Text.ElideNone : (promptSubject.visible ? Text.ElideRight : Text.ElideMiddle)
+            textFormat: Text.PlainText
+            color: Theme.textPrimary
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSmall + 1
+            font.weight: Theme.fontWeightMedium
+            font.hintingPreference: Font.PreferNoHinting
+        }
+    }
+
     Row {
-        id: promptRow
-        anchors.centerIn: parent
-        spacing: promptBar.compact ? 8 : 10
-
-        WonderIcon {
-            id: promptIcon
-            anchors.verticalCenter: parent.verticalCenter
-            name: promptBar.iconName
-            opticalSize: 16
-            color: Theme.iconSecondary
-        }
-
-        Row {
-            id: textRow
-            anchors.verticalCenter: parent.verticalCenter
-            spacing: 4
-
-            Text {
-                id: promptSubject
-                objectName: promptBar.subjectObjectName
-                anchors.verticalCenter: parent.verticalCenter
-                visible: promptBar.subject.length > 0
-                width: Math.min(implicitWidth, Math.max(60, promptBar.textRoom - promptMessage.implicitWidth))
-                text: promptBar.subject
-                elide: Text.ElideLeft
-                textFormat: Text.PlainText
-                color: Theme.textPrimary
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontSmall + 1
-                font.weight: Theme.fontWeightSemiBold
-                font.hintingPreference: Font.PreferNoHinting
-            }
-
-            Text {
-                id: promptMessage
-                objectName: promptBar.messageObjectName
-                anchors.verticalCenter: parent.verticalCenter
-                width: Math.min(implicitWidth, Math.max(80, promptBar.textRoom - (promptSubject.visible ? promptSubject.width : 0)))
-                text: promptBar.message
-                elide: promptSubject.visible ? Text.ElideRight : Text.ElideMiddle
-                textFormat: Text.PlainText
-                color: Theme.textPrimary
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontSmall + 1
-                font.weight: Theme.fontWeightMedium
-                font.hintingPreference: Font.PreferNoHinting
-            }
-        }
+        id: buttons
+        x: promptBar.wrapped ? promptBar.width - width - promptBar.sidePadding : textBlock.x + textBlock.width + promptBar.spacing
+        y: promptBar.wrapped ? textBlock.y + textBlock.height + 8 : Math.round((promptBar.height - height) / 2)
+        spacing: promptBar.spacing
 
         Rectangle {
             id: allowBtn
             objectName: promptBar.allowObjectName
-            anchors.verticalCenter: parent.verticalCenter
             height: promptBar.buttonHeight
             width: allowLabel.implicitWidth + (promptBar.emphasizeDeny ? (promptBar.compact ? 14 : 16) : (promptBar.compact ? 16 : 18))
             radius: Theme.radiusButton
@@ -133,7 +144,6 @@ Rectangle {
         Rectangle {
             id: denyBtn
             objectName: promptBar.denyObjectName
-            anchors.verticalCenter: parent.verticalCenter
             visible: promptBar.denyText.length > 0
             height: promptBar.buttonHeight
             width: denyLabel.implicitWidth + (promptBar.emphasizeDeny ? (promptBar.compact ? 16 : 18) : (promptBar.compact ? 14 : 16))

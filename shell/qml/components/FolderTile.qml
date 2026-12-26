@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import Ravel.Shell
+import "SplitReorder.js" as SplitReorder
 
 // Folder Tile Grid cell: Essentials-style tile inside a sidebar folder (RAV-43 §3.3, §4.2–§4.4, §5).
 Item {
@@ -91,7 +92,7 @@ Item {
     readonly property bool showStackSideBySide: isStack && !isLoaded
     readonly property bool showStackBadge: isStack && isLoaded
     readonly property bool showSplitSideBySide: isSplit && width >= 52
-    readonly property bool showSplitMicroBadge: isSplit && width < 52
+    readonly property bool showSplitMicroBadge: isSplit && width < 52 && !SplitReorder.isStacked(splitPanes)
     readonly property bool hasGroupColor: groupColor !== undefined
         && groupColor.a > 0.01
         && !Qt.colorEqual(groupColor, "#000000")
@@ -131,10 +132,12 @@ Item {
         return list
     }
 
-    function paneIndexAtX(mx) {
-        if (!isSplit || splitPanes.length <= 0)
+    // The page of a split tile under a point, on the tile's map of the split.
+    function paneIndexAt(mx, my) {
+        if (!isSplit)
             return 0
-        return Math.max(0, Math.min(splitPanes.length - 1, Math.floor((mx / Math.max(1, width)) * splitPanes.length)))
+        var cells = SplitReorder.layout(SplitReorder.evenPanes(splitPanes), width, height, 0)
+        return Math.max(0, cells.ids.indexOf(SplitReorder.pageAt(cells, mx, my)))
     }
 
     function triggerLandingGlow() {
@@ -419,7 +422,7 @@ Item {
                 // A split tile opens the pane that was pressed.
                 if (tile.heldClick)
                     tile.heldClick.begin(tile, mouse.x, mouse.y,
-                        tile.isSplit ? Number(tile.splitPanes[tile.paneIndexAtX(mouse.x)].tabId) : tile.tabId,
+                        tile.isSplit ? Number(tile.splitPanes[tile.paneIndexAt(mouse.x, mouse.y)].tabId) : tile.tabId,
                         tile.isStack && !tile.isSplit ? tile.stackId : "")
             }
 
@@ -433,12 +436,15 @@ Item {
                     dragging = true
                     tile.heldClick.dragging = true
                     if (tile.isSplit) {
+                        // Over the pages it is the pressed page that is dragged (RAV-309).
+                        var held = tile.splitPanes.find(function(pane) { return Number(pane.tabId) === tile.heldClick.pressedTabId })
+                            || tile.splitPanes[0]
                         tile.splitDragStarted(
                             tile.splitGroupId,
-                            tile.tabId,
+                            Number(held.tabId),
                             tile.isPinned,
-                            tile.title,
-                            tile.faviconSource,
+                            String(held.title || tile.title),
+                            String(held.faviconSource || ""),
                             at.x,
                             at.y)
                     } else {
@@ -477,7 +483,7 @@ Item {
                     if (tile.isStack) {
                         tile.closeAllStackRequested(tile.stackId)
                     } else if (tile.isSplit) {
-                        var mIdx = tile.paneIndexAtX(mouse.x)
+                        var mIdx = tile.paneIndexAt(mouse.x, mouse.y)
                         tile.closeTabRequested(Number(tile.splitPanes[mIdx].tabId))
                     } else {
                         tile.closeTabRequested(tile.tabId)
@@ -486,7 +492,7 @@ Item {
                 }
                 if (mouse.button === Qt.RightButton) {
                     if (tile.isSplit) {
-                        var rIdx = tile.paneIndexAtX(mouse.x)
+                        var rIdx = tile.paneIndexAt(mouse.x, mouse.y)
                         tile.splitContextMenuRequested(
                             tile.splitGroupId,
                             Number(tile.splitPanes[rIdx].tabId),
@@ -521,7 +527,7 @@ Item {
         Item {
             id: faviconBlock
             objectName: "folderTileFaviconBlock"
-            visible: !tile.showStackSideBySide && !tile.showSplitSideBySide
+            visible: !tile.showStackSideBySide && !tile.showSplitSideBySide && !splitMap.visible
             width: Theme.favicon
             height: Theme.favicon
             anchors.centerIn: parent
@@ -583,7 +589,7 @@ Item {
         // Split tile side-by-side pane favicons with 1x12 hairline divider (§3.3)
         TileStackFavicons {
             id: splitFaviconRow
-            visible: tile.showSplitSideBySide
+            visible: tile.showSplitSideBySide && !splitMap.visible
             anchors.fill: parent
             favicons: tile.splitFaviconList
             activeStates: tile.splitActiveList
@@ -593,6 +599,15 @@ Item {
             pitchMax2: 30
             pitchMin3: 18
             pitchMax3: 24
+            opacity: !tile.isLoaded ? 0.55 : 1.0
+        }
+
+        SplitTileMap {
+            id: splitMap
+            objectName: "folderTileSplitMap"
+            visible: tile.isSplit && SplitReorder.isStacked(tile.splitPanes)
+            anchors.fill: parent
+            panes: visible ? tile.splitPanes : []
             opacity: !tile.isLoaded ? 0.55 : 1.0
         }
 

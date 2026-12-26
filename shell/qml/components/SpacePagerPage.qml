@@ -33,6 +33,7 @@ Item {
     readonly property int estimatedContentHeight: pageModel.count * (Theme.rowH + Theme.rowGap)
         + pageModel.tileLineCount * (Theme.folderTileH + Theme.tileGap)
         + pageModel.tileGridCount * (2 * Theme.folderGridPadY - Theme.rowH)
+        + pageModel.stackedSplitCount * (Theme.splitRowH(Theme.rowH, true) - Theme.rowH)
     readonly property bool listOverflows: height > 0
         && (estimatedContentHeight + Theme.rowH + Theme.rowGap) > height
 

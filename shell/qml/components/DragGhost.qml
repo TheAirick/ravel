@@ -18,6 +18,8 @@ Item {
     property color badgeAccent: "transparent"
     property bool showLockBadge: false
     property bool blockedVisual: false
+    // RAV-309: what letting go here makes, "Split" or "Stack"; empty when it only moves the tab.
+    property string dropLabel: ""
     property real pointerX: 0
     property real pointerY: 0
     property bool _absorbing: false
@@ -325,6 +327,51 @@ Item {
                 radius: 3
                 color: ghost.badgeAccent
             }
+        }
+    }
+
+    Rectangle {
+        id: dropPill
+        objectName: "dragGhostLabel"
+        property string shownText: ""
+        Binding on shownText {
+            when: ghost.dropLabel.length > 0
+            value: ghost.dropLabel
+            restoreMode: Binding.RestoreNone
+        }
+        // Under the tab, or above it at the bottom of the window, and never past the window's sides.
+        readonly property point corner: ghost.active && ghost.parent ? ghost.parent.mapToItem(null, ghost.x, ghost.y) : Qt.point(0, 0)
+        readonly property real centred: Math.round((parent.width - width) * 0.5)
+        x: ghost.Window.width > 0 && ghost.active
+            ? Math.max(4 - corner.x, Math.min(ghost.Window.width - corner.x - width - 4, centred)) : centred
+        y: ghost.Window.height > 0 && corner.y + parent.height + 6 + height > ghost.Window.height ? -height - 6 : parent.height + 6
+        width: dropText.implicitWidth + 16
+        height: 22
+        radius: Theme.radiusControl
+        color: Theme.popover
+        border.width: Theme.borderWidth
+        border.color: Theme.strokeStrong
+        opacity: ghost.active && ghost.dropLabel.length > 0 ? 1.0 : 0.0
+        visible: opacity > 0.001
+
+        Behavior on opacity {
+            NumberAnimation {
+                duration: Motion.fade(Motion.fast)
+                easing.type: Easing.OutCubic
+            }
+        }
+
+        Text {
+            id: dropText
+            objectName: "dragGhostLabelText"
+            anchors.centerIn: parent
+            text: dropPill.shownText
+            textFormat: Text.PlainText
+            color: Theme.textPrimary
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSmall
+            font.weight: Theme.fontWeightMedium
+            font.hintingPreference: Font.PreferNoHinting
         }
     }
 }

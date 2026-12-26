@@ -1496,6 +1496,38 @@ void testSplitActions()
     expect(run("even") && !listed().contains(QStringLiteral("even")), QStringLiteral("Even Widths evens them"));
     expect(run("out") && mgr.tabById(a)->splitGroupId.isEmpty() && order(b) == QVector<int> { b, c }, QStringLiteral("Take Out leaves the others split"));
 
+    // RAV-309: one page above another, and two by two.
+    auto titleOf = [&](char const* what) {
+        for (PaletteItemResult const& item : provider.searchItems(QString(), QStringLiteral("action"), 200, false)) {
+            if (item.id == QStringLiteral("action:split-") + QLatin1String(what))
+                return item.title;
+        }
+        return QString();
+    };
+    mgr.placeBesidePage(b, c, QStringLiteral("bottom"));
+    mgr.setSplitPaneRatios(mgr.tabById(b)->splitGroupId, { 0.7, 0.3 });
+    mgr.activateTab(b);
+    expect(listed().contains(QStringLiteral("swap")) && !listed().contains(QStringLiteral("move-down")) && titleOf("swap").contains(QStringLiteral("Swap Places"))
+            && titleOf("even").contains(QStringLiteral("Even Heights")),
+        QStringLiteral("two stacked pages: Swap Places and Even Heights (got %1, %2)").arg(titleOf("swap"), titleOf("even")));
+    int const d = mgr.createTab(QStringLiteral("https://d.example/"), false);
+    mgr.layOutTabs({ a, b, c, d });
+    expect(listed().contains(QStringLiteral("move-right")) && listed().contains(QStringLiteral("move-down")) && !listed().contains(QStringLiteral("move-left"))
+            && !listed().contains(QStringLiteral("move-up")),
+        QStringLiteral("top left of four moves right and down only (got %1)").arg(listed().join(QLatin1Char(' '))));
+    expect(run("move-down") && order(a) == QVector<int> { c, a, b, d } && run("move-up") && order(a) == QVector<int> { a, c, b, d },
+        QStringLiteral("Move Down and Move Up"));
+    bool offersAdd = false;
+    for (PaletteItemResult const& item : provider.searchItems(QStringLiteral("split"), QStringLiteral("action"), 200, false)) {
+        offersAdd = offersAdd || item.id == QStringLiteral("action:split-new-tab");
+        expect(!item.title.contains(QStringLiteral("pane"), Qt::CaseInsensitive) && !item.subtitle.contains(QStringLiteral("pane"), Qt::CaseInsensitive),
+            QStringLiteral("no split action says \"pane\": %1, %2").arg(item.title, item.subtitle));
+    }
+    expect(offersAdd, QStringLiteral("typing \"split\" finds adding a tab"));
+    mgr.unsplitTab(a);
+    mgr.closeTab(d);
+    mgr.placeBesidePage(b, c, QStringLiteral("right"));
+
     cfg.setSpaceLoginsMode(mgr.activeWorkspaceId(), QStringLiteral("sandboxed"));
     mgr.activateTab(b);
     expect(listed().contains(QStringLiteral("swap")) && listed(true).isEmpty(), QStringLiteral("a Sandboxed Space's split isn't listed for the socket"));
