@@ -53,6 +53,8 @@ public:
     quint32 blockers(DiscardReason reason) const;
     bool discardingEndsAProcess() const;
 
+    // Whether a load is the only remaining obstacle to keeping this page's state.
+    static bool canStopLoading(WebView::ViewImplementation const*, DiscardReason);
     bool requestPending() const { return m_requestPending; }
     bool upstreamReady() const { return m_upstreamReady; }
     // Step 1. Returns false when there is nothing to ask (no traversable).

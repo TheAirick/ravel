@@ -170,6 +170,15 @@ bool DiscardBridge::discardingEndsAProcess() const
     return m_view.discarding_ends_a_process();
 }
 
+bool DiscardBridge::canStopLoading(WebView::ViewImplementation const* view, DiscardReason reason)
+{
+    // Showing a split through the other pane cancels Ladybird's request, even if the
+    // pane is hidden again before capture finishes. The bridge can still be pending.
+    // Use the same unfiltered blockers as keep_state_for_discarding() here.
+    return view && view->has_traversable() && view->discard_requested()
+        && view->discard_blockers(toUpstream(reason), MonotonicTime::now()) == WebView::DiscardBlockers::Loading;
+}
+
 bool DiscardBridge::requestDiscard(DiscardReason reason)
 {
     if (!m_view.has_traversable())
