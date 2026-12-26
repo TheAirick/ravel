@@ -522,12 +522,13 @@ public:
     int miniRavelTabId() const { return m_miniRavelTabId; }
     Q_INVOKABLE bool isTabInMiniRavel(int tabId) const { return m_miniRavelTabs.contains(tabId); }
     Q_INVOKABLE bool canMoveTabToMiniRavel(int tabId) const;
-    // The user's "Open in Mini Ravel". Mini Ravel answers by calling hostTabInMiniRavel() once it is
-    // free (a page of its own may first ask whether to leave the site).
+    // The user's "Open in Mini Ravel". MiniRavels.qml picks the window and calls hostTabInMiniRavel():
+    // the first Mini Ravel while it shows no page, otherwise one made for this tab (`ownWindow`). No page
+    // that is out already is sent back for it. False when there is no room.
     Q_INVOKABLE bool requestMoveTabToMiniRavel(int tabId);
-    Q_INVOKABLE bool hostTabInMiniRavel(int tabId);
-    // Puts the page back in its own spot without showing it (Mini Ravel needs the room, or a pinned
-    // tab's or Essential's Mini Ravel was closed).
+    Q_INVOKABLE bool hostTabInMiniRavel(int tabId, bool ownWindow = false);
+    // The first Mini Ravel is about to show the start page or Settings: its tab goes back to its own spot,
+    // not shown, and a link gets another window.
     Q_INVOKABLE void returnMiniRavelTabQuietly();
     // The calls below are about the tab in the first Mini Ravel unless they name another.
     // "Open in <Space>". Live when the Space uses the same logins, otherwise a fresh load there.

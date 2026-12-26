@@ -3949,14 +3949,47 @@ void test_rav192_tab_in_mini_ravel()
             && mgr.rowCount() == rows && rowOf(b) == spot,
         "RAV-192: opening it in its own Space puts it back in its own spot without a copy");
 
-    // Another tab going out sends the first one home.
+    // RAV-305: another tab going out leaves the first one where it is, and needs a window of its own.
     mgr.hostTabInMiniRavel(a);
-    mgr.hostTabInMiniRavel(c);
-    check(mgr.miniRavelTabId() == c && !mgr.tabById(a)->inMiniRavel && mgr.rowCount() == rows,
-        "RAV-192: only one tab is in Mini Ravel at a time");
+    check(!mgr.hostTabInMiniRavel(c) && !mgr.isTabInMiniRavel(c) && mgr.miniRavelTabId() == a,
+        "RAV-305: the first Mini Ravel never swaps its tab for another");
+    check(mgr.hostTabInMiniRavel(c, true) && mgr.miniRavelTabId() == a && mgr.tabById(a)->inMiniRavel && mgr.tabById(c)->inMiniRavel
+            && mgr.miniRavelCount() == 2 && mgr.rowCount() == rows,
+        "RAV-305: two tabs are out at the same time, without a copy");
+    auto urls = [&]() {
+        QStringList out;
+        for (Ravel::TabEntry const& tab : mgr.tabs())
+            out << tab.url;
+        return out;
+    };
+    auto idOf = [&](QString const& address) {
+        for (Ravel::TabEntry const& tab : mgr.tabs())
+            if (tab.url == address)
+                return tab.id;
+        return -1;
+    };
+    // Closed together in either order, Undo puts both back where they were.
+    QStringList const places = urls();
+    int const d1 = mgr.createTabInWorkspace(home, url(11), true);
+    int const d2 = mgr.createTabInWorkspace(home, url(12), true);
+    mgr.createTabInWorkspace(home, url(13), true);
+    QStringList const before = urls();
+    for (bool const firstFirst : { true, false }) {
+        int const one = firstFirst ? d1 : idOf(url(11));
+        int const two = firstFirst ? d2 : idOf(url(12));
+        bool const out = mgr.hostTabInMiniRavel(one, true) && mgr.hostTabInMiniRavel(two, true);
+        int const batch = mgr.closeMiniRavels(firstFirst ? QList<int> { one, two } : QList<int> { two, one });
+        bool const closed = urls().size() == before.size() - 2;
+        mgr.undoCloseMiniRavels(batch);
+        check(out && closed && urls() == before, "RAV-305: Undo puts two moved tabs back in their own places, whichever closed first");
+    }
+    for (int const n : { 11, 12, 13 })
+        mgr.closeTab(idOf(url(n)));
+    check(urls() == places && mgr.settleMiniRavel(a) && mgr.miniRavelTabId() < 0 && mgr.isTabInMiniRavel(c),
+        "RAV-305: one of them goes home and the other stays out");
 
     // Same logins: the tab moves. Different logins: it still never doubles, and is never signed in there.
-    check(mgr.openMiniRavelTabInSpace(work) == c && mgr.tabById(c)->workspaceId == work && mgr.activeWorkspaceId() == work
+    check(mgr.openMiniRavelTabInSpace(work, c) == c && mgr.tabById(c)->workspaceId == work && mgr.activeWorkspaceId() == work
             && mgr.rowCount() == rows,
         "RAV-192: opening it in another Space with the same logins moves the tab there");
     mgr.hostTabInMiniRavel(c);

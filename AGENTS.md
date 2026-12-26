@@ -121,8 +121,9 @@ nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --
 # same file however that ends. New-tab links get their own, closing the last doesn't cut off a download, and the "Use
 # Mini Ravel" switch opens or hides no window. Real shells in throwaway folders, and no way to a real site.
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-mini-ravel-start
-# RAV-305: every link from another app has its own Mini Ravel, and one list of the open ones (the sidebar's
-# number, a Mini Ravel's top bar, the palette): bring, open as tab, close, undo, limit, sleep, restart, assistants.
+# RAV-305: every link from another app, and every tab moved out of the sidebar, has its own Mini Ravel, and one list
+# of the open ones (the sidebar's number, a Mini Ravel's top bar, the palette): bring, open as tab, close, undo, limit,
+# sleep, restart, assistants.
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-mini-ravels
 # The part that needs workspaces, in a private, invisible Sway and Niri: a Mini Ravel comes to where you are, alive.
 nix develop --command scripts/mini-ravel-desktop-check.sh

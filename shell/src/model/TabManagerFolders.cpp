@@ -707,13 +707,14 @@ bool TabManager::setGroupPinned(QString const& groupId, bool pinned)
 
     // RAV-192: pinning changes whether the row stays while its page is in Mini Ravel, so the page
     // comes back to its row first.
-    if (auto const* hosted = tabById(m_miniRavelTabId);
-        hosted && affectedGroupIds.contains(hosted->groupId) && hosted->isPinned != pinned) {
-        returnMiniRavelTabQuietly();
-        grp = mutableGroupById(groupId);
-        if (!grp)
-            return false;
+    for (int const id : QSet<int>(m_miniRavelTabs)) {
+        auto const* hosted = tabById(id);
+        if (hosted && !hosted->miniRavelLink && affectedGroupIds.contains(hosted->groupId) && hosted->isPinned != pinned)
+            returnMiniRavelTab(id);
     }
+    grp = mutableGroupById(groupId);
+    if (!grp)
+        return false;
 
     if (!grp->parentGroupId.isEmpty()) {
         if (auto const* parent = groupById(grp->parentGroupId); parent && parent->isPinned != pinned)
@@ -757,11 +758,12 @@ bool TabManager::closeGroup(QString const& groupId)
 
     // RAV-192: a tab away in Mini Ravel isn't in the folder the user sees, so closing the folder
     // doesn't close the page they are using. Its spot moves up to the folder around it, or to none.
-    if (int const awayRow = findIndexById(m_miniRavelTabId); awayRow >= 0
-        && m_tabs.at(awayRow).awayInMiniRavel() && closingGroups.contains(m_tabs.at(awayRow).groupId)) {
-        auto const* closing = groupById(groupId);
-        QString const around = closing ? closing->parentGroupId : QString();
-        m_tabs[awayRow].groupId = groupById(around) ? around : QString();
+    auto const* closing = groupById(groupId);
+    QString const around = closing && groupById(closing->parentGroupId) ? closing->parentGroupId : QString();
+    for (int awayRow = 0; awayRow < m_tabs.size(); ++awayRow) {
+        if (!m_tabs.at(awayRow).awayInMiniRavel() || !closingGroups.contains(m_tabs.at(awayRow).groupId))
+            continue;
+        m_tabs[awayRow].groupId = around;
         emitRowDataChanged(awayRow, { GroupIdRole });
     }
 

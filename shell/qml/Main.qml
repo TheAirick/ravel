@@ -902,7 +902,7 @@ Window {
         onMoveTabToMiniRavelRequested: function(tabId) {
             // With Mini Ravel switched off, the page just shows in its own tab.
             if (RavelConfig.peekEnabled)
-                peekWindow.openTab(tabId)
+                miniRavels.openTab(tabId)
             else
                 tabManager.activateTab(tabId)
         }

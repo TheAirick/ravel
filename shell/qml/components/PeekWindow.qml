@@ -48,7 +48,8 @@ Window {
     // this window only borrows its view, so it must never unload or close that page itself.
     readonly property int hostedTabId: linkTabId >= 0 ? (_linkTabLeft ? -1 : linkTabId)
         : (tabManager ? Number(tabManager.miniRavelTabId) : -1)
-    // RAV-305: MiniRavels.qml, and the link's tab a window it made is for. The first Mini Ravel has none.
+    // RAV-305: MiniRavels.qml, and the tab (a link's or a moved one) a window it made is for. The first Mini
+    // Ravel has none.
     property var miniRavels: null
     property int linkTabId: -1
     property bool _linkTabLeft: false
@@ -62,7 +63,6 @@ Window {
     // Stays set until this window shows something else or closes, so its own page and start page never
     // load in the moment between a tab's page leaving and the window going away.
     property bool _showsTab: false
-    property int _pendingHostTabId: -1
     property bool _keepOpenWhenTabLeaves: false // something else is about to show here
     property bool _openingInSpace: false
     // Easing in and out around a move. `_leavingPage` keeps the header as it was while easing out.
@@ -564,26 +564,11 @@ Window {
 
     // ---- A tab's live page in Mini Ravel (RAV-192) ----
 
-    // "Open in Mini Ravel" on a tab. A page of Mini Ravel's own that is in use moves to its own window;
-    // any other closes first.
-    function openTab(tabId) {
+    // "Open in Mini Ravel" on a tab. MiniRavels.qml only asks a window that shows no page: the first one, or
+    // one it made for this tab. False when the tab stays in the sidebar; this window is then as it was.
+    function openTab(tabId): bool {
         if (!peekWin.tabManager)
-            return
-        if (peekWin.hostedTabId === tabId) {
-            peekWin.raise()
-            peekWin.requestActivate()
-            return
-        }
-        if (!_asksToLeave() && !keepOwnPage())
-            return
-        peekWin._pendingHostTabId = tabId
-        requestCloseWithAction("host-tab", "", "", false)
-    }
-
-    function completeOpenTab(tabId, detachClean) {
-        cancelPendingPeekClose()
-        if (!peekWin.tabManager || !peekWin.tabManager.canMoveTabToMiniRavel(tabId))
-            return
+            return false
         peekWin.stopTransitions()
         peekWin.closeSpacePicker(true)
         if (peekWebContextMenu.visible || peekWebContextMenu._openIntent)
@@ -592,34 +577,22 @@ Window {
         peekWin.copiedFeedback = false
 
         var alreadyOpen = peekWin.peekActive && peekWin.visible
-        if (webViewLoader.item) {
-            if (detachClean && webViewLoader.item.hasLivePage())
-                webViewLoader.item.detachForCleanClose(peekWin.closeTimeoutMs)
-            if (peekWin.tabManager.clearPeekWebView)
-                peekWin.tabManager.clearPeekWebView(webViewLoader.item)
-            webViewLoader.item.unloadPageView()
-        }
         // The window gets its size first, so the page is laid out once, at the size it will have.
         if (!alreadyOpen) {
             peekWin._geometryInitialized = false
             applyInitialGeometry()
         }
         peekWin._keepOpenWhenTabLeaves = true
-        peekWin._showsTab = true
-        var hosted = peekWin.tabManager.hostTabInMiniRavel(tabId)
+        var hosted = peekWin.tabManager.hostTabInMiniRavel(tabId, peekWin.linkTabId === tabId)
         peekWin._keepOpenWhenTabLeaves = false
-        if (!hosted) {
-            if (peekWin.hostingTab)
-                return // no room for one more, so the page that was here stays
-            if (alreadyOpen)
-                completeDismissPeek(false)
-            peekWin._showsTab = false
-            return
-        }
+        if (!hosted)
+            return false
+        peekWin._showsTab = true
         peekWin.standaloneMode = false
         peekWin.showHostedTab(alreadyOpen)
         if (miniRavels)
             miniRavels.reportRoom(peekWin)
+        return true
     }
 
     // A link window opens. Its page loads here, at the size it will have.
@@ -866,7 +839,6 @@ Window {
         peekWin._pendingPromoteWorkspaceId = ""
         peekWin._pendingSettingsUrl = ""
         peekWin._pendingSettingsFocusUrl = false
-        peekWin._pendingHostTabId = -1
         peekWin._pendingClosePromptShowing = false
     }
 
@@ -1117,12 +1089,7 @@ Window {
         var promoteWs = peekWin._pendingPromoteWorkspaceId
         var settingsUrl = peekWin._pendingSettingsUrl
         var settingsFocus = peekWin._pendingSettingsFocusUrl
-        var hostTabId = peekWin._pendingHostTabId
         cancelPendingPeekClose()
-        if (action === "host-tab") {
-            completeOpenTab(hostTabId, detachClean)
-            return
-        }
         if (action === "promote") {
             completePromoteToSpace(promoteWs, detachClean)
             return
@@ -1160,10 +1127,6 @@ Window {
             var cleanLive = Boolean(!peekWin.isSettingsMode && !peekWin.hostingTab && peekWin.activeWebView && peekWin.activeWebView.hasLivePage())
             if (action === "promote")
                 return completePromoteToSpace(promoteWs || "", cleanLive)
-            if (action === "host-tab") {
-                completeOpenTab(peekWin._pendingHostTabId, cleanLive)
-                return -1
-            }
             if (action === "open-settings") {
                 completeOpenInternalSettings(settingsUrl || "ravel://settings", Boolean(settingsFocus), cleanLive)
                 return -1
@@ -1198,9 +1161,7 @@ Window {
             }
             if (peekCloseTimeoutTimer.running)
                 return -1
-            var keptHostTabId = peekWin._pendingHostTabId
             cancelPendingPeekClose()
-            peekWin._pendingHostTabId = keptHostTabId
         }
 
         // If a navigation Leave site prompt is already showing, record this action and wait for

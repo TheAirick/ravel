@@ -218,8 +218,26 @@ void hoverCardCase(Gate& g)
     key(Qt::Key_Return);
     Gate::pumpMs(400);
     g.check(g.miniView() == view && intact(), QStringLiteral("hover.return-key-moves-live-page"));
+    // The same button on a second tab: that one gets a window of its own and the first stays as it is.
+    int const third = g.openTab(QStringLiteral("third"));
+    g.window->requestActivate();
+    Gate::pumpMs(350);
+    bool const shown = g.miniView() == view && show(other);
+    mouse(QEvent::MouseMove);
+    mouse(QEvent::MouseButtonPress);
+    mouse(QEvent::MouseButtonRelease);
+    Gate::pumpMs(400);
+    auto const now = Gate::state(view);
+    g.check(shown && g.miniView() == view && now.value("born") == before.value("born") && now.value("text").toString() == "unsent"
+            && g.server.loads(QStringLiteral("hover")) == loads && g.tabs->isTabInMiniRavel(tab) && g.tabs->isTabInMiniRavel(other)
+            && g.tabs->miniRavelCount() == 2 && !g.hasRow(tab) && !g.hasRow(other) && g.tabs->webViewForTab(other)
+            && g.tabs->webViewForTab(other)->window() != g.window && g.tabs->webViewForTab(other)->window() != g.mini
+            && g.server.loads(QStringLiteral("other")) == 1,
+        QStringLiteral("hover.second-tab-has-its-own-window"), QString::number(g.tabs->miniRavelCount()));
+    QMetaObject::invokeMethod(g.tabs, "settleMiniRavel", Q_ARG(int, other));
     if (g.miniView())
         g.openInSpace(g.tabs->currentWorkspaceId());
+    g.tabs->closeTab(third);
     g.tabs->closeTab(other);
     g.tabs->closeTab(tab);
 }
@@ -1315,14 +1333,19 @@ bool runVerifyMiniRavelMove(VerifyContext& ctx)
         g.check(warnings->isEmpty(), QStringLiteral("31.no-qml-warnings"), warnings->isEmpty() ? QString() : warnings->first().toString());
 
         if (wants("quit")) {
-            // Quitting with a tab in Mini Ravel: Ravel closes and the tab is still there to be saved.
+            // Quitting with two tabs in Mini Ravel: Ravel closes and both are still there to be saved.
             int const tab = g.openTab(QStringLiteral("e1"));
+            int const second = g.openTab(QStringLiteral("e2"));
             g.menuOpenInMini(tab);
-            bool const out = !g.hasRow(tab) && g.miniView();
+            g.menuOpenInMini(second);
+            bool const out = !g.hasRow(tab) && !g.hasRow(second) && g.miniView();
             g.window->close();
             Gate::waitUntil([&]() { return !g.window->isVisible(); }, 4000);
-            auto const* entry = g.tabs->tabById(tab);
-            g.check(out && !g.window->isVisible() && !g.mini->isVisible() && entry && g.tabs->isTabVisibleInSidebar(tab),
+            // A page out in Mini Ravel is never saved as such, so the next start has its tab in the sidebar.
+            auto kept = [&](int id) { return g.tabs->tabById(id) && !g.tabs->tabById(id)->miniRavelLink; };
+            auto const windows = g.window->findChildren<QQuickWindow*>();
+            g.check(out && !g.window->isVisible() && std::none_of(windows.begin(), windows.end(), [](QQuickWindow* w) { return w->isVisible(); })
+                    && kept(tab) && g.tabs->isTabVisibleInSidebar(tab) && kept(second),
                 QStringLiteral("32.quitting-keeps-the-tab"));
         }
         std::cout << "ravel-shell: verify-mini-ravel-move summary: passes=" << g.passes << " failures=" << g.failures << "\n" << std::flush;

@@ -19,8 +19,10 @@ using namespace TabManagerInternal;
 //
 // Each link from another app is a tab with `miniRavelLink` set, shown in a window of its own instead of
 // the sidebar. So it loads, sleeps, closes and is saved the way tabs are, and becomes an ordinary tab by
-// losing that mark. Only the page a link clicked in Ravel opens is not a tab (id kMiniRavelOwnPage): it
-// becomes one when its window has been out of sight for a while. MiniRavels.qml has the windows.
+// losing that mark. A tab moved out of the sidebar has a window of its own too, but not that mark: it keeps
+// its spot (TabManagerMiniRavel.cpp). Only the page a link clicked in Ravel opens is not a tab (id
+// kMiniRavelOwnPage): it becomes one when its window has been out of sight for a while. MiniRavels.qml has
+// the windows.
 // ============================================================================
 
 namespace {
@@ -342,6 +344,8 @@ QList<int> TabManager::undoCloseMiniRavels(int batch)
     ++m_miniRavelUndoBatch; // once
     if (records.isEmpty())
         return {};
+    // A moved tab's place was noted when those closed before it were gone, so the last one goes back first.
+    std::reverse(std::stable_partition(records.begin(), records.end(), [](auto const& rec) { return rec.miniRavelLink; }), records.end());
     ++m_closedTabsRevision;
     emit closedTabsChanged();
     QList<int> hadPage;

@@ -47,20 +47,18 @@ bool TabManager::requestMoveTabToMiniRavel(int tabId)
     return true;
 }
 
-bool TabManager::hostTabInMiniRavel(int tabId)
+bool TabManager::hostTabInMiniRavel(int tabId, bool ownWindow)
 {
     if (isTabInMiniRavel(tabId))
         return true;
     if (!canMoveTabToMiniRavel(tabId))
         return false;
-
-    // A regular hosted tab returns to its row. A link keeps a window.
-    auto const* previous = tabById(m_miniRavelTabId);
-    if ((!previous || previous->miniRavelLink) && !admitMiniRavel())
+    // A window shows one page. The tab in the first one stays there: the next needs a window of its own.
+    if (!ownWindow && tabById(m_miniRavelTabId))
+        return false;
+    if (!admitMiniRavel())
         return false;
 
-    // Only one page fits: the one there now goes back to its own spot.
-    returnMiniRavelTabQuietly();
     // Choosing a tab an agent left makes it the user's, as clicking its row does (RAV-146).
     claimLeftForUserTabIfNeeded(tabId);
     exitTabHtmlFullscreen(tabId);
@@ -74,7 +72,8 @@ bool TabManager::hostTabInMiniRavel(int tabId)
     if (row < 0)
         return false;
 
-    m_miniRavelTabId = tabId;
+    if (!ownWindow)
+        m_miniRavelTabId = tabId;
     m_miniRavelTabs.insert(tabId);
     m_tabs[row].inMiniRavel = true;
     m_tabs[row].miniRavelInSight = true;

@@ -2,8 +2,8 @@ import QtQuick
 import Ravel.Shell
 
 // The Mini Ravel windows (RAV-305). `primary` is the one that also shows the start page, Settings and
-// links clicked in Ravel. Every further link gets a window of its own, made here when it is
-// first shown. What is open, and its order, comes from TabManager (TabManagerMiniRavelList.cpp).
+// links clicked in Ravel. Every further link, and every further tab moved out of the sidebar, gets a window
+// of its own, made here. What is open, and its order, comes from TabManager (TabManagerMiniRavelList.cpp).
 //
 // "The current Mini Ravel" is the one with the keyboard, or else the one that had it last.
 Item {
@@ -89,14 +89,34 @@ Item {
             window.bringHere()
             return
         }
-        window = windowComponent.createObject(minis.mainWindow, { linkTabId: id, objectName: "miniRavelWindow" })
+        _makeWindow(id).openLinkTab()
+    }
+
+    // For this tab. A page that is out already moves into it here, before it opens.
+    function _makeWindow(id): var {
+        var window = windowComponent.createObject(minis.mainWindow, { linkTabId: id, objectName: "miniRavelWindow" })
         window.standaloneMode = minis.onlyMiniRavel
         window.gone.connect(function() { minis._forget(id) })
         var next = Object.assign({}, linkWindows)
         next[id] = window
-        linkWindows = next // the page moves into it here, before it opens
+        linkWindows = next
         tabManager.miniRavelWindowOpened(window)
-        window.openLinkTab()
+        return window
+    }
+
+    // "Open in Mini Ravel" on a tab. A page that is out already stays in its window, so this tab only goes
+    // into the first one while that is closed or shows the start page or Settings.
+    function openTab(id) {
+        if (!reservePage())
+            return
+        if (primary.miniRavelId < 0) {
+            primary.openTab(id)
+            return
+        }
+        if (linkWindows[id])
+            linkWindows[id].finishExit() // it still eases out from the last time
+        if (!_makeWindow(id).openTab(id))
+            _forget(id)
     }
 
     function _forget(id) {

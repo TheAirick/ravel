@@ -21,11 +21,13 @@
 #include <QProcess>
 #include <QQmlApplicationEngine>
 #include <QQmlError>
+#include <QRegularExpression>
 #include <QTemporaryFile>
 #include <QTimer>
 
 #include <array>
 #include <utility>
+#include <vector>
 
 namespace Ravel {
 
@@ -177,17 +179,17 @@ struct Minis {
                 out << w;
         return out;
     }
-    QQuickWindow* window(QString const& page) const
+    QQuickWindow* window(QString const& page) const { return windowOf(id(page)); }
+    QQuickWindow* windowOf(int wanted) const
     {
-        int const wanted = id(page);
         for (auto* w : windows())
             if (wanted >= 0 && w->property("miniRavelId").toInt() == wanted)
                 return w;
         return nullptr;
     }
-    RavelWebViewItem* view(QString const& page) const
+    RavelWebViewItem* view(QString const& page) const { return viewIn(window(page)); }
+    RavelWebViewItem* viewIn(QQuickWindow* w) const
     {
-        QQuickWindow* const w = window(page);
         if (!w)
             return nullptr;
         QQuickWindow* const first = std::exchange(g.mini, w);
@@ -843,10 +845,10 @@ void draftCase(Minis& m)
         g.menuOpenInMini(mover);
         Gate::pumpMs(900);
         auto* const w = m.window(page);
-        g.check(draft.kept() && w && w != g.mini && !question(w) && m.window(QStringLiteral("mover")) == g.mini
+        g.check(draft.kept() && w == g.mini && !question(w) && m.window(QStringLiteral("mover")) && m.window(QStringLiteral("mover")) != g.mini
                 && g.server.loads(QStringLiteral("mover")) == 1 && m.windows().size() == 2,
             QStringLiteral("12.D2-moving-a-tab-to-mini-keeps-the-draft-") + kind, draft.toString());
-        g.tabs->returnMiniRavelTabQuietly();
+        g.tabs->settleMiniRavel(mover);
         m.reset();
     }
     {
@@ -857,7 +859,7 @@ void draftCase(Minis& m)
         Gate::pumpMs(900);
         g.check(draft.kept() && w && m.window(draft.page) == w && m.window(QStringLiteral("mover")) == g.mini,
             QStringLiteral("12.D2b-moving-a-tab-keeps-a-draft-in-a-link-window"), draft.toString());
-        g.tabs->returnMiniRavelTabQuietly();
+        g.tabs->settleMiniRavel(mover);
         m.reset();
     }
     { // No room for the tab: it stays in the sidebar, and the draft where it was.
@@ -898,6 +900,453 @@ void draftCase(Minis& m)
             draft.toString() + QStringLiteral(" settings=%1").arg(g.mini->property("isSettingsMode").toBool()));
         m.reset();
     }
+}
+
+// A tab's live page, noted before it moves, so that it can be told from a copy or a reload afterwards.
+struct MovedPage {
+    Minis& m;
+    int tab;
+    QString page;
+    quint64 engineId { 0 };
+    int loads { 0 };
+    QJsonObject before;
+
+    MovedPage(Minis& minis, int id, QString const& name)
+        : m(minis)
+        , tab(id)
+        , page(name)
+    {
+        note();
+    }
+    void note()
+    {
+        auto* const v = m.g.tabs->webViewForTab(tab);
+        engineId = v ? static_cast<quint64>(v->engineViewId()) : 0;
+        loads = m.g.server.loads(page);
+        before = Gate::state(v);
+    }
+    QQuickWindow* window() const { return m.windowOf(tab); }
+    // Still that page, and shown in that window.
+    bool livesIn(QQuickWindow* w) const
+    {
+        auto* const v = m.g.tabs->webViewForTab(tab);
+        QString why;
+        bool const same = m.g.samePage(v, engineId, before, loads, page, &why);
+        bool const there = v && w && w->isVisible() && v->window() == w && (w == m.g.window || m.viewIn(w) == v);
+        if (!same || !there)
+            std::cerr << "ravel-shell: verify-mini-ravels " << page.toStdString() << " in-that-window=" << there << " " << why.toStdString() << "\n";
+        return same && there;
+    }
+    // Ctrl+O in its window.
+    void openAsTab() const
+    {
+        if (auto* const w = window())
+            QMetaObject::invokeMethod(w, "promoteToSpace", Q_ARG(QVariant, QString()));
+    }
+};
+
+// 14: "Open in Mini Ravel" on one tab after another. Each has its own window, and none is sent back or reloaded.
+struct Moves {
+    Minis& m;
+    Gate& g { m.g };
+    TabManager* tabs { m.g.tabs };
+
+    int open(QString const& page, QString const& kind = QStringLiteral("quiet"), QString const& space = {})
+    {
+        return g.openTab(page, space, kind);
+    }
+    // The person goes back to Ravel's window and picks the tab's menu there.
+    void move(int tab)
+    {
+        g.window->requestActivate();
+        Gate::pumpMs(100);
+        g.menuOpenInMini(tab);
+        Gate::waitUntil([&]() { return m.windowOf(tab) != nullptr; }, 2000);
+        Gate::pumpMs(400);
+    }
+    bool windowCount(int count)
+    {
+        return Gate::waitUntil([&]() { return m.windows().size() == count; }, 3000);
+    }
+    // Closed windows are gone, not only out of sight.
+    bool noWindowLeft()
+    {
+        return Gate::waitUntil([&]() {
+            return m.windows().isEmpty() && g.window->findChildren<QQuickWindow*>(QStringLiteral("miniRavelWindow")).isEmpty();
+        }, 3000);
+    }
+    QStringList addresses() const
+    {
+        QStringList out;
+        for (TabEntry const& tab : tabs->tabs())
+            out << tab.url.section(QStringLiteral("id="), -1);
+        return out;
+    }
+    void closePages(QStringList const& pages)
+    {
+        QList<int> ids;
+        for (TabEntry const& tab : tabs->tabs())
+            if (pages.contains(tab.url.section(QStringLiteral("id="), -1)))
+                ids << tab.id;
+        for (int const id : std::as_const(ids))
+            tabs->closeTab(id);
+        Gate::pumpMs(100);
+    }
+
+    // What was reported: text typed in the first, then the same menu on another tab.
+    void twoTabs()
+    {
+        int const one = open(QStringLiteral("mv1"));
+        int const two = open(QStringLiteral("mv2"));
+        int const rest = open(QStringLiteral("mv3"));
+        QStringList const rows = g.rows();
+        QStringList const pages = addresses();
+        move(one);
+        Draft const draft(m, QStringLiteral("mv1"));
+        MovedPage first(m, one, QStringLiteral("mv1"));
+        MovedPage second(m, two, QStringLiteral("mv2"));
+        move(two);
+        QPointer<QQuickWindow> const w1 = first.window();
+        QPointer<QQuickWindow> const w2 = second.window();
+        g.check(w1 && w2 && w1 != w2 && m.windows().size() == 2 && first.livesIn(w1) && second.livesIn(w2) && draft.kept(),
+            QStringLiteral("14.a-second-tab-has-its-own-window-and-the-first-keeps-its-draft"), draft.toString());
+        auto* const number = g.window->findChild<QQuickItem*>(QStringLiteral("miniRavelCount"));
+        g.check(m.open() == QStringList { QStringLiteral("mv2"), QStringLiteral("mv1") } && number && number->isVisible()
+                && number->property("text").toString() == QStringLiteral("2") && !g.hasRow(one) && !g.hasRow(two)
+                && tabs->activeTabId() == rest && addresses() == pages,
+            QStringLiteral("14.both-are-in-the-number-and-the-list-and-nothing-is-copied"), joined(m.open()) + QStringLiteral(" | ") + joined(g.rows()));
+        if (wantsPictures() && m.openList(g.window)) {
+            picture(g.window, "two-moved-tabs");
+            QMetaObject::invokeMethod(m.list(g.window), "close");
+            Gate::pumpMs(200);
+        }
+
+        QStringList brought;
+        for (MovedPage* const p : { &first, &second, &first }) {
+            g.window->requestActivate();
+            Gate::pumpMs(100);
+            bool const clicked = m.openList(g.window) && Minis::click(g.window, m.rowName(p->page));
+            Gate::pumpMs(400);
+            if (clicked && p->window() && QApplication::focusWindow() == p->window() && m.open().value(0) == p->page)
+                brought << p->page;
+        }
+        move(two); // the menu again, on a tab that is out already
+        g.check(brought.size() == 3 && first.window() == w1 && second.window() == w2 && m.windows().size() == 2
+                && QApplication::focusWindow() == w2 && first.livesIn(w1) && second.livesIn(w2) && draft.kept(),
+            QStringLiteral("14.the-list-brings-either-one-as-it-was"), joined(brought) + QStringLiteral(" | ") + draft.toString());
+
+        // What a crash or a quit right now would leave.
+        TabManager next;
+        bool const restored = next.restoreSessionFromJson(tabs->serializeSessionToJson(), /*deferAllTabs=*/true);
+        QStringList after;
+        bool visible = true;
+        for (TabEntry const& tab : next.tabs()) {
+            after << tab.url.section(QStringLiteral("id="), -1);
+            visible = visible && next.isTabVisibleInSidebar(tab.id);
+        }
+        g.check(m.windows().size() == 2 && restored && after == pages && visible && next.miniRavelCount() == 0,
+            QStringLiteral("14.a-restart-has-both-in-their-own-spots"), joined(after));
+
+        // Back into the sidebar, in either order.
+        QStringList withoutTwo = rows;
+        withoutTwo.removeIf([&](QString const& key) { return key.section(QLatin1Char(':'), -1) == QString::number(two); });
+        first.openAsTab();
+        bool const oneLeft = windowCount(1);
+        g.check(oneLeft && first.livesIn(g.window) && second.livesIn(w2) && g.rows() == withoutTwo && tabs->activeTabId() == one,
+            QStringLiteral("14.the-first-returns-to-its-spot-and-the-second-stays"), joined(g.rows()) + QStringLiteral(" want ") + joined(withoutTwo));
+        move(one);
+        g.check(first.window() && first.window() != w2 && first.livesIn(first.window()) && second.livesIn(w2) && m.windows().size() == 2,
+            QStringLiteral("14.the-first-goes-out-again-beside-the-second"));
+        second.openAsTab();
+        g.menuOpenInMini(two); // while its window still eases out
+        Gate::waitUntil([&]() { return m.windowOf(two) != nullptr; }, 2000);
+        Gate::pumpMs(500);
+        g.check(second.window() && second.window() != first.window() && m.windows().size() == 2
+                && second.livesIn(second.window()) && first.livesIn(first.window()),
+            QStringLiteral("14.a-tab-that-goes-out-again-at-once-has-one-window"), joined(m.open()));
+        second.openAsTab();
+        bool const otherLeft = windowCount(1);
+        g.check(otherLeft && second.livesIn(g.window) && first.livesIn(first.window()) && g.hasRow(two) && !g.hasRow(one) && draft.kept(),
+            QStringLiteral("14.the-second-returns-and-the-first-stays"), draft.toString());
+        first.openAsTab();
+        g.check(noWindowLeft() && first.livesIn(g.window) && g.rows() == rows && addresses() == pages && tabs->miniRavelCount() == 0,
+            QStringLiteral("14.both-are-back-in-order-and-no-window-is-left"), joined(g.rows()) + QStringLiteral(" want ") + joined(rows));
+
+        move(one);
+        move(two);
+        bool const out = m.windows().size() == 2;
+        int const batch = tabs->closeMiniRavels({ one, two });
+        bool const closed = batch && noWindowLeft() && tabs->tabs().size() == pages.size() - 2;
+        tabs->undoCloseMiniRavels(batch);
+        g.check(out && closed && addresses() == pages, QStringLiteral("14.undo-of-close-all-puts-both-back-in-place"), joined(addresses()));
+        m.reset();
+        closePages({ QStringLiteral("mv1"), QStringLiteral("mv2"), QStringLiteral("mv3") });
+    }
+
+    // Two tabs with the same address are two tabs, and a page may ask before its own window closes.
+    void twins()
+    {
+        QString const page = QStringLiteral("twin");
+        auto openAsking = [&]() {
+            int const tab = open(page, QStringLiteral("ask"));
+            Gate::waitUntil([&]() { return Gate::state(tabs->webViewForTab(tab)).value(QStringLiteral("playing")).toBool(); }, 4000);
+            return tab;
+        };
+        int const one = openAsking();
+        int const two = openAsking();
+        int const rest = open(QStringLiteral("mv3"));
+        auto write = [&](int tab, char const* text) {
+            Gate::js(tabs->webViewForTab(tab), QStringLiteral("document.getElementById('t').value='%1'").arg(QLatin1String(text)));
+        };
+        write(one, "left");
+        write(two, "right");
+        MovedPage first(m, one, page);
+        MovedPage second(m, two, page);
+        QStringList const rows = g.rows();
+        move(one);
+        move(two);
+        bool const apart = m.windows().size() == 2 && first.window() && second.window() && first.window() != second.window();
+        move(one);
+        g.check(apart && m.windows().size() == 2 && QApplication::focusWindow() == first.window() && first.livesIn(first.window())
+                && second.livesIn(second.window()) && first.before.value(QStringLiteral("text")) == QStringLiteral("left")
+                && second.before.value(QStringLiteral("text")) == QStringLiteral("right"),
+            QStringLiteral("14.two-tabs-with-one-address-stay-apart"), QString::number(m.windows().size()));
+
+        // Clicked, so that it may ask. The second's window closes, the first's stays.
+        auto* const w = second.window();
+        if (auto* const v = m.viewIn(w)) {
+            for (int i = 0; i < 6 && Gate::js(v, QStringLiteral("String(window.__clicks)")).remove(QLatin1Char('"')).toInt() < 1; ++i) {
+                v->sendSyntheticClickForTesting(300, 400, Qt::LeftButton, Qt::NoModifier);
+                Gate::pumpMs(150);
+            }
+        }
+        auto* const bar = w ? w->findChild<QQuickItem*>(QStringLiteral("peekBeforeUnloadBar")) : nullptr;
+        auto close = [&](char const* answer) {
+            if (!bar)
+                return false;
+            QMetaObject::invokeMethod(w, "dismissPeek");
+            bool const asked = Gate::waitUntil([&]() { return bar->isVisible(); }, 5000);
+            if (asked)
+                QMetaObject::invokeMethod(bar, answer);
+            Gate::pumpMs(300);
+            return asked;
+        };
+        bool const stays = close("denyClicked") && second.window() == w && m.windows().size() == 2;
+        bool const closes = stays && close("allowClicked") && Gate::waitUntil([&]() { return !tabs->tabById(two); }, 6000) && windowCount(1);
+        g.check(stays && closes && first.livesIn(first.window()), QStringLiteral("14.each-window-asks-for-its-own-page"),
+            QStringLiteral("stays=%1 closes=%2").arg(stays).arg(closes));
+        int const again = tabs->reopenLastClosedTab();
+        first.openAsTab();
+        bool const gone = noWindowLeft();
+        QStringList want = rows;
+        want.replaceInStrings(QRegularExpression(QStringLiteral(":%1$").arg(two)), QStringLiteral(":%1").arg(again));
+        g.check(again > 0 && gone && g.rows() == want, QStringLiteral("14.a-closed-one-reopens-in-its-spot"),
+            joined(g.rows()) + QStringLiteral(" want ") + joined(want));
+        Q_UNUSED(rest);
+        m.reset();
+        closePages({ page, QStringLiteral("mv3") });
+    }
+
+    // A pinned tab, an Essential and two tabs of a folder, all out at once.
+    void savedSpots()
+    {
+        QString const folder = tabs->createGroup(QStringLiteral("Trip"), false, QColor(), QString());
+        std::vector<MovedPage> kids;
+        for (QString const& page : { QStringLiteral("fk1"), QStringLiteral("fk2") }) {
+            int const tab = tabs->createTabInGroup(folder, g.server.url(page, QStringLiteral("quiet")), true);
+            Gate::waitUntil([&]() { return tabs->webViewForTab(tab) != nullptr; }, 3000);
+            g.ready(tabs->webViewForTab(tab), page);
+            kids.emplace_back(m, tab, page);
+        }
+        tabs->setGroupExpanded(folder, true);
+        int const pin = open(QStringLiteral("pinned"));
+        int const essential = open(QStringLiteral("essential"));
+        int const rest = open(QStringLiteral("mv3"));
+        tabs->setTabPinned(pin, true);
+        tabs->setTabEssential(essential, true);
+        Gate::pumpMs(200);
+        MovedPage pinned(m, pin, QStringLiteral("pinned"));
+        MovedPage tile(m, essential, QStringLiteral("essential"));
+        for (MovedPage& kid : kids)
+            kid.note(); // now that they are behind another tab
+        QStringList const rows = g.rows();
+        for (int const tab : { pin, essential, kids[0].tab, kids[1].tab })
+            move(tab);
+        bool alive = m.windows().size() == 4;
+        for (MovedPage* const p : { &pinned, &tile, &kids[0], &kids[1] })
+            alive = p->livesIn(p->window()) && alive;
+        g.check(alive && g.hasRow(pin) && tabs->tabById(essential)->isEssential && !g.hasRow(kids[0].tab) && !g.hasRow(kids[1].tab),
+            QStringLiteral("14.pinned-essential-and-folder-tabs-out-together"),
+            QStringLiteral("windows %1 | ").arg(m.windows().size()) + joined(g.rows()));
+
+        kids[1].openAsTab();
+        kids[0].openAsTab();
+        windowCount(2);
+        bool const kidsHome = kids[0].livesIn(g.window) && g.rows() == rows && tabs->tabById(kids[1].tab)->groupId == folder;
+        tabs->activateTab(pin); // a click on its row
+        windowCount(1);
+        bool const pinHome = pinned.livesIn(g.window) && tabs->isTabPinned(pin) && tile.livesIn(tile.window());
+        if (auto* const w = tile.window())
+            QMetaObject::invokeMethod(w, "dismissPeek"); // closing keeps a saved spot's page
+        bool const gone = noWindowLeft();
+        auto* const kept = tabs->webViewForTab(essential);
+        g.check(kidsHome && pinHome && gone && kept && kept->hasLivePage() && static_cast<quint64>(kept->engineViewId()) == tile.engineId
+                && tabs->tabById(essential)->isEssential && g.rows() == rows,
+            QStringLiteral("14.each-goes-back-to-its-own-place"),
+            QStringLiteral("folder=%1 pinned=%2 closed=%3 | ").arg(kidsHome).arg(pinHome).arg(gone) + joined(g.rows()) + QStringLiteral(" want ") + joined(rows));
+
+        // Pinning the folder shows its tabs' rows again, so their pages come back to them.
+        tabs->activateTab(rest);
+        move(kids[0].tab);
+        move(kids[1].tab);
+        bool const outAgain = m.windows().size() == 2;
+        tabs->setGroupPinned(folder, true);
+        g.check(outAgain && noWindowLeft() && g.hasRow(kids[0].tab) && g.hasRow(kids[1].tab) && tabs->miniRavelCount() == 0
+                && tabs->webViewForTab(kids[0].tab) && tabs->webViewForTab(kids[0].tab)->hasLivePage(),
+            QStringLiteral("14.pinning-a-folder-brings-all-its-tabs-back"), joined(g.rows()));
+        tabs->setGroupPinned(folder, false);
+        Gate::pumpMs(100);
+
+        // Closing the folder leaves the pages that are out in Mini Ravel.
+        for (MovedPage& kid : kids)
+            kid.note();
+        move(kids[0].tab);
+        move(kids[1].tab);
+        tabs->closeGroup(folder);
+        Gate::pumpMs(300);
+        g.check(m.windows().size() == 2 && tabs->tabById(kids[0].tab) && tabs->tabById(kids[1].tab)
+                && kids[0].livesIn(kids[0].window()) && kids[1].livesIn(kids[1].window()),
+            QStringLiteral("14.closing-a-folder-keeps-each-page-that-is-out"), joined(m.open()));
+        m.reset();
+        tabs->setTabEssential(essential, false);
+        tabs->setTabPinned(pin, false);
+        closePages({ QStringLiteral("fk1"), QStringLiteral("fk2"), QStringLiteral("pinned"), QStringLiteral("essential"), QStringLiteral("mv3") });
+    }
+
+    // Tabs of two Spaces with different logins.
+    void spaces()
+    {
+        QString const home = tabs->currentWorkspaceId();
+        QString const box = tabs->createWorkspace(QStringLiteral("Moves Box"), QString(), QColor(QStringLiteral("#F7768E")));
+        RavelConfig::instance()->setSpaceLoginsMode(box, QStringLiteral("sandboxed"));
+        Gate::pumpMs(200);
+        tabs->switchWorkspace(home);
+        MovedPage mine(m, open(QStringLiteral("mine")), QStringLiteral("mine"));
+        move(mine.tab);
+        tabs->switchWorkspace(box);
+        MovedPage boxed(m, open(QStringLiteral("boxed")), QStringLiteral("boxed"));
+        move(boxed.tab);
+        tabs->switchWorkspace(home);
+        Gate::pumpMs(200);
+        auto isPrivate = [&](MovedPage const& p) { return tabs->webViewForTab(p.tab) && tabs->webViewForTab(p.tab)->isPageViewPrivate(); };
+        auto belongs = [&](MovedPage const& p, QString const& space, bool own) {
+            auto* const w = p.window();
+            return w && p.livesIn(w) && isPrivate(p) == own && w->property("resolvedSpaceId").toString() == space
+                && w->property("peekPrivateSession").toBool() == own && m.row(p.page).value(QStringLiteral("workspaceId")).toString() == space
+                && m.row(p.page).value(QStringLiteral("ownLogins")).toBool() == own;
+        };
+        g.check(m.windows().size() == 2 && belongs(mine, home, false) && belongs(boxed, box, true),
+            QStringLiteral("14.each-keeps-its-own-space-and-logins"), joined(m.open()));
+        boxed.openAsTab();
+        windowCount(1);
+        g.check(tabs->currentWorkspaceId() == box && tabs->activeTabId() == boxed.tab && boxed.livesIn(g.window) && isPrivate(boxed)
+                && belongs(mine, home, false),
+            QStringLiteral("14.one-goes-back-to-its-own-space-and-the-other-stays"));
+        tabs->switchWorkspace(home);
+        m.reset();
+        tabs->deleteWorkspace(box);
+        closePages({ QStringLiteral("mine"), QStringLiteral("boxed") });
+    }
+
+    // Links from other apps, a link clicked in Ravel and moved tabs, together and up to the limit.
+    void mixedAndLimit()
+    {
+        QString const home = tabs->currentWorkspaceId();
+        m.link(QStringLiteral("app"));
+        m.linkInRavel(QStringLiteral("inner")); // nothing typed in it, so nothing but its window protects it
+        QPointer<RavelWebViewItem> const inner = m.view(QStringLiteral("inner"));
+        auto const innerId = inner ? static_cast<quint64>(inner->engineViewId()) : 0;
+        int const first = open(QStringLiteral("mv1"));
+        int const second = open(QStringLiteral("mv2"));
+        tabs->activateTab(first);
+        MovedPage one(m, first, QStringLiteral("mv1"));
+        MovedPage two(m, second, QStringLiteral("mv2"));
+        move(one.tab);
+        move(two.tab);
+        m.link(QStringLiteral("app2"));
+        auto* const now = m.view(QStringLiteral("inner"));
+        g.check(m.windows().size() == 5 && m.open().size() == 5 && one.livesIn(one.window()) && two.livesIn(two.window())
+                && now && now == inner && static_cast<quint64>(now->engineViewId()) == innerId && g.server.loads(QStringLiteral("inner")) == 1
+                && m.view(QStringLiteral("app")) && m.view(QStringLiteral("app2")) && g.server.loads(QStringLiteral("app")) == 1,
+            QStringLiteral("14.links-and-moved-tabs-stay-open-together"), joined(m.open()));
+        m.reset();
+        closePages({ QStringLiteral("mv1"), QStringLiteral("mv2") });
+
+        // Two moved tabs and ten links are twelve.
+        QList<int> ids;
+        for (int i = 1; i <= 5; ++i)
+            ids << open(QStringLiteral("mv%1").arg(i));
+        int const rest = ids[4];
+        MovedPage old(m, ids[0], QStringLiteral("mv1"));
+        MovedPage kept(m, ids[1], QStringLiteral("mv2"));
+        MovedPage more(m, ids[2], QStringLiteral("mv3"));
+        MovedPage last(m, ids[3], QStringLiteral("mv4"));
+        QStringList const rows = g.rows();
+        move(old.tab); // in the first window, and the one used longest ago
+        move(kept.tab);
+        QList<int> links;
+        for (int i = 0; i < 10; ++i)
+            links << tabs->openMiniRavelLink(g.server.url(QStringLiteral("cap-%1").arg(i), QStringLiteral("quiet")), home, false, false);
+        bool const full = tabs->miniRavelCount() == 12;
+        move(more.tab);
+        QString const said = Minis::toastIn(more.window(), QStringLiteral("miniRavelNotice"));
+        g.check(full && tabs->miniRavelCount() == 12 && !tabs->isTabInMiniRavel(old.tab) && g.hasRow(old.tab)
+                && tabs->webViewForTab(old.tab) && static_cast<quint64>(tabs->webViewForTab(old.tab)->engineViewId()) == old.engineId
+                && more.window() && more.livesIn(more.window()) && kept.livesIn(kept.window()) && m.windows().size() == 2
+                && tabs->activeTabId() == rest && said.startsWith(QStringLiteral("12 is the most at once")) && said.contains(QStringLiteral("Page mv1")),
+            QStringLiteral("14.one-more-tab-sends-the-least-used-page-home"), said + QStringLiteral(" | ") + joined(m.open()));
+        links << kept.tab << more.tab;
+        for (int const id : std::as_const(links))
+            tabs->setTabAudibleForTesting(id, true);
+        g.window->requestActivate();
+        Gate::pumpMs(100);
+        g.menuOpenInMini(last.tab);
+        Gate::pumpMs(500);
+        g.check(tabs->miniRavelCount() == 12 && !tabs->isTabInMiniRavel(last.tab) && g.hasRow(last.tab) && m.windows().size() == 2
+                && g.window->findChildren<QQuickWindow*>(QStringLiteral("miniRavelWindow")).size() <= 2
+                && more.livesIn(more.window()) && kept.livesIn(kept.window()),
+            QStringLiteral("14.with-all-twelve-in-use-the-tab-stays-in-the-sidebar"), joined(m.open()));
+        for (int const id : std::as_const(links))
+            tabs->setTabAudibleForTesting(id, false);
+        kept.openAsTab();
+        more.openAsTab();
+        windowCount(0);
+        g.check(g.rows() == rows, QStringLiteral("14.and-the-sidebar-is-as-it-was"), joined(g.rows()) + QStringLiteral(" want ") + joined(rows));
+        m.reset();
+        closePages({ QStringLiteral("mv1"), QStringLiteral("mv2"), QStringLiteral("mv3"), QStringLiteral("mv4"), QStringLiteral("mv5") });
+
+        // The start page is no page to keep: a tab goes into its window.
+        QMetaObject::invokeMethod(g.window, "openPeekWindow", Q_ARG(QVariant, QString()), Q_ARG(QVariant, true));
+        Gate::pumpMs(400);
+        bool const start = Minis::find(g.mini->contentItem(), QStringLiteral("peekStartPage")) != nullptr;
+        MovedPage guest(m, open(QStringLiteral("mv1")), QStringLiteral("mv1"));
+        move(guest.tab);
+        g.check(start && guest.window() == g.mini && m.windows().size() == 1 && guest.livesIn(g.mini)
+                && !Minis::find(g.mini->contentItem(), QStringLiteral("peekStartPage")),
+            QStringLiteral("14.a-tab-takes-the-place-of-the-start-page"));
+        m.reset();
+        closePages({ QStringLiteral("mv1") });
+    }
+};
+
+void movesCase(Minis& m)
+{
+    Moves moves { m };
+    moves.twoTabs();
+    moves.twins();
+    moves.savedSpots();
+    moves.spaces();
+    moves.mixedAndLimit();
 }
 
 // 13: a link the site sends on to another address still means the page it opened.
@@ -1269,7 +1718,7 @@ void allCases(Gate& g, AgentBridgeService* bridge)
         char const* name;
         void (*run)(Minis&);
     } const cases[] = { { "links", linksCase }, { "sidebar", sidebarCase }, { "elsewhere", elsewhereCase }, { "close", closeCase },
-        { "file", fileCase }, { "keyboard", keyboardCase }, { "settings", settingsCase }, { "drafts", draftCase },
+        { "file", fileCase }, { "keyboard", keyboardCase }, { "settings", settingsCase }, { "drafts", draftCase }, { "moves", movesCase },
         { "redirects", redirectCase }, { "undo", undoCase },
         { "limit", limitCase }, { "sleep", sleepCase }, { "restart", restartCase }, { "assistants", assistantsCase }, { "leak", leakCase } };
     QStringList const only = qEnvironmentVariable("RAVEL_MINI_RAVELS_ONLY").split(QLatin1Char(','), Qt::SkipEmptyParts);
