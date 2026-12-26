@@ -2703,7 +2703,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                             return false;
                         if (r.value(QStringLiteral("reason")).toString() != QStringLiteral("essential_tab"))
                             return false;
-                        if (r.value(QStringLiteral("message")).toString() != QStringLiteral("Essentials can't be used by agents."))
+                        if (r.value(QStringLiteral("message")).toString() != QStringLiteral("Essentials and Mini Ravel pages can't be used by agents."))
                             return false;
                         for (QString const& key : {
                                  QStringLiteral("space"),

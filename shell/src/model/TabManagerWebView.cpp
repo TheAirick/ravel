@@ -500,14 +500,24 @@ void TabManager::registerPeekWebView(
     QString const& workspaceId,
     bool isPrivate)
 {
-    m_peekWebView = view;
+    if (m_peekWebView != view) {
+        m_peekWebView = view;
+        noteMiniRavelUsed(kMiniRavelOwnPage);
+        if (view) {
+            for (auto const signal : { &RavelWebViewItem::urlChanged, &RavelWebViewItem::titleChanged, &RavelWebViewItem::faviconSourceChanged })
+                connect(view, signal, this, &TabManager::scheduleMiniRavelsChanged, Qt::UniqueConnection);
+        }
+    }
     m_peekWorkspaceId = workspaceId.trimmed();
     m_peekPrivateSession = isPrivate;
+    m_peekPageForRestart.reset();
+    scheduleMiniRavelsChanged();
 }
 
 void TabManager::clearPeekWebView(Ravel::RavelWebViewItem* view)
 {
     if (!view || m_peekWebView == view) {
+        scheduleMiniRavelsChanged();
         m_peekWebView = nullptr;
         m_peekWorkspaceId.clear();
         m_peekPrivateSession = false;
@@ -538,12 +548,9 @@ int TabManager::openUrlFromPeek(
     QString const& url,
     bool activate,
     QString const& peekSpaceId,
-    bool peekIsPrivate,
-    RavelWebViewItem::LinkNavigation navigation)
+    bool peekIsPrivate)
 {
     if (isInternalUrl(url) || is_blocked_about_webui_url(url, /*hasCertificateWarning=*/false))
-        return -1;
-    if (openNewTabInMiniRavel(url, std::move(navigation)))
         return -1;
     QString targetWorkspaceId;
     if (!peekSpaceId.isEmpty() && findWorkspaceIndexById(peekSpaceId) >= 0)
@@ -555,26 +562,9 @@ int TabManager::openUrlFromPeek(
     } else if (targetWorkspaceId.isEmpty()) {
         targetWorkspaceId = m_currentWorkspaceId;
     }
+    if (openNewTabInMiniRavel(url, targetWorkspaceId))
+        return -1;
     return createTabInWorkspace(targetWorkspaceId, url, activate);
-}
-
-bool TabManager::openNewTabInMiniRavel(QString const& url, RavelWebViewItem::LinkNavigation navigation)
-{
-    if (!m_onlyMiniRavel)
-        return false;
-    auto* view = m_miniRavelTabId >= 0 ? webViewForTab(m_miniRavelTabId) : m_peekWebView.data();
-    // In a new tab a javascript: address has a blank page to run on. Here it would run on the open page,
-    // and a frame from another site can be the one asking.
-    if (!view || url.trimmed().startsWith(QStringLiteral("javascript:"), Qt::CaseInsensitive))
-        return true;
-    RavelWebViewItem::setPendingPeekNavigation(url, std::move(navigation), view->isPageViewPrivate());
-    view->loadUrl(url);
-    return true;
-}
-
-bool TabManager::openNewTabInMiniRavel(QString const& url)
-{
-    return openNewTabInMiniRavel(url, nullptr);
 }
 
 int TabManager::createPopupTabInWorkspace(QString const& workspaceId, bool activate)
@@ -586,9 +576,10 @@ int TabManager::createPopupTabInWorkspace(QString const& workspaceId, bool activ
     bool const needsSwitch = (targetWorkspaceId != m_currentWorkspaceId);
     CreateTabOptions opts;
     opts.url = QString();
-    opts.activate = activate && !needsSwitch;
+    opts.activate = activate && !needsSwitch && !m_onlyMiniRavel;
     opts.skipStartPage = true;
     opts.workspaceId = targetWorkspaceId;
+    opts.miniRavelLink = m_onlyMiniRavel;
     return createTabInternal(opts);
 }
 
@@ -633,12 +624,14 @@ void TabManager::bindToWebApplication()
             bool sourceHadCtrlOrMiddle = false;
             bool sourceHadUserGesture = false;
             bool fromPeek = false;
+            bool linkWindow = false;
             RavelWebViewItem* sourceTabView = nullptr;
             if (auto const* sourceTab = tabById(sourceTabId)) {
                 sourceUrl = (sourceTab->webView && !sourceTab->webView->url().isEmpty())
                     ? sourceTab->webView->url()
                     : sourceTab->url;
                 sourceIsEssential = sourceTab->isEssential;
+                linkWindow = sourceTab->miniRavelLink && sourceTab->inMiniRavel;
                 sourceSpaceId = workspaceIdForTab(sourceTab->id);
                 if (sourceTab->webView) {
                     sourceTabView = sourceTab->webView;
@@ -656,18 +649,6 @@ void TabManager::bindToWebApplication()
             }
             // RAV-192: a tab's page shown in Mini Ravel opens links like any other page there.
             fromPeek = fromPeek || isTabInMiniRavel(sourceTabId);
-            if (fromPeek && m_onlyMiniRavel) {
-                // The new page waits out of sight only until it says where it goes.
-                bool const isPrivate = parentIsPrivate.value_or(false);
-                return RavelWebViewItem::createStagingPageViewForNewTab(
-                    traversable, sourceUrl, isPrivate, /*routeSameSiteToPeek=*/true, /*forceBoundaryFallbackToPeek=*/true,
-                    /*hasOpener=*/false, /*createdFromUserGesture=*/false,
-                    [selfForPeek, activate, sourceSpaceId, isPrivate](QString const& targetUrl, RavelWebViewItem::LinkNavigation navigation) {
-                        if (selfForPeek)
-                            selfForPeek->openUrlFromPeek(targetUrl, activate, sourceSpaceId, isPrivate, std::move(navigation));
-                    },
-                    /*onPromoteToTab=*/nullptr);
-            }
             bool const hasOpener = (traversable.active_browsing_context().opener_browsing_context() != nullptr)
                 || traversable.active_browsing_context().is_auxiliary();
             bool const isPopupWindow = hints.popup
@@ -689,15 +670,17 @@ void TabManager::bindToWebApplication()
             // so OAuth/sign-in and scripted pop-ups keep today's behaviour.
             bool const openerEligibleForStaging = !hasOpener
                 || (!hasNamedTarget && sourceHadUserGesture);
+            // Link windows keep new destinations beside their source even when main is open.
+            // A regular tab moved into Mini Ravel retains its normal tab gestures and routing.
             bool const shouldStage = !isPopupWindow
-                && !fromPeek
+                && (!fromPeek || linkWindow)
                 && openerEligibleForStaging
                 && activate
                 && sourceTabId >= 0
                 && !sourceUrl.isEmpty()
                 && !sourceHadCtrlOrMiddle
                 && !isTabAgentDriven(sourceTabId)
-                && newTabPeekEnabled
+                && (linkWindow || newTabPeekEnabled)
                 && !(isPrivate && !m_peekSupportsPrivate);
             bool const stageOpenerBoundaryFallback = hasOpener
                 && !fromPeek
@@ -709,7 +692,7 @@ void TabManager::bindToWebApplication()
             if (shouldStage || stageOpenerBoundaryFallback) {
                 if (sourceTabView && sourceHadUserGesture)
                     sourceTabView->consumeRecentUserGestureForLinkRouting();
-                bool const routeSameSiteToPeek = newTabPeekEnabled
+                bool const routeSameSiteToPeek = linkWindow || newTabPeekEnabled
                     || (essentialInSandboxedSpace && newTabPeekEnabled);
                 bool const forceBoundaryFallbackToPeek = stageOpenerBoundaryFallback || essentialHasNoSharedSpace;
                 return RavelWebViewItem::createStagingPageViewForNewTab(
@@ -720,11 +703,29 @@ void TabManager::bindToWebApplication()
                     forceBoundaryFallbackToPeek,
                     hasOpener,
                     sourceHadUserGesture,
-                    [selfForPeek, sourceTabId, sourceUrl, sourceIsEssential, sourceSpaceId, isPrivate, stageOpenerBoundaryFallback](QString const& targetUrl, RavelWebViewItem::LinkNavigation navigation) {
+                    [selfForPeek, sourceTabId, sourceUrl, sourceIsEssential, sourceSpaceId, isPrivate, stageOpenerBoundaryFallback, linkWindow](QString const& targetUrl, RavelWebViewItem::LinkNavigation navigation) {
                         if (!selfForPeek)
                             return;
                         if (is_blocked_about_webui_url(targetUrl, /*hasCertificateWarning=*/false))
                             return;
+                        if (linkWindow) {
+                            if (!selfForPeek->workspaceById(sourceSpaceId)
+                                || selfForPeek->isWorkspaceSandboxed(sourceSpaceId) != isPrivate
+                                || !isWebNavigableUrl(targetUrl))
+                                return;
+                            int const existing = selfForPeek->miniRavelWithAddress(targetUrl, sourceSpaceId, isPrivate);
+                            if (existing >= 0) {
+                                emit selfForPeek->miniRavelRaiseRequested(existing);
+                                return;
+                            }
+                            RavelWebViewItem::setPendingPeekNavigation(targetUrl, std::move(navigation), isPrivate);
+                            int const id = selfForPeek->openMiniRavelLink(targetUrl, sourceSpaceId, isPrivate, true);
+                            if (id >= 0)
+                                emit selfForPeek->miniRavelNewTabOpened(id);
+                            else
+                                selfForPeek->cancelPendingPeekNavigation();
+                            return;
+                        }
                         auto const* liveCfg = selfForPeek->effectiveConfig();
                         bool const livePeekAllowed = liveCfg && liveCfg->peekEnabled()
                             && (stageOpenerBoundaryFallback
@@ -738,9 +739,19 @@ void TabManager::bindToWebApplication()
                         }
                         selfForPeek->openLinkInPeek(targetUrl, std::move(navigation), sourceSpaceId, isPrivate, sourceIsEssential);
                     },
-                    [selfForPeek, sourceTabId, activate]() {
+                    [selfForPeek, sourceTabId, activate, linkWindow, sourceSpaceId, isPrivate]() {
                         if (!selfForPeek)
                             return;
+                        // Adopt forms and sign-ins intact, including their original opener.
+                        if (linkWindow) {
+                            if (!selfForPeek->workspaceById(sourceSpaceId)
+                                || selfForPeek->isWorkspaceSandboxed(sourceSpaceId) != isPrivate)
+                                return;
+                            int const id = selfForPeek->createPopupTabInWorkspace(sourceSpaceId, activate);
+                            if (selfForPeek->isTabInMiniRavel(id))
+                                emit selfForPeek->miniRavelNewTabOpened(id);
+                            return;
+                        }
                         selfForPeek->openUrlFromSource(QString(), activate, sourceTabId, /*skipStartPage=*/true);
                     });
             }
@@ -757,6 +768,10 @@ void TabManager::bindToWebApplication()
             if (entry && entry->webView && entry->webView->hasLivePageView()) {
                 String const handle = entry->webView->pageViewHandle();
                 QString const createdSpaceId = entry->workspaceId;
+                if (entry->miniRavelLink) {
+                    QMetaObject::invokeMethod(this, [this, newTabId]() { emit miniRavelNewTabOpened(newTabId); }, Qt::QueuedConnection);
+                    return handle;
+                }
                 if (fromPeek && activate && !createdSpaceId.isEmpty() && createdSpaceId != m_currentWorkspaceId) {
                     if (auto* targetWs = mutableWorkspaceById(createdSpaceId))
                         targetWs->lastActiveTabId = newTabId;
@@ -822,8 +837,7 @@ void TabManager::bindToWebApplication()
             auto const* sourceViewItem = selfForPeek->webViewForTab(sourceId);
             bool const hadCtrlOrMiddle = sourceViewItem && sourceViewItem->recentClickHadCtrlOrMiddleModifier();
             bool const hadAgentInput = sourceViewItem && sourceViewItem->recentAutomationInput();
-            bool const staysInMiniRavel = fromPeek && selfForPeek->m_onlyMiniRavel;
-            auto linkNavigation = (activate && !fromPeek) || staysInMiniRavel ? RavelWebViewItem::makeLinkNavigation(navigation) : nullptr;
+            auto linkNavigation = activate && !fromPeek ? RavelWebViewItem::makeLinkNavigation(navigation) : nullptr;
             QMetaObject::invokeMethod(
                 selfForPeek.data(),
                 [selfForPeek, serialized, activate, sourceId, fromPeek, peekSpaceId, peekIsPrivate, isUserActivation, isFormSubmission, hasDocumentResource, hadCtrlOrMiddle, hadAgentInput, linkNavigation = std::move(linkNavigation)]() {
@@ -832,7 +846,7 @@ void TabManager::bindToWebApplication()
                     if (isInternalUrl(serialized) || is_blocked_about_webui_url(serialized, /*hasCertificateWarning=*/false))
                         return;
                     if (fromPeek) {
-                        selfForPeek->openUrlFromPeek(serialized, activate, peekSpaceId, peekIsPrivate, linkNavigation);
+                        selfForPeek->openUrlFromPeek(serialized, activate, peekSpaceId, peekIsPrivate);
                         return;
                     }
                     if (sourceId >= 0 && activate && !hadCtrlOrMiddle && !hadAgentInput

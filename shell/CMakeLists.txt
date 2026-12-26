@@ -320,6 +320,9 @@ foreach(_comp
     MediaSpaceChip.qml
     MediaStackCard.qml
     MiniMediaPlayer.qml
+    MiniRavelButton.qml
+    MiniRavelList.qml
+    MiniRavels.qml
     NewTabRow.qml
     Ribbon.qml
     Welcome.qml
@@ -332,6 +335,7 @@ foreach(_comp
     PageQuestions.qml
     PagerTabRow.qml
     PaletteResultRow.qml
+    PeekContextMenu.qml
     PeekWindow.qml
     PermissionPromptBar.qml
     PipWindow.qml
@@ -499,7 +503,9 @@ set(RAVEL_VERIFY_SOURCES
     src/verify/VerifyLinkRouting.cpp
     src/verify/VerifyPalette.cpp
     src/verify/VerifyPeek.cpp
+    src/verify/MiniRavelFixture.h
     src/verify/VerifyMiniRavelMove.cpp
+    src/verify/VerifyMiniRavels.cpp
     src/verify/VerifyPopouts.cpp
     src/verify/VerifyPrivateSession.cpp
     src/verify/VerifyScreenShare.cpp
@@ -535,6 +541,7 @@ set(RAVEL_TABMANAGER_SOURCES
     src/model/TabManagerSession.cpp
     src/model/TabManagerSettings.cpp
     src/model/TabManagerMiniRavel.cpp
+    src/model/TabManagerMiniRavelList.cpp
     src/model/TabManagerSleep.cpp
     src/model/TabManagerSpaces.cpp
     src/model/TabManagerSplit.cpp
@@ -765,6 +772,8 @@ qt_add_qml_module(ravel-shell
         src/model/HistoryStore.cpp
         src/model/PeekGeometryStore.h
         src/model/PeekGeometryStore.cpp
+        src/model/WindowSight.h
+        src/model/WindowSight.cpp
         src/model/SessionCookiesStore.h
         src/model/AgentSessionFile.h
         src/model/AgentSessionFile.cpp
@@ -880,6 +889,9 @@ qt_add_qml_module(ravel-shell
         qml/components/MediaSpaceChip.qml
         qml/components/MediaStackCard.qml
         qml/components/MiniMediaPlayer.qml
+        qml/components/MiniRavelButton.qml
+        qml/components/MiniRavelList.qml
+        qml/components/MiniRavels.qml
         qml/components/NewTabRow.qml
         qml/components/Ribbon.qml
         qml/components/Welcome.qml
@@ -888,6 +900,7 @@ qt_add_qml_module(ravel-shell
         qml/components/WelcomeOption.qml
         qml/components/WelcomeRow.qml
         qml/components/PaletteResultRow.qml
+        qml/components/PeekContextMenu.qml
         qml/components/PeekWindow.qml
         qml/components/PermissionPromptBar.qml
         qml/components/PipWindow.qml
@@ -1354,6 +1367,8 @@ add_executable(ravel-presentation-tests
     src/engine/WheelInput.cpp
     src/engine/WindowPointerTracker.h
     src/engine/WindowPointerTracker.cpp
+    src/model/WindowSight.h
+    src/model/WindowSight.cpp
     src/importer/BookmarkParsers.h
     src/importer/BookmarkParsers.cpp
     src/importer/BrowserImportService.h

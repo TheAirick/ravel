@@ -9,6 +9,7 @@
 #   - --verify-resume, which needs the tests-on shell;
 #   - --render-check=<local page> with --verify-frosted-peek;
 #   - scripts/ribbon-drawing-check.sh: the welcome ribbon's shaders on software OpenGL;
+#   - scripts/mini-ravel-desktop-check.sh: Mini Ravel on an invisible Sway and Niri;
 #   - scripts/blended-tile-check.sh: a page drawn through software Vulkan (skipped without /dev/udmabuf);
 #   - --verify-media-mpris on a throwaway private D-Bus (never the host session bus);
 #   - cargo test --workspace inside `nix develop`.
@@ -269,6 +270,17 @@ if [ -n "$WESTON" ] && [ -n "$MESA" ]; then
     sandbox_run "$LOGS/ribbon-drawing.log" scripts/ribbon-drawing-check.sh "$RAVEL/bin/ravel-shell"
 else
   record "ribbon-drawing-check.sh (software OpenGL)" FAIL 0 "no nixpkgs#weston or nixpkgs#mesa"
+fi
+
+# Mini Ravel on a desktop with workspaces (RAV-305): the offscreen gates have none.
+SWAY=$(nix build --no-link --print-out-paths --inputs-from . nixpkgs#sway-unwrapped 2>/dev/null | head -n 1)
+NIRI=$(nix build --no-link --print-out-paths --inputs-from . nixpkgs#niri 2>/dev/null | head -n 1)
+if [ -n "$SWAY" ] && [ -n "$NIRI" ] && [ -n "$MESA" ]; then
+  EXTRA_ENV="$SHELL_ENV SWAY=$SWAY NIRI=$NIRI MESA=$MESA" STEP_TIMEOUT=600 \
+    step "mini-ravel-desktop-check.sh (Sway, Niri)" "$LOGS/mini-ravel-desktop.log" \
+    sandbox_run "$LOGS/mini-ravel-desktop.log" scripts/mini-ravel-desktop-check.sh "$RAVEL/bin/ravel-shell"
+else
+  record "mini-ravel-desktop-check.sh (Sway, Niri)" FAIL 0 "no nixpkgs#sway-unwrapped, nixpkgs#niri or nixpkgs#mesa"
 fi
 
 # Pages drawn the way a graphics card draws them, on Mesa's software Vulkan (RAV-317): every other step here

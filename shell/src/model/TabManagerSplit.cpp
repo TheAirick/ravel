@@ -698,8 +698,7 @@ bool TabManager::closeSplitGroup(QString const& splitGroupId)
     for (int idx = static_cast<int>(memberRows.size()) - 1; idx >= 0; --idx) {
         int const row = memberRows.at(idx);
         int const tabId = m_tabs.at(row).id;
-        if (isTabInMiniRavel(tabId))
-            endMiniRavelHosting(QStringLiteral("closed"));
+        endMiniRavelHosting(tabId, QStringLiteral("closed"));
         disconnectTabConnections(m_tabs[row]);
         if (m_tabs[row].webView)
             m_tabs[row].webView->shutdown();

@@ -35,6 +35,9 @@ Window {
     readonly property Item popoverBackdropSource: peekFrame
     property int _compactToggleRestoreWidth: 960
     property int closeTimeoutMs: 3000
+    property bool _comingHere: false
+    property bool _besideMain: true // see showHere()
+    property bool _heightHeld: false
     property string _pendingCloseAction: ""
     property string _pendingPromoteWorkspaceId: ""
     property string _pendingSettingsUrl: ""
@@ -43,7 +46,16 @@ Window {
 
     // RAV-192: a tab whose live page is showing here. The tab keeps its place in the sidebar's model;
     // this window only borrows its view, so it must never unload or close that page itself.
-    readonly property int hostedTabId: tabManager ? Number(tabManager.miniRavelTabId) : -1
+    readonly property int hostedTabId: linkTabId >= 0 ? (_linkTabLeft ? -1 : linkTabId)
+        : (tabManager ? Number(tabManager.miniRavelTabId) : -1)
+    // RAV-305: MiniRavels.qml, and the link's tab a window it made is for. The first Mini Ravel has none.
+    property var miniRavels: null
+    property int linkTabId: -1
+    property bool _linkTabLeft: false
+    property bool _tabLeaving: false
+    // Which row of the list this window is, or -1 for the start page and Settings.
+    readonly property int miniRavelId: hostingTab ? hostedTabId
+        : (peekActive && !_showsTab && internalPage === "" && _launchInitialUrl.length > 0 ? 0 : -1)
     readonly property bool hostingTab: hostedTabId >= 0
     readonly property Item tabPageHost: peekPageHost
     property Item _hostedTabView: null
@@ -63,6 +75,7 @@ Window {
     readonly property bool pageInputBlocked: Boolean(peekSelectPopup.visible || peekBeforeUnloadBar.visible
         || (peekWin.activeWebView && (peekWin.activeWebView.crashed || peekWin.activeWebView.unresponsive)))
     readonly property bool pageCovered: Boolean(peekWin.spacePickerOpen || spacePickerPopover.visible
+        || miniRavelNumber.list.visible
         || peekWebContextMenu.visible || peekWin.downloadPromptVisible || peekWin.downloadNoticeVisible
         || peekWin.pageInputBlocked)
 
@@ -173,6 +186,7 @@ Window {
     signal promotedToSpace(string workspaceId, string url, int createdTabId)
     signal pageMovedToTab(int tabId)
     signal dismissed()
+    signal gone() // the window has closed for good
     signal restartCheckApproved()
     signal restartCheckCancelled()
 
@@ -180,14 +194,14 @@ Window {
         ? qsTr("Settings \u2014 Mini Ravel")
         : (currentTitle.length > 0 ? (currentTitle + " \u2014 Mini Ravel") : qsTr("Mini Ravel"))
     flags: Qt.Window | Qt.FramelessWindowHint
-    transientParent: peekWin.standaloneMode ? null : peekWin.mainWindow
+    transientParent: peekWin.standaloneMode || !peekWin._besideMain ? null : peekWin.mainWindow
     color: "transparent"
     visible: false
 
     minimumWidth: 480
-    minimumHeight: 360
+    minimumHeight: _heightHeld ? height : 360
     maximumWidth: Math.max(minimumWidth, Math.min(1440, (screen && screen.width > 0) ? Math.round(screen.width * 0.75) : 1440))
-    maximumHeight: Math.max(minimumHeight, Math.min(1000, (screen && screen.height > 0) ? Math.round(screen.height * 0.75) : 1000))
+    maximumHeight: _heightHeld ? height : Math.max(minimumHeight, Math.min(1000, (screen && screen.height > 0) ? Math.round(screen.height * 0.75) : 1000))
     width: 960
     height: 680
 
@@ -366,6 +380,10 @@ Window {
             return
         var wasInternal = peekWin.internalPage.length > 0
         var wasInternalOrStart = !peekWin.hostingTab && (wasInternal || peekWin._launchInitialUrl.length === 0)
+        if (wasInternalOrStart && miniRavels && !miniRavels.reservePage())
+            return
+        if (wasInternalOrStart && miniRavels)
+            miniRavels.reportRoom(peekWin)
         if (wasInternal && peekWin.sourceWorkspaceId.length === 0 && peekWin.tabManager) {
             var navSpaceId = peekWin.tabManager.activeWorkspaceId
             var navPrivate = Boolean(navSpaceId.length > 0 && peekWin.tabManager.isWorkspaceSandboxed(navSpaceId))
@@ -401,6 +419,8 @@ Window {
             return
         }
         if (peekWin.activeWebView) {
+            if (webViewLoader.item)
+                webViewLoader.item.linkAddress = "" // no longer the page the link was for
             peekWin.activeWebView.loadUrlFromPerson(resolved)
             peekWin.activeWebView.forceActiveFocus()
         }
@@ -450,18 +470,47 @@ Window {
         copiedResetTimer.stop()
 
         if (isInternal) {
-            requestCloseWithAction("open-settings", "", nextUrl, wantFocusUrl)
+            if (_asksToLeave() || keepOwnPage())
+                requestCloseWithAction("open-settings", "", nextUrl, wantFocusUrl)
             return
         }
 
-        // A tab's page showing here goes back to its own row; it is never replaced or closed.
-        peekWin.returnHostedTab()
+        if (nextUrl && miniRavels) {
+            var space = nextSpaceId || tabManager.activeWorkspaceId
+            var existing = tabManager.miniRavelWithAddress(nextUrl, space, nextPrivate)
+            if (existing >= 0) {
+                tabManager.cancelPendingPeekNavigation()
+                miniRavels.show(existing)
+                return
+            }
+            // Keep the first page in its window, including any half-filled form.
+            // Further links use the same list and live windows as external links.
+            if (miniRavelId >= 0) {
+                const link = tabManager.openMiniRavelLink(nextUrl, space, nextPrivate, true)
+                if (link >= 0)
+                    miniRavels.showNew(link)
+                else
+                    tabManager.cancelPendingPeekNavigation()
+                return
+            }
+            if (!miniRavels.reservePage()) {
+                tabManager.cancelPendingPeekNavigation()
+                return
+            }
+            miniRavels.reportRoom(peekWin)
+        }
 
         var wasSettings = peekWin.isSettingsMode
         var contextChanged = wasSettings
             || peekWin.sourceWorkspaceId !== nextSpaceId
             || peekWin.peekPrivateSession !== nextPrivate
             || peekWin.peekFromEssential !== nextFromEssential
+
+        // From another Space this window starts over, so a page in use here gets its own window first.
+        if (contextChanged && !keepOwnPage())
+            return
+        // A tab's page showing here goes back to its own row; it is never replaced or closed.
+        peekWin.returnHostedTab()
 
         if (peekWin.peekActive && peekWin.visible && !contextChanged) {
             // Reuse the single clean Peek WebView cleanly without leaking any WebContent process.
@@ -503,7 +552,7 @@ Window {
         peekWin.stopTransitions()
         applyInitialGeometry()
         peekWin.peekActive = true
-        peekWin.visible = true
+        peekWin.showHere()
         peekWin._geometryInitialized = true
         peekWin.raise()
         peekWin.requestActivate()
@@ -515,15 +564,18 @@ Window {
 
     // ---- A tab's live page in Mini Ravel (RAV-192) ----
 
-    // "Open in Mini Ravel" on a tab. A page of Mini Ravel's own closes first and may ask to stay.
+    // "Open in Mini Ravel" on a tab. A page of Mini Ravel's own that is in use moves to its own window;
+    // any other closes first.
     function openTab(tabId) {
         if (!peekWin.tabManager)
             return
-        if (peekWin.tabManager.isTabInMiniRavel(tabId)) {
+        if (peekWin.hostedTabId === tabId) {
             peekWin.raise()
             peekWin.requestActivate()
             return
         }
+        if (!_asksToLeave() && !keepOwnPage())
+            return
         peekWin._pendingHostTabId = tabId
         requestCloseWithAction("host-tab", "", "", false)
     }
@@ -557,12 +609,29 @@ Window {
         var hosted = peekWin.tabManager.hostTabInMiniRavel(tabId)
         peekWin._keepOpenWhenTabLeaves = false
         if (!hosted) {
+            if (peekWin.hostingTab)
+                return // no room for one more, so the page that was here stays
             if (alreadyOpen)
                 completeDismissPeek(false)
             peekWin._showsTab = false
             return
         }
-        var context = peekWin.tabManager.miniRavelTabContext()
+        peekWin.standaloneMode = false
+        peekWin.showHostedTab(alreadyOpen)
+        if (miniRavels)
+            miniRavels.reportRoom(peekWin)
+    }
+
+    // A link window opens. Its page loads here, at the size it will have.
+    function openLinkTab() {
+        applyInitialGeometry()
+        peekWin._showsTab = true
+        peekWin.tabManager.setMiniRavelInSight(peekWin.linkTabId, true)
+        peekWin.showHostedTab(false)
+    }
+
+    function showHostedTab(alreadyOpen) {
+        var context = peekWin.tabManager.miniRavelTabContext(peekWin.hostedTabId)
         peekWin.internalPage = ""
         peekWin.internalSection = ""
         peekWin._launchInitialUrl = ""
@@ -581,16 +650,37 @@ Window {
             pageFrameWaitTimer.restart()
         }
         peekWin.peekActive = true
-        peekWin.visible = true
+        peekWin.showHere()
         peekWin._geometryInitialized = true
         peekWin.raise()
         peekWin.requestActivate()
         Qt.callLater(function() { if (peekWin.activeWebView) peekWin.activeWebView.forceActiveFocus() })
     }
 
+    // The page is already closing, or asking whether to leave: that answer decides.
+    function _asksToLeave(): bool {
+        return peekWin._pendingCloseAction.length > 0
+            || Boolean(peekWin.activeWebView && peekWin.activeWebView.beforeUnloadPending)
+    }
+
+    // Something else is about to show here. A page in use (unsent text, a call, a download) becomes a link's
+    // tab, live, and returnHostedTab() then gives it a window of its own. False when it can't: it comes to
+    // the person and nothing may replace it.
+    function keepOwnPage(): bool {
+        if (peekWin.hostingTab || !webViewLoader.item || !peekWin.miniRavels || !peekWin.tabManager.miniRavelIsNeeded(0))
+            return true
+        if (!peekWin.tabManager.turnMiniRavelPageIntoTab()) {
+            peekWin.bringHere()
+            return false
+        }
+        peekWin._showsTab = true
+        peekWin.syncHostedTabView()
+        return true
+    }
+
     // Puts a tab's page back in its own row, without showing it, because Mini Ravel shows something else.
     function returnHostedTab() {
-        if (!peekWin.hostingTab)
+        if (!peekWin.hostingTab || peekWin.linkTabId >= 0)
             return
         persistCurrentGeometry(true)
         peekWin.closeSpacePicker(true)
@@ -599,6 +689,7 @@ Window {
         peekWin._keepOpenWhenTabLeaves = true
         peekWin.tabManager.returnMiniRavelTabQuietly()
         peekWin._keepOpenWhenTabLeaves = false
+        peekWin._hostedTabView = null
         peekWin.peekActive = false
         peekWin._showsTab = false
     }
@@ -661,10 +752,15 @@ Window {
         target: peekWin.tabManager
         ignoreUnknownSignals: true
         function onMiniRavelTabLeaving(tabId, how) {
-            if (how === "shown" && !peekWin._keepOpenWhenTabLeaves)
+            peekWin._tabLeaving = tabId === peekWin.hostedTabId
+            if (peekWin._tabLeaving && how === "shown" && !peekWin._keepOpenWhenTabLeaves)
                 peekWin.freezePage()
         }
         function onMiniRavelTabLeft(tabId, how) {
+            if (!peekWin._tabLeaving)
+                return
+            peekWin._tabLeaving = false
+            peekWin._linkTabLeft = peekWin.linkTabId >= 0
             peekWin._hostedTabView = null
             if (how === "shown")
                 peekWin.pageMovedToTab(tabId)
@@ -678,10 +774,6 @@ Window {
         function onMiniRavelPageMustClose() {
             if (!peekWin.hostingTab && peekWin.peekActive)
                 peekWin.completeDismissPeek(false, false)
-        }
-        function onMiniRavelRaiseRequested() {
-            peekWin.raise()
-            peekWin.requestActivate()
         }
     }
 
@@ -787,6 +879,7 @@ Window {
 
     function dismissCleanForRestart() {
         if (peekWin.peekActive) {
+            keepForRestart("restart")
             completeDismissPeek(Boolean(!peekWin.isSettingsMode
                 && peekWin.activeWebView
                 && peekWin.activeWebView.hasLivePage()))
@@ -810,7 +903,7 @@ Window {
             peekWin._geometryInitialized = false
             applyInitialGeometry()
             peekWin.peekActive = true
-            peekWin.visible = true
+            peekWin.showHere()
             peekWin._geometryInitialized = true
         }
         peekWin.raise()
@@ -872,19 +965,96 @@ Window {
         peekWin.dismissed()
         if (peekWin.mainWindowClosing || !peekWin.mainWindow)
             return
-        if (peekWin.mainWindow.visible)
-            peekWin.mainWindow.requestActivate()
-        else
+        if (!peekWin.mainWindow.visible)
             peekWin.endRavel()
+        else if (peekWin._besideMain)
+            peekWin.mainWindow.requestActivate()
     }
 
-    // This window has closed and the main window isn't open, so nothing of Ravel can be seen: it ends.
-    // With a download running, DownloadsManager ends it once that is done; a new link opens this window again.
+    // This window has closed and the main window isn't open. If it was the last Mini Ravel, nothing of Ravel
+    // can be seen: it ends. With a download running, DownloadsManager ends it once that is done; a new link
+    // opens a window again.
     function endRavel() {
-        if (DownloadsManager.activeCount > 0)
+        if (DownloadsManager.activeCount > 0 || (peekWin.miniRavels && peekWin.miniRavels.hasOtherWindow(peekWin)))
             return
         peekWin.mainWindow.close()
         Qt.quit()
+    }
+
+    // Opens this window on the workspace the person is on. Niri and GNOME open a window that belongs to
+    // the main one where the main one is, so it only belongs to it while the person is in it. Without a
+    // parent, tiling desktops (Hyprland, Sway, Niri) float a window whose height can't change, so the
+    // height is held until the first frame is up.
+    function showHere() {
+        peekWin._besideMain = !peekWin.tabManager || peekWin.tabManager.focusWindow === peekWin.mainWindow
+        peekWin._heightHeld = !peekWin._besideMain
+        peekWin.visible = true
+    }
+
+    onFrameSwapped: peekWin._heightHeld = false
+
+    // Brings this window to the workspace the person is on. Wayland has no "move to that workspace", but
+    // a window that is hidden and shown again is a new one to the desktop, which opens it there. The
+    // page stays as it is: only the window's surface is new.
+    function comeHere() {
+        peekWin._comingHere = true
+        peekWin.visible = false
+        peekWin.showHere()
+        peekWin._comingHere = false
+        peekWin.raise()
+        peekWin.requestActivate()
+        Qt.callLater(function() { if (peekWin.activeWebView) peekWin.activeWebView.forceActiveFocus() })
+    }
+
+    // Brings this window to the person, unless they are in it.
+    function bringHere() {
+        if (!peekWin.peekActive)
+            return
+        if (peekWin.exiting)
+            peekWin.stopTransitions()
+        if (peekWin.tabManager.focusWindow === peekWin)
+            peekWin.raise()
+        else
+            comeHere()
+    }
+
+    WindowSight {
+        id: sight
+        window: peekWin
+        onInSightChanged: peekWin.noteSight(inSight)
+    }
+
+    function noteSight(inSight) {
+        if (!peekWin.peekActive)
+            return
+        // Only a tab can sleep, so the page this window opened itself becomes one.
+        if (!inSight && !peekWin.hostingTab && webViewLoader.item && peekWin._pendingCloseAction.length === 0
+                && peekWin.tabManager.turnMiniRavelPageIntoTab()) {
+            peekWin._showsTab = true
+            peekWin.syncHostedTabView()
+        }
+        if (peekWin.hostingTab)
+            peekWin.tabManager.setMiniRavelInSight(peekWin.hostedTabId, inSight)
+    }
+
+    // The page becomes a tab in its Space, live, without showing it there. False when it can't.
+    function settleOwnPage(): bool {
+        var view = webViewLoader.item
+        if (!view)
+            return false
+        var url = peekWin.currentUrl
+        if (peekWin.tabManager.adoptMiniRavelPage(view, peekWin.activeSpaceId, false) < 0) {
+            if (!view.crashed)
+                return false
+            peekWin.tabManager.createTabInWorkspace(peekWin.activeSpaceId, url, false)
+        }
+        completeDismissPeek(false)
+        return true
+    }
+
+    function showNotice(text, undoBatch) {
+        noticeToast.batch = undoBatch
+        noticeToast.showToast(text, true, undoBatch ? qsTr("Undo") : "", "", "", undoBatch ? 10000 : 6000)
     }
 
     function showMainWindow() {
@@ -961,6 +1131,7 @@ Window {
             completeOpenInternalSettings(settingsUrl, settingsFocus, detachClean)
             return
         }
+        keepForRestart(action)
         completeDismissPeek(detachClean)
         if (action === "restart") {
             peekWin.restartCheckApproved()
@@ -974,7 +1145,17 @@ Window {
         }
     }
 
+    // The page closes because Ravel does, so it is in the list again next time.
+    function keepForRestart(action) {
+        if (action === "restart" || action === "main-quit")
+            peekWin.tabManager.keepMiniRavelPageForRestart()
+    }
+
     function requestCloseWithAction(action, promoteWs, settingsUrl, settingsFocus) {
+        if (action === "open-settings" && linkTabId >= 0 && miniRavels) {
+            miniRavels.primary.openPeek(settingsUrl, settingsFocus)
+            return -1
+        }
         if (!peekWin.needsLiveBeforeUnloadCheck()) {
             var cleanLive = Boolean(!peekWin.isSettingsMode && !peekWin.hostingTab && peekWin.activeWebView && peekWin.activeWebView.hasLivePage())
             if (action === "promote")
@@ -987,6 +1168,7 @@ Window {
                 completeOpenInternalSettings(settingsUrl || "ravel://settings", Boolean(settingsFocus), cleanLive)
                 return -1
             }
+            keepForRestart(action)
             completeDismissPeek(cleanLive)
             if (action === "restart") {
                 peekWin.restartCheckApproved()
@@ -1052,7 +1234,7 @@ Window {
         }
         // A tab closes as a tab (it may ask, and can be reopened); a saved spot takes its page back.
         if (peekWin.hostingTab) {
-            peekWin.tabManager.closeMiniRavelTab()
+            peekWin.tabManager.closeMiniRavelTab(peekWin.hostedTabId)
             return
         }
         requestCloseWithAction("dismiss", "", "", false)
@@ -1073,7 +1255,7 @@ Window {
             var targetSpace = (workspaceId && workspaceId.length > 0) ? workspaceId : peekWin.activeSpaceId
             var movedUrl = peekWin.currentUrl
             peekWin._openingInSpace = true
-            var shownTabId = peekWin.tabManager.openMiniRavelTabInSpace(targetSpace)
+            var shownTabId = peekWin.tabManager.openMiniRavelTabInSpace(targetSpace, peekWin.hostedTabId)
             if (shownTabId >= 0) {
                 peekWin._openingInSpace = false
                 peekWin.promotedToSpace(targetSpace, movedUrl, shownTabId)
@@ -1092,7 +1274,7 @@ Window {
             return false
         if (peekSelectPopup.visible)
             return true
-        if (peekWebContextMenu.visible)
+        if (peekWebContextMenu.visible || miniRavelNumber.list.visible)
             return true
         if (peekWin.activeWebView && peekWin.activeWebView.beforeUnloadPending)
             return true
@@ -1119,6 +1301,10 @@ Window {
         }
         if (peekWebContextMenu.visible) {
             peekWebContextMenu.dismissOnEscape()
+            return
+        }
+        if (miniRavelNumber.list.visible) {
+            miniRavelNumber.list.close()
             return
         }
         if (peekWin.activeWebView && peekWin.activeWebView.beforeUnloadPending) {
@@ -1168,7 +1354,7 @@ Window {
     }
 
     onVisibleChanged: {
-        if (!visible) {
+        if (!visible && !_comingHere) {
             geometrySaveDebounce.stop()
             if (_geometryInitialized) {
                 persistCurrentGeometry(true)
@@ -1180,6 +1366,7 @@ Window {
             if (peekWin.peekActive)
                 teardownWebView()
             stopTransitions()
+            peekWin.gone()
         }
     }
 
@@ -1201,7 +1388,8 @@ Window {
         // When the main window is closing/hidden or in standalone Peek mode, accept close cleanly
         // so Qt 6 exits with zero lingering WebContent or helper processes.
         if (!peekWin.mainWindowClosing && peekWin.peekActive) {
-            if ((!peekWin.standaloneMode && peekWin.mainWindow && peekWin.mainWindow.visible)
+            if (peekWin.linkTabId >= 0
+                    || (!peekWin.standaloneMode && peekWin.mainWindow && peekWin.mainWindow.visible)
                     || peekWin.needsLiveBeforeUnloadCheck()) {
                 close.accepted = false
                 peekWin.dismissPeek()
@@ -1618,6 +1806,19 @@ Window {
                     spacing: 4
                     Layout.alignment: Qt.AlignVCenter
 
+                    // RAV-305: the other open Mini Ravels
+                    MiniRavelButton {
+                        id: miniRavelNumber
+                        objectName: "peekMiniRavelButton"
+                        width: 38
+                        height: 28
+                        radius: 7
+                        visible: count >= (peekWin.miniRavelId >= 0 ? 2 : 1)
+                        miniRavels: peekWin.miniRavels
+                        currentId: peekWin.miniRavelId
+                        inMiniRavel: true
+                    }
+
                     // Copy URL button with checkmark feedback
                     Rectangle {
                         id: copyUrlBtn
@@ -2017,6 +2218,8 @@ Window {
                 RavelWebViewItem {
                     id: peekWebView
                     objectName: "peekWebView"
+                    // What the link asked for, before the site sent it elsewhere (TabManager::miniRavelWithAddress).
+                    property string linkAddress: ""
                     anchors.fill: parent
                     initialUrl: peekWin._launchInitialUrl
                     skipInitialStartPage: peekWin._launchInitialUrl.length > 0
@@ -2029,6 +2232,7 @@ Window {
                     privateSession: peekWin.peekPrivateSession
                     essentialTab: peekWin.peekFromEssential
                     Component.onCompleted: {
+                        linkAddress = peekWin._launchInitialUrl
                         if (peekWin.tabManager && peekWin.tabManager.registerPeekWebView)
                             peekWin.tabManager.registerPeekWebView(peekWebView, peekWin.resolvedSpaceId, peekWin.peekPrivateSession)
                     }
@@ -2220,221 +2424,30 @@ Window {
         }
     }
 
-    property var _peekContextMenuData: null
-    property Item _peekContextMenuView: null
-
-    function _isHttpUrl(raw) {
-        if (!raw)
-            return false
-        if (peekWin.tabManager && peekWin.tabManager.isWebNavigableUrl)
-            return peekWin.tabManager.isWebNavigableUrl(String(raw))
-        var lower = String(raw).trim().toLowerCase()
-        return lower.indexOf("http://") === 0 || lower.indexOf("https://") === 0
-    }
-
     function openPeekContextMenu(webView, ctx) {
-        if (!webView || !ctx)
-            return
-        var items = []
-        function pushSep() {
-            if (items.length > 0 && !items[items.length - 1].separator)
-                items.push({ separator: true })
-        }
-
-        var linkUrl = String(ctx.linkUrl || "").trim()
-        var imageUrl = String(ctx.imageUrl || "").trim()
-        var mediaUrl = String(ctx.mediaUrl || "").trim()
-        var pageUrl = String(ctx.pageUrl || "").trim()
-        var selectedText = String(ctx.selectedText || "")
-        var cleanSelection = RavelConfig.normalizeSearchQuery(selectedText)
-        var hasSelection = Boolean(ctx.hasSelection)
-        var hasSearchableSelection = (ctx.hasSelection === undefined ? selectedText.length > 0 : hasSelection) && cleanSelection.length > 0
-        var selectionWebUrl = hasSearchableSelection ? RavelConfig.extractNavigableWebUrl(selectedText) : ""
-        var openAddressLabel = selectionWebUrl.length > 0 ? RavelConfig.formatOpenAddressLabel(selectionWebUrl, 28) : ""
-
-        if (hasSearchableSelection) {
-            items.push({
-                id: "web:search-selection",
-                label: RavelConfig.searchActionLabel(cleanSelection, 24)
-            })
-            if (RavelConfig.peekEnabled) {
-                items.push({
-                    id: "web:search-selection-peek",
-                    label: qsTr("Search in Mini Ravel")
-                })
-            }
-            if (openAddressLabel.length > 0) {
-                items.push({
-                    id: "web:open-selection-url",
-                    label: openAddressLabel
-                })
-            }
-            pushSep()
-        }
-
-        if (linkUrl.length > 0) {
-            if (_isHttpUrl(linkUrl))
-                items.push({ id: "web:open-link-new-tab", label: qsTr("Open Link in New Tab") })
-            items.push({ id: "web:copy-link", label: qsTr("Copy Link Address") })
-            pushSep()
-        }
-        if (imageUrl.length > 0) {
-            if (_isHttpUrl(imageUrl))
-                items.push({ id: "web:open-image-new-tab", label: qsTr("Open Image in New Tab") })
-            if (Boolean(ctx.imageCanBeCopied))
-                items.push({ id: "web:copy-image", label: qsTr("Copy Image") })
-            items.push({ id: "web:copy-image-address", label: qsTr("Copy Image Address") })
-            pushSep()
-        }
-        if (Boolean(ctx.isVideo) || mediaUrl.length > 0) {
-            items.push({ id: "web:media-toggle-play", label: Boolean(ctx.mediaPlaying) ? qsTr("Pause") : qsTr("Play") })
-            items.push({ id: "web:media-toggle-mute", label: Boolean(ctx.mediaMuted) ? qsTr("Unmute") : qsTr("Mute") })
-            pushSep()
-        }
-        if (Boolean(ctx.isEditable)) {
-            items.push({ id: "web:cut-selection", label: qsTr("Cut"), shortcut: "Ctrl+X", enabled: hasSelection })
-            items.push({ id: "web:copy-selection", label: qsTr("Copy"), shortcut: "Ctrl+C", enabled: hasSelection })
-            items.push({ id: "web:paste", label: qsTr("Paste"), shortcut: "Ctrl+V" })
-            items.push({ id: "web:paste-plain-text", label: qsTr("Paste as Plain Text"), shortcut: "Ctrl+Shift+V" })
-            items.push({ id: "web:select-all", label: qsTr("Select All"), shortcut: "Ctrl+A" })
-            pushSep()
-        } else if (hasSelection) {
-            items.push({ id: "web:copy-selection", label: qsTr("Copy"), shortcut: "Ctrl+C" })
-            pushSep()
-        }
-        if (!hasSearchableSelection) {
-            items.push({ id: "web:back", label: qsTr("Back"), enabled: Boolean(ctx.canGoBack) })
-            items.push({ id: "web:forward", label: qsTr("Forward"), enabled: Boolean(ctx.canGoForward) })
-            items.push({ id: "web:reload", label: qsTr("Reload") })
-            if (_isHttpUrl(pageUrl)) {
-                items.push({ id: "web:open-fallback", label: qsTr("Open in Fallback Browser"), shortcut: "Ctrl+Shift+F" })
-            }
-        }
-        var matched = ContextActionsManager.matchingActions(ctx)
-        if (matched && matched.length > 0) {
-            pushSep()
-            for (var i = 0; i < matched.length; ++i) {
-                var act = matched[i]
-                var actId = String(act.id || "")
-                if (actId.length > 0)
-                    items.push({ id: "action:" + actId, label: String(act.label || actId) })
-            }
-        }
-        while (items.length > 0 && items[items.length - 1].separator)
-            items.pop()
-        _peekContextMenuView = webView
-        _peekContextMenuData = ctx
-        peekWebContextMenu.menuItems = items
-        peekWebContextMenu.openAt(webView, Number(ctx.x || 0), Number(ctx.y || 0))
+        peekWebContextMenu.openFor(webView, ctx)
     }
 
     function handlePeekContextMenuAction(actionId) {
-        var ctx = peekWin._peekContextMenuData
-        var view = peekWin._peekContextMenuView
-        if (!ctx)
-            return
-        var linkUrl = String(ctx.linkUrl || "").trim()
-        var imageUrl = String(ctx.imageUrl || "").trim()
-        var pageUrl = String(ctx.pageUrl || "").trim()
-        var selectedText = String(ctx.selectedText || "")
-        if (actionId === "web:search-selection") {
-            var searchUrl = RavelConfig.searchUrlForQuery(selectedText)
-            if (searchUrl.length === 0)
-                return
-            if (peekWin.mainWindow && peekWin.mainWindow.openUrlFromPeekInMainWindow)
-                peekWin.mainWindow.openUrlFromPeekInMainWindow(searchUrl)
-            else if (peekWin.tabManager)
-                peekWin.tabManager.createTabInWorkspace(peekWin.activeSpaceId, searchUrl, true)
-        } else if (actionId === "web:search-selection-peek") {
-            var peekSearchUrl = RavelConfig.searchUrlForQuery(selectedText)
-            if (peekSearchUrl.length > 0)
-                peekWin.navigateTo(peekSearchUrl)
-        } else if (actionId === "web:open-selection-url") {
-            var navUrl = RavelConfig.extractNavigableWebUrl(selectedText)
-            if (navUrl.length === 0 || !peekWin._isHttpUrl(navUrl))
-                return
-            if (peekWin.mainWindow && peekWin.mainWindow.openUrlFromPeekInMainWindow)
-                peekWin.mainWindow.openUrlFromPeekInMainWindow(navUrl)
-            else if (peekWin.tabManager)
-                peekWin.tabManager.createTabInWorkspace(peekWin.activeSpaceId, navUrl, true)
-        } else if (actionId === "web:open-link-new-tab") {
-            if (!peekWin._isHttpUrl(linkUrl))
-                return
-            if (peekWin.mainWindow && peekWin.mainWindow.openUrlFromPeekInMainWindow)
-                peekWin.mainWindow.openUrlFromPeekInMainWindow(linkUrl)
-            else if (peekWin.tabManager)
-                peekWin.tabManager.openUrlFromSource(linkUrl, false, peekWin.tabManager.activeTabId, false)
-        } else if (actionId === "web:copy-link" && peekWin.tabManager && linkUrl.length > 0) {
-            peekWin.tabManager.copyTextToClipboard(linkUrl)
-        } else if (actionId === "web:open-image-new-tab") {
-            if (!peekWin._isHttpUrl(imageUrl))
-                return
-            if (peekWin.mainWindow && peekWin.mainWindow.openUrlFromPeekInMainWindow)
-                peekWin.mainWindow.openUrlFromPeekInMainWindow(imageUrl)
-            else if (peekWin.tabManager)
-                peekWin.tabManager.openUrlFromSource(imageUrl, false, peekWin.tabManager.activeTabId, false)
-        } else if (actionId === "web:copy-image" && view && view.copyContextMenuImage) {
-            view.copyContextMenuImage()
-        } else if (actionId === "web:copy-image-address" && peekWin.tabManager && imageUrl.length > 0) {
-            peekWin.tabManager.copyTextToClipboard(imageUrl)
-        } else if (actionId === "web:media-toggle-play" && view && view.toggleContextMediaPlay) {
-            view.toggleContextMediaPlay()
-        } else if (actionId === "web:media-toggle-mute" && view && view.toggleContextMediaMute) {
-            view.toggleContextMediaMute()
-        } else if (actionId === "web:cut-selection" && view && view.cutSelection) {
-            view.cutSelection()
-        } else if (actionId === "web:copy-selection" && view && view.copySelection) {
-            view.copySelection()
-        } else if (actionId === "web:paste" && view && view.pasteFromClipboard) {
-            view.pasteFromClipboard(false)
-        } else if (actionId === "web:paste-plain-text" && view && view.pasteFromClipboard) {
-            view.pasteFromClipboard(true)
-        } else if (actionId === "web:select-all" && view && view.selectAll) {
-            view.selectAll()
-        } else if (actionId === "web:back" && view && view.goBack) {
-            view.goBack()
-        } else if (actionId === "web:forward" && view && view.goForward) {
-            view.goForward()
-        } else if (actionId === "web:reload" && view && view.reload) {
-            view.reload()
-        } else if (actionId === "web:open-fallback" && peekWin._isHttpUrl(pageUrl)) {
-            FallbackLauncher.openInFallback(pageUrl)
-        } else if (actionId.indexOf("action:") === 0) {
-            var actId = actionId.slice("action:".length)
-            var basePayload = {
-                url: pageUrl,
-                title: String(ctx.pageTitle || ""),
-                link_url: linkUrl,
-                link_text: String(ctx.linkText || ""),
-                selection_text: String(ctx.selectedText || ""),
-                selection_markdown: String(ctx.selectedText || ""),
-                page_markdown: "",
-                image_url: imageUrl,
-                media_url: String(ctx.mediaUrl || "").trim(),
-                space: peekWin.activeSpaceName,
-                scopes: ctx.scopes || ["page"]
+        peekWebContextMenu.run(actionId)
+    }
+
+    ToastBanner {
+        id: noticeToast
+        objectName: "miniRavelNotice"
+        property int batch: 0
+        Connections {
+            target: peekWin.miniRavels
+            function onUndoEnded() {
+                if (noticeToast.batch) {
+                    noticeToast.batch = 0
+                    noticeToast.dismiss()
+                }
             }
-            var needsDom = ContextActionsManager.actionNeedsDomExtraction(actId)
-            var needsEmbedded = ContextActionsManager.actionNeedsJsonPayload(actId)
-            if (needsDom && view && view.extractReadabilityPayload) {
-                view.extractReadabilityPayload(function(extracted) {
-                    if (extracted) {
-                        if (extracted.selection_text && String(extracted.selection_text).length > 0)
-                            basePayload.selection_text = String(extracted.selection_text)
-                        if (extracted.selection_markdown && String(extracted.selection_markdown).length > 0)
-                            basePayload.selection_markdown = String(extracted.selection_markdown)
-                        if (extracted.page_markdown && String(extracted.page_markdown).length > 0)
-                            basePayload.page_markdown = String(extracted.page_markdown)
-                        if (extracted.link_text && String(extracted.link_text).length > 0 && basePayload.link_text.length === 0)
-                            basePayload.link_text = String(extracted.link_text)
-                        if (needsEmbedded && extracted.embedded && typeof extracted.embedded === "object")
-                            basePayload.embedded = extracted.embedded
-                    }
-                    ContextActionsManager.executeAction(actId, basePayload)
-                }, Number(ctx.x !== undefined ? ctx.x : -1), Number(ctx.y !== undefined ? ctx.y : -1), needsEmbedded)
-            } else {
-                ContextActionsManager.executeAction(actId, basePayload)
-            }
+        }
+        onPrimaryActionClicked: {
+            noticeToast.dismiss()
+            peekWin.miniRavels.undoClose(noticeToast.batch)
         }
     }
 
@@ -2467,13 +2480,9 @@ Window {
         }
     }
 
-    PopoverCard {
+    PeekContextMenu {
         id: peekWebContextMenu
         objectName: "peekWebContextMenu"
-        cardMinWidth: 216
-        cardMaxWidth: 340
-        onMenuItemTriggered: function(actionId) {
-            peekWin.handlePeekContextMenuAction(actionId)
-        }
+        mini: peekWin
     }
 }

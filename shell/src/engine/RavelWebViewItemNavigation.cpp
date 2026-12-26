@@ -104,10 +104,18 @@ void RavelWebViewItem::setPendingPeekNavigation(QString const& url, LinkNavigati
     }
 }
 
+// A second internal link has its own tab-backed window. Only its view may
+// consume the source page's navigation descriptor and user gesture.
+void RavelWebViewItem::targetPendingPeekNavigation(int tabId)
+{
+    s_pendingPeekNavigation.tabId = tabId;
+    if (s_loadsAskedByPerson.remove(-1))
+        s_loadsAskedByPerson.insert(tabId);
+}
+
 RavelWebViewItem::LinkNavigation RavelWebViewItem::takePendingPeekNavigation(QString const& url) const
 {
-    // Tabs have an id; Mini Ravel doesn't.
-    if (m_tabId >= 0)
+    if (m_tabId != s_pendingPeekNavigation.tabId)
         return nullptr;
     auto navigation = std::exchange(s_pendingPeekNavigation.navigation, nullptr);
     if (!navigation || s_pendingPeekNavigation.url != url

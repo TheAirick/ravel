@@ -4,7 +4,7 @@ import Ravel.Shell
 
 // Non-blocking frosted-glass toast banner anchored at bottom-center (§6.2, RAV-6).
 // Surfaces custom QML chrome errors, live config reload warnings, and fallback browser
-// notifications with optional inline action buttons; auto-dismisses after 6 s.
+// notifications with optional inline action buttons; auto-dismisses after 6 s unless told otherwise.
 Item {
     id: toastRoot
 
@@ -30,12 +30,13 @@ Item {
         secondaryActionLabel = ""
         message = text
         showing = true
+        autoDismissTimer.interval = 6000
         autoDismissTimer.restart()
         if (repeat)
             toastSpring.jump()
     }
 
-    function showToast(text, infoMode, primaryLabel, secondaryLabel, icon) {
+    function showToast(text, infoMode, primaryLabel, secondaryLabel, icon, forMs) {
         if (!text || text.length === 0)
             return
         var repeat = showing && message === String(text)
@@ -45,6 +46,7 @@ Item {
         secondaryActionLabel = secondaryLabel ? String(secondaryLabel) : ""
         message = text
         showing = true
+        autoDismissTimer.interval = forMs || 6000
         autoDismissTimer.restart()
         // RAV-53 item 13: the same message shown again while it is up gives a little jump.
         if (repeat)

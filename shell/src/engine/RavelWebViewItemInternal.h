@@ -49,6 +49,7 @@ extern std::optional<bool> s_pendingAdoptedIsPrivate;
 
 // RAV-189: the link Mini Ravel is about to load (RavelWebViewItemNavigation.cpp).
 struct PendingPeekNavigation {
+    int tabId { -1 };
     QString url;
     RavelWebViewItem::LinkNavigation navigation;
     bool isPrivate { false };

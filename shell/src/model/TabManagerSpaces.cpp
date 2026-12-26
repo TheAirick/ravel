@@ -9,6 +9,7 @@
 #include <LibWebView/Application.h>
 
 #include <QHash>
+#include <QScopedValueRollback>
 #include <QSet>
 #include <QVariantMap>
 
@@ -781,10 +782,11 @@ QVariantMap TabManager::applyWorkspaceMove(
 
     // Step 3: Exit transient state. A page in Mini Ravel only stays there while it is on its way to
     // the main window with the same logins (RAV-192).
-    if (unitTabSet.contains(m_miniRavelTabId) && (crossing || !activateOption))
-        returnMiniRavelTabQuietly();
-    for (int tid : unit.tabIds)
+    for (int tid : unit.tabIds) {
+        if (crossing || !activateOption)
+            returnMiniRavelTab(tid);
         exitTabHtmlFullscreen(tid);
+    }
     if (unitTabSet.contains(m_hoveredPaneTabId))
         m_hoveredPaneTabId = -1;
     QString const activeSplitBefore = activeSplitGroupId();
@@ -1186,9 +1188,10 @@ QVariantMap TabManager::applyWorkspaceMove(
 
     // Step 10: Optional activate ("Move & go").
     if (activateOption) {
+        QScopedValueRollback landing(m_landingMiniRavelTabId);
         if (!unit.tabIds.isEmpty() && isTabInMiniRavel(unit.tabIds.first())) {
             // Land on the page itself, not on another tab of the Space first.
-            unregisterWindowActiveTab(QStringLiteral("mini-ravel"));
+            m_landingMiniRavelTabId = unit.tabIds.first();
             setWorkspaceLastActiveTab(dest, unit.tabIds.first());
         }
         switchWorkspace(dest);
@@ -1896,8 +1899,7 @@ bool TabManager::deleteWorkspace(QString const& id)
     for (int idx = static_cast<int>(rowsToRemove.size()) - 1; idx >= 0; --idx) {
         int const row = rowsToRemove.at(idx);
         int const tabId = m_tabs.at(row).id;
-        if (isTabInMiniRavel(tabId))
-            endMiniRavelHosting(QStringLiteral("closed"));
+        endMiniRavelHosting(tabId, QStringLiteral("closed"));
         disconnectTabConnections(m_tabs[row]);
         if (m_tabs[row].webView)
             m_tabs[row].webView->shutdown();

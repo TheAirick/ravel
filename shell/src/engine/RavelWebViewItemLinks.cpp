@@ -7,7 +7,6 @@
 #include "config/RavelConfig.h"
 
 #include <LibWebCommon/ContentSecurityPolicy/Directives/NavigationType.h>
-#include <LibWebCommon/HTML/POSTResource.h>
 #include <LibWebCommon/HTML/PreparedNavigationDescriptor.h>
 #include <LibWebCommon/HTML/UserNavigationInvolvement.h>
 #include <LibWebView/Application.h>
@@ -51,27 +50,27 @@ std::optional<InspectedNavigation> inspectUncommittedNavigation(WebView::Canonic
     bool inspectable = false;
     auto userInvolvement = Web::HTML::UserNavigationInvolvement::None;
     auto cspNavType = Web::ContentSecurityPolicy::Directives::NavigationType::Other;
-    Web::HTML::DocumentResource documentResource;
+    bool hasDocumentResource = false;
 
     nav->state.visit(
         [&](WebView::CanonicalNavigation::CheckingIfUnloadingIsCanceled const& s) {
             inspectable = true;
             userInvolvement = s.start_request.user_involvement;
             cspNavType = s.start_request.csp_navigation_type;
-            documentResource = s.start_request.document_resource;
+            hasDocumentResource = !s.start_request.document_resource.has<Empty>();
         },
         [&](WebView::CanonicalNavigation::WaitingForWorker const& s) {
             inspectable = true;
             userInvolvement = s.start_request.user_involvement;
             cspNavType = s.start_request.csp_navigation_type;
-            documentResource = s.start_request.document_resource;
+            hasDocumentResource = !s.start_request.document_resource.has<Empty>();
         },
         [&](WebView::CanonicalNavigation::Populating const& s) {
             inspectable = true;
             auto const& req = s.loader->request();
             userInvolvement = req.user_involvement;
             cspNavType = req.csp_navigation_type;
-            documentResource = req.history_entry.document_state.resource;
+            hasDocumentResource = !req.history_entry.document_state.resource.has<Empty>();
         },
         [&](WebView::CanonicalNavigation::EvaluatingJavaScriptURL const&) {},
         [&](WebView::CanonicalNavigation::Finalizing const&) {});
@@ -79,20 +78,13 @@ std::optional<InspectedNavigation> inspectUncommittedNavigation(WebView::Canonic
     if (!inspectable)
         return std::nullopt;
 
-    // What a form sends isn't kept in the navigation to make again; without it the page would be asked for as
-    // if by a plain link.
-    auto retry = nav->retry;
-    bool const hasDocumentResource = !documentResource.has<Empty>();
-    if (retry.has_value() && hasDocumentResource)
-        retry->document_resource = move(documentResource);
-
     return InspectedNavigation {
         .navigationId = nav->navigation_id,
         .targetUrl = qstring_from_ak_string(nav->url.serialize()),
         .userActivation = (userInvolvement == Web::HTML::UserNavigationInvolvement::Activation),
         .isFormSubmission = (cspNavType == Web::ContentSecurityPolicy::Directives::NavigationType::FormSubmission),
         .hasDocumentResource = hasDocumentResource,
-        .retry = move(retry),
+        .retry = nav->retry,
     };
 }
 
@@ -109,13 +101,8 @@ struct StagingNewTabView {
     bool decided { false };
     RavelWebViewItem::LinkNavigation linkNavigation;
     std::function<void(QString const& targetUrl, RavelWebViewItem::LinkNavigation navigation)> onRouteToPeek;
-    std::function<void()> onPromoteToTab; // none: always routed
+    std::function<void()> onPromoteToTab;
 };
-
-// How long a new page may stay blank before it becomes a tab, or is dropped when it can't: scripts often
-// open the page first and send it on once their server has answered.
-constexpr int kBlankPageBecomesTabMs = 750;
-constexpr int kBlankPageDroppedMs = 30000;
 
 quint64 s_nextStagingNewTabId = 0;
 
@@ -240,14 +227,6 @@ void decideStagingNewTabView(quint64 id)
     if (entry.fallbackTimer)
         entry.fallbackTimer->stop();
 
-    if (!entry.onPromoteToTab) {
-        if (inspected->retry.has_value())
-            entry.linkNavigation = RavelWebViewItem::makeLinkNavigation(inspected->retry.release_value());
-        entry.view->traversable().did_cancel_navigation(inspected->navigationId);
-        scheduleRouteStagingView(id, inspected->targetUrl);
-        return;
-    }
-
     if (RavelConfig::registrableDomainForUrl(effectiveUrl).isEmpty()
         || inspected->isFormSubmission
         || inspected->hasDocumentResource) {
@@ -338,13 +317,10 @@ String RavelWebViewItem::createStagingPageViewForNewTab(
             if (it == map.end() || !it->second || it->second->decided)
                 return;
             it->second->decided = true;
-            if (it->second->onPromoteToTab)
-                schedulePromoteStagingView(id);
-            else
-                scheduleDropStagingView(id);
+            schedulePromoteStagingView(id);
         });
         entry->fallbackTimer = timer;
-        timer->start(entry->onPromoteToTab ? kBlankPageBecomesTabMs : kBlankPageDroppedMs);
+        timer->start(750);
     }
 
     RavelPageView* rawView = entry->view.ptr();

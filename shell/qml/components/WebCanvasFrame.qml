@@ -16,10 +16,8 @@ Item {
     property real pipCornerRadius: RavelConfig.tilingDesktop ? 0 : 12
     property bool pipTransitionExiting: false
     property int pipTransitionTabId: -1
-    // RAV-192: where a tab's own web view is shown while its page is in Mini Ravel.
-    property Item miniRavelHost: null
-    property bool miniRavelOverlayCovered: false
-    property bool miniRavelInputBlocked: false
+    // RAV-192: the windows a tab's own web view is shown in while its page is in Mini Ravel.
+    property var miniRavels: null
     property real miniRavelCornerRadius: Theme.canvasRadius
     // The page that just came back from Mini Ravel settles into its pane.
     property int settlingTabId: -1
@@ -934,10 +932,12 @@ Item {
                     && tabSlot.internalPage === "")
 
                 // RAV-192: this tab's page is showing in Mini Ravel, which borrows the view itself.
-                readonly property bool isInMiniRavel: Boolean(tabSlot && tabSlot.inMiniRavel && canvasFrame.miniRavelHost)
+                readonly property var miniRavel: tabSlot && tabSlot.inMiniRavel && canvasFrame.miniRavels
+                    ? canvasFrame.miniRavels.windowForTab(tabSlot.tabId) : null
+                readonly property bool isInMiniRavel: miniRavel !== null
                 readonly property bool settling: Boolean(tabSlot && canvasFrame.settlingTabId === tabSlot.tabId)
                 // The other window's item this view is shown in, or null when it is in its own pane.
-                readonly property Item borrowedBy: isInMiniRavel ? canvasFrame.miniRavelHost
+                readonly property Item borrowedBy: isInMiniRavel ? miniRavel.tabPageHost
                     : (isInPip ? canvasFrame.pipVideoHost : null)
 
                 readonly property bool isInPip: Boolean(tabSlot && !isInMiniRavel && (
@@ -1076,7 +1076,7 @@ Item {
                             edgeFillColor: Theme.canvasBackdrop
                             cornerRadius: paneBody.isInMiniRavel ? canvasFrame.miniRavelCornerRadius
                                 : (paneBody.isInPip ? canvasFrame.pipCornerRadius : canvasFrame.cornerRadius)
-                            vimInputBlocked: paneBody.isInMiniRavel ? canvasFrame.miniRavelInputBlocked : (canvasFrame.sidebarPeeking
+                            vimInputBlocked: paneBody.isInMiniRavel ? paneBody.miniRavel.pageInputBlocked : (canvasFrame.sidebarPeeking
                                 || canvasFrame.sidebarHasOpenOverlay
                                 || canvasFrame.externalOverlayOpen
                                 || canvasFrame.webContextMenuOpen
@@ -1087,7 +1087,7 @@ Item {
                                 || paneBody.readerOn
                                 || paneBody.readerOverlayActive)
                             overlayCovered: (paneBody.isInMiniRavel
-                                    ? canvasFrame.miniRavelOverlayCovered
+                                    ? paneBody.miniRavel.pageCovered
                                     : paneBody.isInPip
                                     ? canvasFrame.pipControlsVisible
                                     : (canvasFrame.sidebarPeeking

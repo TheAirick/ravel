@@ -609,6 +609,9 @@ int main(int argc, char* argv[])
     const QCommandLineOption verifyBeforeUnloadOption(
         QStringLiteral("verify-before-unload"),
         QStringLiteral("Verify RAV-73 beforeunload prompts (Leave/Stay), pagehide beacon delivery, sleep/unload bypass, Automation Space prompt focus, hung-page close timeout, and multi-tab quit preflight/drain. Screenshots to $RAVEL_BEFORE_UNLOAD_SHOT_DIR."));
+    const QCommandLineOption verifyMiniRavelsOption(
+        QStringLiteral("verify-mini-ravels"),
+        QStringLiteral("Verify RAV-305: every link from another app gets its own Mini Ravel, with one list of the open ones: bring, open as tab, close, undo, the limit, sleep, restart, palette and assistants."));
     const QCommandLineOption verifyMiniRavelMoveOption(
         QStringLiteral("verify-mini-ravel-move"),
         QStringLiteral("Verify RAV-192: a tab's live page moves into Mini Ravel and back without a copy or a reload, keeps its spot, and never crosses into different logins. Animation frames to $RAVEL_MINI_RAVEL_FRAMES_DIR."));
@@ -723,6 +726,7 @@ int main(int argc, char* argv[])
     parser.addOption(verifyBeforeUnloadOption);
     parser.addOption(verifyAddressRetryOption);
     parser.addOption(verifyMiniRavelMoveOption);
+    parser.addOption(verifyMiniRavelsOption);
     parser.addOption(readmeShotsOption);
     parser.addOption(verifyMotionOption);
     parser.addOption(recordMotionOption);
@@ -874,6 +878,7 @@ int main(int argc, char* argv[])
     const bool verifyBeforeUnload = parser.isSet(verifyBeforeUnloadOption);
     const bool verifyAddressRetry = parser.isSet(verifyAddressRetryOption);
     const bool verifyMiniRavelMove = parser.isSet(verifyMiniRavelMoveOption);
+    const bool verifyMiniRavels = parser.isSet(verifyMiniRavelsOption);
     const bool readmeShots = parser.isSet(readmeShotsOption);
     const QString readmeShotsDir = parser.value(readmeShotsOption).trimmed();
     const bool verifyMotion = parser.isSet(verifyMotionOption);
@@ -897,7 +902,7 @@ int main(int argc, char* argv[])
     const bool anyVerifyFlag = exerciseHoverOverlay || verifyRoundedCorners || verifyFrostedPeek
         || verifyHtmlFullscreen || verifyUnload || verifyMediaMpris || verifyPeek || verifyThemeSync
         || verifySettings || verifyLifecycle || verifyResume || verifyMediaWake || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions
-        || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyScreenShare || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyTabDrag || verifySplitView || verifyWelcome || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || verifyAddressRetry || verifyMiniRavelMove
+        || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyScreenShare || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyTabDrag || verifySplitView || verifyWelcome || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || verifyAddressRetry || verifyMiniRavelMove || verifyMiniRavels
         || readmeShots || motionHarness;
     const bool headlessAny = parser.isSet(headlessCheckOption)
         || parser.isSet(headlessReadOption)
@@ -942,7 +947,7 @@ int main(int argc, char* argv[])
     QString verifySandboxThemePath;
     QString verifySandboxSessionPath;
     QString verifySandboxDownloadsDir;
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifyMediaWake || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyScreenShare || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyTabDrag || verifySplitView || verifyWelcome || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || verifyAddressRetry || verifyMiniRavelMove || readmeShots || motionHarness) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifyMediaWake || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyScreenShare || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyTabDrag || verifySplitView || verifyWelcome || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || verifyAddressRetry || verifyMiniRavelMove || verifyMiniRavels || readmeShots || motionHarness) {
         verifyConfigSandboxDir.emplace(QDir::tempPath() + QStringLiteral("/rav-vs-XXXXXX"));
         if (!verifyConfigSandboxDir->isValid()) {
             std::cerr << "ravel-shell: failed to create temporary sandbox dir for verification\n";
@@ -987,7 +992,7 @@ int main(int argc, char* argv[])
         Ravel::makeMissingBaseFolders();
 
     auto* config = Ravel::RavelConfig::instance();
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifyMediaWake || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyScreenShare || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyTabDrag || verifySplitView || verifyWelcome || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || verifyAddressRetry || verifyMiniRavelMove || readmeShots || motionHarness) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifyMediaWake || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyScreenShare || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyTabDrag || verifySplitView || verifyWelcome || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || verifyAddressRetry || verifyMiniRavelMove || verifyMiniRavels || readmeShots || motionHarness) {
         config->loadFromPaths(verifySandboxConfigPath, verifySandboxThemePath, /*watchFiles=*/true);
         config->setPersistenceEnabled(true);
     } else {
@@ -1157,7 +1162,7 @@ int main(int argc, char* argv[])
     bool const oneLinkFromAnotherApp = !peekFlag && positionalArgs.size() == 1 && !initialUrl.isEmpty()
         && !handoffSocketPath.isEmpty() && !launchWantsOwnStart;
     const bool startInPeekMode = !smokeTest && !renderCheck && !printGraphicsInfo
-        && !verifySettings && !verifyLifecycle && !verifyResume && !verifyMediaWake && !verifySleepUi && !verifyMediaSpaces && !verifyResumeLive && !verifyPalette && !verifyIcons && !verifyPopouts && !verifyZoom && !verifyGlass && !verifyTileFolders && !verifyTabDrag && !verifySplitView && !verifyImport && !verifyReader && !verifySpaceOrganizer && !verifyLinkRouting && !verifyStartPage && !verifyCrash && !verifySelect && !verifyDownloadFlood && !verifyContentBlocker && !verifyBeforeUnload && !verifyScreenShare && !verifyAddressRetry && !verifyMiniRavelMove && !verifySessionCookies && !readmeShots && !motionHarness
+        && !verifySettings && !verifyLifecycle && !verifyResume && !verifyMediaWake && !verifySleepUi && !verifyMediaSpaces && !verifyResumeLive && !verifyPalette && !verifyIcons && !verifyPopouts && !verifyZoom && !verifyGlass && !verifyTileFolders && !verifyTabDrag && !verifySplitView && !verifyImport && !verifyReader && !verifySpaceOrganizer && !verifyLinkRouting && !verifyStartPage && !verifyCrash && !verifySelect && !verifyDownloadFlood && !verifyContentBlocker && !verifyBeforeUnload && !verifyScreenShare && !verifyAddressRetry && !verifyMiniRavelMove && !verifyMiniRavels && !verifySessionCookies && !readmeShots && !motionHarness
         && ((linkGoesToMiniRavel && (peekFlag || oneLinkFromAnotherApp)) || verifyPeek);
     Ravel::GlassBridge::configureAlphaBuffer(config->glassMode());
     config->setStartupAlphaBuffer(config->glassMode().compare(QStringLiteral("off"), Qt::CaseInsensitive) != 0);
@@ -1773,7 +1778,11 @@ int main(int argc, char* argv[])
                     &app,
                     [applyStartupBlockerPolicy]() { applyStartupBlockerPolicy(/*afterFirstFrame=*/true); },
                     Qt::QueuedConnection);
-                if (auto* peekWin = mainWindow->findChild<QQuickWindow*>(QStringLiteral("peekWindow"))) {
+                // The link Ravel was started with has a window of its own (RAV-305).
+                auto* peekWin = mainWindow->findChild<QQuickWindow*>(QStringLiteral("miniRavelWindow"));
+                if (!peekWin)
+                    peekWin = mainWindow->findChild<QQuickWindow*>(QStringLiteral("peekWindow"));
+                if (peekWin) {
                     blockerState->peekFrameConn = QObject::connect(
                         peekWin,
                         &QQuickWindow::frameSwapped,
@@ -1835,12 +1844,14 @@ int main(int argc, char* argv[])
                             safeRootObj,
                             "openExternalUrlInMainWindow",
                             Q_ARG(QVariant, QString()));
+                    } else if (action == QStringLiteral("peek") && config->peekEnabled() && !url.isEmpty()) {
+                        QMetaObject::invokeMethod(safeRootObj, "openLinkInMiniRavel", Q_ARG(QVariant, url));
                     } else if (action == QStringLiteral("peek") && config->peekEnabled()) {
                         QMetaObject::invokeMethod(
                             safeRootObj,
                             "openPeekWindow",
-                            Q_ARG(QVariant, url),
-                            Q_ARG(QVariant, url.isEmpty()));
+                            Q_ARG(QVariant, QString()),
+                            Q_ARG(QVariant, true));
                     } else {
                         QMetaObject::invokeMethod(
                             safeRootObj,
@@ -1989,7 +2000,6 @@ int main(int argc, char* argv[])
         }
 
         Ravel::GlassBridge glassBridge;
-        Ravel::GlassBridge peekGlassBridge;
         if (auto* rootWindow = qobject_cast<QQuickWindow*>(engine.rootObjects().first())) {
             QPointer<QQuickWindow> safeWindow(rootWindow);
             QPointer<QQuickItem> safeCanvas(rootWindow->findChild<QQuickItem*>(QStringLiteral("webCanvasFrame")));
@@ -2019,41 +2029,51 @@ int main(int argc, char* argv[])
             }
             QTimer::singleShot(0, &glassBridge, syncBlurRegion);
 
-            if (auto* peekWin = rootWindow->findChild<QQuickWindow*>(QStringLiteral("peekWindow"))) {
-                QPointer<QQuickWindow> safePeekWin(peekWin);
-                QPointer<QQuickItem> safePeekCanvas(peekWin->findChild<QQuickItem*>(QStringLiteral("peekCanvasContainer")));
-                QPointer<QQuickItem> safePeekFrame(peekWin->findChild<QQuickItem*>(QStringLiteral("peekWindowFrame")));
-                auto syncPeekBlur = [&peekGlassBridge, safePeekWin, safePeekCanvas, safePeekFrame, config]() {
-                    if (!safePeekWin)
-                        return;
+            // Each Mini Ravel window has blur of its own (RAV-305).
+            auto blurMiniRavel = [config](QQuickWindow* window) {
+                auto* blur = new Ravel::GlassBridge(window);
+                QPointer<QQuickItem> const canvas(window->findChild<QQuickItem*>(QStringLiteral("peekCanvasContainer")));
+                QPointer<QQuickItem> const frame(window->findChild<QQuickItem*>(QStringLiteral("peekWindowFrame")));
+                auto sync = [blur, window, canvas, frame, config]() {
                     // The compositor's blur can't fade, so it goes once Mini Ravel is mostly faded out
                     // instead of leaving a blurred shape behind (RAV-192).
-                    if (!safePeekWin->isVisible() || (safePeekFrame && safePeekFrame->opacity() < 0.5)) {
-                        peekGlassBridge.clearBlurRegion();
+                    if (!window->isVisible() || (frame && frame->opacity() < 0.5)) {
+                        blur->clearBlurRegion();
                         return;
                     }
                     QRect canvasRect;
-                    if (safePeekCanvas) {
+                    if (canvas) {
                         canvasRect = QRect(
-                            static_cast<int>(std::lround(safePeekCanvas->x())),
-                            static_cast<int>(std::lround(safePeekCanvas->y())),
-                            static_cast<int>(std::lround(safePeekCanvas->width())),
-                            static_cast<int>(std::lround(safePeekCanvas->height())));
+                            static_cast<int>(std::lround(canvas->x())),
+                            static_cast<int>(std::lround(canvas->y())),
+                            static_cast<int>(std::lround(canvas->width())),
+                            static_cast<int>(std::lround(canvas->height())));
                     }
-                    peekGlassBridge.updateBlurRegion(safePeekWin, canvasRect, config->glassAvailable());
+                    blur->updateBlurRegion(window, canvasRect, config->glassAvailable());
                 };
-                QObject::connect(peekWin, &QWindow::widthChanged, &peekGlassBridge, syncPeekBlur);
-                QObject::connect(peekWin, &QWindow::heightChanged, &peekGlassBridge, syncPeekBlur);
-                QObject::connect(peekWin, &QWindow::visibleChanged, &peekGlassBridge, syncPeekBlur);
-                QObject::connect(config, &Ravel::RavelConfig::configChanged, &peekGlassBridge, syncPeekBlur);
-                if (safePeekFrame)
-                    QObject::connect(safePeekFrame, &QQuickItem::opacityChanged, &peekGlassBridge, syncPeekBlur);
-                if (safePeekCanvas) {
-                    QObject::connect(safePeekCanvas, &QQuickItem::xChanged, &peekGlassBridge, syncPeekBlur);
-                    QObject::connect(safePeekCanvas, &QQuickItem::yChanged, &peekGlassBridge, syncPeekBlur);
-                    QObject::connect(safePeekCanvas, &QQuickItem::widthChanged, &peekGlassBridge, syncPeekBlur);
-                    QObject::connect(safePeekCanvas, &QQuickItem::heightChanged, &peekGlassBridge, syncPeekBlur);
+                QObject::connect(window, &QWindow::widthChanged, blur, sync);
+                QObject::connect(window, &QWindow::heightChanged, blur, sync);
+                QObject::connect(window, &QWindow::visibleChanged, blur, sync);
+                QObject::connect(config, &Ravel::RavelConfig::configChanged, blur, sync);
+                if (frame)
+                    QObject::connect(frame, &QQuickItem::opacityChanged, blur, sync);
+                if (canvas) {
+                    QObject::connect(canvas, &QQuickItem::xChanged, blur, sync);
+                    QObject::connect(canvas, &QQuickItem::yChanged, blur, sync);
+                    QObject::connect(canvas, &QQuickItem::widthChanged, blur, sync);
+                    QObject::connect(canvas, &QQuickItem::heightChanged, blur, sync);
                 }
+                sync();
+            };
+            for (auto* window : rootWindow->findChildren<QQuickWindow*>()) {
+                if (window->objectName() == QStringLiteral("peekWindow") || window->objectName() == QStringLiteral("miniRavelWindow"))
+                    blurMiniRavel(window);
+            }
+            if (auto* tabManager = rootWindow->findChild<Ravel::TabManager*>()) {
+                QObject::connect(tabManager, &Ravel::TabManager::miniRavelWindowOpened, tabManager, [blurMiniRavel](QObject* window) {
+                    if (auto* quickWindow = qobject_cast<QQuickWindow*>(window))
+                        blurMiniRavel(quickWindow);
+                });
             }
 
             // RAV-101: test-only GUI-thread slowdown hooks (compiled only when RAVEL_BUILD_TESTS=ON,
@@ -2208,6 +2228,7 @@ int main(int argc, char* argv[])
             { verifySpaceOrganizer, true, Ravel::runVerifySpaceOrganizer },
             { verifyLinkRouting, true, Ravel::runVerifyLinkRouting },
             { verifyMiniRavelMove, true, Ravel::runVerifyMiniRavelMove },
+            { verifyMiniRavels, true, Ravel::runVerifyMiniRavels },
             { verifyResume, false, [&](Ravel::VerifyContext&) {
                 QTimer::singleShot(0, &app, [&]() {
                     Ravel::runSmartResumeVerify(engine, resumeServerA, resumeServerB.baseUrl(), resumeServerC.baseUrl());
@@ -2328,7 +2349,7 @@ int main(int argc, char* argv[])
         paletteServer.stop();
         shellHandoff.stop();
 
-        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle || verifySleepUi || verifyMediaSpaces || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyScreenShare || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyTabDrag || verifySplitView || verifyWelcome || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || verifyAddressRetry || verifyMiniRavelMove || motionHarness) && !qmlWarnings.isEmpty()) {
+        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle || verifySleepUi || verifyMediaSpaces || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyScreenShare || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyTabDrag || verifySplitView || verifyWelcome || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || verifyAddressRetry || verifyMiniRavelMove || verifyMiniRavels || motionHarness) && !qmlWarnings.isEmpty()) {
             std::cerr << "ravel-shell: encountered " << qmlWarnings.size()
                       << " QML warning(s) during event loop\n";
             exitCode = 1;

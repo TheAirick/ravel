@@ -35,14 +35,14 @@ Item {
     readonly property string itemRightHint: String(modelData && modelData.rightHint || "")
     readonly property var itemBadges: (modelData && modelData.badges) ? modelData.badges : []
 
-    readonly property bool isTabLikeRow: itemKind === "tab" || itemKind === "history" || itemKind === "archive"
+    readonly property bool isTabLikeRow: itemKind === "tab" || itemKind === "mini" || itemKind === "history" || itemKind === "archive"
     readonly property bool itemIsActive: modelData && modelData.isActive !== undefined
         ? Boolean(modelData.isActive) : (itemBadges.indexOf("Active") >= 0)
     readonly property bool itemIsEssential: modelData && modelData.isEssential !== undefined
         ? Boolean(modelData.isEssential) : (itemBadges.indexOf("Essential") >= 0)
     readonly property bool itemIsPinned: modelData && modelData.isPinned !== undefined
         ? Boolean(modelData.isPinned) : (itemBadges.indexOf("Pinned") >= 0)
-    readonly property bool itemIsAsleep: itemKind === "tab" && (modelData && modelData.isAsleep !== undefined
+    readonly property bool itemIsAsleep: (itemKind === "tab" || itemKind === "mini") && (modelData && modelData.isAsleep !== undefined
         ? Boolean(modelData.isAsleep)
         : (itemBadges.indexOf("Frozen") >= 0 || itemBadges.indexOf("Unloaded") >= 0))
     readonly property bool isDimmedAsleep: itemIsAsleep && !isSelected
@@ -233,6 +233,8 @@ Item {
                             return IconSet.search
                         if (rowItem.itemKind === "navigate")
                             return IconSet.navigate
+                        if (rowItem.itemKind === "mini")
+                            return IconSet.miniRavel
                         return IconSet.webPage
                     }
                     opticalSize: 16

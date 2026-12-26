@@ -31,6 +31,8 @@ constexpr ActionSpec kAllowedActions[] = {
     { "toggle-theme", "Switch Theme (Light / Dark / System)", "Cycle Ravel's color scheme", "" },
     { "split-new-tab", "Split View: Add a Tab", "Put a new tab beside the page you are in", "Ctrl+Alt+S" },
     { "open-peek", "Open Mini Ravel", "Open the floating quick-browse window", "Ctrl+Shift+L" },
+    { "mini-ravels-as-tabs", "Open all Mini Ravel windows as tabs", "", "" },
+    { "close-mini-ravels", "Close all Mini Ravel windows", "", "" },
     { "open-fallback", "Open Current Page in Fallback Browser", "Hand off the active page to your fallback browser", "Ctrl+Shift+F" },
     { "site-controls", "Site Controls", "Open tools and per-site settings for this page", "" },
     { "reader-mode", "Reader Mode", "Read this page in a clean, distraction-free view", "Ctrl+Alt+R" },
@@ -40,6 +42,12 @@ constexpr ActionSpec kAllowedActions[] = {
     { "open-archive", "Open Archive", "Browse and restore archived tabs", "" },
     { "pause-idle-tabs", "Sleep Hidden Tabs Now", "Put hidden tabs to sleep, each by its own level", "" },
 };
+
+// The two actions on all open Mini Ravels: there while one is open, and never for a launcher outside Ravel.
+bool isMiniRavelsAction(QString const& slug)
+{
+    return slug == QStringLiteral("mini-ravels-as-tabs") || slug == QStringLiteral("close-mini-ravels");
+}
 
 // RAV-264: what the hover card of a split offers, for the page you are in, in the same words. Listed
 // only while they would do something. Closing the split is never offered to, or taken from, palette.sock.
@@ -432,6 +440,8 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
             int const order = tabOrder++;
             if (forSocket && isWorkspaceHiddenFromSocket(tab.workspaceId))
                 continue;
+            if (tab.miniRavelLink) // listed below
+                continue;
             WorkspaceEntry const* ws = m_tabManager->workspaceById(tab.workspaceId);
             QString const wsName = ws ? ws->name : QStringLiteral("Default");
             QString const wsAccent = (ws && ws->accent.isValid()) ? ws->accent.name() : QStringLiteral("#7AA2F7");
@@ -500,6 +510,33 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
                 .isEssential = tab.isEssential,
                 .isAsleep = isAsleep,
             }, /*tieGroup=*/0, /*spaceOrder=*/-1, tab.lastUsedMs, order);
+        }
+    }
+
+    // The open Mini Ravels, found by "mini" too.
+    if (m_tabManager && !forSocket && normalizedKind == QStringLiteral("all")) {
+        for (QVariant const& v : m_tabManager->miniRavels()) {
+            QVariantMap const m = v.toMap();
+            QString const title = m.value(QStringLiteral("title")).toString();
+            QString const space = m.value(QStringLiteral("spaceName")).toString();
+            QString const subtitle = QStringLiteral("%1 \u00B7 Mini Ravel \u00B7 Enter brings it here").arg(m.value(QStringLiteral("site")).toString());
+            int const score = scoreItem(title, subtitle, space, 720, 0, m.value(QStringLiteral("url")).toString());
+            if (score <= 0)
+                continue;
+            QColor const accent = m.value(QStringLiteral("spaceAccent")).value<QColor>();
+            pushResult(PaletteItemResult {
+                .id = QStringLiteral("mini:%1").arg(m.value(QStringLiteral("id")).toInt()),
+                .kind = QStringLiteral("mini"),
+                .title = title,
+                .subtitle = subtitle,
+                .workspace = space,
+                .workspaceAccent = accent.isValid() ? accent.name() : QStringLiteral("#7AA2F7"),
+                .favicon = m.value(QStringLiteral("faviconSource")).toString(),
+                .shortcut = QString(),
+                .badges = {},
+                .score = score,
+                .isAsleep = m.value(QStringLiteral("asleep")).toBool(),
+            });
         }
     }
 
@@ -647,7 +684,13 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
         for (ActionSpec const& spec : kAllowedActions) {
             QString const slug = QString::fromLatin1(spec.slug);
             QString const title = QString::fromLatin1(spec.title);
-            QString const subtitle = QString::fromLatin1(spec.subtitle);
+            QString subtitle = QString::fromLatin1(spec.subtitle);
+            if (isMiniRavelsAction(slug)) {
+                int const open = (m_tabManager && !forSocket) ? m_tabManager->miniRavelCount() : 0;
+                if (open == 0)
+                    continue;
+                subtitle = QStringLiteral("%1 open").arg(open);
+            }
             QString shortcut = QString::fromLatin1(spec.defaultShortcut);
             if (slug == QStringLiteral("toggle-sidebar") && cfg)
                 shortcut = cfg->toggleSidebarKey();
@@ -699,7 +742,10 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
         }
     }
 
-    std::stable_sort(entries.begin(), entries.end(), [](SortEntry const& a, SortEntry const& b) {
+    bool const miniFirst = query.trimmed().compare(QStringLiteral("mini"), Qt::CaseInsensitive) == 0;
+    std::stable_sort(entries.begin(), entries.end(), [miniFirst](SortEntry const& a, SortEntry const& b) {
+        if (miniFirst && (a.item.kind == QStringLiteral("mini") || b.item.kind == QStringLiteral("mini")))
+            return a.item.kind != b.item.kind && a.item.kind == QStringLiteral("mini"); // retain list order
         if (a.item.score != b.item.score)
             return a.item.score > b.item.score;
         if (a.tieGroup != b.tieGroup)
@@ -930,9 +976,11 @@ QVariantMap PaletteProvider::executeFromSocket(QString const& itemId)
     if (prefix == QStringLiteral("tab") && m_tabManager) {
         int tabId = -1;
         if (parseStrictPositiveInt(target, tabId)) {
-            if (TabEntry const* entry = m_tabManager->tabById(tabId); entry && isWorkspaceHiddenFromSocket(entry->workspaceId))
+            if (TabEntry const* entry = m_tabManager->tabById(tabId); entry && (entry->miniRavelLink || isWorkspaceHiddenFromSocket(entry->workspaceId)))
                 return makeExecResult(false, itemId, {}, QStringLiteral("Tab not found"));
         }
+    } else if (prefix == QStringLiteral("mini") || (prefix == QStringLiteral("action") && isMiniRavelsAction(target))) {
+        return makeExecResult(false, itemId, {}, QStringLiteral("Unknown or disallowed palette item"));
     } else if (prefix == QStringLiteral("space")) {
         if (isWorkspaceHiddenFromSocket(target))
             return makeExecResult(false, itemId, {}, QStringLiteral("Space not found"));
@@ -1012,6 +1060,15 @@ QVariantMap PaletteProvider::execute(QString const& itemId)
             trimmed,
             QStringLiteral("activate_tab"),
             ok ? QStringLiteral("Switched to tab %1").arg(tabId) : QStringLiteral("Failed to switch tab"));
+    }
+
+    if (prefix == QStringLiteral("mini")) {
+        bool ok = false;
+        int const id = target.toInt(&ok);
+        if (!ok || !m_tabManager || (id != TabManager::kMiniRavelOwnPage && !m_tabManager->isTabInMiniRavel(id)))
+            return makeExecResult(false, itemId, {}, QStringLiteral("Mini Ravel not found"));
+        emit showMiniRavelRequested(id);
+        return makeExecResult(true, trimmed, QStringLiteral("show_mini_ravel"), QStringLiteral("Showing Mini Ravel"));
     }
 
     if (prefix == QStringLiteral("history")) {
@@ -1165,6 +1222,13 @@ QVariantMap PaletteProvider::execute(QString const& itemId)
                 m_tabManager->requestOpenInPeekForSpace(QString(), true, wsId, isPrivate);
             }
             return makeExecResult(true, trimmed, target, QStringLiteral("Opened Mini Ravel"));
+        }
+        if (isMiniRavelsAction(target)) {
+            if (target == QStringLiteral("close-mini-ravels"))
+                emit closeMiniRavelsRequested();
+            else
+                emit openMiniRavelsAsTabsRequested();
+            return makeExecResult(true, trimmed, target, QString());
         }
         if (target == QStringLiteral("open-fallback")) {
             if (receivers(SIGNAL(openFallbackRequested())) > 0) {

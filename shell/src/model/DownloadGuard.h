@@ -83,6 +83,8 @@ public:
     Q_INVOKABLE QStringList noticeFiles(QObject* view) const;
     Q_INVOKABLE void dismissNotice(QObject* view);
     bool hasActiveDownloadForTab(int tabId) const;
+    // Only a page in Mini Ravel that is no tab can have one (RAV-305).
+    bool hasActiveDownloadOutsideTabs() const;
 
     // Site permission "ask" | "allow" | "block". Changing it while that site's prompt is up
     // answers the prompt the same way (Ask leaves it up).

@@ -264,6 +264,11 @@ void DownloadGuard::movePage(QObject* from, QObject* to)
         if (refetch.first == fromKey)
             refetch.first = toKey;
     }
+    // Downloads of the page that was no tab until now.
+    for (int& tabId : m_activeDownloadsById) {
+        if (tabId < 0)
+            tabId = m_gate.tabIdForView(toKey);
+    }
     bumpPrompts();
 }
 
@@ -436,8 +441,8 @@ bool DownloadGuard::decideDownload(QString const& url, QString const& filename, 
     }
     auto const decision = m_gate.decide(request, now());
     if (decision.verdict == DownloadGate::Verdict::Allow) {
-        int const tabId = m_gate.tabIdForView(decision.viewKey);
-        if (tabId >= 0 || decision.pageId != 0) {
+        int const tabId = m_gate.tabIdForView(decision.viewKey); // -1: a page in Mini Ravel that is no tab
+        if (decision.viewKey >= 0) {
             qint64 const t = now();
             m_pendingAllowedDownloads.erase(
                 std::remove_if(m_pendingAllowedDownloads.begin(), m_pendingAllowedDownloads.end(),
@@ -509,7 +514,7 @@ void DownloadGuard::fetchNow(QString const& url, QString const& filename, bool i
         return;
     }
     int const tabId = m_gate.tabIdForView(viewKey);
-    if (tabId >= 0) {
+    if (viewKey >= 0) {
         if (m_pendingAllowedDownloads.size() >= 128)
             m_pendingAllowedDownloads.removeFirst();
         m_pendingAllowedDownloads.append(PendingAllowedDownload { url, tabId, now() });
@@ -519,7 +524,7 @@ void DownloadGuard::fetchNow(QString const& url, QString const& filename, bool i
         *parsed,
         destination.release_value(),
         WebView::FileDownloader::MayReplaceDestination::No);
-    if (tabId >= 0)
+    if (viewKey >= 0)
         m_activeDownloadsById.insert(id, tabId);
     m_refetches.insert(id, { viewKey, filename });
     if (m_refetches.size() > 4096)
@@ -536,8 +541,7 @@ void DownloadGuard::handleDownloadAdded(quint64 downloadId, QString const& url, 
         if ((t - entry.atMs) > 30000)
             continue;
         if (entry.url == url) {
-            if (entry.tabId >= 0)
-                m_activeDownloadsById.insert(downloadId, entry.tabId);
+            m_activeDownloadsById.insert(downloadId, entry.tabId);
             if (entry.pageId != 0)
                 m_pageByDownload.insert(downloadId, entry.pageId);
             m_pendingAllowedDownloads.removeAt(i);
@@ -769,6 +773,11 @@ bool DownloadGuard::hasActiveDownloadForTab(int tabId) const
             return true;
     }
     return false;
+}
+
+bool DownloadGuard::hasActiveDownloadOutsideTabs() const
+{
+    return std::any_of(m_activeDownloadsById.cbegin(), m_activeDownloadsById.cend(), [](int tabId) { return tabId < 0; });
 }
 
 void DownloadGuard::setActiveDownloadForTabForTesting(int tabId, bool active)

@@ -464,7 +464,7 @@ Popup {
             return false
         if (palettePopup.mode === "address") {
             var kind = String(item.kind || "")
-            if ((kind === "tab" || kind === "space") && palettePopup.provider && palettePopup.provider.execute) {
+            if ((kind === "tab" || kind === "space" || kind === "mini") && palettePopup.provider && palettePopup.provider.execute) {
                 palettePopup.cancelDraftOnClose = false
                 if (palettePopup.tabManager && palettePopup.tabManager.startPageState === "draft")
                     palettePopup.tabManager.cancelDraft()
