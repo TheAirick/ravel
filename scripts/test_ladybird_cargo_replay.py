@@ -8,7 +8,8 @@ Dec 25 2026). Two things in Ravel's engine recipes depend on how it does that (R
   The check that nothing is built for the build machine's own CPU (RAV-55) has to read both, in
   flake.nix and in the AUR package.
 
-This takes those pieces of shell out of the real files and runs them on small made-up folders. No Nix,
+This takes those pieces of shell out of the real files and runs them on small made-up folders, the ones
+from flake.nix with the shell options Nix's stdenv builds with (pipefail once hid what the check found). No Nix,
 network, engine or compiler needed: `python3 scripts/test_ladybird_cargo_replay.py` takes about a second.
 It doesn't show that the engine builds; only building it does.
 """
@@ -51,16 +52,34 @@ def flake_interpreter_fix():
     return piece(FLAKE.read_text(), r"if \[ -d Meta/CargoReplay \]; then", "fix for Meta/CargoReplay in flake.nix")
 
 
+def flake_cpu_check():
+    """All that the engine's postConfigure adds."""
+    found = re.findall(r"^ +postConfigure = \(prev\.postConfigure or \"\"\) \+ ''\n(.*?)^ +'';\n",
+                       FLAKE.read_text(), re.M | re.S)
+    found = [text for text in found if "target-cpu=native" in text]
+    if len(found) != 1:
+        raise AssertionError(f"expected one CPU check in flake.nix, found {len(found)}; has it moved? Update this test")
+    if "${" in found[0] or "''" in found[0]:
+        raise AssertionError("the CPU check in flake.nix uses Nix syntax, which this test doesn't know")
+    return found[0]
+
+
+# What each recipe's shell runs with. Nix builds run every phase and hook with -e and pipefail, and -u here is only
+# stricter. makepkg sets no pipefail.
+STDENV = "set -euo pipefail"
+MAKEPKG = ""
+
+
 def cpu_checks():
-    """Each recipe's check, and the folder it expects the build in."""
-    flake = piece(FLAKE.read_text(), r"if grep [^\n]*target-cpu=native[^\n]*; then", "CPU check in flake.nix")
+    """Each recipe's check, the folder it expects the build in, and its shell options."""
     package = piece(PKGBUILD.read_text(), r"if \{", "CPU check in the PKGBUILD")
-    return {"flake.nix": (flake, "."), "PKGBUILD": (package, "Build/release")}
+    return {"flake.nix": (flake_cpu_check(), ".", STDENV), "PKGBUILD": (package, "Build/release", MAKEPKG)}
 
 
-def run(shell, cwd, **env):
-    # In a function, as in both recipes: the PKGBUILD's stops with `return`.
-    script = f"{PATCH_SHEBANGS}\nrecipe() {{\n{shell}\n}}\nrecipe || exit 1\n"
+def run(shell, cwd, options, **env):
+    # In a function, as in both recipes: the PKGBUILD's stops with `return`. Nothing after the call, not even
+    # `|| exit`: bash ignores `set -e` in a function called that way.
+    script = f"{options}\n{PATCH_SHEBANGS}\nrecipe() {{\n{shell}\n}}\nrecipe\n"
     return subprocess.run(["bash", "-c", script], cwd=cwd, capture_output=True, text=True,
                           env={"PATH": os.environ["PATH"], "LC_ALL": "C", **env})
 
@@ -93,7 +112,7 @@ class Interpreter(Folder):
         self.write("source/Meta/ladybird.py", f"{ENV_LINE}\n", 0o755)
 
     def fix(self, **env):
-        return run(flake_interpreter_fix(), self.source, CALLS=str(self.calls), **env)
+        return run(flake_interpreter_fix(), self.source, STDENV, CALLS=str(self.calls), **env)
 
     def test_a_source_without_the_folder_is_left_alone(self):
         self.write("source/Meta/ladybird.py", f"{ENV_LINE}\n", 0o755)
@@ -125,37 +144,80 @@ class Interpreter(Folder):
 
 class CpuCheck(Folder):
     PORTABLE = "clang++ -march=x86-64-v2 -c a.cpp\n"
+    PORTABLE_RUST = "rustc -Ctarget-cpu=x86-64-v2 lib.rs\n"
+    COMMAND = "cargo/replay/commands/0123456789abcdef.sh"
 
-    def result(self, recipe, ninja, replay=None):
-        shell, build = cpu_checks()[recipe]
-        self.write(f"{recipe}/{build}/build.ninja", ninja)
-        if replay is not None:
-            self.write(f"{recipe}/{build}/cargo/replay/commands/0123456789abcdef.sh", replay)
-        done = run(shell, self.tmp / recipe)
-        self.assertEqual("still uses -march=native" in done.stderr, done.returncode != 0, done.stderr)
-        return done.returncode
+    def check(self, recipe, files, **env):
+        """Run the recipe's check on a build folder of its own with these files."""
+        shell, build, options = cpu_checks()[recipe]
+        folder = Path(tempfile.mkdtemp(dir=self.tmp))
+        for path, text in files.items():
+            self.write(folder / build / path, text)
+        return run(shell, folder, options, **env)
 
-    def test_portable_builds_pass(self):
-        for recipe in cpu_checks():
-            with self.subTest(recipe=recipe, build="cargo"):
-                self.assertEqual(self.result(recipe, self.PORTABLE), 0)
-            with self.subTest(recipe=recipe, build="cargo replay"):
-                self.assertEqual(self.result(recipe, self.PORTABLE, "rustc -Ctarget-cpu=x86-64-v2 lib.rs\n"), 0)
-
-    def test_native_cpp_in_the_ninja_files_is_found(self):
+    def assert_passes(self, files):
         for recipe in cpu_checks():
             with self.subTest(recipe=recipe):
-                self.assertEqual(self.result(recipe, "clang++ -march=native -c a.cpp\n"), 1)
+                done = self.check(recipe, files)
+                self.assertEqual((done.returncode, done.stderr), (0, ""))
+
+    def assert_found(self, files):
+        for recipe in cpu_checks():
+            with self.subTest(recipe=recipe):
+                done = self.check(recipe, files)
+                self.assertEqual(done.returncode, 1, done.stderr)
+                self.assertIn("still uses -march=native", done.stderr)
+
+    def test_a_portable_build_with_cargo_passes(self):
+        self.assert_passes({"build.ninja": self.PORTABLE})
+
+    def test_a_portable_build_with_cargo_replay_passes(self):
+        self.assert_passes({"build.ninja": self.PORTABLE, self.COMMAND: self.PORTABLE_RUST})
+
+    def test_other_files_that_name_the_flags_do_not_matter(self):
+        text = "-march=native -Ctarget-cpu=native\n"
+        self.assert_passes({"build.ninja": self.PORTABLE, self.COMMAND: self.PORTABLE_RUST, "CMakeCache.txt": text,
+                            "notes.md": text, "vendor/crate/build.rs": text, "cargo/replay/records.jsonl": text})
+
+    def test_native_cpp_is_found_without_a_replay_folder(self):
+        self.assert_found({"build.ninja": "clang++ -march=native -c a.cpp\n"})
+        self.assert_found({"build.ninja": self.PORTABLE, "CMakeFiles/rules.ninja": "clang++ -march=native -c a.cpp\n"})
+
+    def test_native_cpp_is_found_beside_portable_replayed_commands(self):
+        self.assert_found({"build.ninja": "clang++ -march=native -c a.cpp\n", self.COMMAND: self.PORTABLE_RUST})
 
     def test_native_rust_in_the_ninja_files_is_found(self):
-        for recipe in cpu_checks():
-            with self.subTest(recipe=recipe):
-                self.assertEqual(self.result(recipe, "env RUSTFLAGS=-Ctarget-cpu=native cargo rustc\n"), 1)
+        self.assert_found({"build.ninja": "env RUSTFLAGS=-Ctarget-cpu=native cargo rustc\n"})
 
-    def test_native_rust_in_the_replayed_commands_is_found(self):
-        for recipe in cpu_checks():
-            with self.subTest(recipe=recipe):
-                self.assertEqual(self.result(recipe, self.PORTABLE, "rustc -Ctarget-cpu=native lib.rs\n"), 1)
+    def test_native_rust_only_in_the_replayed_commands_is_found(self):
+        self.assert_found({"build.ninja": self.PORTABLE, self.COMMAND: "rustc -Ctarget-cpu=native lib.rs\n"})
+
+    def test_the_nix_build_names_the_file(self):
+        done = self.check("flake.nix", {"build.ninja": self.PORTABLE,
+                                        self.COMMAND: "rustc -Ctarget-cpu=native lib.rs\n"})
+        self.assertIn(self.COMMAND, done.stderr)
+
+    def test_a_replay_folder_without_its_commands_stops_the_nix_build(self):
+        done = self.check("flake.nix", {"build.ninja": self.PORTABLE, "cargo/replay/records.jsonl": "{}\n"})
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertIn("could not check", done.stderr)
+
+    def fake_grep(self, output):
+        error = "echo 'grep: a file: Input/output error' >&2"
+        self.write("bin/grep", f"#!/bin/sh\nprintf '%s' '{output}'\n{error}\nexit 2\n", 0o755)
+        return f"{self.tmp / 'bin'}:{os.environ['PATH']}"
+
+    def test_a_scan_that_fails_stops_the_nix_build(self):
+        # A stand-in for grep, because a file that can't be read is no problem for root.
+        done = self.check("flake.nix", {"build.ninja": self.PORTABLE}, PATH=self.fake_grep(""))
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertIn("could not check", done.stderr)
+        self.assertIn("Input/output error", done.stderr)
+
+    def test_a_match_counts_when_another_file_cannot_be_read(self):
+        done = self.check("flake.nix", {"build.ninja": self.PORTABLE}, PATH=self.fake_grep("./build.ninja"))
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertIn("still uses -march=native", done.stderr)
 
 
 if __name__ == "__main__":
