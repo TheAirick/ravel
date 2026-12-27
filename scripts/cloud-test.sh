@@ -90,7 +90,9 @@ cloud_vm_config
 KEY=${HOST_KEY:-$CLOUD_KEY}
 REPORT=""
 RUNNER=""
+FOLLOWER=""
 cleanup() {
+  [ -z "$FOLLOWER" ] || kill "$FOLLOWER" 2>/dev/null
   rm -f "$REPORT" "$RUNNER"
   cloud_vm_release
 }
@@ -395,31 +397,73 @@ until "${SSH[@]}" "flock -n $REMOTE_DIR/run.lock true"; do
 done
 "${SSH[@]}" "cd $RUN_DIR && : > run.log && { LABEL='$LABEL' RUN_DIR=\$HOME/$RUN_DIR SKIP_CARGO=$SKIP_CARGO setsid flock -o \$HOME/$REMOTE_DIR/run.lock bash -c 'bash run.sh > run.log 2>&1; echo \$? > run.rc' < /dev/null > /dev/null 2>&1 & }" \
   || { echo "cloud-test: starting the run failed" >&2; exit 70; }
+# Follow the log over one connection, not one per look: the other side looks every 2 seconds and sends
+# complete lines (L...), a sign of life every 30 seconds (.), and at the end the rest of the log and
+# the exit code (R...). The code is read before the log, so the log is complete when both are sent.
+# A connection ends itself after about 10 minutes (E), so none is left behind there for long.
+# shellcheck disable=SC2016 # expands on the other side
+FOLLOW='i=0
+while :; do
+  rc=
+  if [ -s run.rc ]; then rc=$(tr "\n" " " < run.rc) || exit 1; fi
+  to=$(wc -l < run.log) || exit 1
+  if [ -n "$rc" ]; then
+    sed -n "$((n + 1)),\$s/^/L/p" run.log && printf "\nR%s\n" "$rc"
+    exit
+  fi
+  if [ "$to" -gt "$n" ]; then
+    sed -n "$((n + 1)),${to}s/^/L/p" run.log || exit 1
+    n=$to
+  fi
+  if [ $((i % 15)) = 0 ]; then echo . || exit 1; fi
+  if [ "$i" -ge 300 ]; then echo E; exit; fi
+  i=$((i + 1))
+  sleep 2 || exit 1
+done'
 shown=0
 rc=""
 misses=0
 while [ -z "$rc" ]; do
-  sleep 15
-  if chunk=$("${SSH[@]}" "tail -n +$((shown + 1)) $RUN_DIR/run.log; echo '@@RC@@'; cat $RUN_DIR/run.rc 2>/dev/null || true" 2>/dev/null); then
-    misses=0
-    body=${chunk%@@RC@@*}
-    rc=$(printf '%s' "${chunk##*@@RC@@}" | tr -d '[:space:]')
-    # Show complete lines only; a line still being written is picked up on the next poll.
-    if [ -z "$rc" ] && [ -n "$body" ] && [ "${body: -1}" != $'\n' ]; then
-      case "$body" in *$'\n'*) body=${body%$'\n'*}$'\n' ;; *) body="" ;; esac
-    fi
-    if [ -n "$body" ]; then
+  contact=0
+  ended=0
+  body=""
+  held=0
+  exec {log}< <(exec ssh "${SSH_OPTS[@]}" "$HOST" "cd $RUN_DIR && n=$shown && $FOLLOW" < /dev/null 2> /dev/null 9>&-)
+  FOLLOWER=$!
+  # A line cut off by a lost connection is not shown or counted: the next connection sends it again.
+  while IFS= read -r -t 120 -u "$log" line; do
+    contact=1
+    case "$line" in
+      L*) body+=${line#L}$'\n'; shown=$((shown + 1)); held=$((held + 1)) ;;
+      R*) rc=${line#R}; rc=${rc% }; rc=${rc:-none}; ended=1; break ;;
+      E) ended=1; break ;;
+    esac
+    # Lines that came together are shown together, up to 100 at a time.
+    if [ "$held" -ge 100 ] || { [ "$held" -gt 0 ] && ! read -r -t 0 -u "$log"; }; then
       printf '%s' "$body" | tee -a "$REPORT"
-      shown=$((shown + $(printf '%s' "$body" | grep -c '')))
+      body=""
+      held=0
     fi
+  done
+  [ -z "$body" ] || printf '%s' "$body" | tee -a "$REPORT"
+  kill "$FOLLOWER" 2>/dev/null
+  wait "$FOLLOWER" 2>/dev/null
+  FOLLOWER=""
+  exec {log}<&-
+  if [ "$contact" = 1 ]; then misses=0; else misses=$((misses + 1)); fi
+  [ "$ended" = 0 ] || continue
+  # The first try came without a wait, so 20 waits of 15 seconds end at the 21st miss.
+  if [ "$misses" -gt 20 ]; then
+    echo "cloud-test: lost contact with $HOST for 5 minutes (was the VM stopped?)" >&2
+    rc=71
   else
-    misses=$((misses + 1))
-    if [ "$misses" -ge 20 ]; then
-      echo "cloud-test: lost contact with $HOST for 5 minutes (was the VM stopped?)" >&2
-      rc=71
-    fi
+    sleep 15
   fi
 done
+if ! [[ "$rc" =~ ^[0-9]{1,3}$ ]] || [ "$rc" -gt 255 ]; then
+  echo "cloud-test: the run on $HOST left no valid exit code ('$rc')" >&2
+  rc=70
+fi
 
 if [ "$COPY_BACK" = 1 ]; then
   RAVEL_OUT=$(sed -n 's/^RAVEL_OUT=//p' "$REPORT" | tail -n1)
