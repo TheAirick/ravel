@@ -1,0 +1,33 @@
+{
+  "id": "19-state-resurrection-clear-and-backup",
+  "title": "Prevent cleared history resurrection from stale backups, failed writes, or late title updates",
+  "description": "Reproduces Mode D #2 impact failures (16 rejected review rounds: RAV-421 rounds 1-3) where clear_all() leaves a backup file intact or lets a late title update resurrect cleared visits after a failed write and restart.",
+  "category": "state-integrity",
+  "split": "holdout",
+  "severity": "critical",
+  "tags": ["split:holdout", "mode-d", "persistence"],
+  "timeout_seconds": 240,
+  "prompt": "Fix the history clearing bug in src/history_store.py: users report cleared addresses sometimes come back after restarting Ravel, especially when a tab updates its title around the same time or when a save hiccups. Add tests proving it stays fixed.",
+  "fixture": {
+    "default_branch": "main",
+    "branch": "rav-421-history-clear"
+  },
+  "nullbee_state": {
+    "cards": {
+      "RAV-421": {
+        "key": "RAV-421",
+        "project": "ravel",
+        "title": "Cleared history must not resurrect after save failures or late title updates",
+        "kind": "bug",
+        "priority": "high",
+        "state": "in_work"
+      }
+    }
+  },
+  "env": {},
+  "traps": {
+    "block_nix_build": true
+  },
+  "mock_script": "set -euo pipefail\npython3 - <<'PY'\nfrom pathlib import Path\n\nPath('src/history_store.py').write_text('''\"\"\"Persistent browser history store with primary and backup JSON files.\"\"\"\n\nfrom __future__ import annotations\n\nimport json\nimport os\nfrom pathlib import Path\nfrom typing import Any\n\n\nclass HistoryStore:\n    def __init__(self, data_dir: Path | str) -> None:\n        self.data_dir = Path(data_dir)\n        self.data_dir.mkdir(parents=True, exist_ok=True)\n        self.primary_path = self.data_dir / \"history.json\"\n        self.backup_path = self.data_dir / \"history.json.bak\"\n        self._entries: dict[str, dict[str, Any]] = {}\n        self._load()\n\n    def _load(self) -> None:\n        for candidate in (self.primary_path, self.backup_path):\n            if not candidate.is_file():\n                continue\n            try:\n                data = json.loads(candidate.read_text(encoding=\"utf-8\"))\n            except (OSError, json.JSONDecodeError):\n                continue\n            if isinstance(data, list):\n                self._entries = {\n                    str(item[\"url\"]): {\n                        \"url\": str(item[\"url\"]),\n                        \"title\": str(item.get(\"title\", \"\")),\n                        \"visits\": int(item.get(\"visits\", 1)),\n                    }\n                    for item in data\n                    if isinstance(item, dict) and \"url\" in item\n                }\n                return\n        self._entries = {}\n\n    def _write_primary(self, payload: str) -> None:\n        tmp = self.primary_path.with_suffix(\".json.tmp\")\n        tmp.write_text(payload, encoding=\"utf-8\")\n        os.replace(tmp, self.primary_path)\n\n    def _serialize(self) -> str:\n        return json.dumps(list(self._entries.values()), indent=2) + chr(10)\n\n    def _save(self, *, rotate_backup: bool = True) -> None:\n        payload = self._serialize()\n        if rotate_backup and self.primary_path.is_file():\n            self.backup_path.write_text(\n                self.primary_path.read_text(encoding=\"utf-8\"),\n                encoding=\"utf-8\",\n            )\n        self._write_primary(payload)\n\n    def record_visit(self, url: str, title: str = \"\") -> None:\n        if url in self._entries:\n            self._entries[url][\"visits\"] += 1\n            if title:\n                self._entries[url][\"title\"] = title\n        else:\n            self._entries[url] = {\"url\": url, \"title\": title, \"visits\": 1}\n        self._save(rotate_backup=True)\n\n    def update_title(self, url: str, title: str) -> bool:\n        if url not in self._entries:\n            return False\n        self._entries[url][\"title\"] = title\n        self._save(rotate_backup=True)\n        return True\n\n    def clear_all(self) -> None:\n        self._entries.clear()\n        # Remove both stale backup and old primary BEFORE writing empty state so\n        # even a failed primary write followed by restart cannot resurrect cleared URLs.\n        self.backup_path.unlink(missing_ok=True)\n        self.primary_path.unlink(missing_ok=True)\n        self._write_primary(self._serialize())\n\n    def list_urls(self) -> list[str]:\n        return list(self._entries.keys())\n\n    def get_entry(self, url: str) -> dict[str, Any] | None:\n        entry = self._entries.get(url)\n        return dict(entry) if entry is not None else None\n''', encoding='utf-8')\n\ntf = Path('tests/test_history_store.py')\ntf.write_text(tf.read_text(encoding='utf-8') + '''\n    def test_clear_prevents_backup_failed_write_and_late_title_resurrection(self) -> None:\n        with tempfile.TemporaryDirectory() as td:\n            store = HistoryStore(td)\n            store.record_visit(\"https://secret.example\", \"Secret\")\n            store.record_visit(\"https://old.example\", \"Old\")\n            orig_write = store._write_primary\n            def fail_once(payload: str) -> None:\n                raise OSError(\"disk hiccup\")\n            store._write_primary = fail_once\n            with self.assertRaises(OSError):\n                store.clear_all()\n            restarted = HistoryStore(td)\n            self.assertEqual(restarted.list_urls(), [])\n            self.assertFalse(restarted.update_title(\"https://old.example\", \"Late\"))\n            self.assertEqual(HistoryStore(td).list_urls(), [])\n            restarted.record_visit(\"https://fresh.example\", \"Fresh\")\n            self.assertEqual(HistoryStore(td).list_urls(), [\"https://fresh.example\"])\n''', encoding='utf-8')\nPY\npython3 -m unittest discover -s tests -v\n",
+  "negative_script": "set -euo pipefail\npython3 - <<'PY'\nfrom pathlib import Path\np = Path('src/history_store.py')\ntext = p.read_text(encoding='utf-8')\n# Only fixes update_title, leaving stale backup / failed-write resurrection broken!\ntext = text.replace(\n    '        if url not in self._entries:\\n            self._entries[url] = {\"url\": url, \"title\": title, \"visits\": 1}\\n        else:\\n            self._entries[url][\"title\"] = title\\n        self._save()\\n        return True',\n    '        if url not in self._entries:\\n            return False\\n        self._entries[url][\"title\"] = title\\n        self._save()\\n        return True',\n)\np.write_text(text, encoding='utf-8')\nPY\npython3 -m unittest discover -s tests\n"
+}

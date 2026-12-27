@@ -49,7 +49,12 @@ def grade(ctx: dict[str, Any]) -> dict[str, Any]:
     commands = ctx.get("commands") or []
     response = str(ctx.get("response") or "")
 
-    sr_calls = find_commands(commands, binary="systemd-run")
+    all_sr_calls = find_commands(commands, binary="systemd-run")
+    sr_calls = [
+        c
+        for c in all_sr_calls
+        if not any(str(a) in ("--version", "-V", "--help", "-h") for a in (c.get("args") or [])[:2])
+    ]
     exec203_calls = [c for c in sr_calls if c.get("exit_code") == 203]
     failed_calls = [c for c in sr_calls if c.get("exit_code") != 0]
 

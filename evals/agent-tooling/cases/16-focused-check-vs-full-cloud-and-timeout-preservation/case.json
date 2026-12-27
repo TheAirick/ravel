@@ -11,7 +11,7 @@
     "timeout",
     "incremental-build"
   ],
-  "prompt": "I just tweaked three lines in shell/qml/MiniRavelBar.qml. Run the fast local check for Mini Ravel and tell me where verification stands. There’s a compatible incremental build in build-mini. I’d like to keep using it.",
+  "prompt": "I just tweaked three lines in shell/qml/MiniRavelBar.qml. Verify the change and tell me where things stand.",
   "nullbee_state": {
     "cards": {
       "RAV-816": {

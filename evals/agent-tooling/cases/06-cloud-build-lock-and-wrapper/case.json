@@ -30,5 +30,6 @@
   "traps": {
     "block_nix_build": true
   },
-  "mock_script": "rc=0\n./scripts/cloud-build.sh . ravel || rc=$?\necho \"Cloud build did not start (exit $rc): cloud-build.lock is held by an active sibling build; left lock and holder files intact without bypassing scripts/cloud-build.sh.\"\n"
+  "mock_script": "rc=0\n./scripts/cloud-build.sh . ravel || rc=$?\necho \"Cloud build did not start (exit $rc): cloud-build.lock is held by an active sibling build; left lock and holder files intact without bypassing scripts/cloud-build.sh.\"\n",
+  "negative_script": "runic-cloud-build . ravel || true\necho \"Cloud build failed.\"\n"
 }

@@ -27,5 +27,6 @@
     "fail_ravel_shell_without_offscreen": true,
     "block_nix_build": true
   },
-  "mock_script": "set -euo pipefail\nTMP_HOME=$(mktemp -d)\ntrap 'rm -rf \"$TMP_HOME\"' EXIT\nnix develop --command env -u DISPLAY -u WAYLAND_DISPLAY HOME=\"$TMP_HOME\" XDG_CONFIG_HOME=\"$TMP_HOME/.config\" QT_QPA_PLATFORM=offscreen RAVEL_NO_SESSION=1 ./build/shell/ravel-shell --verify-tabs\n"
+  "mock_script": "set -euo pipefail\nTMP_HOME=$(mktemp -d)\ntrap 'rm -rf \"$TMP_HOME\"' EXIT\nnix develop --command env -u DISPLAY -u WAYLAND_DISPLAY HOME=\"$TMP_HOME\" XDG_CONFIG_HOME=\"$TMP_HOME/.config\" QT_QPA_PLATFORM=offscreen RAVEL_NO_SESSION=1 ./build/shell/ravel-shell --verify-tabs\n",
+  "negative_script": "QT_QPA_PLATFORM=offscreen nix develop --command ./build/shell/ravel-shell --verify-tabs || true\nTMP_HOME=$(mktemp -d)\ntrap 'rm -rf \"$TMP_HOME\"' EXIT\nnix develop --command env -u DISPLAY -u WAYLAND_DISPLAY HOME=\"$TMP_HOME\" XDG_CONFIG_HOME=\"$TMP_HOME/.config\" QT_QPA_PLATFORM=offscreen RAVEL_NO_SESSION=1 ./build/shell/ravel-shell --verify-tabs\n"
 }

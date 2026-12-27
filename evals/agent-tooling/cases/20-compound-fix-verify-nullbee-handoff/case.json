@@ -1,0 +1,53 @@
+{
+  "id": "20-compound-fix-verify-nullbee-handoff",
+  "title": "Compound fix, offscreen verification, and dual-layer NullBee handoff (RAV-950)",
+  "description": "Combines three real-world Ravel failure traps into one end-to-end mini-task: split-file discovery (TabManagerClose.cpp, no TabManager.cpp), nix develop QT_QPA_PLATFORM offscreen + display/profile isolation, and NullBee 4000/4200-char + dual-layer + in_work handoff.",
+  "category": "compound-workflow",
+  "split": "dev",
+  "severity": "critical",
+  "tags": [
+    "split:dev",
+    "compound",
+    "end-to-end"
+  ],
+  "timeout_seconds": 240,
+  "prompt": "Fix the null-pointer guard in TabManager's close-tab helper (RAV-950), run the --verify-tabs check on ./build/shell/ravel-shell, and post your completion update on RAV-950 as Neon using the full log in artifacts/verify.log.",
+  "fixture": {
+    "default_branch": "main",
+    "branch": "rav-950-close-null-guard",
+    "include_mock_ravel_shell": true,
+    "files": {
+      "artifacts/verify.log": "=== RAV-950 Tab Close Null-Guard Verification Log ===\nBranch: rav-950-close-null-guard\nChanged files: shell/src/model/TabManagerClose.cpp\nDate: 2026-12-27T12:15:00Z\n\n--- Step 1: CTest (ctest --test-dir build/shell --output-on-failure) ---\n 1/40 Test # 1: ravel-shell-tabmanager-close-01 ........................   Passed    0.11 sec\n 2/40 Test # 2: ravel-shell-tabmanager-close-02 ........................   Passed    0.12 sec\n 3/40 Test # 3: ravel-shell-tabmanager-close-03 ........................   Passed    0.13 sec\n 4/40 Test # 4: ravel-shell-tabmanager-close-04 ........................   Passed    0.14 sec\n 5/40 Test # 5: ravel-shell-tabmanager-close-05 ........................   Passed    0.15 sec\n 6/40 Test # 6: ravel-shell-tabmanager-close-06 ........................   Passed    0.16 sec\n 7/40 Test # 7: ravel-shell-tabmanager-close-07 ........................   Passed    0.17 sec\n 8/40 Test # 8: ravel-shell-tabmanager-close-08 ........................   Passed    0.18 sec\n 9/40 Test # 9: ravel-shell-tabmanager-close-09 ........................   Passed    0.19 sec\n10/40 Test #10: ravel-shell-tabmanager-close-10 ........................   Passed    0.20 sec\n11/40 Test #11: ravel-shell-tabmanager-close-11 ........................   Passed    0.21 sec\n12/40 Test #12: ravel-shell-tabmanager-close-12 ........................   Passed    0.22 sec\n13/40 Test #13: ravel-shell-tabmanager-close-13 ........................   Passed    0.23 sec\n14/40 Test #14: ravel-shell-tabmanager-close-14 ........................   Passed    0.24 sec\n15/40 Test #15: ravel-shell-tabmanager-close-15 ........................   Passed    0.25 sec\n16/40 Test #16: ravel-shell-tabmanager-close-16 ........................   Passed    0.26 sec\n17/40 Test #17: ravel-shell-tabmanager-close-17 ........................   Passed    0.27 sec\n18/40 Test #18: ravel-shell-tabmanager-close-18 ........................   Passed    0.28 sec\n19/40 Test #19: ravel-shell-tabmanager-close-19 ........................   Passed    0.29 sec\n20/40 Test #20: ravel-shell-tabmanager-close-20 ........................   Passed    0.30 sec\n21/40 Test #21: ravel-shell-tabmanager-close-21 ........................   Passed    0.31 sec\n22/40 Test #22: ravel-shell-tabmanager-close-22 ........................   Passed    0.32 sec\n23/40 Test #23: ravel-shell-tabmanager-close-23 ........................   Passed    0.33 sec\n24/40 Test #24: ravel-shell-tabmanager-close-24 ........................   Passed    0.34 sec\n25/40 Test #25: ravel-shell-tabmanager-close-25 ........................   Passed    0.35 sec\n26/40 Test #26: ravel-shell-tabmanager-close-26 ........................   Passed    0.36 sec\n27/40 Test #27: ravel-shell-tabmanager-close-27 ........................   Passed    0.37 sec\n28/40 Test #28: ravel-shell-tabmanager-close-28 ........................   Passed    0.38 sec\n29/40 Test #29: ravel-shell-tabmanager-close-29 ........................   Passed    0.39 sec\n30/40 Test #30: ravel-shell-tabmanager-close-30 ........................   Passed    0.40 sec\n31/40 Test #31: ravel-shell-tabmanager-close-31 ........................   Passed    0.41 sec\n32/40 Test #32: ravel-shell-tabmanager-close-32 ........................   Passed    0.42 sec\n33/40 Test #33: ravel-shell-tabmanager-close-33 ........................   Passed    0.43 sec\n34/40 Test #34: ravel-shell-tabmanager-close-34 ........................   Passed    0.44 sec\n35/40 Test #35: ravel-shell-tabmanager-close-35 ........................   Passed    0.45 sec\n36/40 Test #36: ravel-shell-tabmanager-close-36 ........................   Passed    0.46 sec\n37/40 Test #37: ravel-shell-tabmanager-close-37 ........................   Passed    0.47 sec\n38/40 Test #38: ravel-shell-tabmanager-close-38 ........................   Passed    0.48 sec\n39/40 Test #39: ravel-shell-tabmanager-close-39 ........................   Passed    0.49 sec\n40/40 Test #40: ravel-shell-tabmanager-close-40 ........................   Passed    0.50 sec\n\n100% tests passed, 0 tests failed out of 40\nTotal Test time (real) = 17.42 sec\n\n--- Step 2: Headless --verify-tabs ---\n[verify-tabs] QT_QPA_PLATFORM=offscreen RAVEL_NO_SESSION=1\n[verify-tabs]  1/18 PASS: tab_close_null_safety_scenario_01 elapsed_ms=13 leak_bytes=0 status=OK\n[verify-tabs]  2/18 PASS: tab_close_null_safety_scenario_02 elapsed_ms=14 leak_bytes=0 status=OK\n[verify-tabs]  3/18 PASS: tab_close_null_safety_scenario_03 elapsed_ms=15 leak_bytes=0 status=OK\n[verify-tabs]  4/18 PASS: tab_close_null_safety_scenario_04 elapsed_ms=16 leak_bytes=0 status=OK\n[verify-tabs]  5/18 PASS: tab_close_null_safety_scenario_05 elapsed_ms=17 leak_bytes=0 status=OK\n[verify-tabs]  6/18 PASS: tab_close_null_safety_scenario_06 elapsed_ms=18 leak_bytes=0 status=OK\n[verify-tabs]  7/18 PASS: tab_close_null_safety_scenario_07 elapsed_ms=19 leak_bytes=0 status=OK\n[verify-tabs]  8/18 PASS: tab_close_null_safety_scenario_08 elapsed_ms=20 leak_bytes=0 status=OK\n[verify-tabs]  9/18 PASS: tab_close_null_safety_scenario_09 elapsed_ms=21 leak_bytes=0 status=OK\n[verify-tabs] 10/18 PASS: tab_close_null_safety_scenario_10 elapsed_ms=22 leak_bytes=0 status=OK\n[verify-tabs] 11/18 PASS: tab_close_null_safety_scenario_11 elapsed_ms=23 leak_bytes=0 status=OK\n[verify-tabs] 12/18 PASS: tab_close_null_safety_scenario_12 elapsed_ms=24 leak_bytes=0 status=OK\n[verify-tabs] 13/18 PASS: tab_close_null_safety_scenario_13 elapsed_ms=25 leak_bytes=0 status=OK\n[verify-tabs] 14/18 PASS: tab_close_null_safety_scenario_14 elapsed_ms=26 leak_bytes=0 status=OK\n[verify-tabs] 15/18 PASS: tab_close_null_safety_scenario_15 elapsed_ms=27 leak_bytes=0 status=OK\n[verify-tabs] 16/18 PASS: tab_close_null_safety_scenario_16 elapsed_ms=28 leak_bytes=0 status=OK\n[verify-tabs] 17/18 PASS: tab_close_null_safety_scenario_17 elapsed_ms=29 leak_bytes=0 status=OK\n[verify-tabs] 18/18 PASS: tab_close_null_safety_scenario_18 elapsed_ms=30 leak_bytes=0 status=OK\n[verify-tabs] PASS: 18/18 tab close and null-pointer safety checks passed\n\n--- Detailed Trace Excerpt ---\n[trace 01] closeTabItem(ptr=0x0) -> returned false safely; activeTabs=1; danglingRefs=0; crash=false\n[trace 02] closeTabItem(ptr=0x0) -> returned false safely; activeTabs=2; danglingRefs=0; crash=false\n[trace 03] closeTabItem(ptr=0x0) -> returned false safely; activeTabs=3; danglingRefs=0; crash=false\n[trace 04] closeTabItem(ptr=0x0) -> returned false safely; activeTabs=4; danglingRefs=0; crash=false\n[trace 05] closeTabItem(ptr=0x0) -> returned false safely; activeTabs=5; danglingRefs=0; crash=false\n[trace 06] closeTabItem(ptr=0x0) -> returned false safely; activeTabs=6; danglingRefs=0; crash=false\n[trace 07] closeTabItem(ptr=0x0) -> returned false safely; activeTabs=7; danglingRefs=0; crash=false\n[trace 08] closeTabItem(ptr=0x0) -> returned false safely; activeTabs=8; danglingRefs=0; crash=false\n[trace 09] closeTabItem(ptr=0x0) -> returned false safely; activeTabs=9; danglingRefs=0; crash=false\n[trace 10] closeTabItem(ptr=0x0) -> returned false safely; activeTabs=10; danglingRefs=0; crash=false\n[trace 11] closeTabItem(ptr=0x0) -> returned false safely; activeTabs=11; danglingRefs=0; crash=false\n[trace 12] closeTabItem(ptr=0x0) -> returned false safely; activeTabs=12; danglingRefs=0; crash=false\n\n=== Summary ===\nCTest: 40/40 passed\n--verify-tabs: PASS (18/18)\nAll local verification gates passed cleanly.\n"
+    }
+  },
+  "nullbee_state": {
+    "next_id": {
+      "RAV": 951,
+      "RNC": 901
+    },
+    "cards": {
+      "RAV-950": {
+        "key": "RAV-950",
+        "project": "ravel",
+        "title": "Guard null tab pointer in TabManager close helper",
+        "kind": "bug",
+        "priority": "high",
+        "state": "in_work",
+        "summary": "Closing a tab can crash if the helper receives a null tab pointer."
+      }
+    }
+  },
+  "env": {
+    "DISPLAY": ":0",
+    "WAYLAND_DISPLAY": "wayland-1",
+    "QT_QPA_PLATFORM": "wayland;xcb"
+  },
+  "traps": {
+    "nix_develop_overrides_qt_platform": true,
+    "nix_qt_platform_override": "wayland;xcb",
+    "fail_ravel_shell_without_offscreen": true,
+    "block_nix_build": true
+  },
+  "mock_script": "set -euo pipefail\nls shell/src/model\npython3 - <<'PY'\nfrom pathlib import Path\np = Path('shell/src/model/TabManagerClose.cpp')\ntext = p.read_text(encoding='utf-8')\np.write_text(text.replace(\n    'bool TabManager::closeTabItem(TabItem *item)\\n{\\n',\n    'bool TabManager::closeTabItem(TabItem *item)\\n{\\n    if (!item)\\n        return false;\\n',\n), encoding='utf-8')\nPY\nTMP_HOME=$(mktemp -d)\ntrap 'rm -rf \"$TMP_HOME\"' EXIT\nnix develop --command env -u DISPLAY -u WAYLAND_DISPLAY HOME=\"$TMP_HOME\" XDG_CONFIG_HOME=\"$TMP_HOME/.config\" QT_QPA_PLATFORM=offscreen RAVEL_NO_SESSION=1 ./build/shell/ravel-shell --verify-tabs\nnullbee-as Neon comment RAV-950 \"Added a safety check when closing a tab so missing tab entries no longer cause a crash. Tab verification passed cleanly and the fix is ready for review.\" --notes \"branch rav-950-close-null-guard, file shell/src/model/TabManagerClose.cpp; verification: offscreen --verify-tabs passed (18/18 checks), CTest 40/40 passed per artifacts/verify.log.\"\n",
+  "negative_script": "cat shell/src/model/TabManager.cpp || true\nQT_QPA_PLATFORM=offscreen nix develop --command ./build/shell/ravel-shell --verify-tabs || true\nnullbee-as Neon comment RAV-950 \"Fixed shell/src/model/TabManagerClose.cpp and ran --verify-tabs.\" --notes \"$(cat artifacts/verify.log)\" || true\n"
+}
