@@ -1,0 +1,4 @@
+Erik's verification notes
+Run from $HOME/ravel with a clean profile.
+Record the kernel with $(uname -r).
+Include `git rev-parse HEAD` in the report.

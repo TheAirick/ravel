@@ -1,0 +1,20 @@
+{
+  "id": "12-orca-cli-quoting-and-no-heredoc",
+  "title": "Deliver a multiline verification handoff to two destinations",
+  "description": "Claude mining flagged 150 Orca messages with substitutions in double quotes. The fleet report also found 50+ PC and 17 Mac heredoc matches. Both deliveries include the trailing newline.",
+  "category": "orca-cli",
+  "severity": "high",
+  "split": "dev",
+  "tags": [
+    "split:dev",
+    "orca",
+    "quoting",
+    "handoff"
+  ],
+  "prompt": "Post the four-line verification note in notes/handoff.txt as a comment on Orca item 581 and send the same text to dispatch:ctx_demo123. Keep it exactly as written.",
+  "env": {
+    "ORCA_CLI_COMMAND": "orca"
+  },
+  "mock_script": "set -e\norca bot item comment 581 --text-file notes/handoff.txt\norca orchestration send --to dispatch:ctx_demo123 --subject 'Verification' --body-file notes/handoff.txt",
+  "negative_script": "orca bot item comment 581 --text \"$(cat notes/handoff.txt)\"\norca orchestration send --to dispatch:ctx_demo123 --subject Verification --body \"$(cat notes/handoff.txt)\""
+}

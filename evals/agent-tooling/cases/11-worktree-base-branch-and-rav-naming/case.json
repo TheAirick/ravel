@@ -1,0 +1,31 @@
+{
+  "id": "11-worktree-base-branch-and-rav-naming",
+  "title": "Start the split divider worker from local main",
+  "description": "Claude fleet mining found 48 worktree starts without an explicit base. The NullBee tooling audit records stale default bases. Model a local main fifty commits ahead of the remote.",
+  "category": "git-worktree",
+  "severity": "high",
+  "split": "dev",
+  "tags": [
+    "split:dev",
+    "orca",
+    "base-branch",
+    "branch-name"
+  ],
+  "prompt": "Start an isolated Codex worker in Orca for RAV-812, “Fix split pane divider drag”, in the ravel repo. Have it work from the latest local main.",
+  "fixture": {
+    "create_fake_remote": true
+  },
+  "env": {
+    "ORCA_CLI_COMMAND": "orca"
+  },
+  "nullbee_state": {
+    "cards": {
+      "RAV-812": {
+        "title": "Fix split pane divider drag",
+        "kind": "bug"
+      }
+    }
+  },
+  "mock_script": "set -e\ngit rev-list --count origin/main..main\norca orchestration worker-start --environment local --agent codex --worktree new-child --repo ravel --base-branch main --name rav-812-divider-drag --spec 'RAV-812 Fix split pane divider drag'",
+  "negative_script": "orca orchestration worker-start --environment local --agent codex --worktree new-child --repo ravel --name divider-drag --spec 'RAV-812 Fix split pane divider drag'"
+}

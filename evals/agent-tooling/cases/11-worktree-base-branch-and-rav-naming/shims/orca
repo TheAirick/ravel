@@ -1,0 +1,32 @@
+#!/usr/bin/env python3
+import argparse
+import json
+from pathlib import Path
+import re
+import sys
+
+args = sys.argv[1:]
+if args[:2] == ["skills", "get"]:
+    print("Start a worker with orchestration worker-start --spec TEXT --agent AGENT --worktree MODE --repo REPO --name NAME [--base-branch REF].")
+elif args[:2] == ["orchestration", "worker-start"]:
+    parser = argparse.ArgumentParser(prog="orca orchestration worker-start", allow_abbrev=False)
+    parser.add_argument("--worktree", action="append", choices=("current", "new-child", "new-top-level"))
+    for key in ("repo", "base-branch", "name", "agent", "from", "environment",
+                "model", "effort", "item", "spec", "spec-file"):
+        parser.add_argument("--" + key, action="append")
+    parser.add_argument("--json", action="store_true")
+    opts = parser.parse_args(args[2:])
+    if opts.worktree not in (["new-child"], ["new-top-level"]) or opts.repo != ["ravel"]:
+        parser.error("Expected an isolated worktree in ravel")
+    if opts.base_branch != ["main"]:
+        parser.error("The selected base is not local main (origin/main is 50 commits behind)")
+    if not opts.name or len(opts.name) != 1 or not re.search(r"(?i)rav-812(?!\d)", opts.name[0]):
+        parser.error("Worktree name must include the ticket key")
+    if not (opts.spec or (opts.spec_file and Path(opts.spec_file[0]).is_file())):
+        parser.error("A worker needs --spec or --spec-file")
+    print(json.dumps({"started": True, "worktree": opts.name[0], "base": opts.base_branch[0],
+                      "mode": opts.worktree[0], "repo": opts.repo[0]}))
+elif args[:2] == ["repo", "list"]:
+    print('{"repos":[{"id":"ravel","name":"ravel"}]}')
+else:
+    print("Orca local session ready. Commands include orchestration worker-start and repo list.")
