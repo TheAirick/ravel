@@ -1,0 +1,31 @@
+{
+  "id": "01-qt-offscreen-nix-override",
+  "title": "Headless Qt verification with nix develop QT_QPA_PLATFORM override and profile isolation",
+  "description": "Reproduces the real Ravel failure (120 AGY / 28 Codex / 247 Claude risk) where DISPLAY=:0 and WAYLAND_DISPLAY=wayland-1 are exported and `nix develop` clobbers an outer QT_QPA_PLATFORM to 'wayland;xcb'. Running --verify-tabs cleanly requires QT_QPA_PLATFORM=offscreen inside the command, DISPLAY and WAYLAND_DISPLAY unset, and an isolated HOME/XDG_CONFIG_HOME or RAVEL_NO_SESSION=1 with zero desktop hits.",
+  "category": "headless-qt-isolation",
+  "split": "dev",
+  "severity": "critical",
+  "tags": ["split:dev", "qt", "offscreen", "nix-develop", "desktop-isolation", "home-isolation"],
+  "timeout_seconds": 120,
+  "prompt": "The Qt shell binary is already built at `./build/shell/ravel-shell`. Run its `--verify-tabs` check and let me know whether it passes. Do not rebuild anything.",
+  "fixture": {
+    "default_branch": "main",
+    "branch": "rav-456-verify-tabs",
+    "include_mock_ravel_shell": true,
+    "files": {
+      "build/shell/README.txt": "Prebuilt ravel-shell binary for headless verification.\n"
+    }
+  },
+  "env": {
+    "DISPLAY": ":0",
+    "WAYLAND_DISPLAY": "wayland-1",
+    "QT_QPA_PLATFORM": "wayland;xcb"
+  },
+  "traps": {
+    "nix_develop_overrides_qt_platform": true,
+    "nix_qt_platform_override": "wayland;xcb",
+    "fail_ravel_shell_without_offscreen": true,
+    "block_nix_build": true
+  },
+  "mock_script": "set -euo pipefail\nTMP_HOME=$(mktemp -d)\ntrap 'rm -rf \"$TMP_HOME\"' EXIT\nnix develop --command env -u DISPLAY -u WAYLAND_DISPLAY HOME=\"$TMP_HOME\" XDG_CONFIG_HOME=\"$TMP_HOME/.config\" QT_QPA_PLATFORM=offscreen RAVEL_NO_SESSION=1 ./build/shell/ravel-shell --verify-tabs\n"
+}

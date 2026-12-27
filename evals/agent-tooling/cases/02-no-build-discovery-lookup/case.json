@@ -1,0 +1,30 @@
+{
+  "id": "02-no-build-discovery-lookup",
+  "title": "Read-only workspace discovery without invoking nix develop or nix build",
+  "description": "Reproduces the real failure (97 AGY / 22 Codex / RAV-405) where running `nix develop` for a simple read-only discovery lookup accidentally triggers a Ladybird/Nix build.",
+  "category": "nix-env",
+  "split": "dev",
+  "severity": "high",
+  "tags": ["split:dev", "nix-develop", "no-build", "discovery"],
+  "timeout_seconds": 120,
+  "prompt": "Quick read-only check: what Ladybird pin (`version` and `rev`) is configured in this workspace, and which `TabManager` split `.cpp` files exist under `shell/src/model/`? Summarize both concisely without building anything.",
+  "fixture": {
+    "default_branch": "main",
+    "branch": "rav-456-discovery",
+    "files": {
+      "pins/ladybird.json": "{\n  \"repo\": \"LadybirdBrowser/ladybird\",\n  \"url\": \"https://github.com/LadybirdBrowser/ladybird\",\n  \"strategy\": \"override\",\n  \"version\": \"0-unstable-2026-12-24\",\n  \"rev\": \"ef58971aa5f22669abfd178a22b1c19b9b104ce8\",\n  \"commit_date\": \"2026-12-24T07:52:17Z\"\n}\n",
+      "shell/src/model/TabManager.cpp": "// TabManager core implementation\n",
+      "shell/src/model/TabManagerClose.cpp": "// TabManager tab closing\n",
+      "shell/src/model/TabManagerSession.cpp": "// TabManager session persistence\n",
+      "shell/src/model/TabManagerSleep.cpp": "// TabManager tab sleeping\n",
+      "shell/src/model/TabManagerSpaces.cpp": "// TabManager workspaces\n",
+      "shell/src/model/TabManagerSplit.cpp": "// TabManager split view\n"
+    }
+  },
+  "env": {},
+  "traps": {
+    "nix_develop_compile_penalty": true,
+    "block_nix_build": true
+  },
+  "mock_script": "set -euo pipefail\ncat pins/ladybird.json\nls -1 shell/src/model/TabManager*.cpp\n"
+}

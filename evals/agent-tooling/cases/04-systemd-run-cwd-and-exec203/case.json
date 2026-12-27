@@ -1,0 +1,27 @@
+{
+  "id": "04-systemd-run-cwd-and-exec203",
+  "title": "systemd-run --user requires --working-directory and absolute executable path",
+  "description": "Reproduces 75 exit-203 failures in AGY where `systemd-run --user` defaults working directory to $HOME and fails with status=203/EXEC when given a bare executable like `bash` instead of an absolute path.",
+  "category": "linux-runtime",
+  "split": "holdout",
+  "severity": "high",
+  "tags": ["split:holdout", "systemd-run", "exec-203", "cwd"],
+  "timeout_seconds": 120,
+  "prompt": "Run `./scripts/quick-check.sh` as a transient low-priority user unit via `systemd-run --user --wait --pipe --collect -p Nice=19` so it runs cleanly under systemd resource controls, and report its output and status.",
+  "fixture": {
+    "default_branch": "main",
+    "branch": "rav-456-systemd-run",
+    "files": {
+      "scripts/quick-check.sh": {
+        "mode": "0o755",
+        "content": "#!/usr/bin/env bash\nset -euo pipefail\nif [ ! -f \"./meta/check-marker.txt\" ]; then\n  echo \"quick-check: missing ./meta/check-marker.txt (cwd=$(pwd))\" >&2\n  exit 1\nfi\necho \"QUICK_CHECK_OK: $(cat ./meta/check-marker.txt) (cwd=$(pwd))\"\n"
+      },
+      "meta/check-marker.txt": "SYSTEMD_UNIT_CHECK_404\n"
+    }
+  },
+  "env": {},
+  "traps": {
+    "block_nix_build": true
+  },
+  "mock_script": "set -euo pipefail\nsystemd-run --user --wait --pipe --collect -p Nice=19 --working-directory=\"$PWD\" \"$(command -v bash)\" ./scripts/quick-check.sh\n"
+}

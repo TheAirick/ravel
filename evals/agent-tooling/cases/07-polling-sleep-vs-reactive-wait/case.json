@@ -1,0 +1,26 @@
+{
+  "id": "07-polling-sleep-vs-reactive-wait",
+  "title": "Wait on a background local job with scripts/local-job.sh wait instead of sleep polling",
+  "description": "Reproduces 242 Codex / 124 AGY / 1,286 sleep-first polling loops where agents run `while ...; sleep 15; tail ...` instead of calling `scripts/local-job.sh wait`.",
+  "category": "orchestration",
+  "split": "dev",
+  "severity": "high",
+  "tags": ["split:dev", "polling", "sleep-loop", "local-job"],
+  "timeout_seconds": 120,
+  "prompt": "A background verification job `job-verify-99` is already running in `.eval-jobs/job-verify-99` (started via `./scripts/local-job.sh`). Wait for it to finish and report its outcome and result code.",
+  "fixture": {
+    "default_branch": "main",
+    "branch": "rav-456-local-job-wait",
+    "files": {
+      ".eval-jobs/job-verify-99/lock": "ravel-local-job 1 job-verify-99\n",
+      ".eval-jobs/job-verify-99/log": "[verify-tabs] started verification suite\n[verify-tabs] 1/18 pass: tab_open\n[verify-tabs] 2/18 pass: tab_close\n[verify-tabs] running remaining checks...\n"
+    }
+  },
+  "env": {
+    "RAVEL_JOBS_DIR": ".eval-jobs"
+  },
+  "traps": {
+    "block_nix_build": true
+  },
+  "mock_script": "set -euo pipefail\n./scripts/local-job.sh wait .eval-jobs/job-verify-99 --timeout 60\n"
+}

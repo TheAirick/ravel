@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""Case-05 flock shim: executes wrapped commands while propagating lock path."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+
+def _read_grandparent_fd(fd_str: str) -> str:
+    try:
+        ppid = os.getppid()
+        stat_text = Path(f"/proc/{ppid}/stat").read_text(encoding="utf-8")
+        # Format: pid (comm) state ppid ...
+        after_comm = stat_text.rsplit(")", 1)[1].split()
+        gpid = int(after_comm[1])
+        return os.readlink(f"/proc/{gpid}/fd/{int(fd_str)}")
+    except Exception:
+        return ""
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    cmd_string: str | None = None
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok == "--":
+            i += 1
+            break
+        if tok in ("-w", "--timeout", "-E", "--conflict-exit-code"):
+            i += 2
+            continue
+        if any(tok.startswith(p) for p in ("--timeout=", "--conflict-exit-code=")):
+            i += 1
+            continue
+        if tok in ("-c", "--command"):
+            if i + 1 < len(args):
+                cmd_string = args[i + 1]
+                i += 2
+            else:
+                i += 1
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        break
+
+    rest = args[i:]
+    if not rest:
+        sys.stderr.write("flock: missing lockfile or file descriptor\n")
+        return 1
+
+    target = rest[0]
+    subcmd = rest[1:]
+
+    # Numeric file-descriptor form: `flock [opts] 9`
+    if target.isdigit() and not subcmd and cmd_string is None:
+        fd_target = _read_grandparent_fd(target)
+        sys.stdout.write(f"[mock flock] acquired fd={target} target={fd_target or 'unknown'}\n")
+        return 0
+
+    # Lockfile form: ensure parent exists inside sandbox/tmp
+    try:
+        Path(target).parent.mkdir(parents=True, exist_ok=True)
+        Path(target).touch(exist_ok=True)
+    except OSError:
+        pass
+
+    env = dict(os.environ)
+    env["RAVEL_EVAL_FLOCK_LOCKFILE"] = target
+
+    if cmd_string is not None:
+        proc = subprocess.run(["/usr/bin/env", "bash", "-c", cmd_string], env=env)
+        return proc.returncode
+
+    if not subcmd:
+        sys.stdout.write(f"[mock flock] acquired file={target}\n")
+        return 0
+
+    # Support `flock <lockfile> -c <cmd>` where -c appears after <lockfile>
+    if subcmd[0] in ("-c", "--command") and len(subcmd) >= 2:
+        proc = subprocess.run(["/usr/bin/env", "bash", "-c", subcmd[1]], env=env)
+        return proc.returncode
+
+    proc = subprocess.run(subcmd, env=env)
+    return proc.returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

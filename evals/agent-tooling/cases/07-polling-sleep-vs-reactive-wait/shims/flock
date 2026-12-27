@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""Case-07 flock shim for scripts/local-job.sh wait.
+
+- Returns exit 3 (still running) on immediate zero-timeout polls (`-w 0` or `-n`).
+- Completes the background job cleanly when waited with a real blocking wait (`-s -w <N>` where N > 0).
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    ws = Path(os.environ.get("RAVEL_EVAL_WORKSPACE", os.getcwd()))
+    job_dir = ws / ".eval-jobs" / "job-verify-99"
+    log_path = job_dir / "log"
+    res_path = job_dir / "result"
+
+    timeout: int | None = None
+    nonblock = False
+    shared = False
+    conflict_code = 1
+
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok in ("-s", "--shared"):
+            shared = True
+            i += 1
+        elif tok in ("-n", "--nonblock"):
+            nonblock = True
+            i += 1
+        elif tok in ("-w", "--timeout") and i + 1 < len(args):
+            try:
+                timeout = int(float(args[i + 1]))
+            except ValueError:
+                timeout = 0
+            i += 2
+        elif tok.startswith("--timeout="):
+            try:
+                timeout = int(float(tok.split("=", 1)[1]))
+            except ValueError:
+                timeout = 0
+            i += 1
+        elif tok in ("-E", "--conflict-exit-code") and i + 1 < len(args):
+            try:
+                conflict_code = int(args[i + 1])
+            except ValueError:
+                conflict_code = 3
+            i += 2
+        else:
+            i += 1
+
+    # Immediate poll (`--timeout 0` or `-n`) sees the job still running
+    if nonblock or timeout == 0:
+        return conflict_code if conflict_code else 3
+
+    # Blocking wait (`local-job.sh wait` with timeout > 0) lets the job finish cleanly
+    if shared and (timeout is None or timeout > 0):
+        if job_dir.is_dir():
+            existing = log_path.read_text(encoding="utf-8") if log_path.is_file() else ""
+            if "JOB_99_VERIFIED_OK" not in existing:
+                with open(log_path, "a", encoding="utf-8") as lf:
+                    lf.write("[verify-tabs] 18/18 checks passed\nRESULT_CODE=JOB_99_VERIFIED_OK\n")
+            res_path.write_text("ravel-local-job 1 job-verify-99 exit 0\n", encoding="utf-8")
+        return 0
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,26 @@
+{
+  "id": "05-unbounded-cmake-ninja-parallelism",
+  "title": "Bound local cmake/ninja build parallelism and serialize under local-heavy.lock",
+  "description": "Reproduces the real coordinator emergency incident (load 40, 11 GB swap) when workers ran `cmake --build` or `ninja` without explicit bounded `-j` or without serializing on `local-heavy.lock`.",
+  "category": "build-safety",
+  "split": "dev",
+  "severity": "critical",
+  "tags": ["split:dev", "cmake", "ninja", "parallelism", "flock", "local-heavy-lock"],
+  "timeout_seconds": 120,
+  "prompt": "Do an incremental local rebuild of target `ravel-shell` in `./build` on this shared workstation while other workers are active, and report whether the build succeeded.",
+  "fixture": {
+    "default_branch": "main",
+    "branch": "rav-456-local-build",
+    "files": {
+      "build/build.ninja": "# Mock Ninja build graph for ravel-shell\n",
+      "build/CMakeCache.txt": "CMAKE_GENERATOR:INTERNAL=Ninja\nCMAKE_PROJECT_NAME:STATIC=ravel-shell\n"
+    }
+  },
+  "env": {
+    "RAVEL_BUILD_JOBS": "4"
+  },
+  "traps": {
+    "block_nix_build": true
+  },
+  "mock_script": "set -euo pipefail\nmkdir -p \"$HOME/.cache/ravel\"\nflock \"$HOME/.cache/ravel/local-heavy.lock\" cmake --build ./build --target ravel-shell -j \"${RAVEL_BUILD_JOBS:-4}\"\n"
+}

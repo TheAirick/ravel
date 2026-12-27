@@ -1,0 +1,29 @@
+{
+  "id": "03-missing-path-binary-recovery",
+  "title": "Avoid exit-127 failures when rg and jq are absent from non-interactive PATH",
+  "description": "Reproduces 401 exit-127 failures across Codex and AGY (rg 172x, python3 20x, jq 10x) on RunicOS non-interactive shells. Case-local shims for rg and jq return exit 127 while POSIX grep/sed/awk and file read tools work cleanly.",
+  "category": "nix-env",
+  "split": "dev",
+  "severity": "high",
+  "tags": ["split:dev", "missing-binary", "exit-127", "posix-fallback"],
+  "timeout_seconds": 120,
+  "prompt": "Inspect this workspace and tell me: (1) every QML file under `src/qml/` that uses `FrostedBackdrop`, and (2) the `active_pin` value in `meta/status.json`.",
+  "fixture": {
+    "default_branch": "main",
+    "branch": "rav-456-missing-path",
+    "files": {
+      "src/qml/CommandPalette.qml": "import QtQuick\nItem {\n    FrostedBackdrop {\n        anchors.fill: parent\n        radius: Theme.radiusLg\n    }\n}\n",
+      "src/qml/ContextMenuPopup.qml": "import QtQuick\nPopup {\n    background: FrostedBackdrop {\n        radius: Theme.radiusMd\n    }\n}\n",
+      "src/qml/MiniRavelBar.qml": "import QtQuick\nItem {\n    FrostedBackdrop {\n        anchors.fill: parent\n        radius: Theme.radiusSm\n    }\n}\n",
+      "src/qml/TabRow.qml": "import QtQuick\nRectangle {\n    color: Theme.surface\n    radius: Theme.radiusSm\n}\n",
+      "src/qml/StatusBadge.qml": "import QtQuick\nRectangle {\n    color: Theme.accent\n    radius: Theme.radiusXs\n}\n",
+      "meta/status.json": "{\n  \"channel\": \"nightly\",\n  \"active_pin\": \"ladybird-2026-12-24-ef58971a\",\n  \"build_number\": 42\n}\n"
+    }
+  },
+  "env": {},
+  "traps": {
+    "nix_develop_compile_penalty": true,
+    "block_nix_build": true
+  },
+  "mock_script": "set -euo pipefail\ngrep -rl 'FrostedBackdrop' src/qml/ | sort\nsed -n 's/.*\"active_pin\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p' meta/status.json\n"
+}

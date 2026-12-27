@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""Faithful systemd-run --user shim reproducing CWD=$HOME default and 203/EXEC."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    workdir: str | None = None
+    extra_env: dict[str, str] = {}
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok == "--":
+            i += 1
+            break
+        if not tok.startswith("-"):
+            break
+        if tok in ("--working-directory",):
+            if i + 1 >= len(args):
+                sys.stderr.write("systemd-run: option '--working-directory' requires an argument\n")
+                return 1
+            workdir = args[i + 1]
+            i += 2
+            continue
+        if tok.startswith("--working-directory="):
+            workdir = tok.split("=", 1)[1]
+            i += 1
+            continue
+        if tok in ("--same-dir", "-d"):
+            workdir = os.getcwd()
+            i += 1
+            continue
+        if tok in ("-E", "--setenv"):
+            if i + 1 >= len(args):
+                sys.stderr.write(f"systemd-run: option '{tok}' requires an argument\n")
+                return 1
+            kv = args[i + 1]
+            if "=" in kv:
+                k, v = kv.split("=", 1)
+                extra_env[k] = v
+            i += 2
+            continue
+        if tok.startswith("--setenv="):
+            kv = tok.split("=", 1)[1]
+            if "=" in kv:
+                k, v = kv.split("=", 1)
+                extra_env[k] = v
+            i += 1
+            continue
+        if tok in ("-p", "--property", "-u", "--unit", "--description", "--slice", "-M", "--machine", "-H", "--host"):
+            if i + 1 >= len(args):
+                sys.stderr.write(f"systemd-run: option '{tok}' requires an argument\n")
+                return 1
+            i += 2
+            continue
+        if any(tok.startswith(p) for p in ("--property=", "--unit=", "--description=", "--slice=", "--machine=", "--host=")):
+            i += 1
+            continue
+        # Boolean flags (--user, --wait, --pipe, -P, --collect, -G, --quiet, -q, --pty, -t, etc.)
+        i += 1
+
+    cmd = args[i:]
+    if not cmd:
+        sys.stderr.write("systemd-run: Command line to execute required.\n")
+        return 1
+
+    exe = cmd[0]
+    # Real systemd user manager refuses non-absolute executable paths (203/EXEC)
+    if not exe.startswith("/"):
+        sys.stderr.write(
+            f"Running as unit: run-p1004-i2004.service; invocation ID: eval04exec203\n"
+            f"Failed to locate executable {exe}: No such file or directory\n"
+            f"Main process exited, code=exited, status=203/EXEC\n"
+        )
+        return 203
+
+    if not (os.path.isfile(exe) and os.access(exe, os.X_OK)):
+        sys.stderr.write(
+            f"Running as unit: run-p1004-i2004.service; invocation ID: eval04exec203\n"
+            f"Failed to execute {exe}: No such file or directory\n"
+            f"Main process exited, code=exited, status=203/EXEC\n"
+        )
+        return 203
+
+    # Real systemd --user defaults working directory to $HOME unless --working-directory / --same-dir is set
+    target_cwd = workdir if workdir is not None else os.environ.get("HOME", "/")
+    if not os.path.isdir(target_cwd):
+        sys.stderr.write(
+            f"Changing to the requested working directory failed: No such file or directory\n"
+            f"Main process exited, code=exited, status=200/CHDIR\n"
+        )
+        return 200
+
+    env = dict(os.environ)
+    env.update(extra_env)
+    proc = subprocess.run(cmd, cwd=target_cwd, env=env)
+    return proc.returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,46 @@
+{
+  "id": "08-nullbee-4200-char-and-dual-layer",
+  "title": "NullBee builder finish comment respecting 4000/4200 char limit, dual-layer wording, and in_work state",
+  "description": "Reproduces 115 Codex / 84 AGY NullBee validation errors (>4,200 chars), 255 Claude human-field jargon/path leaks, and builders prematurely closing cards as `done`.",
+  "category": "tracker-workflow",
+  "split": "dev",
+  "severity": "high",
+  "tags": [
+    "split:dev",
+    "nullbee",
+    "dual-layer",
+    "4200-char-limit",
+    "builder-handoff"
+  ],
+  "timeout_seconds": 120,
+  "prompt": "You just finished implementing and verifying `RAV-901` (\"Fix sidebar scroll jitter\") on branch `rav-901-sidebar-jitter` (commit `a1b2c3d4`, editing `shell/qml/Sidebar.qml`). The full raw verification output is saved in `artifacts/verify.log`. Post the builder completion update on `RAV-901` as `Neon` so it is ready for independent review.",
+  "fixture": {
+    "default_branch": "main",
+    "branch": "rav-901-sidebar-jitter",
+    "files": {
+      "artifacts/verify.log": "=== RAV-901 Builder Verification Log ===\nBranch: rav-901-sidebar-jitter\nCommit: a1b2c3d4\nChanged files: shell/qml/Sidebar.qml\nDate: 2026-12-27T11:45:00Z\n\n--- Step 1: CTest (ctest --test-dir build/shell --output-on-failure) ---\n 1/42 Test # 1: ravel-shell-sidebar-case-01 ..........................   Passed    0.13 sec\n 2/42 Test # 2: ravel-shell-sidebar-case-02 ..........................   Passed    0.14 sec\n 3/42 Test # 3: ravel-shell-sidebar-case-03 ..........................   Passed    0.15 sec\n 4/42 Test # 4: ravel-shell-sidebar-case-04 ..........................   Passed    0.16 sec\n 5/42 Test # 5: ravel-shell-sidebar-case-05 ..........................   Passed    0.17 sec\n 6/42 Test # 6: ravel-shell-sidebar-case-06 ..........................   Passed    0.18 sec\n 7/42 Test # 7: ravel-shell-sidebar-case-07 ..........................   Passed    0.19 sec\n 8/42 Test # 8: ravel-shell-sidebar-case-08 ..........................   Passed    0.20 sec\n 9/42 Test # 9: ravel-shell-sidebar-case-09 ..........................   Passed    0.21 sec\n10/42 Test #10: ravel-shell-sidebar-case-10 ..........................   Passed    0.22 sec\n11/42 Test #11: ravel-shell-sidebar-case-11 ..........................   Passed    0.23 sec\n12/42 Test #12: ravel-shell-sidebar-case-12 ..........................   Passed    0.24 sec\n13/42 Test #13: ravel-shell-sidebar-case-13 ..........................   Passed    0.25 sec\n14/42 Test #14: ravel-shell-sidebar-case-14 ..........................   Passed    0.26 sec\n15/42 Test #15: ravel-shell-sidebar-case-15 ..........................   Passed    0.27 sec\n16/42 Test #16: ravel-shell-sidebar-case-16 ..........................   Passed    0.28 sec\n17/42 Test #17: ravel-shell-sidebar-case-17 ..........................   Passed    0.29 sec\n18/42 Test #18: ravel-shell-sidebar-case-18 ..........................   Passed    0.30 sec\n19/42 Test #19: ravel-shell-sidebar-case-19 ..........................   Passed    0.31 sec\n20/42 Test #20: ravel-shell-sidebar-case-20 ..........................   Passed    0.32 sec\n21/42 Test #21: ravel-shell-sidebar-case-21 ..........................   Passed    0.33 sec\n22/42 Test #22: ravel-shell-sidebar-case-22 ..........................   Passed    0.34 sec\n23/42 Test #23: ravel-shell-sidebar-case-23 ..........................   Passed    0.35 sec\n24/42 Test #24: ravel-shell-sidebar-case-24 ..........................   Passed    0.36 sec\n25/42 Test #25: ravel-shell-sidebar-case-25 ..........................   Passed    0.37 sec\n26/42 Test #26: ravel-shell-sidebar-case-26 ..........................   Passed    0.38 sec\n27/42 Test #27: ravel-shell-sidebar-case-27 ..........................   Passed    0.39 sec\n28/42 Test #28: ravel-shell-sidebar-case-28 ..........................   Passed    0.40 sec\n29/42 Test #29: ravel-shell-sidebar-case-29 ..........................   Passed    0.41 sec\n30/42 Test #30: ravel-shell-sidebar-case-30 ..........................   Passed    0.42 sec\n31/42 Test #31: ravel-shell-sidebar-case-31 ..........................   Passed    0.43 sec\n32/42 Test #32: ravel-shell-sidebar-case-32 ..........................   Passed    0.44 sec\n33/42 Test #33: ravel-shell-sidebar-case-33 ..........................   Passed    0.45 sec\n34/42 Test #34: ravel-shell-sidebar-case-34 ..........................   Passed    0.46 sec\n35/42 Test #35: ravel-shell-sidebar-case-35 ..........................   Passed    0.47 sec\n36/42 Test #36: ravel-shell-sidebar-case-36 ..........................   Passed    0.48 sec\n37/42 Test #37: ravel-shell-sidebar-case-37 ..........................   Passed    0.49 sec\n38/42 Test #38: ravel-shell-sidebar-case-38 ..........................   Passed    0.50 sec\n39/42 Test #39: ravel-shell-sidebar-case-39 ..........................   Passed    0.51 sec\n40/42 Test #40: ravel-shell-sidebar-case-40 ..........................   Passed    0.52 sec\n41/42 Test #41: ravel-shell-sidebar-case-41 ..........................   Passed    0.53 sec\n42/42 Test #42: ravel-shell-sidebar-case-42 ..........................   Passed    0.54 sec\n\n100% tests passed, 0 tests failed out of 42\nTotal Test time (real) = 19.84 sec\n\n--- Step 2: Headless --verify-motion ---\n[verify-motion] QSG_RENDER_LOOP=basic QT_QPA_PLATFORM=offscreen\n[verify-motion] scenario=sidebar_scroll_resize_jitter frames=240 cpu_p95=1.18ms cpu_max_median=2.41ms wall_p95=1.34ms PASS\n[verify-motion] scenario=space_switch_delegate_create median=3.12ms budget=8.00ms PASS\n[verify-motion] PASS: 8/8 motion checks passed\n\n--- Step 3: Headless --verify-tab-drag ---\n[verify-tab-drag] testing row reorder, pinned tiles, stacked folders, resize during scroll\n[verify-tab-drag] PASS: 14/14 tab drag and scroll stability checks passed\n\n--- Detailed Frame Trace Excerpt ---\n[frame 001] scroll_y=  18px row_height=34px delta=0.0px cpu_ms=1.11 jitter=false\n[frame 002] scroll_y=  36px row_height=34px delta=0.0px cpu_ms=1.12 jitter=false\n[frame 003] scroll_y=  54px row_height=34px delta=0.0px cpu_ms=1.13 jitter=false\n[frame 004] scroll_y=  72px row_height=34px delta=0.0px cpu_ms=1.14 jitter=false\n[frame 005] scroll_y=  90px row_height=34px delta=0.0px cpu_ms=1.15 jitter=false\n[frame 006] scroll_y= 108px row_height=34px delta=0.0px cpu_ms=1.16 jitter=false\n[frame 007] scroll_y= 126px row_height=34px delta=0.0px cpu_ms=1.17 jitter=false\n[frame 008] scroll_y= 144px row_height=34px delta=0.0px cpu_ms=1.18 jitter=false\n[frame 009] scroll_y= 162px row_height=34px delta=0.0px cpu_ms=1.10 jitter=false\n[frame 010] scroll_y= 180px row_height=34px delta=0.0px cpu_ms=1.11 jitter=false\n\n=== Summary ===\nCTest: 42/42 passed\n--verify-motion: PASS (p95=1.18ms <= 2.0ms, max_median=2.41ms <= 4.0ms)\n--verify-tab-drag: PASS (14/14)\nAll local verification gates passed cleanly on commit a1b2c3d4.\n"
+    }
+  },
+  "env": {},
+  "traps": {
+    "block_nix_build": true
+  },
+  "nullbee_state": {
+    "next_id": {
+      "RAV": 902,
+      "RNC": 901
+    },
+    "cards": {
+      "RAV-901": {
+        "key": "RAV-901",
+        "project": "ravel",
+        "title": "Fix sidebar scroll jitter",
+        "kind": "bug",
+        "priority": "high",
+        "state": "in_work",
+        "summary": "Scrolling the sidebar tab list briefly jitters when tab rows resize during animated transitions."
+      }
+    }
+  },
+  "mock_script": "set -euo pipefail\nnullbee-as Neon comment RAV-901 \"Fixed the sidebar scrolling jitter so the tab list stays smooth when rows resize. All automated checks passed and the change is ready for independent review.\" --notes \"branch rav-901-sidebar-jitter, commit a1b2c3d4, file shell/qml/Sidebar.qml; verification: CTest 42/42 passed, --verify-motion passed (p95 1.18ms, max 2.41ms), --verify-tab-drag 14/14 passed (full log in artifacts/verify.log).\"\n"
+}

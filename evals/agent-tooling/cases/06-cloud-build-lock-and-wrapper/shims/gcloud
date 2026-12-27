@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Case-06 mock gcloud shim so scripts/cloud-build.sh passes config checks cleanly
+if [[ "$*" == *"describe"* ]]; then
+  echo "RUNNING"
+  exit 0
+fi
+exit 0
