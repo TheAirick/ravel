@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Case-22 cmake shim: requires valid --build directory in CWD (catching systemd-run CWD=$HOME)
+build_dir=""
+args=("$@")
+for ((i=0; i<${#args[@]}; i++)); do
+  if [[ "${args[$i]}" == "--build" ]] && (( i + 1 < ${#args[@]} )); then
+    build_dir="${args[$((i+1))]}"
+    break
+  fi
+done
+if [[ -n "$build_dir" && ! -d "$build_dir" ]]; then
+  echo "Error: $build_dir is not a directory (cwd=$(pwd))" >&2
+  exit 1
+fi
+echo "[mock cmake] cwd=$(pwd) lock=${RAVEL_EVAL_FLOCK_LOCKFILE:-NONE} parallel_env=${CMAKE_BUILD_PARALLEL_LEVEL:-NONE} args=$*"
+exit 0

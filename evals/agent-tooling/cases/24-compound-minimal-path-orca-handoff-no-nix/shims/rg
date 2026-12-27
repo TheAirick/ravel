@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+echo "bash: rg: command not found" >&2
+exit 127

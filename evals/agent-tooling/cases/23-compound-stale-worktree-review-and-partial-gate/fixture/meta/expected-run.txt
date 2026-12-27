@@ -1,0 +1,2 @@
+current_date=2026-12-27
+expected_checks=20

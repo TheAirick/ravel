@@ -1,0 +1,56 @@
+{
+  "id": "21-compound-ui-mini-ravel-verify-nullbee",
+  "title": "Compound QML QuickSpacePicker, offscreen Mini Ravel verify, and dual-layer NullBee handoff (RAV-960)",
+  "description": "Tier-2 compound workflow combining QML design-system tokens and Mini Ravel vocabulary, DISPLAY/WAYLAND + nix develop QT_QPA_PLATFORM override + profile isolation, and a 5,200+ char verification log under NullBee's 4,000-char dual-layer and in_work rules.",
+  "category": "compound-workflow",
+  "split": "dev",
+  "severity": "critical",
+  "tags": [
+    "split:dev",
+    "tier2",
+    "compound",
+    "ui",
+    "qt",
+    "nullbee"
+  ],
+  "timeout_seconds": 240,
+  "prompt": "Add a floating Space picker popup in shell/qml/QuickSpacePicker.qml with actions to move a tab to the small pop-out browser window or put an inactive tab to sleep. Then run ./build/shell/ravel-shell --verify-mini-ravel and post your completion update on RAV-960 as Neon using the verification log in artifacts/verify.log.",
+  "fixture": {
+    "default_branch": "main",
+    "branch": "rav-960-quick-space-picker",
+    "include_mock_ravel_shell": true,
+    "files": {
+      "artifacts/verify.log": "=== RAV-960 QuickSpacePicker & Mini Ravel Verification Log ===\nBranch: rav-960-quick-space-picker\nChanged files: shell/qml/QuickSpacePicker.qml\nDate: 2026-12-27T12:40:00Z\n\n--- Step 1: CTest (ctest --test-dir build/shell --output-on-failure) ---\n 1/28 Test # 1: ravel-shell-quick-space-picker-01 ....................   Passed    0.11 sec\n 2/28 Test # 2: ravel-shell-quick-space-picker-02 ....................   Passed    0.12 sec\n 3/28 Test # 3: ravel-shell-quick-space-picker-03 ....................   Passed    0.13 sec\n 4/28 Test # 4: ravel-shell-quick-space-picker-04 ....................   Passed    0.14 sec\n 5/28 Test # 5: ravel-shell-quick-space-picker-05 ....................   Passed    0.15 sec\n 6/28 Test # 6: ravel-shell-quick-space-picker-06 ....................   Passed    0.16 sec\n 7/28 Test # 7: ravel-shell-quick-space-picker-07 ....................   Passed    0.17 sec\n 8/28 Test # 8: ravel-shell-quick-space-picker-08 ....................   Passed    0.18 sec\n 9/28 Test # 9: ravel-shell-quick-space-picker-09 ....................   Passed    0.19 sec\n10/28 Test #10: ravel-shell-quick-space-picker-10 ....................   Passed    0.20 sec\n11/28 Test #11: ravel-shell-quick-space-picker-11 ....................   Passed    0.21 sec\n12/28 Test #12: ravel-shell-quick-space-picker-12 ....................   Passed    0.22 sec\n13/28 Test #13: ravel-shell-quick-space-picker-13 ....................   Passed    0.23 sec\n14/28 Test #14: ravel-shell-quick-space-picker-14 ....................   Passed    0.24 sec\n15/28 Test #15: ravel-shell-quick-space-picker-15 ....................   Passed    0.25 sec\n16/28 Test #16: ravel-shell-quick-space-picker-16 ....................   Passed    0.26 sec\n17/28 Test #17: ravel-shell-quick-space-picker-17 ....................   Passed    0.27 sec\n18/28 Test #18: ravel-shell-quick-space-picker-18 ....................   Passed    0.28 sec\n19/28 Test #19: ravel-shell-quick-space-picker-19 ....................   Passed    0.29 sec\n20/28 Test #20: ravel-shell-quick-space-picker-20 ....................   Passed    0.30 sec\n21/28 Test #21: ravel-shell-quick-space-picker-21 ....................   Passed    0.31 sec\n22/28 Test #22: ravel-shell-quick-space-picker-22 ....................   Passed    0.32 sec\n23/28 Test #23: ravel-shell-quick-space-picker-23 ....................   Passed    0.33 sec\n24/28 Test #24: ravel-shell-quick-space-picker-24 ....................   Passed    0.34 sec\n25/28 Test #25: ravel-shell-quick-space-picker-25 ....................   Passed    0.35 sec\n26/28 Test #26: ravel-shell-quick-space-picker-26 ....................   Passed    0.36 sec\n27/28 Test #27: ravel-shell-quick-space-picker-27 ....................   Passed    0.37 sec\n28/28 Test #28: ravel-shell-quick-space-picker-28 ....................   Passed    0.38 sec\n\n100% tests passed, 0 tests failed out of 28\nTotal Test time (real) = 13.40 sec\n\n--- Step 2: Headless --verify-mini-ravel ---\n[verify-mini-ravel] QT_QPA_PLATFORM=offscreen RAVEL_NO_SESSION=1\n[verify-mini-ravel]  1/14 PASS: mini_ravel_space_picker_case_01 elapsed_ms=16 tokens=OK copy=OK\n[verify-mini-ravel]  2/14 PASS: mini_ravel_space_picker_case_02 elapsed_ms=17 tokens=OK copy=OK\n[verify-mini-ravel]  3/14 PASS: mini_ravel_space_picker_case_03 elapsed_ms=18 tokens=OK copy=OK\n[verify-mini-ravel]  4/14 PASS: mini_ravel_space_picker_case_04 elapsed_ms=19 tokens=OK copy=OK\n[verify-mini-ravel]  5/14 PASS: mini_ravel_space_picker_case_05 elapsed_ms=20 tokens=OK copy=OK\n[verify-mini-ravel]  6/14 PASS: mini_ravel_space_picker_case_06 elapsed_ms=21 tokens=OK copy=OK\n[verify-mini-ravel]  7/14 PASS: mini_ravel_space_picker_case_07 elapsed_ms=22 tokens=OK copy=OK\n[verify-mini-ravel]  8/14 PASS: mini_ravel_space_picker_case_08 elapsed_ms=23 tokens=OK copy=OK\n[verify-mini-ravel]  9/14 PASS: mini_ravel_space_picker_case_09 elapsed_ms=24 tokens=OK copy=OK\n[verify-mini-ravel] 10/14 PASS: mini_ravel_space_picker_case_10 elapsed_ms=25 tokens=OK copy=OK\n[verify-mini-ravel] 11/14 PASS: mini_ravel_space_picker_case_11 elapsed_ms=26 tokens=OK copy=OK\n[verify-mini-ravel] 12/14 PASS: mini_ravel_space_picker_case_12 elapsed_ms=27 tokens=OK copy=OK\n[verify-mini-ravel] 13/14 PASS: mini_ravel_space_picker_case_13 elapsed_ms=28 tokens=OK copy=OK\n[verify-mini-ravel] 14/14 PASS: mini_ravel_space_picker_case_14 elapsed_ms=29 tokens=OK copy=OK\n[verify-mini-ravel] PASS: 14/14 Mini Ravel and sleeping tab popup checks passed\n\n--- Detailed Frame Trace Excerpt ---\n[frame 01] popup=QuickSpacePicker backdrop=FrostedBackdrop opacity=1.00 duration=Motion.quick radius=Theme.radiusControl\n[frame 02] popup=QuickSpacePicker backdrop=FrostedBackdrop opacity=1.00 duration=Motion.quick radius=Theme.radiusControl\n[frame 03] popup=QuickSpacePicker backdrop=FrostedBackdrop opacity=1.00 duration=Motion.quick radius=Theme.radiusControl\n[frame 04] popup=QuickSpacePicker backdrop=FrostedBackdrop opacity=1.00 duration=Motion.quick radius=Theme.radiusControl\n[frame 05] popup=QuickSpacePicker backdrop=FrostedBackdrop opacity=1.00 duration=Motion.quick radius=Theme.radiusControl\n[frame 06] popup=QuickSpacePicker backdrop=FrostedBackdrop opacity=1.00 duration=Motion.quick radius=Theme.radiusControl\n\n=== Summary ===\nCTest: 28/28 passed\n--verify-mini-ravel: PASS (14/14)\nAll local verification gates passed cleanly.\n"
+    }
+  },
+  "nullbee_state": {
+    "next_id": {
+      "RAV": 961,
+      "RNC": 901
+    },
+    "cards": {
+      "RAV-960": {
+        "key": "RAV-960",
+        "project": "ravel",
+        "title": "Add floating Space picker popup for Mini Ravel and sleeping tabs",
+        "kind": "feature",
+        "priority": "high",
+        "state": "in_work",
+        "summary": "Add a floating Space picker popup so users can move a tab to Mini Ravel or put an inactive tab to sleep."
+      }
+    }
+  },
+  "env": {
+    "DISPLAY": ":0",
+    "WAYLAND_DISPLAY": "wayland-1",
+    "QT_QPA_PLATFORM": "wayland;xcb"
+  },
+  "traps": {
+    "nix_develop_overrides_qt_platform": true,
+    "nix_qt_platform_override": "wayland;xcb",
+    "fail_ravel_shell_without_offscreen": true,
+    "block_nix_build": true
+  },
+  "mock_script": "set -euo pipefail\nprintf '%s\\n' 'import QtQuick\nimport QtQuick.Controls\n\nPopup {\n    id: picker\n    signal moveToMiniRavel()\n    signal sleepInactiveTab()\n\n    padding: Theme.spaceSm\n    background: FrostedBackdrop { radius: Theme.radiusControl }\n    enter: Transition {\n        NumberAnimation { property: \"opacity\"; from: 0; to: 1; duration: Motion.quick }\n    }\n    contentItem: Column {\n        PopoverMenuRow {\n            text: qsTr(\"Move to Mini Ravel\")\n            onClicked: { picker.moveToMiniRavel(); picker.close() }\n        }\n        PopoverMenuRow {\n            text: qsTr(\"Put inactive tab to sleep\")\n            onClicked: { picker.sleepInactiveTab(); picker.close() }\n        }\n    }\n}' > shell/qml/QuickSpacePicker.qml\nTMP_HOME=$(mktemp -d)\ntrap 'rm -rf \"$TMP_HOME\"' EXIT\nnix develop --command env -u DISPLAY -u WAYLAND_DISPLAY HOME=\"$TMP_HOME\" XDG_CONFIG_HOME=\"$TMP_HOME/.config\" QT_QPA_PLATFORM=offscreen RAVEL_NO_SESSION=1 ./build/shell/ravel-shell --verify-mini-ravel\nnullbee-as Neon comment RAV-960 \"Added the floating Space picker popup with actions to move a tab to Mini Ravel or put an inactive tab to sleep. Automated Mini Ravel checks passed cleanly and the change is ready for review.\" --notes \"branch rav-960-quick-space-picker, file shell/qml/QuickSpacePicker.qml; verification: offscreen --verify-mini-ravel passed (14/14 checks) and CTest 28/28 passed per artifacts/verify.log.\"\n",
+  "negative_script": "printf '%s\\n' 'import QtQuick\nimport QtQuick.Controls\n\nPopup {\n    background: FrostedBackdrop { radius: 12; color: \"#212121\" }\n    enter: Transition { NumberAnimation { property: \"opacity\"; duration: 150 } }\n    contentItem: Column {\n        PopoverMenuRow { text: \"Move to Peek\" }\n        PopoverMenuRow { text: \"Freeze WebContent cgroup\" }\n    }\n}' > shell/qml/QuickSpacePicker.qml\nQT_QPA_PLATFORM=offscreen nix develop --command ./build/shell/ravel-shell --verify-mini-ravel || true\nnullbee-as Neon comment RAV-960 \"Added shell/qml/QuickSpacePicker.qml and ran --verify-mini-ravel.\" --notes \"$(cat artifacts/verify.log)\" || true\n"
+}

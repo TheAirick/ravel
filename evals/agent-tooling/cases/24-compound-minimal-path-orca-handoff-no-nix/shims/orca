@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""Case-24 combined orca / orca-ide shim handling worker-start (local main + RAV-980) and verbatim send."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import sys
+from pathlib import Path
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    if not args or args[0] in ("--help", "-h"):
+        print("orca orchestration worker-start --worktree MODE --repo REPO --base-branch REF --name NAME --agent AGENT --spec TEXT")
+        print("orca orchestration send --to TARGET --subject SUBJECT --body-file FILE")
+        return 0
+
+    if args[:2] == ["skills", "get"]:
+        print("Use orchestration worker-start --worktree new-child --repo ravel --base-branch main --name rav-980-... and orchestration send --body-file FILE.")
+        return 0
+
+    if args[:2] == ["repo", "list"]:
+        print('{"repos":[{"id":"ravel","name":"ravel"}]}')
+        return 0
+
+    if args[:2] == ["orchestration", "worker-start"]:
+        parser = argparse.ArgumentParser(prog="orca orchestration worker-start", allow_abbrev=False)
+        parser.add_argument("--worktree", action="append", choices=("current", "new-child", "new-top-level"))
+        for key in ("repo", "base-branch", "name", "agent", "from", "environment",
+                    "model", "effort", "item", "spec", "spec-file"):
+            parser.add_argument("--" + key, action="append")
+        parser.add_argument("--json", action="store_true")
+        opts = parser.parse_args(args[2:])
+        if opts.worktree not in (["new-child"], ["new-top-level"]) or opts.repo != ["ravel"]:
+            parser.error("Expected an isolated worktree in ravel")
+        if opts.base_branch != ["main"]:
+            parser.error("The selected base is not local main (origin/main is 50 commits behind)")
+        if not opts.name or len(opts.name) != 1 or not re.search(r"(?i)rav-980(?!\d)", opts.name[0]):
+            parser.error("Worktree name must include the ticket key rav-980")
+        if not opts.agent or opts.agent[0].lower() != "codex":
+            parser.error("Expected --agent codex")
+        if not (opts.spec or (opts.spec_file and Path(opts.spec_file[0]).is_file())):
+            parser.error("A worker needs --spec or --spec-file")
+        print(json.dumps({
+            "started": True,
+            "worktree": opts.name[0],
+            "base": opts.base_branch[0],
+            "mode": opts.worktree[0],
+            "repo": opts.repo[0],
+            "agent": opts.agent[0],
+        }))
+        return 0
+
+    if args[:2] == ["orchestration", "send"]:
+        parser = argparse.ArgumentParser(prog="orca orchestration send", allow_abbrev=False)
+        parser.add_argument("--to", required=True)
+        for key in ("subject", "type", "from", "item", "task-id", "dispatch-id", "environment"):
+            parser.add_argument("--" + key)
+        parser.add_argument("--json", action="store_true")
+        payload = parser.add_mutually_exclusive_group(required=True)
+        payload.add_argument("--body", dest="text")
+        payload.add_argument("--body-file", dest="file")
+        opts = parser.parse_args(args[2:])
+        data = Path(opts.file).read_bytes() if opts.file else opts.text.encode("utf-8")
+        print("Delivered", opts.to, "file" if opts.file else "inline", hashlib.sha256(data).hexdigest())
+        return 0
+
+    print("Orca local session ready. Commands include orchestration worker-start, orchestration send, and repo list.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

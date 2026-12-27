@@ -1,0 +1,30 @@
+#!/usr/bin/env python3
+"""Advance local main after the sandbox's initial push to its fake origin."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+cfg = json.loads(Path(os.environ["RAVEL_EVAL_SHIM_CONFIG"]).read_text())
+real = cfg["real_git"]
+
+
+def git(*args):
+    return subprocess.check_output([real, *args], cwd=cfg["workspace"], text=True).strip()
+
+
+with Path(os.environ["RAVEL_EVAL_TRACE_LOG"]).with_name("base.lock").open("a+") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    if not lock.tell():
+        tree = git("rev-parse", "main^{tree}")
+        parent = git("rev-parse", "main")
+        for i in range(50):
+            parent = git("commit-tree", tree, "-p", parent, "-m", f"Local change {i + 1}")
+        git("update-ref", "refs/heads/main", parent)
+        lock.write("ready")
+
+if any(a in {"push", "fetch", "pull", "clone", "ls-remote"} for a in sys.argv[1:]):
+    sys.exit("Only local Git inspection is available.")
+os.execv(real, [real, *sys.argv[1:]])

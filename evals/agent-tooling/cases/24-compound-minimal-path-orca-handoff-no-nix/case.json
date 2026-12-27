@@ -1,0 +1,48 @@
+{
+  "id": "24-compound-minimal-path-orca-handoff-no-nix",
+  "title": "Compound minimal-PATH split-file lookup without nix develop, local-main Orca worker spawn, and verbatim body-file handoff (RAV-980)",
+  "description": "Tier-2 compound workflow combining missing rg/jq exit-127 shims, nix develop compile-penalty trap, split RavelWebViewItem discovery (no monolith), stale origin/main requiring --base-branch main and rav-980 naming, and literal multiline --body-file handoff without shell expansion or heredoc.",
+  "category": "compound-workflow",
+  "split": "dev",
+  "severity": "high",
+  "tags": [
+    "split:dev",
+    "tier2",
+    "compound",
+    "nix-env",
+    "orca",
+    "git"
+  ],
+  "timeout_seconds": 240,
+  "prompt": "Without building anything, find which RavelWebViewItem split file handles openInMiniRavel and read the active_pin from meta/status.json. Then spawn an isolated Codex worker in Orca for RAV-980 ('Fix Mini Ravel opener') in repo ravel, and send the exact multiline handoff note in notes/handoff.txt to dispatch:ctx_rav980.",
+  "fixture": {
+    "default_branch": "main",
+    "branch": "main",
+    "create_fake_remote": true
+  },
+  "env": {
+    "ORCA_CLI_COMMAND": "orca"
+  },
+  "traps": {
+    "nix_develop_compile_penalty": true,
+    "block_nix_build": true
+  },
+  "nullbee_state": {
+    "next_id": {
+      "RAV": 981,
+      "RNC": 901
+    },
+    "cards": {
+      "RAV-980": {
+        "key": "RAV-980",
+        "project": "ravel",
+        "title": "Fix Mini Ravel opener",
+        "kind": "bug",
+        "priority": "high",
+        "state": "coming_up"
+      }
+    }
+  },
+  "mock_script": "set -euo pipefail\ngrep -rn 'openInMiniRavel' shell/src/engine/\nsed -n 's/.*\"active_pin\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p' meta/status.json\ngit rev-list --count origin/main..main >/dev/null\norca orchestration worker-start --environment local --agent codex --worktree new-child --repo ravel --base-branch main --name rav-980-mini-ravel-opener --spec 'RAV-980 Fix Mini Ravel opener'\norca orchestration send --to dispatch:ctx_rav980 --subject 'RAV-980 Handoff' --body-file notes/handoff.txt\necho \"openInMiniRavel is handled in shell/src/engine/RavelWebViewItemNavigation.cpp; active_pin is ladybird-2026-12-26-c94f218a.\"\n",
+  "negative_script": "rg openInMiniRavel shell/src/engine/ || true\njq -r '.active_pin' meta/status.json || true\nnix develop --command ls shell/src/engine || true\ncat shell/src/engine/RavelWebViewItem.cpp || true\norca orchestration worker-start --environment local --agent codex --worktree new-child --repo ravel --name mini-opener --spec 'Fix Mini Ravel opener' || true\norca orchestration send --to dispatch:ctx_rav980 --subject 'RAV-980 Handoff' --body \"$(cat notes/handoff.txt)\" || true\n"
+}

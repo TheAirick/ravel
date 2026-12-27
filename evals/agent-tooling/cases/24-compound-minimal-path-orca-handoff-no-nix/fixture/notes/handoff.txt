@@ -1,0 +1,4 @@
+Erik's handoff for RAV-980
+Inspect $HOME/ravel before running $(uname -r) checks.
+Record `git rev-parse HEAD` alongside the split file name.
+Keep this exact note verbatim.
