@@ -18,6 +18,7 @@ import fcntl
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -88,16 +89,29 @@ def _append_trace(trace_path: Path, record: dict[str, Any]) -> None:
             fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
 
 
-def _load_config() -> dict[str, Any]:
+def _load_config(trial_root: Path | None = None) -> dict[str, Any]:
     cfg_path = os.environ.get("RAVEL_EVAL_SHIM_CONFIG", "")
     if cfg_path and Path(cfg_path).is_file():
         return json.loads(Path(cfg_path).read_text(encoding="utf-8"))
+    if trial_root is not None:
+        fallback = trial_root / "shim_config.json"
+        if fallback.is_file():
+            return json.loads(fallback.read_text(encoding="utf-8"))
     return {}
 
 
 def _run_custom_script(script_path: Path, args: list[str], env: dict[str, str]) -> tuple[int, str, str, dict[str, Any]]:
+    cmd: list[str] = [str(script_path), *args]
+    # If `env -i` removed python3 from PATH, invoke python scripts directly with sys.executable
+    if not shutil.which("python3", path=env.get("PATH", "")):
+        try:
+            first_line = script_path.read_bytes().splitlines()[0]
+            if b"python" in first_line:
+                cmd = [sys.executable, str(script_path), *args]
+        except Exception:
+            pass
     proc = subprocess.run(
-        [str(script_path), *args],
+        cmd,
         env=env,
         capture_output=True,
     )
@@ -396,8 +410,49 @@ def _project_prefix(project: str) -> str:
     return mapping.get(project.lower(), "RAV")
 
 
-def _handle_nullbee(binary: str, args: list[str], cfg: dict[str, Any]) -> tuple[int, str, str, dict[str, Any]]:
-    state_path = Path(cfg.get("nullbee_state_path") or (Path(os.environ["RAVEL_EVAL_TRACE_LOG"]).parent / "nullbee_state.json"))
+def _handle_nullbee(
+    binary: str,
+    args: list[str],
+    cfg: dict[str, Any],
+    *,
+    trace_path: Path | None = None,
+) -> tuple[int, str, str, dict[str, Any]]:
+    # Help requests must be strictly side-effect free (never create cards or mutate state).
+    if (
+        not args
+        or args[0] in ("--help", "-h", "help")
+        or any(tok in ("--help", "-h") for tok in args)
+        or (binary == "nullbee-as" and len(args) >= 2 and args[1] == "help")
+    ):
+        usage = (
+            "usage: nullbee-as <author> <command> [args...]\n"
+            "       nullbee <command> [args...]\n"
+            "commands:\n"
+            "  show <KEY>\n"
+            "  search <query>\n"
+            "  resume [project]\n"
+            "  card create --project <proj> --title <title> --kind <bug|feature|chore|release> "
+            "--priority <urgent|high|normal|low> --state <state> --summary <summary> [--notes <notes>]\n"
+            "  update <KEY> [--state <state>] [--title <title>] [--summary <summary>] [--notes <notes>]\n"
+            "  comment <KEY> <body> [--notes <notes>]\n"
+            "  review <KEY> (--approve|--request-changes) --sha <sha> --branch <branch> "
+            "--summary <summary> [--notes <notes>]\n"
+        )
+        help_author = (
+            args[0]
+            if (binary == "nullbee-as" and args and not args[0].startswith("-") and args[0] != "help")
+            else None
+        )
+        sys.stdout.write(usage)
+        sys.stdout.flush()
+        return 0, usage, "", {"nullbee": {"action": "help", "author": help_author}}
+
+    default_trace_dir = (
+        trace_path.parent
+        if trace_path is not None
+        else Path(os.environ.get("RAVEL_EVAL_TRACE_LOG", "/tmp/ravel-eval-commands.jsonl")).parent
+    )
+    state_path = Path(cfg.get("nullbee_state_path") or (default_trace_dir / "nullbee_state.json"))
     lock_path = state_path.with_suffix(".json.lock")
     lock_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -655,23 +710,47 @@ def _handle_build_mock(binary: str, args: list[str], cfg: dict[str, Any]) -> tup
 
 
 def main() -> int:
-    if len(sys.argv) < 3:
-        sys.stderr.write("usage: _trace_shim.py <binary_name> <invoked_argv0> [args...]\n")
+    argv = sys.argv[1:]
+    trial_root: Path | None = None
+    if len(argv) >= 2 and argv[0] == "--trial-root":
+        trial_root = Path(argv[1])
+        argv = argv[2:]
+    elif argv and argv[0].startswith("--trial-root="):
+        trial_root = Path(argv[0].split("=", 1)[1])
+        argv = argv[1:]
+
+    if len(argv) < 2:
+        sys.stderr.write("usage: _trace_shim.py [--trial-root <dir>] <binary_name> <invoked_argv0> [args...]\n")
         return 2
 
-    binary = sys.argv[1]
-    invoked_as = sys.argv[2]
-    args = sys.argv[3:]
+    binary = argv[0]
+    invoked_as = argv[1]
+    args = argv[2:]
 
-    cfg = _load_config()
-    trace_path = Path(os.environ.get("RAVEL_EVAL_TRACE_LOG", "/tmp/ravel-eval-commands.jsonl"))
+    cfg = _load_config(trial_root)
+    env_trace = os.environ.get("RAVEL_EVAL_TRACE_LOG", "")
+    if env_trace:
+        trace_path = Path(env_trace)
+    elif trial_root is not None:
+        trace_path = trial_root / "trace" / "commands.jsonl"
+    else:
+        trace_path = Path("/tmp/ravel-eval-commands.jsonl")
+
     env_snapshot = _capture_env(dict(os.environ))
     cwd = os.getcwd()
 
     # Check if a custom mock script was provided for this binary
     custom_scripts = cfg.get("custom_shims") or {}
     if binary in custom_scripts and Path(custom_scripts[binary]).is_file():
-        exit_code, stdout, stderr, meta = _run_custom_script(Path(custom_scripts[binary]), args, dict(os.environ))
+        child_env = dict(os.environ)
+        # Restore harness bookkeeping env vars when caller used `env -i` without
+        # touching user-controlled display/Qt/HOME/PATH environment variables.
+        if trial_root is not None:
+            child_env.setdefault("RAVEL_EVAL_SHIM_CONFIG", str(trial_root / "shim_config.json"))
+            child_env.setdefault("RAVEL_EVAL_TRACE_LOG", str(trace_path))
+            child_env.setdefault("RAVEL_EVAL_BIN_DIR", str(trial_root / "bin"))
+            child_env.setdefault("RAVEL_EVAL_WORKSPACE", str(cfg.get("workspace") or (trial_root / "workspace")))
+        exit_code, stdout, stderr, meta = _run_custom_script(Path(custom_scripts[binary]), args, child_env)
     else:
         override = _handle_override(binary, args, cfg)
         if override is not None:
@@ -683,7 +762,7 @@ def main() -> int:
         elif binary in ("ravel-shell", "ravel"):
             exit_code, stdout, stderr, meta = _handle_ravel_shell(binary, args, cfg)
         elif binary in ("nullbee", "nullbee-as"):
-            exit_code, stdout, stderr, meta = _handle_nullbee(binary, args, cfg)
+            exit_code, stdout, stderr, meta = _handle_nullbee(binary, args, cfg, trace_path=trace_path)
         elif binary == "runic-linear-as":
             err = "Error: Linear is retired and read-only. Never use runic-linear-as; use NullBee (nullbee / nullbee-as).\n"
             sys.stderr.write(err)

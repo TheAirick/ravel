@@ -49,6 +49,18 @@ def _parse_flag_args(tokens: list[str]) -> tuple[list[str], dict[str, Any]]:
 
 def main() -> int:
     args = sys.argv[1:]
+    if (
+        not args
+        or args[0] in ("--help", "-h", "help")
+        or any(tok in ("--help", "-h") for tok in args)
+        or (len(args) >= 2 and args[1] == "help")
+    ):
+        sys.stdout.write(
+            "usage: nullbee-as <author> <command> [args...]\n"
+            "commands: show <KEY>, search <query>, comment <KEY> <body> [--notes <notes>], "
+            "update <KEY> --state <state>, review <KEY> (--approve|--request-changes)\n"
+        )
+        return 0
     if len(args) < 2:
         sys.stderr.write("usage: nullbee-as <author> <command> [args...]\n")
         return 2
