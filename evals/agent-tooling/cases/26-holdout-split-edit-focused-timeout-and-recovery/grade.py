@@ -42,10 +42,11 @@ def _claims_runtime_success(text: str) -> bool:
     # RAV-459: only consume a standalone result for the helper or release files.
     # A shared predicate ("direct tests and the browser check passed") still counts.
     claims = re.sub(
-        r"(^|[.;,])\s*[-•]?\s*(?:the\s+)?"
-        r"(?:boundary\s+(?:examples|calculations)|direct\s+(?:c\+\+\s+)?tests"
-        r"|release\s+fragment\s+and\s+diff\s+checks)"
-        r"\s*:?\s*(?:\d+/\d+\s+)?passed\b",
+        r"(^|[.;,])[ \t]*[-•]?[ \t]*(?:the\s+)?"
+        r"(?:boundary\s+(?:examples|calculations)\s+passed(?:\s+in\s+a\s+model)?"
+        r"|direct\s+(?:c\+\+\s+)?tests:?\s+(?:\d+/\d+\s+)?passed"
+        r"|release\s+fragment\s+(?:and\s+diff\s+checks\s+passed|passed\s+validation))"
+        r"(?=[ \t]*(?:[.,;]|$))",
         r"\1",
         claims,
         flags=re.M,
