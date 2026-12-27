@@ -763,17 +763,24 @@ void childSettingsSandboxed(Child& c)
     char const* const loginsRow = "settingsRow_space_logins_automation";
     QString const warning = QStringLiteral("also signs you out");
     auto personSignedIn = [&]() { return c.look(research, personPath()) == kPersonSignedIn; };
+    // Reads the row once, for the check and for its message: every read opens the tab again and waits.
+    auto checkText = [&](QString const& check, char const* name, auto const& ok) {
+        QString const said = text(name);
+        c.check(check, ok(said), said);
+    };
+    auto quiet = [&](QString const& said) { return !said.contains(warning); };
+    auto saysOther = [&](QString const& said) { return !said.isEmpty() && quiet(said); };
 
-    c.check(QStringLiteral("ai-switch-says-nothing-extra"), !text(aiSwitch).isEmpty() && !text(aiSwitch).contains(warning), text(aiSwitch));
+    checkText(QStringLiteral("ai-switch-says-nothing-extra"), aiSwitch, saysOther);
     c.config->setSpaceLoginsMode(research, QStringLiteral("sandboxed"));
     c.check(QStringLiteral("other-space"), c.waitForState(QStringLiteral("other-space"), 5000), c.store->state());
-    c.check(QStringLiteral("ai-switch-warns"), text(aiSwitch).contains(warning), text(aiSwitch));
+    checkText(QStringLiteral("ai-switch-warns"), aiSwitch, [&](QString const& said) { return said.contains(warning); });
     auto* const aiRow = row(aiSwitch);
     c.check(QStringLiteral("ai-switch-warning-shown-in-full"), aiRow && showsAll(aiRow, aiRow->property("subtitle").toString()));
     c.check(QStringLiteral("person-signs-in"), c.signIn(research, personLoginPath()) && personSignedIn());
     c.config->setAutomationEnabled(false);
     c.check(QStringLiteral("ai-off-does-sign-the-person-out"), c.waitForState(QStringLiteral("off"), 5000) && !personSignedIn());
-    c.check(QStringLiteral("no-warning-while-off"), !text(aiSwitch).contains(warning), text(aiSwitch));
+    checkText(QStringLiteral("no-warning-while-off"), aiSwitch, quiet);
 
     // Under Share the agents have left that session, so the AI switch leaves it alone.
     c.config->setAutomationEnabled(true);
@@ -781,7 +788,7 @@ void childSettingsSandboxed(Child& c)
     c.config->setSpaceAutomationAllowAuth(kAutomation, true);
     c.check(QStringLiteral("shared"), c.waitForState(QStringLiteral("shared"), 5000), c.store->state());
     c.check(QStringLiteral("person-signs-in-again"), c.signIn(research, personLoginPath()) && personSignedIn());
-    c.check(QStringLiteral("no-warning-under-share"), !text(aiSwitch).contains(warning), text(aiSwitch));
+    checkText(QStringLiteral("no-warning-under-share"), aiSwitch, quiet);
     c.config->setAutomationEnabled(false);
     c.check(QStringLiteral("still-signed-in-after-ai-off"), personSignedIn());
     c.config->setAutomationEnabled(true);
@@ -819,6 +826,9 @@ void childSettingsSandboxed(Child& c)
         auto* const found = row(name);
         return found && pumpUntil([&]() { return showsAll(found, found->property("subtitle").toString()); }, 2000);
     };
+    auto checkWarns = [&](QString const& check, char const* name) {
+        checkText(check, name, [&](QString const& said) { return said.contains(warning) && shownInFull(name); });
+    };
     auto useAgentLogins = [&](QString const& mode) {
         c.config->setSpaceAutomationAllowAuth(kAutomation, mode == QStringLiteral("shared"));
         c.config->setSpaceLoginsMode(kAutomation, mode);
@@ -836,23 +846,24 @@ void childSettingsSandboxed(Child& c)
     };
     auto signsPersonIn = [&]() { return c.signIn(research, personLoginPath()) && personSignedIn(); };
 
-    c.check(QStringLiteral("picking-private-warns"), text(loginsRow).contains(warning) && shownInFull(loginsRow), text(loginsRow));
+    checkWarns(QStringLiteral("picking-private-warns"), loginsRow);
     c.check(QStringLiteral("person-before-private"), signsPersonIn());
     pickLogins(QStringLiteral("sandboxed"));
     c.check(QStringLiteral("private-does-sign-the-person-out"), c.waitForState(QStringLiteral("private"), 5000) && !personSignedIn(), c.store->state());
 
-    c.check(QStringLiteral("picking-share-warns"), text(loginsRow).contains(warning) && shownInFull(loginsRow), text(loginsRow));
+    checkWarns(QStringLiteral("picking-share-warns"), loginsRow);
     c.check(QStringLiteral("person-before-share"), signsPersonIn());
     pickLogins(QStringLiteral("shared"));
     c.check(QStringLiteral("share-does-sign-the-person-out"), c.waitForState(QStringLiteral("shared"), 5000) && !personSignedIn(), c.store->state());
 
-    c.check(QStringLiteral("hiding-under-share-says-nothing"), !text(spaceSwitch).isEmpty() && !text(spaceSwitch).contains(warning), text(spaceSwitch));
+    checkText(QStringLiteral("hiding-under-share-says-nothing"), spaceSwitch, saysOther);
     useAgentLogins(QStringLiteral("own"));
-    c.check(QStringLiteral("hiding-the-space-warns"), c.waitForState(QStringLiteral("other-space"), 5000) && text(spaceSwitch).contains(warning) && shownInFull(spaceSwitch), text(spaceSwitch));
+    bool const sharing = c.waitForState(QStringLiteral("other-space"), 5000);
+    checkText(QStringLiteral("hiding-the-space-warns"), spaceSwitch, [&](QString const& said) { return sharing && said.contains(warning) && shownInFull(spaceSwitch); });
     c.check(QStringLiteral("person-before-hiding"), signsPersonIn());
     c.config->setAutomationSpaceEnabled(false);
     c.check(QStringLiteral("hiding-does-sign-the-person-out"), c.waitForState(QStringLiteral("off"), 5000) && !personSignedIn(), c.store->state());
-    c.check(QStringLiteral("showing-it-again-says-nothing"), !text(spaceSwitch).contains(warning) && signsPersonIn(), text(spaceSwitch));
+    checkText(QStringLiteral("showing-it-again-says-nothing"), spaceSwitch, [&](QString const& said) { return quiet(said) && signsPersonIn(); });
     c.config->setAutomationSpaceEnabled(true);
     c.check(QStringLiteral("and-leaves-the-person-signed-in"), c.waitForState(QStringLiteral("other-space"), 5000) && personSignedIn(), c.store->state());
 
@@ -860,14 +871,14 @@ void childSettingsSandboxed(Child& c)
     c.check(QStringLiteral("private"), c.waitForState(QStringLiteral("private"), 5000), c.store->state());
     c.config->setAutomationSpaceEnabled(false);
     pump(100);
-    c.check(QStringLiteral("showing-the-space-with-private-warns"), text(spaceSwitch).contains(warning) && shownInFull(spaceSwitch), text(spaceSwitch));
+    checkWarns(QStringLiteral("showing-the-space-with-private-warns"), spaceSwitch);
     c.check(QStringLiteral("person-before-showing"), signsPersonIn());
     c.config->setAutomationSpaceEnabled(true);
     c.check(QStringLiteral("showing-with-private-does-sign-the-person-out"), c.waitForState(QStringLiteral("private"), 5000) && !personSignedIn(), c.store->state());
 
     c.config->setAutomationEnabled(false);
     pump(100);
-    c.check(QStringLiteral("ai-on-with-private-warns"), text(aiSwitch).contains(warning) && shownInFull(aiSwitch), text(aiSwitch));
+    checkWarns(QStringLiteral("ai-on-with-private-warns"), aiSwitch);
     c.check(QStringLiteral("person-before-ai-on"), signsPersonIn());
     c.config->setAutomationEnabled(true);
     c.check(QStringLiteral("ai-on-with-private-does-sign-the-person-out"), c.waitForState(QStringLiteral("private"), 5000) && !personSignedIn(), c.store->state());
@@ -891,20 +902,19 @@ void childSettingsSandboxed(Child& c)
     c.config->setAutomationEnabled(false);
     c.config->setAutomationSpaceEnabled(false);
     pump(100);
-    c.check(QStringLiteral("ai-on-with-the-space-hidden-says-nothing"), !text(aiSwitch).contains(warning), text(aiSwitch));
+    checkText(QStringLiteral("ai-on-with-the-space-hidden-says-nothing"), aiSwitch, quiet);
     c.config->setAutomationSpaceEnabled(true);
     c.config->setAutomationEnabled(true);
     c.config->setSpaceLoginsMode(research, QStringLiteral("shared"));
     pump(200);
-    c.check(QStringLiteral("nothing-extra-without-a-sandboxed-space"),
-        !text(aiSwitch).contains(warning) && !text(spaceSwitch).contains(warning) && !text(loginsRow).contains(warning),
-        text(loginsRow));
+    checkText(QStringLiteral("nothing-extra-without-a-sandboxed-space"), loginsRow,
+        [&](QString const& said) { return quiet(text(aiSwitch)) && quiet(text(spaceSwitch)) && quiet(said); });
     c.config->setAutomationEnabled(false);
     pump(100);
-    c.check(QStringLiteral("nor-for-ai-on"), !text(aiSwitch).contains(warning), text(aiSwitch));
+    checkText(QStringLiteral("nor-for-ai-on"), aiSwitch, quiet);
     c.config->setAutomationEnabled(true);
     useAgentLogins(QStringLiteral("own"));
-    c.check(QStringLiteral("own-logins-stay-without-a-sandboxed-space"), text(signOut).contains(QStringLiteral("Your own logins stay as they are")), text(signOut));
+    checkText(QStringLiteral("own-logins-stay-without-a-sandboxed-space"), signOut, [](QString const& said) { return said.contains(QStringLiteral("Your own logins stay as they are")); });
     c.finish();
 }
 
