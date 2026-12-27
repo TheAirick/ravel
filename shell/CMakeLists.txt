@@ -1231,6 +1231,9 @@ install(TARGETS ravel-shell
 # Plain C and libc only: it must touch next to no memory before the helper runs.
 add_executable(ravel-helper-launcher tools/ravel-helper-launcher.c)
 target_compile_options(ravel-helper-launcher PRIVATE -O2 -Wall -Wextra)
+# RAV-384: ravel-shell looks for ravel-helper-launcher beside itself at runtime (HelperLauncherDir.cpp),
+# so building only ravel-shell must also build the helper.
+add_dependencies(ravel-shell ravel-helper-launcher)
 # In lib/ravel, not libexec: the Nix package's wrapQtAppsHook wraps everything in bin and libexec, and a
 # wrapped launcher would hand the Qt wrapper's environment to every renderer.
 install(TARGETS ravel-helper-launcher
