@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Runs every Python check of AGENTS.md section 4 in one dev shell, instead of starting a dev shell for each:
+# Runs every Python check of AGENTS.md section 4 in the dev shell you are in, instead of starting one for each:
 #
-#   scripts/python-checks.sh --list    # only print them; needs no dev shell and no Python
-#   timeout 120 nix develop --offline --max-jobs 0 --option substitute false --command scripts/python-checks.sh
+#   scripts/python-checks.sh           # in this checkout's dev shell, already entered: run them all
+#   scripts/python-checks.sh --list    # anywhere: only print them, without Nix or Python
 #
-# The second runs them all, in a dev shell that is already in the Nix store. Where it is not, that stops with an error;
-# without those options Nix would compile the Ladybird engine first, which takes 30 to 90 minutes and has to be planned.
+# It only compares the Ladybird revision of the dev shell with pins/ladybird.json. A dev shell with the same revision but
+# other packages or settings is not noticed. Entering a new dev shell can start a Ladybird engine build.
 #
 # The list is read from AGENTS.md of this checkout with cloud-test's rule, so a new check needs no change here. Each
 # check is its own process, started in the checkout's top folder with nothing to read on stdin: from a program that
@@ -42,8 +42,9 @@ main() {
 
   pin=$(sed -n -E 's/^ *"rev": *"([0-9a-f]+)".*/\1/p' pins/ladybird.json)
   if [ -z "$pin" ] || [ "${LADYBIRD_PIN_REV-}" != "$pin" ]; then
-    echo "python-checks: not in this checkout's dev shell. This starts it only if it is in the Nix store, and builds nothing:" >&2
-    echo "  timeout 120 nix develop --offline --max-jobs 0 --option substitute false --command scripts/python-checks.sh" >&2
+    echo "python-checks: needs a dev shell with this checkout's Ladybird revision (${pin:-not found in pins/ladybird.json})," >&2
+    echo "but LADYBIRD_PIN_REV is ${LADYBIRD_PIN_REV:-not set}. Run scripts/python-checks.sh in this checkout's dev shell." >&2
+    echo "Entering a dev shell can start a Ladybird engine build. To only see the checks: scripts/python-checks.sh --list" >&2
     return 2
   fi
 

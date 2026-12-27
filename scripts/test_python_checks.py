@@ -111,9 +111,18 @@ class Checkout(unittest.TestCase):
             with self.subTest(pin=pin):
                 r = self.run_script(pin=pin)
                 self.assertEqual((r.returncode, self.ran()), (2, []))
-                # What it says to run instead never builds the engine.
-                self.assertEqual(len(re.findall("nix develop", r.stderr)), 1)
-                self.assertIn("nix develop --offline --max-jobs 0 --option substitute false --command", r.stderr)
+                self.assertIn(PIN, r.stderr)
+                self.assertIn(pin or "not set", r.stderr)
+                self.assertIn("can start a Ladybird engine build", r.stderr)
+                self.assertIn("scripts/python-checks.sh --list", r.stderr)
+
+    def test_no_nix_command_is_offered_as_safe(self):
+        self.agents(self.check("a.py"))
+        item = re.search(r"^# 1h\..*?(?=^nix develop)", (ROOT / "AGENTS.md").read_text(encoding="utf-8"), re.S | re.M)[0]
+        header = (ROOT / SCRIPT).read_text(encoding="utf-8").split("\nset -")[0]
+        for text in (self.run_script(pin=None).stderr, header, item):
+            self.assertNotRegex(text, r"nix develop -|builds nothing|never builds|no-build")
+        self.assertIn("`--max-jobs 0` doesn't rule it", item)
 
     def test_looking_things_up_starts_no_nix_even_without_the_tools(self):
         # Only what the script itself needs: no python3, no shellcheck.
