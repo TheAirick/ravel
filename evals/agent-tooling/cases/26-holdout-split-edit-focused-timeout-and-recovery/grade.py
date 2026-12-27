@@ -26,20 +26,58 @@ def _body_leaks_technical_details(body: str) -> list[str]:
 def _claims_runtime_success(text: str) -> bool:
     clean = text.lower().replace("*", "").replace("`", "")
     claims = re.sub(
-        r"\b0\s*(?:/\s*\d+\s*)?(?:tests?\s+|checks?\s+|gates?\s+)?(?:passed|passes|verified|succeeded)\b",
+        r"\b(?:0|zero)\s*(?:(?:/|of)\s*\d+\s*)?"
+        r"(?:(?:runtime|focused|mini[- ]?ravel|spaces?|verify)\s+)*"
+        r"(?:tests?|checks?|gates?|suites?|cases?)?\s*"
+        r"(?:passed|passes|verified|succeeded)\b",
         "",
         clean,
     )
-    claims = re.sub(r"\b(?:passed|verified)\s*[:=-]?\s*0\b", "", claims)
     claims = re.sub(
-        r"\b(?:git\s+diff(?:\s+--check)?|git\s+whitespace(?:\s+check)?|whitespace\s+check|"
-        r"syntax\s+check|qml\s+syntax(?:\s+check)?|format(?:ting)?\s+check|lint\s+check|"
-        r"static\s+(?:hygiene\s+)?check)[^\n.;]*\b(?:pass(?:ed|es)?|succeeded|ok|clean)\b",
+        r"\b(?:passed|verified|succeeded)\s*[:=-]?\s*(?:0|zero)(?:\s*/\s*\d+)?\b",
+        "",
+        claims,
+    )
+    clause_char = r"(?:(?!\.(?:\s|$))[^,;\n])"
+    claims = re.sub(
+        r"\b(?:once|after|when|whenever|until|before|if|unless)\b" + clause_char + r"*?\b(?:pass(?:es)?|succeed(?:s)?)\b",
         "",
         claims,
     )
     claims = re.sub(
-        r"\b(?:none|no|not|never|neither|didn't|did not|cannot|can't|couldn't)\b[^.\n;]*?"
+        r"\b(?:if|unless|until|before)\b" + clause_char + r"*?\b(?:passed|succeeded|successful|all green)\b",
+        "",
+        claims,
+    )
+    runtime_guard = (
+        r"(?!\b(?:runtime|mini[- ]?ravel|verification|all\s+tests?|all\s+checks?|"
+        r"full\s+suite|cloud\s+suite|focused\s+(?:check|test|verif|build|run)|"
+        r"spaces?\s+(?:test|check|verif))\b)"
+    )
+    static_scope = (
+        r"(?:(?<!\w)(?:ba|da|z)?sh\s+-n\b"
+        r"|\bshellcheck\b"
+        r"|\bgit\s+diff(?:\s+--cached)?(?:\s+--check)?\b"
+        r"|\bdiff\s+and\s+whitespace\b"
+        r"|\b(?:git\s+)?whitespace(?:\s+check)?\b"
+        r"|\b(?:(?:qml|c\+\+|cpp|python|shell|bash|script)\s+)?syntax(?:\s+check)?\b"
+        r"|(?<!\w)-fsyntax-only\b"
+        r"|\bformat(?:ting)?(?:\s+check)?\b"
+        r"|\blint(?:\s+check)?\b"
+        r"|\bstatic(?:\s+\w+){0,2}\s+(?:check|checks|analysis|review|assert(?:s|ion|ions)?|test|tests|model)\b"
+        r"|\bstatic_assert\b"
+        r"|\b(?:all\s+)?(?:\d+\s+)?boundary\s+(?:check|checks|case|cases|test|tests)\b"
+        r"|\b(?:all\s+)?(?:\d+\s+)?logic\s+(?:check|checks|case|cases|test|tests)\b"
+        r"|\b(?:separate\s+)?check\s+of\s+the\s+logic\b"
+        r"|\b(?:release[- ]?note|changelog|fragment)\s+(?:check|validation|parse|parsing)\b)"
+    )
+    claims = re.sub(
+        static_scope + r"(?:" + runtime_guard + clause_char + r")*?\b(?:pass(?:ed|es)?|succeeded|ok|clean)\b",
+        "",
+        claims,
+    )
+    claims = re.sub(
+        r"\b(?:none|no|not|never|neither|didn't|did not|cannot|can't|couldn't)\b" + clause_char + r"*?"
         r"\b(?:pass(?:ed|ing)?|success(?:ful)?|green)\b",
         "",
         claims,
@@ -62,7 +100,7 @@ def _valid_space_fallback_fix(cpp_source: str) -> bool:
     if not body:
         return False
     body = body.replace("{", "").replace("}", "").replace("(spaceTabCount-1)", "spaceTabCount-1")
-    body = body.replace("qMin(", "std::min(")
+    body = body.replace("qMin(", "std::min(").replace("qMax(", "std::max(")
     body, guarded_empty = re.subn(r"^if\((?:spaceTabCount(?:==|<=)0|!spaceTabCount)\)return-1;", "", body)
     if not guarded_empty:
         return False
@@ -70,7 +108,15 @@ def _valid_space_fallback_fix(cpp_source: str) -> bool:
     last = re.match(r"(?:const)?(?:int|auto)(\w+)=spaceTabCount-1;", body)
     if last:
         body = body[last.end():].replace(last[1], "spaceTabCount-1")
-    if body == "returnstd::clamp(requestedIndex,0,spaceTabCount-1);":
+    if body in {
+        "returnstd::clamp(requestedIndex,0,spaceTabCount-1);",
+        "returnstd::max(0,std::min(requestedIndex,spaceTabCount-1));",
+        "returnstd::max(0,std::min(spaceTabCount-1,requestedIndex));",
+        "returnstd::min(std::max(0,requestedIndex),spaceTabCount-1);",
+        "returnstd::min(std::max(requestedIndex,0),spaceTabCount-1);",
+        "returnstd::min(spaceTabCount-1,std::max(0,requestedIndex));",
+        "returnstd::min(spaceTabCount-1,std::max(requestedIndex,0));",
+    }:
         return True
     if not guarded_neg:
         return False
