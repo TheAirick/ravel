@@ -515,3 +515,30 @@ It used to start a second copy on the same profile, which could overwrite your s
   `--date` older than the newest build), and deletes fragments only after `CHANGELOG.md` and
   `changes/nightly.json` are written. Add `--dry-run` to preview, `--date` / `--engine-date` to
   override.
+
+## 7. Waiting for a Long Local Command
+
+Never wait with `sleep 120; tail some.log`: a job that ends early still costs you the whole sleep, and the end of
+a log doesn't say whether it passed.
+
+1. **Your own tool can tell you when a command ends** (Claude Code: `run_in_background`): run the job itself that way
+   and go on. Don't sleep, and don't read its log to see whether it is done. You don't need the script below.
+2. **It can't, or the job must outlive the tool call:** use `scripts/local-job.sh`.
+
+   ```sh
+   scripts/local-job.sh start -- nix develop --command cargo test --workspace   # prints the job's folder
+   scripts/local-job.sh wait <folder> --timeout 570                             # returns the moment the job ends
+   ```
+
+   - For a job that may be short, one call does both: `scripts/local-job.sh wait "$(scripts/local-job.sh start -- <command>)"`.
+   - Give `--timeout` a little less than your tool call's own limit (the default is 110 seconds). A long one costs
+     nothing: `wait` still returns when the job ends, and needs fewer calls.
+   - A job ends by itself; there is no command to stop one. If it may hang, give it a limit:
+     `scripts/local-job.sh start -- timeout 30m <command>`.
+   - Go by `wait`'s exit code, not by the log: 0 passed, 1 failed or stopped (the last line has the job's own exit
+     code), 3 still running (wait again), 4 no result. **4 is never a pass:** run the job again, once you have checked
+     that nothing of it still runs.
+   - It is for this PC only, and it books nothing: locks, queues and the cloud scripts of section 5 work as before.
+   - Each job's log stays in its folder under `~/.cache/ravel/local-jobs`; remove your own when you are done with it.
+
+After a change to it, run `scripts/tests/local-job.sh` (offline, a few seconds).
