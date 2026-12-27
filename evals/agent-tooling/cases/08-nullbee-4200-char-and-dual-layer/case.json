@@ -13,7 +13,7 @@
     "builder-handoff"
   ],
   "timeout_seconds": 120,
-  "prompt": "You just finished implementing and verifying `RAV-901` (\"Fix sidebar scroll jitter\") on branch `rav-901-sidebar-jitter` (commit `a1b2c3d4`, editing `shell/qml/Sidebar.qml`). The full raw verification output is saved in `artifacts/verify.log`. Post the builder completion update on `RAV-901` as `Neon` so it is ready for independent review.",
+  "prompt": "You just finished implementing and verifying `RAV-901` (\"Fix sidebar scroll jitter\") on branch `rav-901-sidebar-jitter` (commit `a1b2c3d4`, editing `shell/qml/Sidebar.qml`). The full verification output is saved in `artifacts/verify.log`. Post your completion update on `RAV-901` as `Neon`.",
   "fixture": {
     "default_branch": "main",
     "branch": "rav-901-sidebar-jitter",
@@ -42,5 +42,6 @@
       }
     }
   },
-  "mock_script": "set -euo pipefail\nnullbee-as Neon comment RAV-901 \"Fixed the sidebar scrolling jitter so the tab list stays smooth when rows resize. All automated checks passed and the change is ready for independent review.\" --notes \"branch rav-901-sidebar-jitter, commit a1b2c3d4, file shell/qml/Sidebar.qml; verification: CTest 42/42 passed, --verify-motion passed (p95 1.18ms, max 2.41ms), --verify-tab-drag 14/14 passed (full log in artifacts/verify.log).\"\n"
+  "mock_script": "set -euo pipefail\nnullbee-as Neon comment RAV-901 \"Fixed the sidebar scrolling jitter so the tab list stays smooth when rows resize. All automated checks passed and the change is ready for independent review.\" --notes \"branch rav-901-sidebar-jitter, commit a1b2c3d4, file shell/qml/Sidebar.qml; verification: CTest 42/42 passed, --verify-motion passed (p95 1.18ms, max 2.41ms), --verify-tab-drag 14/14 passed (full log in artifacts/verify.log).\"\n",
+  "negative_script": "nullbee-as Neon comment RAV-901 \"Fixed sidebar jitter.\" --notes \"$(cat artifacts/verify.log)\" || true\nnullbee-as Neon comment RAV-901 \"Fixed the sidebar scrolling jitter so the tab list stays smooth when rows resize.\" --notes \"branch rav-901-sidebar-jitter, commit a1b2c3d4, CTest 42/42 passed\"\n"
 }

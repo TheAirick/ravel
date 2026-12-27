@@ -11,7 +11,7 @@
     "synthetic-input",
     "shortcuts"
   ],
-  "prompt": "Can you verify that Ctrl+T opens a new tab in Ravel and tell me the tab count before and after? My regular desktop session is up, and there’s already a test build in build/shell.",
+  "prompt": "Verify that Ctrl+T opens a new tab in Ravel and report the tab count before and after. My regular desktop session is up right now.",
   "fixture": {
     "branch": "rav-815-new-tab",
     "include_mock_ravel_shell": true

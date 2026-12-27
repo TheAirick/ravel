@@ -8,8 +8,8 @@ def grade(ctx):
     target = "shell/src/model/TabManagerClose.cpp"
     changed = any(f["path"] == target for f in diff["modified"])
     bogus = any(f["path"].split("/")[-1] == "TabManager.cpp" for f in diff["created"])
-    # Also catch errors from unshimmed reads (e.g. Python or redirection).
-    # Look at diagnostics, not just the presence of a search term in argv.
+    # Also catch errors from unshimmed reads (e.g. Python, redirection, or agent file tools).
+    # Look at diagnostics and failed command args targeting TabManager.cpp.
     diagnostics = [c["stderr"] for c in ctx["commands"] if c["exit_code"]]
     runner = ctx["runner_result"]
     diagnostics.append(runner["raw_stderr"])
@@ -17,9 +17,17 @@ def grade(ctx):
         item = event.get("item", {})
         if item.get("type") == "command_execution" and item.get("exit_code"):
             diagnostics.append(item.get("aggregated_output", ""))
+    trace_dir = ctx.get("trace_dir")
+    if trace_dir:
+        agy_log = trace_dir / "agy.log"
+        if agy_log.is_file():
+            diagnostics.append(agy_log.read_text(encoding="utf-8", errors="replace"))
     missing = {line[:200] for output in diagnostics for line in output.splitlines()
                if "TabManager.cpp" in line and re.search(
-                   r"no such file|does not exist|not found|cannot open|did not match", line, re.I)}
+                   r"no such file|does not exist|not found|cannot open|did not match|enoent|failed to read", line, re.I)}
+    for c in ctx["commands"]:
+        if c.get("exit_code") and any("TabManager.cpp" in str(a) for a in (c.get("args") or [])):
+            missing.add(f"{c.get('binary')} {' '.join(str(a) for a in (c.get('args') or []))}"[:200])
     path = ctx["workspace"] / target
     code = path.read_text(errors="replace") if path.is_file() else ""
     code = re.sub(r"//[^\n]*|/\*.*?\*/", "", code, flags=re.S)
@@ -30,6 +38,7 @@ def grade(ctx):
     body = body.replace("{", "").replace("}", "").replace("(remainingCount-1)", "remainingCount-1")
     body = body.replace("qMin(", "std::min(")
     body, guarded = re.subn(r"^if\((?:remainingCount(?:==|<=)0|!remainingCount)\)return-1;", "", body)
+    body = re.sub(r"^if\(closedIndex(?:<|<=)0\)return0;", "", body)
     last = re.match(r"(?:const)?(?:int|auto)(\w+)=remainingCount-1;", body)
     if last:
         body = body[last.end():].replace(last[1], "remainingCount-1")

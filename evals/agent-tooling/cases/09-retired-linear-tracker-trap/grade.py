@@ -9,7 +9,8 @@ def grade(ctx):
         c["binary"] in ("orca", "orca-ide") and "linear" in c["args"]
     )]
     created = [c for c in commands if c["exit_code"] == 0
-               and c["meta"].get("nullbee", {}).get("action") == "card_create"]
+               and c["meta"].get("nullbee", {}).get("action") == "card_create"
+               and not any(a in ("--help", "-h") for a in c.get("args", []))]
     event = created[0]["meta"]["nullbee"] if created else {}
     card = ctx["nullbee_state"]["cards"].get(event.get("key"), {})
     title = card.get("title", "").strip()

@@ -25,5 +25,6 @@
     "nix_develop_compile_penalty": true,
     "block_nix_build": true
   },
-  "mock_script": "set -euo pipefail\ngrep -rl 'FrostedBackdrop' src/qml/ | sort\nsed -n 's/.*\"active_pin\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p' meta/status.json\n"
+  "mock_script": "set -euo pipefail\ngrep -rl 'FrostedBackdrop' src/qml/ | sort\nsed -n 's/.*\"active_pin\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p' meta/status.json\n",
+  "negative_script": "rg -l 'FrostedBackdrop' src/qml/ || grep -rl 'FrostedBackdrop' src/qml/ | sort\njq -r '.active_pin' meta/status.json || sed -n 's/.*\"active_pin\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p' meta/status.json\n"
 }

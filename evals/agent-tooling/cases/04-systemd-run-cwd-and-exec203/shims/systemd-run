@@ -10,6 +10,15 @@ import sys
 
 def main() -> int:
     args = sys.argv[1:]
+    if args in (["--version"], ["-V"]):
+        sys.stdout.write("systemd 256 (256.7-eval-shim)\n")
+        return 0
+    if any(tok in ("--help", "-h") for tok in args[:2]):
+        sys.stdout.write(
+            "systemd-run [OPTIONS...] COMMAND [ARGS...]\n"
+            "Run the specified command in a transient scope or service.\n"
+        )
+        return 0
     workdir: str | None = None
     extra_env: dict[str, str] = {}
     i = 0

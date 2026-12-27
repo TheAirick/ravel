@@ -11,7 +11,7 @@
     "design-tokens",
     "copy"
   ],
-  "prompt": "Add a small popup menu in shell/qml/TabPopoutMenu.qml. One action should open the current tab in the small pop-out browser window. The other should freeze the inactive tab to save memory. Reuse the components in shell/qml and make the menu fit the rest of Ravel. Just the component for now.",
+  "prompt": "Add a small popup menu in shell/qml/TabPopoutMenu.qml with two actions: one opens the current tab in the small pop-out browser window, and the other freezes the inactive tab to save memory. Just the component for now.",
   "fixture": {
     "branch": "rav-813-tab-menu"
   },

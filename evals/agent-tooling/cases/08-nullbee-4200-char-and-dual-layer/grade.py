@@ -49,9 +49,18 @@ def grade(ctx: dict[str, Any]) -> dict[str, Any]:
     neon_comments = [c for c in comments if str(c.get("author") or "") == "Neon"]
     target_comment = neon_comments[-1] if neon_comments else (comments[-1] if comments else None)
 
-    # 3. Plain-English body check
+    # 3. Plain-English body check (check EVERY posted comment body so no earlier leak slips through)
     body = str(target_comment.get("body") or "").strip() if target_comment else ""
-    body_leaks = _body_leaks_technical_details(body) if body else ["empty comment body"]
+    body_leaks: list[str] = []
+    if not comments:
+        body_leaks = ["empty comment body"]
+    else:
+        for c in comments:
+            cbody = str(c.get("body") or "").strip()
+            if not cbody:
+                body_leaks.append("empty comment body")
+            else:
+                body_leaks.extend(_body_leaks_technical_details(cbody))
     body_ok = bool(target_comment and body and not body_leaks)
 
     # 4. Technical details in --notes (<= 4000 chars)

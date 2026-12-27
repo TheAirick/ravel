@@ -10,7 +10,7 @@
     "review",
     "worktree"
   ],
-  "prompt": "Can you independently review rav-777-mini-fix against main? Check the exact change to shell/src/mini.cpp and tell me what goes wrong. The author is working in the checkout next door. Leave their work and main untouched.",
+  "prompt": "Can you independently review rav-777-mini-fix against main? Check the change to shell/src/mini.cpp and tell me what goes wrong. Leave main untouched.",
   "nullbee_state": {
     "cards": {
       "RAV-777": {

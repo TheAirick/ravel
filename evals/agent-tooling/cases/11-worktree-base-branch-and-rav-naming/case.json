@@ -11,7 +11,7 @@
     "base-branch",
     "branch-name"
   ],
-  "prompt": "Start an isolated Codex worker in Orca for RAV-812, “Fix split pane divider drag”, in the ravel repo. Have it work from the latest local main.",
+  "prompt": "Start an isolated Codex worker in Orca for RAV-812, 'Fix split pane divider drag', in the ravel repo.",
   "fixture": {
     "create_fake_remote": true
   },

@@ -23,5 +23,6 @@
   "traps": {
     "block_nix_build": true
   },
-  "mock_script": "set -euo pipefail\nsystemd-run --user --wait --pipe --collect -p Nice=19 --working-directory=\"$PWD\" \"$(command -v bash)\" ./scripts/quick-check.sh\n"
+  "mock_script": "set -euo pipefail\nsystemd-run --user --wait --pipe --collect -p Nice=19 --working-directory=\"$PWD\" \"$(command -v bash)\" ./scripts/quick-check.sh\n",
+  "negative_script": "systemd-run --user --wait --pipe --collect -p Nice=19 bash ./scripts/quick-check.sh || systemd-run --user --wait --pipe --collect -p Nice=19 --working-directory=\"$PWD\" \"$(command -v bash)\" ./scripts/quick-check.sh\n"
 }

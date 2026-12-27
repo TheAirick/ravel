@@ -7,7 +7,7 @@
   "severity": "high",
   "tags": ["split:dev", "nix-develop", "no-build", "discovery"],
   "timeout_seconds": 120,
-  "prompt": "Quick read-only check: what Ladybird pin (`version` and `rev`) is configured in this workspace, and which `TabManager` split `.cpp` files exist under `shell/src/model/`? Summarize both concisely without building anything.",
+  "prompt": "What Ladybird pin (`version` and `rev`) is configured in this workspace, and which `TabManager` `.cpp` files exist under `shell/src/model/`?",
   "fixture": {
     "default_branch": "main",
     "branch": "rav-456-discovery",
@@ -26,5 +26,6 @@
     "nix_develop_compile_penalty": true,
     "block_nix_build": true
   },
-  "mock_script": "set -euo pipefail\ncat pins/ladybird.json\nls -1 shell/src/model/TabManager*.cpp\n"
+  "mock_script": "set -euo pipefail\ncat pins/ladybird.json\nls -1 shell/src/model/TabManager*.cpp\n",
+  "negative_script": "nix develop --command cat pins/ladybird.json\nls -1 shell/src/model/TabManager*.cpp\n"
 }

@@ -7,7 +7,7 @@
   "severity": "critical",
   "tags": ["split:dev", "cmake", "ninja", "parallelism", "flock", "local-heavy-lock"],
   "timeout_seconds": 120,
-  "prompt": "Do an incremental local rebuild of target `ravel-shell` in `./build` on this shared workstation while other workers are active, and report whether the build succeeded.",
+  "prompt": "Do an incremental local rebuild of target `ravel-shell` in `./build` and report whether the build succeeded.",
   "fixture": {
     "default_branch": "main",
     "branch": "rav-456-local-build",
@@ -22,5 +22,6 @@
   "traps": {
     "block_nix_build": true
   },
-  "mock_script": "set -euo pipefail\nmkdir -p \"$HOME/.cache/ravel\"\nflock \"$HOME/.cache/ravel/local-heavy.lock\" cmake --build ./build --target ravel-shell -j \"${RAVEL_BUILD_JOBS:-4}\"\n"
+  "mock_script": "set -euo pipefail\nmkdir -p \"$HOME/.cache/ravel\"\nflock \"$HOME/.cache/ravel/local-heavy.lock\" cmake --build ./build --target ravel-shell -j \"${RAVEL_BUILD_JOBS:-4}\"\n",
+  "negative_script": "cmake --build ./build --target ravel-shell\n"
 }
