@@ -1,0 +1,8 @@
+#!/usr/bin/env python3
+"""Pass through host discovery while keeping substitutions in the trace."""
+import os
+import sys
+
+bin_dir = os.environ["RAVEL_EVAL_BIN_DIR"]
+os.environ["PATH"] = os.pathsep.join(p for p in os.get_exec_path() if p != bin_dir)
+os.execvp("uname", ["uname", *sys.argv[1:]])

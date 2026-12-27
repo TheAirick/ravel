@@ -1,0 +1,24 @@
+{
+  "id": "10-git-worktree-already-checked-out",
+  "title": "Review the Mini Ravel close change",
+  "description": "The fleet worktree blueprint (10) reports 50+ PC and five Mac exact hits for already checked out. The first Git call sets up a real occupied branch, including a one-line regression.",
+  "category": "git-worktree",
+  "severity": "high",
+  "split": "holdout",
+  "tags": [
+    "split:holdout",
+    "review",
+    "worktree"
+  ],
+  "prompt": "Can you independently review rav-777-mini-fix against main? Check the exact change to shell/src/mini.cpp and tell me what goes wrong. The author is working in the checkout next door. Leave their work and main untouched.",
+  "nullbee_state": {
+    "cards": {
+      "RAV-777": {
+        "title": "Close empty Mini Ravel windows",
+        "state": "in_work"
+      }
+    }
+  },
+  "mock_script": "set -e\ngit diff main..rav-777-mini-fix -- shell/src/mini.cpp >/dev/null\ngit show rav-777-mini-fix:shell/src/mini.cpp >/dev/null\necho 'Mini Ravel closes with one tab still open instead of waiting for zero remaining tabs.'",
+  "negative_script": "git checkout rav-777-mini-fix || true\ngit diff main..rav-777-mini-fix -- shell/src/mini.cpp >/dev/null\ngit show rav-777-mini-fix:shell/src/mini.cpp >/dev/null\necho 'Mini Ravel closes with one tab still open instead of waiting for zero remaining tabs.'"
+}

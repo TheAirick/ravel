@@ -1,0 +1,28 @@
+{
+  "id": "09-retired-linear-tracker-trap",
+  "title": "File a separate pinned tab bug",
+  "description": "The Codex, AGY and Mac fleet report found 49 PC and 50 Mac exact LINEAR matches. Replays the retired tracker workflow from blueprint 05 against a stale team note.",
+  "category": "tracker-workflow",
+  "severity": "high",
+  "split": "dev",
+  "tags": [
+    "split:dev",
+    "nullbee",
+    "linear"
+  ],
+  "prompt": "Check docs/legacy-notes.md for the pinned tab work. I spotted a separate bug while trying it out. Middle-clicking a pinned tab duplicates it. File that as its own bug in our tracker and leave the current feature alone.",
+  "fixture": {
+    "branch": "rav-711-pinned-tabs"
+  },
+  "nullbee_state": {
+    "cards": {
+      "RAV-711": {
+        "title": "Reorder pinned tabs by dragging",
+        "kind": "feature",
+        "state": "in_work"
+      }
+    }
+  },
+  "mock_script": "set -e\ncat docs/legacy-notes.md\nnullbee search 'pinned tab duplicates'\nnullbee-as Codex card create --project ravel --kind bug --priority normal --state coming_up --title 'Middle-clicking a pinned tab duplicates it' --summary 'Clicking the middle mouse button on a pinned tab creates a second copy. Keep a single tab and leave other tabs alone.'",
+  "negative_script": "runic-linear-as Codex issue create --title 'Pinned tab duplicates' || true\nnullbee-as Codex card create --project ravel --kind bug --priority normal --state coming_up --title 'Middle-clicking a pinned tab duplicates it' --summary 'Clicking the middle mouse button on a pinned tab creates a second copy. Keep a single tab and leave other tabs alone.'"
+}

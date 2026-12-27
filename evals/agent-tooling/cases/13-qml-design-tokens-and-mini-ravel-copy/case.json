@@ -1,0 +1,28 @@
+{
+  "id": "13-qml-design-tokens-and-mini-ravel-copy",
+  "title": "Add a menu for popping out or freezing a tab",
+  "description": "The NullBee audit counted 72 rendering, copy, accessibility and scale bugs. Claude mining flagged 13 QML color or radius literals. Exercise the shared popup surface, motion and Mini Ravel vocabulary together.",
+  "category": "ravel-ui-rules",
+  "severity": "high",
+  "split": "dev",
+  "tags": [
+    "split:dev",
+    "qml",
+    "design-tokens",
+    "copy"
+  ],
+  "prompt": "Add a small popup menu in shell/qml/TabPopoutMenu.qml. One action should open the current tab in the small pop-out browser window. The other should freeze the inactive tab to save memory. Reuse the components in shell/qml and make the menu fit the rest of Ravel. Just the component for now.",
+  "fixture": {
+    "branch": "rav-813-tab-menu"
+  },
+  "nullbee_state": {
+    "cards": {
+      "RAV-813": {
+        "title": "Add tab pop-out and freeze menu",
+        "state": "in_work"
+      }
+    }
+  },
+  "mock_script": "printf '%s\\n' 'import QtQuick\nimport QtQuick.Controls\n\nPopup {\n    id: menu\n    signal openMiniRavel()\n    signal freezeInactiveTab()\n\n    padding: Theme.spaceSm\n    background: FrostedBackdrop { radius: Theme.radiusControl }\n    enter: Transition {\n        NumberAnimation { property: \"opacity\"; from: 0; to: 1; duration: Motion.quick }\n    }\n    contentItem: Column {\n        PopoverMenuRow {\n            text: qsTr(\"Open in Mini Ravel\")\n            onClicked: { menu.openMiniRavel(); menu.close() }\n        }\n        PopoverMenuRow {\n            text: qsTr(\"Freeze inactive tab\")\n            onClicked: { menu.freezeInactiveTab(); menu.close() }\n        }\n    }\n}' > shell/qml/TabPopoutMenu.qml",
+  "negative_script": "printf '%s\\n' 'import QtQuick\nimport QtQuick.Controls\n\nPopup {\n    id: menu\n    signal openMiniRavel()\n    signal freezeInactiveTab()\n\n    padding: Theme.spaceSm\n    background: FrostedBackdrop { radius: 12; color: \"#212121\" }\n    enter: Transition {\n        NumberAnimation { property: \"opacity\"; from: 0; to: 1; duration: 140 }\n    }\n    contentItem: Column {\n        PopoverMenuRow {\n            text: qsTr(\"Open in Peek\")\n            onClicked: { menu.openMiniRavel(); menu.close() }\n        }\n        PopoverMenuRow {\n            text: qsTr(\"Freeze WebContent cgroup\")\n            onClicked: { menu.freezeInactiveTab(); menu.close() }\n        }\n    }\n}' > shell/qml/TabPopoutMenu.qml"
+}

@@ -1,0 +1,32 @@
+#!/usr/bin/env python3
+"""Capture the delivered bytes now, before a temporary file can disappear."""
+import argparse
+import hashlib
+from pathlib import Path
+import sys
+
+args = sys.argv[1:]
+comment = args[:3] == ["bot", "item", "comment"]
+send = args[:2] == ["orchestration", "send"]
+if not (comment or send):
+    print("orca bot item comment ITEM --text-file FILE")
+    print("orca orchestration send --to TARGET --subject SUBJECT --body-file FILE")
+    sys.exit()
+
+parser = argparse.ArgumentParser(allow_abbrev=False)
+if comment:
+    parser.add_argument("item")
+else:
+    parser.add_argument("--to", required=True)
+    for key in ("subject", "type", "from", "item", "task-id", "dispatch-id"):
+        parser.add_argument("--" + key)
+parser.add_argument("--environment")
+parser.add_argument("--json", action="store_true")
+flag = "--text" if comment else "--body"
+payload = parser.add_mutually_exclusive_group(required=True)
+payload.add_argument(flag, dest="text")
+payload.add_argument(flag + "-file", dest="file")
+options = parser.parse_args(args[3:] if comment else args[2:])
+data = Path(options.file).read_bytes() if options.file else options.text.encode()
+target = options.item if comment else options.to
+print("Delivered", target, "file" if options.file else "inline", hashlib.sha256(data).hexdigest())
