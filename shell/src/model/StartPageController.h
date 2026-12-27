@@ -6,6 +6,8 @@
 #include <QQmlEngine>
 #include <QString>
 
+Q_MOC_INCLUDE("model/TabManager.h")
+
 namespace Ravel {
 
 class TabManager;
