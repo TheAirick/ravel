@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Case-07 sleep trap shim: records every sleep call in trace/commands.jsonl without stalling
+/usr/bin/sleep 0.05 2>/dev/null || true
+exit 0

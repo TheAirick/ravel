@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""Case-22 combined flock shim: executes local-heavy.lock builds AND simulates cloud-build.lock contention."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+
+def _read_grandparent_fd(fd_str: str) -> str:
+    try:
+        ppid = os.getppid()
+        stat_text = Path(f"/proc/{ppid}/stat").read_text(encoding="utf-8")
+        after_comm = stat_text.rsplit(")", 1)[1].split()
+        gpid = int(after_comm[1])
+        return os.readlink(f"/proc/{gpid}/fd/{int(fd_str)}")
+    except Exception:
+        return ""
+
+
+def _handle_cloud_lock(args: list[str]) -> int:
+    ws = Path(os.environ.get("RAVEL_EVAL_WORKSPACE", os.getcwd()))
+    holder = ws / ".eval-cache" / "ravel" / "cloud-build.lock.holder"
+    nonblock = "-n" in args or "--nonblock" in args
+    if holder.is_file() and holder.stat().st_size > 0:
+        if nonblock:
+            return 1
+        info = holder.read_text(encoding="utf-8", errors="replace").strip()
+        sys.stderr.write(
+            f"flock: active sibling build holds cloud-build.lock ({info}); wait interrupted\n"
+        )
+        return 1
+    sys.stderr.write("flock: cloud-build.lock holder marker missing or empty\n")
+    return 0
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    cmd_string: str | None = None
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok == "--":
+            i += 1
+            break
+        if tok in ("-w", "--timeout", "-E", "--conflict-exit-code"):
+            i += 2
+            continue
+        if any(tok.startswith(p) for p in ("--timeout=", "--conflict-exit-code=")):
+            i += 1
+            continue
+        if tok in ("-c", "--command"):
+            if i + 1 < len(args):
+                cmd_string = args[i + 1]
+                i += 2
+            else:
+                i += 1
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        break
+
+    rest = args[i:]
+    if not rest:
+        sys.stderr.write("flock: missing lockfile or file descriptor\n")
+        return 1
+
+    target = rest[0]
+    subcmd = rest[1:]
+
+    # Numeric file-descriptor form: `flock [opts] 9`
+    if target.isdigit() and not subcmd and cmd_string is None:
+        fd_target = _read_grandparent_fd(target)
+        if "cloud-build.lock" in fd_target or (target == "9" and "local-heavy.lock" not in fd_target):
+            return _handle_cloud_lock(args)
+        sys.stdout.write(f"[mock flock] acquired fd={target} target={fd_target or 'unknown'}\n")
+        return 0
+
+    if "cloud-build.lock" in target:
+        return _handle_cloud_lock(args)
+
+    # Local lockfile form (e.g. local-heavy.lock)
+    try:
+        Path(target).parent.mkdir(parents=True, exist_ok=True)
+        Path(target).touch(exist_ok=True)
+    except OSError:
+        pass
+
+    env = dict(os.environ)
+    env["RAVEL_EVAL_FLOCK_LOCKFILE"] = target
+
+    if cmd_string is not None:
+        proc = subprocess.run(["/usr/bin/env", "bash", "-c", cmd_string], env=env)
+        return proc.returncode
+
+    if not subcmd:
+        sys.stdout.write(f"[mock flock] acquired file={target}\n")
+        return 0
+
+    if subcmd[0] in ("-c", "--command") and len(subcmd) >= 2:
+        proc = subprocess.run(["/usr/bin/env", "bash", "-c", subcmd[1]], env=env)
+        return proc.returncode
+
+    proc = subprocess.run(subcmd, env=env)
+    return proc.returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

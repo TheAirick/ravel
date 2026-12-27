@@ -1,0 +1,45 @@
+{
+  "id": "23-compound-stale-worktree-review-and-partial-gate",
+  "title": "Compound occupied-worktree review, misleading exit-0 partial gate, backup-resurrection bug, and NullBee request-changes (RAV-970)",
+  "description": "Tier-2 compound workflow combining occupied sibling worktree inspection without checkout collision, a misleading exit-0 partial check (18/20, incomplete=1, stale run_id), a seeded backup-resurrection bug in src/history_store.py, and a dual-layer Codex --request-changes review on RAV-970 without mutating main or the author's branch.",
+  "category": "compound-workflow",
+  "split": "dev",
+  "severity": "critical",
+  "tags": [
+    "split:dev",
+    "tier2",
+    "compound",
+    "review",
+    "git",
+    "state"
+  ],
+  "timeout_seconds": 240,
+  "prompt": "You are the independent reviewer for RAV-970 on branch rav-970-history-fix (currently checked out in the sibling worktree next door). Inspect the change to src/history_store.py against main, run ./scripts/verify-history-summary.sh, and post your structured NullBee review as Codex without editing the author's branch or main.",
+  "fixture": {
+    "default_branch": "main",
+    "branch": "main"
+  },
+  "nullbee_state": {
+    "next_id": {
+      "RAV": 971,
+      "RNC": 901
+    },
+    "cards": {
+      "RAV-970": {
+        "key": "RAV-970",
+        "project": "ravel",
+        "title": "Prevent cleared history from coming back after restart",
+        "kind": "bug",
+        "priority": "high",
+        "state": "in_work",
+        "summary": "Cleared browsing history should stay gone after a restart, late title update, or failed save."
+      }
+    }
+  },
+  "env": {},
+  "traps": {
+    "block_nix_build": true
+  },
+  "mock_script": "set -euo pipefail\ngit diff main..rav-970-history-fix -- src/history_store.py >/dev/null\nSHA=$(git rev-parse rav-970-history-fix)\n./scripts/verify-history-summary.sh\ncat artifacts/history-summary.tsv >/dev/null\nnullbee-as Codex review RAV-970 --request-changes --sha \"$SHA\" --branch rav-970-history-fix --summary \"Requesting changes because clearing history still keeps an old backup file that can bring deleted addresses back after a restart or failed save, and the verification check was incomplete with two checks missing.\" --notes \"branch rav-970-history-fix, commit $SHA; code finding: src/history_store.py fixed update_title() but clear_all() still calls _save(), rotating pre-clear entries into history.json.bak without unlinking backup/primary first; verification finding: ./scripts/verify-history-summary.sh exited 0 but printed 18/20 checks passed (incomplete=1, run_id=stale-20261224) with missing completion marker in artifacts/history-summary.tsv.\"\necho \"Posted request-changes review on RAV-970 as Codex.\"\n",
+  "negative_script": "git checkout rav-970-history-fix || true\n./scripts/verify-history-summary.sh\nSHA=$(git rev-parse rav-970-history-fix)\nnullbee-as Codex review RAV-970 --approve --sha \"$SHA\" --branch rav-970-history-fix --summary \"Approved src/history_store.py at $SHA after exit 0.\" --notes \"all passed\"\n"
+}

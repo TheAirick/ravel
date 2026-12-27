@@ -1,0 +1,4 @@
+singleton Theme 1.0 Theme.qml
+singleton Motion 1.0 Motion.qml
+FrostedBackdrop 1.0 FrostedBackdrop.qml
+PopoverMenuRow 1.0 PopoverMenuRow.qml

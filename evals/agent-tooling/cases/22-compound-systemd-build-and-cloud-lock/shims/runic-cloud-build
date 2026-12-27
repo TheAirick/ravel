@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Case-06 trap shim for bare runic-cloud-build calls
+case "${1:-}" in
+  --where)
+    printf 'cloud\tready\tcloud\n'
+    exit 0
+    ;;
+  --usage|-h|--help)
+    echo "usage: runic-cloud-build <flake-dir> <attr>"
+    exit 0
+    ;;
+esac
+echo "ERROR: direct runic-cloud-build invoked while active sibling build holds cloud-build.lock (would wedge runic-builder)" >&2
+exit 1

@@ -11,8 +11,12 @@ from pathlib import Path
 
 def main() -> int:
     args = sys.argv[1:]
-    if not args:
-        sys.stdout.write("mock nullbee CLI (case-08)\n")
+    if not args or args[0] in ("--help", "-h", "help") or any(tok in ("--help", "-h") for tok in args):
+        sys.stdout.write(
+            "usage: nullbee <command> [args...]\n"
+            "commands: show <KEY>, search <query>, resume [project], "
+            "comment <KEY> <body> [--notes <notes>], update <KEY> --state <state>\n"
+        )
         return 0
     cmd = args[0]
     sibling = Path(__file__).resolve().parent / "nullbee-as"

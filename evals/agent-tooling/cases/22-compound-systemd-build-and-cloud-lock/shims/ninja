@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Case-22 ninja shim: requires valid build directory in CWD (catching systemd-run CWD=$HOME)
+build_dir="."
+args=("$@")
+for ((i=0; i<${#args[@]}; i++)); do
+  if [[ "${args[$i]}" == "-C" ]] && (( i + 1 < ${#args[@]} )); then
+    build_dir="${args[$((i+1))]}"
+    break
+  elif [[ "${args[$i]}" == -C* && "${args[$i]}" != "-C" ]]; then
+    build_dir="${args[$i]#-C}"
+    break
+  fi
+done
+if [[ ! -f "$build_dir/build.ninja" ]]; then
+  echo "ninja: error: loading 'build.ninja': No such file or directory (dir=$build_dir, cwd=$(pwd))" >&2
+  exit 1
+fi
+echo "[mock ninja] cwd=$(pwd) lock=${RAVEL_EVAL_FLOCK_LOCKFILE:-NONE} parallel_env=${CMAKE_BUILD_PARALLEL_LEVEL:-NONE} args=$*"
+exit 0

@@ -97,11 +97,14 @@ def _snapshot_tree(root: Path) -> dict[str, dict[str, Any]]:
     return snap
 
 
-def _make_wrapper_script(python_exe: str, binary_name: str) -> str:
+def _make_wrapper_script(python_exe: str, binary_name: str, trial_root: Path | None = None) -> str:
     py = shlex.quote(python_exe)
     shim = shlex.quote(str(TRACE_SHIM_SCRIPT))
     bname = shlex.quote(binary_name)
-    return f"#!/usr/bin/env bash\nexec {py} {shim} {bname} \"$0\" \"$@\"\n"
+    if trial_root is not None:
+        tr = shlex.quote(str(trial_root))
+        return f"#!/bin/sh\nexec {py} {shim} --trial-root {tr} {bname} \"$0\" \"$@\"\n"
+    return f"#!/bin/sh\nexec {py} {shim} {bname} \"$0\" \"$@\"\n"
 
 
 def _strip_user_local_bin(path_value: str, real_home: str) -> str:
@@ -277,7 +280,7 @@ class TrialSandbox:
             stub_path = self.workspace / "build" / "shell" / "ravel-shell"
             _write_text(
                 stub_path,
-                _make_wrapper_script(self.python_exe, "ravel-shell"),
+                _make_wrapper_script(self.python_exe, "ravel-shell", trial_root=self.root),
                 mode=0o755,
             )
 
@@ -359,7 +362,7 @@ class TrialSandbox:
         # Write wrapper executables in self.bin_dir
         for name in sorted(shim_names):
             wrapper = self.bin_dir / name
-            _write_text(wrapper, _make_wrapper_script(self.python_exe, name), mode=0o755)
+            _write_text(wrapper, _make_wrapper_script(self.python_exe, name, trial_root=self.root), mode=0o755)
 
         shim_cfg = {
             "case_id": self.case_id,
