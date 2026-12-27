@@ -21,6 +21,7 @@ import fcntl
 import http.server
 import json
 import os
+import select
 import shutil
 import signal
 import socket
@@ -306,11 +307,15 @@ def gives_up(p):
     first = p.start_browser(lambda: os.path.exists(p.socket))
     first.send_signal(signal.SIGSTOP)
     p.start_desktop()
+    plain = p.launch()
     second = p.launch(p.pages.url(p.page("link")) + "#only-for-me")
     rc = p.end_of(second)
+    expect(p.end_of(plain) == 1 and p.said(plain, "its window was not brought forward"),
+           "the plain launch didn't explain why it gave up")
     first.send_signal(signal.SIGCONT)
     expect(rc == 1, "the second launch ended with %d" % rc)
     n = p.opened("link")
+    expect(not p.said(first, "a second launch raised"), "a plain launch raised the window after giving up")
     expect(n == 0, "the second launch said it gave up, and then the link was opened %d times" % n)
     expect(p.said(second, "the link was not opened") and p.said(second, "close it and try again"), "no clear message")
     p.until("the desktop is asked to show a message", p.desktop.messages)
@@ -335,12 +340,104 @@ def starts_itself(p):
     expect(n == 1, "the link was opened %d times" % n)
 
 
+def plain_replies(p):
+    """A plain launch needs only the runtime folder. Exercise the protocol before any profile setup."""
+    p.env["XDG_STATE_HOME"] = os.path.join(p.dir, "not-created")
+    p.env["RAVEL_NO_SESSION"] = "false"
+    with held_lock(p), socket.socket(socket.AF_UNIX) as server:
+        server.bind(p.socket)
+        os.chmod(p.socket, 0o600)
+        server.listen()
+
+        def exchange(action, reply):
+            expect(select.select([server], [], [], LIMIT)[0], "never received " + action)
+            with server.accept()[0] as peer:
+                peer.settimeout(LIMIT)
+                with peer.makefile("rb") as stream:
+                    request = json.loads(stream.readline())
+                expect(request == {"action": action, "url": ""}, "unexpected request: %r" % request)
+                if reply is not None:
+                    peer.sendall(reply + b"\n")
+
+        ok = b'{"ok":true}'
+        refused = b'{"ok":false,"error":"unsupported handoff action"}'
+        second = p.launch()
+        expect(p.wait_until_it_waits(second), "gave up instead of waiting for the reply")
+        exchange("raise", ok)
+        expect(p.end_of(second) == 0, "slow raise failed")
+        second = p.launch()
+        exchange("raise", None)  # disconnected before accepting
+        exchange("raise", ok)
+        expect(p.end_of(second) == 0, "didn't recover from a dropped connection")
+        second = p.launch()
+        exchange("raise", refused)
+        exchange("open", ok)
+        expect(p.end_of(second) == 0, "didn't raise an older Ravel")
+        second = p.launch()
+        exchange("raise", refused)
+        exchange("open", b"bad reply")
+        expect(p.end_of(second) == 1 and p.said(second, "handoff rejected: invalid response"),
+               "didn't report the failed handoff")
+        expect(not select.select([server], [], [], 0)[0], "sent an extra request")
+        expect(not os.path.exists(p.env["XDG_STATE_HOME"]), "a plain handoff set up the profile")
+
+        second = p.launch("--peek")
+        exchange("peek", ok)
+        expect(p.end_of(second) == 0, "empty --peek didn't reach Mini Ravel")
+
+        # A socket behind a symlink must not receive a request. While we hold the
+        # lock, the launch must wait for a real socket to appear at the right path.
+        other = p.socket + ".other"
+        os.rename(p.socket, other)
+        os.symlink(other, p.socket)
+        second = p.launch()
+        expect(p.wait_until_it_waits(second), "didn't wait for a real socket")
+        expect(not select.select([server], [], [], 0)[0], "followed a handoff socket symlink")
+        os.replace(other, p.socket)
+        exchange("raise", ok)
+        expect(p.end_of(second) == 0, "didn't recover when the socket appeared")
+
+
+def plain_stale(p):
+    """A dead socket and a departing lock owner: become the browser and keep the lock."""
+    with held_lock(p), socket.socket(socket.AF_UNIX) as stale:
+        stale.bind(p.socket)
+        browser = p.launch()
+        expect(p.wait_until_it_waits(browser), "ignored a starting browser's lock")
+    p.until("the new browser takes the lock", p.lock_is_taken)
+    second = p.launch()
+    expect(p.end_of(second) == 0 and browser.poll() is None, "didn't recover the stale socket")
+    p.until("the new browser receives a raise", lambda: p.said(browser, "a second launch raised"))
+
+
+def plain_exclusions(p):
+    """Private launches start separately. A reset needs the profile to itself."""
+    with held_lock(p), socket.socket(socket.AF_UNIX) as server:
+        server.bind(p.socket)
+        server.listen()
+        reset = p.launch("--reset-session")
+        expect(p.end_of(reset) == 1 and p.said(reset, "close it first"), "reset acted like a plain launch")
+        p.env["RAVEL_DEBUG_GRAPHICS"] = "1"
+        for args, disabled in [(("--temporary-profile",), "0"), ((), "1")]:
+            p.env["RAVEL_NO_SESSION"] = disabled
+            browser = p.launch(*args)
+            p.until("a private browser starts", lambda: browser.poll() is not None
+                    or p.said(browser, "presentation source=") or select.select([server], [], [], 0)[0])
+            expect(not select.select([server], [], [], 0)[0], "private launch contacted the normal profile")
+            expect(browser.poll() is None, "private launch exited early")
+            browser.terminate()
+            p.end_of(browser)
+
+
 CASES = {
     "asks-once": asks_once,
     "first-still-starting": waits_for(lambda p: p.lock_is_taken()),
     "first-busy": waits_for(lambda p: os.path.exists(p.socket)),
     "first-stuck": gives_up,
     "first-ends": starts_itself,
+    "plain-replies": plain_replies,
+    "plain-stale": plain_stale,
+    "plain-exclusions": plain_exclusions,
 }
 
 
@@ -365,7 +462,8 @@ def main():
         print(__doc__)
         return 2
     pages = Pages()
-    with concurrent.futures.ThreadPoolExecutor(len(CASES)) as pool:
+    # Limit the number of full browsers running alongside the stuck browser.
+    with concurrent.futures.ThreadPoolExecutor(5) as pool:
         results = list(pool.map(lambda c: run(c, os.path.abspath(sys.argv[1]), pages), sys.argv[2:] or CASES))
     for _, text in results:
         print(text)

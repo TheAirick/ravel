@@ -285,6 +285,90 @@ void apply_standalone_qt_env_fallbacks()
     apply_gl_driver_env();
 }
 
+// The same decision for a plain launch (before QApplication) and a launch that
+// needs argument parsing and link routing. Only StartHere continues into the browser.
+struct LaunchHandoff {
+    QString socketPath;
+    std::optional<QString> link; // --peek without a URL still asks for a Mini Ravel
+    bool toMiniRavel { false };
+    bool waitingReported { false };
+
+    void selectSocket(bool sessionPersistenceEnabled, QString const& explicitSocket = {})
+    {
+        socketPath = explicitSocket;
+        if (socketPath.isEmpty() && sessionPersistenceEnabled)
+            socketPath = Ravel::ShellHandoff::defaultSocketPath();
+    }
+
+    void sayWaiting()
+    {
+        if (!std::exchange(waitingReported, true))
+            std::cerr << "ravel-shell: another Ravel on this profile is still starting or busy; waiting for it\n" << std::flush;
+    }
+
+    Ravel::ShellHandoff::SendStatus requestRunningInstance(int timeoutMs, QString* outErr)
+    {
+        using Handoff = Ravel::ShellHandoff;
+        auto onSlow = [this] { sayWaiting(); };
+        if (link)
+            return Handoff::sendRequest(socketPath, toMiniRavel ? QStringLiteral("peek") : QStringLiteral("open"),
+                *link, outErr, timeoutMs, onSlow);
+
+        // A shell from before `raise` existed rejects it. An empty `open` does the same thing there.
+        auto status = Handoff::sendRequest(socketPath, QStringLiteral("raise"), {}, outErr, timeoutMs, onSlow);
+        if (status == Handoff::SendStatus::Rejected)
+            status = Handoff::sendRequest(socketPath, QStringLiteral("open"), {}, outErr, timeoutMs, onSlow);
+        return status;
+    }
+
+    void sayLinkNotOpened() const
+    {
+        if (link && !link->isEmpty() && !Ravel::StuckRavelNotice::forLink(*link).show())
+            std::cerr << "ravel-shell: this desktop shows no notifications, so only this terminal says so\n";
+    }
+
+    std::optional<int> handOverOrClaim(bool wantsOwnStart)
+    {
+        if (socketPath.isEmpty())
+            return {};
+
+        using Outcome = Ravel::ShellHandoff::LaunchOutcome::Kind;
+        Ravel::ShellHandoff::LaunchRequest request;
+        if (link || !wantsOwnStart)
+            request = [this](int ms, QString* error) { return requestRunningInstance(ms, error); };
+        auto const outcome = Ravel::ShellHandoff::handOverOrClaim(socketPath, request, !wantsOwnStart,
+            Ravel::ShellHandoff::kLaunchPatienceMs, [this] { sayWaiting(); });
+        switch (outcome.kind) {
+        case Outcome::HandedOver:
+            if (outcome.waited)
+                std::cerr << "ravel-shell: Ravel was starting; handed this launch over to it\n";
+            else if (!link)
+                std::cerr << "ravel-shell: Ravel is already running; brought its window forward\n";
+            return 0;
+        case Outcome::Rejected:
+            std::cerr << "ravel-shell: handoff rejected: " << outcome.error.toStdString() << '\n';
+            return 1;
+        case Outcome::InUse:
+            std::cerr << "ravel-shell: Ravel is already running on this profile; close it first\n";
+            return 1;
+        case Outcome::GaveUp:
+            std::cerr << "ravel-shell: another Ravel on this profile did not answer within "
+                      << Ravel::ShellHandoff::kLaunchPatienceMs / 1000 << " seconds, so "
+                      << (link ? "the link was not opened" : "its window was not brought forward")
+                      << ", and a second copy was not started. If it is stuck, close it and try again.\n";
+            sayLinkNotOpened();
+            return 1;
+        case Outcome::StartHere:
+            // Keep the descriptor open for the process lifetime. The kernel releases the
+            // lock on exit, including when startup fails (RAV-56, RAV-252).
+            if (outcome.lockFd < 0)
+                std::cerr << "ravel-shell: warning: single-instance lock unavailable (" << outcome.error.toStdString() << ")\n";
+            break;
+        }
+        return {};
+    }
+};
+
 }
 
 int main(int argc, char* argv[])
@@ -370,6 +454,20 @@ int main(int argc, char* argv[])
                       << std::flush;
             return 0;
         }
+    }
+
+    // Only a plain launch needs neither argument parsing nor link routing. Check
+    // argc before Qt consumes any flags. Leave first starts and update restarts
+    // (no socket) on the usual path. Existence is only a hint: ShellHandoff still
+    // checks the peer and arbitrates the lock, even for a stale socket (RAV-419).
+    bool const sessionAllowed = !Ravel::SessionStore::isSessionDisabledByEnvironment();
+    LaunchHandoff launch;
+    if (argc == 1)
+        launch.selectSocket(sessionAllowed);
+    bool const earlyHandoff = !launch.socketPath.isEmpty() && QFileInfo::exists(launch.socketPath);
+    if (earlyHandoff) {
+        if (auto result = launch.handOverOrClaim(false))
+            return *result;
     }
 
     // RAV-144: capture renderer crash/abort/panic lines from stderr in memory (passing all bytes
@@ -913,7 +1011,7 @@ int main(int argc, char* argv[])
         && !printGraphicsInfo
         && !anyVerifyFlag
         && !headlessAny
-        && !Ravel::SessionStore::isSessionDisabledByEnvironment();
+        && sessionAllowed;
     const QStringList positionalArgs = parser.positionalArguments();
     QString peekUrl = !peekInlineUrl.isEmpty()
         ? peekInlineUrl
@@ -1072,98 +1170,29 @@ int main(int argc, char* argv[])
     if (sessionPersistenceEnabled)
         Ravel::FallbackLauncher::instance()->scheduleIdleDiscovery();
 
-    // Local single-instance handoff socket: strictly disabled under RAVEL_NO_SESSION=1,
-    // --temporary-profile, --smoke-test, --render-check, --print-graphics-info, or --verify-*
-    // unless explicitly overridden with `--handoff-socket <path>` (never touches user's live socket!).
-    QString handoffSocketPath;
-    if (!explicitHandoffSocket.isEmpty()) {
-        handoffSocketPath = explicitHandoffSocket;
-    } else if (sessionPersistenceEnabled) {
-        handoffSocketPath = Ravel::ShellHandoff::defaultSocketPath();
-    }
-
-    // What this launch asks a running shell to do: open (or Peek) its link, else bring the window
-    // forward. A running shell from before `raise` existed rejects it; `open` with no URL does the
-    // same thing there.
-    bool const launchHasLink = peekFlag || !positionalArgs.isEmpty();
-    // Whether this launch's link belongs in Mini Ravel: the one answer for a Ravel that is already
-    // running and for this one, if it has to start (RAV-304).
-    bool const linkGoesToMiniRavel = launchHasLink && config->peekEnabled()
-        && (peekFlag || config->peekOpenExternalLinks());
-    auto sayWaiting = [said = std::make_shared<bool>(false)]() {
-        if (std::exchange(*said, true))
-            return;
-        std::cerr << "ravel-shell: another Ravel on this profile is still starting or busy; waiting for it\n" << std::flush;
-    };
-    auto requestRunningInstance = [&](int timeoutMs, QString* outErr) {
-        if (launchHasLink) {
-            QString const targetUrl = peekFlag ? peekUrl : positionalArgs.first();
-            return Ravel::ShellHandoff::sendRequest(handoffSocketPath,
-                linkGoesToMiniRavel ? QStringLiteral("peek") : QStringLiteral("open"), targetUrl, outErr, timeoutMs, sayWaiting);
-        }
-        auto status = Ravel::ShellHandoff::sendRequest(handoffSocketPath, QStringLiteral("raise"), QString(), outErr, timeoutMs, sayWaiting);
-        if (status == Ravel::ShellHandoff::SendStatus::Rejected)
-            status = Ravel::ShellHandoff::sendRequest(handoffSocketPath, QStringLiteral("open"), QString(), outErr, timeoutMs, sayWaiting);
-        return status;
-    };
-
-    // The link was given up on for good: nothing opens it later (see SendStatus::PeerError), so the message
-    // on the desktop stays true.
-    auto sayLinkNotOpened = [&]() {
-        QString const link = peekFlag ? peekUrl : positionalArgs.value(0);
-        if (!link.isEmpty() && !Ravel::StuckRavelNotice::forLink(link).show())
-            std::cerr << "ravel-shell: this desktop shows no notifications, so only this terminal says so\n";
-    };
-
-    // One browser per profile (RAV-56), settled before the engine and its helper processes start: a
-    // launch with a link (xdg-open), a plain one (dock icon) or `--peek` goes to the Ravel that is
-    // already here, in milliseconds when it is up. Its handoff socket only appears once its window is
-    // up, so until then shell.lock says that it is starting, and this launch waits for it (RAV-252).
-    // Whoever holds shell.lock is the one browser on this profile.
-    static int instanceLockFd = -1;
     bool const launchWantsOwnStart = resetSession || showOnboarding || exerciseHoverOverlay;
-    if (!smokeTest && !renderCheck && !printGraphicsInfo && !verifyPeek && !handoffSocketPath.isEmpty()) {
-        using Outcome = Ravel::ShellHandoff::LaunchOutcome::Kind;
-        Ravel::ShellHandoff::LaunchRequest request;
-        if (launchHasLink || !launchWantsOwnStart)
-            request = requestRunningInstance;
-        auto const outcome = Ravel::ShellHandoff::handOverOrClaim(handoffSocketPath, request, !launchWantsOwnStart,
-            Ravel::ShellHandoff::kLaunchPatienceMs, sayWaiting);
-        switch (outcome.kind) {
-        case Outcome::HandedOver:
-            if (outcome.waited)
-                std::cerr << "ravel-shell: Ravel was starting; handed this launch over to it\n";
-            else if (!launchHasLink)
-                std::cerr << "ravel-shell: Ravel is already running; brought its window forward\n";
-            return 0;
-        case Outcome::Rejected:
-            std::cerr << "ravel-shell: handoff rejected: " << outcome.error.toStdString() << '\n';
-            return 1;
-        case Outcome::InUse:
-            std::cerr << "ravel-shell: Ravel is already running on this profile; close it first\n";
-            return 1;
-        case Outcome::GaveUp:
-            std::cerr << "ravel-shell: another Ravel on this profile did not answer within "
-                      << Ravel::ShellHandoff::kLaunchPatienceMs / 1000 << " seconds, so "
-                      << (launchHasLink ? "the link was not opened" : "its window was not brought forward")
-                      << ", and a second copy was not started. If it is stuck, close it and try again.\n";
-            sayLinkNotOpened();
-            return 1;
-        case Outcome::StartHere:
-            instanceLockFd = outcome.lockFd;
-            if (instanceLockFd < 0)
-                std::cerr << "ravel-shell: warning: single-instance lock unavailable (" << outcome.error.toStdString() << ")\n";
-            break;
+    // An early handoff that continued here has already settled the lock.
+    if (!earlyHandoff) {
+        launch.selectSocket(sessionPersistenceEnabled, explicitHandoffSocket);
+
+        // Route the link the same way for a running Ravel and a new one (RAV-304).
+        if (peekFlag || !positionalArgs.isEmpty()) {
+            launch.link = peekFlag ? peekUrl : positionalArgs.first();
+            launch.toMiniRavel = config->peekEnabled() && (peekFlag || config->peekOpenExternalLinks());
+        }
+        if (!smokeTest && !renderCheck && !printGraphicsInfo && !verifyPeek) {
+            if (auto result = launch.handOverOrClaim(launchWantsOwnStart))
+                return *result;
         }
     }
 
     // `ravel-shell <link>`, what the desktop runs, on a profile that takes part in the handoff above.
     // Several links, or a launch that asks for a full start, open the whole browser.
     bool const oneLinkFromAnotherApp = !peekFlag && positionalArgs.size() == 1 && !initialUrl.isEmpty()
-        && !handoffSocketPath.isEmpty() && !launchWantsOwnStart;
+        && !launch.socketPath.isEmpty() && !launchWantsOwnStart;
     const bool startInPeekMode = !smokeTest && !renderCheck && !printGraphicsInfo
         && !verifySettings && !verifyLifecycle && !verifyResume && !verifyMediaWake && !verifySleepUi && !verifyMediaSpaces && !verifyResumeLive && !verifyPalette && !verifyIcons && !verifyPopouts && !verifyZoom && !verifyGlass && !verifyTileFolders && !verifyTabDrag && !verifySplitView && !verifyImport && !verifyReader && !verifySpaceOrganizer && !verifyLinkRouting && !verifyStartPage && !verifyCrash && !verifySelect && !verifyDownloadFlood && !verifyContentBlocker && !verifyBeforeUnload && !verifyScreenShare && !verifyAddressRetry && !verifyMiniRavelMove && !verifyMiniRavels && !verifySessionCookies && !readmeShots && !motionHarness
-        && ((linkGoesToMiniRavel && (peekFlag || oneLinkFromAnotherApp)) || verifyPeek);
+        && ((launch.toMiniRavel && (peekFlag || oneLinkFromAnotherApp)) || verifyPeek);
     Ravel::GlassBridge::configureAlphaBuffer(config->glassMode());
     config->setStartupAlphaBuffer(config->glassMode().compare(QStringLiteral("off"), Qt::CaseInsensitive) != 0);
 
@@ -1822,7 +1851,7 @@ int main(int argc, char* argv[])
         // Start local single-instance ShellHandoff Unix socket listener when enabled
         // (or on an isolated temp socket during --verify-peek).
         std::optional<QTemporaryDir> verifyPeekTempDir;
-        QString activeHandoffSocketPath = handoffSocketPath;
+        QString activeHandoffSocketPath = launch.socketPath;
         if (verifyPeek) {
             verifyPeekTempDir.emplace(QStringLiteral("/tmp/rav-vp-XXXXXX"));
             if (activeHandoffSocketPath.isEmpty() && verifyPeekTempDir->isValid())
@@ -1865,14 +1894,14 @@ int main(int argc, char* argv[])
                 // never carry on as a second browser on the same profile.
                 QString handoffErr;
                 using SendStatus = Ravel::ShellHandoff::SendStatus;
-                SendStatus const status = activeHandoffSocketPath == handoffSocketPath
-                    ? requestRunningInstance(Ravel::ShellHandoff::kLaunchPatienceMs, &handoffErr)
+                SendStatus const status = activeHandoffSocketPath == launch.socketPath
+                    ? launch.requestRunningInstance(Ravel::ShellHandoff::kLaunchPatienceMs, &handoffErr)
                     : SendStatus::NoRunningInstance;
                 bool const handedOver = status == SendStatus::Accepted;
                 std::cerr << "ravel-shell: another Ravel is already running on this profile; "
                           << (handedOver ? "handed this launch over to it\n" : "not starting a second copy\n");
                 if (status == SendStatus::PeerError)
-                    sayLinkNotOpened();
+                    launch.sayLinkNotOpened();
                 return handedOver ? 0 : 1;
             } else {
                 std::cerr << "ravel-shell: warning: handoff socket unavailable ("
