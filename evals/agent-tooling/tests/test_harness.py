@@ -27,15 +27,47 @@ from sandbox import TrialSandbox  # noqa: E402
 
 
 class OverlayTests(unittest.TestCase):
-    def test_baseline_inherits_repo_and_baseline_files(self) -> None:
+    def test_baseline_is_frozen_before_promotion(self) -> None:
         env = overlay.resolve_env("baseline")
         self.assertEqual(env.variant_name, "baseline")
         self.assertIn("NullBee", env.claude_md)
-        self.assertIn("AGENTS.md", env.provenance)
-        self.assertEqual(env.provenance["AGENTS.md"], "repo")
+        original = subprocess.check_output(["git", "show", "7c0a9ab:AGENTS.md"], cwd=overlay.REPO_ROOT)
+        self.assertEqual(env.agents_md.encode(), original)
+        self.assertEqual(env.provenance["AGENTS.md"], "baseline")
         self.assertEqual(env.provenance["CLAUDE.md"], "baseline")
         self.assertIn("orca-cli/SKILL.md", env.skills)
-        self.assertTrue(len(env.scripts) > 0, "Expected repo scripts to be inherited")
+        self.assertFalse(any(name.startswith("ravel-") for name in env.skills))
+        original_scripts = subprocess.check_output(
+            ["git", "ls-tree", "-r", "--name-only", "7c0a9ab:scripts"], cwd=overlay.REPO_ROOT, text=True,
+        )
+        self.assertEqual(set(env.scripts), set(original_scripts.splitlines()))
+        for name in ("safe-build", "ravel-doctor", "nullbee-safe", "run-offscreen"):
+            self.assertNotIn(f"{name}.sh", env.scripts)
+
+    def test_repo_live_tracks_working_tree_without_changing_baseline(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            skill = root / ".agents/skills/ravel-workflow/SKILL.md"
+            skill.parent.mkdir(parents=True)
+            script = root / "scripts/python-checks.sh"
+            script.parent.mkdir()
+            for path in (skill, script, root / "CLAUDE.md", root / "AGENTS.md"):
+                path.write_text("live " + path.name)
+            script.chmod(0o755)
+            live = overlay.resolve_env("repo-live", repo_root=root)
+            frozen = overlay.resolve_env("baseline", repo_root=root)
+            self.assertEqual(live.system_prompt, overlay.resolve_env("v3-tooling").system_prompt)
+            self.assertEqual(live.agents_md, "live AGENTS.md")
+            self.assertEqual(live.claude_md, "live CLAUDE.md")
+            self.assertEqual(live.skills["ravel-workflow/SKILL.md"].content, b"live SKILL.md")
+            self.assertIn("orca-cli/SKILL.md", live.skills)
+            self.assertEqual(list(live.scripts), ["python-checks.sh"])
+            self.assertEqual(live.scripts[script.name].content, script.read_bytes())
+            self.assertEqual(live.scripts[script.name].mode, 0o755)
+            self.assertNotEqual(frozen.scripts[script.name].content, script.read_bytes())
+            self.assertNotEqual(frozen.agents_md, live.agents_md)
+            self.assertNotEqual(frozen.claude_md, live.claude_md)
+            self.assertNotIn("ravel-workflow/SKILL.md", frozen.skills)
 
     def test_variant_override_append_and_delete(self) -> None:
         with tempfile.TemporaryDirectory(prefix="ravel-eval-var-") as td:
@@ -61,7 +93,7 @@ class OverlayTests(unittest.TestCase):
             self.assertEqual(env.variant_name, "v-test")
             self.assertEqual(env.claude_md, "# Custom CLAUDE rules\n")
             self.assertEqual(env.provenance["CLAUDE.md"], "variant:v-test")
-            self.assertEqual(env.provenance["AGENTS.md"], "repo")
+            self.assertEqual(env.provenance["AGENTS.md"], "baseline")
             self.assertIn("EXTRA RULE: always check offscreen.", env.system_prompt)
             self.assertIn("Ravel browser repository", env.system_prompt)
             self.assertIn("custom-skill/SKILL.md", env.skills)

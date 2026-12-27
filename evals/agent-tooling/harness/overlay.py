@@ -2,17 +2,20 @@
 """Overlay environment resolver for evals/agent-tooling.
 
 Combines four clear layers (lowest to highest precedence):
-1. Inherited repository files/dirs listed in baseline/env.json (e.g. AGENTS.md, scripts/)
-2. evals/agent-tooling/env/baseline/
+1. Frozen baseline files and scripts from the pinned revision
+2. Explicitly inherited files and directories from the working tree
 3. evals/agent-tooling/env/variants/<variant>/ (or an explicit directory path)
 4. Deletions listed in variant env.json["delete"]
 """
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import stat
+import subprocess
+import tarfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -93,6 +96,23 @@ def _walk_tree(root: Path, source: str) -> dict[str, FileEntry]:
     return result
 
 
+def _pinned_scripts(revision: str) -> dict[str, FileEntry]:
+    """Read the original scripts without checking out files or duplicating the tree."""
+    try:
+        data = subprocess.check_output(
+            ["git", "archive", "--format=tar", f"{revision}:scripts"], cwd=REPO_ROOT,
+        )
+    except subprocess.CalledProcessError as exc:
+        raise RuntimeError(f"Baseline needs local Git history containing {revision}") from exc
+    result = {}
+    with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+        for item in archive:
+            if item.isfile():
+                mode = 0o755 if item.mode & 0o111 else 0o644
+                result[item.name] = FileEntry(archive.extractfile(item).read(), mode, f"git:{revision}")
+    return result
+
+
 def resolve_variant_dir(variant: str, eval_root: Path) -> tuple[str, Path | None]:
     if not variant or variant == "baseline":
         return "baseline", None
@@ -140,38 +160,6 @@ def resolve_env(
     claude_md = ""
     agents_md = ""
 
-    # Layer 1: Inherited repository files/dirs from baseline/env.json (overridable by variant env.json)
-    inherit_files = list(var_cfg.get("inherit_repo_files", base_cfg.get("inherit_repo_files", [])))
-    inherit_dirs = list(var_cfg.get("inherit_repo_dirs", base_cfg.get("inherit_repo_dirs", [])))
-
-    for rel in inherit_files:
-        src = repo_root / rel
-        if not src.is_file():
-            continue
-        if rel == "AGENTS.md":
-            agents_md = src.read_text(encoding="utf-8")
-            provenance["AGENTS.md"] = "repo"
-        elif rel == "CLAUDE.md":
-            claude_md = src.read_text(encoding="utf-8")
-            provenance["CLAUDE.md"] = "repo"
-
-    for rel_dir in inherit_dirs:
-        src_dir = repo_root / rel_dir
-        if not src_dir.is_dir():
-            continue
-        if rel_dir == "scripts":
-            for k, entry in _walk_tree(src_dir, "repo").items():
-                scripts[k] = entry
-                provenance[f"scripts/{k}"] = "repo"
-        elif rel_dir == "skills":
-            for k, entry in _walk_tree(src_dir, "repo").items():
-                skills[k] = entry
-                provenance[f"skills/{k}"] = "repo"
-        elif rel_dir == "tools":
-            for k, entry in _walk_tree(src_dir, "repo").items():
-                tools[k] = entry
-                provenance[f"tools/{k}"] = "repo"
-
     def apply_layer(layer_dir: Path, tag: str) -> None:
         nonlocal system_prompt, claude_md, agents_md
 
@@ -208,8 +196,36 @@ def resolve_env(
                 bucket[k] = entry
                 provenance[f"{bucket_name}/{k}"] = tag
 
-    # Layer 2: baseline
+    inherit_files = var_cfg.get("inherit_repo_files", base_cfg.get("inherit_repo_files", []))
+    inherit_dirs = var_cfg.get("inherit_repo_dirs", base_cfg.get("inherit_repo_dirs", []))
+
+    # A live scripts directory replaces the pinned tree, including file removals.
+    if base_cfg.get("scripts_revision") and "scripts" not in inherit_dirs:
+        scripts.update(_pinned_scripts(base_cfg["scripts_revision"]))
+        provenance.update({f"scripts/{k}": entry.source for k, entry in scripts.items()})
     apply_layer(baseline_dir, "baseline")
+
+    # Explicit live inputs must win over frozen instructions. Fail if a requested
+    # input disappears rather than quietly evaluating the old instructions.
+    for rel in inherit_files:
+        if rel == "AGENTS.md":
+            agents_md = (repo_root / rel).read_text(encoding="utf-8")
+        elif rel == "CLAUDE.md":
+            claude_md = (repo_root / rel).read_text(encoding="utf-8")
+        else:
+            raise ValueError(f"Unsupported repository file: {rel}")
+        provenance[rel] = "repo"
+
+    buckets = {"skills": skills, "scripts": scripts, "tools": tools}
+    for rel in inherit_dirs:
+        name = "skills" if rel == ".agents/skills" else rel
+        if name not in buckets:
+            raise ValueError(f"Unsupported repository directory: {rel}")
+        if not (repo_root / rel).is_dir():
+            raise FileNotFoundError(repo_root / rel)
+        for k, entry in _walk_tree(repo_root / rel, "repo").items():
+            buckets[name][k] = entry
+            provenance[f"{name}/{k}"] = "repo"
 
     # Layer 3: variant overlay
     if variant_dir is not None:
