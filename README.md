@@ -467,6 +467,9 @@ QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --smoke-test
 
 See [docs/VISION.md](docs/VISION.md) for the full product architecture, [AGENTS.md](AGENTS.md) for the full headless verification suite, and [CONTRIBUTING.md](CONTRIBUTING.md) for how to send a change.
 
+For coding agents, start with [the quick start](CLAUDE.md). The repository includes guides for
+[working on Ravel](.agents/skills/ravel-workflow/SKILL.md) and [choosing checks](.agents/skills/ravel-verify/SKILL.md).
+
 ---
 
 ## License
