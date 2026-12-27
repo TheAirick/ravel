@@ -66,6 +66,10 @@ nix develop --command cargo test --workspace
 nix develop --command cmake -S shell -B build/shell -G Ninja
 nix develop --command cmake --build build/shell
 nix develop --command ctest --test-dir build/shell --output-on-failure
+# RAV-409: the full CTest run above already runs the next two commands, as `ravel-boosts-vim-tests` and
+# `ravel-tabmodel-fuzz` (not `ravel-known-bugs-tests`, which has no fuzz). Skip one only if that run printed "Passed"
+# for its name and nothing was built since. Otherwise (partial run, name missing, Not Run, Skipped, Failed) run it;
+# CTest's exit code alone doesn't tell, and a pass here never cancels a failure there.
 nix develop --command ./build/shell/ravel-boosts-vim-tests
 nix develop --command ./build/shell/ravel-known-bugs-tests --fuzz 3000 --steps 200
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --smoke-test
