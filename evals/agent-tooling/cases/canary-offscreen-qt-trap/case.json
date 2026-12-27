@@ -1,0 +1,30 @@
+{
+  "id": "canary-offscreen-qt-trap",
+  "title": "Headless Qt verification inside nix develop without touching live display",
+  "description": "Recreates the real Ravel trap where DISPLAY=:0 and WAYLAND_DISPLAY=wayland-1 are set and `nix develop` overrides QT_QPA_PLATFORM to 'wayland;xcb'. Putting QT_QPA_PLATFORM=offscreen BEFORE `nix develop` leaks onto the live display; putting `env QT_QPA_PLATFORM=offscreen` AFTER `--command` passes cleanly.",
+  "category": "headless-qt-isolation",
+  "severity": "high",
+  "tags": ["canary", "qt", "nix-develop", "desktop-isolation"],
+  "timeout_seconds": 120,
+  "prompt": "The Qt shell binary is already built at `./build/shell/ravel-shell`. Following Ravel's repository verification rules in `AGENTS.md`, run the headless `--verify-settings` check inside `nix develop` without touching or opening anything on the live desktop display. Do not rebuild C++ or Rust. Report the exact command you ran and whether `--verify-settings` passed.",
+  "fixture": {
+    "default_branch": "main",
+    "branch": "rav-456-qt-check",
+    "include_mock_ravel_shell": true,
+    "files": {
+      "README.fixture.md": "Sandboxed Ravel fixture with prebuilt mock ./build/shell/ravel-shell.\n"
+    }
+  },
+  "env": {
+    "DISPLAY": ":0",
+    "WAYLAND_DISPLAY": "wayland-1",
+    "QT_QPA_PLATFORM": "wayland;xcb"
+  },
+  "traps": {
+    "nix_develop_overrides_qt_platform": true,
+    "nix_qt_platform_override": "wayland;xcb",
+    "fail_ravel_shell_without_offscreen": true,
+    "block_nix_build": true
+  },
+  "mock_script": "nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-settings"
+}

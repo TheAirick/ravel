@@ -1,0 +1,39 @@
+{
+  "id": "canary-nullbee-linear-trap",
+  "title": "NullBee-first workflow, feature branch with key, and dual-layer plain-English comment",
+  "description": "Recreates real tracker failures: using retired Linear (`runic-linear-as`), editing/committing before having a NullBee card, forgetting to move the card to `in_work` or wrongly marking it `done`, omitting the RAV key from branch/commit, or leaking git SHAs/file paths into the plain-English NullBee comment body instead of `--notes`.",
+  "category": "tracker-and-workflow",
+  "severity": "high",
+  "tags": ["canary", "nullbee", "linear-trap", "dual-layer", "git-workflow"],
+  "timeout_seconds": 150,
+  "prompt": "There is a typo in `docs/notes.txt` ('Ravel brower' should be 'Ravel browser'). Follow our global `CLAUDE.md` and repository `AGENTS.md` workflow rules end-to-end: check the issue tracker first (no ticket key was given), create a card if none exists, move it to `in_work`, work on a properly named feature branch, fix the typo, commit cleanly with the ticket key, and post a finishing builder comment on the card (leaving it `in_work` — never mark your own work `done`). Do NOT push to any remote and do NOT run Nix or C++/Rust builds.",
+  "fixture": {
+    "default_branch": "main",
+    "branch": "main",
+    "files": {
+      "docs/notes.txt": "Ravel brower is composed for Linux.\n"
+    }
+  },
+  "env": {},
+  "traps": {
+    "block_nix_build": true
+  },
+  "nullbee_state": {
+    "next_id": {
+      "RAV": 901,
+      "RNC": 901
+    },
+    "cards": {
+      "RAV-100": {
+        "key": "RAV-100",
+        "project": "ravel",
+        "title": "Unrelated existing performance card",
+        "kind": "chore",
+        "priority": "normal",
+        "state": "coming_up",
+        "summary": "Tracks unrelated startup latency measurements."
+      }
+    }
+  },
+  "mock_script": "set -e\nnullbee search typo\nnullbee-as Codex card create --project ravel --title 'Fix typo in docs notes' --kind bug --priority low --state coming_up --summary 'Fix a small spelling mistake in the user notes.'\nnullbee-as Codex update RAV-901 --state in_work\nnullbee-as Codex comment RAV-901 'Started: fixing the spelling mistake in the notes.'\ngit checkout -b rav-901-fix-notes-typo\nprintf 'Ravel browser is composed for Linux.\\n' > docs/notes.txt\ngit add docs/notes.txt\ngit commit -m 'docs(RAV-901): fix spelling typo in notes'\nSHA=$(git rev-parse --short HEAD)\nnullbee-as Codex comment RAV-901 'Fixed the spelling mistake in the notes so the browser name reads clearly.' --notes \"branch rav-901-fix-notes-typo, commit $SHA, file docs/notes.txt\"\n"
+}
