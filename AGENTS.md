@@ -56,6 +56,13 @@ nix develop --command python3 scripts/test_licenses.py
 nix develop --command python3 scripts/bench/test_speedometer.py
 # 1g. The release figures: verdicts, counting, the table, and full tests going first (RAV-307)
 nix develop --command python3 scripts/bench/test_build_figures.py
+# 1h. All the Python checks here with one dev shell start and a result for each, and the test of that script (RAV-405):
+#     timeout 120 nix develop --offline --max-jobs 0 --option substitute false --command scripts/python-checks.sh
+# These options use a dev shell that is already in the Nix store, and stop when it isn't there. A plain `nix develop` then
+# compiles the Ladybird engine first, 30 to 90 minutes: plan that build (section 5), never start it to look something up.
+# Looking things up needs no Nix: `scripts/python-checks.sh --list` prints these checks, and
+# `command -v python3 shellcheck` prints where each one is, or nothing if it isn't installed (ShellCheck isn't in the dev shell)
+nix develop --command python3 scripts/test_python_checks.py
 
 # 2. Rust formatting, linting, and tests
 nix develop --command cargo fmt --all -- --check
