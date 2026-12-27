@@ -1039,6 +1039,7 @@ public:
     TabEntry const* tabAt(int index) const;
     TabEntry const* tabById(int tabId) const;
     QVector<TabEntry> const& tabs() const { return m_tabs; }
+    QVector<ArchivedTabEntry> const& archivedTabEntries() const { return m_archivedTabs; }
     QVector<TabGroupEntry> const& groups() const { return m_groups; }
     TabGroupEntry const* groupById(QString const& groupId) const;
     QVector<TabStackEntry> const& stacks() const { return m_stacks; }

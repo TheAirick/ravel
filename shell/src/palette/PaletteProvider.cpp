@@ -638,42 +638,61 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
 
     // 3. Archived Tabs
     if (m_tabManager && (normalizedKind == QStringLiteral("all") || normalizedKind == QStringLiteral("archive"))) {
-        QVariantList const archived = m_tabManager->archivedTabs();
-        for (QVariant const& v : archived) {
-            QVariantMap const m = v.toMap();
-            QString const archiveId = m.value(QStringLiteral("archiveId")).toString();
-            if (archiveId.isEmpty())
+        struct ArchiveMatch {
+            ArchivedTabEntry const* entry;
+            WorkspaceEntry const* workspace;
+            QString title;
+            QString subtitle;
+            int score;
+        };
+        auto subtitleFor = [](QString const& url) {
+            QString const host = TabManager::displayHostForUrl(url);
+            return host.isEmpty() ? url : host;
+        };
+        QVector<ArchiveMatch> matches;
+        for (auto const& entry : m_tabManager->archivedTabEntries()) {
+            if (entry.archiveId.isEmpty() || (forSocket && (entry.sandboxed || isWorkspaceHiddenFromSocket(entry.workspaceId))))
                 continue;
-            QString const url = m.value(QStringLiteral("url")).toString();
-            QString subtitle = TabManager::displayHostForUrl(url);
-            if (subtitle.isEmpty())
-                subtitle = url;
-            QString title = m.value(QStringLiteral("title")).toString().trimmed();
+
+            QString title = entry.title.trimmed();
+            QString subtitle;
+            if (!emptyQuery || title.isEmpty())
+                subtitle = subtitleFor(entry.url);
             if (title.isEmpty())
                 title = !subtitle.isEmpty() ? subtitle : QStringLiteral("Archived Tab");
 
-            QString const wsId = m.value(QStringLiteral("workspaceId")).toString();
-            if (forSocket && (isWorkspaceHiddenFromSocket(wsId) || m.value(QStringLiteral("sandboxed")).toBool()))
-                continue;
-            WorkspaceEntry const* ws = m_tabManager->workspaceById(wsId);
+            WorkspaceEntry const* ws = m_tabManager->workspaceById(entry.workspaceId);
             QString const wsName = ws ? ws->name : QStringLiteral("Default");
-            QString const wsAccent = (ws && ws->accent.isValid()) ? ws->accent.name() : QStringLiteral("#7AA2F7");
+            int const score = scoreItem(title, subtitle, wsName, 360, 0, entry.url);
+            if (score > 0)
+                matches.append({ &entry, ws, std::move(title), std::move(subtitle), score });
+        }
 
-            int const score = scoreItem(title, subtitle, wsName, 360, 0, url);
-            if (score <= 0)
-                continue;
-
+        // Only these matches can survive the final limit, even in All. For equal scores and
+        // titles, preserve the drawer's newest-first order and the stored order within a batch.
+        auto const end = matches.begin() + std::min<qsizetype>(matches.size(), clampedLimit);
+        std::partial_sort(matches.begin(), end, matches.end(), [](ArchiveMatch const& a, ArchiveMatch const& b) {
+            if (a.score != b.score)
+                return a.score > b.score;
+            if (int const cmp = a.title.compare(b.title, Qt::CaseInsensitive); cmp != 0)
+                return cmp < 0;
+            if (a.entry->archivedAtMs != b.entry->archivedAtMs)
+                return a.entry->archivedAtMs > b.entry->archivedAtMs;
+            return a.entry < b.entry; // Same contiguous archive.
+        });
+        for (auto it = matches.begin(); it != end; ++it) {
+            auto const* ws = it->workspace;
             pushResult(PaletteItemResult {
-                .id = QStringLiteral("archive:%1").arg(archiveId),
+                .id = QStringLiteral("archive:%1").arg(it->entry->archiveId),
                 .kind = QStringLiteral("archive"),
-                .title = title,
-                .subtitle = subtitle,
-                .workspace = wsName,
-                .workspaceAccent = wsAccent,
-                .favicon = m.value(QStringLiteral("faviconSource")).toString(),
+                .title = it->title,
+                .subtitle = it->subtitle.isEmpty() ? subtitleFor(it->entry->url) : it->subtitle,
+                .workspace = ws ? ws->name : QStringLiteral("Default"),
+                .workspaceAccent = (ws && ws->accent.isValid()) ? ws->accent.name() : QStringLiteral("#7AA2F7"),
+                .favicon = it->entry->faviconSource,
                 .shortcut = QString(),
                 .badges = { QStringLiteral("Archived") },
-                .score = score,
+                .score = it->score,
             });
         }
     }
@@ -995,13 +1014,13 @@ QVariantMap PaletteProvider::executeFromSocket(QString const& itemId)
             }
         }
     } else if (prefix == QStringLiteral("archive") && m_tabManager) {
-        for (QVariant const& v : m_tabManager->archivedTabs()) {
-            QVariantMap const m = v.toMap();
-            if (m.value(QStringLiteral("archiveId")).toString() != target)
+        // Recheck every matching ID against the live archive, including the first stored
+        // row that restoreArchivedTab will take. A hidden duplicate must also veto the request.
+        for (auto const& entry : m_tabManager->archivedTabEntries()) {
+            if (entry.archiveId != target)
                 continue;
-            QString const wsId = m.value(QStringLiteral("workspaceId")).toString();
-            bool const orphaned = !m_tabManager->workspaceById(wsId);
-            if (isWorkspaceHiddenFromSocket(wsId) || m.value(QStringLiteral("sandboxed")).toBool()
+            bool const orphaned = !m_tabManager->workspaceById(entry.workspaceId);
+            if (isWorkspaceHiddenFromSocket(entry.workspaceId) || entry.sandboxed
                 || (orphaned && activeSpaceHidden))
                 return makeExecResult(false, itemId, {}, QStringLiteral("Archived tab not found"));
         }
@@ -1111,14 +1130,8 @@ QVariantMap PaletteProvider::execute(QString const& itemId)
     if (prefix == QStringLiteral("archive")) {
         if (!m_tabManager)
             return makeExecResult(false, itemId, {}, QStringLiteral("Tab manager unavailable"));
-        bool found = false;
-        for (QVariant const& v : m_tabManager->archivedTabs()) {
-            if (v.toMap().value(QStringLiteral("archiveId")).toString() == target) {
-                found = true;
-                break;
-            }
-        }
-        if (!found)
+        auto const& archive = m_tabManager->archivedTabEntries();
+        if (std::none_of(archive.cbegin(), archive.cend(), [&](auto const& entry) { return entry.archiveId == target; }))
             return makeExecResult(false, itemId, {}, QStringLiteral("Archived tab not found"));
 
         int const restoredTabId = m_tabManager->restoreArchivedTab(target);

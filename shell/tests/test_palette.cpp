@@ -684,6 +684,82 @@ QJsonObject socketRequest(QString const& sockPath, QByteArray const& req)
     return QJsonDocument::fromJson(resp).object().value(QStringLiteral("result")).toObject();
 }
 
+// RAV-423: the drawer is newest first, but restored sessions can be in any order.
+void testArchivePaletteLookup()
+{
+    RavelConfig cfg(false);
+    TabManager mgr;
+    mgr.setConfigForTesting(&cfg);
+    QString const bank = mgr.createWorkspace(QStringLiteral("Bank"));
+    QString const gone = mgr.createWorkspace(QStringLiteral("Temporary"));
+    auto session = mgr.serializeSessionToJson();
+    auto row = [](QString id, QString title, QString host, int stamp, QString space = QStringLiteral("default"), bool hidden = false) {
+        return QJsonObject {
+            { QStringLiteral("archiveId"), id }, { QStringLiteral("title"), title },
+            { QStringLiteral("url"), QStringLiteral("https://%1/page").arg(host) },
+            { QStringLiteral("archivedAtMs"), stamp }, { QStringLiteral("workspaceId"), space },
+            { QStringLiteral("sandboxed"), hidden },
+        };
+    };
+    session.insert(QStringLiteral("archivedTabs"), QJsonArray {
+        row("old", "Topic", "old.example", 1),
+        row("first", "topic", "first.example", 3),
+        row("next", "TOPIC", "next.example", 3),
+        row("middle", "Topic", "middle.example", 2),
+        row("deleted", "Moved", "moved.example", 6, gone),
+        row("orphan", "Zebra", "fallback.example", 5, "missing-space"),
+        row("bank", "Vault", "bank.example", 7, bank),
+        row("private", "Vault", "private.example", 8, "default", true),
+        row("private", "Public", "public.example", 9),
+        row({}, "  ", "www.münchen.de", 10),
+    });
+    expect(mgr.restoreSessionFromJson(session), QStringLiteral("restore unsorted archive"));
+    PaletteProvider provider(true);
+    provider.bind(&mgr, &cfg);
+    auto ids = [&](QString query, int limit = 40) {
+        QStringList result;
+        for (auto const& item : provider.searchJson(query, QStringLiteral("archive"), limit))
+            result.append(item.toObject().value(QStringLiteral("id")).toString());
+        return result;
+    };
+    QStringList const ties { "archive:first", "archive:next", "archive:middle", "archive:old" };
+    expect(ids("ToPiC") == ties && ids("topic", 2) == ties.mid(0, 2) && ids({}).mid(2, 4) == ties,
+        QStringLiteral("archive ties use newest first, then saved order, before limiting"));
+    expect(ids("xn--mnchen-3ya") == QStringList { "archive:archive-2" }
+            && ids("first.example/page").value(0) == "archive:first",
+        QStringLiteral("missing ID, empty title, international host and typed address"));
+    expect(ids("Temporary").contains("archive:deleted") && ids("Vault") == QStringList { "archive:bank" },
+        QStringLiteral("Space name matches and remembered private entries stay hidden"));
+
+    auto run = [&](QString id) { return provider.executeFromSocket(id).value(QStringLiteral("ok")).toBool(); };
+    auto activeUrl = [&] {
+        auto const* tab = mgr.tabById(mgr.activeTabId());
+        return tab ? tab->url : QString();
+    };
+    cfg.setSpaceLoginsMode(bank, QStringLiteral("sandboxed"));
+    // Deleting a Space removes its archive. A missing Space in a saved session is
+    // different: session restore has already reassigned that row to the fallback Space.
+    expect(mgr.deleteWorkspace(gone) && mgr.switchWorkspace(bank) && mgr.isWorkspaceSandboxed(bank),
+        QStringLiteral("remove a Space and activate a private one"));
+    int const before = mgr.archivedCount();
+    expect(ids("Vault").isEmpty() && provider.search("Vault", "archive").size() == 2
+            && !run("archive:bank") && !run("archive:private"),
+        QStringLiteral("the socket refuses both current and remembered private matches"));
+    expect(ids("Moved").isEmpty() && !run("archive:deleted")
+            && !run("archive:") && !run("archive:missing") && !run("archive:old\n")
+            && mgr.archivedCount() == before && mgr.activeWorkspaceId() == bank,
+        QStringLiteral("deleted and invalid IDs leave the archive and private Space alone"));
+    expect(run("archive:orphan") && activeUrl() == "https://fallback.example/page"
+            && mgr.activeWorkspaceId() == "default",
+        QStringLiteral("a repaired orphan opens in its assigned shared Space"));
+    expect(run("archive:archive-1") && activeUrl() == "https://public.example/page"
+            && mgr.activeWorkspaceId() == "default" && !run("archive:private"),
+        QStringLiteral("repaired duplicate restores only its public row"));
+    expect(mgr.forgetArchivedTab("first") && !run(ties.first()) && run(ties.at(1))
+            && activeUrl() == "https://next.example/page" && !run(ties.at(1)) && ids("topic") == ties.mid(2),
+        QStringLiteral("stale IDs fail and a shifted match still restores the selected tab"));
+}
+
 // RAV-57 M5/L2: palette.sock follows only the launcher switch ([palette] enabled), never shows or
 // targets Sandboxed Spaces, and cleans page titles before handing them to a launcher.
 void testPaletteSocketTrustAndTitles()
@@ -1621,6 +1697,7 @@ int main(int argc, char** argv)
     testPaletteServerSecurityPermissionsAndSub10msLatency();
     testOrganizeSpacesAndMoveTabActions();
     testPaletteSocketTrustAndTitles();
+    testArchivePaletteLookup();
     testSpaceOrderInPaletteMatchesTabManager();
     testCommandPaletteWebSearchRow();
     testOpenPeekPreservesSandboxedSpace();
