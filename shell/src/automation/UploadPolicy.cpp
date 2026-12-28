@@ -1,5 +1,7 @@
 #include "automation/UploadPolicy.h"
 
+#include "config/TomlLite.h"
+
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -56,16 +58,6 @@ QString resolveRealPath(QString const& path, int* outErrno = nullptr)
     QString const result = QFile::decodeName(resolved);
     std::free(resolved);
     return result;
-}
-
-bool hasControlOrNul(QString const& value)
-{
-    for (QChar const ch : value) {
-        ushort const u = ch.unicode();
-        if (u < 0x20 || u == 0x7f)
-            return true;
-    }
-    return false;
 }
 
 bool isInsideDirectory(QString const& filePath, QString const& dirPath)
@@ -467,7 +459,7 @@ UploadValidationResult UploadPolicy::validateFiles(
     out.files.reserve(rawPaths.size());
     for (QString const& rawPath : rawPaths) {
         QString const trimmed = rawPath.trimmed();
-        if (trimmed.isEmpty() || hasControlOrNul(trimmed)) {
+        if (trimmed.isEmpty() || TomlLite::hasAsciiControlChars(trimmed)) {
             out.status = QStringLiteral("error");
             out.reason = QStringLiteral("invalid_path");
             out.message = QStringLiteral("File path is empty or contains invalid characters.");

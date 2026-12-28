@@ -43,7 +43,6 @@ public:
     void setTabManager(TabManager* tabManager);
 
     void startAuthRead(AuthReadRequestParams const& params, CompletionCallback callback) override;
-    QJsonObject handleOpenVisible(QString const& spaceQuery, QString const& rawUrl) override;
     void handleOpenVisibleAsync(QString const& spaceQuery, QString const& rawUrl, CompletionCallback callback) override;
     QJsonObject handleSpaceAction(QString const& spaceQuery, QString const& action) override;
 
@@ -87,6 +86,9 @@ private:
     void handleInitialExtractionResult(ActiveJob* job, QString const& jsonPayload);
     void startCaptionTranscriptFetch(ActiveJob* job, QString const& trackUrl, int trackIndex, bool isSameOrigin);
     void pollCaptionTranscriptFetch(ActiveJob* job);
+    bool surfaceSafeJobUrl(ActiveJob* job);
+    void finishJobWithSuccess(ActiveJob* job);
+    static void stopJob(ActiveJob* job, bool deferDeletion);
     void finishJob(ActiveJob* job, QJsonObject const& result);
 
     QPointer<RavelConfig> m_config;

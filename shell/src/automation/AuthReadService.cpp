@@ -50,11 +50,6 @@ constexpr int kSubstantialTextChars = 80;
 constexpr int kNearEmptyShellChars = 40;
 constexpr int kMaxInitialRedirectResets = 3;
 
-QString qstring_from_utf8_view(AK::StringView sv)
-{
-    return QString::fromUtf8(sv.characters_without_null_termination(), static_cast<qsizetype>(sv.length()));
-}
-
 bool is_download_response_headers(Vector<HTTP::Header> const& headers)
 {
     for (HTTP::Header const& h : headers) {
@@ -331,7 +326,7 @@ void AuthReadService::setConfig(RavelConfig* config)
                 toAbort.emplace_back(job.get(), dec);
                 continue;
             }
-            if (job->loginsMode != cfg->spaceEffectiveLoginsMode(job->spaceId, job->spaceName)) {
+            if (job->loginsMode != cfg->spaceEffectiveLoginsMode(job->spaceId)) {
                 PolicyDecision changed;
                 changed.status = QStringLiteral("denied");
                 changed.reason = QStringLiteral("auth_not_allowed");
@@ -493,7 +488,7 @@ QJsonObject AuthReadService::buildOpenVisibleRateLimitedJson(QString const& spac
 
 QString AuthReadService::buildAuthReadExtractScript(bool includeEmbedded)
 {
-    QString const mdScript = qstring_from_utf8_view(kMarkdownExtractScript);
+    QString const mdScript = qstring_from_ak_string(kMarkdownExtractScript);
     QString const visHelper = AuthReadPolicy::sharedTextVisibilityJs();
     QString const capHelper = AuthReadPolicy::sharedCaptchaDetectJs() + AuthReadPolicy::sharedSignInDetectJs();
     QString const embeddedExpr = includeEmbedded
@@ -676,7 +671,7 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
 
     if (!cfg->automationSpaceEnabled()
         && ((found && m_tabManager && m_tabManager->isAutomationWorkspace(spaceId))
-            || (!found && AuthReadPolicy::isAutomationSpaceIdentifier(params.space)))) {
+            || (!found && RavelConfig::isAutomationSpaceKey(params.space)))) {
         callback(AuthReadPolicy::buildDeniedOrErrorJson(
             QStringLiteral("denied"),
             QStringLiteral("automation_space_disabled"),
@@ -720,7 +715,7 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
     }
 
     // Only "shared" may ever use the person's logins; every other mode reads in the private session.
-    QString const loginsMode = cfg->spaceEffectiveLoginsMode(spaceId, spaceName);
+    QString const loginsMode = cfg->spaceEffectiveLoginsMode(spaceId);
     bool const separateLogins = loginsMode != QStringLiteral("shared");
     if (ContentBlockerBridge::isStartupPolicyPending() || (separateLogins && AgentSessionGate::isPending())) {
         // RAV-103: wait until the deferred start-up content-blocker policy has been installed
@@ -982,19 +977,7 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
             return;
         if (value.type != WebView::DebuggerValueType::String) {
             if (jobPtr->waitingCaptionFetch) {
-                finishJob(
-                    jobPtr,
-                    AuthReadPolicy::buildSuccessJson(
-                        jobPtr->spaceName,
-                        jobPtr->requestedUrl,
-                        jobPtr->finalUrl,
-                        jobPtr->extractedTitle,
-                        jobPtr->extractedMarkdown,
-                        jobPtr->extractedText,
-                        jobPtr->extractedEmbedded,
-                        jobPtr->includeEmbedded,
-                        jobPtr->extractedTruncated,
-                        jobPtr->extractedHiddenFiltered));
+                finishJobWithSuccess(jobPtr);
                 return;
             }
             if (!jobPtr->extractRequested) {
@@ -1055,19 +1038,7 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
             }
         }
 
-        finishJob(
-            jobPtr,
-            AuthReadPolicy::buildSuccessJson(
-                jobPtr->spaceName,
-                jobPtr->requestedUrl,
-                jobPtr->finalUrl,
-                jobPtr->extractedTitle,
-                jobPtr->extractedMarkdown,
-                jobPtr->extractedText,
-                jobPtr->extractedEmbedded,
-                jobPtr->includeEmbedded,
-                jobPtr->extractedTruncated,
-                jobPtr->extractedHiddenFiltered));
+        finishJobWithSuccess(jobPtr);
     });
 
     jobPtr->view->on_load_finish = [this, jobPtr](URL::URL const& loadedUrl) {
@@ -1176,16 +1147,7 @@ void AuthReadService::handleReadinessProbeResult(ActiveJob* job, QJsonObject con
     QString const probeCaptchaState = probeObj.value(QStringLiteral("captchaState")).toString();
     if (probeObj.value(QStringLiteral("failed_closed")).toBool(false)
         || probeCaptchaState == QStringLiteral("interstitial")) {
-        bool surfaced = false;
-        if (job->surfaceOnAuth) {
-            QString normFin;
-            QString finHost;
-            QString const safeSurfaceUrl = (AuthReadPolicy::validateAuthHttpUrl(job->finalUrl, normFin, finHost)
-                                               && AuthReadPolicy::hostMatchesAllowlist(finHost, job->allowedDomains))
-                ? normFin
-                : job->requestedUrl;
-            surfaced = surfaceUrlInSpace(job->spaceId, safeSurfaceUrl, nullptr, &job->attentionRequested);
-        }
+        bool const surfaced = surfaceSafeJobUrl(job);
         finishJob(
             job,
             AuthReadPolicy::buildNeedsAttentionJson(
@@ -1236,16 +1198,7 @@ void AuthReadService::handleReadinessProbeResult(ActiveJob* job, QJsonObject con
         QString const reason = (attention == PageAttentionKind::Captcha)
             ? QStringLiteral("captcha")
             : QStringLiteral("login_required");
-        bool surfaced = false;
-        if (job->surfaceOnAuth) {
-            QString normFin;
-            QString finHost;
-            QString const safeSurfaceUrl = (AuthReadPolicy::validateAuthHttpUrl(job->finalUrl, normFin, finHost)
-                                               && AuthReadPolicy::hostMatchesAllowlist(finHost, job->allowedDomains))
-                ? normFin
-                : job->requestedUrl;
-            surfaced = surfaceUrlInSpace(job->spaceId, safeSurfaceUrl, nullptr, &job->attentionRequested);
-        }
+        bool const surfaced = surfaceSafeJobUrl(job);
         finishJob(
             job,
             AuthReadPolicy::buildNeedsAttentionJson(
@@ -1350,16 +1303,7 @@ void AuthReadService::handleInitialExtractionResult(ActiveJob* job, QString cons
     QString const captchaState = obj.value(QStringLiteral("captcha_state")).toString();
     if (obj.value(QStringLiteral("failed_closed")).toBool(false)
         || captchaState == QStringLiteral("interstitial")) {
-        bool surfaced = false;
-        if (job->surfaceOnAuth) {
-            QString normFin;
-            QString finHost;
-            QString const safeSurfaceUrl = (AuthReadPolicy::validateAuthHttpUrl(job->finalUrl, normFin, finHost)
-                                               && AuthReadPolicy::hostMatchesAllowlist(finHost, job->allowedDomains))
-                ? normFin
-                : job->requestedUrl;
-            surfaced = surfaceUrlInSpace(job->spaceId, safeSurfaceUrl, nullptr, &job->attentionRequested);
-        }
+        bool const surfaced = surfaceSafeJobUrl(job);
         finishJob(
             job,
             AuthReadPolicy::buildNeedsAttentionJson(
@@ -1427,16 +1371,7 @@ void AuthReadService::handleInitialExtractionResult(ActiveJob* job, QString cons
         QString const reason = (attention == PageAttentionKind::Captcha)
             ? QStringLiteral("captcha")
             : QStringLiteral("login_required");
-        bool surfaced = false;
-        if (job->surfaceOnAuth) {
-            QString normFin;
-            QString finHost;
-            QString const safeSurfaceUrl = (AuthReadPolicy::validateAuthHttpUrl(job->finalUrl, normFin, finHost)
-                                               && AuthReadPolicy::hostMatchesAllowlist(finHost, job->allowedDomains))
-                ? normFin
-                : job->requestedUrl;
-            surfaced = surfaceUrlInSpace(job->spaceId, safeSurfaceUrl, nullptr, &job->attentionRequested);
-        }
+        bool const surfaced = surfaceSafeJobUrl(job);
         finishJob(
             job,
             AuthReadPolicy::buildNeedsAttentionJson(
@@ -1536,19 +1471,7 @@ void AuthReadService::handleInitialExtractionResult(ActiveJob* job, QString cons
         }
     }
 
-    finishJob(
-        job,
-        AuthReadPolicy::buildSuccessJson(
-            job->spaceName,
-            job->requestedUrl,
-            job->finalUrl,
-            job->extractedTitle,
-            job->extractedMarkdown,
-            job->extractedText,
-            job->extractedEmbedded,
-            job->includeEmbedded,
-            job->extractedTruncated,
-            job->extractedHiddenFiltered));
+    finishJobWithSuccess(job);
 }
 
 void AuthReadService::startCaptionTranscriptFetch(ActiveJob* job, QString const& trackUrl, int trackIndex, bool isSameOrigin)
@@ -1648,19 +1571,7 @@ void AuthReadService::startCaptionTranscriptFetch(ActiveJob* job, QString const&
     QByteArray const utf8 = kickScript.toUtf8();
     auto akScript = AK::String::from_utf8(AK::StringView(utf8.constData(), static_cast<size_t>(utf8.size())));
     if (akScript.is_error()) {
-        finishJob(
-            job,
-            AuthReadPolicy::buildSuccessJson(
-                job->spaceName,
-                job->requestedUrl,
-                job->finalUrl,
-                job->extractedTitle,
-                job->extractedMarkdown,
-                job->extractedText,
-                job->extractedEmbedded,
-                job->includeEmbedded,
-                job->extractedTruncated,
-                job->extractedHiddenFiltered));
+        finishJobWithSuccess(job);
         return;
     }
 
@@ -1675,19 +1586,7 @@ void AuthReadService::startCaptionTranscriptFetch(ActiveJob* job, QString const&
     job->captionTimeoutTimer->setSingleShot(true);
     job->captionTimeoutTimer->setInterval(kCaptionFetchTimeoutMs + 250);
     connect(job->captionTimeoutTimer, &QTimer::timeout, this, [this, job]() {
-        finishJob(
-            job,
-            AuthReadPolicy::buildSuccessJson(
-                job->spaceName,
-                job->requestedUrl,
-                job->finalUrl,
-                job->extractedTitle,
-                job->extractedMarkdown,
-                job->extractedText,
-                job->extractedEmbedded,
-                job->includeEmbedded,
-                job->extractedTruncated,
-                job->extractedHiddenFiltered));
+        finishJobWithSuccess(job);
     });
     job->captionTimeoutTimer->start();
 
@@ -1721,39 +1620,53 @@ void AuthReadService::pollCaptionTranscriptFetch(ActiveJob* job)
         job->runScript(akScript.release_value());
 }
 
-void AuthReadService::finishJob(ActiveJob* job, QJsonObject const& result)
+bool AuthReadService::surfaceSafeJobUrl(ActiveJob* job)
 {
-    if (!job || job->finished)
-        return;
+    if (!job->surfaceOnAuth)
+        return false;
+    QString normalized;
+    QString host;
+    bool const allowed = AuthReadPolicy::validateAuthHttpUrl(job->finalUrl, normalized, host)
+        && AuthReadPolicy::hostMatchesAllowlist(host, job->allowedDomains);
+    return surfaceUrlInSpace(job->spaceId, allowed ? normalized : job->requestedUrl, nullptr, &job->attentionRequested);
+}
+
+void AuthReadService::finishJobWithSuccess(ActiveJob* job)
+{
+    finishJob(
+        job,
+        AuthReadPolicy::buildSuccessJson(
+            job->spaceName,
+            job->requestedUrl,
+            job->finalUrl,
+            job->extractedTitle,
+            job->extractedMarkdown,
+            job->extractedText,
+            job->extractedEmbedded,
+            job->includeEmbedded,
+            job->extractedTruncated,
+            job->extractedHiddenFiltered));
+}
+
+void AuthReadService::stopJob(ActiveJob* job, bool deferDeletion)
+{
     job->finished = true;
+    auto stopTimer = [deferDeletion](QTimer*& timer) {
+        if (!timer)
+            return;
+        timer->stop();
+        if (deferDeletion)
+            timer->deleteLater();
+        else
+            delete timer;
+        timer = nullptr;
+    };
+    stopTimer(job->timeoutTimer);
+    stopTimer(job->graceTimer);
+    stopTimer(job->readinessPollTimer);
+    stopTimer(job->captionPollTimer);
+    stopTimer(job->captionTimeoutTimer);
 
-    if (job->timeoutTimer) {
-        job->timeoutTimer->stop();
-        job->timeoutTimer->deleteLater();
-        job->timeoutTimer = nullptr;
-    }
-    if (job->graceTimer) {
-        job->graceTimer->stop();
-        job->graceTimer->deleteLater();
-        job->graceTimer = nullptr;
-    }
-    if (job->readinessPollTimer) {
-        job->readinessPollTimer->stop();
-        job->readinessPollTimer->deleteLater();
-        job->readinessPollTimer = nullptr;
-    }
-    if (job->captionPollTimer) {
-        job->captionPollTimer->stop();
-        job->captionPollTimer->deleteLater();
-        job->captionPollTimer = nullptr;
-    }
-    if (job->captionTimeoutTimer) {
-        job->captionTimeoutTimer->stop();
-        job->captionTimeoutTimer->deleteLater();
-        job->captionTimeoutTimer = nullptr;
-    }
-
-    OwnPtr<WebView::HeadlessWebView> viewToDestroy;
     if (job->view) {
         job->view->on_url_change = nullptr;
         job->view->on_load_finish = nullptr;
@@ -1761,7 +1674,6 @@ void AuthReadService::finishJob(ActiveJob* job, QJsonObject const& result)
         job->view->on_web_content_crashed = nullptr;
         job->view->on_network_request_started = nullptr;
         job->view->on_network_response_headers_received = nullptr;
-        job->view->on_network_request_finished = nullptr;
         job->view->on_request_alert = nullptr;
         job->view->on_request_confirm = nullptr;
         job->view->on_request_prompt = nullptr;
@@ -1770,8 +1682,15 @@ void AuthReadService::finishJob(ActiveJob* job, QJsonObject const& result)
         job->view->on_request_paste_confirmation = nullptr;
         job->view->did_disconnect_devtools_client();
         job->view->stop_loading();
-        viewToDestroy = move(job->view);
     }
+}
+
+void AuthReadService::finishJob(ActiveJob* job, QJsonObject const& result)
+{
+    if (!job || job->finished)
+        return;
+    stopJob(job, /*deferDeletion=*/true);
+    OwnPtr<WebView::HeadlessWebView> viewToDestroy = move(job->view);
 
     QString const loginsMode = job->loginsMode;
     bool const attentionRequested = job->attentionRequested;
@@ -1812,74 +1731,6 @@ void AuthReadService::finishJob(ActiveJob* job, QJsonObject const& result)
             AuthReadPolicy::attachVisibleCaptchaNotice(finalResult, attentionRequested);
         cb(finalResult);
     }
-}
-
-QJsonObject AuthReadService::handleOpenVisible(QString const& spaceQuery, QString const& rawUrl)
-{
-    RavelConfig* cfg = m_config ? m_config.data() : RavelConfig::instance();
-    QString spaceId;
-    QString spaceName;
-    bool found = false;
-    if (spaceQuery.trimmed().isEmpty()) {
-        if (m_tabManager) {
-            spaceId = m_tabManager->activeWorkspaceId();
-            spaceName = m_tabManager->activeWorkspaceName();
-            found = !spaceId.isEmpty();
-        }
-    } else {
-        found = resolveSpace(spaceQuery, spaceId, spaceName);
-    }
-
-    if (cfg && cfg->automationEnabled() && !cfg->automationSpaceEnabled()
-        && ((found && m_tabManager && m_tabManager->isAutomationWorkspace(spaceId))
-            || (!found && AuthReadPolicy::isAutomationSpaceIdentifier(spaceQuery)))) {
-        return AuthReadPolicy::buildDeniedOrErrorJson(
-            QStringLiteral("denied"),
-            QStringLiteral("automation_space_disabled"),
-            QStringLiteral("The dedicated Automation Space is turned off (automation.automation_space_enabled = false)."),
-            found ? spaceName : spaceQuery,
-            rawUrl);
-    }
-
-    // RAV-49: Allow public https:// links when "Let agents browse public websites" is on
-    // (opening as a normal user tab with agentOpened=false, never granting the agent access
-    // to that tab). Local/private addresses and allowed-only Spaces still require allowlisting.
-    PolicyDecision const decision = AuthReadPolicy::evaluateOpenVisiblePolicy(
-        cfg, found, spaceId, spaceName, rawUrl, AuthReadPolicy::LiveHostCheck::Resolve);
-    if (!decision.allowed) {
-        return AuthReadPolicy::buildDeniedOrErrorJson(
-            decision.status,
-            decision.reason,
-            decision.message,
-            found ? spaceName : spaceQuery,
-            rawUrl);
-    }
-
-    if (isOpenVisibleRateLimited())
-        return buildOpenVisibleRateLimitedJson(spaceName, decision.normalizedUrl);
-
-    int tabId = -1;
-    bool attentionRequested = false;
-    if (!surfaceUrlInSpace(spaceId, decision.normalizedUrl, &tabId, &attentionRequested, /*activateInCurrentSpace=*/false)) {
-        return AuthReadPolicy::buildDeniedOrErrorJson(
-            QStringLiteral("error"),
-            QStringLiteral("load_failed"),
-            QStringLiteral("Unable to open visible tab in the requested Space."),
-            spaceName,
-            decision.normalizedUrl);
-    }
-    recordOpenVisibleSuccess();
-
-    QJsonObject obj;
-    obj.insert(QStringLiteral("ok"), true);
-    obj.insert(QStringLiteral("status"), QStringLiteral("ok"));
-    obj.insert(QStringLiteral("space"), spaceName);
-    obj.insert(QStringLiteral("space_id"), spaceId);
-    obj.insert(QStringLiteral("tab_id"), tabId);
-    obj.insert(QStringLiteral("url"), decision.normalizedUrl);
-    if (attentionRequested)
-        obj.insert(QStringLiteral("attention_requested"), true);
-    return obj;
 }
 
 void AuthReadService::handleOpenVisibleAsync(QString const& spaceQuery, QString const& rawUrl, CompletionCallback callback)
@@ -1930,35 +1781,37 @@ void AuthReadService::handleOpenVisibleAsync(QString const& spaceQuery, QString 
         return obj;
     };
 
-    RavelConfig* cfg = m_config ? m_config.data() : RavelConfig::instance();
+    // Look up both the active Space and its permissions again after DNS.
+    auto checkSpace = [this, spaceQuery, rawUrl](bool& found, QString& spaceId, QString& spaceName) {
+        RavelConfig* cfg = m_config ? m_config.data() : RavelConfig::instance();
+        if (spaceQuery.trimmed().isEmpty()) {
+            if (m_tabManager) {
+                spaceId = m_tabManager->activeWorkspaceId();
+                spaceName = m_tabManager->activeWorkspaceName();
+                found = !spaceId.isEmpty();
+            }
+        } else {
+            found = resolveSpace(spaceQuery, spaceId, spaceName);
+        }
+
+        if (cfg && cfg->automationEnabled() && !cfg->automationSpaceEnabled()
+            && ((found && m_tabManager && m_tabManager->isAutomationWorkspace(spaceId))
+                || (!found && RavelConfig::isAutomationSpaceKey(spaceQuery)))) {
+            PolicyDecision denied;
+            denied.status = QStringLiteral("denied");
+            denied.reason = QStringLiteral("automation_space_disabled");
+            denied.message = QStringLiteral("The dedicated Automation Space is turned off. Turn it on in Settings > Automation.");
+            return denied;
+        }
+        return AuthReadPolicy::evaluateOpenVisiblePolicy(
+            cfg, found, spaceId, spaceName, rawUrl, AuthReadPolicy::LiveHostCheck::Resolve);
+    };
+
     QString spaceId;
     QString spaceName;
     bool found = false;
-    if (spaceQuery.trimmed().isEmpty()) {
-        if (m_tabManager) {
-            spaceId = m_tabManager->activeWorkspaceId();
-            spaceName = m_tabManager->activeWorkspaceName();
-            found = !spaceId.isEmpty();
-        }
-    } else {
-        found = resolveSpace(spaceQuery, spaceId, spaceName);
-    }
-
-    if (cfg && cfg->automationEnabled() && !cfg->automationSpaceEnabled()
-        && ((found && m_tabManager && m_tabManager->isAutomationWorkspace(spaceId))
-            || (!found && AuthReadPolicy::isAutomationSpaceIdentifier(spaceQuery)))) {
-        callback(AuthReadPolicy::buildDeniedOrErrorJson(
-            QStringLiteral("denied"),
-            QStringLiteral("automation_space_disabled"),
-            QStringLiteral("The dedicated Automation Space is turned off. Turn it on in Settings > Automation."),
-            found ? spaceName : spaceQuery,
-            rawUrl));
-        return;
-    }
-
     AuthReadPolicy::takeHostsAwaitingLookup();
-    PolicyDecision const decision = AuthReadPolicy::evaluateOpenVisiblePolicy(
-        cfg, found, spaceId, spaceName, rawUrl, AuthReadPolicy::LiveHostCheck::Resolve);
+    PolicyDecision const decision = checkSpace(found, spaceId, spaceName);
     QStringList hosts = AuthReadPolicy::takeHostsAwaitingLookup();
     if (decision.reason != QStringLiteral("address_check_pending")) {
         callback(finishWithDecision(found, spaceId, spaceName, spaceQuery, rawUrl, decision));
@@ -1997,7 +1850,7 @@ void AuthReadService::handleOpenVisibleAsync(QString const& spaceQuery, QString 
     });
     timer->start(5000);
 
-    AuthReadPolicy::resolvePublicWebHostsInBackground(hosts, this, [safeThis, safeTimer, done, gen, spaceQuery, rawUrl, callback, finishWithDecision]() {
+    AuthReadPolicy::resolvePublicWebHostsInBackground(hosts, this, [safeThis, safeTimer, done, gen, spaceQuery, rawUrl, callback, checkSpace, finishWithDecision]() {
         if (*done)
             return;
         *done = true;
@@ -2008,32 +1861,10 @@ void AuthReadService::handleOpenVisibleAsync(QString const& spaceQuery, QString 
         if (!safeThis || safeThis->m_openVisibleGeneration != gen)
             return;
 
-        RavelConfig* cfgNow = safeThis->m_config ? safeThis->m_config.data() : RavelConfig::instance();
         QString sid;
         QString sname;
         bool fnd = false;
-        if (spaceQuery.trimmed().isEmpty()) {
-            if (safeThis->m_tabManager) {
-                sid = safeThis->m_tabManager->activeWorkspaceId();
-                sname = safeThis->m_tabManager->activeWorkspaceName();
-                fnd = !sid.isEmpty();
-            }
-        } else {
-            fnd = safeThis->resolveSpace(spaceQuery, sid, sname);
-        }
-        if (cfgNow && cfgNow->automationEnabled() && !cfgNow->automationSpaceEnabled()
-            && ((fnd && safeThis->m_tabManager && safeThis->m_tabManager->isAutomationWorkspace(sid))
-                || (!fnd && AuthReadPolicy::isAutomationSpaceIdentifier(spaceQuery)))) {
-            callback(AuthReadPolicy::buildDeniedOrErrorJson(
-                QStringLiteral("denied"),
-                QStringLiteral("automation_space_disabled"),
-                QStringLiteral("The dedicated Automation Space is turned off. Turn it on in Settings > Automation."),
-                fnd ? sname : spaceQuery,
-                rawUrl));
-            return;
-        }
-        PolicyDecision const recheck = AuthReadPolicy::evaluateOpenVisiblePolicy(
-            cfgNow, fnd, sid, sname, rawUrl, AuthReadPolicy::LiveHostCheck::Resolve);
+        PolicyDecision const recheck = checkSpace(fnd, sid, sname);
         callback(finishWithDecision(fnd, sid, sname, spaceQuery, rawUrl, recheck));
     });
 }
@@ -2047,7 +1878,7 @@ QJsonObject AuthReadService::handleSpaceAction(QString const& spaceQuery, QStrin
 
     if (cfg && cfg->automationEnabled() && !cfg->automationSpaceEnabled()
         && ((found && m_tabManager && m_tabManager->isAutomationWorkspace(spaceId))
-            || (!found && AuthReadPolicy::isAutomationSpaceIdentifier(spaceQuery)))) {
+            || (!found && RavelConfig::isAutomationSpaceKey(spaceQuery)))) {
         return AuthReadPolicy::buildDeniedOrErrorJson(
             QStringLiteral("denied"),
             QStringLiteral("automation_space_disabled"),
@@ -2105,48 +1936,8 @@ void AuthReadService::cancelAll()
         if (!job)
             continue;
         bool const wasFinished = job->finished;
-        job->finished = true;
-        if (job->timeoutTimer) {
-            job->timeoutTimer->stop();
-            delete job->timeoutTimer;
-            job->timeoutTimer = nullptr;
-        }
-        if (job->graceTimer) {
-            job->graceTimer->stop();
-            delete job->graceTimer;
-            job->graceTimer = nullptr;
-        }
-        if (job->readinessPollTimer) {
-            job->readinessPollTimer->stop();
-            delete job->readinessPollTimer;
-            job->readinessPollTimer = nullptr;
-        }
-        if (job->captionPollTimer) {
-            job->captionPollTimer->stop();
-            delete job->captionPollTimer;
-            job->captionPollTimer = nullptr;
-        }
-        if (job->captionTimeoutTimer) {
-            job->captionTimeoutTimer->stop();
-            delete job->captionTimeoutTimer;
-            job->captionTimeoutTimer = nullptr;
-        }
+        stopJob(job.get(), /*deferDeletion=*/false);
         if (job->view) {
-            job->view->on_url_change = nullptr;
-            job->view->on_load_finish = nullptr;
-            job->onScriptResult.reset();
-            job->view->on_web_content_crashed = nullptr;
-            job->view->on_network_request_started = nullptr;
-            job->view->on_network_response_headers_received = nullptr;
-            job->view->on_network_request_finished = nullptr;
-            job->view->on_request_alert = nullptr;
-            job->view->on_request_confirm = nullptr;
-            job->view->on_request_prompt = nullptr;
-            job->view->on_request_before_unload = nullptr;
-            job->view->on_request_external_url_confirmation = nullptr;
-            job->view->on_request_paste_confirmation = nullptr;
-            job->view->did_disconnect_devtools_client();
-            job->view->stop_loading();
             job->view->close_child_web_views();
             job->view->force_close();
             job->view.clear();

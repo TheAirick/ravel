@@ -227,12 +227,27 @@ void RavelConfig::commitSetting(
     if (m_state.darkMode != prevDark)
         emit darkModeChanged();
 
-    m_savedResetTimer.stop();
-    m_pendingEdits.insert({ section, key }, value);
-
-    if (!m_persistenceEnabled) {
+    if (m_persistenceEnabled) {
+        m_pendingEdits.insert({ section, key }, value);
+    } else {
         m_sessionOverrides.insert({ section, key }, value);
         m_pendingEdits.remove({ section, key });
+    }
+    scheduleSettingsSave();
+}
+
+void RavelConfig::commitRemovals(QList<ConfigEditKey> const& keys)
+{
+    auto& target = m_persistenceEnabled ? m_pendingEdits : m_sessionOverrides;
+    for (auto const& key : keys)
+        target.insert(key, ConfigTomlValue::remove());
+    scheduleSettingsSave();
+}
+
+void RavelConfig::scheduleSettingsSave()
+{
+    m_savedResetTimer.stop();
+    if (!m_persistenceEnabled) {
         setSaveState(QStringLiteral("session-only"), QStringLiteral("Saving is off for this session."), false);
         return;
     }

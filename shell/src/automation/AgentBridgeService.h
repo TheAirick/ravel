@@ -167,9 +167,11 @@ private:
     };
 
     RavelConfig* effectiveConfig() const;
-    bool isTabAuthAllowed(int tabId, QString const& spaceId, QString const& spaceName) const;
-    bool canOpenAgentTabInSpace(QString const& spaceId, QString const& spaceName) const;
-    QString effectiveTabLoginsMode(int tabId, QString const& spaceId, QString const& spaceName) const;
+    bool isTabAuthAllowed(int tabId, QString const& spaceId) const;
+    bool canOpenAgentTabInSpace(QString const& spaceId) const;
+    QString effectiveTabLoginsMode(int tabId, QString const& spaceId) const;
+    std::optional<QJsonObject> resolveCommandSpace(RavelConfig const& config, QString const& query,
+        QString& id, QString& name, bool exactId = false, bool checkResolved = true) const;
     bool resolveSpace(QString const& spaceQuery, QString& outId, QString& outName) const;
     // `hostCheck` = Syntactic for commands that never load or read the page (sleep_tab).
     // `requireAuthAllowed` = true for every command that reads, inspects, or interacts with page content.
@@ -215,6 +217,8 @@ private:
     void syncConsoleCaptureForTab(int tabId);
     void syncConsoleCaptureAllTabs();
 
+    void stopPendingOp(PendingOp& op);
+    std::unique_ptr<PendingOp> takePendingOp(quint64 opId);
     void registerPendingOp(std::unique_ptr<PendingOp> op);
     void syncTabBusyState(int tabId);
     PendingOp* findOpById(quint64 opId) const;
@@ -233,6 +237,14 @@ private:
     void handleConsole(QJsonObject const& cmdObj, CompletionCallback callback);
     void handleCrashes(QJsonObject const& cmdObj, CompletionCallback callback);
     bool isCrashVisibleToAgent(CrashLogEntry const& entry) const;
+
+    enum class Action { Click, Fill, Type, Upload, Key, KeyProbe };
+    std::optional<QJsonObject> validateActionReply(quint64 opId, ResolvedTarget const& target, Action action, QString const& rawJson);
+    void finishActionSuccess(quint64 opId, ResolvedTarget const& target, Action action, QJsonObject const& obj,
+        QString const& href, QString const& title, QString const& keyName);
+    void evaluateAction(RavelWebViewItem* view, QString const& script, quint64 opId, ResolvedTarget const& target,
+        quint64 navGenBefore, Action action, QString const& keyName = QString(), int typedLength = -1);
+
     void handleClick(QJsonObject const& cmdObj, CompletionCallback callback);
     void handleFill(QJsonObject const& cmdObj, CompletionCallback callback);
     void handleUpload(QJsonObject const& cmdObj, CompletionCallback callback);

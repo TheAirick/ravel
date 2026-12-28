@@ -7,7 +7,6 @@
 #include "engine/RavelWebViewItem.h"
 #include "model/TabManager.h"
 
-#include <QDesktopServices>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -615,31 +614,19 @@ void BoostsManager::updateFileWatchers()
 
 QString BoostsManager::combinedCssForUrl(QString const& rawUrl) const
 {
-    auto* cfg = effectiveConfig();
-    if (!cfg || !cfg->boostsEnabled())
-        return {};
-
-    QString host;
-    if (!isWebBoostEligibleUrl(rawUrl, &host))
-        return {};
-
-    QStringList const domains = matchingDomainsForHost(host);
-    QStringList parts;
-    for (QString const& dom : domains) {
-        if (cfg->isBoostDomainDisabled(dom))
-            continue;
-        auto const it = m_boosts.constFind(dom);
-        if (it == m_boosts.constEnd() || !it->hasCss || it->cssContent.isEmpty())
-            continue;
-        parts.append(it->cssContent);
-    }
-    return parts.join(QStringLiteral("\n\n"));
+    return combinedForUrl(rawUrl, BoostKind::Css);
 }
 
 QString BoostsManager::combinedJsForUrl(QString const& rawUrl) const
 {
+    return combinedForUrl(rawUrl, BoostKind::Js);
+}
+
+QString BoostsManager::combinedForUrl(QString const& rawUrl, BoostKind kind) const
+{
+    bool const js = kind == BoostKind::Js;
     auto* cfg = effectiveConfig();
-    if (!cfg || !cfg->boostsEnabled() || !cfg->boostsAllowJs())
+    if (!cfg || !cfg->boostsEnabled() || (js && !cfg->boostsAllowJs()))
         return {};
 
     QString host;
@@ -652,11 +639,13 @@ QString BoostsManager::combinedJsForUrl(QString const& rawUrl) const
         if (cfg->isBoostDomainDisabled(dom))
             continue;
         auto const it = m_boosts.constFind(dom);
-        if (it == m_boosts.constEnd() || !it->hasJs || it->jsContent.isEmpty())
+        if (it == m_boosts.constEnd() || !(js ? it->hasJs : it->hasCss))
             continue;
-        parts.append(it->jsContent);
+        QString const& content = js ? it->jsContent : it->cssContent;
+        if (!content.isEmpty())
+            parts.append(content);
     }
-    return parts.join(QStringLiteral("\n;\n"));
+    return parts.join(js ? QStringLiteral("\n;\n") : QStringLiteral("\n\n"));
 }
 
 void BoostsManager::applyCssToView(RavelWebViewItem* view)

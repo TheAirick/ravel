@@ -23,11 +23,37 @@
 #include <QWindow>
 
 #include <iostream>
+#include <optional>
 #include <utility>
 
 namespace Ravel {
 
 namespace {
+
+QVariantMap previewMap(QString const& sourceId, std::optional<ImportProfileKind> kind,
+    bool reading = false, QString const& error = {}, ImportCounts const& counts = {},
+    ImportTree const* tree = nullptr, int dupCount = 0)
+{
+    return {
+        { QStringLiteral("sourceId"), sourceId },
+        { QStringLiteral("kind"), kind ? importProfileKindToString(*kind) : QString() },
+        { QStringLiteral("isArdiaSession"), kind == ImportProfileKind::ArdiaSession },
+        { QStringLiteral("reading"), reading },
+        { QStringLiteral("folders"), counts.folders },
+        { QStringLiteral("bookmarks"), counts.bookmarks },
+        { QStringLiteral("pinned"), counts.pinned },
+        { QStringLiteral("essentials"), counts.essentials },
+        { QStringLiteral("openTabs"), counts.openTabs },
+        { QStringLiteral("availableEssentials"), tree ? static_cast<int>(tree->essentials.size()) : 0 },
+        { QStringLiteral("availableOpenTabs"), tree ? static_cast<int>(tree->openTabs.size()) : 0 },
+        { QStringLiteral("duplicatesInTarget"), dupCount },
+        { QStringLiteral("skippedUnsafe"), counts.skippedUnsafe },
+        { QStringLiteral("skippedCredentialed"), counts.skippedCredentialed },
+        { QStringLiteral("truncated"), counts.truncated },
+        { QStringLiteral("walFallbackUsed"), counts.walFallbackUsed },
+        { QStringLiteral("error"), error },
+    };
+}
 
 QString pluralize(int n, QString const& singular, QString const& plural)
 {
@@ -229,58 +255,14 @@ void BrowserImportService::previewSource(QString const& sourceId)
     if (!foundProfile && m_htmlProfile.has_value() && m_htmlProfile->sourceId == sourceId)
         foundProfile = &(*m_htmlProfile);
 
-    if (!foundProfile) {
+    if (!foundProfile || !foundProfile->disabledReason.isEmpty()) {
         if (m_busy) {
             m_busy = false;
             emit busyChanged();
         }
-        m_previewMap = QVariantMap {
-            { QStringLiteral("sourceId"), sourceId },
-            { QStringLiteral("kind"), QString() },
-            { QStringLiteral("isArdiaSession"), false },
-            { QStringLiteral("reading"), false },
-            { QStringLiteral("folders"), 0 },
-            { QStringLiteral("bookmarks"), 0 },
-            { QStringLiteral("pinned"), 0 },
-            { QStringLiteral("essentials"), 0 },
-            { QStringLiteral("openTabs"), 0 },
-            { QStringLiteral("availableEssentials"), 0 },
-            { QStringLiteral("availableOpenTabs"), 0 },
-            { QStringLiteral("duplicatesInTarget"), 0 },
-            { QStringLiteral("skippedUnsafe"), 0 },
-            { QStringLiteral("skippedCredentialed"), 0 },
-            { QStringLiteral("truncated"), false },
-            { QStringLiteral("walFallbackUsed"), false },
-            { QStringLiteral("error"), QString() },
-        };
-        emit previewChanged();
-        return;
-    }
-
-    if (!foundProfile->disabledReason.isEmpty()) {
-        if (m_busy) {
-            m_busy = false;
-            emit busyChanged();
-        }
-        m_previewMap = QVariantMap {
-            { QStringLiteral("sourceId"), sourceId },
-            { QStringLiteral("kind"), importProfileKindToString(foundProfile->kind) },
-            { QStringLiteral("isArdiaSession"), foundProfile->kind == ImportProfileKind::ArdiaSession },
-            { QStringLiteral("reading"), false },
-            { QStringLiteral("folders"), 0 },
-            { QStringLiteral("bookmarks"), 0 },
-            { QStringLiteral("pinned"), 0 },
-            { QStringLiteral("essentials"), 0 },
-            { QStringLiteral("openTabs"), 0 },
-            { QStringLiteral("availableEssentials"), 0 },
-            { QStringLiteral("availableOpenTabs"), 0 },
-            { QStringLiteral("duplicatesInTarget"), 0 },
-            { QStringLiteral("skippedUnsafe"), 0 },
-            { QStringLiteral("skippedCredentialed"), 0 },
-            { QStringLiteral("truncated"), false },
-            { QStringLiteral("walFallbackUsed"), false },
-            { QStringLiteral("error"), foundProfile->disabledReason },
-        };
+        m_previewMap = foundProfile
+            ? previewMap(sourceId, foundProfile->kind, false, foundProfile->disabledReason)
+            : previewMap(sourceId, std::nullopt);
         emit previewChanged();
         return;
     }
@@ -294,25 +276,7 @@ void BrowserImportService::previewSource(QString const& sourceId)
         m_busy = true;
         emit busyChanged();
     }
-    m_previewMap = QVariantMap {
-        { QStringLiteral("sourceId"), sourceId },
-        { QStringLiteral("kind"), importProfileKindToString(profileCopy.kind) },
-        { QStringLiteral("isArdiaSession"), profileCopy.kind == ImportProfileKind::ArdiaSession },
-        { QStringLiteral("reading"), true },
-        { QStringLiteral("folders"), 0 },
-        { QStringLiteral("bookmarks"), 0 },
-        { QStringLiteral("pinned"), 0 },
-        { QStringLiteral("essentials"), 0 },
-        { QStringLiteral("openTabs"), 0 },
-        { QStringLiteral("availableEssentials"), 0 },
-        { QStringLiteral("availableOpenTabs"), 0 },
-        { QStringLiteral("duplicatesInTarget"), 0 },
-        { QStringLiteral("skippedUnsafe"), 0 },
-        { QStringLiteral("skippedCredentialed"), 0 },
-        { QStringLiteral("truncated"), false },
-        { QStringLiteral("walFallbackUsed"), false },
-        { QStringLiteral("error"), QString() },
-    };
+    m_previewMap = previewMap(sourceId, profileCopy.kind, /*reading=*/true);
     emit previewChanged();
 
     auto const probeHook = makeProbeHook();
@@ -367,25 +331,13 @@ void BrowserImportService::previewSource(QString const& sourceId)
                 if (!tree.error.isEmpty()) {
                     self->m_cachedTree.reset();
                     self->m_cachedFullPlan.reset();
-                    self->m_previewMap = QVariantMap {
-                        { QStringLiteral("sourceId"), tree.sourceId },
-                        { QStringLiteral("kind"), importProfileKindToString(tree.kind) },
-                        { QStringLiteral("isArdiaSession"), tree.kind == ImportProfileKind::ArdiaSession },
-                        { QStringLiteral("reading"), false },
-                        { QStringLiteral("folders"), 0 },
-                        { QStringLiteral("bookmarks"), 0 },
-                        { QStringLiteral("pinned"), 0 },
-                        { QStringLiteral("essentials"), 0 },
-                        { QStringLiteral("openTabs"), 0 },
-                        { QStringLiteral("availableEssentials"), 0 },
-                        { QStringLiteral("availableOpenTabs"), 0 },
-                        { QStringLiteral("duplicatesInTarget"), 0 },
-                        { QStringLiteral("skippedUnsafe"), tree.counts.skippedUnsafe },
-                        { QStringLiteral("skippedCredentialed"), tree.counts.skippedCredentialed },
-                        { QStringLiteral("truncated"), tree.counts.truncated },
-                        { QStringLiteral("walFallbackUsed"), tree.counts.walFallbackUsed },
-                        { QStringLiteral("error"), tree.error },
-                    };
+                    // Keep safety diagnostics but never show partial item totals after a read error.
+                    ImportCounts counts;
+                    counts.skippedUnsafe = tree.counts.skippedUnsafe;
+                    counts.skippedCredentialed = tree.counts.skippedCredentialed;
+                    counts.truncated = tree.counts.truncated;
+                    counts.walFallbackUsed = tree.counts.walFallbackUsed;
+                    self->m_previewMap = previewMap(tree.sourceId, tree.kind, false, tree.error, counts);
                     emit self->previewChanged();
                     return;
                 }
@@ -548,29 +500,9 @@ void BrowserImportService::recomputePreviewForTarget()
 
     int const totalItems = static_cast<int>(m_cachedFullPlan->items.size());
     int const remainingAfterDedup = std::max(0, totalItems - dupCount);
-    bool const willTruncate = m_cachedFullPlan->counts.truncated
-        || (remainingAfterDedup > ImportLimits::kMaxImportedItems);
-    bool const isArdia = (m_cachedTree->kind == ImportProfileKind::ArdiaSession);
-
-    m_previewMap = QVariantMap {
-        { QStringLiteral("sourceId"), m_cachedTree->sourceId },
-        { QStringLiteral("kind"), importProfileKindToString(m_cachedTree->kind) },
-        { QStringLiteral("isArdiaSession"), isArdia },
-        { QStringLiteral("reading"), false },
-        { QStringLiteral("folders"), m_cachedFullPlan->counts.folders },
-        { QStringLiteral("bookmarks"), m_cachedFullPlan->counts.bookmarks },
-        { QStringLiteral("pinned"), m_cachedFullPlan->counts.pinned },
-        { QStringLiteral("essentials"), m_cachedFullPlan->counts.essentials },
-        { QStringLiteral("openTabs"), m_cachedFullPlan->counts.openTabs },
-        { QStringLiteral("availableEssentials"), static_cast<int>(m_cachedTree->essentials.size()) },
-        { QStringLiteral("availableOpenTabs"), static_cast<int>(m_cachedTree->openTabs.size()) },
-        { QStringLiteral("duplicatesInTarget"), dupCount },
-        { QStringLiteral("skippedUnsafe"), m_cachedFullPlan->counts.skippedUnsafe },
-        { QStringLiteral("skippedCredentialed"), m_cachedFullPlan->counts.skippedCredentialed },
-        { QStringLiteral("truncated"), willTruncate },
-        { QStringLiteral("walFallbackUsed"), m_cachedFullPlan->counts.walFallbackUsed },
-        { QStringLiteral("error"), QString() },
-    };
+    ImportCounts counts = m_cachedFullPlan->counts;
+    counts.truncated = counts.truncated || remainingAfterDedup > ImportLimits::kMaxImportedItems;
+    m_previewMap = previewMap(m_cachedTree->sourceId, m_cachedTree->kind, false, {}, counts, &*m_cachedTree, dupCount);
     emit previewChanged();
 }
 

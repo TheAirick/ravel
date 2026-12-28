@@ -91,6 +91,8 @@ signals:
     void boostsChanged();
 
 private:
+    enum class BoostKind { Css, Js };
+    QString combinedForUrl(QString const& rawUrl, BoostKind kind) const;
     struct DomainBoostFiles {
         bool hasCss { false };
         bool hasJs { false };

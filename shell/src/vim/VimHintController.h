@@ -106,6 +106,7 @@ signals:
 private:
     RavelConfig* effectiveConfig() const;
     void connectConfigSignals();
+    void resetState(bool clearPageHints);
     void activateTarget(HintTarget const& target);
 
     bool m_active { false };

@@ -246,62 +246,13 @@ void RavelConfig::reloadInternal(bool preservePreviousOnError, bool allowDigestS
     QSet<QString> visitedThemeFiles;
     QStringList collectedIncludes;
     QString resolvedThemePath;
-    if (valid) {
+    if (valid && (!candidate.themeInclude.isEmpty() || !m_themePath.isEmpty())) {
+        bool const useInclude = !candidate.themeInclude.isEmpty();
         QString const configBaseDir = m_configPath.isEmpty() ? QString() : QFileInfo(m_configPath).absolutePath();
-        if (!candidate.themeInclude.isEmpty()) {
-            QString const includePath = expand_include_path(candidate.themeInclude, configBaseDir);
-            QFileInfo const incInfo(includePath);
-            QString const canonical = incInfo.exists() ? incInfo.canonicalFilePath() : incInfo.absoluteFilePath();
-            collectedIncludes.append(includePath);
-            resolvedThemePath = includePath;
-            if (!canonical.isEmpty() && !visitedThemeFiles.contains(canonical)) {
-                visitedThemeFiles.insert(canonical);
-                ReadFileResult const incRead = readRegularFileUtf8(includePath, kMaxThemeFileBytes);
-                if (incRead.status == ReadFileStatus::Ok) {
-                    if (!incRead.content.isEmpty()
-                        && !applyThemeToml(
-                            candidate,
-                            incRead.content,
-                            incInfo.absolutePath(),
-                            1,
-                            visitedThemeFiles,
-                            collectedIncludes,
-                            err)) {
-                        valid = false;
-                        failedFileLabel = QStringLiteral("theme.toml");
-                    }
-                } else if (incRead.status != ReadFileStatus::NotFound) {
-                    valid = false;
-                    failedFileLabel = QStringLiteral("theme.toml");
-                    err = incRead.error;
-                }
-            }
-        } else if (!m_themePath.isEmpty()) {
-            QFileInfo const themeInfo(m_themePath);
-            QString const canonical = themeInfo.exists() ? themeInfo.canonicalFilePath() : themeInfo.absoluteFilePath();
-            if (!canonical.isEmpty())
-                visitedThemeFiles.insert(canonical);
-            ReadFileResult const themeRead = readRegularFileUtf8(m_themePath, kMaxThemeFileBytes);
-            if (themeRead.status == ReadFileStatus::Ok) {
-                resolvedThemePath = m_themePath;
-                if (!themeRead.content.isEmpty()
-                    && !applyThemeToml(
-                        candidate,
-                        themeRead.content,
-                        themeInfo.absolutePath(),
-                        0,
-                        visitedThemeFiles,
-                        collectedIncludes,
-                        err)) {
-                    valid = false;
-                    failedFileLabel = QStringLiteral("theme.toml");
-                }
-            } else if (themeRead.status != ReadFileStatus::NotFound) {
-                valid = false;
-                failedFileLabel = QStringLiteral("theme.toml");
-                err = themeRead.error;
-            }
-        }
+        QString const path = useInclude ? expand_include_path(candidate.themeInclude, configBaseDir) : m_themePath;
+        valid = loadThemeFile(candidate, path, useInclude ? 1 : 0, visitedThemeFiles, collectedIncludes, err, &resolvedThemePath);
+        if (!valid)
+            failedFileLabel = QStringLiteral("theme.toml");
     }
 
     if (!valid) {

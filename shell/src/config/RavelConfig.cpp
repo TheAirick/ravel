@@ -65,24 +65,24 @@ RavelConfig* RavelConfig::create(QQmlEngine*, QJSEngine*)
     return inst;
 }
 
-QString RavelConfig::defaultConfigPath()
+static QDir defaultConfigDir()
 {
     QString configBase = QString::fromLocal8Bit(qgetenv("XDG_CONFIG_HOME")).trimmed();
     if (configBase.isEmpty())
         configBase = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation);
     if (configBase.isEmpty())
         configBase = QDir::homePath() + QStringLiteral("/.config");
-    return QDir(configBase).filePath(QStringLiteral("ravel/config.toml"));
+    return QDir(configBase);
+}
+
+QString RavelConfig::defaultConfigPath()
+{
+    return defaultConfigDir().filePath(QStringLiteral("ravel/config.toml"));
 }
 
 QString RavelConfig::defaultThemePath()
 {
-    QString configBase = QString::fromLocal8Bit(qgetenv("XDG_CONFIG_HOME")).trimmed();
-    if (configBase.isEmpty())
-        configBase = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation);
-    if (configBase.isEmpty())
-        configBase = QDir::homePath() + QStringLiteral("/.config");
-    return QDir(configBase).filePath(QStringLiteral("ravel/theme.toml"));
+    return defaultConfigDir().filePath(QStringLiteral("ravel/theme.toml"));
 }
 
 void RavelConfig::setStartupAlphaBuffer(bool enabled)

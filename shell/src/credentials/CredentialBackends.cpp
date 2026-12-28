@@ -1018,27 +1018,23 @@ bool CredentialBackends::fetchSecretForBackend(
         return false;
     }
 
-    if (providerId == QStringLiteral("1password")) {
+    auto fetchTotp = [&](QStringList const& args, int timeoutMs) {
         QByteArray stdoutBuf;
-        if (totpOnly) {
-            bool const ok = runTool(
-                providerId,
-                programPath,
-                { QStringLiteral("item"), QStringLiteral("get"), QStringLiteral("--otp"), QStringLiteral("--"), itemId },
-                stdoutBuf,
-                errorOut,
-                kOnePasswordTimeoutMs,
-                kMaxSecretStdoutBytes);
-            if (!ok)
-                return false;
-            out.totp = extractCleanTotpDigits(QString::fromUtf8(stdoutBuf));
-            secureWipeByteArray(stdoutBuf);
-            if (out.totp.isEmpty()) {
-                errorOut = QStringLiteral("No one-time code available for this login.");
-                return false;
-            }
-            return true;
+        if (!runTool(providerId, programPath, args, stdoutBuf, errorOut, timeoutMs, kMaxSecretStdoutBytes))
+            return false;
+        out.totp = extractCleanTotpDigits(QString::fromUtf8(stdoutBuf));
+        secureWipeByteArray(stdoutBuf);
+        if (out.totp.isEmpty()) {
+            errorOut = QStringLiteral("No one-time code available for this login.");
+            return false;
         }
+        return true;
+    };
+
+    if (providerId == QStringLiteral("1password")) {
+        if (totpOnly)
+            return fetchTotp({ QStringLiteral("item"), QStringLiteral("get"), QStringLiteral("--otp"), QStringLiteral("--"), itemId }, kOnePasswordTimeoutMs);
+        QByteArray stdoutBuf;
         bool const ok = runTool(
             providerId,
             programPath,
@@ -1078,26 +1074,9 @@ bool CredentialBackends::fetchSecretForBackend(
     }
 
     if (providerId == QStringLiteral("bitwarden")) {
+        if (totpOnly)
+            return fetchTotp({ QStringLiteral("code"), QStringLiteral("--"), itemId }, kDefaultTimeoutMs);
         QByteArray stdoutBuf;
-        if (totpOnly) {
-            bool const ok = runTool(
-                providerId,
-                programPath,
-                { QStringLiteral("code"), QStringLiteral("--"), itemId },
-                stdoutBuf,
-                errorOut,
-                kDefaultTimeoutMs,
-                kMaxSecretStdoutBytes);
-            if (!ok)
-                return false;
-            out.totp = extractCleanTotpDigits(QString::fromUtf8(stdoutBuf));
-            secureWipeByteArray(stdoutBuf);
-            if (out.totp.isEmpty()) {
-                errorOut = QStringLiteral("No one-time code available for this login.");
-                return false;
-            }
-            return true;
-        }
         bool const ok = runTool(
             providerId,
             programPath,
@@ -1119,48 +1098,22 @@ bool CredentialBackends::fetchSecretForBackend(
             errorOut = QStringLiteral("KeePassXC database path not configured.");
             return false;
         }
+        if (totpOnly)
+            return fetchTotp({ QStringLiteral("show"), QStringLiteral("--totp"), QStringLiteral("--"), dbPath, itemId }, kDefaultTimeoutMs);
         QByteArray stdoutBuf;
-        QStringList const args = totpOnly
-            ? QStringList { QStringLiteral("show"), QStringLiteral("--totp"), QStringLiteral("--"), dbPath, itemId }
-            : QStringList { QStringLiteral("show"), QStringLiteral("--show-protected"), QStringLiteral("--"), dbPath, itemId };
+        QStringList const args { QStringLiteral("show"), QStringLiteral("--show-protected"), QStringLiteral("--"), dbPath, itemId };
         bool const ok = runTool(providerId, programPath, args, stdoutBuf, errorOut, kDefaultTimeoutMs, kMaxSecretStdoutBytes);
         if (!ok)
             return false;
-        if (totpOnly) {
-            out.totp = extractCleanTotpDigits(QString::fromUtf8(stdoutBuf));
-            secureWipeByteArray(stdoutBuf);
-            if (out.totp.isEmpty()) {
-                errorOut = QStringLiteral("No one-time code available for this login.");
-                return false;
-            }
-            return true;
-        }
         bool const parsed = parseKeepassxcShowOutput(stdoutBuf, out, /*includeTotp=*/false);
         secureWipeByteArray(stdoutBuf);
         return parsed;
     }
 
     if (providerId == QStringLiteral("pass")) {
+        if (totpOnly)
+            return fetchTotp({ QStringLiteral("otp"), QStringLiteral("--"), itemId }, kDefaultTimeoutMs);
         QByteArray stdoutBuf;
-        if (totpOnly) {
-            bool const ok = runTool(
-                providerId,
-                programPath,
-                { QStringLiteral("otp"), QStringLiteral("--"), itemId },
-                stdoutBuf,
-                errorOut,
-                kDefaultTimeoutMs,
-                kMaxSecretStdoutBytes);
-            if (!ok)
-                return false;
-            out.totp = extractCleanTotpDigits(QString::fromUtf8(stdoutBuf));
-            secureWipeByteArray(stdoutBuf);
-            if (out.totp.isEmpty()) {
-                errorOut = QStringLiteral("No one-time code available for this login.");
-                return false;
-            }
-            return true;
-        }
         bool const ok = runTool(
             providerId,
             programPath,

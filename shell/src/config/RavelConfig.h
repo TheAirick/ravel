@@ -6,6 +6,7 @@
 #include <QByteArray>
 #include <QColor>
 #include <QFileSystemWatcher>
+#include <QList>
 #include <QMap>
 #include <QObject>
 #include <QQmlEngine>
@@ -657,6 +658,8 @@ public:
     Q_INVOKABLE void setAutomationUploadFolders(QStringList const& folders);
     int automationRevision() const { return m_automationRevision; }
     Q_INVOKABLE QString normalizeAutomationDomain(QString const& raw) const;
+    // The optional display name remains for existing QML and C++ callers.
+    // Only the stable Space ID participates in policy lookup.
     Q_INVOKABLE QString spaceAutomationTrust(QString const& spaceKey, QString const& spaceName = QString()) const;
     Q_INVOKABLE bool spaceAutomationAllowAuth(QString const& spaceKey, QString const& spaceName = QString()) const;
     Q_INVOKABLE QString spaceLoginsMode(QString const& spaceKey, QString const& spaceName = QString()) const;
@@ -921,6 +924,8 @@ private:
     // Unknown sections/keys are skipped and listed in `warningsOut` (forward compatibility).
     static bool applyConfigToml(ConfigState& target, QString const& content, QString& errorOut, QStringList* warningsOut = nullptr);
     void setConfigWarnings(QStringList warnings);
+    static bool loadThemeFile(ConfigState& target, QString const& path, int includeDepth,
+        QSet<QString>& visited, QStringList& includes, QString& errorOut, QString* resolvedPath = nullptr);
     static bool applyThemeToml(
         ConfigState& target,
         QString const& content,
@@ -936,6 +941,8 @@ private:
     void updateFileWatchers();
 
     void writeLifecycleKind(QString const& kind, QString const& level, QString const& unloadAfter);
+    void commitRemovals(QList<ConfigEditKey> const& keys);
+    void scheduleSettingsSave();
     void commitSetting(
         QString const& section,
         QString const& key,

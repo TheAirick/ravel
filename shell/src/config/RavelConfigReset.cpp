@@ -482,9 +482,108 @@ void RavelConfig::resetKey(QString const& section, QString const& key)
     });
 }
 
+// Legacy reset categories combine subsets of the current Settings pages.
+// Keep their exact key sets, including the narrower lifecycle reset for tabs.
+namespace {
+
+QList<ConfigEditKey> searchKeys()
+{
+    return {
+        { QStringLiteral("search"), QStringLiteral("engine") },
+        { QStringLiteral("search"), QStringLiteral("custom_url") },
+    };
+}
+
+QList<ConfigEditKey> tabKeys()
+{
+    return {
+        { QStringLiteral("tabs"), QStringLiteral("essential_glow") },
+        { QStringLiteral("tabs"), QStringLiteral("close_button_behavior") },
+        { QStringLiteral("tabs"), QStringLiteral("show_close_on_active") },
+        { QStringLiteral("tabs"), QStringLiteral("link_open_position") },
+        { QStringLiteral("tabs"), QStringLiteral("switch_on_middle_click") },
+        { QStringLiteral("tabs"), QStringLiteral("inherit_folder") },
+        { QStringLiteral("tabs"), QStringLiteral("hover_cards") },
+        { QStringLiteral("tabs"), QStringLiteral("new_tab_page") },
+        { QStringLiteral("tabs"), QStringLiteral("new_tab_url") },
+        { QStringLiteral("tabs"), QStringLiteral("start_page_layout") },
+        { QStringLiteral("tabs"), QStringLiteral("start_page_shortcut_labels") },
+        { QStringLiteral("tabs"), QStringLiteral("start_page_shortcuts") },
+        { QStringLiteral("sidebar"), QStringLiteral("new_tab_position") },
+        { QStringLiteral("tabs"), QStringLiteral("archive_after") },
+        { QStringLiteral("sidebar"), QStringLiteral("stack_popover_trigger") },
+        { QStringLiteral("tabs"), QStringLiteral("collapsed_group_shows") },
+    };
+}
+
+QList<ConfigEditKey> lifecycleKeys(bool includeNotifications)
+{
+    QList<ConfigEditKey> keys {
+        { QStringLiteral("lifecycle"), QStringLiteral("enabled") },
+        { QStringLiteral("lifecycle"), QStringLiteral("freeze_after") },
+        { QStringLiteral("lifecycle"), QStringLiteral("discard_after") },
+        { QStringLiteral("lifecycle"), QStringLiteral("psi_discard") },
+        { QStringLiteral("lifecycle"), QStringLiteral("psi_level") },
+        { QStringLiteral("lifecycle"), QStringLiteral("psi_stall_ms") },
+        { QStringLiteral("lifecycle"), QStringLiteral("exempt_pinned") },
+        { QStringLiteral("lifecycle"), QStringLiteral("exempt_audio") },
+    };
+    if (includeNotifications)
+        keys.append({ QStringLiteral("lifecycle"), QStringLiteral("notifications_doze") });
+    keys.append({ QStringLiteral("lifecycle"), QStringLiteral("memory_budget") });
+    return keys;
+}
+
+QList<ConfigEditKey> mediaKeys()
+{
+    return {
+        { QStringLiteral("media"), QStringLiteral("auto_pip") },
+        { QStringLiteral("media"), QStringLiteral("mini_player") },
+        { QStringLiteral("media"), QStringLiteral("mpris") },
+        { QStringLiteral("media"), QStringLiteral("hide_when_watching") },
+        { QStringLiteral("media"), QStringLiteral("playing_elsewhere") },
+        { QStringLiteral("media"), QStringLiteral("paused_elsewhere") },
+        { QStringLiteral("media"), QStringLiteral("left_paused") },
+        { QStringLiteral("media"), QStringLiteral("keep_paused") },
+    };
+}
+
+QList<ConfigEditKey> miniRavelKeys()
+{
+    return {
+        { QStringLiteral("peek"), QStringLiteral("enabled") },
+        { QStringLiteral("peek"), QStringLiteral("open_external_links_in_peek") },
+        { QStringLiteral("peek"), QStringLiteral("new_tab_links") },
+        { QStringLiteral("peek"), QStringLiteral("pinned_links") },
+        { QStringLiteral("peek"), QStringLiteral("tab_links") },
+    };
+}
+
+QList<ConfigEditKey> paletteKeys()
+{
+    return {
+        { QStringLiteral("palette"), QStringLiteral("enabled") },
+        { QStringLiteral("palette"), QStringLiteral("provider") },
+        { QStringLiteral("palette"), QStringLiteral("disable_builtin_when_external") },
+    };
+}
+
+QList<ConfigEditKey> shortcutKeys()
+{
+    return {
+        { QStringLiteral("palette"), QStringLiteral("shortcut") },
+        { QStringLiteral("actions"), QStringLiteral("enabled") },
+        { QStringLiteral("actions"), QStringLiteral("disabled") },
+        { QStringLiteral("vim"), QStringLiteral("enabled") },
+        { QStringLiteral("vim"), QStringLiteral("hint_chars") },
+    };
+}
+
+}
+
 void RavelConfig::resetCategory(QString const& category)
 {
-    QVector<ConfigEditKey> keys;
+    QList<ConfigEditKey> keys;
     if (category == QStringLiteral("appearance")) {
         keys = {
             { QStringLiteral("theme"), QStringLiteral("mode") },
@@ -504,52 +603,12 @@ void RavelConfig::resetCategory(QString const& category)
             { QStringLiteral("appearance"), QStringLiteral("app_icon_desktop") },
         };
     } else if (category == QStringLiteral("tabs")) {
-        keys = {
-            { QStringLiteral("search"), QStringLiteral("engine") },
-            { QStringLiteral("search"), QStringLiteral("custom_url") },
-            { QStringLiteral("tabs"), QStringLiteral("essential_glow") },
-            { QStringLiteral("tabs"), QStringLiteral("close_button_behavior") },
-            { QStringLiteral("tabs"), QStringLiteral("show_close_on_active") },
-            { QStringLiteral("tabs"), QStringLiteral("link_open_position") },
-            { QStringLiteral("tabs"), QStringLiteral("switch_on_middle_click") },
-            { QStringLiteral("tabs"), QStringLiteral("inherit_folder") },
-            { QStringLiteral("tabs"), QStringLiteral("hover_cards") },
-            { QStringLiteral("tabs"), QStringLiteral("new_tab_page") },
-            { QStringLiteral("tabs"), QStringLiteral("new_tab_url") },
-            { QStringLiteral("tabs"), QStringLiteral("start_page_layout") },
-            { QStringLiteral("tabs"), QStringLiteral("start_page_shortcut_labels") },
-            { QStringLiteral("tabs"), QStringLiteral("start_page_shortcuts") },
-            { QStringLiteral("sidebar"), QStringLiteral("new_tab_position") },
-            { QStringLiteral("tabs"), QStringLiteral("archive_after") },
-            { QStringLiteral("sidebar"), QStringLiteral("stack_popover_trigger") },
-            { QStringLiteral("tabs"), QStringLiteral("collapsed_group_shows") },
-            { QStringLiteral("lifecycle"), QStringLiteral("enabled") },
-            { QStringLiteral("lifecycle"), QStringLiteral("freeze_after") },
-            { QStringLiteral("lifecycle"), QStringLiteral("discard_after") },
-            { QStringLiteral("lifecycle"), QStringLiteral("psi_discard") },
-            { QStringLiteral("lifecycle"), QStringLiteral("psi_level") },
-            { QStringLiteral("lifecycle"), QStringLiteral("psi_stall_ms") },
-            { QStringLiteral("lifecycle"), QStringLiteral("exempt_pinned") },
-            { QStringLiteral("lifecycle"), QStringLiteral("exempt_audio") },
-            { QStringLiteral("lifecycle"), QStringLiteral("memory_budget") },
-        };
+        keys = searchKeys() + tabKeys() + lifecycleKeys(/*includeNotifications=*/false);
     } else if (category == QStringLiteral("search")) {
-        keys = {
-            { QStringLiteral("search"), QStringLiteral("engine") },
-            { QStringLiteral("search"), QStringLiteral("custom_url") },
-        };
+        keys = searchKeys();
     } else if (category == QStringLiteral("lifecycle")) {
-        keys = {
-            { QStringLiteral("lifecycle"), QStringLiteral("enabled") },
-            { QStringLiteral("lifecycle"), QStringLiteral("freeze_after") },
-            { QStringLiteral("lifecycle"), QStringLiteral("discard_after") },
-            { QStringLiteral("lifecycle"), QStringLiteral("psi_discard") },
-            { QStringLiteral("lifecycle"), QStringLiteral("psi_level") },
-            { QStringLiteral("lifecycle"), QStringLiteral("psi_stall_ms") },
-            { QStringLiteral("lifecycle"), QStringLiteral("exempt_pinned") },
-            { QStringLiteral("lifecycle"), QStringLiteral("exempt_audio") },
-            { QStringLiteral("lifecycle"), QStringLiteral("notifications_doze") },
-            { QStringLiteral("lifecycle"), QStringLiteral("memory_budget") },
+        keys = lifecycleKeys(/*includeNotifications=*/true);
+        keys += QList<ConfigEditKey> {
             { QStringLiteral("lifecycle.essentials"), QStringLiteral("sleep") },
             { QStringLiteral("lifecycle.essentials"), QStringLiteral("unload_after") },
             { QStringLiteral("lifecycle.pinned"), QStringLiteral("sleep") },
@@ -558,21 +617,7 @@ void RavelConfig::resetCategory(QString const& category)
             { QStringLiteral("lifecycle.today"), QStringLiteral("unload_after") },
         };
     } else if (category == QStringLiteral("media")) {
-        keys = {
-            { QStringLiteral("media"), QStringLiteral("auto_pip") },
-            { QStringLiteral("media"), QStringLiteral("mini_player") },
-            { QStringLiteral("media"), QStringLiteral("mpris") },
-            { QStringLiteral("media"), QStringLiteral("hide_when_watching") },
-            { QStringLiteral("media"), QStringLiteral("playing_elsewhere") },
-            { QStringLiteral("media"), QStringLiteral("paused_elsewhere") },
-            { QStringLiteral("media"), QStringLiteral("left_paused") },
-            { QStringLiteral("media"), QStringLiteral("keep_paused") },
-            { QStringLiteral("peek"), QStringLiteral("enabled") },
-            { QStringLiteral("peek"), QStringLiteral("open_external_links_in_peek") },
-            { QStringLiteral("peek"), QStringLiteral("new_tab_links") },
-            { QStringLiteral("peek"), QStringLiteral("pinned_links") },
-            { QStringLiteral("peek"), QStringLiteral("tab_links") },
-        };
+        keys = mediaKeys() + miniRavelKeys();
     } else if (category == QStringLiteral("fallback")) {
         keys = {
             { QStringLiteral("fallback"), QStringLiteral("browser") },
@@ -580,73 +625,23 @@ void RavelConfig::resetCategory(QString const& category)
             { QStringLiteral("fallback"), QStringLiteral("domains") },
         };
     } else if (category == QStringLiteral("palette") || category == QStringLiteral("shortcuts")) {
-        keys = {
-            { QStringLiteral("palette"), QStringLiteral("enabled") },
-            { QStringLiteral("palette"), QStringLiteral("provider") },
-            { QStringLiteral("palette"), QStringLiteral("disable_builtin_when_external") },
-            { QStringLiteral("palette"), QStringLiteral("shortcut") },
-            { QStringLiteral("actions"), QStringLiteral("enabled") },
-            { QStringLiteral("actions"), QStringLiteral("disabled") },
-            { QStringLiteral("vim"), QStringLiteral("enabled") },
-            { QStringLiteral("vim"), QStringLiteral("hint_chars") },
-        };
+        keys = paletteKeys() + shortcutKeys();
     } else if (category == QStringLiteral("page:general")) {
         // RAV-51 General page: Search, Scrolling, Command Palette and Mini Ravel cards.
-        keys = {
-            { QStringLiteral("search"), QStringLiteral("engine") },
-            { QStringLiteral("search"), QStringLiteral("custom_url") },
-            { QStringLiteral("scrolling"), QStringLiteral("smooth") },
-            { QStringLiteral("palette"), QStringLiteral("enabled") },
-            { QStringLiteral("palette"), QStringLiteral("provider") },
-            { QStringLiteral("palette"), QStringLiteral("disable_builtin_when_external") },
-            { QStringLiteral("peek"), QStringLiteral("enabled") },
-            { QStringLiteral("peek"), QStringLiteral("open_external_links_in_peek") },
-            { QStringLiteral("peek"), QStringLiteral("new_tab_links") },
-            { QStringLiteral("peek"), QStringLiteral("pinned_links") },
-            { QStringLiteral("peek"), QStringLiteral("tab_links") },
-        };
+        keys = searchKeys();
+        keys.append({ QStringLiteral("scrolling"), QStringLiteral("smooth") });
+        keys += paletteKeys();
+        keys += miniRavelKeys();
     } else if (category == QStringLiteral("scrolling")) {
         keys = {
             { QStringLiteral("scrolling"), QStringLiteral("smooth") },
         };
     } else if (category == QStringLiteral("page:tabs")) {
-        keys = {
-            { QStringLiteral("tabs"), QStringLiteral("essential_glow") },
-            { QStringLiteral("tabs"), QStringLiteral("close_button_behavior") },
-            { QStringLiteral("tabs"), QStringLiteral("show_close_on_active") },
-            { QStringLiteral("tabs"), QStringLiteral("link_open_position") },
-            { QStringLiteral("tabs"), QStringLiteral("switch_on_middle_click") },
-            { QStringLiteral("tabs"), QStringLiteral("inherit_folder") },
-            { QStringLiteral("tabs"), QStringLiteral("hover_cards") },
-            { QStringLiteral("tabs"), QStringLiteral("new_tab_page") },
-            { QStringLiteral("tabs"), QStringLiteral("new_tab_url") },
-            { QStringLiteral("tabs"), QStringLiteral("start_page_layout") },
-            { QStringLiteral("tabs"), QStringLiteral("start_page_shortcut_labels") },
-            { QStringLiteral("tabs"), QStringLiteral("start_page_shortcuts") },
-            { QStringLiteral("sidebar"), QStringLiteral("new_tab_position") },
-            { QStringLiteral("tabs"), QStringLiteral("archive_after") },
-            { QStringLiteral("sidebar"), QStringLiteral("stack_popover_trigger") },
-            { QStringLiteral("tabs"), QStringLiteral("collapsed_group_shows") },
-        };
+        keys = tabKeys();
     } else if (category == QStringLiteral("page:media")) {
-        keys = {
-            { QStringLiteral("media"), QStringLiteral("auto_pip") },
-            { QStringLiteral("media"), QStringLiteral("mini_player") },
-            { QStringLiteral("media"), QStringLiteral("mpris") },
-            { QStringLiteral("media"), QStringLiteral("hide_when_watching") },
-            { QStringLiteral("media"), QStringLiteral("playing_elsewhere") },
-            { QStringLiteral("media"), QStringLiteral("paused_elsewhere") },
-            { QStringLiteral("media"), QStringLiteral("left_paused") },
-            { QStringLiteral("media"), QStringLiteral("keep_paused") },
-        };
+        keys = mediaKeys();
     } else if (category == QStringLiteral("page:shortcuts")) {
-        keys = {
-            { QStringLiteral("palette"), QStringLiteral("shortcut") },
-            { QStringLiteral("actions"), QStringLiteral("enabled") },
-            { QStringLiteral("actions"), QStringLiteral("disabled") },
-            { QStringLiteral("vim"), QStringLiteral("enabled") },
-            { QStringLiteral("vim"), QStringLiteral("hint_chars") },
-        };
+        keys = shortcutKeys();
     } else if (category == QStringLiteral("boosts")) {
         keys = {
             { QStringLiteral("boosts"), QStringLiteral("enabled") },
@@ -717,27 +712,7 @@ void RavelConfig::resetCategory(QString const& category)
     if (m_state.darkMode != prevDark)
         emit darkModeChanged();
 
-    m_savedResetTimer.stop();
-    for (auto const& pair : keys) {
-        if (!m_persistenceEnabled)
-            m_sessionOverrides.insert(pair, ConfigTomlValue::remove());
-        else
-            m_pendingEdits.insert(pair, ConfigTomlValue::remove());
-    }
-
-    if (!m_persistenceEnabled) {
-        setSaveState(QStringLiteral("session-only"), QStringLiteral("Saving is off for this session."), false);
-        return;
-    }
-    if (!m_lastConfigFileValid) {
-        setSaveState(QStringLiteral("blocked"), m_lastConfigError, false);
-        return;
-    }
-
-    setSaveState(QStringLiteral("pending"), {}, m_readOnlyConfig);
-    m_saveTimer.start();
-    if (!m_saveMaxWaitTimer.isActive())
-        m_saveMaxWaitTimer.start();
+    commitRemovals(keys);
 }
 
 }
