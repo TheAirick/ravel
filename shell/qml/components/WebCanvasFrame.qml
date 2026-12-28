@@ -128,8 +128,6 @@ Item {
             mainStartPage.focusSearch(Boolean(selectText))
     }
 
-    property var _activeContextMenuData: null
-    property Item _activeContextMenuView: null
     property var _activeAutofillContext: null
     property bool _autofillTryingAgain: false // "Try again" was clicked for the current field
     property Item _activeAutofillView: null
@@ -154,139 +152,11 @@ Item {
     signal webContextToastRequested(string message, bool isInfo)
 
     function isHttpUrl(raw) {
-        if (!raw)
-            return false
-        if (canvasFrame.tabManager && canvasFrame.tabManager.isWebNavigableUrl)
-            return canvasFrame.tabManager.isWebNavigableUrl(String(raw))
-        var lower = String(raw).trim().toLowerCase()
-        return lower.indexOf("http://") === 0 || lower.indexOf("https://") === 0
+        return webContextMenu.isHttpUrl(raw)
     }
 
     function buildWebContextMenuItems(ctx) {
-        if (!ctx)
-            return []
-        var items = []
-        function pushSep() {
-            if (items.length > 0 && !items[items.length - 1].separator)
-                items.push({ separator: true })
-        }
-
-        var linkUrl = String(ctx.linkUrl || "").trim()
-        var imageUrl = String(ctx.imageUrl || "").trim()
-        var mediaUrl = String(ctx.mediaUrl || "").trim()
-        var pageUrl = String(ctx.pageUrl || "").trim()
-        var selectedText = String(ctx.selectedText || "")
-        var cleanSelection = RavelConfig.normalizeSearchQuery(selectedText)
-        var hasSelection = Boolean(ctx.hasSelection)
-        var hasSearchableSelection = (ctx.hasSelection === undefined ? selectedText.length > 0 : hasSelection) && cleanSelection.length > 0
-        var selectionWebUrl = hasSearchableSelection ? RavelConfig.extractNavigableWebUrl(selectedText) : ""
-        var openAddressLabel = selectionWebUrl.length > 0 ? RavelConfig.formatOpenAddressLabel(selectionWebUrl, 28) : ""
-        var isEditable = Boolean(ctx.isEditable)
-        var imageCanBeCopied = Boolean(ctx.imageCanBeCopied)
-        var isVideo = Boolean(ctx.isVideo)
-        var mediaPlaying = Boolean(ctx.mediaPlaying)
-        var mediaMuted = Boolean(ctx.mediaMuted)
-        var canGoBack = Boolean(ctx.canGoBack)
-        var canGoForward = Boolean(ctx.canGoForward)
-
-        if (hasSearchableSelection) {
-            items.push({
-                id: "web:search-selection",
-                label: RavelConfig.searchActionLabel(cleanSelection, 24)
-            })
-            if (RavelConfig.peekEnabled) {
-                items.push({
-                    id: "web:search-selection-peek",
-                    label: qsTr("Search in Mini Ravel")
-                })
-            }
-            if (openAddressLabel.length > 0) {
-                items.push({
-                    id: "web:open-selection-url",
-                    label: openAddressLabel
-                })
-            }
-            pushSep()
-        }
-
-        if (linkUrl.length > 0) {
-            if (isHttpUrl(linkUrl)) {
-                items.push({ id: "web:open-link-new-tab", label: qsTr("Open Link in New Tab") })
-                if (RavelConfig.peekEnabled)
-                    items.push({ id: "web:open-link-peek", label: qsTr("Open Link in Mini Ravel") })
-            }
-            items.push({ id: "web:copy-link", label: qsTr("Copy Link Address") })
-            pushSep()
-        }
-
-        if (imageUrl.length > 0) {
-            if (isHttpUrl(imageUrl))
-                items.push({ id: "web:open-image-new-tab", label: qsTr("Open Image in New Tab") })
-            if (imageCanBeCopied)
-                items.push({ id: "web:copy-image", label: qsTr("Copy Image") })
-            items.push({ id: "web:copy-image-address", label: qsTr("Copy Image Address") })
-            pushSep()
-        }
-
-        if (isVideo || mediaUrl.length > 0) {
-            items.push({ id: "web:media-toggle-play", label: mediaPlaying ? qsTr("Pause") : qsTr("Play") })
-            items.push({ id: "web:media-toggle-mute", label: mediaMuted ? qsTr("Unmute") : qsTr("Mute") })
-            pushSep()
-        }
-
-        if (isEditable) {
-            items.push({ id: "web:cut-selection", label: qsTr("Cut"), shortcut: "Ctrl+X", enabled: hasSelection })
-            items.push({ id: "web:copy-selection", label: qsTr("Copy"), shortcut: "Ctrl+C", enabled: hasSelection })
-            items.push({ id: "web:paste", label: qsTr("Paste"), shortcut: "Ctrl+V" })
-            items.push({ id: "web:paste-plain-text", label: qsTr("Paste as Plain Text"), shortcut: "Ctrl+Shift+V" })
-            items.push({ id: "web:select-all", label: qsTr("Select All"), shortcut: "Ctrl+A" })
-            if (RavelConfig.credentialsEnabled && CredentialManager.isOriginEligible(pageUrl)) {
-                pushSep()
-                items.push({
-                    id: "web:fill-password",
-                    label: qsTr("Fill Password\u2026"),
-                    icon: "lightning-bolt",
-                    shortcut: "Ctrl+Shift+\\"
-                })
-            }
-            pushSep()
-        } else if (hasSelection) {
-            items.push({ id: "web:copy-selection", label: qsTr("Copy"), shortcut: "Ctrl+C" })
-            pushSep()
-        }
-
-        if (!hasSearchableSelection) {
-            items.push({ id: "web:back", label: qsTr("Back"), enabled: canGoBack })
-            items.push({ id: "web:forward", label: qsTr("Forward"), enabled: canGoForward })
-            items.push({ id: "web:reload", label: qsTr("Reload") })
-            if (isHttpUrl(pageUrl)) {
-                items.push({
-                    id: "web:open-fallback",
-                    label: qsTr("Open in Fallback Browser"),
-                    shortcut: "Ctrl+Shift+F"
-                })
-            }
-        }
-
-        var matchedActions = ContextActionsManager.matchingActions(ctx)
-        if (matchedActions && matchedActions.length > 0) {
-            pushSep()
-            for (var i = 0; i < matchedActions.length; ++i) {
-                var act = matchedActions[i]
-                var actId = String(act.id || "")
-                if (actId.length === 0)
-                    continue
-                items.push({
-                    id: "action:" + actId,
-                    label: String(act.label || actId)
-                })
-            }
-        }
-
-        while (items.length > 0 && items[items.length - 1].separator)
-            items.pop()
-
-        return items
+        return webContextMenu.buildItems(ctx)
     }
 
     // Why there is nothing to fill, in plain words (RAV-316).
@@ -378,198 +248,15 @@ Item {
     }
 
     function openWebContextMenu(webView, ctx) {
-        if (!webView || !ctx)
-            return
-        var items = buildWebContextMenuItems(ctx)
-        if (!items || items.length === 0)
-            return
-        _activeContextMenuView = webView
-        _activeContextMenuData = ctx
-        webContextMenu.menuItems = items
-        var lx = Number(ctx.x || 0)
-        var ly = Number(ctx.y || 0)
-        webContextMenu.openAt(webView, lx, ly)
+        webContextMenu.openFor(webView, ctx)
     }
 
     function handleWebContextMenuAction(actionId) {
-        var ctx = _activeContextMenuData
-        var view = _activeContextMenuView
-        if (!ctx)
-            return
-
-        var tabId = Number(ctx.tabId !== undefined ? ctx.tabId : -1)
-        var effectiveTabId = tabId >= 0 ? tabId : (canvasFrame.tabManager ? canvasFrame.tabManager.activeTabId : -1)
-        var linkUrl = String(ctx.linkUrl || "").trim()
-        var imageUrl = String(ctx.imageUrl || "").trim()
-        var pageUrl = String(ctx.pageUrl || "").trim()
-        var selectedText = String(ctx.selectedText || "")
-
-        if (actionId === "web:search-selection") {
-            var searchUrl = RavelConfig.searchUrlForQuery(selectedText)
-            if (canvasFrame.tabManager && searchUrl.length > 0)
-                canvasFrame.tabManager.openUrlFromSource(searchUrl, true, effectiveTabId, true)
-            return
-        }
-        if (actionId === "web:search-selection-peek") {
-            var peekSearchUrl = RavelConfig.searchUrlForQuery(selectedText)
-            if (canvasFrame.tabManager && peekSearchUrl.length > 0)
-                canvasFrame.tabManager.openInPeekFromSource(peekSearchUrl, false, effectiveTabId)
-            return
-        }
-        if (actionId === "web:open-selection-url") {
-            var navUrl = RavelConfig.extractNavigableWebUrl(selectedText)
-            if (canvasFrame.tabManager && navUrl.length > 0 && isHttpUrl(navUrl))
-                canvasFrame.tabManager.openUrlFromSource(navUrl, true, effectiveTabId, true)
-            return
-        }
-
-        if (actionId === "web:open-link-new-tab") {
-            if (canvasFrame.tabManager && isHttpUrl(linkUrl))
-                canvasFrame.tabManager.openUrlFromSource(linkUrl, false, tabId, false)
-            return
-        }
-        if (actionId === "web:open-link-peek") {
-            if (canvasFrame.tabManager && isHttpUrl(linkUrl))
-                canvasFrame.tabManager.openInPeekFromSource(linkUrl, false, effectiveTabId)
-            return
-        }
-        if (actionId === "web:copy-link") {
-            if (canvasFrame.tabManager && linkUrl.length > 0 && canvasFrame.tabManager.copyTextToClipboard(linkUrl))
-                canvasFrame.webContextToastRequested(qsTr("Copied link address"), true)
-            return
-        }
-        if (actionId === "web:open-image-new-tab") {
-            if (canvasFrame.tabManager && isHttpUrl(imageUrl))
-                canvasFrame.tabManager.openUrlFromSource(imageUrl, false, tabId, false)
-            return
-        }
-        if (actionId === "web:copy-image") {
-            if (view && view.copyContextMenuImage) {
-                view.copyContextMenuImage()
-                canvasFrame.webContextToastRequested(qsTr("Copied image"), true)
-            }
-            return
-        }
-        if (actionId === "web:copy-image-address") {
-            if (canvasFrame.tabManager && imageUrl.length > 0 && canvasFrame.tabManager.copyTextToClipboard(imageUrl))
-                canvasFrame.webContextToastRequested(qsTr("Copied image address"), true)
-            return
-        }
-        if (actionId === "web:media-toggle-play") {
-            if (view && view.toggleContextMediaPlay)
-                view.toggleContextMediaPlay()
-            return
-        }
-        if (actionId === "web:media-toggle-mute") {
-            if (view && view.toggleContextMediaMute)
-                view.toggleContextMediaMute()
-            return
-        }
-        if (actionId === "web:cut-selection") {
-            if (view && view.cutSelection)
-                view.cutSelection()
-            return
-        }
-        if (actionId === "web:copy-selection") {
-            if (view && view.copySelection)
-                view.copySelection()
-            else if (canvasFrame.tabManager && selectedText.length > 0)
-                canvasFrame.tabManager.copyTextToClipboard(selectedText)
-            canvasFrame.webContextToastRequested(qsTr("Copied selection"), true)
-            return
-        }
-        if (actionId === "web:paste") {
-            if (view && view.pasteFromClipboard)
-                view.pasteFromClipboard(false)
-            return
-        }
-        if (actionId === "web:paste-plain-text") {
-            if (view && view.pasteFromClipboard)
-                view.pasteFromClipboard(true)
-            return
-        }
-        if (actionId === "web:select-all") {
-            if (view && view.selectAll)
-                view.selectAll()
-            return
-        }
-        if (actionId === "web:fill-password") {
-            if (canvasFrame.tabManager && tabId >= 0 && canvasFrame.tabManager.activeTabId !== tabId)
-                canvasFrame.tabManager.activateTab(tabId)
-            canvasFrame.triggerManualAutofill()
-            return
-        }
-        if (actionId === "web:back") {
-            if (view && view.goBack)
-                view.goBack()
-            return
-        }
-        if (actionId === "web:forward") {
-            if (view && view.goForward)
-                view.goForward()
-            return
-        }
-        if (actionId === "web:reload") {
-            if (view && view.reload)
-                view.reload()
-            return
-        }
-        if (actionId === "web:open-fallback") {
-            if (isHttpUrl(pageUrl))
-                FallbackLauncher.openInFallback(pageUrl)
-            return
-        }
-        if (actionId.indexOf("action:") === 0) {
-            var customActionId = actionId.slice("action:".length)
-            canvasFrame.runContextAction(customActionId, ctx, view)
-            return
-        }
+        webContextMenu.run(actionId)
     }
 
     function runContextAction(customActionId, ctx, view) {
-        if (!customActionId || customActionId.length === 0)
-            return
-        var pageUrl = String((ctx && ctx.pageUrl) || "").trim()
-        var linkUrl = String((ctx && ctx.linkUrl) || "").trim()
-        var imageUrl = String((ctx && ctx.imageUrl) || "").trim()
-        var selectedText = String((ctx && ctx.selectedText) || "")
-        var spaceName = (canvasFrame.tabManager && canvasFrame.tabManager.activeWorkspaceName)
-            ? String(canvasFrame.tabManager.activeWorkspaceName)
-            : "Default"
-        var basePayload = {
-            url: pageUrl,
-            title: String((ctx && ctx.pageTitle) || ""),
-            link_url: linkUrl,
-            link_text: String((ctx && ctx.linkText) || ""),
-            selection_text: selectedText,
-            selection_markdown: selectedText,
-            page_markdown: "",
-            image_url: imageUrl,
-            media_url: String((ctx && ctx.mediaUrl) || "").trim(),
-            space: spaceName,
-            scopes: (ctx && ctx.scopes) || ["page"]
-        }
-        var needsDom = ContextActionsManager.actionNeedsDomExtraction(customActionId)
-        var needsEmbedded = ContextActionsManager.actionNeedsJsonPayload(customActionId)
-        if (needsDom && view && view.extractReadabilityPayload) {
-            view.extractReadabilityPayload(function(extracted) {
-                if (extracted) {
-                    if (extracted.selection_text && String(extracted.selection_text).length > 0)
-                        basePayload.selection_text = String(extracted.selection_text)
-                    if (extracted.selection_markdown && String(extracted.selection_markdown).length > 0)
-                        basePayload.selection_markdown = String(extracted.selection_markdown)
-                    if (extracted.page_markdown && String(extracted.page_markdown).length > 0)
-                        basePayload.page_markdown = String(extracted.page_markdown)
-                    if (extracted.link_text && String(extracted.link_text).length > 0 && basePayload.link_text.length === 0)
-                        basePayload.link_text = String(extracted.link_text)
-                    if (needsEmbedded && extracted.embedded && typeof extracted.embedded === "object")
-                        basePayload.embedded = extracted.embedded
-                }
-                ContextActionsManager.executeAction(customActionId, basePayload)
-            }, Number((ctx && ctx.x !== undefined) ? ctx.x : -1), Number((ctx && ctx.y !== undefined) ? ctx.y : -1), needsEmbedded)
-        } else {
-            ContextActionsManager.executeAction(customActionId, basePayload)
-        }
+        webContextMenu.executeContextAction(customActionId, ctx, view)
     }
 
     function runPageContextAction(customActionId) {
@@ -2026,13 +1713,17 @@ Item {
     }
 
     // Native frosted web-page right-click context menu (RAV-10).
-    PopoverCard {
+    PeekContextMenu {
         id: webContextMenu
         objectName: "webContextMenu"
-        cardMinWidth: 216
-        cardMaxWidth: 340
-        onMenuItemTriggered: function(actionId) {
-            canvasFrame.handleWebContextMenuAction(actionId)
+        tabManager: canvasFrame.tabManager
+        onToastRequested: function(message, isInfo) {
+            canvasFrame.webContextToastRequested(message, isInfo)
+        }
+        onFillPasswordRequested: function(tabId) {
+            if (canvasFrame.tabManager && tabId >= 0 && canvasFrame.tabManager.activeTabId !== tabId)
+                canvasFrame.tabManager.activateTab(tabId)
+            canvasFrame.triggerManualAutofill()
         }
     }
 

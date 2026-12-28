@@ -11,6 +11,9 @@ Item {
     // The top right corner that the find bar covers.
     property real cornerWidth: 0
     property real cornerHeight: 0
+    property string namePrefix: ""
+    property bool compact: false
+    property bool wraps: !compact
 
     readonly property bool asksPaste: Boolean(view && view.pasteConfirmationPending)
     readonly property bool asksLeave: Boolean(view && view.beforeUnloadPending)
@@ -19,6 +22,7 @@ Item {
     // Files the person allowed that couldn't be fetched again (blob: or data: addresses, or a request that
     // failed); the page has to start them again.
     readonly property bool tellsDownload: !asksDownload && Number(downloads.notice) > 0
+    readonly property bool beforeUnloadVisible: beforeUnloadBar.visible
 
     readonly property real widest: Math.max(asksPaste ? pasteConfirmBar.width : 0, asksDownload ? downloadPromptBar.width : 0,
         tellsDownload ? downloadNoticeBar.width : 0, asksLeave ? beforeUnloadBar.width : 0)
@@ -29,6 +33,10 @@ Item {
         : tellsDownload ? downloadNoticeBar.height + Theme.spaceSm : 0)
 
     clip: true
+
+    function _named(base: string): string {
+        return namePrefix.length > 0 ? (namePrefix + base.charAt(0).toUpperCase() + base.slice(1)) : base
+    }
 
     function downloadsOf(view: var, revision: int): var {
         if (!view || revision < 0)
@@ -65,27 +73,35 @@ Item {
     // Only for a page's own script that reads the clipboard (navigator.clipboard.read*()).
     PermissionPromptBar {
         id: pasteConfirmBar
-        objectName: "pasteConfirmBar"
+        objectName: questions._named("pasteConfirmBar")
         visible: questions.asksPaste
-        wraps: true
+        compact: questions.compact
+        wraps: questions.wraps
         y: questions.first
         anchors.horizontalCenter: parent.horizontalCenter
         iconName: "copy"
         message: qsTr("Allow this page to read your clipboard?")
         allowText: qsTr("Allow Paste")
         denyText: qsTr("Deny")
-        allowObjectName: "pasteConfirmAllowButton"
-        denyObjectName: "pasteConfirmDenyButton"
-        onAllowClicked: questions.view.answerPasteConfirmation(true)
-        onDenyClicked: questions.view.answerPasteConfirmation(false)
+        allowObjectName: questions._named("pasteConfirmAllowButton")
+        denyObjectName: questions._named("pasteConfirmDenyButton")
+        onAllowClicked: {
+            if (questions.view)
+                questions.view.answerPasteConfirmation(true)
+        }
+        onDenyClicked: {
+            if (questions.view)
+                questions.view.answerPasteConfirmation(false)
+        }
     }
 
     // RAV-57 M6: a page started more downloads without a fresh click; they wait here.
     PermissionPromptBar {
         id: downloadPromptBar
-        objectName: "downloadPromptBar"
+        objectName: questions._named("downloadPromptBar")
         visible: questions.asksDownload && questions.fits(y, height)
-        wraps: true
+        compact: questions.compact
+        wraps: questions.wraps
         y: questions.second
         anchors.horizontalCenter: parent.horizontalCenter
         iconName: "download"
@@ -93,36 +109,47 @@ Item {
         message: questions.downloadPromptMessage(questions.downloads.count, questions.downloads.more)
         allowText: qsTr("Allow")
         denyText: qsTr("Block")
-        subjectObjectName: "downloadPromptSite"
-        messageObjectName: "downloadPromptMessage"
-        allowObjectName: "downloadPromptAllowButton"
-        denyObjectName: "downloadPromptBlockButton"
-        onAllowClicked: DownloadGuard.answerPrompt(questions.view, true)
-        onDenyClicked: DownloadGuard.answerPrompt(questions.view, false)
+        subjectObjectName: questions._named("downloadPromptSite")
+        messageObjectName: questions._named("downloadPromptMessage")
+        allowObjectName: questions._named("downloadPromptAllowButton")
+        denyObjectName: questions._named("downloadPromptBlockButton")
+        onAllowClicked: {
+            if (questions.view)
+                DownloadGuard.answerPrompt(questions.view, true)
+        }
+        onDenyClicked: {
+            if (questions.view)
+                DownloadGuard.answerPrompt(questions.view, false)
+        }
     }
 
     PermissionPromptBar {
         id: downloadNoticeBar
-        objectName: "downloadNoticeBar"
+        objectName: questions._named("downloadNoticeBar")
         visible: questions.tellsDownload && questions.fits(y, height)
-        wraps: true
+        compact: questions.compact
+        wraps: questions.wraps
         y: questions.second
         anchors.horizontalCenter: parent.horizontalCenter
         iconName: "download"
         message: questions.downloadNoticeMessage(questions.downloads.notice, questions.downloads.noticeFiles)
         allowText: qsTr("OK")
         denyText: ""
-        messageObjectName: "downloadNoticeMessage"
-        allowObjectName: "downloadNoticeOkButton"
-        onAllowClicked: DownloadGuard.dismissNotice(questions.view)
+        messageObjectName: questions._named("downloadNoticeMessage")
+        allowObjectName: questions._named("downloadNoticeOkButton")
+        onAllowClicked: {
+            if (questions.view)
+                DownloadGuard.dismissNotice(questions.view)
+        }
     }
 
     // RAV-73: Leave or Stay when a page asks before it closes.
     PermissionPromptBar {
         id: beforeUnloadBar
-        objectName: "beforeUnloadBar"
+        objectName: questions._named("beforeUnloadBar")
         visible: questions.asksLeave && questions.fits(y, height)
-        wraps: true
+        compact: questions.compact
+        wraps: questions.wraps
         y: questions.third
         anchors.horizontalCenter: parent.horizontalCenter
         iconName: "warning"
@@ -130,10 +157,16 @@ Item {
         message: qsTr("This page has changes that may not be saved.")
         allowText: qsTr("Leave")
         denyText: qsTr("Stay")
-        messageObjectName: "beforeUnloadMessage"
-        allowObjectName: "beforeUnloadLeaveButton"
-        denyObjectName: "beforeUnloadStayButton"
-        onAllowClicked: questions.view.answerBeforeUnload(true)
-        onDenyClicked: questions.view.answerBeforeUnload(false)
+        messageObjectName: questions._named("beforeUnloadMessage")
+        allowObjectName: questions._named("beforeUnloadLeaveButton")
+        denyObjectName: questions._named("beforeUnloadStayButton")
+        onAllowClicked: {
+            if (questions.view)
+                questions.view.answerBeforeUnload(true)
+        }
+        onDenyClicked: {
+            if (questions.view)
+                questions.view.answerBeforeUnload(false)
+        }
     }
 }
