@@ -9,7 +9,6 @@ Item {
     id: draftRow
     objectName: "draftTabRow"
 
-    property var tabManager: null
     property string rowKey: "draft"
     property int tabId: -1
     property string title: qsTr("New Tab")

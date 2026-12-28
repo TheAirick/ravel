@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Layouts
 import Ravel.Shell
 
 // RAV-51 §7 About page. No network calls: the update row uses the same local signal as the

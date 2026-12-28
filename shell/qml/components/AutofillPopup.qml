@@ -9,7 +9,6 @@ GlassPopup {
     id: popup
 
     property var credentials: []
-    property string origin: ""
     property string displayHost: ""
     property string fieldKind: "username"
     property string statusMessage: ""
@@ -90,16 +89,12 @@ GlassPopup {
         return true
     }
 
-    function activateSelected(totpOnly) {
-        return activateEntry(selectedIndex, Boolean(totpOnly))
-    }
-
     function activateSelectedOrTryAgain() {
         if (popup.entryCount === 0 && popup.canTryAgain) {
             popup.tryAgain()
             return true
         }
-        return activateSelected(false)
+        return activateEntry(selectedIndex, false)
     }
 
     function openForField(anchorItem, fieldRect, targetOrigin, targetHost, entries, kind, statusMsg, takeFocus) {
@@ -108,7 +103,6 @@ GlassPopup {
         var shouldFocus = Boolean(takeFocus)
         popup.anchorView = anchorItem
         popup.manualFocus = shouldFocus
-        popup.origin = String(targetOrigin || "")
         popup.displayHost = String(targetHost || "")
         popup.credentials = entries || []
         popup.fieldKind = String(kind || "username")

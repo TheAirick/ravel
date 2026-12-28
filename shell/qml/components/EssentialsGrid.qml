@@ -11,7 +11,6 @@ Item {
     property var tabManager: null
     property string openStackId: ""
     property bool pointerOverPopover: false
-    property int draggingSlotIndex: -1
     property int dropTargetSlotIndex: -1
     // RAV-53 (Erik): while a tab or tile is dragged over the grid, the other tiles reflow around a
     // ghost slot where it will land (TileReflow.js, DropSlot.qml). dropSlotIndex: that slot, as the
@@ -360,7 +359,6 @@ Item {
             required activeFavicon
             required isActive
             required hasLoadedMember
-            required paletteMode
             required fillA
             required fillB
             required ringA
@@ -369,7 +367,6 @@ Item {
             required ringTR
             required ringBR
             required ringBL
-            required lightSilhouette
 
             slotIndex: index
             heldClick: gridPress

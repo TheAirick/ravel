@@ -60,8 +60,6 @@ Item {
         : ((autoBackdropSource && Window.window && Window.window.popoverBackdropSource)
             ? Window.window.popoverBackdropSource
             : null)
-    readonly property bool isSoftwareRenderer:
-        GraphicsInfo.api === GraphicsInfo.Software || GraphicsInfo.api === GraphicsInfo.Unknown
     readonly property bool usesLiveBlur:
         !solid && frostedLoader.item !== null && Boolean(frostedLoader.item.gpuBlurEnabled)
 

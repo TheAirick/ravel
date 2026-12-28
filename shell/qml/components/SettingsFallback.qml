@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Layouts
 import Ravel.Shell
 
 // Category D: Fallback Browser (§2.6 D & §3.9).

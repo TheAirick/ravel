@@ -1437,7 +1437,6 @@ Item {
             loadProgress: sidebar.tabManager ? sidebar.tabManager.activeLoadProgress : 0.0
             siteControlsOpen: siteControls.visible
             readerState: sidebar.tabManager ? sidebar.tabManager.activeReaderState : "off"
-            readerMinutes: sidebar.tabManager ? sidebar.tabManager.activeReaderMinutes : 0
             onStartPageFocusRequested: sidebar.startPageFocusRequested()
             onReaderToggleRequested: {
                 if (sidebar.tabManager)
@@ -1472,7 +1471,6 @@ Item {
             tabManager: sidebar.tabManager
             openStackId: (stackPopover.visible && !stackPopover.dragOutActive) ? stackPopover.stackId : ""
             pointerOverPopover: stackPopover.visible && !stackPopover.dragOutActive && stackPopover.pointerHovered
-            draggingSlotIndex: (dragState.active && dragState.sourceKind === "essential") ? dragState.sourceSlotIndex : -1
             dropTargetSlotIndex: (dragState.active && dragState.dwellReady && dragState.dwellKind === "essentialStack")
                 ? dragState.dwellTargetSlotIndex
                 : -1
@@ -1523,7 +1521,7 @@ Item {
                 travelGhost.noteDeparture(tid, { x: p.x, y: p.y, width: tile.width, height: tile.height }, tile)
             }
             onTileArrived: function(tid) {
-                travelGhost.noteArrival(tid, "tile")
+                travelGhost.noteArrival(tid)
             }
         }
 

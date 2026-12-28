@@ -77,7 +77,6 @@ GlassPopup {
     property var meterMemory: ({})
     readonly property string meterState: String(hoverCard.meterInfo.state || "awake")
     readonly property string meterGlyph: String(hoverCard.meterInfo.glyph || IconSet.awake)
-    readonly property bool meterNumberKnown: hoverCard.meterState === "unloaded" || Boolean(hoverCard.meterMemory.known)
     readonly property string meterNumber: hoverCard.meterState === "unloaded"
         ? "0 MB"
         : (hoverCard.meterMemory.known ? String(hoverCard.meterMemory.text || "") : "")
@@ -756,10 +755,6 @@ GlassPopup {
         ignoreUnknownSignals: true
         function onPointerMoved(px, py) {
             hoverCard.handlePointerSample(px, py)
-        }
-        function onPointerChanged() {
-            if (hoverCard.pointerTracker)
-                hoverCard.handlePointerSample(hoverCard.pointerTracker.pointerX, hoverCard.pointerTracker.pointerY)
         }
     }
 

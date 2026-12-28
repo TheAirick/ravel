@@ -169,7 +169,6 @@ Item {
                     isLoading: cmdRoot.tabManager ? cmdRoot.tabManager.activeIsLoading : false
                     loadProgress: cmdRoot.tabManager ? cmdRoot.tabManager.activeLoadProgress : 0.0
                     readerState: cmdRoot.tabManager ? cmdRoot.tabManager.activeReaderState : "off"
-                    readerMinutes: cmdRoot.tabManager ? cmdRoot.tabManager.activeReaderMinutes : 0
                     onReaderToggleRequested: {
                         if (cmdRoot.tabManager)
                             cmdRoot.tabManager.toggleReaderModeActive()

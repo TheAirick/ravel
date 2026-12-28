@@ -29,7 +29,6 @@ Item {
     property bool agentTakenOver: false
     property bool isAudible: false
     property bool isMuted: false
-    property bool isInPip: false
     property bool isPinned: false
     property bool isPeek: false
     property bool recentlySpawned: false
@@ -86,7 +85,6 @@ Item {
         || badgeMouse.containsMouse
     // Alias for TabHoverPopover's cardHover.onHoveredChanged check (RAV-40 parity)
     readonly property bool rowHovered: isHovered
-    readonly property bool isFrozen: isLoaded && lifecycleState === "frozen"
     readonly property bool archiveSoon: archiveSoonFraction > 0.01 && !isPinned && !isActive
     readonly property bool isSplit: kind === "split" && splitPanes && splitPanes.length >= 2
     readonly property bool showStackSideBySide: isStack && !isLoaded

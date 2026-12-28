@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import QtQuick.Shapes
 import Ravel.Shell
 
 // Mac Ardia-style Bottom-Tray Mini Media Player hosted inside SidebarTray directly above BottomStrip.
@@ -26,7 +25,6 @@ Item {
     readonly property bool isLiveStream: hasController && mediaController.isLiveStream
     readonly property bool hasVideo: hasController && mediaController.hasVideo
     readonly property bool canSeek: hasController && mediaController.canSeek
-    readonly property bool pipActive: hasController && mediaController.pipActive
     readonly property real durationSec: hasController ? Math.max(0, Number(mediaController.durationSec)) : 0
     readonly property real positionSec: hasController ? Math.max(0, Number(mediaController.positionSec)) : 0
     readonly property real volumeLevel: hasController ? Math.max(0, Math.min(1, Number(mediaController.volume))) : 1.0
@@ -529,7 +527,6 @@ Item {
                 playing: Boolean(model.playingHeld)
                 spaceName: String(model.spaceName)
                 spaceAccent: model.spaceAccent
-                isEssential: Boolean(model.isEssential)
                 isInPip: Boolean(model.isInPip)
                 compactChip: upperStack.width < Theme.mediaChipCompactBelow
 
@@ -608,7 +605,6 @@ Item {
         // The glass and the rim are drawn by funnelShape underneath.
         color: "transparent"
         border.width: 0
-        readonly property color rimColor: playerRoot.expanded ? Theme.strokeHover : Theme.stroke
 
         HoverHandler {
             id: frontHover

@@ -33,7 +33,6 @@ Window {
     property bool _spacePickerClosedOnTogglePress: false
     property bool _geometryInitialized: false
     readonly property Item popoverBackdropSource: peekFrame
-    property int _compactToggleRestoreWidth: 960
     property int closeTimeoutMs: 3000
     property bool _comingHere: false
     property bool _besideMain: true // see showHere()

@@ -268,19 +268,3 @@ function shortcutGroups(config) {
         }
     ]
 }
-
-function allCoveredSequences(config) {
-    var groups = shortcutGroups(config)
-    var out = []
-    for (var i = 0; i < groups.length; ++i) {
-        var items = groups[i].items
-        for (var j = 0; j < items.length; ++j) {
-            var cov = items[j].covered || items[j].sequences || []
-            for (var k = 0; k < cov.length; ++k) {
-                if (out.indexOf(cov[k]) < 0)
-                    out.push(cov[k])
-            }
-        }
-    }
-    return out
-}

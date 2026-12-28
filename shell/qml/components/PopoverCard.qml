@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Layouts
 import Ravel.Shell
 
 // Shared in-window frosted-glass popup card (§2.11) with hover/click flyout submenu support.
@@ -67,7 +66,6 @@ GlassPopup {
 
     readonly property bool hasOpenSubmenu: submenuPopup._openIntent
     readonly property var submenuPopupItem: submenuPopup
-    readonly property bool pointerHovered: cardHover.hovered || submenuHover.hovered
 
     signal menuItemTriggered(string actionId)
     signal swatchSelected(color swatchColor)
@@ -534,10 +532,8 @@ GlassPopup {
 
         var posX = mapped.x
         var originRight = false
-        var originRefX = mapped.x
         var posY = mapped.y
         var originBottom = false
-        var originRefY = mapped.y
         if (card._anchorIsButton) {
             var btnTopLeft = anchorItem.mapToItem(overlayParent, 0, 0)
             var btnBottomRight = anchorItem.mapToItem(overlayParent, anchorItem.width, anchorItem.height)
@@ -549,25 +545,20 @@ GlassPopup {
             if (mapped.x + cardW <= overlayParent.width - margin) {
                 posX = Math.max(margin, mapped.x)
                 originRight = false
-                originRefX = btnTopLeft.x
             } else {
                 posX = Math.max(margin, Math.min(btnRight - cardW, maxX))
                 originRight = (btnCenterX - posX) > (cardW * 0.5)
-                originRefX = btnRight
             }
 
             if (mapped.y + cardH <= overlayParent.height - margin) {
                 posY = Math.max(margin, mapped.y)
                 originBottom = false
-                originRefY = mapped.y
             } else if (btnTop - btnGap - cardH >= margin) {
                 posY = btnTop - btnGap - cardH
                 originBottom = true
-                originRefY = btnTop - btnGap
             } else {
                 posY = Math.max(margin, Math.min(mapped.y, maxY))
                 originBottom = ((btnTop + btnBottomRight.y) * 0.5 - posY) > (cardH * 0.5)
-                originRefY = originBottom ? btnTop : mapped.y
             }
         } else {
             if (mapped.x + cardW <= overlayParent.width - margin) {
@@ -611,9 +602,6 @@ GlassPopup {
 
         // RAV-76: PopoverCard.transformOrigin always follows the click/anchor corner, including
         // when the menu flips left or upward to stay inside the window.
-        var relX = Math.max(0, Math.min(cardW, originRefX - clampedX))
-        var relY = Math.max(0, Math.min(cardH, originRefY - clampedY))
-        card.anchorOriginLocal = Qt.point(relX, relY)
         card.transformOrigin = originBottom
             ? (originRight ? Item.BottomRight : Item.BottomLeft)
             : (originRight ? Item.TopRight : Item.TopLeft)
@@ -983,10 +971,6 @@ GlassPopup {
         interval: Math.max(1, Motion.tileConfirm)
         repeat: false
         onTriggered: card.closeAfterSelection()
-    }
-
-    function submenuItemAt(idx) {
-        return submenuRepeater.itemAt(idx)
     }
 
     function rowItemAt(idx) {

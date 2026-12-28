@@ -27,7 +27,6 @@ Item {
     property string dragWorkspaceId: ""
     property string landingWorkspaceId: ""
     property int dropSlotIndex: -1
-    property string dragName: ""
     property string dragIcon: ""
     property color dragAccent: Theme.workspaceAccent
     property bool dragHasIcon: false
@@ -184,7 +183,7 @@ Item {
         switcher.liftK = 1.0
     }
 
-    function _beginReorder(wsId, idx, name, icon, accent, hasIcon, isActive, itemW, grabOffsetX, switcherX) {
+    function _beginReorder(wsId, idx, icon, accent, hasIcon, isActive, itemW, grabOffsetX, switcherX) {
         if (!switcher.tabManager || workspacesModel.count < 2)
             return
         if (switcher.landing)
@@ -192,7 +191,6 @@ Item {
         glideOffTimer.stop()
         switcher._glideActive = true
         switcher.dragWorkspaceId = wsId
-        switcher.dragName = name
         switcher.dragIcon = icon
         switcher.dragAccent = accent
         switcher.dragHasIcon = hasIcon
@@ -467,7 +465,6 @@ Item {
                     required property string icon
                     required property color accent
                     required property bool isActive
-                    required property int tabCount
                     required property bool agentBusy
                     required property bool needsAttention
                     required property bool isSandboxed
@@ -838,7 +835,6 @@ Item {
                                 switcher._beginReorder(
                                     spaceBtn.workspaceId,
                                     spaceBtn.index,
-                                    spaceBtn.name,
                                     spaceBtn.icon,
                                     spaceBtn.accent,
                                     spaceBtn.hasIcon,

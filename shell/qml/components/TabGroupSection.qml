@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Shapes
 import Ravel.Shell
 
 // Zen / Mac-Ardia Tab Group folder row (34px tall, §2.6, RAV-32).

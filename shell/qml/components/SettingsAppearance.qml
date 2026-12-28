@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Layouts
 import Ravel.Shell
 
 // Appearance page (RAV-51 §1.2): Theme, App Icon, Glass, Layout, Motion. Site Boosts moved to its own page.

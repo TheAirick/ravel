@@ -61,10 +61,6 @@ Item {
         hitOverlay.flash()
     }
 
-    function fadeHighlight() {
-        hitOverlay.fade()
-    }
-
     // Focus the row's control (Space then flips a toggle right away); link/page/info/disabled rows take focus themselves.
     function focusControl() {
         var target = SettingsIndex.firstFocusable(controlSlot)

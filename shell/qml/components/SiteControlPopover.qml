@@ -108,9 +108,6 @@ GlassPopup {
     readonly property bool contentBlockerSiteAllowed: siteControls.privacyHost.length > 0
         && RavelConfig.privacyAllowedSites.indexOf(siteControls.privacyHost) >= 0
     readonly property bool contentBlockerOnHere: siteControls.contentBlockerGlobalOn && !siteControls.contentBlockerSiteAllowed
-    readonly property int blockedResourceCount: (siteControls.tabManager && siteControls.tabManager.activeWebView)
-        ? Number(siteControls.tabManager.activeWebView.blockedResourceCount || 0)
-        : 0
     readonly property int blockedSiteCount: (siteControls.tabManager && siteControls.tabManager.activeWebView)
         ? Number(siteControls.tabManager.activeWebView.blockedSiteCount || 0)
         : 0
@@ -405,7 +402,7 @@ GlassPopup {
         if (!parts.showMore || kind === "blank" || kind === "data" || kind === "unknown")
             return
 
-        siteControls.closeSubmenusInternally()
+        siteControls.closeHostedFlyouts(true)
         const targetParent = siteControls.resolveOverlayParent(anchor)
         if (!targetParent)
             return
@@ -437,11 +434,6 @@ GlassPopup {
         })
     }
 
-    function closeSubmenusInternally(): void {
-        siteControls.closeHostedFlyouts(true)
-    }
-
-    onPopupAboutToShow: siteControls.refresh()
     onPopupOpened: cardContent.forceActiveFocus()
 
     onClosed: {

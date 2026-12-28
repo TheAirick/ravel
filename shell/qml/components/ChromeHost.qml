@@ -50,7 +50,6 @@ Item {
     readonly property bool windowActive: windowActiveOverride !== undefined
         ? Boolean(windowActiveOverride)
         : (targetWindow ? Boolean(targetWindow.active) : true)
-    readonly property bool windowPointerInside: windowHover.hovered
     readonly property bool exitedSidebarOuterEdge: !windowHover.hovered
         && lastWindowPointerX >= 0
         && lastWindowPointerY > 4

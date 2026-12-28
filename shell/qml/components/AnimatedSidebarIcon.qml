@@ -26,11 +26,6 @@ Item {
     readonly property real restBarX: isRight
         ? (collapsed ? 18.5 : 15.0)
         : (collapsed ? 5.5 : 9.0)
-    readonly property real targetBarX: {
-        if (!hovered || Motion.reducedMotion)
-            return restBarX
-        return isRight ? 16.75 : 7.25
-    }
     readonly property real barX: innerLeft + bar.x + barStroke * 0.5
     readonly property bool animating: barAnim.running
     readonly property string visualState: (isRight ? "right-" : "left-") + (collapsed ? "collapsed" : "expanded")

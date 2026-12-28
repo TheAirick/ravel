@@ -24,18 +24,6 @@ Item {
     implicitWidth: opticalSize
     implicitHeight: opticalSize
 
-    function snapToRest() {
-        // Behaviors are disabled when Motion.reducedMotion is true; bindings snap directly.
-    }
-
-    Connections {
-        target: Motion
-        function onReducedMotionChanged() {
-            if (Motion.reducedMotion)
-                root.snapToRest()
-        }
-    }
-
     // Shared static speaker body
     WonderIcon {
         anchors.centerIn: parent

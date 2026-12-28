@@ -327,7 +327,6 @@ Item {
                             required agentActive
                             required agentPaused
                             required leftForUser
-                            required leftByAgent
                             required isAudible
                             required isMuted
                             required isPinned
@@ -571,7 +570,6 @@ Item {
                                 objectName: ""
                                 width: parent.width
                                 enabled: false
-                                tabManager: pageRoot.tabManager
                                 title: draftWrap.title
                                 rowKey: draftWrap.rowKey
                                 isActive: draftWrap.isActive

@@ -36,8 +36,6 @@ Item {
     readonly property var itemBadges: (modelData && modelData.badges) ? modelData.badges : []
 
     readonly property bool isTabLikeRow: itemKind === "tab" || itemKind === "mini" || itemKind === "history" || itemKind === "archive"
-    readonly property bool itemIsActive: modelData && modelData.isActive !== undefined
-        ? Boolean(modelData.isActive) : (itemBadges.indexOf("Active") >= 0)
     readonly property bool itemIsEssential: modelData && modelData.isEssential !== undefined
         ? Boolean(modelData.isEssential) : (itemBadges.indexOf("Essential") >= 0)
     readonly property bool itemIsPinned: modelData && modelData.isPinned !== undefined

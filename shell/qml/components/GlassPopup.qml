@@ -17,9 +17,7 @@ Popup {
     readonly property int zPopover: 110
     readonly property int zPopout: 112
     readonly property int zDropdown: 140
-    readonly property int zToast: 200
     readonly property int zPanel: 220
-    readonly property int zModal: 240
     readonly property int zTooltip: 2000000
 
     property string glassSize: "card"
@@ -50,7 +48,6 @@ Popup {
     property real backdropOffsetY: 0
     property bool _useExplicitBackdropOffset: false
 
-    property point anchorOriginLocal: Qt.point(width * 0.5, height * 0.5)
     property bool _openIntent: false
     property bool _cancellingExit: false
     property bool wantsFocus: false
@@ -265,7 +262,6 @@ Popup {
         var h = Math.max(0, glassPopup.height)
         var relX = Math.max(0, Math.min(w, anchorX - clampedX))
         var relY = Math.max(0, Math.min(h, anchorY - clampedY))
-        anchorOriginLocal = Qt.point(relX, relY)
         var normX = w > 0 ? (relX / w) : 0.5
         var normY = h > 0 ? (relY / h) : 0.5
         var col = normX < 0.33 ? 0 : (normX > 0.67 ? 2 : 1)

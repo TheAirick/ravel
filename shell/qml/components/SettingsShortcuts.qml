@@ -197,7 +197,7 @@ SettingsShortcutsRows {
                                 id: offTagText
                                 anchors.centerIn: parent
                                 text: qsTr("Off")
-                                color: "#E0AF68"
+                                color: Theme.settingsWarningText
                                 font.family: Theme.fontFamily
                                 font.pixelSize: Theme.fontSmall - 1
                                 font.weight: Theme.fontWeightSemiBold

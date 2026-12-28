@@ -21,8 +21,6 @@ GlassPopup {
     property bool unstackBeforeMove: false
     property bool unsplitBeforeMove: false
 
-    signal moveCancelled()
-
     wantsFocus: true
     padding: 0
     margins: 8
@@ -101,7 +99,6 @@ GlassPopup {
         unsplitBeforeMove = false
         if (visible)
             close()
-        moveCancelled()
     }
 
     function confirmMove() {

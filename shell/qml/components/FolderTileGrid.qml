@@ -183,11 +183,6 @@ Item {
         duration: Motion.folderGridMorph
         easing.type: Easing.BezierSpline
         easing.bezierCurve: Motion.emilEaseOut
-        onFinished: {
-            grid._morphing = false
-            grid._startedWithMorph = false
-            grid._displayHeight = Qt.binding(function() { return grid.targetHeight })
-        }
         onStopped: {
             grid._morphing = false
             grid._startedWithMorph = false
@@ -451,7 +446,6 @@ Item {
             required agentTakenOver
             required isAudible
             required isMuted
-            required isInPip
             required isPinned
             required isPeek
             required recentlySpawned

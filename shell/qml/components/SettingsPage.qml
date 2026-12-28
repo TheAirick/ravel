@@ -1124,7 +1124,6 @@ Rectangle {
             stacked: settingsPage.isNarrow
             controlsEnabled: settingsPage.controlsEditable
             clampContainer: settingsPage
-            pageHost: settingsPage
             tabManager: settingsPage.tabManager
         }
     }
@@ -1133,10 +1132,7 @@ Rectangle {
         SettingsRules {
             objectName: "settingsCategory_rules"
             stacked: settingsPage.isNarrow
-            controlsEnabled: settingsPage.controlsEditable
-            clampContainer: settingsPage
             tabManager: settingsPage.tabManager
-            pageHost: settingsPage
         }
     }
     Component {
@@ -1498,7 +1494,6 @@ Rectangle {
                                                 readonly property real r: Math.max(0, Theme.settingsCardRadius - 1)
                                                 anchors.fill: parent
                                                 anchors.margins: 1
-                                                anchors.topMargin: listItem.index > 0 ? 1 : 1
                                                 topLeftRadius: listItem.index === 0 ? r : 0
                                                 topRightRadius: listItem.index === 0 ? r : 0
                                                 bottomLeftRadius: listItem.index === listGroup.groupPages.length - 1 ? r : 0

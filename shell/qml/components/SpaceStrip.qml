@@ -47,7 +47,6 @@ Item {
     property bool _pendingStart: false
     property bool _swipeCommitting: false
     property int _swipeAnchorIndex: 0
-    property string _swipeAnchorWsId: ""
     property color _swipeAnchorAccent: Theme.workspaceAccent
     property real _swipeRawDeltaPx: 0.0
     property real _swipeVelocityPagesPerSec: 0.0
@@ -562,20 +561,18 @@ Item {
             return
         var q = []
         var seen = {}
-        function enqueueIdx(i, onlyIfMissing) {
+        function enqueueIdx(i) {
             var info = spaceInfoAt(i)
             if (!info || info.workspaceId.length === 0 || seen[info.workspaceId])
-                return
-            if (onlyIfMissing && _findCachedEntry(info.workspaceId))
                 return
             seen[info.workspaceId] = true
             q.push(info.workspaceId)
         }
         var curIdx = spaceIndexForId(_lastWsId)
         if (curIdx >= 0) {
-            enqueueIdx(curIdx, false)
-            enqueueIdx(curIdx - 1, false)
-            enqueueIdx(curIdx + 1, false)
+            enqueueIdx(curIdx)
+            enqueueIdx(curIdx - 1)
+            enqueueIdx(curIdx + 1)
         }
         _warmQueue = q
         if (q.length > 0)
@@ -779,7 +776,6 @@ Item {
         if (curIdx < 0)
             return false
         _swipeAnchorIndex = curIdx
-        _swipeAnchorWsId = curId
         _swipeAnchorAccent = tabManager.activeWorkspaceAccent
         _swipeRawDeltaPx = 0.0
         _swipeVelocityPagesPerSec = 0.0

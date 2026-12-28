@@ -138,7 +138,6 @@ Column {
         var _cnt = tabManager ? tabManager.workspaceCount : 0
         var _actId = tabManager ? String(tabManager.activeWorkspaceId || "") : ""
         var _actName = tabManager ? String(tabManager.activeWorkspaceName || "") : ""
-        var _cfg = RavelConfig.darkMode // touch reactive config
 
         var list = []
         list.push({
