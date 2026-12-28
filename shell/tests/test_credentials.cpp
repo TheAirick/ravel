@@ -1,3 +1,4 @@
+#include "HostEnvironmentTest.h"
 #include "config/HostEnvironment.h"
 #include "config/RavelConfig.h"
 #include "credentials/CredentialBackends.h"
@@ -539,31 +540,26 @@ void testSubprocessGetsHostEnvironment()
     QTemporaryDir tmp;
     QString const envScript = tmp.filePath(QStringLiteral("env-dump"));
     writeExecutable(envScript, "#!/bin/sh\nenv -0\n");
-    char const* const glVariables[] = { "__EGL_VENDOR_LIBRARY_DIRS", "LIBGL_DRIVERS_PATH", "GBM_BACKENDS_PATH",
-        "LIBVA_DRIVERS_PATH", "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_LOADER_LAYERS_DISABLE" };
+    using HostEnvironmentTest::kRavelOnlyGlVariables;
     bool const hadXdg = qEnvironmentVariableIsSet("XDG_DATA_DIRS");
     QByteArray const oldXdg = qgetenv("XDG_DATA_DIRS");
     qputenv("XDG_DATA_DIRS", "/usr/share/user-own");
-    for (char const* name : glVariables) {
-        qunsetenv(name);
-        HostEnvironment::setForRavelOnly(name, QByteArray("/nix/store/fake-mesa/") + name);
+    for (QString const& name : kRavelOnlyGlVariables) {
+        QByteArray const key = name.toLatin1();
+        qunsetenv(key.constData());
+        HostEnvironment::setForRavelOnly(key.constData(), QByteArray("/nix/store/fake-mesa/") + key);
     }
     HostEnvironment::setForRavelOnly("XDG_DATA_DIRS", "/usr/share/user-own:/nix/store/fake-mesa/share");
 
     QByteArray out;
     QString err;
     expect(CredentialBackends::runSubprocess(envScript, {}, out, err), QStringLiteral("env-dump runs as a password manager CLI"));
-    QMap<QByteArray, QByteArray> env;
-    for (QByteArray const& line : out.split('\0')) {
-        qsizetype const eq = line.indexOf('=');
-        if (eq > 0)
-            env.insert(line.left(eq), line.mid(eq + 1));
-    }
-    for (char const* name : glVariables)
-        expect(!env.contains(name), QStringLiteral("password manager CLI does not get %1").arg(QLatin1String(name)));
-    expect(env.value("XDG_DATA_DIRS") == "/usr/share/user-own",
-        QStringLiteral("password manager CLI gets the user's own XDG_DATA_DIRS (got %1)").arg(QString::fromLocal8Bit(env.value("XDG_DATA_DIRS"))));
-    expect(env.contains("PATH"), QStringLiteral("password manager CLI still gets the rest of the environment"));
+    auto const env = HostEnvironmentTest::parseEnvDump(out);
+    for (QString const& name : kRavelOnlyGlVariables)
+        expect(!env.contains(name), QStringLiteral("password manager CLI does not get %1").arg(name));
+    expect(env.value(QStringLiteral("XDG_DATA_DIRS")) == QStringLiteral("/usr/share/user-own"),
+        QStringLiteral("password manager CLI gets the user's own XDG_DATA_DIRS (got %1)").arg(env.value(QStringLiteral("XDG_DATA_DIRS"))));
+    expect(env.contains(QStringLiteral("PATH")), QStringLiteral("password manager CLI still gets the rest of the environment"));
 
     HostEnvironment::resetForTesting();
     if (hadXdg)

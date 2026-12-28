@@ -18,6 +18,7 @@
 #include <atomic>
 #include <cerrno>
 #include <cstring>
+#include <functional>
 #include <iostream>
 #include <poll.h>
 #include <sys/socket.h>
@@ -527,6 +528,33 @@ void testPolicyAndReadOnlyGuard()
     }
 }
 
+struct SocketReply {
+    bool ok = false;
+    QByteArray bytes;
+    QString error;
+};
+
+SocketReply sendWhilePumping(QString const& sockPath, QByteArray const& req, int timeoutMs, int sliceMs,
+    std::function<void(QElapsedTimer const&)> const& whileInFlight = nullptr)
+{
+    SocketReply reply;
+    std::atomic<bool> done { false };
+    std::thread clientThread([&]() {
+        reply.ok = AutomationServer::sendRawRequest(sockPath, req, reply.bytes, &reply.error, 3000);
+        done.store(true, std::memory_order_release);
+    });
+    QElapsedTimer timer;
+    timer.start();
+    if (whileInFlight)
+        whileInFlight(timer);
+    while (!done.load(std::memory_order_acquire) && timer.elapsed() < timeoutMs) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, sliceMs);
+        ::usleep(5000);
+    }
+    clientThread.join();
+    return reply;
+}
+
 void testZeroSocketWhenDisabledAndDynamicBinding()
 {
     QTemporaryDir tmp(QStringLiteral("/tmp/rav-ar-XXXXXX"));
@@ -554,22 +582,8 @@ void testZeroSocketWhenDisabledAndDynamicBinding()
     expect(fileMode(sockPath) == 0600, QStringLiteral("automation.sock has 0600 perms"));
 
     // Send a mutating `click` command over the socket on a worker thread while pumping Qt loop.
-    std::atomic<bool> done { false };
-    QByteArray respLine;
-    QString sendErr;
-    bool sendOk = false;
-    std::thread clientThread([&]() {
-        QByteArray const req = R"({"version":1,"id":42,"command":{"type":"click","space":"automation"}})";
-        sendOk = AutomationServer::sendRawRequest(sockPath, req, respLine, &sendErr, 3000);
-        done.store(true, std::memory_order_release);
-    });
-    QElapsedTimer t;
-    t.start();
-    while (!done.load(std::memory_order_acquire) && t.elapsed() < 4000) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
-        ::usleep(5000);
-    }
-    clientThread.join();
+    QByteArray const req = R"({"version":1,"id":42,"command":{"type":"click","space":"automation"}})";
+    auto const [sendOk, respLine, sendErr] = sendWhilePumping(sockPath, req, 4000, 15);
 
     expect(sendOk, QStringLiteral("sendRawRequest succeeded: %1").arg(sendErr));
     QJsonObject const env = QJsonDocument::fromJson(respLine).object();
@@ -621,28 +635,15 @@ void testInFlightCancelReturnsShellNotRunningAndSpaceMigration()
     server.setAuthReadService(&stub);
     expect(server.startListening(sockPath), QStringLiteral("server listening for S5 test"));
 
-    std::atomic<bool> done { false };
-    QByteArray respLine;
-    QString sendErr;
-    bool sendOk = false;
-    std::thread clientThread([&]() {
-        QByteArray const req = R"({"version":1,"id":77,"command":{"type":"read","auth":true,"space":"automation","url":"https://example.com/"}})";
-        sendOk = AutomationServer::sendRawRequest(sockPath, req, respLine, &sendErr, 3000);
-        done.store(true, std::memory_order_release);
+    QByteArray const req = R"({"version":1,"id":77,"command":{"type":"read","auth":true,"space":"automation","url":"https://example.com/"}})";
+    auto const [sendOk, respLine, sendErr] = sendWhilePumping(sockPath, req, 4000, 10, [&](QElapsedTimer const& t) {
+        while (!stub.pendingCb && t.elapsed() < 2000) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            ::usleep(5000);
+        }
+        expect(static_cast<bool>(stub.pendingCb), QStringLiteral("stub received in-flight auth read"));
+        server.stop();
     });
-    QElapsedTimer t;
-    t.start();
-    while (!stub.pendingCb && t.elapsed() < 2000) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-        ::usleep(5000);
-    }
-    expect(static_cast<bool>(stub.pendingCb), QStringLiteral("stub received in-flight auth read"));
-    server.stop();
-    while (!done.load(std::memory_order_acquire) && t.elapsed() < 4000) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-        ::usleep(5000);
-    }
-    clientThread.join();
     expect(sendOk, QStringLiteral("in-flight client received clean reply on stop(): %1").arg(sendErr));
     QJsonObject const env = QJsonDocument::fromJson(respLine).object();
     QJsonObject const payload = env.value(QStringLiteral("result")).toObject().value(QStringLiteral("payload")).toObject();
@@ -838,22 +839,8 @@ void testSlowNonReadingClientWriteDeadlineClosesCleanly()
         ::close(fd);
 
     // Subsequent healthy client connects and succeeds immediately!
-    std::atomic<bool> pingDone { false };
-    QByteArray pingResp;
-    QString pingErr;
-    bool pingOk = false;
-    std::thread pingThread([&]() {
-        QByteArray const req = R"({"version":1,"id":202,"command":{"type":"ping"}})";
-        pingOk = AutomationServer::sendRawRequest(sockPath, req, pingResp, &pingErr, 3000);
-        pingDone.store(true, std::memory_order_release);
-    });
-    QElapsedTimer pingTimer;
-    pingTimer.start();
-    while (!pingDone.load(std::memory_order_acquire) && pingTimer.elapsed() < 3000) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-        ::usleep(5000);
-    }
-    pingThread.join();
+    QByteArray const req = R"({"version":1,"id":202,"command":{"type":"ping"}})";
+    auto const [pingOk, pingResp, pingErr] = sendWhilePumping(sockPath, req, 3000, 10);
     expect(pingOk, QStringLiteral("subsequent healthy client succeeded immediately: %1").arg(pingErr));
     QJsonObject const pingPayload = QJsonDocument::fromJson(pingResp).object()
                                         .value(QStringLiteral("result")).toObject()
@@ -960,21 +947,8 @@ void testRav11bLiveTabPolicyAndAgentBridgeDispatch()
     expect(server.startListening(sockPath), QStringLiteral("server listening for agent bridge test"));
 
     auto sendReq = [&](QByteArray const& jsonLine) -> QJsonObject {
-        std::atomic<bool> done { false };
-        QByteArray respBytes;
-        QString err;
-        std::thread t([&]() {
-            AutomationServer::sendRawRequest(sockPath, jsonLine, respBytes, &err, 3000);
-            done.store(true, std::memory_order_release);
-        });
-        QElapsedTimer et;
-        et.start();
-        while (!done.load(std::memory_order_acquire) && et.elapsed() < 3500) {
-            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-            ::usleep(5000);
-        }
-        t.join();
-        return QJsonDocument::fromJson(respBytes).object()
+        auto const reply = sendWhilePumping(sockPath, jsonLine, 3500, 10);
+        return QJsonDocument::fromJson(reply.bytes).object()
             .value(QStringLiteral("result")).toObject()
             .value(QStringLiteral("payload")).toObject();
     };

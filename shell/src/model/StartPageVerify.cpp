@@ -189,17 +189,22 @@ struct BandingMetrics {
     qreal dpr { 1.0 };
 };
 
+qreal effectiveDpr(QImage const& img, qreal logicalWindowWidth)
+{
+    // On QT_QPA_PLATFORM=offscreen with QT_SCALE_FACTOR=1.33, grabWindow() returns physical pixels
+    // while img.devicePixelRatio() can still report 1.0; derive effective scale from window width.
+    return (logicalWindowWidth > 0.0 && img.width() > 0)
+        ? (qreal(img.width()) / logicalWindowWidth)
+        : (img.devicePixelRatio() > 0.0 ? img.devicePixelRatio() : 1.0);
+}
+
 BandingMetrics measureGlowBanding(QImage const& rawImg, QRectF const& canvasSceneRect, qreal logicalWindowWidth)
 {
     BandingMetrics out;
     if (rawImg.isNull() || canvasSceneRect.width() < 200 || canvasSceneRect.height() < 200)
         return out;
     QImage const img = rawImg.convertToFormat(QImage::Format_RGB32);
-    // On QT_QPA_PLATFORM=offscreen with QT_SCALE_FACTOR=1.33, grabWindow() returns physical pixels
-    // while img.devicePixelRatio() can still report 1.0; derive effective scale from window width.
-    qreal const dpr = (logicalWindowWidth > 0.0 && img.width() > 0)
-        ? (qreal(img.width()) / logicalWindowWidth)
-        : (img.devicePixelRatio() > 0.0 ? img.devicePixelRatio() : 1.0);
+    qreal const dpr = effectiveDpr(img, logicalWindowWidth);
     out.imgW = img.width();
     out.imgH = img.height();
     out.dpr = dpr;
@@ -281,9 +286,7 @@ QImage cropGlowPatch(QImage const& rawImg, QRectF const& canvasSceneRect, qreal 
 {
     if (rawImg.isNull())
         return QImage();
-    qreal const dpr = (logicalWindowWidth > 0.0 && rawImg.width() > 0)
-        ? (qreal(rawImg.width()) / logicalWindowWidth)
-        : (rawImg.devicePixelRatio() > 0.0 ? rawImg.devicePixelRatio() : 1.0);
+    qreal const dpr = effectiveDpr(rawImg, logicalWindowWidth);
     QRect const cropRect(
         std::clamp(int(std::round((canvasSceneRect.left() + canvasSceneRect.width() * 0.24) * dpr)), 0, std::max(0, rawImg.width() - 1)),
         std::clamp(int(std::round((canvasSceneRect.top() + canvasSceneRect.height() * 0.03) * dpr)), 0, std::max(0, rawImg.height() - 1)),
@@ -683,6 +686,43 @@ void checkRecentRowsAtScale(Checks& c, QString const& factor)
 }
 
 
+struct HoverResult {
+    QVariant rowVar;
+    bool rowInvoked;
+    QQuickItem* tabRow;
+    QQuickItem* tabListItem;
+    bool openInvoked;
+    bool hoverOpened;
+};
+
+HoverResult openHoverCard(QQuickWindow* window, QQuickItem* sidebarList, QObject* tabHoverCard, int tabForHover)
+{
+    QVariant rowVar;
+    bool rowInvoked = false;
+    QQuickItem* tabRow = nullptr;
+    QQuickItem* tabListItem = sidebarList ? sidebarList->findChild<QQuickItem*>(QStringLiteral("tabList")) : nullptr;
+    QObject* tabListObj = tabListItem;
+    (void)window->grabWindow();
+    if (tabListObj) {
+        QMetaObject::invokeMethod(tabListObj, "positionViewAtIndex", Q_ARG(int, 0), Q_ARG(int, 0));
+        QMetaObject::invokeMethod(tabListObj, "forceLayout");
+    }
+    pumpMs(30);
+    pumpUntil([&]() {
+        if (!sidebarList)
+            return false;
+        rowVar = QVariant();
+        rowInvoked = QMetaObject::invokeMethod(sidebarList, "rowItemForTab", Q_RETURN_ARG(QVariant, rowVar), Q_ARG(QVariant, tabForHover));
+        tabRow = qobject_cast<QQuickItem*>(rowVar.value<QObject*>());
+        if (!tabRow)
+            tabRow = rowVar.value<QQuickItem*>();
+        return tabRow != nullptr;
+    }, 600);
+    bool const openInvoked = tabHoverCard && tabRow
+        && QMetaObject::invokeMethod(tabHoverCard, "openForRow", Q_ARG(QVariant, QVariant::fromValue(tabRow)));
+    bool const hoverOpened = pumpUntil([&]() { return tabHoverCard && tabHoverCard->property("visible").toBool(); }, 800);
+    return { rowVar, rowInvoked, tabRow, tabListItem, openInvoked, hoverOpened };
+}
 } // namespace
 
 void runStartPageVerify(QQmlApplicationEngine& engine)
@@ -1262,30 +1302,9 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
             spSearchInput->setProperty("text", QStringLiteral("g"));
         pumpUntil([&]() { return spSuggestions && spSuggestions->isVisible(); }, 800);
         pumpMs(80);
-        QVariant rowVar;
-        bool rowInvoked = false;
-        QQuickItem* tabRow = nullptr;
-        QQuickItem* tabListItem = sidebarList ? sidebarList->findChild<QQuickItem*>(QStringLiteral("tabList")) : nullptr;
+        auto const [rowVar, rowInvoked, tabRow, tabListItem, openInvoked, hoverOpened]
+            = openHoverCard(window, sidebarList, tabHoverCard, tabForHover);
         QObject* tabListObj = tabListItem;
-        (void)window->grabWindow();
-        if (tabListObj) {
-            QMetaObject::invokeMethod(tabListObj, "positionViewAtIndex", Q_ARG(int, 0), Q_ARG(int, 0));
-            QMetaObject::invokeMethod(tabListObj, "forceLayout");
-        }
-        pumpMs(30);
-        pumpUntil([&]() {
-            if (!sidebarList)
-                return false;
-            rowVar = QVariant();
-            rowInvoked = QMetaObject::invokeMethod(sidebarList, "rowItemForTab", Q_RETURN_ARG(QVariant, rowVar), Q_ARG(QVariant, tabForHover));
-            tabRow = qobject_cast<QQuickItem*>(rowVar.value<QObject*>());
-            if (!tabRow)
-                tabRow = rowVar.value<QQuickItem*>();
-            return tabRow != nullptr;
-        }, 600);
-        bool const openInvoked = tabHoverCard && tabRow
-            && QMetaObject::invokeMethod(tabHoverCard, "openForRow", Q_ARG(QVariant, QVariant::fromValue(tabRow)));
-        bool const hoverOpened = pumpUntil([&]() { return tabHoverCard && tabHoverCard->property("visible").toBool(); }, 800);
         QString hoverDiag;
         if (!hoverOpened) {
             QObject* listModelObj = sidebarList ? sidebarList->findChild<QObject*>(QStringLiteral("sidebarListModel")) : nullptr;
@@ -1776,12 +1795,14 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
         tabs->setTabPresentationForTesting(r3, QStringLiteral("Docs.rs \u00B7 Rust Crates"), svgFavicon(QStringLiteral("#D86327"), QStringLiteral("R")));
         tabs->closeTab(r3);
 
+        auto saveImg = [&](QImage const& img, QString const& filename) {
+            bool const saved = !img.isNull() && img.save(QDir(shotDir).filePath(filename));
+            std::cout << "screenshot: " << filename.toStdString() << " -> " << (saved ? "saved" : "failed") << "\n";
+        };
         auto grabShot = [&](QString const& filename) {
             window->requestUpdate();
             pumpMs(90);
-            QImage const img = window->grabWindow();
-            bool const saved = !img.isNull() && img.save(QDir(shotDir).filePath(filename));
-            std::cout << "screenshot: " << filename.toStdString() << " -> " << (saved ? "saved" : "failed") << "\n";
+            saveImg(window->grabWindow(), filename);
         };
 
         // 1. close-last-tab.png (resting Start Page, full layout, labels off)
@@ -1876,11 +1897,6 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
             pumpMs(20);
             auto* sidebarList = liveSidebar ? liveSidebar->findChild<QQuickItem*>(QStringLiteral("sidebarList")) : nullptr;
 
-            auto saveImg = [&](QImage const& img, QString const& filename) {
-                bool const saved = !img.isNull() && img.save(QDir(shotDir).filePath(filename));
-                std::cout << "screenshot: " << filename.toStdString() << " -> " << (saved ? "saved" : "failed") << "\n";
-            };
-
             auto captureCompare = [&](QString const& theme, QString const& file) {
                 config->setThemeMode(theme);
                 pumpMs(60);
@@ -1888,33 +1904,9 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
                 if (spSearchInput)
                     spSearchInput->setProperty("text", QStringLiteral("ni"));
                 pumpMs(100);
-                QVariant rowVar;
-                QQuickItem* pinRowItem = nullptr;
-                (void)window->grabWindow();
-                if (sidebarList) {
-                    if (auto* tabList = sidebarList->findChild<QQuickItem*>(QStringLiteral("tabList"))) {
-                        QMetaObject::invokeMethod(tabList, "positionViewAtIndex", Q_ARG(int, 0), Q_ARG(int, 0));
-                        QMetaObject::invokeMethod(tabList, "forceLayout");
-                    }
-                }
-                pumpMs(30);
-                pumpUntil([&]() {
-                    if (!sidebarList)
-                        return false;
-                    rowVar = QVariant();
-                    QMetaObject::invokeMethod(sidebarList, "rowItemForTab", Q_RETURN_ARG(QVariant, rowVar), Q_ARG(QVariant, pinRowId));
-                    pinRowItem = qobject_cast<QQuickItem*>(rowVar.value<QObject*>());
-                    if (!pinRowItem)
-                        pinRowItem = rowVar.value<QQuickItem*>();
-                    return pinRowItem != nullptr;
-                }, 600);
-                if (tabHoverCard && pinRowItem)
-                    QMetaObject::invokeMethod(tabHoverCard, "openForRow", Q_ARG(QVariant, QVariant::fromValue(pinRowItem)));
-                pumpUntil([&]() { return tabHoverCard && tabHoverCard->property("visible").toBool(); }, 800);
+                openHoverCard(window, sidebarList, tabHoverCard, pinRowId);
                 pumpMs(140);
-                window->requestUpdate();
-                pumpMs(90);
-                saveImg(window->grabWindow(), file);
+                grabShot(file);
                 if (tabHoverCard)
                     QMetaObject::invokeMethod(tabHoverCard, "dismiss", Q_ARG(bool, true));
                 if (spSearchInput)

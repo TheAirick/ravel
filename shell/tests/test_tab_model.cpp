@@ -64,7 +64,9 @@
 #include <atomic>
 #include <cmath>
 #include <ctime>
+#include <functional>
 #include <iostream>
+#include <utility>
 
 namespace {
 
@@ -688,6 +690,11 @@ void test_url_host_helpers()
         "isUrlInsecure returns false for https:// URLs");
 }
 
+bool loadsWithWarning(Ravel::RavelConfig& cfg, QString const& toml, QString const& warning)
+{
+    return cfg.loadFromTomlStrings(toml) && cfg.configWarnings() == QStringList { warning };
+}
+
 void test_ravel_config_defaults_and_toml_loading()
 {
     Ravel::RavelConfig cfg(false);
@@ -894,32 +901,25 @@ family = "Inter Variable"
     check(!cfg.loadFromTomlStrings(QStringLiteral("[sidebar]\nwidth = 421\n")),
         "RavelConfig rejects sidebar.width > 420");
 
+    auto reject = [&](QString const& toml, char const* label) {
+        check(!cfg.loadFromTomlStrings(toml), label);
+    };
     // Strict case-sensitivity parity with Rust ravel-ipc serde parser (RAV-25 nit).
-    check(cfg.loadFromTomlStrings(QStringLiteral("[Sidebar]\nwidth = 280\n")) && cfg.sidebarWidth() == 308
-            && cfg.configWarnings() == QStringList { QStringLiteral("[Sidebar]") },
+    check(loadsWithWarning(cfg, QStringLiteral("[Sidebar]\nwidth = 280\n"), QStringLiteral("[Sidebar]")) && cfg.sidebarWidth() == 308,
         "RavelConfig ignores (never applies) uppercase section [Sidebar] with a warning");
-    check(cfg.loadFromTomlStrings(QStringLiteral("[sidebar]\nDensity = \"compact\"\n")) && cfg.density() != QStringLiteral("compact")
-            && cfg.configWarnings() == QStringList { QStringLiteral("sidebar.Density") },
+    check(loadsWithWarning(cfg, QStringLiteral("[sidebar]\nDensity = \"compact\"\n"), QStringLiteral("sidebar.Density")) && cfg.density() != QStringLiteral("compact"),
         "RavelConfig ignores (never applies) uppercase key Density with a warning");
-    check(!cfg.loadFromTomlStrings(QStringLiteral("[sidebar]\ndensity = \"Compact\"\n")),
-        "RavelConfig rejects uppercase enum value Compact");
-    check(!cfg.loadFromTomlStrings(QStringLiteral("[sidebar]\ncollapsed = TRUE\n")),
-        "RavelConfig rejects uppercase boolean TRUE");
-    check(!cfg.loadFromTomlStrings(QStringLiteral("[window]\nglass = \"Off\"\n")),
-        "RavelConfig rejects uppercase window.glass enum Off");
-    check(cfg.loadFromTomlStrings(QStringLiteral("[Media]\nauto_pip = false\n")) && cfg.mediaAutoPip()
-            && cfg.configWarnings() == QStringList { QStringLiteral("[Media]") },
+    reject(QStringLiteral("[sidebar]\ndensity = \"Compact\"\n"), "RavelConfig rejects uppercase enum value Compact");
+    reject(QStringLiteral("[sidebar]\ncollapsed = TRUE\n"), "RavelConfig rejects uppercase boolean TRUE");
+    reject(QStringLiteral("[window]\nglass = \"Off\"\n"), "RavelConfig rejects uppercase window.glass enum Off");
+    check(loadsWithWarning(cfg, QStringLiteral("[Media]\nauto_pip = false\n"), QStringLiteral("[Media]")) && cfg.mediaAutoPip(),
         "RavelConfig ignores (never applies) uppercase section [Media] with a warning");
-    check(cfg.loadFromTomlStrings(QStringLiteral("[media]\nAuto_Pip = false\n")) && cfg.mediaAutoPip()
-            && cfg.configWarnings() == QStringList { QStringLiteral("media.Auto_Pip") },
+    check(loadsWithWarning(cfg, QStringLiteral("[media]\nAuto_Pip = false\n"), QStringLiteral("media.Auto_Pip")) && cfg.mediaAutoPip(),
         "RavelConfig ignores (never applies) uppercase key [media] Auto_Pip with a warning");
-    check(!cfg.loadFromTomlStrings(QStringLiteral("[media]\nauto_pip = TRUE\n")),
-        "RavelConfig rejects uppercase boolean [media] auto_pip = TRUE");
-    check(cfg.loadFromTomlStrings(QStringLiteral("[media]\nunknown_key = true\n"))
-            && cfg.configWarnings() == QStringList { QStringLiteral("media.unknown_key") },
+    reject(QStringLiteral("[media]\nauto_pip = TRUE\n"), "RavelConfig rejects uppercase boolean [media] auto_pip = TRUE");
+    check(loadsWithWarning(cfg, QStringLiteral("[media]\nunknown_key = true\n"), QStringLiteral("media.unknown_key")),
         "RavelConfig ignores unknown field in [media] with a warning");
-    check(!cfg.loadFromTomlStrings(QStringLiteral("[tabs]\narchive_after = \"2h\"\n")),
-        "RavelConfig rejects unsupported tabs.archive_after value");
+    reject(QStringLiteral("[tabs]\narchive_after = \"2h\"\n"), "RavelConfig rejects unsupported tabs.archive_after value");
     check(cfg.loadFromTomlStrings(QStringLiteral(""))
             && cfg.closeButtonBehavior() == QStringLiteral("unload-then-close")
             && !cfg.showCloseOnActive(),
@@ -928,12 +928,9 @@ family = "Inter Variable"
             && cfg.closeButtonBehavior() == QStringLiteral("close")
             && cfg.showCloseOnActive(),
         "RAV-32: RavelConfig parses valid tabs.close_button_behavior and show_close_on_active");
-    check(!cfg.loadFromTomlStrings(QStringLiteral("[tabs]\nclose_button_behavior = \"unload\"\n")),
-        "RAV-32: RavelConfig rejects invalid tabs.close_button_behavior");
-    check(!cfg.loadFromTomlStrings(QStringLiteral("[tabs]\nclose_button_behavior = \"Close\"\n")),
-        "RAV-32: RavelConfig rejects uppercase tabs.close_button_behavior");
-    check(!cfg.loadFromTomlStrings(QStringLiteral("[tabs]\nshow_close_on_active = TRUE\n")),
-        "RAV-32: RavelConfig rejects uppercase boolean tabs.show_close_on_active");
+    reject(QStringLiteral("[tabs]\nclose_button_behavior = \"unload\"\n"), "RAV-32: RavelConfig rejects invalid tabs.close_button_behavior");
+    reject(QStringLiteral("[tabs]\nclose_button_behavior = \"Close\"\n"), "RAV-32: RavelConfig rejects uppercase tabs.close_button_behavior");
+    reject(QStringLiteral("[tabs]\nshow_close_on_active = TRUE\n"), "RAV-32: RavelConfig rejects uppercase boolean tabs.show_close_on_active");
 
     // RAV-28: [zero_chrome] command_bar strict lowercase parity with Rust ravel-ipc
     check(cfg.loadFromTomlStrings(QStringLiteral("[chrome]\nmode = \"none\"\n[zero_chrome]\ncommand_bar = false\n"))
@@ -943,16 +940,12 @@ family = "Inter Variable"
     check(cfg.loadFromTomlStrings(QStringLiteral("[zero_chrome]\ncommand_bar = true\n"))
             && cfg.zeroChromeCommandBar(),
         "RavelConfig accepts [zero_chrome] command_bar = true");
-    check(cfg.loadFromTomlStrings(QStringLiteral("[Zero_Chrome]\ncommand_bar = false\n")) && cfg.zeroChromeCommandBar()
-            && cfg.configWarnings() == QStringList { QStringLiteral("[Zero_Chrome]") },
+    check(loadsWithWarning(cfg, QStringLiteral("[Zero_Chrome]\ncommand_bar = false\n"), QStringLiteral("[Zero_Chrome]")) && cfg.zeroChromeCommandBar(),
         "RavelConfig ignores (never applies) uppercase section [Zero_Chrome] with a warning");
-    check(cfg.loadFromTomlStrings(QStringLiteral("[zero_chrome]\nCommand_Bar = false\n")) && cfg.zeroChromeCommandBar()
-            && cfg.configWarnings() == QStringList { QStringLiteral("zero_chrome.Command_Bar") },
+    check(loadsWithWarning(cfg, QStringLiteral("[zero_chrome]\nCommand_Bar = false\n"), QStringLiteral("zero_chrome.Command_Bar")) && cfg.zeroChromeCommandBar(),
         "RavelConfig ignores (never applies) uppercase key Command_Bar with a warning");
-    check(!cfg.loadFromTomlStrings(QStringLiteral("[zero_chrome]\ncommand_bar = TRUE\n")),
-        "RavelConfig rejects uppercase boolean TRUE in [zero_chrome]");
-    check(cfg.loadFromTomlStrings(QStringLiteral("[zero_chrome]\nunknown_key = true\n"))
-            && cfg.configWarnings() == QStringList { QStringLiteral("zero_chrome.unknown_key") },
+    reject(QStringLiteral("[zero_chrome]\ncommand_bar = TRUE\n"), "RavelConfig rejects uppercase boolean TRUE in [zero_chrome]");
+    check(loadsWithWarning(cfg, QStringLiteral("[zero_chrome]\nunknown_key = true\n"), QStringLiteral("zero_chrome.unknown_key")),
         "RavelConfig ignores unknown key in [zero_chrome] with a warning");
 
     // RAV-31: [peek] strict lowercase parity with Rust ravel-ipc
@@ -964,21 +957,15 @@ family = "Inter Variable"
             && cfg.peekEnabled()
             && cfg.peekOpenExternalLinks(),
         "RAV-31: RavelConfig parses [peek] enabled = true and open_external_links_in_peek = true");
-    check(cfg.loadFromTomlStrings(QStringLiteral("[Peek]\nenabled = false\n")) && cfg.peekEnabled()
-            && cfg.configWarnings() == QStringList { QStringLiteral("[Peek]") },
+    check(loadsWithWarning(cfg, QStringLiteral("[Peek]\nenabled = false\n"), QStringLiteral("[Peek]")) && cfg.peekEnabled(),
         "RAV-31: RavelConfig ignores (never applies) uppercase section [Peek] with a warning");
-    check(cfg.loadFromTomlStrings(QStringLiteral("[peek]\nEnabled = false\n")) && cfg.peekEnabled()
-            && cfg.configWarnings() == QStringList { QStringLiteral("peek.Enabled") },
+    check(loadsWithWarning(cfg, QStringLiteral("[peek]\nEnabled = false\n"), QStringLiteral("peek.Enabled")) && cfg.peekEnabled(),
         "RAV-31: RavelConfig ignores (never applies) uppercase key [peek] Enabled with a warning");
-    check(cfg.loadFromTomlStrings(QStringLiteral("[peek]\nOpen_External_Links_In_Peek = false\n")) && cfg.peekOpenExternalLinks()
-            && cfg.configWarnings() == QStringList { QStringLiteral("peek.Open_External_Links_In_Peek") },
+    check(loadsWithWarning(cfg, QStringLiteral("[peek]\nOpen_External_Links_In_Peek = false\n"), QStringLiteral("peek.Open_External_Links_In_Peek")) && cfg.peekOpenExternalLinks(),
         "RAV-31: RavelConfig ignores uppercase key [peek] Open_External_Links_In_Peek with a warning");
-    check(!cfg.loadFromTomlStrings(QStringLiteral("[peek]\nenabled = FALSE\n")),
-        "RAV-31: RavelConfig rejects uppercase boolean FALSE in [peek]");
-    check(!cfg.loadFromTomlStrings(QStringLiteral("[peek]\nopen_external_links_in_peek = TRUE\n")),
-        "RAV-31: RavelConfig rejects uppercase boolean TRUE in [peek]");
-    check(cfg.loadFromTomlStrings(QStringLiteral("[peek]\nwidth = 960\n"))
-            && cfg.configWarnings() == QStringList { QStringLiteral("peek.width") },
+    reject(QStringLiteral("[peek]\nenabled = FALSE\n"), "RAV-31: RavelConfig rejects uppercase boolean FALSE in [peek]");
+    reject(QStringLiteral("[peek]\nopen_external_links_in_peek = TRUE\n"), "RAV-31: RavelConfig rejects uppercase boolean TRUE in [peek]");
+    check(loadsWithWarning(cfg, QStringLiteral("[peek]\nwidth = 960\n"), QStringLiteral("peek.width")),
         "RAV-31: RavelConfig ignores unknown key in [peek] with a warning");
 }
 
@@ -2973,6 +2960,55 @@ void test_tab_unloading_and_session_persistence()
         "RAV-32: clicking unloaded sole tab wakes it cleanly");
 }
 
+struct ProbeReq {
+    int tabId { -1 };
+    quint64 seq { 0 };
+    std::function<void(QString const&)> cb;
+};
+
+void captureProbes(Ravel::MediaController& media, QVector<ProbeReq>& probes)
+{
+    media.setProbeTransportForTesting([&probes](int tabId, quint64 seq, std::function<void(QString const&)> cb) {
+        probes.append(ProbeReq { tabId, seq, std::move(cb) });
+    });
+}
+
+template<typename Reply>
+void drainProbes(QVector<ProbeReq>& probes, Reply reply)
+{
+    while (!probes.isEmpty()) {
+        auto p = probes.takeFirst();
+        p.cb(reply(p.seq));
+    }
+}
+
+QJsonObject videoProbe(quint64 seq, bool playing, bool muted, double volume, double pos, double dur, QString const& title)
+{
+    QJsonObject obj;
+    obj.insert(QStringLiteral("__ravelMediaProbe"), static_cast<double>(seq));
+    obj.insert(QStringLiteral("found"), true);
+    obj.insert(QStringLiteral("isPlaying"), playing);
+    obj.insert(QStringLiteral("isMuted"), muted);
+    obj.insert(QStringLiteral("volume"), volume);
+    obj.insert(QStringLiteral("positionSec"), pos);
+    obj.insert(QStringLiteral("durationSec"), dur);
+    obj.insert(QStringLiteral("hasVideo"), true);
+    obj.insert(QStringLiteral("canSeek"), dur > 0.0);
+    obj.insert(QStringLiteral("videoWidth"), 1280);
+    obj.insert(QStringLiteral("videoHeight"), 720);
+    obj.insert(QStringLiteral("title"), title);
+    return obj;
+}
+
+QString playerProbeJson(quint64 seq, bool playing, bool muted, double volume, double pos, double dur,
+    QString const& title, bool userPaused = false, bool ended = false)
+{
+    auto obj = videoProbe(seq, playing, muted, volume, pos, dur, title);
+    obj.insert(QStringLiteral("userPaused"), userPaused);
+    obj.insert(QStringLiteral("ended"), ended);
+    return QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
+}
+
 void test_media_controller_mpris_and_pip_geometry()
 {
     // 1. PipGeometryStore: defaults, clamping, disabled-persistence safety, and atomic 0700/0600 round-trip
@@ -3246,35 +3282,20 @@ void test_media_controller_mpris_and_pip_geometry()
         int const todayDocs = tabMgr.createTab(QStringLiteral("https://docs.example.com/guide"), false);
         tabMgr.activateTab(essentialYt);
 
-        struct PendingProbe {
-            int tabId { -1 };
-            quint64 seq { 0 };
-            std::function<void(QString const&)> cb;
-        };
-        QVector<PendingProbe> pendingProbes;
+        QVector<ProbeReq> pendingProbes;
 
         Ravel::MediaController media;
         media.setConfigForTesting(&cfg);
         media.setTabManager(&tabMgr);
-        media.setProbeTransportForTesting([&pendingProbes](int tabId, quint64 seq, std::function<void(QString const&)> cb) {
-            pendingProbes.append(PendingProbe { tabId, seq, std::move(cb) });
-        });
+        captureProbes(media, pendingProbes);
 
         auto makeProbeJson = [](quint64 seq, bool found, bool playing, bool hasVideo, QString const& title) {
-            QJsonObject obj;
-            obj.insert(QStringLiteral("__ravelMediaProbe"), static_cast<double>(seq));
+            auto obj = videoProbe(seq, playing, false, 1.0, 12.0, 240.0, title);
             obj.insert(QStringLiteral("found"), found);
-            obj.insert(QStringLiteral("isPlaying"), playing);
-            obj.insert(QStringLiteral("isMuted"), false);
-            obj.insert(QStringLiteral("volume"), 1.0);
-            obj.insert(QStringLiteral("positionSec"), 12.0);
-            obj.insert(QStringLiteral("durationSec"), 240.0);
             obj.insert(QStringLiteral("isLiveStream"), false);
             obj.insert(QStringLiteral("hasVideo"), hasVideo);
-            obj.insert(QStringLiteral("canSeek"), true);
             obj.insert(QStringLiteral("videoWidth"), hasVideo ? 1280 : 0);
             obj.insert(QStringLiteral("videoHeight"), hasVideo ? 720 : 0);
-            obj.insert(QStringLiteral("title"), title);
             obj.insert(QStringLiteral("artist"), QStringLiteral("Essential Channel"));
             return QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
         };
@@ -3311,10 +3332,9 @@ void test_media_controller_mpris_and_pip_geometry()
         // User immediately switches BACK before probe returns:
         tabMgr.activateTab(essentialYt);
         bool const cancelledOnReturn = !media.hasPendingAutoPipForTesting();
-        while (!pendingProbes.isEmpty()) {
-            auto p = pendingProbes.takeFirst();
-            p.cb(makeProbeJson(p.seq, true, true, true, QStringLiteral("Essential YT Video")));
-        }
+        drainProbes(pendingProbes, [&](quint64 seq) {
+            return makeProbeJson(seq, true, true, true, QStringLiteral("Essential YT Video"));
+        });
         check(armedBeforeReturn && cancelledOnReturn && !media.pipActive(),
             "RAV-30: switching back to Essential tab before deferred probe completes cancels Auto-PiP cleanly");
 
@@ -3342,10 +3362,9 @@ void test_media_controller_mpris_and_pip_geometry()
         tabMgr.activateTab(essentialMusic);
         media.simulateAudioPlayStateForTesting(essentialMusic, true);
         tabMgr.activateTab(todayDocs);
-        while (!pendingProbes.isEmpty()) {
-            auto p = pendingProbes.takeFirst();
-            p.cb(makeProbeJson(p.seq, true, true, false, QStringLiteral("Radio Stream")));
-        }
+        drainProbes(pendingProbes, [&](quint64 seq) {
+            return makeProbeJson(seq, true, true, false, QStringLiteral("Radio Stream"));
+        });
         media.advanceClockForTesting(Ravel::MediaController::kMinPlayedMs);
         media.runHoldTickForTesting();
         check(!media.pipActive() && !media.hasPendingAutoPipForTesting() && media.hasMedia(),
@@ -3359,10 +3378,9 @@ void test_media_controller_mpris_and_pip_geometry()
         tabMgr.activateTab(todayDocs);
         tabMgr.unloadTab(essentialYt);
         bool const cancelledOnUnload = !media.hasPendingAutoPipForTesting();
-        while (!pendingProbes.isEmpty()) {
-            auto p = pendingProbes.takeFirst();
-            p.cb(makeProbeJson(p.seq, true, true, true, QStringLiteral("Unloaded YT")));
-        }
+        drainProbes(pendingProbes, [&](quint64 seq) {
+            return makeProbeJson(seq, true, true, true, QStringLiteral("Unloaded YT"));
+        });
         check(cancelledOnUnload && !media.pipActive(),
             "RAV-30: unloading Essential tab before deferred probe completes cancels Auto-PiP cleanly");
 
@@ -3431,15 +3449,17 @@ void test_media_controller_mpris_and_pip_geometry()
         // Negative 7a: non-audible tab with rejected ad/muted video stays suppressed from Mini Media Player, MPRIS, and Auto-PiP
         {
             media.clearMediaStateForTesting();
-            struct ProbeReq {
-                int tabId { -1 };
-                quint64 seq { 0 };
-                std::function<void(QString const&)> cb;
-            };
             QVector<ProbeReq> reqs;
-            media.setProbeTransportForTesting([&reqs](int tabId, quint64 seq, std::function<void(QString const&)> cb) {
-                reqs.append(ProbeReq { tabId, seq, std::move(cb) });
-            });
+            captureProbes(media, reqs);
+            auto rejectVideoOnly = [&]() {
+                drainProbes(reqs, [](quint64 seq) {
+                    QJsonObject obj;
+                    obj.insert(QStringLiteral("__ravelMediaProbe"), static_cast<double>(seq));
+                    obj.insert(QStringLiteral("found"), false);
+                    obj.insert(QStringLiteral("rejectedVideoOnly"), true);
+                    return QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
+                });
+            };
 
             Ravel::MprisService mpris;
             cfg.setMediaMpris(false);
@@ -3448,14 +3468,7 @@ void test_media_controller_mpris_and_pip_geometry()
 
             tabMgr.activateTab(tabDiscord);
             media.probeTabNow(tabDiscord);
-            while (!reqs.isEmpty()) {
-                auto p = reqs.takeFirst();
-                QJsonObject obj;
-                obj.insert(QStringLiteral("__ravelMediaProbe"), static_cast<double>(p.seq));
-                obj.insert(QStringLiteral("found"), false);
-                obj.insert(QStringLiteral("rejectedVideoOnly"), true);
-                p.cb(QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact)));
-            }
+            rejectVideoOnly();
             bool const silentAdSuppressed = !media.hasMedia()
                 && !media.visibleInTray()
                 && mpris.playbackStatus() == QStringLiteral("Stopped");
@@ -3469,14 +3482,7 @@ void test_media_controller_mpris_and_pip_geometry()
             reqs.clear();
             tabMgr.activateTab(tabDiscord);
             media.simulateAudioPlayStateForTesting(tabDiscord, true);
-            while (!reqs.isEmpty()) {
-                auto p = reqs.takeFirst();
-                QJsonObject obj;
-                obj.insert(QStringLiteral("__ravelMediaProbe"), static_cast<double>(p.seq));
-                obj.insert(QStringLiteral("found"), false);
-                obj.insert(QStringLiteral("rejectedVideoOnly"), true);
-                p.cb(QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact)));
-            }
+            rejectVideoOnly();
             media.advanceClockForTesting(Ravel::MediaController::kMinPlayedMs);
             media.runHoldTickForTesting();
             bool const audibleKeptInMiniAndMpris = media.hasMedia()
@@ -3484,14 +3490,7 @@ void test_media_controller_mpris_and_pip_geometry()
                 && !media.hasVideo()
                 && mpris.playbackStatus() == QStringLiteral("Playing");
             tabMgr.activateTab(tabOther);
-            while (!reqs.isEmpty()) {
-                auto p = reqs.takeFirst();
-                QJsonObject obj;
-                obj.insert(QStringLiteral("__ravelMediaProbe"), static_cast<double>(p.seq));
-                obj.insert(QStringLiteral("found"), false);
-                obj.insert(QStringLiteral("rejectedVideoOnly"), true);
-                p.cb(QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact)));
-            }
+            rejectVideoOnly();
             check(audibleKeptInMiniAndMpris
                     && media.hasMedia()
                     && media.visibleInTray()
@@ -3586,7 +3585,7 @@ void test_media_controller_mpris_and_pip_geometry()
         check(!mpris.active() && mpris.playbackStatus() == QStringLiteral("Stopped"),
             "RAV-30: MprisService stays inactive when [media] mpris = false");
 
-        media.setMediaStateForTesting(t1, {
+        QVariantMap const trackState {
             { QStringLiteral("title"), QStringLiteral("MPRIS Test Track") },
             { QStringLiteral("artist"), QStringLiteral("Ravel Orchestra") },
             { QStringLiteral("artworkUrl"), QStringLiteral("https://media.example.com/cover.jpg") },
@@ -3596,7 +3595,8 @@ void test_media_controller_mpris_and_pip_geometry()
             { QStringLiteral("durationSec"), 240.0 },
             { QStringLiteral("volume"), 0.75 },
             { QStringLiteral("playedMs"), Ravel::MediaController::kMinPlayedMs },
-        });
+        };
+        media.setMediaStateForTesting(t1, trackState);
 
         QVariantMap const meta = mpris.metadata();
         check(mpris.playbackStatus() == QStringLiteral("Playing")
@@ -3609,30 +3609,12 @@ void test_media_controller_mpris_and_pip_geometry()
             "RAV-30: MprisService exposes spec-compliant PlaybackStatus, Metadata, Position, and Volume");
 
         // Security: MprisService never exports file:// artwork URLs in mpris:artUrl
-        media.setMediaStateForTesting(t1, {
-            { QStringLiteral("title"), QStringLiteral("MPRIS Test Track") },
-            { QStringLiteral("artist"), QStringLiteral("Ravel Orchestra") },
-            { QStringLiteral("artworkUrl"), QStringLiteral("file:///etc/passwd") },
-            { QStringLiteral("isPlaying"), true },
-            { QStringLiteral("hasVideo"), true },
-            { QStringLiteral("positionSec"), 30.0 },
-            { QStringLiteral("durationSec"), 240.0 },
-            { QStringLiteral("volume"), 0.75 },
-            { QStringLiteral("playedMs"), Ravel::MediaController::kMinPlayedMs },
-        });
+        auto localArtwork = trackState;
+        localArtwork.insert(QStringLiteral("artworkUrl"), QStringLiteral("file:///etc/passwd"));
+        media.setMediaStateForTesting(t1, localArtwork);
         check(!mpris.metadata().contains(QStringLiteral("mpris:artUrl")),
             "RAV-30 security: MprisService omits file:// artwork URLs from mpris:artUrl");
-        media.setMediaStateForTesting(t1, {
-            { QStringLiteral("title"), QStringLiteral("MPRIS Test Track") },
-            { QStringLiteral("artist"), QStringLiteral("Ravel Orchestra") },
-            { QStringLiteral("artworkUrl"), QStringLiteral("https://media.example.com/cover.jpg") },
-            { QStringLiteral("isPlaying"), true },
-            { QStringLiteral("hasVideo"), true },
-            { QStringLiteral("positionSec"), 30.0 },
-            { QStringLiteral("durationSec"), 240.0 },
-            { QStringLiteral("volume"), 0.75 },
-            { QStringLiteral("playedMs"), Ravel::MediaController::kMinPlayedMs },
-        });
+        media.setMediaStateForTesting(t1, trackState);
 
         mpris.handlePlayPause();
         check(!media.isPlaying() && mpris.playbackStatus() == QStringLiteral("Paused"),
@@ -4470,17 +4452,13 @@ auto_redirect = false
     }
     // RAV-6: unknown keys and sections are skipped with a warning, never applied, and never
     // knock the rest of the config back to defaults (parity with Rust from_toml_str_compat).
-    check(cfg.loadFromTomlStrings(QStringLiteral("[Theme]\nmode = \"dark\"\n")) && cfg.themeMode() != QStringLiteral("dark")
-            && cfg.configWarnings() == QStringList { QStringLiteral("[Theme]") },
+    check(loadsWithWarning(cfg, QStringLiteral("[Theme]\nmode = \"dark\"\n"), QStringLiteral("[Theme]")) && cfg.themeMode() != QStringLiteral("dark"),
         "RAV-6: RavelConfig ignores (never applies) uppercase section [Theme] with a warning");
-    check(cfg.loadFromTomlStrings(QStringLiteral("[theme]\nunknown = true\n"))
-            && cfg.configWarnings() == QStringList { QStringLiteral("theme.unknown") },
+    check(loadsWithWarning(cfg, QStringLiteral("[theme]\nunknown = true\n"), QStringLiteral("theme.unknown")),
         "RAV-6: RavelConfig ignores unknown [theme] key with a warning");
-    check(cfg.loadFromTomlStrings(QStringLiteral("[Fallback]\nbrowser = \"firefox\"\n"))
-            && cfg.configWarnings() == QStringList { QStringLiteral("[Fallback]") },
+    check(loadsWithWarning(cfg, QStringLiteral("[Fallback]\nbrowser = \"firefox\"\n"), QStringLiteral("[Fallback]")),
         "RAV-6: RavelConfig ignores (never applies) uppercase section [Fallback] with a warning");
-    check(cfg.loadFromTomlStrings(QStringLiteral("[fallback]\nunknown = 1\n"))
-            && cfg.configWarnings() == QStringList { QStringLiteral("fallback.unknown") },
+    check(loadsWithWarning(cfg, QStringLiteral("[fallback]\nunknown = 1\n"), QStringLiteral("fallback.unknown")),
         "RAV-6: RavelConfig ignores unknown [fallback] key with a warning");
 
     // 2. Include cycle protection & live QFileSystemWatcher atomic hot-reload (preserving previous valid config on error!).
@@ -6129,6 +6107,25 @@ collapsed_group_shows = "active"
         "RAV-43: reorderTabRelative inside scoped folder emits rowsMoved==1 and modelReset==0");
 }
 
+bool essentialSlotsIntact(Ravel::TabManager const& mgr, int removedTab = -1)
+{
+    for (QString const& slot : mgr.essentialSlots()) {
+        if (slot.startsWith(QStringLiteral("tab:"))) {
+            int const tid = slot.mid(4).toInt();
+            if (mgr.tabById(tid) == nullptr || tid == removedTab)
+                return false;
+        } else if (slot.startsWith(QStringLiteral("stack:"))) {
+            auto const* st = mgr.stackById(slot.mid(6));
+            if (!st)
+                return false;
+            for (int mid : st->memberTabIds) {
+                if (mgr.tabById(mid) == nullptr)
+                    return false;
+            }
+        }
+    }
+    return true;
+}
 }
 
 void test_rav44_deferred_batch_import()
@@ -6320,17 +6317,6 @@ void test_rav44_deferred_batch_import()
                     ++danglingStackMembers;
             }
         }
-        int danglingEssentialSlots = 0;
-        for (QString const& slot : mgr.essentialSlots()) {
-            if (slot.startsWith(QStringLiteral("tab:"))) {
-                int const tid = slot.mid(4).toInt();
-                if (mgr.tabById(tid) == nullptr)
-                    ++danglingEssentialSlots;
-            } else if (slot.startsWith(QStringLiteral("stack:"))) {
-                if (mgr.stackById(slot.mid(6)) == nullptr)
-                    ++danglingEssentialSlots;
-            }
-        }
         int danglingSplitMembers = 0;
         for (auto const& sg : mgr.splitGroups()) {
             for (int pid : sg.paneTabIds) {
@@ -6338,7 +6324,7 @@ void test_rav44_deferred_batch_import()
                     ++danglingSplitMembers;
             }
         }
-        check(danglingStackMembers == 0 && danglingEssentialSlots == 0 && danglingSplitMembers == 0,
+        check(danglingStackMembers == 0 && essentialSlotsIntact(mgr) && danglingSplitMembers == 0,
             "RAV-44 undo-guard: zero dangling stack members, Essential slots, or split panes after undoImportBatch");
     }
     Q_UNUSED(existingTargetTab);
@@ -6619,25 +6605,7 @@ static void test_rav46_ardia_native_import_and_undo()
     check(mgr.workspaceTabCount(targetWs) == 0, "RAV-46: target Space has 0 tabs remaining after undo");
     check(mgr.closedTabCount() == closedBeforeUndo, "RAV-46: undo does not push onto closed-tabs stack");
 
-    bool zeroDanglingEssentialSlots = true;
-    for (QString const& slot : mgr.essentialSlots()) {
-        if (slot.startsWith(QStringLiteral("tab:"))) {
-            int const tid = slot.mid(4).toInt();
-            if (mgr.tabById(tid) == nullptr || tid == ess1Id)
-                zeroDanglingEssentialSlots = false;
-        } else if (slot.startsWith(QStringLiteral("stack:"))) {
-            auto const* st = mgr.stackById(slot.mid(6));
-            if (!st)
-                zeroDanglingEssentialSlots = false;
-            else {
-                for (int mid : st->memberTabIds) {
-                    if (mgr.tabById(mid) == nullptr)
-                        zeroDanglingEssentialSlots = false;
-                }
-            }
-        }
-    }
-    check(zeroDanglingEssentialSlots,
+    check(essentialSlotsIntact(mgr, ess1Id),
         "RAV-46: zero dangling essentialSlots or stack members after undoImportBatch");
 
     // 4. Deleting an empty newly created Space while surviving Essentials exist must never leave
@@ -8193,40 +8161,20 @@ void test_rav55_media_poll_parks_paused_tabs()
         mediaTabs.append(tabMgr.createTab(QStringLiteral("https://video-%1.example/watch").arg(i), false));
     tabMgr.activateTab(home);
 
-    struct PendingProbe {
-        int tabId { -1 };
-        quint64 seq { 0 };
-        std::function<void(QString const&)> cb;
-    };
-    QVector<PendingProbe> probes;
+    QVector<ProbeReq> probes;
     MediaController media;
     media.setConfigForTesting(&cfg);
     media.setTabManager(&tabMgr);
     media.setPollTreatsTabsAsLiveForTesting(true);
-    media.setProbeTransportForTesting([&probes](int tabId, quint64 seq, std::function<void(QString const&)> cb) {
-        probes.append(PendingProbe { tabId, seq, std::move(cb) });
-    });
+    captureProbes(media, probes);
     auto probeJson = [](quint64 seq, bool playing) {
-        QJsonObject obj;
-        obj.insert(QStringLiteral("__ravelMediaProbe"), static_cast<double>(seq));
-        obj.insert(QStringLiteral("found"), true);
-        obj.insert(QStringLiteral("isPlaying"), playing);
-        obj.insert(QStringLiteral("isMuted"), false);
-        obj.insert(QStringLiteral("volume"), 1.0);
-        obj.insert(QStringLiteral("positionSec"), 42.0);
-        obj.insert(QStringLiteral("durationSec"), 600.0);
-        obj.insert(QStringLiteral("hasVideo"), true);
-        obj.insert(QStringLiteral("canSeek"), true);
-        obj.insert(QStringLiteral("videoWidth"), 1280);
-        obj.insert(QStringLiteral("videoHeight"), 720);
-        obj.insert(QStringLiteral("title"), QStringLiteral("Clip"));
+        auto const obj = videoProbe(seq, playing, false, 1.0, 42.0, 600.0, QStringLiteral("Clip"));
         return QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
     };
     auto answerAll = [&](bool playing) {
-        while (!probes.isEmpty()) {
-            auto p = probes.takeFirst();
-            p.cb(probeJson(p.seq, playing));
-        }
+        drainProbes(probes, [&](quint64 seq) {
+            return probeJson(seq, playing);
+        });
     };
 
     // Five tabs play, then pause (what a user does with a few videos in the background).
@@ -8436,6 +8384,27 @@ struct Rav62Fixture {
         media.runHoldTickForTesting();
     }
 
+    void advanceAndTick(qint64 ms)
+    {
+        media.advanceClockForTesting(ms);
+        media.runHoldTickForTesting();
+    }
+
+    bool homeShowsPair(int front, int back)
+    {
+        tabs.activateTab(home);
+        return media.visibleTabIds() == (QVector<int> { front, back });
+    }
+
+    void playThenPause(int tab, QString const& title, qint64 playMs = 0)
+    {
+        tabs.activateTab(tab);
+        play(tab, title);
+        if (playMs)
+            advanceAndTick(playMs);
+        pauseInPage(tab, title);
+        afterHold();
+    }
     bool shows(int tabId) const { return media.visibleTabIds().contains(tabId); }
 };
 
@@ -8957,40 +8926,13 @@ void test_rav62_media_config_keys()
 
 void test_media_controller_rav62_played_only_and_pip()
 {
-    struct ProbeReq {
-        int tabId { -1 };
-        quint64 seq { 0 };
-        std::function<void(QString const&)> cb;
-    };
-    auto makeProbeJson = [](quint64 seq, bool playing, bool muted, double volume, double pos, double dur,
-                             QString const& title, bool userPaused = false, bool ended = false) {
-        QJsonObject obj;
-        obj.insert(QStringLiteral("__ravelMediaProbe"), static_cast<double>(seq));
-        obj.insert(QStringLiteral("found"), true);
-        obj.insert(QStringLiteral("isPlaying"), playing);
-        obj.insert(QStringLiteral("isMuted"), muted);
-        obj.insert(QStringLiteral("volume"), volume);
-        obj.insert(QStringLiteral("positionSec"), pos);
-        obj.insert(QStringLiteral("durationSec"), dur);
-        obj.insert(QStringLiteral("hasVideo"), true);
-        obj.insert(QStringLiteral("canSeek"), dur > 0.0);
-        obj.insert(QStringLiteral("videoWidth"), 1280);
-        obj.insert(QStringLiteral("videoHeight"), 720);
-        obj.insert(QStringLiteral("title"), title);
-        obj.insert(QStringLiteral("userPaused"), userPaused);
-        obj.insert(QStringLiteral("ended"), ended);
-        return QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
-    };
-
     // (a) Opening a page with paused media never shows the player (or MPRIS).
     {
         Rav62Fixture f;
         f.cfg.setMediaMpris(false);
         f.media.setPollTreatsTabsAsLiveForTesting(true);
         QVector<ProbeReq> probes;
-        f.media.setProbeTransportForTesting([&probes](int tabId, quint64 seq, std::function<void(QString const&)> cb) {
-            probes.append(ProbeReq { tabId, seq, std::move(cb) });
-        });
+        captureProbes(f.media, probes);
         Ravel::MprisService mpris;
         mpris.setConfigForTesting(&f.cfg);
         mpris.setMediaController(&f.media);
@@ -8998,10 +8940,9 @@ void test_media_controller_rav62_played_only_and_pip()
         int const pausedPage = f.tabIn(f.personal, QStringLiteral("https://www.youtube.com/watch?v=paused00001"));
         f.tabs.activateTab(pausedPage);
         f.media.probeTabNow(pausedPage);
-        while (!probes.isEmpty()) {
-            auto p = probes.takeFirst();
-            p.cb(makeProbeJson(p.seq, /*playing=*/false, /*muted=*/false, 1.0, 120.0, 600.0, QStringLiteral("Newest updates")));
-        }
+        drainProbes(probes, [&](quint64 seq) {
+            return playerProbeJson(seq, /*playing=*/false, /*muted=*/false, 1.0, 120.0, 600.0, QStringLiteral("Newest updates"));
+        });
         f.tabs.activateTab(f.home);
         check(!f.media.visibleInTray() && !f.media.hasMedia() && f.media.itemCount() == 0 && mpris.controlledTabId() == -1,
             "RAV-62 (a): opening a page with paused media never shows the player");
@@ -9012,22 +8953,18 @@ void test_media_controller_rav62_played_only_and_pip()
         Rav62Fixture f;
         f.media.setPollTreatsTabsAsLiveForTesting(true);
         QVector<ProbeReq> probes;
-        f.media.setProbeTransportForTesting([&probes](int tabId, quint64 seq, std::function<void(QString const&)> cb) {
-            probes.append(ProbeReq { tabId, seq, std::move(cb) });
-        });
+        captureProbes(f.media, probes);
         auto answerAll = [&](bool playing, bool muted, double pos, bool userPaused = false, bool ended = false, double dur = 8.0) {
-            while (!probes.isEmpty()) {
-                auto p = probes.takeFirst();
-                p.cb(makeProbeJson(p.seq, playing, muted, 1.0, pos, dur, QStringLiteral("Hover Preview"), userPaused, ended));
-            }
+            drainProbes(probes, [&](quint64 seq) {
+                return playerProbeJson(seq, playing, muted, 1.0, pos, dur, QStringLiteral("Hover Preview"), userPaused, ended);
+            });
         };
 
         int const mutedTab = f.tabIn(f.personal, QStringLiteral("https://www.youtube.com/watch?v=mutedprev01"));
         f.tabs.activateTab(mutedTab);
         f.media.probeTabNow(mutedTab);
         answerAll(/*playing=*/true, /*muted=*/true, 2.0, false, false, 30.0);
-        f.media.advanceClockForTesting(30'000);
-        f.media.runHoldTickForTesting();
+        f.advanceAndTick(30'000);
         f.tabs.activateTab(f.home);
         check(!f.media.visibleInTray() && !f.media.hasMedia(),
             "RAV-62 (b1): muted autoplay never shows the player even after 30 s");
@@ -9036,8 +8973,7 @@ void test_media_controller_rav62_played_only_and_pip()
         f.tabs.activateTab(previewTab);
         f.media.simulateAudioPlayStateForTesting(previewTab, true);
         answerAll(/*playing=*/true, /*muted=*/false, 1.0, false, false, 8.0);
-        f.media.advanceClockForTesting(5'000);
-        f.media.runHoldTickForTesting();
+        f.advanceAndTick(5'000);
         f.tabs.activateTab(f.home);
         bool const hiddenDuringShortPreview = !f.media.visibleInTray() && f.media.itemCount() == 0;
         f.media.simulateAudioPlayStateForTesting(previewTab, false);
@@ -9060,8 +8996,7 @@ void test_media_controller_rav62_played_only_and_pip()
         f.tabs.activateTab(shortLongVid);
         f.media.simulateAudioPlayStateForTesting(shortLongVid, true);
         answerAll(/*playing=*/true, /*muted=*/false, 1.0, false, false, 30.0);
-        f.media.advanceClockForTesting(5'000);
-        f.media.runHoldTickForTesting();
+        f.advanceAndTick(5'000);
         f.tabs.activateTab(f.home);
         bool const hiddenNonPipUnder10s = !f.media.visibleInTray() && !f.media.hasMedia();
         check(hiddenDuringShortPreview && hiddenAfterAutoStop && hiddenNonPipUnder10s
@@ -9076,26 +9011,22 @@ void test_media_controller_rav62_played_only_and_pip()
         f.cfg.setMediaAutoPip(false);
         f.media.setPollTreatsTabsAsLiveForTesting(true);
         QVector<ProbeReq> probes;
-        f.media.setProbeTransportForTesting([&probes](int tabId, quint64 seq, std::function<void(QString const&)> cb) {
-            probes.append(ProbeReq { tabId, seq, std::move(cb) });
-        });
+        captureProbes(f.media, probes);
         Ravel::MprisService mpris;
         mpris.setConfigForTesting(&f.cfg);
         mpris.setMediaController(&f.media);
 
         auto answerAll = [&](bool playing, double pos, bool userPaused = false) {
-            while (!probes.isEmpty()) {
-                auto p = probes.takeFirst();
-                p.cb(makeProbeJson(p.seq, playing, /*muted=*/false, 1.0, pos, 600.0, QStringLiteral("Real Video"), userPaused));
-            }
+            drainProbes(probes, [&](quint64 seq) {
+                return playerProbeJson(seq, playing, /*muted=*/false, 1.0, pos, 600.0, QStringLiteral("Real Video"), userPaused);
+            });
         };
 
         int const vid = f.tabIn(f.personal, QStringLiteral("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
         f.tabs.activateTab(vid);
         f.media.simulateAudioPlayStateForTesting(vid, true);
         answerAll(true, 1.0);
-        f.media.advanceClockForTesting(6'000);
-        f.media.runHoldTickForTesting();
+        f.advanceAndTick(6'000);
         f.media.simulateAudioPlayStateForTesting(vid, false);
         answerAll(false, 7.0, /*userPaused=*/false);
         f.tabs.activateTab(f.home);
@@ -9105,14 +9036,12 @@ void test_media_controller_rav62_played_only_and_pip()
         f.tabs.activateTab(vid);
         f.media.simulateAudioPlayStateForTesting(vid, true);
         answerAll(true, 7.0);
-        f.media.advanceClockForTesting(3'000);
-        f.media.runHoldTickForTesting();
+        f.advanceAndTick(3'000);
         f.tabs.activateTab(f.home);
         bool const hiddenAt9s = !f.media.visibleInTray();
 
         // Advance 1.5 s (cumulative 10.5 s): now qualifies!
-        f.media.advanceClockForTesting(1'500);
-        f.media.runHoldTickForTesting();
+        f.advanceAndTick(1'500);
         bool const shownAt10s = f.media.visibleInTray() && f.shows(vid);
         f.media.simulateAudioPlayStateForTesting(vid, false);
         answerAll(false, 11.5, /*userPaused=*/false);
@@ -9213,14 +9142,11 @@ void test_media_controller_rav62_played_only_and_pip()
         f.cfg.setMediaAutoPip(false);
         f.media.setPollTreatsTabsAsLiveForTesting(true);
         QVector<ProbeReq> probes;
-        f.media.setProbeTransportForTesting([&probes](int tabId, quint64 seq, std::function<void(QString const&)> cb) {
-            probes.append(ProbeReq { tabId, seq, std::move(cb) });
-        });
+        captureProbes(f.media, probes);
         auto answerAll = [&](bool playing, double pos, bool userPaused = false) {
-            while (!probes.isEmpty()) {
-                auto p = probes.takeFirst();
-                p.cb(makeProbeJson(p.seq, playing, /*muted=*/false, 1.0, pos, 240.0, QStringLiteral("Track"), userPaused));
-            }
+            drainProbes(probes, [&](quint64 seq) {
+                return playerProbeJson(seq, playing, /*muted=*/false, 1.0, pos, 240.0, QStringLiteral("Track"), userPaused);
+            });
         };
 
         int const plTab = f.tabIn(f.personal, QStringLiteral("https://music.youtube.com/watch?v=playlist001"));
@@ -9346,8 +9272,7 @@ void test_media_controller_rav62_played_only_and_pip()
             { QStringLiteral("durationSec"), 600.0 },
         });
         bool const hiddenAt2s = !f.media.visibleInTray() && f.media.visibleTabIds().isEmpty();
-        f.media.advanceClockForTesting(12'000);
-        f.media.runHoldTickForTesting();
+        f.advanceAndTick(12'000);
         bool const hiddenAt12s = !f.media.visibleInTray() && f.media.visibleTabIds().isEmpty();
 
         // Music really playing elsewhere (>= 10 s) DOES show while paused Tab B stays hidden.
@@ -9378,8 +9303,7 @@ void test_media_controller_rav62_played_only_and_pip()
         });
         f.afterHold();
         bool const hiddenAfterPauseA = !f.media.visibleInTray() && f.media.visibleTabIds().isEmpty();
-        f.tabs.activateTab(f.home);
-        bool const aInFrontOfBOnHome = f.media.visibleTabIds() == (QVector<int> { tabA, tabB });
+        bool const aInFrontOfBOnHome = f.homeShowsPair(tabA, tabB);
         f.cfg.setMediaLeftPaused(QStringLiteral("hide"));
         bool const hiddenUnderHideThem = f.media.visibleTabIds().isEmpty();
 
@@ -9542,8 +9466,7 @@ void test_media_controller_rav62_played_only_and_pip()
         f.tabs.switchWorkspace(f.test);
         f.tabs.activateTab(f.homes.value(f.test));
         f.media.simulateAudioPlayStateForTesting(ess, true);
-        f.media.advanceClockForTesting(Ravel::MediaController::kMinPlayedMs);
-        f.media.runHoldTickForTesting();
+        f.advanceAndTick(Ravel::MediaController::kMinPlayedMs);
         bool const asyncOriginOk = f.shows(ess) && f.media.frontIsEssential()
             && f.media.frontFromOtherSpace() && f.media.frontWorkspaceId() == f.personal;
 
@@ -9610,53 +9533,21 @@ void test_media_controller_rav62_played_only_and_pip()
 
 void test_media_controller_rav62_player_rules()
 {
-    struct ProbeReq {
-        int tabId { -1 };
-        quint64 seq { 0 };
-        std::function<void(QString const&)> cb;
-    };
-    auto makeProbeJson = [](quint64 seq, bool playing, bool muted, double volume, double pos, double dur,
-                             QString const& title, bool userPaused = false, bool ended = false) {
-        QJsonObject obj;
-        obj.insert(QStringLiteral("__ravelMediaProbe"), static_cast<double>(seq));
-        obj.insert(QStringLiteral("found"), true);
-        obj.insert(QStringLiteral("isPlaying"), playing);
-        obj.insert(QStringLiteral("isMuted"), muted);
-        obj.insert(QStringLiteral("volume"), volume);
-        obj.insert(QStringLiteral("positionSec"), pos);
-        obj.insert(QStringLiteral("durationSec"), dur);
-        obj.insert(QStringLiteral("hasVideo"), true);
-        obj.insert(QStringLiteral("canSeek"), dur > 0.0);
-        obj.insert(QStringLiteral("videoWidth"), 1280);
-        obj.insert(QStringLiteral("videoHeight"), 720);
-        obj.insert(QStringLiteral("title"), title);
-        obj.insert(QStringLiteral("userPaused"), userPaused);
-        obj.insert(QStringLiteral("ended"), ended);
-        return QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
-    };
-
     // S1: Zen-style stack — play A 15 s, pause A; open B, play B 15 s, pause B (and repeat 3x); switch to plain tab.
     {
         Rav62Fixture f;
         f.cfg.setMediaAutoPip(false);
         int const tabA = f.tabIn(f.personal, QStringLiteral("https://video.example/a"));
         int const tabB = f.tabIn(f.personal, QStringLiteral("https://video.example/b"));
-        f.tabs.activateTab(tabA);
-        f.play(tabA, QStringLiteral("Video A"));
-        f.media.advanceClockForTesting(15'000);
-        f.media.runHoldTickForTesting();
-        f.pauseInPage(tabA, QStringLiteral("Video A"));
-        f.afterHold();
+        f.playThenPause(tabA, QStringLiteral("Video A"), 15'000);
 
         f.tabs.activateTab(tabB);
         f.play(tabB, QStringLiteral("Video B"));
-        f.media.advanceClockForTesting(15'000);
-        f.media.runHoldTickForTesting();
+        f.advanceAndTick(15'000);
         // With hide_when_watching=true, the whole stack is hidden while B plays on screen.
         bool const hiddenWhileWatchingB = f.media.visibleTabIds().isEmpty();
         // Leaving B while B still plays reveals B in front and paused A behind.
-        f.tabs.activateTab(f.home);
-        bool const bInFrontOnHomePlaying = f.media.visibleTabIds() == (QVector<int> { tabB, tabA });
+        bool const bInFrontOnHomePlaying = f.homeShowsPair(tabB, tabA);
         // With hide_when_watching=false, B is in front and paused A stays behind it on B's tab too.
         f.tabs.activateTab(tabB);
         f.cfg.setMediaHideWhenWatching(false);
@@ -9666,8 +9557,7 @@ void test_media_controller_rav62_player_rules()
         f.cfg.setMediaHideWhenWatching(true);
         f.pauseInPage(tabB, QStringLiteral("Video B"));
         f.afterHold();
-        f.media.advanceClockForTesting(5'000);
-        f.media.runHoldTickForTesting();
+        f.advanceAndTick(5'000);
         bool hiddenAcross3x = f.media.visibleTabIds().isEmpty();
 
         for (int i = 0; i < 3; ++i) {
@@ -9676,8 +9566,7 @@ void test_media_controller_rav62_player_rules()
             f.afterHold();
             hiddenAcross3x = hiddenAcross3x && f.media.visibleTabIds().isEmpty();
         }
-        f.tabs.activateTab(f.home);
-        bool const bThenAOnHome = f.media.visibleTabIds() == (QVector<int> { tabB, tabA });
+        bool const bThenAOnHome = f.homeShowsPair(tabB, tabA);
 
         // Under "Hide them", paused-and-left A and B are both hidden.
         f.cfg.setMediaLeftPaused(QStringLiteral("hide"));
@@ -9705,14 +9594,11 @@ void test_media_controller_rav62_player_rules()
             { QStringLiteral("hasVideo"), true },
             { QStringLiteral("durationSec"), 600.0 },
         });
-        f.media.advanceClockForTesting(500);
-        f.media.runHoldTickForTesting();
+        f.advanceAndTick(500);
         bool const onlyAAt05 = f.media.visibleTabIds() == (QVector<int> { tabA });
-        f.media.advanceClockForTesting(2500);
-        f.media.runHoldTickForTesting();
+        f.advanceAndTick(2500);
         bool const onlyAAt3 = f.media.visibleTabIds() == (QVector<int> { tabA });
-        f.media.advanceClockForTesting(9000);
-        f.media.runHoldTickForTesting();
+        f.advanceAndTick(9000);
         bool const bInFrontAt12 = f.media.visibleTabIds() == (QVector<int> { tabB, tabA });
 
         // Pause B at 3 s with hide_when_watching=true: whole stack stays hidden on B's tab;
@@ -9749,18 +9635,15 @@ void test_media_controller_rav62_player_rules()
         f3.cfg.setMediaHideWhenWatching(true);
         f3.media.setPollTreatsTabsAsLiveForTesting(true);
         QVector<ProbeReq> probes;
-        f3.media.setProbeTransportForTesting([&probes](int tabId, quint64 seq, std::function<void(QString const&)> cb) {
-            probes.append(ProbeReq { tabId, seq, std::move(cb) });
-        });
+        captureProbes(f3.media, probes);
         int const a3 = f3.tabIn(f3.personal, QStringLiteral("https://video.example/s2-a3"));
         int const ding = f3.tabIn(f3.personal, QStringLiteral("https://video.example/s2-ding"));
         f3.pauseInPage(a3, QStringLiteral("A3"));
         f3.tabs.activateTab(ding);
         f3.media.simulateAudioPlayStateForTesting(ding, true);
-        while (!probes.isEmpty()) {
-            auto p = probes.takeFirst();
-            p.cb(makeProbeJson(p.seq, true, false, 1.0, 0.2, 2.0, QStringLiteral("Ding")));
-        }
+        drainProbes(probes, [&](quint64 seq) {
+            return playerProbeJson(seq, true, false, 1.0, 0.2, 2.0, QStringLiteral("Ding"));
+        });
         bool const dingKeepsA = f3.media.visibleTabIds() == (QVector<int> { a3 });
         f3.media.simulateAudioPlayStateForTesting(ding, false);
         f3.cfg.setMediaHideWhenWatching(false);
@@ -9771,13 +9654,12 @@ void test_media_controller_rav62_player_rules()
         while (!probes.isEmpty()) {
             auto p = probes.takeFirst();
             if (p.tabId == ding)
-                p.cb(makeProbeJson(p.seq, false, false, 1.0, 2.0, 2.0, QStringLiteral("Ding"), false, true));
+                p.cb(playerProbeJson(p.seq, false, false, 1.0, 2.0, 2.0, QStringLiteral("Ding"), false, true));
             else
-                p.cb(makeProbeJson(p.seq, true, false, 1.0, 0.5, 600.0, QStringLiteral("Real B")));
+                p.cb(playerProbeJson(p.seq, true, false, 1.0, 0.5, 600.0, QStringLiteral("Real B")));
         }
         bool const waitsFor10s = f3.media.visibleTabIds() == (QVector<int> { a3 });
-        f3.media.advanceClockForTesting(10'500);
-        f3.media.runHoldTickForTesting();
+        f3.advanceAndTick(10'500);
         bool const realBStacksInFront = f3.media.visibleTabIds() == (QVector<int> { realB, a3 });
 
         check(onlyAAt05 && onlyAAt3 && bInFrontAt12 && onlyA2OnPauseAt3s && b2ThenA2AfterLeave
@@ -9915,8 +9797,7 @@ void test_media_controller_rav62_player_rules()
             { QStringLiteral("hasVideo"), false },
             { QStringLiteral("durationSec"), 2.0 },
         });
-        f.media.advanceClockForTesting(2'000);
-        f.media.runHoldTickForTesting();
+        f.advanceAndTick(2'000);
         bool const afterDing = f.shows(a);
         // The 2 s ding finishes before the muted autoplay starts.
         f.media.setMediaStateForTesting(ding, {
@@ -9935,8 +9816,7 @@ void test_media_controller_rav62_player_rules()
             { QStringLiteral("hasVideo"), true },
             { QStringLiteral("durationSec"), 600.0 },
         });
-        f.media.advanceClockForTesting(30'000);
-        f.media.runHoldTickForTesting();
+        f.advanceAndTick(30'000);
         check(afterDing && f.shows(a),
             "RAV-62 S7: short ding and muted autoplay in another tab keep paused A");
     }
@@ -9955,8 +9835,7 @@ void test_media_controller_rav62_player_rules()
 
         // Short pause (< 300 ms) on M
         f.pauseInPage(m, QStringLiteral("Mix 1"));
-        f.media.advanceClockForTesting(200);
-        f.media.runHoldTickForTesting();
+        f.advanceAndTick(200);
         f.play(m, QStringLiteral("Mix 1"));
         bool const afterShortPause = f.shows(a) && f.media.visibleTabIds() == orderBefore;
 
@@ -9970,8 +9849,7 @@ void test_media_controller_rav62_player_rules()
             { QStringLiteral("durationSec"), 180.0 },
             { QStringLiteral("playedMs"), 15'000 },
         });
-        f.media.advanceClockForTesting(1500);
-        f.media.runHoldTickForTesting();
+        f.advanceAndTick(1500);
         f.tabs.setTabUrlForTesting(m, QStringLiteral("https://music.example/watch?v=playlist222"));
         f.media.setMediaStateForTesting(m, {
             { QStringLiteral("title"), QStringLiteral("Mix 2") },
@@ -10000,8 +9878,7 @@ void test_media_controller_rav62_player_rules()
         bool const entered = f.media.enterPip(a);
         f.tabs.activateTab(b);
         f.play(b, QStringLiteral("B"));
-        f.media.advanceClockForTesting(15'000);
-        f.media.runHoldTickForTesting();
+        f.advanceAndTick(15'000);
         bool const pipKeptWithFunnelInfo = entered && f.shows(a) && f.media.frontIsInPip() && f.media.frontFromOtherSpace();
         f.media.dismissPipManually();
         bool const keptAfterClose = f.shows(a) && !f.media.pipActive();
@@ -10023,8 +9900,7 @@ void test_media_controller_rav62_player_rules()
         f.goTo(f.personal);
         f.tabs.activateTab(b);
         f.play(b, QStringLiteral("B"));
-        f.media.advanceClockForTesting(15'000);
-        f.media.runHoldTickForTesting();
+        f.advanceAndTick(15'000);
         f.goTo(f.test);
         check(f.shows(c),
             "RAV-62 S10: with paused_elsewhere=stay, starting B in Space 1 leaves C paused in Space 2");
@@ -10043,8 +9919,7 @@ void test_media_controller_rav62_player_rules()
         f.goTo(f.personal);
         f.tabs.activateTab(b);
         f.play(b, QStringLiteral("B"));
-        f.media.advanceClockForTesting(15'000);
-        f.media.runHoldTickForTesting();
+        f.advanceAndTick(15'000);
         bool const stackedInSpace1 = f.media.visibleTabIds() == (QVector<int> { b, c })
             && !f.shows(sand) && f.media.mprisTabId() != sand;
         f.goTo(f.test);
@@ -10073,8 +9948,7 @@ void test_media_controller_rav62_player_rules()
                 : (!f.shows(v) && !f.media.isTabPlaying(v)));
         f.tabs.activateTab(b);
         f.play(b, QStringLiteral("B"));
-        f.media.advanceClockForTesting(15'000);
-        f.media.runHoldTickForTesting();
+        f.advanceAndTick(15'000);
         bool const duringOk = mode == QStringLiteral("follow")
             ? (f.shows(v) && f.media.isTabPlaying(v))
             : (mode == QStringLiteral("stay")
@@ -10155,11 +10029,9 @@ void test_media_controller_rav62_player_rules()
             { QStringLiteral("durationSec"), 600.0 },
             { QStringLiteral("playedMs"), 15'000 },
         });
-        f.media.advanceClockForTesting(1500);
-        f.media.runHoldTickForTesting();
+        f.advanceAndTick(1500);
         bool const shownDuringGrace = f.shows(a) && f.media.frontState() == static_cast<int>(Ravel::MediaController::ItemState::Paused);
-        f.media.advanceClockForTesting(1200);
-        f.media.runHoldTickForTesting();
+        f.advanceAndTick(1200);
         bool const goneAfterGrace = !f.shows(a);
 
         // Autoplay-next within 2.5 s keeps same card with no gap.
@@ -10175,12 +10047,10 @@ void test_media_controller_rav62_player_rules()
             { QStringLiteral("durationSec"), 600.0 },
             { QStringLiteral("playedMs"), 15'000 },
         });
-        f.media.advanceClockForTesting(1000);
-        f.media.runHoldTickForTesting();
+        f.advanceAndTick(1000);
         bool const noGapInOtherSpace = f.shows(b);
         f.play(b, QStringLiteral("Ep 2"));
-        f.media.advanceClockForTesting(3000);
-        f.media.runHoldTickForTesting();
+        f.advanceAndTick(3000);
         bool const keptPlayingAfterAutoplay = f.shows(b) && f.media.isTabPlaying(b);
         check(shownDuringGrace && goneAfterGrace && noGapInOtherSpace && keptPlayingAfterAutoplay,
             QStringLiteral("RAV-62 S15: ended card stays 2.5s then clears; autoplay-next keeps same card (grace=%1 gone=%2 gap=%3 next=%4)")
@@ -10196,8 +10066,7 @@ void test_media_controller_rav62_player_rules()
         f.play(b, QStringLiteral("B"));
         bool const playingOrder = f.media.visibleTabIds() == (QVector<int> { b, a });
         f.pauseInPage(b, QStringLiteral("B"));
-        f.media.advanceClockForTesting(200);
-        f.media.runHoldTickForTesting();
+        f.advanceAndTick(200);
         bool const holdKeepsB = f.media.visibleTabIds() == (QVector<int> { b, a });
         f.afterHold();
         f.pauseInPage(a, QStringLiteral("A"));
@@ -10222,22 +10091,18 @@ void test_media_controller_rav62_player_rules()
             f.cfg.setMediaAutoPip(autoPip);
             f.media.setPollTreatsTabsAsLiveForTesting(true);
             QVector<ProbeReq> probes;
-            f.media.setProbeTransportForTesting([&probes](int tabId, quint64 seq, std::function<void(QString const&)> cb) {
-                probes.append(ProbeReq { tabId, seq, std::move(cb) });
-            });
+            captureProbes(f.media, probes);
             auto drain = [&](bool playing, bool userPaused) {
-                while (!probes.isEmpty()) {
-                    auto p = probes.takeFirst();
-                    p.cb(makeProbeJson(p.seq, playing, false, 1.0, 20.0, 600.0, QStringLiteral("AsyncVid"), userPaused));
-                }
+                drainProbes(probes, [&](quint64 seq) {
+                    return playerProbeJson(seq, playing, false, 1.0, 20.0, 600.0, QStringLiteral("AsyncVid"), userPaused);
+                });
             };
 
             int const vid = f.tabIn(f.personal, QStringLiteral("https://video.example/s20-tab"));
             f.tabs.activateTab(vid);
             f.media.simulateAudioPlayStateForTesting(vid, true);
             drain(true, false);
-            f.media.advanceClockForTesting(15'000);
-            f.media.runHoldTickForTesting();
+            f.advanceAndTick(15'000);
 
             ProbeReq preSwitch;
             if (withPreSwitchInFlight) {
@@ -10249,14 +10114,14 @@ void test_media_controller_rav62_player_rules()
             if (probeBeforeAudioOff) {
                 f.tabs.activateTab(f.home);
                 if (withPreSwitchInFlight && preSwitch.cb)
-                    preSwitch.cb(makeProbeJson(preSwitch.seq, true, false, 1.0, 20.0, 600.0, QStringLiteral("AsyncVid"), false));
+                    preSwitch.cb(playerProbeJson(preSwitch.seq, true, false, 1.0, 20.0, 600.0, QStringLiteral("AsyncVid"), false));
                 drain(false, true);
                 f.media.simulateAudioPlayStateForTesting(vid, false);
             } else {
                 f.media.simulateAudioPlayStateForTesting(vid, false);
                 f.tabs.activateTab(f.home);
                 if (withPreSwitchInFlight && preSwitch.cb)
-                    preSwitch.cb(makeProbeJson(preSwitch.seq, true, false, 1.0, 20.0, 600.0, QStringLiteral("AsyncVid"), false));
+                    preSwitch.cb(playerProbeJson(preSwitch.seq, true, false, 1.0, 20.0, 600.0, QStringLiteral("AsyncVid"), false));
                 drain(false, true);
             }
             // Drain any follow-up probe requested by the audio-off / switch transition.
@@ -10288,14 +10153,11 @@ void test_media_controller_rav62_player_rules()
             f.cfg.setMediaAutoPip(false);
             f.media.setPollTreatsTabsAsLiveForTesting(true);
             QVector<ProbeReq> probes;
-            f.media.setProbeTransportForTesting([&probes](int tabId, quint64 seq, std::function<void(QString const&)> cb) {
-                probes.append(ProbeReq { tabId, seq, std::move(cb) });
-            });
+            captureProbes(f.media, probes);
             auto drain = [&](bool playing, bool userPaused) {
-                while (!probes.isEmpty()) {
-                    auto p = probes.takeFirst();
-                    p.cb(makeProbeJson(p.seq, playing, false, 1.0, 20.0, 600.0, QStringLiteral("SpaceVid"), userPaused));
-                }
+                drainProbes(probes, [&](quint64 seq) {
+                    return playerProbeJson(seq, playing, false, 1.0, 20.0, 600.0, QStringLiteral("SpaceVid"), userPaused);
+                });
             };
             QString targetWs = f.test;
             if (emptyTargetSpace)
@@ -10305,8 +10167,7 @@ void test_media_controller_rav62_player_rules()
             f.tabs.activateTab(vid);
             f.media.simulateAudioPlayStateForTesting(vid, true);
             drain(true, false);
-            f.media.advanceClockForTesting(15'000);
-            f.media.runHoldTickForTesting();
+            f.advanceAndTick(15'000);
 
             f.media.simulateAudioPlayStateForTesting(vid, false);
             f.tabs.switchWorkspace(targetWs);
@@ -10331,18 +10192,14 @@ void test_media_controller_rav62_player_rules()
             f.cfg.setMediaAutoPip(false);
             f.media.setPollTreatsTabsAsLiveForTesting(true);
             QVector<ProbeReq> probes;
-            f.media.setProbeTransportForTesting([&probes](int tabId, quint64 seq, std::function<void(QString const&)> cb) {
-                probes.append(ProbeReq { tabId, seq, std::move(cb) });
-            });
+            captureProbes(f.media, probes);
             int const vid = f.tabIn(f.personal, QStringLiteral("https://video.example/s20-stale"));
             f.tabs.activateTab(vid);
             f.media.simulateAudioPlayStateForTesting(vid, true);
-            while (!probes.isEmpty()) {
-                auto p = probes.takeFirst();
-                p.cb(makeProbeJson(p.seq, true, false, 1.0, 20.0, 600.0, QStringLiteral("StaleVid"), false));
-            }
-            f.media.advanceClockForTesting(15'000);
-            f.media.runHoldTickForTesting();
+            drainProbes(probes, [&](quint64 seq) {
+                return playerProbeJson(seq, true, false, 1.0, 20.0, 600.0, QStringLiteral("StaleVid"), false);
+            });
+            f.advanceAndTick(15'000);
             // Start an in-flight probe while playing, then pause on-tab and leave.
             f.media.probeTabNow(vid);
             ProbeReq stale = probes.takeFirst();
@@ -10351,11 +10208,10 @@ void test_media_controller_rav62_player_rules()
             f.tabs.activateTab(f.home);
             bool const hiddenBeforeStale = !f.shows(vid);
             // Deliver the stale probe started before pause.
-            stale.cb(makeProbeJson(stale.seq, true, false, 1.0, 21.0, 600.0, QStringLiteral("StaleVid"), false));
-            while (!probes.isEmpty()) {
-                auto p = probes.takeFirst();
-                p.cb(makeProbeJson(p.seq, false, false, 1.0, 21.0, 600.0, QStringLiteral("StaleVid"), true));
-            }
+            stale.cb(playerProbeJson(stale.seq, true, false, 1.0, 21.0, 600.0, QStringLiteral("StaleVid"), false));
+            drainProbes(probes, [&](quint64 seq) {
+                return playerProbeJson(seq, false, false, 1.0, 21.0, 600.0, QStringLiteral("StaleVid"), true);
+            });
             f.afterHold();
             bool const hiddenAfterStale = !f.shows(vid) && !f.media.isTabPlaying(vid);
             check(hiddenBeforeStale && hiddenAfterStale,
@@ -10372,8 +10228,7 @@ void test_media_controller_rav62_player_rules()
             int const vid = f.tabIn(f.personal, QStringLiteral("https://video.example/s20-title"));
             f.tabs.activateTab(vid);
             f.tabs.setTabAudibleForTesting(vid, true);
-            f.media.advanceClockForTesting(15'000);
-            f.media.runHoldTickForTesting();
+            f.advanceAndTick(15'000);
             f.media.pause();
             f.afterHold();
             f.tabs.activateTab(f.home);
@@ -10410,18 +10265,14 @@ void test_media_controller_rav62_player_rules()
                             bool const wantTab = (left == QStringLiteral("show")) && (kp != QStringLiteral("off"));
                             bool ok = (f.shows(v) == wantTab);
                             if (wantTab && kp == QStringLiteral("1h")) {
-                                f.media.advanceClockForTesting(59LL * 60 * 1000);
-                                f.media.runHoldTickForTesting();
+                                f.advanceAndTick(59LL * 60 * 1000);
                                 ok = ok && f.shows(v);
-                                f.media.advanceClockForTesting(2LL * 60 * 1000);
-                                f.media.runHoldTickForTesting();
+                                f.advanceAndTick(2LL * 60 * 1000);
                                 ok = ok && !f.shows(v);
                             } else if (wantTab && kp == QStringLiteral("1d")) {
-                                f.media.advanceClockForTesting(23LL * 60 * 60 * 1000);
-                                f.media.runHoldTickForTesting();
+                                f.advanceAndTick(23LL * 60 * 60 * 1000);
                                 ok = ok && f.shows(v);
-                                f.media.advanceClockForTesting(2LL * 60 * 60 * 1000);
-                                f.media.runHoldTickForTesting();
+                                f.advanceAndTick(2LL * 60 * 60 * 1000);
                                 ok = ok && !f.shows(v);
                             }
                             if (!ok) {
@@ -10563,15 +10414,12 @@ void test_media_controller_rav62_player_rules()
                 f.cfg.setMediaKeepPaused(QStringLiteral("dismissed"));
                 f.cfg.setMediaAutoPip(false);
                 f.media.setPollTreatsTabsAsLiveForTesting(true);
-                f.media.setProbeTransportForTesting([&probes](int tabId, quint64 seq, std::function<void(QString const&)> cb) {
-                    probes.append(ProbeReq { tabId, seq, std::move(cb) });
-                });
+                captureProbes(f.media, probes);
             };
             auto drain = [&](QVector<ProbeReq>& probes, bool playing, bool userPaused, bool muted = false) {
-                while (!probes.isEmpty()) {
-                    auto p = probes.takeFirst();
-                    p.cb(makeProbeJson(p.seq, playing, muted, 1.0, 20.0, 600.0, QStringLiteral("PollVid"), userPaused));
-                }
+                drainProbes(probes, [&](quint64 seq) {
+                    return playerProbeJson(seq, playing, muted, 1.0, 20.0, 600.0, QStringLiteral("PollVid"), userPaused);
+                });
             };
 
             // M1: pause in page -> enter PiP -> switch away -> close PiP -> later poll with userPaused:true keeps card.
@@ -10586,8 +10434,7 @@ void test_media_controller_rav62_player_rules()
                 f.tabs.activateTab(vid);
                 f.media.simulateAudioPlayStateForTesting(vid, true);
                 drain(probes, true, false);
-                f.media.advanceClockForTesting(15'000);
-                f.media.runHoldTickForTesting();
+                f.advanceAndTick(15'000);
                 f.media.simulateAudioPlayStateForTesting(vid, false);
                 drain(probes, false, true);
                 f.afterHold();
@@ -10614,8 +10461,7 @@ void test_media_controller_rav62_player_rules()
                 f.tabs.activateTab(vid);
                 f.media.simulateAudioPlayStateForTesting(vid, true);
                 drain(probes, true, false);
-                f.media.advanceClockForTesting(15'000);
-                f.media.runHoldTickForTesting();
+                f.advanceAndTick(15'000);
                 f.tabs.activateTab(f.home);
                 drain(probes, true, false);
                 bool const stillShown = f.shows(vid);
@@ -10672,10 +10518,7 @@ void test_media_controller_rav62_player_rules()
             fM2.cfg.setMediaAutoPip(false);
             int const m2A = fM2.tabIn(fM2.personal, QStringLiteral("https://video.example/m2-a"));
             int const m2B = fM2.tabIn(fM2.personal, QStringLiteral("https://video.example/m2-b"));
-            fM2.tabs.activateTab(m2A);
-            fM2.play(m2A, QStringLiteral("M2 A"));
-            fM2.pauseInPage(m2A, QStringLiteral("M2 A"));
-            fM2.afterHold();
+            fM2.playThenPause(m2A, QStringLiteral("M2 A"));
             fM2.tabs.activateTab(m2B);
             fM2.media.setMediaStateForTesting(m2B, {
                 { QStringLiteral("title"), QStringLiteral("M2 B") },
@@ -10684,20 +10527,16 @@ void test_media_controller_rav62_player_rules()
                 { QStringLiteral("hasVideo"), true },
                 { QStringLiteral("durationSec"), 600.0 },
             });
-            fM2.media.advanceClockForTesting(3'000);
-            fM2.media.runHoldTickForTesting();
+            fM2.advanceAndTick(3'000);
             bool const m2HiddenAt3 = fM2.media.visibleTabIds().isEmpty();
-            fM2.media.advanceClockForTesting(9'000);
-            fM2.media.runHoldTickForTesting();
+            fM2.advanceAndTick(9'000);
             bool const m2HiddenAt12 = fM2.media.visibleTabIds().isEmpty();
-            fM2.tabs.activateTab(fM2.home);
-            bool const m2HomePlaying = fM2.media.visibleTabIds() == (QVector<int> { m2B, m2A });
+            bool const m2HomePlaying = fM2.homeShowsPair(m2B, m2A);
             fM2.tabs.activateTab(m2B);
             fM2.pauseInPage(m2B, QStringLiteral("M2 B"));
             fM2.afterHold();
             bool const m2PausedOnTabHidden = fM2.media.visibleTabIds().isEmpty();
-            fM2.tabs.activateTab(fM2.home);
-            bool const m2HomePaused = fM2.media.visibleTabIds() == (QVector<int> { m2B, m2A });
+            bool const m2HomePaused = fM2.homeShowsPair(m2B, m2A);
             bool const m2Ok = m2HiddenAt3 && m2HiddenAt12 && m2HomePlaying && m2PausedOnTabHidden && m2HomePaused;
 
             check(m1Ok && m1SandOk && lateUserHides && lateAutoStays && cardPollKept && nit2Hidden && m2Ok,
@@ -13013,37 +12852,18 @@ void test_rav74_auto_pip_just_paused_video()
     Ravel::TabManager tabs;
     tabs.setConfigForTesting(&cfg);
 
-    struct PendingProbe {
-        int tabId { -1 };
-        quint64 seq { 0 };
-        std::function<void(QString const&)> cb;
-    };
-    QVector<PendingProbe> pendingProbes;
+    QVector<ProbeReq> pendingProbes;
 
     Ravel::MediaController media;
     media.setConfigForTesting(&cfg);
     media.setTabManager(&tabs);
-    media.setProbeTransportForTesting([&pendingProbes](int tabId, quint64 seq, std::function<void(QString const&)> cb) {
-        pendingProbes.append(PendingProbe { tabId, seq, std::move(cb) });
-    });
+    captureProbes(media, pendingProbes);
 
     auto makeProbeJson = [](quint64 seq, bool playing, bool userPaused = false) {
-        QJsonObject obj;
-        obj.insert(QStringLiteral("__ravelMediaProbe"), static_cast<double>(seq));
-        obj.insert(QStringLiteral("found"), true);
-        obj.insert(QStringLiteral("isPlaying"), playing);
+        auto obj = videoProbe(seq, playing, false, 1.0, 20.0, 240.0, QStringLiteral("Live Video"));
         obj.insert(QStringLiteral("userPaused"), userPaused);
-        obj.insert(QStringLiteral("isMuted"), false);
-        obj.insert(QStringLiteral("volume"), 1.0);
-        obj.insert(QStringLiteral("positionSec"), 20.0);
-        obj.insert(QStringLiteral("durationSec"), 240.0);
         obj.insert(QStringLiteral("isLiveStream"), false);
-        obj.insert(QStringLiteral("hasVideo"), true);
         obj.insert(QStringLiteral("autoPipEligible"), playing);
-        obj.insert(QStringLiteral("canSeek"), true);
-        obj.insert(QStringLiteral("videoWidth"), 1280);
-        obj.insert(QStringLiteral("videoHeight"), 720);
-        obj.insert(QStringLiteral("title"), QStringLiteral("Live Video"));
         return QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
     };
 
@@ -13093,7 +12913,7 @@ void test_rav74_auto_pip_just_paused_video()
     pendingProbes.clear();
     media.probeTabNow(tabVideo);
     bool const preSwitchProbeStarted = pendingProbes.size() == 1;
-    auto preSwitchProbe = pendingProbes.isEmpty() ? PendingProbe {} : pendingProbes.takeFirst();
+    auto preSwitchProbe = pendingProbes.isEmpty() ? ProbeReq {} : pendingProbes.takeFirst();
     tabs.activateTab(tabDocs);
     if (preSwitchProbe.cb)
         preSwitchProbe.cb(makeProbeJson(preSwitchProbe.seq, true));

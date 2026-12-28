@@ -1,3 +1,4 @@
+#include "HostEnvironmentTest.h"
 #include "actions/ContextActionParser.h"
 #include "actions/ContextActionsManager.h"
 #include "config/HostEnvironment.h"
@@ -1205,30 +1206,7 @@ void testEmbeddedMetadataSanitizationAndTruncation()
 
 }
 
-// RAV-58: off NixOS, ravel-portable points Mesa, libglvnd and the Vulkan loader at the Mesa it ships,
-// for Ravel only (config/HostEnvironment.h). No program Ravel starts on the host may inherit those
-// variables: a host app that loaded Nix's Mesa would mix two C libraries.
-QStringList const kRavelOnlyGlVariables = {
-    QStringLiteral("__EGL_VENDOR_LIBRARY_DIRS"),
-    QStringLiteral("__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS"),
-    QStringLiteral("LIBVA_DRIVERS_PATH"),
-    QStringLiteral("LIBGL_DRIVERS_PATH"),
-    QStringLiteral("GBM_BACKENDS_PATH"),
-    QStringLiteral("VK_DRIVER_FILES"),
-    QStringLiteral("VK_ICD_FILENAMES"),
-    QStringLiteral("VK_LOADER_LAYERS_DISABLE"),
-};
-
-QMap<QString, QString> readEnvDump(QString const& path)
-{
-    QMap<QString, QString> env;
-    for (QByteArray const& line : readRawFile(path).split('\0')) {
-        qsizetype const eq = line.indexOf('=');
-        if (eq > 0)
-            env.insert(QString::fromLocal8Bit(line.left(eq)), QString::fromLocal8Bit(line.mid(eq + 1)));
-    }
-    return env;
-}
+using HostEnvironmentTest::kRavelOnlyGlVariables;
 
 // What a host program saw: none of Ravel's own GL variables, the user's own XDG_DATA_DIRS, and no
 // RAVEL_FALLBACK_GL_DRIVER_DIR.
@@ -1236,7 +1214,7 @@ void expectHostEnvironment(QString const& dumpPath, QString const& how)
 {
     expect(waitUntil([&]() { return QFileInfo(dumpPath).size() > 0; }, 6000),
         QStringLiteral("%1: the host program ran and wrote its environment").arg(how));
-    QMap<QString, QString> const env = readEnvDump(dumpPath);
+    auto const env = HostEnvironmentTest::parseEnvDump(readRawFile(dumpPath));
     for (QString const& name : kRavelOnlyGlVariables)
         expect(!env.contains(name), QStringLiteral("%1: host program does not get %2 (was %3)").arg(how, name, env.value(name)));
     expect(env.value(QStringLiteral("XDG_DATA_DIRS")) == QStringLiteral("/usr/share/user-own"),
@@ -1689,22 +1667,8 @@ void testEverySpawnPathUsesHostEnvironment()
 #endif
 }
 
-// RAV-48 review: Ravel raises its own soft open-file limit; programs it starts get the user's back.
-void testHostProgramsGetTheOriginalFileLimit()
+void checkHostLimits(QString const& flag, QByteArray const& expected, void (*restore)(pid_t), QString const& url)
 {
-    struct rlimit original {};
-    if (::getrlimit(RLIMIT_NOFILE, &original) != 0 || original.rlim_max == RLIM_INFINITY || original.rlim_max <= 1024) {
-        ++g_skipped;
-        std::cout << "SKIP: open-file limit test needs a readable, finite hard limit above 1024\n";
-        return;
-    }
-    struct rlimit raised = original;
-    raised.rlim_cur = original.rlim_max;
-    struct rlimit userLimit = original;
-    userLimit.rlim_cur = 1024;
-    ::setrlimit(RLIMIT_NOFILE, &userLimit);
-    ::setrlimit(RLIMIT_NOFILE, &raised); // as main() does at start
-    HostEnvironment::rememberOriginalFileLimit(1024);
     QString const sh = QStandardPaths::findExecutable(QStringLiteral("sh"));
     QTemporaryDir dir;
     auto readBack = [](QString const& path) {
@@ -1721,44 +1685,66 @@ void testHostProgramsGetTheOriginalFileLimit()
         }
         return QByteArray();
     };
+    auto reportLimit = [&](QString const& path) {
+        return QStringLiteral("ulimit %1 > '%2.tmp' && mv '%2.tmp' '%2'").arg(flag, path);
+    };
     QString const detachedOut = dir.filePath(QStringLiteral("detached"));
-    expect(!sh.isEmpty() && HostEnvironment::startDetached(sh, { QStringLiteral("-c"), QStringLiteral("ulimit -n > '%1.tmp' && mv '%1.tmp' '%1'").arg(detachedOut) }),
-        QStringLiteral("startDetached runs sh"));
+    expect(!sh.isEmpty() && HostEnvironment::startDetached(sh, { QStringLiteral("-c"), reportLimit(detachedOut) }),
+        QStringLiteral("startDetached runs sh for ulimit %1").arg(flag));
     QByteArray const detached = readBack(detachedOut);
-    expect(detached == "1024", QStringLiteral("a program started with startDetached gets the user's limit 1024 (got '%1', Ravel has %2)")
-                                   .arg(QString::fromLatin1(detached)).arg(static_cast<qulonglong>(raised.rlim_cur)));
+    expect(detached == expected, QStringLiteral("startDetached restores ulimit %1 (expected %2, got '%3')")
+            .arg(flag, QString::fromLatin1(expected), QString::fromLatin1(detached)));
 
     QString const spawnedOut = dir.filePath(QStringLiteral("spawned"));
-    QByteArray const script = QStringLiteral("sleep 0.3; ulimit -n > '%1.tmp' && mv '%1.tmp' '%1'").arg(spawnedOut).toLocal8Bit();
+    QByteArray const script = (QStringLiteral("sleep 0.3; ") + reportLimit(spawnedOut)).toLocal8Bit();
     QByteArray const shPath = sh.toLocal8Bit();
     char* argv[] = { const_cast<char*>(shPath.constData()), const_cast<char*>("-c"), const_cast<char*>(script.constData()), nullptr };
     HostEnvironment::Envp hostEnvp;
     pid_t pid = 0;
     int const err = ::posix_spawn(&pid, argv[0], nullptr, nullptr, argv, hostEnvp.get());
     if (err == 0)
-        HostEnvironment::restoreFileLimitOf(pid);
+        restore(pid);
     QByteArray const spawned = readBack(spawnedOut);
     if (err == 0)
         ::waitpid(pid, nullptr, 0);
-    expect(err == 0 && spawned == "1024", QStringLiteral("a posix_spawn()ed program gets the user's limit right after the spawn (got '%1')").arg(QString::fromLatin1(spawned)));
+    expect(err == 0 && spawned == expected, QStringLiteral("posix_spawn restores ulimit %1 (expected %2, got '%3')")
+            .arg(flag, QString::fromLatin1(expected), QString::fromLatin1(spawned)));
 
-    // A link opened with nothing else changed in Ravel's environment: not through Qt's launcher
-    // (which would pass the raised limit on), but xdg-open with the user's limit.
     QString const binDir = dir.filePath(QStringLiteral("bin"));
     QDir().mkpath(binDir);
     QString const openedOut = dir.filePath(QStringLiteral("opened"));
     writeTextFile(binDir + QStringLiteral("/xdg-open"),
-        QStringLiteral("#!%1\nulimit -n > '%2.tmp' && mv '%2.tmp' '%2'\n").arg(sh, openedOut).toLocal8Bit(), true);
+        QStringLiteral("#!%1\n%2\n").arg(sh, reportLimit(openedOut)).toLocal8Bit(), true);
     QByteArray const oldPath = qgetenv("PATH");
     qputenv("PATH", QFile::encodeName(binDir) + ":" + oldPath);
     HostEnvironment::qtLauncherCallsForTesting() = 0;
-    bool const openedOk = HostEnvironment::openUrl(QUrl(QStringLiteral("https://example.com/limit")));
+    bool const openedOk = HostEnvironment::openUrl(QUrl(url));
     QByteArray const opened = readBack(openedOut);
     qputenv("PATH", oldPath);
-    expect(openedOk && opened == "1024" && HostEnvironment::qtLauncherCallsForTesting() == 0,
-        QStringLiteral("a link opened with a raised limit goes to xdg-open with the user's limit (got '%1', Qt launcher calls %2)")
-            .arg(QString::fromLatin1(opened))
+    expect(openedOk && opened == expected && HostEnvironment::qtLauncherCallsForTesting() == 0,
+        QStringLiteral("openUrl uses xdg-open with ulimit %1 (expected %2, got '%3', Qt launcher calls %4)")
+            .arg(flag, QString::fromLatin1(expected), QString::fromLatin1(opened))
             .arg(HostEnvironment::qtLauncherCallsForTesting()));
+}
+
+// RAV-48 review: Ravel raises its own soft open-file limit; programs it starts get the user's back.
+void testHostProgramsGetTheOriginalFileLimit()
+{
+    struct rlimit original {};
+    if (::getrlimit(RLIMIT_NOFILE, &original) != 0 || original.rlim_max == RLIM_INFINITY || original.rlim_max <= 1024) {
+        ++g_skipped;
+        std::cout << "SKIP: open-file limit test needs a readable, finite hard limit above 1024\n";
+        return;
+    }
+    struct rlimit raised = original;
+    raised.rlim_cur = original.rlim_max;
+    struct rlimit userLimit = original;
+    userLimit.rlim_cur = 1024;
+    ::setrlimit(RLIMIT_NOFILE, &userLimit);
+    ::setrlimit(RLIMIT_NOFILE, &raised); // as main() does at start
+    HostEnvironment::rememberOriginalFileLimit(1024);
+    checkHostLimits(QStringLiteral("-n"), QByteArrayLiteral("1024"), HostEnvironment::restoreFileLimitOf,
+        QStringLiteral("https://example.com/limit"));
 
     HostEnvironment::rememberOriginalFileLimit(0);
     ::setrlimit(RLIMIT_NOFILE, &original);
@@ -1802,63 +1788,9 @@ void testHostProgramsGetTheOriginalCoreLimit()
             .arg(static_cast<qulonglong>(afterDisable.rlim_cur)));
 
     // 3. Host programs started via startDetached, posix_spawn + restoreHostLimitsOf, and openUrl get it back.
-    QString const sh = QStandardPaths::findExecutable(QStringLiteral("sh"));
-    QTemporaryDir dir;
-    auto readBack = [](QString const& path) {
-        QElapsedTimer t;
-        t.start();
-        while (t.elapsed() < 5000) {
-            QFile f(path);
-            if (f.open(QIODevice::ReadOnly)) {
-                QByteArray const v = f.readAll().trimmed();
-                if (!v.isEmpty())
-                    return v;
-            }
-            QThread::msleep(20);
-        }
-        return QByteArray();
-    };
     QByteArray const expectedBlocks = QByteArray::number(static_cast<qulonglong>(userLimit.rlim_cur / 512));
-
-    QString const detachedOut = dir.filePath(QStringLiteral("core-detached"));
-    expect(!sh.isEmpty() && HostEnvironment::startDetached(sh, { QStringLiteral("-c"), QStringLiteral("ulimit -c > '%1.tmp' && mv '%1.tmp' '%1'").arg(detachedOut) }),
-        QStringLiteral("startDetached runs sh for core limit test"));
-    QByteArray const detached = readBack(detachedOut);
-    expect(detached == expectedBlocks,
-        QStringLiteral("startDetached restores user RLIMIT_CORE (expected %1 blocks, got '%2')")
-            .arg(QString::fromLatin1(expectedBlocks), QString::fromLatin1(detached)));
-
-    QString const spawnedOut = dir.filePath(QStringLiteral("core-spawned"));
-    QByteArray const script = QStringLiteral("sleep 0.3; ulimit -c > '%1.tmp' && mv '%1.tmp' '%1'").arg(spawnedOut).toLocal8Bit();
-    QByteArray const shPath = sh.toLocal8Bit();
-    char* argv[] = { const_cast<char*>(shPath.constData()), const_cast<char*>("-c"), const_cast<char*>(script.constData()), nullptr };
-    HostEnvironment::Envp hostEnvp;
-    pid_t pid = 0;
-    int const err = ::posix_spawn(&pid, argv[0], nullptr, nullptr, argv, hostEnvp.get());
-    if (err == 0)
-        HostEnvironment::restoreHostLimitsOf(pid);
-    QByteArray const spawned = readBack(spawnedOut);
-    if (err == 0)
-        ::waitpid(pid, nullptr, 0);
-    expect(err == 0 && spawned == expectedBlocks,
-        QStringLiteral("posix_spawn + restoreHostLimitsOf restores user RLIMIT_CORE (expected %1 blocks, got '%2')")
-            .arg(QString::fromLatin1(expectedBlocks), QString::fromLatin1(spawned)));
-
-    QString const binDir = dir.filePath(QStringLiteral("bin"));
-    QDir().mkpath(binDir);
-    QString const openedOut = dir.filePath(QStringLiteral("core-opened"));
-    writeTextFile(binDir + QStringLiteral("/xdg-open"),
-        QStringLiteral("#!%1\nulimit -c > '%2.tmp' && mv '%2.tmp' '%2'\n").arg(sh, openedOut).toLocal8Bit(), true);
-    QByteArray const oldPath = qgetenv("PATH");
-    qputenv("PATH", QFile::encodeName(binDir) + ":" + oldPath);
-    HostEnvironment::qtLauncherCallsForTesting() = 0;
-    bool const openedOk = HostEnvironment::openUrl(QUrl(QStringLiteral("https://example.com/core-limit")));
-    QByteArray const opened = readBack(openedOut);
-    qputenv("PATH", oldPath);
-    expect(openedOk && opened == expectedBlocks && HostEnvironment::qtLauncherCallsForTesting() == 0,
-        QStringLiteral("openUrl with disabled core dumps uses xdg-open with restored RLIMIT_CORE (expected %1, got '%2', qtCalls=%3)")
-            .arg(QString::fromLatin1(expectedBlocks), QString::fromLatin1(opened))
-            .arg(HostEnvironment::qtLauncherCallsForTesting()));
+    checkHostLimits(QStringLiteral("-c"), expectedBlocks, HostEnvironment::restoreHostLimitsOf,
+        QStringLiteral("https://example.com/core-limit"));
 
     HostEnvironment::clearOriginalCoreLimit();
     ::setrlimit(RLIMIT_CORE, &original);

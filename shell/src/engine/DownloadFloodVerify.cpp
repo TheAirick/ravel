@@ -2,13 +2,14 @@
 
 #include "config/RavelConfig.h"
 #include "engine/RavelWebViewItem.h"
+#include "engine/VerifyHttp.h"
+#include "engine/VerifySupport.h"
 #include "model/DownloadGuard.h"
 #include "model/DownloadsManager.h"
 #include "model/TabManager.h"
 
 #include <QCoreApplication>
 #include <QDir>
-#include <QElapsedTimer>
 #include <QMetaObject>
 #include <QMouseEvent>
 #include <QQmlApplicationEngine>
@@ -20,15 +21,10 @@
 #include <QQuickWindow>
 #include <QSet>
 #include <QStringList>
-#include <QThread>
 #include <QUrlQuery>
 
 #include <algorithm>
-#include <arpa/inet.h>
-#include <functional>
 #include <iostream>
-#include <netinet/in.h>
-#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -36,12 +32,7 @@ namespace Ravel {
 
 namespace {
 
-QByteArray htmlResponse(QByteArray const& body)
-{
-    return QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n"
-                             "Connection: close\r\nContent-Length: ")
-        + QByteArray::number(body.size()) + QByteArrayLiteral("\r\n\r\n") + body;
-}
+using VerifyHttp::htmlResponse;
 
 QByteArray pageHead(QByteArray const& title, QByteArray const& background)
 {
@@ -51,81 +42,18 @@ QByteArray pageHead(QByteArray const& title, QByteArray const& background)
                             "font-size:17px;opacity:.85}a{display:none}</style></head><body>");
 }
 
-// Only letters and digits in the tag, so it can go into HTML, JS and a file name as is.
-QByteArray cleanTag(QString const& raw)
-{
-    QByteArray out;
-    for (QChar const c : raw) {
-        if (c.isLetterOrNumber() && c.unicode() < 128)
-            out.append(static_cast<char>(c.unicode()));
-    }
-    return out.isEmpty() ? QByteArrayLiteral("x") : out.left(16);
-}
+using VerifySupport::findVisibleItem;
 
-struct Harness {
-    int failures { 0 };
+struct Harness : VerifySupport::EngineHarness {
+    using EngineHarness::EngineHarness;
 
     void step(QString const& name, bool ok, QString const& detail = QString())
     {
-        QString const line = QStringLiteral("ravel-shell: verify-download-flood [%1] %2%3")
-                                 .arg(name, ok ? QStringLiteral("PASS") : QStringLiteral("FAIL"),
-                                     detail.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(detail));
-        if (ok) {
-            std::cout << line.toStdString() << "\n" << std::flush;
-        } else {
-            ++failures;
-            std::cerr << line.toStdString() << "\n" << std::flush;
-            if (failures <= 3)
-                std::cerr << DownloadGuard::instance()->debugState().toStdString() << "\n" << std::flush;
-        }
-    }
-
-    static bool pumpUntil(std::function<bool()> const& pred, int timeoutMs)
-    {
-        QElapsedTimer t;
-        t.start();
-        while (t.elapsed() < timeoutMs) {
-            QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
-            if (pred())
-                return true;
-            QThread::msleep(5);
-        }
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
-        return pred();
-    }
-
-    static void pumpMs(int ms)
-    {
-        pumpUntil([] { return false; }, ms);
-    }
-
-    static QString evalJs(RavelWebViewItem* view, QString const& script, int timeoutMs = 3000)
-    {
-        if (!view)
-            return {};
-        auto done = std::make_shared<bool>(false);
-        auto out = std::make_shared<QString>();
-        view->evaluateJavaScript(script, [done, out](QString const& res) {
-            *out = res;
-            *done = true;
-        });
-        pumpUntil([&]() { return *done; }, timeoutMs);
-        return *out;
+        EngineHarness::step(name, ok, detail);
+        if (!ok && failures <= 3)
+            std::cerr << DownloadGuard::instance()->debugState().toStdString() << "\n" << std::flush;
     }
 };
-
-QQuickItem* findVisibleItem(QQuickItem* root, QString const& objectName)
-{
-    if (!root || !root->isVisible())
-        return nullptr;
-    if (root->objectName() == objectName)
-        return root;
-    for (QQuickItem* child : root->childItems()) {
-        if (auto* hit = findVisibleItem(child, objectName))
-            return hit;
-    }
-    return nullptr;
-}
 
 }
 
@@ -137,25 +65,9 @@ DownloadFloodFixtureServer::~DownloadFloodFixtureServer()
 bool DownloadFloodFixtureServer::start(uint32_t ipv4HostOrder)
 {
     stop();
-    int const fd = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if (fd < 0)
+    if (!VerifyHttp::listenOn(ipv4HostOrder, 64, m_listenFd, m_port))
         return false;
-    int opt = 1;
-    ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
-    sockaddr_in addr {};
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(ipv4HostOrder);
-    addr.sin_port = 0;
-    socklen_t len = sizeof(addr);
-    if (::bind(fd, reinterpret_cast<sockaddr const*>(&addr), sizeof(addr)) != 0
-        || ::getsockname(fd, reinterpret_cast<sockaddr*>(&addr), &len) != 0
-        || ::listen(fd, 64) != 0) {
-        ::close(fd);
-        return false;
-    }
-    m_listenFd = fd;
     m_address = ipv4HostOrder;
-    m_port = ntohs(addr.sin_port);
     m_stop.store(false);
     m_thread = std::thread([this]() { runLoop(); });
     return true;
@@ -169,63 +81,29 @@ void DownloadFloodFixtureServer::stop()
     for (int const fd : m_stalled)
         ::close(fd);
     m_stalled.clear();
-    if (m_listenFd >= 0) {
-        ::close(m_listenFd);
-        m_listenFd = -1;
-    }
-    m_port = 0;
+    VerifyHttp::closeListener(m_listenFd, m_port);
 }
 
 QString DownloadFloodFixtureServer::baseUrl() const
 {
-    return QStringLiteral("http://%1.%2.%3.%4:%5")
-        .arg((m_address >> 24) & 0xff)
-        .arg((m_address >> 16) & 0xff)
-        .arg((m_address >> 8) & 0xff)
-        .arg(m_address & 0xff)
-        .arg(m_port);
+    return VerifyHttp::baseUrl(m_address, m_port);
 }
 
 void DownloadFloodFixtureServer::runLoop()
 {
-    while (!m_stop.load()) {
-        pollfd pfd {};
-        pfd.fd = m_listenFd;
-        pfd.events = POLLIN;
-        if (::poll(&pfd, 1, 50) <= 0)
-            continue;
-        int const client = ::accept(m_listenFd, nullptr, nullptr);
-        if (client < 0)
-            continue;
-        handleClient(client);
-    }
+    VerifyHttp::serve(m_listenFd, m_stop, [this](int client) { handleClient(client); });
 }
 
 void DownloadFloodFixtureServer::handleClient(int fd)
 {
-    QByteArray req;
-    QElapsedTimer t;
-    t.start();
-    while (t.elapsed() < 3000 && !req.contains("\r\n\r\n")) {
-        pollfd pfd {};
-        pfd.fd = fd;
-        pfd.events = POLLIN;
-        if (::poll(&pfd, 1, 100) <= 0)
-            continue;
-        char buf[4096];
-        ssize_t const n = ::recv(fd, buf, sizeof(buf), 0);
-        if (n <= 0)
-            break;
-        req.append(buf, n);
-    }
-    QByteArray target = req.left(req.indexOf('\n')).trimmed().split(' ').value(1);
+    QByteArray const target = VerifyHttp::readTarget(fd);
     QByteArray path = target;
     QUrlQuery query;
     if (qsizetype const q = target.indexOf('?'); q >= 0) {
         path = target.left(q);
         query = QUrlQuery(QString::fromLatin1(target.mid(q + 1)));
     }
-    QByteArray const tag = cleanTag(query.queryItemValue(QStringLiteral("t")));
+    QByteArray const tag = VerifyHttp::cleanTag(query.queryItemValue(QStringLiteral("t")), 16);
 
     QByteArray resp;
     if (path == "/flood") {
@@ -328,20 +206,13 @@ void DownloadFloodFixtureServer::handleClient(int fd)
     } else {
         resp = QByteArrayLiteral("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     }
-    qsizetype sent = 0;
-    while (sent < resp.size()) {
-        ssize_t const n = ::send(fd, resp.constData() + sent, static_cast<size_t>(resp.size() - sent), MSG_NOSIGNAL);
-        if (n <= 0)
-            break;
-        sent += n;
-    }
-    ::close(fd);
+    VerifyHttp::sendAndClose(fd, resp);
 }
 
 void runDownloadFloodVerify(QQmlApplicationEngine& engine, DownloadFloodFixtureServer const& siteA,
     DownloadFloodFixtureServer const& siteB, QList<QQmlError> const& qmlWarnings)
 {
-    Harness h;
+    Harness h(QStringLiteral("download-flood"));
     auto* root = engine.rootObjects().isEmpty() ? nullptr : engine.rootObjects().first();
     auto* window = qobject_cast<QQuickWindow*>(root);
     auto* tabs = root ? root->findChild<TabManager*>(QStringLiteral("tabManager")) : nullptr;
@@ -383,16 +254,8 @@ void runDownloadFloodVerify(QQmlApplicationEngine& engine, DownloadFloodFixtureS
         return value.toString();
     };
     auto shoot = [&](QString const& name) {
-        if (shotDir.isEmpty())
-            return;
-        QDir().mkpath(shotDir);
-        for (QString const& mode : { QStringLiteral("light"), QStringLiteral("dark") }) {
-            config->setThemeMode(mode);
-            Harness::pumpMs(450);
-            window->grabWindow().save(QDir(shotDir).filePath(QStringLiteral("%1-%2.png").arg(name, mode)));
-        }
-        config->setThemeMode(QStringLiteral("dark"));
-        Harness::pumpMs(200);
+        VerifySupport::shootThemes(window, config, shotDir, name,
+            { QStringLiteral("light"), QStringLiteral("dark") }, 450, 200);
     };
 
     int const tab = tabs->activeTabId();

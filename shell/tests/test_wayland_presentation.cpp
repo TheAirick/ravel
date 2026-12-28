@@ -153,19 +153,432 @@ void waitUntilHidden(QQuickWindow* window)
     while (window && window->isVisible() && timer.elapsed() < 3000);
 }
 
+enum class PollMode { Default, Animation, Fullscreen };
+
 template <typename Predicate>
-bool wait_until(Predicate&& predicate, int timeoutMs = 1000)
+bool wait_until(Predicate&& predicate, int timeoutMs = 1000, PollMode mode = PollMode::Default)
 {
     QElapsedTimer timer;
     timer.start();
-    while (true) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    int const slice = mode == PollMode::Default ? 10 : 16;
+    int const delay = mode == PollMode::Default ? 5 : mode == PollMode::Animation ? 8 : 10;
+    while (mode == PollMode::Default || timer.elapsed() < timeoutMs) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, slice);
         if (predicate())
             return true;
-        if (timer.elapsed() >= timeoutMs)
+        if (mode == PollMode::Default && timer.elapsed() >= timeoutMs)
             return false;
-        QThread::msleep(5);
+        QThread::msleep(delay);
     }
+    if (mode == PollMode::Fullscreen)
+        QCoreApplication::processEvents();
+    else
+        QCoreApplication::processEvents(QEventLoop::AllEvents, slice);
+    return predicate();
+}
+
+// Only one process-wide Qt message handler can be installed at a time.
+class QmlErrorCapture {
+public:
+    explicit QmlErrorCapture(char const* label)
+    {
+        s_label = label;
+        s_count = 0;
+        s_previous = qInstallMessageHandler(handle);
+    }
+
+    QmlErrorCapture(QmlErrorCapture const&) = delete;
+    QmlErrorCapture& operator=(QmlErrorCapture const&) = delete;
+    ~QmlErrorCapture() { finish(); }
+
+    int finish()
+    {
+        if (m_active)
+            qInstallMessageHandler(s_previous.load());
+        m_active = false;
+        return s_count.load();
+    }
+
+private:
+    static void handle(QtMsgType type, QMessageLogContext const& ctx, QString const& msg)
+    {
+        if (msg.contains(QStringLiteral("Binding loop detected")) || msg.contains(QStringLiteral("TypeError"))) {
+            ++s_count;
+            std::cerr << s_label.load() << " message error: " << msg.toStdString() << '\n';
+        }
+        if (auto previous = s_previous.load())
+            previous(type, ctx, msg);
+    }
+
+    bool m_active { true };
+    inline static std::atomic<char const*> s_label {};
+    inline static std::atomic<int> s_count {};
+    inline static std::atomic<QtMessageHandler> s_previous {};
+};
+
+// ListView and Repeater delegates live in the visual tree. Stack-based lookups
+// used to visit later children first, which matters when names repeat.
+enum class ChildOrder { First, Last };
+
+template<typename Match>
+QQuickItem* visitVisualItems(QQuickItem* item, ChildOrder order, Match const& match)
+{
+    if (!item || match(item))
+        return item;
+    auto const children = item->childItems();
+    for (qsizetype i = 0; i < children.size(); ++i) {
+        auto* child = children.at(order == ChildOrder::First ? i : children.size() - 1 - i);
+        if (auto* hit = visitVisualItems(child, order, match))
+            return hit;
+    }
+    return nullptr;
+}
+
+QQuickItem* findVisualItem(QQuickItem* root, QString const& name, ChildOrder order = ChildOrder::First)
+{
+    return visitVisualItems(root, order, [&](QQuickItem* item) { return item->objectName() == name; });
+}
+
+QVector<QQuickItem*> findQuickByPrefix(QQuickItem* root, QString const& prefix)
+{
+    QVector<QQuickItem*> result;
+    visitVisualItems(root, ChildOrder::Last, [&](QQuickItem* item) {
+        if (item->objectName().startsWith(prefix))
+            result.append(item);
+        return false;
+    });
+    return result;
+}
+
+QString encodePngDataUrl(QImage const& img)
+{
+    QByteArray png;
+    QBuffer buf(&png);
+    buf.open(QIODevice::WriteOnly);
+    img.save(&buf, "PNG");
+    return QStringLiteral("data:image/png;base64,") + QString::fromLatin1(png.toBase64());
+}
+
+QByteArray siteControlsFixture(bool withTooltip)
+{
+    QByteArray const window = withTooltip
+        ? QByteArrayLiteral(
+            "import QtQuick\n"
+            "import QtQuick.Controls\n"
+            "import Ravel.Shell\n"
+            "Window {\n"
+            "    id: w\n"
+            "    width: 900; height: 640; visible: true; color: '#0B0D12'\n"
+            "    RavelToolTipHost {}\n"
+            "    property var sharedTip: probeItem.ToolTip.toolTip\n"
+            "    Item { id: probeItem; width: 1; height: 1 }\n")
+        : QByteArrayLiteral(
+            "import QtQuick\n"
+            "import Ravel.Shell\n"
+            "Window {\n"
+            "    width: 900; height: 640; visible: true\n");
+    return window + QByteArrayLiteral(
+        "    QtObject {\n"
+        "        id: stubTm\n"
+        "        property string activeUrl: 'https://example.com/article'\n"
+        "        property string activeTitle: 'Example Article'\n"
+        "        property int activeTabId: 1\n"
+        "        property string activeWorkspaceId: 'default'\n"
+        "        property string activeWorkspaceName: 'Work'\n"
+        "        property real activeZoomLevel: 1.0\n"
+        "        property bool activeTabIsSplit: false\n"
+        "        property var activeSplitPanes: []\n"
+        "        property string activeInternalPage: ''\n"
+        "    }\n"
+        "    Item { id: fakeSidebar; x: 0; y: 0; width: @sidebar@; height: parent.height }\n"
+        "    Item { id: fakeCanvas; x: @sidebar@; y: 6; width: @canvas@; height: 628 }\n"
+        "    SiteControlPopover {\n"
+        "        id: scPop\n"
+        "        objectName: '@name@'\n"
+        "        tabManager: stubTm\n"
+        "        canvasItem: fakeCanvas\n"
+        "        sidebarItem: fakeSidebar\n"
+        "        side: 'left'\n"
+        "    }\n"
+        "}\n")
+        .replace("@sidebar@", withTooltip ? "260" : "280")
+        .replace("@canvas@", withTooltip ? "634" : "614")
+        .replace("@name@", withTooltip ? "tipZSiteControls" : "aotSiteControls");
+}
+
+struct SidebarDriver {
+    QQuickWindow* rootWindow;
+    QQuickItem* curSidebar;
+    QQuickItem* curSidebarList;
+    QQuickItem* curTabList;
+    Ravel::TabManager* tabMgr;
+
+    QQuickItem* rowFor(int tid) const
+    {
+        QVariant v;
+        QMetaObject::invokeMethod(curSidebarList, "rowItemForTab",
+            Q_RETURN_ARG(QVariant, v), Q_ARG(QVariant, tid));
+        return qobject_cast<QQuickItem*>(v.value<QObject*>());
+    }
+
+    QQuickItem* positionedRow(Ravel::SidebarListModel* model, int tid) const
+    {
+        if (curTabList && model) {
+            int const idx = model->rowIndexForTab(tid);
+            if (idx >= 0)
+                QMetaObject::invokeMethod(curTabList, "positionViewAtIndex", Q_ARG(int, idx), Q_ARG(int, 1 /* ListView.Contain */));
+            QMetaObject::invokeMethod(curTabList, "forceLayout");
+        }
+        QCoreApplication::processEvents();
+        return rowFor(tid);
+    }
+
+    void movePointer(QPointF const& pt) const
+    {
+        QMouseEvent mv(QEvent::MouseMove, pt, rootWindow->mapToGlobal(pt), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(rootWindow, &mv);
+        QCoreApplication::processEvents();
+    }
+
+    void parkPointer() const
+    {
+        movePointer(QPointF(rootWindow->width() * 0.75, rootWindow->height() * 0.5));
+    }
+
+    void waitForLayout(int ms) const
+    {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        if (curTabList)
+            QMetaObject::invokeMethod(curTabList, "forceLayout");
+        (void)rootWindow->grabWindow();
+        QElapsedTimer t;
+        t.start();
+        while (t.elapsed() < ms) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            QThread::msleep(10);
+        }
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        if (curTabList)
+            QMetaObject::invokeMethod(curTabList, "forceLayout");
+        (void)rootWindow->grabWindow();
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    }
+
+    bool clickItem(QQuickItem* item, qreal rx = 0.35, qreal ry = 0.5) const
+    {
+        if (!item || item->width() <= 0.0 || item->height() <= 0.0)
+            return false;
+        QPointF const pt = item->mapToScene(QPointF(item->width() * rx, item->height() * ry));
+        QMouseEvent mv(QEvent::MouseMove, pt, rootWindow->mapToGlobal(pt), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QMouseEvent lp(QEvent::MouseButtonPress, pt, rootWindow->mapToGlobal(pt), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent lr(QEvent::MouseButtonRelease, pt, rootWindow->mapToGlobal(pt), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(rootWindow, &mv);
+        QCoreApplication::sendEvent(rootWindow, &lp);
+        QCoreApplication::sendEvent(rootWindow, &lr);
+        QCoreApplication::processEvents();
+        return true;
+    }
+
+    bool clickSpaceDot(QObject* strip, QString const& targetWsId) const
+    {
+        if (!strip)
+            return false;
+        QVariant dotVar;
+        QMetaObject::invokeMethod(strip, "spaceDotItemFor",
+            Q_RETURN_ARG(QVariant, dotVar), Q_ARG(QVariant, targetWsId));
+        auto* dotItem = qobject_cast<QQuickItem*>(dotVar.value<QObject*>());
+        return clickItem(dotItem, 0.5) && tabMgr->activeWorkspaceId() == targetWsId;
+    }
+
+    enum class Crop { Aligned, Rounded };
+
+    QImage grabListImage(Crop crop = Crop::Aligned) const
+    {
+        QImage const full = rootWindow->grabWindow();
+        if (full.isNull() || !curTabList)
+            return {};
+        qreal const dpr = full.devicePixelRatio() > 0 ? full.devicePixelRatio() : 1.0;
+        if (crop == Crop::Rounded) {
+            QPointF const tl = curTabList->mapToScene(QPointF(0.0, 0.0));
+            QRect const r(
+                qRound(tl.x() * dpr),
+                qRound(tl.y() * dpr),
+                qRound(curTabList->width() * dpr),
+                qRound(curTabList->height() * dpr));
+            return full.copy(r.intersected(full.rect()));
+        }
+        QRectF const r = curTabList->mapRectToScene(QRectF(0, 0, curTabList->width(), curTabList->height()));
+        return full.copy(QRectF(r.x() * dpr, r.y() * dpr, r.width() * dpr, r.height() * dpr).toAlignedRect())
+            .convertToFormat(QImage::Format_ARGB32);
+    }
+
+    enum class Drag { Tab, Split, Folder };
+
+    void checkPooledDrag(Drag kind) const;
+};
+
+QString htmlDataUrl(QString const& title)
+{
+    return QStringLiteral("data:text/html;charset=utf-8,")
+        + QString::fromUtf8(QUrl::toPercentEncoding(QStringLiteral("<title>%1</title>").arg(title)));
+}
+
+// Exercise the real grab as the source leaves the ListView cache, then drop
+// near the bottom of the row five places from the end.
+void SidebarDriver::checkPooledDrag(Drag kind) const
+{
+    bool const split = kind == Drag::Split;
+    bool const folder = kind == Drag::Folder;
+    auto* listModel = static_cast<Ravel::SidebarListModel*>(
+        curSidebarList->findChild<QObject*>(QStringLiteral("sidebarListModel")));
+    QObject* dragModel = curSidebar->property("dragModel").value<QObject*>();
+    QString const prevWs = tabMgr->activeWorkspaceId();
+    QString const ws = tabMgr->createWorkspace(
+        split ? QStringLiteral("Pool split drag") : folder ? QStringLiteral("Pool folder drag") : QStringLiteral("Pool drag"),
+        split ? QStringLiteral("S") : folder ? QStringLiteral("F") : QStringLiteral("D"));
+    tabMgr->switchWorkspace(ws);
+    QCoreApplication::processEvents();
+    int dragged = -1;
+    QString splitId;
+    QString grpId;
+    if (split) {
+        dragged = tabMgr->createTab(QStringLiteral("https://pool-split-a.example.com"), false);
+        int const splitB = tabMgr->createTab(QStringLiteral("https://pool-split-b.example.com"), false);
+        splitId = tabMgr->splitTabs(dragged, splitB, false, true);
+    } else if (folder) {
+        grpId = tabMgr->createGroup(QStringLiteral("Fold"), false);
+        tabMgr->setGroupExpanded(grpId, false);
+        tabMgr->createTabInGroup(grpId, QStringLiteral("https://pool-folder-child.example.com"), false);
+    }
+
+    QString const url = split ? QStringLiteral("https://pool-split-%1.example.com")
+        : folder ? QStringLiteral("https://pool-folder-%1.example.com") : QStringLiteral("https://pool-drag-%1.example.com");
+    std::vector<int> longTabs;
+    for (int i = 0; i < 90; ++i)
+        longTabs.push_back(tabMgr->createTab(url.arg(i), false));
+    QCoreApplication::processEvents();
+    auto sortRows = [&]() {
+        std::sort(longTabs.begin(), longTabs.end(), [&](int a, int b) {
+            return listModel->rowIndexForTab(a) < listModel->rowIndexForTab(b);
+        });
+    };
+    if (split || folder) {
+        sortRows();
+        if (split) {
+            tabMgr->reorderSplitGroupRelative(splitId, longTabs.front(), false);
+        } else {
+            QVariantMap gOpts;
+            gOpts.insert(QStringLiteral("anchorTabId"), longTabs.front());
+            gOpts.insert(QStringLiteral("insertAfter"), false);
+            tabMgr->moveGroupToWorkspace(grpId, ws, gOpts);
+        }
+        QCoreApplication::processEvents();
+    }
+    auto settle = [&]() {
+        for (int i = 0; i < 6; ++i) {
+            if (curTabList)
+                QMetaObject::invokeMethod(curTabList, "forceLayout");
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            QThread::msleep(5);
+        }
+    };
+    if (curTabList)
+        QMetaObject::invokeMethod(curTabList, "positionViewAtBeginning");
+    settle();
+    if (split) {
+        (void)rootWindow->grabWindow();
+        QCoreApplication::processEvents();
+    } else if (!folder) {
+        sortRows();
+        dragged = longTabs.front();
+    }
+    auto sourceIndex = [&]() {
+        return folder ? listModel->rowIndexForGroup(grpId) : listModel->rowIndexForTab(dragged);
+    };
+    int const before = sourceIndex();
+    QPointer<QQuickItem> src;
+    if (folder) {
+        QVariant rv;
+        QMetaObject::invokeMethod(curSidebarList, "rowItemForGroup", Q_RETURN_ARG(QVariant, rv), Q_ARG(QVariant, grpId));
+        src = qobject_cast<QQuickItem*>(rv.value<QObject*>());
+    } else {
+        src = rowFor(dragged);
+    }
+    auto* handle = split ? findVisualItem(src.data(), QStringLiteral("splitMiniTabMouse_%1").arg(dragged), ChildOrder::Last) : src.data();
+    char const* startLabel = split ? "RAV-29: a vertical mouse drag on a split pill starts a sidebar split drag"
+        : folder ? "RAV-29: a mouse drag on a folder header starts a sidebar folder drag"
+                 : "RAV-53: a real mouse drag on a tab row starts a sidebar drag";
+    if (handle && dragModel) {
+        // Stay clear of the folder chevron.
+        QSizeF const handleSize = handle->size();
+        QPointF const p0 = handle->mapToScene(QPointF(folder ? 24.0 : handleSize.width() * 0.5, handleSize.height() * 0.5));
+        auto send = [&](QEvent::Type type, QPointF const& pt, Qt::MouseButton b, Qt::MouseButtons bs) {
+            QMouseEvent ev(type, pt, rootWindow->mapToGlobal(pt), b, bs, Qt::NoModifier);
+            QCoreApplication::sendEvent(rootWindow, &ev);
+            QCoreApplication::processEvents();
+        };
+        send(QEvent::MouseButtonPress, p0, Qt::LeftButton, Qt::LeftButton);
+        send(QEvent::MouseMove, p0 + QPointF(0, 6), Qt::NoButton, Qt::LeftButton);
+        send(QEvent::MouseMove, p0 + QPointF(0, 24), Qt::NoButton, Qt::LeftButton);
+        bool const started = dragModel->property("active").toBool()
+            && (split ? dragModel->property("isSplit").toBool() && dragModel->property("splitGroupId").toString() == splitId
+                : folder ? dragModel->property("isGroup").toBool() && dragModel->property("groupId").toString() == grpId
+                         : dragModel->property("tabId").toInt() == dragged);
+        if (!started && split)
+            std::cerr << "  pooled split drag start failed: pillRect=" << handleSize.width() << "x" << handleSize.height()
+                      << " active=" << dragModel->property("active").toBool()
+                      << " isSplit=" << dragModel->property("isSplit").toBool()
+                      << " dragSg=" << dragModel->property("splitGroupId").toString().toStdString()
+                      << " expected=" << splitId.toStdString() << "\n";
+        check(started, startLabel);
+        if (started) {
+            if (curTabList)
+                QMetaObject::invokeMethod(curTabList, "positionViewAtEnd");
+            settle();
+            bool const left = !src || src->property("pooled").toBool()
+                || (split ? src->property("splitGroupId").toString() != splitId
+                    : folder ? src->property("groupId").toString() != grpId
+                             : src->property("tabId").toInt() != dragged);
+            std::cerr << "  pooled drag: source row "
+                      << (!src ? "destroyed" : (src->property("pooled").toBool() ? "pooled" : "reused or kept"))
+                      << ", drag active " << dragModel->property("active").toBool() << "\n";
+            check(left, split ? "RAV-29: scrolling to the end of a 90-tab Space pools or removes the dragged split row"
+                : folder ? "RAV-29: scrolling to the end of a 90-tab Space pools or removes the dragged folder header"
+                         : "RAV-53: scrolling to the end of a 90-tab Space takes the dragged row out of the view and its cache");
+            int const anchor = longTabs[longTabs.size() - 5];
+            auto* anchorRow = rowFor(anchor);
+            QPointF const p1 = anchorRow
+                ? anchorRow->mapToScene(QPointF(anchorRow->width() * 0.5, anchorRow->height() * 0.85))
+                : p0;
+            send(QEvent::MouseMove, p1, Qt::NoButton, Qt::LeftButton);
+            send(QEvent::MouseButtonRelease, p1, Qt::LeftButton, Qt::NoButton);
+            settle();
+            bool const ended = !dragModel->property("active").toBool();
+            int const after = sourceIndex();
+            bool const dropped = anchorRow && after == listModel->rowIndexForTab(anchor) + 1;
+            if (!ended || !dropped)
+                std::cerr << "  pooled drag: active " << !ended << ", row at " << before << " -> " << after
+                          << ", anchor at " << listModel->rowIndexForTab(anchor) << "\n";
+            check(ended, split ? "RAV-29: letting go ends a split drag after far scroll without hanging"
+                : folder ? "RAV-29: letting go ends a folder drag after far scroll without hanging"
+                         : "RAV-53: letting go ends a drag whose row went into the pool (no Escape needed)");
+            check(dropped, split ? "RAV-29: ...and the split row lands cleanly below the target row"
+                : folder ? "RAV-29: ...and the folder lands cleanly below the target row"
+                         : "RAV-53: ...and the tab lands where it was let go, below the row under the pointer");
+            if (!ended)
+                QMetaObject::invokeMethod(curSidebar, "cancelActiveDrag");
+        }
+    } else {
+        if (split)
+            std::cerr << "  pooled split drag setup failed: src=" << (src != nullptr)
+                      << " pill=" << (handle != nullptr) << " dragModel=" << (dragModel != nullptr)
+                      << " splitIdx0=" << before << "\n";
+        check(false, startLabel);
+    }
+    tabMgr->switchWorkspace(prevWs);
+    tabMgr->deleteWorkspace(ws);
+    QCoreApplication::processEvents();
+    settle();
 }
 
 void test_modifier_selection()
@@ -3811,21 +4224,6 @@ void test_hover_overlay_and_qml_policy()
                                                 "RAV-29: releasing drag-to-split merges tabs into 2-pane Split View and resets DragGhost");
                                         }
 
-                                        // Helper to search Qt Quick visual tree (QQuickItem::childItems), since Repeater/ListView
-                                        // delegates are attached via parentItem() rather than QObject::parent().
-                                        std::function<QQuickItem*(QQuickItem*, QString const&)> findVisualItem;
-                                        findVisualItem = [&](QQuickItem* node, QString const& objName) -> QQuickItem* {
-                                            if (!node)
-                                                return nullptr;
-                                            if (node->objectName() == objName)
-                                                return node;
-                                            for (QQuickItem* child : node->childItems()) {
-                                                if (auto* hit = findVisualItem(child, objName))
-                                                    return hit;
-                                            }
-                                            return nullptr;
-                                        };
-
                                         // 2. Verify 2-pane WebCanvasFrame geometry: paneX, paneW, exact 6px gutter, cornerRadius=10, zero overlap!
                                         auto* paneA = findVisualItem(webCanvas, QStringLiteral("webCanvasPane_%1").arg(spA));
                                         auto* paneB = findVisualItem(webCanvas, QStringLiteral("webCanvasPane_%1").arg(spB));
@@ -4135,6 +4533,7 @@ void test_hover_overlay_and_qml_policy()
                                     int const outsideTab = tabMgr->createTab(QStringLiteral("https://namecheap.example.com"), true);
                                     QCoreApplication::processEvents();
                                     auto* curTabList = curSidebarList->findChild<QQuickItem*>(QStringLiteral("tabList"));
+                                    SidebarDriver const sidebarDriver { rootWindow, curSidebar, curSidebarList, curTabList, tabMgr };
                                     if (curTabList)
                                         QMetaObject::invokeMethod(curTabList, "forceLayout");
                                     QCoreApplication::processEvents();
@@ -4505,15 +4904,9 @@ void test_hover_overlay_and_qml_policy()
                                             if (curTabList)
                                                 QMetaObject::invokeMethod(curTabList, "forceLayout");
                                             QCoreApplication::processEvents();
-                                            auto rowFor = [&](int tid) -> QQuickItem* {
-                                                QVariant v;
-                                                QMetaObject::invokeMethod(curSidebarList, "rowItemForTab",
-                                                    Q_RETURN_ARG(QVariant, v), Q_ARG(QVariant, tid));
-                                                return qobject_cast<QQuickItem*>(v.value<QObject*>());
-                                            };
-                                            QQuickItem* r1 = rowFor(l1);
-                                            QQuickItem* r2 = rowFor(l2);
-                                            QQuickItem* r3 = rowFor(l3);
+                                            QQuickItem* r1 = sidebarDriver.rowFor(l1);
+                                            QQuickItem* r2 = sidebarDriver.rowFor(l2);
+                                            QQuickItem* r3 = sidebarDriver.rowFor(l3);
                                             int const i1 = listModel ? listModel->rowIndexForTab(l1) : -1;
                                             int const i2 = listModel ? listModel->rowIndexForTab(l2) : -1;
                                             int const i3 = listModel ? listModel->rowIndexForTab(l3) : -1;
@@ -4565,7 +4958,7 @@ void test_hover_overlay_and_qml_policy()
                                                 if (curTabList)
                                                     QMetaObject::invokeMethod(curTabList, "forceLayout");
                                                 QCoreApplication::processEvents();
-                                                QQuickItem* midAfter = rowFor(mid.tid);
+                                                QQuickItem* midAfter = sidebarDriver.rowFor(mid.tid);
                                                 bool const landed = listModel->rowIndexForTab(bottom.tid) == listModel->rowIndexForTab(top.tid) + 1
                                                     && listModel->rowIndexForTab(mid.tid) == listModel->rowIndexForTab(bottom.tid) + 1
                                                     && !curSidebarList->property("looseDropSlot").toBool()
@@ -4592,19 +4985,13 @@ void test_hover_overlay_and_qml_policy()
                                             if (curTabList)
                                                 QMetaObject::invokeMethod(curTabList, "forceLayout");
                                             QCoreApplication::processEvents();
-                                            auto rowFor = [&](int tid) -> QQuickItem* {
-                                                QVariant v;
-                                                QMetaObject::invokeMethod(curSidebarList, "rowItemForTab",
-                                                    Q_RETURN_ARG(QVariant, v), Q_ARG(QVariant, tid));
-                                                return qobject_cast<QQuickItem*>(v.value<QObject*>());
-                                            };
                                             std::vector<std::pair<int, int>> kids;
                                             for (int t : { childA, childB, outsideTab })
                                                 kids.emplace_back(listModel ? listModel->rowIndexForTab(t) : -1, t);
                                             std::sort(kids.begin(), kids.end());
-                                            QQuickItem* yRow = rowFor(kids[1].second);
-                                            QQuickItem* zRow = rowFor(kids[2].second);
-                                            QQuickItem* fromRow = rowFor(looseTab);
+                                            QQuickItem* yRow = sidebarDriver.rowFor(kids[1].second);
+                                            QQuickItem* zRow = sidebarDriver.rowFor(kids[2].second);
+                                            QQuickItem* fromRow = sidebarDriver.rowFor(looseTab);
                                             bool const ready = listModel && dragModel && yRow && zRow && fromRow && kids[0].first >= 0
                                                 && kids[1].first == kids[0].first + 1 && kids[2].first == kids[1].first + 1;
                                             check(ready, "RAV-53: the open folder holds three tabs next to each other, and a loose tab to drag");
@@ -4801,300 +5188,10 @@ void test_hover_overlay_and_qml_policy()
                                             QCoreApplication::processEvents();
                                         }
 
-                                        // RAV-53 review: a tab drag survives its row going into the reuse pool
-                                        // (a long Space scrolled far mid-drag, as edge auto-scroll does). Real
-                                        // mouse events, so the row's own grab carries the drag; the list then
-                                        // scrolls to its end, the dragged row leaves the view and its cache,
-                                        // and the release over a row there still drops the tab.
-                                        {
-                                            auto* listModel = static_cast<Ravel::SidebarListModel*>(
-                                                curSidebarList->findChild<QObject*>(QStringLiteral("sidebarListModel")));
-                                            QObject* dragModel = curSidebar->property("dragModel").value<QObject*>();
-                                            QString const poolPrevWs = tabMgr->activeWorkspaceId();
-                                            QString const poolWs = tabMgr->createWorkspace(QStringLiteral("Pool drag"), QStringLiteral("D"));
-                                            tabMgr->switchWorkspace(poolWs);
-                                            QCoreApplication::processEvents();
-                                            std::vector<int> longTabs;
-                                            for (int i = 0; i < 90; ++i)
-                                                longTabs.push_back(tabMgr->createTab(QStringLiteral("https://pool-drag-%1.example.com").arg(i), false));
-                                            QCoreApplication::processEvents();
-                                            auto settle = [&]() {
-                                                for (int i = 0; i < 6; ++i) {
-                                                    if (curTabList)
-                                                        QMetaObject::invokeMethod(curTabList, "forceLayout");
-                                                    QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-                                                    QThread::msleep(5);
-                                                }
-                                            };
-                                            if (curTabList)
-                                                QMetaObject::invokeMethod(curTabList, "positionViewAtBeginning");
-                                            settle();
-                                            std::sort(longTabs.begin(), longTabs.end(), [&](int a, int b) {
-                                                return listModel->rowIndexForTab(a) < listModel->rowIndexForTab(b);
-                                            });
-                                            int const dragged = longTabs.front();
-                                            int const draggedIdx0 = listModel->rowIndexForTab(dragged);
-                                            QVariant rv;
-                                            QMetaObject::invokeMethod(curSidebarList, "rowItemForTab", Q_RETURN_ARG(QVariant, rv), Q_ARG(QVariant, dragged));
-                                            QPointer<QQuickItem> src(qobject_cast<QQuickItem*>(rv.value<QObject*>()));
-                                            bool started = false;
-                                            if (src && dragModel) {
-                                                QPointF const p0 = src->mapToScene(QPointF(src->width() * 0.5, src->height() * 0.5));
-                                                auto send = [&](QEvent::Type type, QPointF const& pt, Qt::MouseButton b, Qt::MouseButtons bs) {
-                                                    QMouseEvent ev(type, pt, rootWindow->mapToGlobal(pt), b, bs, Qt::NoModifier);
-                                                    QCoreApplication::sendEvent(rootWindow, &ev);
-                                                    QCoreApplication::processEvents();
-                                                };
-                                                send(QEvent::MouseButtonPress, p0, Qt::LeftButton, Qt::LeftButton);
-                                                send(QEvent::MouseMove, p0 + QPointF(0, 6), Qt::NoButton, Qt::LeftButton);
-                                                send(QEvent::MouseMove, p0 + QPointF(0, 24), Qt::NoButton, Qt::LeftButton);
-                                                started = dragModel->property("active").toBool() && dragModel->property("tabId").toInt() == dragged;
-                                                check(started, "RAV-53: a real mouse drag on a tab row starts a sidebar drag");
-                                                if (started) {
-                                                    if (curTabList)
-                                                        QMetaObject::invokeMethod(curTabList, "positionViewAtEnd");
-                                                    settle();
-                                                    bool const left = !src || src->property("pooled").toBool()
-                                                        || src->property("tabId").toInt() != dragged;
-                                                    std::cerr << "  pooled drag: source row "
-                                                              << (!src ? "destroyed" : (src->property("pooled").toBool() ? "pooled" : "reused or kept"))
-                                                              << ", drag active " << dragModel->property("active").toBool() << "\n";
-                                                    check(left, "RAV-53: scrolling to the end of a 90-tab Space takes the dragged row out of the view and its cache");
-                                                    // Let go over the row five above the last one, at its lower part.
-                                                    int const anchor = longTabs[longTabs.size() - 5];
-                                                    QMetaObject::invokeMethod(curSidebarList, "rowItemForTab", Q_RETURN_ARG(QVariant, rv), Q_ARG(QVariant, anchor));
-                                                    auto* anchorRow = qobject_cast<QQuickItem*>(rv.value<QObject*>());
-                                                    QPointF const p1 = anchorRow
-                                                        ? anchorRow->mapToScene(QPointF(anchorRow->width() * 0.5, anchorRow->height() * 0.85))
-                                                        : p0;
-                                                    send(QEvent::MouseMove, p1, Qt::NoButton, Qt::LeftButton);
-                                                    send(QEvent::MouseButtonRelease, p1, Qt::LeftButton, Qt::NoButton);
-                                                    settle();
-                                                    bool const ended = !dragModel->property("active").toBool();
-                                                    int const draggedIdx1 = listModel->rowIndexForTab(dragged);
-                                                    bool const dropped = anchorRow && draggedIdx1 == listModel->rowIndexForTab(anchor) + 1;
-                                                    if (!ended || !dropped)
-                                                        std::cerr << "  pooled drag: active " << !ended << ", tab at " << draggedIdx0 << " -> " << draggedIdx1
-                                                                  << ", anchor at " << listModel->rowIndexForTab(anchor) << "\n";
-                                                    check(ended, "RAV-53: letting go ends a drag whose row went into the pool (no Escape needed)");
-                                                    check(dropped, "RAV-53: ...and the tab lands where it was let go, below the row under the pointer");
-                                                    if (!ended)
-                                                        QMetaObject::invokeMethod(curSidebar, "cancelActiveDrag");
-                                                }
-                                            } else {
-                                                check(false, "RAV-53: a real mouse drag on a tab row starts a sidebar drag");
-                                            }
-                                            tabMgr->switchWorkspace(poolPrevWs);
-                                            tabMgr->deleteWorkspace(poolWs);
-                                            QCoreApplication::processEvents();
-                                            settle();
-                                        }
-
-                                        // RAV-29 review: a split-row drag survives far scrolling (pool/reuse) and drops cleanly.
-                                        {
-                                            auto* listModel = static_cast<Ravel::SidebarListModel*>(
-                                                curSidebarList->findChild<QObject*>(QStringLiteral("sidebarListModel")));
-                                            QObject* dragModel = curSidebar->property("dragModel").value<QObject*>();
-                                            QString const prevWs = tabMgr->activeWorkspaceId();
-                                            QString const ws = tabMgr->createWorkspace(QStringLiteral("Pool split drag"), QStringLiteral("S"));
-                                            tabMgr->switchWorkspace(ws);
-                                            QCoreApplication::processEvents();
-                                            int const splitA = tabMgr->createTab(QStringLiteral("https://pool-split-a.example.com"), false);
-                                            int const splitB = tabMgr->createTab(QStringLiteral("https://pool-split-b.example.com"), false);
-                                            QString const splitId = tabMgr->splitTabs(splitA, splitB, false, true);
-                                            std::vector<int> longTabs;
-                                            for (int i = 0; i < 90; ++i)
-                                                longTabs.push_back(tabMgr->createTab(QStringLiteral("https://pool-split-%1.example.com").arg(i), false));
-                                            QCoreApplication::processEvents();
-                                            std::sort(longTabs.begin(), longTabs.end(), [&](int a, int b) {
-                                                return listModel->rowIndexForTab(a) < listModel->rowIndexForTab(b);
-                                            });
-                                            tabMgr->reorderSplitGroupRelative(splitId, longTabs.front(), false);
-                                            QCoreApplication::processEvents();
-                                            auto settle = [&]() {
-                                                for (int i = 0; i < 6; ++i) {
-                                                    if (curTabList)
-                                                        QMetaObject::invokeMethod(curTabList, "forceLayout");
-                                                    QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-                                                    QThread::msleep(5);
-                                                }
-                                            };
-                                            if (curTabList)
-                                                QMetaObject::invokeMethod(curTabList, "positionViewAtBeginning");
-                                            settle();
-                                            (void)rootWindow->grabWindow();
-                                            QCoreApplication::processEvents();
-                                            int const splitIdx0 = listModel->rowIndexForTab(splitA);
-                                            QVariant rv;
-                                            QMetaObject::invokeMethod(curSidebarList, "rowItemForTab", Q_RETURN_ARG(QVariant, rv), Q_ARG(QVariant, splitA));
-                                            QPointer<QQuickItem> src(qobject_cast<QQuickItem*>(rv.value<QObject*>()));
-                                            auto findChildVisualItem = [](QQuickItem* root, QString const& objName) -> QQuickItem* {
-                                                if (!root)
-                                                    return nullptr;
-                                                QVector<QQuickItem*> stack { root };
-                                                while (!stack.isEmpty()) {
-                                                    QQuickItem* cur = stack.takeLast();
-                                                    if (cur->objectName() == objName)
-                                                        return cur;
-                                                    for (QQuickItem* ch : cur->childItems())
-                                                        stack.append(ch);
-                                                }
-                                                return nullptr;
-                                            };
-                                            QQuickItem* pill = src
-                                                ? findChildVisualItem(src, QStringLiteral("splitMiniTabMouse_%1").arg(splitA))
-                                                : nullptr;
-                                            bool started = false;
-                                            if (src && pill && dragModel) {
-                                                QPointF const p0 = pill->mapToScene(QPointF(pill->width() * 0.5, pill->height() * 0.5));
-                                                auto send = [&](QEvent::Type type, QPointF const& pt, Qt::MouseButton b, Qt::MouseButtons bs) {
-                                                    QMouseEvent ev(type, pt, rootWindow->mapToGlobal(pt), b, bs, Qt::NoModifier);
-                                                    QCoreApplication::sendEvent(rootWindow, &ev);
-                                                    QCoreApplication::processEvents();
-                                                };
-                                                send(QEvent::MouseButtonPress, p0, Qt::LeftButton, Qt::LeftButton);
-                                                send(QEvent::MouseMove, p0 + QPointF(0, 6), Qt::NoButton, Qt::LeftButton);
-                                                send(QEvent::MouseMove, p0 + QPointF(0, 24), Qt::NoButton, Qt::LeftButton);
-                                                started = dragModel->property("active").toBool()
-                                                    && dragModel->property("isSplit").toBool()
-                                                    && dragModel->property("splitGroupId").toString() == splitId;
-                                                if (!started)
-                                                    std::cerr << "  pooled split drag start failed: pillRect=" << pill->width() << "x" << pill->height()
-                                                              << " active=" << dragModel->property("active").toBool()
-                                                              << " isSplit=" << dragModel->property("isSplit").toBool()
-                                                              << " dragSg=" << dragModel->property("splitGroupId").toString().toStdString()
-                                                              << " expected=" << splitId.toStdString() << "\n";
-                                                check(started, "RAV-29: a vertical mouse drag on a split pill starts a sidebar split drag");
-                                                if (started) {
-                                                    if (curTabList)
-                                                        QMetaObject::invokeMethod(curTabList, "positionViewAtEnd");
-                                                    settle();
-                                                    bool const left = !src || src->property("pooled").toBool()
-                                                        || src->property("splitGroupId").toString() != splitId;
-                                                    check(left, "RAV-29: scrolling to the end of a 90-tab Space pools or removes the dragged split row");
-                                                    int const anchor = longTabs[longTabs.size() - 5];
-                                                    QMetaObject::invokeMethod(curSidebarList, "rowItemForTab", Q_RETURN_ARG(QVariant, rv), Q_ARG(QVariant, anchor));
-                                                    auto* anchorRow = qobject_cast<QQuickItem*>(rv.value<QObject*>());
-                                                    QPointF const p1 = anchorRow
-                                                        ? anchorRow->mapToScene(QPointF(anchorRow->width() * 0.5, anchorRow->height() * 0.85))
-                                                        : p0;
-                                                    send(QEvent::MouseMove, p1, Qt::NoButton, Qt::LeftButton);
-                                                    send(QEvent::MouseButtonRelease, p1, Qt::LeftButton, Qt::NoButton);
-                                                    settle();
-                                                    bool const ended = !dragModel->property("active").toBool();
-                                                    int const splitIdx1 = listModel->rowIndexForTab(splitA);
-                                                    bool const dropped = anchorRow && splitIdx1 == listModel->rowIndexForTab(anchor) + 1;
-                                                    if (!ended || !dropped)
-                                                        std::cerr << "  pooled split drag: active=" << !ended << " split " << splitIdx0
-                                                                  << "->" << splitIdx1 << " anchor=" << listModel->rowIndexForTab(anchor) << "\n";
-                                                    check(ended, "RAV-29: letting go ends a split drag after far scroll without hanging");
-                                                    check(dropped, "RAV-29: ...and the split row lands cleanly below the target row");
-                                                    if (!ended)
-                                                        QMetaObject::invokeMethod(curSidebar, "cancelActiveDrag");
-                                                }
-                                            } else {
-                                                std::cerr << "  pooled split drag setup failed: src=" << (src != nullptr)
-                                                          << " pill=" << (pill != nullptr)
-                                                          << " dragModel=" << (dragModel != nullptr)
-                                                          << " splitIdx0=" << splitIdx0 << "\n";
-                                                check(false, "RAV-29: a vertical mouse drag on a split pill starts a sidebar split drag");
-                                            }
-                                            tabMgr->switchWorkspace(prevWs);
-                                            tabMgr->deleteWorkspace(ws);
-                                            QCoreApplication::processEvents();
-                                            settle();
-                                        }
-
-                                        // RAV-29 review: a folder-header drag survives far scrolling (pool/reuse) and drops cleanly.
-                                        {
-                                            auto* listModel = static_cast<Ravel::SidebarListModel*>(
-                                                curSidebarList->findChild<QObject*>(QStringLiteral("sidebarListModel")));
-                                            QObject* dragModel = curSidebar->property("dragModel").value<QObject*>();
-                                            QString const prevWs = tabMgr->activeWorkspaceId();
-                                            QString const ws = tabMgr->createWorkspace(QStringLiteral("Pool folder drag"), QStringLiteral("F"));
-                                            tabMgr->switchWorkspace(ws);
-                                            QCoreApplication::processEvents();
-                                            QString const grpId = tabMgr->createGroup(QStringLiteral("Fold"), false);
-                                            tabMgr->setGroupExpanded(grpId, false);
-                                            tabMgr->createTabInGroup(grpId, QStringLiteral("https://pool-folder-child.example.com"), false);
-                                            std::vector<int> longTabs;
-                                            for (int i = 0; i < 90; ++i)
-                                                longTabs.push_back(tabMgr->createTab(QStringLiteral("https://pool-folder-%1.example.com").arg(i), false));
-                                            QCoreApplication::processEvents();
-                                            std::sort(longTabs.begin(), longTabs.end(), [&](int a, int b) {
-                                                return listModel->rowIndexForTab(a) < listModel->rowIndexForTab(b);
-                                            });
-                                            QVariantMap gOpts;
-                                            gOpts.insert(QStringLiteral("anchorTabId"), longTabs.front());
-                                            gOpts.insert(QStringLiteral("insertAfter"), false);
-                                            tabMgr->moveGroupToWorkspace(grpId, ws, gOpts);
-                                            QCoreApplication::processEvents();
-                                            auto settle = [&]() {
-                                                for (int i = 0; i < 6; ++i) {
-                                                    if (curTabList)
-                                                        QMetaObject::invokeMethod(curTabList, "forceLayout");
-                                                    QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-                                                    QThread::msleep(5);
-                                                }
-                                            };
-                                            if (curTabList)
-                                                QMetaObject::invokeMethod(curTabList, "positionViewAtBeginning");
-                                            settle();
-                                            int const grpIdx0 = listModel->rowIndexForGroup(grpId);
-                                            QVariant rv;
-                                            QMetaObject::invokeMethod(curSidebarList, "rowItemForGroup", Q_RETURN_ARG(QVariant, rv), Q_ARG(QVariant, grpId));
-                                            QPointer<QQuickItem> src(qobject_cast<QQuickItem*>(rv.value<QObject*>()));
-                                            bool started = false;
-                                            if (src && dragModel) {
-                                                // Press on the folder header's left half (x = 24px), safely away from the chevron toggle.
-                                                QPointF const p0 = src->mapToScene(QPointF(24.0, src->height() * 0.5));
-                                                auto send = [&](QEvent::Type type, QPointF const& pt, Qt::MouseButton b, Qt::MouseButtons bs) {
-                                                    QMouseEvent ev(type, pt, rootWindow->mapToGlobal(pt), b, bs, Qt::NoModifier);
-                                                    QCoreApplication::sendEvent(rootWindow, &ev);
-                                                    QCoreApplication::processEvents();
-                                                };
-                                                send(QEvent::MouseButtonPress, p0, Qt::LeftButton, Qt::LeftButton);
-                                                send(QEvent::MouseMove, p0 + QPointF(0, 6), Qt::NoButton, Qt::LeftButton);
-                                                send(QEvent::MouseMove, p0 + QPointF(0, 24), Qt::NoButton, Qt::LeftButton);
-                                                started = dragModel->property("active").toBool()
-                                                    && dragModel->property("isGroup").toBool()
-                                                    && dragModel->property("groupId").toString() == grpId;
-                                                check(started, "RAV-29: a mouse drag on a folder header starts a sidebar folder drag");
-                                                if (started) {
-                                                    if (curTabList)
-                                                        QMetaObject::invokeMethod(curTabList, "positionViewAtEnd");
-                                                    settle();
-                                                    bool const left = !src || src->property("pooled").toBool()
-                                                        || src->property("groupId").toString() != grpId;
-                                                    check(left, "RAV-29: scrolling to the end of a 90-tab Space pools or removes the dragged folder header");
-                                                    int const anchor = longTabs[longTabs.size() - 5];
-                                                    QMetaObject::invokeMethod(curSidebarList, "rowItemForTab", Q_RETURN_ARG(QVariant, rv), Q_ARG(QVariant, anchor));
-                                                    auto* anchorRow = qobject_cast<QQuickItem*>(rv.value<QObject*>());
-                                                    QPointF const p1 = anchorRow
-                                                        ? anchorRow->mapToScene(QPointF(anchorRow->width() * 0.5, anchorRow->height() * 0.85))
-                                                        : p0;
-                                                    send(QEvent::MouseMove, p1, Qt::NoButton, Qt::LeftButton);
-                                                    send(QEvent::MouseButtonRelease, p1, Qt::LeftButton, Qt::NoButton);
-                                                    settle();
-                                                    bool const ended = !dragModel->property("active").toBool();
-                                                    int const grpIdx1 = listModel->rowIndexForGroup(grpId);
-                                                    bool const dropped = anchorRow && grpIdx1 == listModel->rowIndexForTab(anchor) + 1;
-                                                    if (!ended || !dropped)
-                                                        std::cerr << "  pooled folder drag: active=" << !ended << " grp " << grpIdx0
-                                                                  << "->" << grpIdx1 << " anchor=" << listModel->rowIndexForTab(anchor) << "\n";
-                                                    check(ended, "RAV-29: letting go ends a folder drag after far scroll without hanging");
-                                                    check(dropped, "RAV-29: ...and the folder lands cleanly below the target row");
-                                                    if (!ended)
-                                                        QMetaObject::invokeMethod(curSidebar, "cancelActiveDrag");
-                                                }
-                                            } else {
-                                                check(false, "RAV-29: a mouse drag on a folder header starts a sidebar folder drag");
-                                            }
-                                            tabMgr->switchWorkspace(prevWs);
-                                            tabMgr->deleteWorkspace(ws);
-                                            QCoreApplication::processEvents();
-                                            settle();
-                                        }
+                                        // RAV-53 / RAV-29: every draggable row must survive pooling and reuse.
+                                        sidebarDriver.checkPooledDrag(SidebarDriver::Drag::Tab);
+                                        sidebarDriver.checkPooledDrag(SidebarDriver::Drag::Split);
+                                        sidebarDriver.checkPooledDrag(SidebarDriver::Drag::Folder);
 
                                         // The folder was closed and opened again above: fetch its rows anew.
                                         if (curTabList)
@@ -5190,29 +5287,12 @@ void test_hover_overlay_and_qml_policy()
                                             QCoreApplication::processEvents();
                                             (void)r56Active;
 
-                                            auto r56Row = [&](int tid) -> QQuickItem* {
-                                                if (curTabList && r56Model) {
-                                                    int const idx = r56Model->rowIndexForTab(tid);
-                                                    if (idx >= 0)
-                                                        QMetaObject::invokeMethod(curTabList, "positionViewAtIndex", Q_ARG(int, idx), Q_ARG(int, 1 /* ListView.Contain */));
-                                                    QMetaObject::invokeMethod(curTabList, "forceLayout");
-                                                }
-                                                QCoreApplication::processEvents();
-                                                QVariant v;
-                                                QMetaObject::invokeMethod(curSidebarList, "rowItemForTab", Q_RETURN_ARG(QVariant, v), Q_ARG(QVariant, tid));
-                                                return qobject_cast<QQuickItem*>(v.value<QObject*>());
-                                            };
-                                            auto r56Move = [&](QPointF const& pt) {
-                                                QMouseEvent mv(QEvent::MouseMove, pt, rootWindow->mapToGlobal(pt), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
-                                                QCoreApplication::sendEvent(rootWindow, &mv);
-                                                QCoreApplication::processEvents();
-                                            };
                                             // Hover the row; returns its button's "actionKind|glyph" (empty when the row is missing).
                                             auto r56Hover = [&](int tid) -> QString {
-                                                QQuickItem* row = r56Row(tid);
+                                                QQuickItem* row = sidebarDriver.positionedRow(r56Model, tid);
                                                 if (!row)
                                                     return {};
-                                                r56Move(row->mapToScene(QPointF(row->width() * 0.5, row->height() * 0.5)));
+                                                sidebarDriver.movePointer(row->mapToScene(QPointF(row->width() * 0.5, row->height() * 0.5)));
                                                 auto* btn = row->findChild<QQuickItem*>(QStringLiteral("tabCloseButton"));
                                                 auto* glyph = row->findChild<QQuickItem*>(QStringLiteral("tabActionGlyph"));
                                                 if (!btn || !glyph || !row->property("showClose").toBool())
@@ -5220,13 +5300,13 @@ void test_hover_overlay_and_qml_policy()
                                                 return btn->property("actionKind").toString() + QLatin1Char('|') + glyph->property("text").toString();
                                             };
                                             auto r56ClickButton = [&](int tid) -> bool {
-                                                QQuickItem* row = r56Row(tid);
+                                                QQuickItem* row = sidebarDriver.positionedRow(r56Model, tid);
                                                 auto* btn = row ? row->findChild<QQuickItem*>(QStringLiteral("tabCloseButton")) : nullptr;
                                                 if (!btn)
                                                     return false;
-                                                r56Move(row->mapToScene(QPointF(row->width() * 0.5, row->height() * 0.5)));
+                                                sidebarDriver.movePointer(row->mapToScene(QPointF(row->width() * 0.5, row->height() * 0.5)));
                                                 QPointF const c = btn->mapToScene(QPointF(btn->width() * 0.5, btn->height() * 0.5));
-                                                r56Move(c);
+                                                sidebarDriver.movePointer(c);
                                                 QMouseEvent press(QEvent::MouseButtonPress, c, rootWindow->mapToGlobal(c), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
                                                 QMouseEvent release(QEvent::MouseButtonRelease, c, rootWindow->mapToGlobal(c), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
                                                 QCoreApplication::sendEvent(rootWindow, &press);
@@ -5264,9 +5344,9 @@ void test_hover_overlay_and_qml_policy()
                                             // Middle-click on a Settings row still closes it.
                                             int const r56Middle = tabMgr->createTab(QStringLiteral("ravel://settings"), false);
                                             QCoreApplication::processEvents();
-                                            if (QQuickItem* mrow = r56Row(r56Middle)) {
+                                            if (QQuickItem* mrow = sidebarDriver.positionedRow(r56Model, r56Middle)) {
                                                 QPointF const c = mrow->mapToScene(QPointF(mrow->width() * 0.3, mrow->height() * 0.5));
-                                                r56Move(c);
+                                                sidebarDriver.movePointer(c);
                                                 QMouseEvent press(QEvent::MouseButtonPress, c, rootWindow->mapToGlobal(c), Qt::MiddleButton, Qt::MiddleButton, Qt::NoModifier);
                                                 QMouseEvent release(QEvent::MouseButtonRelease, c, rootWindow->mapToGlobal(c), Qt::MiddleButton, Qt::NoButton, Qt::NoModifier);
                                                 QCoreApplication::sendEvent(rootWindow, &press);
@@ -5279,7 +5359,7 @@ void test_hover_overlay_and_qml_policy()
                                                     && r56Hover(r56Plain) == closeGlyph,
                                                 "RAV-56: an ordinary tab's \u2013 still unloads it first, then its button is the \u00D7");
 
-                                            r56Move(QPointF(rootWindow->width() * 0.75, rootWindow->height() * 0.5));
+                                            sidebarDriver.movePointer(QPointF(rootWindow->width() * 0.75, rootWindow->height() * 0.5));
                                             tabMgr->switchWorkspace(r56PrevWs);
                                             tabMgr->deleteWorkspace(r56Ws);
                                             QCoreApplication::processEvents();
@@ -5317,23 +5397,6 @@ void test_hover_overlay_and_qml_policy()
                                             tabMgr->setGroupExpanded(r150Folder, true);
                                             QCoreApplication::processEvents();
 
-                                            auto r150Row = [&](int tid) -> QQuickItem* {
-                                                if (curTabList && r150Model) {
-                                                    int const idx = r150Model->rowIndexForTab(tid);
-                                                    if (idx >= 0)
-                                                        QMetaObject::invokeMethod(curTabList, "positionViewAtIndex", Q_ARG(int, idx), Q_ARG(int, 1 /* ListView.Contain */));
-                                                    QMetaObject::invokeMethod(curTabList, "forceLayout");
-                                                }
-                                                QCoreApplication::processEvents();
-                                                QVariant v;
-                                                QMetaObject::invokeMethod(curSidebarList, "rowItemForTab", Q_RETURN_ARG(QVariant, v), Q_ARG(QVariant, tid));
-                                                return qobject_cast<QQuickItem*>(v.value<QObject*>());
-                                            };
-                                            auto r150Move = [&](QPointF const& pt) {
-                                                QMouseEvent mv(QEvent::MouseMove, pt, rootWindow->mapToGlobal(pt), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
-                                                QCoreApplication::sendEvent(rootWindow, &mv);
-                                                QCoreApplication::processEvents();
-                                            };
                                             auto r150Click = [&](QPointF const& pt) {
                                                 QMouseEvent press(QEvent::MouseButtonPress, pt, rootWindow->mapToGlobal(pt), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
                                                 QMouseEvent release(QEvent::MouseButtonRelease, pt, rootWindow->mapToGlobal(pt), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
@@ -5346,13 +5409,13 @@ void test_hover_overlay_and_qml_policy()
                                                 QMetaObject::invokeMethod(curTabList, "forceLayout");
                                             QCoreApplication::processEvents();
                                             QPointF const parkPt(rootWindow->width() * 0.75, rootWindow->height() * 0.5);
-                                            r150Move(parkPt);
+                                            sidebarDriver.movePointer(parkPt);
 
-                                            QQuickItem* silentRow = r150Row(tabSilent);
+                                            QQuickItem* silentRow = sidebarDriver.positionedRow(r150Model, tabSilent);
                                             check(silentRow != nullptr && silentRow->findChild<QQuickItem*>(QStringLiteral("tabAudioButton")) == nullptr,
                                                 "RAV-150: silent tab row keeps audio button lazy-loaded (not instantiated)");
 
-                                            QQuickItem* mutedRow = r150Row(tabMuted);
+                                            QQuickItem* mutedRow = sidebarDriver.positionedRow(r150Model, tabMuted);
                                             QQuickItem* audioBtnRest = mutedRow ? mutedRow->findChild<QQuickItem*>(QStringLiteral("tabAudioButton")) : nullptr;
                                             QRectF const audioRestRect = (mutedRow && audioBtnRest)
                                                 ? audioBtnRest->mapRectToItem(mutedRow, QRectF(0, 0, audioBtnRest->width(), audioBtnRest->height()))
@@ -5369,7 +5432,7 @@ void test_hover_overlay_and_qml_policy()
                                                 ? mutedRow->mapToScene(QPointF(mutedRow->width() * 0.5, mutedRow->height() * 0.5))
                                                 : QPointF();
                                             if (mutedRow)
-                                                r150Move(rowCenter);
+                                                sidebarDriver.movePointer(rowCenter);
                                             QQuickItem* audioBtnHover = mutedRow ? mutedRow->findChild<QQuickItem*>(QStringLiteral("tabAudioButton")) : nullptr;
                                             QQuickItem* closeBtnHover = mutedRow ? mutedRow->findChild<QQuickItem*>(QStringLiteral("tabCloseButton")) : nullptr;
                                             QRectF const audioHoverRect = (mutedRow && audioBtnHover)
@@ -5389,12 +5452,12 @@ void test_hover_overlay_and_qml_policy()
 
                                             tabMgr->activateTab(tabActive);
                                             QCoreApplication::processEvents();
-                                            mutedRow = r150Row(tabMuted);
+                                            mutedRow = sidebarDriver.positionedRow(r150Model, tabMuted);
                                             QPointF const pressCenter = mutedRow
                                                 ? mutedRow->mapToScene(QPointF(mutedRow->width() * 0.5, mutedRow->height() * 0.5))
                                                 : QPointF();
                                             if (mutedRow) {
-                                                r150Move(pressCenter);
+                                                sidebarDriver.movePointer(pressCenter);
                                                 r150Click(pressCenter);
                                             }
                                             auto const* mutedEntry = tabMgr->tabById(tabMuted);
@@ -5405,13 +5468,13 @@ void test_hover_overlay_and_qml_policy()
                                                 "RAV-150: clicking the centre of a muted tab row selects the tab and keeps it muted");
 
                                             // Clicking the speaker button itself must still toggle mute (and unload when silent).
-                                            mutedRow = r150Row(tabMuted);
+                                            mutedRow = sidebarDriver.positionedRow(r150Model, tabMuted);
                                             QQuickItem* audioBtnClick = mutedRow ? mutedRow->findChild<QQuickItem*>(QStringLiteral("tabAudioButton")) : nullptr;
                                             bool hoveredSpeaker = false;
                                             if (mutedRow && audioBtnClick) {
-                                                r150Move(mutedRow->mapToScene(QPointF(mutedRow->width() * 0.5, mutedRow->height() * 0.5)));
+                                                sidebarDriver.movePointer(mutedRow->mapToScene(QPointF(mutedRow->width() * 0.5, mutedRow->height() * 0.5)));
                                                 QPointF const speakerCenter = audioBtnClick->mapToScene(QPointF(audioBtnClick->width() * 0.5, audioBtnClick->height() * 0.5));
-                                                r150Move(speakerCenter);
+                                                sidebarDriver.movePointer(speakerCenter);
                                                 hoveredSpeaker = audioBtnClick->property("audioHovered").toBool();
                                                 r150Click(speakerCenter);
                                             }
@@ -5420,7 +5483,7 @@ void test_hover_overlay_and_qml_policy()
 
                                             tabMgr->setTabAudibleForTesting(tabMuted, true);
                                             QCoreApplication::processEvents();
-                                            mutedRow = r150Row(tabMuted);
+                                            mutedRow = sidebarDriver.positionedRow(r150Model, tabMuted);
                                             QQuickItem* audibleBtn = mutedRow ? mutedRow->findChild<QQuickItem*>(QStringLiteral("tabAudioButton")) : nullptr;
                                             bool const reloadedSized = audibleBtn != nullptr
                                                 && std::abs(audibleBtn->width() - 22.0) < 0.5
@@ -5428,11 +5491,11 @@ void test_hover_overlay_and_qml_policy()
                                             bool mutedAgain = false;
                                             bool unmutedAgain = false;
                                             if (mutedRow && audibleBtn) {
-                                                r150Move(mutedRow->mapToScene(QPointF(mutedRow->width() * 0.5, mutedRow->height() * 0.5)));
+                                                sidebarDriver.movePointer(mutedRow->mapToScene(QPointF(mutedRow->width() * 0.5, mutedRow->height() * 0.5)));
                                                 audibleBtn = mutedRow->findChild<QQuickItem*>(QStringLiteral("tabAudioButton"));
                                                 if (audibleBtn) {
                                                     QPointF const sp = audibleBtn->mapToScene(QPointF(audibleBtn->width() * 0.5, audibleBtn->height() * 0.5));
-                                                    r150Move(sp);
+                                                    sidebarDriver.movePointer(sp);
                                                     r150Click(sp);
                                                     mutedAgain = tabMgr->tabById(tabMuted) && tabMgr->tabById(tabMuted)->isMuted;
                                                     r150Click(sp);
@@ -5447,7 +5510,7 @@ void test_hover_overlay_and_qml_policy()
                                                 "RAV-150: clicking the speaker button still toggles mute on and off");
 
                                             // Audit finding #1: splitDropOverlayLoader must match nested row pillX/pillWidth.
-                                            QQuickItem* nestedRow = r150Row(tabNested);
+                                            QQuickItem* nestedRow = sidebarDriver.positionedRow(r150Model, tabNested);
                                             if (nestedRow) {
                                                 nestedRow->setProperty("splitDropTargetActive", true);
                                                 QCoreApplication::processEvents();
@@ -5504,7 +5567,7 @@ void test_hover_overlay_and_qml_policy()
                                                     "RAV-150: PagerTabRow active close WonderIcon stays 16x16 instead of stretching to 22x22");
                                             }
 
-                                            r150Move(parkPt);
+                                            sidebarDriver.movePointer(parkPt);
                                             tabMgr->switchWorkspace(r150PrevWs);
                                             tabMgr->deleteWorkspace(r150Ws);
                                             Ravel::RavelConfig::instance()->loadFromTomlStrings(
@@ -5532,38 +5595,6 @@ void test_hover_overlay_and_qml_policy()
                                             auto* r29Model = static_cast<Ravel::SidebarListModel*>(
                                                 curSidebarList->findChild<QObject*>(QStringLiteral("sidebarListModel")));
 
-                                            auto waitMs = [&](int ms) {
-                                                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-                                                if (curTabList)
-                                                    QMetaObject::invokeMethod(curTabList, "forceLayout");
-                                                (void)rootWindow->grabWindow();
-                                                QElapsedTimer t;
-                                                t.start();
-                                                while (t.elapsed() < ms) {
-                                                    QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-                                                    QThread::msleep(10);
-                                                }
-                                                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-                                                if (curTabList)
-                                                    QMetaObject::invokeMethod(curTabList, "forceLayout");
-                                                (void)rootWindow->grabWindow();
-                                                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-                                            };
-                                            auto parkPointer = [&]() {
-                                                QPointF const pt(rootWindow->width() * 0.75, rootWindow->height() * 0.5);
-                                                QMouseEvent mv(QEvent::MouseMove, pt, rootWindow->mapToGlobal(pt), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
-                                                QCoreApplication::sendEvent(rootWindow, &mv);
-                                                QCoreApplication::processEvents();
-                                            };
-                                            auto grabListImage = [&]() -> QImage {
-                                                if (!curTabList)
-                                                    return {};
-                                                QImage const full = rootWindow->grabWindow();
-                                                QRectF const r = curTabList->mapRectToScene(QRectF(0, 0, curTabList->width(), curTabList->height()));
-                                                qreal const dpr = full.devicePixelRatio() > 0 ? full.devicePixelRatio() : 1.0;
-                                                return full.copy(QRectF(r.x() * dpr, r.y() * dpr, r.width() * dpr, r.height() * dpr).toAlignedRect())
-                                                    .convertToFormat(QImage::Format_ARGB32);
-                                            };
                                             auto countDiffPixels = [](QImage const& a, QImage const& b) -> qint64 {
                                                 if (a.isNull() || b.isNull() || a.size() != b.size())
                                                     return -1;
@@ -5580,18 +5611,6 @@ void test_hover_overlay_and_qml_policy()
                                                     }
                                                 }
                                                 return diffs;
-                                            };
-                                            auto rowFor = [&](int tid) -> QQuickItem* {
-                                                if (curTabList && r29Model) {
-                                                    int const idx = r29Model->rowIndexForTab(tid);
-                                                    if (idx >= 0)
-                                                        QMetaObject::invokeMethod(curTabList, "positionViewAtIndex", Q_ARG(int, idx), Q_ARG(int, 1));
-                                                    QMetaObject::invokeMethod(curTabList, "forceLayout");
-                                                }
-                                                QCoreApplication::processEvents();
-                                                QVariant v;
-                                                QMetaObject::invokeMethod(curSidebarList, "rowItemForTab", Q_RETURN_ARG(QVariant, v), Q_ARG(QVariant, tid));
-                                                return qobject_cast<QQuickItem*>(v.value<QObject*>());
                                             };
                                             auto auditDelegates = [&](QString const& label, int* outPooledCount = nullptr) -> bool {
                                                 if (!curTabList || !r29Model)
@@ -5644,10 +5663,6 @@ void test_hover_overlay_and_qml_policy()
                                                     *outPooledCount = pooledSeen;
                                                 return ok;
                                             };
-                                            auto htmlDataUrl = [](QString const& title) {
-                                                return QStringLiteral("data:text/html;charset=utf-8,")
-                                                    + QString::fromUtf8(QUrl::toPercentEncoding(QStringLiteral("<title>%1</title>").arg(title)));
-                                            };
 
                                             // Scenario 1: Space switch reproducing Erik's exact Social folder layout next to a Space with Settings below the divider.
                                             QColor const sameAccent(QStringLiteral("#7AA2F7"));
@@ -5684,9 +5699,9 @@ void test_hover_overlay_and_qml_policy()
                                             if (auto* r29Tray = curSidebar ? curSidebar->findChild<QObject*>(QStringLiteral("sidebarTray")) : nullptr)
                                                 QMetaObject::invokeMethod(r29Tray, "dismissChromeError");
                                             QCoreApplication::processEvents();
-                                            parkPointer();
-                                            waitMs(700);
-                                            QImage const baselineA = grabListImage();
+                                            sidebarDriver.parkPointer();
+                                            sidebarDriver.waitForLayout(700);
+                                            QImage const baselineA = sidebarDriver.grabListImage();
 
                                             // Create wsB matching Automation layout: folder + 1 tab + divider + Settings (y=94, depth=0) + extra tabs so pool retains rows.
                                             QString const wsB = tabMgr->createWorkspace(QStringLiteral("RAV29 Work"), QStringLiteral("W"), sameAccent);
@@ -5698,18 +5713,18 @@ void test_hover_overlay_and_qml_policy()
                                             tabMgr->createTab(QStringLiteral("ravel://settings"), false);
                                             tabMgr->createTab(htmlDataUrl(QStringLiteral("Extra One")), false);
                                             tabMgr->createTab(htmlDataUrl(QStringLiteral("Extra Two")), false);
-                                            parkPointer();
-                                            waitMs(300);
+                                            sidebarDriver.parkPointer();
+                                            sidebarDriver.waitForLayout(300);
 
                                             // Switch back to wsA: multi-range diff pools wsB's Settings & Extra rows.
                                             tabMgr->switchWorkspace(wsA);
                                             tabMgr->activateTab(aLeft);
-                                            parkPointer();
-                                            waitMs(350);
+                                            sidebarDriver.parkPointer();
+                                            sidebarDriver.waitForLayout(350);
 
                                             int switchPooledCount = 0;
                                             bool const switchAuditOk = auditDelegates(QStringLiteral("space-switch"), &switchPooledCount);
-                                            QImage const afterSwitchA = grabListImage();
+                                            QImage const afterSwitchA = sidebarDriver.grabListImage();
                                             qint64 const switchDiffPixels = countDiffPixels(baselineA, afterSwitchA);
                                             check(switchPooledCount >= 2 && switchAuditOk && switchDiffPixels == 0,
                                                 "RAV-29: pooled rows from another Space (Settings below divider) stay completely hidden after Space switch with zero overlap");
@@ -5720,53 +5735,34 @@ void test_hover_overlay_and_qml_policy()
                                             // Scenario 1b: Repeated Space switches via both SpaceSwitcher dots and shortcut methods (quickly & slowly),
                                             // then adding a New Tab under Settings in wsB and switching back (reproducing Erik's ghost-rows-2.png).
                                             auto* r29BottomStrip = curSidebar->findChild<QObject*>(QStringLiteral("bottomStrip"));
-                                            auto clickSpaceDot = [&](QString const& targetWsId) -> bool {
-                                                if (!r29BottomStrip)
-                                                    return false;
-                                                QVariant dotVar;
-                                                QMetaObject::invokeMethod(r29BottomStrip, "spaceDotItemFor",
-                                                    Q_RETURN_ARG(QVariant, dotVar), Q_ARG(QVariant, targetWsId));
-                                                auto* dotItem = qobject_cast<QQuickItem*>(dotVar.value<QObject*>());
-                                                if (!dotItem || dotItem->width() <= 0.0 || dotItem->height() <= 0.0)
-                                                    return false;
-                                                QPointF const pt = dotItem->mapToScene(QPointF(dotItem->width() * 0.5, dotItem->height() * 0.5));
-                                                QMouseEvent mv(QEvent::MouseMove, pt, rootWindow->mapToGlobal(pt), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
-                                                QMouseEvent lp(QEvent::MouseButtonPress, pt, rootWindow->mapToGlobal(pt), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-                                                QMouseEvent lr(QEvent::MouseButtonRelease, pt, rootWindow->mapToGlobal(pt), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
-                                                QCoreApplication::sendEvent(rootWindow, &mv);
-                                                QCoreApplication::sendEvent(rootWindow, &lp);
-                                                QCoreApplication::sendEvent(rootWindow, &lr);
-                                                QCoreApplication::processEvents();
-                                                return tabMgr->activeWorkspaceId() == targetWsId;
-                                            };
                                             // Slow switch via Space dots (A -> B -> A)
-                                            bool const dotSlowOk = clickSpaceDot(wsB);
-                                            parkPointer();
-                                            waitMs(300);
-                                            bool const dotBackOk = clickSpaceDot(wsA);
-                                            parkPointer();
-                                            waitMs(300);
+                                            bool const dotSlowOk = sidebarDriver.clickSpaceDot(r29BottomStrip, wsB);
+                                            sidebarDriver.parkPointer();
+                                            sidebarDriver.waitForLayout(300);
+                                            bool const dotBackOk = sidebarDriver.clickSpaceDot(r29BottomStrip, wsA);
+                                            sidebarDriver.parkPointer();
+                                            sidebarDriver.waitForLayout(300);
                                             // Quick switches via shortcut methods (A -> B -> A -> B -> A)
                                             tabMgr->nextWorkspace();
-                                            waitMs(15);
+                                            sidebarDriver.waitForLayout(15);
                                             tabMgr->previousWorkspace();
-                                            waitMs(15);
+                                            sidebarDriver.waitForLayout(15);
                                             tabMgr->nextWorkspace();
-                                            waitMs(15);
+                                            sidebarDriver.waitForLayout(15);
                                             tabMgr->previousWorkspace();
                                             // Switch to wsB via dot, open a New Tab under Settings, then switch back to wsA via dot
-                                            bool const dotToBForNewTab = clickSpaceDot(wsB);
-                                            parkPointer();
-                                            waitMs(250);
+                                            bool const dotToBForNewTab = sidebarDriver.clickSpaceDot(r29BottomStrip, wsB);
+                                            sidebarDriver.parkPointer();
+                                            sidebarDriver.waitForLayout(250);
                                             tabMgr->createTab(QString(), true);
-                                            parkPointer();
-                                            waitMs(250);
-                                            bool const dotBackAfterNewTab = clickSpaceDot(wsA);
+                                            sidebarDriver.parkPointer();
+                                            sidebarDriver.waitForLayout(250);
+                                            bool const dotBackAfterNewTab = sidebarDriver.clickSpaceDot(r29BottomStrip, wsA);
                                             tabMgr->activateTab(aLeft);
-                                            parkPointer();
-                                            waitMs(350);
+                                            sidebarDriver.parkPointer();
+                                            sidebarDriver.waitForLayout(350);
                                             bool const afterNewTabAuditOk = auditDelegates(QStringLiteral("space-switch-new-tab"));
-                                            qint64 const afterNewTabDiffPixels = countDiffPixels(baselineA, grabListImage());
+                                            qint64 const afterNewTabDiffPixels = countDiffPixels(baselineA, sidebarDriver.grabListImage());
                                             check(dotSlowOk && dotBackOk && dotToBForNewTab && dotBackAfterNewTab
                                                     && afterNewTabAuditOk && afterNewTabDiffPixels == 0,
                                                 "RAV-29: slow/quick Space switches (dots and shortcuts) plus adding a New Tab in another Space leave zero ghost rows");
@@ -5778,14 +5774,14 @@ void test_hover_overlay_and_qml_policy()
                                             // Scenario 2a: Open Settings inside the folder next to the split row and close it via the row's × button (RAV-56).
                                             int const sBtn = tabMgr->createTabInGroup(grpA, QStringLiteral("ravel://settings"), false);
                                             tabMgr->reorderTabRelative(sBtn, aLeft, true);
-                                            parkPointer();
-                                            waitMs(300);
-                                            if (QQuickItem* sBtnRow = rowFor(sBtn)) {
+                                            sidebarDriver.parkPointer();
+                                            sidebarDriver.waitForLayout(300);
+                                            if (QQuickItem* sBtnRow = sidebarDriver.positionedRow(r29Model, sBtn)) {
                                                 auto* closeBtn = sBtnRow->findChild<QQuickItem*>(QStringLiteral("tabCloseButton"));
                                                 QPointF const rowPt = sBtnRow->mapToScene(QPointF(sBtnRow->width() * 0.5, sBtnRow->height() * 0.5));
                                                 QMouseEvent hoverEv(QEvent::MouseMove, rowPt, rootWindow->mapToGlobal(rowPt), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
                                                 QCoreApplication::sendEvent(rootWindow, &hoverEv);
-                                                waitMs(80);
+                                                sidebarDriver.waitForLayout(80);
                                                 if (closeBtn) {
                                                     QPointF const btnPt = closeBtn->mapToScene(QPointF(closeBtn->width() * 0.5, closeBtn->height() * 0.5));
                                                     QMouseEvent mvBtn(QEvent::MouseMove, btnPt, rootWindow->mapToGlobal(btnPt), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
@@ -5796,12 +5792,12 @@ void test_hover_overlay_and_qml_policy()
                                                     QCoreApplication::sendEvent(rootWindow, &relBtn);
                                                 }
                                             }
-                                            parkPointer();
-                                            waitMs(350);
-                                            QQuickItem* splitRowAfterBtn = rowFor(aLeft);
-                                            QQuickItem* belowRowAfterBtn = rowFor(aBelow);
+                                            sidebarDriver.parkPointer();
+                                            sidebarDriver.waitForLayout(350);
+                                            QQuickItem* splitRowAfterBtn = sidebarDriver.positionedRow(r29Model, aLeft);
+                                            QQuickItem* belowRowAfterBtn = sidebarDriver.positionedRow(r29Model, aBelow);
                                             bool const closeXAuditOk = auditDelegates(QStringLiteral("close-x"));
-                                            qint64 const closeXDiffPixels = countDiffPixels(baselineA, grabListImage());
+                                            qint64 const closeXDiffPixels = countDiffPixels(baselineA, sidebarDriver.grabListImage());
                                             bool const closeXOk = tabMgr->tabById(sBtn) == nullptr
                                                 && closeXAuditOk && closeXDiffPixels == 0
                                                 && splitRowAfterBtn && belowRowAfterBtn
@@ -5814,10 +5810,10 @@ void test_hover_overlay_and_qml_policy()
                                             // Scenario 2b: Close folder Settings via right-click context menu ("Close tab").
                                             int const sCtx = tabMgr->createTabInGroup(grpA, QStringLiteral("ravel://settings"), false);
                                             tabMgr->reorderTabRelative(sCtx, aLeft, true);
-                                            parkPointer();
-                                            waitMs(300);
+                                            sidebarDriver.parkPointer();
+                                            sidebarDriver.waitForLayout(300);
                                             auto* r29TabMenu = curSidebarList->findChild<QObject*>(QStringLiteral("tabContextMenu"));
-                                            if (QQuickItem* sCtxRow = rowFor(sCtx); sCtxRow && r29TabMenu) {
+                                            if (QQuickItem* sCtxRow = sidebarDriver.positionedRow(r29Model, sCtx); sCtxRow && r29TabMenu) {
                                                 QPointF const pt = sCtxRow->mapToScene(QPointF(sCtxRow->width() * 0.4, sCtxRow->height() * 0.5));
                                                 QMouseEvent rMove(QEvent::MouseMove, pt, rootWindow->mapToGlobal(pt), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
                                                 QMouseEvent rPress(QEvent::MouseButtonPress, pt, rootWindow->mapToGlobal(pt), Qt::RightButton, Qt::RightButton, Qt::NoModifier);
@@ -5825,7 +5821,7 @@ void test_hover_overlay_and_qml_policy()
                                                 QCoreApplication::sendEvent(rootWindow, &rMove);
                                                 QCoreApplication::sendEvent(rootWindow, &rPress);
                                                 QCoreApplication::sendEvent(rootWindow, &rRel);
-                                                waitMs(180);
+                                                sidebarDriver.waitForLayout(180);
                                                 QVariant closeItemVar;
                                                 QMetaObject::invokeMethod(r29TabMenu, "findRowById",
                                                     Q_RETURN_ARG(QVariant, closeItemVar), Q_ARG(QVariant, QStringLiteral("close")));
@@ -5841,10 +5837,10 @@ void test_hover_overlay_and_qml_policy()
                                                     QMetaObject::invokeMethod(r29TabMenu, "close");
                                                 }
                                             }
-                                            parkPointer();
-                                            waitMs(350);
+                                            sidebarDriver.parkPointer();
+                                            sidebarDriver.waitForLayout(350);
                                             bool const closeCtxAuditOk = auditDelegates(QStringLiteral("close-context-menu"));
-                                            qint64 const closeCtxDiffPixels = countDiffPixels(baselineA, grabListImage());
+                                            qint64 const closeCtxDiffPixels = countDiffPixels(baselineA, sidebarDriver.grabListImage());
                                             check(tabMgr->tabById(sCtx) == nullptr && closeCtxAuditOk && closeCtxDiffPixels == 0,
                                                 "RAV-29: closing folder Settings via right-click Close leaves zero pooled ghost and clean layout");
                                             if (!closeCtxAuditOk || closeCtxDiffPixels != 0)
@@ -5855,9 +5851,9 @@ void test_hover_overlay_and_qml_policy()
                                             int const eRapid = tabMgr->createTabInGroup(grpA, htmlDataUrl(QStringLiteral("Rapid Neighbor")), false);
                                             tabMgr->reorderTabRelative(sRapid, aLeft, true);
                                             tabMgr->reorderTabRelative(eRapid, sRapid, true);
-                                            parkPointer();
-                                            waitMs(300);
-                                            QPointer<QQuickItem> sRapidRow(rowFor(sRapid));
+                                            sidebarDriver.parkPointer();
+                                            sidebarDriver.waitForLayout(300);
+                                            QPointer<QQuickItem> sRapidRow(sidebarDriver.positionedRow(r29Model, sRapid));
                                             tabMgr->closeTab(sRapid);
                                             QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
                                             if (curTabList)
@@ -5880,10 +5876,10 @@ void test_hover_overlay_and_qml_policy()
                                             QThread::msleep(30); // Mid-120ms remove transition
                                             QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
                                             tabMgr->closeTab(eRapid);
-                                            parkPointer();
-                                            waitMs(350);
+                                            sidebarDriver.parkPointer();
+                                            sidebarDriver.waitForLayout(350);
                                             bool const rapidAuditOk = auditDelegates(QStringLiteral("rapid-close"));
-                                            qint64 const rapidDiffPixels = countDiffPixels(baselineA, grabListImage());
+                                            qint64 const rapidDiffPixels = countDiffPixels(baselineA, sidebarDriver.grabListImage());
                                             check(sawMidFade && tabMgr->tabById(sRapid) == nullptr && tabMgr->tabById(eRapid) == nullptr
                                                     && rapidAuditOk && rapidDiffPixels == 0,
                                                 "RAV-29: interrupting a folder Settings remove transition leaves zero ghost row behind the split row");
@@ -5894,19 +5890,19 @@ void test_hover_overlay_and_qml_policy()
 
                                             // Scenario 2d: Move Settings into and out of the folder, then close.
                                             int const sMove = tabMgr->createTab(QStringLiteral("ravel://settings"), false);
-                                            parkPointer();
-                                            waitMs(300);
+                                            sidebarDriver.parkPointer();
+                                            sidebarDriver.waitForLayout(300);
                                             tabMgr->moveTabIntoGroup(sMove, grpA);
-                                            waitMs(350);
+                                            sidebarDriver.waitForLayout(350);
                                             bool const moveInOk = auditDelegates(QStringLiteral("move-in"));
                                             tabMgr->setTabGroup(sMove, QString());
-                                            waitMs(350);
+                                            sidebarDriver.waitForLayout(350);
                                             bool const moveOutOk = auditDelegates(QStringLiteral("move-out"));
                                             tabMgr->closeTab(sMove);
-                                            parkPointer();
-                                            waitMs(350);
+                                            sidebarDriver.parkPointer();
+                                            sidebarDriver.waitForLayout(350);
                                             bool const moveCloseAuditOk = auditDelegates(QStringLiteral("move-close"));
-                                            qint64 const moveCloseDiffPixels = countDiffPixels(baselineA, grabListImage());
+                                            qint64 const moveCloseDiffPixels = countDiffPixels(baselineA, sidebarDriver.grabListImage());
                                             bool const moveCloseOk = tabMgr->tabById(sMove) == nullptr && moveCloseAuditOk && moveCloseDiffPixels == 0;
                                             check(moveInOk && moveOutOk && moveCloseOk,
                                                 "RAV-29: moving Settings in/out of folder and closing preserves clean delegate pool and geometry");
@@ -5918,11 +5914,11 @@ void test_hover_overlay_and_qml_policy()
                                             int const r1 = tabMgr->createTab(htmlDataUrl(QStringLiteral("Reuse 1")), false);
                                             int const r2 = tabMgr->createTab(htmlDataUrl(QStringLiteral("Reuse 2")), false);
                                             int const r3 = tabMgr->createTab(htmlDataUrl(QStringLiteral("Reuse 3")), false);
-                                            parkPointer();
-                                            waitMs(350);
-                                            QQuickItem* r1Row = rowFor(r1);
-                                            QQuickItem* r2Row = rowFor(r2);
-                                            QQuickItem* r3Row = rowFor(r3);
+                                            sidebarDriver.parkPointer();
+                                            sidebarDriver.waitForLayout(350);
+                                            QQuickItem* r1Row = sidebarDriver.positionedRow(r29Model, r1);
+                                            QQuickItem* r2Row = sidebarDriver.positionedRow(r29Model, r2);
+                                            QQuickItem* r3Row = sidebarDriver.positionedRow(r29Model, r3);
                                             bool const reuseOk = auditDelegates(QStringLiteral("reuse-after-pool"))
                                                 && r1Row && r1Row->isVisible() && !r1Row->property("pooled").toBool() && r1Row->opacity() > 0.99
                                                 && r2Row && r2Row->isVisible() && !r2Row->property("pooled").toBool() && r2Row->opacity() > 0.99
@@ -5930,12 +5926,12 @@ void test_hover_overlay_and_qml_policy()
                                             check(reuseOk,
                                                 "RAV-29: pooled rows reused for new tabs become cleanly visible at full opacity");
 
-                                            parkPointer();
+                                            sidebarDriver.parkPointer();
                                             tabMgr->switchWorkspace(r29PrevWs);
                                             tabMgr->deleteWorkspace(wsA);
                                             tabMgr->deleteWorkspace(wsB);
                                             QCoreApplication::processEvents();
-                                            waitMs(100);
+                                            sidebarDriver.waitForLayout(100);
                                             Ravel::RavelConfig::instance()->loadFromTomlStrings(
                                                 QStringLiteral("[chrome]\nmode = \"sidebar\"\n[motion]\nmode = \"off\"\n[sidebar]\ncollapsed = false\n[tabs]\nclose_button_behavior = \"unload-then-close\"\nshow_close_on_active = false\n"));
                                             QCoreApplication::processEvents();
@@ -5966,12 +5962,6 @@ void test_hover_overlay_and_qml_policy()
                                             };
                                             auto r88DataUrl = [](QString const& title) {
                                                 return QStringLiteral("data:text/html,<html><head><title>%1</title></head><body>%1</body></html>").arg(title);
-                                            };
-                                            auto r88ParkPointer = [&]() {
-                                                QPointF const pt(rootWindow->width() - 4.0, rootWindow->height() - 4.0);
-                                                QMouseEvent mv(QEvent::MouseMove, pt, rootWindow->mapToGlobal(pt), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
-                                                QCoreApplication::sendEvent(rootWindow, &mv);
-                                                QCoreApplication::processEvents();
                                             };
 
                                             Ravel::RavelConfig::instance()->loadFromTomlStrings(
@@ -6069,23 +6059,10 @@ void test_hover_overlay_and_qml_policy()
                                                     QThread::msleep(8);
                                                 }
                                             }
-                                            r88ParkPointer();
+                                            sidebarDriver.movePointer(QPointF(rootWindow->width() - 4.0, rootWindow->height() - 4.0));
                                             r88WaitMs(300);
 
-                                            auto grabR88List = [&]() -> QImage {
-                                                QImage const winImg = rootWindow->grabWindow();
-                                                if (winImg.isNull() || !curTabList)
-                                                    return {};
-                                                qreal const dpr = winImg.devicePixelRatio();
-                                                QPointF const tl = curTabList->mapToScene(QPointF(0.0, 0.0));
-                                                QRect const r(
-                                                    qRound(tl.x() * dpr),
-                                                    qRound(tl.y() * dpr),
-                                                    qRound(curTabList->width() * dpr),
-                                                    qRound(curTabList->height() * dpr));
-                                                return winImg.copy(r.intersected(winImg.rect()));
-                                            };
-                                            QImage const r88Baseline = grabR88List();
+                                            QImage const r88Baseline = sidebarDriver.grabListImage(SidebarDriver::Crop::Rounded);
 
                                             // Switch to Imported Space, expand all its folders so divider is deep in the list.
                                             tabMgr->switchWorkspace(r88Imported);
@@ -6094,26 +6071,6 @@ void test_hover_overlay_and_qml_policy()
                                                     tabMgr->setGroupExpanded(g.id, true);
                                             }
                                             r88WaitMs(250);
-
-                                            auto clickR88Dot = [&](QString const& targetWsId) -> bool {
-                                                if (!r88BottomStrip)
-                                                    return false;
-                                                QVariant dotVar;
-                                                QMetaObject::invokeMethod(r88BottomStrip, "spaceDotItemFor",
-                                                    Q_RETURN_ARG(QVariant, dotVar), Q_ARG(QVariant, targetWsId));
-                                                auto* dotItem = qobject_cast<QQuickItem*>(dotVar.value<QObject*>());
-                                                if (!dotItem || dotItem->width() <= 0.0 || dotItem->height() <= 0.0)
-                                                    return false;
-                                                QPointF const pt = dotItem->mapToScene(QPointF(dotItem->width() * 0.5, dotItem->height() * 0.5));
-                                                QMouseEvent mv(QEvent::MouseMove, pt, rootWindow->mapToGlobal(pt), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
-                                                QMouseEvent lp(QEvent::MouseButtonPress, pt, rootWindow->mapToGlobal(pt), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-                                                QMouseEvent lr(QEvent::MouseButtonRelease, pt, rootWindow->mapToGlobal(pt), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
-                                                QCoreApplication::sendEvent(rootWindow, &mv);
-                                                QCoreApplication::sendEvent(rootWindow, &lp);
-                                                QCoreApplication::sendEvent(rootWindow, &lr);
-                                                QCoreApplication::processEvents();
-                                                return tabMgr->activeWorkspaceId() == targetWsId;
-                                            };
 
                                             // Scroll Imported Space so divider is on screen while top pinned rows are scrolled above viewport.
                                             double const impOrigY = curTabList ? curTabList->property("originY").toDouble() : 0.0;
@@ -6126,8 +6083,8 @@ void test_hover_overlay_and_qml_policy()
                                             r88WaitMs(120);
 
                                             // Switch back to Personal by clicking Personal's Space dot (DO NOT call forceLayout before auditing!).
-                                            bool const dotSwitched = clickR88Dot(r88Personal);
-                                            r88ParkPointer();
+                                            bool const dotSwitched = sidebarDriver.clickSpaceDot(r88BottomStrip, r88Personal);
+                                            sidebarDriver.movePointer(QPointF(rootWindow->width() - 4.0, rootWindow->height() - 4.0));
                                             r88WaitMs(350);
 
                                             int const rowCount = r88Model ? r88Model->rowCount() : 0;
@@ -6164,7 +6121,7 @@ void test_hover_overlay_and_qml_policy()
                                                 lastVisibleBottom = std::max(lastVisibleBottom, rowItem->y() + rowItem->height());
                                             }
                                             bool const footerBelowRows = footerItem && (footerY >= lastVisibleBottom - 1.0);
-                                            QImage const r88After = grabR88List();
+                                            QImage const r88After = sidebarDriver.grabListImage(SidebarDriver::Crop::Rounded);
                                             qint64 r88DiffPixels = -1;
                                             if (!r88Baseline.isNull() && r88Baseline.size() == r88After.size()) {
                                                 r88DiffPixels = 0;
@@ -6224,53 +6181,11 @@ void test_hover_overlay_and_qml_policy()
                                             tabMgr->switchWorkspace(r4Ws);
                                             QCoreApplication::processEvents();
 
-                                            auto htmlDataUrl = [](QString const& title) {
-                                                return QStringLiteral("data:text/html;charset=utf-8,")
-                                                    + QString::fromUtf8(QUrl::toPercentEncoding(QStringLiteral("<title>%1</title>").arg(title)));
-                                            };
-                                            auto waitMs = [&](int ms) {
-                                                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-                                                if (curTabList)
-                                                    QMetaObject::invokeMethod(curTabList, "forceLayout");
-                                                (void)rootWindow->grabWindow();
-                                                QElapsedTimer t;
-                                                t.start();
-                                                while (t.elapsed() < ms) {
-                                                    QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-                                                    QThread::msleep(10);
-                                                }
-                                                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-                                                if (curTabList)
-                                                    QMetaObject::invokeMethod(curTabList, "forceLayout");
-                                                (void)rootWindow->grabWindow();
-                                                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-                                            };
-                                            auto parkPointer = [&]() {
-                                                QPointF const pt(rootWindow->width() * 0.75, rootWindow->height() * 0.5);
-                                                QMouseEvent mv(QEvent::MouseMove, pt, rootWindow->mapToGlobal(pt), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
-                                                QCoreApplication::sendEvent(rootWindow, &mv);
-                                                QCoreApplication::processEvents();
-                                            };
-                                            auto clickItem = [&](QQuickItem* item, qreal rx = 0.35, qreal ry = 0.5) -> bool {
-                                                if (!item || item->width() <= 0.0 || item->height() <= 0.0)
-                                                    return false;
-                                                QPointF const pt = item->mapToScene(QPointF(item->width() * rx, item->height() * ry));
-                                                QMouseEvent mv(QEvent::MouseMove, pt, rootWindow->mapToGlobal(pt), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
-                                                QMouseEvent lp(QEvent::MouseButtonPress, pt, rootWindow->mapToGlobal(pt), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-                                                QMouseEvent lr(QEvent::MouseButtonRelease, pt, rootWindow->mapToGlobal(pt), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
-                                                QCoreApplication::sendEvent(rootWindow, &mv);
-                                                QCoreApplication::sendEvent(rootWindow, &lp);
-                                                QCoreApplication::sendEvent(rootWindow, &lr);
-                                                QCoreApplication::processEvents();
-                                                return true;
-                                            };
                                             auto rowFor = [&](int tid) -> QQuickItem* {
                                                 if (curTabList)
                                                     QMetaObject::invokeMethod(curTabList, "forceLayout");
                                                 QCoreApplication::processEvents();
-                                                QVariant v;
-                                                QMetaObject::invokeMethod(curSidebarList, "rowItemForTab", Q_RETURN_ARG(QVariant, v), Q_ARG(QVariant, tid));
-                                                return qobject_cast<QQuickItem*>(v.value<QObject*>());
+                                                return sidebarDriver.rowFor(tid);
                                             };
                                             auto grpFor = [&](QString const& gid) -> QQuickItem* {
                                                 if (curTabList)
@@ -6328,13 +6243,13 @@ void test_hover_overlay_and_qml_policy()
                                             tabMgr->setTabPresentationForTesting(inboxTab, QStringLiteral("Inbox"), QString());
                                             tabMgr->setTabPresentationForTesting(calendarTab, QStringLiteral("Calendar"), QString());
                                             tabMgr->activateTab(docTab);
-                                            parkPointer();
-                                            waitMs(320);
+                                            sidebarDriver.parkPointer();
+                                            sidebarDriver.waitForLayout(320);
 
                                             // 1. Collapse Work while Design Doc is active.
-                                            bool const clickedCollapse1 = clickItem(grpFor(workGrp));
-                                            parkPointer();
-                                            waitMs(320);
+                                            bool const clickedCollapse1 = sidebarDriver.clickItem(grpFor(workGrp));
+                                            sidebarDriver.parkPointer();
+                                            sidebarDriver.waitForLayout(320);
                                             check(clickedCollapse1
                                                     && r4Model != nullptr
                                                     && !tabMgr->groupById(workGrp)->isExpanded
@@ -6345,9 +6260,9 @@ void test_hover_overlay_and_qml_policy()
                                                 "RAV-4 QML: collapsing Work keeps active Design Doc visible as peek row");
 
                                             // 2. Click Inbox outside the folder -> Design Doc must stay visible!
-                                            bool const clickedInbox1 = clickItem(rowFor(inboxTab));
-                                            parkPointer();
-                                            waitMs(320);
+                                            bool const clickedInbox1 = sidebarDriver.clickItem(rowFor(inboxTab));
+                                            sidebarDriver.parkPointer();
+                                            sidebarDriver.waitForLayout(320);
                                             saveSidebarShot(QStringLiteral("switch-away.png"));
                                             QQuickItem* keptDocRow = rowFor(docTab);
                                             check(clickedInbox1
@@ -6365,10 +6280,10 @@ void test_hover_overlay_and_qml_policy()
 
                                             // 3. Activate Issue Tracker inside collapsed Work, then click Inbox again -> both stay visible.
                                             tabMgr->activateTab(trackerTab);
-                                            waitMs(260);
-                                            bool const clickedInbox2 = clickItem(rowFor(inboxTab));
-                                            parkPointer();
-                                            waitMs(320);
+                                            sidebarDriver.waitForLayout(260);
+                                            bool const clickedInbox2 = sidebarDriver.clickItem(rowFor(inboxTab));
+                                            sidebarDriver.parkPointer();
+                                            sidebarDriver.waitForLayout(320);
                                             saveSidebarShot(QStringLiteral("second-tab.png"));
                                             QQuickItem* keptDocRow2 = rowFor(docTab);
                                             QQuickItem* keptTrackerRow = rowFor(trackerTab);
@@ -6383,12 +6298,12 @@ void test_hover_overlay_and_qml_policy()
                                                 "RAV-4 QML: activating Issue Tracker inside collapsed Work accumulates both visible rows");
 
                                             // 4. Expand then collapse Work while Inbox is active -> kept rows disappear.
-                                            bool const clickedExpand = clickItem(grpFor(workGrp));
-                                            waitMs(320);
+                                            bool const clickedExpand = sidebarDriver.clickItem(grpFor(workGrp));
+                                            sidebarDriver.waitForLayout(320);
                                             bool const wasExpanded = tabMgr->groupById(workGrp)->isExpanded;
-                                            bool const clickedCollapse2 = clickItem(grpFor(workGrp));
-                                            parkPointer();
-                                            waitMs(320);
+                                            bool const clickedCollapse2 = sidebarDriver.clickItem(grpFor(workGrp));
+                                            sidebarDriver.parkPointer();
+                                            sidebarDriver.waitForLayout(320);
                                             saveSidebarShot(QStringLiteral("recollapse.png"));
                                             check(clickedExpand && wasExpanded && clickedCollapse2
                                                     && !tabMgr->groupById(workGrp)->isExpanded
@@ -6403,10 +6318,10 @@ void test_hover_overlay_and_qml_policy()
                                             tabMgr->activateTab(docTab);
                                             tabMgr->setGroupExpanded(workGrp, false);
                                             tabMgr->activateTab(inboxTab);
-                                            waitMs(260);
+                                            sidebarDriver.waitForLayout(260);
                                             bool const hadDocBeforeDirectRecollapse = (r4Model && r4Model->rowIndexForTab(docTab) >= 0);
                                             tabMgr->setGroupExpanded(workGrp, false);
-                                            waitMs(260);
+                                            sidebarDriver.waitForLayout(260);
                                             check(hadDocBeforeDirectRecollapse
                                                     && r4Model != nullptr
                                                     && r4Model->rowIndexForTab(docTab) == -1,
@@ -6420,14 +6335,14 @@ void test_hover_overlay_and_qml_policy()
                                             tabMgr->activateTab(docTab);
                                             tabMgr->setGroupExpanded(workGrp, false);
                                             tabMgr->activateTab(inboxTab);
-                                            waitMs(260);
+                                            sidebarDriver.waitForLayout(260);
                                             check(r4Model != nullptr
                                                     && r4Model->rowIndexForTab(docTab) == -1
                                                     && r4Model->rowIndexForTab(trackerTab) == -1
                                                     && r4Model->rowIndexForTab(notesTab) == -1,
                                                 "RAV-4 QML: collapsed_group_shows='none' keeps all collapsed folder tabs hidden");
 
-                                            parkPointer();
+                                            sidebarDriver.parkPointer();
                                             tabMgr->switchWorkspace(r4PrevWs);
                                             tabMgr->deleteWorkspace(r4Ws);
                                             QCoreApplication::processEvents();
@@ -6474,19 +6389,6 @@ void test_hover_overlay_and_qml_policy()
                                         "RAV-32: pre-fullscreen state has inset=6, cornerRadius=10, rimOpacity=1.0");
 
                                     if (fsView && fsSidebarCont) {
-                                        auto pumpUntil = [](std::function<bool()> const& pred, int maxMs) -> bool {
-                                            QElapsedTimer t;
-                                            t.start();
-                                            while (t.elapsed() < maxMs) {
-                                                QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
-                                                if (pred())
-                                                    return true;
-                                                QThread::msleep(10);
-                                            }
-                                            QCoreApplication::processEvents();
-                                            return pred();
-                                        };
-
                                         // Enter HTML5 fullscreen -> smoothly animates inset 6->0, radius 10->0, rim 1->0, sidebar slides out
                                         fsView->setHtmlFullscreenForTesting(true);
                                         QCoreApplication::processEvents();
@@ -6494,12 +6396,12 @@ void test_hover_overlay_and_qml_policy()
                                                 && webCanvas->property("viewportLocked").toBool(),
                                             "RAV-32: entering HTML5 fullscreen with motion=full starts fluid animation and locks viewport once");
 
-                                        bool const enterSettled = pumpUntil([&]() {
+                                        bool const enterSettled = wait_until([&]() {
                                             return !root->property("fullscreenAnimating").toBool()
                                                 && std::abs(webCanvas->property("inset").toReal()) < 0.1
                                                 && std::abs(webCanvas->property("cornerRadius").toReal()) < 0.1
                                                 && webCanvas->property("rimOpacity").toReal() < 0.01;
-                                        }, 1200);
+                                        }, 1200, PollMode::Fullscreen);
                                         check(enterSettled
                                                 && std::abs(fsView->cornerRadius()) < 0.1
                                                 && !webCanvas->property("rimVisible").toBool()
@@ -6515,12 +6417,12 @@ void test_hover_overlay_and_qml_policy()
                                         check(root->property("fullscreenAnimating").toBool(),
                                             "RAV-32: exiting HTML5 fullscreen with motion=full starts fluid exit animation");
 
-                                        bool const exitSettled = pumpUntil([&]() {
+                                        bool const exitSettled = wait_until([&]() {
                                             return !root->property("fullscreenAnimating").toBool()
                                                 && std::abs(webCanvas->property("inset").toReal() - 6.0) < 0.1
                                                 && std::abs(webCanvas->property("cornerRadius").toReal() - 10.0) < 0.1
                                                 && webCanvas->property("rimOpacity").toReal() > 0.99;
-                                        }, 1200);
+                                        }, 1200, PollMode::Fullscreen);
                                         check(exitSettled
                                                 && std::abs(fsView->cornerRadius() - 10.0) < 0.1
                                                 && webCanvas->property("rimVisible").toBool()
@@ -6537,11 +6439,11 @@ void test_hover_overlay_and_qml_policy()
                                         QMetaObject::invokeMethod(root, "toggleBrowserFullscreen");
                                         QCoreApplication::processEvents();
                                         bool const duringF11NoTopHint = (rootWindow->flags() & Qt::WindowStaysOnTopHint) == 0;
-                                        bool const f11EnterSettled = pumpUntil([&]() {
+                                        bool const f11EnterSettled = wait_until([&]() {
                                             return !root->property("fullscreenAnimating").toBool()
                                                 && std::abs(webCanvas->property("inset").toReal()) < 0.1
                                                 && std::abs(webCanvas->property("cornerRadius").toReal()) < 0.1;
-                                        }, 1200);
+                                        }, 1200, PollMode::Fullscreen);
                                         check(f11EnterSettled && root->property("browserFullscreen").toBool()
                                                 && !webCanvas->property("rimVisible").toBool()
                                                 && root->property("sidebarCollapsed").toBool()
@@ -6550,11 +6452,11 @@ void test_hover_overlay_and_qml_policy()
 
                                         QMetaObject::invokeMethod(root, "toggleBrowserFullscreen");
                                         QCoreApplication::processEvents();
-                                        bool const f11ExitSettled = pumpUntil([&]() {
+                                        bool const f11ExitSettled = wait_until([&]() {
                                             return !root->property("fullscreenAnimating").toBool()
                                                 && std::abs(webCanvas->property("inset").toReal() - 6.0) < 0.1
                                                 && std::abs(webCanvas->property("cornerRadius").toReal() - 10.0) < 0.1;
-                                        }, 1200);
+                                        }, 1200, PollMode::Fullscreen);
                                         check(f11ExitSettled && !root->property("browserFullscreen").toBool()
                                                 && webCanvas->property("rimVisible").toBool()
                                                 && !root->property("sidebarCollapsed").toBool()
@@ -7141,23 +7043,9 @@ void test_hover_overlay_and_qml_policy()
                                                 "RAV-30: returning to video tab closes Auto-PiP and restores RavelWebViewItem parent & main-canvas dimensions seamlessly");
 
                                             // Manual PiP while viewing vidTab displays the source placeholder card with Return to tab button
-                                            auto findVisualChild = [](QQuickItem* parent, QString const& name) -> QQuickItem* {
-                                                std::function<QQuickItem*(QQuickItem*)> walk = [&](QQuickItem* node) -> QQuickItem* {
-                                                    if (!node)
-                                                        return nullptr;
-                                                    if (node->objectName() == name)
-                                                        return node;
-                                                    for (auto* child : node->childItems()) {
-                                                        if (auto* found = walk(child))
-                                                            return found;
-                                                    }
-                                                    return nullptr;
-                                                };
-                                                return walk(parent);
-                                            };
                                             mediaCtrl->togglePip();
                                             QCoreApplication::processEvents();
-                                            auto* pipPlaceholder = findVisualChild(
+                                            auto* pipPlaceholder = findVisualItem(
                                                 webCanvas,
                                                 QStringLiteral("pipSourcePlaceholder_%1").arg(vidTab));
                                             check(mediaCtrl->pipActive() && pipWin->isVisible()
@@ -7433,19 +7321,7 @@ void test_hover_overlay_and_qml_policy()
                                                 auto* pickerContent = pickerPopover
                                                     ? qobject_cast<QQuickItem*>(pickerPopover->property("contentItem").value<QObject*>())
                                                     : nullptr;
-                                                std::function<QQuickItem*(QQuickItem*, QString const&)> findVisualByName =
-                                                    [&](QQuickItem* item, QString const& targetName) -> QQuickItem* {
-                                                    if (!item)
-                                                        return nullptr;
-                                                    if (item->objectName() == targetName)
-                                                        return item;
-                                                    for (auto* child : item->childItems()) {
-                                                        if (auto* found = findVisualByName(child, targetName))
-                                                            return found;
-                                                    }
-                                                    return nullptr;
-                                                };
-                                                auto* secondChoice = findVisualByName(pickerContent, QStringLiteral("menuRow_peek-space:") + peekSpaceId);
+                                                auto* secondChoice = findVisualItem(pickerContent, QStringLiteral("menuRow_peek-space:") + peekSpaceId);
                                                 check(pickerPopover != nullptr && pickerPopover->property("visible").toBool()
                                                         && secondChoice != nullptr && secondChoice->isVisible(),
                                                     "RAV-31: Space picker popover opens and displays non-active chosen Space item");
@@ -7597,30 +7473,45 @@ void test_hover_overlay_and_qml_policy()
                                                     "RAV-6 QML: cycleThemeMode switches light -> system");
 
                                                 // (b) EssentialTile + TileSurface react live to all 4 [tabs] essential_glow modes.
+                                                // Give this Space an accent distinct from the desktop, even on an unconfigured host.
+                                                QString const previousSpace = tabMgr->activeWorkspaceId();
+                                                QColor const desktopAccent = ravelCfg->osAccent();
+                                                QColor const spaceAccent = desktopAccent.rgb() == QColor(Qt::green).rgb() ? QColor(Qt::blue) : QColor(Qt::green);
+                                                QString const glowSpace = tabMgr->createWorkspace(QStringLiteral("Glow"), QString(), spaceAccent);
+                                                tabMgr->switchWorkspace(glowSpace);
                                                 int const essTabId = tabMgr->createTab(QStringLiteral("https://ravelbrowser.com/ess"), true);
+                                                QImage icon(32, 32, QImage::Format_ARGB32);
+                                                icon.fill(Qt::red);
+                                                tabMgr->setTabFaviconForTesting(essTabId, encodePngDataUrl(icon));
                                                 tabMgr->setTabEssential(essTabId, true);
                                                 QCoreApplication::processEvents();
                                                 auto* essGrid = root->findChild<QQuickItem*>(QStringLiteral("essentialsGrid"));
                                                 QQuickItem* tileSurface = nullptr;
                                                 if (essGrid) {
                                                     QVariant tileVar;
-                                                    QMetaObject::invokeMethod(essGrid, "tileAt", Q_RETURN_ARG(QVariant, tileVar), Q_ARG(QVariant, 0));
-                                                    if (auto* tile0 = qobject_cast<QQuickItem*>(tileVar.value<QObject*>()))
-                                                        tileSurface = tile0->findChild<QQuickItem*>(QStringLiteral("tileSurface"));
+                                                    int const slot = static_cast<int>(tabMgr->essentialSlots().indexOf(QStringLiteral("tab:%1").arg(essTabId)));
+                                                    if (slot >= 0)
+                                                        QMetaObject::invokeMethod(essGrid, "tileAt", Q_RETURN_ARG(QVariant, tileVar), Q_ARG(QVariant, slot));
+                                                    if (auto* tile = qobject_cast<QQuickItem*>(tileVar.value<QObject*>()))
+                                                        tileSurface = tile->findChild<QQuickItem*>(QStringLiteral("tileSurface"));
                                                 }
                                                 check(tileSurface != nullptr, "RAV-6 QML: EssentialTile creates TileSurface");
                                                 if (tileSurface) {
+                                                    auto ringMatches = [&](QColor const& expected) {
+                                                        QColor const ring = tileSurface->property("ringA").value<QColor>();
+                                                        return ring.isValid() && ring.alpha() > 0 && ring.rgb() == expected.rgb();
+                                                    };
                                                     ravelCfg->setEssentialGlow(QStringLiteral("favicon"));
                                                     QCoreApplication::processEvents();
-                                                    check(tileSurface->property("glowEnabled").toBool(),
+                                                    check(tileSurface->property("glowEnabled").toBool() && ringMatches(Ravel::FaviconPalette::sampleImage(icon).ringA),
                                                         "RAV-6 QML: essential_glow=favicon enables TileSurface glow");
                                                     ravelCfg->setEssentialGlow(QStringLiteral("workspace"));
                                                     QCoreApplication::processEvents();
-                                                    check(tileSurface->property("glowEnabled").toBool(),
+                                                    check(tileSurface->property("glowEnabled").toBool() && ringMatches(spaceAccent),
                                                         "RAV-6 QML: essential_glow=workspace enables TileSurface glow");
                                                     ravelCfg->setEssentialGlow(QStringLiteral("os-theme"));
                                                     QCoreApplication::processEvents();
-                                                    check(tileSurface->property("glowEnabled").toBool(),
+                                                    check(tileSurface->property("glowEnabled").toBool() && ringMatches(desktopAccent),
                                                         "RAV-6 QML: essential_glow=os-theme enables TileSurface glow");
                                                     ravelCfg->setEssentialGlow(QStringLiteral("none"));
                                                     QCoreApplication::processEvents();
@@ -7629,6 +7520,8 @@ void test_hover_overlay_and_qml_policy()
                                                     ravelCfg->setEssentialGlow(QStringLiteral("favicon"));
                                                 }
                                                 tabMgr->closeTab(essTabId);
+                                                tabMgr->switchWorkspace(previousSpace);
+                                                tabMgr->deleteWorkspace(glowSpace);
                                                 QCoreApplication::processEvents();
 
                                                 // (c) UrlPill right-click menu exposes Fallback Browser + Appearance items.
@@ -7752,19 +7645,6 @@ void test_hover_overlay_and_qml_policy()
 
                 // RAV-34: Wonder Icons & 120fps micro-motion verification (§8.2)
                 {
-                    auto waitUntilRav34 = [](auto&& pred, int timeoutMs) -> bool {
-                        QElapsedTimer timer;
-                        timer.start();
-                        while (timer.elapsed() < timeoutMs) {
-                            QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
-                            if (pred())
-                                return true;
-                            QThread::msleep(8);
-                        }
-                        QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
-                        return pred();
-                    };
-
                     auto* ravelCfg = Ravel::RavelConfig::instance();
                     auto* appMenuIcon = root->findChild<QQuickItem*>(QStringLiteral("appMenuButtonIcon"));
                     auto* reloadIcon = root->findChild<QQuickItem*>(QStringLiteral("reloadButtonIcon"));
@@ -7786,20 +7666,8 @@ void test_hover_overlay_and_qml_policy()
                         QMetaObject::invokeMethod(lv, "forceLayout");
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
 
-                    std::function<QQuickItem*(QQuickItem*, QString const&)> findVisualRav34;
-                    findVisualRav34 = [&](QQuickItem* node, QString const& objName) -> QQuickItem* {
-                        if (!node)
-                            return nullptr;
-                        if (node->objectName() == objName)
-                            return node;
-                        for (QQuickItem* child : node->childItems()) {
-                            if (auto* hit = findVisualRav34(child, objName))
-                                return hit;
-                        }
-                        return nullptr;
-                    };
                     auto* tabListItem = root->findChild<QQuickItem*>(QStringLiteral("tabList"));
-                    auto* folderIcon = findVisualRav34(tabListItem, QStringLiteral("groupFolderIcon_") + rav34GroupId);
+                    auto* folderIcon = findVisualItem(tabListItem, QStringLiteral("groupFolderIcon_") + rav34GroupId);
 
                     // Check 1: Every host exposes its icon and every WonderIcon in the tree is valid
                     check(appMenuIcon && reloadIcon && sidebarIcon && backIcon && forwardIcon && downloadIcon
@@ -7918,13 +7786,13 @@ void test_hover_overlay_and_qml_policy()
                         QMetaObject::invokeMethod(newWsIcon, "impulse");
                         QMetaObject::invokeMethod(downloadIcon, "pulse");
 
-                        bool const fullCompleted = waitUntilRav34([&]() {
+                        bool const fullCompleted = wait_until([&]() {
                             return !folderIcon->property("animating").toBool()
                                 && !sidebarIcon->property("animating").toBool()
                                 && !miniPlayIcon->property("animating").toBool()
                                 && !newWsIcon->property("animating").toBool()
                                 && !downloadIcon->property("animating").toBool();
-                        }, 2000);
+                        }, 2000, PollMode::Animation);
 
                         qreal const fullFolderProg = folderIcon->property("progress").toReal();
                         qreal const fullBarX = sidebarIcon->property("barX").toReal();
@@ -7943,10 +7811,10 @@ void test_hover_overlay_and_qml_policy()
                         // Check 4: Reload loop gating under live motion-mode switching
                         reloadIcon->setProperty("hovered", false);
                         reloadIcon->setProperty("loading", true);
-                        bool const loopStarted = waitUntilRav34([&]() {
+                        bool const loopStarted = wait_until([&]() {
                             return reloadIcon->property("spinning").toBool()
                                 && !reloadIcon->property("showingStop").toBool();
-                        }, 1000);
+                        }, 1000, PollMode::Animation);
 
                         ravelCfg->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"off\"\n"));
                         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
@@ -7957,10 +7825,10 @@ void test_hover_overlay_and_qml_policy()
                         ravelCfg->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"full\"\n"));
                         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
                         reloadIcon->setProperty("loading", false);
-                        bool const loopSettled = waitUntilRav34([&]() {
+                        bool const loopSettled = wait_until([&]() {
                             return !reloadIcon->property("animating").toBool()
                                 && qFuzzyIsNull(reloadIcon->property("angle").toReal());
-                        }, 1500);
+                        }, 1500, PollMode::Animation);
                         check(loopStarted && loopStoppedInOff && loopSettled,
                             "RAV-34 #4: AnimatedReloadIcon loop gates cleanly off under reducedMotion and settles upright");
 
@@ -8107,10 +7975,10 @@ void test_hover_overlay_and_qml_policy()
 
                             // Close menu and verify hasOpenOverlay clears cleanly after exit transition
                             QMetaObject::invokeMethod(topUtil, "closeAppMenu");
-                            bool const menuClosed = waitUntilRav34([&]() {
+                            bool const menuClosed = wait_until([&]() {
                                 return !appMenuPopup->property("visible").toBool()
                                     && !topUtil->property("hasOpenOverlay").toBool();
-                            }, 800);
+                            }, 800, PollMode::Animation);
                             bool const overlayCleared = !topUtil->property("hasOpenOverlay").toBool()
                                 && (!sidebarItemObj || !sidebarItemObj->property("hasOpenOverlay").toBool())
                                 && (!chromeHostObj || !chromeHostObj->property("canvasHasOpenOverlay").toBool());
@@ -8125,7 +7993,7 @@ void test_hover_overlay_and_qml_policy()
                                 "RAV-36: Downloads action in App Menu opens Downloads popover and reveals downloadsButton");
                             if (dlPopup) {
                                 QMetaObject::invokeMethod(dlPopup, "close");
-                                waitUntilRav34([&]() { return !dlPopup->property("visible").toBool(); }, 600);
+                                wait_until([&]() { return !dlPopup->property("visible").toBool(); }, 600, PollMode::Animation);
                             }
 
                             ravelCfg->loadFromTomlStrings(QString());
@@ -8184,7 +8052,7 @@ void test_hover_overlay_and_qml_policy()
                         QString const stagedV2 = updateDir.filePath(QStringLiteral("ravel-shell.new"));
                         writeFakeBinary(stagedV2, elfV2, true);
                         ::rename(QFile::encodeName(stagedV2).constData(), QFile::encodeName(fakeBin).constData());
-                        bool const detectedV2 = waitUntilRav34([&]() { return uw->updateAvailable(); }, 800);
+                        bool const detectedV2 = wait_until([&]() { return uw->updateAvailable(); }, 800, PollMode::Animation);
                         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
                         check(detectedV2 && updateCard && updateCard->isVisible(),
                             "RAV-36 UpdateWatcher: atomic ELF replacement flips updateAvailable=true after debounce and reveals updateReadyCard");
@@ -8200,7 +8068,7 @@ void test_hover_overlay_and_qml_policy()
                         QString const stagedV3 = updateDir.filePath(QStringLiteral("ravel-shell.v3"));
                         writeFakeBinary(stagedV3, elfV3, true);
                         ::rename(QFile::encodeName(stagedV3).constData(), QFile::encodeName(fakeBin).constData());
-                        bool const detectedV3 = waitUntilRav34([&]() { return uw->updateAvailable(); }, 800);
+                        bool const detectedV3 = wait_until([&]() { return uw->updateAvailable(); }, 800, PollMode::Animation);
                         check(detectedV3 && updateCard && updateCard->isVisible(),
                             "RAV-36 UpdateWatcher: newer build after dismiss re-triggers updateAvailable");
 
@@ -8263,7 +8131,7 @@ void test_hover_overlay_and_qml_policy()
 
                             bool const swapOk = ::symlink(QFile::encodeName(gen2).constData(), QFile::encodeName(currentNext).constData()) == 0
                                 && ::rename(QFile::encodeName(currentNext).constData(), QFile::encodeName(currentSym).constData()) == 0;
-                            bool const detectedNixSwap = swapOk && waitUntilRav34([&]() { return uw->updateAvailable(); }, 800);
+                            bool const detectedNixSwap = swapOk && wait_until([&]() { return uw->updateAvailable(); }, 800, PollMode::Animation);
                             QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
                             check(detectedNixSwap
                                     && updateCard && updateCard->isVisible()
@@ -8607,31 +8475,6 @@ void test_hover_overlay_and_qml_policy()
             // RAV-33 (#bug-01a272dc-77c5 & #bug-01a272dc-bab9): Shortcuts keycaps render visibly inside row bounds
             // AND narrow Settings (460px & 280px) wraps all 7 category pills with zero clipping!
             {
-                auto findQuickByPrefix = [](QQuickItem* rootItem, QString const& prefix) -> QVector<QQuickItem*> {
-                    QVector<QQuickItem*> out;
-                    if (!rootItem)
-                        return out;
-                    QVector<QQuickItem*> stack;
-                    stack.append(rootItem);
-                    while (!stack.isEmpty()) {
-                        QQuickItem* cur = stack.takeLast();
-                        if (cur->objectName().startsWith(prefix))
-                            out.append(cur);
-                        for (QQuickItem* ch : cur->childItems()) {
-                            if (ch)
-                                stack.append(ch);
-                        }
-                    }
-                    return out;
-                };
-                auto findQuickExact = [&](QQuickItem* rootItem, QString const& name) -> QQuickItem* {
-                    for (QQuickItem* item : findQuickByPrefix(rootItem, name)) {
-                        if (item->objectName() == name)
-                            return item;
-                    }
-                    return nullptr;
-                };
-
                 qsizetype const warningsBeforeQaSettings = warnings.size();
                 QQmlComponent qaSettingsComp(&engine);
                 qaSettingsComp.setData(QByteArrayLiteral(
@@ -8651,8 +8494,8 @@ void test_hover_overlay_and_qml_policy()
                 QScopedPointer<QObject> qaWinObj(qaSettingsComp.create());
                 auto* qaWin = qobject_cast<QQuickWindow*>(qaWinObj.data());
                 QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
-                auto* qaPage = qaWin ? findQuickExact(qaWin->contentItem(), QStringLiteral("qaSettingsPage")) : nullptr;
-                auto* scCat = qaPage ? findQuickExact(qaPage, QStringLiteral("settingsCategory_shortcuts")) : nullptr;
+                auto* qaPage = qaWin ? findVisualItem(qaWin->contentItem(), QStringLiteral("qaSettingsPage"), ChildOrder::Last) : nullptr;
+                auto* scCat = qaPage ? findVisualItem(qaPage, QStringLiteral("settingsCategory_shortcuts"), ChildOrder::Last) : nullptr;
                 int scRows = 0;
                 int scCaps = 0;
                 int scBadRows = 0;
@@ -8706,9 +8549,9 @@ void test_hover_overlay_and_qml_policy()
                     QScopedPointer<QObject> tbWinObj(tbComp.create());
                     auto* tbWin = qobject_cast<QQuickWindow*>(tbWinObj.data());
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
-                    auto* tbItem = tbWin ? findQuickExact(tbWin->contentItem(), QStringLiteral("testReaderToolbar")) : nullptr;
-                    auto* fullRow = tbItem ? findQuickExact(tbItem, QStringLiteral("readerToolbarFullRow")) : nullptr;
-                    auto* compactRow = tbItem ? findQuickExact(tbItem, QStringLiteral("readerToolbarCompactRow")) : nullptr;
+                    auto* tbItem = tbWin ? findVisualItem(tbWin->contentItem(), QStringLiteral("testReaderToolbar"), ChildOrder::Last) : nullptr;
+                    auto* fullRow = tbItem ? findVisualItem(tbItem, QStringLiteral("readerToolbarFullRow"), ChildOrder::Last) : nullptr;
+                    auto* compactRow = tbItem ? findVisualItem(tbItem, QStringLiteral("readerToolbarCompactRow"), ChildOrder::Last) : nullptr;
                     check(tbWin != nullptr && tbItem != nullptr && fullRow != nullptr && compactRow != nullptr
                             && !tbItem->property("compactMode").toBool()
                             && fullRow->isVisible()
@@ -8757,8 +8600,8 @@ void test_hover_overlay_and_qml_policy()
                     QScopedPointer<QObject> pillWinObj(pillComp.create());
                     auto* pillWin = qobject_cast<QQuickWindow*>(pillWinObj.data());
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
-                    auto* pillItem = pillWin ? findQuickExact(pillWin->contentItem(), QStringLiteral("testReaderUrlPill")) : nullptr;
-                    auto* badge = pillItem ? findQuickExact(pillItem, QStringLiteral("urlPillReaderBadge")) : nullptr;
+                    auto* pillItem = pillWin ? findVisualItem(pillWin->contentItem(), QStringLiteral("testReaderUrlPill"), ChildOrder::Last) : nullptr;
+                    auto* badge = pillItem ? findVisualItem(pillItem, QStringLiteral("urlPillReaderBadge"), ChildOrder::Last) : nullptr;
                     check(pillItem != nullptr && badge != nullptr && !badge->isVisible(),
                         "RAV-45: UrlPill hides urlPillReaderBadge when readerState=off");
                     if (pillItem && badge) {
@@ -8827,8 +8670,8 @@ void test_hover_overlay_and_qml_policy()
                         QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
                     }
                     auto* scContent = scPop ? qobject_cast<QQuickItem*>(scPop->property("contentItem").value<QObject*>()) : nullptr;
-                    auto* rRow = scContent ? findQuickExact(scContent, QStringLiteral("siteControlRow_reader")) : nullptr;
-                    auto* zTile = scContent ? findQuickExact(scContent, QStringLiteral("siteControlsTile_zoom")) : nullptr;
+                    auto* rRow = scContent ? findVisualItem(scContent, QStringLiteral("siteControlRow_reader"), ChildOrder::Last) : nullptr;
+                    auto* zTile = scContent ? findVisualItem(scContent, QStringLiteral("siteControlsTile_zoom"), ChildOrder::Last) : nullptr;
                     check(rRow != nullptr && zTile != nullptr
                             && rRow->property("subtitle").toString() == QStringLiteral("Ctrl+Alt+R")
                             && zTile->isEnabled(),
@@ -8873,13 +8716,13 @@ void test_hover_overlay_and_qml_policy()
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
                     QMetaObject::invokeMethod(qaPage, "openNarrowList");
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
-                    auto* bar = findQuickExact(qaPage, QStringLiteral("settingsNarrowList"));
+                    auto* bar = findVisualItem(qaPage, QStringLiteral("settingsNarrowList"), ChildOrder::Last);
                     if (!bar || !bar->isVisible() || bar->width() <= 0.0 || bar->height() <= 0.0)
                         return false;
                     QPointF const bTL = bar->mapToScene(QPointF(0.0, 0.0));
                     QRectF const bRect(bTL.x(), bTL.y(), bar->width(), bar->height());
                     for (QString const& sec : sections) {
-                        auto* pill = findQuickExact(qaPage, QStringLiteral("settingsListItem_") + sec);
+                        auto* pill = findVisualItem(qaPage, QStringLiteral("settingsListItem_") + sec, ChildOrder::Last);
                         if (!pill || !pill->isVisible() || pill->width() <= 0.0 || pill->height() <= 0.0)
                             return false;
                         QPointF const pTL = pill->mapToScene(QPointF(0.0, 0.0));
@@ -8898,7 +8741,7 @@ void test_hover_overlay_and_qml_policy()
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
                     QMetaObject::invokeMethod(qaPage, "openNarrowList");
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
-                    if (auto* fbPill = findQuickExact(qaPage, QStringLiteral("settingsListItem_fallback"))) {
+                    if (auto* fbPill = findVisualItem(qaPage, QStringLiteral("settingsListItem_fallback"), ChildOrder::Last)) {
                         QPointF const c = fbPill->mapToScene(QPointF(fbPill->width() * 0.5, fbPill->height() * 0.5));
                         QMouseEvent press(QEvent::MouseButtonPress, c, c, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
                         QMouseEvent release(QEvent::MouseButtonRelease, c, c, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
@@ -8946,24 +8789,11 @@ void test_hover_overlay_and_qml_policy()
                 QQuickItem* customUrlRow = nullptr;
                 QQuickItem* customUrlInput = nullptr;
                 // RAV-51: pages live in Repeater-made Loaders, which QObject::findChild can't see; walk the item tree.
-                auto findVisualItem = [&](QString const& name) -> QQuickItem* {
-                    if (!searchSettingsWin)
-                        return nullptr;
-                    QVector<QQuickItem*> stack { searchSettingsWin->contentItem() };
-                    while (!stack.isEmpty()) {
-                        QQuickItem* cur = stack.takeLast();
-                        if (cur->objectName() == name)
-                            return cur;
-                        for (QQuickItem* ch : cur->childItems())
-                            stack.append(ch);
-                    }
-                    return nullptr;
-                };
                 check(searchSettingsWin != nullptr
                         && wait_until([&]() {
-                            searchDropdown = findVisualItem(QStringLiteral("settingsControl_search_engine"));
-                            customUrlRow = findVisualItem(QStringLiteral("settingsRow_search_custom_url"));
-                            customUrlInput = findVisualItem(QStringLiteral("settingsControl_search_custom_url"));
+                            searchDropdown = findVisualItem(searchSettingsWin->contentItem(), QStringLiteral("settingsControl_search_engine"), ChildOrder::Last);
+                            customUrlRow = findVisualItem(searchSettingsWin->contentItem(), QStringLiteral("settingsRow_search_custom_url"), ChildOrder::Last);
+                            customUrlInput = findVisualItem(searchSettingsWin->contentItem(), QStringLiteral("settingsControl_search_custom_url"), ChildOrder::Last);
                             return searchDropdown != nullptr && customUrlRow != nullptr && customUrlInput != nullptr;
                         }),
                     "RAV-39: Settings Search card controls mount cleanly in SettingsPage /general (moved from #tabs in RAV-51)");
@@ -9050,53 +8880,55 @@ void test_hover_overlay_and_qml_policy()
                 if (!autoWinObj.isNull()) {
                     auto* autoWin = qobject_cast<QQuickWindow*>(autoWinObj.data());
                     auto* autoTm = autoWinObj->findChild<Ravel::TabManager*>(QStringLiteral("autoTestTabManager"));
-                    std::function<QQuickItem*(QQuickItem*, QString const&)> findVisual = [&](QQuickItem* node, QString const& name) -> QQuickItem* {
-                        if (!node)
-                            return nullptr;
-                        if (node->objectName() == name)
-                            return node;
-                        for (QQuickItem* child : node->childItems()) {
-                            if (auto* found = findVisual(child, name))
-                                return found;
-                        }
-                        return nullptr;
-                    };
                     QCoreApplication::processEvents();
                     QQuickItem* autoRoot = autoWin ? autoWin->contentItem() : nullptr;
-                    auto* autoSpaceRow = findVisual(autoRoot, QStringLiteral("settingsRow_automation_space_enabled"));
-                    auto* autoSpaceToggle = findVisual(autoRoot, QStringLiteral("settingsControl_automation_space_enabled"));
-                    auto* perSpaceHeader = findVisual(autoRoot, QStringLiteral("settingsAutomationPerSpaceHeader"));
-                    auto* perSpaceTitle = findVisual(autoRoot, QStringLiteral("settingsAutomationPerSpaceTitle"));
-                    auto* defaultCard = findVisual(autoRoot, QStringLiteral("settingsAutomationSpaceCard_default"));
-                    auto* defaultNameTxt = findVisual(autoRoot, QStringLiteral("settingsAutomationSpaceName_default"));
-                    auto* defaultBadge = findVisual(autoRoot, QStringLiteral("settingsAutomationSpaceBadge_default"));
-                    auto* trustSeg = findVisual(autoRoot, QStringLiteral("settingsControl_space_trust_default"));
-                    auto* loginsRow = findVisual(autoRoot, QStringLiteral("settingsRow_space_logins_default"));
-                    auto* loginsSeg = findVisual(autoRoot, QStringLiteral("settingsControl_space_logins_default"));
-                    auto* domainsRow = findVisual(autoRoot, QStringLiteral("settingsRow_space_domains_default"));
-                    auto* domChips = findVisual(autoRoot, QStringLiteral("settingsControl_space_domains_default"));
-                    auto* removedDupToggle = findVisual(autoRoot, QStringLiteral("settingsControl_space_allow_auth_default"));
+                    auto* autoSpaceRow = findVisualItem(autoRoot, QStringLiteral("settingsRow_automation_space_enabled"));
+                    auto* autoSpaceToggle = findVisualItem(autoRoot, QStringLiteral("settingsControl_automation_space_enabled"));
+                    auto* perSpaceHeader = findVisualItem(autoRoot, QStringLiteral("settingsAutomationPerSpaceHeader"));
+                    auto* perSpaceTitle = findVisualItem(autoRoot, QStringLiteral("settingsAutomationPerSpaceTitle"));
+                    auto* defaultCard = findVisualItem(autoRoot, QStringLiteral("settingsAutomationSpaceCard_default"));
+                    auto* defaultNameTxt = findVisualItem(autoRoot, QStringLiteral("settingsAutomationSpaceName_default"));
+                    auto* defaultBadge = findVisualItem(autoRoot, QStringLiteral("settingsAutomationSpaceBadge_default"));
+                    auto* trustSeg = findVisualItem(autoRoot, QStringLiteral("settingsControl_space_trust_default"));
+                    auto* loginsRow = findVisualItem(autoRoot, QStringLiteral("settingsRow_space_logins_default"));
+                    auto* loginsSeg = findVisualItem(autoRoot, QStringLiteral("settingsControl_space_logins_default"));
+                    auto* domainsRow = findVisualItem(autoRoot, QStringLiteral("settingsRow_space_domains_default"));
+                    auto* domChips = findVisualItem(autoRoot, QStringLiteral("settingsControl_space_domains_default"));
+                    auto* removedDupToggle = findVisualItem(autoRoot, QStringLiteral("settingsControl_space_allow_auth_default"));
                     check(autoWin && autoTm && autoSpaceRow && autoSpaceToggle && perSpaceHeader && perSpaceTitle
                             && defaultCard && defaultNameTxt && defaultBadge && trustSeg && loginsRow && loginsSeg
                             && domainsRow && domChips && removedDupToggle == nullptr,
                         "RAV-37/42 AOT: SettingsAutomation exposes Dedicated Automation Space toggle, Per-Space Controls header, Space card header, trust/logins/domains, and zero duplicate allow-auth toggle");
 
-                    if (autoWin && autoTm && autoSpaceToggle && defaultCard && trustSeg && loginsRow && loginsSeg && domainsRow && domChips) {
+                    if (autoWin && autoTm && autoSpaceRow && autoSpaceToggle && perSpaceTitle && defaultNameTxt && defaultBadge && defaultCard && trustSeg && loginsRow && loginsSeg && domainsRow && domChips) {
                         QCoreApplication::processEvents();
                         check(perSpaceTitle->property("text").toString() == QStringLiteral("Per-Space Controls")
                                 && perSpaceTitle->property("textFormat").toInt() == static_cast<int>(Qt::PlainText)
                                 && defaultNameTxt->property("textFormat").toInt() == static_cast<int>(Qt::PlainText),
                             "RAV-42 UX: Per-Space Controls header and Space name use strict Text.PlainText");
 
+                        // Check actual control and text bounds. The rows themselves are bound to the host width.
+                        auto fits = [](QQuickItem* container, QQuickItem* item) {
+                            if (!item->isVisible())
+                                return true;
+                            qreal const width = std::max(item->width(), item->property("contentWidth").toReal());
+                            QRectF const bounds = item->mapRectToItem(container, QRectF(0, 0, width, item->height()));
+                            return width > 0 && bounds.left() >= -1.0 && bounds.right() <= container->width() + 1.0;
+                        };
                         // Responsive widths: Wide (900), Medium (650), Narrow (280) with zero overflow
                         for (int w : { 900, 650, 280 }) {
                             autoWin->resize(w, 760);
                             QCoreApplication::processEvents();
-                            check(autoSpaceRow->width() <= w + 1.0 && defaultCard->width() <= w + 1.0,
+                            (void)autoWin->grabWindow(); // Polish the layouts after reparenting stacked controls.
+                            check(autoSpaceRow->width() <= w + 1.0 && defaultCard->width() <= w + 1.0
+                                    && autoSpaceToggle->isVisible() && trustSeg->isVisible() && defaultNameTxt->isVisible()
+                                    && fits(autoSpaceRow, autoSpaceToggle) && fits(defaultCard, trustSeg)
+                                    && fits(defaultCard, defaultNameTxt) && fits(defaultCard, defaultBadge),
                                 "RAV-42 UX: SettingsAutomation cards fit cleanly without overflow across wide/medium/narrow widths");
                         }
                         autoWin->resize(900, 760);
                         QCoreApplication::processEvents();
+                        (void)autoWin->grabWindow();
 
                         // Initially default Space trust is "off", so Logins and Allowed websites rows are cleanly collapsed!
                         check(defaultCard->property("currentTrust").toString() == QStringLiteral("off")
@@ -9136,7 +8968,7 @@ void test_hover_overlay_and_qml_policy()
                                 && !domainsRow->isVisible()
                                 && !cfg->spaceAutomationAllowAuth(QStringLiteral("default"))
                                 && loginsSeg->property("currentValue").toString() == QStringLiteral("off")
-                                && findVisual(autoRoot, QStringLiteral("settingsButton_clear_sandbox")) == nullptr,
+                                && findVisualItem(autoRoot, QStringLiteral("settingsButton_clear_sandbox")) == nullptr,
                             "RAV-42/RAV-49 UX: clicking 'Read-only' shows Logins='off', hides Allowed websites, and removes duplicate Clear Sandbox footer button");
 
                         // 3-way Logins: Off -> Share saved logins -> Off -> Sandboxed -> Off -> Share saved logins.
@@ -9185,7 +9017,7 @@ void test_hover_overlay_and_qml_policy()
 
                         // RAV-37 URL auto-trim: paste full URL into live SettingsDomainChips and press Enter -> emits domainAdded("netflix.com") with zero error!
                         {
-                            auto* domInput = findVisual(domChips, QStringLiteral("fallbackDomainInput"));
+                            auto* domInput = findVisualItem(domChips, QStringLiteral("fallbackDomainInput"));
                             QQmlComponent spyComp(&engine);
                             spyComp.setData(QByteArrayLiteral(
                                 "import QtQuick\n"
@@ -9245,7 +9077,7 @@ void test_hover_overlay_and_qml_policy()
                                     std::unique_ptr<QObject> fbSpy(spyComp.create());
                                     if (fbSpy)
                                         fbSpy->setProperty("targetObj", QVariant::fromValue(static_cast<QObject*>(fbChips)));
-                                    auto* fbInput = findVisual(fbChips, QStringLiteral("fallbackDomainInput"));
+                                    auto* fbInput = findVisualItem(fbChips, QStringLiteral("fallbackDomainInput"));
                                     if (fbInput) {
                                         fbInput->setProperty("text", QStringLiteral("https://www.amazon.com/gp/css/order-history"));
                                         QMetaObject::invokeMethod(fbChips, "tryAddDomain");
@@ -9264,12 +9096,12 @@ void test_hover_overlay_and_qml_policy()
                         QMetaObject::invokeMethod(autoSpaceToggle, "activate", Q_ARG(QVariant, false));
                         QCoreApplication::processEvents();
                         bool const hiddenWhenOff = !cfg->automationSpaceEnabled()
-                            && findVisual(autoRoot, QStringLiteral("settingsAutomationSpaceCard_automation")) == nullptr;
+                            && findVisualItem(autoRoot, QStringLiteral("settingsAutomationSpaceCard_automation")) == nullptr;
 
                         QMetaObject::invokeMethod(autoSpaceToggle, "activate", Q_ARG(QVariant, true));
                         QCoreApplication::processEvents();
 
-                        auto* autoCard = findVisual(autoRoot, QStringLiteral("settingsAutomationSpaceCard_automation"));
+                        auto* autoCard = findVisualItem(autoRoot, QStringLiteral("settingsAutomationSpaceCard_automation"));
                         QString autoIcon = QStringLiteral("unset");
                         for (auto const& ws : autoTm->workspaces()) {
                             if (ws.id == QStringLiteral("automation"))
@@ -9285,7 +9117,7 @@ void test_hover_overlay_and_qml_policy()
                         // Turning master automation OFF collapses Per-Space list cleanly
                         cfg->setAutomationEnabled(false);
                         QCoreApplication::processEvents();
-                        auto* perSpaceList = findVisual(autoRoot, QStringLiteral("settingsAutomationPerSpaceList"));
+                        auto* perSpaceList = findVisualItem(autoRoot, QStringLiteral("settingsAutomationPerSpaceList"));
                         check(perSpaceList && !perSpaceList->isVisible(),
                             "RAV-42 UX: turning master automation OFF collapses Per-Space Controls cleanly");
                     }
@@ -10317,25 +10149,13 @@ void test_hover_overlay_and_qml_policy()
                         QUrl(QStringLiteral("qrc:/test_settings_actions_card.qml")));
                     QScopedPointer<QObject> scWinObj(scHostComp.create());
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
-                    std::function<QQuickItem*(QQuickItem*, QString const&)> findQuickItem =
-                        [&](QQuickItem* item, QString const& name) -> QQuickItem* {
-                        if (!item)
-                            return nullptr;
-                        if (item->objectName() == name)
-                            return item;
-                        for (QQuickItem* child : item->childItems()) {
-                            if (auto* found = findQuickItem(child, name))
-                                return found;
-                        }
-                        return nullptr;
-                    };
                     auto* scWin = qobject_cast<QQuickWindow*>(scWinObj.data());
                     QQuickItem* scRootItem = scWin ? scWin->contentItem() : nullptr;
-                    auto* actionsCard = findQuickItem(scRootItem, QStringLiteral("settingsCard_actions"));
-                    auto* actionsToggle = findQuickItem(scRootItem, QStringLiteral("settingsControl_actions_enabled"));
-                    auto* builtinRow = findQuickItem(scRootItem, QStringLiteral("settingsRow_action_builtin:copy-markdown-link"));
-                    auto* customRow = findQuickItem(scRootItem, QStringLiteral("settingsRow_customAction_pres-notes"));
-                    auto* openFolderBtn = findQuickItem(scRootItem, QStringLiteral("settingsButton_openActionsFolder"));
+                    auto* actionsCard = findVisualItem(scRootItem, QStringLiteral("settingsCard_actions"));
+                    auto* actionsToggle = findVisualItem(scRootItem, QStringLiteral("settingsControl_actions_enabled"));
+                    auto* builtinRow = findVisualItem(scRootItem, QStringLiteral("settingsRow_action_builtin:copy-markdown-link"));
+                    auto* customRow = findVisualItem(scRootItem, QStringLiteral("settingsRow_customAction_pres-notes"));
+                    auto* openFolderBtn = findVisualItem(scRootItem, QStringLiteral("settingsButton_openActionsFolder"));
                     check(actionsCard != nullptr && actionsToggle != nullptr && builtinRow != nullptr
                             && customRow != nullptr && openFolderBtn != nullptr,
                         "RAV-10: Settings Shortcuts page renders Right-Click Actions card, built-in toggles, custom action row, and Open Actions Folder button");
@@ -10375,12 +10195,12 @@ void test_hover_overlay_and_qml_policy()
                         QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
                         auto* pwWin = qobject_cast<QQuickWindow*>(pwWinObj.data());
                         QQuickItem* pwRootItem = pwWin ? pwWin->contentItem() : nullptr;
-                        auto* pwCard = findQuickItem(pwRootItem, QStringLiteral("settingsCard_credentials"));
-                        auto* pwEnabled = findQuickItem(pwRootItem, QStringLiteral("settingsControl_credentials_enabled"));
-                        auto* pwProvider = findQuickItem(pwRootItem, QStringLiteral("settingsControl_credentials_provider"));
-                        auto* pwInline = findQuickItem(pwRootItem, QStringLiteral("settingsControl_credentials_inline_popup"));
-                        auto* pwTotp = findQuickItem(pwRootItem, QStringLiteral("settingsControl_credentials_fill_totp"));
-                        auto* pwRefresh = findQuickItem(pwRootItem, QStringLiteral("settingsButton_refreshCredentials"));
+                        auto* pwCard = findVisualItem(pwRootItem, QStringLiteral("settingsCard_credentials"));
+                        auto* pwEnabled = findVisualItem(pwRootItem, QStringLiteral("settingsControl_credentials_enabled"));
+                        auto* pwProvider = findVisualItem(pwRootItem, QStringLiteral("settingsControl_credentials_provider"));
+                        auto* pwInline = findVisualItem(pwRootItem, QStringLiteral("settingsControl_credentials_inline_popup"));
+                        auto* pwTotp = findVisualItem(pwRootItem, QStringLiteral("settingsControl_credentials_fill_totp"));
+                        auto* pwRefresh = findVisualItem(pwRootItem, QStringLiteral("settingsButton_refreshCredentials"));
                         check(pwCard != nullptr && pwEnabled != nullptr && pwProvider != nullptr
                                 && pwInline != nullptr && pwTotp != nullptr && pwRefresh != nullptr,
                             "RAV-9: Settings Passwords page renders all credentials controls and Refresh button");
@@ -10399,7 +10219,7 @@ void test_hover_overlay_and_qml_policy()
                         if (pwWin) {
                             pwWin->resize(280, 640);
                             QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
-                            auto* pwPage = findQuickItem(pwRootItem, QStringLiteral("pwSettingsPage"));
+                            auto* pwPage = findVisualItem(pwRootItem, QStringLiteral("pwSettingsPage"));
                             bool narrowOk = pwPage && pwPage->property("layoutMode").toString() == QStringLiteral("narrow");
                             for (QString const& rName : {
                                      QStringLiteral("settingsRow_credentials_enabled"),
@@ -10407,7 +10227,7 @@ void test_hover_overlay_and_qml_policy()
                                      QStringLiteral("settingsRow_credentials_status"),
                                      QStringLiteral("settingsRow_credentials_inline_popup"),
                                      QStringLiteral("settingsRow_credentials_fill_totp") }) {
-                                if (auto* rItem = findQuickItem(pwPage, rName)) {
+                                if (auto* rItem = findVisualItem(pwPage, rName)) {
                                     QPointF const tl = rItem->mapToItem(pwPage, QPointF(0, 0));
                                     if (tl.x() < -1.0 || tl.x() + rItem->width() > pwPage->width() + 1.5)
                                         narrowOk = false;
@@ -10436,19 +10256,6 @@ void test_hover_overlay_and_qml_policy()
                 auto* ravelCfg = Ravel::RavelConfig::instance();
                 QString const prevMotion40 = ravelCfg->motionMode();
                 ravelCfg->setMotionMode(QStringLiteral("full"));
-
-                std::function<QQuickItem*(QQuickItem*, QString const&)> findVis40 =
-                    [&](QQuickItem* node, QString const& name) -> QQuickItem* {
-                    if (!node)
-                        return nullptr;
-                    if (node->objectName() == name)
-                        return node;
-                    for (QQuickItem* child : node->childItems()) {
-                        if (auto* f = findVis40(child, name))
-                            return f;
-                    }
-                    return nullptr;
-                };
 
                 // 1. Geometry (pure JS PopoutGeometry.js): radius table, left/right mirroring, clamping, diagonal d >= g
                 {
@@ -10588,14 +10395,14 @@ void test_hover_overlay_and_qml_policy()
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
                     auto* pillWin = qobject_cast<QQuickWindow*>(pillWinObj.data());
                     QQuickItem* pillRoot = pillWin ? pillWin->contentItem() : nullptr;
-                    auto* p1 = findVis40(pillRoot, QStringLiteral("testPill"));
-                    auto* p2 = findVis40(pillRoot, QStringLiteral("testZeroChromePill"));
+                    auto* p1 = findVisualItem(pillRoot, QStringLiteral("testPill"));
+                    auto* p2 = findVisualItem(pillRoot, QStringLiteral("testZeroChromePill"));
                     check(pillWin && p1 && p2, "RAV-40: isolated UrlPill window instantiates cleanly");
                     if (pillWin && p1 && p2) {
-                        auto* hostTxt = findVis40(p1, QStringLiteral("urlPillIdleText"));
-                        auto* pathTxt = findVis40(p1, QStringLiteral("urlPillPathText"));
-                        auto* p2More = findVis40(p2, QStringLiteral("urlPillMore"));
-                        auto* p2Acts = findVis40(p2, QStringLiteral("urlPillActions"));
+                        auto* hostTxt = findVisualItem(p1, QStringLiteral("urlPillIdleText"));
+                        auto* pathTxt = findVisualItem(p1, QStringLiteral("urlPillPathText"));
+                        auto* p2More = findVisualItem(p2, QStringLiteral("urlPillMore"));
+                        auto* p2Acts = findVisualItem(p2, QStringLiteral("urlPillActions"));
                         check(hostTxt && pathTxt
                                 && hostTxt->property("text").toString() == QStringLiteral("nullbee.com")
                                 && pathTxt->property("text").toString() == QStringLiteral("/p/ravel")
@@ -10652,11 +10459,11 @@ void test_hover_overlay_and_qml_policy()
                         // the action tray or shift the Reader Mode badge; ONLY hovering/clicking "..." expands
                         // the tray, and gliding onto urlPillCopyButton keeps it open with zero flicker!
                         p1->setProperty("readerState", QStringLiteral("on"));
-                        auto* readerBadge = findVis40(p1, QStringLiteral("urlPillReaderBadge"));
-                        auto* moreIcon = findVis40(p1, QStringLiteral("urlPillMore"));
-                        auto* moreTrigger = findVis40(p1, QStringLiteral("urlPillMoreTrigger"));
-                        auto* copyBtn = findVis40(p1, QStringLiteral("urlPillCopyButton"));
-                        auto* urlInput1 = findVis40(p1, QStringLiteral("urlInput"));
+                        auto* readerBadge = findVisualItem(p1, QStringLiteral("urlPillReaderBadge"));
+                        auto* moreIcon = findVisualItem(p1, QStringLiteral("urlPillMore"));
+                        auto* moreTrigger = findVisualItem(p1, QStringLiteral("urlPillMoreTrigger"));
+                        auto* copyBtn = findVisualItem(p1, QStringLiteral("urlPillCopyButton"));
+                        auto* urlInput1 = findVisualItem(p1, QStringLiteral("urlInput"));
                         {
                             QElapsedTimer tBadge;
                             tBadge.start();
@@ -10765,34 +10572,7 @@ void test_hover_overlay_and_qml_policy()
                     bMgr->setDomainEnabled(QStringLiteral("example.com"), true);
 
                     QQmlComponent scAotComp(&engine);
-                    scAotComp.setData(
-                        "import QtQuick\n"
-                        "import Ravel.Shell\n"
-                        "Window {\n"
-                        "    width: 900; height: 640; visible: true\n"
-                        "    QtObject {\n"
-                        "        id: stubTm\n"
-                        "        property string activeUrl: 'https://example.com/article'\n"
-                        "        property string activeTitle: 'Example Article'\n"
-                        "        property int activeTabId: 1\n"
-                        "        property string activeWorkspaceId: 'default'\n"
-                        "        property string activeWorkspaceName: 'Work'\n"
-                        "        property real activeZoomLevel: 1.0\n"
-                        "        property bool activeTabIsSplit: false\n"
-                        "        property var activeSplitPanes: []\n"
-                        "        property string activeInternalPage: ''\n"
-                        "    }\n"
-                        "    Item { id: fakeSidebar; x: 0; y: 0; width: 280; height: parent.height }\n"
-                        "    Item { id: fakeCanvas; x: 280; y: 6; width: 614; height: 628 }\n"
-                        "    SiteControlPopover {\n"
-                        "        id: scPop\n"
-                        "        objectName: 'aotSiteControls'\n"
-                        "        tabManager: stubTm\n"
-                        "        canvasItem: fakeCanvas\n"
-                        "        sidebarItem: fakeSidebar\n"
-                        "        side: 'left'\n"
-                        "    }\n"
-                        "}\n",
+                    scAotComp.setData(siteControlsFixture(false),
                         QUrl(QStringLiteral("qrc:/test_rav40_sitecontrols_aot.qml")));
                     QScopedPointer<QObject> scAotObj(scAotComp.create());
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
@@ -10804,7 +10584,7 @@ void test_hover_overlay_and_qml_policy()
                             Q_ARG(bool, false));
                         QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
                         auto* scContent = qobject_cast<QQuickItem*>(scPop->property("contentItem").value<QObject*>());
-                        auto* boostRow = findVis40(scContent, QStringLiteral("siteControlRow_boost"));
+                        auto* boostRow = findVisualItem(scContent, QStringLiteral("siteControlRow_boost"));
                         QString const beforeSub = boostRow ? boostRow->property("subtitle").toString() : QString();
                         bMgr->setDomainEnabled(QStringLiteral("example.com"), false);
                         QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
@@ -10843,9 +10623,9 @@ void test_hover_overlay_and_qml_policy()
                     QScopedPointer<QObject> ftObj(ftComp.create());
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
                     auto* ftRoot = qobject_cast<QQuickItem*>(ftObj.data());
-                    auto* ftSingle = findVis40(ftRoot, QStringLiteral("ftSingle"));
-                    auto* ftTwo = findVis40(ftRoot, QStringLiteral("ftTwo"));
-                    auto* refTxt = findVis40(ftRoot, QStringLiteral("refTxt"));
+                    auto* ftSingle = findVisualItem(ftRoot, QStringLiteral("ftSingle"));
+                    auto* ftTwo = findVisualItem(ftRoot, QStringLiteral("ftTwo"));
+                    auto* refTxt = findVisualItem(ftRoot, QStringLiteral("refTxt"));
                     check(ftSingle && ftTwo && refTxt
                             && qAbs(ftSingle->implicitWidth() - refTxt->implicitWidth()) < 0.5
                             && ftTwo->implicitWidth() > ftSingle->implicitWidth() + 10.0,
@@ -10945,8 +10725,8 @@ void test_hover_overlay_and_qml_policy()
 
                     if (tipWin && sharedTip) {
                         // First test real pointer hover on UrlPill's Copy URL button -> waits past 450ms ToolTip.delay
-                        auto* tipPill = findVis40(tipWin->contentItem(), QStringLiteral("tipTestPill"));
-                        auto* tipCopyBtn = tipPill ? findVis40(tipPill, QStringLiteral("urlPillCopyButton")) : nullptr;
+                        auto* tipPill = findVisualItem(tipWin->contentItem(), QStringLiteral("tipTestPill"));
+                        auto* tipCopyBtn = tipPill ? findVisualItem(tipPill, QStringLiteral("urlPillCopyButton")) : nullptr;
                         bool realHoverTriggered = false;
                         if (tipCopyBtn) {
                             QPointF const btnCenter = tipCopyBtn->mapToScene(QPointF(tipCopyBtn->width() * 0.5, tipCopyBtn->height() * 0.5));
@@ -10964,10 +10744,10 @@ void test_hover_overlay_and_qml_policy()
 
                         auto* tipBg = qobject_cast<QQuickItem*>(sharedTip->property("background").value<QObject*>());
                         auto* tipContent = qobject_cast<QQuickItem*>(sharedTip->property("contentItem").value<QObject*>());
-                        auto* tipSurface = tipBg ? findVis40(tipBg, QStringLiteral("ravelToolTipSurface")) : nullptr;
-                        auto* tipLabel = tipContent ? findVis40(tipContent, QStringLiteral("ravelToolTipLabel")) : nullptr;
-                        auto* tipShortcut = tipContent ? findVis40(tipContent, QStringLiteral("ravelToolTipShortcut")) : nullptr;
-                        auto* tipShortcutLabel = tipContent ? findVis40(tipContent, QStringLiteral("ravelToolTipShortcutLabel")) : nullptr;
+                        auto* tipSurface = tipBg ? findVisualItem(tipBg, QStringLiteral("ravelToolTipSurface")) : nullptr;
+                        auto* tipLabel = tipContent ? findVisualItem(tipContent, QStringLiteral("ravelToolTipLabel")) : nullptr;
+                        auto* tipShortcut = tipContent ? findVisualItem(tipContent, QStringLiteral("ravelToolTipShortcut")) : nullptr;
+                        auto* tipShortcutLabel = tipContent ? findVisualItem(tipContent, QStringLiteral("ravelToolTipShortcutLabel")) : nullptr;
 
                         QColor const darkBgColor = tipSurface ? tipSurface->property("color").value<QColor>() : QColor();
                         bool const attachedStyledOk = realHoverTriggered
@@ -11083,8 +10863,8 @@ void test_hover_overlay_and_qml_policy()
                         QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
                         auto* expBg = explicitTip ? qobject_cast<QQuickItem*>(explicitTip->property("background").value<QObject*>()) : nullptr;
                         auto* expContent = explicitTip ? qobject_cast<QQuickItem*>(explicitTip->property("contentItem").value<QObject*>()) : nullptr;
-                        auto* expLabel = expContent ? findVis40(expContent, QStringLiteral("ravelToolTipLabel")) : nullptr;
-                        auto* expShortcut = expContent ? findVis40(expContent, QStringLiteral("ravelToolTipShortcut")) : nullptr;
+                        auto* expLabel = expContent ? findVisualItem(expContent, QStringLiteral("ravelToolTipLabel")) : nullptr;
+                        auto* expShortcut = expContent ? findVisualItem(expContent, QStringLiteral("ravelToolTipShortcut")) : nullptr;
                         check(explicitTip && explicitTip->property("visible").toBool()
                                 && expBg && expBg->objectName() == QStringLiteral("ravelToolTipBackground")
                                 && expLabel && expLabel->property("text").toString() == QStringLiteral("Site Controls")
@@ -11146,9 +10926,9 @@ void test_hover_overlay_and_qml_policy()
                             QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
 
                             int const countWithAuto = ssSwitcher->property("count").toInt();
-                            QQuickItem* personalDot = findVis40(ssSwitcher, QStringLiteral("spaceItem_0"));
-                            QQuickItem* evilDot = findVis40(ssSwitcher, QStringLiteral("spaceItem_1"));
-                            QQuickItem* autoDot = findVis40(ssSwitcher, QStringLiteral("spaceItem_2"));
+                            QQuickItem* personalDot = findVisualItem(ssSwitcher, QStringLiteral("spaceItem_0"));
+                            QQuickItem* evilDot = findVisualItem(ssSwitcher, QStringLiteral("spaceItem_1"));
+                            QQuickItem* autoDot = findVisualItem(ssSwitcher, QStringLiteral("spaceItem_2"));
                             check(countWithAuto == 3 && personalDot && evilDot && autoDot,
                                 "RAV-42 UX: SpaceSwitcher shows Personal, custom, and Automation Space dots when enabled");
 
@@ -11170,7 +10950,7 @@ void test_hover_overlay_and_qml_policy()
 
                                 bool const hoverOpened = sharedTip && sharedTip->property("visible").toBool();
                                 auto* tipContent = sharedTip ? qobject_cast<QQuickItem*>(sharedTip->property("contentItem").value<QObject*>()) : nullptr;
-                                auto* tipLabel = tipContent ? findVis40(tipContent, QStringLiteral("ravelToolTipLabel")) : nullptr;
+                                auto* tipLabel = tipContent ? findVisualItem(tipContent, QStringLiteral("ravelToolTipLabel")) : nullptr;
                                 auto* tipBg = sharedTip ? qobject_cast<QQuickItem*>(sharedTip->property("background").value<QObject*>()) : nullptr;
                                 QPointF const dotTopScene = evilDot->mapToScene(QPointF(0, 0));
                                 QPointF const tipTopScene = tipBg ? tipBg->mapToScene(QPointF(0, 0)) : QPointF(0, -1);
@@ -11250,39 +11030,7 @@ void test_hover_overlay_and_qml_policy()
                         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
 
                         QQmlComponent scTipComp(&engine);
-                        scTipComp.setData(
-                            "import QtQuick\n"
-                            "import QtQuick.Controls\n"
-                            "import Ravel.Shell\n"
-                            "Window {\n"
-                            "    id: w\n"
-                            "    width: 900; height: 640; visible: true; color: '#0B0D12'\n"
-                            "    RavelToolTipHost {}\n"
-                            "    property var sharedTip: probeItem.ToolTip.toolTip\n"
-                            "    Item { id: probeItem; width: 1; height: 1 }\n"
-                            "    QtObject {\n"
-                            "        id: stubTm\n"
-                            "        property string activeUrl: 'https://example.com/article'\n"
-                            "        property string activeTitle: 'Example Article'\n"
-                            "        property int activeTabId: 1\n"
-                            "        property string activeWorkspaceId: 'default'\n"
-                            "        property string activeWorkspaceName: 'Work'\n"
-                            "        property real activeZoomLevel: 1.0\n"
-                            "        property bool activeTabIsSplit: false\n"
-                            "        property var activeSplitPanes: []\n"
-                            "        property string activeInternalPage: ''\n"
-                            "    }\n"
-                            "    Item { id: fakeSidebar; x: 0; y: 0; width: 260; height: parent.height }\n"
-                            "    Item { id: fakeCanvas; x: 260; y: 6; width: 634; height: 628 }\n"
-                            "    SiteControlPopover {\n"
-                            "        id: scPop\n"
-                            "        objectName: 'tipZSiteControls'\n"
-                            "        tabManager: stubTm\n"
-                            "        canvasItem: fakeCanvas\n"
-                            "        sidebarItem: fakeSidebar\n"
-                            "        side: 'left'\n"
-                            "    }\n"
-                            "}\n",
+                        scTipComp.setData(siteControlsFixture(true),
                             QUrl(QStringLiteral("qrc:/test_rav40_tooltip_above_sitecontrols.qml")));
                         QScopedPointer<QObject> scTipObj(scTipComp.create());
                         QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
@@ -11296,7 +11044,7 @@ void test_hover_overlay_and_qml_policy()
                             QCoreApplication::processEvents(QEventLoop::AllEvents, 60);
                             QImage const beforeGrab = scTipWin->grabWindow();
                             auto* scContent = qobject_cast<QQuickItem*>(scPop->property("contentItem").value<QObject*>());
-                            auto* fbTile = findVis40(scContent, QStringLiteral("siteControlsTile_fallback"));
+                            auto* fbTile = findVisualItem(scContent, QStringLiteral("siteControlsTile_fallback"));
                             if (fbTile) {
                                 QPointF const tileCenter = fbTile->mapToScene(QPointF(fbTile->width() * 0.5, fbTile->height() * 0.5));
                                 QHoverEvent hoverTile(QEvent::HoverMove, tileCenter, tileCenter, tileCenter, Qt::NoModifier);
@@ -11314,7 +11062,7 @@ void test_hover_overlay_and_qml_policy()
                             auto* scPopupItem = scBg ? scBg->parentItem() : nullptr;
                             auto* tipBg2 = qobject_cast<QQuickItem*>(scSharedTip->property("background").value<QObject*>());
                             auto* tipPopupItem = tipBg2 ? tipBg2->parentItem() : nullptr;
-                            auto* tipSurface2 = tipBg2 ? findVis40(tipBg2, QStringLiteral("ravelToolTipSurface")) : nullptr;
+                            auto* tipSurface2 = tipBg2 ? findVisualItem(tipBg2, QStringLiteral("ravelToolTipSurface")) : nullptr;
 
                             qreal const scZ = scPop->property("z").toDouble();
                             qreal const scItemZ = scPopupItem ? scPopupItem->z() : -1.0;
@@ -11411,7 +11159,7 @@ void test_hover_overlay_and_qml_policy()
                     QScopedPointer<QObject> infoWinObj(infoTipComp.create());
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
                     auto* infoWin = qobject_cast<QQuickWindow*>(infoWinObj.data());
-                    auto* infoItem = infoWin ? findVis40(infoWin->contentItem(), QStringLiteral("testSharedInfoTip")) : nullptr;
+                    auto* infoItem = infoWin ? findVisualItem(infoWin->contentItem(), QStringLiteral("testSharedInfoTip")) : nullptr;
                     auto* infoPopup = infoItem ? infoItem->findChild<QObject*>(QStringLiteral("infoTipPopup")) : nullptr;
                     if (infoWin) {
                         infoWin->requestActivate();
@@ -11966,18 +11714,7 @@ void test_hover_overlay_and_qml_policy()
                         int const latchTab = tabMgr->createTab(QStringLiteral("https://latch-target.example.test/"), true);
                         QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
                         auto* webCanvas = rootObj->findChild<QQuickItem*>(QStringLiteral("webCanvasFrame"));
-                        std::function<QQuickItem*(QQuickItem*, QString const&)> findByName = [&](QQuickItem* node, QString const& name) -> QQuickItem* {
-                            if (!node)
-                                return nullptr;
-                            if (node->objectName() == name)
-                                return node;
-                            for (QQuickItem* ch : node->childItems()) {
-                                if (auto* hit = findByName(ch, name))
-                                    return hit;
-                            }
-                            return nullptr;
-                        };
-                        QQuickItem* pane = findByName(webCanvas, QStringLiteral("webCanvasPane_%1").arg(latchTab));
+                        QQuickItem* pane = findVisualItem(webCanvas, QStringLiteral("webCanvasPane_%1").arg(latchTab));
                         Ravel::RavelWebViewItem* viewBeforeDiscard = tabMgr->webViewForTab(latchTab);
                         bool const initiallyLatched = pane != nullptr
                             && viewBeforeDiscard != nullptr
@@ -12068,41 +11805,11 @@ void test_hover_overlay_and_qml_policy()
                 auto* tabMgr = root->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"));
                 auto* ravelCfg = Ravel::RavelConfig::instance();
                 int const warningsBeforeRav43 = warnings.size();
-                static int rav43BindingOrTypeErrors = 0;
-                rav43BindingOrTypeErrors = 0;
-                static QtMessageHandler prevRav43Handler = nullptr;
-                prevRav43Handler = qInstallMessageHandler([](QtMsgType type, QMessageLogContext const& ctx, QString const& msg) {
-                    if (msg.contains(QStringLiteral("Binding loop detected"))
-                        || msg.contains(QStringLiteral("TypeError"))) {
-                        ++rav43BindingOrTypeErrors;
-                        std::cerr << "RAV-43 message error: " << msg.toStdString() << '\n';
-                    }
-                    if (prevRav43Handler)
-                        prevRav43Handler(type, ctx, msg);
-                });
+                QmlErrorCapture errors("RAV-43");
 
                 auto waitMsRav43 = [](int ms) {
-                    QElapsedTimer t;
-                    t.start();
-                    while (t.elapsed() < ms) {
-                        QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
-                        QThread::msleep(8);
-                    }
-                    QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
+                    wait_until([] { return false; }, ms, PollMode::Animation);
                 };
-                auto waitUntilRav43 = [](auto&& pred, int timeoutMs) -> bool {
-                    QElapsedTimer t;
-                    t.start();
-                    while (t.elapsed() < timeoutMs) {
-                        QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
-                        if (pred())
-                            return true;
-                        QThread::msleep(8);
-                    }
-                    QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
-                    return pred();
-                };
-
                 auto* curSidebarList = root->findChild<QQuickItem*>(QStringLiteral("sidebarList"));
                 auto* curTabList = curSidebarList ? curSidebarList->findChild<QQuickItem*>(QStringLiteral("tabList")) : nullptr;
                 check(curSidebarList != nullptr && curTabList != nullptr,
@@ -12157,14 +11864,14 @@ void test_hover_overlay_and_qml_policy()
 
                     // Toggle to Tile Grid and wait through Motion.folderGridMorph
                     QMetaObject::invokeMethod(curSidebarList, "toggleGroupViewMode", Q_ARG(QVariant, bankGid));
-                    waitUntilRav43([&]() {
+                    wait_until([&]() {
                         QVariant v;
                         QMetaObject::invokeMethod(curSidebarList, "rowItemForTileGrid",
                             Q_RETURN_ARG(QVariant, v), Q_ARG(QVariant, bankGid));
                         auto* g = qobject_cast<QQuickItem*>(v.value<QObject*>());
                         return g != nullptr && !g->property("_morphing").toBool()
                             && std::abs(g->height() - g->property("targetHeight").toReal()) < 0.5;
-                    }, 700);
+                    }, 700, PollMode::Animation);
                     QMetaObject::invokeMethod(curTabList, "forceLayout");
                     QCoreApplication::processEvents();
 
@@ -12381,11 +12088,11 @@ void test_hover_overlay_and_qml_policy()
                         ravelCfg->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"full\"\n[tabs]\ncollapsed_group_shows = \"active\"\n"));
                         QCoreApplication::processEvents();
                         QMetaObject::invokeMethod(curSidebarList, "toggleGroupViewMode", Q_ARG(QVariant, bankGid));
-                        waitUntilRav43([&]() {
+                        wait_until([&]() {
                             auto* g = getGridItem(bankGid);
                             return g != nullptr && !g->property("_morphing").toBool()
                                 && std::abs(g->height() - g->property("targetHeight").toReal()) < 0.5;
-                        }, 700);
+                        }, 700, PollMode::Animation);
                         QMetaObject::invokeMethod(curTabList, "forceLayout");
                         QCoreApplication::processEvents();
 
@@ -12414,10 +12121,10 @@ void test_hover_overlay_and_qml_policy()
                                 Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(tile0))),
                                 Q_ARG(QVariant, gridRowIdx),
                                 Q_ARG(QVariant, true));
-                            waitUntilRav43([&]() {
+                            wait_until([&]() {
                                 return tabHoverCard->property("visible").toBool()
                                     && tabHoverCard->property("tabId").toInt() == bt0;
-                            }, 800);
+                            }, 800, PollMode::Animation);
 
                             qreal const cardCenterY = tabHoverCard->property("titleCenterYInOverlay").toDouble();
                             qreal const cardX = tabHoverCard->property("x").toDouble();
@@ -12446,9 +12153,9 @@ void test_hover_overlay_and_qml_policy()
                                 Q_ARG(QVariant, true));
                             waitMsRav43(40);
                             bool const heldAt50ms = (tabHoverCard->property("tabId").toInt() == bt0);
-                            bool const retargetedAfter140ms = waitUntilRav43([&]() {
+                            bool const retargetedAfter140ms = wait_until([&]() {
                                 return tabHoverCard->property("tabId").toInt() == bt1;
-                            }, 400);
+                            }, 400, PollMode::Animation);
 
                             // Hover tile on line 2 (tile3): card glides y to line 2
                             qreal const yLine1 = tabHoverCard->property("y").toDouble();
@@ -12463,10 +12170,10 @@ void test_hover_overlay_and_qml_policy()
                                 Q_ARG(QVariant, gridRowIdx),
                                 Q_ARG(QVariant, true));
                             qreal const t3CenterY = tile3->mapToScene(QPointF(0, tile3->height() * 0.5)).y();
-                            waitUntilRav43([&]() {
+                            wait_until([&]() {
                                 return tabHoverCard->property("tabId").toInt() == bt3
                                     && qAbs(tabHoverCard->property("titleCenterYInOverlay").toDouble() - t3CenterY) <= 1.5;
-                            }, 500);
+                            }, 500, PollMode::Animation);
                             qreal const yLine2 = tabHoverCard->property("y").toDouble();
                             qreal const cardCenterYLine2 = tabHoverCard->property("titleCenterYInOverlay").toDouble();
                             check(heldAt50ms && retargetedAfter140ms
@@ -12494,11 +12201,11 @@ void test_hover_overlay_and_qml_policy()
                                     Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(tile0))),
                                     Q_ARG(QVariant, gridRowIdx),
                                     Q_ARG(QVariant, true));
-                                bool const reopened0 = waitUntilRav43([&]() {
+                                bool const reopened0 = wait_until([&]() {
                                     return tabHoverCard->property("visible").toBool()
                                         && tabHoverCard->property("tabId").toInt() == bt0
                                         && tabHoverCard->property("stateName").toString() == QStringLiteral("open");
-                                }, 800);
+                                }, 800, PollMode::Animation);
 
                                 // Leave tile0 (enters "grace"), move sideways toward card onto tile1 (<110ms), then leave tile1 away from card.
                                 QMouseEvent evToward1(QEvent::MouseMove, t1Scene, t1Scene, Qt::NoButton, Qt::NoButton, Qt::NoModifier);
@@ -12522,10 +12229,10 @@ void test_hover_overlay_and_qml_policy()
                                     Q_ARG(QVariant, gridRowIdx),
                                     Q_ARG(QVariant, false));
 
-                                bool const closedCleanly = waitUntilRav43([&]() {
+                                bool const closedCleanly = wait_until([&]() {
                                     return !tabHoverCard->property("visible").toBool()
                                         && tabHoverCard->property("stateName").toString() == QStringLiteral("idle");
-                                }, 600);
+                                }, 600, PollMode::Animation);
                                 check(reopened0 && closedCleanly,
                                     "RAV-43 #12b: leaving transient sideways-retarget tile before 110ms dismisses hover card cleanly after grace delay (never stuck in 'grace')");
                             }
@@ -12606,9 +12313,9 @@ void test_hover_overlay_and_qml_policy()
                                     Q_ARG(QVariant, todayTab2), Q_ARG(QVariant, false), Q_ARG(QVariant, false),
                                     Q_ARG(QVariant, QString()), Q_ARG(QVariant, QStringLiteral("TodayDwell")),
                                     Q_ARG(QVariant, QString()), Q_ARG(QVariant, collapsedHdrG.x()), Q_ARG(QVariant, collapsedHdrG.y()));
-                                bool const autoExpanded = waitUntilRav43([&]() {
+                                bool const autoExpanded = wait_until([&]() {
                                     return tabMgr->groupById(bankGid) && tabMgr->groupById(bankGid)->isExpanded;
-                                }, 900);
+                                }, 900, PollMode::Animation);
                                 QMetaObject::invokeMethod(curSidebar, "cancelActiveDrag");
                                 QCoreApplication::processEvents();
                                 check(autoExpanded,
@@ -12690,7 +12397,7 @@ void test_hover_overlay_and_qml_policy()
                     QCoreApplication::processEvents();
                 }
 
-                qInstallMessageHandler(prevRav43Handler);
+                int const rav43BindingOrTypeErrors = errors.finish();
                 check(rav43BindingOrTypeErrors == 0 && warnings.size() == warningsBeforeRav43,
                     "RAV-43 Commit 3: zero QML warnings, zero binding loops, zero TypeErrors");
             }
@@ -12700,30 +12407,7 @@ void test_hover_overlay_and_qml_policy()
                 auto* root = engine.rootObjects().first();
                 auto* tabMgr = root->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"));
                 int const warningsBeforeRav47 = static_cast<int>(warnings.size());
-                static int rav47BindingLoops = 0;
-                rav47BindingLoops = 0;
-                static QtMessageHandler prevRav47Handler = nullptr;
-                prevRav47Handler = qInstallMessageHandler([](QtMsgType type, QMessageLogContext const& ctx, QString const& msg) {
-                    if (msg.contains(QStringLiteral("Binding loop detected"))
-                        || msg.contains(QStringLiteral("TypeError"))) {
-                        ++rav47BindingLoops;
-                    }
-                    if (prevRav47Handler)
-                        prevRav47Handler(type, ctx, msg);
-                });
-
-                auto waitUntilRav47 = [&](auto&& pred, int timeoutMs) -> bool {
-                    QElapsedTimer t;
-                    t.start();
-                    while (t.elapsed() < timeoutMs) {
-                        QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
-                        if (pred())
-                            return true;
-                        QThread::msleep(8);
-                    }
-                    QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
-                    return pred();
-                };
+                QmlErrorCapture errors("RAV-47");
 
                 auto* curChromeHost = root->findChild<QQuickItem*>(QStringLiteral("chromeHost"));
                 auto* curWebCanvas = root->findChild<QQuickItem*>(QStringLiteral("webCanvasFrame"));
@@ -12795,10 +12479,10 @@ void test_hover_overlay_and_qml_policy()
                             sbXConstant = false;
                         QThread::msleep(35);
                     }
-                    bool const openSettled = waitUntilRav47([&]() {
+                    bool const openSettled = wait_until([&]() {
                         return !curChromeHost->property("organizerAnimating").toBool()
                             && !curChromeHost->property("canvasAnimating").toBool();
-                    }, 1200);
+                    }, 1200, PollMode::Animation);
                     if (wvConn)
                         QObject::disconnect(wvConn);
 
@@ -12825,7 +12509,7 @@ void test_hover_overlay_and_qml_policy()
                         // state, then require it to hold for a further 150 ms, so a state that only
                         // flickers by still fails.
                         auto settlesTo = [&](bool covered) {
-                            if (!waitUntilRav47([&]() { return curWebView->overlayCovered() == covered; }, 3000))
+                            if (!wait_until([&]() { return curWebView->overlayCovered() == covered; }, 3000, PollMode::Animation))
                                 return false;
                             QElapsedTimer hold;
                             hold.start();
@@ -12898,7 +12582,7 @@ void test_hover_overlay_and_qml_policy()
                     QCoreApplication::processEvents();
                 }
 
-                qInstallMessageHandler(prevRav47Handler);
+                int const rav47BindingLoops = errors.finish();
                 check(rav47BindingLoops == 0 && warnings.size() == warningsBeforeRav47,
                     "RAV-47 §6.2: zero QML warnings and zero binding loops across Space Organizer presentation tests");
             }
@@ -13272,13 +12956,6 @@ void test_hover_overlay_and_qml_policy()
                 ravelCfg->setThemeMode(QStringLiteral("dark"));
                 QCoreApplication::processEvents();
 
-                auto encodePngDataUrl = [](QImage const& img) -> QString {
-                    QByteArray png;
-                    QBuffer buf(&png);
-                    buf.open(QIODevice::WriteOnly);
-                    img.save(&buf, "PNG");
-                    return QStringLiteral("data:image/png;base64,") + QString::fromLatin1(png.toBase64());
-                };
 
                 // 1. Normal 32x32 square icon (red rounded tile with white play triangle).
                 QImage normalImg(32, 32, QImage::Format_ARGB32);

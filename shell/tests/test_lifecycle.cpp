@@ -398,44 +398,100 @@ void testDiscardSnapshotFilteringAndSizeCap()
         QStringLiteral("16 KiB cap bounds captured fields (kept %1 of 40)").arg(capped.fields.size()));
 }
 
+struct LifecycleFixture {
+    RavelConfig cfg { false };
+    TabManager tabs;
+    MediaController media;
+    qint64 now { 50'000'000 };
+    QSet<pid_t> frozenPids;
+    QTemporaryDir fakeRoot; // only used with a fake cgroup tree
+    std::mutex reclaimMutex;
+    QSet<QThread*> reclaimThreads; // threads memory.reclaim was written from
+    TabLifecycleManager mgr { true };
+
+    enum class Mode { Default, Sweep, LaggingEvents, MediaWake };
+
+    explicit LifecycleFixture(QString const& toml, bool fakeCgroupTree = false, Mode mode = Mode::Default)
+    {
+        cfg.loadFromTomlStrings(toml);
+        tabs.setConfigForTesting(&cfg);
+        media.setConfigForTesting(&cfg);
+        media.setTabManager(&tabs);
+        useMadeUpMemory(mgr);
+        if (mode == Mode::Sweep)
+            now = 10'000'000;
+        if (mode != Mode::LaggingEvents)
+            mgr.setClockForTesting([this]() { return now; });
+        if (mode == Mode::Default)
+            mgr.psiMonitor().setClockForTesting([this]() { return now; });
+        if (fakeCgroupTree) {
+            mgr.freezer().setFakeCgroupRootForTesting(fakeRoot.path());
+            // Same file write as the real backend would do, plus which thread did it.
+            mgr.freezer().setReclaimWriterForTesting([this](QString const& path, QByteArray const& payload) {
+                {
+                    std::lock_guard<std::mutex> lock(reclaimMutex);
+                    reclaimThreads.insert(QThread::currentThread());
+                }
+                QFile f(path);
+                if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                    return false;
+                return f.write(payload) == payload.size();
+            });
+            mgr.bind(&tabs, &media, &cfg);
+            return;
+        }
+        mgr.freezer().setTestBackendHooks(CgroupFreezer::TestBackendHooks {
+            .freezePid = [this, mode](pid_t pid) {
+                // A successful write can precede the cgroup.events notification.
+                if (mode != Mode::LaggingEvents)
+                    frozenPids.insert(pid);
+                return true;
+            },
+            .thawPid = [this](pid_t pid) {
+                frozenPids.remove(pid);
+                return true;
+            },
+            .isPidFrozen = [this](pid_t pid) {
+                return frozenPids.contains(pid);
+            },
+        });
+        mgr.bind(&tabs, &media, &cfg);
+    }
+
+    ~LifecycleFixture()
+    {
+        mgr.thawAllAndShutdown();
+    }
+
+    // A sweep, then the memory.reclaim writes it started (they run on a worker thread).
+    void sweep()
+    {
+        mgr.runLifecycleSweepNow(now);
+        mgr.freezer().waitForReclaimsForTesting();
+    }
+
+    bool reclaimNeverOnThisThread()
+    {
+        std::lock_guard<std::mutex> lock(reclaimMutex);
+        return !reclaimThreads.contains(QThread::currentThread());
+    }
+};
+
 void testLifecycleManagerExemptionsSweepAndPsiSelection()
 {
-    RavelConfig cfg(false);
-    cfg.loadFromTomlStrings(QStringLiteral(
+    LifecycleFixture fx(QStringLiteral(
         "[lifecycle]\n"
         "enabled = true\n"
         "freeze_after = \"2m\"\n"
         "discard_after = \"30m\"\n"
         "psi_discard = true\n"
         "exempt_pinned = true\n"
-        "exempt_audio = true\n"));
-
-    TabManager tabs;
-    tabs.setConfigForTesting(&cfg);
-    MediaController media;
-    media.setConfigForTesting(&cfg);
-    media.setTabManager(&tabs);
-
-    TabLifecycleManager mgr(true);
-    useMadeUpMemory(mgr);
-    qint64 fakeNow = 10'000'000;
-    mgr.setClockForTesting([&]() { return fakeNow; });
-
-    QSet<pid_t> frozenPids;
-    mgr.freezer().setTestBackendHooks(CgroupFreezer::TestBackendHooks {
-        .freezePid = [&](pid_t pid) {
-            frozenPids.insert(pid);
-            return true;
-        },
-        .thawPid = [&](pid_t pid) {
-            frozenPids.remove(pid);
-            return true;
-        },
-        .isPidFrozen = [&](pid_t pid) {
-            return frozenPids.contains(pid);
-        },
-    });
-    mgr.bind(&tabs, &media, &cfg);
+        "exempt_audio = true\n"), false, LifecycleFixture::Mode::Sweep);
+    auto& tabs = fx.tabs;
+    auto& mgr = fx.mgr;
+    auto& cfg = fx.cfg;
+    auto& frozenPids = fx.frozenPids;
+    auto& fakeNow = fx.now;
 
     int const activeTab = tabs.createTab(QStringLiteral("https://active.example"), true);
     int const splitPartner = tabs.createTab(QStringLiteral("https://split.example"), false);
@@ -608,38 +664,13 @@ void testLifecycleManagerExemptionsSweepAndPsiSelection()
 
 void testAsyncCgroupEventsLagAndNestedThaw()
 {
-    RavelConfig cfg(false);
-    cfg.loadFromTomlStrings(QStringLiteral(
+    LifecycleFixture fx(QStringLiteral(
         "[lifecycle]\n"
         "enabled = true\n"
         "freeze_after = \"2m\"\n"
-        "discard_after = \"30m\"\n"));
-
-    TabManager tabs;
-    tabs.setConfigForTesting(&cfg);
-    MediaController media;
-    media.setConfigForTesting(&cfg);
-    media.setTabManager(&tabs);
-
-    TabLifecycleManager mgr(true);
-    useMadeUpMemory(mgr);
-    QSet<pid_t> kernelObservedFrozen;
-    // Simulate Linux multi-threaded WebContent where cgroup.freeze="1" succeeds synchronously
-    // (freezePid returns true) while cgroup.events (isPidFrozen) still reports frozen=0!
-    mgr.freezer().setTestBackendHooks(CgroupFreezer::TestBackendHooks {
-        .freezePid = [&](pid_t) {
-            // Deliberately do NOT insert into kernelObservedFrozen yet.
-            return true;
-        },
-        .thawPid = [&](pid_t pid) {
-            kernelObservedFrozen.remove(pid);
-            return true;
-        },
-        .isPidFrozen = [&](pid_t pid) {
-            return kernelObservedFrozen.contains(pid);
-        },
-    });
-    mgr.bind(&tabs, &media, &cfg);
+        "discard_after = \"30m\"\n"), false, LifecycleFixture::Mode::LaggingEvents);
+    auto& tabs = fx.tabs;
+    auto& mgr = fx.mgr;
 
     (void)tabs.createTab(QStringLiteral("https://active-async.example"), true);
     int const bgTab = tabs.createTab(QStringLiteral("https://bg-async.example"), false);
@@ -899,77 +930,6 @@ void testSharedRendererNeverFrozenWhileVisible()
     expect(freezer.isTabFrozen(frozenTab) && readFileTrimmed(frozenDir + QStringLiteral("/cgroup.freeze")) == "1",
         QStringLiteral("the hidden tab's own renderer stays frozen"));
 }
-
-struct LifecycleFixture {
-    RavelConfig cfg { false };
-    TabManager tabs;
-    MediaController media;
-    qint64 now { 50'000'000 };
-    QSet<pid_t> frozenPids;
-    QTemporaryDir fakeRoot; // only used with a fake cgroup tree
-    std::mutex reclaimMutex;
-    QSet<QThread*> reclaimThreads; // threads memory.reclaim was written from
-    TabLifecycleManager mgr { true };
-
-    explicit LifecycleFixture(QString const& toml, bool fakeCgroupTree = false)
-    {
-        cfg.loadFromTomlStrings(toml);
-        tabs.setConfigForTesting(&cfg);
-        media.setConfigForTesting(&cfg);
-        media.setTabManager(&tabs);
-        useMadeUpMemory(mgr);
-        mgr.setClockForTesting([this]() { return now; });
-        mgr.psiMonitor().setClockForTesting([this]() { return now; });
-        if (fakeCgroupTree) {
-            mgr.freezer().setFakeCgroupRootForTesting(fakeRoot.path());
-            // Same file write as the real backend would do, plus which thread did it.
-            mgr.freezer().setReclaimWriterForTesting([this](QString const& path, QByteArray const& payload) {
-                {
-                    std::lock_guard<std::mutex> lock(reclaimMutex);
-                    reclaimThreads.insert(QThread::currentThread());
-                }
-                QFile f(path);
-                if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
-                    return false;
-                return f.write(payload) == payload.size();
-            });
-            mgr.bind(&tabs, &media, &cfg);
-            return;
-        }
-        mgr.freezer().setTestBackendHooks(CgroupFreezer::TestBackendHooks {
-            .freezePid = [this](pid_t pid) {
-                frozenPids.insert(pid);
-                return true;
-            },
-            .thawPid = [this](pid_t pid) {
-                frozenPids.remove(pid);
-                return true;
-            },
-            .isPidFrozen = [this](pid_t pid) {
-                return frozenPids.contains(pid);
-            },
-        });
-        mgr.bind(&tabs, &media, &cfg);
-    }
-
-    ~LifecycleFixture()
-    {
-        mgr.thawAllAndShutdown();
-    }
-
-    // A sweep, then the memory.reclaim writes it started (they run on a worker thread).
-    void sweep()
-    {
-        mgr.runLifecycleSweepNow(now);
-        mgr.freezer().waitForReclaimsForTesting();
-    }
-
-    bool reclaimNeverOnThisThread()
-    {
-        std::lock_guard<std::mutex> lock(reclaimMutex);
-        return !reclaimThreads.contains(QThread::currentThread());
-    }
-};
 
 void testUpstreamBlockersKeepTabsLoaded()
 {
@@ -3708,38 +3668,26 @@ DiscardSnapshot rav30Snapshot(QString const& url, double seconds)
 
 void testRav30MediaWakeFromAnotherSpace()
 {
-    RavelConfig cfg(false);
-    cfg.loadFromTomlStrings(QStringLiteral(
+    QVector<Rav30Probe> probes;
+    QVector<QPair<int, QString>> commands;
+    int raised = 0;
+    LifecycleFixture fx(QStringLiteral(
         "[lifecycle]\n"
         "enabled = true\n"
         "freeze_after = \"2m\"\n"
-        "exempt_audio = true\n"));
-    TabManager tabs;
-    tabs.setConfigForTesting(&cfg);
-    MediaController media;
-    media.setConfigForTesting(&cfg);
-    media.setTabManager(&tabs);
+        "exempt_audio = true\n"), false, LifecycleFixture::Mode::MediaWake);
+    auto& tabs = fx.tabs;
+    auto& mgr = fx.mgr;
+    auto& cfg = fx.cfg;
+    auto& frozenPids = fx.frozenPids;
+    auto& fakeNow = fx.now;
+    auto& media = fx.media;
     media.setPollTreatsTabsAsLiveForTesting(true);
-    QVector<Rav30Probe> probes;
     media.setProbeTransportForTesting([&probes](int tabId, quint64 seq, std::function<void(QString const&)> cb) {
         probes.append(Rav30Probe { tabId, seq, std::move(cb) });
     });
-    QVector<QPair<int, QString>> commands;
     media.setCommandTransportForTesting([&commands](int tabId, QString const& js) { commands.append({ tabId, js }); });
-    int raised = 0;
     QObject::connect(&media, &MediaController::raiseWindowRequested, [&]() { ++raised; });
-
-    TabLifecycleManager mgr(true);
-    useMadeUpMemory(mgr);
-    qint64 fakeNow = 50'000'000;
-    mgr.setClockForTesting([&]() { return fakeNow; });
-    QSet<pid_t> frozenPids;
-    mgr.freezer().setTestBackendHooks(CgroupFreezer::TestBackendHooks {
-        .freezePid = [&](pid_t pid) { frozenPids.insert(pid); return true; },
-        .thawPid = [&](pid_t pid) { frozenPids.remove(pid); return true; },
-        .isPidFrozen = [&](pid_t pid) { return frozenPids.contains(pid); },
-    });
-    mgr.bind(&tabs, &media, &cfg);
 
     // Erik's setup: he is in his Personal Space; the video plays in a tab of his Test Space.
     int const home = tabs.createTab(QStringLiteral("https://home.example/"), true);

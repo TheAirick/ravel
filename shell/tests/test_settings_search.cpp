@@ -6,6 +6,7 @@
 #include <QString>
 #include <QStringList>
 
+#include <initializer_list>
 #include <iostream>
 
 namespace {
@@ -198,6 +199,23 @@ void test_internal_key_still_searchable()
           QStringLiteral("wg=%1(key='%2') sp=%3(key='%4')").arg(wgId, wgKey, spId, spKey));
 }
 
+struct Expect {
+    char const* prop;
+    char const* want;
+};
+
+void checkProperties(QJSValue const& res, char const* name, std::initializer_list<Expect> cases)
+{
+    QStringList diffs;
+    for (auto const& c : cases) {
+        QString const got = res.property(QString::fromLatin1(c.prop)).toString();
+        QString const want = QString::fromLatin1(c.want);
+        if (got != want)
+            diffs.append(QStringLiteral("%1='%2' (want '%3')").arg(QString::fromLatin1(c.prop), got, want));
+    }
+    check(diffs.isEmpty(), name, diffs.join(QStringLiteral("; ")));
+}
+
 void test_plain_value_labels()
 {
     QJSEngine engine;
@@ -241,11 +259,7 @@ void test_plain_value_labels()
         return;
     }
 
-    struct Expect {
-        char const* prop;
-        char const* want;
-    };
-    Expect const cases[] = {
+    checkProperties(res, "plain-value-labels", {
         { "startPageLayout", "Search, shortcuts and recently closed" },
         { "newTabPage", "Start page" },
         { "shortcutLabels", "On" },
@@ -259,15 +273,7 @@ void test_plain_value_labels()
         { "glassTintDefault", "None" },
         { "glassTintCustom", "Slate" },
         { "accentBlue", "Blue" },
-    };
-    QStringList diffs;
-    for (auto const& c : cases) {
-        QString const got = res.property(QString::fromLatin1(c.prop)).toString();
-        QString const want = QString::fromLatin1(c.want);
-        if (got != want)
-            diffs.append(QStringLiteral("%1='%2' (want '%3')").arg(QString::fromLatin1(c.prop), got, want));
-    }
-    check(diffs.isEmpty(), "plain-value-labels", diffs.join(QStringLiteral("; ")));
+    });
 }
 
 void test_duration_and_sleep_labels()
@@ -297,8 +303,7 @@ void test_duration_and_sleep_labels()
         check(false, "duration-and-sleep-labels", res.toString());
         return;
     }
-    struct Expect { char const* prop; char const* want; };
-    Expect const cases[] = {
+    checkProperties(res, "duration-and-sleep-labels", {
         { "d1s", "1 second" },
         { "d30s", "30 seconds" },
         { "d1m", "1 minute" },
@@ -311,15 +316,7 @@ void test_duration_and_sleep_labels()
         { "sleep45m", "Unload after 45 minutes" },
         { "archive24h", "24 hours" },
         { "archiveNever", "Never" },
-    };
-    QStringList diffs;
-    for (auto const& c : cases) {
-        QString const got = res.property(QString::fromLatin1(c.prop)).toString();
-        QString const want = QString::fromLatin1(c.want);
-        if (got != want)
-            diffs.append(QStringLiteral("%1='%2' (want '%3')").arg(QString::fromLatin1(c.prop), got, want));
-    }
-    check(diffs.isEmpty(), "duration-and-sleep-labels", diffs.join(QStringLiteral("; ")));
+    });
 }
 
 void test_fallback_browser_plain_name()
@@ -348,23 +345,14 @@ void test_fallback_browser_plain_name()
         check(false, "fallback-browser-plain-name", res.toString());
         return;
     }
-    struct Expect { char const* prop; char const* want; };
-    Expect const cases[] = {
+    checkProperties(res, "fallback-browser-plain-name", {
         { "autoVal", "Auto (Firefox)" },
         { "firefox", "Firefox" },
         { "ardia", "Ardia Nightly" },
         { "missing", "Not found" },
         { "noLauncherDesktop", "Not found" },
         { "customCmd", "/usr/bin/mybrowser" },
-    };
-    QStringList diffs;
-    for (auto const& c : cases) {
-        QString const got = res.property(QString::fromLatin1(c.prop)).toString();
-        QString const want = QString::fromLatin1(c.want);
-        if (got != want)
-            diffs.append(QStringLiteral("%1='%2' (want '%3')").arg(QString::fromLatin1(c.prop), got, want));
-    }
-    check(diffs.isEmpty(), "fallback-browser-plain-name", diffs.join(QStringLiteral("; ")));
+    });
 }
 
 void test_color_names_and_swatches()
@@ -390,8 +378,7 @@ void test_color_names_and_swatches()
         check(false, "color-names-and-swatches", res.toString());
         return;
     }
-    struct Expect { char const* prop; char const* want; };
-    Expect const cases[] = {
+    checkProperties(res, "color-names-and-swatches", {
         { "blueText", "Blue" },
         { "blueSwatch", "#7AA2F7" },
         { "sysText", "System" },
@@ -402,15 +389,7 @@ void test_color_names_and_swatches()
         { "slateSwatch", "#161B26" },
         { "noneText", "None" },
         { "noneSwatch", "" },
-    };
-    QStringList diffs;
-    for (auto const& c : cases) {
-        QString const got = res.property(QString::fromLatin1(c.prop)).toString();
-        QString const want = QString::fromLatin1(c.want);
-        if (got != want)
-            diffs.append(QStringLiteral("%1='%2' (want '%3')").arg(QString::fromLatin1(c.prop), got, want));
-    }
-    check(diffs.isEmpty(), "color-names-and-swatches", diffs.join(QStringLiteral("; ")));
+    });
 }
 
 void test_hidden_child_hints()
