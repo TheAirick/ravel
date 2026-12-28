@@ -436,10 +436,11 @@ public:
     QString externalAppPromptScheme() const { return m_externalAppPromptScheme; }
     bool externalAppPromptCanAlwaysAllow() const { return m_externalAppPromptCanAlwaysAllow; }
     Q_INVOKABLE void answerExternalAppPrompt(bool allow, bool alwaysAllow = false);
-    void triggerExternalAppPromptForTesting(
+    void requestExternalAppConfirmationForTesting(
         QString const& targetUrl,
         QString const& initiatorOrigin,
         QString const& appName,
+        QString const& handlerId,
         std::function<void(bool)> onComplete = {});
     bool beforeUnloadPending() const { return m_beforeUnloadPending; }
     bool editableFieldFocused() const { return m_editableFieldFocused; }
@@ -743,6 +744,12 @@ private:
         URL::URL const& url,
         URL::Origin const& initiatorOrigin,
         WebView::ExternalURLHandler const& handler,
+        Function<void(bool)> onComplete);
+    void handleExternalUrlConfirmationInternal(
+        QString const& targetUrl,
+        QString const& rawOrigin,
+        QString const& appName,
+        QString const& handlerId,
         Function<void(bool)> onComplete);
     void cancelPendingExternalAppPrompt(bool answerDeny = false);
     void loadUrlInternal(QString const& url, bool fromAgent);
@@ -1084,7 +1091,11 @@ private:
     QString m_externalAppPromptSite;
     QString m_externalAppPromptAppName;
     QString m_externalAppPromptScheme;
+    QString m_externalAppPromptHandlerId;
+    QString m_externalAppPromptSpaceId;
+    bool m_externalAppPromptIsPrivate { false };
     bool m_externalAppPromptCanAlwaysAllow { false };
+    quint64 m_externalAppPromptNavGen { 0 };
     Function<void(bool)> m_pendingBeforeUnloadCallback;
     bool m_beforeUnloadPending { false };
     bool m_editableFieldFocused { false };

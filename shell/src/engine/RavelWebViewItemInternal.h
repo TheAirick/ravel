@@ -3,6 +3,10 @@
 #include "DmaBufTextureImporter.h"
 #include "RavelWebViewItem.h"
 
+#include <LibURL/Origin.h>
+#include <LibURL/URL.h>
+#include <LibWebView/ExternalURLHandler.h>
+
 #include <QPointer>
 #include <QQuickWindow>
 #include <QString>
@@ -46,6 +50,15 @@ void clearAllPageViewCallbacks(RavelPageView& view);
 // (RavelWebViewItemPage.cpp).
 extern OwnPtr<RavelPageView> s_pendingAdoptedPageView;
 extern std::optional<bool> s_pendingAdoptedIsPrivate;
+
+// RAV-471: external-app confirmation requested on a hidden staging view before tab adoption.
+struct PendingAdoptedExternalUrlRequest {
+    URL::URL url;
+    URL::Origin initiatorOrigin;
+    NonnullRefPtr<WebView::ExternalURLHandler> handler;
+    Function<void(bool)> onComplete;
+};
+extern std::optional<PendingAdoptedExternalUrlRequest> s_pendingAdoptedExternalUrl;
 
 // RAV-189: the link Mini Ravel is about to load (RavelWebViewItemNavigation.cpp).
 struct PendingPeekNavigation {

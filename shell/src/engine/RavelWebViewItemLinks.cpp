@@ -101,6 +101,7 @@ struct StagingNewTabView {
     bool createdFromUserGesture { false };
     bool decided { false };
     RavelWebViewItem::LinkNavigation linkNavigation;
+    std::optional<PendingAdoptedExternalUrlRequest> deferredExternalUrl;
     std::function<void(QString const& targetUrl, RavelWebViewItem::LinkNavigation navigation)> onRouteToPeek;
     std::function<void()> onPromoteToTab;
 };
@@ -134,6 +135,11 @@ void releaseStagingNewTabEntry(std::unique_ptr<StagingNewTabView> entry)
 {
     if (!entry)
         return;
+    if (entry->deferredExternalUrl.has_value()) {
+        auto pending = std::exchange(entry->deferredExternalUrl, std::nullopt);
+        if (pending->onComplete)
+            pending->onComplete(false);
+    }
     clearStagingEntryCallbacks(*entry);
     entry->view.clear();
 }
@@ -170,9 +176,16 @@ void schedulePromoteStagingView(quint64 id)
         if (entry->view) {
             s_pendingAdoptedPageView = move(entry->view);
             s_pendingAdoptedIsPrivate = entry->isPrivate;
+            if (entry->deferredExternalUrl.has_value())
+                s_pendingAdoptedExternalUrl = std::exchange(entry->deferredExternalUrl, std::nullopt);
         }
         if (promoteCb)
             promoteCb();
+        if (s_pendingAdoptedExternalUrl.has_value()) {
+            auto unconsumed = std::exchange(s_pendingAdoptedExternalUrl, std::nullopt);
+            if (unconsumed->onComplete)
+                unconsumed->onComplete(false);
+        }
         if (s_pendingAdoptedPageView) {
             s_pendingAdoptedPageView.clear();
             s_pendingAdoptedIsPrivate.reset();
@@ -334,6 +347,37 @@ String RavelWebViewItem::createStagingPageViewForNewTab(
         if (loading)
             decideStagingNewTabView(id);
     };
+    rawView->on_request_external_url_confirmation = [id](
+                                                      URL::URL const& url,
+                                                      URL::Origin const& initiator_origin,
+                                                      WebView::ExternalURLHandler const& handler,
+                                                      Function<void(bool)> on_complete) {
+        auto& map = stagingNewTabViews();
+        auto it = map.find(id);
+        if (it == map.end() || !it->second) {
+            if (on_complete)
+                on_complete(false);
+            return;
+        }
+        auto& entry = *it->second;
+        if (entry.deferredExternalUrl.has_value()) {
+            auto prev = std::exchange(entry.deferredExternalUrl, std::nullopt);
+            if (prev->onComplete)
+                prev->onComplete(false);
+        }
+        entry.deferredExternalUrl = PendingAdoptedExternalUrlRequest {
+            .url = url,
+            .initiatorOrigin = initiator_origin,
+            .handler = NonnullRefPtr<WebView::ExternalURLHandler>(const_cast<WebView::ExternalURLHandler&>(handler)),
+            .onComplete = move(on_complete),
+        };
+        if (!entry.decided) {
+            entry.decided = true;
+            if (entry.fallbackTimer)
+                entry.fallbackTimer->stop();
+            schedulePromoteStagingView(id);
+        }
+    };
     rawView->on_close = [id]() {
         auto& map = stagingNewTabViews();
         auto it = map.find(id);
@@ -358,6 +402,11 @@ String RavelWebViewItem::createStagingPageViewForNewTab(
 void RavelWebViewItem::clearStagingNewTabViews()
 {
     s_pendingPeekNavigation.navigation = nullptr;
+    if (s_pendingAdoptedExternalUrl.has_value()) {
+        auto pending = std::exchange(s_pendingAdoptedExternalUrl, std::nullopt);
+        if (pending->onComplete)
+            pending->onComplete(false);
+    }
     if (s_pendingAdoptedPageView) {
         s_pendingAdoptedPageView.clear();
         s_pendingAdoptedIsPrivate.reset();

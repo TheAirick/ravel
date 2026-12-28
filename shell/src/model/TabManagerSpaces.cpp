@@ -1939,6 +1939,7 @@ bool TabManager::deleteWorkspace(QString const& id)
     if (auto* cfg = effectiveConfig())
         cfg->removeSpaceAutomationPolicy(id);
 
+    emit workspaceDeleted(id);
     emit workspacesChanged();
     emit activeWorkspaceChanged();
     emit structureChanged();

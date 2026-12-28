@@ -4,12 +4,12 @@
 #include "config/SafeFileRead.h"
 #include "engine/RavelWebApplication.h"
 #include "engine/StringUtils.h"
-#include "model/UrlDisplayParts.h"
 
 #include <LibURL/URL.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/ExternalURLHandler.h>
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
 #include <QGuiApplication>
@@ -28,20 +28,36 @@ namespace Ravel {
 
 namespace {
 
+QHash<WebView::ExternalURLHandler const*, ExternalProtocolHandler::DesktopHandlerInfo>& boundHandlerRegistry()
+{
+    static QHash<WebView::ExternalURLHandler const*, ExternalProtocolHandler::DesktopHandlerInfo> s_registry;
+    return s_registry;
+}
+
 class RavelExternalURLHandler final : public WebView::ExternalURLHandler {
 public:
-    RavelExternalURLHandler(String application_name, bool is_ladybird)
-        : WebView::ExternalURLHandler(move(application_name), is_ladybird)
+    RavelExternalURLHandler(ExternalProtocolHandler::DesktopHandlerInfo info, bool is_ladybird)
+        : WebView::ExternalURLHandler(ak_string_from_qstring(info.appName), is_ladybird)
+        , m_info(std::move(info))
     {
+        boundHandlerRegistry().insert(this, m_info);
+    }
+
+    ~RavelExternalURLHandler() override
+    {
+        boundHandlerRegistry().remove(this);
     }
 
     void launch(URL::URL const& url, LaunchCallback callback) const override
     {
         QString const serialized = qstring_from_ak_string(url.serialize());
-        bool const ok = ExternalProtocolHandler::instance()->launchUrl(serialized);
+        bool const ok = ExternalProtocolHandler::instance()->launchBoundHandler(m_info, serialized);
         if (callback)
             callback(ok);
     }
+
+private:
+    ExternalProtocolHandler::DesktopHandlerInfo m_info;
 };
 
 QSet<QString> const& deniedSchemes()
@@ -54,6 +70,8 @@ QSet<QString> const& deniedSchemes()
         QStringLiteral("ravel"),
         QStringLiteral("javascript"),
         QStringLiteral("file"),
+        QStringLiteral("filesystem"),
+        QStringLiteral("devtools"),
         QStringLiteral("data"),
         QStringLiteral("blob"),
         QStringLiteral("vbscript"),
@@ -104,6 +122,23 @@ QSet<QString> const& dispatcherBasenames()
     return kDispatchers;
 }
 
+QSet<QString> const& shellBasenames()
+{
+    static QSet<QString> const kShells = {
+        QStringLiteral("sh"),
+        QStringLiteral("bash"),
+        QStringLiteral("dash"),
+        QStringLiteral("zsh"),
+        QStringLiteral("fish"),
+        QStringLiteral("ksh"),
+        QStringLiteral("csh"),
+        QStringLiteral("tcsh"),
+        QStringLiteral("ash"),
+        QStringLiteral("busybox"),
+    };
+    return kShells;
+}
+
 bool isRavelProgramBasename(QString const& base)
 {
     QString const lower = base.trimmed().toLower();
@@ -125,11 +160,12 @@ bool isSafeDesktopId(QString const& desktopId)
 {
     if (desktopId.isEmpty() || desktopId.size() > 255)
         return false;
-    if (ExternalProtocolHandler::hasAsciiControlChars(desktopId))
+    if (ExternalProtocolHandler::hasControlChars(desktopId))
         return false;
     if (!desktopId.endsWith(QStringLiteral(".desktop"), Qt::CaseInsensitive))
         return false;
-    if (desktopId.startsWith(QLatin1Char('/'))
+    // Reject all path separators and traversal segments in desktop IDs.
+    if (desktopId.contains(QLatin1Char('/'))
         || desktopId.contains(QLatin1Char('\\'))
         || desktopId.contains(QStringLiteral(".."))) {
         return false;
@@ -137,13 +173,40 @@ bool isSafeDesktopId(QString const& desktopId)
     return true;
 }
 
-QString canonicalOrAbsolute(QString const& path)
+QString canonicalExistingFile(QString const& path)
 {
     if (path.isEmpty())
         return {};
     QFileInfo const fi(path);
-    QString const canon = fi.canonicalFilePath();
-    return canon.isEmpty() ? fi.absoluteFilePath() : canon;
+    if (!fi.exists() || !fi.isFile())
+        return {};
+    return fi.canonicalFilePath();
+}
+
+// Resolves an executable strictly via absolute path or explicit host PATH directories (NEVER CWD).
+QString resolveExecutableInPathDirs(QString const& name, QStringList const& pathDirs)
+{
+    if (name.isEmpty() || ExternalProtocolHandler::hasControlChars(name))
+        return {};
+
+    if (name.contains(QLatin1Char('/'))) {
+        if (!name.startsWith(QLatin1Char('/')))
+            return {}; // Refuse relative paths resolved against CWD.
+        QFileInfo const info(name);
+        if (!info.exists() || !info.isFile() || !info.isExecutable())
+            return {};
+        return QDir::cleanPath(info.absoluteFilePath());
+    }
+
+    for (QString const& dir : pathDirs) {
+        if (dir.isEmpty() || !dir.startsWith(QLatin1Char('/')))
+            continue;
+        QString const candidate = QDir(dir).filePath(name);
+        QFileInfo const info(candidate);
+        if (info.exists() && info.isFile() && info.isExecutable())
+            return QDir::cleanPath(info.absoluteFilePath());
+    }
+    return {};
 }
 
 QString unescapeDesktopValue(QString const& raw)
@@ -184,13 +247,39 @@ QString unescapeDesktopValue(QString const& raw)
     return out;
 }
 
-QStringList splitDesktopExecTokens(QString const& rawExec)
+bool isUnquotedExecReserved(QChar ch)
 {
-    QString const unescaped = unescapeDesktopValue(rawExec).trimmed();
-    if (unescaped.isEmpty() || ExternalProtocolHandler::hasAsciiControlChars(unescaped))
-        return {};
+    switch (ch.unicode()) {
+    case '\'':
+    case '\\':
+    case '>':
+    case '<':
+    case '~':
+    case '|':
+    case '&':
+    case ';':
+    case '$':
+    case '*':
+    case '?':
+    case '#':
+    case '(':
+    case ')':
+    case '`':
+        return true;
+    default:
+        return false;
+    }
+}
 
-    QStringList tokens;
+// Desktop Entry spec Exec tokenizer (aligned with BrowserDiscovery.cpp).
+// Rejects unquoted reserved characters, unclosed quotes, and field codes inside quotes.
+bool parseDesktopExecTokens(QString const& rawExec, QStringList& outTokens)
+{
+    outTokens.clear();
+    QString const unescaped = unescapeDesktopValue(rawExec).trimmed();
+    if (unescaped.isEmpty() || ExternalProtocolHandler::hasControlChars(unescaped))
+        return false;
+
     QString current;
     bool inToken = false;
     bool inQuotes = false;
@@ -202,56 +291,130 @@ QStringList splitDesktopExecTokens(QString const& rawExec)
                 inQuotes = false;
                 continue;
             }
-            if (ch == QLatin1Char('\\') && i + 1 < unescaped.size()) {
-                current.append(unescaped.at(++i));
-                continue;
+            if (ch == QLatin1Char('\\')) {
+                if (i + 1 >= unescaped.size())
+                    return false;
+                QChar const next = unescaped.at(i + 1);
+                if (next == QLatin1Char('"') || next == QLatin1Char('`')
+                    || next == QLatin1Char('$') || next == QLatin1Char('\\')) {
+                    current.append(next);
+                    ++i;
+                    continue;
+                }
+                return false;
+            }
+            if (ch == QLatin1Char('%') && i + 1 < unescaped.size()) {
+                QChar const next = unescaped.at(i + 1);
+                if (next == QLatin1Char('%')) {
+                    current.append(QStringLiteral("%%"));
+                    ++i;
+                    continue;
+                }
+                if (next.isLetter())
+                    return false; // Field code inside quoted token -> reject.
             }
             current.append(ch);
             continue;
         }
+
         if (ch.isSpace()) {
             if (inToken) {
-                tokens.append(current);
+                outTokens.append(current);
                 current.clear();
                 inToken = false;
             }
             continue;
         }
+
         if (ch == QLatin1Char('"')) {
             inQuotes = true;
             inToken = true;
             continue;
         }
+
+        if (isUnquotedExecReserved(ch))
+            return false;
+
         inToken = true;
         current.append(ch);
     }
+
     if (inQuotes)
-        return {};
+        return false;
     if (inToken)
-        tokens.append(current);
-    return tokens;
+        outTokens.append(current);
+    return !outTokens.isEmpty();
 }
 
-QString extractEffectiveExecProgram(QString const& rawExec)
+bool isEnvBasename(QString const& programPath, QString const& canonicalPath)
 {
-    QStringList const tokens = splitDesktopExecTokens(rawExec);
-    if (tokens.isEmpty())
-        return {};
+    QString const base = QFileInfo(programPath).fileName().toLower();
+    QString const canonBase = QFileInfo(canonicalPath).fileName().toLower();
+    return base == QStringLiteral("env") || canonBase == QStringLiteral("env");
+}
 
-    QString prog = tokens.first();
-    QString const base = QFileInfo(prog).fileName().toLower();
-    if (base == QStringLiteral("env")) {
-        for (qsizetype i = 1; i < tokens.size(); ++i) {
-            QString const& tok = tokens.at(i);
+// Extracts the real command token behind `env [OPTIONS] [NAME=VAL ...] COMMAND [ARGS...]`.
+// Rejects `-S`/`--split-string` (arbitrary string splitting) and malformed/missing operands.
+bool unwrapEnvCommandToken(QStringList const& args, QString& outCommandToken)
+{
+    outCommandToken.clear();
+    bool endOfOptions = false;
+    for (qsizetype i = 0; i < args.size(); ++i) {
+        QString const& tok = args.at(i);
+        if (!endOfOptions) {
+            if (tok == QStringLiteral("--")) {
+                endOfOptions = true;
+                continue;
+            }
+            if (tok == QStringLiteral("-S") || tok.startsWith(QStringLiteral("-S"))
+                || tok == QStringLiteral("--split-string")
+                || tok.startsWith(QStringLiteral("--split-string="))) {
+                return false; // Refuse shell-like re-splitting.
+            }
+            if (tok == QStringLiteral("-u") || tok == QStringLiteral("--unset")
+                || tok == QStringLiteral("-C") || tok == QStringLiteral("--chdir")) {
+                if (i + 1 >= args.size())
+                    return false;
+                ++i; // Skip the option's operand.
+                continue;
+            }
+            if (tok.startsWith(QStringLiteral("-u")) || tok.startsWith(QStringLiteral("--unset="))
+                || tok.startsWith(QStringLiteral("-C")) || tok.startsWith(QStringLiteral("--chdir="))) {
+                continue;
+            }
+            if (tok == QStringLiteral("-i") || tok == QStringLiteral("-")
+                || tok == QStringLiteral("-0") || tok == QStringLiteral("--null")
+                || tok == QStringLiteral("-v") || tok == QStringLiteral("--debug")
+                || tok == QStringLiteral("--ignore-environment")
+                || tok.startsWith(QStringLiteral("--default-signal"))
+                || tok.startsWith(QStringLiteral("--ignore-signal"))
+                || tok.startsWith(QStringLiteral("--block-signal"))
+                || tok == QStringLiteral("--list-signal-handling")) {
+                continue;
+            }
             if (tok.startsWith(QLatin1Char('-')))
-                continue;
-            if (tok.contains(QLatin1Char('=')) && !tok.contains(QLatin1Char('/')))
-                continue;
-            prog = tok;
-            break;
+                return false; // Unknown env flag: fail closed rather than misparsing operand.
         }
+        // `NAME=VALUE` assignment: valid env var name before `=`, no `/` before `=`.
+        qsizetype const eq = tok.indexOf(QLatin1Char('='));
+        if (eq > 0 && !tok.left(eq).contains(QLatin1Char('/'))) {
+            bool validVar = true;
+            for (qsizetype k = 0; k < eq; ++k) {
+                ushort const u = tok.at(k).unicode();
+                bool const ok = (u >= 'A' && u <= 'Z') || (u >= 'a' && u <= 'z')
+                    || u == '_' || (k > 0 && u >= '0' && u <= '9');
+                if (!ok) {
+                    validVar = false;
+                    break;
+                }
+            }
+            if (validVar)
+                continue;
+        }
+        outCommandToken = tok;
+        return !outCommandToken.isEmpty();
     }
-    return prog;
+    return false;
 }
 
 QMap<QString, QString> parseDesktopEntrySection(QString const& content)
@@ -364,7 +527,7 @@ void scanMimeAppsFile(QString const& filePath, QString const& targetMimeLower, M
                 continue;
             switch (section) {
             case Section::Default:
-                if (!out.defaults.contains(id))
+                if (!out.removed.contains(id) && !out.defaults.contains(id))
                     out.defaults.append(id);
                 break;
             case Section::Added:
@@ -377,6 +540,44 @@ void scanMimeAppsFile(QString const& filePath, QString const& targetMimeLower, M
             case Section::None:
                 break;
             }
+        }
+    }
+}
+
+void scanDefaultsListFile(
+    QString const& filePath,
+    QString const& targetMimeLower,
+    QSet<QString> const& removed,
+    QStringList& outIds)
+{
+    ReadFileResult const read = readRegularFileUtf8(filePath, ExternalProtocolHandler::kMaxMimeFileBytes);
+    if (read.status != ReadFileStatus::Ok)
+        return;
+
+    bool inDefaults = false;
+    QStringList const lines = read.content.split(QLatin1Char('\n'));
+    for (QString line : lines) {
+        if (line.endsWith(QLatin1Char('\r')))
+            line.chop(1);
+        QString const trimmed = line.trimmed();
+        if (trimmed.isEmpty() || trimmed.startsWith(QLatin1Char('#')))
+            continue;
+        if (trimmed.startsWith(QLatin1Char('[')) && trimmed.endsWith(QLatin1Char(']'))) {
+            inDefaults = (trimmed == QStringLiteral("[Default Applications]"));
+            continue;
+        }
+        if (!inDefaults)
+            continue;
+        qsizetype const eq = trimmed.indexOf(QLatin1Char('='));
+        if (eq <= 0)
+            continue;
+        if (trimmed.left(eq).trimmed().toLower() != targetMimeLower)
+            continue;
+        QString const val = trimmed.mid(eq + 1).trimmed();
+        for (QString const& rawItem : val.split(QLatin1Char(';'), Qt::SkipEmptyParts)) {
+            QString const id = rawItem.trimmed();
+            if (isSafeDesktopId(id) && !removed.contains(id) && !outIds.contains(id))
+                outIds.append(id);
         }
     }
 }
@@ -423,6 +624,7 @@ bool isSelfRavelDesktop(
     QString const& desktopId,
     QString const& filePath,
     QString const& execProgram,
+    QString const& canonicalExec,
     ExternalProtocolHandler::LookupEnv const& env)
 {
     QString const normId = normalizeDesktopId(desktopId);
@@ -435,12 +637,29 @@ bool isSelfRavelDesktop(
             return true;
     }
     if (!env.selfDesktopFile.isEmpty() && !filePath.isEmpty()) {
-        if (canonicalOrAbsolute(filePath) == canonicalOrAbsolute(env.selfDesktopFile))
+        QString const a = canonicalExistingFile(filePath);
+        QString const b = canonicalExistingFile(env.selfDesktopFile);
+        if (!a.isEmpty() && a == b)
             return true;
     }
-    if (!execProgram.isEmpty()) {
-        QString const base = QFileInfo(execProgram).fileName();
-        if (isRavelProgramBasename(base))
+    if (!env.selfExecutable.isEmpty() && !canonicalExec.isEmpty()) {
+        QString const selfCanon = canonicalExistingFile(env.selfExecutable);
+        if (!selfCanon.isEmpty() && canonicalExec == selfCanon)
+            return true;
+    }
+    for (QString const& p : { execProgram, canonicalExec }) {
+        if (p.isEmpty())
+            continue;
+        if (isRavelProgramBasename(QFileInfo(p).fileName()))
+            return true;
+    }
+    return false;
+}
+
+bool hasRawWhitespace(QString const& text)
+{
+    for (QChar const ch : text) {
+        if (ch.isSpace())
             return true;
     }
     return false;
@@ -478,8 +697,14 @@ void ExternalProtocolHandler::setTabManager(QObject* manager)
     if (m_tabManager)
         disconnect(m_tabManager, nullptr, this, nullptr);
     m_tabManager = manager;
-    if (m_tabManager)
-        connect(m_tabManager, SIGNAL(privateSessionReset()), this, SLOT(onPrivateSessionReset()));
+    if (m_tabManager) {
+        if (m_tabManager->metaObject()->indexOfSignal("privateSessionReset()") >= 0)
+            connect(m_tabManager, SIGNAL(privateSessionReset()), this, SLOT(onPrivateSessionReset()));
+        if (m_tabManager->metaObject()->indexOfSignal("workspaceDeleted(QString)") >= 0)
+            connect(m_tabManager, SIGNAL(workspaceDeleted(QString)), this, SLOT(onWorkspaceDeleted(QString)));
+        if (m_tabManager->metaObject()->indexOfSignal("workspaceLeftSandbox(QString)") >= 0)
+            connect(m_tabManager, SIGNAL(workspaceLeftSandbox(QString)), this, SLOT(onWorkspaceDeleted(QString)));
+    }
     emit tabManagerChanged();
 }
 
@@ -509,14 +734,14 @@ void ExternalProtocolHandler::attachToWebApplication()
             QString const serialized = qstring_from_ak_string(url.serialize());
             DesktopHandlerInfo const info = safeThis->resolveForUrl(serialized);
             if (info.refusedLoopback && info.isSelfRavel) {
-                callback(adopt_ref(*new RavelExternalURLHandler(ak_string_from_qstring(info.appName), /*is_ladybird=*/true)));
+                callback(adopt_ref(*new RavelExternalURLHandler(info, /*is_ladybird=*/true)));
                 return;
             }
-            if (!info.found || info.refusedLoopback) {
+            if (!info.found || info.refusedLoopback || info.refusedShell || info.refusedMissingBinary) {
                 callback(nullptr);
                 return;
             }
-            callback(adopt_ref(*new RavelExternalURLHandler(ak_string_from_qstring(info.appName), /*is_ladybird=*/false)));
+            callback(adopt_ref(*new RavelExternalURLHandler(info, /*is_ladybird=*/false)));
         });
 }
 
@@ -526,11 +751,12 @@ void ExternalProtocolHandler::detachFromWebApplication()
         RavelWebApplication::the().set_external_url_handler_resolver({});
 }
 
-bool ExternalProtocolHandler::hasAsciiControlChars(QString const& text)
+bool ExternalProtocolHandler::hasControlChars(QString const& text)
 {
     for (QChar const ch : text) {
         ushort const u = ch.unicode();
-        if (u < 0x20 || u == 0x7F)
+        // Block all C0 (0x00..0x1F), DEL (0x7F), and C1 (0x80..0x9F) control characters.
+        if (u < 0x20 || (u >= 0x7F && u <= 0x9F))
             return true;
     }
     return false;
@@ -541,11 +767,13 @@ bool ExternalProtocolHandler::isValidSchemeSyntax(QString const& scheme)
     if (scheme.isEmpty() || scheme.size() > kMaxSchemeLength)
         return false;
     ushort const first = scheme.at(0).unicode();
-    if (first < 'a' || first > 'z')
+    bool const firstAlpha = (first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z');
+    if (!firstAlpha)
         return false;
     for (qsizetype i = 1; i < scheme.size(); ++i) {
         ushort const u = scheme.at(i).unicode();
         bool const ok = (u >= 'a' && u <= 'z')
+            || (u >= 'A' && u <= 'Z')
             || (u >= '0' && u <= '9')
             || u == '+'
             || u == '.'
@@ -556,40 +784,66 @@ bool ExternalProtocolHandler::isValidSchemeSyntax(QString const& scheme)
     return true;
 }
 
-bool ExternalProtocolHandler::isDeniedScheme(QString const& scheme)
+QString ExternalProtocolHandler::normalizeScheme(QString const& rawScheme)
 {
-    if (!isValidSchemeSyntax(scheme))
+    if (!isValidSchemeSyntax(rawScheme))
+        return {};
+    return rawScheme.toLower();
+}
+
+bool ExternalProtocolHandler::isSingleLetterScheme(QString const& normalizedScheme)
+{
+    return normalizedScheme.size() == 1;
+}
+
+bool ExternalProtocolHandler::isDeniedScheme(QString const& rawScheme)
+{
+    QString const norm = normalizeScheme(rawScheme);
+    if (norm.isEmpty())
         return true;
-    if (scheme.size() == 1)
+    if (isSingleLetterScheme(norm))
         return true;
-    return deniedSchemes().contains(scheme);
+    return deniedSchemes().contains(norm);
 }
 
 QString ExternalProtocolHandler::extractScheme(QString const& rawUrl)
 {
-    if (rawUrl.isEmpty() || hasAsciiControlChars(rawUrl))
+    if (rawUrl.isEmpty() || rawUrl.size() > kMaxUrlLength || hasControlChars(rawUrl))
         return {};
     qsizetype const colon = rawUrl.indexOf(QLatin1Char(':'));
     if (colon <= 0)
         return {};
-    QString const scheme = rawUrl.left(colon);
-    if (!isValidSchemeSyntax(scheme))
-        return {};
-    return scheme;
+    return normalizeScheme(rawUrl.left(colon));
 }
 
 ExternalProtocolHandler::UrlClassification ExternalProtocolHandler::classifyUrl(QString const& rawUrl)
 {
-    if (rawUrl.isEmpty() || hasAsciiControlChars(rawUrl))
+    if (rawUrl.isEmpty() || rawUrl.size() > kMaxUrlLength)
         return UrlClassification::Invalid;
+    QByteArray const utf8 = rawUrl.toUtf8();
+    if (utf8.size() > kMaxUrlLength)
+        return UrlClassification::Invalid;
+    if (hasControlChars(rawUrl) || hasRawWhitespace(rawUrl))
+        return UrlClassification::Invalid;
+
     qsizetype const colon = rawUrl.indexOf(QLatin1Char(':'));
-    if (colon <= 0)
+    if (colon <= 0 || colon + 1 >= rawUrl.size())
         return UrlClassification::Invalid;
-    QString const scheme = rawUrl.left(colon);
-    if (!isValidSchemeSyntax(scheme))
+
+    QString const scheme = normalizeScheme(rawUrl.left(colon));
+    if (scheme.isEmpty())
         return UrlClassification::Invalid;
+
+    // Strict RFC 3986 URI check on the complete bounded input (no tolerant fallback).
+    QUrl const strict = QUrl::fromEncoded(utf8, QUrl::StrictMode);
+    if (!strict.isValid() || strict.isRelative())
+        return UrlClassification::Invalid;
+    if (strict.scheme().toLower() != scheme)
+        return UrlClassification::Invalid;
+
     if (isDeniedScheme(scheme))
         return UrlClassification::Denied;
+
     return UrlClassification::Allowed;
 }
 
@@ -639,6 +893,15 @@ ExternalProtocolHandler::LookupEnv ExternalProtocolHandler::systemLookupEnv()
             env.dataDirs.append(d);
     }
 
+    QString const pathRaw = readEnv(QStringLiteral("PATH"));
+    QString const effectivePath = pathRaw.isEmpty()
+        ? QStringLiteral("/usr/local/bin:/usr/bin:/bin")
+        : pathRaw;
+    for (QString const& d : effectivePath.split(QLatin1Char(':'), Qt::SkipEmptyParts)) {
+        if (d.startsWith(QLatin1Char('/')) && !env.pathDirs.contains(d))
+            env.pathDirs.append(d);
+    }
+
     QString const currentDesktop = readEnv(QStringLiteral("XDG_CURRENT_DESKTOP"));
     for (QString const& d : currentDesktop.split(QLatin1Char(':'), Qt::SkipEmptyParts)) {
         QString const clean = d.trimmed().toLower();
@@ -653,6 +916,8 @@ ExternalProtocolHandler::LookupEnv ExternalProtocolHandler::systemLookupEnv()
     else if (!env.selfDesktopId.endsWith(QStringLiteral(".desktop"), Qt::CaseInsensitive))
         env.selfDesktopId += QStringLiteral(".desktop");
 
+    env.selfExecutable = QCoreApplication::applicationFilePath();
+
     QString const launchedFile = readEnv(QStringLiteral("GIO_LAUNCHED_DESKTOP_FILE"));
     QString const launchedPidStr = readEnv(QStringLiteral("GIO_LAUNCHED_DESKTOP_FILE_PID"));
     bool pidOk = false;
@@ -661,6 +926,22 @@ ExternalProtocolHandler::LookupEnv ExternalProtocolHandler::systemLookupEnv()
         env.selfDesktopFile = launchedFile;
 
     return env;
+}
+
+bool ExternalProtocolHandler::isShellProgram(QString const& programToken)
+{
+    QString const trimmed = programToken.trimmed();
+    if (trimmed.isEmpty())
+        return false;
+    QString const base = QFileInfo(trimmed).fileName().toLower();
+    if (shellBasenames().contains(base))
+        return true;
+    if (trimmed.startsWith(QLatin1Char('/'))) {
+        QString const canon = canonicalExistingFile(trimmed);
+        if (!canon.isEmpty() && shellBasenames().contains(QFileInfo(canon).fileName().toLower()))
+            return true;
+    }
+    return false;
 }
 
 bool ExternalProtocolHandler::isLoopbackDesktopId(QString const& desktopId, QString const& selfDesktopId)
@@ -684,7 +965,7 @@ bool ExternalProtocolHandler::isLoopbackDesktopId(QString const& desktopId, QStr
     return false;
 }
 
-bool ExternalProtocolHandler::isLoopbackOrDispatcherProgram(QString const& programToken)
+bool ExternalProtocolHandler::isLoopbackOrDispatcherProgram(QString const& programToken, QString const& selfExecutable)
 {
     QString const trimmed = programToken.trimmed();
     if (trimmed.isEmpty())
@@ -692,11 +973,18 @@ bool ExternalProtocolHandler::isLoopbackOrDispatcherProgram(QString const& progr
     QString const base = QFileInfo(trimmed).fileName().toLower();
     if (isRavelProgramBasename(base) || dispatcherBasenames().contains(base))
         return true;
-    QString const canon = canonicalOrAbsolute(trimmed);
-    if (!canon.isEmpty()) {
-        QString const canonBase = QFileInfo(canon).fileName().toLower();
-        if (isRavelProgramBasename(canonBase) || dispatcherBasenames().contains(canonBase))
-            return true;
+    if (trimmed.startsWith(QLatin1Char('/'))) {
+        QString const canon = canonicalExistingFile(trimmed);
+        if (!canon.isEmpty()) {
+            QString const canonBase = QFileInfo(canon).fileName().toLower();
+            if (isRavelProgramBasename(canonBase) || dispatcherBasenames().contains(canonBase))
+                return true;
+            if (!selfExecutable.isEmpty()) {
+                QString const selfCanon = canonicalExistingFile(selfExecutable);
+                if (!selfCanon.isEmpty() && canon == selfCanon)
+                    return true;
+            }
+        }
     }
     return false;
 }
@@ -731,8 +1019,8 @@ QString ExternalProtocolHandler::sanitizeDisplayName(QString const& rawName, QSt
     out = out.trimmed();
     if (!out.isEmpty())
         return out;
-    QString const fallback = fallbackScheme.trimmed().toLower();
-    return isValidSchemeSyntax(fallback) ? fallback : QStringLiteral("external app");
+    QString const fallback = normalizeScheme(fallbackScheme.trimmed());
+    return !fallback.isEmpty() ? fallback : QStringLiteral("external app");
 }
 
 QString ExternalProtocolHandler::parseDesktopName(QString const& content, QString const& locale)
@@ -752,6 +1040,91 @@ QString ExternalProtocolHandler::parseDesktopName(QString const& content, QStrin
     return unescapeDesktopValue(name).trimmed();
 }
 
+QString ExternalProtocolHandler::makeHandlerId(QString const& desktopId, QString const& canonicalExecutable)
+{
+    if (desktopId.isEmpty() || canonicalExecutable.isEmpty())
+        return {};
+    return QStringLiteral("desktop:") + desktopId.trimmed() + QLatin1Char(':') + canonicalExecutable;
+}
+
+QStringList ExternalProtocolHandler::expandDesktopArgTemplate(
+    QStringList const& argTemplate,
+    QString const& exactUrl,
+    QString const& appName,
+    QString const& desktopFilePath)
+{
+    QStringList out;
+    bool urlInserted = false;
+
+    for (QString const& tok : argTemplate) {
+        if (tok == QStringLiteral("%u") || tok == QStringLiteral("%U")
+            || tok == QStringLiteral("%f") || tok == QStringLiteral("%F")) {
+            out.append(exactUrl);
+            urlInserted = true;
+            continue;
+        }
+        if (tok == QStringLiteral("%i")
+            || tok == QStringLiteral("%d") || tok == QStringLiteral("%D")
+            || tok == QStringLiteral("%n") || tok == QStringLiteral("%N")
+            || tok == QStringLiteral("%v") || tok == QStringLiteral("%m")) {
+            continue;
+        }
+        if (tok == QStringLiteral("%c")) {
+            if (!appName.isEmpty())
+                out.append(appName);
+            continue;
+        }
+        if (tok == QStringLiteral("%k")) {
+            if (!desktopFilePath.isEmpty())
+                out.append(desktopFilePath);
+            continue;
+        }
+
+        QString expanded;
+        expanded.reserve(tok.size());
+        for (qsizetype i = 0; i < tok.size(); ++i) {
+            QChar const ch = tok.at(i);
+            if (ch == QLatin1Char('%') && i + 1 < tok.size()) {
+                QChar const code = tok.at(i + 1);
+                if (code == QLatin1Char('%')) {
+                    expanded.append(QLatin1Char('%'));
+                    ++i;
+                    continue;
+                }
+                if (code == QLatin1Char('u') || code == QLatin1Char('U')
+                    || code == QLatin1Char('f') || code == QLatin1Char('F')) {
+                    expanded.append(exactUrl);
+                    urlInserted = true;
+                    ++i;
+                    continue;
+                }
+                if (code == QLatin1Char('c')) {
+                    expanded.append(appName);
+                    ++i;
+                    continue;
+                }
+                if (code == QLatin1Char('k')) {
+                    expanded.append(desktopFilePath);
+                    ++i;
+                    continue;
+                }
+                if (code == QLatin1Char('i') || code == QLatin1Char('d') || code == QLatin1Char('D')
+                    || code == QLatin1Char('n') || code == QLatin1Char('N')
+                    || code == QLatin1Char('v') || code == QLatin1Char('m')) {
+                    ++i;
+                    continue;
+                }
+            }
+            expanded.append(ch);
+        }
+        out.append(expanded);
+    }
+
+    if (!urlInserted)
+        out.append(exactUrl);
+    return out;
+}
+
 ExternalProtocolHandler::DesktopHandlerInfo ExternalProtocolHandler::parseDesktopContent(
     QString const& content,
     QString const& filePath,
@@ -760,7 +1133,7 @@ ExternalProtocolHandler::DesktopHandlerInfo ExternalProtocolHandler::parseDeskto
     LookupEnv const& env)
 {
     DesktopHandlerInfo info;
-    info.scheme = scheme;
+    info.scheme = normalizeScheme(scheme);
     info.desktopId = desktopId;
     info.desktopFilePath = filePath;
 
@@ -769,14 +1142,10 @@ ExternalProtocolHandler::DesktopHandlerInfo ExternalProtocolHandler::parseDeskto
         return info;
     if (fields.value(QStringLiteral("Type")) != QStringLiteral("Application"))
         return info;
-
-    QString const rawExec = fields.value(QStringLiteral("Exec"));
-    QString const execProgram = extractEffectiveExecProgram(rawExec);
-    if (execProgram.isEmpty())
+    if (fields.value(QStringLiteral("Terminal")).compare(QStringLiteral("true"), Qt::CaseInsensitive) == 0)
         return info;
 
-    info.execProgram = execProgram;
-
+    // Resolve human-friendly display name first (used for self/error metadata too).
     QString name;
     if (!env.locale.isEmpty()) {
         name = fields.value(QStringLiteral("Name[%1]").arg(env.locale));
@@ -788,26 +1157,88 @@ ExternalProtocolHandler::DesktopHandlerInfo ExternalProtocolHandler::parseDeskto
     }
     if (name.isEmpty())
         name = fields.value(QStringLiteral("Name"));
-    info.appName = sanitizeDisplayName(unescapeDesktopValue(name), scheme);
+    info.appName = sanitizeDisplayName(unescapeDesktopValue(name), info.scheme);
 
-    bool const selfRavel = isSelfRavelDesktop(desktopId, filePath, execProgram, env);
+    // TryExec availability check against explicit host PATH (never CWD).
+    QString const tryExec = fields.value(QStringLiteral("TryExec")).trimmed();
+    if (!tryExec.isEmpty() && resolveExecutableInPathDirs(tryExec, env.pathDirs).isEmpty()) {
+        info.refusedMissingBinary = true;
+        return info;
+    }
+
+    QStringList execTokens;
+    if (!parseDesktopExecTokens(fields.value(QStringLiteral("Exec")), execTokens))
+        return info;
+
+    QString const rawProgram = execTokens.first();
+    QStringList const argTemplate = execTokens.mid(1);
+    QString const resolvedProgram = resolveExecutableInPathDirs(rawProgram, env.pathDirs);
+    if (resolvedProgram.isEmpty()) {
+        info.refusedMissingBinary = true;
+        return info;
+    }
+    QString const canonicalProgram = canonicalExistingFile(resolvedProgram);
+    if (canonicalProgram.isEmpty()) {
+        info.refusedMissingBinary = true;
+        return info;
+    }
+
+    info.execProgram = resolvedProgram;
+    info.canonicalExecutable = canonicalProgram;
+    info.argTemplate = argTemplate;
+
+    // Check both the primary program and any `env`-wrapped target binary against
+    // shell, Ravel self, and dispatcher blocklists (including symlink targets!).
+    QString effectiveProgram = resolvedProgram;
+    QString effectiveCanonical = canonicalProgram;
+    if (isEnvBasename(resolvedProgram, canonicalProgram)) {
+        QString wrappedToken;
+        if (!unwrapEnvCommandToken(argTemplate, wrappedToken)) {
+            info.refusedShell = true;
+            return info;
+        }
+        QString const resolvedWrapped = resolveExecutableInPathDirs(wrappedToken, env.pathDirs);
+        if (resolvedWrapped.isEmpty()) {
+            info.refusedMissingBinary = true;
+            return info;
+        }
+        QString const canonicalWrapped = canonicalExistingFile(resolvedWrapped);
+        if (canonicalWrapped.isEmpty()) {
+            info.refusedMissingBinary = true;
+            return info;
+        }
+        effectiveProgram = resolvedWrapped;
+        effectiveCanonical = canonicalWrapped;
+    }
+
+    if (isShellProgram(effectiveProgram) || isShellProgram(effectiveCanonical)) {
+        info.refusedShell = true;
+        return info;
+    }
+
+    bool const selfRavel = isSelfRavelDesktop(desktopId, filePath, effectiveProgram, effectiveCanonical, env);
     if (selfRavel
         || isLoopbackDesktopId(desktopId, env.selfDesktopId)
-        || isLoopbackOrDispatcherProgram(execProgram)) {
+        || isLoopbackOrDispatcherProgram(effectiveProgram, env.selfExecutable)
+        || isLoopbackOrDispatcherProgram(effectiveCanonical, env.selfExecutable)) {
         info.refusedLoopback = true;
         info.isSelfRavel = selfRavel;
         return info;
     }
 
+    // Bind identity to the desktop ID AND the effective canonical executable so a wrapper
+    // symlink/default swap cannot silently transfer approval to a different binary.
+    info.handlerId = makeHandlerId(desktopId, effectiveCanonical);
     info.found = true;
     return info;
 }
 
 ExternalProtocolHandler::DesktopHandlerInfo ExternalProtocolHandler::resolveHandlerInEnv(
-    QString const& scheme,
+    QString const& rawScheme,
     LookupEnv const& env)
 {
-    if (isDeniedScheme(scheme))
+    QString const scheme = normalizeScheme(rawScheme);
+    if (scheme.isEmpty() || isDeniedScheme(scheme))
         return {};
 
     QString const targetMime = QStringLiteral("x-scheme-handler/") + scheme;
@@ -846,7 +1277,7 @@ ExternalProtocolHandler::DesktopHandlerInfo ExternalProtocolHandler::resolveHand
             refused.scheme = scheme;
             refused.desktopId = desktopId;
             refused.refusedLoopback = true;
-            refused.isSelfRavel = isSelfRavelDesktop(desktopId, {}, {}, env);
+            refused.isSelfRavel = isSelfRavelDesktop(desktopId, {}, {}, {}, env);
             refused.appName = sanitizeDisplayName({}, scheme);
             return refused;
         }
@@ -859,23 +1290,42 @@ ExternalProtocolHandler::DesktopHandlerInfo ExternalProtocolHandler::resolveHand
         return parseDesktopContent(read.content, filePath, desktopId, scheme, env);
     };
 
-    // 1. Explicit [Default Applications]
+    // 1. Explicit [Default Applications] from mimeapps.list (respecting higher-priority removals).
     for (QString const& id : entries.defaults) {
+        if (entries.removed.contains(id))
+            continue;
         DesktopHandlerInfo res = tryDesktopId(id);
-        if (res.found || res.refusedLoopback)
+        if (res.found || res.refusedLoopback || res.refusedShell)
             return res;
     }
 
-    // 2. [Added Associations]
+    // 2. Legacy/distro defaults.list in $dataDir/applications/defaults.list.
+    QStringList defaultsListIds;
+    for (QString const& dataDir : env.dataDirs) {
+        if (dataDir.isEmpty())
+            continue;
+        scanDefaultsListFile(
+            QDir(dataDir).filePath(QStringLiteral("applications/defaults.list")),
+            targetMime,
+            entries.removed,
+            defaultsListIds);
+    }
+    for (QString const& id : defaultsListIds) {
+        DesktopHandlerInfo res = tryDesktopId(id);
+        if (res.found || res.refusedLoopback || res.refusedShell)
+            return res;
+    }
+
+    // 3. [Added Associations] from mimeapps.list.
     for (QString const& id : entries.added) {
         if (entries.removed.contains(id))
             continue;
         DesktopHandlerInfo res = tryDesktopId(id);
-        if (res.found || res.refusedLoopback)
+        if (res.found || res.refusedLoopback || res.refusedShell)
             return res;
     }
 
-    // 3. applications/mimeinfo.cache ([MIME Cache])
+    // 4. applications/mimeinfo.cache ([MIME Cache]).
     QStringList cachedIds;
     for (QString const& dataDir : env.dataDirs) {
         if (dataDir.isEmpty())
@@ -885,11 +1335,11 @@ ExternalProtocolHandler::DesktopHandlerInfo ExternalProtocolHandler::resolveHand
     }
     for (QString const& id : cachedIds) {
         DesktopHandlerInfo res = tryDesktopId(id);
-        if (res.found || res.refusedLoopback)
+        if (res.found || res.refusedLoopback || res.refusedShell)
             return res;
     }
 
-    // 4. Fallback scan of .desktop files in $dataDir/applications/ declaring MimeType=x-scheme-handler/<scheme>
+    // 5. Fallback scan of .desktop files in $dataDir/applications/ declaring MimeType=x-scheme-handler/<scheme>.
     QSet<QString> seenIds;
     int filesScanned = 0;
     constexpr int kMaxDesktopFilesScanned = 512;
@@ -915,7 +1365,7 @@ ExternalProtocolHandler::DesktopHandlerInfo ExternalProtocolHandler::resolveHand
             if (!desktopFieldsDeclareMime(fields, targetMime))
                 continue;
             DesktopHandlerInfo res = parseDesktopContent(read.content, fullPath, fileName, scheme, env);
-            if (res.found || res.refusedLoopback)
+            if (res.found || res.refusedLoopback || res.refusedShell)
                 return res;
         }
     }
@@ -931,51 +1381,126 @@ ExternalProtocolHandler::DesktopHandlerInfo ExternalProtocolHandler::resolveForU
     if (scheme.isEmpty())
         return {};
 
+    LookupEnv const env = m_lookupEnvOverrideForTesting.has_value()
+        ? *m_lookupEnvOverrideForTesting
+        : systemLookupEnv();
+
     if (m_lookupHookForTesting) {
         DesktopHandlerInfo info = m_lookupHookForTesting(scheme);
         info.scheme = scheme;
-        if (!info.found && !info.refusedLoopback)
+        if (!info.found && !info.refusedLoopback && !info.refusedShell)
             return {};
-        LookupEnv const env = systemLookupEnv();
+        if (info.canonicalExecutable.isEmpty() && !info.execProgram.isEmpty())
+            info.canonicalExecutable = canonicalExistingFile(info.execProgram);
+        if (isShellProgram(info.execProgram) || isShellProgram(info.canonicalExecutable)) {
+            info.found = false;
+            info.refusedShell = true;
+            return info;
+        }
         bool const selfRavel = info.isSelfRavel
-            || isSelfRavelDesktop(info.desktopId, info.desktopFilePath, info.execProgram, env);
+            || isSelfRavelDesktop(info.desktopId, info.desktopFilePath, info.execProgram, info.canonicalExecutable, env);
         if (info.refusedLoopback
             || selfRavel
             || isLoopbackDesktopId(info.desktopId, env.selfDesktopId)
-            || isLoopbackOrDispatcherProgram(info.execProgram)) {
+            || isLoopbackOrDispatcherProgram(info.execProgram, env.selfExecutable)
+            || isLoopbackOrDispatcherProgram(info.canonicalExecutable, env.selfExecutable)) {
             info.found = false;
             info.refusedLoopback = true;
             info.isSelfRavel = selfRavel;
             return info;
         }
+        if (info.handlerId.isEmpty()) {
+            QString const idTarget = !info.canonicalExecutable.isEmpty() ? info.canonicalExecutable : info.execProgram;
+            info.handlerId = makeHandlerId(info.desktopId, idTarget);
+        }
         info.appName = sanitizeDisplayName(info.appName, scheme);
         return info;
     }
 
-    return resolveHandlerInEnv(scheme, systemLookupEnv());
+    return resolveHandlerInEnv(scheme, env);
 }
 
-bool ExternalProtocolHandler::launchUrl(QString const& rawUrl) const
+bool ExternalProtocolHandler::launchBoundHandler(DesktopHandlerInfo const& boundHandler, QString const& rawUrl) const
 {
     if (!isAllowedExternalUrl(rawUrl))
         return false;
-
-    if (m_launchHookForTesting)
-        return m_launchHookForTesting(rawUrl);
-
-    QUrl parsed = QUrl::fromEncoded(rawUrl.toUtf8(), QUrl::StrictMode);
-    if (!parsed.isValid() || parsed.isRelative())
-        parsed = QUrl(rawUrl, QUrl::TolerantMode);
-    if (!parsed.isValid() || parsed.isRelative())
+    if (!boundHandler.found || boundHandler.refusedLoopback || boundHandler.refusedShell || boundHandler.refusedMissingBinary)
+        return false;
+    if (boundHandler.execProgram.isEmpty() || boundHandler.handlerId.isEmpty())
         return false;
 
-    return HostEnvironment::openUrl(parsed);
+    LookupEnv const env = m_lookupEnvOverrideForTesting.has_value()
+        ? *m_lookupEnvOverrideForTesting
+        : systemLookupEnv();
+
+    // Re-verify the bound executable right before spawn (prevents TOCTOU binary swap).
+    QFileInfo const execInfo(boundHandler.execProgram);
+    if (!execInfo.exists() || !execInfo.isFile() || !execInfo.isExecutable())
+        return false;
+    QString const currentCanonical = execInfo.canonicalFilePath();
+    if (currentCanonical.isEmpty())
+        return false;
+    if (!boundHandler.canonicalExecutable.isEmpty() && currentCanonical != boundHandler.canonicalExecutable)
+        return false;
+
+    QString effectiveProgram = boundHandler.execProgram;
+    QString effectiveCanonical = currentCanonical;
+    if (isEnvBasename(boundHandler.execProgram, currentCanonical)) {
+        QString wrappedToken;
+        if (!unwrapEnvCommandToken(boundHandler.argTemplate, wrappedToken))
+            return false;
+        QString const resolvedWrapped = resolveExecutableInPathDirs(wrappedToken, env.pathDirs);
+        if (resolvedWrapped.isEmpty())
+            return false;
+        QString const canonicalWrapped = canonicalExistingFile(resolvedWrapped);
+        if (canonicalWrapped.isEmpty())
+            return false;
+        effectiveProgram = resolvedWrapped;
+        effectiveCanonical = canonicalWrapped;
+    }
+
+    if (isShellProgram(effectiveProgram) || isShellProgram(effectiveCanonical))
+        return false;
+    if (isSelfRavelDesktop(boundHandler.desktopId, boundHandler.desktopFilePath, effectiveProgram, effectiveCanonical, env)
+        || isLoopbackDesktopId(boundHandler.desktopId, env.selfDesktopId)
+        || isLoopbackOrDispatcherProgram(effectiveProgram, env.selfExecutable)
+        || isLoopbackOrDispatcherProgram(effectiveCanonical, env.selfExecutable)) {
+        return false;
+    }
+    if (makeHandlerId(boundHandler.desktopId, effectiveCanonical) != boundHandler.handlerId)
+        return false;
+
+    // Pass the exact validated URL as a single argv token (zero shell, zero tolerant mutation).
+    QStringList const expandedArgs = expandDesktopArgTemplate(
+        boundHandler.argTemplate,
+        rawUrl,
+        boundHandler.appName,
+        boundHandler.desktopFilePath);
+
+    if (m_launchHookForTesting)
+        return m_launchHookForTesting(boundHandler.execProgram, expandedArgs);
+
+    return HostEnvironment::startDetached(boundHandler.execProgram, expandedArgs);
+}
+
+ExternalProtocolHandler::DesktopHandlerInfo ExternalProtocolHandler::handlerInfoFromEngineHandler(
+    WebView::ExternalURLHandler const& handler,
+    QString const& fallbackScheme)
+{
+    auto it = boundHandlerRegistry().constFind(&handler);
+    if (it != boundHandlerRegistry().constEnd())
+        return it.value();
+
+    DesktopHandlerInfo fallback;
+    fallback.scheme = normalizeScheme(fallbackScheme);
+    fallback.appName = sanitizeDisplayName(qstring_from_ak_string(handler.application_name()), fallback.scheme);
+    return fallback;
 }
 
 QString ExternalProtocolHandler::normalizeOriginKey(QString const& rawOriginOrUrl)
 {
     QString const trimmed = rawOriginOrUrl.trimmed();
-    if (trimmed.isEmpty() || hasAsciiControlChars(trimmed))
+    if (trimmed.isEmpty() || hasControlChars(trimmed) || hasRawWhitespace(trimmed))
         return {};
     QUrl const url(trimmed, QUrl::StrictMode);
     if (!url.isValid() || url.isRelative())
@@ -983,9 +1508,9 @@ QString ExternalProtocolHandler::normalizeOriginKey(QString const& rawOriginOrUr
     QString const scheme = url.scheme().toLower();
     if (scheme != QStringLiteral("http") && scheme != QStringLiteral("https"))
         return {};
+    // Preserve exact serialized host (including trailing dots and `www.`) so distinct origins
+    // never collide in permission storage or display.
     QString host = url.host(QUrl::FullyEncoded).trimmed().toLower();
-    while (host.endsWith(QLatin1Char('.')))
-        host.chop(1);
     if (host.isEmpty())
         return {};
     int const port = url.port(-1);
@@ -999,25 +1524,44 @@ QString ExternalProtocolHandler::normalizeOriginKey(QString const& rawOriginOrUr
     return scheme + QStringLiteral("://") + host + QLatin1Char(':') + QString::number(port);
 }
 
-QString ExternalProtocolHandler::displayHostForOrigin(QString const& rawOriginOrUrl)
+QString ExternalProtocolHandler::displayOriginForPrompt(QString const& rawOriginOrUrl)
 {
-    QString const origin = normalizeOriginKey(rawOriginOrUrl);
-    if (origin.isEmpty())
+    // Shows unambiguous scheme://host[:port] (preserving http vs https, www., and non-default
+    // ports) with zero path, query, fragment, or userinfo.
+    return normalizeOriginKey(rawOriginOrUrl);
+}
+
+QString ExternalProtocolHandler::normalizeSiteBucket(QString const& rawHostOrUrl)
+{
+    QString candidate = rawHostOrUrl.trimmed();
+    if (candidate.isEmpty() || hasControlChars(candidate))
         return {};
-    return display_host_for_url(origin);
+    if (candidate.contains(QStringLiteral("://"))) {
+        QUrl const u(candidate, QUrl::StrictMode);
+        if (!u.isValid())
+            return {};
+        candidate = u.host(QUrl::FullyEncoded);
+    }
+    QString host = candidate.trimmed().toLower();
+    if (host.startsWith(QLatin1Char('[')) && host.endsWith(QLatin1Char(']')) && host.size() > 2)
+        host = host.mid(1, host.size() - 2);
+    while (host.endsWith(QLatin1Char('.')))
+        host.chop(1);
+    if (host.isEmpty())
+        return {};
+    if (!host.contains(QLatin1Char(':'))) {
+        QByteArray const ace = QUrl::toAce(host);
+        if (!ace.isEmpty())
+            host = QString::fromLatin1(ace).toLower();
+    }
+    if (host.startsWith(QStringLiteral("www.")) && host.size() > 4)
+        host = host.mid(4);
+    return host;
 }
 
 QString ExternalProtocolHandler::siteBucketForOrigin(QString const& normalizedOrigin)
 {
-    QUrl const url(normalizedOrigin, QUrl::StrictMode);
-    if (!url.isValid() || url.isRelative())
-        return {};
-    QString host = url.host(QUrl::FullyEncoded).trimmed().toLower();
-    while (host.endsWith(QLatin1Char('.')))
-        host.chop(1);
-    if (host.startsWith(QStringLiteral("www.")) && host.size() > 4)
-        host = host.mid(4);
-    return host;
+    return normalizeSiteBucket(normalizedOrigin);
 }
 
 QString ExternalProtocolHandler::permissionPrefKey(QString const& normalizedOrigin, QString const& scheme)
@@ -1025,13 +1569,20 @@ QString ExternalProtocolHandler::permissionPrefKey(QString const& normalizedOrig
     return QString::fromLatin1(kPermissionPrefix) + normalizedOrigin + QLatin1Char('|') + scheme;
 }
 
-QString ExternalProtocolHandler::formatPromptText(QString const& originOrUrl, QString const& appName)
+QString ExternalProtocolHandler::formatPromptText(
+    QString const& originOrUrl,
+    QString const& appName,
+    QString const& scheme)
 {
-    QString const site = displayHostForOrigin(originOrUrl);
-    QString const cleanApp = sanitizeDisplayName(appName);
-    if (site.isEmpty())
-        return QStringLiteral("This page wants to open %1").arg(cleanApp);
-    return QStringLiteral("%1 wants to open %2").arg(site, cleanApp);
+    QString const origin = displayOriginForPrompt(originOrUrl);
+    QString const cleanApp = sanitizeDisplayName(appName, scheme);
+    QString const normScheme = normalizeScheme(scheme.trimmed());
+    QString const target = !normScheme.isEmpty()
+        ? QStringLiteral("%1 (%2://)").arg(cleanApp, normScheme)
+        : cleanApp;
+    if (origin.isEmpty())
+        return QStringLiteral("This page wants to open %1").arg(target);
+    return QStringLiteral("%1 wants to open %2").arg(origin, target);
 }
 
 QString ExternalProtocolHandler::formatPrimaryButtonText(QString const& appName)
@@ -1039,12 +1590,20 @@ QString ExternalProtocolHandler::formatPrimaryButtonText(QString const& appName)
     return QStringLiteral("Open %1").arg(sanitizeDisplayName(appName));
 }
 
-QString ExternalProtocolHandler::formatAlwaysAllowText(QString const& originOrUrl, QString const& appName)
+QString ExternalProtocolHandler::formatAlwaysAllowText(
+    QString const& originOrUrl,
+    QString const& appName,
+    QString const& scheme)
 {
-    QString const site = displayHostForOrigin(originOrUrl);
-    if (site.isEmpty())
+    QString const origin = displayOriginForPrompt(originOrUrl);
+    if (origin.isEmpty())
         return {};
-    return QStringLiteral("Always allow %1 to open %2").arg(site, sanitizeDisplayName(appName));
+    QString const cleanApp = sanitizeDisplayName(appName, scheme);
+    QString const normScheme = normalizeScheme(scheme.trimmed());
+    QString const target = !normScheme.isEmpty()
+        ? QStringLiteral("%1 (%2://)").arg(cleanApp, normScheme)
+        : cleanApp;
+    return QStringLiteral("Always allow %1 to open %2").arg(origin, target);
 }
 
 QString ExternalProtocolHandler::redactUrlForLog(QString const& rawUrl)
@@ -1055,23 +1614,43 @@ QString ExternalProtocolHandler::redactUrlForLog(QString const& rawUrl)
     return scheme + QStringLiteral("://<redacted>");
 }
 
-QString ExternalProtocolHandler::memoryPermissionKey(QString const& normalizedOrigin, QString const& scheme) const
+QString ExternalProtocolHandler::privatePermissionKey(
+    QString const& spaceId,
+    QString const& normalizedOrigin,
+    QString const& scheme) const
+{
+    return spaceId + QLatin1Char('|') + normalizedOrigin + QLatin1Char('|') + scheme;
+}
+
+QString ExternalProtocolHandler::normalMemoryPermissionKey(
+    QString const& normalizedOrigin,
+    QString const& scheme) const
 {
     return normalizedOrigin + QLatin1Char('|') + scheme;
 }
 
-bool ExternalProtocolHandler::isAlwaysAllowed(QString const& originOrUrl, QString const& scheme, bool isPrivate) const
+bool ExternalProtocolHandler::isAlwaysAllowed(
+    QString const& originOrUrl,
+    QString const& scheme,
+    QString const& handlerId,
+    bool isPrivate,
+    QString const& spaceId) const
 {
     QString const origin = normalizeOriginKey(originOrUrl);
-    QString const cleanScheme = scheme.trimmed().toLower();
-    if (origin.isEmpty() || isDeniedScheme(cleanScheme))
+    QString const cleanScheme = normalizeScheme(scheme.trimmed());
+    QString const cleanHandler = handlerId.trimmed();
+    if (origin.isEmpty() || cleanScheme.isEmpty() || isDeniedScheme(cleanScheme) || cleanHandler.isEmpty())
         return false;
 
-    if (isPrivate)
-        return m_privateAllowed.contains(memoryPermissionKey(origin, cleanScheme));
+    if (isPrivate) {
+        QString const cleanSpace = spaceId.trimmed();
+        if (cleanSpace.isEmpty())
+            return false; // Fail closed: never share private grants without a Space scope.
+        return m_privateAllowed.value(privatePermissionKey(cleanSpace, origin, cleanScheme)) == cleanHandler;
+    }
 
     if (!m_sitePrefsStore)
-        return m_memoryAllowed.contains(memoryPermissionKey(origin, cleanScheme));
+        return m_memoryAllowed.value(normalMemoryPermissionKey(origin, cleanScheme)) == cleanHandler;
 
     QString const bucket = siteBucketForOrigin(origin);
     if (bucket.isEmpty())
@@ -1082,89 +1661,174 @@ bool ExternalProtocolHandler::isAlwaysAllowed(QString const& originOrUrl, QStrin
         Q_ARG(QString, bucket),
         Q_ARG(QString, permissionPrefKey(origin, cleanScheme)),
         Q_ARG(QVariant, QVariant()));
-    return value.toString() == QStringLiteral("allow");
+    return value.toString() == cleanHandler;
 }
 
-void ExternalProtocolHandler::setAlwaysAllowed(QString const& originOrUrl, QString const& scheme, bool isPrivate, bool allowed)
+void ExternalProtocolHandler::setAlwaysAllowed(
+    QString const& originOrUrl,
+    QString const& scheme,
+    QString const& handlerId,
+    bool isPrivate,
+    QString const& spaceId,
+    bool allowed)
 {
     QString const origin = normalizeOriginKey(originOrUrl);
-    QString const cleanScheme = scheme.trimmed().toLower();
-    if (origin.isEmpty() || isDeniedScheme(cleanScheme))
+    QString const cleanScheme = normalizeScheme(scheme.trimmed());
+    QString const cleanHandler = handlerId.trimmed();
+    if (origin.isEmpty() || cleanScheme.isEmpty() || isDeniedScheme(cleanScheme))
         return;
-
-    if (isAlwaysAllowed(origin, cleanScheme, isPrivate) == allowed)
+    if (allowed && cleanHandler.isEmpty())
         return;
 
     if (isPrivate) {
-        if (allowed)
-            m_privateAllowed.insert(memoryPermissionKey(origin, cleanScheme));
-        else
-            m_privateAllowed.remove(memoryPermissionKey(origin, cleanScheme));
-    } else if (!m_sitePrefsStore) {
-        if (allowed)
-            m_memoryAllowed.insert(memoryPermissionKey(origin, cleanScheme));
-        else
-            m_memoryAllowed.remove(memoryPermissionKey(origin, cleanScheme));
-    } else {
-        QString const bucket = siteBucketForOrigin(origin);
-        if (bucket.isEmpty())
-            return;
-        QString const prefKey = permissionPrefKey(origin, cleanScheme);
+        QString const cleanSpace = spaceId.trimmed();
+        if (cleanSpace.isEmpty())
+            return; // Fail closed: refuse unscoped private grants.
+        QString const key = privatePermissionKey(cleanSpace, origin, cleanScheme);
         if (allowed) {
-            QMetaObject::invokeMethod(m_sitePrefsStore.data(), "setSitePref", Qt::DirectConnection,
-                Q_ARG(QString, bucket),
-                Q_ARG(QString, prefKey),
-                Q_ARG(QVariant, QVariant(QStringLiteral("allow"))));
+            if (m_privateAllowed.value(key) == cleanHandler)
+                return;
+            m_privateAllowed.insert(key, cleanHandler);
         } else {
-            QMetaObject::invokeMethod(m_sitePrefsStore.data(), "removeSitePref", Qt::DirectConnection,
-                Q_ARG(QString, bucket),
-                Q_ARG(QString, prefKey));
+            if (m_privateAllowed.remove(key) == 0)
+                return;
         }
+        ++m_permissionsRevision;
+        emit permissionsChanged();
+        return;
+    }
+
+    if (!m_sitePrefsStore) {
+        QString const key = normalMemoryPermissionKey(origin, cleanScheme);
+        if (allowed) {
+            if (m_memoryAllowed.value(key) == cleanHandler)
+                return;
+            m_memoryAllowed.insert(key, cleanHandler);
+        } else {
+            if (m_memoryAllowed.remove(key) == 0)
+                return;
+        }
+        ++m_permissionsRevision;
+        emit permissionsChanged();
+        return;
+    }
+
+    QString const bucket = siteBucketForOrigin(origin);
+    if (bucket.isEmpty())
+        return;
+    QString const prefKey = permissionPrefKey(origin, cleanScheme);
+    if (allowed) {
+        if (isAlwaysAllowed(origin, cleanScheme, cleanHandler, false, QString()))
+            return;
+        QMetaObject::invokeMethod(m_sitePrefsStore.data(), "setSitePref", Qt::DirectConnection,
+            Q_ARG(QString, bucket),
+            Q_ARG(QString, prefKey),
+            Q_ARG(QVariant, QVariant(cleanHandler)));
+    } else {
+        QMetaObject::invokeMethod(m_sitePrefsStore.data(), "removeSitePref", Qt::DirectConnection,
+            Q_ARG(QString, bucket),
+            Q_ARG(QString, prefKey));
     }
 
     ++m_permissionsRevision;
     emit permissionsChanged();
 }
 
-void ExternalProtocolHandler::resetSitePermissions(QString const& siteKey, bool isPrivate)
+bool ExternalProtocolHandler::resetSitePermissions(
+    QString const& siteKey,
+    bool isPrivate,
+    QString const& spaceId)
 {
-    QString bucket = siteKey.trimmed().toLower();
-    if (bucket.startsWith(QStringLiteral("www.")) && bucket.size() > 4)
-        bucket = bucket.mid(4);
+    QString const bucket = normalizeSiteBucket(siteKey);
     if (bucket.isEmpty())
-        return;
+        return true;
 
-    auto removeMatching = [&bucket](QSet<QString>& set) {
-        for (auto it = set.begin(); it != set.end();) {
-            qsizetype const sep = it->indexOf(QLatin1Char('|'));
-            QString const origin = sep > 0 ? it->left(sep) : QString();
+    if (isPrivate) {
+        QString const cleanSpace = spaceId.trimmed();
+        if (cleanSpace.isEmpty())
+            return true; // Fail closed: never wipe other Private Spaces' grants.
+        QString const prefix = cleanSpace + QLatin1Char('|');
+        for (auto it = m_privateAllowed.begin(); it != m_privateAllowed.end();) {
+            if (it.key().startsWith(prefix)) {
+                QString const rest = it.key().mid(prefix.size());
+                qsizetype const sep = rest.indexOf(QLatin1Char('|'));
+                QString const origin = sep > 0 ? rest.left(sep) : QString();
+                if (siteBucketForOrigin(origin) == bucket) {
+                    it = m_privateAllowed.erase(it);
+                    continue;
+                }
+            }
+            ++it;
+        }
+        ++m_permissionsRevision;
+        emit permissionsChanged();
+        return true;
+    }
+
+    if (!m_sitePrefsStore) {
+        for (auto it = m_memoryAllowed.begin(); it != m_memoryAllowed.end();) {
+            qsizetype const sep = it.key().indexOf(QLatin1Char('|'));
+            QString const origin = sep > 0 ? it.key().left(sep) : QString();
             if (siteBucketForOrigin(origin) == bucket)
-                it = set.erase(it);
+                it = m_memoryAllowed.erase(it);
             else
                 ++it;
         }
-    };
+        ++m_permissionsRevision;
+        emit permissionsChanged();
+        return true;
+    }
 
-    if (isPrivate) {
-        removeMatching(m_privateAllowed);
-    } else if (!m_sitePrefsStore) {
-        removeMatching(m_memoryAllowed);
-    } else {
-        QStringList keys;
-        QMetaObject::invokeMethod(m_sitePrefsStore.data(), "sitePrefKeys", Qt::DirectConnection,
-            Q_RETURN_ARG(QStringList, keys),
-            Q_ARG(QString, bucket));
-        for (QString const& prefKey : keys) {
-            if (prefKey.startsWith(QString::fromLatin1(kPermissionPrefix))) {
-                QMetaObject::invokeMethod(m_sitePrefsStore.data(), "removeSitePref", Qt::DirectConnection,
-                    Q_ARG(QString, bucket),
-                    Q_ARG(QString, prefKey));
-            }
+    QStringList keys;
+    QMetaObject::invokeMethod(m_sitePrefsStore.data(), "sitePrefKeys", Qt::DirectConnection,
+        Q_RETURN_ARG(QStringList, keys),
+        Q_ARG(QString, bucket));
+    bool removedAny = false;
+    for (QString const& prefKey : keys) {
+        if (prefKey.startsWith(QString::fromLatin1(kPermissionPrefix))) {
+            QMetaObject::invokeMethod(m_sitePrefsStore.data(), "removeSitePref", Qt::DirectConnection,
+                Q_ARG(QString, bucket),
+                Q_ARG(QString, prefKey));
+            removedAny = true;
         }
     }
 
     ++m_permissionsRevision;
     emit permissionsChanged();
+
+    // Flush durably to disk when persistence is enabled, surfacing any save failure.
+    bool const persistenceOn = m_sitePrefsStore->property("persistenceEnabled").toBool();
+    if (removedAny && persistenceOn) {
+        bool saved = false;
+        QMetaObject::invokeMethod(m_sitePrefsStore.data(), "saveNow", Qt::DirectConnection,
+            Q_RETURN_ARG(bool, saved));
+        if (!saved) {
+            emit revocationSaveFailed(QStringLiteral("Couldn't save the updated app permissions to disk."));
+            return false;
+        }
+    }
+    return true;
+}
+
+void ExternalProtocolHandler::clearPrivatePermissionsForSpace(QString const& spaceId)
+{
+    QString const cleanSpace = spaceId.trimmed();
+    if (cleanSpace.isEmpty() || m_privateAllowed.isEmpty())
+        return;
+    QString const prefix = cleanSpace + QLatin1Char('|');
+    bool changed = false;
+    for (auto it = m_privateAllowed.begin(); it != m_privateAllowed.end();) {
+        if (it.key().startsWith(prefix)) {
+            it = m_privateAllowed.erase(it);
+            changed = true;
+        } else {
+            ++it;
+        }
+    }
+    if (changed) {
+        ++m_permissionsRevision;
+        emit permissionsChanged();
+    }
 }
 
 void ExternalProtocolHandler::clearPrivatePermissions()
@@ -1181,52 +1845,14 @@ void ExternalProtocolHandler::onPrivateSessionReset()
     clearPrivatePermissions();
 }
 
-ExternalProtocolHandler::RequestOutcome ExternalProtocolHandler::evaluateRequest(
-    QString const& targetUrl,
-    QString const& initiatorOrigin,
-    bool isPrivate,
-    PendingPrompt& promptOut) const
+void ExternalProtocolHandler::onWorkspaceDeleted(QString const& workspaceId)
 {
-    promptOut = PendingPrompt {};
-    if (classifyUrl(targetUrl) != UrlClassification::Allowed)
-        return RequestOutcome::Blocked;
-
-    DesktopHandlerInfo const handler = resolveForUrl(targetUrl);
-    if (handler.refusedLoopback)
-        return RequestOutcome::RefusedLoopback;
-    if (!handler.found)
-        return RequestOutcome::NoHandler;
-
-    QString const originKey = normalizeOriginKey(initiatorOrigin);
-    if (!originKey.isEmpty() && isAlwaysAllowed(originKey, handler.scheme, isPrivate)) {
-        launchUrl(targetUrl);
-        return RequestOutcome::AutoLaunched;
-    }
-
-    promptOut.pending = true;
-    promptOut.targetUrl = targetUrl;
-    promptOut.originKey = originKey;
-    promptOut.siteDisplay = displayHostForOrigin(originKey);
-    promptOut.appName = handler.appName;
-    promptOut.scheme = handler.scheme;
-    promptOut.isPrivate = isPrivate;
-    promptOut.canAlwaysAllow = !originKey.isEmpty();
-    promptOut.promptText = formatPromptText(originKey, handler.appName);
-    promptOut.primaryButtonText = formatPrimaryButtonText(handler.appName);
-    promptOut.alwaysAllowText = formatAlwaysAllowText(originKey, handler.appName);
-    return RequestOutcome::PromptPending;
+    clearPrivatePermissionsForSpace(workspaceId);
 }
 
-bool ExternalProtocolHandler::completePrompt(PendingPrompt& prompt, bool allow, bool alwaysAllow)
+void ExternalProtocolHandler::setLookupEnvOverrideForTesting(std::optional<LookupEnv> env)
 {
-    if (!prompt.pending)
-        return false;
-    PendingPrompt const active = std::exchange(prompt, PendingPrompt {});
-    if (!allow)
-        return false;
-    if (alwaysAllow && active.canAlwaysAllow && !active.originKey.isEmpty() && !active.scheme.isEmpty())
-        setAlwaysAllowed(active.originKey, active.scheme, active.isPrivate, true);
-    return launchUrl(active.targetUrl);
+    m_lookupEnvOverrideForTesting = std::move(env);
 }
 
 void ExternalProtocolHandler::setHandlerLookupHookForTesting(HandlerLookupHook hook)
@@ -1234,7 +1860,7 @@ void ExternalProtocolHandler::setHandlerLookupHookForTesting(HandlerLookupHook h
     m_lookupHookForTesting = std::move(hook);
 }
 
-void ExternalProtocolHandler::setUrlLaunchHookForTesting(UrlLaunchHook hook)
+void ExternalProtocolHandler::setProcessLaunchHookForTesting(ProcessLaunchHook hook)
 {
     m_launchHookForTesting = std::move(hook);
 }
@@ -1243,6 +1869,7 @@ void ExternalProtocolHandler::resetForTesting()
 {
     m_privateAllowed.clear();
     m_memoryAllowed.clear();
+    m_lookupEnvOverrideForTesting.reset();
     m_lookupHookForTesting = {};
     m_launchHookForTesting = {};
     ++m_permissionsRevision;

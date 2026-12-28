@@ -161,7 +161,7 @@ Item {
         backdropSource: questions.view
         visible: questions.asksExternalApp && questions.fits(y, height)
         compact: questions.compact
-        wraps: questions.wraps
+        wraps: true
         y: questions.third
         anchors.horizontalCenter: parent.horizontalCenter
         iconName: "external-link"
@@ -170,11 +170,19 @@ Item {
         readonly property string promptScheme: questions.view ? String(questions.view.externalAppPromptScheme || "") : ""
         readonly property bool canRemember: Boolean(questions.view && questions.view.externalAppPromptCanAlwaysAllow && promptSite.length > 0)
         subject: promptSite.length > 0 ? promptSite : qsTr("This page")
-        message: promptApp.length > 0 ? qsTr("wants to open %1").arg(promptApp) : qsTr("wants to open an external app")
+        message: promptApp.length > 0
+            ? (promptScheme.length > 0
+                ? qsTr("wants to open %1 (%2://)").arg(promptApp).arg(promptScheme)
+                : qsTr("wants to open %1").arg(promptApp))
+            : (promptScheme.length > 0
+                ? qsTr("wants to open %1://").arg(promptScheme)
+                : qsTr("wants to open an external app"))
         allowText: promptApp.length > 0 ? qsTr("Open %1").arg(promptApp) : qsTr("Open")
         denyText: qsTr("Cancel")
         rememberText: canRemember && promptApp.length > 0
-            ? qsTr("Always allow %1 to open %2").arg(promptSite).arg(promptApp)
+            ? (promptScheme.length > 0
+                ? qsTr("Always allow %1 to open %2 (%3://)").arg(promptSite).arg(promptApp).arg(promptScheme)
+                : qsTr("Always allow %1 to open %2").arg(promptSite).arg(promptApp))
             : ""
         subjectObjectName: questions._named("externalAppPromptSite")
         messageObjectName: questions._named("externalAppPromptMessage")

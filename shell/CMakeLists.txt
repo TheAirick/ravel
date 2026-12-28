@@ -793,6 +793,8 @@ qt_add_qml_module(ravel-shell
         src/engine/FailedHostLookups.cpp
         src/engine/BeforeUnloadVerify.h
         src/engine/BeforeUnloadVerify.cpp
+        src/engine/ExternalSchemeVerify.h
+        src/engine/ExternalSchemeVerify.cpp
         src/lifecycle/SleepPolicy.h
         src/lifecycle/SleepPolicy.cpp
         src/lifecycle/PsiMemoryMonitor.h

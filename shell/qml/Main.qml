@@ -1031,6 +1031,15 @@ Window {
         value: root.onlyMiniRavel
     }
 
+    Connections {
+        target: ExternalProtocolHandler
+        function onRevocationSaveFailed(message) {
+            actionToast.pendingPrimaryAction = ""
+            actionToast.pendingSecondaryAction = ""
+            actionToast.showToast(message, false, "", "", "error")
+        }
+    }
+
     // The main window opens after a start with only Mini Ravel: from here on it is a full start.
     function becomeFullRavel() {
         if (!root.onlyMiniRavel)

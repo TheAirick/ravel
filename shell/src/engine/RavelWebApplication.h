@@ -34,6 +34,7 @@ public:
     };
 
     static ErrorOr<ByteString> resolve_ladybird_libexec_dir();
+    static ByteString sanitize_error_dialog_message(StringView error_message);
     static bool platform_reports_scroll_momentum_for_qt_platform(QStringView platform_name);
     static Web::CSS::PreferredMotion preferred_motion_for_reduces_motion(bool reduces_motion);
     static QColor resolve_selection_accent(QColor const& preferredAccent);

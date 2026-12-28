@@ -1069,6 +1069,8 @@ signals:
     void structureChanged();
     void activeWorkspaceChanged();
     void workspacesChanged();
+    void workspaceDeleted(QString const& workspaceId);
+    void workspaceLeftSandbox(QString const& workspaceId);
     void archiveNoticeChanged();
     void archiveChanged();
     void tidyNoticeChanged();

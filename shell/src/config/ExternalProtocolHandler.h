@@ -9,12 +9,18 @@
 #include <QStringList>
 
 #include <functional>
+#include <optional>
+
+namespace WebView {
+class ExternalURLHandler;
+}
 
 namespace Ravel {
 
-// RAV-471: Safe Linux external-app URL scheme classification, XDG .desktop handler
-// discovery (zero shell execution), loopback refusal, per-(origin, scheme) "Always allow"
-// persistence, and HostEnvironment::openUrl() launch handoff.
+// RAV-471: Safe Linux external-app URL scheme classification, strict RFC 3986 bounded URI
+// validation, XDG .desktop handler discovery (zero shell execution, host PATH & TryExec
+// checks, shell-wrapper/dispatcher/self refusal), bound handler launch via HostEnvironment,
+// Space-isolated private grants, and durable per-(origin, scheme, handler) persistence.
 class ExternalProtocolHandler : public QObject {
     Q_OBJECT
     QML_ELEMENT
@@ -27,6 +33,7 @@ class ExternalProtocolHandler : public QObject {
 public:
     static constexpr char kPermissionPrefix[] = "permission.externalApp.";
     static constexpr int kMaxSchemeLength = 64;
+    static constexpr int kMaxUrlLength = 32768;
     static constexpr int kMaxDisplayNameLength = 80;
     static constexpr qint64 kMaxDesktopFileBytes = 64 * 1024;
     static constexpr qint64 kMaxMimeFileBytes = 256 * 1024;
@@ -40,47 +47,33 @@ public:
     struct DesktopHandlerInfo {
         bool found { false };
         bool refusedLoopback { false };
+        bool refusedShell { false };
+        bool refusedMissingBinary { false };
         bool isSelfRavel { false };
         QString scheme;
         QString desktopId;
         QString appName;
         QString desktopFilePath;
         QString execProgram;
+        QString canonicalExecutable;
+        QStringList argTemplate;
+        // Bound identity tying user consent to both the desktop entry and canonical executable.
+        QString handlerId;
     };
 
     struct LookupEnv {
         QStringList configDirs;
         QStringList dataDirs;
+        QStringList pathDirs;
         QStringList currentDesktops;
         QString locale;
         QString selfDesktopId;
         QString selfDesktopFile;
-    };
-
-    enum class RequestOutcome {
-        Blocked,
-        NoHandler,
-        RefusedLoopback,
-        AutoLaunched,
-        PromptPending,
-    };
-
-    struct PendingPrompt {
-        bool pending { false };
-        QString targetUrl;
-        QString originKey;
-        QString siteDisplay;
-        QString appName;
-        QString scheme;
-        bool isPrivate { false };
-        bool canAlwaysAllow { false };
-        QString promptText;
-        QString primaryButtonText;
-        QString alwaysAllowText;
+        QString selfExecutable;
     };
 
     using HandlerLookupHook = std::function<DesktopHandlerInfo(QString const& scheme)>;
-    using UrlLaunchHook = std::function<bool(QString const& url)>;
+    using ProcessLaunchHook = std::function<bool(QString const& program, QStringList const& args)>;
 
     ~ExternalProtocolHandler() override;
 
@@ -96,20 +89,31 @@ public:
     Q_INVOKABLE void attachToWebApplication();
     Q_INVOKABLE void detachFromWebApplication();
 
-    // Scheme & URL classification.
-    static bool hasAsciiControlChars(QString const& text);
+    // Scheme & full bounded URI validation (normalizes valid ASCII scheme case; blocks C0/DEL/C1).
+    static bool hasControlChars(QString const& text);
     static bool isValidSchemeSyntax(QString const& scheme);
-    static bool isDeniedScheme(QString const& scheme);
+    static QString normalizeScheme(QString const& rawScheme);
+    // Intentional policy restriction: single-letter schemes (e.g. Windows drive letters `c:`)
+    // are blocked alongside the explicit browser/internal deny-list.
+    static bool isSingleLetterScheme(QString const& normalizedScheme);
+    static bool isDeniedScheme(QString const& rawScheme);
     static QString extractScheme(QString const& rawUrl);
     static UrlClassification classifyUrl(QString const& rawUrl);
     static bool isAllowedExternalUrl(QString const& rawUrl);
 
-    // XDG .desktop lookup & loopback protection (zero process spawns / zero shell).
+    // XDG .desktop lookup, Exec validation, shell/dispatcher/self refusal (zero process spawns).
     static LookupEnv systemLookupEnv();
+    static bool isShellProgram(QString const& programToken);
     static bool isLoopbackDesktopId(QString const& desktopId, QString const& selfDesktopId = {});
-    static bool isLoopbackOrDispatcherProgram(QString const& programToken);
+    static bool isLoopbackOrDispatcherProgram(QString const& programToken, QString const& selfExecutable = {});
     static QString parseDesktopName(QString const& content, QString const& locale = {});
     static QString sanitizeDisplayName(QString const& rawName, QString const& fallbackScheme = {});
+    static QString makeHandlerId(QString const& desktopId, QString const& canonicalExecutable);
+    static QStringList expandDesktopArgTemplate(
+        QStringList const& argTemplate,
+        QString const& exactUrl,
+        QString const& appName,
+        QString const& desktopFilePath);
     static DesktopHandlerInfo parseDesktopContent(
         QString const& content,
         QString const& filePath,
@@ -119,58 +123,87 @@ public:
     static DesktopHandlerInfo resolveHandlerInEnv(QString const& scheme, LookupEnv const& env);
 
     DesktopHandlerInfo resolveForUrl(QString const& rawUrl) const;
-    bool launchUrl(QString const& rawUrl) const;
+    // Launches the exact validated handler bound at approval time (re-verifying executable &
+    // canonical path to prevent TOCTOU drift). Never falls back to a different app.
+    bool launchBoundHandler(DesktopHandlerInfo const& boundHandler, QString const& rawUrl) const;
+    static DesktopHandlerInfo handlerInfoFromEngineHandler(
+        WebView::ExternalURLHandler const& handler,
+        QString const& fallbackScheme = {});
 
-    // Origin & privacy-safe UI text formatting (NEVER includes query string or OAuth tokens).
+    // Exact origin normalization (preserves scheme, exact host including trailing dots & www.,
+    // and non-default port) and privacy-safe UI/diagnostic formatting.
     static QString normalizeOriginKey(QString const& rawOriginOrUrl);
-    static QString displayHostForOrigin(QString const& rawOriginOrUrl);
+    static QString displayOriginForPrompt(QString const& rawOriginOrUrl);
+    static QString normalizeSiteBucket(QString const& rawHostOrUrl);
     static QString siteBucketForOrigin(QString const& normalizedOrigin);
     static QString permissionPrefKey(QString const& normalizedOrigin, QString const& scheme);
-    static QString formatPromptText(QString const& originOrUrl, QString const& appName);
+    static QString formatPromptText(QString const& originOrUrl, QString const& appName, QString const& scheme);
     static QString formatPrimaryButtonText(QString const& appName);
-    static QString formatAlwaysAllowText(QString const& originOrUrl, QString const& appName);
+    static QString formatAlwaysAllowText(QString const& originOrUrl, QString const& appName, QString const& scheme);
     static QString redactUrlForLog(QString const& rawUrl);
 
-    // Per-(origin, scheme) "Always allow" permissions (persisted via SitePrefsStore for normal
-    // Spaces; kept in-memory only and cleared on privateSessionReset for Sandboxed Spaces).
-    Q_INVOKABLE bool isAlwaysAllowed(QString const& originOrUrl, QString const& scheme, bool isPrivate = false) const;
-    Q_INVOKABLE void setAlwaysAllowed(QString const& originOrUrl, QString const& scheme, bool isPrivate, bool allowed);
-    Q_INVOKABLE void resetSitePermissions(QString const& siteKey, bool isPrivate = false);
+    // Per-(origin, scheme, handlerId) "Always allow" permissions.
+    // Normal Spaces: persisted via SitePrefsStore (bound to exact handlerId).
+    // Private Spaces: strictly scoped in memory by (spaceId, origin, scheme, handlerId),
+    // never written to disk, and fail-closed when spaceId is empty.
+    Q_INVOKABLE bool isAlwaysAllowed(
+        QString const& originOrUrl,
+        QString const& scheme,
+        QString const& handlerId,
+        bool isPrivate = false,
+        QString const& spaceId = QString()) const;
+    Q_INVOKABLE void setAlwaysAllowed(
+        QString const& originOrUrl,
+        QString const& scheme,
+        QString const& handlerId,
+        bool isPrivate,
+        QString const& spaceId,
+        bool allowed);
+    // Returns false when persistent revocation could not be flushed to disk.
+    Q_INVOKABLE bool resetSitePermissions(
+        QString const& siteKey,
+        bool isPrivate = false,
+        QString const& spaceId = QString());
+    Q_INVOKABLE void clearPrivatePermissionsForSpace(QString const& spaceId);
     Q_INVOKABLE void clearPrivatePermissions();
 
-    // Prompt state-machine helper (used directly by unit tests and mirrors RavelWebViewItem's flow).
-    RequestOutcome evaluateRequest(
-        QString const& targetUrl,
-        QString const& initiatorOrigin,
-        bool isPrivate,
-        PendingPrompt& promptOut) const;
-    bool completePrompt(PendingPrompt& prompt, bool allow, bool alwaysAllow);
-
-    // Deterministic offline/offscreen test hooks (never launch live desktop apps in tests).
+    // Deterministic test hooks.
+    void setLookupEnvOverrideForTesting(std::optional<LookupEnv> env);
     void setHandlerLookupHookForTesting(HandlerLookupHook hook);
-    void setUrlLaunchHookForTesting(UrlLaunchHook hook);
+    void setProcessLaunchHookForTesting(ProcessLaunchHook hook);
     void resetForTesting();
 
 signals:
     void tabManagerChanged();
     void sitePrefsStoreChanged();
     void permissionsChanged();
+    void revocationSaveFailed(QString const& message);
 
 private slots:
     void onPrivateSessionReset();
+    void onWorkspaceDeleted(QString const& workspaceId);
 
 private:
     explicit ExternalProtocolHandler(QObject* parent = nullptr);
 
-    QString memoryPermissionKey(QString const& normalizedOrigin, QString const& scheme) const;
+    QString privatePermissionKey(
+        QString const& spaceId,
+        QString const& normalizedOrigin,
+        QString const& scheme) const;
+    QString normalMemoryPermissionKey(
+        QString const& normalizedOrigin,
+        QString const& scheme) const;
 
     QPointer<QObject> m_tabManager;
     QPointer<QObject> m_sitePrefsStore;
-    QSet<QString> m_privateAllowed;
-    QSet<QString> m_memoryAllowed; // used when no SitePrefsStore is attached (e.g. standalone unit tests)
+    // Key: spaceId|origin|scheme -> bound handlerId (private Spaces only, never persisted)
+    QHash<QString, QString> m_privateAllowed;
+    // Key: origin|scheme -> bound handlerId (fallback only when no SitePrefsStore is attached)
+    QHash<QString, QString> m_memoryAllowed;
     int m_permissionsRevision { 0 };
+    std::optional<LookupEnv> m_lookupEnvOverrideForTesting;
     HandlerLookupHook m_lookupHookForTesting;
-    UrlLaunchHook m_launchHookForTesting;
+    ProcessLaunchHook m_launchHookForTesting;
 };
 
 } // namespace Ravel

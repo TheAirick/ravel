@@ -413,14 +413,34 @@ void RavelWebApplication::resolve_external_url_handler(
     callback(nullptr);
 }
 
+ByteString RavelWebApplication::sanitize_error_dialog_message(StringView error_message)
+{
+    // RAV-471: Never leak raw URLs, opaque scheme targets, fragments (#access_token=...),
+    // query strings (?code=...), or userinfo (user:pass@...) into logs or stderr.
+    bool has_sensitive = error_message.contains(':')
+        || error_message.contains('?')
+        || error_message.contains('#')
+        || error_message.contains('@');
+    if (!has_sensitive) {
+        for (char c : error_message) {
+            unsigned char const u = static_cast<unsigned char>(c);
+            if (u < 0x20 || u == 0x7f) {
+                has_sensitive = true;
+                break;
+            }
+        }
+    }
+    if (has_sensitive
+        || error_message.contains("external"sv, CaseSensitivity::CaseInsensitive)
+        || error_message.contains("application is registered"sv, CaseSensitivity::CaseInsensitive)) {
+        return "ravel-shell: unable to open external link"sv;
+    }
+    return ByteString(error_message);
+}
+
 void RavelWebApplication::display_error_dialog(StringView error_message) const
 {
-    // RAV-471: Never leak raw URL query parameters or OAuth tokens into logs.
-    if (error_message.contains('?') || error_message.contains("://"sv)) {
-        warnln("ravel-shell: unable to open external link");
-        return;
-    }
-    warnln("{}", error_message);
+    warnln("{}", sanitize_error_dialog_message(error_message));
 }
 
 Web::Clipboard::SystemClipboardItem RavelWebApplication::read_qt_clipboard_item()

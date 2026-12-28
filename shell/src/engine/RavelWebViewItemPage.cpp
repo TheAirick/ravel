@@ -106,6 +106,7 @@ namespace RavelWebViewItemInternal {
 
 OwnPtr<RavelPageView> s_pendingAdoptedPageView;
 std::optional<bool> s_pendingAdoptedIsPrivate;
+std::optional<PendingAdoptedExternalUrlRequest> s_pendingAdoptedExternalUrl;
 
 } // namespace RavelWebViewItemInternal
 
@@ -229,6 +230,7 @@ void RavelWebViewItem::setPrivateSession(bool isPrivate)
 {
     if (m_privateSession == isPrivate)
         return;
+    cancelPendingExternalAppPrompt(true);
     m_privateSession = isPrivate;
     emit privateSessionChanged();
     if (m_pageView)
@@ -414,6 +416,11 @@ void RavelWebViewItem::ensurePageView()
             if (!handedOver) {
                 s_pendingAdoptedPageView.clear();
                 s_pendingAdoptedIsPrivate.reset();
+                if (s_pendingAdoptedExternalUrl.has_value()) {
+                    auto pendingExt = std::exchange(s_pendingAdoptedExternalUrl, std::nullopt);
+                    if (pendingExt->onComplete)
+                        pendingExt->onComplete(false);
+                }
             }
             QPointer<RavelWebViewItem> safeThis(this);
             QTimer::singleShot(0, this, [safeThis]() {
@@ -1422,6 +1429,7 @@ void RavelWebViewItem::ensurePageView()
     }
 
     if (adopted) {
+        auto adoptedExternalUrl = std::exchange(s_pendingAdoptedExternalUrl, std::nullopt);
         QString const adoptedUrl = qstring_from_ak_string(m_pageView->url().serialize());
         if (!adoptedUrl.isEmpty() && adoptedUrl != QStringLiteral("about:blank") && m_url != adoptedUrl) {
             QString const prevUrl = m_url;
@@ -1445,6 +1453,22 @@ void RavelWebViewItem::ensurePageView()
         update();
         syncHangProbeTimer();
         m_hasDispatchedInitialNavigation = true;
+        if (adoptedExternalUrl.has_value()) {
+            auto pending = std::make_shared<PendingAdoptedExternalUrlRequest>(std::move(*adoptedExternalUrl));
+            QPointer<RavelWebViewItem> safeAdopted(this);
+            QTimer::singleShot(0, this, [safeAdopted, pending]() {
+                if (!safeAdopted || !safeAdopted->m_pageView) {
+                    if (pending->onComplete)
+                        pending->onComplete(false);
+                    return;
+                }
+                safeAdopted->handleExternalUrlConfirmationRequest(
+                    pending->url,
+                    pending->initiatorOrigin,
+                    *pending->handler,
+                    move(pending->onComplete));
+            });
+        }
         return;
     }
 

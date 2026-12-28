@@ -48,6 +48,8 @@ Item {
         < promptMessage.implicitWidth + (promptSubject.visible ? Math.min(60, promptSubject.implicitWidth) : 0)
     readonly property real wrappedRoom: Math.max(80, promptBar.maxWidth - promptIcon.width - promptBar.spacing - 2 * promptBar.sidePadding)
     readonly property real rememberMaxWidth: Math.max(80, promptBar.maxWidth - textBlock.x - promptBar.sidePadding)
+    // Bound the primary action label width so long external app names never push buttons out of narrow panes or Mini Ravel.
+    readonly property real maxAllowTextWidth: Math.max(64, Math.min(220, promptBar.maxWidth * 0.42))
     readonly property real mainWidth: promptBar.wrapped
         ? Math.max(buttons.width, textBlock.x - promptBar.sidePadding + textBlock.width) + 2 * promptBar.sidePadding
         : promptBar.fixedWidth + textBlock.width
@@ -133,12 +135,25 @@ Item {
         id: rememberToggle
         objectName: promptBar.rememberObjectName
         visible: promptBar.hasRemember
+        activeFocusOnTab: promptBar.hasRemember && promptBar.visible
         x: textBlock.x
         y: promptBar.wrapped
             ? (textBlock.y + textBlock.height + Theme.spaceXs + Theme.borderWidth * 2)
             : (promptBar.singleRowHeight - Theme.borderWidth * 2)
         width: rememberBox.width + Theme.iconTextGap + rememberLabel.width
         height: Math.max(rememberBox.height, rememberLabel.implicitHeight)
+        Keys.onSpacePressed: function(event) {
+            promptBar.rememberChecked = !promptBar.rememberChecked
+            event.accepted = true
+        }
+        Keys.onReturnPressed: function(event) {
+            promptBar.rememberChecked = !promptBar.rememberChecked
+            event.accepted = true
+        }
+        Keys.onEnterPressed: function(event) {
+            promptBar.rememberChecked = !promptBar.rememberChecked
+            event.accepted = true
+        }
 
         Rectangle {
             id: rememberBox
@@ -151,9 +166,9 @@ Item {
                 ? Theme.withA(Theme.workspaceAccent, 0.24)
                 : (rememberMouse.containsMouse ? Theme.fillHover : Theme.fillMuted)
             border.width: Theme.borderWidth
-            border.color: promptBar.rememberChecked
-                ? Theme.withA(Theme.workspaceAccent, 0.70)
-                : Theme.stroke
+            border.color: rememberToggle.activeFocus
+                ? Theme.focusRing
+                : (promptBar.rememberChecked ? Theme.withA(Theme.workspaceAccent, 0.70) : Theme.stroke)
 
             WonderIcon {
                 anchors.centerIn: parent
@@ -203,7 +218,7 @@ Item {
             id: allowBtn
             objectName: promptBar.allowObjectName
             height: promptBar.buttonHeight
-            width: allowLabel.implicitWidth + (promptBar.emphasizeDeny ? (promptBar.compact ? Theme.spaceMd - 2 : Theme.spaceMd) : (promptBar.compact ? Theme.spaceMd : Theme.spaceMd + 2))
+            width: allowLabel.width + (promptBar.emphasizeDeny ? (promptBar.compact ? Theme.spaceMd - 2 : Theme.spaceMd) : (promptBar.compact ? Theme.spaceMd : Theme.spaceMd + 2))
             radius: Theme.radiusButton
             color: promptBar.emphasizeDeny
                 ? (allowMouse.containsMouse ? Theme.fillHover : Theme.fillMuted)
@@ -216,7 +231,10 @@ Item {
             Text {
                 id: allowLabel
                 anchors.centerIn: parent
+                width: Math.min(implicitWidth, promptBar.maxAllowTextWidth)
                 text: promptBar.allowText
+                elide: Text.ElideRight
+                horizontalAlignment: Text.AlignHCenter
                 textFormat: Text.PlainText
                 color: Theme.textPrimary
                 font.family: Theme.fontFamily
