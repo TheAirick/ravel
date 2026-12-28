@@ -2,6 +2,7 @@
 #include "automation/AutomationServer.h"
 #include "config/ConfigTomlEditor.h"
 #include "config/RavelConfig.h"
+#include "engine/HeadlessRunner.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -1161,6 +1162,34 @@ void testRav49PublicWebPolicyAndConfig()
         QString msg;
         return AuthReadPolicy::checkPublicWebUrl(url, norm, host, msg);
     };
+
+    // Feed the actual navigation callbacks in order. There is deliberately no
+    // request-start or URL-change event for the refused destination.
+    {
+        Ravel::HeadlessDocumentRequest document;
+        auto const first = URL::Parser::basic_parse("https://a.example/start"sv);
+        auto const second = URL::Parser::basic_parse("https://b.example/"sv);
+        expect(first.has_value() && second.has_value(), QStringLiteral("RAV-464 redirect fixtures parse"));
+        if (first.has_value() && second.has_value()) {
+            QStringList checked;
+            bool blocked = false;
+            auto const allow = [&](QString const& url) {
+                checked.append(url);
+                blocked = check(url) != PublicWebCheck::Ok;
+                return !blocked;
+            };
+            document.started(11, *first, true);
+            document.received_headers(11, 302, { HTTP::Header { "Location", "https://B.EXAMPLE:443" } }, true, allow);
+            expect(!blocked && checked == QStringList { QStringLiteral("https://b.example/") },
+                QStringLiteral("RAV-464 origin-only first redirect is checked and allowed"));
+            document.started(12, *first, false);
+            document.started(13, *second, true);
+            document.received_headers(13, 307, { HTTP::Header { "location", "http://127.0.0.1/private" } }, true, allow);
+            expect(blocked && checked.size() == 2 && checked.last() == QStringLiteral("http://127.0.0.1/private")
+                    && document.redirect_hops == 1,
+                QStringLiteral("RAV-464 second redirect to loopback is refused at headers before another request"));
+        }
+    }
 
     // Public hosts pass (mirrors crates/ravel-ipc/src/public_web.rs).
     for (char const* url : {

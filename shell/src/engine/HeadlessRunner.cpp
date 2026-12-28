@@ -21,8 +21,6 @@
 #include <LibRequests/NetworkError.h>
 #include <LibWebView/HeadlessWebView.h>
 
-#include <QUrl>
-
 #include <csignal>
 #include <iostream>
 #include <vector>
@@ -459,16 +457,8 @@ int run_headless(char const* argv0, QString const& rawUrl, HeadlessMode mode, in
         bool eval_requested = false;
         AK::String final_url_str;
         AK::String page_title_str;
-        // Public-web hop tracking (PublicRead only).
-        QString current_hop_url = rawUrl.trimmed();
-        bool has_top_level_request = false;
-        u64 top_level_request_id = 0;
-        // RAV-57 M4: outcome of the top-level document request, followed across redirect hops
-        // (every mode), so a page that failed to load is reported as a failure.
-        Optional<u64> doc_request_id;
-        Optional<u32> doc_http_status;
+        HeadlessDocumentRequest document;
         Optional<Requests::NetworkError> doc_network_error;
-        int doc_redirect_hops = 0;
         bool const target_is_http = target_url.scheme() == "http"sv || target_url.scheme() == "https"sv;
 
         auto timeout_timer = Core::Timer::create_single_shot(
@@ -524,10 +514,7 @@ int run_headless(char const* argv0, QString const& rawUrl, HeadlessMode mode, in
             return false;
         };
 
-        // Observe network events (public LibWebView devtools hooks) to learn how the top-level
-        // document request ended. The first request after the load starts is the document; while
-        // its last answer is a redirect, the next request is the next hop (a redirect response has
-        // no document, so nothing else can start in between).
+        // The devtools events report each transport request of the navigation.
         view->did_connect_devtools_client();
         view->on_network_request_started = [&](
                                                u64 request_id,
@@ -537,25 +524,10 @@ int run_headless(char const* argv0, QString const& rawUrl, HeadlessMode mode, in
                                                ByteBuffer,
                                                Optional<String>,
                                                String,
-                                               bool,
+                                               bool is_navigation,
                                                Web::Fetch::Infrastructure::RequestPriority) {
-            if (finished || !load_requested)
-                return;
-            bool const after_redirect = doc_http_status.has_value() && *doc_http_status >= 300 && *doc_http_status < 400;
-            if (!doc_request_id.has_value() || after_redirect) {
-                if (after_redirect)
-                    ++doc_redirect_hops;
-                doc_request_id = request_id;
-                doc_http_status.clear();
+            if (!finished && load_requested && document.started(request_id, url, is_navigation))
                 doc_network_error.clear();
-            }
-            if (public_web) {
-                QString const req_url = qstring_from_ak_string(url.serialize());
-                if (!has_top_level_request || req_url == current_hop_url) {
-                    has_top_level_request = true;
-                    top_level_request_id = request_id;
-                }
-            }
         };
         view->on_network_response_headers_received = [&](
                                                          u64 request_id,
@@ -563,33 +535,15 @@ int run_headless(char const* argv0, QString const& rawUrl, HeadlessMode mode, in
                                                          Optional<String> const&,
                                                          Vector<HTTP::Header> const& headers,
                                                          Requests::CacheState) {
-            if (finished)
-                return;
-            if (doc_request_id.has_value() && request_id == *doc_request_id)
-                doc_http_status = status_code;
-            if (!public_web || !has_top_level_request || request_id != top_level_request_id)
-                return;
-            if (status_code < 300 || status_code >= 400)
-                return;
-            for (HTTP::Header const& h : headers) {
-                QString const name = QString::fromUtf8(h.name.characters(), static_cast<qsizetype>(h.name.length())).trimmed().toLower();
-                if (name != QStringLiteral("location"))
-                    continue;
-                QString const raw_location = QString::fromUtf8(h.value.characters(), static_cast<qsizetype>(h.value.length())).trimmed();
-                if (raw_location.isEmpty())
-                    break;
-                QString const resolved = QUrl(current_hop_url).resolved(QUrl(raw_location)).toString(QUrl::FullyEncoded);
-                if (allow_public_hop(resolved.isEmpty() ? raw_location : resolved))
-                    current_hop_url = resolved;
-                break;
-            }
+            if (!finished)
+                document.received_headers(request_id, status_code, headers, public_web, allow_public_hop);
         };
         view->on_network_request_finished = [&](
                                                 u64 request_id,
                                                 u64,
                                                 Requests::RequestTimingInfo const&,
                                                 Optional<Requests::NetworkError> const& network_error) {
-            if (finished || !doc_request_id.has_value() || request_id != *doc_request_id)
+            if (finished || !document.request_id.has_value() || request_id != *document.request_id)
                 return;
             if (network_error.has_value())
                 doc_network_error = *network_error;
@@ -600,21 +554,21 @@ int run_headless(char const* argv0, QString const& rawUrl, HeadlessMode mode, in
             if (doc_network_error.has_value()) {
                 auto const message = MUST(AK::String::formatted(
                     "The page could not be loaded: {}", Requests::network_error_to_string(*doc_network_error)));
-                print_load_error_json("network_error"sv, message, loaded_url, network_error_code(*doc_network_error), doc_http_status);
+                print_load_error_json("network_error"sv, message, loaded_url, network_error_code(*doc_network_error), document.http_status);
                 return true;
             }
-            if (doc_http_status.has_value() && *doc_http_status >= 300 && *doc_http_status < 400) {
+            if (document.is_redirect()) {
                 // The load ended on a redirect: a redirect loop (Fetch stops after 20 hops), or a
                 // redirect the browser refused to follow (bad port, disallowed scheme...).
-                bool const loop = doc_redirect_hops >= 19;
+                bool const loop = document.redirect_hops >= 19;
                 auto const message = loop
-                    ? MUST(AK::String::formatted("The page could not be loaded: too many redirects ({} hops)", doc_redirect_hops + 1))
-                    : MUST(AK::String::formatted("The page could not be loaded: the browser refused to follow a redirect (HTTP {})", *doc_http_status));
+                    ? MUST(AK::String::formatted("The page could not be loaded: too many redirects ({} hops)", document.redirect_hops + 1))
+                    : MUST(AK::String::formatted("The page could not be loaded: the browser refused to follow a redirect (HTTP {})", *document.http_status));
                 print_load_error_json("network_error"sv, message, loaded_url,
-                    loop ? "too_many_redirects"sv : "redirect_blocked"sv, doc_http_status);
+                    loop ? "too_many_redirects"sv : "redirect_blocked"sv, document.http_status);
                 return true;
             }
-            if (target_is_http && !doc_request_id.has_value()) {
+            if (target_is_http && !document.request_id.has_value()) {
                 // An http(s) page that loaded without any request reaching the network was refused
                 // by the browser itself (a blocked port, for example) and shows its error page.
                 // Engine-bump caveat: this relies on every network fetch of the document raising a
@@ -634,15 +588,15 @@ int run_headless(char const* argv0, QString const& rawUrl, HeadlessMode mode, in
         // read: ok:false with reason "http_error"; the server's page is still included. Returns
         // the process exit code.
         auto annotate_http_status = [&](JsonObject& obj) -> int {
-            if (!doc_http_status.has_value())
+            if (!document.http_status.has_value())
                 return 0;
-            obj.set("http_status"sv, static_cast<i64>(*doc_http_status));
-            if (*doc_http_status < 400)
+            obj.set("http_status"sv, static_cast<i64>(*document.http_status));
+            if (*document.http_status < 400)
                 return 0;
             obj.set("ok"sv, false);
             obj.set("status"sv, "error"sv);
             obj.set("reason"sv, "http_error"sv);
-            obj.set("error"sv, MUST(AK::String::formatted("The server answered HTTP {}", *doc_http_status)));
+            obj.set("error"sv, MUST(AK::String::formatted("The server answered HTTP {}", *document.http_status)));
             return 1;
         };
 
@@ -652,9 +606,7 @@ int run_headless(char const* argv0, QString const& rawUrl, HeadlessMode mode, in
                     return;
                 if (next_url.equals(URL::about_blank(), URL::ExcludeFragment::Yes))
                     return;
-                QString const next = qstring_from_ak_string(next_url.serialize());
-                if (allow_public_hop(next))
-                    current_hop_url = next;
+                allow_public_hop(qstring_from_ak_string(next_url.serialize()));
             };
         }
 
