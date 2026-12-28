@@ -1,6 +1,7 @@
 #include "credentials/CredentialMatcher.h"
 
 #include "config/RavelConfig.h"
+#include "config/TomlLite.h"
 
 #include <QSet>
 #include <QUrl>
@@ -10,16 +11,6 @@
 namespace Ravel {
 
 namespace {
-
-bool hasAsciiControlChars(QString const& value)
-{
-    for (QChar const ch : value) {
-        ushort const u = ch.unicode();
-        if (u < 0x20 || u == 0x7f)
-            return true;
-    }
-    return false;
-}
 
 bool isIpv4Literal(QString const& host)
 {
@@ -244,7 +235,7 @@ bool CredentialMatcher::isKnownPublicSuffix(QString const& normalizedHost)
 QString CredentialMatcher::normalizeHost(QString const& rawHostOrUrl)
 {
     QString trimmed = rawHostOrUrl.trimmed();
-    if (trimmed.isEmpty() || hasAsciiControlChars(trimmed))
+    if (trimmed.isEmpty() || TomlLite::hasAsciiControlChars(trimmed))
         return {};
 
     // Reject wildcard patterns explicitly.
@@ -304,7 +295,7 @@ ParsedAutofillOrigin CredentialMatcher::parseEligibleOrigin(QString const& rawUr
 {
     ParsedAutofillOrigin result;
     QString const trimmed = rawUrl.trimmed();
-    if (trimmed.isEmpty() || hasAsciiControlChars(trimmed))
+    if (trimmed.isEmpty() || TomlLite::hasAsciiControlChars(trimmed))
         return result;
 
     QUrl const url(trimmed, QUrl::StrictMode);
@@ -512,7 +503,7 @@ bool CredentialMatcher::isValidItemId(QString const& itemId)
         return false;
     if (itemId.startsWith(QLatin1Char('-')))
         return false;
-    if (hasAsciiControlChars(itemId))
+    if (TomlLite::hasAsciiControlChars(itemId))
         return false;
     return true;
 }

@@ -353,6 +353,11 @@ void VimHintController::startHintsForView(
 
 void VimHintController::dismiss()
 {
+    resetState(/*clearPageHints=*/true);
+}
+
+void VimHintController::resetState(bool clearPageHints)
+{
     if (m_viewNavConn) {
         disconnect(m_viewNavConn);
         m_viewNavConn = {};
@@ -362,7 +367,7 @@ void VimHintController::dismiss()
         m_viewDestroyConn = {};
     }
 
-    if (m_targetView && m_targetView->hasLivePageView())
+    if (clearPageHints && m_targetView && m_targetView->hasLivePageView())
         m_targetView->runJavaScript(buildClearHintsScript());
 
     bool const wasActive = m_active;
@@ -456,33 +461,15 @@ void VimHintController::activateTarget(HintTarget const& target)
     quint64 const gen = m_probeGeneration;
 
     // Clear state before invoking navigation/click to avoid re-entrant stale hints.
-    if (m_viewNavConn) {
-        disconnect(m_viewNavConn);
-        m_viewNavConn = {};
-    }
-    if (m_viewDestroyConn) {
-        disconnect(m_viewDestroyConn);
-        m_viewDestroyConn = {};
-    }
-    m_active = false;
-    m_backgroundMode = false;
-    m_targetTabId = -1;
-    m_probeGeneration = 0;
-    m_activeAlphabet.clear();
-    m_typedPrefix.clear();
-    m_targets.clear();
-    m_targetView.clear();
-    emit hintsChanged();
+    resetState(/*clearPageHints=*/false);
 
     if (bgMode) {
         if (view && view->hasLivePageView())
             view->runJavaScript(buildClearHintsScript());
 
-        if (m_tabManager && !target.href.isEmpty() && TabManager::isWebNavigableUrl(target.href)) {
+        // parseAndCapTargets admits only navigable web links in background mode.
+        if (m_tabManager)
             m_tabManager->openUrlFromSource(target.href, /*activate=*/false, sourceTabId, /*skipStartPage=*/false);
-        } else if (!target.href.isEmpty()) {
-            emit hintRejectedToast(QStringLiteral("Only web links (http/https) can be opened in a background tab."));
-        }
         return;
     }
 

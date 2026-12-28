@@ -1,6 +1,7 @@
 #include "config/RavelConfig.h"
 
 #include "config/PublicWebUrl.h"
+#include "config/WebAuthority.h"
 
 #include <AK/String.h>
 #include <AK/StringView.h>
@@ -196,30 +197,10 @@ bool extract_host_from_user_url_input(QString const& raw, QString& outHost)
             return false;
         candidateUrl = trimmed;
     } else {
-        qsizetype authEnd = trimmed.size();
-        for (qsizetype i = 0; i < trimmed.size(); ++i) {
-            QChar const c = trimmed.at(i);
-            if (c == QLatin1Char('/') || c == QLatin1Char('?') || c == QLatin1Char('#')) {
-                authEnd = i;
-                break;
-            }
-        }
-        QString const authority = trimmed.left(authEnd);
-        if (authority.isEmpty() || authority.contains(QLatin1Char(':')))
-            return false;
         candidateUrl = QStringLiteral("https://") + trimmed;
     }
 
-    qsizetype const afterScheme = candidateUrl.indexOf(QStringLiteral("://")) + 3;
-    qsizetype rawAuthEnd = candidateUrl.size();
-    for (qsizetype i = afterScheme; i < candidateUrl.size(); ++i) {
-        QChar const c = candidateUrl.at(i);
-        if (c == QLatin1Char('/') || c == QLatin1Char('?') || c == QLatin1Char('#')) {
-            rawAuthEnd = i;
-            break;
-        }
-    }
-    QString const rawAuthority = candidateUrl.mid(afterScheme, rawAuthEnd - afterScheme);
+    QString const rawAuthority = WebAuthority::extract(candidateUrl, WebAuthority::schemeLength(candidateUrl));
     if (rawAuthority.isEmpty()
         || rawAuthority.contains(QLatin1Char(':'))
         || rawAuthority.contains(QLatin1Char('@'))
@@ -403,19 +384,20 @@ QString RavelConfig::normalizeBoostDomain(QString const& raw, bool* ok)
     return normalizeAutomationDomainPattern(raw, ok);
 }
 
-QString RavelConfig::extractBoostDomainFromUserInput(QString const& raw, bool* ok)
+static QString extractSitePattern(QString const& raw, bool allowAnyIpv4, bool* ok)
 {
-    auto fail = [&]() -> QString {
+    QString host;
+    if (!extract_host_from_user_url_input(raw, host)) {
         if (ok)
             *ok = false;
         return {};
-    };
+    }
+    return normalizeHostDomainPattern(host, allowAnyIpv4, ok);
+}
 
-    QString host;
-    if (!extract_host_from_user_url_input(raw, host))
-        return fail();
-
-    return normalizeBoostDomain(host, ok);
+QString RavelConfig::extractBoostDomainFromUserInput(QString const& raw, bool* ok)
+{
+    return extractSitePattern(raw, false, ok);
 }
 
 QString RavelConfig::normalizePrivacySitePattern(QString const& raw, bool* ok)
@@ -425,17 +407,7 @@ QString RavelConfig::normalizePrivacySitePattern(QString const& raw, bool* ok)
 
 QString RavelConfig::extractPrivacySiteFromUserInput(QString const& raw, bool* ok)
 {
-    auto fail = [&]() -> QString {
-        if (ok)
-            *ok = false;
-        return {};
-    };
-
-    QString host;
-    if (!extract_host_from_user_url_input(raw, host))
-        return fail();
-
-    return normalizePrivacySitePattern(host, ok);
+    return extractSitePattern(raw, true, ok);
 }
 
 QString RavelConfig::siteHostForPrivacyUrl(QString const& urlStr)
@@ -456,7 +428,7 @@ QString RavelConfig::siteHostForPrivacyUrl(QString const& urlStr)
 
 QString RavelConfig::normalizePeekSiteKey(QString const& raw, bool* ok)
 {
-    return normalizeHostDomainPattern(raw, true, ok);
+    return normalizePrivacySitePattern(raw, ok);
 }
 
 QString RavelConfig::registrableDomainForUrl(QString const& urlStr)
@@ -497,26 +469,8 @@ bool RavelConfig::isCrossSiteWebNavigation(QString const& sourceUrl, QString con
     return sourceSite != targetSite;
 }
 
-bool RavelConfig::isLikelyAuthOrOAuthUrl(QString const& urlStr)
+static bool matchesAuthSegment(QString const& seg, bool redirectWrapper)
 {
-    QUrl const url(urlStr.trimmed(), QUrl::StrictMode);
-    if (!url.isValid() || url.isRelative())
-        return false;
-    QString const scheme = url.scheme().toLower();
-    if (scheme != QStringLiteral("http") && scheme != QStringLiteral("https"))
-        return false;
-
-    QString const host = url.host(QUrl::FullyEncoded).trimmed().toLower();
-    if (host.startsWith(QStringLiteral("accounts."))
-        || host.startsWith(QStringLiteral("auth."))
-        || host.startsWith(QStringLiteral("login."))
-        || host.startsWith(QStringLiteral("signin."))
-        || host.startsWith(QStringLiteral("sso."))
-        || host.startsWith(QStringLiteral("idp."))
-        || host.startsWith(QStringLiteral("oauth."))) {
-        return true;
-    }
-
     static QStringList const kAuthPrefixes = {
         QStringLiteral("login"),
         QStringLiteral("signin"),
@@ -539,19 +493,48 @@ bool RavelConfig::isLikelyAuthOrOAuthUrl(QString const& urlStr)
         QStringLiteral("callback"),
         QStringLiteral("servicelogin"),
     };
-    QStringList const segments = url.path().toLower().split(QLatin1Char('/'), Qt::SkipEmptyParts);
-    for (QString const& seg : segments) {
-        for (QString const& prefix : kAuthPrefixes) {
-            if (seg == prefix)
+    static QStringList const kRedirectPrefixes = kAuthPrefixes + QStringList {
+        QStringLiteral("search"), QStringLiteral("find"), QStringLiteral("account"), QStringLiteral("session"),
+    };
+    auto const& prefixes = redirectWrapper ? kRedirectPrefixes : kAuthPrefixes;
+    for (QString const& prefix : prefixes) {
+        if (seg == prefix)
+            return true;
+        if (seg.startsWith(prefix) && seg.size() > prefix.size()) {
+            QChar const next = seg.at(prefix.size());
+            if (next == QLatin1Char('-') || next == QLatin1Char('_')
+                || (next.unicode() >= '0' && next.unicode() <= '9')) {
                 return true;
-            if (seg.startsWith(prefix) && seg.size() > prefix.size()) {
-                QChar const next = seg.at(prefix.size());
-                if (next == QLatin1Char('-') || next == QLatin1Char('_')
-                    || (next.unicode() >= '0' && next.unicode() <= '9')) {
-                    return true;
-                }
             }
         }
+    }
+    return false;
+}
+
+bool RavelConfig::isLikelyAuthOrOAuthUrl(QString const& urlStr)
+{
+    QUrl const url(urlStr.trimmed(), QUrl::StrictMode);
+    if (!url.isValid() || url.isRelative())
+        return false;
+    QString const scheme = url.scheme().toLower();
+    if (scheme != QStringLiteral("http") && scheme != QStringLiteral("https"))
+        return false;
+
+    QString const host = url.host(QUrl::FullyEncoded).trimmed().toLower();
+    if (host.startsWith(QStringLiteral("accounts."))
+        || host.startsWith(QStringLiteral("auth."))
+        || host.startsWith(QStringLiteral("login."))
+        || host.startsWith(QStringLiteral("signin."))
+        || host.startsWith(QStringLiteral("sso."))
+        || host.startsWith(QStringLiteral("idp."))
+        || host.startsWith(QStringLiteral("oauth."))) {
+        return true;
+    }
+
+    QStringList const segments = url.path().toLower().split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    for (QString const& seg : segments) {
+        if (matchesAuthSegment(seg, /*redirectWrapper=*/false))
+            return true;
     }
 
     if (url.hasQuery()) {
@@ -588,48 +571,8 @@ QString RavelConfig::unwrapCrossSiteRedirectWrapper(QString const& sourceUrl, QS
     QString const host = url.host(QUrl::FullyEncoded).trimmed().toLower();
     QStringList const segments = url.path().toLower().split(QLatin1Char('/'), Qt::SkipEmptyParts);
 
-    auto isDeniedSegment = [](QString const& seg) -> bool {
-        static QStringList const kDeniedPrefixes = {
-            QStringLiteral("login"),
-            QStringLiteral("signin"),
-            QStringLiteral("sign-in"),
-            QStringLiteral("sign_in"),
-            QStringLiteral("logout"),
-            QStringLiteral("signout"),
-            QStringLiteral("sign-out"),
-            QStringLiteral("sign_out"),
-            QStringLiteral("oauth"),
-            QStringLiteral("auth"),
-            QStringLiteral("authorize"),
-            QStringLiteral("sso"),
-            QStringLiteral("saml"),
-            QStringLiteral("oidc"),
-            QStringLiteral("openid"),
-            QStringLiteral("idp"),
-            QStringLiteral("consent"),
-            QStringLiteral("search"),
-            QStringLiteral("find"),
-            QStringLiteral("account"),
-            QStringLiteral("accounts"),
-            QStringLiteral("callback"),
-            QStringLiteral("session"),
-            QStringLiteral("servicelogin"),
-        };
-        for (QString const& denied : kDeniedPrefixes) {
-            if (seg == denied)
-                return true;
-            if (seg.startsWith(denied) && seg.size() > denied.size()) {
-                QChar const next = seg.at(denied.size());
-                if (next == QLatin1Char('-') || next == QLatin1Char('_')
-                    || (next.unicode() >= '0' && next.unicode() <= '9')) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    };
     for (QString const& seg : segments) {
-        if (isDeniedSegment(seg))
+        if (matchesAuthSegment(seg, /*redirectWrapper=*/true))
             return {};
     }
 

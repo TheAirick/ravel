@@ -1,6 +1,7 @@
 #include "config/BrowserDiscovery.h"
 
 #include "config/SafeFileRead.h"
+#include "config/TomlLite.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -91,16 +92,6 @@ QSet<QString> const& shellBasenames()
     return kShells;
 }
 
-bool hasControlChars(QString const& value)
-{
-    for (QChar const ch : value) {
-        ushort const u = ch.unicode();
-        if (u < 0x20 || u == 0x7f)
-            return true;
-    }
-    return false;
-}
-
 bool isRavelBasename(QString const& fileName)
 {
     QString const lower = fileName.trimmed().toLower();
@@ -121,7 +112,7 @@ QString canonicalOrAbsolute(QString const& path)
 
 QString findExecutableInDirs(QString const& name, QStringList const& pathDirs)
 {
-    if (name.isEmpty() || hasControlChars(name))
+    if (name.isEmpty() || TomlLite::hasAsciiControlChars(name))
         return {};
 
     // Preserve the non-canonical absolute path so multi-call symlinks (NixOS `env` -> `coreutils`,
@@ -277,7 +268,7 @@ QString shortDetailPath(QString const& programPath)
     return shortPathLabel(dirPath);
 }
 
-QString detailForCandidate(QString const& program, QStringList const& argTemplate)
+QString packageLabel(QString const& program, QStringList const& argTemplate)
 {
     QString const base = QFileInfo(program).fileName().toLower();
     if (base == QStringLiteral("flatpak"))
@@ -288,20 +279,20 @@ QString detailForCandidate(QString const& program, QStringList const& argTemplat
         if (arg.toLower().endsWith(QStringLiteral(".appimage")))
             return QStringLiteral("AppImage");
     }
-    return shortDetailPath(program);
+    return {};
+}
+
+QString detailForCandidate(QString const& program, QStringList const& argTemplate)
+{
+    QString const package = packageLabel(program, argTemplate);
+    return package.isEmpty() ? shortDetailPath(program) : package;
 }
 
 QString disambiguatorSuffix(BrowserCandidate const& cand)
 {
-    QString const base = QFileInfo(cand.program).fileName().toLower();
-    if (base == QStringLiteral("flatpak"))
-        return QStringLiteral(" (Flatpak)");
-    if (base == QStringLiteral("appimage-run"))
-        return QStringLiteral(" (AppImage)");
-    for (QString const& arg : cand.argTemplate) {
-        if (arg.toLower().endsWith(QStringLiteral(".appimage")))
-            return QStringLiteral(" (AppImage)");
-    }
+    QString const package = packageLabel(cand.program, cand.argTemplate);
+    if (!package.isEmpty())
+        return QStringLiteral(" (%1)").arg(package);
     QString const dirName = QFileInfo(cand.program).dir().dirName();
     return dirName.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(dirName);
 }
@@ -375,7 +366,7 @@ bool parseDesktopExec(QString const& rawExec, QStringList& outTokens)
 {
     outTokens.clear();
     QString const unescaped = unescapeDesktopString(rawExec).trimmed();
-    if (unescaped.isEmpty() || hasControlChars(unescaped))
+    if (unescaped.isEmpty() || TomlLite::hasAsciiControlChars(unescaped))
         return false;
 
     QString current;
@@ -1113,7 +1104,7 @@ std::optional<LaunchSpec> BrowserDiscovery::resolveLaunch(
     DiscoveryEnv const& env)
 {
     QString const val = configValue.trimmed();
-    if (hasControlChars(val))
+    if (TomlLite::hasAsciiControlChars(val))
         return std::nullopt;
 
     auto makeCandidateLaunch = [&](BrowserCandidate const& cand) -> LaunchSpec {

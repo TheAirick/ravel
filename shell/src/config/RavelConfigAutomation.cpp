@@ -260,9 +260,8 @@ void RavelConfig::setAutomationUploadFolders(QStringList const& folders)
 
 std::optional<RavelConfig::SpaceAutomationPolicy> RavelConfig::rawSpaceAutomationPolicy(
     QString const& spaceKey,
-    QString const& spaceName) const
+    QString const&) const
 {
-    Q_UNUSED(spaceName);
     // Strict lookup by Space ID only (RAV-37 S6/S7): renaming a Space to another name
     // must NEVER inherit another Space's automation policy. Legacy hand-written name-keyed
     // [automation.spaces.<name>] entries are migrated cleanly to Space IDs by TabManager.
@@ -274,25 +273,25 @@ std::optional<RavelConfig::SpaceAutomationPolicy> RavelConfig::rawSpaceAutomatio
     return std::nullopt;
 }
 
-QString RavelConfig::spaceAutomationTrust(QString const& spaceKey, QString const& spaceName) const
+QString RavelConfig::spaceAutomationTrust(QString const& spaceKey, QString const&) const
 {
-    auto const policy = rawSpaceAutomationPolicy(spaceKey, spaceName);
+    auto const policy = rawSpaceAutomationPolicy(spaceKey);
     if (policy.has_value() && policy->trust.has_value())
         return *policy->trust;
     return m_state.automationDefaultTrust;
 }
 
-bool RavelConfig::spaceAutomationAllowAuth(QString const& spaceKey, QString const& spaceName) const
+bool RavelConfig::spaceAutomationAllowAuth(QString const& spaceKey, QString const&) const
 {
-    auto const policy = rawSpaceAutomationPolicy(spaceKey, spaceName);
+    auto const policy = rawSpaceAutomationPolicy(spaceKey);
     return policy.has_value() ? policy->allowAgentAuth : false;
 }
 
-QString RavelConfig::spaceLoginsMode(QString const& spaceKey, QString const& spaceName) const
+QString RavelConfig::spaceLoginsMode(QString const& spaceKey, QString const&) const
 {
     // Which logins the Space's pages use: the person's ("shared") or a set apart from them ("sandboxed").
     // RAV-130: "own" is a set apart too, one that is also kept (see spaceKeepsLogins()).
-    auto const policy = rawSpaceAutomationPolicy(spaceKey, spaceName);
+    auto const policy = rawSpaceAutomationPolicy(spaceKey);
     QString const configured = policy.has_value() ? policy->logins.value_or(QStringLiteral("shared")) : QStringLiteral("shared");
     if (configured != QStringLiteral("shared"))
         return QStringLiteral("sandboxed");
@@ -302,21 +301,21 @@ QString RavelConfig::spaceLoginsMode(QString const& spaceKey, QString const& spa
     return QStringLiteral("shared");
 }
 
-bool RavelConfig::spaceKeepsLogins(QString const& spaceKey, QString const& spaceName) const
+bool RavelConfig::spaceKeepsLogins(QString const& spaceKey, QString const&) const
 {
-    if (!isAutomationSpaceKey(spaceKey) || spaceLoginsMode(spaceKey, spaceName) != QStringLiteral("sandboxed"))
+    if (!isAutomationSpaceKey(spaceKey) || spaceLoginsMode(spaceKey) != QStringLiteral("sandboxed"))
         return false;
-    auto const policy = rawSpaceAutomationPolicy(spaceKey, spaceName);
+    auto const policy = rawSpaceAutomationPolicy(spaceKey);
     return !policy.has_value() || policy->logins.value_or(QString()) != QStringLiteral("sandboxed");
 }
 
-QString RavelConfig::spaceEffectiveLoginsMode(QString const& spaceKey, QString const& spaceName) const
+QString RavelConfig::spaceEffectiveLoginsMode(QString const& spaceKey, QString const&) const
 {
-    if (spaceKeepsLogins(spaceKey, spaceName))
+    if (spaceKeepsLogins(spaceKey))
         return QStringLiteral("own");
-    if (spaceLoginsMode(spaceKey, spaceName) == QStringLiteral("sandboxed"))
+    if (spaceLoginsMode(spaceKey) == QStringLiteral("sandboxed"))
         return QStringLiteral("sandboxed");
-    return spaceAutomationAllowAuth(spaceKey, spaceName)
+    return spaceAutomationAllowAuth(spaceKey)
         ? QStringLiteral("shared")
         : QStringLiteral("off");
 }
@@ -394,30 +393,30 @@ bool RavelConfig::migrateAutomationSpaceLoginsOffOnce(QString const& migrationSt
     return needsFlip;
 }
 
-QString RavelConfig::spaceWebMode(QString const& spaceKey, QString const& spaceName) const
+QString RavelConfig::spaceWebMode(QString const& spaceKey, QString const&) const
 {
-    auto const policy = rawSpaceAutomationPolicy(spaceKey, spaceName);
+    auto const policy = rawSpaceAutomationPolicy(spaceKey);
     if (policy.has_value() && policy->web.has_value() && isValidWebMode(*policy->web))
         return *policy->web;
     return QStringLiteral("allowed-only");
 }
 
-bool RavelConfig::spacePublicWebEffective(QString const& spaceKey, QString const& spaceName) const
+bool RavelConfig::spacePublicWebEffective(QString const& spaceKey, QString const&) const
 {
     if (!m_state.automationEnabled)
         return false;
-    if (spaceAutomationTrust(spaceKey, spaceName) == QStringLiteral("off"))
+    if (spaceAutomationTrust(spaceKey) == QStringLiteral("off"))
         return false;
-    return spaceWebMode(spaceKey, spaceName) == QStringLiteral("public");
+    return spaceWebMode(spaceKey) == QStringLiteral("public");
 }
 
-QStringList RavelConfig::spaceAutomationAllowedDomains(QString const& spaceKey, QString const& spaceName) const
+QStringList RavelConfig::spaceAutomationAllowedDomains(QString const& spaceKey, QString const&) const
 {
-    auto const policy = rawSpaceAutomationPolicy(spaceKey, spaceName);
+    auto const policy = rawSpaceAutomationPolicy(spaceKey);
     return policy.has_value() ? policy->allowedDomains : QStringList {};
 }
 
-QString RavelConfig::spaceAutomationMatchingDomain(QString const& spaceKey, QString const& rawUrl, QString const& spaceName) const
+QString RavelConfig::spaceAutomationMatchingDomain(QString const& spaceKey, QString const& rawUrl, QString const&) const
 {
     QString const trimmed = rawUrl.trimmed();
     if (trimmed.isEmpty())
@@ -434,7 +433,7 @@ QString RavelConfig::spaceAutomationMatchingDomain(QString const& spaceKey, QStr
     if (cleanHost.isEmpty())
         return {};
 
-    QStringList const allowed = spaceAutomationAllowedDomains(spaceKey, spaceName);
+    QStringList const allowed = spaceAutomationAllowedDomains(spaceKey);
     QString parentMatch;
     for (QString const& pattern : allowed) {
         if (!hostMatchesAutomationPattern(cleanHost, pattern))
@@ -449,16 +448,16 @@ QString RavelConfig::spaceAutomationMatchingDomain(QString const& spaceKey, QStr
     return parentMatch;
 }
 
-bool RavelConfig::spaceAutomationEffectiveAuthAllowed(QString const& spaceKey, QString const& spaceName) const
+bool RavelConfig::spaceAutomationEffectiveAuthAllowed(QString const& spaceKey, QString const&) const
 {
     if (!m_state.automationEnabled)
         return false;
-    QString const trust = spaceAutomationTrust(spaceKey, spaceName);
+    QString const trust = spaceAutomationTrust(spaceKey);
     if (trust == QStringLiteral("off"))
         return false;
-    if (spaceLoginsMode(spaceKey, spaceName) == QStringLiteral("sandboxed"))
+    if (spaceLoginsMode(spaceKey) == QStringLiteral("sandboxed"))
         return true;
-    return spaceAutomationAllowAuth(spaceKey, spaceName);
+    return spaceAutomationAllowAuth(spaceKey);
 }
 
 void RavelConfig::setSpaceAutomationTrust(QString const& spaceKey, QString const& trust)
@@ -650,25 +649,7 @@ bool RavelConfig::removeSpaceAutomationPolicy(QString const& spaceKey)
         { section, QStringLiteral("logins") },
         { section, QStringLiteral("web") },
     };
-    m_savedResetTimer.stop();
-    for (auto const& pair : keys) {
-        if (!m_persistenceEnabled)
-            m_sessionOverrides.insert(pair, ConfigTomlValue::remove());
-        else
-            m_pendingEdits.insert(pair, ConfigTomlValue::remove());
-    }
-    if (!m_persistenceEnabled) {
-        setSaveState(QStringLiteral("session-only"), QStringLiteral("Saving is off for this session."), false);
-        return true;
-    }
-    if (!m_lastConfigFileValid) {
-        setSaveState(QStringLiteral("blocked"), m_lastConfigError, false);
-        return true;
-    }
-    setSaveState(QStringLiteral("pending"), {}, m_readOnlyConfig);
-    m_saveTimer.start();
-    if (!m_saveMaxWaitTimer.isActive())
-        m_saveMaxWaitTimer.start();
+    commitRemovals(keys);
     return true;
 }
 
@@ -758,19 +739,7 @@ bool RavelConfig::migrateSpaceAutomationPolicy(QString const& fromSpaceKey, QStr
     if (policy.web.has_value())
         targetMap.insert({ toSec, QStringLiteral("web") }, ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(*policy.web)));
 
-    m_savedResetTimer.stop();
-    if (!m_persistenceEnabled) {
-        setSaveState(QStringLiteral("session-only"), QStringLiteral("Saving is off for this session."), false);
-        return true;
-    }
-    if (!m_lastConfigFileValid) {
-        setSaveState(QStringLiteral("blocked"), m_lastConfigError, false);
-        return true;
-    }
-    setSaveState(QStringLiteral("pending"), {}, m_readOnlyConfig);
-    m_saveTimer.start();
-    if (!m_saveMaxWaitTimer.isActive())
-        m_saveMaxWaitTimer.start();
+    scheduleSettingsSave();
     return true;
 }
 

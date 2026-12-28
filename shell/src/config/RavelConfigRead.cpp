@@ -14,7 +14,7 @@
 namespace Ravel {
 
 // Reading config.toml and theme.toml: every key is checked here, and what doesn't fit is refused or skipped
-// with a warning. Nothing here touches the disk except a theme file's own include lines.
+// with a warning. Nothing here touches the disk except loading theme files.
 
 using namespace RavelConfigInternal;
 
@@ -1355,6 +1355,39 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
     return true;
 }
 
+bool RavelConfig::loadThemeFile(ConfigState& target, QString const& path, int includeDepth,
+    QSet<QString>& visited, QStringList& includes, QString& errorOut, QString* resolvedPath)
+{
+    QFileInfo const info(path);
+    QString const canonical = info.exists() ? info.canonicalFilePath() : info.absoluteFilePath();
+    if (includeDepth > 0 && !includes.contains(path))
+        includes.append(path);
+    // A configured include is watched even when missing. The default theme
+    // is reported as resolved only after a successful read.
+    if (resolvedPath && includeDepth > 0) {
+        *resolvedPath = path;
+        if (canonical.isEmpty())
+            return true;
+    }
+    if (!canonical.isEmpty()) {
+        if (visited.contains(canonical))
+            return true;
+        visited.insert(canonical);
+    }
+
+    ReadFileResult const file = readRegularFileUtf8(path, kMaxThemeFileBytes);
+    if (file.status == ReadFileStatus::NotFound)
+        return true;
+    if (file.status != ReadFileStatus::Ok) {
+        errorOut = file.error;
+        return false;
+    }
+    if (resolvedPath)
+        *resolvedPath = path;
+    return file.content.isEmpty()
+        || applyThemeToml(target, file.content, info.absolutePath(), includeDepth, visited, includes, errorOut);
+}
+
 bool RavelConfig::applyThemeToml(
     ConfigState& target,
     QString const& content,
@@ -1390,32 +1423,9 @@ bool RavelConfig::applyThemeToml(
                     return;
                 }
                 QString const includePath = expand_include_path(includeRaw, baseDir);
-                QFileInfo const incInfo(includePath);
-                QString const canonical = incInfo.exists() ? incInfo.canonicalFilePath() : incInfo.absoluteFilePath();
-                if (!collectedIncludePaths.contains(includePath))
-                    collectedIncludePaths.append(includePath);
-                if (!canonical.isEmpty() && visitedCanonicalPaths.contains(canonical))
-                    return;
-                if (!canonical.isEmpty())
-                    visitedCanonicalPaths.insert(canonical);
-                ReadFileResult const incRead = readRegularFileUtf8(includePath, kMaxThemeFileBytes);
-                if (incRead.status == ReadFileStatus::Ok) {
-                    if (!incRead.content.isEmpty()) {
-                        QString nestedErr;
-                        if (!applyThemeToml(
-                                target,
-                                incRead.content,
-                                incInfo.absolutePath(),
-                                includeDepth + 1,
-                                visitedCanonicalPaths,
-                                collectedIncludePaths,
-                                nestedErr)) {
-                            fail(nestedErr);
-                        }
-                    }
-                } else if (incRead.status != ReadFileStatus::NotFound) {
-                    fail(incRead.error);
-                }
+                QString nestedError;
+                if (!loadThemeFile(target, includePath, includeDepth + 1, visitedCanonicalPaths, collectedIncludePaths, nestedError))
+                    fail(nestedError);
                 return;
             }
 

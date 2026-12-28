@@ -74,7 +74,6 @@ public:
     // been started for each). AgentBridgeService takes them around a synchronous check to
     // learn exactly which hosts to wait for before running it again.
     static QStringList takeHostsAwaitingLookup();
-    static bool isPublicIpv4(quint32 hostOrderAddress);
     static bool isPublicIpv6(quint8 const (&bytes)[16]);
     // Live tabs: allowlisted host, OR (Space web = "public" AND Space logins = "sandboxed"
     // AND the host is public). Shared-login Spaces never browse beyond allowed_domains so
@@ -96,7 +95,6 @@ public:
     static bool isLoginOrSsoUrl(QString const& rawUrl);
     static bool isMutatingCommand(QString const& commandType);
     static bool isAllowedAutomationKey(QString const& keyName);
-    static bool isAutomationSpaceIdentifier(QString const& spaceId, QString const& spaceName = QString());
 
     static PolicyDecision evaluateOpenVisiblePolicy(
         RavelConfig const* config,

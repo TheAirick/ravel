@@ -33,7 +33,13 @@ public:
     virtual ~AuthReadBackend() = default;
 
     virtual void startAuthRead(AuthReadRequestParams const& params, CompletionCallback callback) = 0;
-    virtual QJsonObject handleOpenVisible(QString const& spaceQuery, QString const& rawUrl) = 0;
+    // Synchronous backends can override this fallback. The live service
+    // implements only the asynchronous path so it can wait for DNS.
+    virtual QJsonObject handleOpenVisible(QString const&, QString const&)
+    {
+        return { { QStringLiteral("ok"), false }, { QStringLiteral("status"), QStringLiteral("error") },
+            { QStringLiteral("reason"), QStringLiteral("unsupported_action") } };
+    }
     virtual void handleOpenVisibleAsync(QString const& spaceQuery, QString const& rawUrl, CompletionCallback callback)
     {
         if (callback)

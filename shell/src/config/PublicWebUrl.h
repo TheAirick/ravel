@@ -1,5 +1,7 @@
 #pragma once
 
+#include "config/WebAuthority.h"
+
 #include <optional>
 
 #include <QList>
@@ -198,25 +200,11 @@ inline PublicWebCheck checkPublicWebUrl(QString const& rawUrl, QString& outNorma
     if (trimmed.contains(QLatin1Char('\\')))
         return invalid(QStringLiteral("URL must not contain backslashes"));
 
-    QString const lower = trimmed.toLower();
-    qsizetype schemeLen = 0;
-    if (lower.startsWith(QStringLiteral("https://")))
-        schemeLen = 8;
-    else if (lower.startsWith(QStringLiteral("http://")))
-        schemeLen = 7;
-    else
+    qsizetype const schemeLen = WebAuthority::schemeLength(trimmed);
+    if (!schemeLen)
         return invalid(QStringLiteral("public web access only opens http:// and https:// URLs (file:, ravel: and other schemes are blocked)"));
 
-    QString const rest = trimmed.mid(schemeLen);
-    qsizetype authEnd = rest.size();
-    for (qsizetype i = 0; i < rest.size(); ++i) {
-        QChar const ch = rest.at(i);
-        if (ch == QLatin1Char('/') || ch == QLatin1Char('?') || ch == QLatin1Char('#')) {
-            authEnd = i;
-            break;
-        }
-    }
-    QString const authority = rest.left(authEnd);
+    QString const authority = WebAuthority::extract(trimmed, schemeLen);
     if (authority.isEmpty())
         return invalid(QStringLiteral("URL is missing a host"));
     if (authority.contains(QLatin1Char('@')))
@@ -228,15 +216,8 @@ inline PublicWebCheck checkPublicWebUrl(QString const& rawUrl, QString& outNorma
     qsizetype const colon = authority.indexOf(QLatin1Char(':'));
     if (colon >= 0) {
         hostRaw = authority.left(colon);
-        QString const port = authority.mid(colon + 1);
-        bool portOk = false;
-        uint const portNum = port.toUInt(&portOk, 10);
-        if (port.isEmpty() || port.size() > 5 || !portOk || portNum == 0 || portNum > 65535)
+        if (!WebAuthority::validPort(authority.mid(colon + 1)))
             return invalid(QStringLiteral("URL has an invalid port"));
-        for (QChar const ch : port) {
-            if (ch.unicode() < '0' || ch.unicode() > '9')
-                return invalid(QStringLiteral("URL has an invalid port"));
-        }
     }
 
     QString host = hostRaw.toLower();
@@ -244,12 +225,8 @@ inline PublicWebCheck checkPublicWebUrl(QString const& rawUrl, QString& outNorma
         host.chop(1);
     if (host.isEmpty() || host.startsWith(QLatin1Char('.')) || host.contains(QStringLiteral("..")))
         return invalid(QStringLiteral("URL has an invalid host"));
-    for (QChar const ch : host) {
-        ushort const u = ch.unicode();
-        bool const valid = (u >= 'a' && u <= 'z') || (u >= '0' && u <= '9') || u == '-' || u == '.';
-        if (!valid)
-            return invalid(QStringLiteral("URL has an invalid host (use plain ASCII / punycode hostnames)"));
-    }
+    if (!WebAuthority::hasOnlyHostChars(host))
+        return invalid(QStringLiteral("URL has an invalid host (use plain ASCII / punycode hostnames)"));
 
     if (detail::hostEndsInNumber(host)) {
         auto const addr = detail::parseWhatwgIpv4(host);

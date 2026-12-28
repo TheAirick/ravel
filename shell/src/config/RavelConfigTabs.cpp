@@ -1,6 +1,7 @@
 #include "config/RavelConfig.h"
 
 #include "config/TomlLite.h"
+#include "config/WebAuthority.h"
 
 namespace Ravel {
 
@@ -181,13 +182,7 @@ QString RavelConfig::normalizeNewTabUrl(QString const& raw, QString* errorOut)
             return failUrl(QStringLiteral("Use an https:// or http:// website address."));
         normalized = trimmed;
     } else {
-        qsizetype firstEnd = trimmed.size();
-        for (char sep : { '/', '?', '#' }) {
-            qsizetype const idx = trimmed.indexOf(QLatin1Char(sep));
-            if (idx >= 0 && idx < firstEnd)
-                firstEnd = idx;
-        }
-        QString const firstSeg = trimmed.left(firstEnd);
+        QString const firstSeg = WebAuthority::extract(trimmed);
         qsizetype const segColon = firstSeg.indexOf(QLatin1Char(':'));
         if (segColon >= 0) {
             QString const hostPart = firstSeg.left(segColon);
@@ -210,40 +205,19 @@ QString RavelConfig::normalizeNewTabUrl(QString const& raw, QString* errorOut)
         }
         normalized = QStringLiteral("https://") + trimmed;
     }
-    QString const lower = normalized.toLower();
-    qsizetype const schemeLen = lower.startsWith(QStringLiteral("https://")) ? 8 : 7;
-    QString const rest = normalized.mid(schemeLen);
-    qsizetype authEnd = rest.size();
-    for (char sep : { '/', '?', '#' }) {
-        qsizetype const idx = rest.indexOf(QLatin1Char(sep));
-        if (idx >= 0 && idx < authEnd)
-            authEnd = idx;
-    }
-    QString const authority = rest.left(authEnd);
-    if (authority.isEmpty() || authority.contains(QLatin1Char('@')))
+    QString host;
+    QString const authority = WebAuthority::extract(normalized, WebAuthority::schemeLength(normalized));
+    switch (WebAuthority::parseSettingsHost(authority, host)) {
+    case WebAuthority::SettingsError::Authority:
         return failUrl(QStringLiteral("Enter a valid website host without credentials."));
-    if (authority.startsWith(QLatin1Char('[')))
+    case WebAuthority::SettingsError::Ipv6:
         return failUrl(QStringLiteral("Use a hostname or IPv4 address."));
-    QString hostRaw = authority;
-    qsizetype const colonIdx = authority.indexOf(QLatin1Char(':'));
-    if (colonIdx >= 0) {
-        hostRaw = authority.left(colonIdx);
-        QString const portStr = authority.mid(colonIdx + 1);
-        bool portOk = false;
-        int const portNum = portStr.toInt(&portOk);
-        if (!portOk || portNum <= 0 || portNum > 65535)
-            return failUrl(QStringLiteral("Website port number is invalid."));
-    }
-    QString const host = hostRaw.toLower();
-    if (host.isEmpty() || host.startsWith(QLatin1Char('.')) || host.endsWith(QLatin1Char('.'))
-        || host.contains(QStringLiteral(".."))) {
+    case WebAuthority::SettingsError::Port:
+        return failUrl(QStringLiteral("Website port number is invalid."));
+    case WebAuthority::SettingsError::Host:
         return failUrl(QStringLiteral("Website hostname is invalid."));
-    }
-    for (QChar ch : host) {
-        ushort const u = ch.unicode();
-        bool const ok = (u >= 'a' && u <= 'z') || (u >= '0' && u <= '9') || u == '-' || u == '.';
-        if (!ok)
-            return failUrl(QStringLiteral("Website hostname is invalid."));
+    case WebAuthority::SettingsError::None:
+        break;
     }
     return normalized;
 }

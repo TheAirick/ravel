@@ -2,6 +2,7 @@
 #include "config/HostEnvironment.h"
 
 #include "config/RavelConfig.h"
+#include "config/TomlLite.h"
 
 #include <QCoreApplication>
 #include <QJSEngine>
@@ -15,16 +16,6 @@ namespace Ravel {
 namespace {
 
 constexpr qint64 kDiscoveryCacheTtlMs = 60'000;
-
-bool has_control_chars(QString const& value)
-{
-    for (QChar const ch : value) {
-        ushort const u = ch.unicode();
-        if (u < 0x20 || u == 0x7f)
-            return true;
-    }
-    return false;
-}
 
 }
 
@@ -53,7 +44,7 @@ bool FallbackLauncher::isLaunchableHttpUrl(QString const& rawUrl, QString& outNo
 {
     outNormalized.clear();
     QString const trimmed = rawUrl.trimmed();
-    if (trimmed.isEmpty() || trimmed.startsWith(QLatin1Char('-')) || has_control_chars(trimmed))
+    if (trimmed.isEmpty() || trimmed.startsWith(QLatin1Char('-')) || TomlLite::hasAsciiControlChars(trimmed))
         return false;
 
     QUrl const url(trimmed, QUrl::StrictMode);
@@ -65,11 +56,11 @@ bool FallbackLauncher::isLaunchableHttpUrl(QString const& rawUrl, QString& outNo
         return false;
 
     QString const host = url.host().trimmed();
-    if (host.isEmpty() || host.startsWith(QLatin1Char('-')) || has_control_chars(host))
+    if (host.isEmpty() || host.startsWith(QLatin1Char('-')) || TomlLite::hasAsciiControlChars(host))
         return false;
 
     QString const encoded = url.toString(QUrl::FullyEncoded);
-    if (encoded.isEmpty() || encoded.startsWith(QLatin1Char('-')) || has_control_chars(encoded))
+    if (encoded.isEmpty() || encoded.startsWith(QLatin1Char('-')) || TomlLite::hasAsciiControlChars(encoded))
         return false;
 
     outNormalized = encoded;
@@ -140,7 +131,7 @@ QString FallbackLauncher::resolveBrowserProgram(
 QString FallbackLauncher::candidateHttpUrlFromInput(QString const& rawInput)
 {
     QString const trimmed = rawInput.trimmed();
-    if (trimmed.isEmpty() || trimmed.startsWith(QLatin1Char('-')) || has_control_chars(trimmed))
+    if (trimmed.isEmpty() || trimmed.startsWith(QLatin1Char('-')) || TomlLite::hasAsciiControlChars(trimmed))
         return {};
 
     QString normalized;

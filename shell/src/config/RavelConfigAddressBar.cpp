@@ -1,6 +1,7 @@
 #include "config/RavelConfig.h"
 
 #include "config/TomlLite.h"
+#include "config/WebAuthority.h"
 #include "model/UrlDisplayParts.h"
 
 #include <AK/String.h>
@@ -52,58 +53,19 @@ bool RavelConfig::isValidSearchCustomUrl(QString const& url, QString* outError)
     if (!trimmed.contains(QStringLiteral("%s")))
         return setErr(QStringLiteral("Include %s where your search words go"));
 
-    QString const lower = trimmed.toLower();
-    bool isHttps = false;
-    qsizetype schemeLen = 0;
-    if (lower.startsWith(QStringLiteral("https://"))) {
-        isHttps = true;
-        schemeLen = 8;
-    } else if (lower.startsWith(QStringLiteral("http://"))) {
-        isHttps = false;
-        schemeLen = 7;
-    } else {
+    qsizetype const schemeLen = WebAuthority::schemeLength(trimmed);
+    if (!schemeLen)
         return setErr(QStringLiteral("Start with https:// (or http://localhost)"));
-    }
 
-    QString const rest = trimmed.mid(schemeLen);
-    qsizetype authEnd = rest.size();
-    for (QChar const sep : { QLatin1Char('/'), QLatin1Char('?'), QLatin1Char('#') }) {
-        qsizetype const idx = rest.indexOf(sep);
-        if (idx >= 0 && idx < authEnd)
-            authEnd = idx;
-    }
-    QString const authority = rest.left(authEnd);
-    if (authority.isEmpty() || authority.contains(QLatin1Char('@')) || authority.startsWith(QLatin1Char('[')))
+    QString const authority = WebAuthority::extract(trimmed, schemeLen);
+    QString host;
+    auto const error = WebAuthority::parseSettingsHost(authority, host);
+    if (error == WebAuthority::SettingsError::Port && authority.count(QLatin1Char(':')) == 1)
+        return setErr(QStringLiteral("Enter a valid port number"));
+    if (error != WebAuthority::SettingsError::None)
         return setErr(QStringLiteral("Enter a valid website address"));
 
-    QString hostRaw = authority;
-    qsizetype const colonIdx = authority.indexOf(QLatin1Char(':'));
-    if (colonIdx >= 0) {
-        if (authority.indexOf(QLatin1Char(':'), colonIdx + 1) >= 0)
-            return setErr(QStringLiteral("Enter a valid website address"));
-        QString const portStr = authority.mid(colonIdx + 1);
-        bool portOk = false;
-        int const portNum = portStr.toInt(&portOk);
-        if (!portOk || portNum < 1 || portNum > 65535)
-            return setErr(QStringLiteral("Enter a valid port number"));
-        hostRaw = authority.left(colonIdx);
-    }
-
-    QString const host = hostRaw.toLower();
-    if (host.isEmpty()
-        || host.startsWith(QLatin1Char('.'))
-        || host.endsWith(QLatin1Char('.'))
-        || host.contains(QStringLiteral(".."))) {
-        return setErr(QStringLiteral("Enter a valid website address"));
-    }
-    for (QChar const ch : host) {
-        ushort const u = ch.unicode();
-        bool const ok = (u >= 'a' && u <= 'z') || (u >= '0' && u <= '9') || u == '-' || u == '.';
-        if (!ok)
-            return setErr(QStringLiteral("Enter a valid website address"));
-    }
-
-    if (!isHttps && host != QStringLiteral("localhost") && host != QStringLiteral("127.0.0.1"))
+    if (schemeLen == 7 && host != QStringLiteral("localhost") && host != QStringLiteral("127.0.0.1"))
         return setErr(QStringLiteral("Start with https:// (or http://localhost)"));
 
     if (outError)
@@ -148,19 +110,6 @@ QString RavelConfig::searchTemplateForEngine(QString const& engine, QString cons
 }
 
 namespace {
-
-bool is_valid_port_number(QString const& portStr)
-{
-    if (portStr.isEmpty() || portStr.size() > 5)
-        return false;
-    for (QChar const ch : portStr) {
-        if (ch < QLatin1Char('0') || ch > QLatin1Char('9'))
-            return false;
-    }
-    bool ok = false;
-    int const port = portStr.toInt(&ok);
-    return ok && port >= 1 && port <= 65535;
-}
 
 bool is_ipv4_host(QString const& host)
 {
@@ -458,38 +407,16 @@ QString RavelConfig::extractNavigableWebUrl(QString const& rawText)
         return count_unicode_code_points(candidate) <= kMaxNavigableUrlCodePoints ? candidate : QString();
     };
 
-    QString const lower = clean.toLower();
-    bool const hasHttpScheme = lower.startsWith(QStringLiteral("http://"))
-        || lower.startsWith(QStringLiteral("https://"));
-
-    if (hasHttpScheme) {
-        qsizetype const rawSchemeEnd = clean.indexOf(QStringLiteral("://"));
-        if (rawSchemeEnd <= 0)
-            return {};
-        qsizetype const rawAuthStart = rawSchemeEnd + 3;
-        qsizetype rawAuthEnd = clean.size();
-        for (QChar const sep : { QLatin1Char('/'), QLatin1Char('?'), QLatin1Char('#') }) {
-            qsizetype const idx = clean.indexOf(sep, rawAuthStart);
-            if (idx >= 0 && idx < rawAuthEnd)
-                rawAuthEnd = idx;
-        }
-        QString const rawAuthority = clean.mid(rawAuthStart, rawAuthEnd - rawAuthStart);
-        if (rawAuthority.isEmpty() || rawAuthority.contains(QLatin1Char('@')) || rawAuthority.contains(QLatin1Char('\\')))
+    if (qsizetype const schemeLen = WebAuthority::schemeLength(clean)) {
+        auto validAuthority = [](QString const& authority) {
+            return !authority.isEmpty() && !authority.contains(QLatin1Char('@')) && !authority.contains(QLatin1Char('\\'));
+        };
+        if (!validAuthority(WebAuthority::extract(clean, schemeLen)))
             return {};
 
         QString const normalized = normalize_special_scheme_url(clean);
         qsizetype const schemeEnd = normalized.indexOf(QStringLiteral("://"));
-        if (schemeEnd <= 0)
-            return {};
-        qsizetype const authStart = schemeEnd + 3;
-        qsizetype authEnd = normalized.size();
-        for (QChar const sep : { QLatin1Char('/'), QLatin1Char('?'), QLatin1Char('#') }) {
-            qsizetype const idx = normalized.indexOf(sep, authStart);
-            if (idx >= 0 && idx < authEnd)
-                authEnd = idx;
-        }
-        QString const authority = normalized.mid(authStart, authEnd - authStart);
-        if (authority.isEmpty() || authority.contains(QLatin1Char('@')) || authority.contains(QLatin1Char('\\')))
+        if (schemeEnd <= 0 || !validAuthority(WebAuthority::extract(normalized, schemeEnd + 3)))
             return {};
 
         QUrl const parsed(normalized, QUrl::TolerantMode);
@@ -514,14 +441,7 @@ QString RavelConfig::extractNavigableWebUrl(QString const& rawText)
     if (clean.contains(QStringLiteral("://")))
         return {};
 
-    // Split authority before first '/', '?', or '#'.
-    qsizetype authEnd = clean.size();
-    for (QChar const sep : { QLatin1Char('/'), QLatin1Char('?'), QLatin1Char('#') }) {
-        qsizetype const idx = clean.indexOf(sep);
-        if (idx >= 0 && idx < authEnd)
-            authEnd = idx;
-    }
-    QString const authority = clean.left(authEnd);
+    QString const authority = WebAuthority::extract(clean);
     if (authority.isEmpty() || authority.contains(QLatin1Char('@')) || authority.contains(QLatin1Char('\\')))
         return {};
 
@@ -532,7 +452,7 @@ QString RavelConfig::extractNavigableWebUrl(QString const& rawText)
             QString const ipv6Host = authority.mid(1, closeBracket - 1).toLower();
             QString const afterBracket = authority.mid(closeBracket + 1);
             bool const validAfter = afterBracket.isEmpty()
-                || (afterBracket.startsWith(QLatin1Char(':')) && is_valid_port_number(afterBracket.mid(1)));
+                || (afterBracket.startsWith(QLatin1Char(':')) && WebAuthority::validPort(afterBracket.mid(1)));
             if (validAfter && is_valid_ipv6_host(ipv6Host)) {
                 bool const isLoopback = (ipv6Host == QStringLiteral("::1")
                     || ipv6Host == QStringLiteral("0:0:0:0:0:0:0:1"));
@@ -547,14 +467,14 @@ QString RavelConfig::extractNavigableWebUrl(QString const& rawText)
     if (colonIdx >= 0) {
         if (authority.indexOf(QLatin1Char(':'), colonIdx + 1) >= 0)
             return {};
-        if (!is_valid_port_number(authority.mid(colonIdx + 1)))
+        if (!WebAuthority::validPort(authority.mid(colonIdx + 1)))
             return {};
         hostRaw = authority.left(colonIdx);
     }
 
     QString const host = hostRaw.toLower();
     if (host == QStringLiteral("localhost")) {
-        if (colonIdx < 0 && authEnd >= clean.size())
+        if (colonIdx < 0 && authority.size() >= clean.size())
             return {};
         return finalizeUrl(QStringLiteral("http://") + clean);
     }
@@ -712,7 +632,7 @@ RavelConfig::TypedText RavelConfig::judgeTypedText(QString const& rawInput)
             return {};
         QString const ipv6 = site.mid(1, close - 1);
         QString const after = site.mid(close + 1);
-        bool const afterOk = after.isEmpty() || (after.startsWith(QLatin1Char(':')) && is_valid_port_number(after.mid(1)));
+        bool const afterOk = after.isEmpty() || (after.startsWith(QLatin1Char(':')) && WebAuthority::validPort(after.mid(1)));
         return afterOk && is_full_ipv6(ipv6) ? address(ipv6_scheme(ipv6) + trimmed) : TypedText {};
     }
     if (site.count(QLatin1Char(':')) > 1) {
@@ -726,7 +646,7 @@ RavelConfig::TypedText RavelConfig::judgeTypedText(QString const& rawInput)
     QString host = site;
     bool hasPort = false;
     if (qsizetype const colon = site.indexOf(QLatin1Char(':')); colon >= 0) {
-        if (!is_valid_port_number(site.mid(colon + 1)))
+        if (!WebAuthority::validPort(site.mid(colon + 1)))
             return {};
         hasPort = true;
         host = site.left(colon);
