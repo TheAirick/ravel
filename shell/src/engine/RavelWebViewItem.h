@@ -456,7 +456,6 @@ public:
         quint64 expectedSourceNavGen,
         std::shared_ptr<std::atomic<quint64>> stagingGenTracker = {},
         quint64 expectedStagingGen = 0);
-    quint64 navigationGeneration() const { return m_navigationGeneration; }
     void bumpNavigationGenerationForTesting() { ++m_navigationGeneration; }
     bool beforeUnloadPending() const { return m_beforeUnloadPending; }
     bool editableFieldFocused() const { return m_editableFieldFocused; }
