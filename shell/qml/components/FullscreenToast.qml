@@ -76,32 +76,14 @@ Item {
         width: toastRoot.width
         height: toastRoot.height
 
-        SoftShadow {
-            objectName: "fullscreenToastSoftShadow"
-            anchors.fill: parent
-            radius: toastRoot.height / 2
-            blurSigma: 10.0
-            spread: 22.0
-            offsetY: 6.0
-            shadowColor: Qt.rgba(0, 0, 0, 0.45)
-            active: toastRoot.visible
-        }
-
-        FrostedBackdrop {
+        GlassBackground {
             objectName: "fullscreenToastBackdrop"
             anchors.fill: parent
-            sourceItem: Window.window ? Window.window.popoverBackdropSource : null
-            active: toastRoot.visible
+            variant: "media"
+            radius: toastRoot.height / 2
             sourceOffsetX: toastRoot.x + toastCard.x
             sourceOffsetY: toastRoot.y + toastCard.y
-            radius: toastRoot.height / 2
-            tintColor: Qt.rgba(0.08, 0.09, 0.12, 0.78)
-            opaqueFallbackColor: Qt.rgba(0.08, 0.09, 0.12, 0.92)
-            // Keep contrast guard off on the always-dark media pill over fullscreen video (§3.7).
-            guardAlpha: tintColor.a
-            workspaceTint: "transparent"
-            borderColor: Qt.rgba(1.0, 1.0, 1.0, 0.16)
-            borderWidth: Theme.borderWidth
+            active: toastRoot.visible
         }
 
         RowLayout {

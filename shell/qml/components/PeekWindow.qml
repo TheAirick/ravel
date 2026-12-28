@@ -71,7 +71,7 @@ Window {
     property var _leavingPage: null
     property real cardOpacity: 1.0
     property real cardScale: 1.0
-    readonly property bool pageInputBlocked: Boolean(peekSelectPopup.visible || peekBeforeUnloadBar.visible
+    readonly property bool pageInputBlocked: Boolean(peekSelectPopup.visible || peekPageQuestions.beforeUnloadVisible
         || (peekWin.activeWebView && (peekWin.activeWebView.crashed || peekWin.activeWebView.unresponsive)))
     readonly property bool pageCovered: Boolean(peekWin.spacePickerOpen || spacePickerPopover.visible
         || miniRavelNumber.list.visible
@@ -84,44 +84,9 @@ Window {
     readonly property bool isFocusWindow: peekWin.visible && !peekWin.exiting
         && (!peekWin.tabManager || peekWin.tabManager.focusWindow === null || peekWin.tabManager.focusWindow === peekWin)
     readonly property var activeWebView: hostingTab ? _hostedTabView : webViewLoader.item
-    // RAV-57 M6: the Peek page's "wants to download multiple files" prompt.
-    readonly property var downloadPrompt: peekWin.downloadPromptFor(peekWin.activeWebView, DownloadGuard.revision)
-    readonly property bool downloadPromptVisible: Number(peekWin.downloadPrompt.count) > 0
-    // Held files the user allowed that couldn't be saved (blob:, data: and POST files, failed requests).
-    readonly property bool downloadNoticeVisible: !peekWin.downloadPromptVisible && Number(peekWin.downloadPrompt.notice) > 0
-
-    function downloadPromptFor(view, revision): var {
-        if (!view || revision < 0)
-            return { count: 0, site: "", more: false, notice: 0, noticeFiles: [] }
-        return {
-            count: DownloadGuard.promptCount(view),
-            site: DownloadGuard.promptSite(view),
-            more: DownloadGuard.promptMore(view),
-            notice: DownloadGuard.noticeCount(view),
-            noticeFiles: DownloadGuard.noticeFiles(view)
-        }
-    }
-
-    // "<site>" in bold, then "wants to download multiple files · 12 files".
-    function downloadPromptSubject(site): string {
-        return String(site || "").length > 0 ? String(site) : qsTr("This page")
-    }
-
-    function downloadPromptMessage(count, more): string {
-        const files = more ? qsTr("%1+ files").arg(Number(count))
-            : (Number(count) === 1 ? qsTr("1 file") : qsTr("%1 files").arg(Number(count)))
-        return qsTr("wants to download multiple files") + " \u00B7 " + files
-    }
-
-    // "2 files from this page couldn't be saved (a.zip, b.zip). Start them again from the page."
-    // The names are left out when they don't fit.
-    function downloadNoticeMessage(count, files): string {
-        const names = (files || []).join(", ")
-        const list = names.length > 0 && names.length <= 60 ? " (" + names + ")" : ""
-        return Number(count) === 1
-            ? qsTr("1 file from this page couldn't be saved%1. Start it again from the page.").arg(list)
-            : qsTr("%1 files from this page couldn't be saved%2. Start them again from the page.").arg(Number(count)).arg(list)
-    }
+    // RAV-57 M6: the Peek page's "wants to download multiple files" prompt and notice (via PageQuestions).
+    readonly property bool downloadPromptVisible: peekPageQuestions.asksDownload
+    readonly property bool downloadNoticeVisible: peekPageQuestions.tellsDownload
     readonly property string currentUrl: {
         if (_leavingPage)
             return _leavingPage.url
@@ -2058,97 +2023,14 @@ Window {
                 }
             }
 
-            PermissionPromptBar {
-                id: peekPasteConfirmBar
-                objectName: "peekPasteConfirmBar"
-                visible: Boolean(peekWin.activeWebView && peekWin.activeWebView.pasteConfirmationPending)
+            PageQuestions {
+                id: peekPageQuestions
+                objectName: "peekPageQuestions"
+                anchors.fill: parent
+                z: 25
+                view: peekWin.activeWebView
+                namePrefix: "peek"
                 compact: true
-                anchors.top: parent.top
-                anchors.topMargin: Theme.spaceSm
-                anchors.horizontalCenter: parent.horizontalCenter
-                iconName: "copy"
-                message: qsTr("Allow this page to read your clipboard?")
-                allowText: qsTr("Allow Paste")
-                denyText: qsTr("Deny")
-                onAllowClicked: {
-                    if (peekWin.activeWebView)
-                        peekWin.activeWebView.answerPasteConfirmation(true)
-                }
-                onDenyClicked: {
-                    if (peekWin.activeWebView)
-                        peekWin.activeWebView.answerPasteConfirmation(false)
-                }
-            }
-
-            // RAV-57 M6: the Peek page's "wants to download multiple files" prompt.
-            PermissionPromptBar {
-                id: peekDownloadPromptBar
-                objectName: "peekDownloadPromptBar"
-                visible: peekWin.downloadPromptVisible
-                compact: true
-                anchors.top: parent.top
-                anchors.topMargin: Theme.spaceSm + (peekPasteConfirmBar.visible ? peekPasteConfirmBar.height + Theme.spaceSm : 0)
-                anchors.horizontalCenter: parent.horizontalCenter
-                iconName: "download"
-                subject: peekWin.downloadPromptSubject(peekWin.downloadPrompt.site)
-                message: peekWin.downloadPromptMessage(peekWin.downloadPrompt.count, peekWin.downloadPrompt.more)
-                allowText: qsTr("Allow")
-                denyText: qsTr("Block")
-                subjectObjectName: "peekDownloadPromptSite"
-                onAllowClicked: {
-                    if (peekWin.activeWebView)
-                        DownloadGuard.answerPrompt(peekWin.activeWebView, true)
-                }
-                onDenyClicked: {
-                    if (peekWin.activeWebView)
-                        DownloadGuard.answerPrompt(peekWin.activeWebView, false)
-                }
-            }
-
-            PermissionPromptBar {
-                id: peekDownloadNoticeBar
-                objectName: "peekDownloadNoticeBar"
-                visible: peekWin.downloadNoticeVisible
-                compact: true
-                anchors.top: parent.top
-                anchors.topMargin: Theme.spaceSm + (peekPasteConfirmBar.visible ? peekPasteConfirmBar.height + Theme.spaceSm : 0)
-                anchors.horizontalCenter: parent.horizontalCenter
-                iconName: "download"
-                message: peekWin.downloadNoticeMessage(peekWin.downloadPrompt.notice, peekWin.downloadPrompt.noticeFiles)
-                allowText: qsTr("OK")
-                denyText: ""
-                onAllowClicked: {
-                    if (peekWin.activeWebView)
-                        DownloadGuard.dismissNotice(peekWin.activeWebView)
-                }
-            }
-
-            PermissionPromptBar {
-                id: peekBeforeUnloadBar
-                objectName: "peekBeforeUnloadBar"
-                visible: Boolean(peekWin.activeWebView && peekWin.activeWebView.beforeUnloadPending)
-                compact: true
-                anchors.top: parent.top
-                anchors.topMargin: Theme.spaceSm
-                    + (peekPasteConfirmBar.visible ? peekPasteConfirmBar.height + Theme.spaceSm : 0)
-                    + ((peekDownloadPromptBar.visible || peekDownloadNoticeBar.visible) ? peekDownloadPromptBar.height + Theme.spaceSm : 0)
-                anchors.horizontalCenter: parent.horizontalCenter
-                iconName: "warning"
-                emphasizeDeny: true
-                message: qsTr("This page has changes that may not be saved.")
-                allowText: qsTr("Leave")
-                denyText: qsTr("Stay")
-                messageObjectName: "peekBeforeUnloadMessage"
-                allowObjectName: "peekBeforeUnloadLeaveButton"
-                denyObjectName: "peekBeforeUnloadStayButton"
-                onAllowClicked: {
-                    if (peekWin.activeWebView)
-                        peekWin.activeWebView.answerBeforeUnload(true)
-                }
-                onDenyClicked: {
-                    if (peekWin.activeWebView)
-                        peekWin.activeWebView.answerBeforeUnload(false)
-                }
             }
 
             Loader {
