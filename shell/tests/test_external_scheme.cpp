@@ -1010,7 +1010,25 @@ void testPrivateSpaceIsolationAndScopeRevalidation()
         QStringLiteral("priv-b"), true, QStringLiteral("priv-b"), true, nullptr, {},
         [&]() { view.setPrivateSession(false); });
 
-    // 7f. TabManager staged-promotion guard: opener navigation, page replacement, A->B move, and close!
+    // 7e2. Real receiver renderer crash (handleWebContentCrashed) between scheduling and delivery
+    //      while a saved Always-allow grant exists in Private Space B -> 1 denial, 0 perm reads, 0 launches!
+    runProductionAdoptedGuardCase(
+        QStringLiteral("real adopted delivery denied when receiver renderer crashes before delivery (0 perm reads)"),
+        QStringLiteral("priv-b"), true, QStringLiteral("priv-b"), true, nullptr, {},
+        [&]() { view.handleWebContentCrashed(QStringLiteral("ProcessCrash")); });
+
+    // 7e3. Real opener renderer crash (handleWebContentCrashed) between scheduling and delivery
+    //      while a saved Always-allow grant exists in Private Space B -> 1 denial, 0 perm reads, 0 launches!
+    Ravel::RavelWebViewItem crashingOpener;
+    crashingOpener.setDeferredLoad(true);
+    crashingOpener.setPrivateSession(true);
+    crashingOpener.setWorkspaceId(QStringLiteral("priv-b"));
+    runProductionAdoptedGuardCase(
+        QStringLiteral("real adopted delivery denied when opener renderer crashes before delivery (0 perm reads)"),
+        QStringLiteral("priv-b"), true, QStringLiteral("priv-b"), true, &crashingOpener, {},
+        [&]() { crashingOpener.handleWebContentCrashed(QStringLiteral("ProcessCrash")); });
+
+    // 7f. TabManager staged-promotion guard: opener navigation, crash, page replacement, A->B move, and close!
     Ravel::TabManager tm;
     auto* cfg = Ravel::RavelConfig::instance();
     QString const wsA = tm.createWorkspace(QStringLiteral("StagedPrivA"));
@@ -1026,8 +1044,12 @@ void testPrivateSpaceIsolationAndScopeRevalidation()
     quint64 const initOpenerGen = attachedOpener.navigationGeneration();
     check(openerTab >= 0 && tm.canPromoteStagedNewTab(openerTab, wsA, true, &attachedOpener, initOpenerGen),
         QStringLiteral("staged promotion allowed while opener view & generation remain unchanged in Private Space A"));
-    attachedOpener.bumpNavigationGenerationForTesting();
+    attachedOpener.handleWebContentCrashed(QStringLiteral("ProcessCrash"));
     check(!tm.canPromoteStagedNewTab(openerTab, wsA, true, &attachedOpener, initOpenerGen),
+        QStringLiteral("staged promotion refused when opener renderer crashes before promotion"));
+    quint64 const postCrashGen = attachedOpener.navigationGeneration();
+    attachedOpener.bumpNavigationGenerationForTesting();
+    check(!tm.canPromoteStagedNewTab(openerTab, wsA, true, &attachedOpener, postCrashGen),
         QStringLiteral("staged promotion refused when opener navigates in the same tab and Space"));
     quint64 const postNavGen = attachedOpener.navigationGeneration();
     Ravel::RavelWebViewItem replacementView;

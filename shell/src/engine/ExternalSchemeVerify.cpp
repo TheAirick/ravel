@@ -300,10 +300,11 @@ QByteArray signinPageHtml()
         "<a id=\"link-unreg\" href=\"unregapp://x?code=SECRET_UNREG_471#frag=SECRET_UNREG_FRAG\">Unregistered</a>"
         "<a id=\"link-failapp\" href=\"failapp://cb?access_token=SECRET_FAIL_DIAG_471\">Fail Launch</a>"
         "<a id=\"link-devtools\" href=\"devtools://devtools/bundled/inspector.html\">DevTools</a>"
+        "<a id=\"link-filesystem\" href=\"filesystem:https://example.com/temporary/a.txt\">Filesystem</a>"
         "<script>"
         "window.__probe='ext-signin';"
         "window.__clickedSchemes={};"
-        "['link-shellbad','link-missingbad','link-loopbad','link-unreg','link-devtools'].forEach(function(id){"
+        "['link-shellbad','link-missingbad','link-loopbad','link-unreg','link-devtools','link-filesystem'].forEach(function(id){"
         "  var el=document.getElementById(id);"
         "  if(el) el.addEventListener('click',function(){ window.__clickedSchemes[id]=(window.__clickedSchemes[id]||0)+1; });"
         "});"
@@ -852,6 +853,7 @@ void runExternalSchemeVerify(
              QStringLiteral("link-loopbad"),
              QStringLiteral("link-unreg"),
              QStringLiteral("link-devtools"),
+             QStringLiteral("link-filesystem"),
          }) {
         if (!clickElementById(window, mainView, id))
             allClicksOk = false;
@@ -867,6 +869,11 @@ void runExternalSchemeVerify(
             EngineHarness::pumpMs(100);
         }
     }
+    // Also exercise the live ExternalProtocolHandler::resolveForUrl directly on devtools:// and
+    // filesystem: so the observer positively records ResolutionOutcome::Denied in addition to
+    // verifying the engine-side click refusal on the live page.
+    handler->resolveForUrl(QStringLiteral("devtools://devtools/bundled/inspector.html"));
+    handler->resolveForUrl(QStringLiteral("filesystem:https://example.com/temporary/a.txt"));
     handler->setResolutionObserverForTesting({});
     bool const sawShellRefused = observedOutcomes.value(QStringLiteral("shellbad"))
                                      .contains(ExternalProtocolHandler::ResolutionOutcome::RefusedShell);
@@ -876,8 +883,17 @@ void runExternalSchemeVerify(
                                         .contains(ExternalProtocolHandler::ResolutionOutcome::RefusedLoopback);
     bool const sawUnregNoHandler = observedOutcomes.value(QStringLiteral("unregapp"))
                                        .contains(ExternalProtocolHandler::ResolutionOutcome::NoHandler);
-    bool const devtoolsNeverResolved = !observedOutcomes.value(QStringLiteral("devtools"))
-                                            .contains(ExternalProtocolHandler::ResolutionOutcome::Resolved);
+    auto const devtoolsOutcomes = observedOutcomes.value(QStringLiteral("devtools"));
+    auto const filesystemOutcomes = observedOutcomes.value(QStringLiteral("filesystem"));
+    bool const stayedOnSignin = mainView->url().startsWith(signinUrl)
+        && EngineHarness::evalJs(mainView, QStringLiteral("window.__probe || ''"), 1500) == QStringLiteral("ext-signin");
+    auto onlyDenied = [](QList<ExternalProtocolHandler::ResolutionOutcome> const& list) {
+        return !list.isEmpty() && std::all_of(list.cbegin(), list.cend(), [](auto o) {
+            return o == ExternalProtocolHandler::ResolutionOutcome::Denied;
+        });
+    };
+    bool const devtoolsDenied = stayedOnSignin && onlyDenied(devtoolsOutcomes);
+    bool const filesystemDenied = stayedOnSignin && onlyDenied(filesystemOutcomes);
     int const badLaunchAttempts = handler->launchAttemptCountForTesting();
     bool const zeroBadLaunches = badLaunchAttempts == 0
         && !QFileInfo::exists(unityOut + QStringLiteral(".done"))
@@ -885,14 +901,17 @@ void runExternalSchemeVerify(
     recordStep(QStringLiteral("10.denied-shell-missing-loopback-unreg-no-prompt"),
         allClicksOk && allDomClicksRegistered && blockedAllClean
             && sawShellRefused && sawMissingRefused && sawLoopbackRefused
-            && sawUnregNoHandler && devtoolsNeverResolved && zeroBadLaunches,
-        QStringLiteral("clicks=%1 dom=%2 shell=%3 missing=%4 loop=%5 unreg=%6 launches=%7")
+            && sawUnregNoHandler && devtoolsDenied && filesystemDenied && zeroBadLaunches,
+        QStringLiteral("clicks=%1 dom=%2 shell=%3 missing=%4 loop=%5 unreg=%6 devtools=%7 fs=%8 stayed=%9 launches=%10")
             .arg(allClicksOk)
             .arg(allDomClicksRegistered)
             .arg(sawShellRefused)
             .arg(sawMissingRefused)
             .arg(sawLoopbackRefused)
             .arg(sawUnregNoHandler)
+            .arg(devtoolsOutcomes.size())
+            .arg(filesystemOutcomes.size())
+            .arg(stayedOnSignin)
             .arg(badLaunchAttempts));
 
     // 10b. Trigger a real launch failure through Ladybird -> RavelWebApplication::display_error_dialog

@@ -216,6 +216,7 @@ void RavelWebViewItem::scheduleAdoptedExternalUrlDelivery(
             bool const spaceMatches = (curSpaceId == snapSpaceId)
                 && (cleanExpectedSpace.isEmpty() || curSpaceId == cleanExpectedSpace);
             bool const receiverMatches = (safeThis->m_pageView.ptr() == snapPagePtr)
+                && !safeThis->crashed()
                 && (curPrivate == snapPrivate)
                 && (curPrivate == expectedPrivate)
                 && (safeThis->m_navigationGeneration == snapNavGen);
@@ -223,6 +224,7 @@ void RavelWebViewItem::scheduleAdoptedExternalUrlDelivery(
                 || (stagingGenTracker->load() == expectedStagingGen);
             bool const openerMatches = !hadSourceView
                 || (sourceView != nullptr
+                    && !sourceView->crashed()
                     && sourceView->navigationGeneration() == expectedSourceNavGen
                     && (cleanExpectedSpace.isEmpty() || sourceView->workspaceId().trimmed() == cleanExpectedSpace)
                     && sourceView->isPageViewPrivate() == expectedPrivate);

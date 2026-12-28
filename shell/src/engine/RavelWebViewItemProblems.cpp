@@ -20,8 +20,55 @@ namespace Ravel {
 
 // Pages in trouble: crashes, pages that stop answering, and getting them back.
 
+void RavelWebViewItem::handleWebContentCrashed(QString const& crashReasonName)
+{
+    // RAV-471: Advance navigationGeneration immediately on crash so any queued post-adoption
+    // external-app delivery or staged promotion for the dead renderer is invalidated before
+    // any permission lookup or automatic approval.
+    ++m_navigationGeneration;
+    releaseSettledLinkNavigationsSoon();
+    m_pageClicks.clear();
+    releaseCrashDiagnostics();
+    m_lastCrashedPid = m_webContentPid;
+    m_lastCrashTimestampMs = CrashDiagnostics::nowMonotonicMs();
+    if (m_lastCrashedPid > 0) {
+        CrashDiagnostics::noteCrashedView(
+            m_lastCrashedPid,
+            m_lastCrashTimestampMs,
+            m_privateSession);
+        m_crashDiagnosticsRegistered = true;
+        m_crashDiagnosticsRegisteredPrivate = m_privateSession;
+    }
+    m_lastCrashReason = crashReasonName;
+    setStartupNavigationHeld(false);
+    if (m_pageView)
+        m_pageView->has_committed_document = false;
+    m_closeBeforeUnloadInFlight = false;
+    m_autoAcceptAgentNavigationBeforeUnload = false;
+    m_agentNavBeforeUnloadTimer.stop();
+    disarmAgentFilePicker(0, AgentFilePickerDisarmReason::Crashed);
+    cancelPendingBeforeUnload(false);
+    cancelPendingExternalAppPrompt(true);
+    m_autofillFocusProbeTimer.stop();
+    clearPendingLateAutofillProbe();
+    if (m_editableFieldFocused) {
+        m_editableFieldFocused = false;
+        emit editableFieldFocusedChanged();
+    }
+    clearSelectDropdown();
+    resetHangProbe();
+    updateWebContentPid();
+    syncHangProbeTimer();
+    if (m_crashed)
+        refreshCrashDetails();
+}
+
 void RavelWebViewItem::syncCrashStateFromPageView(bool active)
 {
+    if (active && !m_crashed) {
+        ++m_navigationGeneration;
+        cancelPendingExternalAppPrompt(true);
+    }
     if (active && m_reloadWhenCrashStateShows) {
         // Reload on a hung page ended its renderer: go straight to the fresh one, no crash card.
         m_reloadWhenCrashStateShows = false;

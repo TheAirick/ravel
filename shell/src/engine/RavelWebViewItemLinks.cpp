@@ -194,6 +194,7 @@ void schedulePromoteStagingView(quint64 id)
                     && entry->stagingGenTracker->load() == def.expectedStagingGen;
                 bool const openerOk = !entry->hadSourceView
                     || (entry->sourceView != nullptr
+                        && !entry->sourceView->crashed()
                         && entry->sourceView->navigationGeneration() == entry->sourceNavigationGeneration
                         && entry->sourceView->workspaceId().trimmed() == entry->sourceSpaceId
                         && entry->sourceView->isPageViewPrivate() == entry->isPrivate);
@@ -407,6 +408,7 @@ String RavelWebViewItem::createStagingPageViewForNewTab(
         auto& entry = *it->second;
         if (entry.hadSourceView
             && (!entry.sourceView
+                || entry.sourceView->crashed()
                 || entry.sourceView->navigationGeneration() != entry.sourceNavigationGeneration
                 || entry.sourceView->workspaceId().trimmed() != entry.sourceSpaceId
                 || entry.sourceView->isPageViewPrivate() != entry.isPrivate)) {

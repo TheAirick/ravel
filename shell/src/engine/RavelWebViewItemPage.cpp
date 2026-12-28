@@ -961,51 +961,19 @@ void RavelWebViewItem::ensurePageView()
     m_pageView->on_web_content_crashed = [safeThis](WebView::ViewImplementation::WebContentCrashReason reason) {
         if (!safeThis)
             return;
-        safeThis->releaseSettledLinkNavigationsSoon();
-        safeThis->m_pageClicks.clear();
-        safeThis->releaseCrashDiagnostics();
-        safeThis->m_lastCrashedPid = safeThis->m_webContentPid;
-        safeThis->m_lastCrashTimestampMs = CrashDiagnostics::nowMonotonicMs();
-        if (safeThis->m_lastCrashedPid > 0) {
-            CrashDiagnostics::noteCrashedView(
-                safeThis->m_lastCrashedPid,
-                safeThis->m_lastCrashTimestampMs,
-                safeThis->m_privateSession);
-            safeThis->m_crashDiagnosticsRegistered = true;
-            safeThis->m_crashDiagnosticsRegisteredPrivate = safeThis->m_privateSession;
-        }
+        QString reasonName;
         switch (reason) {
         case WebView::ViewImplementation::WebContentCrashReason::ProcessCrash:
-            safeThis->m_lastCrashReason = QStringLiteral("ProcessCrash");
+            reasonName = QStringLiteral("ProcessCrash");
             break;
         case WebView::ViewImplementation::WebContentCrashReason::RejectedIPC:
-            safeThis->m_lastCrashReason = QStringLiteral("RejectedIPC");
+            reasonName = QStringLiteral("RejectedIPC");
             break;
         case WebView::ViewImplementation::WebContentCrashReason::ExceededMemoryLimit:
-            safeThis->m_lastCrashReason = QStringLiteral("ExceededMemoryLimit");
+            reasonName = QStringLiteral("ExceededMemoryLimit");
             break;
         }
-        safeThis->setStartupNavigationHeld(false);
-        if (safeThis->m_pageView)
-            safeThis->m_pageView->has_committed_document = false;
-        safeThis->m_closeBeforeUnloadInFlight = false;
-        safeThis->m_autoAcceptAgentNavigationBeforeUnload = false;
-        safeThis->m_agentNavBeforeUnloadTimer.stop();
-        safeThis->disarmAgentFilePicker(0, AgentFilePickerDisarmReason::Crashed);
-        safeThis->cancelPendingBeforeUnload(false);
-        safeThis->cancelPendingExternalAppPrompt(true);
-        safeThis->m_autofillFocusProbeTimer.stop();
-        safeThis->clearPendingLateAutofillProbe();
-        if (safeThis->m_editableFieldFocused) {
-            safeThis->m_editableFieldFocused = false;
-            emit safeThis->editableFieldFocusedChanged();
-        }
-        safeThis->clearSelectDropdown();
-        safeThis->resetHangProbe();
-        safeThis->updateWebContentPid();
-        safeThis->syncHangProbeTimer();
-        if (safeThis->m_crashed)
-            safeThis->refreshCrashDetails();
+        safeThis->handleWebContentCrashed(reasonName);
     };
 
     // RAV-56: upstream replaced the crashed renderer and keeps a crash state until the page is

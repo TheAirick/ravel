@@ -215,10 +215,11 @@ bool TabManager::canPromoteStagedNewTab(
             return false;
         if (isTabSandboxedSession(*srcTab) != isPrivate)
             return false;
-        if (expectedSourceView != nullptr && srcTab->webView != expectedSourceView)
+        if (expectedSourceView != nullptr && (srcTab->webView != expectedSourceView || expectedSourceView->crashed()))
             return false;
         if (expectedSourceNavGen.has_value()
-            && (!srcTab->webView || srcTab->webView->navigationGeneration() != *expectedSourceNavGen)) {
+            && (!srcTab->webView || srcTab->webView->crashed()
+                || srcTab->webView->navigationGeneration() != *expectedSourceNavGen)) {
             return false;
         }
     }
