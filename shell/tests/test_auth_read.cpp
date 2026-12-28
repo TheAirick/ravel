@@ -1,12 +1,10 @@
 #include "automation/AgentBridgeService.h"
 #include "automation/AuthReadPolicy.h"
 #include "automation/AutomationServer.h"
-#include "config/ConfigTomlEditor.h"
 #include "config/RavelConfig.h"
 #include "engine/HeadlessRunner.h"
 
 #include <QCoreApplication>
-#include <QDir>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>

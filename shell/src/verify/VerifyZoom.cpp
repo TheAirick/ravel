@@ -19,7 +19,6 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
-#include <QHoverEvent>
 #include <QKeyEvent>
 #include <QMetaObject>
 #include <QMouseEvent>

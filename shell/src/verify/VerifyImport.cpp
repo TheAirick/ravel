@@ -978,8 +978,6 @@ bool runVerifyImport(VerifyContext& ctx)
                 pumpMs(40);
                 bool const ardiaUiTogglesOk = ardiaEssToggle != nullptr && ardiaOpenToggle != nullptr
                     && ardiaEssToggle->isVisible() && ardiaOpenToggle->isVisible();
-                QString const ardiaBtnAccessibleName = importBtn ? importBtn->property("Accessible.name").toString() : QString();
-                // Also inspect inner Text directly if Accessible.name isn't exposed as dynamic property
                 QString ardiaBtnText;
                 if (importBtn) {
                     for (QQuickItem* ch : importBtn->childItems()) {
@@ -991,7 +989,6 @@ bool runVerifyImport(VerifyContext& ctx)
                 }
                 bool const ardiaBtnLabelOk = ardiaBtnText.contains(QStringLiteral("item"))
                     && !ardiaBtnText.contains(QStringLiteral("bookmark"));
-                Q_UNUSED(ardiaBtnAccessibleName);
 
                 // Verify importButton is disabled while busy
                 bool btnDisabledWhileBusy = false;
@@ -1004,7 +1001,7 @@ bool runVerifyImport(VerifyContext& ctx)
                             QThread::msleep(5);
                     });
                     svc->setTarget(QStringLiteral("current"), QStringLiteral("pinned"));
-                    svc->previewSource(chromP1Bm.isEmpty() ? chromDefSid : chromWork.value(QStringLiteral("sourceId")).toString());
+                    svc->previewSource(chromWork.isEmpty() ? chromDefSid : chromWork.value(QStringLiteral("sourceId")).toString());
                     pumpUntil([&]() { return uiHookEntered.load(std::memory_order_acquire) && svc->busy(); }, 2000);
                     pumpMs(20);
                     btnDisabledWhileBusy = svc->busy() && !importBtn->isEnabled();

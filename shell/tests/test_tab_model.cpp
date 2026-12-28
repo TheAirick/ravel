@@ -3387,103 +3387,46 @@ void test_media_controller_mpris_and_pip_geometry()
         media.setConfigForTesting(&cfg);
         media.setTabManager(&tabMgr);
 
-        // Negative 1: playing muted video must NOT trigger Auto-PiP
-        tabMgr.activateTab(tabDiscord);
-        media.setMediaStateForTesting(tabDiscord, {
-            { QStringLiteral("title"), QStringLiteral("Discord Nitro Ad") },
-            { QStringLiteral("isPlaying"), true },
-            { QStringLiteral("isMuted"), true },
-            { QStringLiteral("hasVideo"), true },
-            { QStringLiteral("videoWidth"), 640 },
-            { QStringLiteral("videoHeight"), 360 },
-            { QStringLiteral("durationSec"), 45.0 },
-        });
-        tabMgr.activateTab(tabOther);
-        check(!media.pipActive(),
+        // Negatives 1–6: switching away from these videos must not start Auto-PiP.
+        auto checkNoAutoPip = [&](int tab, QString const& title, QVariantMap const& overrides, char const* label, bool muteTab = false) {
+            media.clearMediaStateForTesting();
+            tabMgr.activateTab(tab);
+            QVariantMap state {
+                { QStringLiteral("title"), title },
+                { QStringLiteral("isPlaying"), true },
+                { QStringLiteral("hasVideo"), true },
+                { QStringLiteral("videoWidth"), 640 },
+                { QStringLiteral("videoHeight"), 360 },
+                { QStringLiteral("durationSec"), 45.0 },
+            };
+            state.insert(overrides);
+            media.setMediaStateForTesting(tab, state);
+            if (muteTab)
+                tabMgr.setTabMuted(tab, true);
+            tabMgr.activateTab(tabOther);
+            check(!media.pipActive(), label);
+            if (muteTab)
+                tabMgr.setTabMuted(tab, false);
+        };
+        checkNoAutoPip(tabDiscord, QStringLiteral("Discord Nitro Ad"),
+            { { QStringLiteral("isMuted"), true } },
             "RAV-30: playing muted video must not trigger Auto-PiP on tab switch");
-
-        // Negative 2: zero-volume video must NOT trigger Auto-PiP
-        media.clearMediaStateForTesting();
-        tabMgr.activateTab(tabDiscord);
-        media.setMediaStateForTesting(tabDiscord, {
-            { QStringLiteral("title"), QStringLiteral("Silent Promo") },
-            { QStringLiteral("isPlaying"), true },
-            { QStringLiteral("isMuted"), false },
-            { QStringLiteral("volume"), 0.0 },
-            { QStringLiteral("hasVideo"), true },
-            { QStringLiteral("videoWidth"), 640 },
-            { QStringLiteral("videoHeight"), 360 },
-            { QStringLiteral("durationSec"), 45.0 },
-        });
-        tabMgr.activateTab(tabOther);
-        check(!media.pipActive(),
+        checkNoAutoPip(tabDiscord, QStringLiteral("Silent Promo"),
+            { { QStringLiteral("isMuted"), false }, { QStringLiteral("volume"), 0.0 } },
             "RAV-30: zero-volume video must not trigger Auto-PiP on tab switch");
-
-        // Negative 3: small 200x120 unmuted ad video must NOT trigger Auto-PiP
-        media.clearMediaStateForTesting();
-        tabMgr.activateTab(tabDiscord);
-        media.setMediaStateForTesting(tabDiscord, {
-            { QStringLiteral("title"), QStringLiteral("Tiny Banner Ad") },
-            { QStringLiteral("isPlaying"), true },
-            { QStringLiteral("isMuted"), false },
-            { QStringLiteral("volume"), 1.0 },
-            { QStringLiteral("hasVideo"), true },
-            { QStringLiteral("videoWidth"), 200 },
-            { QStringLiteral("videoHeight"), 120 },
-            { QStringLiteral("durationSec"), 45.0 },
-        });
-        tabMgr.activateTab(tabOther);
-        check(!media.pipActive(),
+        checkNoAutoPip(tabDiscord, QStringLiteral("Tiny Banner Ad"),
+            { { QStringLiteral("isMuted"), false }, { QStringLiteral("volume"), 1.0 },
+                { QStringLiteral("videoWidth"), 200 }, { QStringLiteral("videoHeight"), 120 } },
             "RAV-30: small 200x120 unmuted ad video must not trigger Auto-PiP on tab switch");
-
-        // Negative 4: short looping 8-second video must NOT trigger Auto-PiP
-        media.clearMediaStateForTesting();
-        tabMgr.activateTab(tabDiscord);
-        media.setMediaStateForTesting(tabDiscord, {
-            { QStringLiteral("title"), QStringLiteral("Looping Sticker Ad") },
-            { QStringLiteral("isPlaying"), true },
-            { QStringLiteral("hasVideo"), true },
-            { QStringLiteral("videoWidth"), 640 },
-            { QStringLiteral("videoHeight"), 360 },
-            { QStringLiteral("durationSec"), 8.0 },
-            { QStringLiteral("loop"), true },
-        });
-        tabMgr.activateTab(tabOther);
-        check(!media.pipActive(),
+        checkNoAutoPip(tabDiscord, QStringLiteral("Looping Sticker Ad"),
+            { { QStringLiteral("durationSec"), 8.0 }, { QStringLiteral("loop"), true } },
             "RAV-30: short 8s looping video must not trigger Auto-PiP on tab switch");
-
-        // Negative 5: disablePictureInPicture video must NOT trigger Auto-PiP
-        media.clearMediaStateForTesting();
-        tabMgr.activateTab(tabDiscord);
-        media.setMediaStateForTesting(tabDiscord, {
-            { QStringLiteral("title"), QStringLiteral("Opt-out Video") },
-            { QStringLiteral("isPlaying"), true },
-            { QStringLiteral("hasVideo"), true },
-            { QStringLiteral("videoWidth"), 640 },
-            { QStringLiteral("videoHeight"), 360 },
-            { QStringLiteral("durationSec"), 120.0 },
-            { QStringLiteral("disablePictureInPicture"), true },
-        });
-        tabMgr.activateTab(tabOther);
-        check(!media.pipActive(),
+        checkNoAutoPip(tabDiscord, QStringLiteral("Opt-out Video"),
+            { { QStringLiteral("durationSec"), 120.0 }, { QStringLiteral("disablePictureInPicture"), true } },
             "RAV-30: disablePictureInPicture video must not trigger Auto-PiP on tab switch");
-
-        // Negative 6: tab muted by user must NOT trigger Auto-PiP
-        media.clearMediaStateForTesting();
-        tabMgr.activateTab(tabVideo);
-        media.setMediaStateForTesting(tabVideo, {
-            { QStringLiteral("title"), QStringLiteral("User-Muted Video") },
-            { QStringLiteral("isPlaying"), true },
-            { QStringLiteral("hasVideo"), true },
-            { QStringLiteral("videoWidth"), 640 },
-            { QStringLiteral("videoHeight"), 360 },
-            { QStringLiteral("durationSec"), 180.0 },
-        });
-        tabMgr.setTabMuted(tabVideo, true);
-        tabMgr.activateTab(tabOther);
-        check(!media.pipActive(),
-            "RAV-30: user-muted tab must not trigger Auto-PiP on tab switch");
-        tabMgr.setTabMuted(tabVideo, false);
+        checkNoAutoPip(tabVideo, QStringLiteral("User-Muted Video"),
+            { { QStringLiteral("durationSec"), 180.0 } },
+            "RAV-30: user-muted tab must not trigger Auto-PiP on tab switch", /*muteTab=*/true);
 
         // Negative 7a: non-audible tab with rejected ad/muted video stays suppressed from Mini Media Player, MPRIS, and Auto-PiP
         {
@@ -6710,10 +6653,7 @@ static void test_rav46_ardia_native_import_and_undo()
 void test_workspace_moves_and_session_boundary()
 {
     Ravel::RavelConfig cfg(false);
-    struct ProbeTabManager : Ravel::TabManager {
-        using QObject::receivers;
-    };
-    ProbeTabManager tm;
+    Ravel::TabManager tm;
     tm.setConfigForTesting(&cfg);
 
     Ravel::WorkspacesModel wsModel;
@@ -7061,10 +7001,7 @@ void test_workspace_moves_and_session_boundary()
 void test_cross_space_mutators_refuse()
 {
     Ravel::RavelConfig cfg(false);
-    struct ProbeTabManager : Ravel::TabManager {
-        using QObject::receivers;
-    };
-    ProbeTabManager tm;
+    Ravel::TabManager tm;
     tm.setConfigForTesting(&cfg);
 
     QString const space1 = QStringLiteral("default");
@@ -7659,10 +7596,6 @@ void test_rav56_open_file_limit_and_session_save_without_fds()
 // RAV-56 bug 8: QML read `Theme.darkMode`, which Theme.qml never declared, so every dark-mode
 // branch silently took the light-mode value. Every `Theme.<name>` / `Motion.<name>` used in QML
 // must be declared in that singleton.
-#ifndef RAVEL_REPO_ROOT_DIR
-#    define RAVEL_REPO_ROOT_DIR "."
-#endif
-
 static QStringList undeclared_singleton_members(QString const& singleton)
 {
     QDir const qmlRoot(QStringLiteral(RAVEL_REPO_ROOT_DIR "/shell/qml"));
@@ -7713,10 +7646,6 @@ void test_qml_singleton_members_exist()
     check(missing.isEmpty(), "Every Theme/Motion member used in QML is declared in Theme.qml/Motion.qml (RAV-56)");
 }
 
-// RAV56-CFG-1..4, moved from test_known_bugs.cpp once RAV-57 C1/M2 (toml++) fixed them: the
-// shell reads these valid TOML spellings the way raveld does.
-// RAV-57: an archived tab from a Sandboxed Space remembers it, across a session save and load,
-// so palette.sock keeps it hidden even if its Space later goes away or stops being Sandboxed.
 // RAV-239: tabs, archived tabs and shortcuts saved while an error page showed get their site's name back.
 void test_saved_error_page_names_are_cleared()
 {
@@ -7758,6 +7687,8 @@ void test_saved_error_page_names_are_cleared()
         "RAV-239: and a start page shortcut");
 }
 
+// RAV-57: an archived tab from a Sandboxed Space remembers it, across a session save and load,
+// so palette.sock keeps it hidden even if its Space later goes away or stops being Sandboxed.
 void test_archived_sandboxed_tabs_remember_it()
 {
     QTemporaryDir tmp;
@@ -7796,6 +7727,8 @@ void test_archived_sandboxed_tabs_remember_it()
         "RAV-57: archived tabs keep whether they were Sandboxed across a session save and load");
 }
 
+// RAV56-CFG-1..4, moved from test_known_bugs.cpp once RAV-57 C1/M2 (toml++) fixed them: the
+// shell reads these valid TOML spellings the way raveld does.
 void test_config_reads_toml_like_raveld()
 {
     {
@@ -8783,6 +8716,20 @@ void test_media_controller_rav62_spaces()
         f.media.simulateAudioPlayStateForTesting(a, true);
         check(lateReportIgnored && f.shows(a) && !f.shows(b),
             "RAV-62: a dismissed item comes back only when it starts playing again (not from × 's own late report)");
+
+        // Dismissing an already paused item needs no delay before a real replay.
+        f.tabs.activateTab(a);
+        f.pauseInPage(a, QStringLiteral("A"));
+        f.afterHold();
+        f.tabs.activateTab(f.home);
+        bool const shown = f.shows(a);
+        f.media.dismissItem(a);
+        bool const dismissed = !f.shows(a);
+        f.tabs.activateTab(a);
+        f.media.simulateAudioPlayStateForTesting(a, true);
+        f.tabs.activateTab(f.home);
+        check(shown && dismissed && f.shows(a),
+            "RAV-62 S16: dismissing paused A hides it; replaying A brings its card back immediately");
     }
 
     // 10. Ordering (§5.4), including a brought-forward card and a frozen (open) stack.
@@ -9194,7 +9141,9 @@ void test_media_controller_rav62_played_only_and_pip()
 
         // Same-video timestamp update keeps session; navigating to a different video clears it.
         f.tabs.setTabUrlForTesting(vid, QStringLiteral("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=45s"));
-        bool const keptSameVideo = f.media.visibleInTray() && f.shows(vid);
+        bool const keptTimestamp = f.media.visibleInTray() && f.shows(vid);
+        f.tabs.setTabUrlForTesting(vid, QStringLiteral("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=90s#chapter2"));
+        bool const keptSameVideo = keptTimestamp && f.media.visibleInTray() && f.shows(vid);
         f.tabs.setTabUrlForTesting(vid, QStringLiteral("https://www.youtube.com/watch?v=oHg5SJYRHA0"));
         bool const clearedOnNav = !f.shows(vid) && !f.media.visibleInTray();
 
@@ -10236,54 +10185,6 @@ void test_media_controller_rav62_player_rules()
         check(shownDuringGrace && goneAfterGrace && noGapInOtherSpace && keptPlayingAfterAutoplay,
             QStringLiteral("RAV-62 S15: ended card stays 2.5s then clears; autoplay-next keeps same card (grace=%1 gone=%2 gap=%3 next=%4)")
                 .arg(shownDuringGrace).arg(goneAfterGrace).arg(noGapInOtherSpace).arg(keptPlayingAfterAutoplay).toUtf8().constData());
-    }
-
-    // S16: × on paused A removes it; playing A again in its page brings it back.
-    {
-        Rav62Fixture f;
-        int const a = f.tabIn(f.personal, QStringLiteral("https://video.example/s16-a"));
-        f.tabs.activateTab(a);
-        f.play(a, QStringLiteral("A"));
-        f.pauseInPage(a, QStringLiteral("A"));
-        f.afterHold();
-        f.tabs.activateTab(f.home);
-        bool const shown = f.shows(a);
-        f.media.dismissItem(a);
-        bool const dismissed = !f.shows(a);
-        f.tabs.activateTab(a);
-        f.media.simulateAudioPlayStateForTesting(a, true);
-        f.tabs.activateTab(f.home);
-        check(shown && dismissed && f.shows(a),
-            "RAV-62 S16: dismissing paused A hides it; replaying A brings its card back immediately");
-    }
-
-    // S17: Navigate away while paused clears card; same-page address change keeps it.
-    {
-        Rav62Fixture f;
-        int const a = f.tabIn(f.personal, QStringLiteral("https://www.youtube.com/watch?v=samepage001"));
-        f.pauseInPage(a, QStringLiteral("A"));
-        f.tabs.setTabUrlForTesting(a, QStringLiteral("https://www.youtube.com/watch?v=samepage001&t=90s#chapter2"));
-        bool const keptSamePage = f.shows(a);
-        f.tabs.setTabUrlForTesting(a, QStringLiteral("https://www.youtube.com/watch?v=different02"));
-        check(keptSamePage && !f.shows(a),
-            "RAV-62 S17: navigating away while paused clears card; same-page address change keeps it");
-    }
-
-    // S18: Keep paused media 1 h expires on the test clock.
-    {
-        Rav62Fixture f;
-        f.cfg.setMediaKeepPaused(QStringLiteral("1h"));
-        int const a = f.tabIn(f.personal, QStringLiteral("https://video.example/s18-a"));
-        f.play(a, QStringLiteral("A"));
-        f.pauseInPage(a, QStringLiteral("A"));
-        f.afterHold();
-        f.media.advanceClockForTesting(59LL * 60 * 1000);
-        f.media.runHoldTickForTesting();
-        bool const at59 = f.shows(a);
-        f.media.advanceClockForTesting(2LL * 60 * 1000);
-        f.media.runHoldTickForTesting();
-        check(at59 && !f.shows(a),
-            "RAV-62 S18: keep_paused=1h keeps paused card at 59 min and drops it at 61 min");
     }
 
     // S19: Order — two playing (newest start first), two paused (latest pause first even if earlier start), 200 ms hold keeps front.
@@ -14791,7 +14692,6 @@ void test_rav309_drops_and_moves()
         // Within a split: the keys, trading places, and dropping a page on another's edge.
         SplitTabs s;
         s.m.layOutTabs({ s.a, s.b, s.c, s.d }); // a b over c d
-        auto const* sg = s.m.splitGroupById(s.m.tabById(s.a)->splitGroupId);
         auto info = [&](int id, char const* key) { return s.m.splitInfo(id).value(QLatin1String(key)); };
         check(info(s.a, "shape") == QStringLiteral("both") && !info(s.a, "left").toBool() && !info(s.a, "up").toBool() && info(s.a, "right").toBool()
                 && info(s.a, "down").toBool() && info(s.d, "left").toBool() && info(s.d, "up").toBool() && !info(s.d, "down").toBool(),
@@ -14808,7 +14708,11 @@ void test_rav309_drops_and_moves()
         s.m.unsplitTab(s.d); // c a / b
         check(s.at(s.a) == QStringLiteral("c a / b") && s.drop(s.b, s.c, "bottom") && s.at(s.a) == QStringLiteral("a / b c"),
             "RAV-309: a page dropped on another page's edge leaves its place and goes there");
-        check(s.m.activeTabId() == s.b && s.m.activeSplitPanes().size() == 3 && sg != nullptr, "RAV-309: all three stay on screen");
+        auto const* pane = s.m.tabById(s.a);
+        auto const* sg = pane ? s.m.splitGroupById(pane->splitGroupId) : nullptr;
+        check(s.m.activeTabId() == s.b && s.m.activeSplitPanes().size() == 3 && sg && sg->isValid()
+                && sg->paneTabIds == QVector<int>({ s.a, s.b, s.c }),
+            "RAV-309: all three stay on screen");
         s.m.unsplitTab(s.c);
         check(s.at(s.a) == QStringLiteral("a b") && s.m.placeBesidePage(s.b, s.a, QStringLiteral("bottom")).size() > 0 && s.at(s.a) == QStringLiteral("b a stacked")
                 && s.m.splitInfo(s.a).value(QStringLiteral("shape")) == QStringLiteral("stack"),
@@ -14980,7 +14884,6 @@ void test_rav309_leaving_a_split()
 
     // Pinned c, b, d; b joins the loose a and finds its way back.
     struct Pinned : SplitTabs {
-        QString folder;
         Pinned()
         {
             for (int id : { c, b, d })

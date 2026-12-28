@@ -21,14 +21,11 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
-#include <QJsonDocument>
-#include <QJsonObject>
 #include <QTemporaryDir>
 #include <QThread>
 
 #include <arpa/inet.h>
 #include <atomic>
-#include <cstring>
 #include <functional>
 #include <iostream>
 #include <mutex>

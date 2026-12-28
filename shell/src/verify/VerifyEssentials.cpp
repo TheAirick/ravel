@@ -1,4 +1,3 @@
-#include "config/RavelConfig.h"
 #include "engine/RavelWebViewItem.h"
 #include "model/DownloadsManager.h"
 #include "model/HistoryStore.h"
@@ -34,11 +33,8 @@
 #include <QVariantList>
 #include <QVariantMap>
 
-#include <algorithm>
 #include <cmath>
-#include <fcntl.h>
 #include <iostream>
-#include <unistd.h>
 
 namespace Ravel {
 
@@ -100,7 +96,6 @@ bool runVerifyEssentials(VerifyContext& ctx)
 
                 auto* tabMgr = rootWindow->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"));
                 auto* sitePrefs = rootWindow->findChild<Ravel::SitePrefsStore*>(QStringLiteral("sitePrefsStore"));
-                auto* webCanvas = rootWindow->findChild<QQuickItem*>(QStringLiteral("webCanvasFrame"));
                 auto* findBar = rootWindow->findChild<QQuickItem*>(QStringLiteral("findBar"));
                 auto* bottomStrip = rootWindow->findChild<QQuickItem*>(QStringLiteral("bottomStrip"));
                 auto* actionToast = rootWindow->findChild<QQuickItem*>(QStringLiteral("actionToastBanner"));
@@ -108,7 +103,7 @@ bool runVerifyEssentials(VerifyContext& ctx)
                 auto* historyStore = Ravel::HistoryStore::instance();
                 auto* pal = Ravel::PaletteProvider::instance();
 
-                if (!tabMgr || !sitePrefs || !webCanvas || !findBar || !bottomStrip || !actionToast || !verifyConfigSandboxDir) {
+                if (!tabMgr || !sitePrefs || !findBar || !bottomStrip || !actionToast || !verifyConfigSandboxDir) {
                     std::cerr << "ravel-shell: verify-essentials FAILED: missing shell components or sandbox\n";
                     QCoreApplication::exit(1);
                     return;

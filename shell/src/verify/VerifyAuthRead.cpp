@@ -33,13 +33,9 @@
 
 #include <algorithm>
 #include <atomic>
-#include <csignal>
-#include <fcntl.h>
 #include <iostream>
-#include <sys/socket.h>
 #include <sys/stat.h>
 #include <thread>
-#include <unistd.h>
 
 namespace Ravel {
 
@@ -76,13 +72,16 @@ bool runVerifyAuthRead(VerifyContext& ctx)
         auto const& realRuntimeExistedBefore = ctx.snapshots.realRuntimeExistedBefore;
         auto const& realRuntimeMtimeBefore = ctx.snapshots.realRuntimeMtimeBefore;
         auto* rootWindow = engine.rootObjects().first();
+                int authPassed = 0;
                 int authFailures = 0;
                 auto reportStep = [&](QString const& name, bool ok, QString const& detail) {
                     std::cout << "ravel-shell: verify-auth-read [" << name.toStdString() << "] "
                               << (ok ? "PASS" : "FAIL")
                               << (detail.isEmpty() ? "" : (" — " + detail.toStdString())) << '\n'
                               << std::flush;
-                    if (!ok)
+                    if (ok)
+                        ++authPassed;
+                    else
                         ++authFailures;
                 };
                 auto waitUntil = [&](auto&& pred, int timeoutMs) -> bool {
@@ -170,11 +169,11 @@ bool runVerifyAuthRead(VerifyContext& ctx)
 
                 // Step 2: Settings UI Automation section + 1-click Automation Space + Policy & Read-Only Guard
                 int const settingsTabId = tabMgr->createTab(QStringLiteral("ravel://settings#automation"), true);
-                Q_UNUSED(settingsTabId);
-                waitUntil([&]() {
-                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-                    return true;
-                }, 150);
+                bool const settingsReady = waitUntil([&]() {
+                    return settingsTabId >= 0 && tabMgr->activeTabId() == settingsTabId
+                        && tabMgr->activeInternalPage() == QStringLiteral("settings")
+                        && tabMgr->activeUrl() == QStringLiteral("ravel://settings/automation");
+                }, 2000);
                 QString const autoSpaceId = tabMgr->ensureAutomationSpace();
                 config->setAutomationEnabled(true);
                 config->addSpaceAutomationDomain(autoSpaceId, QStringLiteral("127.0.0.1"));
@@ -293,12 +292,12 @@ bool runVerifyAuthRead(VerifyContext& ctx)
                     && alertResp.value(QStringLiteral("text")).toString().contains(QStringLiteral("After Alert"))
                     && alertTimer.elapsed() < 5000;
 
-                bool const step2Ok = !autoSpaceId.isEmpty() && freshAutoReadOk && sockExists0600 && authNotAllowedOk && readOnlyOk
+                bool const step2Ok = settingsReady && !autoSpaceId.isEmpty() && freshAutoReadOk && sockExists0600 && authNotAllowedOk && readOnlyOk
                     && hostDeniedOk && redirDeniedOk && foreignLoginOk && attachmentBlockedOk && alertDismissedOk;
                 reportStep(
                     QStringLiteral("2.policy-and-read-only-guard"),
                     step2Ok,
-                    QStringLiteral("spaceId=%1 freshAutoSignedOut=%2 sock0600=%3 authDenied=%4 roViolation=%5 hostDenied=%6 redirDenied=%7 foreignLogin=%8 attachBlocked=%9(%10ms,dlFiles=%11) alertOk=%12")
+                    QStringLiteral("spaceId=%1 freshAutoSignedOut=%2 sock0600=%3 authDenied=%4 roViolation=%5 hostDenied=%6 redirDenied=%7 foreignLogin=%8 attachBlocked=%9(%10ms,dlFiles=%11) alertOk=%12 settings=%13")
                         .arg(autoSpaceId)
                         .arg(freshAutoReadOk ? "true" : "false")
                         .arg(sockExists0600 ? "true" : "false")
@@ -310,7 +309,8 @@ bool runVerifyAuthRead(VerifyContext& ctx)
                         .arg(attachmentBlockedOk ? "true" : "false")
                         .arg(attachElapsedMs)
                         .arg(sandboxDlEntries.size())
-                        .arg(alertDismissedOk ? "true" : "false"));
+                        .arg(alertDismissedOk ? "true" : "false")
+                        .arg(settingsReady ? "true" : "false"));
 
                 // Step 3: Live signed-in cookie sharing in Automation Space + immediate teardown + 0 focus steal
                 tabMgr->switchWorkspace(autoSpaceId);
@@ -831,8 +831,6 @@ bool runVerifyAuthRead(VerifyContext& ctx)
                 }
 
                 // Step 7: Disable automation -> socket unlinked, 0 active jobs, 0 QML warnings, real XDG/runtime untouched
-                if (seedTabId >= 0)
-                    tabMgr->closeTab(seedTabId);
                 config->setAutomationEnabled(false);
                 config->flushPendingWrites();
                 QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
@@ -873,7 +871,9 @@ bool runVerifyAuthRead(VerifyContext& ctx)
                     std::cerr << "ravel-shell: verify-auth-read FAILED (" << authFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-auth-read OK (10/10 checks passed, warnings=0)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-auth-read OK ("
+                              << authPassed << "/" << (authPassed + authFailures)
+                              << " checks passed, warnings=0)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
     });

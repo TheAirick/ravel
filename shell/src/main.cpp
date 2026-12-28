@@ -43,7 +43,6 @@
 #include "lifecycle/TabLifecycleManager.h"
 #include "rules/RulesManager.h"
 #include "media/MediaController.h"
-#include "media/MprisService.h"
 #include "media/PipGeometryStore.h"
 #include "model/DownloadsManager.h"
 #include "model/HistoryStore.h"
@@ -904,15 +903,11 @@ int main(int argc, char* argv[])
         || verifySettings || verifyLifecycle || verifyResume || verifyMediaWake || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions
         || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyScreenShare || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyTabDrag || verifySplitView || verifyWelcome || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || verifyAddressRetry || verifyMiniRavelMove || verifyMiniRavels
         || readmeShots || motionHarness;
-    const bool headlessAny = parser.isSet(headlessCheckOption)
-        || parser.isSet(headlessReadOption)
-        || parser.isSet(headlessSnapshotOption);
     const bool sessionPersistenceEnabled = !temporaryProfile
         && !smokeTest
         && !renderCheck
         && !printGraphicsInfo
         && !anyVerifyFlag
-        && !headlessAny
         && !Ravel::SessionStore::isSessionDisabledByEnvironment();
     const QStringList positionalArgs = parser.positionalArguments();
     QString peekUrl = !peekInlineUrl.isEmpty()
@@ -928,7 +923,7 @@ int main(int argc, char* argv[])
 
     // Reject internal pages (ravel:// and aliases) from CLI positional URL / --peek arguments
     // consistently with ShellHandoff so external callers cannot force-open internal pages (RAV-33 §2.1).
-    if (!renderCheck && !headlessAny) {
+    if (!renderCheck) {
         QString const cliTarget = peekFlag ? peekUrl : initialUrl;
         if (!cliTarget.isEmpty() && Ravel::TabManager::isInternalUrl(cliTarget)) {
             std::cerr << "ravel-shell: internal URLs cannot be opened from command-line arguments: "
@@ -1017,7 +1012,7 @@ int main(int argc, char* argv[])
     // RAV-98 (S6): run first-launch CLI URLs through ShellHandoff::validateHandoffUrl, matching
     // the running-Ravel handoff check so schemes like data:, javascript:, file:, or local paths
     // cannot be opened on first launch either.
-    if (!renderCheck && !headlessAny) {
+    if (!renderCheck) {
         QString const cliTarget = peekFlag ? peekUrl : initialUrl;
         if (!cliTarget.isEmpty()) {
             QString normalizedCliUrl;
@@ -2140,13 +2135,8 @@ int main(int argc, char* argv[])
         verifyCtx.verifyPeekHttpServer = &verifyPeekHttpServer;
         verifyCtx.verifyLifecycleServerB = &verifyLifecycleServerB;
         verifyCtx.verifyLifecycleServerC = &verifyLifecycleServerC;
-        verifyCtx.verifyLifecycleServerD = &verifyLifecycleServerD;
-        verifyCtx.verifyLifecycleServerE = &verifyLifecycleServerE;
-        verifyCtx.verifyLifecycleServerF = &verifyLifecycleServerF;
         verifyCtx.peekPage1Url = peekPage1Url;
         verifyCtx.peekPage2Url = peekPage2Url;
-        verifyCtx.themeSyncUrl = themeSyncUrl;
-        verifyCtx.lifecycleSpinUrl = lifecycleSpinUrl;
         verifyCtx.lifecycleFormUrl = lifecycleFormUrl;
         verifyCtx.lifecyclePlainUrl = lifecyclePlainUrl;
         verifyCtx.lifecyclePlainUrlC = lifecyclePlainUrlC;

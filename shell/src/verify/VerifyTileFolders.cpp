@@ -29,12 +29,11 @@
 #include <QQuickWindow>
 #include <QString>
 #include <QStringLiteral>
-#include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
 #include <QVariant>
 
-#include <algorithm>
+#include <cmath>
 #include <iostream>
 
 namespace Ravel {

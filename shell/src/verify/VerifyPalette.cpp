@@ -34,7 +34,6 @@
 #include <QMetaObject>
 #include <QMouseEvent>
 #include <QObject>
-#include <QPainter>
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QQmlApplicationEngine>
@@ -2342,7 +2341,6 @@ bool runVerifyPalette(VerifyContext& ctx)
                         return {};
                     };
 
-                    int const parityUnpin = tabMgr->createTab(QStringLiteral("https://rav136-parity-unpin.ravel.test"), false, -1, true);
                     int const parityPin = tabMgr->createTab(QStringLiteral("https://rav136-parity-pin.ravel.test"), false, -1, true);
                     tabMgr->setTabPinned(parityPin, true);
                     int const parityEss = tabMgr->createTab(QStringLiteral("https://rav136-parity-ess.ravel.test"), false, -1, true);
@@ -2353,9 +2351,8 @@ bool runVerifyPalette(VerifyContext& ctx)
                     if (!iconSet || !hoverCard || !pinTile || !essTile || !palList) {
                         fails << QStringLiteral("missing-singletons-or-tiles");
                     } else {
-                        // Ensure hoverCard points to the unpinned tab so pinTile uses IconSet.pinned.
+                        // Check the pin action for an unpinned tab.
                         hoverCard->setProperty("tabIsPinned", false);
-                        Q_UNUSED(parityUnpin);
                         QMetaObject::invokeMethod(rootObj, "openCommandPalette");
                         waitFor([&]() { return paletteObj->property("isOpen").toBool(); }, 1500);
                         QMetaObject::invokeMethod(paletteObj, "setQueryText", Q_ARG(QVariant, QStringLiteral("rav136-parity")));
@@ -2412,270 +2409,6 @@ bool runVerifyPalette(VerifyContext& ctx)
                     reportStep(QStringLiteral("13.typed-address"), fails.isEmpty(),
                         fails.isEmpty() ? QStringLiteral("palette, address box, start page, address bar and Mini Ravel agree")
                                         : fails.join(QStringLiteral("; ")));
-                }
-
-                // ---- Optional offscreen screenshot capture for RAV-136 (no-op unless RAVEL_PALETTE_SHOT_DIR is set) ----
-                {
-                    QString const shotDir = qEnvironmentVariable("RAVEL_PALETTE_SHOT_DIR").trimmed();
-                    if (!shotDir.isEmpty()) {
-                        QDir().mkpath(shotDir);
-                        auto* quickWin = qobject_cast<QQuickWindow*>(rootObj);
-                        auto* palCard = paletteObj->findChild<QQuickItem*>(QStringLiteral("commandPaletteCard"));
-                        auto* palList = paletteObj->findChild<QQuickItem*>(QStringLiteral("commandPaletteList"));
-                        auto* tipHost = paletteObj->findChild<QObject*>(QStringLiteral("ravelToolTipHost"));
-                        auto* sharedTip = tipHost ? tipHost->property("sharedToolTip").value<QObject*>() : nullptr;
-
-                        auto findVisualIn = [](QQuickItem* root, QString const& objectName) -> QQuickItem* {
-                            if (!root)
-                                return nullptr;
-                            if (root->objectName() == objectName)
-                                return root;
-                            std::vector<QQuickItem*> stack;
-                            stack.push_back(root);
-                            while (!stack.empty()) {
-                                QQuickItem* cur = stack.back();
-                                stack.pop_back();
-                                for (QQuickItem* child : cur->childItems()) {
-                                    if (!child)
-                                        continue;
-                                    if (child->objectName() == objectName)
-                                        return child;
-                                    stack.push_back(child);
-                                }
-                            }
-                            return nullptr;
-                        };
-
-                        auto svgDataUrl = [](QString const& svgBody) -> QString {
-                            QByteArray const b = svgBody.toUtf8().toBase64();
-                            return QStringLiteral("data:image/svg+xml;base64,") + QString::fromLatin1(b);
-                        };
-                        QString const favYt = svgDataUrl(QStringLiteral("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect x='0.5' y='3' width='15' height='10.5' rx='3' fill='#ff0033'/><path d='M6.4 5.7v5l4.3-2.5z' fill='#fff'/></svg>"));
-                        QString const favGear = QStringLiteral("qrc:/qt/qml/Ravel/Shell/icons/settings-tab.svg");
-                        QString const favX = svgDataUrl(QStringLiteral("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='3' fill='#000'/><path d='M4 4l8 8M12 4l-8 8' stroke='#fff' stroke-width='1.6' stroke-linecap='round'/><circle cx='12.4' cy='3.6' r='2.4' fill='#f4212e'/></svg>"));
-                        QString const favWiki = svgDataUrl(QStringLiteral("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='2.5' fill='#fff'/><text x='8' y='12' font-family='Georgia,serif' font-size='11' text-anchor='middle' fill='#111'>W</text></svg>"));
-                        QString const favBee = svgDataUrl(QStringLiteral("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='3' fill='#1d1a10'/><path d='M8 2.5l4.6 2.7v5.6L8 13.5l-4.6-2.7V5.2z' fill='none' stroke='#f0b429' stroke-width='1.4'/><circle cx='8' cy='8' r='1.8' fill='#f0b429'/></svg>"));
-                        QString const favLinear = svgDataUrl(QStringLiteral("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='3.5' fill='#5e6ad2'/><circle cx='8' cy='8' r='4.3' fill='none' stroke='#fff' stroke-width='1.5'/></svg>"));
-                        QString const favGuard = svgDataUrl(QStringLiteral("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='3' fill='#052962'/><text x='8' y='12.3' font-family='Georgia,serif' font-weight='700' font-size='11.5' text-anchor='middle' fill='#fff'>G</text></svg>"));
-                        QString const favHn = svgDataUrl(QStringLiteral("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='2' fill='#ff6600'/><text x='8' y='12' font-family='sans-serif' font-weight='700' font-size='10' text-anchor='middle' fill='#fff'>Y</text></svg>"));
-                        QString const favNix = svgDataUrl(QStringLiteral("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='3' fill='#e9eef7'/><path d='M5 3.5l6 9' stroke='#5277c3' stroke-width='1.7' stroke-linecap='round'/><path d='M11 3.5l-6 9' stroke='#7ebae4' stroke-width='1.7' stroke-linecap='round'/><path d='M3 8h10' stroke='#5277c3' stroke-width='1.7' stroke-linecap='round'/></svg>"));
-                        QString const favGh = svgDataUrl(QStringLiteral("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='8' fill='#24292f'/><circle cx='8' cy='7.2' r='3.4' fill='#fff'/><rect x='6.6' y='9.5' width='2.8' height='3.8' rx='1' fill='#fff'/></svg>"));
-
-                        auto makeItem = [](QString const& id, QString const& kind, QString const& title, QString const& sub,
-                                           QString const& ws, QString const& accent, QString const& fav,
-                                           bool active, bool pinned, bool essential, bool asleep, QString const& shortcut = QString()) -> QVariantMap {
-                            return {
-                                { QStringLiteral("id"), id },
-                                { QStringLiteral("kind"), kind },
-                                { QStringLiteral("title"), title },
-                                { QStringLiteral("subtitle"), sub },
-                                { QStringLiteral("workspace"), ws },
-                                { QStringLiteral("workspaceAccent"), accent },
-                                { QStringLiteral("favicon"), fav },
-                                { QStringLiteral("shortcut"), shortcut },
-                                { QStringLiteral("badges"), QStringList {} },
-                                { QStringLiteral("isActive"), active },
-                                { QStringLiteral("isPinned"), pinned },
-                                { QStringLiteral("isEssential"), essential },
-                                { QStringLiteral("isAsleep"), asleep },
-                            };
-                        };
-
-                        QString const cPers = QStringLiteral("#7AA2F7");
-                        QString const cWork = QStringLiteral("#E5A54B");
-                        QVariantList const allItems = {
-                            makeItem(QStringLiteral("s:t1"), QStringLiteral("tab"), QStringLiteral("(2) Ghillie Suit Hide & Seek Is AMAZING - YouTube"), QStringLiteral("youtube.com"), QStringLiteral("Personal"), cPers, favYt, true, false, false, false),
-                            makeItem(QStringLiteral("s:t2"), QStringLiteral("tab"), QStringLiteral("Settings"), QStringLiteral("ravel://settings/automation"), QStringLiteral("Personal"), cPers, favGear, false, false, false, false),
-                            makeItem(QStringLiteral("s:t3"), QStringLiteral("tab"), QStringLiteral("(1) Home / X"), QStringLiteral("x.com"), QStringLiteral("Personal"), cPers, favX, false, true, false, false),
-                            makeItem(QStringLiteral("s:t4"), QStringLiteral("tab"), QStringLiteral("Wikipedia, the free encyclopedia"), QStringLiteral("en.wikipedia.org"), QStringLiteral("Personal"), cPers, favWiki, false, false, false, true),
-                            makeItem(QStringLiteral("s:t5"), QStringLiteral("tab"), QStringLiteral("NullBee \u00B7 The locked brain for your AI projects"), QStringLiteral("nullbee.com"), QStringLiteral("Personal"), cPers, favBee, false, false, true, false),
-                            makeItem(QStringLiteral("s:t6"), QStringLiteral("tab"), QStringLiteral("(2) Newest updates and Mine Construction! Dirt Town - YouTube"), QStringLiteral("youtube.com"), QStringLiteral("Personal"), cPers, favYt, false, true, false, true),
-                            makeItem(QStringLiteral("s:h1"), QStringLiteral("history"), QStringLiteral("Hacker News"), QStringLiteral("news.ycombinator.com"), QStringLiteral("Personal"), cPers, favHn, false, false, false, false),
-                            makeItem(QStringLiteral("s:a1"), QStringLiteral("archive"), QStringLiteral("Nix Reference Manual"), QStringLiteral("nix.dev"), QStringLiteral("Work"), cWork, favNix, false, false, false, false),
-                        };
-                        QVariantList const allLightItems = {
-                            makeItem(QStringLiteral("s:t1"), QStringLiteral("tab"), QStringLiteral("(2) Ghillie Suit Hide & Seek Is AMAZING - YouTube"), QStringLiteral("youtube.com"), QStringLiteral("Personal"), cPers, favYt, true, false, false, false),
-                            makeItem(QStringLiteral("s:t3"), QStringLiteral("tab"), QStringLiteral("(1) Home / X"), QStringLiteral("x.com"), QStringLiteral("Personal"), cPers, favX, false, true, false, false),
-                            makeItem(QStringLiteral("s:t5"), QStringLiteral("tab"), QStringLiteral("NullBee \u00B7 The locked brain for your AI projects"), QStringLiteral("nullbee.com"), QStringLiteral("Personal"), cPers, favBee, false, false, true, false),
-                            makeItem(QStringLiteral("s:t6"), QStringLiteral("tab"), QStringLiteral("(2) Newest updates and Mine Construction! Dirt Town - YouTube"), QStringLiteral("youtube.com"), QStringLiteral("Personal"), cPers, favYt, false, true, false, true),
-                            makeItem(QStringLiteral("s:t7"), QStringLiteral("tab"), QStringLiteral("Ravel \u00B7 Issues"), QStringLiteral("nullbee.com"), QStringLiteral("Work"), cWork, favLinear, false, false, false, false),
-                            makeItem(QStringLiteral("s:h1"), QStringLiteral("history"), QStringLiteral("Hacker News"), QStringLiteral("news.ycombinator.com"), QStringLiteral("Personal"), cPers, favHn, false, false, false, false),
-                            makeItem(QStringLiteral("s:a1"), QStringLiteral("archive"), QStringLiteral("Nix Reference Manual"), QStringLiteral("nix.dev"), QStringLiteral("Work"), cWork, favNix, false, false, false, false),
-                            makeItem(QStringLiteral("s:act1"), QStringLiteral("action"), QStringLiteral("New Tab"), QStringLiteral("Action"), QString(), QString(), QString(), false, false, false, false, QStringLiteral("Ctrl+T")),
-                        };
-                        QVariantList const tabItems = {
-                            makeItem(QStringLiteral("s:t1"), QStringLiteral("tab"), QStringLiteral("(2) Ghillie Suit Hide & Seek Is AMAZING - YouTube"), QStringLiteral("youtube.com"), QStringLiteral("Personal"), cPers, favYt, true, false, false, false),
-                            makeItem(QStringLiteral("s:t2"), QStringLiteral("tab"), QStringLiteral("Settings"), QStringLiteral("ravel://settings/automation"), QStringLiteral("Personal"), cPers, favGear, false, false, false, false),
-                            makeItem(QStringLiteral("s:t3"), QStringLiteral("tab"), QStringLiteral("(1) Home / X"), QStringLiteral("x.com"), QStringLiteral("Personal"), cPers, favX, false, true, false, false),
-                            makeItem(QStringLiteral("s:t4"), QStringLiteral("tab"), QStringLiteral("Wikipedia, the free encyclopedia"), QStringLiteral("en.wikipedia.org"), QStringLiteral("Personal"), cPers, favWiki, false, false, false, true),
-                            makeItem(QStringLiteral("s:t5"), QStringLiteral("tab"), QStringLiteral("NullBee \u00B7 The locked brain for your AI projects"), QStringLiteral("nullbee.com"), QStringLiteral("Personal"), cPers, favBee, false, false, true, false),
-                            makeItem(QStringLiteral("s:t6"), QStringLiteral("tab"), QStringLiteral("(2) Newest updates and Mine Construction! Dirt Town - YouTube"), QStringLiteral("youtube.com"), QStringLiteral("Personal"), cPers, favYt, false, true, false, true),
-                            makeItem(QStringLiteral("s:t7"), QStringLiteral("tab"), QStringLiteral("Ravel \u00B7 Issues"), QStringLiteral("nullbee.com"), QStringLiteral("Work"), cWork, favLinear, false, false, false, false),
-                            makeItem(QStringLiteral("s:t8"), QStringLiteral("tab"), QStringLiteral("Why everyone is talking about the Justin Timberlake documentary"), QStringLiteral("theguardian.com"), QStringLiteral("Personal"), cPers, favGuard, false, false, false, true),
-                        };
-                        QVariantList const histItems = {
-                            makeItem(QStringLiteral("s:h1"), QStringLiteral("history"), QStringLiteral("Hacker News"), QStringLiteral("news.ycombinator.com"), QStringLiteral("Personal"), cPers, favHn, false, false, false, false),
-                            makeItem(QStringLiteral("s:h2"), QStringLiteral("history"), QStringLiteral("Ladybird (web browser) - Wikipedia"), QStringLiteral("en.wikipedia.org"), QStringLiteral("Personal"), cPers, favWiki, false, false, false, false),
-                            makeItem(QStringLiteral("s:h3"), QStringLiteral("history"), QStringLiteral("LadybirdBrowser/ladybird: Truly independent web browser"), QStringLiteral("github.com"), QStringLiteral("Work"), cWork, favGh, false, false, false, false),
-                            makeItem(QStringLiteral("s:h4"), QStringLiteral("history"), QStringLiteral("Hyprland 0.52 is here - every new feature in 9 minutes"), QStringLiteral("youtube.com"), QStringLiteral("Personal"), cPers, favYt, false, false, false, false),
-                            makeItem(QStringLiteral("s:h5"), QStringLiteral("history"), QStringLiteral("Nix Reference Manual \u00B7 Flakes"), QStringLiteral("nix.dev"), QStringLiteral("Work"), cWork, favNix, false, false, false, false),
-                            makeItem(QStringLiteral("s:h6"), QStringLiteral("history"), QStringLiteral("The best albums of 2026 so far"), QStringLiteral("theguardian.com"), QStringLiteral("Personal"), cPers, favGuard, false, false, false, false),
-                            makeItem(QStringLiteral("s:h7"), QStringLiteral("history"), QStringLiteral("Ravel \u00B7 Roadmap"), QStringLiteral("nullbee.com"), QStringLiteral("Work"), cWork, favLinear, false, false, false, false),
-                        };
-
-                        auto movePtr = [&](QPointF p) {
-                            QMouseEvent mv(QEvent::MouseMove, p, p, quickWin->mapToGlobal(p), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
-                            QCoreApplication::sendEvent(quickWin, &mv);
-                            QHoverEvent hv(QEvent::HoverMove, p, p, p, Qt::NoModifier);
-                            QCoreApplication::sendEvent(quickWin, &hv);
-                        };
-
-                        QString const prevTheme = config->themeMode();
-                        QMap<QString, QImage> captured;
-                        auto shootView = [&](QString const& key, QString const& theme, QString const& scope,
-                                             QVariantList const& items, int selIdx, int hoverRowIdx, QString const& hoverSlot) -> QImage {
-                            config->setThemeMode(theme);
-                            config->flushPendingWrites();
-                            if (!paletteObj->property("isOpen").toBool())
-                                QMetaObject::invokeMethod(rootObj, "openCommandPalette");
-                            pumpFor(160);
-                            paletteObj->setProperty("activeScope", scope);
-                            paletteObj->setProperty("results", items);
-                            QMetaObject::invokeMethod(paletteObj, "_syncResultsModel", Q_ARG(QVariant, QVariant(items)), Q_ARG(QVariant, true));
-                            paletteObj->setProperty("selectedIndex", selIdx);
-                            QMetaObject::invokeMethod(palList, "forceLayout");
-                            pumpFor(240);
-                            if (hoverRowIdx >= 0 && !hoverSlot.isEmpty() && quickWin && palList && sharedTip) {
-                                movePtr(QPointF(4.0, 4.0));
-                                pumpFor(40);
-                                QQuickItem* hRow = nullptr;
-                                QMetaObject::invokeMethod(palList, "itemAtIndex", Q_RETURN_ARG(QQuickItem*, hRow), Q_ARG(int, hoverRowIdx));
-                                if (QQuickItem* slot = findVisualIn(hRow, hoverSlot)) {
-                                    QPointF const pt = slot->mapToScene(QPointF(slot->width() / 2.0, slot->height() / 2.0));
-                                    movePtr(pt + QPointF(-4.0, 0.0));
-                                    pumpFor(20);
-                                    movePtr(pt);
-                                    waitFor([&]() { return sharedTip->property("visible").toBool(); }, 800);
-                                    pumpFor(80);
-                                }
-                            } else if (quickWin) {
-                                movePtr(QPointF(4.0, 4.0));
-                                if (sharedTip)
-                                    waitFor([&]() { return !sharedTip->property("visible").toBool(); }, 800);
-                                pumpFor(140);
-                            }
-                            QImage const full = quickWin->grabWindow();
-                            qreal const dpr = full.devicePixelRatio() > 0 ? full.devicePixelRatio() : 1.0;
-                            QRect crop(0, 0, full.width(), full.height());
-                            if (palCard) {
-                                QPointF const tl = palCard->mapToScene(QPointF(0, 0));
-                                int const pad = 26;
-                                crop = QRect(
-                                    std::max(0, int((tl.x() - pad) * dpr)),
-                                    std::max(0, int((tl.y() - pad) * dpr)),
-                                    std::min(full.width(), int((palCard->width() + pad * 2) * dpr)),
-                                    std::min(full.height(), int((palCard->height() + pad * 2) * dpr))).intersected(full.rect());
-                            }
-                            QImage out = full.copy(crop);
-                            out.setDevicePixelRatio(1.0);
-                            out.save(QDir(shotDir).filePath(key + QStringLiteral(".png")));
-                            captured.insert(key, out);
-                            return out;
-                        };
-
-                        shootView(QStringLiteral("all-dark"),      QStringLiteral("dark"),  QStringLiteral("all"),     allItems,      2, -1, QString());
-                        shootView(QStringLiteral("all-light"),     QStringLiteral("light"), QStringLiteral("all"),     allLightItems, 4,  4, QStringLiteral("paletteSpaceSlot"));
-                        shootView(QStringLiteral("tabs-dark"),     QStringLiteral("dark"),  QStringLiteral("tab"),     tabItems,      4,  4, QStringLiteral("paletteStateSlot"));
-                        shootView(QStringLiteral("tabs-light"),    QStringLiteral("light"), QStringLiteral("tab"),     tabItems,      4, -1, QString());
-                        shootView(QStringLiteral("history-dark"),  QStringLiteral("dark"),  QStringLiteral("history"), histItems,     0, -1, QString());
-                        shootView(QStringLiteral("history-light"), QStringLiteral("light"), QStringLiteral("history"), histItems,     0, -1, QString());
-
-                        QMetaObject::invokeMethod(paletteObj, "closePalette");
-                        config->setThemeMode(prevTheme);
-                        config->flushPendingWrites();
-                        pumpFor(100);
-
-                        // Compose side-by-side comparison PNG (our 6 rendered views left, approved mockup right).
-                        int const cellW = 600;
-                        int const gap = 20;
-                        int const margin = 24;
-                        int const headerH = 44;
-                        QStringList const keys = {
-                            QStringLiteral("all-dark"), QStringLiteral("all-light"),
-                            QStringLiteral("tabs-dark"), QStringLiteral("tabs-light"),
-                            QStringLiteral("history-dark"), QStringLiteral("history-light"),
-                        };
-                        QStringList const labels = {
-                            QStringLiteral("All view (dark) \u2014 built"),
-                            QStringLiteral("All view (light, Work dot hover) \u2014 built"),
-                            QStringLiteral("Tabs view (dark, Essential star hover) \u2014 built"),
-                            QStringLiteral("Tabs view (light) \u2014 built"),
-                            QStringLiteral("History view (dark, no clock icons) \u2014 built"),
-                            QStringLiteral("History view (light, no clock icons) \u2014 built"),
-                        };
-                        int maxCellH = 0;
-                        for (QString const& k : keys) {
-                            QImage const& im = captured[k];
-                            if (!im.isNull())
-                                maxCellH = std::max(maxCellH, int(im.height() * (double(cellW) / std::max(1, im.width()))));
-                        }
-                        int const leftW = margin * 2 + cellW * 2 + gap;
-                        int const labelH = 22;
-                        int const leftH = margin + headerH + 3 * (labelH + maxCellH + gap) + margin;
-                        QString const mockupPath = qEnvironmentVariable("RAVEL_PALETTE_MOCKUP_PATH").trimmed();
-                        QImage mockupImg;
-                        if (!mockupPath.isEmpty())
-                            mockupImg.load(mockupPath);
-                        int rightW = 0;
-                        int rightH = 0;
-                        if (!mockupImg.isNull()) {
-                            rightW = 760;
-                            rightH = margin + headerH + int(mockupImg.height() * (double(rightW) / std::max(1, mockupImg.width()))) + margin;
-                        }
-                        int const totalW = leftW + (rightW > 0 ? (rightW + margin + gap) : 0);
-                        int const totalH = std::max(leftH, rightH);
-                        QImage board(totalW, totalH, QImage::Format_ARGB32);
-                        board.fill(QColor(QStringLiteral("#0D0E12")));
-                        QPainter p(&board);
-                        p.setRenderHint(QPainter::SmoothPixmapTransform, true);
-                        p.setRenderHint(QPainter::Antialiasing, true);
-                        QFont hf(QStringLiteral("Inter"));
-                        hf.setPixelSize(18);
-                        hf.setWeight(QFont::DemiBold);
-                        p.setFont(hf);
-                        p.setPen(QColor(QStringLiteral("#E8E8EC")));
-                        p.drawText(QRect(margin, margin, leftW - margin * 2, 28), Qt::AlignLeft | Qt::AlignVCenter,
-                            QStringLiteral("RAV-136 built offscreen renders (All / Tabs / History \u00B7 dark & light)"));
-                        QFont lf(QStringLiteral("Inter"));
-                        lf.setPixelSize(12);
-                        lf.setWeight(QFont::Medium);
-                        p.setFont(lf);
-                        for (int i = 0; i < keys.size(); ++i) {
-                            int const col = i % 2;
-                            int const row = i / 2;
-                            int const x = margin + col * (cellW + gap);
-                            int const y = margin + headerH + row * (labelH + maxCellH + gap);
-                            p.setPen(QColor(QStringLiteral("#A0A5B5")));
-                            p.drawText(QRect(x, y, cellW, labelH - 4), Qt::AlignLeft | Qt::AlignVCenter, labels[i]);
-                            QImage const& im = captured[keys[i]];
-                            if (!im.isNull()) {
-                                QImage const scaled = im.scaledToWidth(cellW, Qt::SmoothTransformation);
-                                p.drawImage(x, y + labelH, scaled);
-                            }
-                        }
-                        if (!mockupImg.isNull()) {
-                            int const mx = leftW + gap;
-                            p.setFont(hf);
-                            p.setPen(QColor(QStringLiteral("#E8E8EC")));
-                            p.drawText(QRect(mx, margin, rightW, 28), Qt::AlignLeft | Qt::AlignVCenter,
-                                QStringLiteral("Approved mockup (palette-icon-column.png)"));
-                            QImage const mScaled = mockupImg.scaledToWidth(rightW, Qt::SmoothTransformation);
-                            p.drawImage(mx, margin + headerH, mScaled);
-                        }
-                        p.end();
-                        board.save(QDir(shotDir).filePath(QStringLiteral("comparison-vs-mockup.png")));
-                        std::cout << "SHOTS saved to " << shotDir.toStdString() << "\n" << std::flush;
-                    }
                 }
 
                 // ---- Step 6: Zero QML warnings & zero touches to live ~/.config/ravel or $XDG_RUNTIME_DIR/ravel ----

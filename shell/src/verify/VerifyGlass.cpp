@@ -26,7 +26,6 @@
 #include <QPointF>
 #include <QQmlApplicationEngine>
 #include <QQmlComponent>
-#include <QQmlContext>
 #include <QQmlError>
 #include <QQuickItem>
 #include <QQuickWindow>
@@ -599,8 +598,7 @@ Item {
         width: 180
         height: 120
         Item { id: r0; y: 0; width: 180; height: 28 }
-        Item { id: r1; y: 30; width: 180; height: 28 }
-        GlassHighlight { id: hlItem; objectName: "probeHlItem"; targetItem: r0; size: "card" }
+        GlassHighlight { objectName: "probeHlItem"; targetItem: r0; size: "card" }
         GlassHighlight { id: hlIdx; objectName: "probeHlIdx"; targetIndex: 2; rowHeight: 44; size: "panel"; current: true; highlighted: true }
     }
 
@@ -645,10 +643,6 @@ Item {
                 onActiveFocusChanged: if (cancelPop._cancellingExit && activeFocus) cancelPop.activeFocusDuringCancelHits += 1
             }
         }
-    }
-
-    function setHlRow(idx) {
-        hlItem.targetItem = (idx === 0) ? r0 : r1
     }
 }
 )QML";
@@ -1053,7 +1047,6 @@ Item {
 
                 int const shotTabId = tabMgr->createTab(shotUrl, true, -1, true);
                 int const extraTabId = tabMgr->createTab(QStringLiteral("https://ladybird.org/"), false, -1, true);
-                Q_UNUSED(extraTabId);
                 tabMgr->activateTab(shotTabId);
                 pumpUntil([&]() { return tabMgr->activeTabId() == shotTabId && tabMgr->activeWebView() != nullptr; }, 2000);
                 pumpMs(300);

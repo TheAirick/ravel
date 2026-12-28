@@ -4836,7 +4836,6 @@ bool runVerifySettings(VerifyContext& ctx)
                         saveRules(sample + "\n[[rule]]\nhost \"broken.example\"\n");
                         pumpUntil([&]() { return !rules->syntaxErrors().isEmpty(); }, 2000);
                         pumpMs(120);
-                        QString const errText = textOf(cat, QStringLiteral("settingsRulesSyntaxError"));
                         if (rules->ruleCount() != 9 || !visibleItem(cat, QStringLiteral("settingsRulesSyntaxError")))
                             fail22(QStringLiteral("syntax error: rules=%1").arg(rules->ruleCount()));
                         if (!shotDir.isEmpty())

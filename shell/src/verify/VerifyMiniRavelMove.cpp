@@ -8,7 +8,6 @@
 #include "engine/RavelWebViewItem.h"
 #include "model/DownloadGuard.h"
 #include "model/HistoryStore.h"
-#include "model/SidebarListModel.h"
 #include "model/TabManager.h"
 #include "motion/FixedStepAnimationDriver.h"
 #include "verify/MiniRavelFixture.h"
@@ -26,7 +25,6 @@
 #include <QJsonObject>
 #include <QPainter>
 #include <QMouseEvent>
-#include <QPointer>
 #include <QQmlApplicationEngine>
 #include <QQmlEngine>
 #include <QQmlError>
@@ -35,24 +33,17 @@
 #include <QRegularExpression>
 #include <QSet>
 #include <QTemporaryDir>
-#include <QThread>
 #include <QTimer>
 
 #include <algorithm>
-#include <arpa/inet.h>
-#include <atomic>
 #include <cmath>
 #include <ctime>
 #include <csignal>
 #include <functional>
 #include <iostream>
 #include <memory>
-#include <mutex>
-#include <netinet/in.h>
-#include <poll.h>
-#include <sys/socket.h>
-#include <thread>
-#include <unistd.h>
+#include <sys/types.h>
+#include <utility>
 
 namespace Ravel {
 
@@ -720,7 +711,7 @@ void upsetCase(Gate& g)
 
 // Both moves at a fixed 120 Hz clock: no blank frame, and each frame's GUI-thread cost (animation
 // step + polish + sync, as --verify-motion measures it). Frames go to $RAVEL_MINI_RAVEL_FRAMES_DIR.
-void animationCase(Gate& g, QQmlApplicationEngine& engine)
+void animationCase(Gate& g)
 {
     QString const framesDir = qEnvironmentVariable("RAVEL_MINI_RAVEL_FRAMES_DIR").trimmed();
     int const other = g.openTab(QStringLiteral("z1"), {}, QStringLiteral("quiet"));
@@ -772,7 +763,6 @@ void animationCase(Gate& g, QQmlApplicationEngine& engine)
         Run r;
         if (auto* e = qmlEngine(g.window))
             e->collectGarbage();
-        Q_UNUSED(engine);
         for (int i = 0; i < 20; ++i) {
             driver.step();
             Gate::pumpMs(2);
@@ -1289,7 +1279,7 @@ bool runVerifyMiniRavelMove(VerifyContext& ctx)
         std::cerr << "ravel-shell: verify-mini-ravel-move FAILED: missing window, Mini Ravel, tabs or fixture server\n";
         return false;
     }
-    QTimer::singleShot(200, ctx.app, [gate, engine, warnings, bridge]() {
+    QTimer::singleShot(200, ctx.app, [gate, warnings, bridge]() {
         Gate& g = *gate;
         auto* config = RavelConfig::instance();
         QString const home = g.tabs->currentWorkspaceId();
@@ -1329,7 +1319,7 @@ bool runVerifyMiniRavelMove(VerifyContext& ctx)
         if (wants("upset"))
             upsetCase(g);
         if (wants("motion"))
-            animationCase(g, *engine);
+            animationCase(g);
         g.check(warnings->isEmpty(), QStringLiteral("31.no-qml-warnings"), warnings->isEmpty() ? QString() : warnings->first().toString());
 
         if (wants("quit")) {

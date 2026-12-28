@@ -590,8 +590,6 @@ bool runVerifyPopouts(VerifyContext& ctx)
                 };
                 QQuickItem* row1 = getRowItem(pageTabId);
                 QQuickItem* row2 = getRowItem(otherTabId);
-                QQuickItem* row3 = getRowItem(thirdTabId);
-                Q_UNUSED(row3);
 
                 if (row1)
                     QMetaObject::invokeMethod(tabHoverCard, "hoverRow", Q_ARG(QVariant, QVariant::fromValue(row1)));

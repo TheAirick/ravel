@@ -240,7 +240,6 @@ Window {
             AnimatedNavArrow { id: animNavFwd; objectName: "vNavFwd"; direction: "forward"; variant: "arrow" }
             AnimatedGearIcon { id: animGear; objectName: "vGear" }
             AnimatedDownloadIcon { id: animDownload; objectName: "vDownload" }
-            AnimatedThemeIcon { id: animTheme; objectName: "vTheme"; mode: "dark" }
             AnimatedMediaPlayIcon { id: animPlay; objectName: "vPlay"; opticalSize: 16 }
             AnimatedMediaPlayIcon { id: animPlay20; objectName: "vPlay20"; opticalSize: 20 }
             AnimatedCopyIcon { id: animCopy; objectName: "vCopy" }
@@ -577,7 +576,6 @@ Window {
                 auto* vNavBack = sheetWin->findChild<QQuickItem*>(QStringLiteral("vNavBack"));
                 auto* vGear = sheetWin->findChild<QQuickItem*>(QStringLiteral("vGear"));
                 auto* vDownload = sheetWin->findChild<QQuickItem*>(QStringLiteral("vDownload"));
-                auto* vTheme = sheetWin->findChild<QQuickItem*>(QStringLiteral("vTheme"));
                 auto* vPlay = sheetWin->findChild<QQuickItem*>(QStringLiteral("vPlay"));
                 auto* vCopy = sheetWin->findChild<QQuickItem*>(QStringLiteral("vCopy"));
                 auto* vClose = sheetWin->findChild<QQuickItem*>(QStringLiteral("vClose"));
@@ -587,7 +585,7 @@ Window {
                 auto* vSound = sheetWin->findChild<QQuickItem*>(QStringLiteral("vSound"));
 
                 bool const allAnimatedFound = vFolder && vSidebar && vReload && vNavBack && vGear
-                    && vDownload && vTheme && vPlay && vCopy && vClose && vPlus && vSparkle && vDrop && vSound;
+                    && vDownload && vPlay && vCopy && vClose && vPlus && vSparkle && vDrop && vSound;
 
                 // ---- Step 2: Full motion completes to pixel-exact rest poses ----
                 {
@@ -597,7 +595,6 @@ Window {
                     if (allAnimatedFound) {
                         vFolder->setProperty("open", true);
                         vSidebar->setProperty("collapsed", true);
-                        vTheme->setProperty("mode", QStringLiteral("light"));
                         vPlay->setProperty("playing", true);
                         vCopy->setProperty("copied", true);
                         vClose->setProperty("mode", QStringLiteral("minus"));
@@ -617,7 +614,6 @@ Window {
                                 && !vNavBack->property("animating").toBool()
                                 && !vGear->property("animating").toBool()
                                 && !vDownload->property("animating").toBool()
-                                && !vTheme->property("animating").toBool()
                                 && !vPlay->property("animating").toBool()
                                 && !vCopy->property("animating").toBool()
                                 && !vClose->property("animating").toBool()
@@ -635,7 +631,6 @@ Window {
                             && qFuzzyIsNull(vNavBack->property("offsetX").toReal())
                             && qFuzzyIsNull(vGear->property("angle").toReal())
                             && qFuzzyIsNull(vDownload->property("arrowOffsetY").toReal())
-                            && vTheme->property("displayedMode").toString() == QLatin1String("light")
                             && qFuzzyCompare(vPlay->property("progress").toReal() + 1.0, 2.0)
                             && vCopy->property("visualState").toString() == QLatin1String("check")
                             && qFuzzyCompare(vClose->property("progress").toReal() + 1.0, 2.0)
@@ -667,7 +662,6 @@ Window {
                         vFolder->setProperty("open", false);
                         vSidebar->setProperty("collapsed", false);
                         vSidebar->setProperty("side", QStringLiteral("right"));
-                        vTheme->setProperty("mode", QStringLiteral("system"));
                         vPlay->setProperty("playing", false);
                         vCopy->setProperty("copied", false);
                         vClose->setProperty("mode", QStringLiteral("close"));
@@ -687,7 +681,6 @@ Window {
                             && !vNavBack->property("animating").toBool()
                             && !vGear->property("animating").toBool()
                             && !vDownload->property("animating").toBool()
-                            && !vTheme->property("animating").toBool()
                             && !vPlay->property("animating").toBool()
                             && !vCopy->property("animating").toBool()
                             && !vClose->property("animating").toBool()
@@ -700,7 +693,6 @@ Window {
                             && !vReload->property("spinning").toBool()
                             && vReload->property("showingStop").toBool()
                             && qFuzzyIsNull(vReload->property("angle").toReal())
-                            && vTheme->property("displayedMode").toString() == QLatin1String("system")
                             && qFuzzyIsNull(vPlay->property("progress").toReal())
                             && vCopy->property("visualState").toString() == QLatin1String("copy")
                             && qFuzzyIsNull(vClose->property("progress").toReal())
@@ -710,12 +702,11 @@ Window {
                         QStringLiteral("3.animated-reduced-motion"),
                         offOk,
                         allAnimatedFound
-                            ? QStringLiteral("folder=%1 barX=%2 reloadSpin=%3 stop=%4 theme=%5")
+                            ? QStringLiteral("folder=%1 barX=%2 reloadSpin=%3 stop=%4")
                                   .arg(vFolder->property("progress").toReal())
                                   .arg(vSidebar->property("barX").toReal())
                                   .arg(vReload->property("spinning").toBool() ? "true" : "false")
                                   .arg(vReload->property("showingStop").toBool() ? "true" : "false")
-                                  .arg(vTheme->property("displayedMode").toString())
                             : QStringLiteral("missing animated components"));
                 }
 

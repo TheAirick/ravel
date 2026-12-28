@@ -85,14 +85,9 @@ struct VerifyContext {
     LoopbackVerifyHttpServer* verifyPeekHttpServer { nullptr };
     LoopbackVerifyHttpServer* verifyLifecycleServerB { nullptr };
     LoopbackVerifyHttpServer* verifyLifecycleServerC { nullptr };
-    LoopbackVerifyHttpServer* verifyLifecycleServerD { nullptr };
-    LoopbackVerifyHttpServer* verifyLifecycleServerE { nullptr };
-    LoopbackVerifyHttpServer* verifyLifecycleServerF { nullptr };
 
     QString peekPage1Url;
     QString peekPage2Url;
-    QString themeSyncUrl;
-    QString lifecycleSpinUrl;
     QString lifecycleFormUrl;
     QString lifecyclePlainUrl;
     QString lifecyclePlainUrlC;

@@ -55,6 +55,7 @@ namespace HostEnvironment = Ravel::HostEnvironment;
 namespace {
 
 int g_failures = 0;
+int g_skipped = 0;
 
 void expect(bool cond, QString const& msg)
 {
@@ -1693,7 +1694,8 @@ void testHostProgramsGetTheOriginalFileLimit()
 {
     struct rlimit original {};
     if (::getrlimit(RLIMIT_NOFILE, &original) != 0 || original.rlim_max == RLIM_INFINITY || original.rlim_max <= 1024) {
-        expect(true, QStringLiteral("open-file limit test skipped: the hard limit is too low to raise"));
+        ++g_skipped;
+        std::cout << "SKIP: open-file limit test needs a readable, finite hard limit above 1024\n";
         return;
     }
     struct rlimit raised = original;
@@ -1768,7 +1770,8 @@ void testHostProgramsGetTheOriginalCoreLimit()
 {
     struct rlimit original {};
     if (::getrlimit(RLIMIT_CORE, &original) != 0 || (original.rlim_max != RLIM_INFINITY && original.rlim_max < 65536)) {
-        expect(true, QStringLiteral("core limit test skipped: hard RLIMIT_CORE too low"));
+        ++g_skipped;
+        std::cout << "SKIP: core limit test needs a readable hard limit of at least 65536 bytes\n";
         return;
     }
 
@@ -1895,6 +1898,9 @@ int main(int argc, char** argv)
         std::cerr << "ravel-actions-tests: FAILED (" << g_failures << " failure(s))\n";
         return 1;
     }
-    std::cout << "ravel-actions-tests: ALL PASSED\n";
+    if (g_skipped)
+        std::cout << "ravel-actions-tests: OK (limit tests skipped=" << g_skipped << ")\n";
+    else
+        std::cout << "ravel-actions-tests: ALL PASSED\n";
     return 0;
 }

@@ -19,7 +19,6 @@
 #include <QImage>
 #include <QKeyEvent>
 #include <QMouseEvent>
-#include <QPainter>
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QQmlApplicationEngine>
