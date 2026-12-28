@@ -1,19 +1,20 @@
 use crate::{send_request_raw, unwrap_response, CliError};
 use ravel_ipc::{
     check_public_web_url, resolve_automation_socket_path, resolve_socket_path,
-    validate_auth_http_url, validate_url, AgentResponse, AuthReadResponse, ClickRequest,
-    CloseTabRequest, Command, ConsoleRequest, CrashesRequest, FillRequest, KeyRequest,
-    LeaveForUserRequest, LiveTabsRequest, NavigateRequest, OpenTabRequest, OpenVisibleRequest,
-    RavelConfig, ReadFormat, ReadRequest, RequestEnvelope, ResponsePayload, ScreenshotRequest,
-    SleepTabRequest, SnapshotRequest, TypeRequest, UntrustedContent, UploadRequest, WaitRequest,
-    MAX_FRAME_BYTES,
+    validate_auth_http_url, validate_url, AgentResponse, ClickRequest, CloseTabRequest, Command,
+    ConsoleRequest, CrashesRequest, FillRequest, KeyRequest, LeaveForUserRequest, LiveTabsRequest,
+    NavigateRequest, OpenTabRequest, OpenVisibleRequest, RavelConfig, ReadFormat, ReadRequest,
+    RequestEnvelope, ResponsePayload, ScreenshotRequest, SleepTabRequest, SnapshotRequest,
+    TypeRequest, UntrustedContent, UploadRequest, WaitRequest, MAX_FRAME_BYTES,
 };
 use serde_json::{json, Value};
 use std::io::{self, BufRead, ErrorKind, Read, Write};
 use std::path::Path;
+use std::sync::LazyLock;
 
 const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 const MAX_JSONRPC_BATCH_ITEMS: usize = 64;
+static MCP_TOOLS: LazyLock<Vec<Value>> = LazyLock::new(mcp_tool_definitions);
 
 enum RawLine {
     Eof,
@@ -261,7 +262,7 @@ fn handle_jsonrpc_object(
             }),
         ),
         "ping" => jsonrpc_result_frame(req_id, json!({})),
-        "tools/list" => jsonrpc_result_frame(req_id, json!({ "tools": mcp_tool_definitions() })),
+        "tools/list" => jsonrpc_result_frame(req_id, json!({ "tools": &*MCP_TOOLS })),
         "tools/call" => {
             let tool_name = params
                 .get("name")
@@ -513,10 +514,10 @@ fn check_tool_arguments(tool_name: &str, args: &Value) -> Result<Value, String> 
         "list_crashes" => "ravel_list_crashes",
         other => other,
     };
-    let Some(schema) = mcp_tool_definitions()
-        .into_iter()
+    let Some(schema) = MCP_TOOLS
+        .iter()
         .find(|tool| tool["name"] == name)
-        .map(|tool| tool["inputSchema"].clone())
+        .map(|tool| &tool["inputSchema"])
     else {
         return Ok(args.clone());
     };
@@ -796,20 +797,6 @@ fn dispatch_mcp_envelope(
         daemon_sock.as_deref(),
         &auto_sock,
         config,
-    )
-}
-
-#[cfg(test)]
-fn dispatch_mcp_envelope_with_paths(
-    envelope: &RequestEnvelope,
-    daemon_sock: Option<&Path>,
-    auto_sock: &Path,
-) -> Result<ravel_ipc::ResponseEnvelope, CliError> {
-    dispatch_mcp_envelope_with_paths_and_config(
-        envelope,
-        daemon_sock,
-        auto_sock,
-        &RavelConfig::default(),
     )
 }
 
@@ -1279,15 +1266,12 @@ fn build_mcp_command(tool_name: &str, args: &Value) -> Result<Command, Box<Agent
                 space: opt_str(args, "space"),
             }))
         }
-        other => {
-            let _unused: Option<AuthReadResponse> = None;
-            Err(Box::new(AgentResponse::error(
-                "unknown_tool",
-                format!("unknown MCP tool '{other}'"),
-                None,
-                None,
-            )))
-        }
+        other => Err(Box::new(AgentResponse::error(
+            "unknown_tool",
+            format!("unknown MCP tool '{other}'"),
+            None,
+            None,
+        ))),
     }
 }
 
@@ -2119,7 +2103,12 @@ mod tests {
                 selector: None,
             }),
         );
-        let res = dispatch_mcp_envelope_with_paths(&env, Some(&daemon_sock), &auto_sock);
+        let res = dispatch_mcp_envelope_with_paths_and_config(
+            &env,
+            Some(&daemon_sock),
+            &auto_sock,
+            &RavelConfig::default(),
+        );
         assert!(
             matches!(res, Err(CliError::EmptyResponse)),
             "expected EmptyResponse without fallback, got: {res:?}"
@@ -2162,8 +2151,13 @@ mod tests {
         });
 
         let env = RequestEnvelope::new(2, Command::Tabs(LiveTabsRequest { space: None }));
-        let resp = dispatch_mcp_envelope_with_paths(&env, Some(&missing_daemon), &auto_sock)
-            .expect("should fall back when daemon socket is NotFound");
+        let resp = dispatch_mcp_envelope_with_paths_and_config(
+            &env,
+            Some(&missing_daemon),
+            &auto_sock,
+            &RavelConfig::default(),
+        )
+        .expect("should fall back when daemon socket is NotFound");
         server_thread.join().expect("join");
         assert!(matches!(resp.result, ravel_ipc::ResponseResult::Ok { .. }));
     }
@@ -2405,7 +2399,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let auto = dir.path().join("automation.sock");
         assert!(matches!(
-            dispatch_mcp_envelope_with_paths(&envelope, None, &auto),
+            dispatch_mcp_envelope_with_paths_and_config(
+                &envelope,
+                None,
+                &auto,
+                &RavelConfig::default()
+            ),
             Err(CliError::DaemonNotRunning { .. })
         ));
 

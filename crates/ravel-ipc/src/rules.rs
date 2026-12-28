@@ -213,7 +213,6 @@ pub struct Decision {
     pub rule_label: String,
     pub rule_file: String,
     pub rule_line: usize,
-    pub rule_index: Option<usize>,
 }
 
 // ---- small helpers ----
@@ -675,7 +674,7 @@ fn all_ascii_digits(t: &str) -> bool {
 enum Value {
     Str(String),
     Int(i64),
-    Bool(#[allow(dead_code)] bool),
+    Bool,
     Arr(Vec<Value>),
 }
 
@@ -996,7 +995,7 @@ impl Parser {
         }
         if tok == "true" || tok == "false" {
             self.ci = end;
-            return Ok(Value::Bool(tok == "true"));
+            return Ok(Value::Bool);
         }
         let unsigned = tok
             .strip_prefix('+')
@@ -1785,9 +1784,6 @@ fn key_covers(
 fn covers(e: &Rule, r: &Rule) -> bool {
     let host_ok = e.host.as_ref().is_some_and(|h| h.iter().any(|v| v == "*"))
         || key_covers(&e.host, &r.host, |ev, rv| {
-            if ev == "*" {
-                return true;
-            }
             if rv == "*" {
                 return false;
             }
@@ -1931,7 +1927,7 @@ fn matches_normalized(rule: &Rule, nurl: &str, host: &str, target: &Target) -> b
     true
 }
 
-fn decide(r: &Rule, index: usize, key: &str, event: &str) -> Decision {
+fn decide(r: &Rule, key: &str, event: &str) -> Decision {
     let mut d = Decision {
         key: key.to_owned(),
         event: event.to_owned(),
@@ -1940,7 +1936,6 @@ fn decide(r: &Rule, index: usize, key: &str, event: &str) -> Decision {
         rule_label: r.label(),
         rule_file: r.file.clone(),
         rule_line: r.line,
-        rule_index: Some(index),
         ..Decision::default()
     };
     match key {
@@ -1966,10 +1961,9 @@ pub fn evaluate(rules: &[Rule], target: &Target) -> Vec<Decision> {
     for key in ACTION_KEYS.iter().filter(|k| **k != "run") {
         let found = rules
             .iter()
-            .enumerate()
-            .find(|(_, r)| r.sets_key(key, "") && matches_normalized(r, &nurl, &host, target));
+            .find(|r| r.sets_key(key, "") && matches_normalized(r, &nurl, &host, target));
         out.push(match found {
-            Some((i, r)) => decide(r, i, key, ""),
+            Some(r) => decide(r, key, ""),
             None => Decision {
                 key: (*key).to_owned(),
                 later: is_later_key(key),
@@ -1979,10 +1973,11 @@ pub fn evaluate(rules: &[Rule], target: &Target) -> Vec<Decision> {
     }
     let mut any_run = false;
     for event in RUN_EVENTS {
-        if let Some((i, r)) = rules.iter().enumerate().find(|(_, r)| {
-            r.has_run() && r.on == *event && matches_normalized(r, &nurl, &host, target)
-        }) {
-            out.push(decide(r, i, "run", event));
+        if let Some(r) = rules
+            .iter()
+            .find(|r| r.has_run() && r.on == *event && matches_normalized(r, &nurl, &host, target))
+        {
+            out.push(decide(r, "run", event));
             any_run = true;
         }
     }

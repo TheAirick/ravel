@@ -42,7 +42,6 @@ const REQUEST_READ_DEADLINE: Duration = Duration::from_secs(10);
 const CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 // Allow the shell's 35 s operation deadline to expire and its reply to arrive.
 const AUTOMATION_IO_TIMEOUT: Duration = Duration::from_secs(40);
-const STALE_PROBE_TIMEOUT: Duration = Duration::from_millis(500);
 
 static SIGNAL_PIPE_WRITE_FD: AtomicI32 = AtomicI32::new(-1);
 static TMP_SOCKET_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -422,7 +421,7 @@ impl DaemonState {
                 }
                 self.handle_open_visible(req.id, open_vis, &cfg)
             }
-            Command::Read(read) => {
+            Command::Read(mut read) => {
                 let is_live_tab = read.tab_id.as_deref().is_some_and(|t| {
                     let trimmed = t.trim();
                     !trimmed.is_empty() && trimmed.bytes().all(|b| b.is_ascii_digit())
@@ -474,8 +473,8 @@ impl DaemonState {
                             ))),
                         );
                     }
-                    if read.url.as_deref().is_some_and(|u| !u.trim().is_empty()) {
-                        return self.handle_auth_read(req.id, read, &cfg);
+                    if let Some(url) = read.url.take_if(|u| !u.trim().is_empty()) {
+                        return self.handle_auth_read(req.id, read, url, &cfg);
                     }
                     return self.handle_live_tab_read(req.id, read);
                 }
@@ -1390,7 +1389,13 @@ impl DaemonState {
         resp
     }
 
-    fn handle_auth_read(&self, id: u64, req: ReadRequest, cfg: &RavelConfig) -> ResponseEnvelope {
+    fn handle_auth_read(
+        &self,
+        id: u64,
+        req: ReadRequest,
+        url: String,
+        cfg: &RavelConfig,
+    ) -> ResponseEnvelope {
         let space = req
             .space
             .as_deref()
@@ -1404,23 +1409,12 @@ impl DaemonState {
                     "space_not_found",
                     "signed-in reads require --space <name>",
                     None,
-                    req.url,
+                    Some(url),
                 ))),
             );
         };
 
-        let Some(raw_url) = req.url.as_deref().map(str::trim).filter(|u| !u.is_empty()) else {
-            return ResponseEnvelope::ok(
-                id,
-                ResponsePayload::AuthRead(Box::new(AuthReadResponse::denied(
-                    "domain_not_allowed",
-                    "signed-in reads require an http:// or https:// URL",
-                    Some(space_name),
-                    None,
-                ))),
-            );
-        };
-
+        let raw_url = url.trim();
         let (normalized_url, host) = match validate_auth_http_url(raw_url) {
             Ok(pair) => pair,
             Err(msg) => {
@@ -2687,11 +2681,7 @@ fn cleanup_stale_socket_if_dead(socket_path: &Path) -> Result<(), ServerError> {
 
     // Probe the existing socket: NEVER clobber a live daemon.
     match UnixStream::connect(socket_path) {
-        Ok(stream) => {
-            let _ = stream.set_read_timeout(Some(STALE_PROBE_TIMEOUT));
-            let _ = stream.set_write_timeout(Some(STALE_PROBE_TIMEOUT));
-            Err(ServerError::AlreadyRunning(socket_path.to_path_buf()))
-        }
+        Ok(_) => Err(ServerError::AlreadyRunning(socket_path.to_path_buf())),
         Err(err) if err.kind() == ErrorKind::ConnectionRefused => {
             fs::remove_file(socket_path)?;
             Ok(())

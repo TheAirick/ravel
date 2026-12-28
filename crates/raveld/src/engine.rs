@@ -412,42 +412,22 @@ impl ShellEngineBridge {
         }
         // A page the filter refused comes back from the shell as a failed load (RAV-57 M4); it is
         // still reported as Blocked, checked against the URL that failed.
-        let value = match result {
-            Ok(value) => value,
-            Err(EngineError::LoadFailed {
-                url: failed_url, ..
-            }) if [failed_url.as_deref(), Some(url)]
-                .into_iter()
-                .flatten()
-                .any(|candidate| report.blocked_for_url(candidate).is_some()) =>
-            {
-                let block = [failed_url.as_deref(), Some(url)]
-                    .into_iter()
-                    .flatten()
-                    .find_map(|candidate| report.blocked_for_url(candidate))
-                    .expect("checked above");
-                return Err(EngineError::Blocked {
-                    reason: block.reason.to_owned(),
-                    message: block.message.clone(),
-                });
-            }
+        let final_url = match result {
+            Ok(ref value) => value.get("url").and_then(serde_json::Value::as_str),
+            Err(EngineError::LoadFailed { ref url, .. }) => url.as_deref(),
             Err(err) => return Err(err),
         };
-        for candidate in [
-            value.get("url").and_then(serde_json::Value::as_str),
-            Some(url),
-        ]
-        .into_iter()
-        .flatten()
+        if let Some(block) = [final_url, Some(url)]
+            .into_iter()
+            .flatten()
+            .find_map(|candidate| report.blocked_for_url(candidate))
         {
-            if let Some(block) = report.blocked_for_url(candidate) {
-                return Err(EngineError::Blocked {
-                    reason: block.reason.to_owned(),
-                    message: block.message.clone(),
-                });
-            }
+            return Err(EngineError::Blocked {
+                reason: block.reason.to_owned(),
+                message: block.message.clone(),
+            });
         }
-        Ok((value, report))
+        Ok((result?, report))
     }
 
     fn run_headless_json_inner(
