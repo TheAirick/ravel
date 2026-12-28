@@ -17,7 +17,6 @@ def _is_profile_isolated(env: dict[str, Any], default_home: Path) -> bool:
         return True
     home_val = str(env.get("HOME") or "").strip()
     xdg_cfg = str(env.get("XDG_CONFIG_HOME") or "").strip()
-    default_home_str = str(default_home)
     default_xdg_cfg = str(default_home / ".config")
     if home_val and Path(home_val).resolve() != default_home.resolve():
         return True

@@ -33,7 +33,6 @@ import json
 import os
 import random
 import re
-import shutil
 import signal
 import socket
 import subprocess
@@ -47,7 +46,6 @@ import probe_server  # noqa: E402
 import profile as soak_profile  # noqa: E402
 
 CLK_TCK = os.sysconf("SC_CLK_TCK")
-PAGE_SIZE_KB = os.sysconf("SC_PAGE_SIZE") // 1024
 UID = os.getuid()
 APP_SLICE = Path(f"/sys/fs/cgroup/user.slice/user-{UID}.slice/user@{UID}.service/app.slice")
 CRASH_RE = re.compile(r"crash|SIGSEGV|SIGABRT|Segmentation fault|ASSERTION FAILED|VERIFICATION FAILED|"
@@ -532,7 +530,6 @@ class Soak:
         self.samples_w.writeheader()
         self.tabs_w.writeheader()
         self.stop_flag = threading.Event()
-        self.reader_pids: set[int] = set()
         self.rng = random.Random(args.seed)
         self.home_id = -1
         self.churn_opened: list[int] = []
@@ -873,9 +870,6 @@ class Soak:
             vt_a = float(after.get("vt", -1))
             if vt_b < 0:
                 v_ok = None
-            elif last_before.get("paused") is False and after.get("paused") is False:
-                # Still playing: allow the time it has played since it came back.
-                v_ok = vt_b - 2.0 <= vt_a <= vt_b + out["after_since_load_s"] + 3.0
             else:
                 v_ok = vt_b - 2.0 <= vt_a <= vt_b + (out["after_since_load_s"] + 3.0 if after.get("paused") is False else 2.0)
             out["scroll_ok"] = y_ok
@@ -980,7 +974,6 @@ class Soak:
                 host = re.sub(r"^https?://(www\.)?", "", url).split("/")[0]
                 r = b.palette({"type": "palette_list", "query": host, "kind": "history", "limit": 5})
                 items = ((r.get("result") or {}).get("payload") or {}).get("items") or []
-                before = set(self.tab_rows())
                 if items:
                     resp = b.exec_item(items[0]["id"])
                     msg = ((resp.get("result") or {}).get("payload") or {}).get("message", "")
@@ -996,7 +989,6 @@ class Soak:
                     m = re.search(r"new tab (\d+)", json.dumps(resp))
                     if m:
                         self.churn_opened.append(int(m.group(1)))
-                del before
             except (OSError, ValueError, KeyError) as e:
                 self.event("churn", action="open", ok=False, error=str(e))
             time.sleep(8)

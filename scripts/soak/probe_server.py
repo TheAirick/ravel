@@ -65,23 +65,19 @@ class ProbeState:
     def __init__(self, log_path: Path):
         self.lock = threading.Lock()
         self.loads: dict[str, int] = {}
-        self.kind: dict[str, str] = {}
-        self.last: dict[str, dict] = {}       # name -> latest beacon (any load)
         self.by_load: dict[tuple[str, int], list[dict]] = {}
         self.log = open(log_path, "a", buffering=1)
 
-    def next_load(self, name: str, kind: str) -> int:
+    def next_load(self, name: str) -> int:
         with self.lock:
             n = self.loads.get(name, 0) + 1
             self.loads[name] = n
-            self.kind[name] = kind
             return n
 
     def record(self, beacon: dict) -> None:
         beacon["recv"] = time.time()
         name = str(beacon.get("name", ""))
         with self.lock:
-            self.last[name] = beacon
             lst = self.by_load.setdefault((name, int(beacon.get("load", 0))), [])
             lst.append(beacon)
             if len(lst) > 4000:
@@ -124,7 +120,7 @@ def make_handler(state: ProbeState, video_path: Path):
             if m:
                 name = m.group(1)
                 kind = parse_qs(u.query).get("kind", ["scroll"])[0]
-                load = state.next_load(name, kind)
+                load = state.next_load(name)
                 first = FIRST_LOAD.get(kind, FIRST_LOAD["scroll"]) if load == 1 else \
                     {"scroll_to": 0, "seek_to": -1, "play": False}
                 body = PAGE.format(name=name, name_js=json.dumps(name), load=load,

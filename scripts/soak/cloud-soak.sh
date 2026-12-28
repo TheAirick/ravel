@@ -188,7 +188,6 @@ if [ "$MODE" = run ]; then
   tar -C "$ROOT/scripts/soak" -cf - soak.py probe_server.py profile.py report.py vm-activity-logger.sh memstat-logger.sh \
     | "${SSH[@]}" "tar -C $RDIR/scripts -xf -" || return 70
   "${SSH[@]}" "cat > $BASE/assets/fixture.webm" < "$ROOT/shell/tests/fixtures/resume-fixture.webm" || return 70
-  mkdir -p "$(dirname "$OUT")"
   echo "cloud-soak: preparing tools on $HOST" >&2
   # shellcheck disable=SC2029 # expanded here on purpose
   "${SSH[@]}" "set -e; export NIX_CONFIG='experimental-features = nix-command flakes'; cd $BASE
@@ -203,7 +202,7 @@ if [ "$MODE" = run ]; then
       fi
     fi
     [ -s assets/video.webm ] && echo video=3600 || echo video=fixture" > "$OUT.prep.log" 2>&1 || {
-      mkdir -p "$(dirname "$OUT")"; cat "$OUT.prep.log" >&2; echo "cloud-soak: tool setup failed" >&2; return 70; }
+      cat "$OUT.prep.log" >&2; echo "cloud-soak: tool setup failed" >&2; return 70; }
   if grep -q 'video=3600' "$OUT.prep.log"; then VIDEO=assets/video.webm; VSECS=3600; else VIDEO=assets/fixture.webm; VSECS=100; fi
   rm -f "$OUT.prep.log"
   "${SSH[@]}" "test -x $RAVEL/bin/ravel-shell" || { echo "cloud-soak: $RAVEL is not on the VM" >&2; return 70; }

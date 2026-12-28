@@ -138,10 +138,6 @@ def verdict(facts: dict) -> tuple[str, str]:
         return "incomplete", facts["off_main"]
     if facts.get("main_moved"):
         return "infra-error", facts["main_moved"]
-    # Belt and braces: every piece of evidence a pass rests on.
-    if not (facts.get("test_rc") in TEST_RCS_WITH_TABLE and facts.get("tests_rows")
-            and facts.get("baseline_rows") and facts.get("smoke_rows")):
-        return "infra-error", "the run is missing results a pass needs"
     return "pass", "built and every test that passed on the current pin still passes"
 
 

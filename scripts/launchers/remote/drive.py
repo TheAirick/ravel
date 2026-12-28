@@ -90,7 +90,6 @@ def fixture_session():
         targets[animal] = tid
         tid += 1
     tab(tid, HOSTILE_TITLE, "https://hostile.fixture.invalid/", "default", 900)
-    hostile = tid
     tid += 1
     for i in range(6):
         tab(tid, "Bench notes %d" % i, "https://bench%d.fixture.invalid/" % i, "work", 2000 + i)
@@ -112,7 +111,7 @@ def fixture_session():
                "groups": [], "nextWorkspaceId": 10,
                "sidebar": {"collapsed": False, "pinnedCollapsed": False, "width": 308}, "splitGroups": [],
                "stacks": [], "tabs": tabs, "version": 1, "workspaces": ws}
-    return session, targets, hostile, sandboxed
+    return session, targets, sandboxed
 
 
 class Shell:
@@ -779,7 +778,6 @@ sys.argv = ["main.py"]
 from ulauncher.api.shared.event import KeywordQueryEvent, ItemEnterEvent
 from ulauncher.search.Query import Query
 import main as ext
-mode, arg = sys.argv[1:] if len(sys.argv) > 2 else (None, None)
 mode, arg = %(mode)r, %(arg)r
 t0 = time.time()
 if mode == "query":
@@ -944,7 +942,7 @@ def main():
     ARGS = ap.parse_args()
     os.makedirs(ARGS.out, exist_ok=True)
     res = Results()
-    session, TARGETS, hostile_id, sandboxed_ids = fixture_session()
+    session, TARGETS, sandboxed_ids = fixture_session()
     DEEP_ID = next(t["id"] for t in session["tabs"] if t["title"] == DEEP_TITLE)
     shell = Shell()
     log("starting ravel-shell with %d tabs" % len(session["tabs"]))

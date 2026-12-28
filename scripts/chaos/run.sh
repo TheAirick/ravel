@@ -223,7 +223,6 @@ done
 shown=0
 rc=""
 misses=0
-REPORT=$(mktemp)
 while [ -z "$rc" ]; do
   sleep 15
   if chunk=$("${SSH[@]}" "tail -n +$((shown + 1)) $RUN_DIR/run.log; echo '@@RC@@'; cat $RUN_DIR/run.rc 2>/dev/null || true" 2>/dev/null); then
@@ -234,7 +233,7 @@ while [ -z "$rc" ]; do
       case "$body" in *$'\n'*) body=${body%$'\n'*}$'\n' ;; *) body="" ;; esac
     fi
     if [ -n "$body" ]; then
-      printf '%s' "$body" | tee -a "$REPORT"
+      printf '%s' "$body"
       shown=$((shown + $(printf '%s' "$body" | grep -c '')))
     fi
   else
@@ -253,7 +252,6 @@ if [ -n "$LOGS" ]; then
   "${SSH[@]}" "tar -C $RUN_DIR/out -cf - logs results.md results.json 2>/dev/null" | tar -C "$LOGS" -xf - \
     && echo "chaos: logs copied to $LOGS" >&2
 fi
-rm -f "$REPORT"
 echo "chaos: remote run directory $RUN_DIR on $HOST" >&2
 exit "$rc"
 }

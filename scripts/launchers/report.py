@@ -70,7 +70,6 @@ def main(run_dir):
     for key in keys:
         launcher, row = key
         checks = rows[key]
-        st = {c: s for c, s, _, _ in checks}
         if any(s == "SKIP" for c, s, _, _ in checks if c == "available"):
             note = next(d for c, s, _, d in checks if c == "available")
             print("| %s | %s | - | SKIP | - | - | %s |" % (launcher, row, note))

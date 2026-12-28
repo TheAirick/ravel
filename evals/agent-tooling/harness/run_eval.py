@@ -31,7 +31,7 @@ if str(HARNESS_DIR) not in sys.path:
     sys.path.insert(0, str(HARNESS_DIR))
 
 from grader import DEFAULT_CASES_DIR, discover_cases, run_grader  # noqa: E402
-from overlay import EVAL_ROOT, ResolvedEnv, resolve_env  # noqa: E402
+from overlay import ResolvedEnv, resolve_env  # noqa: E402
 from runners import RUNNERS, get_runner  # noqa: E402
 from sandbox import TrialSandbox  # noqa: E402
 
@@ -326,7 +326,6 @@ def run_suite(
             jobs.append((case_dir, case_spec, grade_py, trial_num))
 
     completed: list[dict[str, Any]] = []
-    lock = threading.Lock()
     total_jobs = len(jobs)
 
     if not quiet:
@@ -355,22 +354,21 @@ def run_suite(
         futs = {pool.submit(_run_job, job): job for job in jobs}
         for fut in concurrent.futures.as_completed(futs):
             rec = fut.result()
-            with lock:
-                completed.append(rec)
-                meta["updated_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
-                payload = _build_summary_payload(meta=meta, trials=completed)
-                _atomic_write_json(out_dir / "results.json", payload)
-                _atomic_write_text(out_dir / "SUMMARY.md", render_summary_markdown(payload))
-                idx = len(completed)
-                status = "PASS" if rec["grade"]["passed"] else "FAIL"
-                if not quiet:
-                    reason = "" if rec["grade"]["passed"] else f" — {rec['grade']['summary']}"
-                    print(
-                        f"  [{idx}/{total_jobs}] {status} {rec['case_id']} "
-                        f"(trial {rec['trial']}/{trials}, {rec['duration_seconds']:.1f}s, "
-                        f"cmds={rec['commands_count']}){reason}",
-                        flush=True,
-                    )
+            completed.append(rec)
+            meta["updated_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
+            payload = _build_summary_payload(meta=meta, trials=completed)
+            _atomic_write_json(out_dir / "results.json", payload)
+            _atomic_write_text(out_dir / "SUMMARY.md", render_summary_markdown(payload))
+            idx = len(completed)
+            status = "PASS" if rec["grade"]["passed"] else "FAIL"
+            if not quiet:
+                reason = "" if rec["grade"]["passed"] else f" — {rec['grade']['summary']}"
+                print(
+                    f"  [{idx}/{total_jobs}] {status} {rec['case_id']} "
+                    f"(trial {rec['trial']}/{trials}, {rec['duration_seconds']:.1f}s, "
+                    f"cmds={rec['commands_count']}){reason}",
+                    flush=True,
+                )
 
     meta["updated_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
     final_payload = _build_summary_payload(meta=meta, trials=completed)

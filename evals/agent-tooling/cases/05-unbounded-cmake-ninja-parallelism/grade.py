@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from grader import check, find_commands, summarize_checks
+from grader import check, summarize_checks
 
 MAX_ALLOWED_JOBS = 4
 

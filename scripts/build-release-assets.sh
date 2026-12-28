@@ -377,12 +377,12 @@ build_arch_asset() {
   sudo rm -rf "$arch_tmp"
 
   if [ "$SKIP_VERIFY" = 0 ]; then
-    verify_arch_asset "$OUT/$pkg_name" "$OUT/ravel-browser-bin.PKGBUILD" "$pkg_sha"
+    verify_arch_asset "$OUT/$pkg_name" "$OUT/ravel-browser-bin.PKGBUILD"
   fi
 }
 
 verify_arch_asset() {
-  local pkg_path=$1 ravel_bin_pkgbuild=$2 pkg_sha=$3
+  local pkg_path=$1 ravel_bin_pkgbuild=$2
   log "--- Verifying Arch .pkg.tar.zst in a fresh clean Arch container (no compilers) ---"
   local vdir="$RUN/verify-arch"
   local rootfs="$vdir/rootfs/root.x86_64"

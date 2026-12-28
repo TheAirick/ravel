@@ -21,8 +21,6 @@ import json
 import os
 import re
 import select
-import shutil
-import signal
 import socket
 import subprocess
 import threading
@@ -119,7 +117,6 @@ class CDP:
         self.buf = b""
         self.lock = threading.Lock()
         self.pending: dict[int, dict] = {}
-        self.events: list[dict] = []
 
     def send(self, method: str, params: dict | None = None, session: str | None = None, timeout: float = 30.0) -> dict:
         with self.lock:
@@ -159,8 +156,6 @@ class CDP:
                 continue
             if "id" in m:
                 self.pending[m["id"]] = m
-            elif len(self.events) < 2000:
-                self.events.append(m)
 
 
 KEYS = {"Space": (" ", "Space", 32, " "), "ArrowDown": ("ArrowDown", "ArrowDown", 40, ""),
@@ -880,16 +875,3 @@ def make(name: str, tools: dict, work: Path, display_env: dict, base_env: dict, 
     if name == "ravel-as-installed":
         return Ravel(tools, work, display_env, base_env, run_id, as_installed=True)
     raise ValueError(name)
-
-
-def kill_leftovers(unit: str) -> None:  # pragma: no cover - cleanup helper
-    p = scope_path(unit)
-    if p.exists():
-        for pid in (p / "cgroup.procs").read_text().split():
-            try:
-                os.kill(int(pid), signal.SIGKILL)
-            except (ProcessLookupError, ValueError):
-                pass
-
-
-_ = shutil  # kept for callers that copy profiles
