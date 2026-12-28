@@ -3,6 +3,7 @@
 #include "config/FallbackLauncher.h"
 #include "config/RavelConfig.h"
 #include "config/TomlLite.h"
+#include "config/TomlReader.h"
 #include "engine/EmbeddedMetadata.h"
 
 #include <QFileInfo>
@@ -10,145 +11,58 @@
 #include <QJsonObject>
 #include <QJsonValue>
 #include <QRegularExpression>
-#include <QUrl>
 
 #include <algorithm>
+#include <utility>
 
 namespace Ravel {
 
 namespace {
 
-bool parseQuotedTomlString(QString const& raw, QString& out)
+bool readTomlStringArray(Toml::Value const& value, QStringList& out)
 {
-    QString const trimmed = raw.trimmed();
-    if (trimmed.size() >= 2 && trimmed.startsWith(QLatin1Char('"')) && trimmed.endsWith(QLatin1Char('"'))) {
-        QString result;
-        result.reserve(trimmed.size() - 2);
-        bool escaped = false;
-        for (qsizetype i = 1; i + 1 < trimmed.size(); ++i) {
-            QChar const ch = trimmed.at(i);
-            if (escaped) {
-                switch (ch.unicode()) {
-                case 'n':
-                    result.append(QLatin1Char('\n'));
-                    break;
-                case 't':
-                    result.append(QLatin1Char('\t'));
-                    break;
-                case 'r':
-                    result.append(QLatin1Char('\r'));
-                    break;
-                case '\\':
-                    result.append(QLatin1Char('\\'));
-                    break;
-                case '"':
-                    result.append(QLatin1Char('"'));
-                    break;
-                default:
-                    result.append(ch);
-                    break;
-                }
-                escaped = false;
-            } else if (ch == QLatin1Char('\\')) {
-                escaped = true;
-            } else if (ch == QLatin1Char('"')) {
-                return false;
-            } else {
-                result.append(ch);
-            }
-        }
-        if (escaped)
-            return false;
-        out = result;
-        return true;
-    }
-    if (trimmed.size() >= 2 && trimmed.startsWith(QLatin1Char('\'')) && trimmed.endsWith(QLatin1Char('\''))) {
-        QString const inner = trimmed.mid(1, trimmed.size() - 2);
-        if (inner.contains(QLatin1Char('\'')))
-            return false;
-        out = inner;
-        return true;
-    }
-    return false;
-}
-
-bool parseTomlBool(QString const& raw, bool& out)
-{
-    QString const trimmed = raw.trimmed();
-    if (trimmed == QStringLiteral("true")) {
-        out = true;
-        return true;
-    }
-    if (trimmed == QStringLiteral("false")) {
-        out = false;
-        return true;
-    }
-    return false;
-}
-
-bool parseTomlStringArray(QString const& raw, QStringList& out)
-{
-    QString const trimmed = raw.trimmed();
-    if (!trimmed.startsWith(QLatin1Char('[')) || !trimmed.endsWith(QLatin1Char(']')))
+    if (!value.isArray())
         return false;
-
-    QString const inner = trimmed.mid(1, trimmed.size() - 2).trimmed();
-    out.clear();
-    if (inner.isEmpty())
-        return true;
-
-    qsizetype i = 0;
-    qsizetype const n = inner.size();
-    while (i < n) {
-        while (i < n && inner.at(i).isSpace())
-            ++i;
-        if (i >= n)
-            break;
-
-        QChar const quote = inner.at(i);
-        if (quote != QLatin1Char('"') && quote != QLatin1Char('\''))
+    QStringList items;
+    items.reserve(value.items.size());
+    for (Toml::Value const& item : value.items) {
+        if (!item.isString())
             return false;
+        items.append(item.string);
+    }
+    out = std::move(items);
+    return true;
+}
 
-        qsizetype const start = i;
-        ++i;
-        bool escaped = false;
-        bool closed = false;
-        while (i < n) {
-            QChar const ch = inner.at(i);
-            if (quote == QLatin1Char('"')) {
-                if (escaped) {
-                    escaped = false;
-                } else if (ch == QLatin1Char('\\')) {
-                    escaped = true;
-                } else if (ch == QLatin1Char('"')) {
-                    ++i;
-                    closed = true;
-                    break;
-                }
-            } else if (ch == QLatin1Char('\'')) {
-                ++i;
-                closed = true;
-                break;
-            }
-            ++i;
-        }
-        if (!closed)
+bool isKnownActionField(QString const& key)
+{
+    return key == QStringLiteral("id")
+        || key == QStringLiteral("label")
+        || key == QStringLiteral("kind")
+        || key == QStringLiteral("scopes")
+        || key == QStringLiteral("domains")
+        || key == QStringLiteral("command")
+        || key == QStringLiteral("stdin_json")
+        || key == QStringLiteral("enabled")
+        || key == QStringLiteral("template")
+        || key == QStringLiteral("socket")
+        || key == QStringLiteral("toast");
+}
+
+bool isTableArray(Toml::Value const& value)
+{
+    if (!value.isArray() || value.items.isEmpty())
+        return false;
+    for (Toml::Value const& item : value.items) {
+        if (!item.isTable() || item.inlineTable)
             return false;
-
-        QString parsed;
-        if (!parseQuotedTomlString(inner.mid(start, i - start), parsed))
-            return false;
-        out.append(parsed);
-
-        while (i < n && inner.at(i).isSpace())
-            ++i;
-        if (i < n) {
-            if (inner.at(i) != QLatin1Char(','))
-                return false;
-            ++i;
-        }
     }
     return true;
+}
+
+int tomlEntryLine(Toml::Value const& value)
+{
+    return value.keyLine > 0 ? value.keyLine : value.line;
 }
 
 bool containsNul(QString const& s)
@@ -245,6 +159,144 @@ void finalizeDraft(
     outActions.append(std::move(a));
 }
 
+void applyActionField(
+    DraftAction& draft,
+    QString const& key,
+    Toml::Value const& value,
+    QStringList& errors)
+{
+    int const line = tomlEntryLine(value);
+    draft.hasAnyKey = true;
+
+    if (key == QStringLiteral("id")) {
+        if (value.isString())
+            draft.action.id = value.string.trimmed();
+        else
+            errors.append(QStringLiteral("line %1: id must be a quoted string").arg(line));
+    } else if (key == QStringLiteral("label")) {
+        if (value.isString())
+            draft.action.label = value.string.trimmed();
+        else
+            errors.append(QStringLiteral("line %1: label must be a quoted string").arg(line));
+    } else if (key == QStringLiteral("kind")) {
+        if (value.isString()) {
+            draft.action.kind = value.string.trimmed().toLower();
+            draft.hasExplicitKind = true;
+        } else {
+            errors.append(QStringLiteral("line %1: kind must be a quoted string").arg(line));
+        }
+    } else if (key == QStringLiteral("scopes")) {
+        QStringList rawScopes;
+        if (!readTomlStringArray(value, rawScopes)) {
+            errors.append(QStringLiteral("line %1: scopes must be a string array").arg(line));
+        } else {
+            QStringList valid;
+            for (QString const& s : rawScopes) {
+                QString const clean = s.trimmed().toLower();
+                if (!ContextActionParser::isValidScope(clean)) {
+                    errors.append(QStringLiteral("line %1: unknown scope '%2'").arg(line).arg(s));
+                } else if (!valid.contains(clean)) {
+                    valid.append(clean);
+                }
+            }
+            draft.action.scopes = valid;
+            draft.hasExplicitScopes = true;
+        }
+    } else if (key == QStringLiteral("domains")) {
+        QStringList rawDomains;
+        if (!readTomlStringArray(value, rawDomains)) {
+            errors.append(QStringLiteral("line %1: domains must be a string array").arg(line));
+        } else {
+            QStringList normalized;
+            for (QString const& d : rawDomains) {
+                bool ok = false;
+                QString const clean = RavelConfig::normalizeFallbackDomainPattern(d, &ok);
+                if (!ok) {
+                    errors.append(QStringLiteral("line %1: invalid domain pattern '%2'").arg(line).arg(d));
+                } else if (!normalized.contains(clean)) {
+                    normalized.append(clean);
+                }
+            }
+            draft.action.domains = normalized;
+        }
+    } else if (key == QStringLiteral("command")) {
+        QStringList argv;
+        if (!readTomlStringArray(value, argv))
+            errors.append(QStringLiteral("line %1: command must be a string array").arg(line));
+        else
+            draft.action.command = argv;
+    } else if (key == QStringLiteral("stdin_json")) {
+        if (value.type != Toml::Value::Type::Boolean)
+            errors.append(QStringLiteral("line %1: stdin_json must be a boolean").arg(line));
+        else
+            draft.action.stdinJson = value.boolean;
+    } else if (key == QStringLiteral("enabled")) {
+        if (value.type != Toml::Value::Type::Boolean)
+            errors.append(QStringLiteral("line %1: enabled must be a boolean").arg(line));
+        else
+            draft.action.enabled = value.boolean;
+    } else if (key == QStringLiteral("template")) {
+        if (value.isString())
+            draft.action.clipboardTemplate = value.string;
+        else
+            errors.append(QStringLiteral("line %1: template must be a quoted string").arg(line));
+    } else if (key == QStringLiteral("socket")) {
+        if (value.isString())
+            draft.action.socketPath = value.string.trimmed();
+        else
+            errors.append(QStringLiteral("line %1: socket must be a quoted string").arg(line));
+    } else if (key == QStringLiteral("toast")) {
+        if (value.isString())
+            draft.action.toastMessage = ContextActionParser::sanitizeSingleLineText(value.string, 160);
+        else
+            errors.append(QStringLiteral("line %1: toast must be a quoted string").arg(line));
+    } else {
+        errors.append(QStringLiteral("line %1: unknown field '%2'").arg(line).arg(key));
+    }
+}
+
+void parseActionTable(
+    Toml::Value const& table,
+    bool fromArrayTable,
+    QString const& sourceFile,
+    int& tableIndex,
+    QVector<ContextAction>& outActions,
+    QStringList& outErrors)
+{
+    DraftAction draft;
+    draft.fromArrayTable = fromArrayTable;
+
+    for (auto const& [key, value] : table.entries) {
+        if (!isKnownActionField(key)) {
+            if (value.isTable() && !value.inlineTable) {
+                outErrors.append(QStringLiteral("unsupported section '[action.%1]'").arg(key));
+                continue;
+            }
+            if (isTableArray(value)) {
+                outErrors.append(QStringLiteral("unsupported table array '[[action.%1]]'").arg(key));
+                continue;
+            }
+        }
+        applyActionField(draft, key, value, outErrors);
+    }
+
+    if (draft.hasAnyKey) {
+        ++tableIndex;
+        finalizeDraft(draft, sourceFile, tableIndex, outActions, outErrors);
+    }
+}
+
+enum class TemplateMode {
+    Argv,
+    Clipboard,
+};
+
+QRegularExpression const& placeholderRegex()
+{
+    static QRegularExpression const kPlaceholderRe(QStringLiteral("\\{([a-z_]+)\\}"));
+    return kPlaceholderRe;
+}
+
 bool hostMatchesAny(QString const& host, QStringList const& patterns)
 {
     if (host.isEmpty())
@@ -263,6 +315,133 @@ QString sanitizeMarkdownLinkLabel(QString const& raw)
     clean.replace(QLatin1Char(']'), QStringLiteral("\\]"));
     return clean;
 }
+
+struct PlaceholderContext {
+    TemplateMode mode { TemplateMode::Argv };
+
+    QString safePageUrl;
+    bool hasSafePageUrl { false };
+    QString safeLinkUrl;
+    bool hasSafeLinkUrl { false };
+    QString safeImageUrl;
+    bool hasSafeImageUrl { false };
+    QString safeMediaUrl;
+    bool hasSafeMediaUrl { false };
+    QString safeTargetUrl;
+
+    QString title;
+    QString pageTitle;
+    QString linkText;
+    QString selection;
+    QString selectionMarkdown;
+    QString pageMarkdown;
+    QString space;
+
+    static PlaceholderContext build(
+        ContextActionPayload const& payload,
+        QStringList const& actionScopes,
+        TemplateMode mode)
+    {
+        PlaceholderContext ctx;
+        ctx.mode = mode;
+        ctx.hasSafePageUrl = ContextActionParser::isSafeHttpUrl(payload.url, ctx.safePageUrl);
+        ctx.hasSafeLinkUrl = ContextActionParser::isSafeHttpUrl(payload.linkUrl, ctx.safeLinkUrl);
+        ctx.hasSafeImageUrl = ContextActionParser::isSafeHttpUrl(payload.imageUrl, ctx.safeImageUrl);
+        ctx.hasSafeMediaUrl = ContextActionParser::isSafeHttpUrl(payload.mediaUrl, ctx.safeMediaUrl);
+        ctx.safeTargetUrl = ContextActionParser::resolveTargetUrl(payload, actionScopes);
+
+        int const singleLineLimit = (mode == TemplateMode::Clipboard) ? 240 : 512;
+        int const selectionLimit = (mode == TemplateMode::Clipboard) ? 65536 : 32768;
+
+        ctx.pageTitle = ContextActionParser::sanitizeSingleLineText(payload.title, singleLineLimit);
+        ctx.linkText = ContextActionParser::sanitizeSingleLineText(payload.linkText, singleLineLimit);
+        if (mode == TemplateMode::Clipboard) {
+            QString const effectiveTitle = (ctx.hasSafeLinkUrl && !ctx.linkText.isEmpty())
+                ? ctx.linkText
+                : (!ctx.pageTitle.isEmpty() ? ctx.pageTitle : ctx.safeTargetUrl);
+            ctx.title = sanitizeMarkdownLinkLabel(effectiveTitle);
+            ctx.pageMarkdown = ContextActionParser::sanitizeMultilineText(payload.pageMarkdown, 131072);
+        } else {
+            ctx.title = ctx.pageTitle;
+        }
+
+        ctx.selection = ContextActionParser::sanitizeMultilineText(payload.selectionText, selectionLimit);
+        ctx.selectionMarkdown = ContextActionParser::sanitizeMultilineText(
+            payload.selectionMarkdown.isEmpty() ? payload.selectionText : payload.selectionMarkdown,
+            selectionLimit);
+        ctx.space = ContextActionParser::sanitizeSingleLineText(payload.space, 128);
+        return ctx;
+    }
+
+    bool expandString(QString const& tmpl, QString& out, QString& errorOut) const
+    {
+        bool const isClipboard = (mode == TemplateMode::Clipboard);
+        auto requireUrl = [&](bool ok, QString const& value, QString const& argvErr, QString const& clipErr) -> bool {
+            if (ok) {
+                out.append(value);
+                return true;
+            }
+            out.clear();
+            errorOut = isClipboard ? clipErr : argvErr;
+            return false;
+        };
+
+        out.clear();
+        qsizetype lastPos = 0;
+        auto it = placeholderRegex().globalMatch(tmpl);
+        while (it.hasNext()) {
+            auto const match = it.next();
+            out.append(tmpl.mid(lastPos, match.capturedStart() - lastPos));
+            QString const key = match.captured(1);
+
+            if (key == QStringLiteral("url")) {
+                if (!requireUrl(hasSafePageUrl, safePageUrl,
+                        QStringLiteral("Blocked unsafe or missing page URL for {url}."),
+                        QStringLiteral("No valid web URL available to copy.")))
+                    return false;
+            } else if (key == QStringLiteral("link_url")) {
+                if (!requireUrl(hasSafeLinkUrl, safeLinkUrl,
+                        QStringLiteral("Blocked unsafe or missing link URL for {link_url}."),
+                        QStringLiteral("No valid link URL available to copy.")))
+                    return false;
+            } else if (key == QStringLiteral("image_url")) {
+                if (!requireUrl(hasSafeImageUrl, safeImageUrl,
+                        QStringLiteral("Blocked unsafe or missing image URL for {image_url}."),
+                        QStringLiteral("No valid image URL available to copy.")))
+                    return false;
+            } else if (key == QStringLiteral("media_url")) {
+                if (!requireUrl(hasSafeMediaUrl, safeMediaUrl,
+                        QStringLiteral("Blocked unsafe or missing media URL for {media_url}."),
+                        QStringLiteral("No valid media URL available to copy.")))
+                    return false;
+            } else if (key == QStringLiteral("target_url")) {
+                if (!requireUrl(!safeTargetUrl.isEmpty(), safeTargetUrl,
+                        QStringLiteral("Blocked unsafe or missing target URL for {target_url}."),
+                        QStringLiteral("No valid URL available to copy.")))
+                    return false;
+            } else if (key == QStringLiteral("title")) {
+                out.append(title);
+            } else if (isClipboard && key == QStringLiteral("page_title")) {
+                out.append(pageTitle);
+            } else if (key == QStringLiteral("link_text")) {
+                out.append(linkText);
+            } else if (key == QStringLiteral("selection")) {
+                out.append(selection);
+            } else if (key == QStringLiteral("selection_markdown")) {
+                out.append(selectionMarkdown);
+            } else if (isClipboard && key == QStringLiteral("page_markdown")) {
+                out.append(pageMarkdown);
+            } else if (key == QStringLiteral("space")) {
+                out.append(space);
+            } else {
+                out.append(match.captured(0));
+            }
+            lastPos = match.capturedEnd();
+        }
+        out.append(tmpl.mid(lastPos));
+        return true;
+    }
+};
 
 QString truncateUtf8ToChars(QString const& s, qsizetype maxChars)
 {
@@ -429,169 +608,60 @@ QString ContextActionParser::sanitizeMultilineText(QString const& raw, int maxCh
 ParseActionsResult ContextActionParser::parseToml(QString const& content, QString const& sourceFile)
 {
     ParseActionsResult result;
-    QStringList const lines = content.split(QLatin1Char('\n'));
 
-    DraftAction current;
-    bool inUnknownTable = false;
-    int tableIndex = 0;
-
-    auto flushCurrent = [&]() {
-        if (current.hasAnyKey) {
-            ++tableIndex;
-            finalizeDraft(current, sourceFile, tableIndex, result.actions, result.errors);
-        }
-        current = DraftAction {};
-    };
-
-    for (qsizetype i = 0; i < lines.size(); ++i) {
-        QString const line = TomlLite::stripTomlComment(lines.at(i)).trimmed();
-        if (line.isEmpty())
-            continue;
-
-        if (line.startsWith(QStringLiteral("[[")) && line.endsWith(QStringLiteral("]]"))) {
-            flushCurrent();
-            QString const sec = line.mid(2, line.size() - 4).trimmed();
-            if (sec == QStringLiteral("action")) {
-                inUnknownTable = false;
-                current.fromArrayTable = true;
-            } else {
-                inUnknownTable = true;
-                result.errors.append(QStringLiteral("unsupported table array '[[%1]]'").arg(sec));
-            }
-            continue;
-        }
-
-        if (line.startsWith(QLatin1Char('[')) && line.endsWith(QLatin1Char(']'))) {
-            flushCurrent();
-            QString const sec = line.mid(1, line.size() - 2).trimmed();
-            if (sec == QStringLiteral("action")) {
-                inUnknownTable = false;
-            } else {
-                inUnknownTable = true;
-                result.errors.append(QStringLiteral("unsupported section '[%1]'").arg(sec));
-            }
-            continue;
-        }
-
-        if (inUnknownTable)
-            continue;
-
-        qsizetype const eqIdx = line.indexOf(QLatin1Char('='));
-        if (eqIdx <= 0) {
-            result.errors.append(QStringLiteral("malformed TOML line %1").arg(i + 1));
-            continue;
-        }
-
-        QString const key = line.left(eqIdx).trimmed();
-        QString rawValue = line.mid(eqIdx + 1).trimmed();
-
-        if (rawValue.startsWith(QLatin1Char('[')) && !TomlLite::isBalancedTomlArray(rawValue)) {
-            while (i + 1 < lines.size() && !TomlLite::isBalancedTomlArray(rawValue)) {
-                ++i;
-                QString const nextPart = TomlLite::stripTomlComment(lines.at(i)).trimmed();
-                if (!nextPart.isEmpty())
-                    rawValue += QLatin1Char(' ') + nextPart;
-            }
-        }
-
-        current.hasAnyKey = true;
-
-        if (key == QStringLiteral("id")) {
-            QString v;
-            if (parseQuotedTomlString(rawValue, v))
-                current.action.id = v.trimmed();
-            else
-                result.errors.append(QStringLiteral("line %1: id must be a quoted string").arg(i + 1));
-        } else if (key == QStringLiteral("label")) {
-            QString v;
-            if (parseQuotedTomlString(rawValue, v))
-                current.action.label = v.trimmed();
-            else
-                result.errors.append(QStringLiteral("line %1: label must be a quoted string").arg(i + 1));
-        } else if (key == QStringLiteral("kind")) {
-            QString v;
-            if (parseQuotedTomlString(rawValue, v)) {
-                current.action.kind = v.trimmed().toLower();
-                current.hasExplicitKind = true;
-            } else {
-                result.errors.append(QStringLiteral("line %1: kind must be a quoted string").arg(i + 1));
-            }
-        } else if (key == QStringLiteral("scopes")) {
-            QStringList rawScopes;
-            if (!parseTomlStringArray(rawValue, rawScopes)) {
-                result.errors.append(QStringLiteral("line %1: scopes must be a string array").arg(i + 1));
-            } else {
-                QStringList valid;
-                for (QString const& s : rawScopes) {
-                    QString const clean = s.trimmed().toLower();
-                    if (!isValidScope(clean)) {
-                        result.errors.append(QStringLiteral("line %1: unknown scope '%2'").arg(i + 1).arg(s));
-                    } else if (!valid.contains(clean)) {
-                        valid.append(clean);
-                    }
-                }
-                current.action.scopes = valid;
-                current.hasExplicitScopes = true;
-            }
-        } else if (key == QStringLiteral("domains")) {
-            QStringList rawDomains;
-            if (!parseTomlStringArray(rawValue, rawDomains)) {
-                result.errors.append(QStringLiteral("line %1: domains must be a string array").arg(i + 1));
-            } else {
-                QStringList normalized;
-                for (QString const& d : rawDomains) {
-                    bool ok = false;
-                    QString const clean = RavelConfig::normalizeFallbackDomainPattern(d, &ok);
-                    if (!ok) {
-                        result.errors.append(QStringLiteral("line %1: invalid domain pattern '%2'").arg(i + 1).arg(d));
-                    } else if (!normalized.contains(clean)) {
-                        normalized.append(clean);
-                    }
-                }
-                current.action.domains = normalized;
-            }
-        } else if (key == QStringLiteral("command")) {
-            QStringList argv;
-            if (!parseTomlStringArray(rawValue, argv))
-                result.errors.append(QStringLiteral("line %1: command must be a string array").arg(i + 1));
-            else
-                current.action.command = argv;
-        } else if (key == QStringLiteral("stdin_json")) {
-            bool b = true;
-            if (!parseTomlBool(rawValue, b))
-                result.errors.append(QStringLiteral("line %1: stdin_json must be a boolean").arg(i + 1));
-            else
-                current.action.stdinJson = b;
-        } else if (key == QStringLiteral("enabled")) {
-            bool b = true;
-            if (!parseTomlBool(rawValue, b))
-                result.errors.append(QStringLiteral("line %1: enabled must be a boolean").arg(i + 1));
-            else
-                current.action.enabled = b;
-        } else if (key == QStringLiteral("template")) {
-            QString v;
-            if (parseQuotedTomlString(rawValue, v))
-                current.action.clipboardTemplate = v;
-            else
-                result.errors.append(QStringLiteral("line %1: template must be a quoted string").arg(i + 1));
-        } else if (key == QStringLiteral("socket")) {
-            QString v;
-            if (parseQuotedTomlString(rawValue, v))
-                current.action.socketPath = v.trimmed();
-            else
-                result.errors.append(QStringLiteral("line %1: socket must be a quoted string").arg(i + 1));
-        } else if (key == QStringLiteral("toast")) {
-            QString v;
-            if (parseQuotedTomlString(rawValue, v))
-                current.action.toastMessage = sanitizeSingleLineText(v, 160);
-            else
-                result.errors.append(QStringLiteral("line %1: toast must be a quoted string").arg(i + 1));
-        } else {
-            result.errors.append(QStringLiteral("line %1: unknown field '%2'").arg(i + 1).arg(key));
-        }
+    Toml::ParseResult const parsed = Toml::parse(content);
+    if (!parsed.ok) {
+        result.errors.append(parsed.error);
+        return result;
     }
 
-    flushCurrent();
+    DraftAction topLevel;
+    int tableIndex = 0;
+
+    auto flushTopLevel = [&]() {
+        if (topLevel.hasAnyKey) {
+            ++tableIndex;
+            finalizeDraft(topLevel, sourceFile, tableIndex, result.actions, result.errors);
+        }
+        topLevel = DraftAction {};
+    };
+
+    for (auto const& [key, value] : parsed.root.entries) {
+        if (key == QStringLiteral("action")) {
+            flushTopLevel();
+            if (value.isTable()) {
+                parseActionTable(value, false, sourceFile, tableIndex, result.actions, result.errors);
+            } else if (value.isArray()) {
+                for (Toml::Value const& item : value.items) {
+                    if (!item.isTable()) {
+                        int const line = item.line > 0 ? item.line : tomlEntryLine(value);
+                        result.errors.append(QStringLiteral("line %1: action entry must be a table").arg(line));
+                        continue;
+                    }
+                    parseActionTable(item, true, sourceFile, tableIndex, result.actions, result.errors);
+                }
+            } else {
+                result.errors.append(
+                    QStringLiteral("line %1: action must be a table or array of tables").arg(tomlEntryLine(value)));
+            }
+            continue;
+        }
+
+        if (!isKnownActionField(key)) {
+            if (value.isTable() && !value.inlineTable) {
+                result.errors.append(QStringLiteral("unsupported section '[%1]'").arg(key));
+                continue;
+            }
+            if (isTableArray(value)) {
+                result.errors.append(QStringLiteral("unsupported table array '[[%1]]'").arg(key));
+                continue;
+            }
+        }
+
+        applyActionField(topLevel, key, value, result.errors);
+    }
+
+    flushTopLevel();
     return result;
 }
 
@@ -674,25 +744,8 @@ bool ContextActionParser::expandArgvTemplate(
         return false;
     }
 
-    QString safePageUrl;
-    bool const hasSafePageUrl = isSafeHttpUrl(payload.url, safePageUrl);
-    QString safeLinkUrl;
-    bool const hasSafeLinkUrl = isSafeHttpUrl(payload.linkUrl, safeLinkUrl);
-    QString safeImageUrl;
-    bool const hasSafeImageUrl = isSafeHttpUrl(payload.imageUrl, safeImageUrl);
-    QString safeMediaUrl;
-    bool const hasSafeMediaUrl = isSafeHttpUrl(payload.mediaUrl, safeMediaUrl);
-    QString const safeTargetUrl = resolveTargetUrl(payload, actionScopes);
+    PlaceholderContext const ctx = PlaceholderContext::build(payload, actionScopes, TemplateMode::Argv);
 
-    QString const cleanTitle = sanitizeSingleLineText(payload.title, 512);
-    QString const cleanLinkText = sanitizeSingleLineText(payload.linkText, 512);
-    QString const cleanSelection = sanitizeMultilineText(payload.selectionText, 32768);
-    QString const cleanSelectionMd = sanitizeMultilineText(
-        payload.selectionMarkdown.isEmpty() ? payload.selectionText : payload.selectionMarkdown,
-        32768);
-    QString const cleanSpace = sanitizeSingleLineText(payload.space, 128);
-
-    static QRegularExpression const kPlaceholderRe(QStringLiteral("\\{([a-z_]+)\\}"));
     auto isUntrustedTextPlaceholder = [](QString const& key) {
         return key == QStringLiteral("title")
             || key == QStringLiteral("link_text")
@@ -711,7 +764,7 @@ bool ContextActionParser::expandArgvTemplate(
             return false;
         }
         // Never allow untrusted page placeholders inside argv[0] (the executable itself).
-        if (idx == 0 && kPlaceholderRe.match(rawElem).hasMatch()) {
+        if (idx == 0 && placeholderRegex().match(rawElem).hasMatch()) {
             errorOut = QStringLiteral("Executable path (argv[0]) cannot contain placeholders.");
             outArgv.clear();
             return false;
@@ -724,71 +777,17 @@ bool ContextActionParser::expandArgvTemplate(
         }
 
         bool startsWithUntrustedTextPlaceholder = false;
-        if (auto const firstMatch = kPlaceholderRe.match(rawElem);
+        if (auto const firstMatch = placeholderRegex().match(rawElem);
             firstMatch.hasMatch() && firstMatch.capturedStart() == 0
             && isUntrustedTextPlaceholder(firstMatch.captured(1))) {
             startsWithUntrustedTextPlaceholder = true;
         }
 
         QString expanded;
-        qsizetype lastPos = 0;
-        auto it = kPlaceholderRe.globalMatch(rawElem);
-        while (it.hasNext()) {
-            auto const match = it.next();
-            expanded.append(rawElem.mid(lastPos, match.capturedStart() - lastPos));
-            QString const key = match.captured(1);
-
-            if (key == QStringLiteral("url")) {
-                if (!hasSafePageUrl) {
-                    errorOut = QStringLiteral("Blocked unsafe or missing page URL for {url}.");
-                    outArgv.clear();
-                    return false;
-                }
-                expanded.append(safePageUrl);
-            } else if (key == QStringLiteral("link_url")) {
-                if (!hasSafeLinkUrl) {
-                    errorOut = QStringLiteral("Blocked unsafe or missing link URL for {link_url}.");
-                    outArgv.clear();
-                    return false;
-                }
-                expanded.append(safeLinkUrl);
-            } else if (key == QStringLiteral("image_url")) {
-                if (!hasSafeImageUrl) {
-                    errorOut = QStringLiteral("Blocked unsafe or missing image URL for {image_url}.");
-                    outArgv.clear();
-                    return false;
-                }
-                expanded.append(safeImageUrl);
-            } else if (key == QStringLiteral("media_url")) {
-                if (!hasSafeMediaUrl) {
-                    errorOut = QStringLiteral("Blocked unsafe or missing media URL for {media_url}.");
-                    outArgv.clear();
-                    return false;
-                }
-                expanded.append(safeMediaUrl);
-            } else if (key == QStringLiteral("target_url")) {
-                if (safeTargetUrl.isEmpty()) {
-                    errorOut = QStringLiteral("Blocked unsafe or missing target URL for {target_url}.");
-                    outArgv.clear();
-                    return false;
-                }
-                expanded.append(safeTargetUrl);
-            } else if (key == QStringLiteral("title")) {
-                expanded.append(cleanTitle);
-            } else if (key == QStringLiteral("link_text")) {
-                expanded.append(cleanLinkText);
-            } else if (key == QStringLiteral("selection")) {
-                expanded.append(cleanSelection);
-            } else if (key == QStringLiteral("selection_markdown")) {
-                expanded.append(cleanSelectionMd);
-            } else if (key == QStringLiteral("space")) {
-                expanded.append(cleanSpace);
-            } else {
-                expanded.append(match.captured(0));
-            }
-            lastPos = match.capturedEnd();
+        if (!ctx.expandString(rawElem, expanded, errorOut)) {
+            outArgv.clear();
+            return false;
         }
-        expanded.append(rawElem.mid(lastPos));
         if (containsNul(expanded)) {
             errorOut = QStringLiteral("Expanded argument contains NUL byte.");
             outArgv.clear();
@@ -799,7 +798,7 @@ bool ContextActionParser::expandArgvTemplate(
             outArgv.clear();
             return false;
         }
-        outArgv.append(expanded);
+        outArgv.append(std::move(expanded));
     }
 
     return true;
@@ -820,91 +819,8 @@ bool ContextActionParser::expandClipboardTemplate(
         return false;
     }
 
-    QString safePageUrl;
-    bool const hasSafePageUrl = isSafeHttpUrl(payload.url, safePageUrl);
-    QString safeLinkUrl;
-    bool const hasSafeLinkUrl = isSafeHttpUrl(payload.linkUrl, safeLinkUrl);
-    QString safeImageUrl;
-    bool const hasSafeImageUrl = isSafeHttpUrl(payload.imageUrl, safeImageUrl);
-    QString safeMediaUrl;
-    bool const hasSafeMediaUrl = isSafeHttpUrl(payload.mediaUrl, safeMediaUrl);
-    QString const safeTargetUrl = resolveTargetUrl(payload, actionScopes);
-
-    QString const cleanPageTitle = sanitizeSingleLineText(payload.title, 240);
-    QString const cleanLinkText = sanitizeSingleLineText(payload.linkText, 240);
-    QString const effectiveTitle = (hasSafeLinkUrl && !cleanLinkText.isEmpty())
-        ? cleanLinkText
-        : (!cleanPageTitle.isEmpty() ? cleanPageTitle : safeTargetUrl);
-    QString const markdownLabel = sanitizeMarkdownLinkLabel(effectiveTitle);
-
-    QString const cleanSelection = sanitizeMultilineText(payload.selectionText, 65536);
-    QString const cleanSelectionMd = sanitizeMultilineText(
-        payload.selectionMarkdown.isEmpty() ? payload.selectionText : payload.selectionMarkdown,
-        65536);
-    QString const cleanPageMd = sanitizeMultilineText(payload.pageMarkdown, 131072);
-    QString const cleanSpace = sanitizeSingleLineText(payload.space, 128);
-
-    static QRegularExpression const kPlaceholderRe(QStringLiteral("\\{([a-z_]+)\\}"));
-    QString expanded;
-    qsizetype lastPos = 0;
-    auto it = kPlaceholderRe.globalMatch(tmpl);
-    while (it.hasNext()) {
-        auto const match = it.next();
-        expanded.append(tmpl.mid(lastPos, match.capturedStart() - lastPos));
-        QString const key = match.captured(1);
-
-        if (key == QStringLiteral("url")) {
-            if (!hasSafePageUrl) {
-                errorOut = QStringLiteral("No valid web URL available to copy.");
-                return false;
-            }
-            expanded.append(safePageUrl);
-        } else if (key == QStringLiteral("link_url")) {
-            if (!hasSafeLinkUrl) {
-                errorOut = QStringLiteral("No valid link URL available to copy.");
-                return false;
-            }
-            expanded.append(safeLinkUrl);
-        } else if (key == QStringLiteral("image_url")) {
-            if (!hasSafeImageUrl) {
-                errorOut = QStringLiteral("No valid image URL available to copy.");
-                return false;
-            }
-            expanded.append(safeImageUrl);
-        } else if (key == QStringLiteral("media_url")) {
-            if (!hasSafeMediaUrl) {
-                errorOut = QStringLiteral("No valid media URL available to copy.");
-                return false;
-            }
-            expanded.append(safeMediaUrl);
-        } else if (key == QStringLiteral("target_url")) {
-            if (safeTargetUrl.isEmpty()) {
-                errorOut = QStringLiteral("No valid URL available to copy.");
-                return false;
-            }
-            expanded.append(safeTargetUrl);
-        } else if (key == QStringLiteral("title")) {
-            expanded.append(markdownLabel);
-        } else if (key == QStringLiteral("page_title")) {
-            expanded.append(cleanPageTitle);
-        } else if (key == QStringLiteral("link_text")) {
-            expanded.append(cleanLinkText);
-        } else if (key == QStringLiteral("selection")) {
-            expanded.append(cleanSelection);
-        } else if (key == QStringLiteral("selection_markdown")) {
-            expanded.append(cleanSelectionMd);
-        } else if (key == QStringLiteral("page_markdown")) {
-            expanded.append(cleanPageMd);
-        } else if (key == QStringLiteral("space")) {
-            expanded.append(cleanSpace);
-        } else {
-            expanded.append(match.captured(0));
-        }
-        lastPos = match.capturedEnd();
-    }
-    expanded.append(tmpl.mid(lastPos));
-    outText = expanded;
-    return true;
+    PlaceholderContext const ctx = PlaceholderContext::build(payload, actionScopes, TemplateMode::Clipboard);
+    return ctx.expandString(tmpl, outText, errorOut);
 }
 
 QByteArray ContextActionParser::buildJsonPayload(ContextActionPayload const& payload, int maxBytes)
