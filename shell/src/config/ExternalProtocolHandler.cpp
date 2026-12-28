@@ -1499,8 +1499,9 @@ ExternalProtocolHandler::DesktopHandlerInfo ExternalProtocolHandler::parseDeskto
         return info;
     }
 
-    // Launch directly via canonical absolute path (zero second PATH lookup).
-    info.execProgram = effectiveCanonical;
+    // Keep suppliedProgram (to detect TOCTOU symlink swaps and preserve supplied basename checks)
+    // alongside canonicalExecutable, while launchBoundHandler spawns canonicalExecutable directly.
+    info.execProgram = suppliedProgram;
     info.canonicalExecutable = effectiveCanonical;
     info.argTemplate = effectiveArgs;
     info.envPlan = envPlan;
