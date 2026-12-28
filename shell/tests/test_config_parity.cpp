@@ -58,19 +58,32 @@ QJsonValue optionalString(std::optional<QString> const& v)
     return v.has_value() ? QJsonValue(*v) : QJsonValue(QJsonValue::Null);
 }
 
+bool loadTempConfig(QTemporaryDir const& dir, QString const& fileName, QByteArray const& bytes, RavelConfig& cfg)
+{
+    QString const path = dir.filePath(fileName);
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate) || f.write(bytes) != bytes.size()) {
+        expect(false, QStringLiteral("write temp %1").arg(fileName));
+        return false;
+    }
+    f.close();
+    cfg.loadFromPaths(path, QString(), /*watchFiles=*/false);
+    return true;
+}
+
+void loadFixtureConfig(QTemporaryDir const& dir, QString const& fileName, QString const& subdir, QString const& name, RavelConfig& cfg)
+{
+    QByteArray const bytes = readBytes(QDir(fixtureDir()).filePath(subdir + name));
+    expect(!bytes.isEmpty(), QStringLiteral("fixture %1 exists").arg(name));
+    loadTempConfig(dir, fileName, bytes, cfg);
+}
+
 // The shell's view of one config file, in the Rust test's JSON shape.
 QJsonObject summarize(QTemporaryDir const& dir, QByteArray const& bytes)
 {
-    QString const path = dir.filePath(QStringLiteral("config.toml"));
-    QFile f(path);
-    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate) || f.write(bytes) != bytes.size()) {
-        expect(false, QStringLiteral("write temp config"));
-        return {};
-    }
-    f.close();
-
     RavelConfig cfg(/*autoLoadFromDisk=*/false);
-    cfg.loadFromPaths(path, QString(), /*watchFiles=*/false);
+    if (!loadTempConfig(dir, QStringLiteral("config.toml"), bytes, cfg))
+        return {};
     if (!cfg.lastConfigValid()) {
         expect(!cfg.automationEnabled(), QStringLiteral("a refused config leaves automation off"));
         return QJsonObject { { QStringLiteral("ok"), false } };
@@ -281,55 +294,37 @@ void testWriterKeepsFixturesValid()
 
 void testMediaLeftPausedParity(QTemporaryDir const& dir)
 {
-    auto load = [&](QString const& name, RavelConfig& cfg) {
-        QString const path = dir.filePath(QStringLiteral("left-paused.toml"));
-        QByteArray const bytes = readBytes(QDir(fixtureDir()).filePath(QStringLiteral("media/") + name));
-        expect(!bytes.isEmpty(), QStringLiteral("fixture %1 exists").arg(name));
-        QFile f(path);
-        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate) || f.write(bytes) != bytes.size()) {
-            expect(false, QStringLiteral("write temp left-paused config"));
-            return;
-        }
-        f.close();
-        cfg.loadFromPaths(path, QString(), /*watchFiles=*/false);
-    };
+    QString const tempFile = QStringLiteral("left-paused.toml");
+    QString const subdir = QStringLiteral("media/");
+
     RavelConfig showCfg(false);
-    load(QStringLiteral("media-left-paused-show.toml"), showCfg);
+    loadFixtureConfig(dir, tempFile, subdir, QStringLiteral("media-left-paused-show.toml"), showCfg);
     expect(showCfg.lastConfigValid() && showCfg.mediaLeftPaused() == QStringLiteral("show"),
         QStringLiteral("media-left-paused-show.toml parses as show"));
 
     RavelConfig hideCfg(false);
-    load(QStringLiteral("media-left-paused-hide.toml"), hideCfg);
+    loadFixtureConfig(dir, tempFile, subdir, QStringLiteral("media-left-paused-hide.toml"), hideCfg);
     expect(hideCfg.lastConfigValid() && hideCfg.mediaLeftPaused() == QStringLiteral("hide"),
         QStringLiteral("media-left-paused-hide.toml parses as hide"));
 
     RavelConfig futureCfg(false);
-    load(QStringLiteral("media-left-paused-future-value.toml"), futureCfg);
+    loadFixtureConfig(dir, tempFile, subdir, QStringLiteral("media-left-paused-future-value.toml"), futureCfg);
     expect(futureCfg.lastConfigValid() && futureCfg.mediaLeftPaused() == QStringLiteral("show"),
         QStringLiteral("media-left-paused-future-value.toml warns and defaults to show"));
 
     RavelConfig invalidCfg(false);
-    load(QStringLiteral("media-left-paused-invalid-type.toml"), invalidCfg);
+    loadFixtureConfig(dir, tempFile, subdir, QStringLiteral("media-left-paused-invalid-type.toml"), invalidCfg);
     expect(!invalidCfg.lastConfigValid(),
         QStringLiteral("media-left-paused-invalid-type.toml is rejected"));
 }
 
 void testPeekLinksParity(QTemporaryDir const& dir)
 {
-    auto load = [&](QString const& name, RavelConfig& cfg) {
-        QString const path = dir.filePath(QStringLiteral("peek-links.toml"));
-        QByteArray const bytes = readBytes(QDir(fixtureDir()).filePath(QStringLiteral("peek/") + name));
-        expect(!bytes.isEmpty(), QStringLiteral("fixture %1 exists").arg(name));
-        QFile f(path);
-        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate) || f.write(bytes) != bytes.size()) {
-            expect(false, QStringLiteral("write temp peek-links config"));
-            return;
-        }
-        f.close();
-        cfg.loadFromPaths(path, QString(), /*watchFiles=*/false);
-    };
+    QString const tempFile = QStringLiteral("peek-links.toml");
+    QString const subdir = QStringLiteral("peek/");
+
     RavelConfig validCfg(false);
-    load(QStringLiteral("peek-links-valid.toml"), validCfg);
+    loadFixtureConfig(dir, tempFile, subdir, QStringLiteral("peek-links-valid.toml"), validCfg);
     expect(validCfg.lastConfigValid()
             && !validCfg.peekNewTabLinks()
             && validCfg.peekPinnedLinks() == QStringLiteral("normal")
@@ -347,38 +342,31 @@ void testPeekLinksParity(QTemporaryDir const& dir)
              QStringLiteral("peek-links-uppercase-site.toml"),
          }) {
         RavelConfig badCfg(false);
-        load(bad, badCfg);
+        loadFixtureConfig(dir, tempFile, subdir, bad, badCfg);
         expect(!badCfg.lastConfigValid(), QStringLiteral("%1 is rejected").arg(bad));
     }
 }
 
 void testUploadFoldersParity(QTemporaryDir const& dir)
 {
-    auto loadToml = [&](QByteArray const& bytes, RavelConfig& cfg) {
-        QString const path = dir.filePath(QStringLiteral("upload-folders.toml"));
-        QFile f(path);
-        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate) || f.write(bytes) != bytes.size()) {
-            expect(false, QStringLiteral("write temp upload-folders config"));
-            return;
-        }
-        f.close();
-        cfg.loadFromPaths(path, QString(), /*watchFiles=*/false);
-    };
+    QString const tempFile = QStringLiteral("upload-folders.toml");
 
     RavelConfig defCfg(false);
-    loadToml("[automation]\nenabled = false\n", defCfg);
+    loadTempConfig(dir, tempFile, QByteArrayLiteral("[automation]\nenabled = false\n"), defCfg);
     expect(defCfg.lastConfigValid()
             && defCfg.automationUploadFolders() == QStringList({ QStringLiteral("~/Pictures"), QStringLiteral("~/Downloads") }),
         QStringLiteral("default upload_folders are ~/Pictures and ~/Downloads"));
 
     RavelConfig customCfg(false);
-    loadToml("[automation]\nupload_folders = [\"~/Pictures/\", \"/home/chi/shared//assets\", \"~/Pictures\"]\n", customCfg);
+    loadTempConfig(dir, tempFile,
+        QByteArrayLiteral("[automation]\nupload_folders = [\"~/Pictures/\", \"/home/chi/shared//assets\", \"~/Pictures\"]\n"),
+        customCfg);
     expect(customCfg.lastConfigValid()
             && customCfg.automationUploadFolders() == QStringList({ QStringLiteral("~/Pictures"), QStringLiteral("/home/chi/shared/assets") }),
         QStringLiteral("custom upload_folders normalize and deduplicate identically to Rust"));
 
     RavelConfig emptyCfg(false);
-    loadToml("[automation]\nupload_folders = []\n", emptyCfg);
+    loadTempConfig(dir, tempFile, QByteArrayLiteral("[automation]\nupload_folders = []\n"), emptyCfg);
     expect(emptyCfg.lastConfigValid() && emptyCfg.automationUploadFolders().isEmpty(),
         QStringLiteral("explicit empty upload_folders is accepted"));
 
@@ -391,7 +379,7 @@ void testUploadFoldersParity(QTemporaryDir const& dir)
              QByteArrayLiteral("[automation]\nupload_folders = \"~/Pictures\"\n"),
          }) {
         RavelConfig badCfg(false);
-        loadToml(bad, badCfg);
+        loadTempConfig(dir, tempFile, bad, badCfg);
         expect(!badCfg.lastConfigValid(), QStringLiteral("invalid upload_folders rejected: %1").arg(QString::fromUtf8(bad).trimmed()));
     }
 }
