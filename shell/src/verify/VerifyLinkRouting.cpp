@@ -2430,6 +2430,19 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
                 QStringLiteral("settingOff(%1) middleClick(%2)").arg(dSettingOff, dMiddleClick));
         }
 
+        // The previous hide starts WindowSight's away timer. If it fires as the next
+        // page opens, noteSight(false) can give that page a tab so it can sleep.
+        // Finish the hide before measuring whether a new click adds a tab.
+        auto dismissAndWaitOutOfSight = [&](QString& detailOut) {
+            dismissPeek();
+            auto* sight = peekWin->findChild<WindowSight*>();
+            if (!sight || !waitUntil([&]() { return !peekWin->isVisible() && !sight->inSight(); }, 3000)) {
+                detailOut = QStringLiteral("previous Mini Ravel did not settle out of sight");
+                return false;
+            }
+            return true;
+        };
+
         // 32. RAV-120: Pinned tabs in both normal and Sandboxed Spaces route cross-site redirect
         // wrappers and window.open noopener into Mini Ravel while keeping each Space's session
         // isolation (Sandboxed Pinned tab stays signed out; same-site target=_blank opens in its
@@ -2445,7 +2458,8 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
             pumpMs(100);
             auto runPinnedPeekCheck = [&](int targetPinTab, QString const& expectedWs, bool expectPriv,
                                           QString const& route, QString& detailOut) -> bool {
-                dismissPeek();
+                if (!dismissAndWaitOutOfSight(detailOut))
+                    return false;
                 auto* pvSrc = loadAndReady(targetPinTab, ipBase + route);
                 if (!pvSrc) {
                     detailOut = QStringLiteral("not-ready");
@@ -2730,15 +2744,8 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
         }
 
         auto runZeroFlashOnceCheck = [&](int targetTab, QString const& route, QString const& expectedCase, QString& detailOut) -> bool {
-            dismissPeek();
-            // The previous hide starts WindowSight's away timer. If it fires as the next
-            // page opens, noteSight(false) can give that page a tab so it can sleep.
-            // Finish the hide before the click, then count every insertion as usual.
-            auto* sight = peekWin->findChild<WindowSight*>();
-            if (!sight || !waitUntil([&]() { return !peekWin->isVisible() && !sight->inSight(); }, 3000)) {
-                detailOut = QStringLiteral("previous Mini Ravel did not settle out of sight");
+            if (!dismissAndWaitOutOfSight(detailOut))
                 return false;
-            }
             server.resetHitCounters();
             auto* v = loadAndReady(targetTab, ipBase + route);
             if (!v) {
