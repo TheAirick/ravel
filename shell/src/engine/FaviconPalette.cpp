@@ -66,12 +66,12 @@ void fill_refined_single_hue_corners(
     double light,
     float ringAlpha)
 {
-    double const refinedS = std::clamp(sat, 0.36, 0.64);
+    double const refinedS = std::min(sat, 0.64);
     double const baseL = std::clamp(light, 0.42, 0.56);
-    result.ringTL = make_jewel_ring_color(hueDeg - 10.0, refinedS, std::clamp(baseL + 0.04, 0.44, 0.62), ringAlpha);
-    result.ringTR = make_jewel_ring_color(hueDeg + 10.0, refinedS * 0.95, std::clamp(baseL + 0.08, 0.46, 0.64), ringAlpha);
-    result.ringBR = make_jewel_ring_color(hueDeg + 16.0, refinedS, std::clamp(baseL - 0.04, 0.40, 0.58), ringAlpha);
-    result.ringBL = make_jewel_ring_color(hueDeg - 6.0, refinedS * 0.92, std::clamp(baseL + 0.01, 0.42, 0.60), ringAlpha);
+    result.ringTL = make_jewel_ring_color(hueDeg - 10.0, refinedS, baseL + 0.04, ringAlpha);
+    result.ringTR = make_jewel_ring_color(hueDeg + 10.0, refinedS * 0.95, baseL + 0.08, ringAlpha);
+    result.ringBR = make_jewel_ring_color(hueDeg + 16.0, refinedS, baseL - 0.04, ringAlpha);
+    result.ringBL = make_jewel_ring_color(hueDeg - 6.0, refinedS * 0.92, baseL + 0.01, ringAlpha);
     result.ringA = result.ringTL;
     result.ringB = result.ringBR;
 }
@@ -116,13 +116,6 @@ double FaviconPalette::relativeLuminance(QColor const& color)
     double const g = srgb_to_linear(rgb.greenF());
     double const b = srgb_to_linear(rgb.blueF());
     return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-}
-
-double FaviconPalette::contrastRatio(double lumA, double lumB)
-{
-    double const hi = std::max(lumA, lumB);
-    double const lo = std::min(lumA, lumB);
-    return (hi + 0.05) / (lo + 0.05);
 }
 
 QImage FaviconPalette::decodeFaviconDataUrl(QString const& faviconSource)

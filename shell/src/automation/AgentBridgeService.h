@@ -86,8 +86,6 @@ public:
     int pendingOpCount() const { return static_cast<int>(m_pendingOps.size()); }
     int busyTabCount() const { return static_cast<int>(m_busyTabs.size()); }
 
-    static bool isSupportedCommand(QString const& cmdType);
-
     // Run before waking the tab, for both simulated and native keys.
     static std::optional<QJsonObject> keyRefusal(QString const& keyName, QString const& tabUrl,
         QString const& spaceName, std::function<bool()> const& requestAttention)
@@ -245,7 +243,6 @@ private:
     void handleSwitchSpace(QJsonObject const& cmdObj, CompletionCallback callback);
     void handleSleepTab(QJsonObject const& cmdObj, CompletionCallback callback);
     void handleLeaveForUser(QJsonObject const& cmdObj, CompletionCallback callback);
-    int countLeftForUserTabs() const;
     bool sleepTabNow(int tabId);
 
     QPointer<RavelConfig> m_config;

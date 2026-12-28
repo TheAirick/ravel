@@ -154,7 +154,6 @@ public:
     Vector<BackingStoreId> poll_completed_releases(bool flush_commands = false);
 
     bool has_in_flight_releases() const;
-    size_t cached_entry_count() const { return m_cache.size(); }
 
     // Destroys all cached EGLImages, GL textures, QSGTextures, and fences on the render thread.
     Vector<BackingStoreId> destroy_all_resources();
@@ -181,7 +180,7 @@ private:
     bool ensure_egl_functions_resolved(QString& error_out);
     void* create_gpu_fence() const;
     void destroy_gpu_fence(void* sync) const;
-    bool is_gpu_fence_signaled(void* sync, u64 timeout_ns) const;
+    bool is_gpu_fence_signaled(void* sync, u64 flush_flag) const;
     void destroy_cached_texture(CachedTexture& resource);
 
     std::shared_ptr<QtDmaBufLeaseTracker> m_lease_tracker;

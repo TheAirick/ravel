@@ -1034,7 +1034,7 @@ void RavelWebViewItem::ensurePageView()
         safeThis->cancelPendingPasteConfirmation(false);
     };
 
-    m_pageView->on_request_before_unload = [safeThis](String const& source, Function<void(bool)> on_complete) {
+    m_pageView->on_request_before_unload = [safeThis](String const&, Function<void(bool)> on_complete) {
         if (!safeThis || !safeThis->m_pageView) {
             if (on_complete)
                 on_complete(true);
@@ -1057,7 +1057,6 @@ void RavelWebViewItem::ensurePageView()
         if (safeThis->m_beforeUnloadPending || safeThis->m_pendingBeforeUnloadCallback)
             safeThis->cancelPendingBeforeUnload(true, false, /*notifyDismissed=*/false);
         safeThis->m_pendingBeforeUnloadCallback = move(on_complete);
-        safeThis->m_beforeUnloadSource = qstring_from_ak_string(source.bytes_as_string_view());
         safeThis->m_beforeUnloadPending = true;
         emit safeThis->beforeUnloadChanged();
         emit safeThis->beforeUnloadRequested();

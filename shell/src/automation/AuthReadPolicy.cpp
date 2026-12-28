@@ -510,14 +510,6 @@ bool AuthReadPolicy::validateLiveTabUrl(RavelConfig const* config, QString const
     return false;
 }
 
-bool AuthReadPolicy::liveHostNeedsLookup(RavelConfig const* config, QString const& spaceId, QString const& spaceName, QString const& host)
-{
-    if (!config || hostMatchesAllowlist(host, config->spaceAutomationAllowedDomains(spaceId, spaceName)))
-        return false;
-    QString cleanHost;
-    return public_live_host(config, spaceId, spaceName, host, cleanHost) && !is_ipv4_literal(cleanHost);
-}
-
 bool AuthReadPolicy::spaceAllowsLiveHost(RavelConfig const* config, QString const& spaceId, QString const& spaceName, QString const& host, LiveHostCheck check, bool* outLookupPending)
 {
     if (outLookupPending)

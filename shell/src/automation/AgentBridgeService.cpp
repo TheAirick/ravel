@@ -45,11 +45,6 @@ QString jsQuote(QString const& value)
     return QStringLiteral("\"\"");
 }
 
-QString sanitizePublicTabUrl(QString const& rawUrl)
-{
-    return AuthReadPolicy::sanitizePublicUrl(rawUrl);
-}
-
 QJsonObject buildAuthNotAllowedJson(QString const& spaceName)
 {
     QString const display = spaceName.trimmed().isEmpty() ? QStringLiteral("this Space") : spaceName.trimmed();
@@ -85,8 +80,8 @@ QJsonObject buildBlockedCaptchaJson(
     QJsonObject res = AuthReadPolicy::buildNeedsAttentionJson(
         QStringLiteral("captcha"),
         spaceName,
-        sanitizePublicTabUrl(tabUrl),
-        sanitizePublicTabUrl(finalUrl),
+        AuthReadPolicy::sanitizePublicUrl(tabUrl),
+        AuthReadPolicy::sanitizePublicUrl(finalUrl),
         false,
         message);
     if (attentionRequested)
@@ -198,7 +193,7 @@ QJsonObject buildNavigatedSuccessJson(
     bool filled = false,
     int typedLength = -1)
 {
-    QString const pubUrl = sanitizePublicTabUrl(rawUrl);
+    QString const pubUrl = AuthReadPolicy::sanitizePublicUrl(rawUrl);
     QString const safeTitle = AuthReadPolicy::truncateChars(
         AuthReadPolicy::stripControlChars(rawTitle, false), 300);
     QJsonObject res;
@@ -1441,8 +1436,6 @@ struct AgentBridgeService::PendingOp {
     int tabId { -1 };
     QString spaceId;
     QString spaceName;
-    QString expectedHost;
-    quint64 navGenBefore { 0 };
     QString selector;
     QString text;
     int maxWaitMs { 0 };
@@ -1635,32 +1628,6 @@ void AgentBridgeService::setAgentIdleTimeoutMsForTesting(int timeoutMs)
         if (timer && timer->isActive())
             timer->start(m_agentIdleTimeoutMs);
     }
-}
-
-bool AgentBridgeService::isSupportedCommand(QString const& cmdType)
-{
-    static const QSet<QString> kCommands = {
-        QStringLiteral("tabs"),
-        QStringLiteral("open_tab"),
-        QStringLiteral("navigate"),
-        QStringLiteral("close_tab"),
-        QStringLiteral("read"),
-        QStringLiteral("snapshot"),
-        QStringLiteral("screenshot"),
-        QStringLiteral("console"),
-        QStringLiteral("crashes"),
-        QStringLiteral("click"),
-        QStringLiteral("fill"),
-        QStringLiteral("upload"),
-        QStringLiteral("type"),
-        QStringLiteral("key"),
-        QStringLiteral("wait"),
-        QStringLiteral("split"),
-        QStringLiteral("switch_space"),
-        QStringLiteral("sleep_tab"),
-        QStringLiteral("leave_for_user"),
-    };
-    return kCommands.contains(cmdType.trimmed().toLower());
 }
 
 RavelConfig* AgentBridgeService::effectiveConfig() const
@@ -2061,12 +2028,10 @@ AgentBridgeService::ResolvedTarget AgentBridgeService::resolveTargetTab(
         return out;
     }
 
-    if (hasTabId) {
-        if (auto const* requestedTab = m_tabManager->tabById(requestedTabId);
-            requestedTab && isOnlyForUser(*requestedTab)) {
-            out.errorJson = buildEssentialTabDeniedJson();
-            return out;
-        }
+    TabEntry const* tab = hasTabId ? m_tabManager->tabById(requestedTabId) : nullptr;
+    if (tab && isOnlyForUser(*tab)) {
+        out.errorJson = buildEssentialTabDeniedJson();
+        return out;
     }
 
     QString const spaceIdParam = cmdObj.value(QStringLiteral("space_id")).toString().trimmed();
@@ -2122,19 +2087,13 @@ AgentBridgeService::ResolvedTarget AgentBridgeService::resolveTargetTab(
         return out;
     }
 
-    TabEntry const* tab = nullptr;
     if (hasTabId) {
-        tab = m_tabManager->tabById(requestedTabId);
         if (!tab) {
             out.errorJson = AuthReadPolicy::buildDeniedOrErrorJson(
                 QStringLiteral("error"),
                 QStringLiteral("tab_not_found"),
                 QStringLiteral("No open tab with id %1.").arg(requestedTabId),
                 resolvedSpaceName);
-            return out;
-        }
-        if (isOnlyForUser(*tab)) {
-            out.errorJson = buildEssentialTabDeniedJson();
             return out;
         }
         if (!resolvedSpaceId.isEmpty() && tab->workspaceId != resolvedSpaceId) {
@@ -2191,25 +2150,11 @@ AgentBridgeService::ResolvedTarget AgentBridgeService::resolveTargetTab(
                     && candidate.agentOpened
                     && candidate.internalPage.isEmpty()) {
                     if (candidate.leftForUser) {
-                        if (allowLeftForUser)
-                            continue;
                         skippedLeftForUser = true;
                         continue;
                     }
                     tab = &candidate;
                     break;
-                }
-            }
-            if (!tab && allowLeftForUser) {
-                for (int i = static_cast<int>(allTabs.size()) - 1; i >= 0; --i) {
-                    TabEntry const& candidate = allTabs.at(i);
-                    if (!isOnlyForUser(candidate)
-                        && candidate.workspaceId == resolvedSpaceId
-                        && candidate.agentOpened
-                        && candidate.internalPage.isEmpty()) {
-                        tab = &candidate;
-                        break;
-                    }
                 }
             }
         }
@@ -2301,11 +2246,6 @@ AgentBridgeService::ResolvedTarget AgentBridgeService::resolveTargetTab(
         }
     }
 
-    if (isOnlyForUser(*tab)) {
-        out.errorJson = buildEssentialTabDeniedJson();
-        return out;
-    }
-
     if (!allowLeftForUser && tab->leftForUser) {
         out.errorJson = buildLeftForUserReadOnlyJson(resolvedSpaceName);
         return out;
@@ -2346,7 +2286,7 @@ AgentBridgeService::ResolvedTarget AgentBridgeService::resolveTargetTab(
     out.tabId = tab->id;
     out.spaceId = resolvedSpaceId;
     out.spaceName = resolvedSpaceName;
-    out.tabUrl = dec.normalizedUrl.isEmpty() ? sanitizePublicTabUrl(currentUrl) : dec.normalizedUrl;
+    out.tabUrl = dec.normalizedUrl.isEmpty() ? AuthReadPolicy::sanitizePublicUrl(currentUrl) : dec.normalizedUrl;
     out.expectedHost = dec.host;
     out.userVisibleTab = hasTabId
         && tab->id == m_tabManager->activeTabId()
@@ -2532,7 +2472,6 @@ bool AgentBridgeService::wakeTabForAgentOp(
             || tab->lifecycleState == LifecycleState::Dozing
             || (m_lifecycleManager
                 && (m_lifecycleManager->freezer().isTabFrozen(tabId)
-                    || m_lifecycleManager->freezer().isTabPidFrozen(tabId)
                     || m_lifecycleManager->freezer().tabScopeMode(tabId) != CgroupFreezer::ScopeMode::None)));
     RavelWebViewItem* view = m_tabManager->webViewForTab(tabId);
     bool const isLiveView = tab->isLoaded && view && view->hasLivePageView();
@@ -2575,7 +2514,7 @@ bool AgentBridgeService::wakeTabForAgentOp(
         bool const woke = m_lifecycleManager
             ? m_lifecycleManager->wakeTabNow(tabId)
             : m_tabManager->wakeTabInBackground(tabId);
-        if (!woke || (m_lifecycleManager && m_lifecycleManager->freezer().isTabPidFrozen(tabId))) {
+        if (!woke || (m_lifecycleManager && m_lifecycleManager->freezer().isTabFrozen(tabId))) {
             outErrorJson = buildWakeFailedJson(spaceName);
             return false;
         }
@@ -2764,7 +2703,6 @@ void AgentBridgeService::ensureTabReadyForOp(
         op->tabId = target.tabId;
         op->spaceId = target.spaceId;
         op->spaceName = target.spaceName;
-        op->expectedHost = target.expectedHost;
         op->isWakeOp = true;
         op->deadline = commandDeadline;
         auto wrappedForWake = makeWrappedCallback(markWoke);
@@ -3474,7 +3412,7 @@ void AgentBridgeService::handleTabs(QJsonObject const& cmdObj, CompletionCallbac
         if (!AuthReadPolicy::spaceAllowsLiveHost(cfg, tab.workspaceId, wsName, host, AuthReadPolicy::LiveHostCheck::Syntactic))
             continue;
 
-        QString const pubUrl = sanitizePublicTabUrl(normUrl);
+        QString const pubUrl = AuthReadPolicy::sanitizePublicUrl(normUrl);
         QString const tabOrigin = AuthReadPolicy::originFromUrl(pubUrl);
         if (!tabOrigin.isEmpty())
             distinctOrigins.insert(tabOrigin);
@@ -3596,7 +3534,7 @@ void AgentBridgeService::handleOpenTab(QJsonObject const& cmdObj, CompletionCall
     QString const agentName = TabManager::sanitizeAgentName(cmdObj.value(QStringLiteral("agent_name")).toString());
 
     if (leaveForUser) {
-        if (countLeftForUserTabs() >= kMaxLeftForUserTabs) {
+        if (m_tabManager->leftForUserTabCount() >= kMaxLeftForUserTabs) {
             callback(AuthReadPolicy::buildDeniedOrErrorJson(
                 QStringLiteral("denied"),
                 QStringLiteral("left_tab_limit"),
@@ -3620,7 +3558,7 @@ void AgentBridgeService::handleOpenTab(QJsonObject const& cmdObj, CompletionCall
         res.insert(QStringLiteral("tab_id"), tabId);
         res.insert(QStringLiteral("space"), spaceName);
         res.insert(QStringLiteral("space_id"), spaceId);
-        res.insert(QStringLiteral("url"), sanitizePublicTabUrl(dec.normalizedUrl));
+        res.insert(QStringLiteral("url"), AuthReadPolicy::sanitizePublicUrl(dec.normalizedUrl));
         res.insert(QStringLiteral("logins"), effectiveTabLoginsMode(tabId, spaceId, spaceName));
         res.insert(QStringLiteral("left_for_user"), true);
         if (createdTab && !createdTab->leftByAgent.isEmpty())
@@ -3653,7 +3591,7 @@ void AgentBridgeService::handleOpenTab(QJsonObject const& cmdObj, CompletionCall
     res.insert(QStringLiteral("tab_id"), tabId);
     res.insert(QStringLiteral("space"), spaceName);
     res.insert(QStringLiteral("space_id"), spaceId);
-    res.insert(QStringLiteral("url"), sanitizePublicTabUrl(dec.normalizedUrl));
+    res.insert(QStringLiteral("url"), AuthReadPolicy::sanitizePublicUrl(dec.normalizedUrl));
     res.insert(QStringLiteral("logins"), effectiveTabLoginsMode(tabId, spaceId, spaceName));
     res.insert(QStringLiteral("lifecycle_state"), m_tabManager->tabLifecycleState(tabId));
     callback(res);
@@ -3833,7 +3771,7 @@ void AgentBridgeService::handleNavigate(QJsonObject const& cmdObj, CompletionCal
         res.insert(QStringLiteral("status"), QStringLiteral("ok"));
         res.insert(QStringLiteral("tab_id"), target.tabId);
         res.insert(QStringLiteral("space"), target.spaceName);
-        res.insert(QStringLiteral("url"), sanitizePublicTabUrl(normUrl));
+        res.insert(QStringLiteral("url"), AuthReadPolicy::sanitizePublicUrl(normUrl));
         wrappedCb(res);
     });
 }
@@ -4094,12 +4032,6 @@ void AgentBridgeService::readLiveTab(QJsonObject const& cmdObj, CompletionCallba
         callback(err);
         return;
     }
-    if (isOnlyForUser(*tab)) {
-        QJsonObject err = buildEssentialTabDeniedJson();
-        err.insert(QStringLiteral("type"), QStringLiteral("auth_read"));
-        callback(err);
-        return;
-    }
 
     // RAV-42: Refuse live-tab read if the user paused or took over this tab.
     if (tab->agentPaused || tab->agentTakenOver) {
@@ -4110,15 +4042,6 @@ void AgentBridgeService::readLiveTab(QJsonObject const& cmdObj, CompletionCallba
             target.spaceName);
         if (tab->agentTakenOver)
             err.insert(QStringLiteral("taken_over"), true);
-        err.insert(QStringLiteral("type"), QStringLiteral("auth_read"));
-        callback(err);
-        return;
-    }
-
-    // RAV-49 S2: Live-tab read uses the same unified auth gate as every other content command
-    // (explicit allow_agent_auth OR a tab genuinely running in a logged-out, sandboxed session).
-    if (!isTabAuthAllowed(target.tabId, target.spaceId, target.spaceName)) {
-        QJsonObject err = buildAuthNotAllowedJson(target.spaceName);
         err.insert(QStringLiteral("type"), QStringLiteral("auth_read"));
         callback(err);
         return;
@@ -4152,8 +4075,6 @@ void AgentBridgeService::readLiveTab(QJsonObject const& cmdObj, CompletionCallba
             op->tabId = target.tabId;
             op->spaceId = target.spaceId;
             op->spaceName = target.spaceName;
-            op->expectedHost = target.expectedHost;
-            op->navGenBefore = navGenBefore;
             op->callback = [cb = std::move(wrappedCb)](QJsonObject res) {
                 res.insert(QStringLiteral("type"), QStringLiteral("auth_read"));
                 if (cb)
@@ -4359,8 +4280,6 @@ void AgentBridgeService::handleSnapshot(QJsonObject const& cmdObj, CompletionCal
         op->tabId = target.tabId;
         op->spaceId = target.spaceId;
         op->spaceName = target.spaceName;
-        op->expectedHost = target.expectedHost;
-        op->navGenBefore = navGenBefore;
         op->callback = std::move(wrappedCb);
         safeThis->registerPendingOp(std::move(op));
 
@@ -4433,7 +4352,7 @@ void AgentBridgeService::handleSnapshot(QJsonObject const& cmdObj, CompletionCal
                 return;
             }
 
-            QString const pubUrl = sanitizePublicTabUrl(recheck.normalizedUrl);
+            QString const pubUrl = AuthReadPolicy::sanitizePublicUrl(recheck.normalizedUrl);
             QString const safeTitle = AuthReadPolicy::truncateChars(
                 AuthReadPolicy::stripControlChars(obj.value(QStringLiteral("title")).toString(), false), 300);
             int const hiddenFiltered = std::max(0, obj.value(QStringLiteral("hidden_text_filtered")).toInt(0));
@@ -4520,7 +4439,7 @@ void AgentBridgeService::handleScreenshot(QJsonObject const& cmdObj, CompletionC
         res.insert(QStringLiteral("status"), QStringLiteral("ok"));
         res.insert(QStringLiteral("tab_id"), tgt.tabId);
         res.insert(QStringLiteral("space"), tgt.spaceName);
-        res.insert(QStringLiteral("url"), sanitizePublicTabUrl(normUrl));
+        res.insert(QStringLiteral("url"), AuthReadPolicy::sanitizePublicUrl(normUrl));
         res.insert(QStringLiteral("width"), working.width());
         res.insert(QStringLiteral("height"), working.height());
         res.insert(QStringLiteral("mime"), QStringLiteral("image/png"));
@@ -4573,7 +4492,6 @@ void AgentBridgeService::handleScreenshot(QJsonObject const& cmdObj, CompletionC
         probeOp->tabId = target.tabId;
         probeOp->spaceId = target.spaceId;
         probeOp->spaceName = target.spaceName;
-        probeOp->expectedHost = viewCheck.host;
         probeOp->callback = std::move(wrappedCb);
         safeThis->registerPendingOp(std::move(probeOp));
 
@@ -4739,7 +4657,6 @@ void AgentBridgeService::handleScreenshot(QJsonObject const& cmdObj, CompletionC
             op->tabId = target.tabId;
             op->spaceId = target.spaceId;
             op->spaceName = target.spaceName;
-            op->expectedHost = target.expectedHost;
             op->restoreAgentLiveOnFinish = restoreAfterShot;
             op->callback = std::move(finalCb);
             QTimer* timer = new QTimer(safeThis);
@@ -4914,7 +4831,7 @@ void AgentBridgeService::handleConsole(QJsonObject const& cmdObj, CompletionCall
             return;
         }
         safeThis->syncConsoleCaptureForTab(target.tabId);
-        QString const pubUrl = sanitizePublicTabUrl(target.tabUrl);
+        QString const pubUrl = AuthReadPolicy::sanitizePublicUrl(target.tabUrl);
         QJsonObject res;
         res.insert(QStringLiteral("ok"), true);
         res.insert(QStringLiteral("status"), QStringLiteral("ok"));
@@ -4970,8 +4887,6 @@ void AgentBridgeService::handleClick(QJsonObject const& cmdObj, CompletionCallba
         op->tabId = target.tabId;
         op->spaceId = target.spaceId;
         op->spaceName = target.spaceName;
-        op->expectedHost = target.expectedHost;
-        op->navGenBefore = navGenBefore;
         op->callback = std::move(wrappedCb);
         safeThis->registerPendingOp(std::move(op));
 
@@ -5081,7 +4996,7 @@ void AgentBridgeService::handleClick(QJsonObject const& cmdObj, CompletionCallba
                 return;
             }
 
-            QString const pubUrl = sanitizePublicTabUrl(obj.value(QStringLiteral("href")).toString());
+            QString const pubUrl = AuthReadPolicy::sanitizePublicUrl(obj.value(QStringLiteral("href")).toString());
             QString const safeTitle = AuthReadPolicy::truncateChars(
                 AuthReadPolicy::stripControlChars(obj.value(QStringLiteral("title")).toString(), false), 300);
             QJsonObject res;
@@ -5190,8 +5105,6 @@ void AgentBridgeService::handleUpload(QJsonObject const& cmdObj, CompletionCallb
         op->tabId = target.tabId;
         op->spaceId = target.spaceId;
         op->spaceName = target.spaceName;
-        op->expectedHost = target.expectedHost;
-        op->navGenBefore = navGenBefore;
         op->callback = std::move(wrappedCb);
         safeThis->registerPendingOp(std::move(op));
 
@@ -5347,7 +5260,7 @@ void AgentBridgeService::handleUpload(QJsonObject const& cmdObj, CompletionCallb
                     }
 
                     QString const finalRawUrl = !postHref.isEmpty() ? postHref : preHref;
-                    QString const pubUrl = sanitizePublicTabUrl(finalRawUrl);
+                    QString const pubUrl = AuthReadPolicy::sanitizePublicUrl(finalRawUrl);
                     QString const safeTitle = AuthReadPolicy::truncateChars(
                         AuthReadPolicy::stripControlChars(!postTitle.isEmpty() ? postTitle : preTitle, false), 300);
                     QUrl const parsedUrl(finalRawUrl, QUrl::TolerantMode);
@@ -5579,8 +5492,6 @@ void AgentBridgeService::handleFill(QJsonObject const& cmdObj, CompletionCallbac
         op->tabId = target.tabId;
         op->spaceId = target.spaceId;
         op->spaceName = target.spaceName;
-        op->expectedHost = target.expectedHost;
-        op->navGenBefore = navGenBefore;
         op->callback = std::move(wrappedCb);
         safeThis->registerPendingOp(std::move(op));
 
@@ -5683,7 +5594,7 @@ void AgentBridgeService::handleFill(QJsonObject const& cmdObj, CompletionCallbac
                 if (!choices.isEmpty()) {
                     res.insert(QStringLiteral("choices"), choices);
                     res.insert(QStringLiteral("untrusted"),
-                        AuthReadPolicy::buildUntrustedMeta(sanitizePublicTabUrl(obj.value(QStringLiteral("href")).toString()), { QStringLiteral("choices") }));
+                        AuthReadPolicy::buildUntrustedMeta(AuthReadPolicy::sanitizePublicUrl(obj.value(QStringLiteral("href")).toString()), { QStringLiteral("choices") }));
                 }
                 safeThis->finishOpById(opId, res);
                 return;
@@ -5696,7 +5607,7 @@ void AgentBridgeService::handleFill(QJsonObject const& cmdObj, CompletionCallbac
                 return;
             }
 
-            QString const pubUrl = sanitizePublicTabUrl(obj.value(QStringLiteral("href")).toString());
+            QString const pubUrl = AuthReadPolicy::sanitizePublicUrl(obj.value(QStringLiteral("href")).toString());
             QString const safeTitle = AuthReadPolicy::truncateChars(
                 AuthReadPolicy::stripControlChars(obj.value(QStringLiteral("title")).toString(), false), 300);
             QJsonObject res;
@@ -5759,8 +5670,6 @@ void AgentBridgeService::handleType(QJsonObject const& cmdObj, CompletionCallbac
         op->tabId = target.tabId;
         op->spaceId = target.spaceId;
         op->spaceName = target.spaceName;
-        op->expectedHost = target.expectedHost;
-        op->navGenBefore = navGenBefore;
         op->callback = std::move(wrappedCb);
         safeThis->registerPendingOp(std::move(op));
 
@@ -5868,7 +5777,7 @@ void AgentBridgeService::handleType(QJsonObject const& cmdObj, CompletionCallbac
                 return;
             }
 
-            QString const pubUrl = sanitizePublicTabUrl(obj.value(QStringLiteral("href")).toString());
+            QString const pubUrl = AuthReadPolicy::sanitizePublicUrl(obj.value(QStringLiteral("href")).toString());
             QString const safeTitle = AuthReadPolicy::truncateChars(
                 AuthReadPolicy::stripControlChars(obj.value(QStringLiteral("title")).toString(), false), 300);
             QJsonObject res;
@@ -5916,7 +5825,7 @@ void AgentBridgeService::handleKey(QJsonObject const& cmdObj, CompletionCallback
         }
         // A discarded tab may have redirected to sign-in while waking.
         if (QString const liveUrl = view->url(); AuthReadPolicy::isLoginOrSsoUrl(liveUrl)) {
-            wrappedCb(buildSignInRequiredJson(target.spaceName, sanitizePublicTabUrl(liveUrl), safeThis->requestSignInAttention(target)));
+            wrappedCb(buildSignInRequiredJson(target.spaceName, AuthReadPolicy::sanitizePublicUrl(liveUrl), safeThis->requestSignInAttention(target)));
             return;
         }
         quint64 const navGenBefore = view->navigationGeneration();
@@ -5928,8 +5837,6 @@ void AgentBridgeService::handleKey(QJsonObject const& cmdObj, CompletionCallback
         op->tabId = target.tabId;
         op->spaceId = target.spaceId;
         op->spaceName = target.spaceName;
-        op->expectedHost = target.expectedHost;
-        op->navGenBefore = navGenBefore;
         op->callback = std::move(wrappedCb);
         safeThis->registerPendingOp(std::move(op));
 
@@ -6035,7 +5942,7 @@ void AgentBridgeService::handleKey(QJsonObject const& cmdObj, CompletionCallback
                                 return;
                             }
 
-                            QString const pubUrl = sanitizePublicTabUrl(obj.value(QStringLiteral("href")).toString());
+                            QString const pubUrl = AuthReadPolicy::sanitizePublicUrl(obj.value(QStringLiteral("href")).toString());
                             QString const safeTitle = AuthReadPolicy::truncateChars(
                                 AuthReadPolicy::stripControlChars(obj.value(QStringLiteral("title")).toString(), false), 300);
                             QJsonObject res;
@@ -6133,7 +6040,7 @@ void AgentBridgeService::handleKey(QJsonObject const& cmdObj, CompletionCallback
                     return;
                 }
                 if (QString const liveUrl = safeView->url(); AuthReadPolicy::isLoginOrSsoUrl(liveUrl)) {
-                    safeThis->finishOpById(opId, buildSignInRequiredJson(target.spaceName, sanitizePublicTabUrl(liveUrl), safeThis->requestSignInAttention(target)));
+                    safeThis->finishOpById(opId, buildSignInRequiredJson(target.spaceName, AuthReadPolicy::sanitizePublicUrl(liveUrl), safeThis->requestSignInAttention(target)));
                     return;
                 }
                 if (!safeView->dispatchAutomationKey(keyName)) {
@@ -6145,7 +6052,7 @@ void AgentBridgeService::handleKey(QJsonObject const& cmdObj, CompletionCallback
                     return;
                 }
 
-                QString const pubUrl = sanitizePublicTabUrl(safeView->url());
+                QString const pubUrl = AuthReadPolicy::sanitizePublicUrl(safeView->url());
                 QString const safeTitle = AuthReadPolicy::truncateChars(
                     AuthReadPolicy::stripControlChars(safeView->title(), false), 300);
                 QJsonObject res;
@@ -6274,7 +6181,6 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
             wrappedCb(buildLeftForUserReadOnlyJson(target.spaceName));
             return;
         }
-        quint64 const navGenBefore = view->navigationGeneration();
         safeThis->markTabAgentDriven(target.tabId);
 
         auto op = std::make_unique<PendingOp>();
@@ -6283,8 +6189,6 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
         op->tabId = target.tabId;
         op->spaceId = target.spaceId;
         op->spaceName = target.spaceName;
-        op->expectedHost = target.expectedHost;
-        op->navGenBefore = navGenBefore;
         op->selector = selector;
         op->text = text;
         op->maxWaitMs = (selector.isEmpty() && text.isEmpty()) ? ms : timeoutMs;
@@ -6369,7 +6273,7 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
                     safeThis->finishOpById(opId, buildAuthNotAllowedJson(target.spaceName));
                     return;
                 }
-                QString const pubUrl = sanitizePublicTabUrl(recheck.normalizedUrl);
+                QString const pubUrl = AuthReadPolicy::sanitizePublicUrl(recheck.normalizedUrl);
                 QString const safeTitle = AuthReadPolicy::truncateChars(
                     AuthReadPolicy::stripControlChars(tab->title, false), 300);
                 QJsonObject res;
@@ -6466,9 +6370,8 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
             }
 
             curOp->pollInFlight = true;
-            quint64 const pollNavGenBefore = curView->navigationGeneration();
             QString const probeScript = buildGuardProbeScript(recheck.host, curOp->selector, curOp->text);
-            curView->evaluateJavaScript(probeScript, [safeThis, opId, target, pollNavGenBefore](QString const& rawJson) {
+            curView->evaluateJavaScript(probeScript, [safeThis, opId, target](QString const& rawJson) {
                 if (!safeThis)
                     return;
                 PendingOp* opNow = safeThis->findOpById(opId);
@@ -6485,8 +6388,6 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
                     return;
                 }
 
-                auto* curViewNow = safeThis->m_tabManager ? safeThis->m_tabManager->webViewForTab(target.tabId) : nullptr;
-                bool const navigated = curViewNow && curViewNow->navigationGeneration() != pollNavGenBefore;
                 // On its way to another page, or too busy to answer: ask again until the time is up.
                 if (rawJson.isEmpty()) {
                     if (opNow->elapsed.elapsed() >= opNow->maxWaitMs) {
@@ -6530,7 +6431,7 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
                     return;
                 }
                 if (obj.value(QStringLiteral("ok")).toBool(false) && obj.value(QStringLiteral("matched")).toBool(false)) {
-                    QString const pubUrl = sanitizePublicTabUrl(obj.value(QStringLiteral("href")).toString());
+                    QString const pubUrl = AuthReadPolicy::sanitizePublicUrl(obj.value(QStringLiteral("href")).toString());
                     QString const safeTitle = AuthReadPolicy::truncateChars(
                         AuthReadPolicy::stripControlChars(obj.value(QStringLiteral("title")).toString(), false), 300);
                     QJsonObject res;
@@ -6761,7 +6662,7 @@ void AgentBridgeService::handleSplit(QJsonObject const& cmdObj, CompletionCallba
     res.insert(QStringLiteral("space_id"), spaceId);
     res.insert(QStringLiteral("tab_id"), newTabId);
     res.insert(QStringLiteral("split_group_id"), created ? created->splitGroupId : QString());
-    res.insert(QStringLiteral("url"), sanitizePublicTabUrl(dec.normalizedUrl));
+    res.insert(QStringLiteral("url"), AuthReadPolicy::sanitizePublicUrl(dec.normalizedUrl));
     callback(res);
 }
 
@@ -6889,11 +6790,6 @@ void AgentBridgeService::handleSleepTab(QJsonObject const& cmdObj, CompletionCal
     res.insert(QStringLiteral("lifecycle_state"), m_tabManager->tabLifecycleState(target.tabId));
     res.insert(QStringLiteral("is_loaded"), tab ? tab->isLoaded : false);
     callback(res);
-}
-
-int AgentBridgeService::countLeftForUserTabs() const
-{
-    return m_tabManager ? m_tabManager->leftForUserTabCount() : 0;
 }
 
 bool AgentBridgeService::sleepTabNow(int tabId)
@@ -7093,7 +6989,7 @@ void AgentBridgeService::handleLeaveForUser(QJsonObject const& cmdObj, Completio
         callback(buildAuthNotAllowedJson(spaceName));
         return;
     }
-    if (!tab->leftForUser && countLeftForUserTabs() >= kMaxLeftForUserTabs) {
+    if (!tab->leftForUser && m_tabManager->leftForUserTabCount() >= kMaxLeftForUserTabs) {
         callback(AuthReadPolicy::buildDeniedOrErrorJson(
             QStringLiteral("denied"),
             QStringLiteral("left_tab_limit"),
@@ -7124,7 +7020,7 @@ void AgentBridgeService::handleLeaveForUser(QJsonObject const& cmdObj, Completio
     res.insert(QStringLiteral("tab_id"), tabId);
     res.insert(QStringLiteral("space"), spaceName);
     res.insert(QStringLiteral("space_id"), spaceId);
-    res.insert(QStringLiteral("url"), updated ? sanitizePublicTabUrl(updated->url) : QString());
+    res.insert(QStringLiteral("url"), updated ? AuthReadPolicy::sanitizePublicUrl(updated->url) : QString());
     res.insert(QStringLiteral("left_for_user"), true);
     if (updated && !updated->leftByAgent.isEmpty())
         res.insert(QStringLiteral("left_by"), updated->leftByAgent);

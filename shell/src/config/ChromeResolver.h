@@ -35,7 +35,6 @@ public:
     static ChromeResolver* create(QQmlEngine* qmlEngine, QJSEngine* jsEngine);
 
     static QString defaultOverrideDir();
-    static QStringList supportedSlots();
     static bool isSupportedSlot(QString const& slotName);
 
     void setQmlEngine(QQmlEngine* engine);
@@ -78,7 +77,6 @@ private:
     struct CachedResolution {
         QUrl url;
         bool isOverride { false };
-        QString errorMessage;
     };
     QHash<QString, CachedResolution> m_cache;
     QHash<QString, QByteArray> m_slotFingerprints;

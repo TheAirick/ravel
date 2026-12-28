@@ -428,19 +428,12 @@ bool CredentialMatcher::hostsMatch(QString const& pageHostRaw, QString const& en
     // (b) Strict label-boundary subdomain of the stored entry host
     //     (e.g. stored "github.com" -> "login.github.com"; stored "bank.co.at" -> "login.bank.co.at").
     //     NEVER widens a stored subdomain to a sibling subdomain.
-    if (hasAtLeastTwoLabels(entryHost) && !isKnownPublicSuffix(entryHost)) {
-        if (pageHost.endsWith(QLatin1Char('.') + entryHost))
-            return true;
-    }
+    if (pageHost.endsWith(QLatin1Char('.') + entryHost))
+        return true;
 
     // (c) Exact "www." -> apex match ONLY (e.g. stored "www.bank.co.at" -> "bank.co.at",
     //     NEVER "evil.co.at").
-    if (hasAtLeastTwoLabels(pageHost) && !isKnownPublicSuffix(pageHost)) {
-        if (entryHost == QStringLiteral("www.") + pageHost)
-            return true;
-    }
-
-    return false;
+    return entryHost == QStringLiteral("www.") + pageHost;
 }
 
 bool CredentialMatcher::entryMatchesOrigin(CredentialEntry const& entry, ParsedAutofillOrigin const& origin)

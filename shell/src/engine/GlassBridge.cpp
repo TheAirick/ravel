@@ -117,7 +117,6 @@ BlurProbeResult const& probe_wayland_blur_globals()
 }
 
 struct GlassBridge::WaylandBlurState {
-    QPointer<QWindow> window;
 #if defined(RAVEL_HAS_WAYLAND_CLIENT) && defined(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
     wl_surface* surface { nullptr };
     ext_background_effect_surface_v1* effectSurface { nullptr };
@@ -128,15 +127,13 @@ struct GlassBridge::WaylandBlurState {
 
 GlassBridge::GlassBridge(QObject* parent)
     : QObject(parent)
-    , m_blurState(new WaylandBlurState)
+    , m_blurState(std::make_unique<WaylandBlurState>())
 {
 }
 
 GlassBridge::~GlassBridge()
 {
     clearBlurRegion();
-    delete m_blurState;
-    m_blurState = nullptr;
 }
 
 bool GlassBridge::isWaylandPlatform()
@@ -278,8 +275,6 @@ void GlassBridge::ensureNormalTiledWindow(QWindow* window)
 
 void GlassBridge::updateBlurRegion(QWindow* window, QRect const& canvasRect, bool glassEnabled)
 {
-    if (!m_blurState)
-        return;
 #if defined(RAVEL_HAS_WAYLAND_CLIENT) && defined(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
     if (!glassEnabled || !window || !isWaylandPlatform()) {
         clearBlurRegion();
@@ -301,7 +296,6 @@ void GlassBridge::updateBlurRegion(QWindow* window, QRect const& canvasRect, boo
     if (m_blurState->surface != surface) {
         clearBlurRegion();
         m_blurState->surface = surface;
-        m_blurState->window = window;
         m_blurState->effectSurface = ext_background_effect_manager_v1_get_background_effect(probe.extManager, surface);
     }
 
@@ -333,8 +327,6 @@ void GlassBridge::updateBlurRegion(QWindow* window, QRect const& canvasRect, boo
 
 void GlassBridge::clearBlurRegion()
 {
-    if (!m_blurState)
-        return;
 #if defined(RAVEL_HAS_WAYLAND_CLIENT) && defined(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
     if (m_blurState->effectSurface) {
         ext_background_effect_surface_v1_destroy(m_blurState->effectSurface);
@@ -344,7 +336,6 @@ void GlassBridge::clearBlurRegion()
     m_blurState->lastWindowRect = {};
     m_blurState->lastCanvasRect = {};
 #endif
-    m_blurState->window = nullptr;
 }
 
 }

@@ -368,7 +368,7 @@ private:
     // and isn't tried again for kDiscardDeclinedRetryMs.
     // Freezes a tab again after an unload thawed it and then didn't happen, if its level says so.
     bool refreezeAfterDeclinedDiscard(int tabId);
-    void declineDiscard(int tabId, DiscardReason reason, quint32 why);
+    void declineDiscard(int tabId, quint32 why);
     // An unload that is due waits for these blockers (logged once per change).
     void noteKeptLoaded(int tabId, quint32 blockers);
     quint32 keptLoadedBlockers(int tabId, qint64 now) const;

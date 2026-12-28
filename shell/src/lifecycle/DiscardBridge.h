@@ -84,7 +84,6 @@ private:
     mutable bool m_answeringQuery { false };
     bool m_requestPending { false };
     bool m_upstreamReady { false };
-    DiscardReason m_reason { DiscardReason::Inactivity };
 };
 
 // What a kept state still holds (null-safe; for the verify modes and the hover meter).

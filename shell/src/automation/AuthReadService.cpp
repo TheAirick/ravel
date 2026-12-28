@@ -86,7 +86,6 @@ bool is_download_response_headers(Vector<HTTP::Header> const& headers)
 struct AuthReadService::ActiveJob {
     QString spaceId;
     QString spaceName;
-    QString profileKey;
     QString loginsMode { QStringLiteral("shared") };
     QString requestedUrl;
     QString finalUrl;
@@ -364,12 +363,10 @@ void AuthReadService::setTabManager(TabManager* tabManager)
 bool AuthReadService::resolveSpace(
     QString const& spaceQuery,
     QString& outId,
-    QString& outName,
-    QString& outProfileKey) const
+    QString& outName) const
 {
     outId.clear();
     outName.clear();
-    outProfileKey.clear();
 
     if (!m_tabManager)
         return false;
@@ -383,7 +380,6 @@ bool AuthReadService::resolveSpace(
         if (ws.id == trimmed) {
             outId = ws.id;
             outName = ws.name;
-            outProfileKey = ws.profileKey;
             return true;
         }
     }
@@ -392,7 +388,6 @@ bool AuthReadService::resolveSpace(
             || ws.name.compare(trimmed, Qt::CaseInsensitive) == 0) {
             outId = ws.id;
             outName = ws.name;
-            outProfileKey = ws.profileKey;
             return true;
         }
     }
@@ -403,7 +398,6 @@ bool AuthReadService::resolveSpace(
                 || RavelConfig::slugifySpaceName(ws.id) == querySlug) {
                 outId = ws.id;
                 outName = ws.name;
-                outProfileKey = ws.profileKey;
                 return true;
             }
         }
@@ -517,7 +511,6 @@ QString AuthReadService::buildAuthReadExtractScript(bool includeEmbedded)
             _kind: 'extract',
             href: curHref,
             captcha_state: 'interstitial',
-            has_captcha_markers: true,
             has_password_wall: false,
             embedded: {},
         });
@@ -551,7 +544,6 @@ QString AuthReadService::buildAuthReadExtractScript(bool includeEmbedded)
     } catch (_) {}
 
     const captchaState = captcha.state;
-    const hasCaptchaMarkers = false;
 
     const signInState = ravelSignInState(R, plainText);
 
@@ -581,13 +573,12 @@ QString AuthReadService::buildAuthReadExtractScript(bool includeEmbedded)
         hidden_text_filtered: hiddenFiltered,
         http_status: navStatus,
         captcha_state: captchaState,
-        has_captcha_markers: hasCaptchaMarkers,
         has_password_wall: signInState !== 'none', // or a page that asks for a one-time code
         sign_in_state: signInState,
         spinner,
         embedded,
     });
-    }, '{"_kind":"extract","captcha_state":"interstitial","has_captcha_markers":true,"failed_closed":true}');
+    }, '{"_kind":"extract","captcha_state":"interstitial","failed_closed":true}');
 })()
 )RAVEL_JS")
                          .arg(includeEmbedded ? QStringLiteral("true") : QStringLiteral("false"), mdScript, embeddedExpr, visHelper, capHelper);
@@ -681,8 +672,7 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
 
     QString spaceId;
     QString spaceName;
-    QString profileKey;
-    bool const found = resolveSpace(params.space, spaceId, spaceName, profileKey);
+    bool const found = resolveSpace(params.space, spaceId, spaceName);
 
     if (!cfg->automationSpaceEnabled()
         && ((found && m_tabManager && m_tabManager->isAutomationWorkspace(spaceId))
@@ -780,7 +770,6 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
     auto job = std::make_unique<ActiveJob>();
     job->spaceId = spaceId;
     job->spaceName = spaceName;
-    job->profileKey = profileKey;
     job->loginsMode = loginsMode;
     job->requestedUrl = decision.normalizedUrl;
     job->finalUrl = decision.normalizedUrl;
@@ -1236,20 +1225,13 @@ void AuthReadService::handleReadinessProbeResult(ActiveJob* job, QJsonObject con
     }
 
     QString const textSample = AuthReadPolicy::stripControlChars(probeObj.value(QStringLiteral("textSample")).toString(), true);
-    QString const captchaState = probeCaptchaState;
     bool const hasPasswordWall = probeObj.value(QStringLiteral("hasPasswordWall")).toBool(false);
 
     PageAttentionKind attention = PageAttentionKind::None;
-    if (captchaState == QStringLiteral("interstitial")) {
+    if (probeCaptchaState != QStringLiteral("widget") && probeCaptchaState != QStringLiteral("none"))
         attention = PageAttentionKind::Captcha;
-    } else if (captchaState == QStringLiteral("widget") || captchaState == QStringLiteral("none")) {
-        if (job->httpStatusCode == 401 || job->httpStatusCode == 403
-            || AuthReadPolicy::isLoginOrSsoUrl(job->finalUrl) || hasPasswordWall) {
-            attention = PageAttentionKind::LoginRequired;
-        }
-    } else {
-        attention = PageAttentionKind::Captcha;
-    }
+    else if (hasPasswordWall)
+        attention = PageAttentionKind::LoginRequired;
     if (attention != PageAttentionKind::None) {
         QString const reason = (attention == PageAttentionKind::Captcha)
             ? QStringLiteral("captcha")
@@ -1426,9 +1408,7 @@ void AuthReadService::handleInitialExtractionResult(ActiveJob* job, QString cons
 
     PageAttentionKind attention = PageAttentionKind::None;
     job->extractedVisibleCaptcha = false;
-    if (captchaState == QStringLiteral("interstitial")) {
-        attention = PageAttentionKind::Captcha;
-    } else if (captchaState == QStringLiteral("widget")) {
+    if (captchaState == QStringLiteral("widget")) {
         if (effectiveStatus == 401 || effectiveStatus == 403
             || AuthReadPolicy::isLoginOrSsoUrl(job->finalUrl) || hasPasswordWall) {
             attention = PageAttentionKind::LoginRequired;
@@ -1839,17 +1819,15 @@ QJsonObject AuthReadService::handleOpenVisible(QString const& spaceQuery, QStrin
     RavelConfig* cfg = m_config ? m_config.data() : RavelConfig::instance();
     QString spaceId;
     QString spaceName;
-    QString profileKey;
     bool found = false;
     if (spaceQuery.trimmed().isEmpty()) {
         if (m_tabManager) {
             spaceId = m_tabManager->activeWorkspaceId();
             spaceName = m_tabManager->activeWorkspaceName();
-            profileKey = m_tabManager->profileKeyForWorkspace(spaceId);
             found = !spaceId.isEmpty();
         }
     } else {
-        found = resolveSpace(spaceQuery, spaceId, spaceName, profileKey);
+        found = resolveSpace(spaceQuery, spaceId, spaceName);
     }
 
     if (cfg && cfg->automationEnabled() && !cfg->automationSpaceEnabled()
@@ -1955,17 +1933,15 @@ void AuthReadService::handleOpenVisibleAsync(QString const& spaceQuery, QString 
     RavelConfig* cfg = m_config ? m_config.data() : RavelConfig::instance();
     QString spaceId;
     QString spaceName;
-    QString profileKey;
     bool found = false;
     if (spaceQuery.trimmed().isEmpty()) {
         if (m_tabManager) {
             spaceId = m_tabManager->activeWorkspaceId();
             spaceName = m_tabManager->activeWorkspaceName();
-            profileKey = m_tabManager->profileKeyForWorkspace(spaceId);
             found = !spaceId.isEmpty();
         }
     } else {
-        found = resolveSpace(spaceQuery, spaceId, spaceName, profileKey);
+        found = resolveSpace(spaceQuery, spaceId, spaceName);
     }
 
     if (cfg && cfg->automationEnabled() && !cfg->automationSpaceEnabled()
@@ -2035,17 +2011,15 @@ void AuthReadService::handleOpenVisibleAsync(QString const& spaceQuery, QString 
         RavelConfig* cfgNow = safeThis->m_config ? safeThis->m_config.data() : RavelConfig::instance();
         QString sid;
         QString sname;
-        QString pkey;
         bool fnd = false;
         if (spaceQuery.trimmed().isEmpty()) {
             if (safeThis->m_tabManager) {
                 sid = safeThis->m_tabManager->activeWorkspaceId();
                 sname = safeThis->m_tabManager->activeWorkspaceName();
-                pkey = safeThis->m_tabManager->profileKeyForWorkspace(sid);
                 fnd = !sid.isEmpty();
             }
         } else {
-            fnd = safeThis->resolveSpace(spaceQuery, sid, sname, pkey);
+            fnd = safeThis->resolveSpace(spaceQuery, sid, sname);
         }
         if (cfgNow && cfgNow->automationEnabled() && !cfgNow->automationSpaceEnabled()
             && ((fnd && safeThis->m_tabManager && safeThis->m_tabManager->isAutomationWorkspace(sid))
@@ -2069,8 +2043,7 @@ QJsonObject AuthReadService::handleSpaceAction(QString const& spaceQuery, QStrin
     RavelConfig* cfg = m_config ? m_config.data() : RavelConfig::instance();
     QString spaceId;
     QString spaceName;
-    QString profileKey;
-    bool const found = resolveSpace(spaceQuery, spaceId, spaceName, profileKey);
+    bool const found = resolveSpace(spaceQuery, spaceId, spaceName);
 
     if (cfg && cfg->automationEnabled() && !cfg->automationSpaceEnabled()
         && ((found && m_tabManager && m_tabManager->isAutomationWorkspace(spaceId))

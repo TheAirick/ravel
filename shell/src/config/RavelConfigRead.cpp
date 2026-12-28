@@ -1433,7 +1433,7 @@ bool RavelConfig::applyThemeToml(
             }
 
             if (section == QStringLiteral("colors") || section == QStringLiteral("theme")) {
-                auto parse_color = [&](QColor& dest, bool& flag, std::optional<QColor>* themeRecord = nullptr) {
+                auto parse_color = [&](QColor& dest, bool* flag, std::optional<QColor>* themeRecord = nullptr) {
                     QString rawColor;
                     if (!parse_quoted_toml_string(rawValue, rawColor)) {
                         fail(QStringLiteral("invalid color value for '%1'").arg(key));
@@ -1445,31 +1445,31 @@ bool RavelConfig::applyThemeToml(
                         return;
                     }
                     dest = c;
-                    flag = true;
+                    if (flag)
+                        *flag = true;
                     if (themeRecord)
                         *themeRecord = c;
                 };
                 if (key == QStringLiteral("glass") || key == QStringLiteral("glass_tint")) {
-                    parse_color(target.glassColor, target.hasCustomGlassColor, &target.themeFileGlassColor);
+                    parse_color(target.glassColor, nullptr, &target.themeFileGlassColor);
                 } else if (key == QStringLiteral("glass_opacity")) {
                     double op = 0.0;
                     if (!parse_toml_double(rawValue, op) || op < 0.0 || op > 1.0) {
                         fail(QStringLiteral("theme glass_opacity must be between 0.0 and 1.0"));
                     } else {
                         target.glassOpacity = op;
-                        target.hasCustomGlassOpacity = true;
                         target.themeFileGlassOpacity = op;
                     }
                 } else if (key == QStringLiteral("elevated")) {
-                    parse_color(target.elevatedColor, target.hasCustomElevatedColor);
+                    parse_color(target.elevatedColor, &target.hasCustomElevatedColor);
                 } else if (key == QStringLiteral("popover")) {
-                    parse_color(target.popoverColor, target.hasCustomPopoverColor);
+                    parse_color(target.popoverColor, &target.hasCustomPopoverColor);
                 } else if (key == QStringLiteral("accent")) {
-                    parse_color(target.accent, target.hasCustomAccent, &target.themeFileAccent);
+                    parse_color(target.accent, nullptr, &target.themeFileAccent);
                 } else if (key == QStringLiteral("accent_text")) {
-                    parse_color(target.accentText, target.hasCustomAccentText);
+                    parse_color(target.accentText, &target.hasCustomAccentText);
                 } else if (key == QStringLiteral("danger")) {
-                    parse_color(target.danger, target.hasCustomDanger);
+                    parse_color(target.danger, &target.hasCustomDanger);
                 } else if (key == QStringLiteral("workspace_tint")) {
                     double alpha = 0.0;
                     if (!parse_toml_double(rawValue, alpha) || alpha < 0.0 || alpha > 1.0) {

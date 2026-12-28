@@ -642,7 +642,6 @@ inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBI
                 formTagRe: new RegExpCtor('^FORM$', 'i'),
                 frameTagsRe: new RegExpCtor('^(?:IFRAME|FRAME|OBJECT|EMBED)$', 'i'),
                 textInputTypeRe: new RegExpCtor('^(?:|text|search|number|tel)$', 'i'),
-                nonEditableTypeRe: new RegExpCtor('^(?:hidden|submit|button|reset|image|checkbox|radio)$', 'i'),
                 submitInputTypeRe: new RegExpCtor('^(?:submit|image)$', 'i'),
                 submitTypeRe: new RegExpCtor('^submit$', 'i'),
                 trueAttrRe: new RegExpCtor('^true$', 'i'),
@@ -847,19 +846,15 @@ inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBI
                 docEl,
                 docTitle,
                 docActiveEl,
-                elGetAttr,
-                elHasAttr,
                 elGetRect,
                 elQsa,
                 elClosest,
                 elMatches,
-                elTagName,
                 elShadowRoot,
                 elId,
                 elScrollW,
                 elScrollH,
                 nodeContains,
-                nodeRemoveChild,
                 nodeTypeOf,
                 nodeValue,
                 inpForm,
@@ -1324,13 +1319,11 @@ inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBI
         }
 
         // Direct text/image CAPTCHA answer inputs (+ their dedicated label[for]).
-        const directAnswers = [];
         const inputs = R.apply(R.docQsa, document, ['input,textarea']);
         const inpLen = R.listLength(inputs);
         for (let i = 0; i < inpLen; ++i) {
             const inp = R.listAt(inputs, i);
             if (inp && ravelIsCaptchaAnswerFieldDirect(R, inp)) {
-                R.push(directAnswers, inp);
                 R.push(raw, inp);
                 const id = ravelElementId(R, inp);
                 if (id) {
@@ -2927,9 +2920,5 @@ inline constexpr AK::StringView kMarkdownExtractScript =
 )RAVEL_READER_JS"
 
 inline constexpr std::string_view kReaderExtractScriptTemplate = RAVEL_READER_EXTRACT_SCRIPT_TEMPLATE;
-
-#if RAVEL_HAS_AK_STRINGVIEW
-inline constexpr AK::StringView kReaderExtractScript = RAVEL_READER_EXTRACT_SCRIPT_TEMPLATE ""sv;
-#endif
 
 }

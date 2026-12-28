@@ -139,12 +139,10 @@ public:
     bool thawTab(int tabId);
     // True when the tab's main process (or, without one, every process) is frozen.
     bool isTabFrozen(int tabId) const;
-    bool isTabPidFrozen(int tabId) const { return isTabFrozen(tabId); }
     // True when the scope of the tab's main process (or, without one, of every process) is frozen:
     // its memory is charged there, so it can be compressed.
     bool isTabScopeFrozen(int tabId) const;
     bool hasFrozenScopes() const;
-    bool areAllTabsForPidEligible(pid_t pid) const { return isPidFreezable(pid); }
 
     // ---- Process / scope queries ----
     void thawAll();
@@ -152,9 +150,7 @@ public:
     // Synchronous in-memory freeze state (set when "1" is written to cgroup.freeze, cleared
     // immediately on thaw) — avoids racing Linux's asynchronous cgroup.events flip.
     bool isPidFreezeRequested(pid_t pid) const;
-    // The scope a process was placed in (-1 = not placed, or placement still in flight).
-    int scopeIdOfPid(pid_t pid) const;
-    bool isPidPlaced(pid_t pid) const { return scopeIdOfPid(pid) >= 0; }
+    bool isPidPlaced(pid_t pid) const { return scopeIdHolding(pid) >= 0; }
     // RssAnon (KiB) of a process when its placement was confirmed, -1 when unknown. cgroup v2 leaves
     // what a process touched before it reached its scope charged where it was (the shell's cgroup):
     // this is that startup share; everything allocated later is charged to the scope.
@@ -184,9 +180,6 @@ public:
     static pid_t spawnPlaceholder(void** stackOut);
     static void killPlaceholder(pid_t pid, void* stack);
 
-    int readyScopeCount() const;
-    // The tab's processes that sit in their scopes now.
-    QSet<pid_t> placedPidsForTab(int tabId) const;
     // The scope of the tab's main process (its top-level document), "" when it has none (yet).
     QString scopeNameForTab(int tabId) const;
     QString cgroupDirForTab(int tabId) const;
@@ -401,7 +394,7 @@ private:
     // State application
     void reconcile();
     void reconcileOnce();
-    ScopeMode weakestModeForPid(pid_t pid, int* weakestTab = nullptr) const;
+    ScopeMode weakestModeForPid(pid_t pid) const;
     bool isPidScopable(pid_t pid) const;
     bool writeScopeFreeze(ScopeRecord& rec, bool freeze);
     void applyCpuWeight(ScopeRecord& rec, int weight);

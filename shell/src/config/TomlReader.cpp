@@ -11,7 +11,6 @@
 #include <QStringDecoder>
 
 #include <algorithm>
-#include <cmath>
 #include <string_view>
 
 namespace Ravel::Toml {
@@ -101,12 +100,9 @@ public:
     explicit PositionMap(QString const& text)
         : m_text(text)
     {
-        qsizetype start = 0;
-        // toml++ skips a leading BOM before it starts counting columns.
-        if (m_text.startsWith(QChar(0xFEFF)))
-            start = 1;
-        m_lineStarts.append(start);
-        for (qsizetype i = start; i < m_text.size(); ++i) {
+        // QString::fromUtf8 and toml++ both skip the leading BOM.
+        m_lineStarts.append(0);
+        for (qsizetype i = 0; i < m_text.size(); ++i) {
             if (m_text.at(i) == QLatin1Char('\n'))
                 m_lineStarts.append(i + 1);
         }

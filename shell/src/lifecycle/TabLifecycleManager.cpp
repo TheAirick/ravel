@@ -765,7 +765,7 @@ void TabLifecycleManager::enforceExemptionsNow()
             || tab.lifecycleState == LifecycleState::Dozing
             || m_freezer.tabScopeMode(tab.id) != CgroupFreezer::ScopeMode::None
             || m_freezer.isPidFreezeRequested(m_freezer.pidForTab(tab.id))
-            || m_freezer.isTabPidFrozen(tab.id))
+            || m_freezer.isTabFrozen(tab.id))
             toThaw.append(tab.id);
     }
     for (int tid : toThaw)
@@ -1806,7 +1806,7 @@ void TabLifecycleManager::finishDiscard(int tabId, DiscardReason reason, Discard
         // page didn't answer Ravel's capture, so typed text and files waiting to upload are
         // unknown: keep it. A tab with nothing to save (no page, the start page) just unloads.
         if (preparation == DiscardPreparation::NotReady || preparation == DiscardPreparation::CaptureTimedOut) {
-            declineDiscard(tabId, reason, DiscardBlocker::StateNotKept);
+            declineDiscard(tabId, DiscardBlocker::StateNotKept);
             return;
         }
         // A blocker that appeared meanwhile (typed text, a permission prompt), or files waiting to
@@ -1822,7 +1822,7 @@ void TabLifecycleManager::finishDiscard(int tabId, DiscardReason reason, Discard
             if (!canStop) {
                 // A stopped script cannot be resumed if the engine refuses the save; decline through
                 // the full path so the thawed tab refreezes and enters retry back-off (RAV-464).
-                declineDiscard(tabId, reason, DiscardBlocker::StateNotKept);
+                declineDiscard(tabId, DiscardBlocker::StateNotKept);
                 return;
             }
             if (m_stopLoadingForTesting)
@@ -1850,7 +1850,7 @@ void TabLifecycleManager::finishDiscard(int tabId, DiscardReason reason, Discard
             blockers &= ~quint32(DiscardBlocker::Loading);
         }
         if (blockers != DiscardBlocker::None) {
-            declineDiscard(tabId, reason, blockers);
+            declineDiscard(tabId, blockers);
             return;
         }
     }
@@ -1860,7 +1860,7 @@ void TabLifecycleManager::finishDiscard(int tabId, DiscardReason reason, Discard
     // "Unload tab" still works, with Ravel's snapshot only.
     if (view && upstreamReady && !view->keepDiscardState(snapshot)) {
         if (automatic) {
-            declineDiscard(tabId, reason, DiscardBlocker::StateNotKept);
+            declineDiscard(tabId, DiscardBlocker::StateNotKept);
             return;
         }
         snapshot.kept.reset();
@@ -1916,9 +1916,8 @@ bool TabLifecycleManager::refreezeAfterDeclinedDiscard(int tabId)
     return refrozen;
 }
 
-void TabLifecycleManager::declineDiscard(int tabId, DiscardReason reason, quint32 why)
+void TabLifecycleManager::declineDiscard(int tabId, quint32 why)
 {
-    Q_UNUSED(reason);
     if (!m_tabManager)
         return;
     auto const* tab = m_tabManager->tabById(tabId);

@@ -41,20 +41,15 @@ public:
     // Extracts a stable origin cache key (scheme + host + port) from a tab URL.
     static QString originKeyForUrl(QString const& rawUrl);
 
-    // Pure sampling entry point (§2.5):
-    // 1. Valid themeColor (0.12 <= L <= 0.92, S >= 0.20) wins -> Solid mode.
-    // 2. Otherwise builds a 12-bin hue histogram ignoring pixels with A < 128, L < 0.12 or > 0.92, S < 0.20.
-    //    - 2 qualifying bins (>= 15% weight) separated by >= 60° -> Gradient mode (c1 α0.22 -> c2 α0.22 fill, L=0.30 3px ring).
-    //    - 1 qualifying hue cluster -> Solid mode (S <= 0.65, L in [0.45, 0.70], ring L+0.12, WCAG < 3.0 silhouette flag).
-    //    - 0 qualifying bins -> None mode (fallbackAccent α0.85, ring L+0.12).
+    // Distinct quadrant hues take priority. Otherwise use the page's theme color,
+    // then the dominant favicon hues, falling back to the workspace accent.
     static PaletteResult sampleImage(
         QImage const& image,
         QColor const& themeColor = QColor(),
         QColor const& fallbackAccent = QColor(QStringLiteral("#7AA2F7")));
 
-    // Computes WCAG 2.1 relative luminance [0, 1] and contrast ratio [1, 21].
+    // Computes WCAG 2.1 relative luminance [0, 1].
     static double relativeLuminance(QColor const& color);
-    static double contrastRatio(double lumA, double lumB);
 
     // Per-origin cached sampling for steady-state EssentialsModel rendering.
     PaletteResult sampleForOrigin(

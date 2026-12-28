@@ -1278,7 +1278,6 @@ ImportTree parseArdiaSession(
 
     // 1. Collect all known groups (live, parkedPins[profileId], and later selected closedWindow).
     QHash<QString, ArdiaGroupInfo> allGroupsById;
-    QStringList allGroupOrder;
     QSet<QString> pinnedGroupIds;
     QStringList pinnedGroupOrder;
     auto markGroupPinned = [&](QString const& gid) {
@@ -1295,30 +1294,27 @@ ImportTree parseArdiaSession(
                                              .toObject()
                                              .value(targetProfileId)
                                              .toObject();
-    QHash<QString, ArdiaGroupInfo> parkedGroupsTmp;
-    QStringList parkedGroupOrderTmp;
-    ardiaCollectGroups(parkedForProfile.value(QStringLiteral("groups")), /*forcePinned=*/true, parkedGroupsTmp, parkedGroupOrderTmp);
-    for (QString const& gid : parkedGroupOrderTmp) {
-        allGroupsById.insert(gid, parkedGroupsTmp.value(gid));
-        allGroupOrder.append(gid);
+    QStringList parkedGroupOrder;
+    ardiaCollectGroups(parkedForProfile.value(QStringLiteral("groups")), /*forcePinned=*/true, allGroupsById, parkedGroupOrder);
+    for (QString const& gid : parkedGroupOrder)
         markGroupPinned(gid);
-    }
 
-    // Live groups.
-    QHash<QString, ArdiaGroupInfo> liveGroupsTmp;
-    QStringList liveGroupOrderTmp;
-    ardiaCollectGroups(root.value(QStringLiteral("groups")), /*forcePinned=*/false, liveGroupsTmp, liveGroupOrderTmp);
-    for (QString const& gid : liveGroupOrderTmp) {
-        ArdiaGroupInfo const& info = liveGroupsTmp.value(gid);
-        if (!allGroupsById.contains(gid)) {
-            allGroupsById.insert(gid, info);
-            allGroupOrder.append(gid);
-        } else if (info.pinned) {
-            allGroupsById[gid].pinned = true;
+    // Resolve duplicate names within each source, keeping earlier sources' names on collisions.
+    auto mergeGroups = [&](QJsonValue const& groups, bool filterByProfile) {
+        QHash<QString, ArdiaGroupInfo> byId;
+        QStringList order;
+        ardiaCollectGroups(groups, /*forcePinned=*/false, byId, order);
+        for (QString const& gid : order) {
+            ArdiaGroupInfo const& info = byId.value(gid);
+            if (!allGroupsById.contains(gid))
+                allGroupsById.insert(gid, info);
+            else if (info.pinned)
+                allGroupsById[gid].pinned = true;
+            if (info.pinned && (!filterByProfile || matchesProfile(info.profileId, {})))
+                markGroupPinned(gid);
         }
-        if (info.pinned && matchesProfile(info.profileId, {}))
-            markGroupPinned(gid);
-    }
+    };
+    mergeGroups(root.value(QStringLiteral("groups")), /*filterByProfile=*/true);
 
     // 2. Collect live tabs matching targetProfileId.
     QVector<QJsonObject> liveTabs;
@@ -1430,20 +1426,7 @@ ImportTree parseArdiaSession(
             if (winProfileId.isEmpty())
                 winProfileId = cwObj.value(QStringLiteral("profileId")).toString().trimmed();
 
-            QHash<QString, ArdiaGroupInfo> cwGroupsTmp;
-            QStringList cwGroupOrderTmp;
-            ardiaCollectGroups(cwObj.value(QStringLiteral("groups")), /*forcePinned=*/false, cwGroupsTmp, cwGroupOrderTmp);
-            for (QString const& gid : cwGroupOrderTmp) {
-                ArdiaGroupInfo const& info = cwGroupsTmp.value(gid);
-                if (!allGroupsById.contains(gid)) {
-                    allGroupsById.insert(gid, info);
-                    allGroupOrder.append(gid);
-                } else if (info.pinned) {
-                    allGroupsById[gid].pinned = true;
-                }
-                if (info.pinned)
-                    markGroupPinned(gid);
-            }
+            mergeGroups(cwObj.value(QStringLiteral("groups")), /*filterByProfile=*/false);
 
             QJsonArray const cwTabs = cwObj.value(QStringLiteral("tabs")).toArray();
             closedWinTabs.reserve(cwTabs.size());
