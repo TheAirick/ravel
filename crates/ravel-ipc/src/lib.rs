@@ -1,6 +1,7 @@
 //! Shared IPC protocol types, runtime/config path resolution, and
 //! configuration schema for Ravel (`raveld` and `ravel-cli`).
 
+pub mod auth_read;
 pub mod build_info;
 pub mod config;
 pub mod launchers;

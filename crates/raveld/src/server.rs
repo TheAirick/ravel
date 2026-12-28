@@ -1,4 +1,8 @@
 use crate::engine::{EngineBridge, EngineError, VisibleProcess};
+use ravel_ipc::auth_read::{
+    allows_logins, apply_max_chars_to_auth_read, enforce_space_read_policy, plain_space_off_msg,
+    truncate_chars, ReadPolicyMessages,
+};
 use ravel_ipc::{
     check_public_web_url, discover_launchers, ensure_socket_dir, host_matches_automation_allowlist,
     is_allowed_automation_key, is_mutating_automation_action, normalize_space_automation_key,
@@ -8,8 +12,8 @@ use ravel_ipc::{
     AutomationTrust, Command, EffectiveSpaceAutomation, ErrorCode, FrameError, OpenRequest,
     OpenVisibleRequest, OpenVisibleResponse, PaletteExecRequest, PaletteItem, PaletteItemKind,
     PaletteListRequest, PathError, RavelConfig, ReadFormat, ReadRequest, RequestEnvelope,
-    ResponseEnvelope, ResponsePayload, ResponseResult, SnapshotRequest, SpaceActionRequest,
-    TabInfo, TabMode, MAX_FRAME_BYTES, PROTOCOL_VERSION, SOCKET_FILE_MODE,
+    ResponseEnvelope, ResponsePayload, SnapshotRequest, SpaceActionRequest, TabInfo, TabMode,
+    MAX_FRAME_BYTES, PROTOCOL_VERSION, SOCKET_FILE_MODE,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -361,10 +365,6 @@ fn local_space_policy(cfg: &RavelConfig, name: &str) -> Option<EffectiveSpaceAut
         || cfg.automation.spaces.is_empty()
         || name.eq_ignore_ascii_case("default"))
     .then_some(policy)
-}
-
-fn allows_logins(policy: &EffectiveSpaceAutomation) -> bool {
-    policy.logins.is_separate() || policy.configured_allow_agent_auth
 }
 
 struct DaemonState {
@@ -947,54 +947,14 @@ impl DaemonState {
             }
         };
 
-        // Pre-check per-Space policy when config.toml has an explicit matching entry so
-        // obviously denied reads fail fast even before contacting the live shell.
-        let eff = cfg.effective_space_automation(&space_name);
-        if eff.has_explicit_policy {
-            if eff.trust == AutomationTrust::Off {
-                return ResponseEnvelope::ok(
-                    id,
-                    ResponsePayload::AuthRead(Box::new(AuthReadResponse::denied(
-                        "auth_not_allowed",
-                        plain_space_off_msg(&space_name),
-                        Some(space_name),
-                        Some(normalized_url),
-                    ))),
-                );
-            }
-            if !allows_logins(&eff) {
-                return ResponseEnvelope::ok(
-                    id,
-                    ResponsePayload::AuthRead(Box::new(AuthReadResponse::denied(
-                        "auth_not_allowed",
-                        format!(
-                            "Signed-in reads are off for {space_name}. Set {space_name} > Logins to Share saved logins in Settings > Automation, or turn on \"Let agents browse public websites\" to read public sites signed-out."
-                        ),
-                        Some(space_name),
-                        Some(normalized_url),
-                    ))),
-                );
-            }
-            if !host_matches_automation_allowlist(&host, &eff.allowed_domains) {
-                let msg = if eff.public_web {
-                    format!(
-                        "host '{host}' is not in Space '{space_name}' allowed_domains; signed-in reads only work on Allowed websites in Settings > Automation — omit auth (or pass auth=false) to read public sites signed-out"
-                    )
-                } else {
-                    format!(
-                        "host '{host}' is not in Space '{space_name}' allowed_domains; add it to Allowed websites in Settings > Automation for signed-in reads, or turn on \"Let agents browse public websites\" to read public sites signed-out"
-                    )
-                };
-                return ResponseEnvelope::ok(
-                    id,
-                    ResponsePayload::AuthRead(Box::new(AuthReadResponse::denied(
-                        "domain_not_allowed",
-                        msg,
-                        Some(space_name),
-                        Some(normalized_url),
-                    ))),
-                );
-            }
+        if let Some(denied) = enforce_space_read_policy(
+            cfg,
+            &space_name,
+            &normalized_url,
+            &host,
+            ReadPolicyMessages::Daemon,
+        ) {
+            return ResponseEnvelope::ok(id, ResponsePayload::AuthRead(Box::new(denied)));
         }
 
         self.forward_read(
@@ -1016,21 +976,7 @@ impl DaemonState {
             Ok(resp) => resp,
             Err(err) => return err.auth_response(id, space, url),
         };
-        if let (
-            Some(limit),
-            ResponseResult::Ok {
-                payload: ResponsePayload::AuthRead(auth),
-            },
-        ) = (max_chars, &mut resp.result)
-        {
-            let mut cut = false;
-            for text in [&mut auth.markdown, &mut auth.text].into_iter().flatten() {
-                cut |= truncate_chars(text, limit);
-            }
-            if cut {
-                auth.truncated = Some(true);
-            }
-        }
+        apply_max_chars_to_auth_read(&mut resp, max_chars);
         resp
     }
 
@@ -1583,12 +1529,6 @@ fn space_allows_public_live_url(eff: &EffectiveSpaceAutomation, norm_url: &str) 
     eff.public_web && eff.logins.is_separate() && check_public_web_url(norm_url).is_ok()
 }
 
-fn plain_space_off_msg(space_name: &str) -> String {
-    format!(
-        "Access is turned off for {space_name}. To let agents use it, change {space_name} > Access from Off to Read-only or Full in Settings > Automation."
-    )
-}
-
 fn plain_read_only_msg(space_name: &str) -> String {
     if is_automation_space_key(space_name) {
         "The Automation Space is set to Read-only, so I can open and read pages there but not click, type, or fill forms. To let me click or type, set Automation > Access to Full in Settings > Automation.".to_owned()
@@ -1670,14 +1610,6 @@ fn engine_error_response(id: u64, err: EngineError) -> ResponseEnvelope {
         ),
         _ => ResponseEnvelope::error(id, ErrorCode::EngineError, err.to_string()),
     }
-}
-
-fn truncate_chars(text: &mut String, max_chars: usize) -> bool {
-    let Some((end, _)) = text.char_indices().nth(max_chars) else {
-        return false;
-    };
-    text.truncate(end);
-    true
 }
 
 fn palette_fallback_score(query_lower: &str, title: &str, subtitle: &str, workspace: &str) -> i32 {
@@ -2297,6 +2229,7 @@ impl Drop for SignalGuard {
 mod forwarding_tests {
     use super::*;
     use crate::engine::ShellEngineBridge;
+    use ravel_ipc::ResponseResult;
     use std::io::Write;
 
     fn tabs() -> RequestEnvelope {

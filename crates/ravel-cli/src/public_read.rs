@@ -9,6 +9,7 @@
 //! every request (redirect hop, subresource, fetch, WebSocket) to a non-public address and
 //! pins the address it checked. Signed-in reads (`auth`) keep requiring `allowed_domains`.
 
+use ravel_ipc::auth_read::{truncate_chars, PUBLIC_WEB_HINT};
 use ravel_ipc::{
     check_public_web_url, host_matches_automation_allowlist, resolve_public_web_url,
     slugify_space_name, utc_now_iso8601, validate_auth_http_url, AuthReadResponse, AutomationTrust,
@@ -18,9 +19,6 @@ use raveld::engine::{EngineError, HeadlessPublicReadOutput, ShellEngineBridge};
 
 /// One-line rule agents see in denials and tool descriptions.
 pub(crate) const PUBLIC_WEB_RULE: &str = "public sites are allowed in Spaces with web = \"public\" (read signed-out in a fresh private session); signed-in reads need the site in allowed_domains; localhost and private/internal addresses (for the page, its redirects and everything it loads) and file:/ravel: URLs are always blocked";
-
-/// Hint appended to allowlist denials when the Space does not have public web turned on.
-pub(crate) const PUBLIC_WEB_HINT: &str = "to let agents read public sites signed-out, turn on Settings > Automation > \"Let agents browse public websites\" for this Space (web = \"public\")";
 
 /// Returns `Some((space, url))` when a URL read in `space` should take the public-web path.
 ///
@@ -74,13 +72,6 @@ fn origin_of(target: &PublicWebTarget) -> String {
         format!("{scheme}://{}", target.host)
     } else {
         format!("{scheme}://{}:{}", target.host, target.port)
-    }
-}
-
-fn truncate_chars(text: &str, max_chars: Option<usize>) -> (String, bool) {
-    match max_chars.and_then(|limit| text.char_indices().nth(limit)) {
-        Some((idx, _)) => (text[..idx].to_owned(), true),
-        None => (text.to_owned(), false),
     }
 }
 
@@ -213,7 +204,8 @@ where
         }
     };
 
-    let (markdown, truncated) = truncate_chars(&output.markdown, max_chars);
+    let mut markdown = output.markdown;
+    let truncated = max_chars.is_some_and(|limit| truncate_chars(&mut markdown, limit));
     let origin = origin_of(&final_target);
     crate::refuse_empty_read(AuthReadResponse {
         ok: true,

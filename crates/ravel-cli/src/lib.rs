@@ -4,21 +4,24 @@ pub mod memory;
 mod public_read;
 
 use clap::{Parser, Subcommand, ValueEnum};
+use ravel_ipc::auth_read::{
+    apply_max_chars_to_auth_read, enforce_space_read_policy, ReadPolicyMessages,
+};
 use ravel_ipc::{
-    check_public_web_url, discover_launchers, host_matches_automation_allowlist,
-    is_allowed_automation_key, launcher_adapter_snippet, launcher_command_snippet,
-    launcher_display_name, read_bounded_line, resolve_automation_socket_path, resolve_config_path,
-    resolve_effective_palette_provider, resolve_palette_socket_path, resolve_socket_path, rules,
-    supported_launcher_ids, validate_auth_http_url, validate_url, write_ndjson_frame,
-    AgentResponse, AuthReadResponse, AutomationTrust, AutomationWeb, ClickRequest, CloseTabRequest,
-    Command, ConfigError, ConsoleRequest, CrashesRequest, ErrorCode, FillRequest, FrameError,
-    KeyRequest, LeaveForUserRequest, LiveTabsRequest, NavigateRequest, OpenRequest, OpenTabRequest,
-    OpenVisibleRequest, OpenVisibleResponse, PaletteExecRequest, PaletteItem, PaletteItemKind,
-    PaletteListRequest, PathError, ProtocolVersionError, RavelConfig, ReadFormat, ReadRequest,
-    RequestEnvelope, ResponseEnvelope, ResponsePayload, ResponseResult, ScreenshotRequest,
-    SleepTabRequest, SnapshotElement, SnapshotRequest, SplitRequest, SwitchSpaceRequest, TabMode,
-    TypeRequest, UntrustedContent, UploadRequest, UrlValidationError, WaitRequest,
-    AUTOMATION_SOCKET_FILE_NAME, MAX_FRAME_BYTES, PALETTE_SOCKET_FILE_NAME, PROTOCOL_VERSION,
+    check_public_web_url, discover_launchers, is_allowed_automation_key, launcher_adapter_snippet,
+    launcher_command_snippet, launcher_display_name, read_bounded_line,
+    resolve_automation_socket_path, resolve_config_path, resolve_effective_palette_provider,
+    resolve_palette_socket_path, resolve_socket_path, rules, supported_launcher_ids,
+    validate_auth_http_url, validate_url, write_ndjson_frame, AgentResponse, AuthReadResponse,
+    AutomationWeb, ClickRequest, CloseTabRequest, Command, ConfigError, ConsoleRequest,
+    CrashesRequest, ErrorCode, FillRequest, FrameError, KeyRequest, LeaveForUserRequest,
+    LiveTabsRequest, NavigateRequest, OpenRequest, OpenTabRequest, OpenVisibleRequest,
+    OpenVisibleResponse, PaletteExecRequest, PaletteItem, PaletteItemKind, PaletteListRequest,
+    PathError, ProtocolVersionError, RavelConfig, ReadFormat, ReadRequest, RequestEnvelope,
+    ResponseEnvelope, ResponsePayload, ResponseResult, ScreenshotRequest, SleepTabRequest,
+    SnapshotElement, SnapshotRequest, SplitRequest, SwitchSpaceRequest, TabMode, TypeRequest,
+    UntrustedContent, UploadRequest, UrlValidationError, WaitRequest, AUTOMATION_SOCKET_FILE_NAME,
+    MAX_FRAME_BYTES, PALETTE_SOCKET_FILE_NAME, PROTOCOL_VERSION,
 };
 use serde::Serialize;
 use std::fs;
@@ -1343,7 +1346,7 @@ pub(crate) fn is_live_tab_id(tab: &str) -> bool {
     !trimmed.is_empty() && trimmed.bytes().all(|b| b.is_ascii_digit())
 }
 
-fn is_live_shell_read_command(command: &CliCommand) -> bool {
+fn supports_live_shell_fallback(command: &CliCommand) -> bool {
     match command {
         CliCommand::Read {
             auth, space, tab, ..
@@ -1351,6 +1354,35 @@ fn is_live_shell_read_command(command: &CliCommand) -> bool {
             *auth
                 || space.as_deref().is_some_and(|s| !s.trim().is_empty())
                 || tab.as_deref().is_some_and(is_live_tab_id)
+        }
+        CliCommand::Open {
+            visible: true,
+            space: Some(_),
+            ..
+        }
+        | CliCommand::OpenTab { .. }
+        | CliCommand::Navigate { .. }
+        | CliCommand::CloseTab { .. }
+        | CliCommand::Tabs { .. }
+        | CliCommand::Click { .. }
+        | CliCommand::Fill { .. }
+        | CliCommand::Upload { .. }
+        | CliCommand::Type { .. }
+        | CliCommand::Key { .. }
+        | CliCommand::Screenshot { .. }
+        | CliCommand::Wait { .. }
+        | CliCommand::Console { .. }
+        | CliCommand::Crashes { .. }
+        | CliCommand::Split { .. }
+        | CliCommand::SwitchSpace { .. }
+        | CliCommand::SleepTab { .. }
+        | CliCommand::Leave { .. } => true,
+        CliCommand::Close { tab_id, tab } => is_live_tab_id(&named_once(tab_id, tab)),
+        CliCommand::Snapshot {
+            space, url, tab, ..
+        } => {
+            space.as_deref().is_some_and(|s| !s.trim().is_empty())
+                || (url.is_none() && tab.as_deref().is_some_and(is_live_tab_id))
         }
         _ => false,
     }
@@ -1479,217 +1511,66 @@ pub(crate) fn run_with_socket_overrides(
             return Err(CliError::InvalidArgument(msg.to_owned()));
         }
     }
-    let is_live_read = is_live_shell_read_command(&args.command);
-    let is_open_visible_space = matches!(
-        args.command,
-        CliCommand::Open {
-            visible: true,
-            space: Some(_),
-            ..
-        }
-    );
-    let is_live_agent_cmd = match &args.command {
-        CliCommand::OpenTab { .. }
-        | CliCommand::Navigate { .. }
-        | CliCommand::CloseTab { .. }
-        | CliCommand::Tabs { .. }
-        | CliCommand::Click { .. }
-        | CliCommand::Fill { .. }
-        | CliCommand::Upload { .. }
-        | CliCommand::Type { .. }
-        | CliCommand::Key { .. }
-        | CliCommand::Screenshot { .. }
-        | CliCommand::Wait { .. }
-        | CliCommand::Console { .. }
-        | CliCommand::Crashes { .. }
-        | CliCommand::Split { .. }
-        | CliCommand::SwitchSpace { .. }
-        | CliCommand::SleepTab { .. }
-        | CliCommand::Leave { .. } => true,
-        CliCommand::Close { tab_id, tab } => is_live_tab_id(&named_once(tab_id, tab)),
-        CliCommand::Snapshot {
-            space, url, tab, ..
-        } => {
-            space.as_deref().is_some_and(|s| !s.trim().is_empty())
-                || (url.is_none() && tab.as_deref().is_some_and(is_live_tab_id))
-        }
-        _ => false,
-    };
-    let supports_live_shell_fallback = is_live_read || is_open_visible_space || is_live_agent_cmd;
-
+    let supports_fallback = supports_live_shell_fallback(&args.command);
     let envelope = build_request_envelope(&args.command)?;
-    let resolve_auto_sock = || -> Result<PathBuf, PathError> {
-        match &automation_socket_override {
-            Some(path) => Ok(path.clone()),
-            None => resolve_automation_socket_path(),
+    let daemon_result = socket_path_result.map_err(CliError::Path).and_then(|path| {
+        match send_request_raw(&path, &envelope) {
+            Err(err) if is_missing_socket(&err) => {
+                Err(CliError::DaemonNotRunning { socket_path: path })
+            }
+            other => other,
         }
-    };
-
-    let response = match socket_path_result {
-        Ok(socket_path) => match send_request(
-            &socket_path,
-            &envelope,
-            loaded.config.automation.enabled,
-            &loaded.path,
-        ) {
-            Ok(resp) => resp,
-            Err(CliError::AutomationDisabled { config_path }) if args.json && is_live_read => {
-                if let Command::Read(ref r) = envelope.command {
-                    let denied = AuthReadResponse::denied(
-                        "automation_disabled",
-                        format!(
-                            "local automation is disabled (automation.enabled = false in {})",
-                            config_path.display()
-                        ),
-                        r.space.clone(),
-                        r.url.clone(),
-                    );
-                    return json_answer(&denied, false);
-                }
-                return Err(CliError::AutomationDisabled { config_path });
+    });
+    let response = match daemon_result {
+        Ok(response) => response,
+        Err(err @ (CliError::DaemonNotRunning { .. } | CliError::Path(_)))
+            if !loaded.config.automation.enabled =>
+        {
+            if args.json && supports_fallback {
+                // The JSON denial includes the config path only when the daemon path resolved.
+                let config_path = matches!(err, CliError::DaemonNotRunning { .. })
+                    .then_some(loaded.path.as_path());
+                return render_automation_disabled_error(&envelope.command, config_path);
             }
-            Err(CliError::AutomationDisabled { config_path })
-                if args.json && is_open_visible_space =>
-            {
-                if let Command::OpenVisible(ref ov) = envelope.command {
-                    let denied = OpenVisibleResponse::denied(
-                        "automation_disabled",
-                        format!(
-                            "local automation is disabled (automation.enabled = false in {})",
-                            config_path.display()
-                        ),
-                        ov.space.clone(),
-                        Some(ov.url.clone()),
-                    );
-                    return json_answer(&denied, false);
-                }
-                return Err(CliError::AutomationDisabled { config_path });
-            }
-            Err(CliError::AutomationDisabled { config_path }) if args.json && is_live_agent_cmd => {
-                let denied = AgentResponse::denied(
-                    "automation_disabled",
-                    format!(
-                        "local automation is disabled (automation.enabled = false in {})",
-                        config_path.display()
-                    ),
-                    None,
-                    None,
-                );
-                return json_answer(&denied, false);
-            }
-            Err(CliError::DaemonNotRunning { socket_path })
-                if !explicit_socket
-                    && loaded.config.automation.enabled
-                    && supports_live_shell_fallback =>
-            {
-                match resolve_auto_sock() {
-                    Ok(auto_sock) => {
-                        match dispatch_to_live_automation_socket(
-                            &auto_sock,
-                            &envelope,
-                            &loaded.config,
-                        ) {
-                            Ok(resp) => resp,
-                            Err(CliError::SocketConnect { ref source, .. })
-                                if matches!(
-                                    source.kind(),
-                                    ErrorKind::NotFound | ErrorKind::ConnectionRefused
-                                ) =>
-                            {
-                                return render_shell_unavailable_error(
-                                    args.json,
-                                    is_live_read,
-                                    is_open_visible_space,
-                                    is_live_agent_cmd,
-                                    &envelope.command,
-                                    socket_path,
-                                    auto_sock,
-                                );
-                            }
-                            Err(other) => return Err(other),
-                        }
+            return Err(CliError::AutomationDisabled {
+                config_path: loaded.path,
+            });
+        }
+        // A snapshot without a live tab requires raveld.
+        Err(CliError::DaemonNotRunning { .. })
+            if matches!(args.command, CliCommand::Snapshot { .. }) && !supports_fallback =>
+        {
+            return Err(CliError::InvalidArgument(
+                "snapshot needs a tab: --tab <number> (`ravel tabs` lists them). Nothing was done."
+                    .to_owned(),
+            ));
+        }
+        Err(err @ (CliError::DaemonNotRunning { .. } | CliError::Path(_)))
+            if supports_fallback && !explicit_socket =>
+        {
+            let Ok(auto_sock) =
+                automation_socket_override.map_or_else(resolve_automation_socket_path, Ok)
+            else {
+                return Err(err);
+            };
+            match dispatch_to_live_automation_socket(&auto_sock, &envelope, &loaded.config) {
+                Ok(response) => response,
+                Err(shell_err) if is_missing_socket(&shell_err) => {
+                    if args.json {
+                        return render_shell_unavailable_error(&envelope.command);
                     }
-                    Err(_) => return Err(CliError::DaemonNotRunning { socket_path }),
+                    return Err(CliError::DaemonAndShellNotRunning {
+                        daemon_socket: match err {
+                            CliError::DaemonNotRunning { socket_path } => socket_path,
+                            _ => PathBuf::from("<XDG_RUNTIME_DIR unset>/ravel/socket"),
+                        },
+                        automation_socket: auto_sock,
+                    });
                 }
-            }
-            // Without a tab a snapshot goes to raveld, which few people run: they forgot to say which tab.
-            Err(CliError::DaemonNotRunning { .. })
-                if matches!(args.command, CliCommand::Snapshot { .. }) && !is_live_agent_cmd =>
-            {
-                return Err(CliError::InvalidArgument(
-                    "snapshot needs a tab: --tab <number> (`ravel tabs` lists them). Nothing was done."
-                        .to_owned(),
-                ));
-            }
-            Err(other) => return Err(other),
-        },
-        Err(err) => {
-            if !loaded.config.automation.enabled {
-                if args.json && is_live_read {
-                    if let Command::Read(ref r) = envelope.command {
-                        let denied = AuthReadResponse::denied(
-                            "automation_disabled",
-                            "local automation is disabled (automation.enabled = false)",
-                            r.space.clone(),
-                            r.url.clone(),
-                        );
-                        return json_answer(&denied, false);
-                    }
-                }
-                if args.json && is_open_visible_space {
-                    if let Command::OpenVisible(ref ov) = envelope.command {
-                        let denied = OpenVisibleResponse::denied(
-                            "automation_disabled",
-                            "local automation is disabled (automation.enabled = false)",
-                            ov.space.clone(),
-                            Some(ov.url.clone()),
-                        );
-                        return json_answer(&denied, false);
-                    }
-                }
-                if args.json && is_live_agent_cmd {
-                    let denied = AgentResponse::denied(
-                        "automation_disabled",
-                        "local automation is disabled (automation.enabled = false)",
-                        None,
-                        None,
-                    );
-                    return json_answer(&denied, false);
-                }
-                return Err(CliError::AutomationDisabled {
-                    config_path: loaded.path,
-                });
-            }
-            if !explicit_socket && supports_live_shell_fallback {
-                if let Ok(auto_sock) = resolve_auto_sock() {
-                    match dispatch_to_live_automation_socket(&auto_sock, &envelope, &loaded.config)
-                    {
-                        Ok(resp) => resp,
-                        Err(CliError::SocketConnect { ref source, .. })
-                            if matches!(
-                                source.kind(),
-                                ErrorKind::NotFound | ErrorKind::ConnectionRefused
-                            ) =>
-                        {
-                            return render_shell_unavailable_error(
-                                args.json,
-                                is_live_read,
-                                is_open_visible_space,
-                                is_live_agent_cmd,
-                                &envelope.command,
-                                PathBuf::from("<XDG_RUNTIME_DIR unset>/ravel/socket"),
-                                auto_sock,
-                            );
-                        }
-                        Err(other) => return Err(other),
-                    }
-                } else {
-                    return Err(CliError::Path(err));
-                }
-            } else {
-                return Err(CliError::Path(err));
+                Err(other) => return Err(other),
             }
         }
+        Err(other) => return Err(other),
     };
 
     let mut payload = refuse_empty_read_payload(unwrap_response(response)?);
@@ -1739,131 +1620,42 @@ pub(crate) fn run_with_socket_overrides(
     format_payload(&payload, requested_read_format)
 }
 
-fn render_shell_unavailable_error(
-    json: bool,
-    is_live_read: bool,
-    is_open_visible_space: bool,
-    is_live_agent_cmd: bool,
+fn render_automation_disabled_error(
     command: &Command,
-    daemon_socket: PathBuf,
-    automation_socket: PathBuf,
+    config_path: Option<&Path>,
 ) -> Result<String, CliError> {
-    if json && is_live_read {
-        if let Command::Read(ref r) = command {
-            let err_resp = AuthReadResponse::error(
-                "shell_not_running",
-                "Ravel is not running, or assistants are not allowed to use it, so nothing was done. Open Ravel and check Settings > Automation, then try again.",
-                r.space.clone(),
-                r.url.clone(),
-            );
-            return json_answer(&err_resp, false);
-        }
-    }
-    if json && is_open_visible_space {
-        if let Command::OpenVisible(ref ov) = command {
-            let err_resp = OpenVisibleResponse::error(
-                "shell_not_running",
-                "Ravel is not running, or assistants are not allowed to use it, so nothing was done. Open Ravel and check Settings > Automation, then try again.",
-                ov.space.clone(),
-                Some(ov.url.clone()),
-            );
-            return json_answer(&err_resp, false);
-        }
-    }
-    if json && is_live_agent_cmd {
-        let err_resp = AgentResponse::error(
-            "shell_not_running",
-            "Ravel is not running, or assistants are not allowed to use it, so nothing was done. Open Ravel and check Settings > Automation, then try again.",
-            None,
-            None,
-        );
-        return json_answer(&err_resp, false);
-    }
-    Err(CliError::DaemonAndShellNotRunning {
-        daemon_socket,
-        automation_socket,
-    })
-}
-
-fn truncate_chars(input: &str, max_chars: usize) -> (String, bool) {
-    let mut chars = input.chars();
-    let truncated: String = chars.by_ref().take(max_chars).collect();
-    let was_truncated = chars.next().is_some();
-    (truncated, was_truncated)
-}
-
-fn apply_max_chars_to_auth_read(resp: &mut ResponseEnvelope, max_chars: Option<usize>) {
-    let Some(limit) = max_chars else {
-        return;
-    };
-    if let ResponseResult::Ok {
-        payload: ResponsePayload::AuthRead(ref mut auth_resp),
-    } = resp.result
-    {
-        let mut truncated = auth_resp.truncated.unwrap_or(false);
-        if let Some(ref md) = auth_resp.markdown {
-            let (cut, was_cut) = truncate_chars(md, limit);
-            auth_resp.markdown = Some(cut);
-            truncated |= was_cut;
-        }
-        if let Some(ref txt) = auth_resp.text {
-            let (cut, was_cut) = truncate_chars(txt, limit);
-            auth_resp.text = Some(cut);
-            truncated |= was_cut;
-        }
-        if truncated {
-            auth_resp.truncated = Some(true);
-        }
+    let location = config_path
+        .map(|p| format!(" in {}", p.display()))
+        .unwrap_or_default();
+    let message = format!("local automation is disabled (automation.enabled = false{location})");
+    let reason = "automation_disabled";
+    match command {
+        Command::Read(r) => json_answer(
+            &AuthReadResponse::denied(reason, message, r.space.clone(), r.url.clone()),
+            false,
+        ),
+        Command::OpenVisible(ov) => json_answer(
+            &OpenVisibleResponse::denied(reason, message, ov.space.clone(), Some(ov.url.clone())),
+            false,
+        ),
+        _ => json_answer(&AgentResponse::denied(reason, message, None, None), false),
     }
 }
 
-fn enforce_local_space_read_policy(
-    config: &RavelConfig,
-    space_name: &str,
-    normalized_url: &str,
-    host: &str,
-) -> Option<AuthReadResponse> {
-    let eff = config.effective_space_automation(space_name);
-    if !eff.has_explicit_policy {
-        return None;
+fn render_shell_unavailable_error(command: &Command) -> Result<String, CliError> {
+    let reason = "shell_not_running";
+    let message = "Ravel is not running, or assistants are not allowed to use it, so nothing was done. Open Ravel and check Settings > Automation, then try again.";
+    match command {
+        Command::Read(r) => json_answer(
+            &AuthReadResponse::error(reason, message, r.space.clone(), r.url.clone()),
+            false,
+        ),
+        Command::OpenVisible(ov) => json_answer(
+            &OpenVisibleResponse::error(reason, message, ov.space.clone(), Some(ov.url.clone())),
+            false,
+        ),
+        _ => json_answer(&AgentResponse::error(reason, message, None, None), false),
     }
-    let allow_auth = eff.logins.is_separate() || eff.configured_allow_agent_auth;
-    if eff.trust == AutomationTrust::Off {
-        return Some(AuthReadResponse::denied(
-            "auth_not_allowed",
-            format!(
-                "Access is turned off for {space_name}. To let agents use it, change {space_name} > Access from Off to Read-only or Full in Settings > Automation."
-            ),
-            Some(space_name.to_owned()),
-            Some(normalized_url.to_owned()),
-        ));
-    }
-    if !allow_auth {
-        return Some(AuthReadResponse::denied(
-            "auth_not_allowed",
-            format!(
-                "Signed-in reads are off for {space_name}. Set {space_name} > Logins to Share saved logins in Settings > Automation (or turn on \"Let agents browse public websites\" to read public sites signed-out)."
-            ),
-            Some(space_name.to_owned()),
-            Some(normalized_url.to_owned()),
-        ));
-    }
-    if eff.allowed_domains.is_empty()
-        || !host_matches_automation_allowlist(host, &eff.allowed_domains)
-    {
-        let hint = if eff.public_web {
-            "signed-in reads only work on Allowed websites in Settings > Automation; omit auth (or pass auth=false) to read this public site signed-out".to_owned()
-        } else {
-            public_read::PUBLIC_WEB_HINT.to_owned()
-        };
-        return Some(AuthReadResponse::denied(
-            "domain_not_allowed",
-            format!("host '{host}' is not in Space '{space_name}' allowed_domains; {hint}"),
-            Some(space_name.to_owned()),
-            Some(normalized_url.to_owned()),
-        ));
-    }
-    None
 }
 
 fn dispatch_to_live_automation_socket(
@@ -1885,6 +1677,13 @@ pub(crate) fn send_live_read_via_automation_socket(
     req: &ReadRequest,
     config: &RavelConfig,
 ) -> Result<ResponseEnvelope, CliError> {
+    let forward = |read| {
+        let forward_env = RequestEnvelope::new(req_id, Command::Read(read));
+        let mut resp = send_request_raw(auto_sock, &forward_env)?;
+        apply_max_chars_to_auth_read(&mut resp, req.max_chars);
+        Ok(resp)
+    };
+
     // F1: Live-tab read (`--tab <numeric_id>`) forwards directly to live `ravel-shell`'s
     // `automation.sock` `read` handler so AgentBridgeService extracts the actual live tab's
     // rendered DOM (zero URL re-fetch, preserves SPA/POST state & query params, enforces
@@ -1910,17 +1709,11 @@ pub(crate) fn send_live_read_via_automation_socket(
             }
         }
 
-        let forward_env = RequestEnvelope::new(
-            req_id,
-            Command::Read(ReadRequest {
-                tab_id: Some(raw_tab.to_owned()),
-                url: None,
-                ..req.clone()
-            }),
-        );
-        let mut resp = send_request_raw(auto_sock, &forward_env)?;
-        apply_max_chars_to_auth_read(&mut resp, req.max_chars);
-        return Ok(resp);
+        return forward(ReadRequest {
+            tab_id: Some(raw_tab.to_owned()),
+            url: None,
+            ..req.clone()
+        });
     }
 
     // F2: Never silently upgrade an anonymous / non-`--auth` Space read to `auth = true`.
@@ -1970,34 +1763,30 @@ pub(crate) fn send_live_read_via_automation_socket(
             }
         };
 
-        if let Some(denied) = enforce_local_space_read_policy(config, space_name, &norm_url, &host)
-        {
+        if let Some(denied) = enforce_space_read_policy(
+            config,
+            space_name,
+            &norm_url,
+            &host,
+            ReadPolicyMessages::Cli,
+        ) {
             return Ok(ResponseEnvelope::ok(
                 req_id,
                 ResponsePayload::AuthRead(Box::new(denied)),
             ));
         }
 
-        let forward_env = RequestEnvelope::new(
-            req_id,
-            Command::Read(ReadRequest {
-                url: Some(norm_url),
-                space: Some(space_name.to_owned()),
-                auth: true,
-                ..req.clone()
-            }),
-        );
-        let mut resp = send_request_raw(auto_sock, &forward_env)?;
-        apply_max_chars_to_auth_read(&mut resp, req.max_chars);
-        return Ok(resp);
+        return forward(ReadRequest {
+            url: Some(norm_url),
+            space: Some(space_name.to_owned()),
+            auth: true,
+            ..req.clone()
+        });
     }
 
     // Active live-tab read inside `--space <name>` with explicit `--auth` and no URL:
     // forward directly to `automation.sock` so AgentBridgeService reads the Space's active live tab.
-    let forward_env = RequestEnvelope::new(req_id, Command::Read(req.clone()));
-    let mut resp = send_request_raw(auto_sock, &forward_env)?;
-    apply_max_chars_to_auth_read(&mut resp, req.max_chars);
-    Ok(resp)
+    forward(req.clone())
 }
 
 /// The rules files `ravel rules` reads: `--file`, or rules.toml and rules.d/ next to config.toml.
@@ -2410,32 +2199,9 @@ fn run_status(
     ))
 }
 
-fn send_request(
-    socket_path: &Path,
-    envelope: &RequestEnvelope,
-    config_automation_enabled: bool,
-    config_path: &Path,
-) -> Result<ResponseEnvelope, CliError> {
-    match send_request_raw(socket_path, envelope) {
-        Ok(resp) => Ok(resp),
-        Err(CliError::SocketConnect { source, .. })
-            if matches!(
-                source.kind(),
-                ErrorKind::NotFound | ErrorKind::ConnectionRefused
-            ) =>
-        {
-            if !config_automation_enabled {
-                Err(CliError::AutomationDisabled {
-                    config_path: config_path.to_path_buf(),
-                })
-            } else {
-                Err(CliError::DaemonNotRunning {
-                    socket_path: socket_path.to_path_buf(),
-                })
-            }
-        }
-        Err(other) => Err(other),
-    }
+fn is_missing_socket(err: &CliError) -> bool {
+    matches!(err, CliError::SocketConnect { source, .. }
+        if matches!(source.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused))
 }
 
 pub(crate) fn send_request_raw(
