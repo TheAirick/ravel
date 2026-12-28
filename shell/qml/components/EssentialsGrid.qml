@@ -185,32 +185,21 @@ Item {
         if (count <= 0 || localX < 0 || localY < 0 || localX > width || localY > height)
             return { inGrid: false, slotIndex: -1, zone: "none", tabId: -1, stackId: "", isStack: false, shownKind: "empty", cell: -1 }
 
-        var col = Math.floor(localX / (tileW + tileGap))
-        var row = Math.floor(localY / (tileH + tileGap))
-        var cell = (col < 0 || col >= columns || row < 0 || row >= rows) ? -1 : row * columns + col
-        var shown = TileReflow.shownAt(cell, count, dragSourceIndex, dropSlotIndex)
-        if (shown.kind !== "tile")
-            return { inGrid: true, slotIndex: -1, zone: shown.kind === "slot" ? "slot" : "empty", tabId: -1, stackId: "", isStack: false,
-                     shownKind: shown.kind, cell: cell }
+        var h = TileReflow.hitCell(localX, localY, columns, rows, tileW, tileH, tileGap, count, dragSourceIndex, dropSlotIndex)
+        if (h.shownKind !== "tile")
+            return { inGrid: true, slotIndex: -1, zone: h.zone, tabId: -1, stackId: "", isStack: false,
+                     shownKind: h.shownKind, cell: h.cell }
 
-        var idx = shown.index
-        var relX = (localX - col * (tileW + tileGap)) / Math.max(1, tileW)
-        var zone = "center"
-        if (relX < 0.25)
-            zone = "left"
-        else if (relX > 0.75)
-            zone = "right"
-
-        var modelIdx = essentialsModel.index(idx, 0)
+        var modelIdx = essentialsModel.index(h.index, 0)
         return {
             inGrid: true,
-            slotIndex: idx,
-            zone: zone,
+            slotIndex: h.index,
+            zone: h.zone,
             tabId: Number(essentialsModel.data(modelIdx, EssentialsModel.TabIdRole)),
             stackId: String(essentialsModel.data(modelIdx, EssentialsModel.StackIdRole) || ""),
             isStack: Boolean(essentialsModel.data(modelIdx, EssentialsModel.IsStackRole)),
             shownKind: "tile",
-            cell: cell
+            cell: h.cell
         }
     }
 

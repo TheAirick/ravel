@@ -6,14 +6,6 @@ SettingsTabsRows {
     id: tabsRoot
 
     property var pageHost: null
-    property bool confirmReset: false
-
-    Timer {
-        id: resetConfirmTimer
-        interval: 3000
-        repeat: false
-        onTriggered: tabsRoot.confirmReset = false
-    }
 
     width: parent ? parent.width : 0
     spacing: Theme.settingsGroupGap
@@ -92,40 +84,9 @@ SettingsTabsRows {
     }
 
     // Two-click footer reset button
-    Item {
-        width: parent.width
-        height: 28
-
-        Text {
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            text: tabsRoot.confirmReset ? qsTr("Click again to reset") : qsTr("Reset Tabs")
-            color: tabsRoot.confirmReset
-                ? Theme.danger
-                : (resetTabsMouse.containsMouse ? Theme.textPrimary : Theme.textTertiary)
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontSmall + 1
-            font.weight: Theme.fontWeightMedium
-            font.hintingPreference: Font.PreferNoHinting
-            opacity: tabsRoot.controlsEnabled ? 1.0 : 0.45
-
-            MouseArea {
-                id: resetTabsMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                enabled: tabsRoot.controlsEnabled
-                cursorShape: Qt.PointingHandCursor
-                onClicked: {
-                    if (tabsRoot.confirmReset) {
-                        resetConfirmTimer.stop()
-                        tabsRoot.confirmReset = false
-                        RavelConfig.resetCategory("page:tabs")
-                    } else {
-                        tabsRoot.confirmReset = true
-                        resetConfirmTimer.restart()
-                    }
-                }
-            }
-        }
+    SettingsResetFooter {
+        label: qsTr("Reset Tabs")
+        category: "page:tabs"
+        enabledState: tabsRoot.controlsEnabled
     }
 }

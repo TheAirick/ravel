@@ -652,6 +652,15 @@ GlassPopup {
         }
         function onActiveTabStateChanged() {
             hoverCard.refreshZoom()
+            hoverCard.refreshSplitEligibility()
+        }
+        function onActiveSplitPanesChanged() { hoverCard.refreshSplitEligibility() }
+        function onActiveWorkspaceChanged() {
+            const nextWs = hoverCard.tabManager && hoverCard.tabManager.activeWorkspaceId !== undefined
+                ? String(hoverCard.tabManager.activeWorkspaceId || "")
+                : ""
+            if (nextWs !== hoverCard._openWorkspaceId)
+                hoverCard.dismiss(true)
         }
     }
 
@@ -755,20 +764,6 @@ GlassPopup {
         ignoreUnknownSignals: true
         function onPointerMoved(px, py) {
             hoverCard.handlePointerSample(px, py)
-        }
-    }
-
-    Connections {
-        target: hoverCard.visible ? hoverCard.tabManager : null
-        ignoreUnknownSignals: true
-        function onActiveTabStateChanged() { hoverCard.refreshSplitEligibility() }
-        function onActiveSplitPanesChanged() { hoverCard.refreshSplitEligibility() }
-        function onActiveWorkspaceChanged() {
-            const nextWs = hoverCard.tabManager && hoverCard.tabManager.activeWorkspaceId !== undefined
-                ? String(hoverCard.tabManager.activeWorkspaceId || "")
-                : ""
-            if (nextWs !== hoverCard._openWorkspaceId)
-                hoverCard.dismiss(true)
         }
     }
 

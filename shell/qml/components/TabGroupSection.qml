@@ -15,7 +15,6 @@ Item {
     property string viewMode: "list"
     property color groupColor: "transparent"
     property int childCount: 0
-    property bool activeInGroup: false
     property bool renaming: false
     property bool dropTargetActive: false
     property real dragDisplacementY: 0.0

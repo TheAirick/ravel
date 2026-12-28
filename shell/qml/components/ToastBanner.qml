@@ -21,19 +21,7 @@ Item {
     signal secondaryActionClicked()
 
     function showMessage(text) {
-        if (!text || text.length === 0)
-            return
-        var repeat = showing && message === String(text)
-        isInfo = false
-        iconName = ""
-        primaryActionLabel = ""
-        secondaryActionLabel = ""
-        message = text
-        showing = true
-        autoDismissTimer.interval = 6000
-        autoDismissTimer.restart()
-        if (repeat)
-            toastSpring.jump()
+        showToast(text, false, "", "", "", 6000)
     }
 
     function showToast(text, infoMode, primaryLabel, secondaryLabel, icon, forMs) {

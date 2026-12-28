@@ -825,23 +825,26 @@ Rectangle {
             || settingsPage.findFallbackPass(item, root, false)
     }
 
-    // Row for a search-index id ("theme_glass_opacity") on the active page, or null.
-    function rowForId(rowId) {
+    function _findRowBySuffix(matchSuffix) {
         var root = settingsPage.activePageItem()
         var rows = []
         settingsPage.findRows(root, rows)
-        var names = ["settingsRow_" + rowId, "settingsControl_" + rowId, "settingsCard_" + rowId]
-        for (var n = 0; n < names.length; ++n) {
+        var prefixes = ["settingsRow_", "settingsControl_", "settingsCard_"]
+        for (var p = 0; p < prefixes.length; ++p) {
             for (var i = 0; i < rows.length; ++i) {
-                if (rows[i].objectName === names[n] && rows[i].visible && rows[i].height > 0)
+                var name = String(rows[i].objectName)
+                if (name.indexOf(prefixes[p]) === 0 && rows[i].visible && rows[i].height > 0
+                        && matchSuffix(name.slice(prefixes[p].length)))
                     return rows[i]
             }
         }
         // Conditional hidden child rows (e.g. Website address when Start page is selected,
         // or Space access when Automation is off): land on the nearest visible controlling row.
-        for (var n2 = 0; n2 < names.length; ++n2) {
+        for (var p2 = 0; p2 < prefixes.length; ++p2) {
             for (var i2 = 0; i2 < rows.length; ++i2) {
-                if (rows[i2].objectName === names[n2]) {
+                var name2 = String(rows[i2].objectName)
+                if (name2.indexOf(prefixes[p2]) === 0
+                        && matchSuffix(name2.slice(prefixes[p2].length))) {
                     var fallback = settingsPage.nearestVisibleFallback(rows[i2])
                     if (fallback)
                         return fallback
@@ -851,31 +854,13 @@ Rectangle {
         return null
     }
 
+    // Row for a search-index id ("theme_glass_opacity") on the active page, or null.
+    function rowForId(rowId) {
+        return _findRowBySuffix(function(suffix) { return suffix === rowId })
+    }
+
     function rowForAnchor(anchor) {
-        var root = settingsPage.activePageItem()
-        var rows = []
-        settingsPage.findRows(root, rows)
-        var prefixes = ["settingsRow_", "settingsControl_", "settingsCard_"]
-        for (var p = 0; p < prefixes.length; ++p) {
-            for (var i = 0; i < rows.length; ++i) {
-                var name = String(rows[i].objectName)
-                if (name.indexOf(prefixes[p]) === 0 && rows[i].visible && rows[i].height > 0
-                        && SettingsIndex.anchorForId(name.slice(prefixes[p].length)) === anchor)
-                    return rows[i]
-            }
-        }
-        for (var p2 = 0; p2 < prefixes.length; ++p2) {
-            for (var i2 = 0; i2 < rows.length; ++i2) {
-                var name2 = String(rows[i2].objectName)
-                if (name2.indexOf(prefixes[p2]) === 0
-                        && SettingsIndex.anchorForId(name2.slice(prefixes[p2].length)) === anchor) {
-                    var fallback = settingsPage.nearestVisibleFallback(rows[i2])
-                    if (fallback)
-                        return fallback
-                }
-            }
-        }
-        return null
+        return _findRowBySuffix(function(suffix) { return SettingsIndex.anchorForId(suffix) === anchor })
     }
 
     // Scroll so `row` sits just under the header; returns the target contentY.
@@ -1160,7 +1145,6 @@ Rectangle {
             stacked: settingsPage.isNarrow
             controlsEnabled: settingsPage.controlsEditable
             clampContainer: settingsPage
-            pageHost: settingsPage
         }
     }
     Component {
@@ -1206,8 +1190,6 @@ Rectangle {
         SettingsAbout {
             objectName: "settingsCategory_about"
             stacked: settingsPage.isNarrow
-            controlsEnabled: true
-            clampContainer: settingsPage
             tabManager: settingsPage.tabManager
             pageHost: settingsPage
             sourceTabId: settingsPage.tabId
@@ -1217,11 +1199,6 @@ Rectangle {
         id: licensesPage
         SettingsLicenses {
             objectName: "settingsCategory_licenses"
-            stacked: settingsPage.isNarrow
-            controlsEnabled: true
-            clampContainer: settingsPage
-            tabManager: settingsPage.tabManager
-            pageHost: settingsPage
         }
     }
 
@@ -1237,7 +1214,6 @@ Rectangle {
             Layout.fillHeight: true
             layoutMode: settingsPage.layoutMode === "medium" ? "medium" : "wide"
             currentPage: settingsPage.activePage
-            searchEnabled: true
             searchText: settingsPage.searchQuery
             searching: settingsPage.searching
             searchCounts: settingsPage.searchResult.counts

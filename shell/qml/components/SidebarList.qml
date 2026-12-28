@@ -21,24 +21,63 @@ Item {
     property string newTabPosition: RavelConfig.newTabPosition
     property string renamingGroupId: ""
     property string lastFocusedGroupId: ""
-    property int draggingTabId: -1
-    property string draggingStackId: ""
-    property string draggingSplitGroupId: ""
-    property string draggingGroupId: ""
-    property string dropTargetRowKey: ""
-    property string dropInsertEdge: "" // "" | "top" | "bottom" (reorder line: same-Space reorders, cross-Space and folder edge drops)
-    property bool dropBlocked: false
+    property var dragModel: null
+    property string listKey: ""
+    property int draggingTabId: (dragModel && dragModel.active
+        && dragModel.sourceListKey === listKey
+        && dragModel.sourceKind === "row"
+        && !dragModel.isStack && !dragModel.isSplit) ? dragModel.tabId : -1
+    property string draggingStackId: (dragModel && dragModel.active
+        && dragModel.sourceListKey === listKey
+        && dragModel.sourceKind === "row"
+        && dragModel.isStack) ? dragModel.stackId : ""
+    property string draggingSplitGroupId: (dragModel && dragModel.active
+        && dragModel.sourceListKey === listKey
+        && dragModel.sourceKind === "row"
+        && dragModel.isSplit) ? dragModel.splitGroupId : ""
+    property string draggingGroupId: (dragModel && dragModel.active
+        && dragModel.sourceListKey === listKey
+        && dragModel.isGroup) ? dragModel.groupId : ""
+    property string dropTargetRowKey: (dragModel && dragModel.active
+        && dragModel.targetListKey === listKey
+        && ((dragModel.dwellReady
+            && (dragModel.dwellKind === "pinnedStack" || dragModel.dwellKind === "folder"))
+            || String(dragModel.dropInsertEdge || "").length > 0))
+        ? String(dragModel.dwellTargetRowKey || "")
+        : ""
+    property string dropInsertEdge: (dragModel && dragModel.active && dragModel.targetListKey === listKey)
+        ? String(dragModel.dropInsertEdge || "")
+        : "" // "" | "top" | "bottom" (reorder line: same-Space reorders, cross-Space and folder edge drops)
+    property bool dropBlocked: Boolean(dragModel && dragModel.active
+        && dragModel.targetListKey === listKey
+        && String(dragModel.crossState || "") === "blocked")
     property color accentOverride: "transparent"
-    property string splitDropTargetRowKey: ""
-    property bool splitDropInsertLeft: false
+    property string splitDropTargetRowKey: (dragModel && dragModel.active
+        && dragModel.targetListKey === listKey
+        && dragModel.dwellReady && dragModel.dwellKind === "splitTab")
+        ? String(dragModel.dwellTargetRowKey || "")
+        : ""
+    property bool splitDropInsertLeft: dragModel ? Boolean(dragModel.dwellInsertLeft) : false
     // Whole-folder drag container highlight & live child displacement (RAV-32)
-    property string dragTargetFolderId: ""
-    property int dragFolderInsertIndex: -1
+    property string dragTargetFolderId: (dragModel && dragModel.active && dragModel.targetListKey === listKey)
+        ? String(dragModel.dragTargetFolderId || "")
+        : ""
+    property int dragFolderInsertIndex: (dragModel && dragModel.active && dragModel.targetListKey === listKey)
+        ? Number(dragModel.dragFolderInsertIndex)
+        : -1
     // RAV-43 grid tile reorder indicator & List <-> Grid morph state
-    property string gridReorderRowKey: ""
-    property string gridReorderEdge: ""
+    property string gridReorderRowKey: (dragModel && dragModel.active && dragModel.targetListKey === listKey)
+        ? String(dragModel.gridReorderRowKey || "")
+        : ""
+    property string gridReorderEdge: (dragModel && dragModel.active && dragModel.targetListKey === listKey)
+        ? String(dragModel.gridReorderEdge || "")
+        : ""
     // RAV-53: the ghost slot open in the tile-grid folder dragTargetFolderId (-1: none).
-    property int gridSlotIndex: -1
+    property int gridSlotIndex: (dragModel && dragModel.active && dragModel.targetListKey === listKey
+        && String(dragModel.dragTargetFolderId || "").length > 0
+        && String(dragModel.gridSlotOwner || "") === "folder:" + String(dragModel.dragTargetFolderId || ""))
+        ? Number(dragModel.gridSlotIndex)
+        : -1
     property string openStackId: ""
     property string morphGroupId: ""
     property real morphFromHeight: 0
@@ -2427,7 +2466,6 @@ Item {
 
                         width: listView.width
                         heldClick: listPress
-                        tabManager: sidebarList.tabManager
                         travelHiddenTabId: sidebarList.travelHiddenTabId
                         travelReveal: sidebarList.travelReveal
                         dropTargetActive: sidebarList.dropTargetRowKey.length > 0 && sidebarList.dropTargetRowKey === rowKey && sidebarList.dropInsertEdge.length === 0
@@ -2588,7 +2626,6 @@ Item {
                         required viewMode
                         required groupColor
                         required childCount
-                        required activeInGroup
 
                         width: listView.width
                         dropTargetActive: (sidebarList.dropTargetRowKey.length > 0 && sidebarList.dropTargetRowKey === rowKey && sidebarList.dropInsertEdge.length === 0)
@@ -2686,14 +2723,11 @@ Item {
                         required isPinned
                         required isPeek
                         required groupColor
-                        required viewMode
-                        required tileCount
 
                         width: listView.width
                         heldClick: listPress
                         tabManager: sidebarList.tabManager
                         workspaceId: sidebarList.workspaceId
-                        gridRowIndex: index
                         travelHiddenTabId: sidebarList.travelHiddenTabId
                         travelReveal: sidebarList.travelReveal
                         folderName: title
@@ -2709,8 +2743,6 @@ Item {
                         dropTargetRowKey: sidebarList.dropTargetRowKey
                         splitDropTargetRowKey: sidebarList.splitDropTargetRowKey
                         splitDropInsertLeft: sidebarList.splitDropInsertLeft
-                        gridReorderRowKey: sidebarList.gridReorderRowKey
-                        gridReorderEdge: sidebarList.gridReorderEdge
                         dropSlotIndex: (sidebarList.dragTargetFolderId.length > 0 && sidebarList.dragTargetFolderId === groupId)
                             ? sidebarList.gridSlotIndex : -1
                         openStackId: sidebarList.openStackId
@@ -2797,7 +2829,6 @@ Item {
                         width: listView.width
                         pinnedCollapsed: (!sidebarList.organizerMode && sidebarList.tabManager) ? sidebarList.tabManager.pinnedCollapsed : false
                         pinnedCount: (!sidebarList.organizerMode && sidebarList.tabManager) ? sidebarList.tabManager.pinnedCount : 0
-                        todayCount: (!sidebarList.organizerMode && sidebarList.tabManager) ? sidebarList.tabManager.todayCount : 0
                         transform: [
                             Translate {
                                 y: sidebarList.displacementForRowIndex(dividerDelegate.index, sidebarList._layoutRevision)

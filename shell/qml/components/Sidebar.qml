@@ -195,7 +195,7 @@ Item {
         return qsTr("Can't move here")
     }
 
-    function requestMove(kind, id, wsId, anchorItem, options) {
+    function requestMove(kind, id, wsId, anchorItem, options, onAccepted) {
         if (!sidebar.tabManager || !wsId || wsId.length === 0)
             return false
         var opts = options ? Object.assign({}, options) : {}
@@ -210,25 +210,9 @@ Item {
             boundaryConfirm.openFor(kind, String(id), wsId, anchorItem || sidebar, opts)
             return false
         }
-        var doUnstack = Boolean(opts._unstackBeforeMove)
-        var doUnsplit = Boolean(opts._unsplitBeforeMove)
-        delete opts._folderTitle
-        delete opts._unstackBeforeMove
-        delete opts._unsplitBeforeMove
-        if (doUnstack)
-            sidebar.tabManager.unstackTab(Number(id))
-        if (doUnsplit)
-            sidebar.tabManager.unsplitTab(Number(id))
-        var res
-        if (kind === "group")
-            res = sidebar.tabManager.moveGroupToWorkspace(String(id), wsId, opts)
-        else if (kind === "stack")
-            res = sidebar.tabManager.moveStackToWorkspace(String(id), wsId, opts)
-        else if (kind === "split")
-            res = sidebar.tabManager.moveSplitGroupToWorkspace(String(id), wsId, opts)
-        else
-            res = sidebar.tabManager.moveTabToWorkspace(Number(id), wsId, opts)
-        return Boolean(res && res.ok)
+        if (onAccepted)
+            onAccepted()
+        return boundaryConfirm.executeMove(kind, String(id), wsId, opts)
     }
 
     function cancelActiveDrag() {
@@ -1093,21 +1077,13 @@ Item {
                 dOpts._folderTitle = dragState.title
             if (dragState.sourceKind === "popoverUnstack")
                 dOpts._unstackBeforeMove = true
-            var dotPre = sidebar.tabManager.checkMoveToWorkspace(dKind, dEntityId, wsId)
-            if (!dotPre.ok) {
-                var errTxt = moveReasonText(String(dotPre.code || ""))
-                if (errTxt.length > 0)
-                    sidebar.toastRequested(errTxt, false)
-            } else if (dotPre.needsConfirm) {
-                boundaryConfirm.openFor(dKind, dEntityId, wsId, dotItem || bottomStrip, dOpts)
-            } else {
+            requestMove(dKind, dEntityId, wsId, dotItem || bottomStrip, dOpts, function() {
                 if (dotItem) {
                     var dotCenter = dotItem.mapToItem(sidebar, dotItem.width * 0.5, dotItem.height * 0.5)
                     dragGhost.playAbsorbTo(dotCenter.x, dotCenter.y)
                 }
                 bottomStrip.pulseSpaceDotAbsorb(wsId)
-                requestMove(dKind, dEntityId, wsId, dotItem || bottomStrip, dOpts)
-            }
+            })
             dragState.reset()
             return
         }
@@ -1132,19 +1108,10 @@ Item {
                 cOpts._folderTitle = dragState.title
             if (dragState.sourceKind === "popoverUnstack")
                 cOpts._unstackBeforeMove = true
-            var crossPre = sidebar.tabManager.checkMoveToWorkspace(cKind, cEntityId, target.ws)
-            if (!crossPre.ok) {
-                var cErr = moveReasonText(String(crossPre.code || ""))
-                if (cErr.length > 0)
-                    sidebar.toastRequested(cErr, false)
-            } else if (crossPre.needsConfirm) {
-                var anchorRow = (crossHit.rowKey && crossHit.rowKey.length > 0)
-                    ? target.list.rowItemForKey(crossHit.rowKey)
-                    : null
-                boundaryConfirm.openFor(cKind, cEntityId, target.ws, anchorRow || target.list, cOpts)
-            } else {
-                requestMove(cKind, cEntityId, target.ws, target.list, cOpts)
-            }
+            var anchorRow = (crossHit.rowKey && crossHit.rowKey.length > 0)
+                ? target.list.rowItemForKey(crossHit.rowKey)
+                : null
+            requestMove(cKind, cEntityId, target.ws, anchorRow || target.list, cOpts)
             dragState.reset()
             return
         }
@@ -1546,27 +1513,8 @@ Item {
                     deferWorkspaceChanges: true
                     newTabPosition: sidebar.newTabPosition
                     travelGhost: travelGhost
-                    draggingTabId: (dragState.active && dragState.sourceListKey === "main" && dragState.sourceKind === "row" && !dragState.isStack && !dragState.isSplit) ? dragState.tabId : -1
-                    draggingStackId: (dragState.active && dragState.sourceListKey === "main" && dragState.sourceKind === "row" && dragState.isStack) ? dragState.stackId : ""
-                    draggingSplitGroupId: (dragState.active && dragState.sourceListKey === "main" && dragState.sourceKind === "row" && dragState.isSplit) ? dragState.splitGroupId : ""
-                    draggingGroupId: (dragState.active && dragState.sourceListKey === "main" && dragState.isGroup) ? dragState.groupId : ""
-                    dropTargetRowKey: (dragState.active && dragState.targetListKey === "main"
-                        && ((dragState.dwellReady && (dragState.dwellKind === "pinnedStack" || dragState.dwellKind === "folder"))
-                            || dragState.dropInsertEdge.length > 0))
-                        ? dragState.dwellTargetRowKey
-                        : ""
-                    dropInsertEdge: (dragState.active && dragState.targetListKey === "main") ? dragState.dropInsertEdge : ""
-                    dropBlocked: dragState.active && dragState.targetListKey === "main" && dragState.crossState === "blocked"
-                    splitDropTargetRowKey: (dragState.active && dragState.targetListKey === "main" && dragState.dwellReady && dragState.dwellKind === "splitTab")
-                        ? dragState.dwellTargetRowKey
-                        : ""
-                    splitDropInsertLeft: dragState.dwellInsertLeft
-                    dragTargetFolderId: (dragState.active && dragState.targetListKey === "main") ? dragState.dragTargetFolderId : ""
-                    dragFolderInsertIndex: (dragState.active && dragState.targetListKey === "main") ? dragState.dragFolderInsertIndex : -1
-                    gridReorderRowKey: (dragState.active && dragState.targetListKey === "main") ? dragState.gridReorderRowKey : ""
-                    gridReorderEdge: (dragState.active && dragState.targetListKey === "main") ? dragState.gridReorderEdge : ""
-                    gridSlotIndex: (dragState.active && dragState.targetListKey === "main" && dragState.dragTargetFolderId.length > 0
-                        && dragState.gridSlotOwner === "folder:" + dragState.dragTargetFolderId) ? dragState.gridSlotIndex : -1
+                    dragModel: dragState
+                    listKey: "main"
                     openStackId: (stackPopover.visible && !stackPopover.dragOutActive) ? stackPopover.stackId : ""
 
                     onNewTabRequested: sidebar.newTabRequested()

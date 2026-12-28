@@ -15,7 +15,6 @@ Item {
     property string layoutMode: "wide" // "wide" | "medium"
     property string currentPage: "general"
     // Search (§5.3): wired by SettingsPage.
-    property bool searchEnabled: false
     property string searchText: ""
     property bool searching: false
     property var searchCounts: ({})
@@ -32,7 +31,7 @@ Item {
     implicitWidth: isMedium ? Theme.settingsRailIconW : Theme.settingsRailW
 
     function focusSearch() {
-        if (railRoot.isMedium || !railRoot.searchEnabled)
+        if (railRoot.isMedium)
             return false
         searchInput.forceActiveFocus()
         searchInput.selectAll()
@@ -110,7 +109,6 @@ Item {
             visible: !railRoot.isMedium
             anchors.fill: parent
             radius: height / 2
-            opacity: railRoot.searchEnabled ? 1.0 : 0.55
             color: searchInput.activeFocus ? Theme.inkA(0.09) : Theme.settingsSearchFill
             border.width: 1
             border.color: searchInput.activeFocus ? Theme.withA(Theme.workspaceAccent, 0.55) : Theme.settingsEdge
@@ -144,7 +142,6 @@ Item {
                 anchors.right: clearBtn.visible ? clearBtn.left : parent.right
                 anchors.rightMargin: 6
                 anchors.verticalCenter: parent.verticalCenter
-                enabled: railRoot.searchEnabled
                 text: railRoot.searchText
                 clip: true
                 color: Theme.textPrimary
@@ -154,7 +151,7 @@ Item {
                 font.pixelSize: 13
                 font.hintingPreference: Font.PreferNoHinting
                 selectByMouse: true
-                activeFocusOnTab: railRoot.searchEnabled
+                activeFocusOnTab: true
 
                 onTextEdited: railRoot.searchTextEdited(text)
                 Keys.onPressed: function(event) { railRoot.searchKeyPressed(event) }
@@ -210,7 +207,6 @@ Item {
             width: Theme.settingsSearchH
             height: Theme.settingsSearchH
             radius: width / 2
-            opacity: railRoot.searchEnabled ? 1.0 : 0.55
             color: searchBtnMouse.containsMouse ? Theme.inkA(0.09) : Theme.settingsSearchFill
             border.width: 1
             border.color: Theme.settingsEdge
@@ -229,7 +225,6 @@ Item {
             MouseArea {
                 id: searchBtnMouse
                 anchors.fill: parent
-                enabled: railRoot.searchEnabled
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
                 onClicked: railRoot.searchButtonClicked()

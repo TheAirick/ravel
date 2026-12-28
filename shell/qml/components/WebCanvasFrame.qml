@@ -8,6 +8,12 @@ import "SplitReorder.js" as SplitReorder
 Item {
     id: canvasFrame
 
+    component FullscreenAnim: NumberAnimation {
+        duration: Motion.fullscreenMs
+        easing.type: Easing.BezierSpline
+        easing.bezierCurve: Motion.emilEaseOut
+    }
+
     property var tabManager: null
     property var startPageController: null
     property var mediaController: null
@@ -1744,38 +1750,22 @@ Item {
 
                 Behavior on x {
                     enabled: canvasFrame.fullscreenAnimating && Motion.scale > 0
-                    NumberAnimation {
-                        duration: Motion.fullscreenMs
-                        easing.type: Easing.BezierSpline
-                        easing.bezierCurve: Motion.emilEaseOut
-                    }
+                    FullscreenAnim {}
                 }
 
                 Behavior on y {
                     enabled: canvasFrame.fullscreenAnimating && Motion.scale > 0
-                    NumberAnimation {
-                        duration: Motion.fullscreenMs
-                        easing.type: Easing.BezierSpline
-                        easing.bezierCurve: Motion.emilEaseOut
-                    }
+                    FullscreenAnim {}
                 }
 
                 Behavior on width {
                     enabled: canvasFrame.fullscreenAnimating && Motion.scale > 0
-                    NumberAnimation {
-                        duration: Motion.fullscreenMs
-                        easing.type: Easing.BezierSpline
-                        easing.bezierCurve: Motion.emilEaseOut
-                    }
+                    FullscreenAnim {}
                 }
 
                 Behavior on height {
                     enabled: canvasFrame.fullscreenAnimating && Motion.scale > 0
-                    NumberAnimation {
-                        duration: Motion.fullscreenMs
-                        easing.type: Easing.BezierSpline
-                        easing.bezierCurve: Motion.emilEaseOut
-                    }
+                    FullscreenAnim {}
                 }
 
                 Loader {

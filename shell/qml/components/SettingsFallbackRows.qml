@@ -8,24 +8,15 @@ SettingsRows {
     property bool customCommandOpen: false
     property string customCommandError: ""
 
-    readonly property var discoveredBrowsers: (FallbackLauncher.availableBrowsers !== undefined)
-        ? FallbackLauncher.availableBrowsers
-        : []
-    readonly property string autoName: (FallbackLauncher.autoBrowserName !== undefined)
-        ? String(FallbackLauncher.autoBrowserName || "")
-        : String(FallbackLauncher.resolvedBrowserName() || "")
-    readonly property bool isDiscovering: (FallbackLauncher.discovering !== undefined)
-        ? Boolean(FallbackLauncher.discovering)
-        : false
+    readonly property var discoveredBrowsers: FallbackLauncher.availableBrowsers
+    readonly property string autoName: String(FallbackLauncher.autoBrowserName || "")
+    readonly property bool isDiscovering: Boolean(FallbackLauncher.discovering)
 
     readonly property var currentDescription: {
         // Bind to discoveredBrowsers and RavelConfig.fallbackBrowser so description updates live.
         var _dep1 = discoveredBrowsers
         var _dep2 = RavelConfig.fallbackBrowser
-        if (FallbackLauncher.describeBrowserValue !== undefined)
-            return FallbackLauncher.describeBrowserValue(_dep2)
-        var resolved = FallbackLauncher.resolvedBrowserName()
-        return { found: resolved.length > 0, name: resolved, commandPreview: "" }
+        return FallbackLauncher.describeBrowserValue(_dep2)
     }
 
     readonly property var dropdownModel: {
@@ -87,12 +78,7 @@ SettingsRows {
         return list
     }
 
-    Component.onCompleted: {
-        if (FallbackLauncher.ensureDiscovered !== undefined)
-            FallbackLauncher.ensureDiscovered()
-        else if (FallbackLauncher.refreshBrowsers !== undefined && discoveredBrowsers.length === 0)
-            FallbackLauncher.refreshBrowsers()
-    }
+    Component.onCompleted: FallbackLauncher.ensureDiscovered()
 
     function commitCustomCommand() {
         var cmd = fallbackRoot.commandField.text.trim()
@@ -100,12 +86,10 @@ SettingsRows {
             customCommandError = qsTr("Couldn't find that program.")
             return
         }
-        if (FallbackLauncher.describeBrowserValue !== undefined) {
-            var info = FallbackLauncher.describeBrowserValue(cmd)
-            if (!info || !info.found) {
-                customCommandError = qsTr("Couldn't find that program.")
-                return
-            }
+        var info = FallbackLauncher.describeBrowserValue(cmd)
+        if (!info || !info.found) {
+            customCommandError = qsTr("Couldn't find that program.")
+            return
         }
         customCommandError = ""
         RavelConfig.setFallbackBrowser(cmd)
@@ -144,7 +128,7 @@ SettingsRows {
             model: fallbackRoot.dropdownModel
             currentValue: fallbackRoot.customCommandOpen ? "__custom__" : RavelConfig.fallbackBrowser
             loadingText: fallbackRoot.isDiscovering ? qsTr("Looking for browsers\u2026") : ""
-            footerActionLabel: (FallbackLauncher.refreshBrowsers !== undefined) ? qsTr("Rescan") : ""
+            footerActionLabel: qsTr("Rescan")
             onActivated: function(v) {
                 var val = String(v)
                 if (val === "__custom__") {
@@ -161,10 +145,7 @@ SettingsRows {
                     RavelConfig.setFallbackBrowser(val)
                 }
             }
-            onFooterTriggered: {
-                if (FallbackLauncher.refreshBrowsers !== undefined)
-                    FallbackLauncher.refreshBrowsers()
-            }
+            onFooterTriggered: FallbackLauncher.refreshBrowsers()
         }
     }
 

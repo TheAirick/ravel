@@ -10,7 +10,6 @@ Item {
 
     property bool pinnedCollapsed: false
     property int pinnedCount: 0
-    property int todayCount: 0
     property bool pooled: false
 
     visible: !pooled
@@ -172,8 +171,6 @@ Item {
                     id: tidySparkleIcon
                     objectName: "dividerTidyButtonIcon"
                     anchors.verticalCenter: parent.verticalCenter
-                    hovered: tidyMouse.containsMouse
-                    pressed: tidyMouse.pressed
                     color: tidyMouse.containsMouse ? Theme.iconPrimary : Theme.iconSecondary
                 }
 

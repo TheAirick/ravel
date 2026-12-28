@@ -12,7 +12,6 @@ Item {
     property var tabManager: null
     property string dropTargetWorkspaceId: ""
     property string dropState: "" // "" | "accept" | "confirm" | "blocked"
-    property string dropBlockedReason: ""
     property bool dragActive: false
     property bool suppressTooltips: false
     // RAV-62 §4.3: Spaces where media plays (their dots wear the Space's colour), the one dot a

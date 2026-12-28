@@ -362,63 +362,8 @@ Item {
                     organizerMode: true
                     modelObjectName: "organizerListModel"
                     accentOverride: column.spaceAccent
-
-                    draggingTabId: (column.dragModel && column.dragModel.active
-                        && column.dragModel.sourceListKey === "organizer"
-                        && column.dragModel.sourceKind === "row"
-                        && !column.dragModel.isStack && !column.dragModel.isSplit)
-                        ? column.dragModel.tabId : -1
-                    draggingStackId: (column.dragModel && column.dragModel.active
-                        && column.dragModel.sourceListKey === "organizer"
-                        && column.dragModel.sourceKind === "row"
-                        && column.dragModel.isStack)
-                        ? column.dragModel.stackId : ""
-                    draggingSplitGroupId: (column.dragModel && column.dragModel.active
-                        && column.dragModel.sourceListKey === "organizer"
-                        && column.dragModel.sourceKind === "row"
-                        && column.dragModel.isSplit)
-                        ? column.dragModel.splitGroupId : ""
-                    draggingGroupId: (column.dragModel && column.dragModel.active
-                        && column.dragModel.sourceListKey === "organizer"
-                        && column.dragModel.isGroup)
-                        ? column.dragModel.groupId : ""
-
-                    dropTargetRowKey: (column.dragModel && column.dragModel.active
-                        && column.dragModel.targetListKey === "organizer"
-                        && ((column.dragModel.dwellReady
-                            && (column.dragModel.dwellKind === "pinnedStack" || column.dragModel.dwellKind === "folder"))
-                            || String(column.dragModel.dropInsertEdge || "").length > 0))
-                        ? String(column.dragModel.dwellTargetRowKey || "")
-                        : ""
-                    dropInsertEdge: (column.dragModel && column.dragModel.active && column.dragModel.targetListKey === "organizer")
-                        ? String(column.dragModel.dropInsertEdge || "")
-                        : ""
-                    dropBlocked: Boolean(column.dragModel && column.dragModel.active
-                        && column.dragModel.targetListKey === "organizer"
-                        && String(column.dragModel.crossState || "") === "blocked")
-                    splitDropTargetRowKey: (column.dragModel && column.dragModel.active
-                        && column.dragModel.targetListKey === "organizer"
-                        && column.dragModel.dwellReady && column.dragModel.dwellKind === "splitTab")
-                        ? String(column.dragModel.dwellTargetRowKey || "")
-                        : ""
-                    splitDropInsertLeft: column.dragModel ? Boolean(column.dragModel.dwellInsertLeft) : false
-                    dragTargetFolderId: (column.dragModel && column.dragModel.active && column.dragModel.targetListKey === "organizer")
-                        ? String(column.dragModel.dragTargetFolderId || "")
-                        : ""
-                    dragFolderInsertIndex: (column.dragModel && column.dragModel.active && column.dragModel.targetListKey === "organizer")
-                        ? Number(column.dragModel.dragFolderInsertIndex)
-                        : -1
-                    gridReorderRowKey: (column.dragModel && column.dragModel.active && column.dragModel.targetListKey === "organizer")
-                        ? String(column.dragModel.gridReorderRowKey || "")
-                        : ""
-                    gridReorderEdge: (column.dragModel && column.dragModel.active && column.dragModel.targetListKey === "organizer")
-                        ? String(column.dragModel.gridReorderEdge || "")
-                        : ""
-                    gridSlotIndex: (column.dragModel && column.dragModel.active && column.dragModel.targetListKey === "organizer"
-                        && String(column.dragModel.dragTargetFolderId || "").length > 0
-                        && String(column.dragModel.gridSlotOwner || "") === "folder:" + String(column.dragModel.dragTargetFolderId || ""))
-                        ? Number(column.dragModel.gridSlotIndex)
-                        : -1
+                    dragModel: column.dragModel
+                    listKey: "organizer"
 
                     onWorkspaceMissingChanged: {
                         if (workspaceMissing)

@@ -402,7 +402,6 @@ Item {
                             required viewMode
                             required groupColor
                             required childCount
-                            required activeInGroup
                             width: pageListView.width
                             enabled: false
                             suppressHoverHighlight: true
@@ -422,13 +421,10 @@ Item {
                             required isPinned
                             required isPeek
                             required groupColor
-                            required viewMode
-                            required tileCount
                             width: pageListView.width
                             enabled: false
                             tabManager: pageRoot.tabManager
                             workspaceId: pageRoot.workspaceId
-                            gridRowIndex: index
                             folderName: title
                             suppressHoverHighlight: true
                         }

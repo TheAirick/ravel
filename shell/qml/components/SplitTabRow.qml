@@ -577,7 +577,7 @@ Item {
                             ? Theme.inkA(0.13)
                             : ((pillHovered || splitRow.cardTabId === paneTabId) ? Theme.inkA(0.10) : Theme.inkA(0.06)))
                     // Solid while it is dragged: it passes over the other halves.
-                    color: held ? Theme.compositeOver(restingColor, Theme.glassSolid) : restingColor
+                    color: held ? Theme.over(restingColor, Theme.glassSolid) : restingColor
                     border.width: held || tradeTarget ? 1.5 : (paneActive ? 1 : 0)
                     border.color: held || tradeTarget
                         ? Theme.withA(Theme.workspaceAccent, 0.85)

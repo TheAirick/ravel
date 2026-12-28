@@ -101,6 +101,31 @@ GlassPopup {
             close()
     }
 
+    function executeMove(kind, id, wsId, options) {
+        if (!tabManager || !wsId || wsId.length === 0)
+            return false
+        var opts = options ? Object.assign({}, options) : {}
+        var doUnstack = Boolean(opts._unstackBeforeMove)
+        var doUnsplit = Boolean(opts._unsplitBeforeMove)
+        delete opts._folderTitle
+        delete opts._unstackBeforeMove
+        delete opts._unsplitBeforeMove
+        if (doUnstack)
+            tabManager.unstackTab(Number(id))
+        if (doUnsplit)
+            tabManager.unsplitTab(Number(id))
+        var res
+        if (kind === "group")
+            res = tabManager.moveGroupToWorkspace(String(id), wsId, opts)
+        else if (kind === "stack")
+            res = tabManager.moveStackToWorkspace(String(id), wsId, opts)
+        else if (kind === "split")
+            res = tabManager.moveSplitGroupToWorkspace(String(id), wsId, opts)
+        else
+            res = tabManager.moveTabToWorkspace(Number(id), wsId, opts)
+        return Boolean(res && res.ok)
+    }
+
     function confirmMove() {
         if (!tabManager || pendingWorkspaceId.length === 0) {
             close()
@@ -110,12 +135,11 @@ GlassPopup {
         var id = pendingId
         var wsId = pendingWorkspaceId
         var opts = pendingOptions ? Object.assign({}, pendingOptions) : {}
-        delete opts._folderTitle
-        delete opts._unstackBeforeMove
-        delete opts._unsplitBeforeMove
         opts.confirmBoundary = true
-        var doUnstack = unstackBeforeMove
-        var doUnsplit = unsplitBeforeMove
+        if (unstackBeforeMove)
+            opts._unstackBeforeMove = true
+        if (unsplitBeforeMove)
+            opts._unsplitBeforeMove = true
         // N-2: Clear pending payload immediately so a double-click during exit animation cannot re-run the move.
         pendingKind = ""
         pendingId = ""
@@ -125,19 +149,7 @@ GlassPopup {
         unsplitBeforeMove = false
         close()
 
-        if (doUnstack)
-            tabManager.unstackTab(Number(id))
-        if (doUnsplit)
-            tabManager.unsplitTab(Number(id))
-
-        if (kind === "group")
-            tabManager.moveGroupToWorkspace(id, wsId, opts)
-        else if (kind === "stack")
-            tabManager.moveStackToWorkspace(id, wsId, opts)
-        else if (kind === "split")
-            tabManager.moveSplitGroupToWorkspace(id, wsId, opts)
-        else
-            tabManager.moveTabToWorkspace(Number(id), wsId, opts)
+        executeMove(kind, id, wsId, opts)
     }
 
     readonly property string bodyText: {

@@ -5,8 +5,6 @@ import Ravel.Shell
 SettingsBoostsRows {
     id: boostsRoot
 
-    property var pageHost: null
-
     property string boostCreateFeedback: ""
     property bool boostCreateFeedbackError: false
 

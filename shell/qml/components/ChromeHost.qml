@@ -384,7 +384,7 @@ Item {
         if (host._transitionGuard)
             return
         var sidebarAnimsRunning = sidebarXAnim.running || sidebarYAnim.running
-            || sidebarHAnim.running || peekCardFadeAnim.running || peekShadowFadeAnim.running
+            || sidebarHAnim.running || peekCardFadeAnim.running
             || (sidebarContainer.fadeOnlyPeek && sidebarOpacityAnim.running)
         var anyCanvasRunning = host.externalCanvasAnimating
         if (!sidebarAnimsRunning && !anyCanvasRunning) {
@@ -1150,44 +1150,7 @@ Item {
                 }
             }
 
-            // Silky analytic Gaussian drop shadow for floating peek card (§1.5, 0 12 32 black α0.45 feel, zero FBO).
-            // Cross-fades out smoothly during pin-from-peek; bound to sidebarCollapsed so clearing
-            // pinFromPeekAnimating on landing never snaps opacity back to 1.0.
-            Item {
-                id: peekShadow
-                objectName: "sidebarPeekShadow"
-                anchors.fill: parent
-                visible: sidebarContainer.isFloatingPeek
-                opacity: host.sidebarCollapsed ? 1.0 : 0.0
-                z: -2
-
-                Behavior on opacity {
-                    enabled: host.pinFromPeekAnimating && Motion.scale > 0
-                    NumberAnimation {
-                        id: peekShadowFadeAnim
-                        duration: Motion.sidebarExpand
-                        easing.type: Easing.BezierSpline
-                        easing.bezierCurve: Motion.easeOutCurve
-                        onRunningChanged: {
-                            if (!running)
-                                Qt.callLater(host.settleAnimationsIfIdle)
-                        }
-                    }
-                }
-
-                SoftShadow {
-                    objectName: "sidebarPeekSoftShadow"
-                    anchors.fill: parent
-                    radius: Theme.radiusControl
-                    blurSigma: 14.0
-                    spread: 32.0
-                    offsetY: 10.0
-                    shadowColor: Qt.rgba(0, 0, 0, Theme.dark ? 0.50 : 0.28)
-                    active: sidebarContainer.isFloatingPeek
-                }
-            }
-
-            // Floating GPU frosted-glass peek card surface + 1 px hairline rim (§1.5, §2.11).
+            // Floating GPU frosted-glass peek card surface + analytic Gaussian drop shadow (§1.5, §2.11).
             // Bound to sidebarCollapsed so cross-fading 1.0 -> 0.0 over Motion.sidebarExpand during
             // pin-from-peek lands cleanly at 0.0 before peekSurfaceVisible turns off (zero flicker).
             Item {
@@ -1210,6 +1173,18 @@ Item {
                                 Qt.callLater(host.settleAnimationsIfIdle)
                         }
                     }
+                }
+
+                SoftShadow {
+                    objectName: "sidebarPeekSoftShadow"
+                    anchors.fill: parent
+                    z: -1
+                    radius: Theme.radiusControl
+                    blurSigma: 14.0
+                    spread: 32.0
+                    offsetY: 10.0
+                    shadowColor: Qt.rgba(0, 0, 0, Theme.dark ? 0.50 : 0.28)
+                    active: sidebarContainer.isFloatingPeek
                 }
 
                 FrostedBackdrop {
