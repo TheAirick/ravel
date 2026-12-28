@@ -4,6 +4,8 @@
 #include "engine/CrashDiagnostics.h"
 #include "engine/CrashLogStore.h"
 #include "engine/RavelWebViewItem.h"
+#include "engine/VerifyHttp.h"
+#include "engine/VerifySupport.h"
 #include "media/MediaController.h"
 #include "model/TabManager.h"
 
@@ -29,15 +31,12 @@
 #include <QQuickWindow>
 #include <QSGRendererInterface>
 #include <QStringList>
-#include <QThread>
 
-#include <arpa/inet.h>
 #include <chrono>
 #include <csignal>
 #include <functional>
 #include <iostream>
 #include <netinet/in.h>
-#include <poll.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -94,68 +93,8 @@ void collectShaderSourceWarnings(QtMsgType type, QMessageLogContext const& conte
         g_previousMessageHandler(type, context, message);
 }
 
-struct Harness {
-    int failures { 0 };
-
-    void step(QString const& name, bool ok, QString const& detail = QString())
-    {
-        QString const line = QStringLiteral("ravel-shell: verify-crash [%1] %2%3")
-                                 .arg(name, ok ? QStringLiteral("PASS") : QStringLiteral("FAIL"),
-                                     detail.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(detail));
-        if (ok) {
-            std::cout << line.toStdString() << "\n" << std::flush;
-        } else {
-            ++failures;
-            std::cerr << line.toStdString() << "\n" << std::flush;
-        }
-    }
-
-    static bool pumpUntil(std::function<bool()> const& pred, int timeoutMs)
-    {
-        QElapsedTimer t;
-        t.start();
-        while (t.elapsed() < timeoutMs) {
-            QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
-            if (pred())
-                return true;
-            QThread::msleep(5);
-        }
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
-        return pred();
-    }
-
-    static void pumpMs(int ms)
-    {
-        pumpUntil([] { return false; }, ms);
-    }
-
-    static QString evalJs(RavelWebViewItem* view, QString const& script, int timeoutMs = 3000)
-    {
-        if (!view)
-            return {};
-        auto done = std::make_shared<bool>(false);
-        auto out = std::make_shared<QString>();
-        view->evaluateJavaScript(script, [done, out](QString const& res) {
-            *out = res;
-            *done = true;
-        });
-        pumpUntil([&]() { return *done; }, timeoutMs);
-        return *out;
-    }
-};
-
-QQuickItem* findItem(QQuickItem* root, QString const& objectName)
-{
-    if (!root)
-        return nullptr;
-    if (root->objectName() == objectName)
-        return root;
-    for (QQuickItem* child : root->childItems()) {
-        if (auto* hit = findItem(child, objectName))
-            return hit;
-    }
-    return nullptr;
-}
+using Harness = VerifySupport::EngineHarness;
+using VerifySupport::findItem;
 
 // The card for `tabId`, if it is on screen (opaque enough to read).
 QQuickItem* shownCard(QQuickWindow* window, int tabId)
@@ -196,24 +135,8 @@ PageProblemFixtureServer::~PageProblemFixtureServer()
 bool PageProblemFixtureServer::start()
 {
     stop();
-    int const fd = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if (fd < 0)
+    if (!VerifyHttp::listenOn(INADDR_LOOPBACK, 16, m_listenFd, m_port))
         return false;
-    int opt = 1;
-    ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
-    sockaddr_in addr {};
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    addr.sin_port = 0;
-    socklen_t len = sizeof(addr);
-    if (::bind(fd, reinterpret_cast<sockaddr const*>(&addr), sizeof(addr)) != 0
-        || ::getsockname(fd, reinterpret_cast<sockaddr*>(&addr), &len) != 0
-        || ::listen(fd, 16) != 0) {
-        ::close(fd);
-        return false;
-    }
-    m_listenFd = fd;
-    m_port = ntohs(addr.sin_port);
     m_stop.store(false);
     m_thread = std::thread([this]() { runLoop(); });
     return true;
@@ -229,31 +152,17 @@ void PageProblemFixtureServer::stop()
             t.join();
     }
     m_slowThreads.clear();
-    if (m_listenFd >= 0) {
-        ::close(m_listenFd);
-        m_listenFd = -1;
-    }
-    m_port = 0;
+    VerifyHttp::closeListener(m_listenFd, m_port);
 }
 
 QString PageProblemFixtureServer::baseUrl() const
 {
-    return QStringLiteral("http://127.0.0.1:%1").arg(m_port);
+    return VerifyHttp::baseUrl(INADDR_LOOPBACK, m_port);
 }
 
 void PageProblemFixtureServer::runLoop()
 {
-    while (!m_stop.load()) {
-        pollfd pfd {};
-        pfd.fd = m_listenFd;
-        pfd.events = POLLIN;
-        if (::poll(&pfd, 1, 50) <= 0)
-            continue;
-        int const client = ::accept(m_listenFd, nullptr, nullptr);
-        if (client < 0)
-            continue;
-        handleClient(client);
-    }
+    VerifyHttp::serve(m_listenFd, m_stop, [this](int client) { handleClient(client); });
 }
 
 void PageProblemFixtureServer::answerSlowly(int fd)
@@ -275,22 +184,7 @@ void PageProblemFixtureServer::answerSlowly(int fd)
 
 void PageProblemFixtureServer::handleClient(int fd)
 {
-    QByteArray req;
-    QElapsedTimer t;
-    t.start();
-    while (t.elapsed() < 3000 && !req.contains("\r\n\r\n")) {
-        pollfd pfd {};
-        pfd.fd = fd;
-        pfd.events = POLLIN;
-        if (::poll(&pfd, 1, 100) <= 0)
-            continue;
-        char buf[4096];
-        ssize_t const n = ::recv(fd, buf, sizeof(buf), 0);
-        if (n <= 0)
-            break;
-        req.append(buf, n);
-    }
-    QByteArray path = req.left(req.indexOf('\n')).trimmed().split(' ').value(1);
+    QByteArray path = VerifyHttp::readTarget(fd);
     if (qsizetype const q = path.indexOf('?'); q >= 0)
         path = path.left(q);
 
@@ -313,19 +207,12 @@ void PageProblemFixtureServer::handleClient(int fd)
         resp = httpResponse(m_spontaneousHangPagesServed.fetch_add(1) == 0 ? kSpontaneousHangPage : kHangRecoveredPage);
     else
         resp = QByteArrayLiteral("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
-    qsizetype sent = 0;
-    while (sent < resp.size()) {
-        ssize_t const n = ::send(fd, resp.constData() + sent, static_cast<size_t>(resp.size() - sent), MSG_NOSIGNAL);
-        if (n <= 0)
-            break;
-        sent += n;
-    }
-    ::close(fd);
+    VerifyHttp::sendAndClose(fd, resp);
 }
 
 void runPageProblemVerify(QQmlApplicationEngine& engine, PageProblemFixtureServer const& server, QList<QQmlError> const& qmlWarnings)
 {
-    Harness h;
+    Harness h(QStringLiteral("crash"));
     auto* root = engine.rootObjects().isEmpty() ? nullptr : engine.rootObjects().first();
     auto* window = qobject_cast<QQuickWindow*>(root);
     auto* tabs = root ? root->findChild<TabManager*>(QStringLiteral("tabManager")) : nullptr;
@@ -339,16 +226,8 @@ void runPageProblemVerify(QQmlApplicationEngine& engine, PageProblemFixtureServe
     QString const base = server.baseUrl();
     QString const shotDir = qEnvironmentVariable("RAVEL_CRASH_SHOT_DIR");
     auto shoot = [&](QString const& name) {
-        if (shotDir.isEmpty())
-            return;
-        QDir().mkpath(shotDir);
-        for (QString const& mode : { QStringLiteral("light"), QStringLiteral("dark") }) {
-            config->setThemeMode(mode);
-            Harness::pumpMs(450);
-            window->grabWindow().save(QDir(shotDir).filePath(QStringLiteral("%1-%2.png").arg(name, mode)));
-        }
-        config->setThemeMode(QStringLiteral("dark"));
-        Harness::pumpMs(200);
+        VerifySupport::shootThemes(window, config, shotDir, name,
+            { QStringLiteral("light"), QStringLiteral("dark") }, 450, 200);
     };
 
     // ---- 1. A page whose renderer is killed shows the crash card ----

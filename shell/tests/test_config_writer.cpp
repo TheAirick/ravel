@@ -1591,16 +1591,7 @@ void testAutomationSpaceLoginsOffMigration()
     QString const themePath = tmp.filePath(QStringLiteral("theme.toml"));
     QString const migPath = tmp.filePath(QStringLiteral("state/ravel/migrations.json"));
 
-    auto writeText = [](QString const& path, QByteArray const& data) {
-        QFile f(path);
-        return f.open(QIODevice::WriteOnly | QIODevice::Truncate) && f.write(data) == data.size();
-    };
-    auto readText = [](QString const& path) {
-        QFile f(path);
-        return f.open(QIODevice::ReadOnly | QIODevice::Text) ? QString::fromUtf8(f.readAll()) : QString();
-    };
-
-    expect(writeText(cfgPath, QByteArrayLiteral(
+    expect(writeTextFile(cfgPath, QByteArrayLiteral(
                "[automation]\n"
                "enabled = true\n"
                "\n"
@@ -1634,7 +1625,7 @@ void testAutomationSpaceLoginsOffMigration()
             && cfg.spaceEffectiveLoginsMode(QStringLiteral("test")) == QStringLiteral("shared")
             && cfg.spaceAutomationAllowAuth(QStringLiteral("test")),
         QStringLiteral("RAV-49: Personal and Test Spaces stay untouched on Share"));
-    expect(readText(migPath).contains(QStringLiteral("\"automation_space_logins_off_v1\":true")),
+    expect(QString::fromUtf8(readRawFile(migPath)).contains(QStringLiteral("\"automation_space_logins_off_v1\":true")),
         QStringLiteral("RAV-49: migration flag written to migrations.json"));
 
     // Case B: User turns Share back on for Automation Space; re-running migration must NOT flip it back.
@@ -1653,7 +1644,7 @@ void testAutomationSpaceLoginsOffMigration()
         QTemporaryDir sbTmp;
         QString const sbCfgPath = sbTmp.filePath(QStringLiteral("config.toml"));
         QString const sbMigPath = sbTmp.filePath(QStringLiteral("migrations.json"));
-        expect(writeText(sbCfgPath, QByteArrayLiteral(
+        expect(writeTextFile(sbCfgPath, QByteArrayLiteral(
                    "[automation]\n"
                    "enabled = true\n"
                    "\n"
@@ -1667,7 +1658,7 @@ void testAutomationSpaceLoginsOffMigration()
         sbCfg.setPersistenceEnabled(true);
         expect(!sbCfg.migrateAutomationSpaceLoginsOffOnce(sbMigPath)
                 && sbCfg.spaceEffectiveLoginsMode(QStringLiteral("automation")) == QStringLiteral("sandboxed")
-                && readText(sbMigPath).contains(QStringLiteral("\"automation_space_logins_off_v1\":true")),
+                && QString::fromUtf8(readRawFile(sbMigPath)).contains(QStringLiteral("\"automation_space_logins_off_v1\":true")),
             QStringLiteral("RAV-49: sandboxed Automation Space stays sandboxed and records flag"));
     }
 
@@ -1681,7 +1672,7 @@ void testAutomationSpaceLoginsOffMigration()
         freshCfg.setPersistenceEnabled(true);
         expect(!freshCfg.migrateAutomationSpaceLoginsOffOnce(freshMigPath)
                 && !QFileInfo::exists(freshCfgPath)
-                && readText(freshMigPath).contains(QStringLiteral("\"automation_space_logins_off_v1\":true")),
+                && QString::fromUtf8(readRawFile(freshMigPath)).contains(QStringLiteral("\"automation_space_logins_off_v1\":true")),
             QStringLiteral("RAV-49: fresh config stays untouched and records migration flag"));
     }
 
@@ -1690,7 +1681,7 @@ void testAutomationSpaceLoginsOffMigration()
         QTemporaryDir roTmp;
         QString const roCfgPath = roTmp.filePath(QStringLiteral("config.toml"));
         QString const roMigPath = roTmp.filePath(QStringLiteral("migrations.json"));
-        expect(writeText(roCfgPath, QByteArrayLiteral(
+        expect(writeTextFile(roCfgPath, QByteArrayLiteral(
                    "[automation]\n"
                    "enabled = true\n"
                    "\n"
@@ -1778,10 +1769,6 @@ void testLifecycleKindTablesAndMigration()
     QTemporaryDir tmp;
     QString const cfgPath = tmp.filePath(QStringLiteral("config.toml"));
     QString const themePath = tmp.filePath(QStringLiteral("theme.toml"));
-    auto readAll = [&]() {
-        QFile f(cfgPath);
-        return f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()) : QString();
-    };
     {
         // Old keys: exempt_pinned = true and discard_after = "2h". Changing any default migrates both.
         QFile f(cfgPath);
@@ -1794,7 +1781,7 @@ void testLifecycleKindTablesAndMigration()
     expect(cfg.lifecycleHasLegacyKeys(), QStringLiteral("legacy lifecycle keys are noticed"));
     expect(cfg.setLifecycleKindSleep(QStringLiteral("essentials"), QStringLiteral("doze")), QStringLiteral("set Essentials to Doze"));
     cfg.flushPendingWrites();
-    QString const after = readAll();
+    QString const after = QString::fromUtf8(readRawFile(cfgPath));
     expect(after.contains(QStringLiteral("[lifecycle.essentials]\nsleep = \"doze\""))
             && after.contains(QStringLiteral("[lifecycle.pinned]\nsleep = \"freeze\""))
             && after.contains(QStringLiteral("[lifecycle.today]\nsleep = \"unload\"\nunload_after = \"2h\""))
@@ -1809,7 +1796,7 @@ void testLifecycleKindTablesAndMigration()
     expect(cfg.setLifecycleKindSleep(QStringLiteral("pinned"), QString()), QStringLiteral("Use default clears the table"));
     cfg.setLifecycleNotificationsDoze(false);
     cfg.flushPendingWrites();
-    QString const after2 = readAll();
+    QString const after2 = QString::fromUtf8(readRawFile(cfgPath));
     expect(after2.contains(QStringLiteral("unload_after = \"45m\"")) && !after2.contains(QStringLiteral("[lifecycle.pinned]"))
             && after2.contains(QStringLiteral("notifications_doze = false")),
         QStringLiteral("kind writes and Use default:\n%1").arg(after2));
@@ -1823,7 +1810,7 @@ void testLifecycleKindTablesAndMigration()
 
     cfg.resetCategory(QStringLiteral("lifecycle"));
     cfg.flushPendingWrites();
-    QString const after3 = readAll();
+    QString const after3 = QString::fromUtf8(readRawFile(cfgPath));
     expect(!after3.contains(QStringLiteral("[lifecycle.")) && cfg.lifecycleNotificationsDoze(),
         QStringLiteral("Reset Performance clears every sleep table:\n%1").arg(after3));
 }

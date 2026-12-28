@@ -1,6 +1,7 @@
 #include "lifecycle/SleepUiVerify.h"
 
 #include "config/RavelConfig.h"
+#include "engine/VerifySupport.h"
 #include "lifecycle/TabLifecycleManager.h"
 #include "lifecycle/TabMemorySampler.h"
 #include "model/TabManager.h"
@@ -31,57 +32,10 @@ namespace Ravel {
 
 namespace {
 
-struct Checks {
-    int failures { 0 };
-    void step(QString const& name, bool ok, QString const& detail = QString())
-    {
-        QString const line = QStringLiteral("%1 %2%3").arg(ok ? QStringLiteral("PASS") : QStringLiteral("FAIL"), name,
-            detail.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(detail));
-        if (ok) {
-            std::cout << line.toStdString() << "\n" << std::flush;
-        } else {
-            ++failures;
-            std::cerr << line.toStdString() << "\n" << std::flush;
-        }
-    }
-};
-
-bool pumpUntil(std::function<bool()> const& pred, int timeoutMs)
-{
-    QElapsedTimer t;
-    t.start();
-    while (t.elapsed() < timeoutMs) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
-        if (pred())
-            return true;
-        QThread::msleep(5);
-    }
-    QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
-    return pred();
-}
-
-void pumpMs(int ms)
-{
-    QElapsedTimer t;
-    t.start();
-    while (t.elapsed() < ms) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-        QThread::msleep(5);
-    }
-}
-
-QQuickItem* findItem(QQuickItem* root, QString const& name)
-{
-    if (!root)
-        return nullptr;
-    if (root->objectName() == name)
-        return root;
-    for (QQuickItem* child : root->childItems()) {
-        if (auto* found = findItem(child, name))
-            return found;
-    }
-    return nullptr;
-}
+using VerifySupport::Checks;
+using VerifySupport::findItem;
+using VerifySupport::pumpMs;
+using VerifySupport::pumpUntil;
 
 void findItemsWithPrefix(QQuickItem* root, QString const& prefix, QList<QQuickItem*>& out)
 {

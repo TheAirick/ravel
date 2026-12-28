@@ -12,6 +12,7 @@
 #include <QTemporaryDir>
 #include <QThread>
 
+#include <algorithm>
 #include <atomic>
 #include <iostream>
 #include <sys/stat.h>
@@ -174,36 +175,28 @@ void testErikFixturesAndDedupAndMimeapps()
 
     QVector<BrowserCandidate> const found = BrowserDiscovery::discoverBrowsers(env);
 
-    auto findById = [&](QString const& id) -> BrowserCandidate const* {
-        for (auto const& c : found) {
-            if (c.id == id)
-                return &c;
-        }
-        return nullptr;
-    };
-
-    expect(findById(QStringLiteral("ardia.desktop")) != nullptr, QStringLiteral("ardia.desktop discovered"));
-    expect(findById(QStringLiteral("ardia-nightly.desktop")) != nullptr, QStringLiteral("ardia-nightly.desktop discovered"));
+    expect(findById(found, QStringLiteral("ardia.desktop")) != nullptr, QStringLiteral("ardia.desktop discovered"));
+    expect(findById(found, QStringLiteral("ardia-nightly.desktop")) != nullptr, QStringLiteral("ardia-nightly.desktop discovered"));
 
     int heliumCount = 0;
     for (auto const& c : found) {
         if (c.name.compare(QStringLiteral("Helium"), Qt::CaseInsensitive) == 0)
             ++heliumCount;
     }
-    expect(heliumCount == 1 && findById(QStringLiteral("helium.desktop")) != nullptr,
+    expect(heliumCount == 1 && findById(found, QStringLiteral("helium.desktop")) != nullptr,
         QStringLiteral("helium.desktop + PATH helium dedups to 1 Helium (desktop entry wins)"));
 
-    auto const* zen = findById(QStringLiteral("app.zen_browser.zen.desktop"));
+    auto const* zen = findById(found, QStringLiteral("app.zen_browser.zen.desktop"));
     expect(zen != nullptr
             && zen->argTemplate.contains(QStringLiteral("@@u"))
             && zen->argTemplate.contains(QStringLiteral("@@"))
             && !zen->argTemplate.contains(QStringLiteral("--new-window")),
         QStringLiteral("Zen Flatpak entry discovered with @@u %u @@ intact and [Desktop Action] ignored"));
 
-    expect(findById(QStringLiteral("chi.desktop")) == nullptr, QStringLiteral("chi.desktop (NoDisplay) excluded"));
-    expect(findById(QStringLiteral("ask.desktop")) == nullptr, QStringLiteral("ask.desktop (no http MIME) excluded"));
+    expect(findById(found, QStringLiteral("chi.desktop")) == nullptr, QStringLiteral("chi.desktop (NoDisplay) excluded"));
+    expect(findById(found, QStringLiteral("ask.desktop")) == nullptr, QStringLiteral("ask.desktop (no http MIME) excluded"));
 
-    auto const* lb = findById(QStringLiteral("org.ladybird.Ladybird.desktop"));
+    auto const* lb = findById(found, QStringLiteral("org.ladybird.Ladybird.desktop"));
     expect(lb != nullptr && !lb->autoEligible, QStringLiteral("Ladybird present with autoEligible=false"));
 
     auto const autoPick = BrowserDiscovery::resolveAuto(found);
@@ -333,37 +326,27 @@ void testPrecedenceExclusionsExecAndLimits()
     auto const found = BrowserDiscovery::discoverBrowsers(env);
     expect(timer.elapsed() < 2000, QStringLiteral("FIFO trap.desktop skipped without blocking"));
 
-    auto hasId = [&](QString const& id) {
-        for (auto const& c : found) {
-            if (c.id == id)
-                return true;
-        }
-        return false;
-    };
-
     // Check precedence
-    bool foundUserFirefox = false;
-    for (auto const& c : found) {
-        if (c.id == QStringLiteral("firefox.desktop"))
-            foundUserFirefox = (c.name == QStringLiteral("User Firefox"));
-    }
+    auto const* firefox = findById(found, QStringLiteral("firefox.desktop"));
+    bool const foundUserFirefox = firefox && firefox->name == QStringLiteral("User Firefox")
+        && std::ranges::count(found, firefox->id, &BrowserCandidate::id) == 1;
     expect(foundUserFirefox, QStringLiteral("user dir shadows system dir for firefox.desktop"));
-    expect(!hasId(QStringLiteral("chromium.desktop")), QStringLiteral("Hidden=true in user dir hides system chromium.desktop"));
+    expect(!findById(found, QStringLiteral("chromium.desktop")), QStringLiteral("Hidden=true in user dir hides system chromium.desktop"));
 
     // Check exclusions
-    expect(!hasId(QStringLiteral("ravel.desktop")), QStringLiteral("ravel.desktop excluded"));
-    expect(!hasId(QStringLiteral("ravel-fp.desktop")), QStringLiteral("flatpak com.ravelbrowser.Ravel excluded"));
-    expect(!hasId(QStringLiteral("ravel-ai.desktop")), QStringLiteral("Ravel.AppImage excluded"));
-    expect(!hasId(QStringLiteral("disp1.desktop")), QStringLiteral("xdg-open excluded"));
-    expect(!hasId(QStringLiteral("disp2.desktop")), QStringLiteral("gio excluded"));
-    expect(!hasId(QStringLiteral("self.desktop")), QStringLiteral("test binary self executable excluded"));
-    expect(!hasId(QStringLiteral("bad-quoted-u.desktop")), QStringLiteral("quoted \"%u\" rejected"));
-    expect(!hasId(QStringLiteral("bad-semicolon.desktop")), QStringLiteral("unquoted ';' rejected"));
-    expect(!hasId(QStringLiteral("bad-pipe.desktop")), QStringLiteral("unquoted '|' rejected"));
-    expect(!hasId(QStringLiteral("bad-shell.desktop")), QStringLiteral("sh -c rejected"));
-    expect(!hasId(QStringLiteral("bad-env-shell.desktop")), QStringLiteral("env sh -c rejected"));
-    expect(!hasId(QStringLiteral("huge.desktop")), QStringLiteral("65 KiB desktop file skipped"));
-    expect(!hasId(QStringLiteral("trap.desktop")), QStringLiteral("FIFO desktop file skipped"));
+    expect(!findById(found, QStringLiteral("ravel.desktop")), QStringLiteral("ravel.desktop excluded"));
+    expect(!findById(found, QStringLiteral("ravel-fp.desktop")), QStringLiteral("flatpak com.ravelbrowser.Ravel excluded"));
+    expect(!findById(found, QStringLiteral("ravel-ai.desktop")), QStringLiteral("Ravel.AppImage excluded"));
+    expect(!findById(found, QStringLiteral("disp1.desktop")), QStringLiteral("xdg-open excluded"));
+    expect(!findById(found, QStringLiteral("disp2.desktop")), QStringLiteral("gio excluded"));
+    expect(!findById(found, QStringLiteral("self.desktop")), QStringLiteral("test binary self executable excluded"));
+    expect(!findById(found, QStringLiteral("bad-quoted-u.desktop")), QStringLiteral("quoted \"%u\" rejected"));
+    expect(!findById(found, QStringLiteral("bad-semicolon.desktop")), QStringLiteral("unquoted ';' rejected"));
+    expect(!findById(found, QStringLiteral("bad-pipe.desktop")), QStringLiteral("unquoted '|' rejected"));
+    expect(!findById(found, QStringLiteral("bad-shell.desktop")), QStringLiteral("sh -c rejected"));
+    expect(!findById(found, QStringLiteral("bad-env-shell.desktop")), QStringLiteral("env sh -c rejected"));
+    expect(!findById(found, QStringLiteral("huge.desktop")), QStringLiteral("65 KiB desktop file skipped"));
+    expect(!findById(found, QStringLiteral("trap.desktop")), QStringLiteral("FIFO desktop file skipped"));
 
     // Check complex Exec expansion
     auto const complexSpec = BrowserDiscovery::resolveLaunch(
@@ -409,11 +392,7 @@ void testPrecedenceExclusionsExecAndLimits()
     limitEnv.dataDirs = { limitDir.filePath(QStringLiteral("share")) };
     limitEnv.pathDirs = { binDir };
     auto const limitFound = BrowserDiscovery::discoverBrowsers(limitEnv);
-    bool foundOverflow = false;
-    for (auto const& c : limitFound) {
-        if (c.id == QStringLiteral("zzzz-4001.desktop"))
-            foundOverflow = true;
-    }
+    bool const foundOverflow = findById(limitFound, QStringLiteral("zzzz-4001.desktop")) != nullptr;
     expect(!foundOverflow, QStringLiteral("4001st desktop file is ignored by 4000-file cap"));
 }
 

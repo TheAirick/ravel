@@ -252,33 +252,34 @@ void runMediaSpacesVerify(QQmlApplicationEngine& engine)
     int const personalTab = tabs->createTabInWorkspace(personal, dataUrl(QStringLiteral("Slow Tides")), false);
     int const privateTab = tabs->createTabInWorkspace(sandboxed, dataUrl(QStringLiteral("Private video")), false);
     tabs->setTabEssential(essentialTab, true);
-    QSet<int> const mediaTabs { testTab, workTab, personalTab, privateTab, essentialTab };
-    QSet<int> initialLoaded;
-    QList<QMetaObject::Connection> loadConns;
-    auto trackView = [&](int tabId, RavelWebViewItem* view) {
-        if (!view || !mediaTabs.contains(tabId) || initialLoaded.contains(tabId))
-            return;
-        if (!view->isLoading() && !view->title().isEmpty()) {
-            initialLoaded.insert(tabId);
-            return;
+    auto loadTabsAndWait = [&](QSet<int> const& ids, bool returnHome = false) {
+        QSet<int> loaded;
+        // A local context disconnects both signals before the captured state expires.
+        QObject context;
+        auto trackView = [&](int tabId, RavelWebViewItem* view) {
+            if (!view || !ids.contains(tabId) || loaded.contains(tabId))
+                return;
+            if (!view->isLoading() && !view->title().isEmpty()) {
+                loaded.insert(tabId);
+                return;
+            }
+            QObject::connect(view, &RavelWebViewItem::loadFinished, &context, [&, tabId](QString const&) {
+                loaded.insert(tabId);
+            });
+        };
+        QObject::connect(tabs, &TabManager::tabWebViewAttached, &context, trackView);
+        for (int id : ids) {
+            tabs->setTabLoaded(id, true);
+            if (auto const* t = tabs->tabById(id); t && t->webView)
+                trackView(id, t->webView);
         }
-        loadConns.append(QObject::connect(view, &RavelWebViewItem::loadFinished, tabs, [&, tabId](QString const&) {
-            initialLoaded.insert(tabId);
-        }));
+        if (returnHome) {
+            tabs->switchWorkspace(personal);
+            tabs->activateTab(personalHome);
+        }
+        pumpUntil([&]() { return loaded.size() == ids.size(); }, 8000);
     };
-    loadConns.append(QObject::connect(tabs, &TabManager::tabWebViewAttached, tabs, [&](int tabId, RavelWebViewItem* view) {
-        trackView(tabId, view);
-    }));
-    for (int id : mediaTabs) {
-        tabs->setTabLoaded(id, true);
-        if (auto const* t = tabs->tabById(id); t && t->webView)
-            trackView(id, t->webView);
-    }
-    tabs->switchWorkspace(personal);
-    tabs->activateTab(personalHome);
-    pumpUntil([&]() { return initialLoaded.size() == mediaTabs.size(); }, 8000);
-    for (auto const& conn : loadConns)
-        QObject::disconnect(conn);
+    loadTabsAndWait({ testTab, workTab, personalTab, privateTab, essentialTab }, true);
     pumpMs(150);
 
     auto play = [&](int tabId, QString const& title, QString const& artist, double pos, double dur) {
@@ -1389,6 +1390,48 @@ void runMediaSpacesVerify(QQmlApplicationEngine& engine)
                     .arg(asyncWsHome).arg(staleIgnored).arg(pipClosePollKept).arg(pipKept).arg(matrixDetail));
         }
 
+        struct StackCheck {
+            bool peek;
+            bool singleUpper;
+            int visibleCount;
+            int upperTab;
+            bool upperPaused;
+        };
+        auto checkStack = [&](bool ready, int fanSettleMs) {
+            pumpMs(150);
+            QQuickItem* peek0 = findVisible(content, QStringLiteral("miniPlayerPeekEdge_0"));
+            QQuickItem* cCard = card();
+            bool const peek = ready && peek0 && cCard
+                && peek0->width() > 0 && near(peek0->height(), peekH, 0.5) && peek0->y() < cCard->y();
+
+            QMetaObject::invokeMethod(player(), "setExpandedForTesting", Q_ARG(QVariant, true));
+            bool const fannedOk = pumpUntil([&]() { return near(num(player(), "fanProgress"), 1.0, 0.001); }, 1500);
+            if (fanSettleMs)
+                pumpMs(fanSettleMs);
+            QList<QQuickItem*> upperCards;
+            collectWithPrefix(findVisible(content, QStringLiteral("miniPlayerUpperStack")), QStringLiteral("mediaStackCard_"), upperCards);
+            int visUpper = 0;
+            bool upperPaused = false;
+            int upperTab = -1;
+            for (QQuickItem* uc : upperCards) {
+                if (!uc->isVisible())
+                    continue;
+                ++visUpper;
+                upperTab = uc->property("tabId").toInt();
+                upperPaused = !flag(uc, "playing");
+            }
+            QMetaObject::invokeMethod(player(), "setExpandedForTesting", Q_ARG(QVariant, false));
+            pumpUntil([&]() { return near(num(player(), "fanProgress"), 0.0, 0.001); }, 1500);
+            return StackCheck { peek, fannedOk && visUpper == 1, visUpper, upperTab, upperPaused };
+        };
+        auto checkPair = [&](int timeoutMs, int fanSettleMs) {
+            bool const ready = pumpUntil([&]() {
+                QQuickItem* p = player();
+                return p && media->itemCount() == 2 && num(p, "peekEdges") == 1
+                    && near(num(p, "peekHeight"), peekH, 0.1) && near(num(p, "fanProgress"), 0.0, 0.001);
+            }, timeoutMs);
+            return checkStack(ready, fanSettleMs);
+        };
         // 11m: Stack eligibility & live QML peek edges / fanned MediaStackCard rendering.
         {
             media->clearMediaStateForTesting();
@@ -1404,28 +1447,7 @@ void runMediaSpacesVerify(QQmlApplicationEngine& engine)
             // Two playing videos -> 1 peek edge at rest, 1 visible upper MediaStackCard on hover.
             play(testTab, testTitle, QStringLiteral("Web Engines"), 40.0, 600.0);
             play(workTab, workTitle, QStringLiteral("Linux Plumbers"), 50.0, 600.0);
-            bool const twoPlayReady = pumpUntil([&]() {
-                QQuickItem* p = player();
-                return p && media->itemCount() == 2 && num(p, "peekEdges") == 1
-                    && near(num(p, "peekHeight"), peekH, 0.1) && near(num(p, "fanProgress"), 0.0, 0.001);
-            }, 2000);
-            pumpMs(150);
-            QQuickItem* p = player();
-            QQuickItem* cCard = card();
-            QQuickItem* peek0 = findVisible(content, QStringLiteral("miniPlayerPeekEdge_0"));
-            bool const twoPlayPeek = twoPlayReady && peek0 && cCard
-                && peek0->width() > 0 && near(peek0->height(), peekH, 0.5) && peek0->y() < cCard->y();
-            QMetaObject::invokeMethod(p, "setExpandedForTesting", Q_ARG(QVariant, true));
-            bool const twoPlayFanned = pumpUntil([&]() { return near(num(p, "fanProgress"), 1.0, 0.001); }, 1500);
-            pumpMs(100);
-            QList<QQuickItem*> upperCards;
-            collectWithPrefix(findVisible(content, QStringLiteral("miniPlayerUpperStack")), QStringLiteral("mediaStackCard_"), upperCards);
-            int visUpper = 0;
-            for (QQuickItem* uc : upperCards)
-                visUpper += uc->isVisible() ? 1 : 0;
-            bool const twoPlayCard = twoPlayFanned && visUpper == 1;
-            QMetaObject::invokeMethod(p, "setExpandedForTesting", Q_ARG(QVariant, false));
-            pumpUntil([&]() { return near(num(p, "fanProgress"), 0.0, 0.001); }, 1500);
+            auto const playingPair = checkPair(2000, 100);
 
             // Pause one and leave it: 1 playing + 1 paused-and-left -> 2 under "show", 1 under "hide".
             media->clearMediaStateForTesting();
@@ -1451,26 +1473,7 @@ void runMediaSpacesVerify(QQmlApplicationEngine& engine)
             media->runHoldTickForTesting();
             tabs->switchWorkspace(personal);
             tabs->activateTab(personalHome);
-            bool const twoPausedShow = pumpUntil([&]() {
-                QQuickItem* pp = player();
-                return pp && media->itemCount() == 2 && num(pp, "peekEdges") == 1
-                    && near(num(pp, "peekHeight"), peekH, 0.1) && near(num(pp, "fanProgress"), 0.0, 0.001);
-            }, 1500);
-            pumpMs(150);
-            peek0 = findVisible(content, QStringLiteral("miniPlayerPeekEdge_0"));
-            cCard = card();
-            bool const twoPausedPeek = twoPausedShow && peek0 && cCard
-                && peek0->width() > 0 && near(peek0->height(), peekH, 0.5) && peek0->y() < cCard->y();
-            QMetaObject::invokeMethod(player(), "setExpandedForTesting", Q_ARG(QVariant, true));
-            bool const twoPausedFanned = pumpUntil([&]() { return near(num(player(), "fanProgress"), 1.0, 0.001); }, 1500);
-            upperCards.clear();
-            collectWithPrefix(findVisible(content, QStringLiteral("miniPlayerUpperStack")), QStringLiteral("mediaStackCard_"), upperCards);
-            int visPausedUpper = 0;
-            for (QQuickItem* uc : upperCards)
-                visPausedUpper += uc->isVisible() ? 1 : 0;
-            bool const twoPausedCard = twoPausedFanned && visPausedUpper == 1;
-            QMetaObject::invokeMethod(player(), "setExpandedForTesting", Q_ARG(QVariant, false));
-            pumpUntil([&]() { return near(num(player(), "fanProgress"), 0.0, 0.001); }, 1500);
+            auto const pausedPair = checkPair(1500, 0);
 
             config->setMediaLeftPaused(QStringLiteral("hide"));
             bool const twoPausedHide = pumpUntil([&]() { return media->itemCount() == 0 && !media->visibleInTray(); }, 1500);
@@ -1504,38 +1507,17 @@ void runMediaSpacesVerify(QQmlApplicationEngine& engine)
             config->flushPendingWrites();
 
             c.step(QStringLiteral("11m.stack-eligibility-and-peek-edges"),
-                twoPlayPeek && twoPlayCard && mixShow && mixHide && twoPausedPeek && twoPausedCard && twoPausedHide && seqStacks,
+                playingPair.peek && playingPair.singleUpper && mixShow && mixHide && pausedPair.peek && pausedPair.singleUpper && twoPausedHide && seqStacks,
                 QStringLiteral("2pPeek=%1 2pCard=%2 mixS=%3 mixH=%4 2psPeek=%5 2psCard=%6 2psH=%7 seq=%8")
-                    .arg(twoPlayPeek).arg(twoPlayCard).arg(mixShow).arg(mixHide)
-                    .arg(twoPausedPeek).arg(twoPausedCard).arg(twoPausedHide).arg(seqStacks));
+                    .arg(playingPair.peek).arg(playingPair.singleUpper).arg(mixShow).arg(mixHide)
+                    .arg(pausedPair.peek).arg(pausedPair.singleUpper).arg(twoPausedHide).arg(seqStacks));
         }
 
         // 11n: Play A, pause A, play B (Zen-style): stack shows B in front and A behind.
         {
             media->clearMediaStateForTesting();
             int const personalTabB = tabs->createTabInWorkspace(personal, dataUrl(QStringLiteral("Zen B")), false);
-            bool bLoaded = false;
-            QList<QMetaObject::Connection> bConns;
-            auto watchB = [&](int tabId, RavelWebViewItem* view) {
-                if (!view || tabId != personalTabB || bLoaded)
-                    return;
-                if (!view->isLoading() && !view->title().isEmpty()) {
-                    bLoaded = true;
-                    return;
-                }
-                bConns.append(QObject::connect(view, &RavelWebViewItem::loadFinished, tabs, [&](QString const&) {
-                    bLoaded = true;
-                }));
-            };
-            bConns.append(QObject::connect(tabs, &TabManager::tabWebViewAttached, tabs, [&](int tabId, RavelWebViewItem* view) {
-                watchB(tabId, view);
-            }));
-            tabs->setTabLoaded(personalTabB, true);
-            if (auto const* t = tabs->tabById(personalTabB); t && t->webView)
-                watchB(personalTabB, t->webView);
-            pumpUntil([&]() { return bLoaded; }, 8000);
-            for (auto const& conn : bConns)
-                QObject::disconnect(conn);
+            loadTabsAndWait({ personalTabB });
             pumpMs(100);
             config->setMediaAutoPip(false);
             config->setMediaHideWhenWatching(true);
@@ -1579,30 +1561,8 @@ void runMediaSpacesVerify(QQmlApplicationEngine& engine)
                     && num(pp, "peekEdges") == 1 && near(num(pp, "peekHeight"), peekH, 0.1)
                     && near(num(pp, "fanProgress"), 0.0, 0.001);
             }, 2000);
-            pumpMs(150);
-            QQuickItem* peek0 = findVisible(content, QStringLiteral("miniPlayerPeekEdge_0"));
-            QQuickItem* cCard = card();
-            bool const restPeekOk = bFrontReady && peek0 && cCard
-                && peek0->width() > 0 && near(peek0->height(), peekH, 0.5) && peek0->y() < cCard->y();
-
-            QMetaObject::invokeMethod(player(), "setExpandedForTesting", Q_ARG(QVariant, true));
-            bool const fannedOk = pumpUntil([&]() { return near(num(player(), "fanProgress"), 1.0, 0.001); }, 1500);
-            pumpMs(100);
-            QList<QQuickItem*> upperCards;
-            collectWithPrefix(findVisible(content, QStringLiteral("miniPlayerUpperStack")), QStringLiteral("mediaStackCard_"), upperCards);
-            int visUpper = 0;
-            bool upperIsA = false;
-            int upperTab = -1;
-            for (QQuickItem* uc : upperCards) {
-                if (!uc->isVisible())
-                    continue;
-                ++visUpper;
-                upperTab = uc->property("tabId").toInt();
-                upperIsA = (upperTab == personalTab && !flag(uc, "playing"));
-            }
-            bool const fannedCardIsA = fannedOk && visUpper == 1 && upperIsA;
-            QMetaObject::invokeMethod(player(), "setExpandedForTesting", Q_ARG(QVariant, false));
-            pumpUntil([&]() { return near(num(player(), "fanProgress"), 0.0, 0.001); }, 1500);
+            auto const [restPeekOk, singleUpper, visUpper, upperTab, upperPaused] = checkStack(bFrontReady, 100);
+            bool const fannedCardIsA = singleUpper && upperTab == personalTab && upperPaused;
 
             // Pause B on its own tab: whole stack stays hidden until leaving B; Hide while watching OFF shows { B, A } on B's tab too.
             tabs->activateTab(personalTabB);
@@ -1704,31 +1664,7 @@ void runMediaSpacesVerify(QQmlApplicationEngine& engine)
             int const folderTab = tabs->createTabInWorkspace(personal, dataUrl(QStringLiteral("Folder video")), false);
             tabs->setTabGroup(folderTab, folderId);
 
-            QSet<int> const extraTabs { pinnedTab, folderTab };
-            QSet<int> extraLoaded;
-            QList<QMetaObject::Connection> extraConns;
-            auto trackExtra = [&](int tabId, RavelWebViewItem* view) {
-                if (!view || !extraTabs.contains(tabId) || extraLoaded.contains(tabId))
-                    return;
-                if (!view->isLoading() && !view->title().isEmpty()) {
-                    extraLoaded.insert(tabId);
-                    return;
-                }
-                extraConns.append(QObject::connect(view, &RavelWebViewItem::loadFinished, tabs, [&, tabId](QString const&) {
-                    extraLoaded.insert(tabId);
-                }));
-            };
-            extraConns.append(QObject::connect(tabs, &TabManager::tabWebViewAttached, tabs, [&](int tabId, RavelWebViewItem* view) {
-                trackExtra(tabId, view);
-            }));
-            for (int id : extraTabs) {
-                tabs->setTabLoaded(id, true);
-                if (auto const* t = tabs->tabById(id); t && t->webView)
-                    trackExtra(id, t->webView);
-            }
-            pumpUntil([&]() { return extraLoaded.size() == extraTabs.size(); }, 8000);
-            for (auto const& conn : extraConns)
-                QObject::disconnect(conn);
+            loadTabsAndWait({ pinnedTab, folderTab });
             pumpMs(150);
 
             auto checkTabKind = [&](QString const& label, int tabId, QString const& title, bool collapseFolder) {
@@ -2055,118 +1991,114 @@ void runMediaSpacesVerify(QQmlApplicationEngine& engine)
         pumpUntil([&]() { return flag(theme, "dark"); }, 1500);
         pumpMs(250);
 
-        // Baseline: 1 media (dark)
-        play(testTab, testTitle, QStringLiteral("Web Engines Weekly"), 842, 2290);
-        pumpUntil([&]() {
-            QQuickItem* p = player();
-            QQuickItem* cd = card();
-            return p && cd && funnelSettled(true) && near(num(p, "peekHeight"), 0.0, 0.1) && near(cd->height(), 40.0, 0.5);
-        }, 2500);
-        pumpMs(150);
-        QQuickItem* listItem = findVisible(content, QStringLiteral("sidebarList"));
-        double const cardSceneY1 = card() ? card()->mapToScene(QPointF(0, 0)).y() : std::nan("");
-        double const listTopY1 = listItem ? listItem->mapToScene(QPointF(0, 0)).y() : std::nan("");
-        double const listH1 = listItem ? listItem->height() : std::nan("");
-        double const playerH1 = player() ? player()->height() : std::nan("");
-        QImage const imgDark1 = grabFresh(window);
-        QRect const cardPxDark = cardPxRect(imgDark1, card());
+        auto checkPeekCards = [&](bool darkMode) {
+            play(testTab, testTitle, QStringLiteral("Web Engines Weekly"), 842, 2290);
+            pumpUntil([&]() {
+                QQuickItem* p = player();
+                QQuickItem* cd = card();
+                return p && cd && funnelSettled(true) && near(num(p, "peekHeight"), 0.0, 0.1) && near(cd->height(), 40.0, 0.5);
+            }, 2500);
+            pumpMs(150);
+            QQuickItem* listItem = findVisible(content, QStringLiteral("sidebarList"));
+            double const cardSceneY1 = card() ? card()->mapToScene(QPointF(0, 0)).y() : std::nan("");
+            double const listTopY1 = listItem ? listItem->mapToScene(QPointF(0, 0)).y() : std::nan("");
+            double const listH1 = listItem ? listItem->height() : std::nan("");
+            double const playerH1 = player() ? player()->height() : std::nan("");
+            QImage const image1 = grabFresh(window);
+            QRect const cardPixels = cardPxRect(image1, card());
 
-        // 2 media (dark)
-        play(workTab, workTitle, QStringLiteral("Linux Plumbers"), 611, 3105);
-        media->bringForward(testTab);
-        bool const dark2Ready = pumpUntil([&]() {
-            QQuickItem* p = player();
-            return p && media->itemCount() == 2 && num(p, "peekEdges") == 1
-                && near(num(p, "peekHeight"), peekH, 0.1) && near(num(p, "fanProgress"), 0.0, 0.001);
-        }, 2500);
-        pumpMs(150);
-        shooter.shot(QStringLiteral("stack-2-dark"), { player(), strip() });
-        QImage const imgDark2 = grabFresh(window);
-        QString d2;
-        bool const lvl0Dark2 = checkPeekLevel(imgDark2, card(), card(), 0, d2);
-        QString diffWhereDark;
-        int const diffDark = maxCardInteriorDiff(imgDark1, imgDark2, cardPxDark, diffWhereDark);
-        c.step(QStringLiteral("12a.peek-2-media-dark"), dark2Ready && lvl0Dark2 && diffDark <= 1,
-            QStringLiteral("ready=%1 %2 interiorDiff=%3@%4").arg(dark2Ready).arg(d2).arg(diffDark).arg(diffWhereDark));
+            // 2 media
+            play(workTab, workTitle, QStringLiteral("Linux Plumbers"), 611, 3105);
+            media->bringForward(testTab);
+            bool const twoReady = pumpUntil([&]() {
+                QQuickItem* p = player();
+                return p && media->itemCount() == 2 && num(p, "peekEdges") == 1
+                    && near(num(p, "peekHeight"), peekH, 0.1) && near(num(p, "fanProgress"), 0.0, 0.001);
+            }, 2500);
+            pumpMs(150);
+            shooter.shot(darkMode ? QStringLiteral("stack-2-dark") : QStringLiteral("stack-2-light"), { player(), strip() });
+            QImage const image2 = grabFresh(window);
+            QString d2;
+            bool const levelTwo = checkPeekLevel(image2, card(), card(), 0, d2);
+            QString diffWhere;
+            int const diff = maxCardInteriorDiff(image1, image2, cardPixels, diffWhere);
+            c.step(darkMode ? QStringLiteral("12a.peek-2-media-dark") : QStringLiteral("12d.peek-2-media-light"),
+                twoReady && levelTwo && diff <= 1,
+                QStringLiteral("ready=%1 %2 interiorDiff=%3@%4").arg(twoReady).arg(d2).arg(diff).arg(diffWhere));
 
-        listItem = findVisible(content, QStringLiteral("sidebarList"));
-        bool const layout2Ok = card() && player() && listItem
-            && near(card()->mapToScene(QPointF(0, 0)).y(), cardSceneY1, 0.5)
-            && near(listItem->mapToScene(QPointF(0, 0)).y(), listTopY1, 0.5)
-            && near(player()->height(), 40.0 + peekH, 0.5)
-            && near(listItem->height(), listH1 - peekH, 0.5);
+            auto layoutMatches = [&](double extraHeight) {
+                auto* list = findVisible(content, QStringLiteral("sidebarList"));
+                return card() && player() && list
+                    && near(card()->mapToScene(QPointF(0, 0)).y(), cardSceneY1, 0.5)
+                    && near(list->mapToScene(QPointF(0, 0)).y(), listTopY1, 0.5)
+                    && near(player()->height(), 40.0 + extraHeight, 0.5)
+                    && near(list->height(), listH1 - extraHeight, 0.5);
+            };
+            bool const layout2Ok = darkMode && layoutMatches(peekH);
 
-        // 3 media (dark)
-        pausedInPage(personalTab, personalTitle, QStringLiteral("Neon Coast"), 96, 241);
-        media->bringForward(testTab);
-        bool const dark3Ready = pumpUntil([&]() {
-            QQuickItem* p = player();
-            return p && media->itemCount() == 3 && num(p, "peekEdges") == 2
-                && near(num(p, "peekHeight"), 2.0 * peekH, 0.1) && near(num(p, "fanProgress"), 0.0, 0.001);
-        }, 2500);
-        pumpMs(150);
-        shooter.shot(QStringLiteral("stack-3-dark"), { player(), strip() });
-        QImage const imgDark3 = grabFresh(window);
-        QString d3a, d3b;
-        QQuickItem* peek0Dark3 = findVisible(content, QStringLiteral("miniPlayerPeekEdge_0"));
-        bool const lvl0Dark3 = checkPeekLevel(imgDark3, card(), card(), 0, d3a);
-        bool const lvl1Dark3 = checkPeekLevel(imgDark3, card(), peek0Dark3, 1, d3b);
+            // 3 media
+            pausedInPage(personalTab, personalTitle, QStringLiteral("Neon Coast"), 96, 241);
+            media->bringForward(testTab);
+            bool const threeReady = pumpUntil([&]() {
+                QQuickItem* p = player();
+                return p && media->itemCount() == 3 && num(p, "peekEdges") == 2
+                    && near(num(p, "peekHeight"), 2.0 * peekH, 0.1) && near(num(p, "fanProgress"), 0.0, 0.001);
+            }, 2500);
+            pumpMs(150);
+            shooter.shot(darkMode ? QStringLiteral("stack-3-dark") : QStringLiteral("stack-3-light"), { player(), strip() });
+            QImage const image3 = grabFresh(window);
+            QString d3a, d3b;
+            QQuickItem* firstEdge = findVisible(content, QStringLiteral("miniPlayerPeekEdge_0"));
+            bool const firstLevel = checkPeekLevel(image3, card(), card(), 0, d3a);
+            bool const secondLevel = checkPeekLevel(image3, card(), firstEdge, 1, d3b);
 
-        bool fanToggleOk = false;
-        if (QQuickItem* p = player()) {
-            QMetaObject::invokeMethod(p, "setExpandedForTesting", Q_ARG(QVariant, true));
-            bool const fanned = pumpUntil([&]() { return near(num(p, "fanProgress"), 1.0, 0.001); }, 1500);
-            bool const hiddenWhileFanned = findVisible(content, QStringLiteral("miniPlayerPeekEdge_0")) == nullptr
-                && findVisible(content, QStringLiteral("miniPlayerPeekEdge_1")) == nullptr;
-            QMetaObject::invokeMethod(p, "setExpandedForTesting", Q_ARG(QVariant, false));
-            bool const collapsed = pumpUntil([&]() { return near(num(p, "fanProgress"), 0.0, 0.001); }, 1500);
+            if (!darkMode) {
+                c.step(QStringLiteral("12e.peek-3-media-light"), threeReady && firstLevel && secondLevel,
+                    QStringLiteral("ready=%1 %2 | %3").arg(threeReady).arg(d3a, d3b));
+                return;
+            }
+
+            bool fanToggleOk = false;
+            if (QQuickItem* p = player()) {
+                QMetaObject::invokeMethod(p, "setExpandedForTesting", Q_ARG(QVariant, true));
+                bool const fanned = pumpUntil([&]() { return near(num(p, "fanProgress"), 1.0, 0.001); }, 1500);
+                bool const hiddenWhileFanned = findVisible(content, QStringLiteral("miniPlayerPeekEdge_0")) == nullptr
+                    && findVisible(content, QStringLiteral("miniPlayerPeekEdge_1")) == nullptr;
+                QMetaObject::invokeMethod(p, "setExpandedForTesting", Q_ARG(QVariant, false));
+                bool const collapsed = pumpUntil([&]() { return near(num(p, "fanProgress"), 0.0, 0.001); }, 1500);
+                pumpMs(100);
+                bool const restoredAfterFan = findVisible(content, QStringLiteral("miniPlayerPeekEdge_0")) != nullptr
+                    && findVisible(content, QStringLiteral("miniPlayerPeekEdge_1")) != nullptr;
+                fanToggleOk = fanned && hiddenWhileFanned && collapsed && restoredAfterFan;
+            }
+            c.step(QStringLiteral("12b.peek-3-media-dark"), threeReady && firstLevel && secondLevel && fanToggleOk,
+                QStringLiteral("ready=%1 %2 | %3 | fanToggle=%4").arg(threeReady).arg(d3a, d3b).arg(fanToggleOk));
+
+            // Layout stability across 1 -> 2 -> 3 -> 2 -> 1
+            bool const layout3Ok = layoutMatches(2.0 * peekH);
+
+            media->dismissItem(personalTab);
+            bool const back2Ready = pumpUntil([&]() {
+                QQuickItem* p = player();
+                return p && media->itemCount() == 2 && near(num(p, "peekHeight"), peekH, 0.1);
+            }, 2000);
             pumpMs(100);
-            bool const restoredAfterFan = findVisible(content, QStringLiteral("miniPlayerPeekEdge_0")) != nullptr
-                && findVisible(content, QStringLiteral("miniPlayerPeekEdge_1")) != nullptr;
-            fanToggleOk = fanned && hiddenWhileFanned && collapsed && restoredAfterFan;
-        }
-        c.step(QStringLiteral("12b.peek-3-media-dark"), dark3Ready && lvl0Dark3 && lvl1Dark3 && fanToggleOk,
-            QStringLiteral("ready=%1 %2 | %3 | fanToggle=%4").arg(dark3Ready).arg(d3a, d3b).arg(fanToggleOk));
+            bool const layoutBack2Ok = back2Ready && layoutMatches(peekH);
 
-        // Layout stability across 1 -> 2 -> 3 -> 2 -> 1
-        listItem = findVisible(content, QStringLiteral("sidebarList"));
-        bool const layout3Ok = card() && player() && listItem
-            && near(card()->mapToScene(QPointF(0, 0)).y(), cardSceneY1, 0.5)
-            && near(listItem->mapToScene(QPointF(0, 0)).y(), listTopY1, 0.5)
-            && near(player()->height(), 40.0 + 2.0 * peekH, 0.5)
-            && near(listItem->height(), listH1 - 2.0 * peekH, 0.5);
-
-        media->dismissItem(personalTab);
-        bool const back2Ready = pumpUntil([&]() {
-            QQuickItem* p = player();
-            return p && media->itemCount() == 2 && near(num(p, "peekHeight"), peekH, 0.1);
-        }, 2000);
-        pumpMs(100);
-        listItem = findVisible(content, QStringLiteral("sidebarList"));
-        bool const layoutBack2Ok = back2Ready && card() && player() && listItem
-            && near(card()->mapToScene(QPointF(0, 0)).y(), cardSceneY1, 0.5)
-            && near(listItem->mapToScene(QPointF(0, 0)).y(), listTopY1, 0.5)
-            && near(player()->height(), 40.0 + peekH, 0.5)
-            && near(listItem->height(), listH1 - peekH, 0.5);
-
-        media->dismissItem(workTab);
-        bool const back1Ready = pumpUntil([&]() {
-            QQuickItem* p = player();
-            return p && media->itemCount() == 1 && near(num(p, "peekHeight"), 0.0, 0.1);
-        }, 2000);
-        pumpMs(100);
-        listItem = findVisible(content, QStringLiteral("sidebarList"));
-        bool const layoutBack1Ok = back1Ready && card() && player() && listItem
-            && near(card()->mapToScene(QPointF(0, 0)).y(), cardSceneY1, 0.5)
-            && near(listItem->mapToScene(QPointF(0, 0)).y(), listTopY1, 0.5)
-            && near(player()->height(), 40.0, 0.5)
-            && near(listItem->height(), listH1, 0.5)
-            && near(playerH1, 40.0, 0.5);
-        c.step(QStringLiteral("12c.peek-layout-no-jump"),
-            layout2Ok && layout3Ok && layoutBack2Ok && layoutBack1Ok,
-            QStringLiteral("l2=%1 l3=%2 back2=%3 back1=%4 cardY=%5 listY=%6 listH=%7")
-                .arg(layout2Ok).arg(layout3Ok).arg(layoutBack2Ok).arg(layoutBack1Ok)
-                .arg(fmt(cardSceneY1), fmt(listTopY1), fmt(listH1)));
+            media->dismissItem(workTab);
+            bool const back1Ready = pumpUntil([&]() {
+                QQuickItem* p = player();
+                return p && media->itemCount() == 1 && near(num(p, "peekHeight"), 0.0, 0.1);
+            }, 2000);
+            pumpMs(100);
+            bool const layoutBack1Ok = back1Ready && layoutMatches(0.0) && near(playerH1, 40.0, 0.5);
+            c.step(QStringLiteral("12c.peek-layout-no-jump"),
+                layout2Ok && layout3Ok && layoutBack2Ok && layoutBack1Ok,
+                QStringLiteral("l2=%1 l3=%2 back2=%3 back1=%4 cardY=%5 listY=%6 listH=%7")
+                    .arg(layout2Ok).arg(layout3Ok).arg(layoutBack2Ok).arg(layoutBack1Ok)
+                    .arg(fmt(cardSceneY1), fmt(listTopY1), fmt(listH1)));
+        };
+        checkPeekCards(true);
 
         // Light theme (1 -> 2 -> 3 media)
         media->clearMediaStateForTesting();
@@ -2175,49 +2107,7 @@ void runMediaSpacesVerify(QQmlApplicationEngine& engine)
         pumpUntil([&]() { return !flag(theme, "dark"); }, 1500);
         pumpMs(300);
 
-        play(testTab, testTitle, QStringLiteral("Web Engines Weekly"), 842, 2290);
-        pumpUntil([&]() {
-            QQuickItem* p = player();
-            QQuickItem* cd = card();
-            return p && cd && funnelSettled(true) && near(num(p, "peekHeight"), 0.0, 0.1) && near(cd->height(), 40.0, 0.5);
-        }, 2500);
-        pumpMs(150);
-        QImage const imgLight1 = grabFresh(window);
-        QRect const cardPxLight = cardPxRect(imgLight1, card());
-
-        play(workTab, workTitle, QStringLiteral("Linux Plumbers"), 611, 3105);
-        media->bringForward(testTab);
-        bool const light2Ready = pumpUntil([&]() {
-            QQuickItem* p = player();
-            return p && media->itemCount() == 2 && num(p, "peekEdges") == 1
-                && near(num(p, "peekHeight"), peekH, 0.1) && near(num(p, "fanProgress"), 0.0, 0.001);
-        }, 2500);
-        pumpMs(150);
-        shooter.shot(QStringLiteral("stack-2-light"), { player(), strip() });
-        QImage const imgLight2 = grabFresh(window);
-        QString l2;
-        bool const lvl0Light2 = checkPeekLevel(imgLight2, card(), card(), 0, l2);
-        QString diffWhereLight;
-        int const diffLight = maxCardInteriorDiff(imgLight1, imgLight2, cardPxLight, diffWhereLight);
-        c.step(QStringLiteral("12d.peek-2-media-light"), light2Ready && lvl0Light2 && diffLight <= 1,
-            QStringLiteral("ready=%1 %2 interiorDiff=%3@%4").arg(light2Ready).arg(l2).arg(diffLight).arg(diffWhereLight));
-
-        pausedInPage(personalTab, personalTitle, QStringLiteral("Neon Coast"), 96, 241);
-        media->bringForward(testTab);
-        bool const light3Ready = pumpUntil([&]() {
-            QQuickItem* p = player();
-            return p && media->itemCount() == 3 && num(p, "peekEdges") == 2
-                && near(num(p, "peekHeight"), 2.0 * peekH, 0.1) && near(num(p, "fanProgress"), 0.0, 0.001);
-        }, 2500);
-        pumpMs(150);
-        shooter.shot(QStringLiteral("stack-3-light"), { player(), strip() });
-        QImage const imgLight3 = grabFresh(window);
-        QString l3a, l3b;
-        QQuickItem* peek0Light3 = findVisible(content, QStringLiteral("miniPlayerPeekEdge_0"));
-        bool const lvl0Light3 = checkPeekLevel(imgLight3, card(), card(), 0, l3a);
-        bool const lvl1Light3 = checkPeekLevel(imgLight3, card(), peek0Light3, 1, l3b);
-        c.step(QStringLiteral("12e.peek-3-media-light"), light3Ready && lvl0Light3 && lvl1Light3,
-            QStringLiteral("ready=%1 %2 | %3").arg(light3Ready).arg(l3a, l3b));
+        checkPeekCards(false);
 
         config->setThemeMode(QStringLiteral("dark"));
         config->flushPendingWrites();
