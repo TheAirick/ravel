@@ -268,7 +268,18 @@ set_source_files_properties(qml/CoreShortcuts.qml
         QT_RESOURCE_ALIAS CoreShortcuts.qml
 )
 
-foreach(_comp
+# The module puts the page controls after the sidebar and ships JavaScript as
+# raw resources. Keep the alias traversal and both module lists in their original order.
+set(_ravel_popout_js PopoutGeometry.js)
+set(_ravel_reader_js ReaderPalette.js)
+set(_ravel_settings_index_js SettingsIndex.js)
+set(_ravel_shortcuts_js SettingsShortcutCatalog.js)
+set(_ravel_sleep_js SleepMenu.js)
+set(_ravel_split_js SplitReorder.js SplitWords.js)
+set(_ravel_start_js StartSuggestions.js)
+set(_ravel_tile_js TileReflow.js)
+
+set(_ravel_main_components
     ActiveRowPill.qml
     AnimatedCloseIcon.qml
     AnimatedCopyIcon.qml
@@ -328,10 +339,14 @@ foreach(_comp
     WelcomeEnding.qml
     WelcomeOption.qml
     WelcomeRow.qml
+)
+set(_ravel_page_components
     PageProblemCard.qml
     PageDropZone.qml
     PageQuestions.qml
     PagerTabRow.qml
+)
+set(_ravel_palette_and_settings
     PaletteResultRow.qml
     PeekContextMenu.qml
     PeekWindow.qml
@@ -340,12 +355,12 @@ foreach(_comp
     PopoverCard.qml
     PopoverMenuRow.qml
     PressSpring.qml
-    PopoutGeometry.js
+    ${_ravel_popout_js}
     PopoutTile.qml
     RavelToolTip.qml
     RavelToolTipHost.qml
     ReaderOverlay.qml
-    ReaderPalette.js
+    ${_ravel_reader_js}
     ReaderToolbar.qml
     SectionDivider.qml
     SelectPopup.qml
@@ -389,9 +404,9 @@ foreach(_comp
     SettingsResetFooter.qml
     SettingsSearchResults.qml
     SettingsSegmented.qml
-    SettingsIndex.js
-    SettingsShortcutCatalog.js
-    SleepMenu.js
+    ${_ravel_settings_index_js}
+    ${_ravel_shortcuts_js}
+    ${_ravel_sleep_js}
     SettingsShortcuts.qml
     SettingsSlider.qml
     SettingsSwatches.qml
@@ -403,6 +418,8 @@ foreach(_comp
     SiteControlPopover.qml
     SiteControlRow.qml
     SoftShadow.qml
+)
+set(_ravel_space_and_tab_components
     SpaceMoveConfirmCard.qml
     SpaceOrganizerColumn.qml
     SpacePagerPage.qml
@@ -411,17 +428,16 @@ foreach(_comp
     SpaceTintHeader.qml
     SplitTabRow.qml
     SplitPageHandles.qml
-    SplitReorder.js
-    SplitWords.js
+    ${_ravel_split_js}
     StackPopover.qml
     StartPage.qml
     StartPageWash.qml
-    StartSuggestions.js
+    ${_ravel_start_js}
     TabGroupSection.qml
     TabHoverPopover.qml
     TabRow.qml
     TileFavicon.qml
-    TileReflow.js
+    ${_ravel_tile_js}
     SplitTileMap.qml
     TileStackFavicons.qml
     TileSurface.qml
@@ -437,11 +453,28 @@ foreach(_comp
     WonderIcon.qml
     ZeroChromeCommandBar.qml
 )
+
+foreach(_comp IN LISTS _ravel_main_components _ravel_page_components
+                       _ravel_palette_and_settings _ravel_space_and_tab_components)
     set_source_files_properties("qml/components/${_comp}"
         PROPERTIES
             QT_RESOURCE_ALIAS "components/${_comp}"
     )
 endforeach()
+
+set(RAVEL_QML_COMPONENT_FILES
+    ${_ravel_main_components}
+    ${_ravel_palette_and_settings}
+    ${_ravel_page_components}
+    ${_ravel_space_and_tab_components}
+)
+list(FILTER RAVEL_QML_COMPONENT_FILES INCLUDE REGEX "[.]qml$")
+list(TRANSFORM RAVEL_QML_COMPONENT_FILES PREPEND "qml/components/")
+set(RAVEL_JS_COMPONENT_FILES
+    ${_ravel_popout_js} ${_ravel_reader_js} ${_ravel_shortcuts_js} ${_ravel_settings_index_js}
+    ${_ravel_sleep_js} ${_ravel_start_js} ${_ravel_tile_js} ${_ravel_split_js}
+)
+list(TRANSFORM RAVEL_JS_COMPONENT_FILES PREPEND "qml/components/")
 
 foreach(_license_txt ladybird.txt qt.txt inter.txt lucide.txt tomlplusplus.txt easylist.txt)
     set_source_files_properties("qml/licenses/${_license_txt}"
@@ -850,164 +883,7 @@ qt_add_qml_module(ravel-shell
         qml/icons/IconSet.qml
         qml/CoreShortcuts.qml
         qml/Main.qml
-        qml/components/ActiveRowPill.qml
-        qml/components/AnimatedCloseIcon.qml
-        qml/components/AnimatedCopyIcon.qml
-        qml/components/AnimatedDownloadIcon.qml
-        qml/components/AnimatedDropArrow.qml
-        qml/components/AnimatedFolderIcon.qml
-        qml/components/AnimatedGearIcon.qml
-        qml/components/AnimatedMediaPlayIcon.qml
-        qml/components/AnimatedNavArrow.qml
-        qml/components/AnimatedPlusIcon.qml
-        qml/components/AnimatedReloadIcon.qml
-        qml/components/AnimatedSidebarIcon.qml
-        qml/components/AnimatedSoundIcon.qml
-        qml/components/AnimatedSparkleIcon.qml
-        qml/components/AppIconPicker.qml
-        qml/components/ArchiveDrawer.qml
-        qml/components/AutofillPopup.qml
-        qml/components/BottomStrip.qml
-        qml/components/CardRowHighlight.qml
-        qml/components/ChromeHost.qml
-        qml/components/CommandPalette.qml
-        qml/components/DraftTabRow.qml
-        qml/components/DragGhost.qml
-        qml/components/DropSlot.qml
-        qml/components/EssentialTile.qml
-        qml/components/EssentialsGrid.qml
-        qml/components/FadeText.qml
-        qml/components/FindBar.qml
-        qml/components/FolderTile.qml
-        qml/components/FolderTileGrid.qml
-        qml/components/FrostedBackdrop.qml
-        qml/components/FullscreenToast.qml
-        qml/components/GlassBackground.qml
-        qml/components/GlassHighlight.qml
-        qml/components/GlassPopup.qml
-        qml/components/HeldClick.qml
-        qml/components/HoverCardAction.qml
-        qml/components/HoverCardSplitLine.qml
-        qml/components/HexColorField.qml
-        qml/components/HistoryPopover.qml
-        qml/components/IconButton.qml
-        qml/components/InfoTip.qml
-        qml/components/LoadingLine.qml
-        qml/components/MicroFolderGlyph.qml
-        qml/components/MicroSplitGlyph.qml
-        qml/components/MediaFunnelShape.qml
-        qml/components/MediaSpaceChip.qml
-        qml/components/MediaStackCard.qml
-        qml/components/MiniMediaPlayer.qml
-        qml/components/MiniRavelButton.qml
-        qml/components/MiniRavelList.qml
-        qml/components/MiniRavels.qml
-        qml/components/NewTabRow.qml
-        qml/components/Ribbon.qml
-        qml/components/Welcome.qml
-        qml/components/WelcomeButton.qml
-        qml/components/WelcomeEnding.qml
-        qml/components/WelcomeOption.qml
-        qml/components/WelcomeRow.qml
-        qml/components/PaletteResultRow.qml
-        qml/components/PeekContextMenu.qml
-        qml/components/PeekWindow.qml
-        qml/components/PermissionPromptBar.qml
-        qml/components/PipWindow.qml
-        qml/components/PopoverCard.qml
-        qml/components/PopoverMenuRow.qml
-        qml/components/PressSpring.qml
-        qml/components/PopoutTile.qml
-        qml/components/RavelToolTip.qml
-        qml/components/RavelToolTipHost.qml
-        qml/components/ReaderOverlay.qml
-        qml/components/ReaderToolbar.qml
-        qml/components/SectionDivider.qml
-        qml/components/SelectPopup.qml
-        qml/components/SettingsAbout.qml
-        qml/components/SettingsAppearance.qml
-        qml/components/SettingsAutomation.qml
-        qml/components/SettingsBoosts.qml
-        qml/components/SettingsBanner.qml
-        qml/components/SettingsCard.qml
-        qml/components/SettingsDomainChips.qml
-        qml/components/SettingsDropdown.qml
-        qml/components/SettingsFallback.qml
-        qml/components/SettingsGeneral.qml
-        qml/components/SettingsHeader.qml
-        qml/components/SettingsHitHighlight.qml
-        qml/components/SettingsImport.qml
-        qml/components/SettingsKeyCaps.qml
-        qml/components/SettingsLicenses.qml
-        qml/components/SettingsMedia.qml
-        qml/components/SettingsPage.qml
-        qml/components/SettingsPasswords.qml
-        qml/components/SettingsPerformance.qml
-        qml/components/SettingsPrivacy.qml
-        qml/components/SettingsRail.qml
-        qml/components/SettingsRow.qml
-        qml/components/SettingsRows.qml
-        qml/components/SettingsSpaceRows.qml
-        qml/components/SettingsGeneralRows.qml
-        qml/components/SettingsTabsRows.qml
-        qml/components/SettingsAppearanceRows.qml
-        qml/components/SettingsMediaRows.qml
-        qml/components/SettingsPrivacyRows.qml
-        qml/components/SettingsFallbackRows.qml
-        qml/components/SettingsPasswordsRows.qml
-        qml/components/SettingsShortcutsRows.qml
-        qml/components/SettingsBoostsRows.qml
-        qml/components/SettingsPerformanceRows.qml
-        qml/components/SettingsAutomationRows.qml
-        qml/components/SettingsRules.qml
-        qml/components/SettingsSaveStatus.qml
-        qml/components/SettingsResetFooter.qml
-        qml/components/SettingsSearchResults.qml
-        qml/components/SettingsSegmented.qml
-        qml/components/SettingsShortcuts.qml
-        qml/components/SettingsSlider.qml
-        qml/components/SettingsSwatches.qml
-        qml/components/SettingsTabs.qml
-        qml/components/SettingsToggle.qml
-        qml/components/Sidebar.qml
-        qml/components/SidebarList.qml
-        qml/components/SidebarTray.qml
-        qml/components/SiteControlPopover.qml
-        qml/components/SiteControlRow.qml
-        qml/components/SoftShadow.qml
-        qml/components/PageProblemCard.qml
-        qml/components/PageDropZone.qml
-        qml/components/PageQuestions.qml
-        qml/components/PagerTabRow.qml
-        qml/components/SpaceMoveConfirmCard.qml
-        qml/components/SpaceOrganizerColumn.qml
-        qml/components/SpacePagerPage.qml
-        qml/components/SpaceStrip.qml
-        qml/components/SpaceSwitcher.qml
-        qml/components/SpaceTintHeader.qml
-        qml/components/SplitTabRow.qml
-        qml/components/SplitPageHandles.qml
-        qml/components/StackPopover.qml
-        qml/components/StartPage.qml
-        qml/components/StartPageWash.qml
-        qml/components/TabGroupSection.qml
-        qml/components/TabHoverPopover.qml
-        qml/components/TabRow.qml
-        qml/components/TileFavicon.qml
-        qml/components/SplitTileMap.qml
-        qml/components/TileStackFavicons.qml
-        qml/components/TileSurface.qml
-        qml/components/ToastBanner.qml
-        qml/components/ToastSpring.qml
-        qml/components/TopUtilityRow.qml
-        qml/components/TravelGhost.qml
-        qml/components/ZoomIndicator.qml
-        qml/components/UrlPill.qml
-        qml/components/VimHintOverlay.qml
-        qml/components/WebCanvasFrame.qml
-        qml/components/WindowControls.qml
-        qml/components/WonderIcon.qml
-        qml/components/ZeroChromeCommandBar.qml
+        ${RAVEL_QML_COMPONENT_FILES}
     RESOURCES
         qml/icons/settings-tab.svg
         qml/icons/ravel.svg
@@ -1020,15 +896,7 @@ qt_add_qml_module(ravel-shell
         qml/icons/variants/ravel-indigo-64.png
         qml/icons/variants/ravel-indigo-256.png
         qml/icons/wonder/WonderPaths.js
-        qml/components/PopoutGeometry.js
-        qml/components/ReaderPalette.js
-        qml/components/SettingsShortcutCatalog.js
-        qml/components/SettingsIndex.js
-        qml/components/SleepMenu.js
-        qml/components/StartSuggestions.js
-        qml/components/TileReflow.js
-        qml/components/SplitReorder.js
-        qml/components/SplitWords.js
+        ${RAVEL_JS_COMPONENT_FILES}
         qml/licenses/ladybird.txt
         qml/licenses/qt.txt
         qml/licenses/inter.txt
@@ -1268,86 +1136,81 @@ qt_add_resources(ravel-shell "ravel_verify_fixtures"
 
 # RAV-365: compile shared C++ test code once via OBJECT libraries grouped strictly by
 # compatible feature guards, compile definitions, include paths, and link dependencies.
-# Consumers link these directly so every object (including AUTOMOC outputs) links with
-# the exact same flags, guards, and link order as before while avoiding duplicate compiles.
-function(_ravel_configure_config_test_obj_lib target)
-    target_include_directories(${target} PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/src"
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
-    )
-    target_compile_options(${target} PRIVATE -Wall -Wextra)
-    target_link_libraries(${target} PRIVATE
-        Qt6::Core
-        Qt6::Gui
-        Qt6::Qml
-        Qt6::Quick
-        Ravel::Ladybird
-        ${RAVEL_WAYLAND_LINK_LIBS}
-    )
+set(_ravel_config_test_dirs src src/config src/engine)
+set(_ravel_full_test_dirs
+    src src/actions src/boosts src/config src/credentials src/engine src/importer
+    src/ipc src/lifecycle src/media src/model src/palette src/reader src/vim
+)
+set(_ravel_config_test_libs
+    Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Ravel::Ladybird ${RAVEL_WAYLAND_LINK_LIBS}
+)
+set(_ravel_full_test_libs
+    Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Qml Qt6::Quick Qt6::QuickControls2
+    Qt6::Sql Qt6::Svg Ravel::Ladybird ravel-shaders
+    ${RAVEL_WAYLAND_LINK_LIBS} ${RAVEL_EGL_LINK_LIBS}
+)
+
+function(_ravel_test_dbus target)
+    if(Qt6DBus_FOUND)
+        target_link_libraries(${target} PRIVATE Qt6::DBus)
+        target_compile_definitions(${target} PRIVATE RAVEL_HAS_QT_DBUS=1)
+        if("PRIVATE_BUS" IN_LIST ARGN)
+            find_program(RAVEL_TEST_DBUS_DAEMON dbus-daemon)
+            if(RAVEL_TEST_DBUS_DAEMON)
+                target_compile_definitions(${target} PRIVATE "RAVEL_TEST_DBUS_DAEMON=\"${RAVEL_TEST_DBUS_DAEMON}\"")
+            endif()
+        endif()
+    endif()
+endfunction()
+
+# Engine-only tests exercise Wayland DMA-BUF, config tests the background
+# effect, and full shell tests both plus EGL.
+function(_ravel_test_wayland target profile)
     if(Qt6WaylandClient_FOUND)
         target_compile_definitions(${target} PRIVATE RAVEL_HAS_QT_WAYLAND=1)
     endif()
     if(RAVEL_HAS_WAYLAND_CLIENT)
         target_compile_definitions(${target} PRIVATE RAVEL_HAS_WAYLAND_CLIENT=1)
     endif()
-    if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
+    if(RAVEL_HAS_WAYLAND_DMABUF AND NOT profile STREQUAL "CONFIG")
+        target_compile_definitions(${target} PRIVATE RAVEL_HAS_WAYLAND_DMABUF=1)
+    endif()
+    if(RAVEL_HAS_EGL_DMABUF AND profile STREQUAL "FULL")
+        target_compile_definitions(${target} PRIVATE RAVEL_HAS_EGL_DMABUF=1)
+    endif()
+    if(RAVEL_HAS_EXT_BACKGROUND_EFFECT AND NOT profile STREQUAL "ENGINE")
         target_compile_definitions(${target} PRIVATE RAVEL_HAS_EXT_BACKGROUND_EFFECT=1)
     endif()
 endfunction()
 
+function(_ravel_configure_config_base target)
+    target_include_directories(${target} PRIVATE ${_ravel_config_test_dirs})
+    target_compile_options(${target} PRIVATE -Wall -Wextra)
+    target_link_libraries(${target} PRIVATE ${_ravel_config_test_libs})
+    _ravel_test_wayland(${target} CONFIG)
+endfunction()
+
+function(_ravel_configure_full_test target)
+    target_compile_options(${target} PRIVATE -Wall -Wextra)
+    target_link_libraries(${target} PRIVATE ${_ravel_full_test_libs})
+    _ravel_test_dbus(${target} ${ARGN})
+    _ravel_test_wayland(${target} FULL)
+endfunction()
+
 function(_ravel_configure_full_test_obj_lib target)
     set_target_properties(${target} PROPERTIES AUTOMOC ON)
-    target_include_directories(${target} PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/src"
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/actions"
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/boosts"
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/credentials"
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/importer"
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/ipc"
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/lifecycle"
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/media"
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/model"
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/palette"
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/reader"
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/vim"
-    )
+    target_include_directories(${target} PRIVATE ${_ravel_full_test_dirs})
+    _ravel_configure_full_test(${target})
+endfunction()
+
+function(_ravel_configure_engine_test target)
+    set_target_properties(${target} PROPERTIES AUTOMOC ON)
+    target_include_directories(${target} PRIVATE src src/engine)
     target_compile_options(${target} PRIVATE -Wall -Wextra)
     target_link_libraries(${target} PRIVATE
-        Qt6::Core
-        Qt6::Gui
-        Qt6::Widgets
-        Qt6::Qml
-        Qt6::Quick
-        Qt6::QuickControls2
-        Qt6::Sql
-        Qt6::Svg
-        Ravel::Ladybird
-        ravel-shaders
-        ${RAVEL_WAYLAND_LINK_LIBS}
-        ${RAVEL_EGL_LINK_LIBS}
+        Qt6::Core Qt6::Gui Qt6::Widgets Ravel::Ladybird ${RAVEL_WAYLAND_LINK_LIBS}
     )
-    if(Qt6DBus_FOUND)
-        target_link_libraries(${target} PRIVATE Qt6::DBus)
-        target_compile_definitions(${target} PRIVATE RAVEL_HAS_QT_DBUS=1)
-    endif()
-    if(Qt6WaylandClient_FOUND)
-        target_compile_definitions(${target} PRIVATE RAVEL_HAS_QT_WAYLAND=1)
-    endif()
-    if(RAVEL_HAS_WAYLAND_CLIENT)
-        target_compile_definitions(${target} PRIVATE RAVEL_HAS_WAYLAND_CLIENT=1)
-    endif()
-    if(RAVEL_HAS_WAYLAND_DMABUF)
-        target_compile_definitions(${target} PRIVATE RAVEL_HAS_WAYLAND_DMABUF=1)
-    endif()
-    if(RAVEL_HAS_EGL_DMABUF)
-        target_compile_definitions(${target} PRIVATE RAVEL_HAS_EGL_DMABUF=1)
-    endif()
-    if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
-        target_compile_definitions(${target} PRIVATE RAVEL_HAS_EXT_BACKGROUND_EFFECT=1)
-    endif()
+    _ravel_test_wayland(${target} ENGINE)
 endfunction()
 
 # Config/TOML/Glass core shared across all 21 config and full test targets (plus ravel-scroll-bench).
@@ -1371,30 +1234,27 @@ add_library(ravel-test-config-base-objs OBJECT
     src/engine/GlassBridge.cpp
 )
 set_target_properties(ravel-test-config-base-objs PROPERTIES AUTOMOC ON)
-_ravel_configure_config_test_obj_lib(ravel-test-config-base-objs)
+_ravel_configure_config_base(ravel-test-config-base-objs)
 
 add_library(ravel-test-config-save-nodbus-objs OBJECT
     src/config/RavelConfigSave.cpp
 )
 set_target_properties(ravel-test-config-save-nodbus-objs PROPERTIES AUTOMOC OFF)
-_ravel_configure_config_test_obj_lib(ravel-test-config-save-nodbus-objs)
+_ravel_configure_config_base(ravel-test-config-save-nodbus-objs)
 
 add_library(ravel-test-config-save-dbus-objs OBJECT
     src/config/RavelConfigSave.cpp
 )
 set_target_properties(ravel-test-config-save-dbus-objs PROPERTIES AUTOMOC OFF)
-_ravel_configure_config_test_obj_lib(ravel-test-config-save-dbus-objs)
-if(Qt6DBus_FOUND)
-    target_link_libraries(ravel-test-config-save-dbus-objs PRIVATE Qt6::DBus)
-    target_compile_definitions(ravel-test-config-save-dbus-objs PRIVATE RAVEL_HAS_QT_DBUS=1)
-endif()
+_ravel_configure_config_base(ravel-test-config-save-dbus-objs)
+_ravel_test_dbus(ravel-test-config-save-dbus-objs)
 
 add_library(ravel-test-wayland-gpu-nodmabuf-objs OBJECT
     src/engine/WaylandGpu.h
     src/engine/WaylandGpu.cpp
 )
 set_target_properties(ravel-test-wayland-gpu-nodmabuf-objs PROPERTIES AUTOMOC OFF)
-_ravel_configure_config_test_obj_lib(ravel-test-wayland-gpu-nodmabuf-objs)
+_ravel_configure_config_base(ravel-test-wayland-gpu-nodmabuf-objs)
 
 add_library(ravel-test-launcher-discovery-objs OBJECT
     src/palette/LauncherDiscovery.h
@@ -1420,14 +1280,11 @@ add_library(ravel-test-credentials-objs OBJECT
     src/credentials/SecretServiceClient.cpp
 )
 set_target_properties(ravel-test-credentials-objs PROPERTIES AUTOMOC ON)
-_ravel_configure_config_test_obj_lib(ravel-test-credentials-objs)
+_ravel_configure_config_base(ravel-test-credentials-objs)
 target_include_directories(ravel-test-credentials-objs PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/credentials"
 )
-if(Qt6DBus_FOUND)
-    target_link_libraries(ravel-test-credentials-objs PRIVATE Qt6::DBus)
-    target_compile_definitions(ravel-test-credentials-objs PRIVATE RAVEL_HAS_QT_DBUS=1)
-endif()
+_ravel_test_dbus(ravel-test-credentials-objs)
 
 add_library(ravel-test-engine-base-objs OBJECT
     src/engine/EventLoopManagerQt.h
@@ -1439,34 +1296,41 @@ add_library(ravel-test-engine-base-objs OBJECT
     src/engine/WheelInput.h
     src/engine/WheelInput.cpp
 )
-set_target_properties(ravel-test-engine-base-objs PROPERTIES AUTOMOC ON)
-target_include_directories(ravel-test-engine-base-objs PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
+_ravel_configure_engine_test(ravel-test-engine-base-objs)
+
+# Small standalone tests use narrower Qt or platform settings. Share source
+# lists with the full targets while compiling those variants with their own flags.
+set(_ravel_discovery_sources
+    src/config/BrowserDiscovery.h src/config/BrowserDiscovery.cpp
+    src/config/FallbackLauncher.h src/config/FallbackLauncher.cpp
 )
-target_compile_options(ravel-test-engine-base-objs PRIVATE -Wall -Wextra)
-target_link_libraries(ravel-test-engine-base-objs PRIVATE
-    Qt6::Core
-    Qt6::Gui
-    Qt6::Widgets
-    Ravel::Ladybird
-    ${RAVEL_WAYLAND_LINK_LIBS}
+set(_ravel_crash_sources
+    src/engine/CrashDiagnostics.h src/engine/CrashDiagnostics.cpp
+    src/engine/CrashLogStore.h src/engine/CrashLogStore.cpp
 )
-if(Qt6WaylandClient_FOUND)
-    target_compile_definitions(ravel-test-engine-base-objs PRIVATE RAVEL_HAS_QT_WAYLAND=1)
-endif()
-if(RAVEL_HAS_WAYLAND_CLIENT)
-    target_compile_definitions(ravel-test-engine-base-objs PRIVATE RAVEL_HAS_WAYLAND_CLIENT=1)
-endif()
-if(RAVEL_HAS_WAYLAND_DMABUF)
-    target_compile_definitions(ravel-test-engine-base-objs PRIVATE RAVEL_HAS_WAYLAND_DMABUF=1)
-endif()
+set(_ravel_reader_sources
+    src/reader/ReaderArticleModel.h src/reader/ReaderArticleModel.cpp
+    src/reader/ReaderExtractor.h src/reader/ReaderExtractor.cpp
+)
+set(_ravel_import_plan_sources
+    src/importer/BrowserProfileDiscovery.h src/importer/BrowserProfileDiscovery.cpp
+    src/importer/ImportPlanner.h src/importer/ImportPlanner.cpp
+)
+set(_ravel_actions_sources
+    src/actions/ContextActionParser.h src/actions/ContextActionParser.cpp
+    src/actions/ContextActionsManager.h src/actions/ContextActionsManager.cpp
+)
+set(_ravel_icons_sources
+    src/config/AppIconManager.h src/config/AppIconManager.cpp
+    src/config/AppIconOverride.h src/config/AppIconOverride.cpp
+)
+set(_ravel_rule_files_sources
+    src/rules/RuleApprovals.h src/rules/RuleApprovals.cpp
+    src/rules/RulesFile.h src/rules/RulesFile.cpp
+)
 
 add_library(ravel-test-shell-core-objs OBJECT
-    src/config/BrowserDiscovery.h
-    src/config/BrowserDiscovery.cpp
-    src/config/FallbackLauncher.h
-    src/config/FallbackLauncher.cpp
+    ${_ravel_discovery_sources}
     src/engine/BackingStoreRelease.h
     src/engine/ContentBlockerBridge.h
     src/engine/ContentBlockerBridge.cpp
@@ -1477,10 +1341,7 @@ add_library(ravel-test-shell-core-objs OBJECT
     src/engine/FaviconPalette.cpp
     src/engine/HoverOverlayRenderer.h
     src/engine/HoverOverlayRenderer.cpp
-    src/engine/CrashDiagnostics.h
-    src/engine/CrashDiagnostics.cpp
-    src/engine/CrashLogStore.h
-    src/engine/CrashLogStore.cpp
+    ${_ravel_crash_sources}
     src/automation/UploadPolicy.h
     src/automation/UploadPolicy.cpp
     src/engine/FailedHostLookups.cpp
@@ -1511,10 +1372,7 @@ add_library(ravel-test-shell-core-objs OBJECT
     src/importer/ImportTypes.h
     src/model/TabManager.h
     ${RAVEL_TABMANAGER_SOURCES}
-    src/reader/ReaderArticleModel.h
-    src/reader/ReaderArticleModel.cpp
-    src/reader/ReaderExtractor.h
-    src/reader/ReaderExtractor.cpp
+    ${_ravel_reader_sources}
     src/reader/ReaderText.h
     src/reader/ReaderText.cpp
 )
@@ -1553,15 +1411,30 @@ add_library(ravel-test-lifecycle-objs OBJECT
 )
 _ravel_configure_full_test_obj_lib(ravel-test-lifecycle-objs)
 
-add_library(ravel-test-lifecycle-extra-objs OBJECT
-    src/engine/HelperLauncherDir.h
-    src/engine/HelperLauncherDir.cpp
+# Lifecycle needs both services, tabmodel only MPRIS, and presentation adds
+# the sampler to tabmodel. Forward the compiled objects (including AUTOMOC)
+# through the existing groups so consumers keep their exact link lists.
+add_library(ravel-test-memory-sampler-objs OBJECT
     src/lifecycle/TabMemorySampler.h
     src/lifecycle/TabMemorySampler.cpp
+)
+_ravel_configure_full_test_obj_lib(ravel-test-memory-sampler-objs)
+
+add_library(ravel-test-mpris-objs OBJECT
     src/media/MprisService.h
     src/media/MprisService.cpp
 )
+_ravel_configure_full_test_obj_lib(ravel-test-mpris-objs)
+
+add_library(ravel-test-lifecycle-extra-objs OBJECT
+    src/engine/HelperLauncherDir.h
+    src/engine/HelperLauncherDir.cpp
+)
 _ravel_configure_full_test_obj_lib(ravel-test-lifecycle-extra-objs)
+target_sources(ravel-test-lifecycle-extra-objs INTERFACE
+    $<TARGET_OBJECTS:ravel-test-memory-sampler-objs>
+    $<TARGET_OBJECTS:ravel-test-mpris-objs>
+)
 
 add_library(ravel-test-palette-objs OBJECT
     src/model/WorkspacesModel.h
@@ -1588,18 +1461,13 @@ add_library(ravel-test-tabmodel-extra-objs OBJECT
     src/importer/BookmarkParsers.cpp
     src/importer/BrowserImportService.h
     src/importer/BrowserImportService.cpp
-    src/importer/BrowserProfileDiscovery.h
-    src/importer/BrowserProfileDiscovery.cpp
-    src/importer/ImportPlanner.h
-    src/importer/ImportPlanner.cpp
+    ${_ravel_import_plan_sources}
     src/importer/ProfileSnapshot.h
     src/importer/ProfileSnapshot.cpp
     src/ipc/ShellHandoff.h
     src/ipc/ShellHandoff.cpp
     src/media/HyprlandPipPlacement.h
     src/media/HyprlandPipPlacement.cpp
-    src/media/MprisService.h
-    src/media/MprisService.cpp
     src/media/PipGeometryStore.h
     src/media/PipGeometryStore.cpp
     src/model/AgentSessionFile.h
@@ -1618,35 +1486,26 @@ add_library(ravel-test-tabmodel-extra-objs OBJECT
     src/model/StartPageController.cpp
 )
 _ravel_configure_full_test_obj_lib(ravel-test-tabmodel-extra-objs)
+target_sources(ravel-test-tabmodel-extra-objs INTERFACE $<TARGET_OBJECTS:ravel-test-mpris-objs>)
 target_link_libraries(ravel-test-tabmodel-extra-objs PRIVATE OpenSSL::Crypto)
 
 add_library(ravel-test-presentation-extra-objs OBJECT
-    src/actions/ContextActionParser.h
-    src/actions/ContextActionParser.cpp
-    src/actions/ContextActionsManager.h
-    src/actions/ContextActionsManager.cpp
+    ${_ravel_actions_sources}
     src/boosts/BoostsManager.h
     src/boosts/BoostsManager.cpp
-    src/config/AppIconManager.h
-    src/config/AppIconManager.cpp
-    src/config/AppIconOverride.h
-    src/config/AppIconOverride.cpp
+    ${_ravel_icons_sources}
     src/config/OnboardingManager.h
     src/config/OnboardingManager.cpp
     src/config/BuildInfo.h
     src/config/BuildInfo.cpp
     src/model/WindowSight.h
     src/model/WindowSight.cpp
-    src/lifecycle/TabMemorySampler.h
-    src/lifecycle/TabMemorySampler.cpp
-    src/rules/RuleApprovals.h
-    src/rules/RuleApprovals.cpp
-    src/rules/RulesFile.h
-    src/rules/RulesFile.cpp
+    ${_ravel_rule_files_sources}
     src/rules/RulesManager.h
     src/rules/RulesManager.cpp
 )
 _ravel_configure_full_test_obj_lib(ravel-test-presentation-extra-objs)
+target_sources(ravel-test-presentation-extra-objs INTERFACE $<TARGET_OBJECTS:ravel-test-memory-sampler-objs>)
 target_include_directories(ravel-test-presentation-extra-objs PRIVATE "${_ravel_build_stamp_dir}")
 target_compile_definitions(ravel-test-presentation-extra-objs PRIVATE ${_ravel_build_info_defs})
 add_dependencies(ravel-test-presentation-extra-objs ravel-build-stamp)
@@ -1683,55 +1542,45 @@ set(_ravel_test_presentation_objs
     ravel-test-presentation-extra-objs
 )
 
-add_executable(ravel-url-tests
-    tests/test_url_parsing.cpp
-)
+# Nix substitutes these paths with the packaged copies of the test fixtures.
+set(_ravel_shell_source_def "RAVEL_SHELL_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\"")
+set(_ravel_repo_root_def "RAVEL_REPO_ROOT_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/..\"")
 
-target_include_directories(ravel-url-tests PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
-)
+function(_ravel_configure_config_test target)
+    set_target_properties(${target} PROPERTIES AUTOMOC ON)
+    target_link_libraries(${target} PRIVATE ${_ravel_test_config_nodbus_objs})
+    _ravel_configure_config_base(${target})
+endfunction()
 
-target_compile_options(ravel-url-tests PRIVATE
-    -Wall
-    -Wextra
-)
+# Keep AUTOMOC explicit on each executable. The known-bugs driver does not use it.
+function(_ravel_copy_test_settings target base)
+    foreach(prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS)
+        get_target_property(value ${base} ${prop})
+        if(value)
+            set_property(TARGET ${target} PROPERTY ${prop} "${value}")
+        endif()
+    endforeach()
+    get_target_property(libs ${base} LINK_LIBRARIES)
+    if(ARGN)
+        list(REMOVE_ITEM libs ${ARGN})
+    endif()
+    target_link_libraries(${target} PRIVATE ${libs})
+endfunction()
 
-target_link_libraries(ravel-url-tests PRIVATE
-    Qt6::Core
-    Ravel::Ladybird
-)
-
+add_executable(ravel-url-tests tests/test_url_parsing.cpp)
+target_include_directories(ravel-url-tests PRIVATE src src/engine)
+target_compile_options(ravel-url-tests PRIVATE -Wall -Wextra)
+target_link_libraries(ravel-url-tests PRIVATE Qt6::Core Ravel::Ladybird)
 add_test(NAME ravel-url-tests COMMAND ravel-url-tests)
 
-add_executable(ravel-wonder-icons-tests
-    tests/test_wonder_icons.cpp
-)
-
-target_compile_definitions(ravel-wonder-icons-tests PRIVATE
-    "RAVEL_SHELL_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\""
-)
-
-target_compile_options(ravel-wonder-icons-tests PRIVATE
-    -Wall
-    -Wextra
-)
-
-target_link_libraries(ravel-wonder-icons-tests PRIVATE
-    Qt6::Core
-    Qt6::Qml
-)
-
+add_executable(ravel-wonder-icons-tests tests/test_wonder_icons.cpp)
+target_compile_definitions(ravel-wonder-icons-tests PRIVATE ${_ravel_shell_source_def})
+target_compile_options(ravel-wonder-icons-tests PRIVATE -Wall -Wextra)
+target_link_libraries(ravel-wonder-icons-tests PRIVATE Qt6::Core Qt6::Qml)
 add_test(NAME ravel-wonder-icons-tests COMMAND ravel-wonder-icons-tests)
 
-add_executable(ravel-presentation-tests
-    tests/test_wayland_presentation.cpp
-)
-
-set_target_properties(ravel-presentation-tests PROPERTIES
-    AUTOMOC ON
-)
-
+add_executable(ravel-presentation-tests tests/test_wayland_presentation.cpp)
+set_target_properties(ravel-presentation-tests PROPERTIES AUTOMOC ON)
 qt_add_resources(ravel-presentation-tests "ravel_presentation_icons"
     PREFIX "/qt/qml/Ravel/Shell"
     FILES
@@ -1746,30 +1595,9 @@ qt_add_resources(ravel-presentation-tests "ravel_presentation_icons"
         qml/icons/variants/ravel-indigo-64.png
         qml/icons/variants/ravel-indigo-256.png
 )
-
-target_include_directories(ravel-presentation-tests PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/actions"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/boosts"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/credentials"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/importer"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/ipc"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/lifecycle"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/media"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/model"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/palette"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/reader"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/vim"
-    "${_ravel_build_stamp_dir}"
-)
+target_include_directories(ravel-presentation-tests PRIVATE ${_ravel_full_test_dirs} "${_ravel_build_stamp_dir}")
 add_dependencies(ravel-presentation-tests ravel-build-stamp)
-
-target_compile_definitions(ravel-presentation-tests PRIVATE
-    "RAVEL_SHELL_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\""
-    ${_ravel_build_info_defs}
-)
+target_compile_definitions(ravel-presentation-tests PRIVATE ${_ravel_shell_source_def} ${_ravel_build_info_defs})
 if(RAVEL_EMBED_DEV_QT_PATHS)
     if(NOT RAVEL_DEV_QML_IMPORT_PATH STREQUAL "")
         target_compile_definitions(ravel-presentation-tests PRIVATE
@@ -1782,345 +1610,52 @@ if(RAVEL_EMBED_DEV_QT_PATHS)
         )
     endif()
 endif()
-
-target_compile_options(ravel-presentation-tests PRIVATE
-    -Wall
-    -Wextra
-)
-
-target_link_libraries(ravel-presentation-tests PRIVATE
-    ${_ravel_test_presentation_objs}
-    OpenSSL::Crypto
-    Qt6::Core
-    Qt6::Gui
-    Qt6::Widgets
-    Qt6::Qml
-    Qt6::Quick
-    Qt6::QuickControls2
-    Qt6::Sql
-    Qt6::Svg
-    Ravel::Ladybird
-    ravel-shaders
-    ${RAVEL_WAYLAND_LINK_LIBS}
-    ${RAVEL_EGL_LINK_LIBS}
-)
-
-if(Qt6DBus_FOUND)
-    target_link_libraries(ravel-presentation-tests PRIVATE Qt6::DBus)
-    target_compile_definitions(ravel-presentation-tests PRIVATE RAVEL_HAS_QT_DBUS=1)
-endif()
-
-if(Qt6WaylandClient_FOUND)
-    target_compile_definitions(ravel-presentation-tests PRIVATE RAVEL_HAS_QT_WAYLAND=1)
-endif()
-
-if(RAVEL_HAS_WAYLAND_CLIENT)
-    target_compile_definitions(ravel-presentation-tests PRIVATE RAVEL_HAS_WAYLAND_CLIENT=1)
-endif()
-
-if(RAVEL_HAS_WAYLAND_DMABUF)
-    target_compile_definitions(ravel-presentation-tests PRIVATE RAVEL_HAS_WAYLAND_DMABUF=1)
-endif()
-
-if(RAVEL_HAS_EGL_DMABUF)
-    target_compile_definitions(ravel-presentation-tests PRIVATE RAVEL_HAS_EGL_DMABUF=1)
-endif()
-
-if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
-    target_compile_definitions(ravel-presentation-tests PRIVATE RAVEL_HAS_EXT_BACKGROUND_EFFECT=1)
-endif()
-
+target_link_libraries(ravel-presentation-tests PRIVATE ${_ravel_test_presentation_objs} OpenSSL::Crypto)
+_ravel_configure_full_test(ravel-presentation-tests)
 add_test(NAME ravel-presentation-tests COMMAND ravel-presentation-tests)
 
-add_executable(ravel-tabmodel-tests
-    tests/test_tab_model.cpp
-)
-
-set_target_properties(ravel-tabmodel-tests PROPERTIES
-    AUTOMOC ON
-)
-
+add_executable(ravel-tabmodel-tests tests/test_tab_model.cpp)
+set_target_properties(ravel-tabmodel-tests PROPERTIES AUTOMOC ON)
 target_include_directories(ravel-tabmodel-tests PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/importer"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/ipc"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/lifecycle"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/media"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/model"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/palette"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/reader"
+    src src/config src/engine src/importer src/ipc src/lifecycle src/media src/model src/palette src/reader
 )
-
-target_compile_definitions(ravel-tabmodel-tests PRIVATE
-    "RAVEL_REPO_ROOT_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/..\""
-)
-
-target_compile_options(ravel-tabmodel-tests PRIVATE
-    -Wall
-    -Wextra
-)
-
-target_link_libraries(ravel-tabmodel-tests PRIVATE
-    ${_ravel_test_tabmodel_objs}
-    OpenSSL::Crypto
-    Qt6::Core
-    Qt6::Gui
-    Qt6::Widgets
-    Qt6::Qml
-    Qt6::Quick
-    Qt6::QuickControls2
-    Qt6::Sql
-    Qt6::Svg
-    Ravel::Ladybird
-    ravel-shaders
-    ${RAVEL_WAYLAND_LINK_LIBS}
-    ${RAVEL_EGL_LINK_LIBS}
-)
-
-if(Qt6DBus_FOUND)
-    target_link_libraries(ravel-tabmodel-tests PRIVATE Qt6::DBus)
-    target_compile_definitions(ravel-tabmodel-tests PRIVATE RAVEL_HAS_QT_DBUS=1)
-endif()
-
-if(Qt6WaylandClient_FOUND)
-    target_compile_definitions(ravel-tabmodel-tests PRIVATE RAVEL_HAS_QT_WAYLAND=1)
-endif()
-
-if(RAVEL_HAS_WAYLAND_CLIENT)
-    target_compile_definitions(ravel-tabmodel-tests PRIVATE RAVEL_HAS_WAYLAND_CLIENT=1)
-endif()
-
-if(RAVEL_HAS_WAYLAND_DMABUF)
-    target_compile_definitions(ravel-tabmodel-tests PRIVATE RAVEL_HAS_WAYLAND_DMABUF=1)
-endif()
-
-if(RAVEL_HAS_EGL_DMABUF)
-    target_compile_definitions(ravel-tabmodel-tests PRIVATE RAVEL_HAS_EGL_DMABUF=1)
-endif()
-
-if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
-    target_compile_definitions(ravel-tabmodel-tests PRIVATE RAVEL_HAS_EXT_BACKGROUND_EFFECT=1)
-endif()
-
+target_compile_definitions(ravel-tabmodel-tests PRIVATE ${_ravel_repo_root_def})
+target_link_libraries(ravel-tabmodel-tests PRIVATE ${_ravel_test_tabmodel_objs} OpenSSL::Crypto)
+_ravel_configure_full_test(ravel-tabmodel-tests)
 add_test(NAME ravel-tabmodel-tests COMMAND ravel-tabmodel-tests)
 
-add_executable(ravel-config-writer-tests
-    tests/test_config_writer.cpp
-)
-
-set_target_properties(ravel-config-writer-tests PROPERTIES
-    AUTOMOC ON
-)
-
-target_include_directories(ravel-config-writer-tests PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
-)
-
-target_compile_definitions(ravel-config-writer-tests PRIVATE
-    "RAVEL_REPO_ROOT_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/..\""
-)
-
-target_compile_options(ravel-config-writer-tests PRIVATE
-    -Wall
-    -Wextra
-)
-
-target_link_libraries(ravel-config-writer-tests PRIVATE
-    ${_ravel_test_config_nodbus_objs}
-    Qt6::Core
-    Qt6::Gui
-    Qt6::Qml
-    Qt6::Quick
-    Ravel::Ladybird
-    ${RAVEL_WAYLAND_LINK_LIBS}
-)
-
-if(Qt6WaylandClient_FOUND)
-    target_compile_definitions(ravel-config-writer-tests PRIVATE RAVEL_HAS_QT_WAYLAND=1)
-endif()
-
-if(RAVEL_HAS_WAYLAND_CLIENT)
-    target_compile_definitions(ravel-config-writer-tests PRIVATE RAVEL_HAS_WAYLAND_CLIENT=1)
-endif()
-
-if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
-    target_compile_definitions(ravel-config-writer-tests PRIVATE RAVEL_HAS_EXT_BACKGROUND_EFFECT=1)
-endif()
-
+add_executable(ravel-config-writer-tests tests/test_config_writer.cpp)
+target_compile_definitions(ravel-config-writer-tests PRIVATE ${_ravel_repo_root_def})
+_ravel_configure_config_test(ravel-config-writer-tests)
 add_test(NAME ravel-config-writer-tests COMMAND ravel-config-writer-tests)
 
 # RAV-57 M2: shell vs Rust config.toml parity on tests/fixtures/config-parity (+ fuzz corpus).
-add_executable(ravel-config-parity-tests
-    tests/test_config_parity.cpp
-)
-
-set_target_properties(ravel-config-parity-tests PROPERTIES
-    AUTOMOC ON
-)
-
-target_include_directories(ravel-config-parity-tests PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
-)
-
-target_compile_definitions(ravel-config-parity-tests PRIVATE
-    "RAVEL_REPO_ROOT_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/..\""
-)
-
-target_compile_options(ravel-config-parity-tests PRIVATE
-    -Wall
-    -Wextra
-)
-
-target_link_libraries(ravel-config-parity-tests PRIVATE
-    ${_ravel_test_config_nodbus_objs}
-    Qt6::Core
-    Qt6::Gui
-    Qt6::Qml
-    Qt6::Quick
-    Ravel::Ladybird
-    ${RAVEL_WAYLAND_LINK_LIBS}
-)
-
-if(Qt6WaylandClient_FOUND)
-    target_compile_definitions(ravel-config-parity-tests PRIVATE RAVEL_HAS_QT_WAYLAND=1)
-endif()
-
-if(RAVEL_HAS_WAYLAND_CLIENT)
-    target_compile_definitions(ravel-config-parity-tests PRIVATE RAVEL_HAS_WAYLAND_CLIENT=1)
-endif()
-
-if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
-    target_compile_definitions(ravel-config-parity-tests PRIVATE RAVEL_HAS_EXT_BACKGROUND_EFFECT=1)
-endif()
-
+add_executable(ravel-config-parity-tests tests/test_config_parity.cpp)
+target_compile_definitions(ravel-config-parity-tests PRIVATE ${_ravel_repo_root_def})
+_ravel_configure_config_test(ravel-config-parity-tests)
 add_test(NAME ravel-config-parity-tests COMMAND ravel-config-parity-tests)
 
 add_executable(ravel-browser-discovery-tests
     tests/test_browser_discovery.cpp
-    src/config/BrowserDiscovery.h
-    src/config/BrowserDiscovery.cpp
-    src/config/FallbackLauncher.h
-    src/config/FallbackLauncher.cpp
+    ${_ravel_discovery_sources}
 )
-
-set_target_properties(ravel-browser-discovery-tests PROPERTIES
-    AUTOMOC ON
-)
-
-target_include_directories(ravel-browser-discovery-tests PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
-)
-
-target_compile_options(ravel-browser-discovery-tests PRIVATE
-    -Wall
-    -Wextra
-)
-
-target_link_libraries(ravel-browser-discovery-tests PRIVATE
-    ${_ravel_test_config_nodbus_objs}
-    Qt6::Core
-    Qt6::Gui
-    Qt6::Qml
-    Qt6::Quick
-    Ravel::Ladybird
-    ${RAVEL_WAYLAND_LINK_LIBS}
-)
-
-if(Qt6WaylandClient_FOUND)
-    target_compile_definitions(ravel-browser-discovery-tests PRIVATE RAVEL_HAS_QT_WAYLAND=1)
-endif()
-
-if(RAVEL_HAS_WAYLAND_CLIENT)
-    target_compile_definitions(ravel-browser-discovery-tests PRIVATE RAVEL_HAS_WAYLAND_CLIENT=1)
-endif()
-
-if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
-    target_compile_definitions(ravel-browser-discovery-tests PRIVATE RAVEL_HAS_EXT_BACKGROUND_EFFECT=1)
-endif()
-
+_ravel_configure_config_test(ravel-browser-discovery-tests)
 add_test(NAME ravel-browser-discovery-tests COMMAND ravel-browser-discovery-tests)
 
-add_executable(ravel-lifecycle-tests
-    tests/test_lifecycle.cpp
+set(_ravel_lifecycle_test_dirs
+    src src/config src/engine src/lifecycle src/media src/model src/palette src/reader
 )
-
-set_target_properties(ravel-lifecycle-tests PROPERTIES
-    AUTOMOC ON
-)
-
-target_include_directories(ravel-lifecycle-tests PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/lifecycle"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/media"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/model"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/palette"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/reader"
-)
-
-target_compile_options(ravel-lifecycle-tests PRIVATE
-    -Wall
-    -Wextra
-)
-
+add_executable(ravel-lifecycle-tests tests/test_lifecycle.cpp)
+set_target_properties(ravel-lifecycle-tests PROPERTIES AUTOMOC ON)
+target_include_directories(ravel-lifecycle-tests PRIVATE ${_ravel_lifecycle_test_dirs})
 target_link_libraries(ravel-lifecycle-tests PRIVATE
     ${_ravel_test_full_base_objs}
     ravel-test-history-objs
     ravel-test-lifecycle-objs
     ravel-test-lifecycle-extra-objs
-    Qt6::Core
-    Qt6::Gui
-    Qt6::Widgets
-    Qt6::Qml
-    Qt6::Quick
-    Qt6::QuickControls2
-    Qt6::Sql
-    Qt6::Svg
-    Ravel::Ladybird
-    ravel-shaders
-    ${RAVEL_WAYLAND_LINK_LIBS}
-    ${RAVEL_EGL_LINK_LIBS}
 )
-
-if(Qt6DBus_FOUND)
-    target_link_libraries(ravel-lifecycle-tests PRIVATE Qt6::DBus)
-    target_compile_definitions(ravel-lifecycle-tests PRIVATE RAVEL_HAS_QT_DBUS=1)
-    # RAV-75: a session bus and a stand-in service manager that arrive after Ravel.
-    find_program(RAVEL_TEST_DBUS_DAEMON dbus-daemon)
-    if(RAVEL_TEST_DBUS_DAEMON)
-        target_compile_definitions(ravel-lifecycle-tests PRIVATE "RAVEL_TEST_DBUS_DAEMON=\"${RAVEL_TEST_DBUS_DAEMON}\"")
-    endif()
-endif()
-
-if(Qt6WaylandClient_FOUND)
-    target_compile_definitions(ravel-lifecycle-tests PRIVATE RAVEL_HAS_QT_WAYLAND=1)
-endif()
-
-if(RAVEL_HAS_WAYLAND_CLIENT)
-    target_compile_definitions(ravel-lifecycle-tests PRIVATE RAVEL_HAS_WAYLAND_CLIENT=1)
-endif()
-
-if(RAVEL_HAS_WAYLAND_DMABUF)
-    target_compile_definitions(ravel-lifecycle-tests PRIVATE RAVEL_HAS_WAYLAND_DMABUF=1)
-endif()
-
-if(RAVEL_HAS_EGL_DMABUF)
-    target_compile_definitions(ravel-lifecycle-tests PRIVATE RAVEL_HAS_EGL_DMABUF=1)
-endif()
-
-if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
-    target_compile_definitions(ravel-lifecycle-tests PRIVATE RAVEL_HAS_EXT_BACKGROUND_EFFECT=1)
-endif()
-
+# RAV-75: a session bus and a stand-in service manager that arrive after Ravel.
+_ravel_configure_full_test(ravel-lifecycle-tests PRIVATE_BUS)
 add_test(NAME ravel-lifecycle-tests COMMAND ravel-lifecycle-tests)
 add_dependencies(ravel-lifecycle-tests ravel-helper-launcher)
 
@@ -2128,306 +1663,83 @@ add_dependencies(ravel-lifecycle-tests ravel-helper-launcher)
 # tabs from TabManager), plus the rules parser, manager and the starter template.
 add_executable(ravel-rules-tests
     tests/test_rules.cpp
-    src/rules/RuleApprovals.h
-    src/rules/RuleApprovals.cpp
-    src/rules/RulesFile.h
-    src/rules/RulesFile.cpp
+    ${_ravel_rule_files_sources}
     src/rules/RulesManager.h
     src/rules/RulesManager.cpp
 )
-
 qt_add_resources(ravel-rules-tests "ravel_rules_test_starter"
     PREFIX "/ravel/rules"
     BASE src/rules
     FILES
         src/rules/rules-starter.toml
 )
-
-set_target_properties(ravel-rules-tests PROPERTIES
-    AUTOMOC ON
-)
-
-get_target_property(_ravel_rules_test_includes ravel-lifecycle-tests INCLUDE_DIRECTORIES)
-target_include_directories(ravel-rules-tests PRIVATE ${_ravel_rules_test_includes})
-
-get_target_property(_ravel_rules_test_defs ravel-lifecycle-tests COMPILE_DEFINITIONS)
-if(_ravel_rules_test_defs)
-    target_compile_definitions(ravel-rules-tests PRIVATE ${_ravel_rules_test_defs})
-endif()
+set_target_properties(ravel-rules-tests PROPERTIES AUTOMOC ON)
+_ravel_copy_test_settings(ravel-rules-tests ravel-lifecycle-tests)
 # Written like the tabmodel and config-writer tests, so the flake's .#ravel-tests points it at a
 # store copy of tests/fixtures (the shared Rust/C++ rules fixtures live in tests/fixtures/rules).
-target_compile_definitions(ravel-rules-tests PRIVATE
-    "RAVEL_REPO_ROOT_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/..\""
-)
-
-target_compile_options(ravel-rules-tests PRIVATE
-    -Wall
-    -Wextra
-)
-
-get_target_property(_ravel_rules_test_libs ravel-lifecycle-tests LINK_LIBRARIES)
-target_link_libraries(ravel-rules-tests PRIVATE ${_ravel_rules_test_libs})
-
+target_compile_definitions(ravel-rules-tests PRIVATE ${_ravel_repo_root_def})
 add_test(NAME ravel-rules-tests COMMAND ravel-rules-tests)
 
-add_executable(ravel-palette-tests
-    tests/test_palette.cpp
-)
-
-set_target_properties(ravel-palette-tests PROPERTIES
-    AUTOMOC ON
-)
-
-target_include_directories(ravel-palette-tests PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/lifecycle"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/media"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/model"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/palette"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/reader"
-)
-
-target_compile_options(ravel-palette-tests PRIVATE
-    -Wall
-    -Wextra
-)
-
+add_executable(ravel-palette-tests tests/test_palette.cpp)
+set_target_properties(ravel-palette-tests PROPERTIES AUTOMOC ON)
+target_include_directories(ravel-palette-tests PRIVATE ${_ravel_lifecycle_test_dirs})
 target_link_libraries(ravel-palette-tests PRIVATE
     ${_ravel_test_full_base_objs}
     ravel-test-launcher-discovery-objs
     ravel-test-history-objs
     ravel-test-lifecycle-objs
     ravel-test-palette-objs
-    Qt6::Core
-    Qt6::Gui
-    Qt6::Widgets
-    Qt6::Qml
-    Qt6::Quick
-    Qt6::QuickControls2
-    Qt6::Sql
-    Qt6::Svg
-    Ravel::Ladybird
-    ravel-shaders
-    ${RAVEL_WAYLAND_LINK_LIBS}
-    ${RAVEL_EGL_LINK_LIBS}
 )
-
-if(Qt6DBus_FOUND)
-    target_link_libraries(ravel-palette-tests PRIVATE Qt6::DBus)
-    target_compile_definitions(ravel-palette-tests PRIVATE RAVEL_HAS_QT_DBUS=1)
-endif()
-
-if(Qt6WaylandClient_FOUND)
-    target_compile_definitions(ravel-palette-tests PRIVATE RAVEL_HAS_QT_WAYLAND=1)
-endif()
-
-if(RAVEL_HAS_WAYLAND_CLIENT)
-    target_compile_definitions(ravel-palette-tests PRIVATE RAVEL_HAS_WAYLAND_CLIENT=1)
-endif()
-
-if(RAVEL_HAS_WAYLAND_DMABUF)
-    target_compile_definitions(ravel-palette-tests PRIVATE RAVEL_HAS_WAYLAND_DMABUF=1)
-endif()
-
-if(RAVEL_HAS_EGL_DMABUF)
-    target_compile_definitions(ravel-palette-tests PRIVATE RAVEL_HAS_EGL_DMABUF=1)
-endif()
-
-if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
-    target_compile_definitions(ravel-palette-tests PRIVATE RAVEL_HAS_EXT_BACKGROUND_EFFECT=1)
-endif()
-
+_ravel_configure_full_test(ravel-palette-tests)
 add_test(NAME ravel-palette-tests COMMAND ravel-palette-tests)
 
 add_executable(ravel-actions-tests
     tests/test_context_actions.cpp
-    src/actions/ContextActionParser.h
-    src/actions/ContextActionParser.cpp
-    src/actions/ContextActionsManager.h
-    src/actions/ContextActionsManager.cpp
-    src/config/BrowserDiscovery.h
-    src/config/BrowserDiscovery.cpp
-    src/config/FallbackLauncher.h
-    src/config/FallbackLauncher.cpp
+    ${_ravel_actions_sources}
+    ${_ravel_discovery_sources}
 )
-
-set_target_properties(ravel-actions-tests PROPERTIES
-    AUTOMOC ON
-)
-
+set_target_properties(ravel-actions-tests PROPERTIES AUTOMOC ON)
 target_include_directories(ravel-actions-tests PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/actions"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/boosts"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/credentials"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/palette"
+    src src/actions src/boosts src/config src/credentials src/engine src/palette
 )
-
-target_compile_options(ravel-actions-tests PRIVATE
-    -Wall
-    -Wextra
-)
-
+target_compile_options(ravel-actions-tests PRIVATE -Wall -Wextra)
 target_link_libraries(ravel-actions-tests PRIVATE
     ${_ravel_test_config_dbus_nodmabuf_objs}
     ravel-test-launcher-discovery-objs
-    Qt6::Core
-    Qt6::Gui
-    Qt6::Qml
-    Qt6::Quick
-    Ravel::Ladybird
-    ${RAVEL_WAYLAND_LINK_LIBS}
+    ${_ravel_config_test_libs}
 )
-
-if(Qt6WaylandClient_FOUND)
-    target_compile_definitions(ravel-actions-tests PRIVATE RAVEL_HAS_QT_WAYLAND=1)
-endif()
-
-if(RAVEL_HAS_WAYLAND_CLIENT)
-    target_compile_definitions(ravel-actions-tests PRIVATE RAVEL_HAS_WAYLAND_CLIENT=1)
-endif()
-
-if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
-    target_compile_definitions(ravel-actions-tests PRIVATE RAVEL_HAS_EXT_BACKGROUND_EFFECT=1)
-endif()
-
+_ravel_test_wayland(ravel-actions-tests CONFIG)
 # RAV-58: testEverySpawnPathUsesHostEnvironment scans shell/src and shell/qml.
-target_compile_definitions(ravel-actions-tests PRIVATE
-    "RAVEL_SHELL_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\""
-)
+target_compile_definitions(ravel-actions-tests PRIVATE ${_ravel_shell_source_def})
 # RAV-58: HostEnvironment::openUrl's portal step is tested against a stub portal on a private bus.
-if(Qt6DBus_FOUND)
-    target_link_libraries(ravel-actions-tests PRIVATE Qt6::DBus)
-    target_compile_definitions(ravel-actions-tests PRIVATE RAVEL_HAS_QT_DBUS=1)
-    find_program(RAVEL_TEST_DBUS_DAEMON dbus-daemon)
-    if(RAVEL_TEST_DBUS_DAEMON)
-        target_compile_definitions(ravel-actions-tests PRIVATE "RAVEL_TEST_DBUS_DAEMON=\"${RAVEL_TEST_DBUS_DAEMON}\"")
-    endif()
-endif()
-
+_ravel_test_dbus(ravel-actions-tests PRIVATE_BUS)
 add_test(NAME ravel-actions-tests COMMAND ravel-actions-tests)
 
-add_executable(ravel-credentials-tests
-    tests/test_credentials.cpp
-)
-
-set_target_properties(ravel-credentials-tests PROPERTIES
-    AUTOMOC ON
-)
-
-target_include_directories(ravel-credentials-tests PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/credentials"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
-)
-
-target_compile_options(ravel-credentials-tests PRIVATE
-    -Wall
-    -Wextra
-)
-
+add_executable(ravel-credentials-tests tests/test_credentials.cpp)
+set_target_properties(ravel-credentials-tests PROPERTIES AUTOMOC ON)
+target_include_directories(ravel-credentials-tests PRIVATE src src/config src/credentials src/engine)
+target_compile_options(ravel-credentials-tests PRIVATE -Wall -Wextra)
 target_link_libraries(ravel-credentials-tests PRIVATE
     ${_ravel_test_config_dbus_nodmabuf_objs}
     ravel-test-credentials-objs
-    Qt6::Core
-    Qt6::Gui
-    Qt6::Qml
-    Qt6::Quick
-    Ravel::Ladybird
-    ${RAVEL_WAYLAND_LINK_LIBS}
+    ${_ravel_config_test_libs}
 )
-
-if(Qt6DBus_FOUND)
-    target_link_libraries(ravel-credentials-tests PRIVATE Qt6::DBus)
-    target_compile_definitions(ravel-credentials-tests PRIVATE RAVEL_HAS_QT_DBUS=1)
-endif()
-
-if(Qt6WaylandClient_FOUND)
-    target_compile_definitions(ravel-credentials-tests PRIVATE RAVEL_HAS_QT_WAYLAND=1)
-endif()
-
-if(RAVEL_HAS_WAYLAND_CLIENT)
-    target_compile_definitions(ravel-credentials-tests PRIVATE RAVEL_HAS_WAYLAND_CLIENT=1)
-endif()
-
-if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
-    target_compile_definitions(ravel-credentials-tests PRIVATE RAVEL_HAS_EXT_BACKGROUND_EFFECT=1)
-endif()
-
+_ravel_test_dbus(ravel-credentials-tests)
+_ravel_test_wayland(ravel-credentials-tests CONFIG)
 add_test(NAME ravel-credentials-tests COMMAND ravel-credentials-tests)
 
-add_executable(ravel-essentials-tests
-    tests/test_essentials.cpp
-)
-
-set_target_properties(ravel-essentials-tests PROPERTIES
-    AUTOMOC ON
-)
-
+add_executable(ravel-essentials-tests tests/test_essentials.cpp)
+set_target_properties(ravel-essentials-tests PROPERTIES AUTOMOC ON)
 target_include_directories(ravel-essentials-tests PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/credentials"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/model"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/palette"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/reader"
+    src src/config src/credentials src/engine src/model src/palette src/reader
 )
-
-target_compile_options(ravel-essentials-tests PRIVATE
-    -Wall
-    -Wextra
-)
-
 target_link_libraries(ravel-essentials-tests PRIVATE
     ${_ravel_test_full_base_objs}
     ravel-test-launcher-discovery-objs
     ravel-test-history-objs
     ravel-test-downloads-siteprefs-objs
-    Qt6::Core
-    Qt6::Gui
-    Qt6::Widgets
-    Qt6::Qml
-    Qt6::Quick
-    Qt6::QuickControls2
-    Qt6::Sql
-    Qt6::Svg
-    Ravel::Ladybird
-    ravel-shaders
-    ${RAVEL_WAYLAND_LINK_LIBS}
-    ${RAVEL_EGL_LINK_LIBS}
 )
-
-if(Qt6DBus_FOUND)
-    target_link_libraries(ravel-essentials-tests PRIVATE Qt6::DBus)
-    target_compile_definitions(ravel-essentials-tests PRIVATE RAVEL_HAS_QT_DBUS=1)
-endif()
-
-if(Qt6WaylandClient_FOUND)
-    target_compile_definitions(ravel-essentials-tests PRIVATE RAVEL_HAS_QT_WAYLAND=1)
-endif()
-
-if(RAVEL_HAS_WAYLAND_CLIENT)
-    target_compile_definitions(ravel-essentials-tests PRIVATE RAVEL_HAS_WAYLAND_CLIENT=1)
-endif()
-
-if(RAVEL_HAS_WAYLAND_DMABUF)
-    target_compile_definitions(ravel-essentials-tests PRIVATE RAVEL_HAS_WAYLAND_DMABUF=1)
-endif()
-
-if(RAVEL_HAS_EGL_DMABUF)
-    target_compile_definitions(ravel-essentials-tests PRIVATE RAVEL_HAS_EGL_DMABUF=1)
-endif()
-
-if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
-    target_compile_definitions(ravel-essentials-tests PRIVATE RAVEL_HAS_EXT_BACKGROUND_EFFECT=1)
-endif()
-
+_ravel_configure_full_test(ravel-essentials-tests)
 add_test(NAME ravel-essentials-tests COMMAND ravel-essentials-tests)
 
 # RAV-57 M6: the multiple-downloads gate (DownloadGate, fake clock) and its shell glue
@@ -2435,14 +1747,7 @@ add_test(NAME ravel-essentials-tests COMMAND ravel-essentials-tests)
 # ravel-essentials-tests, so the two never drift apart.
 add_executable(ravel-download-gate-tests tests/test_download_gate.cpp)
 set_target_properties(ravel-download-gate-tests PROPERTIES AUTOMOC ON)
-foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS)
-    get_target_property(_ravel_value ravel-essentials-tests ${_ravel_prop})
-    if(_ravel_value)
-        set_property(TARGET ravel-download-gate-tests PROPERTY ${_ravel_prop} "${_ravel_value}")
-    endif()
-endforeach()
-get_target_property(_ravel_download_gate_libs ravel-essentials-tests LINK_LIBRARIES)
-target_link_libraries(ravel-download-gate-tests PRIVATE ${_ravel_download_gate_libs})
+_ravel_copy_test_settings(ravel-download-gate-tests ravel-essentials-tests)
 add_test(NAME ravel-download-gate-tests COMMAND ravel-download-gate-tests)
 
 add_executable(ravel-auth-read-tests
@@ -2452,45 +1757,11 @@ add_executable(ravel-auth-read-tests
     src/automation/AutomationServer.h
     src/automation/AutomationServer.cpp
 )
-
-set_target_properties(ravel-auth-read-tests PROPERTIES
-    AUTOMOC ON
-)
-
-target_include_directories(ravel-auth-read-tests PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/automation"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
-)
-
-target_compile_options(ravel-auth-read-tests PRIVATE
-    -Wall
-    -Wextra
-)
-
-target_link_libraries(ravel-auth-read-tests PRIVATE
-    ${_ravel_test_config_nodbus_objs}
-    Qt6::Core
-    Qt6::Gui
-    Qt6::Qml
-    Qt6::Quick
-    Ravel::Ladybird
-    ${RAVEL_WAYLAND_LINK_LIBS}
-)
-
-if(Qt6WaylandClient_FOUND)
-    target_compile_definitions(ravel-auth-read-tests PRIVATE RAVEL_HAS_QT_WAYLAND=1)
-endif()
-
-if(RAVEL_HAS_WAYLAND_CLIENT)
-    target_compile_definitions(ravel-auth-read-tests PRIVATE RAVEL_HAS_WAYLAND_CLIENT=1)
-endif()
-
-if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
-    target_compile_definitions(ravel-auth-read-tests PRIVATE RAVEL_HAS_EXT_BACKGROUND_EFFECT=1)
-endif()
-
+set_target_properties(ravel-auth-read-tests PROPERTIES AUTOMOC ON)
+target_include_directories(ravel-auth-read-tests PRIVATE src src/automation src/config src/engine)
+target_compile_options(ravel-auth-read-tests PRIVATE -Wall -Wextra)
+target_link_libraries(ravel-auth-read-tests PRIVATE ${_ravel_test_config_nodbus_objs} ${_ravel_config_test_libs})
+_ravel_test_wayland(ravel-auth-read-tests CONFIG)
 add_test(NAME ravel-auth-read-tests COMMAND ravel-auth-read-tests)
 
 add_executable(ravel-upload-policy-tests
@@ -2498,99 +1769,29 @@ add_executable(ravel-upload-policy-tests
     src/automation/UploadPolicy.h
     src/automation/UploadPolicy.cpp
 )
-
-target_include_directories(ravel-upload-policy-tests PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/automation"
-)
-
-target_compile_options(ravel-upload-policy-tests PRIVATE
-    -Wall
-    -Wextra
-)
-
-target_link_libraries(ravel-upload-policy-tests PRIVATE
-    Qt6::Core
-)
-
+target_include_directories(ravel-upload-policy-tests PRIVATE src src/automation)
+target_compile_options(ravel-upload-policy-tests PRIVATE -Wall -Wextra)
+target_link_libraries(ravel-upload-policy-tests PRIVATE Qt6::Core)
 add_test(NAME ravel-upload-policy-tests COMMAND ravel-upload-policy-tests)
 
 add_executable(ravel-boosts-vim-tests
     tests/test_boosts_vim.cpp
     src/boosts/BoostsManager.h
     src/boosts/BoostsManager.cpp
-    src/config/AppIconManager.h
-    src/config/AppIconManager.cpp
-    src/config/AppIconOverride.h
-    src/config/AppIconOverride.cpp
+    ${_ravel_icons_sources}
     src/config/OnboardingManager.h
     src/config/OnboardingManager.cpp
 )
-
-set_target_properties(ravel-boosts-vim-tests PROPERTIES
-    AUTOMOC ON
-)
-
+set_target_properties(ravel-boosts-vim-tests PROPERTIES AUTOMOC ON)
 target_include_directories(ravel-boosts-vim-tests PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/boosts"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/credentials"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/lifecycle"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/model"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/palette"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/reader"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/vim"
+    src src/boosts src/config src/credentials src/engine src/lifecycle src/model src/palette src/reader
+    src/vim
 )
-
-target_compile_options(ravel-boosts-vim-tests PRIVATE
-    -Wall
-    -Wextra
-)
-
 target_link_libraries(ravel-boosts-vim-tests PRIVATE
     ${_ravel_test_full_base_objs}
     ravel-test-launcher-discovery-objs
-    Qt6::Core
-    Qt6::Gui
-    Qt6::Widgets
-    Qt6::Qml
-    Qt6::Quick
-    Qt6::QuickControls2
-    Qt6::Sql
-    Qt6::Svg
-    Ravel::Ladybird
-    ravel-shaders
-    ${RAVEL_WAYLAND_LINK_LIBS}
-    ${RAVEL_EGL_LINK_LIBS}
 )
-
-if(Qt6DBus_FOUND)
-    target_link_libraries(ravel-boosts-vim-tests PRIVATE Qt6::DBus)
-    target_compile_definitions(ravel-boosts-vim-tests PRIVATE RAVEL_HAS_QT_DBUS=1)
-endif()
-
-if(Qt6WaylandClient_FOUND)
-    target_compile_definitions(ravel-boosts-vim-tests PRIVATE RAVEL_HAS_QT_WAYLAND=1)
-endif()
-
-if(RAVEL_HAS_WAYLAND_CLIENT)
-    target_compile_definitions(ravel-boosts-vim-tests PRIVATE RAVEL_HAS_WAYLAND_CLIENT=1)
-endif()
-
-if(RAVEL_HAS_WAYLAND_DMABUF)
-    target_compile_definitions(ravel-boosts-vim-tests PRIVATE RAVEL_HAS_WAYLAND_DMABUF=1)
-endif()
-
-if(RAVEL_HAS_EGL_DMABUF)
-    target_compile_definitions(ravel-boosts-vim-tests PRIVATE RAVEL_HAS_EGL_DMABUF=1)
-endif()
-
-if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
-    target_compile_definitions(ravel-boosts-vim-tests PRIVATE RAVEL_HAS_EXT_BACKGROUND_EFFECT=1)
-endif()
-
+_ravel_configure_full_test(ravel-boosts-vim-tests)
 add_test(NAME ravel-boosts-vim-tests COMMAND ravel-boosts-vim-tests)
 
 add_executable(ravel-importer-tests
@@ -2599,67 +1800,28 @@ add_executable(ravel-importer-tests
     src/config/SafeFileRead.cpp
     src/importer/BookmarkParsers.h
     src/importer/BookmarkParsers.cpp
-    src/importer/BrowserProfileDiscovery.h
-    src/importer/BrowserProfileDiscovery.cpp
-    src/importer/ImportPlanner.h
-    src/importer/ImportPlanner.cpp
+    ${_ravel_import_plan_sources}
     src/importer/ImportSafety.h
     src/importer/ImportSafety.cpp
     src/importer/ImportTypes.h
     src/importer/ProfileSnapshot.h
     src/importer/ProfileSnapshot.cpp
 )
-
-target_include_directories(ravel-importer-tests PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/importer"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/model"
-)
-
-target_compile_options(ravel-importer-tests PRIVATE
-    -Wall
-    -Wextra
-)
-
-target_link_libraries(ravel-importer-tests PRIVATE
-    Qt6::Core
-    Qt6::Sql
-)
-
+target_include_directories(ravel-importer-tests PRIVATE src src/config src/importer src/model)
+target_compile_options(ravel-importer-tests PRIVATE -Wall -Wextra)
+target_link_libraries(ravel-importer-tests PRIVATE Qt6::Core Qt6::Sql)
 add_test(NAME ravel-importer-tests COMMAND ravel-importer-tests)
 
 add_executable(ravel-reader-tests
     tests/test_reader_extractor.cpp
     src/engine/EmbeddedMetadata.h
     src/engine/EmbeddedMetadata.cpp
-    src/reader/ReaderArticleModel.h
-    src/reader/ReaderArticleModel.cpp
-    src/reader/ReaderExtractor.h
-    src/reader/ReaderExtractor.cpp
+    ${_ravel_reader_sources}
 )
-
-set_target_properties(ravel-reader-tests PROPERTIES
-    AUTOMOC ON
-)
-
-target_include_directories(ravel-reader-tests PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/reader"
-)
-
-target_compile_options(ravel-reader-tests PRIVATE
-    -Wall
-    -Wextra
-)
-
-target_link_libraries(ravel-reader-tests PRIVATE
-    Qt6::Core
-    Qt6::Gui
-    Qt6::Qml
-)
-
+set_target_properties(ravel-reader-tests PROPERTIES AUTOMOC ON)
+target_include_directories(ravel-reader-tests PRIVATE src src/engine src/reader)
+target_compile_options(ravel-reader-tests PRIVATE -Wall -Wextra)
+target_link_libraries(ravel-reader-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Qml)
 add_test(NAME ravel-reader-tests COMMAND ravel-reader-tests)
 
 add_executable(ravel-app-icon-tests
@@ -2667,22 +1829,9 @@ add_executable(ravel-app-icon-tests
     src/config/AppIconOverride.h
     src/config/AppIconOverride.cpp
 )
-
-target_include_directories(ravel-app-icon-tests PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
-)
-
-target_compile_options(ravel-app-icon-tests PRIVATE
-    -Wall
-    -Wextra
-)
-
-target_link_libraries(ravel-app-icon-tests PRIVATE
-    Qt6::Core
-    Qt6::Gui
-)
-
+target_include_directories(ravel-app-icon-tests PRIVATE src src/config)
+target_compile_options(ravel-app-icon-tests PRIVATE -Wall -Wextra)
+target_link_libraries(ravel-app-icon-tests PRIVATE Qt6::Core Qt6::Gui)
 add_test(NAME ravel-app-icon-tests COMMAND ravel-app-icon-tests)
 
 add_executable(ravel-update-watcher-tests
@@ -2690,119 +1839,37 @@ add_executable(ravel-update-watcher-tests
     src/config/UpdateWatcher.h
     src/config/UpdateWatcher.cpp
 )
-
-set_target_properties(ravel-update-watcher-tests PROPERTIES
-    AUTOMOC ON
-)
-
-target_include_directories(ravel-update-watcher-tests PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
-)
-
-target_compile_options(ravel-update-watcher-tests PRIVATE
-    -Wall
-    -Wextra
-)
-
-target_link_libraries(ravel-update-watcher-tests PRIVATE
-    ${_ravel_test_config_nodbus_objs}
-    Qt6::Core
-    Qt6::Gui
-    Qt6::Qml
-    Qt6::Quick
-    Ravel::Ladybird
-    ${RAVEL_WAYLAND_LINK_LIBS}
-)
-
-if(Qt6WaylandClient_FOUND)
-    target_compile_definitions(ravel-update-watcher-tests PRIVATE RAVEL_HAS_QT_WAYLAND=1)
-endif()
-
-if(RAVEL_HAS_WAYLAND_CLIENT)
-    target_compile_definitions(ravel-update-watcher-tests PRIVATE RAVEL_HAS_WAYLAND_CLIENT=1)
-endif()
-
-if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
-    target_compile_definitions(ravel-update-watcher-tests PRIVATE RAVEL_HAS_EXT_BACKGROUND_EFFECT=1)
-endif()
-
+_ravel_configure_config_test(ravel-update-watcher-tests)
 add_test(NAME ravel-update-watcher-tests COMMAND ravel-update-watcher-tests)
 
-add_executable(ravel-build-info-tests
-    tests/test_build_info.cpp
-    src/config/BuildInfo.h
-    src/config/BuildInfo.cpp
-)
-
-set_target_properties(ravel-build-info-tests PROPERTIES
-    AUTOMOC ON
-)
-
-target_include_directories(ravel-build-info-tests PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
-    "${_ravel_build_stamp_dir}"
-)
+add_executable(ravel-build-info-tests tests/test_build_info.cpp src/config/BuildInfo.h src/config/BuildInfo.cpp)
+set_target_properties(ravel-build-info-tests PROPERTIES AUTOMOC ON)
+target_include_directories(ravel-build-info-tests PRIVATE src src/config "${_ravel_build_stamp_dir}")
 add_dependencies(ravel-build-info-tests ravel-build-stamp)
-
-target_compile_definitions(ravel-build-info-tests PRIVATE
-    ${_ravel_build_info_defs}
-)
-
-target_compile_options(ravel-build-info-tests PRIVATE
-    -Wall
-    -Wextra
-)
-
-target_link_libraries(ravel-build-info-tests PRIVATE
-    Qt6::Core
-    Qt6::Gui
-    Qt6::Qml
-    Qt6::Quick
-)
-
+target_compile_definitions(ravel-build-info-tests PRIVATE ${_ravel_build_info_defs})
+target_compile_options(ravel-build-info-tests PRIVATE -Wall -Wextra)
+target_link_libraries(ravel-build-info-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick)
 add_test(NAME ravel-build-info-tests COMMAND ravel-build-info-tests)
 
 # RAV-56: ravel-tabmodel-fuzz runs 3000 seeded sessions of 200 steps for both the sidebar
 # and media models and fails on any invariant break.
 # Same shared objects and settings as ravel-tabmodel-tests, so the two never drift apart.
-get_target_property(_ravel_tabmodel_test_libs ravel-tabmodel-tests LINK_LIBRARIES)
 add_executable(ravel-known-bugs-tests tests/test_known_bugs.cpp)
-foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS)
-    get_target_property(_ravel_value ravel-tabmodel-tests ${_ravel_prop})
-    if(_ravel_value)
-        set_property(TARGET ravel-known-bugs-tests PROPERTY ${_ravel_prop} "${_ravel_value}")
-    endif()
-endforeach()
-target_link_libraries(ravel-known-bugs-tests PRIVATE ${_ravel_tabmodel_test_libs})
+_ravel_copy_test_settings(ravel-known-bugs-tests ravel-tabmodel-tests)
 add_test(NAME ravel-known-bugs-tests COMMAND ravel-known-bugs-tests)
 add_test(NAME ravel-tabmodel-fuzz COMMAND ravel-known-bugs-tests --fuzz 3000 --steps 200)
 set_tests_properties(ravel-tabmodel-fuzz PROPERTIES TIMEOUT 300)
 
 add_executable(ravel-session-cookies-tests tests/test_session_cookies.cpp)
 set_target_properties(ravel-session-cookies-tests PROPERTIES AUTOMOC ON)
-foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS)
-    get_target_property(_ravel_value ravel-tabmodel-tests ${_ravel_prop})
-    if(_ravel_value)
-        set_property(TARGET ravel-session-cookies-tests PROPERTY ${_ravel_prop} "${_ravel_value}")
-    endif()
-endforeach()
-target_link_libraries(ravel-session-cookies-tests PRIVATE ${_ravel_tabmodel_test_libs})
+_ravel_copy_test_settings(ravel-session-cookies-tests ravel-tabmodel-tests)
 add_test(NAME ravel-session-cookies-tests COMMAND ravel-session-cookies-tests)
 
 # RAV-383: Ladybird's settings through engine/EngineSettings.h: what is saved, and that crash reports, update checks and
 # list downloads stay off on a profile that allows them. Its own lookup server stands in for the network.
 add_executable(ravel-engine-settings-tests tests/test_engine_settings.cpp)
 set_target_properties(ravel-engine-settings-tests PROPERTIES AUTOMOC ON)
-foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS)
-    get_target_property(_ravel_value ravel-tabmodel-tests ${_ravel_prop})
-    if(_ravel_value)
-        set_property(TARGET ravel-engine-settings-tests PROPERTY ${_ravel_prop} "${_ravel_value}")
-    endif()
-endforeach()
-target_link_libraries(ravel-engine-settings-tests PRIVATE ${_ravel_tabmodel_test_libs})
+_ravel_copy_test_settings(ravel-engine-settings-tests ravel-tabmodel-tests)
 add_test(NAME ravel-engine-settings-tests COMMAND ravel-engine-settings-tests)
 
 # RAV-130: the encrypted file and the keyring client, against a fake keyring on a private D-Bus.
@@ -2811,13 +1878,7 @@ add_executable(ravel-agent-session-tests
     src/verify/FakeSecretService.h
     src/verify/FakeSecretService.cpp)
 set_target_properties(ravel-agent-session-tests PROPERTIES AUTOMOC ON)
-foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS)
-    get_target_property(_ravel_value ravel-tabmodel-tests ${_ravel_prop})
-    if(_ravel_value)
-        set_property(TARGET ravel-agent-session-tests PROPERTY ${_ravel_prop} "${_ravel_value}")
-    endif()
-endforeach()
-target_link_libraries(ravel-agent-session-tests PRIVATE ${_ravel_tabmodel_test_libs})
+_ravel_copy_test_settings(ravel-agent-session-tests ravel-tabmodel-tests)
 add_test(NAME ravel-agent-session-tests COMMAND ravel-agent-session-tests)
 
 # RAV-194: everything Ravel saves, on an account with an empty home folder.
@@ -2827,19 +1888,10 @@ add_executable(ravel-fresh-account-tests tests/test_fresh_account.cpp
     src/config/OnboardingManager.h
     src/config/OnboardingManager.cpp
     src/config/PrivateFolders.h
-    src/rules/RuleApprovals.h
-    src/rules/RuleApprovals.cpp
-    src/rules/RulesFile.h
-    src/rules/RulesFile.cpp
+    ${_ravel_rule_files_sources}
 )
 set_target_properties(ravel-fresh-account-tests PROPERTIES AUTOMOC ON)
-foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS)
-    get_target_property(_ravel_value ravel-tabmodel-tests ${_ravel_prop})
-    if(_ravel_value)
-        set_property(TARGET ravel-fresh-account-tests PROPERTY ${_ravel_prop} "${_ravel_value}")
-    endif()
-endforeach()
-target_link_libraries(ravel-fresh-account-tests PRIVATE ${_ravel_tabmodel_test_libs})
+_ravel_copy_test_settings(ravel-fresh-account-tests ravel-tabmodel-tests)
 add_test(NAME ravel-fresh-account-tests COMMAND ravel-fresh-account-tests)
 
 # RAV-195: Ravel's own text on systems without Inter. The test brings its own fonts, so it doesn't
@@ -2850,7 +1902,7 @@ qt_add_resources(ravel-ui-font-tests "ravel_test_fonts"
     PREFIX "/test-fonts"
     BASE tests/fonts
     FILES tests/fonts/TestText.ttf tests/fonts/TestSerif.ttf tests/fonts/TestTypewriter.ttf)
-target_include_directories(ravel-ui-font-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_include_directories(ravel-ui-font-tests PRIVATE src)
 target_compile_options(ravel-ui-font-tests PRIVATE -Wall -Wextra)
 target_link_libraries(ravel-ui-font-tests PRIVATE Qt6::Core Qt6::Gui)
 add_test(NAME ravel-ui-font-tests COMMAND ravel-ui-font-tests)
@@ -2873,132 +1925,43 @@ add_test(NAME ravel-relative-xdg-folders-test
 set_tests_properties(ravel-relative-xdg-folders-test PROPERTIES TIMEOUT 300)
 
 # RAV-69: wheel input calculation (upstream UI/Qt/WheelInput.cpp parity) & touchpad scroll momentum.
-add_executable(ravel-wheel-input-tests
-    tests/test_wheel_input.cpp
-)
-
-set_target_properties(ravel-wheel-input-tests PROPERTIES
-    AUTOMOC ON
-)
-
-target_include_directories(ravel-wheel-input-tests PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
-)
-
-target_compile_options(ravel-wheel-input-tests PRIVATE
-    -Wall
-    -Wextra
-)
-
-target_link_libraries(ravel-wheel-input-tests PRIVATE
-    ravel-test-engine-base-objs
-    Qt6::Core
-    Qt6::Gui
-    Qt6::Widgets
-    Ravel::Ladybird
-    ${RAVEL_WAYLAND_LINK_LIBS}
-)
-
-if(Qt6WaylandClient_FOUND)
-    target_compile_definitions(ravel-wheel-input-tests PRIVATE RAVEL_HAS_QT_WAYLAND=1)
-endif()
-
-if(RAVEL_HAS_WAYLAND_CLIENT)
-    target_compile_definitions(ravel-wheel-input-tests PRIVATE RAVEL_HAS_WAYLAND_CLIENT=1)
-endif()
-
-if(RAVEL_HAS_WAYLAND_DMABUF)
-    target_compile_definitions(ravel-wheel-input-tests PRIVATE RAVEL_HAS_WAYLAND_DMABUF=1)
-endif()
-
+add_executable(ravel-wheel-input-tests tests/test_wheel_input.cpp)
+target_link_libraries(ravel-wheel-input-tests PRIVATE ravel-test-engine-base-objs)
+_ravel_configure_engine_test(ravel-wheel-input-tests)
 add_test(NAME ravel-wheel-input-tests COMMAND ravel-wheel-input-tests)
 
 # RAV-69: MediaController probe early-out (skip whole-page '*' walk when light-DOM media exists).
-add_executable(ravel-media-probe-tests
-    tests/test_media_probe.cpp
-    src/media/MediaProbeScript.h
-)
-
-target_include_directories(ravel-media-probe-tests PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/media"
-)
-
-target_compile_options(ravel-media-probe-tests PRIVATE
-    -Wall
-    -Wextra
-)
-
-target_link_libraries(ravel-media-probe-tests PRIVATE
-    Qt6::Core
-    Qt6::Qml
-)
-
+add_executable(ravel-media-probe-tests tests/test_media_probe.cpp src/media/MediaProbeScript.h)
+target_include_directories(ravel-media-probe-tests PRIVATE src src/media)
+target_compile_options(ravel-media-probe-tests PRIVATE -Wall -Wextra)
+target_link_libraries(ravel-media-probe-tests PRIVATE Qt6::Core Qt6::Qml)
 add_test(NAME ravel-media-probe-tests COMMAND ravel-media-probe-tests)
 
 # RAV-84: SettingsIndex search flat indices, plain value labels, and no internal keys in details.
-add_executable(ravel-settings-search-tests
-    tests/test_settings_search.cpp
-)
-
-target_compile_definitions(ravel-settings-search-tests PRIVATE
-    "RAVEL_SHELL_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\""
-)
-
-target_compile_options(ravel-settings-search-tests PRIVATE
-    -Wall
-    -Wextra
-)
-
-target_link_libraries(ravel-settings-search-tests PRIVATE
-    Qt6::Core
-    Qt6::Qml
-)
-
+add_executable(ravel-settings-search-tests tests/test_settings_search.cpp)
+target_compile_definitions(ravel-settings-search-tests PRIVATE ${_ravel_shell_source_def})
+target_compile_options(ravel-settings-search-tests PRIVATE -Wall -Wextra)
+target_link_libraries(ravel-settings-search-tests PRIVATE Qt6::Core Qt6::Qml)
 add_test(NAME ravel-settings-search-tests COMMAND ravel-settings-search-tests)
 
 # RAV-144 / RAV-148: renderer crash diagnostics, local crash log store, URL redaction, and PID isolation.
 add_executable(ravel-crash-diagnostics-tests
     tests/test_crash_diagnostics.cpp
-    src/engine/CrashDiagnostics.h
-    src/engine/CrashDiagnostics.cpp
-    src/engine/CrashLogStore.h
-    src/engine/CrashLogStore.cpp
+    ${_ravel_crash_sources}
 )
 set_target_properties(ravel-crash-diagnostics-tests PROPERTIES AUTOMOC ON)
-
-target_include_directories(ravel-crash-diagnostics-tests PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/src"
-)
-
-target_compile_options(ravel-crash-diagnostics-tests PRIVATE
-    -Wall
-    -Wextra
-)
-
-target_link_libraries(ravel-crash-diagnostics-tests PRIVATE
-    Qt6::Core
-    Qt6::Gui
-    Qt6::Qml
-)
-
+target_include_directories(ravel-crash-diagnostics-tests PRIVATE src)
+target_compile_options(ravel-crash-diagnostics-tests PRIVATE -Wall -Wextra)
+target_link_libraries(ravel-crash-diagnostics-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Qml)
 add_test(NAME ravel-crash-diagnostics-tests COMMAND ravel-crash-diagnostics-tests)
 
 # RAV-69: per-screen display metadata (refresh rate, display_id, scale, PiP/Peek, sleeping tab safety).
 get_target_property(_ravel_display_metadata_sources ravel-presentation-tests SOURCES)
 list(REMOVE_ITEM _ravel_display_metadata_sources tests/test_wayland_presentation.cpp)
-get_target_property(_ravel_presentation_test_libs ravel-presentation-tests LINK_LIBRARIES)
 add_executable(ravel-display-metadata-tests tests/test_display_metadata.cpp ${_ravel_display_metadata_sources})
 set_target_properties(ravel-display-metadata-tests PROPERTIES AUTOMOC ON)
 add_dependencies(ravel-display-metadata-tests ravel-build-stamp)
-foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS)
-    get_target_property(_ravel_value ravel-presentation-tests ${_ravel_prop})
-    if(_ravel_value)
-        set_property(TARGET ravel-display-metadata-tests PROPERTY ${_ravel_prop} "${_ravel_value}")
-    endif()
-endforeach()
-target_link_libraries(ravel-display-metadata-tests PRIVATE ${_ravel_presentation_test_libs})
+_ravel_copy_test_settings(ravel-display-metadata-tests ravel-presentation-tests)
 add_test(NAME ravel-display-metadata-tests COMMAND ravel-display-metadata-tests)
 set_tests_properties(ravel-display-metadata-tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
 
@@ -3013,11 +1976,9 @@ add_executable(ravel-welcome-ribbon-tests
     src/ribbon/RibbonLook.cpp
 )
 set_target_properties(ravel-welcome-ribbon-tests PROPERTIES AUTOMOC ON)
-target_include_directories(ravel-welcome-ribbon-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_include_directories(ravel-welcome-ribbon-tests PRIVATE src)
 target_compile_options(ravel-welcome-ribbon-tests PRIVATE -Wall -Wextra)
-target_compile_definitions(ravel-welcome-ribbon-tests PRIVATE
-    "RAVEL_SHELL_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\""
-)
+target_compile_definitions(ravel-welcome-ribbon-tests PRIVATE ${_ravel_shell_source_def})
 target_link_libraries(ravel-welcome-ribbon-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::Svg)
 add_test(NAME ravel-welcome-ribbon-tests COMMAND ravel-welcome-ribbon-tests)
 set_tests_properties(ravel-welcome-ribbon-tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
@@ -3027,8 +1988,6 @@ set_tests_properties(ravel-welcome-ribbon-tests PROPERTIES ENVIRONMENT "QT_QPA_P
 # on demand via `cmake --build build/shell --target ravel-scroll-bench`).
 # Compiles RAVEL_WEBVIEWITEM_SOURCES directly so RAVEL_SCROLL_BENCH=1 instruments RavelWebViewItem*
 # while reusing all non-WebViewItem shared test object libraries.
-set(_ravel_scroll_bench_libs ${_ravel_presentation_test_libs})
-list(REMOVE_ITEM _ravel_scroll_bench_libs ravel-test-webview-objs)
 add_executable(ravel-scroll-bench EXCLUDE_FROM_ALL
     tests/scroll_bench_main.cpp
     ${_ravel_display_metadata_sources}
@@ -3036,12 +1995,6 @@ add_executable(ravel-scroll-bench EXCLUDE_FROM_ALL
 )
 set_target_properties(ravel-scroll-bench PROPERTIES AUTOMOC ON)
 add_dependencies(ravel-scroll-bench ravel-build-stamp)
-foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS)
-    get_target_property(_ravel_value ravel-presentation-tests ${_ravel_prop})
-    if(_ravel_value)
-        set_property(TARGET ravel-scroll-bench PROPERTY ${_ravel_prop} "${_ravel_value}")
-    endif()
-endforeach()
-target_link_libraries(ravel-scroll-bench PRIVATE ${_ravel_scroll_bench_libs})
+_ravel_copy_test_settings(ravel-scroll-bench ravel-presentation-tests ravel-test-webview-objs)
 target_compile_definitions(ravel-scroll-bench PRIVATE RAVEL_SCROLL_BENCH=1)
 endif()

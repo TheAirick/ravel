@@ -14,6 +14,7 @@
 # Exit 0: the beacon arrived. Exit 1: pagehide ran and the beacon never came. Exit 77: could not run.
 # Runs locally only, in a throwaway HOME, against loopback servers; it never uses the cloud builder.
 set -uo pipefail
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../common.sh" || exit 77
 
 main() {
   local engine=${LADYBIRD_OUT:-} timeout=8 fast=
@@ -31,13 +32,10 @@ main() {
     return 77
   fi
   engine=$(readlink -f "$engine")
-  local unwrapped hub
-  unwrapped=$(dirname "$(readlink -f "$engine/share")")
-  hub="$unwrapped/libexec/.ladybird-hub-wrapped"
-  [ -x "$hub" ] || hub="$unwrapped/libexec/ladybird-hub"
-  [ -x "$hub" ] || { echo "closing-beacon: no ladybird-hub in $unwrapped" >&2; return 77; }
+  local hub ldpath
+  hub=$(ladybird_hub "$engine" closing-beacon) || return 77
 
-  local here work server browser i ffmpeg
+  local here work server browser i
   here=$(cd "$(dirname "$0")" && pwd)
   work=$(mktemp -d "${TMPDIR:-/tmp}/closing-beacon-XXXXXX") || return 77
   mkdir -p "$work"/{home,config,data,state,cache,run,tmp}; chmod 700 "$work/run"
@@ -50,21 +48,10 @@ main() {
   for ((i = 0; i < 100; i++)); do [ -s "$work/port" ] && break; sleep 0.05; done
   [ -s "$work/port" ] || { echo "closing-beacon: the page server did not start" >&2; return 77; }
 
-  # Nix's ladybird starts its helpers from the unwrapped store path, where they can't load FFmpeg: put the
-  # hub beside the wrapped helpers instead (as in deep-nesting/run-plain-ladybird.sh).
-  mkdir -p "$work/prefix/libexec"
-  cp "$hub" "$work/prefix/libexec/ladybird-hub-real"
-  local f
-  for f in "$engine"/libexec/*; do
-    [ "$(basename "$f")" = ladybird-hub ] || cp "$f" "$work/prefix/libexec/"
-  done
-  chmod -R u+w "$work/prefix"
-  ln -sfn "$unwrapped/share" "$work/prefix/share"
-  ln -sfn "$unwrapped/lib" "$work/prefix/lib"
-  ffmpeg=$(strings "$engine/libexec/ladybird-render" 2>/dev/null | grep -m1 -oE '/nix/store/[^:[:space:]]+-ffmpeg-[^:[:space:]]+/lib' || true)
+  ldpath=$(prepare_ladybird_prefix "$engine" "$hub" "$work/prefix") || return 77
   env -i HOME="$work/home" XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/data" XDG_STATE_HOME="$work/state" \
     XDG_CACHE_HOME="$work/cache" XDG_RUNTIME_DIR="$work/run" TMPDIR="$work/tmp" PATH="$PATH" \
-    QT_QPA_PLATFORM=offscreen DBUS_SESSION_BUS_ADDRESS=disabled: LD_LIBRARY_PATH="$ffmpeg" \
+    QT_QPA_PLATFORM=offscreen DBUS_SESSION_BUS_ADDRESS=disabled: LD_LIBRARY_PATH="$ldpath" \
     timeout --kill-after=5 60 "$work/prefix/libexec/ladybird-hub-real" --headless=manual --temporary-profile --allow-popups \
       "http://127.0.0.1:$(cat "$work/port")/opener" > "$work/browser.log" 2>&1 &
   browser=$!

@@ -16,6 +16,7 @@
 # Exit 77: the test could not run (missing engine, page did not finish loading, or WebGL is unavailable here).
 # Runs locally only; it never uses the cloud builder.
 set -uo pipefail
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../common.sh" || exit 77
 
 main() {
   local engine=${LADYBIRD_OUT:-} timeout=30
@@ -33,34 +34,17 @@ main() {
     return 77
   fi
   engine=$(readlink -f "$engine")
-  local unwrapped
-  unwrapped=$(dirname "$(readlink -f "$engine/share")")
-  local hub="$unwrapped/libexec/.ladybird-hub-wrapped"
-  [ -x "$hub" ] || hub="$unwrapped/libexec/ladybird-hub"
-  if [ ! -x "$hub" ]; then
-    echo "gpu-seccomp-mincore: no ladybird-hub in $unwrapped" >&2
-    return 77
-  fi
+  local hub ldpath
+  hub=$(ladybird_hub "$engine" gpu-seccomp-mincore) || return 77
 
   local work
   work=$(mktemp -d "${TMPDIR:-/tmp}/gpu-seccomp-mincore-XXXXXX") || return 77
   # shellcheck disable=SC2064
   trap "rm -rf '$work'" RETURN
-  mkdir -p "$work/prefix/libexec" "$work/home" "$work/config" "$work/data" "$work/state" "$work/cache" "$work/run" "$work/tmp"
+  mkdir -p "$work/home" "$work/config" "$work/data" "$work/state" "$work/cache" "$work/run" "$work/tmp"
   chmod 700 "$work/run"
 
-  cp "$hub" "$work/prefix/libexec/ladybird-hub-real"
-  local f n
-  for f in "$engine"/libexec/*; do
-    n=$(basename "$f")
-    [ "$n" = ladybird-hub ] || cp "$f" "$work/prefix/libexec/$n"
-  done
-  chmod -R u+w "$work/prefix"
-  ln -sfn "$unwrapped/share" "$work/prefix/share"
-  ln -sfn "$unwrapped/lib" "$work/prefix/lib"
-
-  local ldpath
-  ldpath=$(strings "$engine/libexec/ladybird-render" 2>/dev/null | grep -m1 -o -E '/nix/store/[^:[:space:]]+-ffmpeg-[^:[:space:]]+/lib' || true)
+  ldpath=$(prepare_ladybird_prefix "$engine" "$hub" "$work/prefix") || return 77
 
   cat > "$work/webgl.html" <<'HTML'
 <!doctype html>
