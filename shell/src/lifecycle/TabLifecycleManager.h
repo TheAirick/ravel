@@ -277,6 +277,10 @@ public:
         std::function<bool(int tabId)> endsAProcess);
     // Tests without RavelWebViewItems: every tab has a live page, and stopping its load calls this.
     void setStopLoadingForTesting(std::function<void(int tabId)> stop) { m_stopLoadingForTesting = std::move(stop); }
+    void setCanStopLoadingForTesting(std::function<bool(int tabId, DiscardReason reason)> canStop)
+    {
+        m_canStopLoadingForTesting = std::move(canStop);
+    }
     // Tabs the user can see right now (active tab, visible Split View panes, Picture-in-Picture),
     // plus every web view that isn't a tab (Peek, ...) under its id >= kFirstNonTabViewId.
     QSet<int> visibleTabIds() const;
@@ -396,6 +400,7 @@ private:
     QHash<int, QString> m_unloadedReason; // see unloadedReason()
     QHash<int, qint64> m_loadStoppedAtMs; // when an unload stopped a stuck tab's load (see kStuckLoadingRetryMs)
     std::function<void(int)> m_stopLoadingForTesting;
+    std::function<bool(int, DiscardReason)> m_canStopLoadingForTesting;
 
     int m_frozenTabCount { 0 };
     int m_dozingTabCount { 0 };

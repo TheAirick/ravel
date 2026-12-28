@@ -3013,17 +3013,20 @@ set_tests_properties(ravel-display-metadata-tests PROPERTIES ENVIRONMENT "QT_QPA
 # RAV-182, RAV-201: the road and the run of the ribbon in the welcome's ending.
 add_executable(ravel-welcome-ribbon-tests
     tests/test_welcome_ribbon.cpp
+    src/ribbon/RibbonItem.h
+    src/ribbon/RibbonItem.cpp
     src/ribbon/RibbonTrack.cpp
     src/ribbon/RibbonMotion.cpp
     src/ribbon/RibbonMesh.cpp
     src/ribbon/RibbonLook.cpp
 )
+set_target_properties(ravel-welcome-ribbon-tests PROPERTIES AUTOMOC ON)
 target_include_directories(ravel-welcome-ribbon-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_compile_options(ravel-welcome-ribbon-tests PRIVATE -Wall -Wextra)
 target_compile_definitions(ravel-welcome-ribbon-tests PRIVATE
     "RAVEL_SHELL_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\""
 )
-target_link_libraries(ravel-welcome-ribbon-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Svg)
+target_link_libraries(ravel-welcome-ribbon-tests PRIVATE Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::Svg)
 add_test(NAME ravel-welcome-ribbon-tests COMMAND ravel-welcome-ribbon-tests)
 set_tests_properties(ravel-welcome-ribbon-tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
 

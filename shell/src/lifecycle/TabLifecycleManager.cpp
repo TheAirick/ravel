@@ -1814,16 +1814,21 @@ void TabLifecycleManager::finishDiscard(int tabId, DiscardReason reason, Discard
         quint32 blockers = automaticDiscardBlockers(tabId, reason)
             | (snapshot.filesPending ? quint32(DiscardBlocker::FileSelected) : quint32(DiscardBlocker::None));
         if (stopIfStillLoading && blockers == DiscardBlocker::Loading && (m_stopLoadingForTesting || view)) {
-            if (m_stopLoadingForTesting) {
-                m_stopLoadingForTesting(tabId);
-            } else {
-                // A stopped script cannot be resumed if the engine refuses the save.
-                if (!upstreamReady || !DiscardBridge::canStopLoading(view->pageViewPtr(), reason)) {
-                    view->declineDiscard();
-                    return;
-                }
-                view->stopLoading();
+            bool const canStop = m_canStopLoadingForTesting
+                ? m_canStopLoadingForTesting(tabId, reason)
+                : (m_stopLoadingForTesting
+                    ? true
+                    : (view && upstreamReady && DiscardBridge::canStopLoading(view->pageViewPtr(), reason)));
+            if (!canStop) {
+                // A stopped script cannot be resumed if the engine refuses the save; decline through
+                // the full path so the thawed tab refreezes and enters retry back-off (RAV-464).
+                declineDiscard(tabId, reason, DiscardBlocker::StateNotKept);
+                return;
             }
+            if (m_stopLoadingForTesting)
+                m_stopLoadingForTesting(tabId);
+            else
+                view->stopLoading();
             m_loadStoppedAtMs.insert(tabId, currentTimeMs());
             blockers = automaticDiscardBlockers(tabId, reason);
             if (blockers != DiscardBlocker::None) {

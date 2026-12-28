@@ -28,9 +28,11 @@
 #include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QEvent>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QPointer>
 #include <QProcess>
 #include <QImage>
 #include <QJsonArray>
@@ -15255,6 +15257,301 @@ void test_rav309_archiving_beside_a_pinned_tab()
     }
 }
 
+void test_rav464_bulk_close_thaw_reader_and_stale_refs()
+{
+    using Ravel::RavelConfig;
+    using Ravel::TabManager;
+
+    QString const validArticleJson = QStringLiteral(
+        "{\"v\":1,\"ok\":true,\"title\":\"Bulk Close Reader Article\",\"site\":\"Example\","
+        "\"blocks\":["
+        "{\"t\":\"p\",\"r\":[{\"x\":\"")
+        + QString(200, QLatin1Char('a'))
+        + QStringLiteral("\"}]},"
+        "{\"t\":\"p\",\"r\":[{\"x\":\"")
+        + QString(200, QLatin1Char('b'))
+        + QStringLiteral("\"}]},"
+        "{\"t\":\"p\",\"r\":[{\"x\":\"")
+        + QString(200, QLatin1Char('c'))
+        + QStringLiteral("\"}]}"
+        "]}");
+
+    auto verifyWakeBeforeClose = [](QVector<QPair<QString, int>> const& events, int tabId) -> bool {
+        int wakeIdx = -1;
+        int closeIdx = -1;
+        for (int i = 0; i < events.size(); ++i) {
+            if (events.at(i).second != tabId)
+                continue;
+            if (events.at(i).first == QLatin1String("wake") && wakeIdx < 0)
+                wakeIdx = i;
+            if (events.at(i).first == QLatin1String("close") && closeIdx < 0)
+                closeIdx = i;
+        }
+        return wakeIdx >= 0 && closeIdx >= 0 && wakeIdx < closeIdx;
+    };
+
+    // 1. closeGroup: before-wake precedes close, HTML fullscreen exits, Reader model is freed,
+    // and stale previousVisitedTabId / hoveredPaneTabId / ws.lastActiveTabId are all cleared.
+    {
+        RavelConfig cfg(false);
+        TabManager tm;
+        tm.setConfigForTesting(&cfg);
+        tm.setReaderExtractHookForTesting([&validArticleJson](int, std::function<void(QString)> cb) {
+            cb(validArticleJson);
+        });
+
+        int const keeper = tm.createTab(QStringLiteral("https://keeper.example"), true);
+        QString const grp = tm.createGroup(QStringLiteral("Folder"));
+        int const g1 = tm.createTabInGroup(grp, QStringLiteral("https://folder-1.example"), false);
+        int const g2 = tm.createTabInGroup(grp, QStringLiteral("https://folder-2.example"), false);
+        tm.activateTab(g1);
+        tm.activateTab(g2);
+        check(tm.toggleReaderMode(g1) && tm.readerArticleModel(g1) != nullptr,
+            "RAV-464 closeGroup: reader model attached to folder member");
+        QPointer<QObject> g1Reader = tm.readerArticleModel(g1);
+        tm.setTabHtmlFullscreenForTesting(g2, true);
+        tm.setHoveredPaneTabIdForTesting(g1);
+        check(tm.previousVisitedTabIdForTesting() == g1 && tm.hoveredPaneTabIdForTesting() == g1,
+            "RAV-464 closeGroup: stale refs seeded before close");
+
+        // Also seed a background Space whose lastActiveTabId points into a folder we close.
+        QString const bgWs = tm.createWorkspace(QStringLiteral("Background"));
+        QString const mainWs = tm.activeWorkspaceId();
+        tm.switchWorkspace(bgWs);
+        QString const bgGrp = tm.createGroup(QStringLiteral("BgFolder"));
+        int const bgTab = tm.createTabInGroup(bgGrp, QStringLiteral("https://bg-folder.example"), true);
+        tm.switchWorkspace(mainWs);
+        tm.activateTab(g1);
+        tm.activateTab(g2);
+        tm.setTabHtmlFullscreenForTesting(g2, true);
+        tm.setHoveredPaneTabIdForTesting(g1);
+        check(tm.workspaceById(bgWs) && tm.workspaceById(bgWs)->lastActiveTabId == bgTab,
+            "RAV-464 closeGroup: background workspace lastActiveTabId points to folder tab");
+
+        QVector<QPair<QString, int>> events;
+        bool fullscreenExitedBeforeClose = false;
+        tm.setBeforeTabWakeCallback([&](int tid) { events.append({ QStringLiteral("wake"), tid }); });
+        QObject::connect(&tm, &TabManager::tabClosed, &tm, [&](int tid) {
+            events.append({ QStringLiteral("close"), tid });
+        });
+        QObject::connect(&tm, &TabManager::activeTabStateChanged, &tm, [&]() {
+            if (tm.activeTabId() == g2 && !tm.activeHtmlFullscreen())
+                fullscreenExitedBeforeClose = true;
+        });
+
+        check(tm.closeGroup(grp), "RAV-464 closeGroup: closes active folder");
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        check(verifyWakeBeforeClose(events, g1) && verifyWakeBeforeClose(events, g2),
+            "RAV-464 closeGroup: notifyBeforeTabWake runs before tabClosed for every member");
+        check(fullscreenExitedBeforeClose,
+            "RAV-464 closeGroup: exits HTML fullscreen on closing active member");
+        check(g1Reader.isNull(),
+            "RAV-464 closeGroup: ReaderArticleModel is deleted instead of leaked");
+        check(tm.previousVisitedTabIdForTesting() == -1 && tm.hoveredPaneTabIdForTesting() == -1
+                && tm.activeTabId() == keeper,
+            "RAV-464 closeGroup: clears stale previousVisitedTabId and hoveredPaneTabId");
+
+        events.clear();
+        check(tm.closeGroup(bgGrp), "RAV-464 closeGroup: closes background folder");
+        check(verifyWakeBeforeClose(events, bgTab)
+                && tm.workspaceById(bgWs) && tm.workspaceById(bgWs)->lastActiveTabId == -1,
+            "RAV-464 closeGroup: thaws background member and clears ws.lastActiveTabId");
+    }
+
+    // 2. closeStack: before-wake precedes close, HTML fullscreen exits, Reader model is freed,
+    // and stale previousVisitedTabId / hoveredPaneTabId / ws.lastActiveTabId are cleared.
+    {
+        RavelConfig cfg(false);
+        TabManager tm;
+        tm.setConfigForTesting(&cfg);
+        tm.setReaderExtractHookForTesting([&validArticleJson](int, std::function<void(QString)> cb) {
+            cb(validArticleJson);
+        });
+
+        int const keeper = tm.createTab(QStringLiteral("https://keeper.example"), true);
+        int const s1 = tm.createTab(QStringLiteral("https://stack-1.example"), false);
+        int const s2 = tm.createTab(QStringLiteral("https://stack-2.example"), false);
+        tm.setTabPinned(s1, true);
+        tm.setTabPinned(s2, true);
+        QString const stackId = tm.stackTabs(s1, s2);
+        check(!stackId.isEmpty(), "RAV-464 closeStack: stack created");
+        tm.activateTab(s1);
+        tm.activateTab(s2);
+        check(tm.toggleReaderMode(s1) && tm.readerArticleModel(s1) != nullptr,
+            "RAV-464 closeStack: reader model attached to stack member");
+        QPointer<QObject> s1Reader = tm.readerArticleModel(s1);
+        tm.setTabHtmlFullscreenForTesting(s2, true);
+        tm.setHoveredPaneTabIdForTesting(s1);
+
+        QVector<QPair<QString, int>> events;
+        bool fullscreenExitedBeforeClose = false;
+        tm.setBeforeTabWakeCallback([&](int tid) { events.append({ QStringLiteral("wake"), tid }); });
+        QObject::connect(&tm, &TabManager::tabClosed, &tm, [&](int tid) {
+            events.append({ QStringLiteral("close"), tid });
+        });
+        QObject::connect(&tm, &TabManager::activeTabStateChanged, &tm, [&]() {
+            if (tm.activeTabId() == s2 && !tm.activeHtmlFullscreen())
+                fullscreenExitedBeforeClose = true;
+        });
+
+        check(tm.closeStack(stackId), "RAV-464 closeStack: closes stack");
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        check(verifyWakeBeforeClose(events, s1) && verifyWakeBeforeClose(events, s2),
+            "RAV-464 closeStack: notifyBeforeTabWake runs before tabClosed for every member");
+        check(fullscreenExitedBeforeClose,
+            "RAV-464 closeStack: exits HTML fullscreen on closing active member");
+        check(s1Reader.isNull(),
+            "RAV-464 closeStack: ReaderArticleModel is deleted instead of leaked");
+        check(tm.previousVisitedTabIdForTesting() == -1 && tm.hoveredPaneTabIdForTesting() == -1
+                && tm.activeTabId() == keeper,
+            "RAV-464 closeStack: clears stale previousVisitedTabId and hoveredPaneTabId");
+    }
+
+    // 3. closeSplitGroup: before-wake precedes close, Reader model is freed,
+    // and stale previousVisitedTabId / hoveredPaneTabId are cleared.
+    {
+        RavelConfig cfg(false);
+        TabManager tm;
+        tm.setConfigForTesting(&cfg);
+        tm.setReaderExtractHookForTesting([&validArticleJson](int, std::function<void(QString)> cb) {
+            cb(validArticleJson);
+        });
+
+        int const keeper = tm.createTab(QStringLiteral("https://keeper.example"), true);
+        int const p1 = tm.createTab(QStringLiteral("https://pane-1.example"), false);
+        int const p2 = tm.createTab(QStringLiteral("https://pane-2.example"), false);
+        QString const splitId = tm.splitTabs(p1, p2);
+        check(!splitId.isEmpty(), "RAV-464 closeSplitGroup: split created");
+        tm.activateTab(p1);
+        tm.activateTab(p2);
+        check(tm.toggleReaderMode(p1) && tm.readerArticleModel(p1) != nullptr,
+            "RAV-464 closeSplitGroup: reader model attached to split pane");
+        QPointer<QObject> p1Reader = tm.readerArticleModel(p1);
+        tm.setHoveredPaneTabIdForTesting(p1);
+
+        QVector<QPair<QString, int>> events;
+        tm.setBeforeTabWakeCallback([&](int tid) { events.append({ QStringLiteral("wake"), tid }); });
+        QObject::connect(&tm, &TabManager::tabClosed, &tm, [&](int tid) {
+            events.append({ QStringLiteral("close"), tid });
+        });
+
+        check(tm.closeSplitGroup(splitId), "RAV-464 closeSplitGroup: closes split group");
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        check(verifyWakeBeforeClose(events, p1) && verifyWakeBeforeClose(events, p2),
+            "RAV-464 closeSplitGroup: notifyBeforeTabWake runs before tabClosed for every pane");
+        check(p1Reader.isNull(),
+            "RAV-464 closeSplitGroup: ReaderArticleModel is deleted instead of leaked");
+        check(tm.previousVisitedTabIdForTesting() == -1 && tm.hoveredPaneTabIdForTesting() == -1
+                && tm.activeTabId() == keeper,
+            "RAV-464 closeSplitGroup: clears stale previousVisitedTabId and hoveredPaneTabId");
+    }
+}
+
+void test_rav464_automation_space_sandboxed_seeding_and_transitions()
+{
+    using Ravel::DiscardSnapshot;
+    using Ravel::RavelConfig;
+    using Ravel::TabManager;
+
+    RavelConfig cfg(false);
+    cfg.setAutomationEnabled(true);
+    TabManager tm;
+    tm.setConfigForTesting(&cfg);
+
+    int const personalTab = tm.createTab(QStringLiteral("https://personal.example"), true);
+    Q_UNUSED(personalTab);
+
+    // (a) Newly created "automation" workspace seeds m_lastWorkspaceSandboxed["automation"] == true.
+    QString const autoId = tm.ensureAutomationSpace();
+    check(tm.isWorkspaceSandboxed(autoId)
+            && tm.hasLastWorkspaceSandboxedForTesting(autoId)
+            && tm.lastWorkspaceSandboxedForTesting(autoId),
+        "RAV-464: ensureAutomationSpace seeds m_lastWorkspaceSandboxed[automation] == true");
+
+    // (b) Direct setSpaceAutomationAllowAuth("automation", true) (with NO intervening
+    // setSpaceLoginsMode) detects the sandboxed->shared transition for BOTH agent-opened
+    // and non-agent unloaded tabs, clearing their discardSnapshot and emitting WorkspaceSandboxedRole.
+    int const userUnloaded = tm.createTabInWorkspace(autoId, QStringLiteral("https://user-auto.example"), false);
+    int const agentUnloaded = tm.createAgentTab(autoId, QStringLiteral("https://agent-auto.example"));
+    DiscardSnapshot snapUser;
+    snapUser.valid = true;
+    snapUser.url = QStringLiteral("https://user-auto.example");
+    snapUser.scrollY = 120.0;
+    DiscardSnapshot snapAgent;
+    snapAgent.valid = true;
+    snapAgent.url = QStringLiteral("https://agent-auto.example");
+    snapAgent.scrollY = 240.0;
+    check(tm.discardTabWithSnapshot(userUnloaded, snapUser) && tm.discardTabWithSnapshot(agentUnloaded, snapAgent),
+        "RAV-464: both automation tabs unloaded with discardSnapshots");
+    check(tm.tabById(userUnloaded)->discardSnapshot.has_value() && tm.tabById(agentUnloaded)->discardSnapshot.has_value(),
+        "RAV-464: discardSnapshots present before direct allow_agent_auth flip");
+
+    int const userRow = tm.indexOfTab(userUnloaded);
+    int const agentRow = tm.indexOfTab(agentUnloaded);
+    int userRoleChanges = 0;
+    int agentRoleChanges = 0;
+    QObject::connect(&tm, &QAbstractItemModel::dataChanged, &tm, [&](QModelIndex const& tl, QModelIndex const& br, QList<int> const& roles) {
+        if (!roles.contains(TabManager::WorkspaceSandboxedRole))
+            return;
+        if (userRow >= tl.row() && userRow <= br.row())
+            ++userRoleChanges;
+        if (agentRow >= tl.row() && agentRow <= br.row())
+            ++agentRoleChanges;
+    });
+
+    cfg.setSpaceAutomationAllowAuth(autoId, true);
+    check(!tm.isWorkspaceSandboxed(autoId) && !tm.lastWorkspaceSandboxedForTesting(autoId),
+        "RAV-464: direct allow_agent_auth=true transitions automation space to non-sandboxed");
+    check(userRoleChanges >= 1 && agentRoleChanges >= 1
+            && !tm.data(tm.index(userRow, 0), TabManager::WorkspaceSandboxedRole).toBool()
+            && !tm.data(tm.index(agentRow, 0), TabManager::WorkspaceSandboxedRole).toBool(),
+        "RAV-464: direct allow_agent_auth=true emits WorkspaceSandboxedRole for both non-agent and agent tabs");
+    check(!tm.tabById(userUnloaded)->discardSnapshot.has_value()
+            && !tm.tabById(agentUnloaded)->discardSnapshot.has_value(),
+        "RAV-464: direct allow_agent_auth=true clears discardSnapshot on both non-agent and agent unloaded tabs");
+
+    // (c) When logins == "sandboxed", flipping allow_agent_auth does NOT change wantSandboxed
+    // and must NOT spuriously unload loaded tabs, clear snapshots, or emit WorkspaceSandboxedRole.
+    cfg.setSpaceLoginsMode(autoId, QStringLiteral("sandboxed"));
+    check(tm.isWorkspaceSandboxed(autoId) && tm.lastWorkspaceSandboxedForTesting(autoId),
+        "RAV-464: logins=sandboxed keeps automation space sandboxed");
+
+    int const sbLoadedAgent = tm.createAgentTab(autoId, QStringLiteral("https://sb-loaded.example"));
+    int const sbUnloadedAgent = tm.createAgentTab(autoId, QStringLiteral("https://sb-unloaded.example"));
+    DiscardSnapshot snapSb;
+    snapSb.valid = true;
+    snapSb.url = QStringLiteral("https://sb-unloaded.example");
+    snapSb.scrollY = 360.0;
+    check(tm.tabById(sbLoadedAgent)->isLoaded && tm.discardTabWithSnapshot(sbUnloadedAgent, snapSb),
+        "RAV-464: sandboxed automation loaded + unloaded agent tabs prepared");
+
+    int const sbLoadedRow = tm.indexOfTab(sbLoadedAgent);
+    int const sbUnloadedRow = tm.indexOfTab(sbUnloadedAgent);
+    int spuriousRoleChanges = 0;
+    int spuriousUnloads = 0;
+    QObject::connect(&tm, &QAbstractItemModel::dataChanged, &tm, [&](QModelIndex const& tl, QModelIndex const& br, QList<int> const& roles) {
+        if (!roles.contains(TabManager::WorkspaceSandboxedRole))
+            return;
+        if ((sbLoadedRow >= tl.row() && sbLoadedRow <= br.row())
+            || (sbUnloadedRow >= tl.row() && sbUnloadedRow <= br.row())) {
+            ++spuriousRoleChanges;
+        }
+    });
+    QObject::connect(&tm, &TabManager::tabUnloaded, &tm, [&](int tid) {
+        if (tid == sbLoadedAgent || tid == sbUnloadedAgent)
+            ++spuriousUnloads;
+    });
+
+    cfg.setSpaceAutomationAllowAuth(autoId, false);
+    cfg.setSpaceAutomationAllowAuth(autoId, true);
+    check(tm.isWorkspaceSandboxed(autoId)
+            && tm.tabById(sbLoadedAgent)->isLoaded
+            && tm.tabById(sbUnloadedAgent)->discardSnapshot.has_value()
+            && spuriousUnloads == 0
+            && spuriousRoleChanges == 0,
+        "RAV-464: flipping allow_agent_auth under logins=sandboxed does not spuriously unload or wipe snapshots");
+}
+
 int main(int argc, char* argv[])
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -15343,6 +15640,8 @@ int main(int argc, char* argv[])
     test_rav88_space_switch_replaces_rows_cleanly();
     test_workspace_reordering();
     test_rav160_transient_active_state_does_not_save_session();
+    test_rav464_bulk_close_thaw_reader_and_stale_refs();
+    test_rav464_automation_space_sandboxed_seeding_and_transitions();
 
     if (failures > 0) {
         std::cerr << failures << " tabmodel/config test(s) failed\n";

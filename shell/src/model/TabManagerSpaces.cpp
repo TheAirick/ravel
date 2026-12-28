@@ -19,6 +19,21 @@ namespace Ravel {
 
 using namespace TabManagerInternal;
 
+void TabManager::seedWorkspacePolicySnapshot(WorkspaceEntry const& ws)
+{
+    m_lastWorkspaceSandboxed.insert(ws.id, isWorkspaceSandboxed(ws.id));
+    if (auto* cfg = effectiveConfig())
+        m_lastWorkspaceAllowAuth.insert(ws.id, cfg->spaceAutomationAllowAuth(ws.id, ws.name));
+}
+
+void TabManager::resetWorkspacePolicySnapshots()
+{
+    m_lastWorkspaceSandboxed.clear();
+    m_lastWorkspaceAllowAuth.clear();
+    for (auto const& ws : m_workspaces)
+        seedWorkspacePolicySnapshot(ws);
+}
+
 void TabManager::syncAutomationSpaceState(bool createdOnEnableTransition)
 {
     auto* cfg = effectiveConfig();
@@ -31,6 +46,9 @@ void TabManager::syncAutomationSpaceState(bool createdOnEnableTransition)
 
     m_lastAutomationSpaceConfigEnabled = nowCfgAutoSpace;
     m_lastAutomationSpaceEffective = nowEffective;
+
+    if (!createdOnEnableTransition)
+        resetWorkspacePolicySnapshots();
 
     if (!nowEffective) {
         // If user is currently viewing the disabled/hidden Automation Space, switch cleanly
@@ -55,6 +73,7 @@ void TabManager::syncAutomationSpaceState(bool createdOnEnableTransition)
                 defaultSpace.lastActiveTabId = -1;
                 defaultSpace.profileKey = QStringLiteral("space-") + defaultSpace.id;
                 m_workspaces.prepend(defaultSpace);
+                seedWorkspacePolicySnapshot(defaultSpace);
                 fallbackNonAutoId = defaultSpace.id;
                 emit workspacesChanged();
                 scheduleSessionSave();
@@ -1679,6 +1698,7 @@ QString TabManager::createWorkspace(QString const& name, QString const& icon, QC
     ws.profileKey = ws.id;
 
     m_workspaces.append(ws);
+    seedWorkspacePolicySnapshot(ws);
     emit workspacesChanged();
     return ws.id;
 }
@@ -1745,6 +1765,8 @@ QString TabManager::ensureAutomationSpace()
             }
             if (auto* cfg = effectiveConfig(); cfg && !cfg->rawSpaceAutomationPolicy(ws.id).has_value())
                 cfg->configureAutomationSpaceDefaults(ws.id);
+            if (!m_lastWorkspaceSandboxed.contains(ws.id))
+                seedWorkspacePolicySnapshot(ws);
             if (iconHealed) {
                 emit workspacesChanged();
                 scheduleSessionSave();
@@ -1768,6 +1790,7 @@ QString TabManager::ensureAutomationSpace()
         cfg->configureAutomationSpaceDefaults(ws.id);
 
     m_workspaces.append(ws);
+    seedWorkspacePolicySnapshot(ws);
     emit workspacesChanged();
     scheduleSessionSave();
     return ws.id;
@@ -1891,24 +1914,21 @@ bool TabManager::deleteWorkspace(QString const& id)
         m_groups.end());
 
     // Close non-Essential tabs belonging to the deleted workspace.
-    QVector<int> rowsToRemove;
+    QVector<int> tabIdsToRemove;
     for (int i = 0; i < m_tabs.size(); ++i) {
         if (!m_tabs.at(i).isEssential && m_tabs.at(i).workspaceId == id)
-            rowsToRemove.append(i);
+            tabIdsToRemove.append(m_tabs.at(i).id);
     }
-    for (int idx = static_cast<int>(rowsToRemove.size()) - 1; idx >= 0; --idx) {
-        int const row = rowsToRemove.at(idx);
-        int const tabId = m_tabs.at(row).id;
-        endMiniRavelHosting(tabId, QStringLiteral("closed"));
-        disconnectTabConnections(m_tabs[row]);
-        if (m_tabs[row].webView)
-            m_tabs[row].webView->shutdown();
-        beginRemoveRows(QModelIndex(), row, row);
-        m_tabs.remove(row);
-        endRemoveRows();
-        emit tabClosed(tabId);
+    bool anyRemoved = false;
+    for (int idx = static_cast<int>(tabIdsToRemove.size()) - 1; idx >= 0; --idx) {
+        int const tabId = tabIdsToRemove.at(idx);
+        if (teardownAndRemoveClosingTab(tabId)) {
+            anyRemoved = true;
+            emit tabClosed(tabId);
+        }
     }
-    if (!rowsToRemove.isEmpty())
+    pruneCollapsedKeptTabs();
+    if (anyRemoved)
         emit countChanged();
 
     // The active tab can live in a Space that is not on screen (an API move or undo): if it
@@ -1934,6 +1954,8 @@ bool TabManager::deleteWorkspace(QString const& id)
     int const removeWsIdx = findWorkspaceIndexById(id);
     if (removeWsIdx >= 0)
         m_workspaces.remove(removeWsIdx);
+    m_lastWorkspaceSandboxed.remove(id);
+    m_lastWorkspaceAllowAuth.remove(id);
 
     if (auto* cfg = effectiveConfig())
         cfg->removeSpaceAutomationPolicy(id);

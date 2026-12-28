@@ -987,6 +987,40 @@ bool TabManager::closeTabFromAgent(int tabId)
     return closeTabInternal(tabId, /*quiet=*/true);
 }
 
+bool TabManager::teardownAndRemoveClosingTab(int tabId)
+{
+    exitTabHtmlFullscreen(tabId);
+    if (findIndexById(tabId) < 0)
+        return false;
+
+    // Synchronously thaw BEFORE tearing down WebContent so IPC/exit never stalls on a frozen process.
+    notifyBeforeTabWake(tabId);
+    endMiniRavelHosting(tabId, QStringLiteral("closed"));
+    int const removeRow = findIndexById(tabId);
+    if (removeRow < 0)
+        return false;
+    clearReaderModelSilent(m_tabs[removeRow]);
+    m_testNavGenOverrides.remove(tabId);
+    disconnectTabConnections(m_tabs[removeRow]);
+    if (m_tabs[removeRow].webView)
+        m_tabs[removeRow].webView->shutdown();
+
+    beginRemoveRows(QModelIndex(), removeRow, removeRow);
+    m_tabs.remove(removeRow);
+    endRemoveRows();
+
+    for (auto& ws : m_workspaces) {
+        if (ws.lastActiveTabId == tabId)
+            ws.lastActiveTabId = -1;
+    }
+    if (m_previousVisitedTabId == tabId)
+        m_previousVisitedTabId = -1;
+    if (m_hoveredPaneTabId == tabId)
+        m_hoveredPaneTabId = -1;
+
+    return true;
+}
+
 bool TabManager::closeTabInternal(int tabId, bool quiet, int miniRavelUndo)
 {
     int const row = findIndexById(tabId);
@@ -1042,23 +1076,8 @@ bool TabManager::closeTabInternal(int tabId, bool quiet, int miniRavelUndo)
     else if (wasEssential)
         removeEssentialSlotKey(essential_tab_slot_key(tabId));
 
-    // Re-fetch row after stack cleanup (indices haven't changed, but stay defensive).
-    int const removeRow = findIndexById(tabId);
-    if (removeRow < 0)
+    if (!teardownAndRemoveClosingTab(tabId))
         return false;
-
-    // Synchronously thaw BEFORE tearing down WebContent so IPC/exit never stalls on a frozen process.
-    notifyBeforeTabWake(tabId);
-    endMiniRavelHosting(tabId, QStringLiteral("closed"));
-    clearReaderModelSilent(m_tabs[removeRow]);
-    m_testNavGenOverrides.remove(tabId);
-    disconnectTabConnections(m_tabs[removeRow]);
-    if (m_tabs[removeRow].webView)
-        m_tabs[removeRow].webView->shutdown();
-
-    beginRemoveRows(QModelIndex(), removeRow, removeRow);
-    m_tabs.remove(removeRow);
-    endRemoveRows();
     pruneCollapsedKeptTabs();
 
     if (closedRecord.has_value()) {
@@ -1069,17 +1088,9 @@ bool TabManager::closeTabInternal(int tabId, bool quiet, int miniRavelUndo)
 
     returnTabsFromSplits();
 
-    for (auto& ws : m_workspaces) {
-        if (ws.lastActiveTabId == tabId)
-            ws.lastActiveTabId = -1;
-    }
     int const literalPrev = (m_previousVisitedTabId != tabId && tabById(m_previousVisitedTabId) != nullptr)
         ? m_previousVisitedTabId
         : -1;
-    if (m_previousVisitedTabId == tabId)
-        m_previousVisitedTabId = -1;
-    if (m_hoveredPaneTabId == tabId)
-        m_hoveredPaneTabId = -1;
 
     emit countChanged();
     emit tabClosed(tabId);

@@ -775,39 +775,35 @@ bool TabManager::closeGroup(QString const& groupId)
         }),
         m_groups.end());
 
-    QVector<int> memberRows;
+    QVector<int> memberTabIds;
     bool closedActive = false;
-    int firstClosedRow = -1;
     for (int i = 0; i < m_tabs.size(); ++i) {
         if (closingGroups.contains(m_tabs.at(i).groupId)) {
-            if (firstClosedRow < 0)
-                firstClosedRow = i;
             if (m_tabs.at(i).id == m_activeTabId)
                 closedActive = true;
-            memberRows.append(i);
+            memberTabIds.append(m_tabs.at(i).id);
         }
     }
 
-    for (int idx = static_cast<int>(memberRows.size()) - 1; idx >= 0; --idx) {
-        int const row = memberRows.at(idx);
-        int const tabId = m_tabs.at(row).id;
+    bool anyRemoved = false;
+    for (int idx = static_cast<int>(memberTabIds.size()) - 1; idx >= 0; --idx) {
+        int const tabId = memberTabIds.at(idx);
+        int const row = findIndexById(tabId);
+        if (row < 0)
+            continue;
         if (!m_tabs.at(row).splitGroupId.isEmpty())
             removeTabFromSplitInternal(tabId);
         if (!m_tabs.at(row).stackId.isEmpty())
             removeTabFromStackInternal(tabId, /*insertBesideInEssentials=*/false);
-        endMiniRavelHosting(tabId, QStringLiteral("closed"));
-        disconnectTabConnections(m_tabs[row]);
-        if (m_tabs[row].webView)
-            m_tabs[row].webView->shutdown();
-
-        beginRemoveRows(QModelIndex(), row, row);
-        m_tabs.remove(row);
-        endRemoveRows();
-        emit tabClosed(tabId);
+        if (teardownAndRemoveClosingTab(tabId)) {
+            anyRemoved = true;
+            emit tabClosed(tabId);
+        }
     }
+    pruneCollapsedKeptTabs();
     rememberClosedStep(std::move(closedStep));
 
-    if (!memberRows.isEmpty())
+    if (anyRemoved)
         emit countChanged();
     emit workspacesChanged();
 
