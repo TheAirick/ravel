@@ -19,7 +19,6 @@ Item {
     property string activeFavicon: ""
     property bool isActive: false
     property bool hasLoadedMember: false
-    property string paletteMode: "none"
     property color fillA: Theme.withA(Theme.workspaceAccentAnimated, 0.20)
     property color fillB: fillA
     property color ringA: Theme.withA(Theme.workspaceAccentAnimated, 0.90)
@@ -28,7 +27,6 @@ Item {
     property color ringTR: ringB
     property color ringBR: ringB
     property color ringBL: ringA
-    property bool lightSilhouette: false
 
     // Popover / drag state driven by EssentialsGrid & Sidebar
     property bool stackOpen: false

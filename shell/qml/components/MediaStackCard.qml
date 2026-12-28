@@ -17,7 +17,6 @@ Rectangle {
     property bool playing: false          // held through a short pause, like the dot
     property string spaceName: ""
     property color spaceAccent: Theme.workspaceAccent
-    property bool isEssential: false
     property bool isInPip: false
     property bool compactChip: false
 

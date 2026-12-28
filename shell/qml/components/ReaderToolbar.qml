@@ -23,7 +23,6 @@ Item {
     signal exitRequested()
 
     readonly property bool compactMode: paneWidth < 560
-    readonly property bool compactMenuOpen: compactPopup.visible
     readonly property bool hasFocusOrHover: toolbarHover.hovered
         || toolbar.activeFocus
         || compactPopup.visible

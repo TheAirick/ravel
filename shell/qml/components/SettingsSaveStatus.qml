@@ -22,7 +22,7 @@ Item {
     }
     readonly property color dotColor: {
         if (stateKey === "session-only")
-            return "#E0AF68"
+            return Theme.settingsWarningTone
         if (stateKey === "blocked" || stateKey === "error")
             return Theme.danger
         return Theme.workspaceAccent

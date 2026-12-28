@@ -133,7 +133,7 @@ Item {
         sidebarList.renamingGroupId = ""
         if (sidebarList.hoveredRowItem)
             sidebarList.rowHoverChanged(sidebarList.hoveredRowItem, false)
-        sidebarList.clearRowHoverImmediate()
+        sidebarList.clearRowHover()
         // Keep activePill frozen in place on the leaving Space so activePageSlot slides out
         // pixel-identically without creating a duplicate SpacePagerPage; reset it on landing.
         // Cancel any held non-dragging press on visible rows immediately so releasing across a
@@ -832,15 +832,11 @@ Item {
             sidebarList.rowHoverChanged(tileItem, isNowHovered)
     }
 
-    function clearRowHoverImmediate() {
+    function clearRowHover() {
         folderHaloLeaveTimer.stop()
         sidebarList.hoveredRowKey = ""
         sidebarList.hoveredRowItem = null
         sidebarList.hoveredGroupId = ""
-    }
-
-    function clearRowHover() {
-        clearRowHoverImmediate()
     }
 
     function itemWithin(item, ancestor) {
@@ -1023,7 +1019,7 @@ Item {
         if (String(listModel.data(mi, SidebarListModel.KindRole) || "") !== "tab"
                 || Boolean(listModel.data(mi, SidebarListModel.IsStackRole)))
             return
-        sidebarList.travelGhost.noteArrival(Number(listModel.data(mi, SidebarListModel.TabIdRole)), "row")
+        sidebarList.travelGhost.noteArrival(Number(listModel.data(mi, SidebarListModel.TabIdRole)))
     }
     // A pin, unpin, move into a folder or drop: one row moves inside the list.
     property var _movingTabIds: []
@@ -1041,7 +1037,7 @@ Item {
     function _noteMoved() {
         if (sidebarList.travelGhost) {
             for (var i = 0; i < sidebarList._movingTabIds.length; ++i)
-                sidebarList.travelGhost.noteArrival(sidebarList._movingTabIds[i], "row")
+                sidebarList.travelGhost.noteArrival(sidebarList._movingTabIds[i])
         }
         sidebarList._movingTabIds = []
     }
@@ -2889,7 +2885,6 @@ Item {
                         required rowKey
                         required isActive
                         width: listView.width
-                        tabManager: sidebarList.tabManager
                         dragDisplacementY: (sidebarList.dropSlotActive || sidebarList._nudgeTargetIndex >= 0)
                             ? sidebarList.displacementForRowIndex(index, sidebarList._layoutRevision) : 0
                         dragDisplacementSnap: sidebarList._slotSettling

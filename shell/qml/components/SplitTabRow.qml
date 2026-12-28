@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Shapes
 import Ravel.Shell
 import "SplitReorder.js" as SplitReorder
 
@@ -839,7 +838,7 @@ Item {
                             anchors.top: parent.top
                             anchors.rightMargin: -1
                             anchors.topMargin: -1
-                            color: Qt.tint(Theme.workspaceAccent, "#3838BDF8")
+                            color: Theme.agentTint(Theme.workspaceAccent)
                             opacity: miniPill.paneAgentPaused ? 0.50 : 0.95
                         }
                     }

@@ -24,8 +24,6 @@ Item {
     readonly property alias finishedIcon: setupIcon
     property real cornerRadius: 0
     property bool isPrivate: Boolean(tabManager && tabManager.isWorkspaceSandboxed(tabManager.activeWorkspaceId))
-    // Parked ricing hook: future background-image support with 55% dark/light readability veil.
-    property string backgroundImageSource: ""
     property color backdropColor: Theme.canvasBackdrop
     property color accentColor: Theme.workspaceAccent
     property string workspaceName: tabManager && tabManager.activeWorkspaceName.length > 0
@@ -340,22 +338,6 @@ Item {
             topAlpha: Theme.dark ? 0.22 : 0.12
             bottomAlpha: Theme.dark ? 0.13 : 0.07
             cornerRadius: startPage.cornerRadius
-        }
-
-        // Parked background image & 55% veil layer
-        Image {
-            anchors.fill: parent
-            visible: startPage.backgroundImageSource.length > 0
-            source: startPage.backgroundImageSource
-            fillMode: Image.PreserveAspectCrop
-            smooth: true
-        }
-
-        Rectangle {
-            anchors.fill: parent
-            visible: startPage.backgroundImageSource.length > 0
-            radius: startPage.cornerRadius
-            color: Theme.withA(startPage.backdropColor, 0.55)
         }
 
         MouseArea {

@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Layouts
 import Ravel.Shell
 
 // RAV-51 Site Boosts page (moved out of Appearance): Enable, custom scripts, and one row per site.

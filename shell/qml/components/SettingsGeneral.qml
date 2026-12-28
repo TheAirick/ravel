@@ -9,15 +9,7 @@ SettingsGeneralRows {
 
     // SettingsPage; page rows call pageHost.navigateTo(route).
     property var pageHost: null
-    property bool confirmReset: false
     property bool copiedCommandFeedback: false
-
-    Timer {
-        id: resetConfirmTimer
-        interval: 3000
-        repeat: false
-        onTriggered: generalRoot.confirmReset = false
-    }
 
     Timer {
         id: copiedCmdTimer

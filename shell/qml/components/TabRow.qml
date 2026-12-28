@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Shapes
 import Ravel.Shell
 
 // Shared tab row for Today, Pinned, Stacked Pinned (§3.5), and collapsed-group Peek children (§2.6, §2.7, §4.4, RAV-32).
@@ -114,8 +113,6 @@ Item {
             tabRow.scale = 1.0
     }
 
-    readonly property bool isSoftwareRenderer:
-        GraphicsInfo.api === GraphicsInfo.Software || GraphicsInfo.api === GraphicsInfo.Unknown
     readonly property bool rowHovered: forceHoverForTesting || rowHover.hovered || closeMouse.containsMouse || (audioBtnLoader.item ? audioBtnLoader.item.audioHovered : false) || (leftForYouLoader.item ? leftForYouLoader.item.markerHovered : false)
     readonly property bool showClose: tabRow.rowHovered || (RavelConfig.showCloseOnActive && tabRow.isActive)
     readonly property bool unloadActionActive: !tabRow.isStack && tabRow.isLoaded && tabRow.canUnload
@@ -126,7 +123,6 @@ Item {
     readonly property string leftForYouLabel: tabRow.leftByAgent.length > 0
         ? qsTr("Left for you by %1").arg(tabRow.leftByAgent)
         : qsTr("Left for you by your agent")
-    readonly property bool isFrozen: !tabRow.isStack && tabRow.isLoaded && tabRow.lifecycleState === "frozen"
     readonly property bool archiveSoon: !tabRow.isPinned && !tabRow.isActive && tabRow.archiveSoonFraction > 0.0
     readonly property int faviconX: depth > 0
         ? Math.round(pillLeftInset + Theme.rowPadL)
@@ -458,16 +454,6 @@ Item {
                 name: IconSet.split
                 opticalSize: 16
                 color: Theme.withA(Theme.workspaceAccent, 0.92)
-                opacity: tabRow.splitDropTargetActive ? 1.0 : 0.0
-
-                Behavior on opacity {
-                    enabled: !Motion.reducedMotion && !tabRow.pooled
-                    OpacityAnimator {
-                        duration: Motion.iconFadeIn
-                        easing.type: Easing.BezierSpline
-                        easing.bezierCurve: Motion.emilEaseOut
-                    }
-                }
             }
         }
     }
@@ -710,7 +696,7 @@ Item {
             anchors.top: parent.top
             anchors.rightMargin: -2
             anchors.topMargin: -2
-            color: visible ? Qt.tint(Theme.workspaceAccent, "#3838BDF8") : "transparent"
+            color: visible ? Theme.agentTint(Theme.workspaceAccent) : "transparent"
             opacity: tabRow.agentPaused ? 0.50 : 0.95
         }
     }

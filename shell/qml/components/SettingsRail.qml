@@ -28,7 +28,6 @@ Item {
 
     readonly property bool isMedium: layoutMode === "medium"
     readonly property real itemH: Theme.settingsRailItemH
-    readonly property alias searchField: searchInput
 
     implicitWidth: isMedium ? Theme.settingsRailIconW : Theme.settingsRailW
 
@@ -38,12 +37,6 @@ Item {
         searchInput.forceActiveFocus()
         searchInput.selectAll()
         return true
-    }
-
-    function focusSelectedItem() {
-        var item = itemForSlug(railRoot.currentPage)
-        if (item)
-            item.forceActiveFocus()
     }
 
     function itemForSlug(slug) {
@@ -352,8 +345,6 @@ Item {
                             readonly property bool selected: railRoot.currentPage === slug && !railRoot.searching
                             readonly property int matchCount: railRoot.searching ? (railRoot.searchCounts[slug] || 0) : 0
                             readonly property bool dimmed: railRoot.searching && matchCount === 0
-                            readonly property alias tileRect: tile
-                            readonly property alias glyphItem: glyph
                             objectName: "settingsRailItem_" + slug
                             width: groupCol.width
                             height: railRoot.itemH

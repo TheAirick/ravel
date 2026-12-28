@@ -43,8 +43,6 @@ FocusScope {
     readonly property int fs: RavelConfig.readerFontSize
     readonly property real gutter: width < 560 ? 20 : 40
     readonly property real colW: Math.max(160, Math.min(RavelConfig.readerMaxWidth, width - 2 * gutter))
-    readonly property real contentY: articleList.contentY
-    readonly property Item listViewItem: articleList
     readonly property color surfaceBgColor: bgRect.color
     readonly property bool settledOpaque: !overlay._exiting && overlay.opacity >= 0.999
 

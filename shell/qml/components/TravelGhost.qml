@@ -7,7 +7,7 @@ import Ravel.Shell
 //
 // The lists report what leaves and arrives while the model changes (one synchronous burst):
 //   noteDeparture(tabId, rect, info[, options])  where it was drawn (in this item's parent)
-//   noteArrival(tabId, kind)                       it has a new row or tile
+//   noteArrival(tabId)                             it has a new row or tile
 // A departure and an arrival of the same tab make a pair: the destination hides at once
 // (hiddenTabId / revealOpacity, which rows, tiles and the active pill multiply into their opacity),
 // and the flight starts once the views have laid out. Anything unpaired at the end of the burst is
@@ -89,10 +89,10 @@ Item {
             travel._pair(tabId)
     }
 
-    function noteArrival(tabId, kind) {
+    function noteArrival(tabId) {
         if (tabId < 0 || !Motion.fadesAllowed)
             return
-        travel._arrivals[tabId] = String(kind || "row")
+        travel._arrivals[tabId] = true
         travel._openBurst()
         if (travel._departures[tabId])
             travel._pair(tabId)

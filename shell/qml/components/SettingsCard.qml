@@ -17,10 +17,6 @@ Column {
         hitOverlay.flash()
     }
 
-    function fadeHighlight() {
-        hitOverlay.fade()
-    }
-
     function focusControl() {
         var target = SettingsIndex.firstFocusable(cardColumn)
         if (target) {

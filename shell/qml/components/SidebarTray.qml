@@ -4,7 +4,7 @@ import Ravel.Shell
 
 // Dedicated bottom-of-sidebar Notification & Media Tray positioned directly above BottomStrip.
 // Hosts Clear/Auto-Archive Undo banners, Tidy Undo banners, custom-chrome fallback notices,
-// and serves as the vertical card stack slot for the upcoming Phase 1 Mini Media Player (RAV-5).
+// the Mini Media Player (RAV-30), and the UpdateWatcher banner.
 Item {
     id: trayRoot
 
@@ -15,10 +15,8 @@ Item {
     property Item spaceSwitcher: null
     property real funnelLayoutKey: 0
     readonly property string funnelWorkspaceId: miniMediaPlayer.funnelWorkspaceId
-    readonly property bool funnelVisible: miniMediaPlayer.funnelVisible
     readonly property string mediaPointedWorkspaceId: miniMediaPlayer.pointedWorkspaceId
     readonly property bool mediaLifted: miniMediaPlayer.lifted
-    readonly property Item miniPlayer: miniMediaPlayer
 
     readonly property bool showArchiveBanner: tabManager !== null && tabManager.lastArchivedCount > 0
     readonly property bool showTidyBanner: tabManager !== null && tabManager.hasTidyUndo

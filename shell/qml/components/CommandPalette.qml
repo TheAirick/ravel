@@ -412,13 +412,6 @@ Popup {
         palettePopup._userEditedSinceOpen = true
         if (searchInput.text !== next)
             searchInput.text = next
-        if (palettePopup.query !== next) {
-            palettePopup._openingCascade = false
-            palettePopup.query = next
-            palettePopup.selectedIndex = 0
-            _disarmHover()
-            refreshResults(false)
-        }
     }
 
     function moveSelection(delta) {

@@ -21,7 +21,6 @@ Rectangle {
     property bool siteControlsOpen: false
     property bool forceRevealForTesting: false
     property string readerState: "off"
-    property int readerMinutes: 0
 
     // AOT-safe cached state refreshed via Connections + refreshParts().
     property var parts: ({ host: "", path: "", kind: "blank", secure: true, showMore: false })

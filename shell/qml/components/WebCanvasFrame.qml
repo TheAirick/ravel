@@ -609,7 +609,6 @@ Item {
     }
 
     readonly property var splitPanes: canvasFrame.tabManager ? canvasFrame.tabManager.activeSplitPanes : []
-    readonly property var splitPaneIds: canvasFrame.tabManager ? canvasFrame.tabManager.activeSplitPaneIds : []
     readonly property bool isHtmlFullscreen: canvasFrame.tabManager ? Boolean(canvasFrame.tabManager.activeHtmlFullscreen) : false
     // RAV-309: the pages there is room for, usually all of them (SplitReorder.fitting).
     readonly property var frontPanes: SplitReorder.fitting(splitPanes, viewStack.width, viewStack.height)
@@ -1289,7 +1288,6 @@ Item {
                             id: sleepingPlaceholder
                             objectName: "sleepingTabPlaceholder_" + (paneBody.tabSlot ? paneBody.tabSlot.tabId : -1)
                             anchors.fill: parent
-                            visible: Boolean(paneBody.tabSlot && paneBody.tabSlot.paneVisible && !paneBody.tabSlot.isLoaded && paneBody.tabSlot.internalPage === "")
                             radius: canvasFrame.cornerRadius
                             color: Theme.canvasBackdrop
 
@@ -1701,7 +1699,6 @@ Item {
                 required property string workspaceId
                 required property string workspaceProfileKey
                 required property int paneIndex
-                required property string readerState
                 required property bool readerOn
                 required property bool inMiniRavel
 

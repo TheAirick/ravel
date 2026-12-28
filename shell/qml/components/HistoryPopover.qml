@@ -13,8 +13,6 @@ GlassPopup {
     property int selectedIndex: 0
     property bool confirmClearArmed: false
 
-    readonly property bool activeOpen: isOpen
-
     signal entryOpened(string url)
 
     function refreshEntries() {
@@ -134,7 +132,7 @@ GlassPopup {
     Connections {
         target: HistoryStore
         function onHistoryChanged() {
-            if (historyPopup.activeOpen)
+            if (historyPopup.isOpen)
                 historyPopup.refreshEntries()
         }
     }

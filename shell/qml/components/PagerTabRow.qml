@@ -21,7 +21,6 @@ Item {
     property bool agentActive: false
     property bool agentPaused: false
     property bool leftForUser: false
-    property string leftByAgent: ""
     property bool isAudible: false
     property bool isMuted: false
     property bool isPinned: false

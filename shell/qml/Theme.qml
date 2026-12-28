@@ -181,8 +181,6 @@ QtObject {
     readonly property color settingsTileRim: inkA(0.07)
     readonly property color settingsTileGlyph: inkA(0.74)
     readonly property color settingsSearchFill: inkA(0.07)
-    readonly property int settingsSearchValueMinW: 60
-    readonly property real settingsSearchValueMaxRatio: 0.42
     readonly property color settingsEdge: inkA(0.08)
     readonly property color settingsHitFill: withA(workspaceAccent, 0.16)
     readonly property color settingsHitRim: withA(workspaceAccent, 0.50)
@@ -361,23 +359,11 @@ QtObject {
     readonly property int windowMinHeight: 480
 
     // ---- legacy aliases (kept for compatibility until post-RAV-4 cleanup) ----
-    readonly property color background: glass
-    readonly property color surface: popover
-    readonly property color surfaceElevated: elevated
-    readonly property color surfaceHover: fillHover
-    readonly property color border: stroke
     readonly property int spaceXs: 4
     readonly property int spaceSm: 8
     readonly property int spaceMd: 16
-    readonly property int spaceLg: 24
-    readonly property int spaceXl: 32
     readonly property int radiusSm: 6
-    readonly property int radiusMd: 10
-    readonly property int radiusLg: 14
     readonly property int fontSizeSm: fontSmall
-    readonly property int fontSizeMd: fontBody
-    readonly property int fontSizeLg: favicon
-    readonly property int topBarHeight: 46
     readonly property int rowHeight: rowH
 
     // RAV-309: a sidebar row whose split has a page above another shows its map on two lines, each as high
@@ -385,9 +371,6 @@ QtObject {
     function splitRowH(oneLine: int, stacked: bool): int {
         return stacked ? 2 * oneLine - 3 : oneLine
     }
-    readonly property int urlBarHeight: urlPillH
-    readonly property int navButtonSize: utilityBtn
-    readonly property int loadingBarHeight: loadingLineH
 
     // ---- RAV-48 sleep levels (docs/design/rav-48-sleep-levels.md §2.0) ----
     readonly property color sleepFrozenTone: Qt.rgba(0x7D / 255, 0xCF / 255, 0xFF / 255, 0.85)

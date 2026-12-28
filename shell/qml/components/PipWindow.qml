@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Shapes
 import Ravel.Shell
 
 // Frameless floating Picture-in-Picture window on Wayland (RAV-30).

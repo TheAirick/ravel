@@ -11,8 +11,6 @@ import "SleepMenu.js" as SleepMenu
 SettingsPerformanceRows {
     id: performanceRoot
 
-    property var pageHost: null
-
     property string tabFilter: "all" // "all" | "awake" | "sleeping"
     property var totals: TabMemorySampler.totals
     property var summary: ({ total: 0, sleeping: 0 })
@@ -692,7 +690,6 @@ SettingsPerformanceRows {
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
                                     onClicked: function(mouse) {
-                                        levelMenu.targetTabId = tableRow.d.tabId
                                         levelMenu.menuItems = SleepMenu.buildItems("tab", tableRow.d.tabId,
                                                                                    TabLifecycleManager.tabSleepInfo(tableRow.d.tabId))
                                         levelMenu.openBelow(levelCell, -6)
@@ -823,7 +820,6 @@ SettingsPerformanceRows {
     PopoverCard {
         id: levelMenu
         objectName: "performanceLevelMenu"
-        property int targetTabId: -1
         onMenuItemTriggered: function(actionId) {
             if (SleepMenu.handle(actionId, performanceRoot.tabManager, TabLifecycleManager))
                 performanceRoot.refresh()

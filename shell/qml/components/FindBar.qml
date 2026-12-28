@@ -74,15 +74,6 @@ Item {
         var str = String(nextQuery || "")
         if (findInput.text !== str)
             findInput.text = str
-        if (query !== str) {
-            query = str
-            if (tabManager) {
-                if (str.length > 0)
-                    tabManager.findInActivePage(str, false)
-                else
-                    tabManager.endFindInActivePage()
-            }
-        }
     }
 
     Connections {

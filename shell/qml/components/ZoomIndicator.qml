@@ -112,10 +112,7 @@ GlassPopup {
     function triggerReset(): void {
         if (!zoomIndicator.tabManager || zoomIndicator.targetTabId < 0 || zoomIndicator.zoomPercent === 100)
             return
-        if (typeof zoomIndicator.tabManager.resetZoomForTab === "function")
-            zoomIndicator.tabManager.resetZoomForTab(zoomIndicator.targetTabId, "indicator")
-        else if (zoomIndicator.tabManager.resetZoomActive)
-            zoomIndicator.tabManager.resetZoomActive("indicator")
+        zoomIndicator.tabManager.resetZoomForTab(zoomIndicator.targetTabId, "indicator")
     }
 
     onWidthChanged: if (zoomIndicator.visible) zoomIndicator.updatePlacement()
@@ -218,10 +215,7 @@ GlassPopup {
                 onClicked: {
                     if (!zoomIndicator.tabManager || zoomIndicator.targetTabId < 0)
                         return
-                    if (typeof zoomIndicator.tabManager.zoomOutTab === "function")
-                        zoomIndicator.tabManager.zoomOutTab(zoomIndicator.targetTabId, "indicator")
-                    else if (zoomIndicator.tabManager.zoomOutActive)
-                        zoomIndicator.tabManager.zoomOutActive("indicator")
+                    zoomIndicator.tabManager.zoomOutTab(zoomIndicator.targetTabId, "indicator")
                 }
             }
 
@@ -255,10 +249,7 @@ GlassPopup {
                 onClicked: {
                     if (!zoomIndicator.tabManager || zoomIndicator.targetTabId < 0)
                         return
-                    if (typeof zoomIndicator.tabManager.zoomInTab === "function")
-                        zoomIndicator.tabManager.zoomInTab(zoomIndicator.targetTabId, "indicator")
-                    else if (zoomIndicator.tabManager.zoomInActive)
-                        zoomIndicator.tabManager.zoomInActive("indicator")
+                    zoomIndicator.tabManager.zoomInTab(zoomIndicator.targetTabId, "indicator")
                 }
             }
 

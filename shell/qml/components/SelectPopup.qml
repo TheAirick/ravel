@@ -44,9 +44,6 @@ GlassPopup {
     // Rows measured for the card's width; a longer list is as wide as its first rows need.
     readonly property int measuredRowLimit: 500
 
-    // The value the user chose, for tests: the id sent, or -1 for no choice.
-    property int lastAnswer: -2
-
     wantsFocus: !isDataList
     padding: Theme.glassPad
     margins: edgeMargin
@@ -130,7 +127,6 @@ GlassPopup {
         if (_answered)
             return
         _answered = true
-        lastAnswer = itemId
         var v = view
         if (!v || !v.selectDropdownOpen || String(v.selectDropdownRequestId) !== requestId)
             return
@@ -322,7 +318,6 @@ GlassPopup {
         rows = list
         if (!refresh) {
             _answered = false
-            lastAnswer = -2
             _typeAhead = ""
             popup.resolveBackdropFrom(viewItem)
             if (optionList.highlightItem && optionList.highlightItem.resetGlide)

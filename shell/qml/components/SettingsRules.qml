@@ -10,18 +10,14 @@ Column {
     id: rulesRoot
 
     property bool stacked: false
-    property bool controlsEnabled: true
-    property Item clampContainer: null
     property var tabManager: null
-    property var pageHost: null
     property string copiedPath: ""
     property string testText: ""
     property var testRows: []
     readonly property int maxProblemRows: 50
     readonly property color warningTone: Theme.settingsWarningTone
-    readonly property color goodTone: "#9ECE6A"
+    readonly property color goodTone: Theme.success
     readonly property bool hasFiles: RulesManager.files.length > 0
-    readonly property bool hasSyntaxErrors: RulesManager.syntaxErrors.length > 0
 
     function copyPath(path) {
         if (rulesRoot.tabManager && rulesRoot.tabManager.copyTextToClipboard(path)) {
