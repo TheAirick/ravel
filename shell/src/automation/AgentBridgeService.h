@@ -1,5 +1,6 @@
 #pragma once
 
+#include "automation/AuthReadPolicy.h"
 #include "automation/AutomationServer.h"
 
 #include <QDeadlineTimer>
@@ -25,7 +26,6 @@ namespace Ravel {
 class RavelConfig;
 class RavelWebViewItem;
 struct CrashLogEntry;
-struct PolicyDecision;
 class TabLifecycleManager;
 class TabManager;
 struct TabEntry;
@@ -87,6 +87,22 @@ public:
     int busyTabCount() const { return static_cast<int>(m_busyTabs.size()); }
 
     static bool isSupportedCommand(QString const& cmdType);
+
+    // Run before waking the tab, for both simulated and native keys.
+    static std::optional<QJsonObject> keyRefusal(QString const& keyName, QString const& tabUrl,
+        QString const& spaceName, std::function<bool()> const& requestAttention)
+    {
+        if (!AuthReadPolicy::isAllowedAutomationKey(keyName)) {
+            return AuthReadPolicy::buildDeniedOrErrorJson(
+                QStringLiteral("denied"),
+                QStringLiteral("invalid_key"),
+                QStringLiteral("Key '%1' is not in the safe allow-list (Enter, Tab, Escape, Backspace, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Space).").arg(keyName),
+                spaceName);
+        }
+        if (AuthReadPolicy::isLoginOrSsoUrl(tabUrl))
+            return buildSignInRequiredJson(spaceName, tabUrl, requestAttention());
+        return std::nullopt;
+    }
 
     // Work parked until a host's DNS answer arrives (commands and in-op re-checks).
     int hostWaitCount() const { return static_cast<int>(m_hostWaits.size()); }
@@ -185,6 +201,14 @@ private:
     bool requestAttentionForSpace(QString const& spaceId, int tabId, QString const& reason);
     // RAV-130: a page in the Automation Space asks for a sign-in or a code. Only the person can do that.
     bool requestSignInAttention(ResolvedTarget const& target);
+    static QJsonObject buildSignInRequiredJson(QString const& spaceName, QString const& url, bool requested)
+    {
+        QJsonObject res = AuthReadPolicy::buildNeedsAttentionJson(
+            QStringLiteral("login_required"), spaceName, url, url, false);
+        if (requested)
+            res.insert(QStringLiteral("attention_requested"), true);
+        return res;
+    }
     QJsonObject buildSignInRequiredJson(ResolvedTarget const& target);
     void addSignInNotice(QJsonObject& res, ResolvedTarget const& target, QString const& url, QString const& signInState);
     void removeTabFromLiveOrder(int tabId);

@@ -1,3 +1,4 @@
+#include "automation/AgentBridgeService.h"
 #include "automation/AuthReadPolicy.h"
 #include "automation/AutomationServer.h"
 #include "config/ConfigTomlEditor.h"
@@ -410,6 +411,22 @@ void testLoginAndCaptchaClassifier()
         expect(AuthReadPolicy::classifyPageAttention(loginUrl, 200, QStringLiteral("Page"), QStringLiteral("Hello"), false, false)
                 == PageAttentionKind::LoginRequired,
             QStringLiteral("classify login URL '%1' as LoginRequired").arg(loginUrl));
+    }
+
+    for (QString const& key : { QStringLiteral("Enter"), QStringLiteral("Space"), QStringLiteral("Tab") }) {
+        int requests = 0;
+        auto const requestAttention = [&] { ++requests; return true; };
+        for (QString const& url : { QStringLiteral("https://example.com/login"), QStringLiteral("https://id.example.com/oauth") }) {
+            auto const refusal = Ravel::AgentBridgeService::keyRefusal(key, url, QStringLiteral("Automation"), requestAttention);
+            expect(refusal && !refusal->value(QStringLiteral("ok")).toBool(true)
+                    && refusal->value(QStringLiteral("status")).toString() == QStringLiteral("needs_attention")
+                    && refusal->value(QStringLiteral("reason")).toString() == QStringLiteral("login_required")
+                    && refusal->value(QStringLiteral("attention_requested")).toBool(),
+                QStringLiteral("RAV-464 key %1 requires the person on %2").arg(key, url));
+        }
+        expect(!Ravel::AgentBridgeService::keyRefusal(key, QStringLiteral("https://example.com/docs"), QStringLiteral("Automation"), requestAttention)
+                && requests == 2,
+            QStringLiteral("RAV-464 key %1 still works on ordinary pages without requesting attention").arg(key));
     }
 
     // HTTP 401/403 -> LoginRequired
