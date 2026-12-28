@@ -128,6 +128,22 @@ public:
         }
     }
 
+    void setSoftwareBackgroundOnly(QRectF const& rect, QColor const& color)
+    {
+        if (softwareTexNode) {
+            if (softwareBgNode)
+                softwareBgNode->removeChildNode(softwareTexNode);
+            delete softwareTexNode;
+            softwareTexNode = nullptr;
+        }
+        if (!softwareBgNode) {
+            softwareBgNode = new QSGSimpleRectNode();
+            appendChildNode(softwareBgNode);
+        }
+        softwareBgNode->setRect(rect);
+        softwareBgNode->setColor(color);
+    }
+
     std::shared_ptr<QtDmaBufLeaseTracker> m_leaseTracker;
     std::shared_ptr<RavelWebViewItem::RenderSideState> m_renderState;
     std::shared_ptr<DmaBufTextureImporter> importer;
@@ -268,12 +284,7 @@ void RavelWebViewItem::initWaylandPageSurface()
         std::cerr << "SCROLL_TRACE release_sent " << std::fixed << std::setprecision(3) << scroll_bench_trace_ms()
                   << " bmp=" << entry.bitmap_id << " deferred=1\n";
 #endif
-        if (m_pageView && m_pageView->current_page_id() == entry.page_id) {
-            m_pageView->release_backing_store_now(entry.bitmap_id);
-        } else if (WebView::Application::is_initialized() && entry.compositor_context_id != 0) {
-            WebView::Application::the().notify_compositor_presented_bitmap_ready_to_paint(
-                Web::CompositorContextId { entry.compositor_context_id }, entry.bitmap_id);
-        }
+        releaseBackingStoreEntry(entry);
     };
 
     m_pageSurface->on_ready_to_present = [this]() {
@@ -328,16 +339,33 @@ void RavelWebViewItem::destroyWaylandPageSurface()
     updateUsesWaylandSubsurface();
 
     // Unheld pending releases do not need to wait for a Wayland wl_buffer.release event.
-    for (auto const& entry : exchange(m_backingStoresWaitingForRelease, {})) {
-        if (m_pageView && m_pageView->current_page_id() == entry.page_id) {
-            m_pageView->release_backing_store_now(entry.bitmap_id);
-        } else if (WebView::Application::is_initialized() && entry.compositor_context_id != 0) {
-            WebView::Application::the().notify_compositor_presented_bitmap_ready_to_paint(
-                Web::CompositorContextId { entry.compositor_context_id }, entry.bitmap_id);
-        }
-    }
+    for (auto const& entry : exchange(m_backingStoresWaitingForRelease, {}))
+        releaseBackingStoreEntry(entry);
 
     releaseRetiredBackingStoresNoLongerPainted();
+}
+
+void RavelWebViewItem::releaseBackingStoreEntry(PendingBackingStoreRelease const& entry)
+{
+    if (m_pageView && m_pageView->current_page_id() == entry.page_id) {
+        m_pageView->release_backing_store_now(entry.bitmap_id);
+    } else if (WebView::Application::is_initialized() && entry.compositor_context_id != 0) {
+        WebView::Application::the().notify_compositor_presented_bitmap_ready_to_paint(
+            Web::CompositorContextId { entry.compositor_context_id }, entry.bitmap_id);
+    }
+}
+
+void RavelWebViewItem::flushUnheldBackingStoreReleases()
+{
+    for (size_t i = m_backingStoresWaitingForRelease.size(); i-- > 0;) {
+        auto const& entry = m_backingStoresWaitingForRelease[i];
+        bool const stillHeld = (m_qtDmaBufLeaseTracker && m_qtDmaBufLeaseTracker->holds(entry.page_id, entry.bitmap_id))
+            || (m_pageSurface && m_pageSurface->holds_backing_store(entry.page_id, entry.bitmap_id));
+        if (stillHeld)
+            continue;
+        auto taken = m_backingStoresWaitingForRelease.take(i);
+        releaseBackingStoreEntry(taken);
+    }
 }
 
 void RavelWebViewItem::releaseRetiredBackingStoresNoLongerPainted()
@@ -538,20 +566,7 @@ void RavelWebViewItem::fallbackFromQtDmaBuf(QString const& reason)
     }
 
     // Release any pending backing store leases no longer held by the render thread.
-    for (size_t i = m_backingStoresWaitingForRelease.size(); i-- > 0;) {
-        auto const& entry = m_backingStoresWaitingForRelease[i];
-        bool const stillHeld = (m_qtDmaBufLeaseTracker && m_qtDmaBufLeaseTracker->holds(entry.page_id, entry.bitmap_id))
-            || (m_pageSurface && m_pageSurface->holds_backing_store(entry.page_id, entry.bitmap_id));
-        if (stillHeld)
-            continue;
-        auto taken = m_backingStoresWaitingForRelease.take(i);
-        if (m_pageView && m_pageView->current_page_id() == taken.page_id) {
-            m_pageView->release_backing_store_now(taken.bitmap_id);
-        } else if (WebView::Application::is_initialized() && taken.compositor_context_id != 0) {
-            WebView::Application::the().notify_compositor_presented_bitmap_ready_to_paint(
-                Web::CompositorContextId { taken.compositor_context_id }, taken.bitmap_id);
-        }
-    }
+    flushUnheldBackingStoreReleases();
 
     initWaylandPageSurface();
     updateUsesWaylandSubsurface();
@@ -581,12 +596,7 @@ void RavelWebViewItem::releaseCompletedQtDmaBufStores(Vector<BackingStoreId> con
         std::cerr << "SCROLL_TRACE release_sent " << std::fixed << std::setprecision(3) << scroll_bench_trace_ms()
                   << " bmp=" << entry.bitmap_id << " deferred=1\n";
 #endif
-        if (m_pageView && m_pageView->current_page_id() == entry.page_id) {
-            m_pageView->release_backing_store_now(entry.bitmap_id);
-        } else if (WebView::Application::is_initialized() && entry.compositor_context_id != 0) {
-            WebView::Application::the().notify_compositor_presented_bitmap_ready_to_paint(
-                Web::CompositorContextId { entry.compositor_context_id }, entry.bitmap_id);
-        }
+        releaseBackingStoreEntry(entry);
     }
 }
 
@@ -706,20 +716,7 @@ QSize RavelWebViewItem::presentCurrentFrame(bool hasNewContent)
     }
 
     // Opportunistically flush any waiting backing-store releases that are no longer held by any live importer.
-    for (size_t i = m_backingStoresWaitingForRelease.size(); i-- > 0;) {
-        auto const& entry = m_backingStoresWaitingForRelease[i];
-        bool const stillHeld = (m_qtDmaBufLeaseTracker && m_qtDmaBufLeaseTracker->holds(entry.page_id, entry.bitmap_id))
-            || (m_pageSurface && m_pageSurface->holds_backing_store(entry.page_id, entry.bitmap_id));
-        if (stillHeld)
-            continue;
-        auto taken = m_backingStoresWaitingForRelease.take(i);
-        if (m_pageView && m_pageView->current_page_id() == taken.page_id) {
-            m_pageView->release_backing_store_now(taken.bitmap_id);
-        } else if (WebView::Application::is_initialized() && taken.compositor_context_id != 0) {
-            WebView::Application::the().notify_compositor_presented_bitmap_ready_to_paint(
-                Web::CompositorContextId { taken.compositor_context_id }, taken.bitmap_id);
-        }
-    }
+    flushUnheldBackingStoreReleases();
 
     auto const displayed = m_pageView->backing_stores().displayed_frame();
     if (!displayed.has_value() || !displayed->shared_image_buffer)
@@ -965,18 +962,7 @@ QSGNode* RavelWebViewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
         if (m_cornerRadius > 0.0) {
             rootNode->clearSoftwareNodes();
         } else {
-            if (rootNode->softwareTexNode) {
-                if (rootNode->softwareBgNode)
-                    rootNode->softwareBgNode->removeChildNode(rootNode->softwareTexNode);
-                delete rootNode->softwareTexNode;
-                rootNode->softwareTexNode = nullptr;
-            }
-            if (!rootNode->softwareBgNode) {
-                rootNode->softwareBgNode = new QSGSimpleRectNode();
-                rootNode->appendChildNode(rootNode->softwareBgNode);
-            }
-            rootNode->softwareBgNode->setRect(boundingRect());
-            rootNode->softwareBgNode->setColor(effectiveBackgroundColor());
+            rootNode->setSoftwareBackgroundOnly(boundingRect(), effectiveBackgroundColor());
         }
         return rootNode;
     }
@@ -1186,18 +1172,7 @@ QSGNode* RavelWebViewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
     // let WebCanvasFrame's rounded Rectangle backdrop show cleanly through with zero sharp edges.
     rootNode->clearRoundedNode();
     if (isSoftware || m_cornerRadius <= 0.0) {
-        if (rootNode->softwareTexNode) {
-            if (rootNode->softwareBgNode)
-                rootNode->softwareBgNode->removeChildNode(rootNode->softwareTexNode);
-            delete rootNode->softwareTexNode;
-            rootNode->softwareTexNode = nullptr;
-        }
-        if (!rootNode->softwareBgNode) {
-            rootNode->softwareBgNode = new QSGSimpleRectNode();
-            rootNode->appendChildNode(rootNode->softwareBgNode);
-        }
-        rootNode->softwareBgNode->setRect(boundingRect());
-        rootNode->softwareBgNode->setColor(effectiveBackgroundColor());
+        rootNode->setSoftwareBackgroundOnly(boundingRect(), effectiveBackgroundColor());
     } else {
         rootNode->clearSoftwareNodes();
     }

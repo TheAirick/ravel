@@ -1,6 +1,7 @@
 #include "RavelWebViewItem.h"
 
 #include "RavelPageView.h"
+#include "StringUtils.h"
 #include "config/RavelConfig.h"
 #include "credentials/CredentialMatcher.h"
 #include "credentials/CredentialTypes.h"
@@ -325,12 +326,6 @@ struct LoginFrame {
     bool isPage { false };
 };
 
-QString toQString(AK::String const& text)
-{
-    auto const view = text.bytes_as_string_view();
-    return QString::fromUtf8(view.characters_without_null_termination(), static_cast<qsizetype>(view.length()));
-}
-
 // A frame may be filled only if it and every frame around it, up to the page, belong to the page's site.
 LoginFrame judge(WebView::CanonicalNavigable const& navigable, QString const& pageOrigin)
 {
@@ -342,10 +337,10 @@ LoginFrame judge(WebView::CanonicalNavigable const& navigable, QString const& pa
     frame.trust = FrameTrust::Allowed;
     for (auto const* at = &navigable; at; at = at->parent()) {
         auto const& around = at->active_document();
-        QString const origin = around.origin().is_opaque() ? QStringLiteral("null") : toQString(around.origin().serialize());
+        QString const origin = around.origin().is_opaque() ? QStringLiteral("null") : qstring_from_ak_string(around.origin().serialize());
         FrameTrust trust = around.is_the_browsers_own()
             ? FrameTrust::Unverifiable
-            : CredentialMatcher::judgeFrame(pageOrigin, toQString(around.creation_url().serialize()), origin);
+            : CredentialMatcher::judgeFrame(pageOrigin, qstring_from_ak_string(around.creation_url().serialize()), origin);
         // The page itself is what the address says, or a navigation is under way.
         if (trust == FrameTrust::Allowed && !at->parent() && !CredentialMatcher::originsMatchExactly(origin, pageOrigin))
             trust = FrameTrust::Unverifiable;
@@ -454,7 +449,7 @@ void runInFrame(RavelPageView& view, LoginFrame const& frame, QString& script, s
         if (!response.is_error() && response.value().outcome() == ContentInjectionOutcome::Done) {
             if (auto result = response.value().take_result(); result.has_value()) {
                 answer.answered = true;
-                answer.value = QJsonDocument::fromJson(toQString(*result).toUtf8()).object();
+                answer.value = QJsonDocument::fromJson(qstring_from_ak_string(*result).toUtf8()).object();
             }
         }
         done(answer);
@@ -689,7 +684,7 @@ void RavelWebViewItem::probeAutofillField(
     if (page.trust != FrameTrust::Allowed) {
         // SECURITY (M1): m_url may already name a page that isn't there yet.
         bool const underWay = isLoading()
-            || !CredentialMatcher::originsMatchExactly(toQString(traversable.active_document().creation_url().serialize()), m_url);
+            || !CredentialMatcher::originsMatchExactly(qstring_from_ak_string(traversable.active_document().creation_url().serialize()), m_url);
         search->giveUp(traversable.active_document().is_the_browsers_own() ? QStringLiteral("none")
                 : underWay                                                 ? QStringLiteral("loading")
                                                                            : reasonFor(page.trust),
@@ -888,7 +883,7 @@ QString RavelWebViewItem::buildSafeFillScript(
     // SECURITY (M3): Only transmit TOTP when totpOnly is explicitly true.
     payload.insert(QStringLiteral("totp"), totpOnly ? totp : QString());
     payload.insert(QStringLiteral("totpOnly"), totpOnly);
-    payload.insert(QStringLiteral("fieldKind"), targetFieldKind);
+    Q_UNUSED(targetFieldKind);
 
     QByteArray jsonBytes = QJsonDocument(payload).toJson(QJsonDocument::Compact);
     QString jsonStr = QString::fromUtf8(jsonBytes);
@@ -937,6 +932,7 @@ void RavelWebViewItem::fillCredentials(
     QString const& fieldToken,
     CredentialFillDone done)
 {
+    Q_UNUSED(targetFieldKind);
     using Outcome = CredentialFillOutcome;
     if (!m_pageView || m_privateSession || !m_pageView->has_traversable()) {
         done(Outcome::Failed, QStringLiteral("Page is not ready for autofill."));
@@ -988,7 +984,7 @@ void RavelWebViewItem::fillCredentials(
 
     QPointer<RavelWebViewItem> self(this);
     QString const noBox = QStringLiteral("The login box is no longer on this page, so nothing was filled.");
-    auto write = [self, mayFillNow, settle, changed, noBox, tell, expectedOrigin, secret, totpOnly, targetFieldKind]() {
+    auto write = [self, mayFillNow, settle, changed, noBox, tell, expectedOrigin, secret, totpOnly]() {
         if (!*tell)
             return;
         // SECURITY: judged once more, since the page had time to change. The script goes to that document only, and
@@ -999,7 +995,7 @@ void RavelWebViewItem::fillCredentials(
             return;
         }
         ++self->m_fillScriptsSentForTesting;
-        QString script = buildSafeFillScript(expectedOrigin, secret.username, secret.password, secret.totp, totpOnly, targetFieldKind);
+        QString script = buildSafeFillScript(expectedOrigin, secret.username, secret.password, secret.totp, totpOnly, {});
         runInFrame(*self->m_pageView, *now, script, [settle, changed, noBox](FrameAnswer const& answer) {
             if (answer.value.value(QStringLiteral("filled")).toBool())
                 settle(Outcome::Succeeded, {});

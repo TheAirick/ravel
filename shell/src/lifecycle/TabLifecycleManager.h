@@ -309,12 +309,7 @@ public:
     void resetPsiCooldownForTesting()
     {
         m_lastPsiAttemptMs = 0;
-        m_budgetLastFootprintBytes = 0;
-        m_budgetLastLoadedTabs = 0;
-        m_budgetNoProgressCount = 0;
-        m_budgetBackoffUntilMs = 0;
-        m_budgetLoggedNoProgress = false;
-        m_budgetLoggedShellOver = false;
+        resetBudgetProgressState();
     }
 
 signals:
@@ -330,11 +325,12 @@ private:
     // an unload would lose (a form result, chosen files, a permission prompt, unsaved text). The
     // menus' counts use the same test, so "Sleep 2 tabs now" acts on those 2.
     bool isBulkSleepCandidate(TabEntry const& tab, QSet<int> const& visible) const;
+    QSet<QString> descendantGroupIds(QString const& groupId) const;
     int sleepTabsInBulk(QVector<int> const& ids);
     bool sleepTabNowInternal(int tabId, bool promptIfDirty);
     RavelConfig* effectiveConfig() const;
     qint64 currentTimeMs() const;
-    bool isTabExemptEntry(TabEntry const& tab, bool forFreeze) const;
+    bool isTabExemptEntry(TabEntry const& tab) const;
     void connectTabWebView(int tabId, RavelWebViewItem* view);
     void syncTabProcesses(int tabId, RavelWebViewItem* view);
     void syncTabProcessesIfViewed(int tabId);

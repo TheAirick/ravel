@@ -3,6 +3,7 @@
 #include "EmbeddedMetadata.h"
 #include "RavelPageView.h"
 #include "StringUtils.h"
+#include "model/TabManager.h"
 #include "reader/ReaderExtractor.h"
 
 #include <QJSEngine>
@@ -98,30 +99,9 @@ void RavelWebViewItem::extractReadabilityPayload(
     int const cssX = cssPt.x();
     int const cssY = cssPt.y();
 
-    auto computeWebOrigin = [](QString const& rawUrl) -> QString {
-        QUrl const u(rawUrl.trimmed(), QUrl::TolerantMode);
-        if (!u.isValid() || u.isRelative())
-            return {};
-        QString const scheme = u.scheme().toLower();
-        if (scheme != QStringLiteral("http") && scheme != QStringLiteral("https"))
-            return {};
-        QString host = u.host(QUrl::FullyEncoded).trimmed().toLower();
-        if (host.isEmpty())
-            return {};
-        if (host.contains(QLatin1Char(':')) && !host.startsWith(QLatin1Char('[')))
-            host = QLatin1Char('[') + host + QLatin1Char(']');
-        int const port = u.port(-1);
-        bool const isDefaultPort = (port == -1)
-            || (scheme == QStringLiteral("http") && port == 80)
-            || (scheme == QStringLiteral("https") && port == 443);
-        if (isDefaultPort)
-            return scheme + QStringLiteral("://") + host;
-        return scheme + QStringLiteral("://") + host + QLatin1Char(':') + QString::number(port);
-    };
-
     QString const pageUrlSnapshot = m_url;
     quint64 const navGenSnapshot = m_navigationGeneration;
-    QString const expectedOrigin = computeWebOrigin(pageUrlSnapshot);
+    QString const expectedOrigin = TabManager::urlOrigin(pageUrlSnapshot);
     bool const shouldExtractEmbedded = includeEmbedded
         && EmbeddedMetadata::isHttpPageUrl(pageUrlSnapshot)
         && !expectedOrigin.isEmpty();
@@ -211,7 +191,7 @@ void RavelWebViewItem::extractReadabilityPayload(
                                .arg(QString::number(cssX), QString::number(cssY), embeddedExpr, expectedOriginJson);
 
     QPointer<RavelWebViewItem> safeSelf(this);
-    evaluateJavaScript(script, [safeSelf, completed, settle, fallback, shouldExtractEmbedded, pageUrlSnapshot, navGenSnapshot, expectedOrigin, computeWebOrigin](QString const& rawResult) {
+    evaluateJavaScript(script, [safeSelf, completed, settle, fallback, shouldExtractEmbedded, pageUrlSnapshot, navGenSnapshot, expectedOrigin](QString const& rawResult) {
         if (*completed)
             return;
 
@@ -236,7 +216,7 @@ void RavelWebViewItem::extractReadabilityPayload(
             if (shouldExtractEmbedded
                 && safeSelf
                 && safeSelf->m_navigationGeneration == navGenSnapshot
-                && computeWebOrigin(safeSelf->m_url) == expectedOrigin
+                && TabManager::urlOrigin(safeSelf->m_url) == expectedOrigin
                 && obj.value(QStringLiteral("embedded")).isObject()) {
                 QJsonObject const cleanEmbedded = EmbeddedMetadata::sanitize(
                     obj.value(QStringLiteral("embedded")).toObject(),
@@ -264,28 +244,7 @@ void RavelWebViewItem::extractReaderArticle(
         return;
     }
 
-    auto computeWebOrigin = [](QString const& rawUrl) -> QString {
-        QUrl const u(rawUrl.trimmed(), QUrl::TolerantMode);
-        if (!u.isValid() || u.isRelative())
-            return {};
-        QString const scheme = u.scheme().toLower();
-        if (scheme != QStringLiteral("http") && scheme != QStringLiteral("https"))
-            return {};
-        QString host = u.host(QUrl::FullyEncoded).trimmed().toLower();
-        if (host.isEmpty())
-            return {};
-        if (host.contains(QLatin1Char(':')) && !host.startsWith(QLatin1Char('[')))
-            host = QLatin1Char('[') + host + QLatin1Char(']');
-        int const port = u.port(-1);
-        bool const isDefaultPort = (port == -1)
-            || (scheme == QStringLiteral("http") && port == 80)
-            || (scheme == QStringLiteral("https") && port == 443);
-        if (isDefaultPort)
-            return scheme + QStringLiteral("://") + host;
-        return scheme + QStringLiteral("://") + host + QLatin1Char(':') + QString::number(port);
-    };
-
-    QString const expectedOrigin = computeWebOrigin(pageUrlSnapshot);
+    QString const expectedOrigin = TabManager::urlOrigin(pageUrlSnapshot);
     if (expectedOrigin.isEmpty()) {
         callback(QString(), navGenSnapshot, pageUrlSnapshot);
         return;
