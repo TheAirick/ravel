@@ -10,9 +10,9 @@
 //! pins the address it checked. Signed-in reads (`auth`) keep requiring `allowed_domains`.
 
 use ravel_ipc::{
-    check_public_web_url, host_matches_automation_allowlist, normalize_space_automation_key,
-    resolve_public_web_url, slugify_space_name, utc_now_iso8601, validate_auth_http_url,
-    AuthReadResponse, AutomationTrust, PublicWebError, RavelConfig, UntrustedContent,
+    check_public_web_url, host_matches_automation_allowlist, resolve_public_web_url,
+    slugify_space_name, utc_now_iso8601, validate_auth_http_url, AuthReadResponse, AutomationTrust,
+    PublicWebError, PublicWebTarget, RavelConfig, UntrustedContent,
 };
 use raveld::engine::{EngineError, HeadlessPublicReadOutput, ShellEngineBridge};
 
@@ -64,27 +64,16 @@ pub(crate) fn public_read_target(
     Some((space.to_owned(), url.to_owned()))
 }
 
-fn is_automation_space_key(space: &str) -> bool {
-    normalize_space_automation_key(space).is_ok_and(|k| k == "automation")
-        || slugify_space_name(space) == "automation"
-}
-
-fn origin_of(url: &str) -> String {
-    match check_public_web_url(url) {
-        Ok(t) => {
-            let scheme = if url.trim().to_ascii_lowercase().starts_with("https://") {
-                "https"
-            } else {
-                "http"
-            };
-            let default_port = if scheme == "https" { 443 } else { 80 };
-            if t.port == default_port {
-                format!("{scheme}://{}", t.host)
-            } else {
-                format!("{scheme}://{}:{}", t.host, t.port)
-            }
-        }
-        Err(_) => String::new(),
+fn origin_of(target: &PublicWebTarget) -> String {
+    let (scheme, default_port) = if target.url.to_ascii_lowercase().starts_with("https://") {
+        ("https", 443)
+    } else {
+        ("http", 80)
+    };
+    if target.port == default_port {
+        format!("{scheme}://{}", target.host)
+    } else {
+        format!("{scheme}://{}:{}", target.host, target.port)
     }
 }
 
@@ -140,7 +129,7 @@ where
             Some(url.to_owned()),
         );
     }
-    if is_automation_space_key(space) && !config.automation.automation_space_enabled {
+    if slugify_space_name(space) == "automation" && !config.automation.automation_space_enabled {
         return AuthReadResponse::denied(
             "automation_space_disabled",
             "the dedicated Automation Space is turned off (automation.automation_space_enabled = false)",
@@ -212,17 +201,20 @@ where
     };
 
     // Defense in depth: the page must have ended on a public URL too.
-    if let Err(err) = check_public_web_url(&output.url) {
-        let mut resp = denied_public(&err, space, &target.url);
-        resp.message = Some(format!(
-            "the page ended on a non-public address ({}); {PUBLIC_WEB_RULE}",
-            err.message()
-        ));
-        return resp;
-    }
+    let final_target = match check_public_web_url(&output.url) {
+        Ok(target) => target,
+        Err(err) => {
+            let mut resp = denied_public(&err, space, &target.url);
+            resp.message = Some(format!(
+                "the page ended on a non-public address ({}); {PUBLIC_WEB_RULE}",
+                err.message()
+            ));
+            return resp;
+        }
+    };
 
     let (markdown, truncated) = truncate_chars(&output.markdown, max_chars);
-    let origin = origin_of(&output.url);
+    let origin = origin_of(&final_target);
     crate::refuse_empty_read(AuthReadResponse {
         ok: true,
         status: "ok".to_owned(),

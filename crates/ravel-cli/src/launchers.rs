@@ -702,30 +702,29 @@ pub struct LauncherReport {
     pub changed: Option<bool>,
 }
 
-fn hookup_of(states: &[(bool, FileState)]) -> Hookup {
-    // Shared files alone don't make a launcher connected.
-    let own: Vec<FileState> = states
-        .iter()
-        .filter(|(shared, _)| !shared)
-        .map(|(_, s)| *s)
-        .collect();
-    let foreign = |s: &FileState| {
+fn hookup_of(recipe: &Recipe, files: &[FileReport]) -> Hookup {
+    let foreign = |file: &FileReport| {
         matches!(
-            s,
+            file.state,
             FileState::Missing | FileState::NotRavels | FileState::ManagedElsewhere
         )
     };
-    if own.iter().all(foreign) {
+    // Shared files alone don't make a launcher connected.
+    if recipe
+        .files
+        .iter()
+        .zip(files)
+        .all(|(spec, file)| spec.shared || foreign(file))
+    {
         return Hookup::NotConnected;
     }
-    let all: Vec<FileState> = states.iter().map(|(_, s)| *s).collect();
-    if all.iter().any(foreign) {
+    if files.iter().any(foreign) {
         return Hookup::Partial;
     }
-    if all.contains(&FileState::Edited) {
+    if files.iter().any(|file| file.state == FileState::Edited) {
         return Hookup::Edited;
     }
-    if all.contains(&FileState::Outdated) {
+    if files.iter().any(|file| file.state == FileState::Outdated) {
         return Hookup::Outdated;
     }
     Hookup::Connected
@@ -733,11 +732,9 @@ fn hookup_of(states: &[(bool, FileState)]) -> Hookup {
 
 fn report_for(recipe: &Recipe, dirs: &LauncherDirs) -> Result<LauncherReport, LaunchersError> {
     let mut files = Vec::new();
-    let mut states = Vec::new();
     for file in recipe.files {
         let path = target(file, dirs);
         let state = classify(&path, &desired(file, recipe, dirs))?;
-        states.push((file.shared, state));
         files.push(FileReport {
             path: path.to_string_lossy().into_owned(),
             state,
@@ -746,17 +743,27 @@ fn report_for(recipe: &Recipe, dirs: &LauncherDirs) -> Result<LauncherReport, La
             restored_from: None,
         });
     }
-    Ok(LauncherReport {
+    Ok(report_from_files(recipe, dirs, files, None))
+}
+
+fn report_from_files(
+    recipe: &Recipe,
+    dirs: &LauncherDirs,
+    files: Vec<FileReport>,
+    changed: Option<bool>,
+) -> LauncherReport {
+    debug_assert_eq!(recipe.files.len(), files.len());
+    LauncherReport {
         launcher: recipe.id.to_owned(),
         name: recipe.name.to_owned(),
         installed: installed(recipe, dirs),
-        hookup: hookup_of(&states),
+        hookup: hookup_of(recipe, &files),
         plugs_in: recipe.plugs_in.to_owned(),
         how_to_open: fill(recipe.how_to_open, recipe, dirs),
         notes: recipe.notes.iter().map(|n| (*n).to_owned()).collect(),
         files,
-        changed: None,
-    })
+        changed,
+    }
 }
 
 /// `ravel launchers status`: every launcher, whether it is installed and connected.
@@ -1048,9 +1055,7 @@ pub fn connect(name: &str, dirs: &LauncherDirs) -> Result<LauncherReport, Launch
             restored_from: None,
         });
     }
-    let mut report = report_for(recipe, dirs)?;
-    report.files = files;
-    report.changed = Some(changed);
+    let mut report = report_from_files(recipe, dirs, files, Some(changed));
     report.notes.extend(link_notes);
     Ok(report)
 }
@@ -1135,10 +1140,7 @@ pub fn disconnect(name: &str, dirs: &LauncherDirs) -> Result<LauncherReport, Lau
         // Only removes an empty directory (remove_dir fails otherwise).
         let _ = fs::remove_dir(dirs.base(*base).join(rel));
     }
-    let mut report = report_for(recipe, dirs)?;
-    report.files = files;
-    report.changed = Some(changed);
-    Ok(report)
+    Ok(report_from_files(recipe, dirs, files, Some(changed)))
 }
 
 // ---- text output --------------------------------------------------------------------------------

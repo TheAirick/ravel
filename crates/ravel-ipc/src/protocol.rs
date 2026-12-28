@@ -990,9 +990,6 @@ pub struct SnapshotElement {
     pub interactive: bool,
 }
 
-/// Backwards-compatible alias for [`SnapshotElement`].
-pub type SnapshotNode = SnapshotElement;
-
 /// Machine-readable error codes returned by `raveld`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1053,9 +1050,6 @@ pub fn read_bounded_line<R: BufRead>(
         buf.pop();
         if buf.last() == Some(&b'\r') {
             buf.pop();
-        }
-        if buf.len() > max_bytes {
-            return Err(FrameError::TooLarge { limit: max_bytes });
         }
     } else if buf.len() > max_bytes {
         return Err(FrameError::TooLarge { limit: max_bytes });

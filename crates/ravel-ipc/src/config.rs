@@ -596,12 +596,6 @@ pub fn normalize_vim_hint_chars(raw: &str) -> Result<String, ConfigError> {
     Ok(lowered)
 }
 
-/// Returns normalized `vim.hint_chars`, falling back to [`DEFAULT_VIM_HINT_CHARS`] if invalid.
-#[must_use]
-pub fn sanitize_vim_hint_chars(raw: &str) -> String {
-    normalize_vim_hint_chars(raw).unwrap_or_else(|_| DEFAULT_VIM_HINT_CHARS.to_owned())
-}
-
 /// Validates that `raw` is a strict `https://` URL (or `http://` ONLY for loopback
 /// `localhost` / `127.0.0.1`) without userinfo or control chars.
 /// Returns `(normalized_url, lowercase_host)`.
@@ -1486,18 +1480,6 @@ impl RavelConfig {
         Ok(())
     }
 
-    /// Returns true only when both the global kill switch and agent auth opt-in are enabled.
-    #[must_use]
-    pub fn is_agent_auth_effective(&self) -> bool {
-        self.automation.enabled && self.automation.allow_agent_auth
-    }
-
-    /// Returns true only when both local automation and the dedicated Automation Space are enabled.
-    #[must_use]
-    pub fn is_automation_space_effective(&self) -> bool {
-        self.automation.enabled && self.automation.automation_space_enabled
-    }
-
     /// Resolves the effective automation policy for a Space ID or display name.
     #[must_use]
     pub fn effective_space_automation(&self, space_id_or_name: &str) -> EffectiveSpaceAutomation {
@@ -2249,15 +2231,6 @@ pub enum MediaLeftPaused {
     Hide,
 }
 
-impl MediaLeftPaused {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Show => "show",
-            Self::Hide => "hide",
-        }
-    }
-}
-
 /// `media.keep_paused` (RAV-62).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MediaKeepPaused {
@@ -2303,16 +2276,6 @@ pub enum PeekLinkTarget {
     #[default]
     Peek,
     Normal,
-}
-
-impl PeekLinkTarget {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Peek => "peek",
-            Self::Normal => "normal",
-        }
-    }
 }
 
 /// Little Arc floating Wayland Peek (Mini Ravel) window configuration (`[peek]`).
@@ -2367,7 +2330,7 @@ pub struct SearchConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct FallbackConfig {
     /// Target browser launcher. Accepted forms (resolved in order by the shell):
-    /// 1. `"auto"` (or empty -> treated as `"auto"`): follows the desktop's default `https`
+    /// 1. `"auto"` follows the desktop's default `https`
     ///    handler when discovered and auto-eligible, else the priority list (never Ravel or Ladybird).
     /// 2. Desktop entry ID ending in `.desktop` with no `/` (e.g. `"ardia-nightly.desktop"`,
     ///    `"app.zen_browser.zen.desktop"`).
@@ -2736,7 +2699,6 @@ mod tests {
         assert!(!cfg.automation.enabled);
         assert_eq!(cfg.automation.default_trust, AutomationTrust::Off);
         assert!(!cfg.automation.allow_agent_auth);
-        assert!(!cfg.is_agent_auth_effective());
         assert_eq!(cfg.chrome.mode, ChromeMode::Sidebar);
         assert!(cfg.zero_chrome.command_bar);
         assert_eq!(cfg.sidebar.width, 308);
@@ -2865,11 +2827,17 @@ mod tests {
             [automation]
             enabled = false
             allow_agent_auth = true
+            [automation.spaces.work]
+            trust = "read-only"
+            allow_agent_auth = true
             "#,
         )
         .expect("parse valid config");
         assert!(!cfg.automation.enabled);
-        assert!(!cfg.is_agent_auth_effective());
+        assert!(cfg.automation.allow_agent_auth);
+        let work = cfg.effective_space_automation("work");
+        assert!(work.configured_allow_agent_auth);
+        assert!(!work.allow_agent_auth);
     }
 
     #[test]
@@ -3983,12 +3951,6 @@ mod tests {
         assert!(!parsed.vim.enabled);
         assert_eq!(parsed.vim.hint_chars, "jfkdls");
 
-        // Sanitizer fallback helper
-        assert_eq!(sanitize_vim_hint_chars("ASDF"), "asdf");
-        assert_eq!(sanitize_vim_hint_chars("abc"), DEFAULT_VIM_HINT_CHARS);
-        assert_eq!(sanitize_vim_hint_chars("aabbcc"), DEFAULT_VIM_HINT_CHARS);
-        assert_eq!(sanitize_vim_hint_chars("asdf1"), DEFAULT_VIM_HINT_CHARS);
-
         // Validation rejections
         for (label, toml_str) in [
             ("unknown boosts field", "[boosts]\nfoo = true\n"),
@@ -4588,7 +4550,6 @@ mod tests {
         let def = RavelConfig::default();
         assert!(!def.automation.enabled);
         assert!(def.automation.automation_space_enabled);
-        assert!(!def.is_automation_space_effective());
 
         let parsed_off = RavelConfig::from_toml_str(
             r#"
@@ -4600,7 +4561,6 @@ mod tests {
         .expect("parse automation_space_enabled = false");
         assert!(parsed_off.automation.enabled);
         assert!(!parsed_off.automation.automation_space_enabled);
-        assert!(!parsed_off.is_automation_space_effective());
 
         let parsed_on = RavelConfig::from_toml_str(
             r#"
@@ -4612,7 +4572,6 @@ mod tests {
         .expect("parse automation_space_enabled = true");
         assert!(parsed_on.automation.enabled);
         assert!(parsed_on.automation.automation_space_enabled);
-        assert!(parsed_on.is_automation_space_effective());
 
         let serialized = toml::to_string(&parsed_off).expect("serialize config");
         assert!(serialized.contains("automation_space_enabled = false"));

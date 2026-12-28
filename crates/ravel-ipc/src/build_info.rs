@@ -42,26 +42,16 @@ pub fn sanitize_version(raw: &str) -> Option<String> {
     if s.is_empty() || s.len() > 64 {
         return None;
     }
-    let (core_and_pre, build) = match s.split_once('+') {
-        Some((left, right)) => {
-            if right.contains('+') || !is_valid_dot_ident(right) {
-                return None;
-            }
-            (left, Some(right))
-        }
-        None => (s, None),
+    let core_and_pre = match s.split_once('+') {
+        Some((left, build)) if is_valid_dot_ident(build) => left,
+        Some(_) => return None,
+        None => s,
     };
-    let _ = build;
-    let (core, pre) = match core_and_pre.split_once('-') {
-        Some((left, right)) => {
-            if !is_valid_dot_ident(right) {
-                return None;
-            }
-            (left, Some(right))
-        }
-        None => (core_and_pre, None),
+    let core = match core_and_pre.split_once('-') {
+        Some((left, pre)) if is_valid_dot_ident(pre) => left,
+        Some(_) => return None,
+        None => core_and_pre,
     };
-    let _ = pre;
     let mut parts = core.split('.');
     let major = parts.next()?;
     let minor = parts.next()?;

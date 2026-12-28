@@ -19,7 +19,6 @@ pub struct ProcMemory {
     pub private_clean: u64,
     pub private_dirty: u64,
     pub swap_pss: u64,
-    pub rss: u64,
 }
 
 impl ProcMemory {
@@ -54,7 +53,6 @@ pub fn parse_smaps_rollup(text: &str) -> Option<ProcMemory> {
                 saw_private = true;
             }
             "SwapPss" => out.swap_pss = bytes,
-            "Rss" => out.rss = bytes,
             _ => {}
         }
     }
@@ -85,7 +83,6 @@ pub fn is_page_process(comm: &str) -> bool {
         || c.starts_with(".ladybird-webco")
 }
 
-/// The shell's process name (plain, or as the Nix wrapper renames it; comm is cut at 15 bytes).
 /// The shell's direct-placement placeholders (`CgroupFreezer::kPlaceholderComm`). They share the
 /// shell's address space, so `/proc` shows each with the shell's whole private memory: they are
 /// never counted.
@@ -108,6 +105,7 @@ fn shares_memory(a: u32, b: u32) -> bool {
     }
 }
 
+/// Matches plain and Nix-wrapped shell names, accounting for the 15-byte limit on `comm`.
 pub fn is_shell_process(comm: &str) -> bool {
     let c = comm.trim();
     c == "ravel-shell" || c.starts_with(".ravel-shell-wr") || c == ".ravel-shell"
@@ -467,7 +465,10 @@ mod tests {
         let m = parse_smaps_rollup(&rollup(100, 200, 7)).expect("rollup");
         assert_eq!(m.private_bytes(), 300 * 1024);
         assert_eq!(m.swap_pss, 7 * 1024);
-        assert!(m.rss > m.private_bytes());
+        assert_eq!(
+            parse_smaps_rollup("Private_Clean: 100 kB\nPrivate_Dirty: 200 kB\nSwapPss: 7 kB\n"),
+            Some(m)
+        );
         assert!(parse_smaps_rollup("Rss: 5 kB\n").is_none());
         assert_eq!(
             parse_stat("9 (Web (Content) x) S 4 1 1"),
