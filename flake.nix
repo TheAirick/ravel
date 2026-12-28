@@ -21,6 +21,55 @@
             pkgs = import nixpkgs { inherit system; };
           }
         );
+      shellInputs =
+        { pkgs, ladybirdEngine, ladybirdSdk, devShell ? false }:
+        let
+          qtPackages = [
+            pkgs.qt6.qtbase
+            pkgs.qt6.qtdeclarative
+            pkgs.qt6.qtwayland
+            pkgs.qt6.qtsvg
+          ];
+          qtQmlPath = pkgs.lib.makeSearchPath pkgs.qt6.qtbase.qtQmlPrefix qtPackages;
+          fontsConf = pkgs.makeFontsConf {
+            fontDirectories = [
+              pkgs.inter
+              pkgs.dejavu_fonts
+            ];
+          };
+        in
+        {
+          inherit qtPackages qtQmlPath fontsConf;
+          buildTools = [
+            pkgs.cmake
+            pkgs.ninja
+            pkgs.pkg-config
+            pkgs.wayland-scanner
+            pkgs.qt6.qtshadertools
+          ];
+          buildInputs =
+            qtPackages
+            ++ [
+              pkgs.wayland
+              pkgs.wayland-protocols
+              pkgs.libdrm
+            ]
+            # Only the packaged shell lists libglvnd explicitly.
+            ++ pkgs.lib.optional (!devShell) pkgs.libglvnd
+            ++ [
+              pkgs.vulkan-headers
+              pkgs.vulkan-loader
+              pkgs.libxkbcommon
+              pkgs.angle
+              # RAV-57: config.toml parser (header-only, see shell/CMakeLists.txt).
+              pkgs.tomlplusplus
+              # RAV-130: encrypts the agents' saved logins (the engine links the same library).
+              pkgs.openssl
+              ladybirdEngine
+              ladybirdSdk
+            ];
+        };
+
       ladybirdPin = builtins.fromJSON (builtins.readFile ./pins/ladybird.json);
       blockListsPin = builtins.fromJSON (builtins.readFile ./pins/content-blocker-lists.json);
       ravelVersion = "0.1.0";
@@ -695,19 +744,8 @@ EOF
                 fi
               '';
 
-          qtPackages = [
-            pkgs.qt6.qtbase
-            pkgs.qt6.qtdeclarative
-            pkgs.qt6.qtwayland
-            pkgs.qt6.qtsvg
-          ];
-          qtQmlPath = pkgs.lib.makeSearchPath pkgs.qt6.qtbase.qtQmlPrefix qtPackages;
-          fontsConf = pkgs.makeFontsConf {
-            fontDirectories = [
-              pkgs.inter
-              pkgs.dejavu_fonts
-            ];
-          };
+          inherit (shellInputs { inherit pkgs ladybirdEngine ladybirdSdk; })
+            qtQmlPath fontsConf buildTools buildInputs;
 
           ravelShell = pkgs.stdenv.mkDerivation {
             pname = "ravel-shell";
@@ -718,32 +756,12 @@ EOF
               fileset = ./shell;
             };
 
-            nativeBuildInputs = [
-              pkgs.cmake
-              pkgs.ninja
-              pkgs.pkg-config
-              pkgs.wayland-scanner
-              pkgs.qt6.qtshadertools
+            nativeBuildInputs = buildTools ++ [
               pkgs.qt6.wrapQtAppsHook
               pkgs.makeBinaryWrapper
             ];
 
-            buildInputs = qtPackages ++ [
-              pkgs.wayland
-              pkgs.wayland-protocols
-              pkgs.libdrm
-              pkgs.libglvnd
-              pkgs.vulkan-headers
-              pkgs.vulkan-loader
-              pkgs.libxkbcommon
-              pkgs.angle
-              # RAV-57: config.toml parser (header-only, see shell/CMakeLists.txt).
-              pkgs.tomlplusplus
-              # RAV-130: encrypts the agents' saved logins (the engine links the same library).
-              pkgs.openssl
-              ladybirdEngine
-              ladybirdSdk
-            ];
+            inherit buildInputs;
 
             cmakeFlags = [
               (pkgs.lib.cmakeFeature "RAVEL_LADYBIRD_SDK_DIR" "${ladybirdSdk}")
@@ -1084,59 +1102,30 @@ EOF
           ladybirdEngine = self.packages.${system}.ladybird-engine;
           ladybirdSdk = self.packages.${system}.ladybird-sdk;
           ravelBlockLists = self.packages.${system}.content-blocker-lists;
-          qtPackages = [
-            pkgs.qt6.qtbase
-            pkgs.qt6.qtdeclarative
-            pkgs.qt6.qtwayland
-            pkgs.qt6.qtsvg
-          ];
+          inherit (shellInputs {
+            inherit pkgs ladybirdEngine ladybirdSdk;
+            devShell = true;
+          }) qtPackages qtQmlPath fontsConf buildTools buildInputs;
           qtPluginPath = pkgs.lib.makeSearchPath pkgs.qt6.qtbase.qtPluginPrefix qtPackages;
-          qtQmlPath = pkgs.lib.makeSearchPath pkgs.qt6.qtbase.qtQmlPrefix qtPackages;
-          fontsConf = pkgs.makeFontsConf {
-            fontDirectories = [
-              pkgs.inter
-              pkgs.dejavu_fonts
-            ];
-          };
         in
         {
           default = pkgs.mkShell {
             name = "ravel-dev";
 
-            nativeBuildInputs = [
-              # Rust toolchain
-              pkgs.rustc
-              pkgs.cargo
-              pkgs.clippy
-              pkgs.rustfmt
+            nativeBuildInputs =
+              [
+                pkgs.rustc
+                pkgs.cargo
+                pkgs.clippy
+                pkgs.rustfmt
+              ]
+              ++ buildTools
+              ++ [
+                pkgs.jq
+                pkgs.python3 # scripts/changelog.py --check (AGENTS.md §4)
+              ];
 
-              # C++ / Qt 6 build tooling
-              pkgs.cmake
-              pkgs.ninja
-              pkgs.pkg-config
-              pkgs.wayland-scanner
-              pkgs.qt6.qtshadertools
-
-              # Verification utilities
-              pkgs.jq
-              pkgs.python3 # scripts/changelog.py --check (AGENTS.md §4)
-            ];
-
-            buildInputs = qtPackages ++ [
-              pkgs.wayland
-              pkgs.wayland-protocols
-              pkgs.libdrm
-              pkgs.vulkan-headers
-              pkgs.vulkan-loader
-              pkgs.libxkbcommon
-              pkgs.angle
-              # RAV-57: config.toml parser (header-only, see shell/CMakeLists.txt).
-              pkgs.tomlplusplus
-              # RAV-130: encrypts the agents' saved logins (the engine links the same library).
-              pkgs.openssl
-              ladybirdEngine
-              ladybirdSdk
-            ];
+            inherit buildInputs;
 
             RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
             LADYBIRD_PREFIX = "${ladybirdEngine}";

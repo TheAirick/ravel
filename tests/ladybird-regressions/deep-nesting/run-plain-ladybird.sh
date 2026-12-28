@@ -21,6 +21,7 @@
 # renderer core dumps systemd-coredump saw meanwhile (when coredumpctl is there).
 # Exit status: 0 if every page came back, 1 otherwise.
 set -uo pipefail
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../common.sh" || exit 2
 
 main() {
   local here engine="" cases="" timeout=30 keep=""
@@ -36,29 +37,14 @@ main() {
     esac
   done
   [ -d "$engine/libexec" ] || { echo "run-plain-ladybird: --engine must be a built .#ladybird-engine" >&2; return 2; }
-  local unwrapped
-  unwrapped=$(dirname "$(readlink -f "$engine/share")")
-  [ -x "$unwrapped/libexec/.ladybird-hub-wrapped" ] || [ -x "$unwrapped/libexec/ladybird-hub" ] \
-    || { echo "run-plain-ladybird: no ladybird-hub in $unwrapped" >&2; return 2; }
+  local hub ldpath
+  hub=$(ladybird_hub "$engine" run-plain-ladybird) || return 2
 
   local work
   work=${keep:-$(mktemp -d "${TMPDIR:-/tmp}/plain-ladybird-XXXXXX")}
-  mkdir -p "$work/prefix/libexec" "$work/home/run" "$work/pages" "$work/out"
+  mkdir -p "$work/home/run" "$work/pages" "$work/out"
   chmod 700 "$work/home/run"
-  local hub="$unwrapped/libexec/.ladybird-hub-wrapped"
-  [ -x "$hub" ] || hub="$unwrapped/libexec/ladybird-hub"
-  cp "$hub" "$work/prefix/libexec/ladybird-hub-real"
-  local f n
-  for f in "$engine"/libexec/*; do
-    n=$(basename "$f")
-    [ "$n" = ladybird-hub ] || cp "$f" "$work/prefix/libexec/$n"
-  done
-  chmod -R u+w "$work/prefix"
-  ln -sfn "$unwrapped/share" "$work/prefix/share"
-  ln -sfn "$unwrapped/lib" "$work/prefix/lib"
-  # The wrapped helpers carry the FFmpeg/libva path; the hub needs it too.
-  local ldpath
-  ldpath=$(strings "$engine/libexec/ladybird-render" 2>/dev/null | grep -m1 -o -E '/nix/store/[^:[:space:]]+-ffmpeg-[^:[:space:]]+/lib' || true)
+  ldpath=$(prepare_ladybird_prefix "$engine" "$hub" "$work/prefix") || return 2
 
   python3 "$here/make-cases.py" "$work/pages" >/dev/null || return 2
   [ -n "$cases" ] || cases="div-500,div-1000,div-2000,div-3000,div-5000,div-8000,div-10000,div-20000,div-100000,span-100000,table-3000,script-div-1000,script-div-5000,script-div-20000,script-div-100000,script-clone-20000"
