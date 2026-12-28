@@ -1,3 +1,4 @@
+use crate::terminal::sanitize_terminal_single_line;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -41,159 +42,150 @@ fn is_valid_hex_rgb(value: &str) -> bool {
     bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(u8::is_ascii_hexdigit)
 }
 
-/// Validates a `[search] custom_url` template (`https://...%s...`, or `http://localhost...%s...`
-/// / `http://127.0.0.1...%s...` for local self-hosted search engines like SearXNG).
-/// Empty string is permitted (clearing custom URL).
-pub fn validate_search_custom_url(raw: &str) -> Result<String, ConfigError> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HttpUrlKind {
+    Search,
+    NewTab,
+    SignedIn,
+}
+
+fn parse_http_url(raw: &str, kind: HttpUrlKind) -> Result<(String, String), String> {
+    use HttpUrlKind::*;
+    let field = match kind {
+        Search => "search.custom_url",
+        NewTab => "tabs.new_tab_url",
+        SignedIn => "URL",
+    };
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Ok(String::new());
+        return if kind == SignedIn {
+            Err("URL must not be empty".to_owned())
+        } else {
+            Ok((String::new(), String::new()))
+        };
     }
-    if trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) || trimmed.chars().any(char::is_whitespace) {
-        return Err(ConfigError::Validation(
-            "search.custom_url must not contain control characters or whitespace".to_owned(),
+    if trimmed
+        .chars()
+        .any(|c| c.is_ascii_control() || c.is_whitespace())
+    {
+        return Err(format!(
+            "{field} must not contain control characters or whitespace"
         ));
     }
-    if !trimmed.contains("%s") {
-        return Err(ConfigError::Validation(
-            "search.custom_url must contain '%s' placeholder".to_owned(),
-        ));
+    if kind == Search && !trimmed.contains("%s") {
+        return Err("search.custom_url must contain '%s' placeholder".to_owned());
     }
-    let lower = trimmed.to_ascii_lowercase();
-    let (is_https, scheme_len) = if lower.starts_with("https://") {
-        (true, 8)
-    } else if lower.starts_with("http://") {
-        (false, 7)
-    } else {
-        return Err(ConfigError::Validation(
+
+    let scheme_error = match kind {
+        Search => {
             "search.custom_url must start with https:// (or http://localhost / http://127.0.0.1)"
-                .to_owned(),
-        ));
-    };
-    let rest = &trimmed[scheme_len..];
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.is_empty() || authority.contains('@') {
-        return Err(ConfigError::Validation(
-            "search.custom_url must have a valid host without userinfo".to_owned(),
-        ));
-    }
-    let host_raw = if authority.starts_with('[') {
-        return Err(ConfigError::Validation(
-            "search.custom_url must use a hostname or IPv4 address".to_owned(),
-        ));
-    } else if let Some((h, port)) = authority.split_once(':') {
-        let port_num: u16 = port.parse().map_err(|_| {
-            ConfigError::Validation("search.custom_url contains an invalid port".to_owned())
-        })?;
-        if port_num == 0 {
-            return Err(ConfigError::Validation(
-                "search.custom_url contains an invalid port".to_owned(),
-            ));
         }
-        h
-    } else {
-        authority
+        NewTab => "tabs.new_tab_url must use https:// or http://",
+        SignedIn => "signed-in reads require an https:// URL (or http:// for localhost/127.0.0.1)",
     };
-    let host = host_raw.to_ascii_lowercase();
+    let (scheme, rest) = match trimmed.split_once("://") {
+        Some((scheme, rest))
+            if scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http") =>
+        {
+            (Some(scheme), rest)
+        }
+        None if kind == NewTab => (None, trimmed),
+        _ => return Err(scheme_error.to_owned()),
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let (host, port) = match authority.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (authority, None),
+    };
+    if scheme.is_none() {
+        let valid_host = host.contains('.') || host.eq_ignore_ascii_case("localhost");
+        if let Some(port) = port {
+            if !valid_host || port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(scheme_error.to_owned());
+            }
+        } else if !valid_host {
+            return Err("tabs.new_tab_url must have a valid hostname".to_owned());
+        }
+    }
+    if authority.is_empty() || authority.contains('@') {
+        return Err(match kind {
+            SignedIn if authority.is_empty() => "URL is missing a host".to_owned(),
+            SignedIn => "URL must not contain userinfo".to_owned(),
+            _ => format!("{field} must have a valid host without userinfo"),
+        });
+    }
+    if authority.starts_with('[') {
+        return Err(match kind {
+            SignedIn => "IPv6 bracket hosts are not supported in allowlist matching".to_owned(),
+            _ => format!("{field} must use a hostname or IPv4 address"),
+        });
+    }
+    if let Some(port) = port {
+        // Explicit settings URLs accept a leading '+' like the shell. Signed-in
+        // reads and bare new-tab addresses require digits only.
+        let digits = if kind == SignedIn {
+            port
+        } else {
+            port.strip_prefix('+').unwrap_or(port)
+        };
+        if !crate::protocol::is_possible_port(digits) {
+            return Err(match kind {
+                SignedIn => crate::protocol::IMPOSSIBLE_PORT.to_owned(),
+                _ => format!("{field} contains an invalid port"),
+            });
+        }
+    }
+    let host = if kind == SignedIn {
+        host.trim_end_matches('.')
+    } else {
+        host
+    };
     if host.is_empty()
         || host.starts_with('.')
         || host.ends_with('.')
         || host.contains("..")
         || !host
             .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
     {
-        return Err(ConfigError::Validation(
-            "search.custom_url contains an invalid host".to_owned(),
-        ));
+        return Err(format!("{field} contains an invalid host"));
     }
-    if !is_https && host != "localhost" && host != "127.0.0.1" {
-        return Err(ConfigError::Validation(
-            "search.custom_url requires https:// for non-local hosts".to_owned(),
-        ));
+    let host = host.to_ascii_lowercase();
+    if kind != NewTab
+        && scheme.is_some_and(|s| s.eq_ignore_ascii_case("http"))
+        && host != "localhost"
+        && host != "127.0.0.1"
+    {
+        return Err(if kind == SignedIn {
+            "signed-in reads require https:// for remote hosts"
+        } else {
+            "search.custom_url requires https:// for non-local hosts"
+        }
+        .to_owned());
     }
-    Ok(trimmed.to_owned())
+    let url = if scheme.is_none() {
+        format!("https://{trimmed}")
+    } else {
+        trimmed.to_owned()
+    };
+    Ok((url, host))
+}
+
+/// Validates a `[search] custom_url` template (`https://...%s...`, or `http://localhost...%s...`
+/// / `http://127.0.0.1...%s...` for local self-hosted search engines like SearXNG).
+/// Empty string is permitted (clearing custom URL).
+pub fn validate_search_custom_url(raw: &str) -> Result<String, ConfigError> {
+    parse_http_url(raw, HttpUrlKind::Search)
+        .map(|(url, _)| url)
+        .map_err(ConfigError::Validation)
 }
 
 /// Validates and normalizes `[tabs] new_tab_url` (`https://...` or `http://...`; bare domains
 /// like `"kagi.com"` default to `"https://kagi.com"`). Empty string is permitted.
 pub fn validate_new_tab_url(raw: &str) -> Result<String, ConfigError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Ok(String::new());
-    }
-    if trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) || trimmed.chars().any(char::is_whitespace) {
-        return Err(ConfigError::Validation(
-            "tabs.new_tab_url must not contain control characters or whitespace".to_owned(),
-        ));
-    }
-    let normalized = if let Some(scheme_end) = trimmed.find("://") {
-        let scheme = trimmed[..scheme_end].to_ascii_lowercase();
-        if scheme != "http" && scheme != "https" {
-            return Err(ConfigError::Validation(
-                "tabs.new_tab_url must use https:// or http://".to_owned(),
-            ));
-        }
-        trimmed.to_owned()
-    } else {
-        let first_seg = trimmed.split(['/', '?', '#']).next().unwrap_or("");
-        if let Some((host_part, port_part)) = first_seg.split_once(':') {
-            let valid_host = host_part.contains('.') || host_part.eq_ignore_ascii_case("localhost");
-            let valid_port = !port_part.is_empty() && port_part.bytes().all(|b| b.is_ascii_digit());
-            if !valid_host || !valid_port {
-                return Err(ConfigError::Validation(
-                    "tabs.new_tab_url must use https:// or http://".to_owned(),
-                ));
-            }
-        } else if first_seg.is_empty()
-            || (!first_seg.contains('.') && !first_seg.eq_ignore_ascii_case("localhost"))
-        {
-            return Err(ConfigError::Validation(
-                "tabs.new_tab_url must have a valid hostname".to_owned(),
-            ));
-        }
-        format!("https://{trimmed}")
-    };
-    let lower = normalized.to_ascii_lowercase();
-    let scheme_len = if lower.starts_with("https://") { 8 } else { 7 };
-    let rest = &normalized[scheme_len..];
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.is_empty() || authority.contains('@') {
-        return Err(ConfigError::Validation(
-            "tabs.new_tab_url must have a valid host without userinfo".to_owned(),
-        ));
-    }
-    let host_raw = if authority.starts_with('[') {
-        return Err(ConfigError::Validation(
-            "tabs.new_tab_url must use a hostname or IPv4 address".to_owned(),
-        ));
-    } else if let Some((h, port)) = authority.split_once(':') {
-        let port_num: u16 = port.parse().map_err(|_| {
-            ConfigError::Validation("tabs.new_tab_url contains an invalid port".to_owned())
-        })?;
-        if port_num == 0 {
-            return Err(ConfigError::Validation(
-                "tabs.new_tab_url contains an invalid port".to_owned(),
-            ));
-        }
-        h
-    } else {
-        authority
-    };
-    let host = host_raw.to_ascii_lowercase();
-    if host.is_empty()
-        || host.starts_with('.')
-        || host.ends_with('.')
-        || host.contains("..")
-        || !host
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
-    {
-        return Err(ConfigError::Validation(
-            "tabs.new_tab_url contains an invalid host".to_owned(),
-        ));
-    }
-    Ok(normalized)
+    parse_http_url(raw, HttpUrlKind::NewTab)
+        .map(|(url, _)| url)
+        .map_err(ConfigError::Validation)
 }
 
 /// Validates and lowercases a `[fallback] domains` pattern (`"netflix.com"` or `"*.spotify.com"`).
@@ -600,59 +592,7 @@ pub fn normalize_vim_hint_chars(raw: &str) -> Result<String, ConfigError> {
 /// `localhost` / `127.0.0.1`) without userinfo or control chars.
 /// Returns `(normalized_url, lowercase_host)`.
 pub fn validate_auth_http_url(raw: &str) -> Result<(String, String), String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err("URL must not be empty".to_owned());
-    }
-    if trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) || trimmed.chars().any(char::is_whitespace) {
-        return Err("URL must not contain control characters or whitespace".to_owned());
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    let (is_https, scheme_len) = if lower.starts_with("https://") {
-        (true, 8)
-    } else if lower.starts_with("http://") {
-        (false, 7)
-    } else {
-        return Err(
-            "signed-in reads require an https:// URL (or http:// for localhost/127.0.0.1)"
-                .to_owned(),
-        );
-    };
-    let rest = &trimmed[scheme_len..];
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.is_empty() {
-        return Err("URL is missing a host".to_owned());
-    }
-    if authority.contains('@') {
-        return Err("URL must not contain userinfo".to_owned());
-    }
-    let host_raw = if authority.starts_with('[') {
-        return Err("IPv6 bracket hosts are not supported in allowlist matching".to_owned());
-    } else if let Some((h, port)) = authority.split_once(':') {
-        if !crate::protocol::is_possible_port(port) {
-            return Err(crate::protocol::IMPOSSIBLE_PORT.to_owned());
-        }
-        h
-    } else {
-        authority
-    };
-    let mut host = host_raw.to_ascii_lowercase();
-    while host.ends_with('.') {
-        host.pop();
-    }
-    if host.is_empty()
-        || host.starts_with('.')
-        || host.contains("..")
-        || !host
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
-    {
-        return Err("URL contains an invalid host".to_owned());
-    }
-    if !is_https && host != "localhost" && host != "127.0.0.1" {
-        return Err("signed-in reads require https:// for remote hosts".to_owned());
-    }
-    Ok((trimmed.to_owned(), host))
+    parse_http_url(raw, HttpUrlKind::SignedIn)
 }
 
 /// Fail-closed host check against a Space's normalized `allowed_domains` list.
@@ -873,75 +813,6 @@ const KNOWN_MEDIA_KEEP_PAUSED: &[&str] = &["dismissed", "1h", "1d", "off"];
 /// fail-closed default (`allowed-only`).
 const KNOWN_SPACE_WEB_VALUES: &[&str] = &["allowed-only", "public"];
 
-fn sanitize_warning_single_line(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut chars = input.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            // 7-bit ESC introducer: strip CSI, OSC, DCS/PM/APC/SOS, or 2-byte ESC sequence.
-            '\u{001B}' => match chars.peek().copied() {
-                Some('[') => {
-                    chars.next();
-                    for ch in chars.by_ref() {
-                        if (0x40..=0x7E).contains(&(ch as u32)) {
-                            break;
-                        }
-                    }
-                }
-                Some(']') | Some('P') | Some('X') | Some('^') | Some('_') => {
-                    chars.next();
-                    while let Some(ch) = chars.next() {
-                        match ch {
-                            '\u{0007}' | '\u{009C}' => break,
-                            '\u{001B}' if chars.peek() == Some(&'\\') => {
-                                chars.next();
-                                break;
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                Some(next) if (' '..='~').contains(&next) => {
-                    chars.next();
-                }
-                _ => {}
-            },
-            // 8-bit C1 CSI (`0x9B`)
-            '\u{009B}' => {
-                for ch in chars.by_ref() {
-                    if (0x40..=0x7E).contains(&(ch as u32)) {
-                        break;
-                    }
-                }
-            }
-            // 8-bit C1 DCS/SOS/OSC/PM/APC
-            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
-                while let Some(ch) = chars.next() {
-                    match ch {
-                        '\u{0007}' | '\u{009C}' => break,
-                        '\u{001B}' if chars.peek() == Some(&'\\') => {
-                            chars.next();
-                            break;
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            '\n' | '\r' | '\t' => out.push(' '),
-            '\u{0000}'..='\u{001F}'
-            | '\u{007F}'..='\u{009F}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2060}'..='\u{2064}'
-            | '\u{2066}'..='\u{2069}'
-            | '\u{FEFF}'
-            | '\u{E0000}'..='\u{E007F}' => {}
-            normal => out.push(normal),
-        }
-    }
-    out
-}
-
 /// The top-level `config.toml` sections Ravel knows, in file order. The shell keeps its own list
 /// (`RavelConfig::knownConfigSections()`); the config parity test checks that the two match
 /// (`tests/fixtures/config-parity/known-sections.json`), so a new section can't be read by one
@@ -969,7 +840,7 @@ fn strip_unknown_config_keys(table: &mut toml::Table) -> Vec<String> {
 
     for key in unknown_top_keys {
         if let Some(val) = table.remove(&key) {
-            let safe_key = sanitize_warning_single_line(&key);
+            let safe_key = sanitize_terminal_single_line(&key);
             let is_section = matches!(val, toml::Value::Table(_))
                 || matches!(val, toml::Value::Array(ref arr) if arr.iter().any(toml::Value::is_table));
             if is_section {
@@ -992,7 +863,7 @@ fn strip_unknown_config_keys(table: &mut toml::Table) -> Vec<String> {
             .collect();
         for field in unknown_fields {
             sub.remove(&field);
-            let safe_field = sanitize_warning_single_line(&field);
+            let safe_field = sanitize_terminal_single_line(&field);
             warnings.push(format!("{section}.{safe_field}"));
         }
 
@@ -1047,7 +918,7 @@ fn strip_unknown_config_keys(table: &mut toml::Table) -> Vec<String> {
                     .collect();
                 for field in unknown_kind_fields {
                     kind_table.remove(&field);
-                    let safe_field = sanitize_warning_single_line(&field);
+                    let safe_field = sanitize_terminal_single_line(&field);
                     warnings.push(format!("lifecycle.{kind}.{safe_field}"));
                 }
                 let unknown_level = matches!(
@@ -1076,7 +947,7 @@ fn strip_unknown_config_keys(table: &mut toml::Table) -> Vec<String> {
                     let toml::Value::Table(space_table) = space_val else {
                         continue;
                     };
-                    let safe_space = sanitize_warning_single_line(space_key);
+                    let safe_space = sanitize_terminal_single_line(space_key);
                     let unknown_space_fields: Vec<String> = space_table
                         .keys()
                         .filter(|k| !KNOWN_SPACE_AUTOMATION_FIELDS.contains(&k.as_str()))
@@ -1084,7 +955,7 @@ fn strip_unknown_config_keys(table: &mut toml::Table) -> Vec<String> {
                         .collect();
                     for field in unknown_space_fields {
                         space_table.remove(&field);
-                        let safe_field = sanitize_warning_single_line(&field);
+                        let safe_field = sanitize_terminal_single_line(&field);
                         warnings.push(format!("automation.spaces.{safe_space}.{safe_field}"));
                     }
                     let unknown_web_value = matches!(
@@ -1113,10 +984,10 @@ pub fn format_config_warnings(path: &Path, warnings: &[String]) -> Option<String
     if warnings.is_empty() {
         return None;
     }
-    let safe_path = sanitize_warning_single_line(&path.display().to_string());
+    let safe_path = sanitize_terminal_single_line(&path.display().to_string());
     let safe_entries: Vec<String> = warnings
         .iter()
-        .map(|w| sanitize_warning_single_line(w))
+        .map(|w| sanitize_terminal_single_line(w))
         .collect();
     Some(format!(
         "warning: ignoring unknown config entries in {safe_path}: {} (run `raveld --check-config` for strict validation)",
@@ -1152,6 +1023,21 @@ fn config_text_from_bytes(bytes: &[u8]) -> Result<String, ConfigError> {
         .map_err(|_| ConfigError::Validation("config.toml is not valid UTF-8".to_owned()))
 }
 
+fn normalize_unique(
+    values: &mut Vec<String>,
+    normalize: impl Fn(&str) -> Result<String, ConfigError>,
+) -> Result<(), ConfigError> {
+    let mut unique = Vec::with_capacity(values.len());
+    for value in values.iter() {
+        let clean = normalize(value)?;
+        if !unique.contains(&clean) {
+            unique.push(clean);
+        }
+    }
+    *values = unique;
+    Ok(())
+}
+
 impl RavelConfig {
     /// Parses a `config.toml` file's bytes forward-compatibly, exactly as
     /// [`RavelConfig::load_from_path_compat`] does once the file is read (size cap, UTF-8, TOML,
@@ -1166,7 +1052,6 @@ impl RavelConfig {
     /// wrong value types, and out-of-range values. Used by `raveld --check-config`.
     pub fn from_toml_str(input: &str) -> Result<Self, ConfigError> {
         let mut config: Self = toml::from_str(input)?;
-        config.validate()?;
         config.normalize_in_place()?;
         Ok(config)
     }
@@ -1181,7 +1066,6 @@ impl RavelConfig {
         let mut table: toml::Table = toml::from_str(input)?;
         let warnings = strip_unknown_config_keys(&mut table);
         let mut config: Self = toml::Value::Table(table).try_into()?;
-        config.validate()?;
         config.normalize_in_place()?;
         Ok((config, warnings))
     }
@@ -1236,6 +1120,11 @@ impl RavelConfig {
 
     /// Validates invariants across configuration fields.
     pub fn validate(&self) -> Result<(), ConfigError> {
+        self.clone().validate_and_normalize()
+    }
+
+    // Keep validation order stable and retain the normalized values on load.
+    fn validate_and_normalize(&mut self) -> Result<(), ConfigError> {
         if self
             .rules
             .editor
@@ -1281,7 +1170,7 @@ impl RavelConfig {
                 self.tabs.archive_after
             )));
         }
-        let _ = validate_new_tab_url(&self.tabs.new_tab_url)?;
+        self.tabs.new_tab_url = validate_new_tab_url(&self.tabs.new_tab_url)?;
         if !matches!(
             self.lifecycle.freeze_after.as_str(),
             "30s" | "1m" | "2m" | "5m" | "10m" | "30m" | "never"
@@ -1331,13 +1220,15 @@ impl RavelConfig {
                 "palette.shortcut must be non-empty and contain no control characters".to_owned(),
             ));
         }
-        for action_id in &self.actions.disabled {
+        self.palette.shortcut = self.palette.shortcut.trim().to_owned();
+        normalize_unique(&mut self.actions.disabled, |action_id| {
             if action_id.trim().is_empty() || action_id.bytes().any(|b| b < 0x20 || b == 0x7f) {
                 return Err(ConfigError::Validation(format!(
                     "actions.disabled entry '{action_id}' must be non-empty and contain no control characters"
                 )));
             }
-        }
+            Ok(action_id.trim().to_owned())
+        })?;
         if self.theme.accent != "system" && !is_valid_hex_rgb(&self.theme.accent) {
             return Err(ConfigError::Validation(format!(
                 "invalid theme.accent '{}' (expected \"system\" or \"#rrggbb\")",
@@ -1357,7 +1248,7 @@ impl RavelConfig {
                 self.theme.glass_tint
             )));
         }
-        let _ = validate_search_custom_url(&self.search.custom_url)?;
+        self.search.custom_url = validate_search_custom_url(&self.search.custom_url)?;
         if self.fallback.browser.trim().is_empty()
             || self.fallback.browser.bytes().any(|b| b < 0x20 || b == 0x7f)
         {
@@ -1365,13 +1256,13 @@ impl RavelConfig {
                 "fallback.browser must be non-empty and contain no control characters".to_owned(),
             ));
         }
-        for pattern in &self.fallback.domains {
-            let _ = normalize_fallback_domain_pattern(pattern)?;
-        }
-        for domain in &self.boosts.disabled_domains {
-            let _ = normalize_boost_domain(domain)?;
-        }
-        let _ = normalize_vim_hint_chars(&self.vim.hint_chars)?;
+        self.fallback.browser = self.fallback.browser.trim().to_owned();
+        normalize_unique(
+            &mut self.fallback.domains,
+            normalize_fallback_domain_pattern,
+        )?;
+        normalize_unique(&mut self.boosts.disabled_domains, normalize_boost_domain)?;
+        self.vim.hint_chars = normalize_vim_hint_chars(&self.vim.hint_chars)?;
         if !(14..=26).contains(&self.reader.font_size) {
             return Err(ConfigError::Validation(
                 "reader.font_size must be between 14 and 26".to_owned(),
@@ -1387,9 +1278,7 @@ impl RavelConfig {
                 "reader.line_height must be between 1.4 and 2.0".to_owned(),
             ));
         }
-        for site in &self.privacy.allowed_sites {
-            let _ = normalize_privacy_site(site)?;
-        }
+        normalize_unique(&mut self.privacy.allowed_sites, normalize_privacy_site)?;
         for site in self.peek.sites.keys() {
             let normalized = normalize_peek_site(site)?;
             if normalized != *site {
@@ -1398,84 +1287,30 @@ impl RavelConfig {
                 )));
             }
         }
-        for folder in &self.automation.upload_folders {
-            let _ = normalize_automation_upload_folder(folder)?;
-        }
-        for (space_key, policy) in &self.automation.spaces {
+        normalize_unique(
+            &mut self.automation.upload_folders,
+            normalize_automation_upload_folder,
+        )?;
+        for (space_key, policy) in &mut self.automation.spaces {
             let normalized_key = normalize_space_automation_key(space_key)?;
             if normalized_key != *space_key {
                 return Err(ConfigError::Validation(format!(
                     "automation space key '{space_key}' must be lowercase ASCII [a-z0-9_-]"
                 )));
             }
-            for domain in &policy.allowed_domains {
-                let _ = normalize_automation_domain(domain)?;
-            }
+            normalize_unique(&mut policy.allowed_domains, normalize_automation_domain)?;
         }
         Ok(())
     }
 
     fn normalize_in_place(&mut self) -> Result<(), ConfigError> {
-        self.palette.shortcut = self.palette.shortcut.trim().to_owned();
-        self.search.custom_url = validate_search_custom_url(&self.search.custom_url)?;
-        self.tabs.new_tab_url = validate_new_tab_url(&self.tabs.new_tab_url)?;
-        let mut normalized_disabled = Vec::with_capacity(self.actions.disabled.len());
-        for raw in &self.actions.disabled {
-            let clean = raw.trim().to_owned();
-            if !normalized_disabled.contains(&clean) {
-                normalized_disabled.push(clean);
-            }
-        }
-        self.actions.disabled = normalized_disabled;
-        self.fallback.browser = self.fallback.browser.trim().to_owned();
-        let mut normalized = Vec::with_capacity(self.fallback.domains.len());
-        for raw in &self.fallback.domains {
-            let clean = normalize_fallback_domain_pattern(raw)?;
-            if !normalized.contains(&clean) {
-                normalized.push(clean);
-            }
-        }
-        self.fallback.domains = normalized;
-        let mut normalized_boost_disabled = Vec::with_capacity(self.boosts.disabled_domains.len());
-        for raw in &self.boosts.disabled_domains {
-            let clean = normalize_boost_domain(raw)?;
-            if !normalized_boost_disabled.contains(&clean) {
-                normalized_boost_disabled.push(clean);
-            }
-        }
-        self.boosts.disabled_domains = normalized_boost_disabled;
-        self.vim.hint_chars = normalize_vim_hint_chars(&self.vim.hint_chars)?;
-        let mut normalized_allowed_sites = Vec::with_capacity(self.privacy.allowed_sites.len());
-        for raw in &self.privacy.allowed_sites {
-            let clean = normalize_privacy_site(raw)?;
-            if !normalized_allowed_sites.contains(&clean) {
-                normalized_allowed_sites.push(clean);
-            }
-        }
-        self.privacy.allowed_sites = normalized_allowed_sites;
-        let mut normalized_upload_folders =
-            Vec::with_capacity(self.automation.upload_folders.len());
-        for raw in &self.automation.upload_folders {
-            let clean = normalize_automation_upload_folder(raw)?;
-            if !normalized_upload_folders.contains(&clean) {
-                normalized_upload_folders.push(clean);
-            }
-        }
-        self.automation.upload_folders = normalized_upload_folders;
-        for (key, policy) in &mut self.automation.spaces {
+        self.validate_and_normalize()?;
+        for (key, policy) in &self.automation.spaces {
             if policy.logins == Some(AutomationLogins::Own) && key != AUTOMATION_SPACE_KEY {
                 return Err(ConfigError::Validation(format!(
                     "automation.spaces.{key}.logins 'own' only works for the Automation Space for now"
                 )));
             }
-            let mut normalized_domains = Vec::with_capacity(policy.allowed_domains.len());
-            for raw in &policy.allowed_domains {
-                let clean = normalize_automation_domain(raw)?;
-                if !normalized_domains.contains(&clean) {
-                    normalized_domains.push(clean);
-                }
-            }
-            policy.allowed_domains = normalized_domains;
         }
         Ok(())
     }
@@ -5058,6 +4893,28 @@ mod tests {
         let parsed = RavelConfig::from_toml_str(&raw)
             .expect("docs/config.example.toml must parse under strict schema");
         assert_eq!(parsed, RavelConfig::default());
+    }
+
+    #[test]
+    fn http_url_rules_distinguish_settings_from_signed_in_reads() {
+        let explicit = "HTTPS://Example.com:+443/?q=%s";
+        assert_eq!(validate_search_custom_url(explicit).unwrap(), explicit);
+        assert_eq!(validate_new_tab_url(explicit).unwrap(), explicit);
+        assert!(validate_new_tab_url("example.com:+443").is_err());
+        assert_eq!(
+            validate_auth_http_url(explicit).unwrap_err(),
+            crate::protocol::IMPOSSIBLE_PORT
+        );
+
+        let dotted = "https://Example.com./?q=%s";
+        assert!(validate_search_custom_url(dotted).is_err());
+        assert!(validate_new_tab_url(dotted).is_err());
+        assert_eq!(validate_auth_http_url(dotted).unwrap().1, "example.com");
+
+        let remote = "http://example.com/?q=%s";
+        assert!(validate_search_custom_url(remote).is_err());
+        assert_eq!(validate_new_tab_url(remote).unwrap(), remote);
+        assert!(validate_auth_http_url(remote).is_err());
     }
 
     #[test]

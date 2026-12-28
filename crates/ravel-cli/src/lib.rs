@@ -680,64 +680,58 @@ pub struct KeptLoadedTab {
     pub reason: String,
 }
 
-/// The tabs among `items` that are kept loaded past their unload time.
-pub fn kept_loaded_tabs(items: &[PaletteItem]) -> Vec<KeptLoadedTab> {
+fn tabs_with_reason(
+    items: &[PaletteItem],
+    reason: impl Fn(&PaletteItem) -> &str,
+) -> Vec<KeptLoadedTab> {
     items
         .iter()
-        .filter(|it| it.kind == PaletteItemKind::Tab && !it.kept_loaded.trim().is_empty())
-        .map(|it| KeptLoadedTab {
-            id: it.id.clone(),
-            title: it.title.clone(),
-            reason: it.kept_loaded.trim().to_owned(),
+        .filter(|item| item.kind == PaletteItemKind::Tab)
+        .filter_map(|item| {
+            let reason = reason(item).trim();
+            (!reason.is_empty()).then(|| KeptLoadedTab {
+                id: item.id.clone(),
+                title: item.title.clone(),
+                reason: reason.to_owned(),
+            })
         })
         .collect()
+}
+
+fn render_tab_reasons(header: &str, tabs: &[KeptLoadedTab]) -> String {
+    if tabs.is_empty() {
+        return String::new();
+    }
+    let mut out = header.to_owned();
+    for t in tabs {
+        out.push_str(&format!(
+            "\n    {:<8} {} ({})",
+            sanitize_terminal_single_line(&t.id),
+            sanitize_terminal_single_line(&t.title),
+            sanitize_terminal_single_line(&t.reason)
+        ));
+    }
+    out
+}
+
+/// The tabs among `items` that are kept loaded past their unload time.
+pub fn kept_loaded_tabs(items: &[PaletteItem]) -> Vec<KeptLoadedTab> {
+    tabs_with_reason(items, |item| &item.kept_loaded)
 }
 
 /// The unloaded tabs among `items` whose unload Ravel explains (`unloaded_reason`).
 pub fn unloaded_tabs_with_reason(items: &[PaletteItem]) -> Vec<KeptLoadedTab> {
-    items
-        .iter()
-        .filter(|it| it.kind == PaletteItemKind::Tab && !it.unloaded_reason.trim().is_empty())
-        .map(|it| KeptLoadedTab {
-            id: it.id.clone(),
-            title: it.title.clone(),
-            reason: it.unloaded_reason.trim().to_owned(),
-        })
-        .collect()
+    tabs_with_reason(items, |item| &item.unloaded_reason)
 }
 
 /// `ravel status --verbose`'s lines for unloaded tabs whose unload Ravel explains.
 pub fn render_unloaded(tabs: &[KeptLoadedTab]) -> String {
-    if tabs.is_empty() {
-        return String::new();
-    }
-    let mut out = String::from("\n  unloaded, and why:");
-    for t in tabs {
-        out.push_str(&format!(
-            "\n    {:<8} {} ({})",
-            sanitize_terminal_single_line(&t.id),
-            sanitize_terminal_single_line(&t.title),
-            sanitize_terminal_single_line(&t.reason)
-        ));
-    }
-    out
+    render_tab_reasons("\n  unloaded, and why:", tabs)
 }
 
 /// `ravel status --verbose`'s lines for tabs kept loaded past their unload time.
 pub fn render_kept_loaded(tabs: &[KeptLoadedTab]) -> String {
-    if tabs.is_empty() {
-        return String::new();
-    }
-    let mut out = String::from("\n  kept loaded past their unload time:");
-    for t in tabs {
-        out.push_str(&format!(
-            "\n    {:<8} {} ({})",
-            sanitize_terminal_single_line(&t.id),
-            sanitize_terminal_single_line(&t.title),
-            sanitize_terminal_single_line(&t.reason)
-        ));
-    }
-    out
+    render_tab_reasons("\n  kept loaded past their unload time:", tabs)
 }
 
 // Asks the running Ravel window (palette socket, read-only listing) for its tabs, to tell which it
@@ -2322,47 +2316,32 @@ fn run_status(
             }
         })
         .collect();
-    let report = match live_status {
-        Some((version, daemon_pid, active_tabs, shell_connected)) => StatusReport {
-            ok: true,
-            cli_version: ravel_ipc::build_version(),
-            build_rev: ravel_ipc::build_rev(),
-            build_date: ravel_ipc::build_date(),
-            protocol_version: PROTOCOL_VERSION,
-            config_path: config_path.display().to_string(),
-            automation_enabled: true,
-            default_workspace: config.workspaces.default_workspace.clone(),
-            socket_path: socket_path.map(|p| p.display().to_string()),
-            daemon_running: true,
-            daemon_version: Some(version),
-            daemon_pid: Some(daemon_pid),
-            active_tabs: Some(active_tabs),
-            shell_connected: Some(shell_connected),
-            memory: Some(memory_report.clone()),
-            kept_loaded: kept_loaded.clone(),
-            unloaded: unloaded.clone(),
-            automation_spaces: automation_spaces.clone(),
-        },
-        None => StatusReport {
-            ok: false,
-            cli_version: ravel_ipc::build_version(),
-            build_rev: ravel_ipc::build_rev(),
-            build_date: ravel_ipc::build_date(),
-            protocol_version: PROTOCOL_VERSION,
-            config_path: config_path.display().to_string(),
-            automation_enabled: config.automation.enabled,
-            default_workspace: config.workspaces.default_workspace.clone(),
-            socket_path: socket_path.map(|p| p.display().to_string()),
-            daemon_running: false,
-            daemon_version: None,
-            daemon_pid: None,
-            active_tabs: None,
-            shell_connected: None,
-            memory: Some(memory_report.clone()),
-            kept_loaded: kept_loaded.clone(),
-            unloaded: unloaded.clone(),
-            automation_spaces: automation_spaces.clone(),
-        },
+    let daemon_running = live_status.is_some();
+    let (daemon_version, daemon_pid, active_tabs, shell_connected) = match live_status {
+        Some((version, pid, tabs, connected)) => {
+            (Some(version), Some(pid), Some(tabs), Some(connected))
+        }
+        None => (None, None, None, None),
+    };
+    let report = StatusReport {
+        ok: daemon_running,
+        cli_version: ravel_ipc::build_version(),
+        build_rev: ravel_ipc::build_rev(),
+        build_date: ravel_ipc::build_date(),
+        protocol_version: PROTOCOL_VERSION,
+        config_path: config_path.display().to_string(),
+        automation_enabled: daemon_running || config.automation.enabled,
+        default_workspace: config.workspaces.default_workspace.clone(),
+        socket_path: socket_path.map(|p| p.display().to_string()),
+        daemon_running,
+        daemon_version,
+        daemon_pid,
+        active_tabs,
+        shell_connected,
+        memory: Some(memory_report),
+        kept_loaded,
+        unloaded,
+        automation_spaces,
     };
 
     if json {
@@ -2419,11 +2398,15 @@ fn run_status(
         }
         s
     };
+    let memory_text = report
+        .memory
+        .as_ref()
+        .map(|sample| memory::render(sample, verbose))
+        .unwrap_or_default();
     Ok(format!(
-        "{base}{spaces_text}\n{}{}{}",
-        memory::render(&memory_report, verbose),
-        render_kept_loaded(&kept_loaded),
-        render_unloaded(&unloaded)
+        "{base}{spaces_text}\n{memory_text}{}{}",
+        render_kept_loaded(&report.kept_loaded),
+        render_unloaded(&report.unloaded)
     ))
 }
 
@@ -2995,100 +2978,7 @@ fn format_palette_items_plain(items: &[PaletteItem]) -> String {
         .join("\n")
 }
 
-/// Sanitizes untrusted page text for safe multiline terminal output by stripping
-/// ANSI/OSC/CSI escape sequences and all C0 (except `\n` and `\t`), DEL (`0x7F`),
-/// and C1 (`0x80..=0x9F`) control characters.
-#[must_use]
-pub fn sanitize_terminal_multiline(input: &str) -> String {
-    sanitize_terminal_text(input, true)
-}
-
-/// Sanitizes untrusted page text for safe single-line terminal fields (`title`,
-/// `name`, `href`, `value`, `url`), stripping escape sequences and all C0/DEL/C1
-/// control characters while folding `\n`, `\r`, and `\t` to spaces.
-#[must_use]
-pub fn sanitize_terminal_single_line(input: &str) -> String {
-    sanitize_terminal_text(input, false)
-}
-
-fn sanitize_terminal_text(input: &str, keep_newlines_and_tabs: bool) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut chars = input.chars().peekable();
-
-    while let Some(c) = chars.next() {
-        match c {
-            // 7-bit ESC introducer: strip CSI, OSC, DCS/PM/APC/SOS, or 2-byte ESC sequence.
-            '\u{001B}' => match chars.peek().copied() {
-                Some('[') => {
-                    chars.next();
-                    consume_csi_sequence(&mut chars);
-                }
-                Some(']') | Some('P') | Some('X') | Some('^') | Some('_') => {
-                    chars.next();
-                    consume_string_escape_sequence(&mut chars);
-                }
-                Some(next) if (' '..='~').contains(&next) => {
-                    chars.next();
-                }
-                _ => {}
-            },
-            // 8-bit C1 CSI (`0x9B`)
-            '\u{009B}' => {
-                consume_csi_sequence(&mut chars);
-            }
-            // 8-bit C1 DCS (`0x90`), SOS (`0x98`), OSC (`0x9D`), PM (`0x9E`), APC (`0x9F`)
-            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
-                consume_string_escape_sequence(&mut chars);
-            }
-            '\n' | '\t' => {
-                if keep_newlines_and_tabs {
-                    out.push(c);
-                } else {
-                    out.push(' ');
-                }
-            }
-            '\r' => {
-                if !keep_newlines_and_tabs {
-                    out.push(' ');
-                }
-            }
-            // Strip all remaining C0, DEL, C1 control characters and zero-width/bidi/tag characters.
-            '\u{0000}'..='\u{001F}'
-            | '\u{007F}'..='\u{009F}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2060}'..='\u{2064}'
-            | '\u{2066}'..='\u{2069}'
-            | '\u{FEFF}'
-            | '\u{E0000}'..='\u{E007F}' => {}
-            normal => out.push(normal),
-        }
-    }
-
-    out
-}
-
-fn consume_csi_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
-    for ch in chars.by_ref() {
-        let cp = ch as u32;
-        if (0x40..=0x7E).contains(&cp) {
-            break;
-        }
-    }
-}
-
-fn consume_string_escape_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
-    while let Some(ch) = chars.next() {
-        match ch {
-            '\u{0007}' | '\u{009C}' => break,
-            '\u{001B}' if chars.peek() == Some(&'\\') => {
-                chars.next();
-                break;
-            }
-            _ => {}
-        }
-    }
-}
+pub use ravel_ipc::terminal::{sanitize_terminal_multiline, sanitize_terminal_single_line};
 
 /// Formats snapshot elements into crisp `@e1 [role] "name" (href)` lines,
 /// sanitizing untrusted page fields against terminal escape injection.

@@ -8,7 +8,7 @@ use ravel_ipc::{
     resolve_config_path, resolve_socket_path, ConfigError, ConfigSource, LoadedConfig, PathError,
     RavelConfig,
 };
-use server::{DaemonServer, ServerError};
+use server::{DaemonServer, DaemonServerOptions, ServerError};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -140,13 +140,16 @@ pub fn run(args: DaemonArgs) -> Result<String, DaemonError> {
         .unwrap_or(DEFAULT_ENGINE_TIMEOUT);
     let engine = Arc::new(ShellEngineBridge::new(args.shell_bin, timeout));
 
-    let server = DaemonServer::bind_with_config_watch(
+    let server = DaemonServer::bind(
         socket_path.clone(),
         loaded.config,
-        Some(loaded.path),
-        args.enable_automation,
         engine,
-        true,
+        DaemonServerOptions {
+            config_path: Some(loaded.path),
+            cli_enable_automation: args.enable_automation,
+            install_signals: true,
+            ..Default::default()
+        },
     )?;
     eprintln!(
         "raveld {} listening on {} (pid={}, press Ctrl-C or send SIGTERM to stop)",
@@ -193,6 +196,7 @@ mod tests {
         EngineBridge, EngineError, HeadlessCheckOutput, HeadlessReadOutput, HeadlessSnapshotOutput,
         VisibleProcess,
     };
+    use crate::server::SocketTarget;
     use ravel_ipc::{
         read_bounded_line, write_ndjson_frame, CloseTabRequest, Command, ErrorCode, OpenRequest,
         ReadRequest, RequestEnvelope, ResponseEnvelope, ResponsePayload, ResponseResult,
@@ -205,6 +209,13 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc;
     use std::thread;
+
+    fn enabled_options() -> DaemonServerOptions {
+        DaemonServerOptions {
+            cli_enable_automation: true,
+            ..Default::default()
+        }
+    }
 
     struct FakeEngine;
 
@@ -281,7 +292,7 @@ mod tests {
             socket_path.clone(),
             RavelConfig::default(),
             Arc::new(FakeEngine),
-            false,
+            enabled_options(),
         )
         .expect("bind server");
         let shutdown = server.shutdown_handle();
@@ -365,7 +376,7 @@ mod tests {
             socket_path.clone(),
             RavelConfig::default(),
             Arc::new(MustNotRun),
-            false,
+            enabled_options(),
         )
         .expect("bind server");
         let shutdown = server.shutdown_handle();
@@ -425,7 +436,7 @@ mod tests {
             socket_path.clone(),
             RavelConfig::default(),
             Arc::new(FakeEngine),
-            false,
+            enabled_options(),
         )
         .expect("bind server");
         let shutdown = server.shutdown_handle();
@@ -682,7 +693,7 @@ mod tests {
             socket_path.clone(),
             RavelConfig::default(),
             Arc::new(FakeEngine),
-            false,
+            enabled_options(),
         )
         .expect("bind server");
         let shutdown = server.shutdown_handle();
@@ -698,7 +709,7 @@ mod tests {
             socket_path.clone(),
             RavelConfig::default(),
             Arc::new(FakeEngine),
-            false,
+            enabled_options(),
         )
         .err()
         .expect("second bind must fail while first daemon is live");
@@ -868,7 +879,7 @@ mod tests {
             socket_path.clone(),
             RavelConfig::default(),
             Arc::new(FakeEngine),
-            false,
+            enabled_options(),
         )
         .expect("should clean stale socket and bind cleanly");
         drop(server);
@@ -888,13 +899,14 @@ mod tests {
         .expect("write initial config");
 
         let loaded = RavelConfig::load_from_path(&cfg_path).expect("load initial config");
-        let server = DaemonServer::bind_with_config_watch(
+        let server = DaemonServer::bind(
             socket_path.clone(),
             loaded.config,
-            Some(cfg_path.clone()),
-            false,
             Arc::new(FakeEngine),
-            false,
+            DaemonServerOptions {
+                config_path: Some(cfg_path.clone()),
+                ..Default::default()
+            },
         )
         .expect("bind watched server");
         let shutdown = server.shutdown_handle();
@@ -1003,8 +1015,6 @@ mod tests {
 
     #[test]
     fn palette_ipc_works_without_automation_and_respects_palette_enabled() {
-        use crate::server::PaletteSocketTarget;
-
         let dir = tempfile::tempdir().expect("tempdir");
         let socket_path = dir.path().join("ravel").join("socket");
 
@@ -1013,14 +1023,14 @@ mod tests {
         cfg.palette.enabled = true;
 
         // Explicitly disable live palette forwarding so this unit test never touches a running browser.
-        let server = DaemonServer::bind_with_palette_target(
+        let server = DaemonServer::bind(
             socket_path.clone(),
             cfg,
-            None,
-            false,
-            PaletteSocketTarget::Disabled,
             Arc::new(FakeEngine),
-            false,
+            DaemonServerOptions {
+                palette_socket_target: SocketTarget::Disabled,
+                ..Default::default()
+            },
         )
         .expect("bind server");
         let shutdown = server.shutdown_handle();
@@ -1087,14 +1097,14 @@ mod tests {
         // Now verify palette.enabled = false returns PaletteDisabled.
         let mut disabled_cfg = RavelConfig::default();
         disabled_cfg.palette.enabled = false;
-        let server2 = DaemonServer::bind_with_palette_target(
+        let server2 = DaemonServer::bind(
             socket_path.clone(),
             disabled_cfg,
-            None,
-            false,
-            PaletteSocketTarget::Disabled,
             Arc::new(FakeEngine),
-            false,
+            DaemonServerOptions {
+                palette_socket_target: SocketTarget::Disabled,
+                ..Default::default()
+            },
         )
         .expect("bind server2");
         let shutdown2 = server2.shutdown_handle();
@@ -1118,7 +1128,6 @@ mod tests {
 
     #[test]
     fn palette_ipc_forwards_to_custom_temp_socket_and_falls_back_when_missing() {
-        use crate::server::PaletteSocketTarget;
         use ravel_ipc::{PaletteExecRequest, PaletteItem, PaletteItemKind, PaletteListRequest};
 
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1167,14 +1176,14 @@ mod tests {
         cfg.automation.enabled = false;
         cfg.palette.enabled = true;
 
-        let server = DaemonServer::bind_with_palette_target(
+        let server = DaemonServer::bind(
             daemon_sock.clone(),
             cfg,
-            None,
-            false,
-            PaletteSocketTarget::Custom(mock.path.clone()),
             Arc::new(FakeEngine),
-            false,
+            DaemonServerOptions {
+                palette_socket_target: SocketTarget::Custom(mock.path.clone()),
+                ..Default::default()
+            },
         )
         .expect("bind daemon with custom palette target");
         let shutdown = server.shutdown_handle();
@@ -1274,7 +1283,6 @@ mod tests {
 
     #[test]
     fn auth_read_and_open_visible_enforce_policies_and_forward_to_isolated_socket() {
-        use crate::server::{AutomationSocketTarget, PaletteSocketTarget};
         use ravel_ipc::{
             AuthReadResponse, OpenVisibleRequest, OpenVisibleResponse, SpaceActionRequest,
         };
@@ -1295,15 +1303,15 @@ mod tests {
             "#,
         )
         .expect("parse disabled cfg");
-        let server_off = DaemonServer::bind_with_socket_targets(
+        let server_off = DaemonServer::bind(
             daemon_sock.clone(),
             disabled_cfg,
-            None,
-            false,
-            PaletteSocketTarget::Disabled,
-            AutomationSocketTarget::Disabled,
             Arc::new(FakeEngine),
-            false,
+            DaemonServerOptions {
+                palette_socket_target: SocketTarget::Disabled,
+                automation_socket_target: SocketTarget::Disabled,
+                ..Default::default()
+            },
         )
         .expect("bind disabled server");
         let sd_off = server_off.shutdown_handle();
@@ -1351,8 +1359,8 @@ mod tests {
                         final_url: r.url,
                         title: Some("Signed-In Dashboard".to_owned()),
                         fetched_at: Some("2026-12-13T00:00:00Z".to_owned()),
-                        markdown: Some("# Welcome Back\n\nSecret queue".to_owned()),
-                        text: Some("Welcome Back Secret queue".to_owned()),
+                        markdown: Some("# 🌍 Welcome Back\n\nSecret queue".to_owned()),
+                        text: Some("🌍 Welcome Back Secret queue".to_owned()),
                         embedded: if r.include_embedded {
                             Some(
                                 serde_json::json!({ "caption_tracks": [{ "language_code": "en" }] }),
@@ -1408,15 +1416,15 @@ mod tests {
         )
         .expect("parse enabled cfg");
 
-        let server_on = DaemonServer::bind_with_socket_targets(
+        let server_on = DaemonServer::bind(
             daemon_sock.clone(),
             enabled_cfg,
-            None,
-            false,
-            PaletteSocketTarget::Disabled,
-            AutomationSocketTarget::Custom(mock.path.clone()),
             Arc::new(FakeEngine),
-            false,
+            DaemonServerOptions {
+                palette_socket_target: SocketTarget::Disabled,
+                automation_socket_target: SocketTarget::Custom(mock.path.clone()),
+                ..Default::default()
+            },
         )
         .expect("bind enabled server");
         let sd_on = server_on.shutdown_handle();
@@ -1515,6 +1523,38 @@ mod tests {
             other => panic!("expected ok AuthRead, got {other:?}"),
         }
 
+        // Both routes cap the two fields independently at Unicode character boundaries.
+        for read in [
+            ReadRequest {
+                url: Some("https://sub.example.com/feed".into()),
+                space: Some("Automation".into()),
+                auth: true,
+                ..Default::default()
+            },
+            ReadRequest {
+                tab_id: Some(" 42 ".into()),
+                ..Default::default()
+            },
+        ] {
+            let request = RequestEnvelope::new(
+                6,
+                Command::Read(ReadRequest {
+                    max_chars: Some(3),
+                    ..read
+                }),
+            );
+            let response = send_ipc(&daemon_sock, &request);
+            let ResponseResult::Ok {
+                payload: ResponsePayload::AuthRead(auth),
+            } = response.result
+            else {
+                panic!("expected signed-in read, got {response:?}");
+            };
+            assert_eq!(auth.markdown.as_deref(), Some("# 🌍"));
+            assert_eq!(auth.text.as_deref(), Some("🌍 W"));
+            assert_eq!(auth.truncated, Some(true));
+        }
+
         // 2e-0. open_visible denied on trust="off"/locked Space and non-allowlisted domain (M4)
         let denied_vis_space = send_ipc(
             &daemon_sock,
@@ -1601,7 +1641,7 @@ mod tests {
             other => panic!("expected ok OpenedVisible, got {other:?}"),
         }
 
-        assert_eq!(mock.hits(), 2);
+        assert_eq!(mock.hits(), 4);
         mock.finish();
 
         // 2f. When shell is gone -> clean shell_not_running
@@ -1634,7 +1674,6 @@ mod tests {
 
     #[test]
     fn rav11b_agent_bridge_policy_gates_are_enforced_in_raveld() {
-        use crate::server::{AutomationSocketTarget, PaletteSocketTarget};
         use ravel_ipc::{ClickRequest, KeyRequest, SplitRequest, SwitchSpaceRequest};
         let dir = tempfile::tempdir().expect("tempdir");
         let cfg_path = dir.path().join("config.toml");
@@ -1651,15 +1690,16 @@ mod tests {
             .config;
 
         let daemon_sock = dir.path().join("ravel").join("socket");
-        let server = DaemonServer::bind_with_socket_targets(
+        let server = DaemonServer::bind(
             daemon_sock.clone(),
             cfg,
-            Some(cfg_path),
-            false,
-            PaletteSocketTarget::Disabled,
-            AutomationSocketTarget::Disabled,
             Arc::new(FakeEngine),
-            false,
+            DaemonServerOptions {
+                config_path: Some(cfg_path),
+                palette_socket_target: SocketTarget::Disabled,
+                automation_socket_target: SocketTarget::Disabled,
+                ..Default::default()
+            },
         )
         .expect("bind daemon");
         let sd = server.shutdown_handle();
@@ -1807,7 +1847,6 @@ mod tests {
 
     #[test]
     fn rav42_open_tab_navigate_and_close_tab_routing_and_local_denial() {
-        use crate::server::{AutomationSocketTarget, PaletteSocketTarget};
         use ravel_ipc::{
             AgentResponse, ErrorCode, LeaveForUserRequest, NavigateRequest, OpenTabRequest,
         };
@@ -1880,15 +1919,16 @@ allowed_domains = ["github.com"]
             );
 
         let loaded = RavelConfig::load_from_path(&cfg_path).expect("load cfg");
-        let server = DaemonServer::bind_with_socket_targets(
+        let server = DaemonServer::bind(
             daemon_sock.clone(),
             loaded.config,
-            Some(cfg_path),
-            false,
-            PaletteSocketTarget::Disabled,
-            AutomationSocketTarget::Custom(mock.path.clone()),
             Arc::new(FakeEngine),
-            false,
+            DaemonServerOptions {
+                config_path: Some(cfg_path),
+                palette_socket_target: SocketTarget::Disabled,
+                automation_socket_target: SocketTarget::Custom(mock.path.clone()),
+                ..Default::default()
+            },
         )
         .expect("bind daemon");
         let sd = server.shutdown_handle();
@@ -2159,7 +2199,6 @@ allowed_domains = ["github.com"]
 
     #[test]
     fn rav176_leave_for_user_in_readonly_automation_space_forwards() {
-        use crate::server::{AutomationSocketTarget, PaletteSocketTarget};
         use ravel_ipc::LeaveForUserRequest;
 
         let temp = tempfile::tempdir().expect("tempdir");
@@ -2191,15 +2230,16 @@ allowed_domains = ["github.com"]
             );
 
         let loaded = RavelConfig::load_from_path(&cfg_path).expect("load cfg");
-        let server = DaemonServer::bind_with_socket_targets(
+        let server = DaemonServer::bind(
             daemon_sock.clone(),
             loaded.config,
-            Some(cfg_path),
-            false,
-            PaletteSocketTarget::Disabled,
-            AutomationSocketTarget::Custom(mock.path.clone()),
             Arc::new(FakeEngine),
-            false,
+            DaemonServerOptions {
+                config_path: Some(cfg_path),
+                palette_socket_target: SocketTarget::Disabled,
+                automation_socket_target: SocketTarget::Custom(mock.path.clone()),
+                ..Default::default()
+            },
         )
         .expect("bind daemon");
         let sd = server.shutdown_handle();
@@ -2299,13 +2339,14 @@ allowed_domains = ["github.com"]
         )
         .expect("write initial");
         let loaded = RavelConfig::load_from_path_compat(&cfg_path).expect("load initial");
-        let server = DaemonServer::bind_with_config_watch(
+        let server = DaemonServer::bind(
             sock_path.clone(),
             loaded.config,
-            Some(cfg_path.clone()),
-            false,
             Arc::new(FakeEngine),
-            false,
+            DaemonServerOptions {
+                config_path: Some(cfg_path.clone()),
+                ..Default::default()
+            },
         )
         .expect("bind watched server");
         let sd = server.shutdown_handle();
@@ -2359,7 +2400,6 @@ allowed_domains = ["github.com"]
 
     #[test]
     fn rav42_daemon_routes_live_tab_read_directly_and_refuses_space_read_without_auth() {
-        use crate::server::{AutomationSocketTarget, PaletteSocketTarget};
         use ravel_ipc::AuthReadResponse;
 
         let dir = tempfile::tempdir().expect("tempdir");
@@ -2419,15 +2459,15 @@ allowed_domains = ["github.com"]
         )
         .expect("parse sandboxed automation cfg");
 
-        let server = DaemonServer::bind_with_socket_targets(
+        let server = DaemonServer::bind(
             daemon_sock.clone(),
             cfg,
-            None,
-            false,
-            PaletteSocketTarget::Disabled,
-            AutomationSocketTarget::Custom(mock.path.clone()),
             Arc::new(FakeEngine),
-            false,
+            DaemonServerOptions {
+                palette_socket_target: SocketTarget::Disabled,
+                automation_socket_target: SocketTarget::Custom(mock.path.clone()),
+                ..Default::default()
+            },
         )
         .expect("bind daemon");
         let sd = server.shutdown_handle();
@@ -2493,7 +2533,6 @@ allowed_domains = ["github.com"]
 
     #[test]
     fn rav49_readonly_automation_research_and_public_open_visible() {
-        use crate::server::{AutomationSocketTarget, PaletteSocketTarget};
         use ravel_ipc::{
             AgentResponse, ClickRequest, NavigateRequest, OpenTabRequest, OpenVisibleRequest,
             OpenVisibleResponse, WaitRequest,
@@ -2566,15 +2605,15 @@ allowed_domains = ["github.com"]
         )
         .expect("parse cfg");
 
-        let server = DaemonServer::bind_with_socket_targets(
+        let server = DaemonServer::bind(
             daemon_sock.clone(),
             cfg,
-            None,
-            false,
-            PaletteSocketTarget::Disabled,
-            AutomationSocketTarget::Custom(mock.path.clone()),
             Arc::new(FakeEngine),
-            false,
+            DaemonServerOptions {
+                palette_socket_target: SocketTarget::Disabled,
+                automation_socket_target: SocketTarget::Custom(mock.path.clone()),
+                ..Default::default()
+            },
         )
         .expect("bind server");
         let sd = server.shutdown_handle();

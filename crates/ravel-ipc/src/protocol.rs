@@ -566,27 +566,7 @@ impl AuthReadResponse {
         space: Option<String>,
         url: Option<String>,
     ) -> Self {
-        Self {
-            ok: false,
-            status: "denied".to_owned(),
-            reason: Some(reason.into()),
-            message: Some(message.into()),
-            space,
-            tab_id: None,
-            source: None,
-            url,
-            final_url: None,
-            title: None,
-            fetched_at: Some(utc_now_iso8601()),
-            markdown: None,
-            text: None,
-            embedded: None,
-            surfaced: None,
-            attention_requested: None,
-            truncated: None,
-            logins: None,
-            untrusted: None,
-        }
+        Self::failure("denied", reason, message, space, url)
     }
 
     #[must_use]
@@ -596,26 +576,24 @@ impl AuthReadResponse {
         space: Option<String>,
         url: Option<String>,
     ) -> Self {
+        Self::failure("error", reason, message, space, url)
+    }
+
+    fn failure(
+        status: &str,
+        reason: impl Into<String>,
+        message: impl Into<String>,
+        space: Option<String>,
+        url: Option<String>,
+    ) -> Self {
         Self {
-            ok: false,
-            status: "error".to_owned(),
+            status: status.to_owned(),
             reason: Some(reason.into()),
             message: Some(message.into()),
             space,
-            tab_id: None,
-            source: None,
             url,
-            final_url: None,
-            title: None,
             fetched_at: Some(utc_now_iso8601()),
-            markdown: None,
-            text: None,
-            embedded: None,
-            surfaced: None,
-            attention_requested: None,
-            truncated: None,
-            logins: None,
-            untrusted: None,
+            ..Self::default()
         }
     }
 }

@@ -254,28 +254,26 @@ fn stat_config_file(path: &Path) -> ConfigFileStamp {
     }
 }
 
-/// Controls how `raveld` locates the live `ravel-shell` Palette Provider socket (`palette.sock`).
+/// How to locate a live Ravel shell socket.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum PaletteSocketTarget {
-    /// Resolve `$RAVEL_PALETTE_SOCKET` or `$XDG_RUNTIME_DIR/ravel/palette.sock` dynamically.
+pub enum SocketTarget {
+    /// Resolve the corresponding environment override or runtime directory path.
     #[default]
     Auto,
-    /// Never forward to an external `palette.sock` (always use `raveld`'s own fallback state).
+    /// Use the palette fallback or report that automation is unavailable.
     Disabled,
-    /// Forward strictly to this explicit Unix socket path (used for isolated testing / custom setups).
     Custom(PathBuf),
 }
 
-/// Controls how `raveld` locates the live `ravel-shell` opt-in Automation socket (`automation.sock`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub enum AutomationSocketTarget {
-    /// Resolve `$RAVEL_AUTOMATION_SOCKET` or `$XDG_RUNTIME_DIR/ravel/automation.sock` dynamically.
-    #[default]
-    Auto,
-    /// Never forward to an external `automation.sock` (always return `shell_not_running` when needed).
-    Disabled,
-    /// Forward strictly to this explicit Unix socket path (used for isolated testing / custom setups).
-    Custom(PathBuf),
+/// Optional daemon settings. Automation follows the config unless explicitly enabled.
+#[derive(Debug, Default)]
+pub struct DaemonServerOptions {
+    /// Watch this file for live configuration changes when set.
+    pub config_path: Option<PathBuf>,
+    pub cli_enable_automation: bool,
+    pub palette_socket_target: SocketTarget,
+    pub automation_socket_target: SocketTarget,
+    pub install_signals: bool,
 }
 
 #[derive(Debug, Error)]
@@ -342,13 +340,40 @@ impl From<FrameError> for ForwardError {
     }
 }
 
+#[derive(Clone, Copy)]
+enum LiveAccess {
+    ReadOnly,
+    FullControl,
+    FullOutsideAutomation,
+}
+
+fn is_live_tab_id(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn named_space(space: Option<&str>) -> Option<&str> {
+    space.map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn local_space_policy(cfg: &RavelConfig, name: &str) -> Option<EffectiveSpaceAutomation> {
+    let policy = cfg.effective_space_automation(name);
+    (policy.has_explicit_policy
+        || cfg.automation.spaces.is_empty()
+        || name.eq_ignore_ascii_case("default"))
+    .then_some(policy)
+}
+
+fn allows_logins(policy: &EffectiveSpaceAutomation) -> bool {
+    policy.logins.is_separate() || policy.configured_allow_agent_auth
+}
+
 struct DaemonState {
     config: RwLock<RavelConfig>,
     config_path: Option<PathBuf>,
     cli_enable_automation: bool,
     socket_path: PathBuf,
-    palette_socket_target: PaletteSocketTarget,
-    automation_socket_target: AutomationSocketTarget,
+    palette_socket_target: SocketTarget,
+    automation_socket_target: SocketTarget,
     daemon_pid: u32,
     engine: Arc<dyn EngineBridge>,
     tabs: Mutex<TabRegistry>,
@@ -394,19 +419,24 @@ impl DaemonState {
         let cfg = self.snapshot_config();
         let automation_enabled = self.effective_automation_enabled(&cfg);
 
-        match req.command {
-            Command::Ping => self.handle_ping(req.id, automation_enabled),
-            Command::Status => self.handle_status(req.id, &cfg, automation_enabled),
-            Command::Open(open) => {
-                if !automation_enabled {
-                    return ResponseEnvelope::error(
-                        req.id,
-                        ErrorCode::AutomationDisabled,
-                        "local automation was disabled in config.toml".to_owned(),
-                    );
-                }
-                self.handle_open(req.id, open, &cfg)
-            }
+        let disabled = || {
+            ResponseEnvelope::error(
+                req.id,
+                ErrorCode::AutomationDisabled,
+                "local automation was disabled in config.toml".to_owned(),
+            )
+        };
+
+        use LiveAccess::*;
+        let (space, access) = match req.command {
+            Command::Ping => return self.handle_ping(req.id, automation_enabled),
+            Command::Status => return self.handle_status(req.id, &cfg, automation_enabled),
+            Command::PaletteList(list) => return self.handle_palette_list(req.id, list, &cfg),
+            Command::PaletteExec(exec) => return self.handle_palette_exec(req.id, exec, &cfg),
+            Command::PaletteLaunchers => return self.handle_palette_launchers(req.id, &cfg),
+            Command::Open(_) | Command::ListTabs if !automation_enabled => return disabled(),
+            Command::Open(open) => return self.handle_open(req.id, open, &cfg),
+            Command::ListTabs => return self.handle_list_tabs(req.id),
             Command::OpenVisible(open_vis) => {
                 if !automation_enabled {
                     return ResponseEnvelope::ok(
@@ -419,18 +449,30 @@ impl DaemonState {
                         )),
                     );
                 }
-                self.handle_open_visible(req.id, open_vis, &cfg)
+                return self.handle_open_visible(req.id, open_vis, &cfg);
+            }
+            Command::SpaceAction(action_req) => {
+                if !automation_enabled {
+                    return ResponseEnvelope::ok(
+                        req.id,
+                        ResponsePayload::AuthRead(Box::new(AuthReadResponse::denied(
+                            "automation_disabled",
+                            "local automation is disabled in config.toml",
+                            Some(action_req.space),
+                            None,
+                        ))),
+                    );
+                }
+                return self.handle_space_action(req.id, action_req, &cfg);
             }
             Command::Read(mut read) => {
-                let is_live_tab = read.tab_id.as_deref().is_some_and(|t| {
-                    let trimmed = t.trim();
-                    !trimmed.is_empty() && trimmed.bytes().all(|b| b.is_ascii_digit())
-                });
-                let has_space = read.space.as_deref().is_some_and(|s| !s.trim().is_empty())
-                    || read
-                        .space_id
-                        .as_deref()
-                        .is_some_and(|s| !s.trim().is_empty());
+                // Only reads accept whitespace around a live tab ID.
+                let is_live_tab = read
+                    .tab_id
+                    .as_deref()
+                    .is_some_and(|t| is_live_tab_id(t.trim()));
+                let has_space = named_space(read.space.as_deref()).is_some()
+                    || named_space(read.space_id.as_deref()).is_some();
 
                 // F2: Never silently upgrade non-`--auth` Space reads (without a live tab_id)
                 // into signed-in reads that inject Space cookies.
@@ -446,7 +488,7 @@ impl DaemonState {
                     );
                 }
 
-                if is_live_tab {
+                if is_live_tab || read.auth {
                     if !automation_enabled {
                         return ResponseEnvelope::ok(
                             req.id,
@@ -458,569 +500,55 @@ impl DaemonState {
                             ))),
                         );
                     }
-                    return self.handle_live_tab_read(req.id, read);
-                }
-
-                if read.auth {
-                    if !automation_enabled {
-                        return ResponseEnvelope::ok(
-                            req.id,
-                            ResponsePayload::AuthRead(Box::new(AuthReadResponse::denied(
-                                "automation_disabled",
-                                "local automation is disabled in config.toml",
-                                read.space,
-                                read.url,
-                            ))),
-                        );
-                    }
-                    if let Some(url) = read.url.take_if(|u| !u.trim().is_empty()) {
-                        return self.handle_auth_read(req.id, read, url, &cfg);
+                    if !is_live_tab {
+                        if let Some(url) = read.url.take_if(|u| !u.trim().is_empty()) {
+                            return self.handle_auth_read(req.id, read, url, &cfg);
+                        }
                     }
                     return self.handle_live_tab_read(req.id, read);
                 }
+                if !automation_enabled {
+                    return disabled();
+                }
+                return self.handle_read(req.id, read);
+            }
+            Command::Snapshot(ref snap) if !automation_enabled && snap.space.is_none() => {
+                return disabled()
+            }
+            Command::Snapshot(snap)
+                if snap.space.is_none()
+                    && (snap.url.is_some()
+                        || !snap.tab_id.as_deref().is_some_and(is_live_tab_id)) =>
+            {
+                return self.handle_snapshot(req.id, snap);
+            }
+            Command::CloseTab(close) if !is_live_tab_id(&close.tab_id) => {
+                if !automation_enabled {
+                    return disabled();
+                }
+                return self.handle_close_tab(req.id, &close.tab_id);
+            }
 
-                if !automation_enabled {
-                    return ResponseEnvelope::error(
-                        req.id,
-                        ErrorCode::AutomationDisabled,
-                        "local automation was disabled in config.toml".to_owned(),
-                    );
-                }
-                self.handle_read(req.id, read)
-            }
-            Command::SpaceAction(action_req) => {
-                if !automation_enabled {
-                    return ResponseEnvelope::ok(
-                        req.id,
-                        ResponsePayload::AuthRead(Box::new(AuthReadResponse::denied(
-                            "automation_disabled",
-                            "local automation is disabled in config.toml",
-                            Some(action_req.space),
-                            None,
-                        ))),
-                    );
-                }
-                self.handle_space_action(req.id, action_req, &cfg)
-            }
-            Command::Snapshot(snap) => {
-                if !automation_enabled {
-                    if snap.space.is_some() {
-                        return ResponseEnvelope::ok(
-                            req.id,
-                            ResponsePayload::Agent(Box::new(AgentResponse::denied(
-                                "automation_disabled",
-                                "local automation is disabled in config.toml",
-                                snap.space,
-                                snap.url,
-                            ))),
-                        );
-                    }
-                    return ResponseEnvelope::error(
-                        req.id,
-                        ErrorCode::AutomationDisabled,
-                        "local automation was disabled in config.toml".to_owned(),
-                    );
-                }
-                let live_target = snap.space.is_some()
-                    || (snap.url.is_none()
-                        && snap.tab_id.as_deref().is_some_and(|t| {
-                            !t.is_empty() && t.chars().all(|c| c.is_ascii_digit())
-                        }));
-                if live_target {
-                    let space = snap.space.clone();
-                    return self.handle_live_agent_command(
-                        req.id,
-                        Command::Snapshot(snap),
-                        space.as_deref(),
-                        None,
-                        false,
-                        &cfg,
-                    );
-                }
-                self.handle_snapshot(req.id, snap)
-            }
-            Command::Tabs(tabs_req) => {
-                if !automation_enabled {
-                    return ResponseEnvelope::ok(
-                        req.id,
-                        ResponsePayload::Agent(Box::new(AgentResponse::denied(
-                            "automation_disabled",
-                            "local automation is disabled in config.toml",
-                            tabs_req.space,
-                            None,
-                        ))),
-                    );
-                }
-                let space = tabs_req.space.clone();
-                self.handle_live_agent_command(
-                    req.id,
-                    Command::Tabs(tabs_req),
-                    space.as_deref(),
-                    None,
-                    false,
-                    &cfg,
-                )
-            }
-            Command::Click(click_req) => {
-                if !automation_enabled {
-                    return ResponseEnvelope::ok(
-                        req.id,
-                        ResponsePayload::Agent(Box::new(AgentResponse::denied(
-                            "automation_disabled",
-                            "local automation is disabled in config.toml",
-                            click_req.space,
-                            None,
-                        ))),
-                    );
-                }
-                let space = click_req.space.clone();
-                self.handle_live_agent_command(
-                    req.id,
-                    Command::Click(click_req),
-                    space.as_deref(),
-                    None,
-                    true,
-                    &cfg,
-                )
-            }
-            Command::Fill(fill_req) => {
-                if !automation_enabled {
-                    return ResponseEnvelope::ok(
-                        req.id,
-                        ResponsePayload::Agent(Box::new(AgentResponse::denied(
-                            "automation_disabled",
-                            "local automation is disabled in config.toml",
-                            fill_req.space,
-                            None,
-                        ))),
-                    );
-                }
-                let space = fill_req.space.clone();
-                self.handle_live_agent_command(
-                    req.id,
-                    Command::Fill(fill_req),
-                    space.as_deref(),
-                    None,
-                    true,
-                    &cfg,
-                )
-            }
-            Command::Upload(upload_req) => {
-                if !automation_enabled {
-                    return ResponseEnvelope::ok(
-                        req.id,
-                        ResponsePayload::Agent(Box::new(AgentResponse::denied(
-                            "automation_disabled",
-                            "local automation is disabled in config.toml",
-                            upload_req.space,
-                            None,
-                        ))),
-                    );
-                }
-                let space = upload_req.space.clone();
-                self.handle_live_agent_command(
-                    req.id,
-                    Command::Upload(upload_req),
-                    space.as_deref(),
-                    None,
-                    true,
-                    &cfg,
-                )
-            }
-            Command::Type(type_req) => {
-                if !automation_enabled {
-                    return ResponseEnvelope::ok(
-                        req.id,
-                        ResponsePayload::Agent(Box::new(AgentResponse::denied(
-                            "automation_disabled",
-                            "local automation is disabled in config.toml",
-                            type_req.space,
-                            None,
-                        ))),
-                    );
-                }
-                let space = type_req.space.clone();
-                self.handle_live_agent_command(
-                    req.id,
-                    Command::Type(type_req),
-                    space.as_deref(),
-                    None,
-                    true,
-                    &cfg,
-                )
-            }
-            Command::Key(key_req) => {
-                if !automation_enabled {
-                    return ResponseEnvelope::ok(
-                        req.id,
-                        ResponsePayload::Agent(Box::new(AgentResponse::denied(
-                            "automation_disabled",
-                            "local automation is disabled in config.toml",
-                            key_req.space,
-                            None,
-                        ))),
-                    );
-                }
-                if !is_allowed_automation_key(key_req.key.trim()) {
-                    return ResponseEnvelope::ok(
-                        req.id,
-                        ResponsePayload::Agent(Box::new(AgentResponse::denied(
-                            "invalid_key",
-                            format!("key '{}' is not in the safe allow-list", key_req.key),
-                            key_req.space,
-                            None,
-                        ))),
-                    );
-                }
-                let space = key_req.space.clone();
-                self.handle_live_agent_command(
-                    req.id,
-                    Command::Key(key_req),
-                    space.as_deref(),
-                    None,
-                    true,
-                    &cfg,
-                )
-            }
-            Command::Screenshot(ss_req) => {
-                if !automation_enabled {
-                    return ResponseEnvelope::ok(
-                        req.id,
-                        ResponsePayload::Agent(Box::new(AgentResponse::denied(
-                            "automation_disabled",
-                            "local automation is disabled in config.toml",
-                            ss_req.space,
-                            None,
-                        ))),
-                    );
-                }
-                let space = ss_req.space.clone();
-                self.handle_live_agent_command(
-                    req.id,
-                    Command::Screenshot(ss_req),
-                    space.as_deref(),
-                    None,
-                    false,
-                    &cfg,
-                )
-            }
-            Command::Wait(wait_req) => {
-                if !automation_enabled {
-                    return ResponseEnvelope::ok(
-                        req.id,
-                        ResponsePayload::Agent(Box::new(AgentResponse::denied(
-                            "automation_disabled",
-                            "local automation is disabled in config.toml",
-                            wait_req.space,
-                            None,
-                        ))),
-                    );
-                }
-                let space = wait_req.space.clone();
-                let require_full = space
-                    .as_deref()
-                    .is_some_and(|s| !s.trim().is_empty() && !is_automation_space_key(s));
-                self.handle_live_agent_command(
-                    req.id,
-                    Command::Wait(wait_req),
-                    space.as_deref(),
-                    None,
-                    require_full,
-                    &cfg,
-                )
-            }
-            Command::Console(console_req) => {
-                if !automation_enabled {
-                    return ResponseEnvelope::ok(
-                        req.id,
-                        ResponsePayload::Agent(Box::new(AgentResponse::denied(
-                            "automation_disabled",
-                            "local automation is disabled in config.toml",
-                            console_req.space,
-                            None,
-                        ))),
-                    );
-                }
-                let space = console_req.space.clone();
-                self.handle_live_agent_command(
-                    req.id,
-                    Command::Console(console_req),
-                    space.as_deref(),
-                    None,
-                    false,
-                    &cfg,
-                )
-            }
-            Command::Crashes(crashes_req) => {
-                if !automation_enabled {
-                    return ResponseEnvelope::ok(
-                        req.id,
-                        ResponsePayload::Agent(Box::new(AgentResponse::denied(
-                            "automation_disabled",
-                            "local automation is disabled in config.toml",
-                            None,
-                            None,
-                        ))),
-                    );
-                }
-                self.handle_live_agent_command(
-                    req.id,
-                    Command::Crashes(crashes_req),
-                    None,
-                    None,
-                    false,
-                    &cfg,
-                )
-            }
-            Command::Split(mut split_req) => {
-                if !automation_enabled {
-                    return ResponseEnvelope::ok(
-                        req.id,
-                        ResponsePayload::Agent(Box::new(AgentResponse::denied(
-                            "automation_disabled",
-                            "local automation is disabled in config.toml",
-                            split_req.space,
-                            split_req.url,
-                        ))),
-                    );
-                }
-                let url_host = if let Some(ref raw_url) = split_req.url {
-                    match validate_auth_http_url(raw_url) {
-                        Ok((norm, host)) => {
-                            split_req.url = Some(norm);
-                            Some(host)
-                        }
-                        Err(msg) => {
-                            return ResponseEnvelope::ok(
-                                req.id,
-                                ResponsePayload::Agent(Box::new(AgentResponse::denied(
-                                    "domain_not_allowed",
-                                    msg,
-                                    split_req.space,
-                                    split_req.url,
-                                ))),
-                            );
-                        }
-                    }
-                } else {
-                    None
-                };
-                let space = split_req.space.clone();
-                let url_norm = split_req.url.clone();
-                let url_pair = url_norm.as_deref().zip(url_host.as_deref());
-                self.handle_live_agent_command(
-                    req.id,
-                    Command::Split(split_req),
-                    space.as_deref(),
-                    url_pair,
-                    true,
-                    &cfg,
-                )
-            }
-            Command::SwitchSpace(sw_req) => {
-                if !automation_enabled {
-                    return ResponseEnvelope::ok(
-                        req.id,
-                        ResponsePayload::Agent(Box::new(AgentResponse::denied(
-                            "automation_disabled",
-                            "local automation is disabled in config.toml",
-                            Some(sw_req.space),
-                            None,
-                        ))),
-                    );
-                }
-                let space = sw_req.space.clone();
-                self.handle_live_agent_command(
-                    req.id,
-                    Command::SwitchSpace(sw_req),
-                    Some(&space),
-                    None,
-                    true,
-                    &cfg,
-                )
-            }
-            Command::SleepTab(sleep_req) => {
-                if !automation_enabled {
-                    return ResponseEnvelope::ok(
-                        req.id,
-                        ResponsePayload::Agent(Box::new(AgentResponse::denied(
-                            "automation_disabled",
-                            "local automation is disabled in config.toml",
-                            sleep_req.space,
-                            None,
-                        ))),
-                    );
-                }
-                let space = sleep_req.space.clone();
-                self.handle_live_agent_command(
-                    req.id,
-                    Command::SleepTab(sleep_req),
-                    space.as_deref(),
-                    None,
-                    true,
-                    &cfg,
-                )
-            }
-            Command::LeaveForUser(leave_req) => {
-                if !automation_enabled {
-                    return ResponseEnvelope::ok(
-                        req.id,
-                        ResponsePayload::Agent(Box::new(AgentResponse::denied(
-                            "automation_disabled",
-                            "local automation is disabled in config.toml",
-                            leave_req.space,
-                            None,
-                        ))),
-                    );
-                }
-                let space = leave_req.space.clone();
-                let require_full = space
-                    .as_deref()
-                    .is_some_and(|s| !s.trim().is_empty() && !is_automation_space_key(s));
-                self.handle_live_agent_command(
-                    req.id,
-                    Command::LeaveForUser(leave_req),
-                    space.as_deref(),
-                    None,
-                    require_full,
-                    &cfg,
-                )
-            }
-            Command::OpenTab(mut open_req) => {
-                if !automation_enabled {
-                    return ResponseEnvelope::ok(
-                        req.id,
-                        ResponsePayload::Agent(Box::new(AgentResponse::denied(
-                            "automation_disabled",
-                            "local automation is disabled in config.toml",
-                            open_req.space,
-                            None,
-                        ))),
-                    );
-                }
-                let (norm, host) = match validate_live_tab_url(&open_req.url) {
-                    Ok(pair) => pair,
-                    Err(msg) => {
-                        return ResponseEnvelope::ok(
-                            req.id,
-                            ResponsePayload::Agent(Box::new(AgentResponse::denied(
-                                "domain_not_allowed",
-                                msg,
-                                open_req.space,
-                                None,
-                            ))),
-                        );
-                    }
-                };
-                open_req.url = norm.clone();
-                let space = open_req
-                    .space
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("automation")
-                    .to_owned();
-                let require_full = !is_automation_space_key(&space);
-                self.handle_live_agent_command(
-                    req.id,
-                    Command::OpenTab(open_req),
-                    Some(&space),
-                    Some((&norm, &host)),
-                    require_full,
-                    &cfg,
-                )
-            }
-            Command::Navigate(mut nav_req) => {
-                if !automation_enabled {
-                    return ResponseEnvelope::ok(
-                        req.id,
-                        ResponsePayload::Agent(Box::new(AgentResponse::denied(
-                            "automation_disabled",
-                            "local automation is disabled in config.toml",
-                            nav_req.space,
-                            None,
-                        ))),
-                    );
-                }
-                let (norm, host) = match validate_live_tab_url(&nav_req.url) {
-                    Ok(pair) => pair,
-                    Err(msg) => {
-                        return ResponseEnvelope::ok(
-                            req.id,
-                            ResponsePayload::Agent(Box::new(AgentResponse::denied(
-                                "domain_not_allowed",
-                                msg,
-                                nav_req.space,
-                                None,
-                            ))),
-                        );
-                    }
-                };
-                nav_req.url = norm.clone();
-                let space = nav_req.space.clone();
-                let require_full = space
-                    .as_deref()
-                    .is_some_and(|s| !s.trim().is_empty() && !is_automation_space_key(s));
-                self.handle_live_agent_command(
-                    req.id,
-                    Command::Navigate(nav_req),
-                    space.as_deref(),
-                    Some((&norm, &host)),
-                    require_full,
-                    &cfg,
-                )
-            }
-            Command::ListTabs => {
-                if !automation_enabled {
-                    return ResponseEnvelope::error(
-                        req.id,
-                        ErrorCode::AutomationDisabled,
-                        "local automation was disabled in config.toml".to_owned(),
-                    );
-                }
-                self.handle_list_tabs(req.id)
-            }
-            Command::CloseTab(close) => {
-                let is_live_tab_id =
-                    !close.tab_id.is_empty() && close.tab_id.bytes().all(|b| b.is_ascii_digit());
-                if !automation_enabled {
-                    if is_live_tab_id {
-                        return ResponseEnvelope::ok(
-                            req.id,
-                            ResponsePayload::Agent(Box::new(AgentResponse::denied(
-                                "automation_disabled",
-                                "local automation is disabled in config.toml",
-                                close.space,
-                                None,
-                            ))),
-                        );
-                    }
-                    return ResponseEnvelope::error(
-                        req.id,
-                        ErrorCode::AutomationDisabled,
-                        "local automation was disabled in config.toml".to_owned(),
-                    );
-                }
-                if is_live_tab_id {
-                    let space = close.space.clone();
-                    let require_full = space
-                        .as_deref()
-                        .is_some_and(|s| !s.trim().is_empty() && !is_automation_space_key(s));
-                    return self.handle_live_agent_command(
-                        req.id,
-                        Command::CloseTab(close),
-                        space.as_deref(),
-                        None,
-                        require_full,
-                        &cfg,
-                    );
-                }
-                self.handle_close_tab(req.id, &close.tab_id)
-            }
-            Command::PaletteList(list_req) => self.handle_palette_list(req.id, list_req, &cfg),
-            Command::PaletteExec(exec_req) => self.handle_palette_exec(req.id, exec_req, &cfg),
-            Command::PaletteLaunchers => self.handle_palette_launchers(req.id, &cfg),
-        }
+            Command::Snapshot(ref r) => (r.space.clone(), ReadOnly),
+            Command::Tabs(ref r) => (r.space.clone(), ReadOnly),
+            Command::Screenshot(ref r) => (r.space.clone(), ReadOnly),
+            Command::Console(ref r) => (r.space.clone(), ReadOnly),
+            Command::Crashes(_) => (None, ReadOnly),
+            Command::Click(ref r) => (r.space.clone(), FullControl),
+            Command::Fill(ref r) => (r.space.clone(), FullControl),
+            Command::Upload(ref r) => (r.space.clone(), FullControl),
+            Command::Type(ref r) => (r.space.clone(), FullControl),
+            Command::Key(ref r) => (r.space.clone(), FullControl),
+            Command::Split(ref r) => (r.space.clone(), FullControl),
+            Command::SwitchSpace(ref r) => (Some(r.space.clone()), FullControl),
+            Command::SleepTab(ref r) => (r.space.clone(), FullControl),
+            Command::Wait(ref r) => (r.space.clone(), FullOutsideAutomation),
+            Command::LeaveForUser(ref r) => (r.space.clone(), FullOutsideAutomation),
+            Command::OpenTab(ref r) => (r.space.clone(), FullOutsideAutomation),
+            Command::Navigate(ref r) => (r.space.clone(), FullOutsideAutomation),
+            Command::CloseTab(ref r) => (r.space.clone(), FullOutsideAutomation),
+        };
+        self.handle_live_agent_command(req.id, req.command, space, access, &cfg)
     }
 
     fn handle_ping(&self, id: u64, automation_enabled: bool) -> ResponseEnvelope {
@@ -1180,7 +708,7 @@ impl DaemonState {
         };
 
         match extracted {
-            Ok((url, title, content)) => {
+            Ok((url, title, mut content)) => {
                 if let Some(ref tid) = resolved_tab_id {
                     self.tabs
                         .lock()
@@ -1188,10 +716,9 @@ impl DaemonState {
                         .update_metadata(tid, &url, &title);
                 }
 
-                let (markdown, truncated) = match req.max_chars {
-                    Some(limit) => truncate_chars(&content, limit),
-                    None => (content, false),
-                };
+                let truncated = req
+                    .max_chars
+                    .is_some_and(|limit| truncate_chars(&mut content, limit));
 
                 ResponseEnvelope::ok(
                     id,
@@ -1199,7 +726,7 @@ impl DaemonState {
                         tab_id: resolved_tab_id,
                         url,
                         title,
-                        markdown,
+                        markdown: content,
                         truncated,
                     },
                 )
@@ -1293,26 +820,51 @@ impl DaemonState {
         &self,
         req: &RequestEnvelope,
     ) -> Result<ResponseEnvelope, ForwardError> {
-        let auto_path = match &self.automation_socket_target {
-            AutomationSocketTarget::Disabled => return Err(ForwardError::NotRunning),
-            AutomationSocketTarget::Custom(path) => path.clone(),
-            AutomationSocketTarget::Auto => resolve_automation_socket_path()
-                .map_err(|err| ForwardError::IoError(err.to_string()))?,
+        Self::forward_to_unix_socket(
+            &self.automation_socket_target,
+            resolve_automation_socket_path,
+            AUTOMATION_IO_TIMEOUT,
+            req,
+        )
+    }
+
+    fn forward_to_live_palette_socket(&self, req: &RequestEnvelope) -> Option<ResponseEnvelope> {
+        Self::forward_to_unix_socket(
+            &self.palette_socket_target,
+            resolve_palette_socket_path,
+            Duration::from_secs(2),
+            req,
+        )
+        .ok()
+    }
+
+    fn forward_to_unix_socket(
+        target: &SocketTarget,
+        resolve: fn() -> Result<PathBuf, PathError>,
+        timeout: Duration,
+        req: &RequestEnvelope,
+    ) -> Result<ResponseEnvelope, ForwardError> {
+        let path = match target {
+            SocketTarget::Disabled => return Err(ForwardError::NotRunning),
+            SocketTarget::Custom(path) => path.clone(),
+            SocketTarget::Auto => {
+                resolve().map_err(|err| ForwardError::IoError(err.to_string()))?
+            }
         };
-        verify_socket_file(&auto_path).map_err(|err| match err {
+        verify_socket_file(&path).map_err(|err| match err {
             PathError::Io { source, .. } if source.kind() == ErrorKind::NotFound => {
                 ForwardError::NotRunning
             }
             _ => ForwardError::IoError(err.to_string()),
         })?;
-        let stream = UnixStream::connect(&auto_path).map_err(|err| match err.kind() {
+        let stream = UnixStream::connect(&path).map_err(|err| match err.kind() {
             ErrorKind::NotFound | ErrorKind::ConnectionRefused => ForwardError::NotRunning,
             _ => err.into(),
         })?;
-        Self::exchange_automation_request(stream, req, AUTOMATION_IO_TIMEOUT)
+        Self::exchange_request(stream, req, timeout)
     }
 
-    fn exchange_automation_request(
+    fn exchange_request(
         stream: UnixStream,
         req: &RequestEnvelope,
         timeout: Duration,
@@ -1349,44 +901,14 @@ impl DaemonState {
             }
         }
 
-        let max_chars = req.max_chars;
-        let space_for_err = req.space.clone();
-        let forward_req = RequestEnvelope::new(
+        self.forward_read(
             id,
-            Command::Read(ReadRequest {
+            ReadRequest {
                 tab_id: req.tab_id.map(|t| t.trim().to_owned()),
                 url: None,
                 ..req
-            }),
-        );
-        let mut resp = match self.forward_to_live_automation_socket(&forward_req) {
-            Ok(resp) => resp,
-            Err(err) => return err.auth_response(id, space_for_err, None),
-        };
-
-        if let Some(limit) = max_chars {
-            if let ResponseResult::Ok {
-                payload: ResponsePayload::AuthRead(ref mut auth_resp),
-            } = resp.result
-            {
-                let mut truncated = auth_resp.truncated.unwrap_or(false);
-                if let Some(ref md) = auth_resp.markdown {
-                    let (cut, was_cut) = truncate_chars(md, limit);
-                    auth_resp.markdown = Some(cut);
-                    truncated |= was_cut;
-                }
-                if let Some(ref txt) = auth_resp.text {
-                    let (cut, was_cut) = truncate_chars(txt, limit);
-                    auth_resp.text = Some(cut);
-                    truncated |= was_cut;
-                }
-                if truncated {
-                    auth_resp.truncated = Some(true);
-                }
-            }
-        }
-
-        resp
+            },
+        )
     }
 
     fn handle_auth_read(
@@ -1396,12 +918,7 @@ impl DaemonState {
         url: String,
         cfg: &RavelConfig,
     ) -> ResponseEnvelope {
-        let space = req
-            .space
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
+        let space = named_space(req.space.as_deref()).map(str::to_owned);
         let Some(space_name) = space else {
             return ResponseEnvelope::ok(
                 id,
@@ -1434,7 +951,6 @@ impl DaemonState {
         // obviously denied reads fail fast even before contacting the live shell.
         let eff = cfg.effective_space_automation(&space_name);
         if eff.has_explicit_policy {
-            let allow_auth = eff.logins.is_separate() || eff.configured_allow_agent_auth;
             if eff.trust == AutomationTrust::Off {
                 return ResponseEnvelope::ok(
                     id,
@@ -1446,7 +962,7 @@ impl DaemonState {
                     ))),
                 );
             }
-            if !allow_auth {
+            if !allows_logins(&eff) {
                 return ResponseEnvelope::ok(
                     id,
                     ResponsePayload::AuthRead(Box::new(AuthReadResponse::denied(
@@ -1459,9 +975,7 @@ impl DaemonState {
                     ))),
                 );
             }
-            if eff.allowed_domains.is_empty()
-                || !host_matches_automation_allowlist(&host, &eff.allowed_domains)
-            {
+            if !host_matches_automation_allowlist(&host, &eff.allowed_domains) {
                 let msg = if eff.public_web {
                     format!(
                         "host '{host}' is not in Space '{space_name}' allowed_domains; signed-in reads only work on Allowed websites in Settings > Automation — omit auth (or pass auth=false) to read public sites signed-out"
@@ -1483,43 +997,40 @@ impl DaemonState {
             }
         }
 
-        let max_chars = req.max_chars;
-        let forward_req = RequestEnvelope::new(
+        self.forward_read(
             id,
-            Command::Read(ReadRequest {
-                url: Some(normalized_url.clone()),
-                space: Some(space_name.clone()),
+            ReadRequest {
+                url: Some(normalized_url),
+                space: Some(space_name),
                 ..req
-            }),
-        );
+            },
+        )
+    }
 
+    fn forward_read(&self, id: u64, req: ReadRequest) -> ResponseEnvelope {
+        let max_chars = req.max_chars;
+        let space = req.space.clone();
+        let url = req.url.clone();
+        let forward_req = RequestEnvelope::new(id, Command::Read(req));
         let mut resp = match self.forward_to_live_automation_socket(&forward_req) {
             Ok(resp) => resp,
-            Err(err) => return err.auth_response(id, Some(space_name), Some(normalized_url)),
+            Err(err) => return err.auth_response(id, space, url),
         };
-
-        if let Some(limit) = max_chars {
-            if let ResponseResult::Ok {
-                payload: ResponsePayload::AuthRead(ref mut auth_resp),
-            } = resp.result
-            {
-                let mut truncated = auth_resp.truncated.unwrap_or(false);
-                if let Some(ref md) = auth_resp.markdown {
-                    let (cut, was_cut) = truncate_chars(md, limit);
-                    auth_resp.markdown = Some(cut);
-                    truncated |= was_cut;
-                }
-                if let Some(ref txt) = auth_resp.text {
-                    let (cut, was_cut) = truncate_chars(txt, limit);
-                    auth_resp.text = Some(cut);
-                    truncated |= was_cut;
-                }
-                if truncated {
-                    auth_resp.truncated = Some(true);
-                }
+        if let (
+            Some(limit),
+            ResponseResult::Ok {
+                payload: ResponsePayload::AuthRead(auth),
+            },
+        ) = (max_chars, &mut resp.result)
+        {
+            let mut cut = false;
+            for text in [&mut auth.markdown, &mut auth.text].into_iter().flatten() {
+                cut |= truncate_chars(text, limit);
+            }
+            if cut {
+                auth.truncated = Some(true);
             }
         }
-
         resp
     }
 
@@ -1529,11 +1040,7 @@ impl DaemonState {
         req: OpenVisibleRequest,
         cfg: &RavelConfig,
     ) -> ResponseEnvelope {
-        let space_name = req
-            .space
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+        let space_name = named_space(req.space.as_deref())
             .map(str::to_owned)
             .unwrap_or_else(|| cfg.workspaces.default_workspace.clone());
 
@@ -1555,11 +1062,7 @@ impl DaemonState {
         // RAV-49: Allow public https:// links when "Let agents browse public websites" is on
         // (opened as a normal user tab, never granting the agent access to it). Local/private
         // addresses and allowed-only Spaces still require allowlisting.
-        let eff = cfg.effective_space_automation(&space_name);
-        let must_enforce_locally = eff.has_explicit_policy
-            || cfg.automation.spaces.is_empty()
-            || space_name.eq_ignore_ascii_case("default");
-        if must_enforce_locally {
+        if let Some(eff) = local_space_policy(cfg, &space_name) {
             if eff.trust == AutomationTrust::Off {
                 return ResponseEnvelope::ok(
                     id,
@@ -1574,8 +1077,7 @@ impl DaemonState {
             let is_public_https = normalized_url.to_ascii_lowercase().starts_with("https://")
                 && check_public_web_url(&normalized_url).is_ok();
             if !(eff.public_web && is_public_https) {
-                let allow_auth = eff.logins.is_separate() || eff.configured_allow_agent_auth;
-                if !allow_auth {
+                if !allows_logins(&eff) {
                     let msg = if is_public_https {
                         format!(
                             "To let me open public links for you in {space_name} without adding each site, turn on Settings > Automation > {space_name} > \"Let agents browse public websites\"."
@@ -1595,9 +1097,7 @@ impl DaemonState {
                         )),
                     );
                 }
-                if eff.allowed_domains.is_empty()
-                    || !host_matches_automation_allowlist(&host, &eff.allowed_domains)
-                {
+                if !host_matches_automation_allowlist(&host, &eff.allowed_domains) {
                     let msg = if is_public_https {
                         format!(
                             "That public website is not in {space_name}'s Allowed websites. Turn on Settings > Automation > {space_name} > \"Let agents browse public websites\" to let me open public links for you without listing each one."
@@ -1679,54 +1179,107 @@ impl DaemonState {
     fn handle_live_agent_command(
         &self,
         id: u64,
-        command: Command,
-        space: Option<&str>,
-        url_info: Option<(&str, &str)>,
-        require_full_control: bool,
+        mut command: Command,
+        space: Option<String>,
+        access: LiveAccess,
         cfg: &RavelConfig,
     ) -> ResponseEnvelope {
-        if let Some(space_name) = space.map(str::trim).filter(|s| !s.is_empty()) {
-            let eff = cfg.effective_space_automation(space_name);
-            let must_enforce_locally = eff.has_explicit_policy
-                || cfg.automation.spaces.is_empty()
-                || space_name.eq_ignore_ascii_case("default");
-            if must_enforce_locally {
+        let denied = |reason: &str, message: String, space, url| {
+            ResponseEnvelope::ok(
+                id,
+                ResponsePayload::Agent(Box::new(AgentResponse::denied(
+                    reason, message, space, url,
+                ))),
+            )
+        };
+        if !self.effective_automation_enabled(cfg) {
+            let url = match command {
+                Command::Snapshot(r) => r.url,
+                Command::Split(r) => r.url,
+                _ => None,
+            };
+            return denied(
+                "automation_disabled",
+                "local automation is disabled in config.toml".to_owned(),
+                space,
+                url,
+            );
+        }
+
+        // Only OpenTab defaults to Automation. Keep the original Space on
+        // disabled and invalid-URL replies, and on the forwarded command.
+        let effective_space = if matches!(command, Command::OpenTab(_)) {
+            Some(named_space(space.as_deref()).unwrap_or("automation"))
+        } else {
+            space.as_deref()
+        };
+        let url_info = match &mut command {
+            Command::Key(r) if !is_allowed_automation_key(r.key.trim()) => {
+                return denied(
+                    "invalid_key",
+                    format!("key '{}' is not in the safe allow-list", r.key),
+                    space,
+                    None,
+                );
+            }
+            Command::OpenTab(ravel_ipc::OpenTabRequest { url, .. })
+            | Command::Navigate(ravel_ipc::NavigateRequest { url, .. }) => {
+                let (norm, host) = match validate_live_tab_url(url) {
+                    Ok(pair) => pair,
+                    Err(msg) => return denied("domain_not_allowed", msg, space, None),
+                };
+                *url = norm;
+                Some((url.as_str(), host))
+            }
+            Command::Split(r) => match &mut r.url {
+                Some(url) => {
+                    let (norm, host) = match validate_auth_http_url(url) {
+                        Ok(pair) => pair,
+                        Err(msg) => {
+                            return denied("domain_not_allowed", msg, space, Some(url.clone()))
+                        }
+                    };
+                    *url = norm;
+                    Some((url.as_str(), host))
+                }
+                None => None,
+            },
+            _ => None,
+        };
+
+        if let Some(space_name) = named_space(effective_space) {
+            if let Some(eff) = local_space_policy(cfg, space_name) {
+                let require_full_control = match access {
+                    LiveAccess::ReadOnly => false,
+                    LiveAccess::FullControl => true,
+                    LiveAccess::FullOutsideAutomation => !is_automation_space_key(space_name),
+                };
                 if eff.trust == AutomationTrust::Off {
-                    return ResponseEnvelope::ok(
-                        id,
-                        ResponsePayload::Agent(Box::new(AgentResponse::denied(
-                            "space_trust_off",
-                            plain_space_off_msg(space_name),
-                            Some(space_name.to_owned()),
-                            None,
-                        ))),
+                    return denied(
+                        "space_trust_off",
+                        plain_space_off_msg(space_name),
+                        Some(space_name.to_owned()),
+                        None,
                     );
                 }
                 if require_full_control && eff.trust != AutomationTrust::FullControl {
-                    return ResponseEnvelope::ok(
-                        id,
-                        ResponsePayload::Agent(Box::new(AgentResponse::denied(
-                            "read_only_violation",
-                            plain_read_only_msg(space_name),
-                            Some(space_name.to_owned()),
-                            None,
-                        ))),
+                    return denied(
+                        "read_only_violation",
+                        plain_read_only_msg(space_name),
+                        Some(space_name.to_owned()),
+                        None,
                     );
                 }
                 if let Some((norm_url, host)) = url_info {
                     let allowlisted = validate_auth_http_url(norm_url).is_ok()
-                        && !eff.allowed_domains.is_empty()
-                        && host_matches_automation_allowlist(host, &eff.allowed_domains);
+                        && host_matches_automation_allowlist(&host, &eff.allowed_domains);
                     let public_allowed = space_allows_public_live_url(&eff, norm_url);
                     if !allowlisted && !public_allowed {
-                        return ResponseEnvelope::ok(
-                            id,
-                            ResponsePayload::Agent(Box::new(AgentResponse::denied(
-                                "domain_not_allowed",
-                                plain_live_domain_denied_msg(&eff, space_name, host),
-                                Some(space_name.to_owned()),
-                                None,
-                            ))),
+                        return denied(
+                            "domain_not_allowed",
+                            plain_live_domain_denied_msg(&eff, space_name, &host),
+                            Some(space_name.to_owned()),
+                            None,
                         );
                     }
                 }
@@ -1737,7 +1290,7 @@ impl DaemonState {
         match self.forward_to_live_automation_socket(&forward_req) {
             Ok(resp) => resp,
             Err(ForwardError::NotRunning)
-                if space.is_none() && matches!(forward_req.command, Command::Tabs(_)) =>
+                if effective_space.is_none() && matches!(forward_req.command, Command::Tabs(_)) =>
             {
                 self.handle_list_tabs(id)
             }
@@ -1746,34 +1299,11 @@ impl DaemonState {
                 ResponsePayload::Agent(Box::new(AgentResponse::error(
                     err.reason(),
                     err.to_string(),
-                    space.map(str::to_owned),
+                    effective_space.map(str::to_owned),
                     None,
                 ))),
             ),
         }
-    }
-
-    fn forward_to_live_palette_socket(&self, req: &RequestEnvelope) -> Option<ResponseEnvelope> {
-        let palette_path = match &self.palette_socket_target {
-            PaletteSocketTarget::Disabled => return None,
-            PaletteSocketTarget::Custom(path) => path.clone(),
-            PaletteSocketTarget::Auto => resolve_palette_socket_path().ok()?,
-        };
-        if verify_socket_file(&palette_path).is_err() {
-            return None;
-        }
-        let stream = UnixStream::connect(&palette_path).ok()?;
-        let timeout = Duration::from_secs(2);
-        let _ = stream.set_read_timeout(Some(timeout));
-        let _ = stream.set_write_timeout(Some(timeout));
-        let write_stream = stream.try_clone().ok()?;
-        let mut writer = BufWriter::new(write_stream);
-        let mut reader = BufReader::new(stream);
-        write_ndjson_frame(&mut writer, req, MAX_FRAME_BYTES).ok()?;
-        let line = read_bounded_line(&mut reader, MAX_FRAME_BYTES).ok()??;
-        let resp: ResponseEnvelope = serde_json::from_str(&line).ok()?;
-        resp.validate_version().ok()?;
-        Some(resp)
     }
 
     fn handle_palette_list(
@@ -2142,11 +1672,12 @@ fn engine_error_response(id: u64, err: EngineError) -> ResponseEnvelope {
     }
 }
 
-fn truncate_chars(text: &str, max_chars: usize) -> (String, bool) {
-    match text.char_indices().nth(max_chars) {
-        Some((byte_idx, _)) => (text[..byte_idx].to_owned(), true),
-        None => (text.to_owned(), false),
-    }
+fn truncate_chars(text: &mut String, max_chars: usize) -> bool {
+    let Some((end, _)) = text.char_indices().nth(max_chars) else {
+        return false;
+    };
+    text.truncate(end);
+    true
 }
 
 fn palette_fallback_score(query_lower: &str, title: &str, subtitle: &str, workspace: &str) -> i32 {
@@ -2208,65 +1739,15 @@ impl DaemonServer {
         socket_path: PathBuf,
         config: RavelConfig,
         engine: Arc<dyn EngineBridge>,
-        install_signals: bool,
+        options: DaemonServerOptions,
     ) -> Result<Self, ServerError> {
-        Self::bind_with_config_watch(socket_path, config, None, true, engine, install_signals)
-    }
-
-    /// Binds `$XDG_RUNTIME_DIR/ravel/socket` and watches `config_path` (when provided) for live hot-reload.
-    pub fn bind_with_config_watch(
-        socket_path: PathBuf,
-        config: RavelConfig,
-        config_path: Option<PathBuf>,
-        cli_enable_automation: bool,
-        engine: Arc<dyn EngineBridge>,
-        install_signals: bool,
-    ) -> Result<Self, ServerError> {
-        Self::bind_with_palette_target(
-            socket_path,
-            config,
-            config_path,
-            cli_enable_automation,
-            PaletteSocketTarget::Auto,
-            engine,
-            install_signals,
-        )
-    }
-
-    /// Binds `$XDG_RUNTIME_DIR/ravel/socket` with explicit control over palette socket forwarding.
-    pub fn bind_with_palette_target(
-        socket_path: PathBuf,
-        config: RavelConfig,
-        config_path: Option<PathBuf>,
-        cli_enable_automation: bool,
-        palette_socket_target: PaletteSocketTarget,
-        engine: Arc<dyn EngineBridge>,
-        install_signals: bool,
-    ) -> Result<Self, ServerError> {
-        Self::bind_with_socket_targets(
-            socket_path,
-            config,
+        let DaemonServerOptions {
             config_path,
             cli_enable_automation,
             palette_socket_target,
-            AutomationSocketTarget::Auto,
-            engine,
+            automation_socket_target,
             install_signals,
-        )
-    }
-
-    /// Binds `$XDG_RUNTIME_DIR/ravel/socket` with explicit control over both palette and live automation socket forwarding.
-    #[allow(clippy::too_many_arguments)]
-    pub fn bind_with_socket_targets(
-        socket_path: PathBuf,
-        config: RavelConfig,
-        config_path: Option<PathBuf>,
-        cli_enable_automation: bool,
-        palette_socket_target: PaletteSocketTarget,
-        automation_socket_target: AutomationSocketTarget,
-        engine: Arc<dyn EngineBridge>,
-        install_signals: bool,
-    ) -> Result<Self, ServerError> {
+        } = options;
         let (read_fd, write_fd) = create_nonblocking_pipe()?;
         let write_raw = write_fd.as_raw_fd();
         let shutdown_handle = ShutdownHandle {
@@ -2823,15 +2304,16 @@ mod forwarding_tests {
     }
 
     fn server(path: &Path) -> DaemonServer {
-        DaemonServer::bind_with_socket_targets(
+        DaemonServer::bind(
             path.with_file_name("daemon.sock"),
             RavelConfig::default(),
-            None,
-            true,
-            PaletteSocketTarget::Disabled,
-            AutomationSocketTarget::Custom(path.to_owned()),
             Arc::new(ShellEngineBridge::default()),
-            false,
+            DaemonServerOptions {
+                cli_enable_automation: true,
+                palette_socket_target: SocketTarget::Disabled,
+                automation_socket_target: SocketTarget::Custom(path.to_owned()),
+                ..Default::default()
+            },
         )
         .expect("bind daemon")
     }
@@ -2840,6 +2322,102 @@ mod forwarding_tests {
         let listener = UnixListener::bind(path).expect("bind automation socket");
         fs::set_permissions(path, fs::Permissions::from_mode(SOCKET_FILE_MODE)).expect("chmod");
         listener
+    }
+
+    #[test]
+    fn disabled_commands_keep_their_reply_types_and_context() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = DaemonServer::bind(
+            dir.path().join("daemon.sock"),
+            RavelConfig::default(),
+            Arc::new(ShellEngineBridge::default()),
+            DaemonServerOptions {
+                automation_socket_target: SocketTarget::Disabled,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let dispatch = |command| {
+            server
+                .state
+                .handle_request(RequestEnvelope::new(1, command))
+        };
+
+        // The kill switch precedes key and URL validation. Split and Snapshot
+        // echo the requested URL, while OpenTab omits it and has no default Space yet.
+        let url = Some("invalid".to_owned());
+        let space = Some("Work".to_owned());
+        for (command, expected_space, expected_url) in [
+            (
+                Command::Key(ravel_ipc::KeyRequest {
+                    space: space.clone(),
+                    ..Default::default()
+                }),
+                space.clone(),
+                None,
+            ),
+            (
+                Command::OpenTab(ravel_ipc::OpenTabRequest::default()),
+                None,
+                None,
+            ),
+            (
+                Command::Split(ravel_ipc::SplitRequest {
+                    space: space.clone(),
+                    url: url.clone(),
+                    ..Default::default()
+                }),
+                space.clone(),
+                url.clone(),
+            ),
+            (
+                Command::Snapshot(SnapshotRequest {
+                    space: space.clone(),
+                    url: url.clone(),
+                    ..Default::default()
+                }),
+                space,
+                url,
+            ),
+            (
+                Command::CloseTab(ravel_ipc::CloseTabRequest {
+                    tab_id: "42".into(),
+                    space: None,
+                }),
+                None,
+                None,
+            ),
+        ] {
+            let response = dispatch(command);
+            let ResponseResult::Ok {
+                payload: ResponsePayload::Agent(agent),
+            } = response.result
+            else {
+                panic!("expected disabled agent reply, got {response:?}");
+            };
+            assert_eq!(agent.status, "denied");
+            assert_eq!(agent.reason.as_deref(), Some("automation_disabled"));
+            assert_eq!(agent.space, expected_space);
+            assert_eq!(agent.url, expected_url);
+        }
+        for command in [
+            Command::Snapshot(SnapshotRequest {
+                tab_id: Some("42".into()),
+                ..Default::default()
+            }),
+            Command::CloseTab(ravel_ipc::CloseTabRequest {
+                tab_id: " 42 ".into(),
+                space: None,
+            }),
+        ] {
+            assert!(matches!(
+                dispatch(command).result,
+                ResponseResult::Error {
+                    code: ErrorCode::AutomationDisabled,
+                    ..
+                }
+            ));
+        }
     }
 
     #[test]
@@ -2920,9 +2498,8 @@ mod forwarding_tests {
     #[test]
     fn silent_peer_times_out_and_oversized_frames_are_distinct() {
         let (stream, _silent_peer) = UnixStream::pair().expect("pair");
-        let err =
-            DaemonState::exchange_automation_request(stream, &tabs(), Duration::from_millis(50))
-                .expect_err("timeout");
+        let err = DaemonState::exchange_request(stream, &tabs(), Duration::from_millis(50))
+            .expect_err("timeout");
         assert_eq!(err.reason(), "shell_timeout");
         let err = ForwardError::from(FrameError::TooLarge {
             limit: MAX_FRAME_BYTES,

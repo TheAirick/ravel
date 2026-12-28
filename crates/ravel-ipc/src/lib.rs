@@ -8,6 +8,7 @@ pub mod paths;
 pub mod protocol;
 pub mod public_web;
 pub mod rules;
+pub mod terminal;
 
 pub use build_info::{
     build_date, build_rev, build_timestamp, build_version, cli_version, format_cli_version,
