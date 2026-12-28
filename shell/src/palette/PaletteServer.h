@@ -4,15 +4,18 @@
 #include <QMetaObject>
 #include <QObject>
 #include <QPointer>
-#include <QSocketNotifier>
 #include <QString>
-#include <QTimer>
 
 #include <cstddef>
-#include <sys/types.h>
+#include <memory>
 #include <vector>
 
 namespace Ravel {
+
+namespace UnixSocket {
+class Listener;
+struct Client;
+}
 
 class PaletteProvider;
 class RavelConfig;
@@ -44,8 +47,8 @@ public:
     bool startListening(QString const& socketPath, QString* outError = nullptr, bool* outAlreadyRunning = nullptr);
     void stop();
 
-    bool isListening() const { return m_listenFd >= 0; }
-    QString socketPath() const { return m_boundPath; }
+    bool isListening() const;
+    QString socketPath() const;
 
     // Synchronous test/verification client helper for sending one NDJSON request line
     // and reading the single-line JSON response.
@@ -57,12 +60,7 @@ public:
         int timeoutMs = kClientReadTimeoutMs);
 
 private:
-    struct PendingClient {
-        int fd { -1 };
-        QSocketNotifier* notifier { nullptr };
-        QTimer* timeoutTimer { nullptr };
-        QByteArray buffer;
-    };
+    using PendingClient = UnixSocket::Client;
 
     void syncListeningToConfig();
     void handleNewConnection();
@@ -77,12 +75,7 @@ private:
     QString m_dynamicSocketPath;
     bool m_dynamicBound { false };
 
-    int m_listenFd { -1 };
-    QSocketNotifier* m_acceptNotifier { nullptr };
-    QString m_boundPath;
-    dev_t m_boundDev { 0 };
-    ino_t m_boundIno { 0 };
-    bool m_hasBoundStat { false };
+    std::unique_ptr<UnixSocket::Listener> m_listener;
     std::vector<PendingClient*> m_clients;
 };
 

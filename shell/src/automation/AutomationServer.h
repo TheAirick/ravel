@@ -5,16 +5,18 @@
 #include <QMetaObject>
 #include <QObject>
 #include <QPointer>
-#include <QSocketNotifier>
 #include <QString>
-#include <QTimer>
 
 #include <cstddef>
 #include <functional>
-#include <sys/types.h>
+#include <memory>
 #include <vector>
 
 namespace Ravel {
+
+namespace UnixSocket {
+class Listener;
+}
 
 class RavelConfig;
 
@@ -97,8 +99,8 @@ public:
     bool startListening(QString const& socketPath, QString* outError = nullptr, bool* outAlreadyRunning = nullptr);
     void stop();
 
-    bool isListening() const { return m_listenFd >= 0; }
-    QString socketPath() const { return m_boundPath; }
+    bool isListening() const;
+    QString socketPath() const;
     int activeClientCount() const { return static_cast<int>(m_clients.size()); }
     void setWriteTimeoutForTesting(int timeoutMs) { m_writeTimeoutMs = timeoutMs > 0 ? timeoutMs : kWriteTimeoutMs; }
 
@@ -112,19 +114,7 @@ public:
         int timeoutMs = 20000);
 
 private:
-    struct PendingClient {
-        quint64 clientId { 0 };
-        qint64 reqId { 0 };
-        int fd { -1 };
-        QSocketNotifier* notifier { nullptr };
-        QSocketNotifier* writeNotifier { nullptr };
-        QTimer* timeoutTimer { nullptr };
-        QByteArray buffer;
-        QByteArray writeBuffer;
-        qsizetype writeOffset { 0 };
-        bool inFlight { false };
-        bool writing { false };
-    };
+    struct PendingClient;
 
     void syncListeningToConfig();
     void handleNewConnection();
@@ -145,12 +135,7 @@ private:
     bool m_stopping { false };
     int m_writeTimeoutMs { kWriteTimeoutMs };
 
-    int m_listenFd { -1 };
-    QSocketNotifier* m_acceptNotifier { nullptr };
-    QString m_boundPath;
-    dev_t m_boundDev { 0 };
-    ino_t m_boundIno { 0 };
-    bool m_hasBoundStat { false };
+    std::unique_ptr<UnixSocket::Listener> m_listener;
     quint64 m_nextClientId { 1 };
     std::vector<PendingClient*> m_clients;
 };

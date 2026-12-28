@@ -2,6 +2,7 @@
 
 #include "config/RavelConfig.h"
 #include "engine/StringUtils.h"
+#include "ipc/UnixSocketHelpers.h"
 
 #include <QDir>
 #include <QFile>
@@ -9,6 +10,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
+#include <QScopeGuard>
+#include <QTimer>
 #include <QUrl>
 
 #include <algorithm>
@@ -16,6 +19,7 @@
 #include <chrono>
 #include <cstring>
 #include <fcntl.h>
+#include <memory>
 #include <poll.h>
 #include <sys/file.h>
 #include <sys/socket.h>
@@ -30,125 +34,6 @@ namespace {
 
 // A running Ravel's answer when it didn't get to read the request in time: it did nothing with it.
 constexpr char kReadTimeoutError[] = "handoff read timeout";
-
-bool set_nonblocking_cloexec(int fd)
-{
-    int const flags = ::fcntl(fd, F_GETFL, 0);
-    if (flags < 0 || ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0)
-        return false;
-    int const fdFlags = ::fcntl(fd, F_GETFD, 0);
-    if (fdFlags < 0 || ::fcntl(fd, F_SETFD, fdFlags | FD_CLOEXEC) < 0)
-        return false;
-    return true;
-}
-
-bool make_sockaddr_un(QString const& socketPath, sockaddr_un& outAddr, QString* outError)
-{
-    QByteArray const utf8 = QFile::encodeName(socketPath);
-    if (utf8.isEmpty() || !socketPath.startsWith(QLatin1Char('/'))) {
-        if (outError)
-            *outError = QStringLiteral("socket path must be an absolute path");
-        return false;
-    }
-    if (static_cast<size_t>(utf8.size()) >= sizeof(outAddr.sun_path)) {
-        if (outError)
-            *outError = QStringLiteral("socket path exceeds Unix sockaddr_un limit");
-        return false;
-    }
-    std::memset(&outAddr, 0, sizeof(outAddr));
-    outAddr.sun_family = AF_UNIX;
-    std::memcpy(outAddr.sun_path, utf8.constData(), static_cast<size_t>(utf8.size()));
-    outAddr.sun_path[utf8.size()] = '\0';
-    return true;
-}
-
-bool ensure_private_socket_dir(QString const& socketPath, QString* outError)
-{
-    QFileInfo const info(socketPath);
-    QString const parentDir = info.absolutePath();
-    if (parentDir.isEmpty() || parentDir == QStringLiteral("/")) {
-        if (outError)
-            *outError = QStringLiteral("invalid socket parent directory");
-        return false;
-    }
-
-    QByteArray const parentUtf8 = QFile::encodeName(parentDir);
-    struct stat st {};
-    bool createdDir = false;
-    if (::lstat(parentUtf8.constData(), &st) != 0) {
-        if (errno != ENOENT) {
-            if (outError)
-                *outError = QStringLiteral("failed to stat socket directory: %1").arg(QString::fromLocal8Bit(std::strerror(errno)));
-            return false;
-        }
-        if (!QDir().mkpath(parentDir)) {
-            if (outError)
-                *outError = QStringLiteral("failed to create socket directory");
-            return false;
-        }
-        createdDir = true;
-        if (::lstat(parentUtf8.constData(), &st) != 0) {
-            if (outError)
-                *outError = QStringLiteral("failed to stat created socket directory");
-            return false;
-        }
-    }
-
-    if (S_ISLNK(st.st_mode) || !S_ISDIR(st.st_mode)) {
-        if (outError)
-            *outError = QStringLiteral("socket parent path is not a real directory");
-        return false;
-    }
-    if (st.st_uid != ::geteuid()) {
-        if (outError)
-            *outError = QStringLiteral("socket parent directory is not owned by current user");
-        return false;
-    }
-
-    if ((st.st_mode & 0777) != 0700) {
-        // Only chmod a directory we just created; NEVER mutate permissions on an existing
-        // directory (such as $HOME if someone passes `--handoff-socket ~/x.sock`).
-        if (!createdDir) {
-            if (outError) {
-                *outError = QStringLiteral("refusing to use existing socket directory with insecure permissions %1 (expected 0700)")
-                                .arg(QString::number(st.st_mode & 0777, 8).rightJustified(4, QLatin1Char('0')));
-            }
-            return false;
-        }
-        if (::chmod(parentUtf8.constData(), 0700) != 0) {
-            if (outError)
-                *outError = QStringLiteral("failed to set 0700 permissions on created socket directory");
-            return false;
-        }
-        struct stat recheck {};
-        if (::lstat(parentUtf8.constData(), &recheck) != 0
-            || S_ISLNK(recheck.st_mode)
-            || !S_ISDIR(recheck.st_mode)
-            || recheck.st_uid != ::geteuid()
-            || (recheck.st_mode & 0777) != 0700) {
-            if (outError)
-                *outError = QStringLiteral("socket directory permissions could not be locked to 0700");
-            return false;
-        }
-    }
-
-    return true;
-}
-
-bool is_live_peer_at(sockaddr_un const& addr)
-{
-    int const probeFd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-    if (probeFd < 0)
-        return false;
-
-    int const rc = ::connect(probeFd, reinterpret_cast<sockaddr const*>(&addr), sizeof(addr));
-    int const err = errno;
-    ::close(probeFd);
-
-    if (rc == 0)
-        return true;
-    return err == EINPROGRESS || err == EAGAIN;
-}
 
 bool is_valid_port_prefix(QString const& afterColon)
 {
@@ -211,27 +96,6 @@ private:
     std::function<void()> m_onSlow;
 };
 
-bool write_all(int fd, QByteArray const& payload, ExchangeClock& clock)
-{
-    qsizetype offset = 0;
-    while (offset < payload.size()) {
-        if (!clock.waitFor(fd, POLLOUT))
-            return false;
-        ssize_t const written = ::send(
-            fd,
-            payload.constData() + offset,
-            static_cast<size_t>(payload.size() - offset),
-            MSG_NOSIGNAL);
-        if (written < 0) {
-            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
-                continue;
-            return false;
-        }
-        offset += static_cast<qsizetype>(written);
-    }
-    return true;
-}
-
 enum class ReadLine {
     Got,
     NothingYet,
@@ -265,6 +129,7 @@ ReadLine read_line_now(int fd, QByteArray& line, size_t maxBytes)
 
 ShellHandoff::ShellHandoff(QObject* parent)
     : QObject(parent)
+    , m_listener(std::make_unique<UnixSocket::Listener>())
 {
 }
 
@@ -475,56 +340,46 @@ ShellHandoff::SendStatus ShellHandoff::sendRequest(
     QByteArray const payload = serializeRequestLine(action, url);
 
     sockaddr_un addr {};
-    if (!make_sockaddr_un(socketPath, addr, outError))
+    if (!UnixSocket::makeAddress(socketPath, addr, outError))
         return SendStatus::NoRunningInstance;
 
     // Verify existing socket path is a real socket owned by current user before connecting.
     QByteArray const pathUtf8 = QFile::encodeName(socketPath);
     struct stat st {};
-    if (::lstat(pathUtf8.constData(), &st) != 0)
+    if (!UnixSocket::checkSocketDir(pathUtf8, false, nullptr) || ::lstat(pathUtf8.constData(), &st) != 0)
         return SendStatus::NoRunningInstance;
-    if (S_ISLNK(st.st_mode) || !S_ISSOCK(st.st_mode) || st.st_uid != ::geteuid()) {
+    if (!UnixSocket::isOwnedSocket(st)) {
         if (outError)
             *outError = QStringLiteral("refusing to connect to insecure handoff socket");
         return SendStatus::NoRunningInstance;
     }
 
-    int const fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    int const fd = UnixSocket::openSocket();
     if (fd < 0)
         return SendStatus::NoRunningInstance;
 
+    auto closeFd = qScopeGuard([fd] { ::close(fd); });
     ExchangeClock clock(timeoutMs, onSlow);
     int rc = ::connect(fd, reinterpret_cast<sockaddr const*>(&addr), sizeof(addr));
-    if (rc < 0 && errno == EAGAIN) {
+    if (rc < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
         // It is there, with more launches waiting in line than fit.
-        ::close(fd);
         if (outError)
             *outError = QStringLiteral("too many launches are waiting for the running instance");
         return SendStatus::PeerError;
     }
-    if (rc < 0 && errno == EINPROGRESS) {
-        if (clock.waitFor(fd, POLLOUT)) {
-            int soErr = 0;
-            socklen_t len = sizeof(soErr);
-            if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &soErr, &len) == 0 && soErr == 0)
-                rc = 0;
-        }
-    }
-    if (rc < 0) {
-        ::close(fd);
+    if (rc < 0 && errno == EINPROGRESS && clock.waitFor(fd, POLLOUT) && UnixSocket::connected(fd))
+        rc = 0;
+    if (rc < 0)
         return SendStatus::NoRunningInstance;
-    }
 
     if (static_cast<size_t>(payload.size()) > kMaxPayloadBytes) {
-        ::close(fd);
         if (outError)
             *outError = QStringLiteral("the link is too long to pass to the Ravel that is already running "
                                        "(over 160 KiB); open it from that window, or close Ravel and open it again");
         return SendStatus::Rejected;
     }
 
-    if (!write_all(fd, payload, clock)) {
-        ::close(fd);
+    if (!UnixSocket::writeAll(fd, payload, clock)) {
         if (outError)
             *outError = QStringLiteral("timed out or failed writing to running instance handoff socket");
         return SendStatus::PeerError;
@@ -541,6 +396,7 @@ ShellHandoff::SendStatus ShellHandoff::sendRequest(
         got = read_line_now(fd, replyLine, 4096);
     }
     ::close(fd);
+    closeFd.dismiss();
     if (got != ReadLine::Got) {
         if (outError)
             *outError = QStringLiteral("timed out or disconnected reading response from running instance");
@@ -569,7 +425,7 @@ int ShellHandoff::claimInstanceLock(QString const& socketPath, bool* outHeldByOt
 {
     if (outHeldByOther)
         *outHeldByOther = false;
-    if (socketPath.isEmpty() || !ensure_private_socket_dir(socketPath, outError))
+    if (socketPath.isEmpty() || !UnixSocket::checkSocketDir(QFile::encodeName(socketPath), true, outError))
         return -1;
     QByteArray const lockPath = QFile::encodeName(QFileInfo(socketPath).dir().filePath(QStringLiteral("shell.lock")));
     int const fd = ::open(lockPath.constData(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
@@ -644,99 +500,21 @@ ShellHandoff::LaunchOutcome ShellHandoff::handOverOrClaim(QString const& socketP
     }
 }
 
+bool ShellHandoff::isListening() const
+{
+    return m_listener->isListening();
+}
+
+QString ShellHandoff::socketPath() const
+{
+    return m_listener->path();
+}
+
 bool ShellHandoff::startListening(QString const& socketPath, QString* outError, bool* outAlreadyRunning)
 {
-    if (outAlreadyRunning)
-        *outAlreadyRunning = false;
-
     stop();
-
-    sockaddr_un addr {};
-    if (!make_sockaddr_un(socketPath, addr, outError))
-        return false;
-
-    if (!ensure_private_socket_dir(socketPath, outError))
-        return false;
-
-    QByteArray const pathUtf8 = QFile::encodeName(socketPath);
-    struct stat existingSt {};
-    if (::lstat(pathUtf8.constData(), &existingSt) == 0) {
-        if (S_ISLNK(existingSt.st_mode) || !S_ISSOCK(existingSt.st_mode)) {
-            if (outError)
-                *outError = QStringLiteral("refusing to overwrite non-socket file at handoff path");
-            return false;
-        }
-        if (existingSt.st_uid != ::geteuid()) {
-            if (outError)
-                *outError = QStringLiteral("refusing to touch handoff socket owned by another user");
-            return false;
-        }
-        if (is_live_peer_at(addr)) {
-            if (outAlreadyRunning)
-                *outAlreadyRunning = true;
-            if (outError)
-                *outError = QStringLiteral("another ravel-shell instance is already listening");
-            return false;
-        }
-        // Connect-test confirmed the socket is stale; safe to unlink.
-        if (::unlink(pathUtf8.constData()) != 0 && errno != ENOENT) {
-            if (outError)
-                *outError = QStringLiteral("failed to remove stale handoff socket");
-            return false;
-        }
-    }
-
-    int const fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-    if (fd < 0) {
-        if (outError)
-            *outError = QStringLiteral("failed to create Unix domain socket");
-        return false;
-    }
-
-    if (::bind(fd, reinterpret_cast<sockaddr const*>(&addr), sizeof(addr)) != 0) {
-        int const bindErr = errno;
-        ::close(fd);
-        if (bindErr == EADDRINUSE && is_live_peer_at(addr)) {
-            if (outAlreadyRunning)
-                *outAlreadyRunning = true;
-            if (outError)
-                *outError = QStringLiteral("another ravel-shell instance bound the socket concurrently");
-        } else if (outError) {
-            *outError = QStringLiteral("failed to bind handoff socket: %1").arg(QString::fromLocal8Bit(std::strerror(bindErr)));
-        }
-        return false;
-    }
-
-    if (::chmod(pathUtf8.constData(), 0600) != 0) {
-        ::close(fd);
-        ::unlink(pathUtf8.constData());
-        if (outError)
-            *outError = QStringLiteral("failed to lock handoff socket permissions to 0600");
-        return false;
-    }
-
-    if (::listen(fd, 16) != 0) {
-        ::close(fd);
-        ::unlink(pathUtf8.constData());
-        if (outError)
-            *outError = QStringLiteral("failed to listen on handoff socket");
-        return false;
-    }
-
-    struct stat boundSt {};
-    if (::lstat(pathUtf8.constData(), &boundSt) == 0) {
-        m_boundDev = boundSt.st_dev;
-        m_boundIno = boundSt.st_ino;
-        m_hasBoundStat = true;
-    } else {
-        m_hasBoundStat = false;
-    }
-
-    m_listenFd = fd;
-    m_boundPath = socketPath;
-    m_acceptNotifier = new QSocketNotifier(m_listenFd, QSocketNotifier::Read, this);
-    connect(m_acceptNotifier, &QSocketNotifier::activated, this, &ShellHandoff::handleNewConnection);
-    return true;
+    return m_listener->start(socketPath, QStringLiteral("handoff"), 16, {}, this,
+        [this] { handleNewConnection(); }, outError, outAlreadyRunning);
 }
 
 void ShellHandoff::stop()
@@ -744,62 +522,12 @@ void ShellHandoff::stop()
     while (!m_clients.empty())
         destroyClient(m_clients.back());
 
-    if (m_acceptNotifier) {
-        m_acceptNotifier->setEnabled(false);
-        delete m_acceptNotifier;
-        m_acceptNotifier = nullptr;
-    }
-
-    if (m_listenFd >= 0) {
-        ::close(m_listenFd);
-        m_listenFd = -1;
-    }
-
-    if (!m_boundPath.isEmpty()) {
-        QByteArray const pathUtf8 = QFile::encodeName(m_boundPath);
-        struct stat st {};
-        if (::lstat(pathUtf8.constData(), &st) == 0
-            && S_ISSOCK(st.st_mode)
-            && st.st_uid == ::geteuid()
-            && (!m_hasBoundStat || (st.st_dev == m_boundDev && st.st_ino == m_boundIno))) {
-            ::unlink(pathUtf8.constData());
-        }
-        m_boundPath.clear();
-        m_hasBoundStat = false;
-    }
+    m_listener->stop();
 }
 
 void ShellHandoff::handleNewConnection()
 {
-    while (m_listenFd >= 0) {
-        int const clientFd = ::accept(m_listenFd, nullptr, nullptr);
-        if (clientFd < 0) {
-            if (errno == EINTR)
-                continue;
-            break;
-        }
-        if (!set_nonblocking_cloexec(clientFd)) {
-            ::close(clientFd);
-            continue;
-        }
-        // Cap concurrent pending handoff clients to avoid resource exhaustion.
-        if (m_clients.size() >= 16) {
-            ::close(clientFd);
-            continue;
-        }
-
-        auto* client = new PendingClient;
-        client->fd = clientFd;
-        client->notifier = new QSocketNotifier(clientFd, QSocketNotifier::Read, this);
-        client->timeoutTimer = new QTimer(this);
-        client->timeoutTimer->setSingleShot(true);
-        client->timeoutTimer->setInterval(kDefaultServerClientReadTimeoutMs);
-
-        m_clients.push_back(client);
-
-        connect(client->notifier, &QSocketNotifier::activated, this, [this, client]() {
-            handleClientReadable(client);
-        });
+    while (auto* client = m_listener->acceptClient(this, m_clients, kDefaultServerClientReadTimeoutMs, &ShellHandoff::handleClientReadable)) {
         connect(client->timeoutTimer, &QTimer::timeout, this, [this, client]() {
             // After a busy spell the request can be here already, only not read yet (RAV-252).
             if (!handleClientReadable(client))
@@ -814,45 +542,29 @@ bool ShellHandoff::handleClientReadable(PendingClient* client)
     if (!client || client->fd < 0)
         return true;
 
-    char chunk[16384];
-    while (true) {
-        ssize_t const n = ::recv(client->fd, chunk, sizeof(chunk), 0);
-        if (n < 0) {
-            if (errno == EINTR)
-                continue;
-            if (errno == EAGAIN || errno == EWOULDBLOCK)
-                break;
-            destroyClient(client);
-            return true;
-        }
-        if (n == 0) {
-            // Peer closed write side; process whatever we buffered.
-            if (client->buffer.isEmpty()) {
-                destroyClient(client);
-                return true;
-            }
-            break;
-        }
-        client->buffer.append(chunk, static_cast<qsizetype>(n));
-        bool const chunkHasNewline = std::memchr(chunk, '\n', static_cast<size_t>(n)) != nullptr;
-        if (static_cast<size_t>(client->buffer.size()) > kMaxPayloadBytes + 1) {
-            finishClient(client, false, QStringLiteral("handoff payload exceeds 160 KiB limit"));
-            return true;
-        }
-        if (chunkHasNewline)
-            break;
-    }
-
-    qsizetype const nl = client->buffer.indexOf('\n');
-    if (nl < 0) {
-        // Wait for newline unless EOF was reached (detected via non-empty buffer after 0-byte read).
-        char peekByte = 0;
-        ssize_t const peekRc = ::recv(client->fd, &peekByte, 1, MSG_PEEK);
-        if (peekRc != 0)
+    switch (UnixSocket::readRequest<16384>(*client, kMaxPayloadBytes)) {
+    case UnixSocket::ReadResult::Pending: {
+        // A half-close may have arrived between EAGAIN and the timeout's last check.
+        char byte;
+        ssize_t n;
+        do {
+            n = ::recv(client->fd, &byte, 1, MSG_PEEK);
+        } while (n < 0 && errno == EINTR);
+        if (n != 0)
             return false;
+        break;
+    }
+    case UnixSocket::ReadResult::Closed:
+        destroyClient(client);
+        return true;
+    case UnixSocket::ReadResult::TooLarge:
+        finishClient(client, false, QStringLiteral("handoff payload exceeds 160 KiB limit"));
+        return true;
+    case UnixSocket::ReadResult::Ready:
+        break;
     }
 
-    QByteArray line = (nl >= 0) ? client->buffer.left(nl) : client->buffer;
+    QByteArray const line = client->buffer;
     ParsedRequest req;
     QString err;
     if (!parseRequestLine(line, req, &err)) {
@@ -878,7 +590,7 @@ bool ShellHandoff::finishClient(PendingClient* client, bool ok, QString const& e
         if (!ok && !errorMessage.isEmpty())
             reply.insert(QStringLiteral("error"), errorMessage);
         QByteArray const bytes = QJsonDocument(reply).toJson(QJsonDocument::Compact) + '\n';
-        sent = ::send(client->fd, bytes.constData(), static_cast<size_t>(bytes.size()), MSG_NOSIGNAL) == bytes.size();
+        sent = UnixSocket::sendNow(client->fd, bytes);
     }
     destroyClient(client);
     return sent;
@@ -886,27 +598,7 @@ bool ShellHandoff::finishClient(PendingClient* client, bool ok, QString const& e
 
 void ShellHandoff::destroyClient(PendingClient* client)
 {
-    if (!client)
-        return;
-    auto it = std::find(m_clients.begin(), m_clients.end(), client);
-    if (it != m_clients.end())
-        m_clients.erase(it);
-
-    if (client->timeoutTimer) {
-        client->timeoutTimer->stop();
-        delete client->timeoutTimer;
-        client->timeoutTimer = nullptr;
-    }
-    if (client->notifier) {
-        client->notifier->setEnabled(false);
-        delete client->notifier;
-        client->notifier = nullptr;
-    }
-    if (client->fd >= 0) {
-        ::close(client->fd);
-        client->fd = -1;
-    }
-    delete client;
+    UnixSocket::destroyClient(m_clients, client);
 }
 
 }
