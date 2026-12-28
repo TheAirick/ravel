@@ -282,12 +282,28 @@ fn fuzz_corpus() -> Vec<Value> {
         .collect()
 }
 
+/// Serialize a JSON array with one compact object per line (`[\n  {...},\n  ...\n]\n`).
+/// Keeps `fuzz.expected.json` valid JSON for both Rust and Qt while keeping diffs one line per case.
+fn format_compact_array(items: &[Value]) -> String {
+    let mut out = String::from("[\n");
+    for (idx, item) in items.iter().enumerate() {
+        out.push_str("  ");
+        out.push_str(&serde_json::to_string(item).expect("json"));
+        if idx + 1 < items.len() {
+            out.push(',');
+        }
+        out.push('\n');
+    }
+    out.push_str("]\n");
+    out
+}
+
 #[test]
 fn config_parity_fuzz_corpus_matches() {
     let corpus = fuzz_corpus();
     let path = fixtures_dir().join("fuzz.expected.json");
     if updating() {
-        let text = serde_json::to_string_pretty(&Value::Array(corpus)).expect("json") + "\n";
+        let text = format_compact_array(&corpus);
         fs::write(&path, text).expect("write fuzz corpus");
         return;
     }
