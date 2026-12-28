@@ -5,15 +5,6 @@ import Ravel.Shell
 SettingsFallbackRows {
     id: fallbackRoot
 
-    property bool confirmReset: false
-
-    Timer {
-        id: resetConfirmTimer
-        interval: 3000
-        repeat: false
-        onTriggered: fallbackRoot.confirmReset = false
-    }
-
     width: parent ? parent.width : 0
     spacing: Theme.settingsGroupGap
 
@@ -37,41 +28,10 @@ SettingsFallbackRows {
     }
 
     // Two-click footer reset button
-    Item {
-        width: parent.width
-        height: 28
-
-        Text {
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            text: fallbackRoot.confirmReset ? qsTr("Click again to reset") : qsTr("Reset Fallback Browser")
-            color: fallbackRoot.confirmReset
-                ? Theme.danger
-                : (resetFbMouse.containsMouse ? Theme.textPrimary : Theme.textTertiary)
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontSmall + 1
-            font.weight: Theme.fontWeightMedium
-            font.hintingPreference: Font.PreferNoHinting
-            opacity: fallbackRoot.controlsEnabled ? 1.0 : 0.45
-
-            MouseArea {
-                id: resetFbMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                enabled: fallbackRoot.controlsEnabled
-                cursorShape: Qt.PointingHandCursor
-                onClicked: {
-                    if (fallbackRoot.confirmReset) {
-                        resetConfirmTimer.stop()
-                        fallbackRoot.confirmReset = false
-                        fallbackRoot.customCommandOpen = false
-                        RavelConfig.resetCategory("fallback")
-                    } else {
-                        fallbackRoot.confirmReset = true
-                        resetConfirmTimer.restart()
-                    }
-                }
-            }
-        }
+    SettingsResetFooter {
+        label: qsTr("Reset Fallback Browser")
+        category: "fallback"
+        enabledState: fallbackRoot.controlsEnabled
+        onResetTriggered: fallbackRoot.customCommandOpen = false
     }
 }

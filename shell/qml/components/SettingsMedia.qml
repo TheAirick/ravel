@@ -5,15 +5,6 @@ import Ravel.Shell
 SettingsMediaRows {
     id: mediaRoot
 
-    property bool confirmReset: false
-
-    Timer {
-        id: resetConfirmTimer
-        interval: 3000
-        repeat: false
-        onTriggered: mediaRoot.confirmReset = false
-    }
-
     width: parent ? parent.width : 0
     spacing: Theme.settingsGroupGap
 
@@ -46,40 +37,9 @@ SettingsMediaRows {
     }
 
     // Two-click footer reset button
-    Item {
-        width: parent.width
-        height: 28
-
-        Text {
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            text: mediaRoot.confirmReset ? qsTr("Click again to reset") : qsTr("Reset Media")
-            color: mediaRoot.confirmReset
-                ? Theme.danger
-                : (resetMediaMouse.containsMouse ? Theme.textPrimary : Theme.textTertiary)
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontSmall + 1
-            font.weight: Theme.fontWeightMedium
-            font.hintingPreference: Font.PreferNoHinting
-            opacity: mediaRoot.controlsEnabled ? 1.0 : 0.45
-
-            MouseArea {
-                id: resetMediaMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                enabled: mediaRoot.controlsEnabled
-                cursorShape: Qt.PointingHandCursor
-                onClicked: {
-                    if (mediaRoot.confirmReset) {
-                        resetConfirmTimer.stop()
-                        mediaRoot.confirmReset = false
-                        RavelConfig.resetCategory("page:media")
-                    } else {
-                        mediaRoot.confirmReset = true
-                        resetConfirmTimer.restart()
-                    }
-                }
-            }
-        }
+    SettingsResetFooter {
+        label: qsTr("Reset Media")
+        category: "page:media"
+        enabledState: mediaRoot.controlsEnabled
     }
 }

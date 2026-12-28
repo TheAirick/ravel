@@ -46,8 +46,6 @@ GlassPopup {
     property bool _scrollToThisSiteOnOpen: false
     property string _openWorkspaceId: ""
 
-    readonly property int cardRadius: Theme.glassRadius
-    readonly property int radius: cardRadius
     readonly property bool hasSubmenuOpen: siteControls.hasOpenHostedFlyout
     readonly property int contentW: Math.max(180, Theme.siteControlsW - 2 * Theme.popoutPad)
     readonly property int tileGap: 6
@@ -100,7 +98,30 @@ GlassPopup {
     readonly property bool showSendToTool: !siteControls.isInternalPage && RavelConfig.actionsEnabled && Boolean(siteControls.site.sendTo && siteControls.site.sendTo.length > 0)
     readonly property bool showToolsSection: siteControls.showAutofillTool || siteControls.showBoostTool || siteControls.showSendToTool
 
-    readonly property bool showBoostRow: !siteControls.isInternalPage && RavelConfig.boostsEnabled && Boolean(siteControls.site.boost && siteControls.site.boost.eligible)
+    readonly property bool showBoostRow: siteControls.showBoostTool
+    function createStarterBoost(): void {
+        const b = siteControls.site.boost
+        if (!b)
+            return
+        const res = BoostsManager.createStarterBoost(String(b.host || ""))
+        if (res && res.ok)
+            siteControls.boostCreatedToastRequested(String(res.domain || b.host || ""))
+        siteControls.refresh()
+    }
+    function openAutomationSettings(): void {
+        siteControls._suppressFocusReturnOnClose = true
+        siteControls.close()
+        siteControls.settingsRequested("automation")
+    }
+    function setBackgroundReadsAllowed(allow: bool): void {
+        if (siteControls.readsIsWiderRule)
+            return
+        const sid = String(siteControls.site.spaceId || "")
+        if (allow)
+            RavelConfig.addSpaceAutomationDomain(sid, siteControls.readsHost)
+        else
+            RavelConfig.removeSpaceAutomationDomain(sid, siteControls.readsPattern)
+    }
     readonly property string privacyHost: RavelConfig.privacySiteHostForUrl(String(siteControls.site.url || ""))
     readonly property bool showContentBlockerRow: !siteControls.isInternalPage && siteControls.isWebUrl
         && siteControls.privacyHost.length > 0
@@ -963,14 +984,10 @@ GlassPopup {
                                 const b = siteControls.site.boost
                                 if (!b)
                                     return
-                                if (!b.exists) {
-                                    const res = BoostsManager.createStarterBoost(String(b.host || ""))
-                                    if (res && res.ok)
-                                        siteControls.boostCreatedToastRequested(String(res.domain || b.host || ""))
-                                    siteControls.refresh()
-                                } else {
+                                if (!b.exists)
+                                    siteControls.createStarterBoost()
+                                else
                                     BoostsManager.openBoostFile(String(b.domain || ""))
-                                }
                             }
                         }
 
@@ -1104,13 +1121,7 @@ GlassPopup {
                             Keys.onSpacePressed: boostCreateBtn.createNow()
 
                             function createNow(): void {
-                                const b = siteControls.site.boost
-                                if (!b)
-                                    return
-                                const res = BoostsManager.createStarterBoost(String(b.host || ""))
-                                if (res && res.ok)
-                                    siteControls.boostCreatedToastRequested(String(res.domain || b.host || ""))
-                                siteControls.refresh()
+                                siteControls.createStarterBoost()
                             }
 
                             Text {
@@ -1200,18 +1211,10 @@ GlassPopup {
                             : ""
                         onRowClicked: {
                             if (siteControls.readsTrust === "off") {
-                                siteControls._suppressFocusReturnOnClose = true
-                                siteControls.close()
-                                siteControls.settingsRequested("automation")
+                                siteControls.openAutomationSettings()
                                 return
                             }
-                            if (siteControls.readsIsWiderRule)
-                                return
-                            const sid = String(siteControls.site.spaceId || "")
-                            if (siteControls.readsAllowed)
-                                RavelConfig.removeSpaceAutomationDomain(sid, siteControls.readsPattern)
-                            else
-                                RavelConfig.addSpaceAutomationDomain(sid, siteControls.readsHost)
+                            siteControls.setBackgroundReadsAllowed(!siteControls.readsAllowed)
                         }
 
                         IconButton {
@@ -1224,11 +1227,7 @@ GlassPopup {
                             iconName: "chevron-right"
                             activeGlyphColor: Theme.iconSecondary
                             hoverGlyphColor: Theme.iconPrimary
-                            onClicked: {
-                                siteControls._suppressFocusReturnOnClose = true
-                                siteControls.close()
-                                siteControls.settingsRequested("automation")
-                            }
+                            onClicked: siteControls.openAutomationSettings()
                         }
 
                         SettingsToggle {
@@ -1239,13 +1238,7 @@ GlassPopup {
                             enabled: !siteControls.readsIsWiderRule
                             opacity: enabled ? 1.0 : 0.45
                             onActivated: function(v) {
-                                if (siteControls.readsIsWiderRule)
-                                    return
-                                const sid = String(siteControls.site.spaceId || "")
-                                if (Boolean(v))
-                                    RavelConfig.addSpaceAutomationDomain(sid, siteControls.readsHost)
-                                else
-                                    RavelConfig.removeSpaceAutomationDomain(sid, siteControls.readsPattern)
+                                siteControls.setBackgroundReadsAllowed(Boolean(v))
                             }
                         }
                     }
@@ -1427,22 +1420,14 @@ GlassPopup {
                     activeFocusOnTab: true
                     tooltipText: qsTr("More options")
                     onClicked: siteControls._toggleMoreMenu(false)
-                    Keys.onReturnPressed: function(event) {
+                    function activateMoreFromKeyboard(event) {
                         siteControls._toggleMoreMenu(true)
                         event.accepted = true
                     }
-                    Keys.onEnterPressed: function(event) {
-                        siteControls._toggleMoreMenu(true)
-                        event.accepted = true
-                    }
-                    Keys.onSpacePressed: function(event) {
-                        siteControls._toggleMoreMenu(true)
-                        event.accepted = true
-                    }
-                    Keys.onRightPressed: function(event) {
-                        siteControls._toggleMoreMenu(true)
-                        event.accepted = true
-                    }
+                    Keys.onReturnPressed: function(event) { activateMoreFromKeyboard(event) }
+                    Keys.onEnterPressed: function(event) { activateMoreFromKeyboard(event) }
+                    Keys.onSpacePressed: function(event) { activateMoreFromKeyboard(event) }
+                    Keys.onRightPressed: function(event) { activateMoreFromKeyboard(event) }
                 }
             }
         }

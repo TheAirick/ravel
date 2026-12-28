@@ -30,7 +30,7 @@ Item {
     width: parent ? parent.width : 268
     activeFocusOnTab: row.visible && row.clickableRow && row.rowEnabled
 
-    Keys.onReturnPressed: function(event) {
+    function activateFromKeyboard(event) {
         if (!row.clickableRow || !row.rowEnabled)
             return
         if (row.hasSubmenu)
@@ -39,24 +39,10 @@ Item {
             row.rowClicked()
         event.accepted = true
     }
-    Keys.onEnterPressed: function(event) {
-        if (!row.clickableRow || !row.rowEnabled)
-            return
-        if (row.hasSubmenu)
-            row.submenuKeyboardRequested()
-        else
-            row.rowClicked()
-        event.accepted = true
-    }
-    Keys.onSpacePressed: function(event) {
-        if (!row.clickableRow || !row.rowEnabled)
-            return
-        if (row.hasSubmenu)
-            row.submenuKeyboardRequested()
-        else
-            row.rowClicked()
-        event.accepted = true
-    }
+
+    Keys.onReturnPressed: function(event) { row.activateFromKeyboard(event) }
+    Keys.onEnterPressed: function(event) { row.activateFromKeyboard(event) }
+    Keys.onSpacePressed: function(event) { row.activateFromKeyboard(event) }
     Keys.onRightPressed: function(event) {
         if (!row.hasSubmenu || !row.clickableRow || !row.rowEnabled)
             return

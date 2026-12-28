@@ -15,7 +15,6 @@ Item {
     property bool pressed: false
     property bool stackOpen: false
     property color fillA: Theme.withA(Theme.workspaceAccentAnimated, 0.20)
-    property color fillB: fillA
     property color ringA: Theme.withA(Theme.workspaceAccentAnimated, 0.90)
     property color ringB: ringA
     property color ringTL: ringA

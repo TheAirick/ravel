@@ -5,15 +5,6 @@ import Ravel.Shell
 SettingsAppearanceRows {
     id: appearanceRoot
 
-    property bool confirmReset: false
-
-    Timer {
-        id: resetConfirmTimer
-        interval: 3000
-        repeat: false
-        onTriggered: appearanceRoot.confirmReset = false
-    }
-
     width: parent ? parent.width : 0
     spacing: Theme.settingsGroupGap
 
@@ -81,6 +72,13 @@ SettingsAppearanceRows {
         width: parent.width
         height: 28
 
+        SettingsResetFooter {
+            anchors.fill: parent
+            label: qsTr("Reset Appearance")
+            category: "appearance"
+            enabledState: appearanceRoot.controlsEnabled
+        }
+
         Text {
             objectName: "settingsButton_showWelcome"
             anchors.left: parent.left
@@ -98,38 +96,6 @@ SettingsAppearanceRows {
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
                 onClicked: OnboardingManager.show()
-            }
-        }
-
-        Text {
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            text: appearanceRoot.confirmReset ? qsTr("Click again to reset") : qsTr("Reset Appearance")
-            color: appearanceRoot.confirmReset
-                ? Theme.danger
-                : (resetAppMouse.containsMouse ? Theme.textPrimary : Theme.textTertiary)
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontSmall + 1
-            font.weight: Theme.fontWeightMedium
-            font.hintingPreference: Font.PreferNoHinting
-            opacity: appearanceRoot.controlsEnabled ? 1.0 : 0.45
-
-            MouseArea {
-                id: resetAppMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                enabled: appearanceRoot.controlsEnabled
-                cursorShape: Qt.PointingHandCursor
-                onClicked: {
-                    if (appearanceRoot.confirmReset) {
-                        resetConfirmTimer.stop()
-                        appearanceRoot.confirmReset = false
-                        RavelConfig.resetCategory("appearance")
-                    } else {
-                        appearanceRoot.confirmReset = true
-                        resetConfirmTimer.restart()
-                    }
-                }
             }
         }
     }

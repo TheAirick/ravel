@@ -7,6 +7,70 @@ import Ravel.Shell
 GlassPopup {
     id: card
 
+    component MenuReducedEnterTransition: Transition {
+        NumberAnimation {
+            property: "opacity"
+            from: 0.0
+            to: 1.0
+            duration: Motion.menuFadeIn
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: Motion.emilEaseOut
+        }
+    }
+
+    component MenuExitFullTransition: Transition {
+        id: exitFullTrans
+        property var owner: null
+        ParallelAnimation {
+            onStarted: if (exitFullTrans.owner) exitFullTrans.owner._openIntent = false
+            NumberAnimation {
+                property: "opacity"
+                from: 1.0
+                to: 0.0
+                duration: Motion.menuOut
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Motion.menuOutCurve
+            }
+            NumberAnimation {
+                property: "scale"
+                from: 1.0
+                to: Motion.menuLeaveScale
+                duration: Motion.menuOut
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Motion.menuOutCurve
+            }
+        }
+    }
+
+    component MenuExitReducedTransition: Transition {
+        id: exitReducedTrans
+        property var owner: null
+        NumberAnimation {
+            onStarted: if (exitReducedTrans.owner) exitReducedTrans.owner._openIntent = false
+            property: "opacity"
+            from: 1.0
+            to: 0.0
+            duration: Motion.menuFadeOut
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: Motion.menuOutCurve
+        }
+    }
+
+    function _syncMenuTransitions(popup, fullEnter, reducedEnter, fullExit, reducedExit) {
+        if (popup.visible)
+            return
+        if (!Motion.fadesAllowed) {
+            popup.enter = null
+            popup.exit = null
+        } else if (Motion.reducedMotion) {
+            popup.enter = reducedEnter
+            popup.exit = reducedExit
+        } else {
+            popup.enter = fullEnter
+            popup.exit = fullExit
+        }
+    }
+
     property var menuItems: []
     property int cardMinWidth: 210
     property int cardMaxWidth: 340
@@ -1021,88 +1085,31 @@ GlassPopup {
     property Transition _cardEnterTransition: Transition {
         ParallelAnimation {
             NumberAnimation {
-                id: cardEnterOpAnim
                 property: "opacity"
                 from: 0.0
                 to: 1.0
+                duration: Motion.menuIn
                 easing.type: Easing.BezierSpline
                 easing.bezierCurve: Motion.emilEaseOut
             }
             NumberAnimation {
-                id: cardEnterScaleAnim
                 property: "scale"
                 from: Motion.menuFromScale
                 to: 1.0
+                duration: Motion.menuIn
                 easing.type: Easing.BezierSpline
                 easing.bezierCurve: Motion.menuInCurve
             }
         }
     }
 
-    property Transition _cardReducedEnterTransition: Transition {
-        NumberAnimation {
-            id: cardReducedEnterOpAnim
-            property: "opacity"
-            from: 0.0
-            to: 1.0
-            easing.type: Easing.BezierSpline
-            easing.bezierCurve: Motion.emilEaseOut
-        }
-    }
-
-    property Transition _cardExitTransition: Transition {
-        ParallelAnimation {
-            onStarted: card._openIntent = false
-            NumberAnimation {
-                id: cardExitOpAnim
-                property: "opacity"
-                from: 1.0
-                to: 0.0
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.menuOutCurve
-            }
-            NumberAnimation {
-                id: cardExitScaleAnim
-                property: "scale"
-                from: 1.0
-                to: Motion.menuLeaveScale
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.menuOutCurve
-            }
-        }
-    }
-
-    property Transition _cardReducedExitTransition: Transition {
-        NumberAnimation {
-            id: cardReducedExitOpAnim
-            onStarted: card._openIntent = false
-            property: "opacity"
-            from: 1.0
-            to: 0.0
-            easing.type: Easing.BezierSpline
-            easing.bezierCurve: Motion.menuOutCurve
-        }
-    }
+    property Transition _cardReducedEnterTransition: MenuReducedEnterTransition {}
+    property Transition _cardExitTransition: MenuExitFullTransition { owner: card }
+    property Transition _cardReducedExitTransition: MenuExitReducedTransition { owner: card }
 
     function syncCardTransitions() {
-        if (visible)
-            return
-        if (!Motion.fadesAllowed) {
-            enter = null
-            exit = null
-        } else if (Motion.reducedMotion) {
-            cardReducedEnterOpAnim.duration = Motion.menuFadeIn
-            cardReducedExitOpAnim.duration = Motion.menuFadeOut
-            enter = _cardReducedEnterTransition
-            exit = _cardReducedExitTransition
-        } else {
-            cardEnterOpAnim.duration = Motion.menuIn
-            cardEnterScaleAnim.duration = Motion.menuIn
-            cardExitOpAnim.duration = Motion.menuOut
-            cardExitScaleAnim.duration = Motion.menuOut
-            enter = _cardEnterTransition
-            exit = _cardExitTransition
-        }
+        _syncMenuTransitions(card, _cardEnterTransition, _cardReducedEnterTransition,
+            _cardExitTransition, _cardReducedExitTransition)
     }
 
     Component.onCompleted: syncCardTransitions()
@@ -1295,98 +1302,40 @@ GlassPopup {
         property Transition _subEnterFull: Transition {
             ParallelAnimation {
                 NumberAnimation {
-                    id: subEnterOpAnim
                     property: "opacity"
                     from: 0.0
                     to: 1.0
+                    duration: Motion.menuIn
                     easing.type: Easing.BezierSpline
                     easing.bezierCurve: Motion.emilEaseOut
                 }
                 NumberAnimation {
-                    id: subEnterScaleAnim
                     property: "scale"
                     from: Motion.menuFromScale
                     to: 1.0
+                    duration: Motion.menuIn
                     easing.type: Easing.BezierSpline
                     easing.bezierCurve: Motion.menuInCurve
                 }
                 NumberAnimation {
-                    id: subEnterSlideAnim
                     target: submenuPopup
                     property: "slideOffsetX"
                     from: submenuPopup.slideFromX
                     to: 0.0
+                    duration: Motion.menuIn
                     easing.type: Easing.BezierSpline
                     easing.bezierCurve: Motion.menuInCurve
                 }
             }
         }
 
-        property Transition _subEnterReduced: Transition {
-            NumberAnimation {
-                id: subEnterReducedOpAnim
-                property: "opacity"
-                from: 0.0
-                to: 1.0
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.emilEaseOut
-            }
-        }
-
-        property Transition _subExitFull: Transition {
-            ParallelAnimation {
-                onStarted: submenuPopup._openIntent = false
-                NumberAnimation {
-                    id: subExitOpAnim
-                    property: "opacity"
-                    from: 1.0
-                    to: 0.0
-                    easing.type: Easing.BezierSpline
-                    easing.bezierCurve: Motion.menuOutCurve
-                }
-                NumberAnimation {
-                    id: subExitScaleAnim
-                    property: "scale"
-                    from: 1.0
-                    to: Motion.menuLeaveScale
-                    easing.type: Easing.BezierSpline
-                    easing.bezierCurve: Motion.menuOutCurve
-                }
-            }
-        }
-
-        property Transition _subExitReduced: Transition {
-            NumberAnimation {
-                id: subExitReducedOpAnim
-                onStarted: submenuPopup._openIntent = false
-                property: "opacity"
-                from: 1.0
-                to: 0.0
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.menuOutCurve
-            }
-        }
+        property Transition _subEnterReduced: MenuReducedEnterTransition {}
+        property Transition _subExitFull: MenuExitFullTransition { owner: submenuPopup }
+        property Transition _subExitReduced: MenuExitReducedTransition { owner: submenuPopup }
 
         function syncSubmenuTransitions() {
-            if (visible)
-                return
-            if (!Motion.fadesAllowed) {
-                enter = null
-                exit = null
-            } else if (Motion.reducedMotion) {
-                subEnterReducedOpAnim.duration = Motion.menuFadeIn
-                subExitReducedOpAnim.duration = Motion.menuFadeOut
-                enter = _subEnterReduced
-                exit = _subExitReduced
-            } else {
-                subEnterOpAnim.duration = Motion.menuIn
-                subEnterScaleAnim.duration = Motion.menuIn
-                subEnterSlideAnim.duration = Motion.menuIn
-                subExitOpAnim.duration = Motion.menuOut
-                subExitScaleAnim.duration = Motion.menuOut
-                enter = _subEnterFull
-                exit = _subExitFull
-            }
+            card._syncMenuTransitions(submenuPopup, _subEnterFull, _subEnterReduced,
+                _subExitFull, _subExitReduced)
         }
 
         Component.onCompleted: syncSubmenuTransitions()

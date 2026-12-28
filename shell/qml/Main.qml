@@ -159,36 +159,7 @@ Window {
         peekWindow.dismissPeek()
     }
 
-    function toggleSettings(section) {
-        var sec = section ? String(section).trim() : ""
-        VimHintController.dismiss()
-        if (commandPalette.isOpen)
-            commandPalette.closePalette()
-        if (historyPopover.isOpen)
-            historyPopover.closeHistory()
-        if (webCanvas.webContextMenuOpen && webCanvas.webContextMenuPopup)
-            webCanvas.webContextMenuPopup.closeInternally()
-        if (webCanvas.autofillPopupOpen && webCanvas.autofillPopupItem)
-            webCanvas.autofillPopupItem.closeInternally()
-        if (root.isHtmlFullscreen) {
-            tabManager.exitActiveHtmlFullscreen()
-            root.exitHtmlFullscreenUi(true)
-        }
-        if (root.isZeroChrome) {
-            if (RavelConfig.peekEnabled) {
-                if (peekWindow.visible && peekWindow.internalPage === "settings" && sec.length === 0) {
-                    peekWindow.dismissPeek()
-                } else {
-                    var targetUrl = tabManager.settingsUrlForRoute(sec)
-                    root.openPeekWindow(targetUrl, false)
-                }
-                return
-            }
-        }
-        tabManager.toggleSettings(sec)
-    }
-
-    function openSettings(section) {
+    function _openOrToggleSettings(section, toggle) {
         var sec = section ? String(section).trim() : ""
         VimHintController.dismiss()
         if (commandPalette.isOpen)
@@ -204,11 +175,26 @@ Window {
             root.exitHtmlFullscreenUi(true)
         }
         if (root.isZeroChrome && RavelConfig.peekEnabled) {
-            var targetUrl = tabManager.settingsUrlForRoute(sec)
-            root.openPeekWindow(targetUrl, false)
+            if (toggle && peekWindow.visible && peekWindow.internalPage === "settings" && sec.length === 0) {
+                peekWindow.dismissPeek()
+            } else {
+                var targetUrl = tabManager.settingsUrlForRoute(sec)
+                root.openPeekWindow(targetUrl, false)
+            }
             return
         }
-        tabManager.openSettings(sec)
+        if (toggle)
+            tabManager.toggleSettings(sec)
+        else
+            tabManager.openSettings(sec)
+    }
+
+    function toggleSettings(section) {
+        _openOrToggleSettings(section, true)
+    }
+
+    function openSettings(section) {
+        _openOrToggleSettings(section, false)
     }
 
     function openSettingsTabInMain(section) {

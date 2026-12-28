@@ -10,6 +10,8 @@ Item {
     property bool enabledState: true
     property bool confirmReset: false
 
+    signal resetTriggered()
+
     width: parent ? parent.width : 0
     height: 28
 
@@ -44,6 +46,7 @@ Item {
                 if (footer.confirmReset) {
                     confirmTimer.stop()
                     footer.confirmReset = false
+                    footer.resetTriggered()
                     RavelConfig.resetCategory(footer.category)
                 } else {
                     footer.confirmReset = true

@@ -21,8 +21,10 @@ QtObject {
     function withA(c: color, a: real): color { return Qt.rgba(c.r, c.g, c.b, a) }
     // `top` as it looks painted over the solid color `below`.
     function over(top: color, below: color): color {
-        return Qt.rgba(top.r * top.a + below.r * (1 - top.a), top.g * top.a + below.g * (1 - top.a),
-            top.b * top.a + below.b * (1 - top.a), 1)
+        var a = Math.max(0.0, Math.min(1.0, top.a))
+        var inv = 1.0 - a
+        return Qt.rgba(top.r * a + below.r * inv, top.g * a + below.g * inv,
+            top.b * a + below.b * inv, 1.0)
     }
     function luminance(c: color): real {
         var linear = v => v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)
@@ -392,11 +394,6 @@ QtObject {
     // ---- RAV-86 unified glass tokens ----
     // Floating surfaces follow the sidebar's glass colour; an explicit popover colour in a user's
     // theme file still wins (Erik, Dec 18). Contrast guard is enabled from batch 3 onward.
-    function compositeOver(fg: color, bg: color): color {
-        var a = Math.max(0.0, Math.min(1.0, fg.a))
-        var inv = 1.0 - a
-        return Qt.rgba(fg.r * a + bg.r * inv, fg.g * a + bg.g * inv, fg.b * a + bg.b * inv, 1.0)
-    }
     readonly property color glassTint: RavelConfig.hasCustomPopoverColor
         ? RavelConfig.popoverColor
         : RavelConfig.glassColor
@@ -408,7 +405,7 @@ QtObject {
     readonly property real glassGuardHi: 0.70
     readonly property color glassSpaceTint: workspaceTint
     readonly property real glassBlurScale: 1.25
-    readonly property color glassSolid: compositeOver(glassSpaceTint, withA(glassTint, 1.0))
+    readonly property color glassSolid: over(glassSpaceTint, withA(glassTint, 1.0))
     readonly property color glassRim: popoverStroke
     readonly property color glassDivider: popoutDivider
     readonly property color glassShadowColor: Qt.rgba(0, 0, 0, dark ? 0.44 : 0.24)

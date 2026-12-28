@@ -505,32 +505,12 @@ Window {
         }
 
         // Surface drag-to-move & double-click back-to-tab layer (sits below hover control bars)
-        MouseArea {
+        PipMoveHandle {
             id: surfaceMoveMouse
             objectName: "pipSurfaceMoveArea"
             anchors.fill: parent
             anchors.margins: 8
             z: 50
-            acceptedButtons: Qt.LeftButton
-            cursorShape: Qt.OpenHandCursor
-            onPressed: {
-                pipWin._userInteracted = true
-                hyprlandPlacement.notifyUserInteractionStarted()
-                pipWin.startSystemMove()
-            }
-            onReleased: {
-                hyprlandPlacement.scheduleGeometryCapture()
-                if (!pipPointerTracker.hovered && !pipWin.scrubDragging)
-                    hoverHideTimer.restart()
-            }
-            onCanceled: {
-                hyprlandPlacement.scheduleGeometryCapture()
-                if (!pipPointerTracker.hovered && !pipWin.scrubDragging)
-                    hoverHideTimer.restart()
-            }
-            onDoubleClicked: {
-                pipWin.requestAnimatedExit("return")
-            }
         }
 
         // ---- Hover-Revealed Top Translucent Glass Bar (Back to Tab · Drag Area · Auto-PiP · Close x) ----
@@ -567,30 +547,10 @@ Window {
             }
 
             // Top bar drag handle underneath the buttons so dragging the empty header moves PiP
-            MouseArea {
+            PipMoveHandle {
                 objectName: "pipTopDragHandle"
                 anchors.fill: parent
                 z: 101
-                acceptedButtons: Qt.LeftButton
-                cursorShape: Qt.OpenHandCursor
-                onPressed: {
-                    pipWin._userInteracted = true
-                    hyprlandPlacement.notifyUserInteractionStarted()
-                    pipWin.startSystemMove()
-                }
-                onReleased: {
-                    hyprlandPlacement.scheduleGeometryCapture()
-                    if (!pipPointerTracker.hovered && !pipWin.scrubDragging)
-                        hoverHideTimer.restart()
-                }
-                onCanceled: {
-                    hyprlandPlacement.scheduleGeometryCapture()
-                    if (!pipPointerTracker.hovered && !pipWin.scrubDragging)
-                        hoverHideTimer.restart()
-                }
-                onDoubleClicked: {
-                    pipWin.requestAnimatedExit("return")
-                }
             }
 
             RowLayout {
@@ -1121,6 +1081,25 @@ Window {
             enabled: false
         }
 
+        function finishWindowInteraction() {
+            hyprlandPlacement.scheduleGeometryCapture()
+            if (!pipPointerTracker.hovered && !pipWin.scrubDragging)
+                hoverHideTimer.restart()
+        }
+
+        component PipMoveHandle: MouseArea {
+            acceptedButtons: Qt.LeftButton
+            cursorShape: Qt.OpenHandCursor
+            onPressed: {
+                pipWin._userInteracted = true
+                hyprlandPlacement.notifyUserInteractionStarted()
+                pipWin.startSystemMove()
+            }
+            onReleased: pipContainer.finishWindowInteraction()
+            onCanceled: pipContainer.finishWindowInteraction()
+            onDoubleClicked: pipWin.requestAnimatedExit("return")
+        }
+
         // ---- Frameless Wayland edge & corner resize handles (zero overlap with Back, x, or Mute) ----
         component PipResizeHandle: MouseArea {
             required property int resizeEdges
@@ -1130,16 +1109,8 @@ Window {
                 hyprlandPlacement.notifyUserInteractionStarted()
                 pipWin.startSystemResize(resizeEdges)
             }
-            onReleased: {
-                hyprlandPlacement.scheduleGeometryCapture()
-                if (!pipPointerTracker.hovered && !pipWin.scrubDragging)
-                    hoverHideTimer.restart()
-            }
-            onCanceled: {
-                hyprlandPlacement.scheduleGeometryCapture()
-                if (!pipPointerTracker.hovered && !pipWin.scrubDragging)
-                    hoverHideTimer.restart()
-            }
+            onReleased: pipContainer.finishWindowInteraction()
+            onCanceled: pipContainer.finishWindowInteraction()
         }
 
         PipResizeHandle {

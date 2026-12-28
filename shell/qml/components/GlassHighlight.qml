@@ -63,6 +63,19 @@ Rectangle {
         return sign * Math.min(Math.abs(curVel), w * Math.abs(dist))
     }
 
+    function _snapTo(newY, newH) {
+        glideAnim.stop()
+        _springStartY = newY
+        _springTargetY = newY
+        _springVelY = 0
+        _springStartH = newH
+        _springTargetH = newH
+        _springVelH = 0
+        _springProgress = 0
+        hl.y = newY
+        hl.height = newH
+    }
+
     function _syncTarget() {
         // Read target identity and geometry live (never via sibling derived bindings) so QML
         // binding evaluation order can never compare a stale identity against a new y coordinate.
@@ -101,16 +114,7 @@ Rectangle {
             || Math.abs(newH - _springTargetH) >= 0.25
 
         if (!_hasPosition) {
-            glideAnim.stop()
-            _springStartY = newY
-            _springTargetY = newY
-            _springVelY = 0
-            _springStartH = newH
-            _springTargetH = newH
-            _springVelH = 0
-            _springProgress = 0
-            hl.y = newY
-            hl.height = newH
+            _snapTo(newY, newH)
             _hasPosition = true
             _lastTargetIdentity = curId
             return
@@ -123,18 +127,8 @@ Rectangle {
         var canGlide = hl.opacity > 0.01 && !Motion.reducedMotion && hl.glideEnabled && dur > 0
             && (idChanged || glideAnim.running)
         if (!canGlide || !targetMoved) {
-            if (!glideAnim.running || !canGlide) {
-                glideAnim.stop()
-                _springStartY = newY
-                _springTargetY = newY
-                _springVelY = 0
-                _springStartH = newH
-                _springTargetH = newH
-                _springVelH = 0
-                _springProgress = 0
-                hl.y = newY
-                hl.height = newH
-            }
+            if (!glideAnim.running || !canGlide)
+                _snapTo(newY, newH)
             _lastTargetIdentity = curId
             return
         }

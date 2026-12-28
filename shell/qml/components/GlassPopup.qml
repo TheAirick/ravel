@@ -402,16 +402,7 @@ Popup {
     onAboutToHide: {
         if (!_cancellingExit) {
             _openIntent = false
-            var list = _hostedFlyouts.slice()
-            for (var i = 0; i < list.length; ++i) {
-                var f = list[i]
-                if (f && f._openIntent) {
-                    if (f.closeFromHost)
-                        f.closeFromHost(true)
-                    else if (f.closeImmediately)
-                        f.closeImmediately()
-                }
-            }
+            closeHostedFlyouts(true)
             if (hostPopup && hostPopup._hostedFlyoutStateChanged)
                 hostPopup._hostedFlyoutStateChanged(glassPopup)
         }
@@ -527,9 +518,7 @@ Popup {
             showShadow: glassPopup.glassShowShadow
             radius: glassPopup.glassRadius >= 0
                 ? glassPopup.glassRadius
-                : (glassPopup.glassSize === "panel"
-                    ? Theme.glassRadiusPanel
-                    : (glassPopup.glassSize === "tip" ? Theme.glassRadiusTip : Theme.glassRadius))
+                : popupGlassBg._tierRadius
             rimColor: glassPopup.glassRimColor
             sourceItem: glassPopup.effectiveBackdropSource
             sourceOffsetX: glassPopup._useExplicitBackdropOffset ? glassPopup.backdropOffsetX : glassPopup.x

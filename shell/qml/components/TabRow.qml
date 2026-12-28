@@ -6,7 +6,6 @@ import Ravel.Shell
 Item {
     id: tabRow
 
-    property var tabManager: null
     property int tabId: -1
     property string rowKey: ""
     property string title: ""

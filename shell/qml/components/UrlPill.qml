@@ -9,6 +9,71 @@ import Ravel.Shell
 Rectangle {
     id: pill
 
+    component StaggerSlot: Item {
+        id: slotRoot
+        property int staggerIndex: 0
+        property bool shown: false
+        default property alias content: slotInner.data
+        width: 24
+        height: 24
+
+        onShownChanged: {
+            slotInAnim.stop()
+            if (shown) {
+                if (Motion.reducedMotion) {
+                    slotInner.opacity = 1.0
+                    slotInner.x = 0
+                    slotInner.scale = 1.0
+                } else {
+                    slotInner.opacity = 0.0
+                    slotInner.x = 4
+                    slotInner.scale = 0.92
+                    slotInAnim.restart()
+                }
+            }
+        }
+
+        Item {
+            id: slotInner
+            width: 24
+            height: 24
+            x: 0
+            opacity: 1.0
+            scale: 1.0
+
+            SequentialAnimation {
+                id: slotInAnim
+                PauseAnimation { duration: slotRoot.staggerIndex * Motion.pillRevealStagger }
+                ParallelAnimation {
+                    OpacityAnimator {
+                        target: slotInner
+                        from: 0.0
+                        to: 1.0
+                        duration: Motion.quick
+                        easing.type: Easing.BezierSpline
+                        easing.bezierCurve: Motion.emilEaseOut
+                    }
+                    XAnimator {
+                        target: slotInner
+                        from: 4
+                        to: 0
+                        duration: Motion.quick
+                        easing.type: Easing.BezierSpline
+                        easing.bezierCurve: Motion.emilEaseOut
+                    }
+                    ScaleAnimator {
+                        target: slotInner
+                        from: 0.92
+                        to: 1.0
+                        duration: Motion.quick
+                        easing.type: Easing.BezierSpline
+                        easing.bezierCurve: Motion.emilEaseOut
+                    }
+                }
+            }
+        }
+    }
+
     RavelToolTipHost {}
 
     property var tabManager: null
@@ -560,291 +625,117 @@ Rectangle {
         }
 
         // Slot 2 (leftmost, stagger index 2 = +56ms): Contextual (Boost active > Autofill eligible)
-        Item {
+        StaggerSlot {
             id: contextualSlot
-            width: 24
-            height: 24
             visible: pill.showContextualBtn
+            staggerIndex: 2
+            shown: actionsCluster.shown
 
-            Item {
-                id: contextualInner
-                width: 24
-                height: 24
-                x: 0
-                opacity: 1.0
-                scale: 1.0
-
-                Connections {
-                    target: actionsCluster
-                    function onShownChanged() {
-                        contextualInAnim.stop()
-                        if (actionsCluster.shown) {
-                            if (Motion.reducedMotion) {
-                                contextualInner.opacity = 1.0
-                                contextualInner.x = 0
-                                contextualInner.scale = 1.0
-                            } else {
-                                contextualInner.opacity = 0.0
-                                contextualInner.x = 4
-                                contextualInner.scale = 0.92
-                                contextualInAnim.restart()
-                            }
-                        }
-                    }
+            IconButton {
+                id: contextualBtn
+                objectName: "urlPillContextualButton"
+                anchors.fill: parent
+                implicitWidth: 24
+                implicitHeight: 24
+                buttonRadius: Theme.radiusButton
+                iconOpticalSize: 16
+                iconName: pill.showBoostContextual ? IconSet.boost : IconSet.passwords
+                activeGlyphColor: pill.showBoostContextual ? Theme.workspaceAccent : Theme.iconSecondary
+                hoverGlyphColor: pill.showBoostContextual ? Theme.workspaceAccent : Theme.iconPrimary
+                activeFocusOnTab: false
+                tooltipText: pill.showBoostContextual
+                    ? qsTr("Boost on for %1").arg(String(pill.boostState.domain || pill.hostLabel))
+                    : qsTr("Fill Password  Ctrl+Shift+\\")
+                ToolTip.visible: hovered && tooltipText.length > 0
+                ToolTip.delay: 450
+                ToolTip.text: tooltipText
+                onClicked: {
+                    pill._clickRevealed = false
+                    if (pill.showBoostContextual)
+                        pill.siteControlsFocusThisSiteRequested(siteControlsBtn)
+                    else
+                        pill.autofillRequested()
                 }
+            }
 
-                SequentialAnimation {
-                    id: contextualInAnim
-                    PauseAnimation { duration: 2 * Motion.pillRevealStagger }
-                    ParallelAnimation {
-                        OpacityAnimator {
-                            target: contextualInner
-                            from: 0.0
-                            to: 1.0
-                            duration: Motion.quick
-                            easing.type: Easing.BezierSpline
-                            easing.bezierCurve: Motion.emilEaseOut
-                        }
-                        XAnimator {
-                            target: contextualInner
-                            from: 4
-                            to: 0
-                            duration: Motion.quick
-                            easing.type: Easing.BezierSpline
-                            easing.bezierCurve: Motion.emilEaseOut
-                        }
-                        ScaleAnimator {
-                            target: contextualInner
-                            from: 0.92
-                            to: 1.0
-                            duration: Motion.quick
-                            easing.type: Easing.BezierSpline
-                            easing.bezierCurve: Motion.emilEaseOut
-                        }
-                    }
-                }
-
-                IconButton {
-                    id: contextualBtn
-                    objectName: "urlPillContextualButton"
-                    anchors.fill: parent
-                    implicitWidth: 24
-                    implicitHeight: 24
-                    buttonRadius: Theme.radiusButton
-                    iconOpticalSize: 16
-                    iconName: pill.showBoostContextual ? IconSet.boost : IconSet.passwords
-                    activeGlyphColor: pill.showBoostContextual ? Theme.workspaceAccent : Theme.iconSecondary
-                    hoverGlyphColor: pill.showBoostContextual ? Theme.workspaceAccent : Theme.iconPrimary
-                    activeFocusOnTab: false
-                    tooltipText: pill.showBoostContextual
-                        ? qsTr("Boost on for %1").arg(String(pill.boostState.domain || pill.hostLabel))
-                        : qsTr("Fill Password  Ctrl+Shift+\\")
-                    ToolTip.visible: hovered && tooltipText.length > 0
-                    ToolTip.delay: 450
-                    ToolTip.text: tooltipText
-                    onClicked: {
-                        pill._clickRevealed = false
-                        if (pill.showBoostContextual)
-                            pill.siteControlsFocusThisSiteRequested(siteControlsBtn)
-                        else
-                            pill.autofillRequested()
-                    }
-                }
-
-                // 5 px accent indicator dot when a site Boost is active (§2.5)
-                Rectangle {
-                    visible: pill.showBoostContextual
-                    width: 5
-                    height: 5
-                    radius: 2.5
-                    color: Theme.workspaceAccent
-                    anchors.top: parent.top
-                    anchors.right: parent.right
-                    anchors.topMargin: -1
-                    anchors.rightMargin: -1
-                    enabled: false
-                }
+            // 5 px accent indicator dot when a site Boost is active (§2.5)
+            Rectangle {
+                visible: pill.showBoostContextual
+                width: 5
+                height: 5
+                radius: 2.5
+                color: Theme.workspaceAccent
+                anchors.top: parent.top
+                anchors.right: parent.right
+                anchors.topMargin: -1
+                anchors.rightMargin: -1
+                enabled: false
             }
         }
 
         // Slot 1 (second from right, stagger index 1 = +28ms): Copy URL
-        Item {
+        StaggerSlot {
             id: copySlot
-            width: 24
-            height: 24
             visible: pill.showMore
+            staggerIndex: 1
+            shown: actionsCluster.shown
 
-            Item {
-                id: copyInner
-                width: 24
-                height: 24
-                x: 0
-                opacity: 1.0
-                scale: 1.0
+            IconButton {
+                id: copyBtn
+                objectName: "urlPillCopyButton"
+                anchors.fill: parent
+                implicitWidth: 24
+                implicitHeight: 24
+                buttonRadius: Theme.radiusButton
+                iconOpticalSize: 16
+                activeGlyphColor: Theme.iconSecondary
+                hoverGlyphColor: Theme.iconPrimary
+                activeFocusOnTab: false
+                tooltipText: qsTr("Copy URL  Ctrl+Shift+C")
+                ToolTip.visible: hovered && tooltipText.length > 0
+                ToolTip.delay: 450
+                ToolTip.text: tooltipText
+                onClicked: pill.triggerCopyAction()
 
-                Connections {
-                    target: actionsCluster
-                    function onShownChanged() {
-                        copyInAnim.stop()
-                        if (actionsCluster.shown) {
-                            if (Motion.reducedMotion) {
-                                copyInner.opacity = 1.0
-                                copyInner.x = 0
-                                copyInner.scale = 1.0
-                            } else {
-                                copyInner.opacity = 0.0
-                                copyInner.x = 4
-                                copyInner.scale = 0.92
-                                copyInAnim.restart()
-                            }
-                        }
-                    }
-                }
-
-                SequentialAnimation {
-                    id: copyInAnim
-                    PauseAnimation { duration: Motion.pillRevealStagger }
-                    ParallelAnimation {
-                        OpacityAnimator {
-                            target: copyInner
-                            from: 0.0
-                            to: 1.0
-                            duration: Motion.quick
-                            easing.type: Easing.BezierSpline
-                            easing.bezierCurve: Motion.emilEaseOut
-                        }
-                        XAnimator {
-                            target: copyInner
-                            from: 4
-                            to: 0
-                            duration: Motion.quick
-                            easing.type: Easing.BezierSpline
-                            easing.bezierCurve: Motion.emilEaseOut
-                        }
-                        ScaleAnimator {
-                            target: copyInner
-                            from: 0.92
-                            to: 1.0
-                            duration: Motion.quick
-                            easing.type: Easing.BezierSpline
-                            easing.bezierCurve: Motion.emilEaseOut
-                        }
-                    }
-                }
-
-                IconButton {
-                    id: copyBtn
-                    objectName: "urlPillCopyButton"
-                    anchors.fill: parent
-                    implicitWidth: 24
-                    implicitHeight: 24
-                    buttonRadius: Theme.radiusButton
-                    iconOpticalSize: 16
-                    activeGlyphColor: Theme.iconSecondary
-                    hoverGlyphColor: Theme.iconPrimary
-                    activeFocusOnTab: false
-                    tooltipText: qsTr("Copy URL  Ctrl+Shift+C")
-                    ToolTip.visible: hovered && tooltipText.length > 0
-                    ToolTip.delay: 450
-                    ToolTip.text: tooltipText
-                    onClicked: pill.triggerCopyAction()
-
-                    AnimatedCopyIcon {
-                        id: copyIcon
-                        objectName: "urlPillCopyIcon"
-                        anchors.centerIn: parent
-                        opticalSize: 16
-                        copied: pill._copied
-                        hovered: copyBtn.hovered
-                        color: copyBtn.resolvedIconColor
-                    }
+                AnimatedCopyIcon {
+                    id: copyIcon
+                    objectName: "urlPillCopyIcon"
+                    anchors.centerIn: parent
+                    opticalSize: 16
+                    copied: pill._copied
+                    hovered: copyBtn.hovered
+                    color: copyBtn.resolvedIconColor
                 }
             }
         }
 
         // Slot 0 (ALWAYS rightmost, stagger index 0 = 0ms): Site Controls
-        Item {
+        StaggerSlot {
             id: siteControlsSlot
-            width: 24
-            height: 24
             visible: pill.showSiteControlsBtn
+            staggerIndex: 0
+            shown: actionsCluster.shown
 
-            Item {
-                id: siteControlsInner
-                width: 24
-                height: 24
-                x: 0
-                opacity: 1.0
-                scale: 1.0
-
-                Connections {
-                    target: actionsCluster
-                    function onShownChanged() {
-                        siteControlsInAnim.stop()
-                        if (actionsCluster.shown) {
-                            if (Motion.reducedMotion) {
-                                siteControlsInner.opacity = 1.0
-                                siteControlsInner.x = 0
-                                siteControlsInner.scale = 1.0
-                            } else {
-                                siteControlsInner.opacity = 0.0
-                                siteControlsInner.x = 4
-                                siteControlsInner.scale = 0.92
-                                siteControlsInAnim.restart()
-                            }
-                        }
-                    }
-                }
-
-                ParallelAnimation {
-                    id: siteControlsInAnim
-                    OpacityAnimator {
-                        target: siteControlsInner
-                        from: 0.0
-                        to: 1.0
-                        duration: Motion.quick
-                        easing.type: Easing.BezierSpline
-                        easing.bezierCurve: Motion.emilEaseOut
-                    }
-                    XAnimator {
-                        target: siteControlsInner
-                        from: 4
-                        to: 0
-                        duration: Motion.quick
-                        easing.type: Easing.BezierSpline
-                        easing.bezierCurve: Motion.emilEaseOut
-                    }
-                    ScaleAnimator {
-                        target: siteControlsInner
-                        from: 0.92
-                        to: 1.0
-                        duration: Motion.quick
-                        easing.type: Easing.BezierSpline
-                        easing.bezierCurve: Motion.emilEaseOut
-                    }
-                }
-
-                IconButton {
-                    id: siteControlsBtn
-                    objectName: "urlPillSiteControlsButton"
-                    anchors.fill: parent
-                    implicitWidth: 24
-                    implicitHeight: 24
-                    buttonRadius: Theme.radiusButton
-                    iconOpticalSize: 16
-                    iconName: "sliders-horizontal"
-                    activeGlyphColor: Theme.iconSecondary
-                    hoverGlyphColor: Theme.iconPrimary
-                    active: pill.siteControlsOpen
-                    activeFocusOnTab: false
-                    tooltipText: qsTr("Site Controls")
-                    ToolTip.visible: hovered && tooltipText.length > 0
-                    ToolTip.delay: 450
-                    ToolTip.text: tooltipText
-                    onClicked: {
-                        pill._clickRevealed = false
-                        pill.siteControlsToggleRequested(siteControlsBtn)
-                    }
+            IconButton {
+                id: siteControlsBtn
+                objectName: "urlPillSiteControlsButton"
+                anchors.fill: parent
+                implicitWidth: 24
+                implicitHeight: 24
+                buttonRadius: Theme.radiusButton
+                iconOpticalSize: 16
+                iconName: "sliders-horizontal"
+                activeGlyphColor: Theme.iconSecondary
+                hoverGlyphColor: Theme.iconPrimary
+                active: pill.siteControlsOpen
+                activeFocusOnTab: false
+                tooltipText: qsTr("Site Controls")
+                ToolTip.visible: hovered && tooltipText.length > 0
+                ToolTip.delay: 450
+                ToolTip.text: tooltipText
+                onClicked: {
+                    pill._clickRevealed = false
+                    pill.siteControlsToggleRequested(siteControlsBtn)
                 }
             }
         }

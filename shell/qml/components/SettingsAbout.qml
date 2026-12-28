@@ -7,8 +7,6 @@ Column {
     id: aboutRoot
 
     property bool stacked: false
-    property bool controlsEnabled: true
-    property Item clampContainer: null
     property var tabManager: null
     property var pageHost: null
     property int sourceTabId: -1

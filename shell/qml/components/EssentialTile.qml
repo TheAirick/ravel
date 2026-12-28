@@ -200,7 +200,6 @@ Item {
         pressed: tile.pressVisual
         stackOpen: tile.stackOpen
         fillA: tile.fillA
-        fillB: tile.fillB
         ringA: tile.ringA
         ringB: tile.ringB
         ringTL: tile.ringTL

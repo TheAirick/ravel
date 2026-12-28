@@ -10,7 +10,6 @@ Item {
 
     property var tabManager: null
     property string workspaceId: ""
-    property int gridRowIndex: -1
     property string rowKey: ""
     property string groupId: ""
     property string folderName: ""
@@ -18,8 +17,6 @@ Item {
     property bool isPinned: false
     property bool isPeek: false
     property color groupColor: "transparent"
-    property string viewMode: "grid"
-    property int tileCount: 0
 
     // Morph / drag / hover state driven by SidebarList
     property real morphFromHeight: 0
@@ -34,8 +31,6 @@ Item {
     property string dropTargetRowKey: ""
     property string splitDropTargetRowKey: ""
     property bool splitDropInsertLeft: false
-    property string gridReorderRowKey: ""
-    property string gridReorderEdge: ""
     // RAV-53 (Erik): the ghost slot a drag opens in this grid, as the dragged tile's index after the
     // drop (-1: none); the other tiles reflow around it, as in the Essentials (TileReflow.js).
     property int dropSlotIndex: -1
@@ -328,39 +323,23 @@ Item {
         if (gx < 0 || gy < 0 || gx > gridW)
             return emptyResult
 
-        var col = Math.floor(gx / (tileW + gap))
-        var line = Math.floor(gy / (tileH + gap))
-        if (col < 0 || col >= cols || line < 0 || line >= lines)
-            return emptyResult
-
         // RAV-53: what is drawn there now, with the tiles reflowed around an open slot.
-        var shown = TileReflow.shownAt(line * cols + col, tilesModel.count, dragSourceIndex, dropSlotIndex)
-        if (shown.kind === "slot") {
+        var h = TileReflow.hitCell(gx, gy, cols, lines, tileW, tileH, gap, tilesModel.count, dragSourceIndex, dropSlotIndex)
+        if (h.shownKind === "slot") {
             emptyResult.zone = "slot"
             emptyResult.shownKind = "slot"
             return emptyResult
         }
-        var idx = shown.index
-        if (shown.kind !== "tile" || idx < 0 || idx >= tilesModel.count)
+        if (h.shownKind !== "tile" || h.index < 0 || h.index >= tilesModel.count)
             return emptyResult
 
-        var cellX = col * (tileW + gap)
-        var cellY = line * (tileH + gap)
-        var relX = Math.max(0.0, Math.min(1.0, (gx - cellX) / Math.max(1, tileW)))
-        var relY = Math.max(0.0, Math.min(1.0, (gy - cellY) / Math.max(1, tileH)))
-        var zone = "center"
-        if (relX < 0.25)
-            zone = "left"
-        else if (relX > 0.75)
-            zone = "right"
-
-        var info = tileInfoAt(idx)
+        var info = tileInfoAt(h.index)
         if (!info)
             return emptyResult
         return {
             shownKind: "tile",
-            slotIndex: idx,
-            zone: zone,
+            slotIndex: h.index,
+            zone: h.zone,
             tabId: info.tabId,
             rowKey: info.rowKey,
             kind: info.kind,
@@ -369,8 +348,8 @@ Item {
             stackId: info.stackId,
             splitGroupId: info.splitGroupId,
             splitPaneCount: info.splitPaneCount,
-            relX: relX,
-            relY: relY
+            relX: h.relX,
+            relY: h.relY
         }
     }
 

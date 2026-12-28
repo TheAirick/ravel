@@ -219,16 +219,7 @@ Item {
             tile.openStackRequested(tile.stackId, tile.stackName, tile)
             event.accepted = true
         } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-            if (tile.isStack) {
-                if (tile.stackOpen)
-                    tile.closeStackRequested()
-                else if (tile.isActive)
-                    tile.openStackRequested(tile.stackId, tile.stackName, tile)
-                else
-                    tile.activateStackRequested(tile.stackId)
-            } else {
-                tile.activateRequested(tile.tabId)
-            }
+            tile.click({ tabId: tile.tabId, stackId: tile.isStack ? tile.stackId : "" })
             event.accepted = true
         }
     }
@@ -348,7 +339,6 @@ Item {
             stackOpen: tile.stackOpen
             opacity: tile.isPeek ? 0.92 : 1.0
             fillA: tile.surfaceFill
-            fillB: tile.surfaceFill
             ringA: tile.surfaceRing
             ringB: tile.surfaceRing
             ringTL: tile.surfaceRing

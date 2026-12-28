@@ -69,3 +69,39 @@ function anchorFor(slot, n, src) {
         return { index: toModel(Math.min(slot, m) - 1), after: true }
     return { index: toModel(0), after: false }
 }
+
+// Hit-test a point (gx, gy) relative to a tile grid's content origin using the 25/50/25 horizontal
+// zone split (left quarter / center half / right quarter) around reflowed tiles.
+function hitCell(gx, gy, cols, rows, tileW, tileH, gap, count, src, slot) {
+    var col = Math.floor(gx / (tileW + gap))
+    var row = Math.floor(gy / (tileH + gap))
+    var cell = (col < 0 || col >= cols || row < 0 || row >= rows) ? -1 : row * cols + col
+    var shown = shownAt(cell, count, src, slot)
+    if (shown.kind !== "tile") {
+        return {
+            shownKind: shown.kind,
+            index: -1,
+            zone: shown.kind === "slot" ? "slot" : "empty",
+            cell: cell,
+            relX: 0.5,
+            relY: 0.5
+        }
+    }
+    var rawRelX = (gx - col * (tileW + gap)) / Math.max(1, tileW)
+    var rawRelY = (gy - row * (tileH + gap)) / Math.max(1, tileH)
+    var relX = Math.max(0.0, Math.min(1.0, rawRelX))
+    var relY = Math.max(0.0, Math.min(1.0, rawRelY))
+    var zone = "center"
+    if (rawRelX < 0.25)
+        zone = "left"
+    else if (rawRelX > 0.75)
+        zone = "right"
+    return {
+        shownKind: "tile",
+        index: shown.index,
+        zone: zone,
+        cell: cell,
+        relX: relX,
+        relY: relY
+    }
+}

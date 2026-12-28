@@ -7,8 +7,6 @@ Item {
 
     property int opticalSize: 16
     property color color: Theme.iconSecondary
-    property bool hovered: false
-    property bool pressed: false
 
     readonly property real angle: rotor.rotation
     readonly property bool animating: sweepAnim.running || flashAnim.running

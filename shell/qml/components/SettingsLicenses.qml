@@ -6,11 +6,6 @@ import Ravel.Shell
 Column {
     id: licensesRoot
 
-    property bool stacked: false
-    property bool controlsEnabled: true
-    property Item clampContainer: null
-    property var tabManager: null
-    property var pageHost: null
     property string expandedKey: ""
 
     readonly property var components: [

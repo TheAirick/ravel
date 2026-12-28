@@ -223,87 +223,12 @@ Item {
         anchors.rightMargin: Theme.settingsRowPadX
         spacing: Theme.settingsRowGap
 
-        Column {
+        RowTextBlock {
             id: wideTextCol
+            row: rowRoot
             Layout.fillWidth: true
             Layout.minimumWidth: 100
             Layout.alignment: Qt.AlignVCenter
-            spacing: 2
-
-            TitleLine {
-                row: rowRoot
-                labelName: "settingsRowLabel"
-                width: parent.width
-            }
-
-            Text {
-                visible: rowRoot.displaySubtitle.length > 0
-                width: parent.width
-                text: rowRoot.displaySubtitle
-                textFormat: Text.PlainText
-                color: rowRoot.searchResultRow ? Theme.textTertiary : Theme.textSecondary
-                font.family: Theme.fontFamily
-                font.pixelSize: rowRoot.searchResultRow ? 11 : Theme.fontSmall + 1
-                font.weight: Theme.fontWeightRegular
-                font.hintingPreference: Font.PreferNoHinting
-                wrapMode: Text.WordWrap
-                maximumLineCount: rowRoot.subtitleInFull || rowRoot.searchResultRow ? 20 : 2
-                elide: Text.ElideRight
-            }
-
-            Text {
-                visible: rowRoot.detail.length > 0
-                width: parent.width
-                text: rowRoot.detail
-                textFormat: Text.PlainText
-                color: Theme.textTertiary
-                font.family: "monospace"
-                font.pixelSize: Theme.fontSmall + 0.5
-                font.hintingPreference: Font.PreferNoHinting
-                elide: Text.ElideMiddle
-            }
-
-            Flow {
-                visible: rowRoot.caption.length > 0 || rowRoot.captionActionLabel.length > 0
-                width: parent.width
-                spacing: 6
-                topPadding: 2
-
-                Text {
-                    visible: rowRoot.caption.length > 0
-                    width: Math.min(implicitWidth, parent.width)
-                    text: rowRoot.caption
-                    textFormat: Text.PlainText
-                    color: rowRoot.captionDanger ? Theme.danger : Theme.textTertiary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontSmall
-                    font.hintingPreference: Font.PreferNoHinting
-                    wrapMode: Text.WordWrap
-                }
-
-                Text {
-                    visible: rowRoot.captionActionLabel.length > 0
-                    width: Math.min(implicitWidth, parent.width)
-                    text: rowRoot.captionActionLabel
-                    wrapMode: Text.WordWrap
-                    textFormat: Text.PlainText
-                    color: Theme.workspaceAccent
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontSmall
-                    font.weight: Theme.fontWeightMedium
-                    font.underline: wideCapActionMouse.containsMouse
-                    font.hintingPreference: Font.PreferNoHinting
-
-                    MouseArea {
-                        id: wideCapActionMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        enabled: rowRoot.rowEnabled
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: rowRoot.captionActionClicked()
-                    }
-                }
-            }
         }
 
         Item {
@@ -336,83 +261,9 @@ Item {
         anchors.rightMargin: Theme.settingsRowPadX
         spacing: 8
 
-        Column {
+        RowTextBlock {
+            row: rowRoot
             Layout.fillWidth: true
-            spacing: 2
-
-            TitleLine {
-                row: rowRoot
-                width: parent.width
-            }
-
-            Text {
-                visible: rowRoot.displaySubtitle.length > 0
-                width: parent.width
-                text: rowRoot.displaySubtitle
-                textFormat: Text.PlainText
-                color: rowRoot.searchResultRow ? Theme.textTertiary : Theme.textSecondary
-                font.family: Theme.fontFamily
-                font.pixelSize: rowRoot.searchResultRow ? 11 : Theme.fontSmall + 1
-                font.weight: Theme.fontWeightRegular
-                font.hintingPreference: Font.PreferNoHinting
-                wrapMode: Text.WordWrap
-                maximumLineCount: rowRoot.subtitleInFull || rowRoot.searchResultRow ? 20 : 2
-                elide: Text.ElideRight
-            }
-
-            Text {
-                visible: rowRoot.detail.length > 0
-                width: parent.width
-                text: rowRoot.detail
-                textFormat: Text.PlainText
-                color: Theme.textTertiary
-                font.family: "monospace"
-                font.pixelSize: Theme.fontSmall + 0.5
-                font.hintingPreference: Font.PreferNoHinting
-                elide: Text.ElideMiddle
-            }
-
-            Flow {
-                visible: rowRoot.caption.length > 0 || rowRoot.captionActionLabel.length > 0
-                width: parent.width
-                spacing: 6
-                topPadding: 2
-
-                Text {
-                    visible: rowRoot.caption.length > 0
-                    width: Math.min(implicitWidth, parent.width)
-                    text: rowRoot.caption
-                    textFormat: Text.PlainText
-                    color: rowRoot.captionDanger ? Theme.danger : Theme.textTertiary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontSmall
-                    font.hintingPreference: Font.PreferNoHinting
-                    wrapMode: Text.WordWrap
-                }
-
-                Text {
-                    visible: rowRoot.captionActionLabel.length > 0
-                    width: Math.min(implicitWidth, parent.width)
-                    text: rowRoot.captionActionLabel
-                    wrapMode: Text.WordWrap
-                    textFormat: Text.PlainText
-                    color: Theme.workspaceAccent
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontSmall
-                    font.weight: Theme.fontWeightMedium
-                    font.underline: narrowCapActionMouse.containsMouse
-                    font.hintingPreference: Font.PreferNoHinting
-
-                    MouseArea {
-                        id: narrowCapActionMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        enabled: rowRoot.rowEnabled
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: rowRoot.captionActionClicked()
-                    }
-                }
-            }
         }
 
         Item {
@@ -431,6 +282,87 @@ Item {
         enabled: rowRoot.rowEnabled && rowRoot.rowExpanded
         implicitWidth: rowRoot.contentImplicitWidth
         implicitHeight: rowRoot.contentImplicitHeight
+    }
+
+    component RowTextBlock: Column {
+        id: textBlock
+        property Item row: null
+        spacing: 2
+
+        TitleLine {
+            row: textBlock.row
+            labelName: "settingsRowLabel"
+            width: parent.width
+        }
+
+        Text {
+            visible: textBlock.row ? textBlock.row.displaySubtitle.length > 0 : false
+            width: parent.width
+            text: textBlock.row ? textBlock.row.displaySubtitle : ""
+            textFormat: Text.PlainText
+            color: (textBlock.row && textBlock.row.searchResultRow) ? Theme.textTertiary : Theme.textSecondary
+            font.family: Theme.fontFamily
+            font.pixelSize: (textBlock.row && textBlock.row.searchResultRow) ? 11 : Theme.fontSmall + 1
+            font.weight: Theme.fontWeightRegular
+            font.hintingPreference: Font.PreferNoHinting
+            wrapMode: Text.WordWrap
+            maximumLineCount: (textBlock.row && (textBlock.row.subtitleInFull || textBlock.row.searchResultRow)) ? 20 : 2
+            elide: Text.ElideRight
+        }
+
+        Text {
+            visible: textBlock.row ? textBlock.row.detail.length > 0 : false
+            width: parent.width
+            text: textBlock.row ? textBlock.row.detail : ""
+            textFormat: Text.PlainText
+            color: Theme.textTertiary
+            font.family: "monospace"
+            font.pixelSize: Theme.fontSmall + 0.5
+            font.hintingPreference: Font.PreferNoHinting
+            elide: Text.ElideMiddle
+        }
+
+        Flow {
+            visible: textBlock.row ? (textBlock.row.caption.length > 0 || textBlock.row.captionActionLabel.length > 0) : false
+            width: parent.width
+            spacing: 6
+            topPadding: 2
+
+            Text {
+                visible: textBlock.row ? textBlock.row.caption.length > 0 : false
+                width: Math.min(implicitWidth, parent.width)
+                text: textBlock.row ? textBlock.row.caption : ""
+                textFormat: Text.PlainText
+                color: (textBlock.row && textBlock.row.captionDanger) ? Theme.danger : Theme.textTertiary
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSmall
+                font.hintingPreference: Font.PreferNoHinting
+                wrapMode: Text.WordWrap
+            }
+
+            Text {
+                visible: textBlock.row ? textBlock.row.captionActionLabel.length > 0 : false
+                width: Math.min(implicitWidth, parent.width)
+                text: textBlock.row ? textBlock.row.captionActionLabel : ""
+                wrapMode: Text.WordWrap
+                textFormat: Text.PlainText
+                color: Theme.workspaceAccent
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSmall
+                font.weight: Theme.fontWeightMedium
+                font.underline: capActionMouse.containsMouse
+                font.hintingPreference: Font.PreferNoHinting
+
+                MouseArea {
+                    id: capActionMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    enabled: textBlock.row ? textBlock.row.rowEnabled : false
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: if (textBlock.row) textBlock.row.captionActionClicked()
+                }
+            }
+        }
     }
 
     // Title, then the NEW tag (RAV-62) and optional InfoTip (RAV-71) right after it on the same line.

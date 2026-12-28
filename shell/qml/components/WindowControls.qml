@@ -8,11 +8,11 @@ Row {
     property var targetWindow: null
     property bool reverseOrder: false
 
+    layoutDirection: controls.reverseOrder ? Qt.RightToLeft : Qt.LeftToRight
     spacing: Theme.windowControlGap
     height: Theme.windowControlSize
 
     IconButton {
-        visible: !controls.reverseOrder
         width: Theme.windowControlSize
         height: Theme.windowControlSize
         buttonRadius: Theme.windowControlSize / 2
@@ -25,23 +25,6 @@ Row {
         onClicked: {
             if (controls.targetWindow)
                 controls.targetWindow.showMinimized()
-        }
-    }
-
-    IconButton {
-        visible: controls.reverseOrder
-        width: Theme.windowControlSize
-        height: Theme.windowControlSize
-        buttonRadius: Theme.windowControlSize / 2
-        iconOpticalSize: 16
-        iconName: "close"
-        activeGlyphColor: Theme.iconSecondary
-        hoverGlyphColor: "#FFFFFF"
-        hoverFillColor: Theme.dangerHover
-        tooltipText: qsTr("Close")
-        onClicked: {
-            if (controls.targetWindow)
-                controls.targetWindow.close()
         }
     }
 
@@ -66,24 +49,6 @@ Row {
     }
 
     IconButton {
-        visible: controls.reverseOrder
-        width: Theme.windowControlSize
-        height: Theme.windowControlSize
-        buttonRadius: Theme.windowControlSize / 2
-        iconOpticalSize: 16
-        iconName: "minus"
-        activeGlyphColor: Theme.iconSecondary
-        hoverGlyphColor: Theme.iconPrimary
-        hoverFillColor: Theme.fillButtonHover
-        tooltipText: qsTr("Minimize")
-        onClicked: {
-            if (controls.targetWindow)
-                controls.targetWindow.showMinimized()
-        }
-    }
-
-    IconButton {
-        visible: !controls.reverseOrder
         width: Theme.windowControlSize
         height: Theme.windowControlSize
         buttonRadius: Theme.windowControlSize / 2

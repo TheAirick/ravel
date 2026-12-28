@@ -10,6 +10,42 @@ Item {
     id: startPage
     objectName: "startPageRoot"
 
+    component SpaceIdentityRow: Row {
+        id: identityRow
+        property bool isPrivate: false
+        property color accentColor: Theme.workspaceAccent
+        property string workspaceName: ""
+        spacing: 7
+
+        Rectangle {
+            visible: !identityRow.isPrivate
+            width: 8
+            height: 8
+            radius: 4
+            anchors.verticalCenter: parent.verticalCenter
+            color: identityRow.accentColor
+        }
+
+        WonderIcon {
+            visible: identityRow.isPrivate
+            name: "shield-check"
+            opticalSize: 15
+            color: Theme.textSecondary
+            anchors.verticalCenter: parent.verticalCenter
+        }
+
+        Text {
+            text: identityRow.isPrivate ? qsTr("Private") : identityRow.workspaceName
+            color: Theme.textSecondary
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontBody
+            font.weight: Theme.fontWeightMedium
+            font.hintingPreference: Font.PreferNoHinting
+            textFormat: Text.PlainText
+            anchors.verticalCenter: parent.verticalCenter
+        }
+    }
+
     property var tabManager: null
     property var startPageController: null
     property var config: RavelConfig
@@ -358,38 +394,12 @@ Item {
             anchors.fill: parent
             z: 3
 
-            Row {
+            SpaceIdentityRow {
                 anchors.horizontalCenter: parent.horizontalCenter
                 y: startPage._centerFrameY
-                spacing: 7
-
-                Rectangle {
-                    visible: !startPage.isPrivate
-                    width: 8
-                    height: 8
-                    radius: 4
-                    anchors.verticalCenter: parent.verticalCenter
-                    color: startPage.accentColor
-                }
-
-                WonderIcon {
-                    visible: startPage.isPrivate
-                    name: "shield-check"
-                    opticalSize: 15
-                    color: Theme.textSecondary
-                    anchors.verticalCenter: parent.verticalCenter
-                }
-
-                Text {
-                    text: startPage.isPrivate ? qsTr("Private") : startPage.workspaceName
-                    color: Theme.textSecondary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontBody
-                    font.weight: Theme.fontWeightMedium
-                    font.hintingPreference: Font.PreferNoHinting
-                    textFormat: Text.PlainText
-                    anchors.verticalCenter: parent.verticalCenter
-                }
+                isPrivate: startPage.isPrivate
+                accentColor: startPage.accentColor
+                workspaceName: startPage.workspaceName
             }
 
             Text {
@@ -442,40 +452,14 @@ Item {
                 Item { width: 1; height: 24; visible: startPage.showsSetupDone }
 
                 // 1. Calm Space identity
-                Row {
+                SpaceIdentityRow {
                     id: spaceLabelRow
                     objectName: "startPageSpaceLabel"
                     anchors.horizontalCenter: parent.horizontalCenter
-                    spacing: 7
                     visible: !startPage.compact
-
-                    Rectangle {
-                        visible: !startPage.isPrivate
-                        width: 8
-                        height: 8
-                        radius: 4
-                        anchors.verticalCenter: parent.verticalCenter
-                        color: startPage.accentColor
-                    }
-
-                    WonderIcon {
-                        visible: startPage.isPrivate
-                        name: "shield-check"
-                        opticalSize: 15
-                        color: Theme.textSecondary
-                        anchors.verticalCenter: parent.verticalCenter
-                    }
-
-                    Text {
-                        text: startPage.isPrivate ? qsTr("Private") : startPage.workspaceName
-                        color: Theme.textSecondary
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontBody
-                        font.weight: Theme.fontWeightMedium
-                        font.hintingPreference: Font.PreferNoHinting
-                        textFormat: Text.PlainText
-                        anchors.verticalCenter: parent.verticalCenter
-                    }
+                    isPrivate: startPage.isPrivate
+                    accentColor: startPage.accentColor
+                    workspaceName: startPage.workspaceName
                 }
 
                 Item { width: 1; height: startPage.compact ? 4 : 14 }

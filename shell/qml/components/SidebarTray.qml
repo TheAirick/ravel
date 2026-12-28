@@ -68,6 +68,98 @@ Item {
     visible: hasAnyBanner
     implicitHeight: hasAnyBanner ? trayColumn.implicitHeight : 0
 
+    component TrayDismissButton: Rectangle {
+        signal clicked()
+        Layout.preferredWidth: 20
+        Layout.preferredHeight: 20
+        radius: Theme.radiusClose
+        color: dismissMouse.containsMouse ? Theme.inkA(0.10) : "transparent"
+
+        WonderIcon {
+            anchors.centerIn: parent
+            name: "close"
+            opticalSize: 16
+            color: dismissMouse.containsMouse ? Theme.textPrimary : Theme.iconSecondary
+        }
+
+        MouseArea {
+            id: dismissMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: parent.clicked()
+        }
+    }
+
+    component UndoBannerCard: Rectangle {
+        id: bannerCard
+        property string messageText: ""
+        property string textObjectName: ""
+        property string undoObjectName: ""
+        property string dismissObjectName: ""
+        signal undoClicked()
+        signal dismissClicked()
+
+        Layout.fillWidth: true
+        Layout.preferredHeight: 34
+        radius: Theme.radiusControl
+        color: Theme.fillMuted
+        border.width: Theme.borderWidth
+        border.color: Theme.stroke
+
+        RowLayout {
+            anchors.fill: parent
+            anchors.leftMargin: 10
+            anchors.rightMargin: 6
+            spacing: 6
+
+            Text {
+                objectName: bannerCard.textObjectName
+                Layout.fillWidth: true
+                text: bannerCard.messageText
+                color: Theme.textPrimary
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSmall + 1
+                font.weight: Theme.fontWeightMedium
+                font.hintingPreference: Font.PreferNoHinting
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+            }
+
+            Rectangle {
+                objectName: bannerCard.undoObjectName
+                Layout.preferredWidth: undoLabel.implicitWidth + 12
+                Layout.preferredHeight: 22
+                radius: Theme.radiusClose + 1
+                color: undoMouse.containsMouse ? Theme.withA(Theme.workspaceAccent, 0.22) : Theme.withA(Theme.workspaceAccent, 0.12)
+
+                Text {
+                    id: undoLabel
+                    anchors.centerIn: parent
+                    text: qsTr("Undo")
+                    color: Theme.workspaceAccent
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSmall
+                    font.weight: Theme.fontWeightSemiBold
+                    font.hintingPreference: Font.PreferNoHinting
+                }
+
+                MouseArea {
+                    id: undoMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: bannerCard.undoClicked()
+                }
+            }
+
+            TrayDismissButton {
+                objectName: bannerCard.dismissObjectName
+                onClicked: bannerCard.dismissClicked()
+            }
+        }
+    }
+
     ColumnLayout {
         id: trayColumn
         anchors.left: parent.left
@@ -75,192 +167,48 @@ Item {
         spacing: 5
 
         // 1. Clear / Auto-Archive Undo Card ("N tabs cleared · Undo" / "N tabs archived · Undo")
-        Rectangle {
+        UndoBannerCard {
             id: archiveBanner
             objectName: "sidebarTrayArchiveCard"
             visible: trayRoot.showArchiveBanner
-            Layout.fillWidth: true
-            Layout.preferredHeight: 34
-            radius: Theme.radiusControl
-            color: Theme.fillMuted
-            border.width: Theme.borderWidth
-            border.color: Theme.stroke
-
-            RowLayout {
-                anchors.fill: parent
-                anchors.leftMargin: 10
-                anchors.rightMargin: 6
-                spacing: 6
-
-                Text {
-                    id: archiveBannerText
-                    objectName: "sidebarTrayArchiveText"
-                    Layout.fillWidth: true
-                    text: {
-                        if (!trayRoot.tabManager)
-                            return ""
-                        var n = trayRoot.tabManager.lastArchivedCount
-                        var cleared = trayRoot.tabManager.lastArchiveReason === "cleared"
-                        if (cleared)
-                            return n === 1 ? qsTr("1 tab cleared") : qsTr("%1 tabs cleared").arg(n)
-                        return n === 1 ? qsTr("1 tab archived") : qsTr("%1 tabs archived").arg(n)
-                    }
-                    color: Theme.textPrimary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontSmall + 1
-                    font.weight: Theme.fontWeightMedium
-                    font.hintingPreference: Font.PreferNoHinting
-                    elide: Text.ElideRight
-                    textFormat: Text.PlainText
-                }
-
-                Rectangle {
-                    id: archiveUndoBtn
-                    objectName: "archiveUndoButton"
-                    Layout.preferredWidth: archiveUndoLabel.implicitWidth + 12
-                    Layout.preferredHeight: 22
-                    radius: Theme.radiusClose + 1
-                    color: archiveUndoMouse.containsMouse ? Theme.withA(Theme.workspaceAccent, 0.22) : Theme.withA(Theme.workspaceAccent, 0.12)
-
-                    Text {
-                        id: archiveUndoLabel
-                        anchors.centerIn: parent
-                        text: qsTr("Undo")
-                        color: Theme.workspaceAccent
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontSmall
-                        font.weight: Theme.fontWeightSemiBold
-                        font.hintingPreference: Font.PreferNoHinting
-                    }
-
-                    MouseArea {
-                        id: archiveUndoMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            if (trayRoot.tabManager)
-                                trayRoot.tabManager.undoLastArchive()
-                        }
-                    }
-                }
-
-                Rectangle {
-                    objectName: "archiveDismissButton"
-                    Layout.preferredWidth: 20
-                    Layout.preferredHeight: 20
-                    radius: Theme.radiusClose
-                    color: archiveDismissMouse.containsMouse ? Theme.inkA(0.10) : "transparent"
-
-                    WonderIcon {
-                        anchors.centerIn: parent
-                        name: "close"
-                        opticalSize: 16
-                        color: archiveDismissMouse.containsMouse ? Theme.textPrimary : Theme.iconSecondary
-                    }
-
-                    MouseArea {
-                        id: archiveDismissMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            if (trayRoot.tabManager)
-                                trayRoot.tabManager.dismissArchiveNotice()
-                        }
-                    }
-                }
+            textObjectName: "sidebarTrayArchiveText"
+            undoObjectName: "archiveUndoButton"
+            dismissObjectName: "archiveDismissButton"
+            messageText: {
+                if (!trayRoot.tabManager)
+                    return ""
+                var n = trayRoot.tabManager.lastArchivedCount
+                var cleared = trayRoot.tabManager.lastArchiveReason === "cleared"
+                if (cleared)
+                    return n === 1 ? qsTr("1 tab cleared") : qsTr("%1 tabs cleared").arg(n)
+                return n === 1 ? qsTr("1 tab archived") : qsTr("%1 tabs archived").arg(n)
+            }
+            onUndoClicked: {
+                if (trayRoot.tabManager)
+                    trayRoot.tabManager.undoLastArchive()
+            }
+            onDismissClicked: {
+                if (trayRoot.tabManager)
+                    trayRoot.tabManager.dismissArchiveNotice()
             }
         }
 
         // 2. Smart Tidy Undo Card ("Moved 2 tabs to Media · Undo" / "Tidied 4 tabs · Undo")
-        Rectangle {
+        UndoBannerCard {
             id: tidyBanner
             objectName: "sidebarTrayTidyCard"
             visible: trayRoot.showTidyBanner
-            Layout.fillWidth: true
-            Layout.preferredHeight: 34
-            radius: Theme.radiusControl
-            color: Theme.fillMuted
-            border.width: Theme.borderWidth
-            border.color: Theme.stroke
-
-            RowLayout {
-                anchors.fill: parent
-                anchors.leftMargin: 10
-                anchors.rightMargin: 6
-                spacing: 6
-
-                Text {
-                    id: tidyBannerText
-                    objectName: "sidebarTrayTidyText"
-                    Layout.fillWidth: true
-                    text: trayRoot.tabManager ? trayRoot.tabManager.tidyNoticeText : ""
-                    color: Theme.textPrimary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontSmall + 1
-                    font.weight: Theme.fontWeightMedium
-                    font.hintingPreference: Font.PreferNoHinting
-                    elide: Text.ElideRight
-                    textFormat: Text.PlainText
-                }
-
-                Rectangle {
-                    id: tidyUndoBtn
-                    objectName: "tidyUndoButton"
-                    Layout.preferredWidth: tidyUndoLabel.implicitWidth + 12
-                    Layout.preferredHeight: 22
-                    radius: Theme.radiusClose + 1
-                    color: tidyUndoMouse.containsMouse ? Theme.withA(Theme.workspaceAccent, 0.22) : Theme.withA(Theme.workspaceAccent, 0.12)
-
-                    Text {
-                        id: tidyUndoLabel
-                        anchors.centerIn: parent
-                        text: qsTr("Undo")
-                        color: Theme.workspaceAccent
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontSmall
-                        font.weight: Theme.fontWeightSemiBold
-                        font.hintingPreference: Font.PreferNoHinting
-                    }
-
-                    MouseArea {
-                        id: tidyUndoMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            if (trayRoot.tabManager)
-                                trayRoot.tabManager.undoLastTidy()
-                        }
-                    }
-                }
-
-                Rectangle {
-                    objectName: "tidyDismissButton"
-                    Layout.preferredWidth: 20
-                    Layout.preferredHeight: 20
-                    radius: Theme.radiusClose
-                    color: tidyDismissMouse.containsMouse ? Theme.inkA(0.10) : "transparent"
-
-                    WonderIcon {
-                        anchors.centerIn: parent
-                        name: "close"
-                        opticalSize: 16
-                        color: tidyDismissMouse.containsMouse ? Theme.textPrimary : Theme.iconSecondary
-                    }
-
-                    MouseArea {
-                        id: tidyDismissMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            if (trayRoot.tabManager)
-                                trayRoot.tabManager.dismissTidyNotice()
-                        }
-                    }
-                }
+            textObjectName: "sidebarTrayTidyText"
+            undoObjectName: "tidyUndoButton"
+            dismissObjectName: "tidyDismissButton"
+            messageText: trayRoot.tabManager ? trayRoot.tabManager.tidyNoticeText : ""
+            onUndoClicked: {
+                if (trayRoot.tabManager)
+                    trayRoot.tabManager.undoLastTidy()
+            }
+            onDismissClicked: {
+                if (trayRoot.tabManager)
+                    trayRoot.tabManager.dismissTidyNotice()
             }
         }
 
@@ -305,27 +253,9 @@ Item {
                     textFormat: Text.PlainText
                 }
 
-                Rectangle {
-                    Layout.preferredWidth: 20
-                    Layout.preferredHeight: 20
+                TrayDismissButton {
                     Layout.alignment: Qt.AlignVCenter
-                    radius: Theme.radiusClose
-                    color: errDismissMouse.containsMouse ? Theme.inkA(0.10) : "transparent"
-
-                    WonderIcon {
-                        anchors.centerIn: parent
-                        name: "close"
-                        opticalSize: 16
-                        color: errDismissMouse.containsMouse ? Theme.textPrimary : Theme.iconSecondary
-                    }
-
-                    MouseArea {
-                        id: errDismissMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: trayRoot.dismissChromeError()
-                    }
+                    onClicked: trayRoot.dismissChromeError()
                 }
             }
         }
@@ -417,28 +347,10 @@ Item {
                     }
                 }
 
-                Rectangle {
+                TrayDismissButton {
                     id: updateDismissBtn
                     objectName: "updateDismissButton"
-                    Layout.preferredWidth: 20
-                    Layout.preferredHeight: 20
-                    radius: Theme.radiusClose
-                    color: updateDismissMouse.containsMouse ? Theme.inkA(0.10) : "transparent"
-
-                    WonderIcon {
-                        anchors.centerIn: parent
-                        name: "close"
-                        opticalSize: 16
-                        color: updateDismissMouse.containsMouse ? Theme.textPrimary : Theme.iconSecondary
-                    }
-
-                    MouseArea {
-                        id: updateDismissMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: UpdateWatcher.dismissUpdate()
-                    }
+                    onClicked: UpdateWatcher.dismissUpdate()
                 }
             }
         }

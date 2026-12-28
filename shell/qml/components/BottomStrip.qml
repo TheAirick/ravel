@@ -10,6 +10,81 @@ import Ravel.Shell
 Item {
     id: bottomStrip
 
+    component SpaceMoveButton: Rectangle {
+        id: moveBtn
+        required property int delta
+        required property string label
+        required property string iconName
+        property bool iconOnRight: false
+        property Item peerButton: null
+        property Item fallbackFocusItem: null
+        property var tabManager: null
+        property string workspaceId: ""
+
+        Layout.fillWidth: true
+        Layout.preferredHeight: 28
+        radius: Theme.radiusRow - 1
+        activeFocusOnTab: enabled
+        color: !enabled
+            ? Theme.fillMuted
+            : (moveMouse.pressed
+                ? Theme.fillPressed
+                : (moveMouse.containsMouse ? Theme.fillStrong : Theme.fillMuted))
+        border.width: activeFocus ? 2 : 1
+        border.color: activeFocus ? Theme.focusRing : Theme.stroke
+        Accessible.role: Accessible.Button
+        Accessible.name: label
+
+        function triggerMove() {
+            if (!enabled || !tabManager)
+                return
+            var hadFocus = activeFocus
+            tabManager.moveWorkspaceByDelta(workspaceId, delta)
+            if (hadFocus && !enabled) {
+                if (peerButton && peerButton.enabled)
+                    peerButton.forceActiveFocus()
+                else if (fallbackFocusItem)
+                    fallbackFocusItem.forceActiveFocus()
+            }
+        }
+
+        Keys.onReturnPressed: triggerMove()
+        Keys.onEnterPressed: triggerMove()
+        Keys.onSpacePressed: triggerMove()
+
+        Row {
+            anchors.centerIn: parent
+            layoutDirection: moveBtn.iconOnRight ? Qt.RightToLeft : Qt.LeftToRight
+            spacing: 4
+
+            WonderIcon {
+                anchors.verticalCenter: parent.verticalCenter
+                name: moveBtn.iconName
+                opticalSize: 14
+                color: moveBtn.enabled ? Theme.iconPrimary : Theme.iconDisabled
+            }
+
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text: moveBtn.label
+                color: moveBtn.enabled ? Theme.textPrimary : Theme.textDisabled
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSmall
+                font.weight: Theme.fontWeightMedium
+                font.hintingPreference: Font.PreferNoHinting
+            }
+        }
+
+        MouseArea {
+            id: moveMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            enabled: moveBtn.enabled
+            cursorShape: moveBtn.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+            onClicked: moveBtn.triggerMove()
+        }
+    }
+
     property var tabManager: null
     property Item backdropSourceItem: null
     property bool hasUntouchedDownloads: DownloadsManager.hasUntouched || DownloadsManager.activeCount > 0
@@ -380,7 +455,6 @@ Item {
             tabManager: bottomStrip.tabManager
             dropTargetWorkspaceId: bottomStrip.spaceDropTargetWorkspaceId
             dropState: bottomStrip.spaceDropState
-            dropBlockedReason: bottomStrip.spaceDropBlockedReason
             dragActive: bottomStrip.dragActive
             suppressTooltips: workspaceEditorPopup.visible || downloadsPopup.visible || miniRavelButton.list.visible
             mediaPlayingWorkspaceIds: bottomStrip.mediaPlayingWorkspaceIds
@@ -1025,138 +1099,32 @@ Item {
                 Layout.fillWidth: true
                 spacing: 6
 
-                Rectangle {
+                SpaceMoveButton {
                     id: moveLeftBtn
                     objectName: "workspaceMoveLeftButton"
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 28
-                    radius: Theme.radiusRow - 1
                     enabled: workspaceEditorPopup.canMoveLeft
-                    activeFocusOnTab: enabled
-                    color: !enabled
-                        ? Theme.fillMuted
-                        : (moveLeftMouse.pressed
-                            ? Theme.fillPressed
-                            : (moveLeftMouse.containsMouse ? Theme.fillStrong : Theme.fillMuted))
-                    border.width: activeFocus ? 2 : 1
-                    border.color: activeFocus ? Theme.focusRing : Theme.stroke
-                    Accessible.role: Accessible.Button
-                    Accessible.name: qsTr("Move left")
-
-                    function triggerMove() {
-                        if (!enabled || !bottomStrip.tabManager)
-                            return
-                        var hadFocus = activeFocus
-                        bottomStrip.tabManager.moveWorkspaceByDelta(workspaceEditorPopup.editingWorkspaceId, -1)
-                        if (hadFocus && !enabled) {
-                            if (moveRightBtn.enabled)
-                                moveRightBtn.forceActiveFocus()
-                            else
-                                wsNameInput.forceActiveFocus()
-                        }
-                    }
-
-                    Keys.onReturnPressed: triggerMove()
-                    Keys.onEnterPressed: triggerMove()
-                    Keys.onSpacePressed: triggerMove()
-
-                    Row {
-                        anchors.centerIn: parent
-                        spacing: 4
-
-                        WonderIcon {
-                            anchors.verticalCenter: parent.verticalCenter
-                            name: "chevron-left"
-                            opticalSize: 14
-                            color: moveLeftBtn.enabled ? Theme.iconPrimary : Theme.iconDisabled
-                        }
-
-                        Text {
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: qsTr("Move left")
-                            color: moveLeftBtn.enabled ? Theme.textPrimary : Theme.textDisabled
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontSmall
-                            font.weight: Theme.fontWeightMedium
-                            font.hintingPreference: Font.PreferNoHinting
-                        }
-                    }
-
-                    MouseArea {
-                        id: moveLeftMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        enabled: moveLeftBtn.enabled
-                        cursorShape: moveLeftBtn.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                        onClicked: moveLeftBtn.triggerMove()
-                    }
+                    delta: -1
+                    label: qsTr("Move left")
+                    iconName: "chevron-left"
+                    iconOnRight: false
+                    peerButton: moveRightBtn
+                    fallbackFocusItem: wsNameInput
+                    tabManager: bottomStrip.tabManager
+                    workspaceId: workspaceEditorPopup.editingWorkspaceId
                 }
 
-                Rectangle {
+                SpaceMoveButton {
                     id: moveRightBtn
                     objectName: "workspaceMoveRightButton"
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 28
-                    radius: Theme.radiusRow - 1
                     enabled: workspaceEditorPopup.canMoveRight
-                    activeFocusOnTab: enabled
-                    color: !enabled
-                        ? Theme.fillMuted
-                        : (moveRightMouse.pressed
-                            ? Theme.fillPressed
-                            : (moveRightMouse.containsMouse ? Theme.fillStrong : Theme.fillMuted))
-                    border.width: activeFocus ? 2 : 1
-                    border.color: activeFocus ? Theme.focusRing : Theme.stroke
-                    Accessible.role: Accessible.Button
-                    Accessible.name: qsTr("Move right")
-
-                    function triggerMove() {
-                        if (!enabled || !bottomStrip.tabManager)
-                            return
-                        var hadFocus = activeFocus
-                        bottomStrip.tabManager.moveWorkspaceByDelta(workspaceEditorPopup.editingWorkspaceId, 1)
-                        if (hadFocus && !enabled) {
-                            if (moveLeftBtn.enabled)
-                                moveLeftBtn.forceActiveFocus()
-                            else
-                                wsNameInput.forceActiveFocus()
-                        }
-                    }
-
-                    Keys.onReturnPressed: triggerMove()
-                    Keys.onEnterPressed: triggerMove()
-                    Keys.onSpacePressed: triggerMove()
-
-                    Row {
-                        anchors.centerIn: parent
-                        spacing: 4
-
-                        Text {
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: qsTr("Move right")
-                            color: moveRightBtn.enabled ? Theme.textPrimary : Theme.textDisabled
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontSmall
-                            font.weight: Theme.fontWeightMedium
-                            font.hintingPreference: Font.PreferNoHinting
-                        }
-
-                        WonderIcon {
-                            anchors.verticalCenter: parent.verticalCenter
-                            name: "chevron-right"
-                            opticalSize: 14
-                            color: moveRightBtn.enabled ? Theme.iconPrimary : Theme.iconDisabled
-                        }
-                    }
-
-                    MouseArea {
-                        id: moveRightMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        enabled: moveRightBtn.enabled
-                        cursorShape: moveRightBtn.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                        onClicked: moveRightBtn.triggerMove()
-                    }
+                    delta: 1
+                    label: qsTr("Move right")
+                    iconName: "chevron-right"
+                    iconOnRight: true
+                    peerButton: moveLeftBtn
+                    fallbackFocusItem: wsNameInput
+                    tabManager: bottomStrip.tabManager
+                    workspaceId: workspaceEditorPopup.editingWorkspaceId
                 }
             }
 

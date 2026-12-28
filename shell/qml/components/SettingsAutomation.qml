@@ -7,18 +7,10 @@ import Ravel.Shell
 SettingsAutomationRows {
     id: automationRoot
 
-    property bool confirmReset: false
     WorkspacesModel {
         id: spacesModel
         tabManager: automationRoot.tabManager
         onCountChanged: automationRoot.refreshSandboxState()
-    }
-
-    Timer {
-        id: resetConfirmTimer
-        interval: 3000
-        repeat: false
-        onTriggered: automationRoot.confirmReset = false
     }
 
     width: parent ? parent.width : 0
@@ -236,42 +228,9 @@ SettingsAutomationRows {
     }
 
     // Two-click footer button: Reset Automation
-    Item {
-        width: parent.width
-        height: 28
-
-        Text {
-            id: resetAutoLabel
-            anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
-            text: automationRoot.confirmReset ? qsTr("Click again to reset") : qsTr("Reset Automation")
-            textFormat: Text.PlainText
-            color: automationRoot.confirmReset
-                ? Theme.danger
-                : (resetAutoMouse.containsMouse ? Theme.textPrimary : Theme.textTertiary)
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontSmall + 1
-            font.weight: Theme.fontWeightMedium
-            font.hintingPreference: Font.PreferNoHinting
-            opacity: automationRoot.controlsEnabled ? 1.0 : 0.45
-
-            MouseArea {
-                id: resetAutoMouse
-                anchors.fill: parent
-                hoverEnabled: true
-                enabled: automationRoot.controlsEnabled
-                cursorShape: Qt.PointingHandCursor
-                onClicked: {
-                    if (automationRoot.confirmReset) {
-                        resetConfirmTimer.stop()
-                        automationRoot.confirmReset = false
-                        RavelConfig.resetCategory("automation")
-                    } else {
-                        automationRoot.confirmReset = true
-                        resetConfirmTimer.restart()
-                    }
-                }
-            }
-        }
+    SettingsResetFooter {
+        label: qsTr("Reset Automation")
+        category: "automation"
+        enabledState: automationRoot.controlsEnabled
     }
 }
