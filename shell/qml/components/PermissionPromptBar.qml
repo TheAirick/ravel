@@ -35,6 +35,8 @@ Item {
     signal allowClicked()
     signal denyClicked()
 
+    readonly property bool hasSubject: promptBar.subject.length > 0
+    readonly property bool hasDeny: promptBar.denyText.length > 0
     readonly property bool hasRemember: promptBar.rememberText.length > 0
     readonly property int buttonHeight: promptBar.compact ? Theme.windowControlSize : Theme.settingsControlH
     readonly property int sidePadding: promptBar.compact ? Theme.popoutPad : Theme.urlPadX
@@ -43,23 +45,29 @@ Item {
     readonly property int singleRowHeight: promptBar.compact ? Theme.folderTileH : (Theme.folderTileH + Theme.borderWidth * 2)
     readonly property real fixedWidth: promptIcon.width + buttons.width + 2 * promptBar.spacing + 2 * promptBar.sidePadding
     readonly property real textRoom: Math.max(80, promptBar.maxWidth - promptBar.fixedWidth
-        - (promptSubject.visible ? textBlock.columnSpacing : 0))
+        - (promptBar.hasSubject ? textBlock.columnSpacing : 0))
     readonly property bool wrapped: promptBar.wraps && promptBar.textRoom
-        < promptMessage.implicitWidth + (promptSubject.visible ? Math.min(60, promptSubject.implicitWidth) : 0)
+        < promptMessage.implicitWidth + (promptBar.hasSubject ? Math.min(60, promptSubject.implicitWidth) : 0)
     readonly property real wrappedRoom: Math.max(80, promptBar.maxWidth - promptIcon.width - promptBar.spacing - 2 * promptBar.sidePadding)
+    readonly property real textWidth: promptBar.wrapped
+        ? Math.max(promptBar.hasSubject ? promptSubject.width : 0, promptMessage.width)
+        : ((promptBar.hasSubject ? (promptSubject.width + textBlock.columnSpacing) : 0) + promptMessage.width)
+    readonly property real textHeight: promptBar.wrapped
+        ? ((promptBar.hasSubject ? promptSubject.height : 0) + promptMessage.height)
+        : Math.max(promptBar.hasSubject ? promptSubject.height : 0, promptMessage.height)
     readonly property real rememberMaxWidth: Math.max(80, promptBar.maxWidth - textBlock.x - promptBar.sidePadding)
     // Bound the primary action label width so long external app names never push buttons out of narrow panes or Mini Ravel.
     readonly property real maxAllowTextWidth: Math.max(64, Math.min(220, promptBar.maxWidth * 0.42))
     readonly property real mainWidth: promptBar.wrapped
-        ? Math.max(buttons.width, textBlock.x - promptBar.sidePadding + textBlock.width) + 2 * promptBar.sidePadding
-        : promptBar.fixedWidth + textBlock.width
+        ? Math.max(buttons.width, textBlock.x - promptBar.sidePadding + promptBar.textWidth) + 2 * promptBar.sidePadding
+        : promptBar.fixedWidth + promptBar.textWidth
     readonly property real rememberTotalWidth: promptBar.hasRemember
         ? (textBlock.x + rememberToggle.width + promptBar.sidePadding)
         : 0
 
     z: 25
     height: promptBar.wrapped
-        ? (textBlock.height + buttons.height + (promptBar.hasRemember ? rememberToggle.height + Theme.spaceSm : 0) + 2 * promptBar.topPadding + Theme.spaceSm)
+        ? (promptBar.textHeight + buttons.height + (promptBar.hasRemember ? rememberToggle.height + Theme.spaceSm : 0) + 2 * promptBar.topPadding + Theme.spaceSm)
         : (promptBar.singleRowHeight + (promptBar.hasRemember ? rememberToggle.height + Theme.spaceSm : 0))
     width: Math.min(promptBar.maxWidth, Math.max(promptBar.mainWidth, promptBar.rememberTotalWidth))
 
@@ -101,7 +109,7 @@ Item {
         Text {
             id: promptSubject
             objectName: promptBar.subjectObjectName
-            visible: promptBar.subject.length > 0
+            visible: promptBar.hasSubject
             width: Math.min(implicitWidth, promptBar.wrapped ? promptBar.wrappedRoom
                 : Math.max(60, promptBar.textRoom - promptMessage.implicitWidth))
             text: promptBar.subject
@@ -118,10 +126,10 @@ Item {
             id: promptMessage
             objectName: promptBar.messageObjectName
             width: Math.min(implicitWidth, promptBar.wrapped ? promptBar.wrappedRoom
-                : Math.max(80, promptBar.textRoom - (promptSubject.visible ? promptSubject.width : 0)))
+                : Math.max(80, promptBar.textRoom - (promptBar.hasSubject ? promptSubject.width : 0)))
             text: promptBar.message
             wrapMode: promptBar.wrapped ? Text.Wrap : Text.NoWrap
-            elide: promptBar.wrapped ? Text.ElideNone : (promptSubject.visible ? Text.ElideRight : Text.ElideMiddle)
+            elide: promptBar.wrapped ? Text.ElideNone : (promptBar.hasSubject ? Text.ElideRight : Text.ElideMiddle)
             textFormat: Text.PlainText
             color: Theme.textPrimary
             font.family: Theme.fontFamily
@@ -138,7 +146,7 @@ Item {
         activeFocusOnTab: promptBar.hasRemember && promptBar.visible
         x: textBlock.x
         y: promptBar.wrapped
-            ? (textBlock.y + textBlock.height + Theme.spaceXs + Theme.borderWidth * 2)
+            ? (textBlock.y + promptBar.textHeight + Theme.spaceXs + Theme.borderWidth * 2)
             : (promptBar.singleRowHeight - Theme.borderWidth * 2)
         width: rememberBox.width + Theme.iconTextGap + rememberLabel.width
         height: Math.max(rememberBox.height, rememberLabel.implicitHeight)
@@ -207,13 +215,13 @@ Item {
     Item {
         id: buttons
         readonly property real spacing: promptBar.spacing
-        width: allowBtn.width + (denyBtn.visible ? buttons.spacing + denyBtn.width : 0)
+        width: allowBtn.width + (promptBar.hasDeny ? buttons.spacing + denyBtn.width : 0)
         height: promptBar.buttonHeight
         x: promptBar.wrapped
             ? (promptBar.width - width - promptBar.sidePadding)
-            : Math.max(textBlock.x + textBlock.width + promptBar.spacing, promptBar.width - width - promptBar.sidePadding)
+            : Math.max(textBlock.x + promptBar.textWidth + promptBar.spacing, promptBar.width - width - promptBar.sidePadding)
         y: promptBar.wrapped
-            ? ((promptBar.hasRemember ? (rememberToggle.y + rememberToggle.height) : (textBlock.y + textBlock.height)) + Theme.spaceSm)
+            ? ((promptBar.hasRemember ? (rememberToggle.y + rememberToggle.height) : (textBlock.y + promptBar.textHeight)) + Theme.spaceSm)
             : Math.round((promptBar.singleRowHeight - height) / 2)
 
         Rectangle {
@@ -259,7 +267,7 @@ Item {
         Rectangle {
             id: denyBtn
             objectName: promptBar.denyObjectName
-            visible: promptBar.denyText.length > 0
+            visible: promptBar.hasDeny
             x: allowBtn.width + buttons.spacing
             y: 0
             height: promptBar.buttonHeight
