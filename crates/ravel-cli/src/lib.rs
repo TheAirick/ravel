@@ -28,7 +28,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use thiserror::Error;
 
-const CLIENT_IO_TIMEOUT: Duration = Duration::from_secs(35);
+// Allow raveld to report its 40 s live browser timeout to the caller.
+const CLIENT_IO_TIMEOUT: Duration = Duration::from_secs(45);
 /// `palette list` / `palette exec` run from a launcher's key binding: a stuck browser must not leave
 /// the launcher hanging, so these give up after 3 s (exit code 5, "Ravel didn't answer").
 const PALETTE_IO_TIMEOUT: Duration = Duration::from_secs(3);

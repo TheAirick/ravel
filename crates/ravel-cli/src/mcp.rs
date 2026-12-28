@@ -865,14 +865,14 @@ fn build_mcp_command(tool_name: &str, args: &Value) -> Result<Command, Box<Agent
             let tab_id = opt_str(args, "tab_id");
             let raw_url = opt_str(args, "url");
 
-            // F2: Never silently upgrade explicit `auth: false` to signed-in Space access.
-            if explicit_auth == Some(false) {
-                if tab_id.is_some() || space.is_some() || space_id.is_some() {
-                    return Err(Box::new(AgentResponse::denied(
-                        "auth_required",
-                        "explicit auth=false cannot read a live Space tab or signed-in Space URL (never silently injects Space cookies); pass auth=true for signed-in Space reads or omit space/tab_id for an anonymous read. Public sites can be read signed-out in Spaces with web = \"public\" (Settings > Automation > Let agents browse public websites)",
-                        space,
+            // URL-only reads are anonymous unless the caller explicitly requires a Space.
+            if space.is_none() && space_id.is_none() && tab_id.is_none() {
+                if explicit_auth == Some(true) {
+                    return Err(Box::new(AgentResponse::error(
+                        "space_not_found",
+                        "signed-in reads require a Space",
                         None,
+                        raw_url,
                     )));
                 }
                 let norm = match raw_url {
@@ -887,7 +887,7 @@ fn build_mcp_command(tool_name: &str, args: &Value) -> Result<Command, Box<Agent
                     None => {
                         return Err(Box::new(AgentResponse::error(
                             "invalid_request",
-                            "anonymous ravel_read with auth=false requires a 'url'",
+                            "anonymous ravel_read requires a 'url'",
                             None,
                             None,
                         )));
@@ -911,6 +911,16 @@ fn build_mcp_command(tool_name: &str, args: &Value) -> Result<Command, Box<Agent
                     surface_on_auth: false,
                     timeout_ms: args.get("timeout_ms").and_then(Value::as_u64),
                 }));
+            }
+
+            // Never silently upgrade explicit auth=false to signed-in Space access.
+            if explicit_auth == Some(false) {
+                return Err(Box::new(AgentResponse::denied(
+                    "auth_required",
+                    "explicit auth=false cannot read a live Space tab or signed-in Space URL (never silently injects Space cookies); pass auth=true for signed-in Space reads or omit space/tab_id for an anonymous read. Public sites can be read signed-out in Spaces with web = \"public\" (Settings > Automation > Let agents browse public websites)",
+                    space,
+                    None,
+                )));
             }
 
             // Live-tab read (`tab_id` provided without a URL) reads that live tab's rendered DOM.
@@ -2378,6 +2388,39 @@ mod tests {
             !inner.contains("RAVEL_UNTRUSTED_"),
             "wait hostile title must have RAVEL_UNTRUSTED_ scrubbed: {inner}"
         );
+    }
+
+    #[test]
+    fn mcp_url_read_defaults_to_anonymous_and_signed_in_requires_a_space() {
+        let url = "https://example.com";
+        let Command::Read(read) =
+            build_mcp_command("ravel_read", &json!({"url": url})).expect("anonymous read")
+        else {
+            panic!("expected read");
+        };
+        assert!(!read.auth);
+        assert_eq!(read.url.as_deref(), Some(url));
+        assert!(read.space.is_none() && read.space_id.is_none() && read.tab_id.is_none());
+        let envelope = RequestEnvelope::new(1, Command::Read(read));
+        let dir = tempfile::tempdir().unwrap();
+        let auto = dir.path().join("automation.sock");
+        assert!(matches!(
+            dispatch_mcp_envelope_with_paths(&envelope, None, &auto),
+            Err(CliError::DaemonNotRunning { .. })
+        ));
+
+        let err = build_mcp_command("ravel_read", &json!({"url": url, "auth": true}))
+            .expect_err("no signed-in read without a Space");
+        assert_eq!(err.reason.as_deref(), Some("space_not_found"));
+        assert!(build_mcp_command("ravel_read", &json!({"url": "javascript:alert(1)"})).is_err());
+        assert!(matches!(
+            build_mcp_command("ravel_read", &json!({"tab_id": "5"})),
+            Ok(Command::Read(read)) if read.tab_id.as_deref() == Some("5") && read.url.is_none()
+        ));
+        assert!(matches!(
+            build_mcp_command("ravel_read", &json!({"url": url, "space_id": "work"})),
+            Ok(Command::Read(read)) if read.auth && read.space_id.as_deref() == Some("work")
+        ));
     }
 
     #[test]

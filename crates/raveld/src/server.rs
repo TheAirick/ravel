@@ -5,11 +5,11 @@ use ravel_ipc::{
     read_bounded_line, resolve_automation_socket_path, resolve_effective_palette_provider,
     resolve_palette_socket_path, slugify_space_name, validate_auth_http_url, validate_url,
     validate_visible_url, verify_socket_file, write_ndjson_frame, AgentResponse, AuthReadResponse,
-    AutomationTrust, Command, EffectiveSpaceAutomation, ErrorCode, OpenRequest, OpenVisibleRequest,
-    OpenVisibleResponse, PaletteExecRequest, PaletteItem, PaletteItemKind, PaletteListRequest,
-    PathError, RavelConfig, ReadFormat, ReadRequest, RequestEnvelope, ResponseEnvelope,
-    ResponsePayload, ResponseResult, SnapshotRequest, SpaceActionRequest, TabInfo, TabMode,
-    MAX_FRAME_BYTES, PROTOCOL_VERSION, SOCKET_FILE_MODE,
+    AutomationTrust, Command, EffectiveSpaceAutomation, ErrorCode, FrameError, OpenRequest,
+    OpenVisibleRequest, OpenVisibleResponse, PaletteExecRequest, PaletteItem, PaletteItemKind,
+    PaletteListRequest, PathError, RavelConfig, ReadFormat, ReadRequest, RequestEnvelope,
+    ResponseEnvelope, ResponsePayload, ResponseResult, SnapshotRequest, SpaceActionRequest,
+    TabInfo, TabMode, MAX_FRAME_BYTES, PROTOCOL_VERSION, SOCKET_FILE_MODE,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -40,6 +40,8 @@ const CLIENT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 /// however slowly it drips.
 const REQUEST_READ_DEADLINE: Duration = Duration::from_secs(10);
 const CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+// Allow the shell's 35 s operation deadline to expire and its reply to arrive.
+const AUTOMATION_IO_TIMEOUT: Duration = Duration::from_secs(40);
 const STALE_PROBE_TIMEOUT: Duration = Duration::from_millis(500);
 
 static SIGNAL_PIPE_WRITE_FD: AtomicI32 = AtomicI32::new(-1);
@@ -277,6 +279,70 @@ pub enum AutomationSocketTarget {
     Custom(PathBuf),
 }
 
+#[derive(Debug, Error)]
+enum ForwardError {
+    #[error("live Ravel browser window is not running (automation socket unavailable)")]
+    NotRunning,
+    #[error("timed out communicating with the live Ravel browser")]
+    Timeout,
+    #[error("Ravel automation message exceeds the {limit} byte limit")]
+    FrameTooLarge { limit: usize },
+    #[error("invalid Ravel automation message: {0}")]
+    ProtocolError(String),
+    #[error("could not communicate with the live Ravel browser: {0}")]
+    IoError(String),
+}
+
+impl ForwardError {
+    fn reason(&self) -> &'static str {
+        match self {
+            Self::NotRunning => "shell_not_running",
+            Self::Timeout => "shell_timeout",
+            Self::FrameTooLarge { .. } => "shell_frame_too_large",
+            Self::ProtocolError(_) => "shell_protocol_error",
+            Self::IoError(_) => "shell_io_error",
+        }
+    }
+
+    fn auth_response(
+        self,
+        id: u64,
+        space: Option<String>,
+        url: Option<String>,
+    ) -> ResponseEnvelope {
+        ResponseEnvelope::ok(
+            id,
+            ResponsePayload::AuthRead(Box::new(AuthReadResponse::error(
+                self.reason(),
+                self.to_string(),
+                space,
+                url,
+            ))),
+        )
+    }
+}
+
+impl From<io::Error> for ForwardError {
+    fn from(err: io::Error) -> Self {
+        match err.kind() {
+            ErrorKind::TimedOut | ErrorKind::WouldBlock => Self::Timeout,
+            _ => Self::IoError(err.to_string()),
+        }
+    }
+}
+
+impl From<FrameError> for ForwardError {
+    fn from(err: FrameError) -> Self {
+        match err {
+            FrameError::TooLarge { limit } => Self::FrameTooLarge { limit },
+            FrameError::Io(err) => err.into(),
+            FrameError::InvalidUtf8(_) | FrameError::Json(_) => {
+                Self::ProtocolError(err.to_string())
+            }
+        }
+    }
+}
+
 struct DaemonState {
     config: RwLock<RavelConfig>,
     config_path: Option<PathBuf>,
@@ -487,30 +553,14 @@ impl DaemonState {
                     );
                 }
                 let space = tabs_req.space.clone();
-                if space.is_none()
-                    && self.automation_socket_target == AutomationSocketTarget::Disabled
-                {
-                    return self.handle_list_tabs(req.id);
-                }
-                let resp = self.handle_live_agent_command(
+                self.handle_live_agent_command(
                     req.id,
                     Command::Tabs(tabs_req),
                     space.as_deref(),
                     None,
                     false,
                     &cfg,
-                );
-                if space.is_none() {
-                    if let ResponseResult::Ok {
-                        payload: ResponsePayload::Agent(ref ar),
-                    } = resp.result
-                    {
-                        if ar.reason.as_deref() == Some("shell_not_running") {
-                            return self.handle_list_tabs(req.id);
-                        }
-                    }
-                }
-                resp
+                )
             }
             Command::Click(click_req) => {
                 if !automation_enabled {
@@ -1240,27 +1290,45 @@ impl DaemonState {
         }
     }
 
-    fn forward_to_live_automation_socket(&self, req: &RequestEnvelope) -> Option<ResponseEnvelope> {
+    fn forward_to_live_automation_socket(
+        &self,
+        req: &RequestEnvelope,
+    ) -> Result<ResponseEnvelope, ForwardError> {
         let auto_path = match &self.automation_socket_target {
-            AutomationSocketTarget::Disabled => return None,
+            AutomationSocketTarget::Disabled => return Err(ForwardError::NotRunning),
             AutomationSocketTarget::Custom(path) => path.clone(),
-            AutomationSocketTarget::Auto => resolve_automation_socket_path().ok()?,
+            AutomationSocketTarget::Auto => resolve_automation_socket_path()
+                .map_err(|err| ForwardError::IoError(err.to_string()))?,
         };
-        if verify_socket_file(&auto_path).is_err() {
-            return None;
-        }
-        let stream = UnixStream::connect(&auto_path).ok()?;
-        let timeout = Duration::from_secs(35);
-        let _ = stream.set_read_timeout(Some(timeout));
-        let _ = stream.set_write_timeout(Some(timeout));
-        let write_stream = stream.try_clone().ok()?;
-        let mut writer = BufWriter::new(write_stream);
-        let mut reader = BufReader::new(stream);
-        write_ndjson_frame(&mut writer, req, MAX_FRAME_BYTES).ok()?;
-        let line = read_bounded_line(&mut reader, MAX_FRAME_BYTES).ok()??;
-        let resp: ResponseEnvelope = serde_json::from_str(&line).ok()?;
-        resp.validate_version().ok()?;
-        Some(resp)
+        verify_socket_file(&auto_path).map_err(|err| match err {
+            PathError::Io { source, .. } if source.kind() == ErrorKind::NotFound => {
+                ForwardError::NotRunning
+            }
+            _ => ForwardError::IoError(err.to_string()),
+        })?;
+        let stream = UnixStream::connect(&auto_path).map_err(|err| match err.kind() {
+            ErrorKind::NotFound | ErrorKind::ConnectionRefused => ForwardError::NotRunning,
+            _ => err.into(),
+        })?;
+        Self::exchange_automation_request(stream, req, AUTOMATION_IO_TIMEOUT)
+    }
+
+    fn exchange_automation_request(
+        stream: UnixStream,
+        req: &RequestEnvelope,
+        timeout: Duration,
+    ) -> Result<ResponseEnvelope, ForwardError> {
+        stream.set_read_timeout(Some(timeout))?;
+        stream.set_write_timeout(Some(timeout))?;
+        write_ndjson_frame(&mut BufWriter::new(&stream), req, MAX_FRAME_BYTES)?;
+        let line =
+            read_bounded_line(&mut BufReader::new(stream), MAX_FRAME_BYTES)?.ok_or_else(|| {
+                ForwardError::IoError("browser closed the connection without replying".into())
+            })?;
+        let resp: ResponseEnvelope = serde_json::from_str(&line).map_err(FrameError::Json)?;
+        resp.validate_version()
+            .map_err(|err| ForwardError::ProtocolError(err.to_string()))?;
+        Ok(resp)
     }
 
     fn handle_live_tab_read(&self, id: u64, req: ReadRequest) -> ResponseEnvelope {
@@ -1292,16 +1360,9 @@ impl DaemonState {
                 ..req
             }),
         );
-        let Some(mut resp) = self.forward_to_live_automation_socket(&forward_req) else {
-            return ResponseEnvelope::ok(
-                id,
-                ResponsePayload::AuthRead(Box::new(AuthReadResponse::error(
-                    "shell_not_running",
-                    "live Ravel browser window is not running (automation socket unavailable)",
-                    space_for_err,
-                    None,
-                ))),
-            );
+        let mut resp = match self.forward_to_live_automation_socket(&forward_req) {
+            Ok(resp) => resp,
+            Err(err) => return err.auth_response(id, space_for_err, None),
         };
 
         if let Some(limit) = max_chars {
@@ -1438,16 +1499,9 @@ impl DaemonState {
             }),
         );
 
-        let Some(mut resp) = self.forward_to_live_automation_socket(&forward_req) else {
-            return ResponseEnvelope::ok(
-                id,
-                ResponsePayload::AuthRead(Box::new(AuthReadResponse::error(
-                    "shell_not_running",
-                    "live Ravel browser window is not running (automation socket unavailable)",
-                    Some(space_name),
-                    Some(normalized_url),
-                ))),
-            );
+        let mut resp = match self.forward_to_live_automation_socket(&forward_req) {
+            Ok(resp) => resp,
+            Err(err) => return err.auth_response(id, Some(space_name), Some(normalized_url)),
         };
 
         if let Some(limit) = max_chars {
@@ -1578,12 +1632,12 @@ impl DaemonState {
             }),
         );
         match self.forward_to_live_automation_socket(&forward_req) {
-            Some(resp) => resp,
-            None => ResponseEnvelope::ok(
+            Ok(resp) => resp,
+            Err(err) => ResponseEnvelope::ok(
                 id,
                 ResponsePayload::OpenedVisible(OpenVisibleResponse::error(
-                    "shell_not_running",
-                    "live Ravel browser window is not running (automation socket unavailable)",
+                    err.reason(),
+                    err.to_string(),
                     Some(space_name),
                     Some(normalized_url),
                 )),
@@ -1623,16 +1677,8 @@ impl DaemonState {
 
         let forward_req = RequestEnvelope::new(id, Command::SpaceAction(req.clone()));
         match self.forward_to_live_automation_socket(&forward_req) {
-            Some(resp) => resp,
-            None => ResponseEnvelope::ok(
-                id,
-                ResponsePayload::AuthRead(Box::new(AuthReadResponse::error(
-                    "shell_not_running",
-                    "live Ravel browser window is not running (automation socket unavailable)",
-                    Some(req.space),
-                    None,
-                ))),
-            ),
+            Ok(resp) => resp,
+            Err(err) => err.auth_response(id, Some(req.space), None),
         }
     }
 
@@ -1695,12 +1741,17 @@ impl DaemonState {
 
         let forward_req = RequestEnvelope::new(id, command);
         match self.forward_to_live_automation_socket(&forward_req) {
-            Some(resp) => resp,
-            None => ResponseEnvelope::ok(
+            Ok(resp) => resp,
+            Err(ForwardError::NotRunning)
+                if space.is_none() && matches!(forward_req.command, Command::Tabs(_)) =>
+            {
+                self.handle_list_tabs(id)
+            }
+            Err(err) => ResponseEnvelope::ok(
                 id,
                 ResponsePayload::Agent(Box::new(AgentResponse::error(
-                    "shell_not_running",
-                    "live Ravel browser window is not running (automation socket unavailable)",
+                    err.reason(),
+                    err.to_string(),
                     space.map(str::to_owned),
                     None,
                 ))),
@@ -2768,6 +2819,125 @@ impl Drop for SignalGuard {
                 let _ = libc::sigaction(sig, &raw const sa, std::ptr::null_mut());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod forwarding_tests {
+    use super::*;
+    use crate::engine::ShellEngineBridge;
+    use std::io::Write;
+
+    fn tabs() -> RequestEnvelope {
+        RequestEnvelope::new(1, Command::Tabs(ravel_ipc::LiveTabsRequest { space: None }))
+    }
+
+    fn server(path: &Path) -> DaemonServer {
+        DaemonServer::bind_with_socket_targets(
+            path.with_file_name("daemon.sock"),
+            RavelConfig::default(),
+            None,
+            true,
+            PaletteSocketTarget::Disabled,
+            AutomationSocketTarget::Custom(path.to_owned()),
+            Arc::new(ShellEngineBridge::default()),
+            false,
+        )
+        .expect("bind daemon")
+    }
+
+    fn listen(path: &Path) -> UnixListener {
+        let listener = UnixListener::bind(path).expect("bind automation socket");
+        fs::set_permissions(path, fs::Permissions::from_mode(SOCKET_FILE_MODE)).expect("chmod");
+        listener
+    }
+
+    #[test]
+    fn missing_and_refused_sockets_allow_daemon_tabs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("automation.sock");
+        let server = server(&path);
+        let check_absent = || {
+            let err = server
+                .state
+                .forward_to_live_automation_socket(&tabs())
+                .expect_err("absent");
+            assert!(matches!(err, ForwardError::NotRunning));
+            assert_eq!(err.reason(), "shell_not_running");
+            assert!(matches!(
+                server.state.handle_request(tabs()).result,
+                ResponseResult::Ok {
+                    payload: ResponsePayload::Tabs { .. }
+                }
+            ));
+        };
+        check_absent();
+        drop(listen(&path));
+        check_absent();
+    }
+
+    #[test]
+    fn live_socket_failures_never_fall_back_to_daemon_tabs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("automation.sock");
+        let server = server(&path);
+        let listener = listen(&path);
+        let mut wrong_version = ResponseEnvelope::ok(1, ResponsePayload::Tabs { tabs: vec![] });
+        wrong_version.version += 1;
+        let shell_error = ResponseEnvelope::ok(
+            1,
+            ResponsePayload::Agent(Box::new(AgentResponse::error(
+                "shell_not_running",
+                "browser reply",
+                None,
+                None,
+            ))),
+        );
+        for (reply, reason) in [
+            ("bad json\n".to_owned(), "shell_protocol_error"),
+            (String::new(), "shell_io_error"),
+            (
+                format!("{}\n", serde_json::to_string(&wrong_version).unwrap()),
+                "shell_protocol_error",
+            ),
+            (
+                format!("{}\n", serde_json::to_string(&shell_error).unwrap()),
+                "shell_not_running",
+            ),
+        ] {
+            let listener = listener.try_clone().expect("clone listener");
+            let peer = thread::spawn(move || {
+                let (mut stream, _) = listener.accept().expect("accept");
+                read_bounded_line(&mut BufReader::new(&stream), MAX_FRAME_BYTES)
+                    .unwrap()
+                    .unwrap();
+                stream.write_all(reply.as_bytes()).expect("reply");
+            });
+            let response = server.state.handle_request(tabs());
+            peer.join().expect("peer");
+            let ResponseResult::Ok {
+                payload: ResponsePayload::Agent(err),
+            } = response.result
+            else {
+                panic!("expected browser error, got {response:?}");
+            };
+            assert!(!err.ok);
+            assert_eq!(err.reason.as_deref(), Some(reason));
+            assert!(err.message.is_some_and(|m| !m.is_empty()));
+        }
+    }
+
+    #[test]
+    fn silent_peer_times_out_and_oversized_frames_are_distinct() {
+        let (stream, _silent_peer) = UnixStream::pair().expect("pair");
+        let err =
+            DaemonState::exchange_automation_request(stream, &tabs(), Duration::from_millis(50))
+                .expect_err("timeout");
+        assert_eq!(err.reason(), "shell_timeout");
+        let err = ForwardError::from(FrameError::TooLarge {
+            limit: MAX_FRAME_BYTES,
+        });
+        assert_eq!(err.reason(), "shell_frame_too_large");
     }
 }
 

@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -355,10 +355,27 @@ fn split_host_port(authority: &str, default_port: u16) -> Option<(String, u16)> 
 
 struct Shared {
     report: Mutex<EgressReport>,
-    conns: Mutex<HashMap<u64, Vec<TcpStream>>>,
+    conns: Mutex<HashMap<u64, TcpStream>>,
+    connecting: RwLock<()>,
     next_id: AtomicU64,
     active: AtomicUsize,
     shutdown: AtomicBool,
+}
+
+// Remove the shutdown handle on every exit, including a failed thread spawn.
+struct TrackedStream {
+    shared: Arc<Shared>,
+    id: u64,
+}
+
+impl Drop for TrackedStream {
+    fn drop(&mut self) {
+        self.shared
+            .conns
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.id);
+    }
 }
 
 impl Shared {
@@ -367,7 +384,9 @@ impl Shared {
             .report
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        report.record_refusal(host, port, err.reason(), err.message());
+        if !self.shutdown.load(Ordering::SeqCst) {
+            report.record_refusal(host, port, err.reason(), err.message());
+        }
     }
 
     fn record_allowed(&self) {
@@ -375,23 +394,27 @@ impl Shared {
             .report
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        report.allowed = report.allowed.saturating_add(1);
+        if !self.shutdown.load(Ordering::SeqCst) {
+            report.allowed = report.allowed.saturating_add(1);
+        }
     }
 
-    fn track(&self, streams: Vec<TcpStream>) -> u64 {
+    fn track(self: &Arc<Self>, stream: &TcpStream) -> Option<TrackedStream> {
+        let mut conns = self
+            .conns
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Check under the drain lock so a late registration cannot escape shutdown.
+        if self.shutdown.load(Ordering::SeqCst) {
+            let _ = stream.shutdown(Shutdown::Both);
+            return None;
+        }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        self.conns
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(id, streams);
-        id
-    }
-
-    fn untrack(&self, id: u64) {
-        self.conns
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&id);
+        conns.insert(id, stream.try_clone().ok()?);
+        Some(TrackedStream {
+            shared: Arc::clone(self),
+            id,
+        })
     }
 }
 
@@ -418,6 +441,7 @@ impl EgressProxy {
         let shared = Arc::new(Shared {
             report: Mutex::new(EgressReport::default()),
             conns: Mutex::new(HashMap::new()),
+            connecting: RwLock::new(()),
             next_id: AtomicU64::new(1),
             active: AtomicUsize::new(0),
             shutdown: AtomicBool::new(false),
@@ -477,11 +501,17 @@ impl EgressProxy {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
-        for streams in conns.into_values() {
-            for s in streams {
-                let _ = s.shutdown(Shutdown::Both);
-            }
+        for s in conns.into_values() {
+            let _ = s.shutdown(Shutdown::Both);
         }
+        // Wait only for connect attempts already in flight, never DNS or client input.
+        // Each attempt registers its socket or closes it before releasing its read lock.
+        drop(
+            self.shared
+                .connecting
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
     }
 }
 
@@ -507,13 +537,16 @@ fn accept_loop(listener: &TcpListener, policy: &Arc<EgressPolicy>, shared: &Arc<
             );
             continue;
         }
+        let Some(client_guard) = shared.track(&stream) else {
+            shared.active.fetch_sub(1, Ordering::SeqCst);
+            continue;
+        };
         let policy = Arc::clone(policy);
-        let conn_shared = Arc::clone(shared);
         let spawned = thread::Builder::new()
             .name("ravel-egress-conn".to_owned())
             .spawn(move || {
-                handle_client(stream, &policy, &conn_shared);
-                conn_shared.active.fetch_sub(1, Ordering::SeqCst);
+                handle_client(stream, &policy, &client_guard.shared);
+                client_guard.shared.active.fetch_sub(1, Ordering::SeqCst);
             });
         if spawned.is_err() {
             shared.active.fetch_sub(1, Ordering::SeqCst);
@@ -622,11 +655,17 @@ fn parse_target(request_line: &str) -> Option<Target> {
     })
 }
 
-fn handle_client(mut client: TcpStream, policy: &EgressPolicy, shared: &Shared) {
+fn handle_client(mut client: TcpStream, policy: &EgressPolicy, shared: &Arc<Shared>) {
+    if shared.shutdown.load(Ordering::SeqCst) {
+        return;
+    }
     let _ = client.set_read_timeout(Some(HEAD_READ_TIMEOUT));
     let Ok((head, leftover)) = read_head(&mut client) else {
         return;
     };
+    if shared.shutdown.load(Ordering::SeqCst) {
+        return;
+    }
     let head_text = String::from_utf8_lossy(&head).into_owned();
     let mut lines = head_text.split("\r\n");
     let request_line = lines.next().unwrap_or_default().to_owned();
@@ -662,12 +701,22 @@ fn handle_client(mut client: TcpStream, policy: &EgressPolicy, shared: &Shared) 
 
     let mut upstream = None;
     for addr in &vetted {
+        let _connecting = shared
+            .connecting
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if shared.shutdown.load(Ordering::SeqCst) {
+            return;
+        }
         if let Ok(s) = TcpStream::connect_timeout(addr, CONNECT_TIMEOUT) {
-            upstream = Some(s);
+            let Some(guard) = shared.track(&s) else {
+                return;
+            };
+            upstream = Some((s, guard));
             break;
         }
     }
-    let Some(mut upstream) = upstream else {
+    let Some((mut upstream, _upstream_guard)) = upstream else {
         respond(
             &mut client,
             "502 Bad Gateway",
@@ -740,19 +789,13 @@ fn handle_client(mut client: TcpStream, policy: &EgressPolicy, shared: &Shared) 
         }
     }
 
-    splice(client, upstream, shared);
+    splice(client, upstream);
 }
 
-fn splice(client: TcpStream, upstream: TcpStream, shared: &Shared) {
-    let (Ok(client_r), Ok(upstream_w), Ok(client_k), Ok(upstream_k)) = (
-        client.try_clone(),
-        upstream.try_clone(),
-        client.try_clone(),
-        upstream.try_clone(),
-    ) else {
+fn splice(client: TcpStream, upstream: TcpStream) {
+    let (Ok(client_r), Ok(upstream_w)) = (client.try_clone(), upstream.try_clone()) else {
         return;
     };
-    let id = shared.track(vec![client_k, upstream_k]);
     let up = thread::Builder::new()
         .name("ravel-egress-up".to_owned())
         .spawn(move || {
@@ -768,7 +811,6 @@ fn splice(client: TcpStream, upstream: TcpStream, shared: &Shared) {
     if let Ok(handle) = up {
         let _ = handle.join();
     }
-    shared.untrack(id);
 }
 
 #[cfg(test)]
@@ -779,6 +821,65 @@ mod tests {
 
     fn stub(addrs: &'static [&'static str]) -> Resolver {
         Arc::new(move |_: &str, _: u16| Ok(addrs.iter().map(|a| a.parse().expect("ip")).collect()))
+    }
+
+    #[test]
+    fn stop_closes_pending_client_and_prevents_connect_after_dns() {
+        use std::sync::mpsc::{channel, RecvTimeoutError};
+
+        let upstream = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = upstream.local_addr().unwrap();
+        let (resolving, started) = channel();
+        let (release, resume) = channel();
+        let resume = Mutex::new(resume);
+        let timeout = Duration::from_secs(5);
+        let resolver: Resolver = Arc::new(move |_, _| {
+            resolving.send(()).unwrap();
+            resume.lock().unwrap().recv_timeout(timeout).unwrap();
+            Ok(vec![addr.ip()])
+        });
+        let policy = EgressPolicy::with_resolver(resolver).allowing_for_tests(&[addr]);
+        let proxy = EgressProxy::start(policy).unwrap();
+        let mut client = TcpStream::connect(proxy.local_addr()).unwrap();
+        client.set_read_timeout(Some(timeout)).unwrap();
+        write!(
+            client,
+            "CONNECT example.com:{} HTTP/1.1\r\n\r\n",
+            addr.port()
+        )
+        .unwrap();
+        started.recv_timeout(timeout).expect("resolver started");
+
+        let shared = Arc::clone(&proxy.shared);
+        assert_eq!(proxy.stop().allowed, 0);
+        assert_eq!(client.read(&mut [0]).expect("client closed during DNS"), 0);
+        release.send(()).unwrap();
+        // The last reference to the resolver drops when the handler exits.
+        assert_eq!(
+            started.recv_timeout(timeout),
+            Err(RecvTimeoutError::Disconnected)
+        );
+        upstream.set_nonblocking(true).unwrap();
+        assert_eq!(
+            upstream.accept().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        assert_eq!(shared.report.lock().unwrap().allowed, 0);
+        assert!(shared.conns.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn tracking_after_stop_closes_the_socket_and_refuses_registration() {
+        let proxy = EgressProxy::start(EgressPolicy::with_resolver(stub(&[]))).unwrap();
+        let shared = Arc::clone(&proxy.shared);
+        proxy.stop();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        assert!(shared.track(&stream).is_none());
+        assert!(shared.conns.lock().unwrap().is_empty());
+        assert_eq!(peer.read(&mut [0]).expect("closed"), 0);
     }
 
     /// A local "upstream" that counts connections and answers every request with `body`.
