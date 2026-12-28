@@ -510,10 +510,14 @@ class Ctx:
         for pr in self.procs:
             with contextlib.suppress(Exception):
                 pr.stop()
-            for line in scan_crash_markers(pr.log_path):
+            marks = scan_crash_markers(pr.log_path)
+            pr.crash_markers = marks
+            for line in marks:
                 self.log("crash marker in %s: %s" % (os.path.basename(pr.log_path), line))
+            saved_log = os.path.join(ARGS.out, "logs", "%s.%s" % (self.name, os.path.basename(pr.log_path)))
+            pr.saved_log_path = saved_log
             with contextlib.suppress(Exception):
-                shutil.copy(pr.log_path, os.path.join(ARGS.out, "logs", "%s.%s" % (self.name, os.path.basename(pr.log_path))))
+                shutil.copy(pr.log_path, saved_log)
         for srv in self.servers:
             with contextlib.suppress(Exception):
                 srv.stop()
@@ -2603,7 +2607,10 @@ def run_case(c):
             status, detail = FAIL, "%s %s during the case; %s" % (pr.label, why, detail)
     ctx.finish()
     for pr in ctx.procs:
-        marks = scan_crash_markers(pr.log_path) if os.path.exists(pr.log_path) else []
+        marks = getattr(pr, "crash_markers", None)
+        if marks is None:
+            log_path = pr.log_path if os.path.exists(pr.log_path) else getattr(pr, "saved_log_path", "")
+            marks = scan_crash_markers(log_path) if log_path and os.path.exists(log_path) else []
         if marks and status == PASS and not getattr(ctx, "expected_crashes", False):
             status, detail = CRASH, "crash output in %s log: %s" % (pr.label, marks[0][:150])
     return status, detail, time.time() - ctx.t0

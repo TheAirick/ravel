@@ -80,6 +80,14 @@ def compose_prompt(
     return "\n\n".join(sections) + "\n"
 
 
+def _as_text(value: str | bytes | None) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return value
+
+
 def _run_subprocess_with_cleanup(
     cmd: list[str],
     *,
@@ -113,8 +121,8 @@ def _run_subprocess_with_cleanup(
         except subprocess.TimeoutExpired:
             _kill_process_group(proc.pid)
             rem_out, rem_err = proc.communicate()
-        stdout = (exc.stdout or "") + (rem_out or "")
-        stderr = (exc.stderr or "") + (rem_err or "")
+        stdout = _as_text(exc.stdout) + _as_text(rem_out)
+        stderr = _as_text(exc.stderr) + _as_text(rem_err)
     finally:
         # Ensure no orphaned background children survive in the trial process group.
         _terminate_process_group(proc.pid, gentle_only=False)

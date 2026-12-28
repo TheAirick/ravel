@@ -141,12 +141,14 @@ if [ "$WORKTREE" = 1 ]; then
   git -C "$ROOT" ls-files -z -co --exclude-standard | tar -C "$ROOT" --null -T - -cf - \
     | "${SSH[@]}" "tar -m -C $RUN_DIR/src -xf -"
   send=("${PIPESTATUS[@]}")
-  send=("${send[1]}" "${send[2]}")
+  [ "${send[0]}" = 0 ] && [ "${send[1]}" = 0 ] && [ "${send[2]}" = 0 ] \
+    || { echo "cloud-test: sending the source failed" >&2; exit 70; }
 else
   git -C "$ROOT" archive --format=tar "$SHA" | "${SSH[@]}" "tar -m -C $RUN_DIR/src -xf -"
   send=("${PIPESTATUS[@]}")
+  [ "${send[0]}" = 0 ] && [ "${send[1]}" = 0 ] \
+    || { echo "cloud-test: sending the source failed" >&2; exit 70; }
 fi
-[ "${send[0]}" = 0 ] && [ "${send[1]}" = 0 ] || { echo "cloud-test: sending the source failed" >&2; exit 70; }
 
 # ---- build and test there -----------------------------------------------------------------------
 # The run is started detached on the remote side (setsid), so a dropped SSH connection or a killed

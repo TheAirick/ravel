@@ -233,5 +233,76 @@ class ScopeTest(unittest.TestCase):
                 self.assertEqual(len(names), 1 + listed)
 
 
+class WindowSamplingTest(unittest.TestCase):
+    """Day.window() must sample memory across both halves of the window (RAV-464)."""
+
+    def _run_window(self, minutes: float):
+        class FakeTime:
+            def __init__(self):
+                self.t = 1000.0
+
+            def monotonic(self) -> float:
+                return self.t
+
+            def sleep(self, s: float) -> None:
+                self.t += s
+
+        clock = FakeTime()
+        sample_times: list[float] = []
+        with tempfile.TemporaryDirectory() as td:
+            d = day(Browser(), Path(td))
+            d.event = lambda kind, **kw: d.events.append((kind, kw))
+            d.quiet = threading.Event()
+            d.phase = ""
+            d.disp = types.SimpleNamespace(frame=lambda: np.zeros((40, 40, 3), dtype=np.uint8))
+            d.states_now = lambda: {"quiet": {"loaded": 1}, "busy": {"video": "loaded"}}
+            d.cpu_usage = lambda: {}
+            d.proc_cpu = lambda: {}
+            d.cpu_pct = lambda _c0, _c1: 0.5
+            d.alone = lambda: {"alone_mb": 100.0}
+            window_start: list[float] = []
+
+            def fake_memory():
+                elapsed = clock.monotonic() - window_start[0]
+                sample_times.append(elapsed)
+                # Drop memory in the second half so average/min prove steady state was measured.
+                pss = 500.0 if elapsed <= (minutes * 60) / 2 else 200.0
+                return {"pss": pss, "swap_pss": 0.0, "procs": 4}
+
+            d.memory = fake_memory
+            orig_set = d.quiet.set
+
+            def mark_start():
+                window_start.append(clock.monotonic())
+                orig_set()
+
+            d.quiet.set = mark_start
+            with (
+                mock.patch.object(nd, "time", clock),
+                mock.patch.object(nd.screen, "save_png", lambda *_a, **_kw: None),
+                mock.patch.object(nd.showcase, "memory_pressure", lambda: {}),
+                mock.patch.object(nd, "log", lambda *_a, **_kw: None),
+            ):
+                d.window("steady", minutes)
+            return sample_times, d.results["windows"]["steady"]
+
+    def test_samples_span_first_and_second_halves(self):
+        times, res = self._run_window(10.0)
+        first_half = [t for t in times if t <= 300.0]
+        second_half = [t for t in times if t > 300.0]
+        self.assertEqual(len(times), 20)
+        self.assertEqual(len(first_half), 10)
+        self.assertEqual(len(second_half), 10)
+        self.assertGreaterEqual(times[-1], 600.0)
+        self.assertEqual(res["memory_mb"], 350.0)
+        self.assertEqual(res["memory_mb_min"], 200.0)
+        self.assertEqual(res["memory_mb_max"], 500.0)
+
+    def test_short_window_still_records_memory_sample(self):
+        times, res = self._run_window(0.2)
+        self.assertGreaterEqual(len(times), 1)
+        self.assertEqual(res["memory_mb"], 200.0)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

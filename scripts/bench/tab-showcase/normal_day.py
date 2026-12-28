@@ -424,16 +424,25 @@ class Day(showcase.Run):
         time.sleep(min(20, minutes * 20))  # let the page that lists tab states close again (Helium)
         self.phase = name
         self.quiet.set()
-        end = time.monotonic() + minutes * 60
-        img0, c0, p0, mems, moved = self.content(), (time.monotonic(), self.cpu_usage()), self.proc_cpu(), [], 0
+        start = time.monotonic()
+        end = start + minutes * 60
+        mem_interval = 30.0
+        next_mem = start + mem_interval
+        img0, c0, p0, mems, moved = self.content(), (start, self.cpu_usage()), self.proc_cpu(), [], 0
         while time.monotonic() < end:
             self.check_stop()
-            time.sleep(min(15, max(0.1, end - time.monotonic())))
+            now = time.monotonic()
+            time.sleep(min(15.0, max(0.1, end - now)))
+            now = time.monotonic()
             img = self.content()
             moved += screen._changed(img, img0) > 0.01
             img0 = img
-            if len(mems) < 2 * minutes:
+            if now >= next_mem or now >= end:
                 mems.append(self.memory())
+                while next_mem <= now:
+                    next_mem += mem_interval
+        if not mems:
+            mems.append(self.memory())
         c1, p1 = (time.monotonic(), self.cpu_usage()), self.proc_cpu()
         self.quiet.clear()
         self.phase = f"after-{name}"
