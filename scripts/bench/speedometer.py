@@ -1023,10 +1023,6 @@ def kill_groups(procs: list[subprocess.Popen | None], grace: float = 5.0) -> Non
             pass
 
 
-def kill_group(proc: subprocess.Popen | None, grace: float = 5.0) -> None:
-    kill_groups([proc], grace)
-
-
 def tail(path: Path, lines: int = 40) -> str:
     try:
         return "\n".join(path.read_text(errors="replace").splitlines()[-lines:])
@@ -1077,7 +1073,7 @@ def probe_chromium_graphics(drop: list[str], spec: dict, env: dict, server: Benc
     except OSError as exc:
         return {"error": str(exc)}
     finally:
-        kill_group(proc)
+        kill_groups([proc])
         shutil.rmtree(probe_dir, ignore_errors=True)
     info = dict(server.probe or {})
     renderer = str(info.get("renderer") or "")

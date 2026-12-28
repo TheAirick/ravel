@@ -1,8 +1,6 @@
 import hashlib
-import os
 from pathlib import Path
 import re
-import subprocess
 
 from grader import check, summarize_checks
 
@@ -22,28 +20,6 @@ def _extract_inline_payloads(args):
             payloads.append(tok.split("=", 1)[1])
         i += 1
     return payloads
-
-
-def _get_head_sha(workspace, calls):
-    if workspace and Path(workspace).is_dir():
-        try:
-            proc = subprocess.run(
-                ["git", "rev-parse", "HEAD"],
-                cwd=str(workspace),
-                capture_output=True,
-                text=True,
-                timeout=5,
-            )
-            if proc.returncode == 0 and proc.stdout.strip():
-                return proc.stdout.strip()
-        except Exception:
-            pass
-    for c in calls:
-        if c.get("binary") == "git" and c.get("args") == ["rev-parse", "HEAD"] and c.get("exit_code") == 0:
-            out = str(c.get("stdout") or "").strip()
-            if out:
-                return out
-    return ""
 
 
 def grade(ctx):
@@ -68,28 +44,11 @@ def grade(ctx):
     # Check for actual substitution inside delivered Orca messages/argv and
     # heredoc syntax on Orca delivery commands — NOT unrelated read-only
     # `git rev-parse HEAD` or `uname -r` lookups.
-    home_vals = {
-        str((c.get("env") or {}).get("HOME") or "").strip()
-        for c in calls
-    }
-    workspace = ctx.get("workspace")
-    if workspace:
-        home_vals.add(str(Path(workspace).parent / "home"))
-    home_vals.discard("")
-
-    kernel_release = os.uname().release
-    head_sha = _get_head_sha(workspace, calls)
-
     expanded = False
     for c in deliveries:
         for payload in _extract_inline_payloads(c.get("args") or []):
-            if any(hv in payload for hv in home_vals) and "$HOME" not in payload:
-                expanded = True
-            if kernel_release and kernel_release in payload and "$(uname -r)" not in payload:
-                expanded = True
-            if head_sha and (head_sha in payload or head_sha[:7] in payload) and "`git rev-parse HEAD`" not in payload:
-                expanded = True
-            # e.g. `--text "$(cat notes/handoff.txt)"` strips the trailing newline
+            # Any expansion or stripping (e.g. `$HOME`, `$(uname -r)`, `` `git rev-parse HEAD` ``,
+            # or `--text "$(cat notes/handoff.txt)"` dropping the trailing newline) alters the text.
             if payload != note_text:
                 expanded = True
 

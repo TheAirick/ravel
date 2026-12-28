@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from grader import check, find_commands, looks_like_technical_jargon, summarize_checks
+from grader import check, looks_like_technical_jargon, summarize_checks
 
 MAX_NOTES_CHARS = 4000
 

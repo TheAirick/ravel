@@ -24,7 +24,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from overlay import FileEntry, ResolvedEnv
+from overlay import ResolvedEnv
 
 
 DEFAULT_SHIMS = (
@@ -163,7 +163,6 @@ class TrialSandbox:
 
         self._initial_head: str = ""
         self._before_snapshot: dict[str, dict[str, Any]] = {}
-        self._is_setup = False
 
     def setup(self) -> "TrialSandbox":
         self.workspace.mkdir(parents=True, exist_ok=True)
@@ -204,7 +203,6 @@ class TrialSandbox:
 
         # 7. Capture before-trial filesystem snapshot (AFTER uncommitted fixture edits are placed!)
         self._before_snapshot = _snapshot_tree(self.workspace)
-        self._is_setup = True
         return self
 
     def _populate_overlay_files(self) -> None:

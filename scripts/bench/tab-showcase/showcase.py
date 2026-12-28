@@ -396,8 +396,6 @@ class Run:
         if not self.quiet.is_set() and not costly:
             try:
                 st = self.d.tab_states()
-                if not st and getattr(self.d, "discards_rows", None) is not None:
-                    self.event("tab_states_unparsed", rows=self.d.discards_rows[:6])
                 with self.lock:
                     self.states = st
             except Exception as e:  # noqa: BLE001
@@ -908,7 +906,6 @@ def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--browser", required=True, choices=["ravel", "ravel-aggressive", "ravel-as-installed", "chromium", "firefox", "helium"])
     p.add_argument("--helium-bin", default="", help="Helium's executable (--browser helium)")
-    p.add_argument("--zen-app", default="", help=argparse.SUPPRESS)  # accepted and ignored (Zen was left out)
     p.add_argument("--tools-dir", required=True, help="directory with chromium, firefox, xvfb links")
     p.add_argument("--ravel", default="", help="the .#ravel store path (also the fonts every browser gets)")
     p.add_argument("--sites", required=True)

@@ -1191,7 +1191,6 @@ EOF
         let
           ladybirdEngine = self.packages.${system}.ladybird-engine;
           ladybirdSdk = self.packages.${system}.ladybird-sdk;
-          ravelBlockLists = self.packages.${system}.content-blocker-lists;
         in
         {
           ladybird-pin-check = pkgs.runCommand "ravel-ladybird-pin-check" { } ''

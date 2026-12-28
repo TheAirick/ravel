@@ -104,8 +104,7 @@ def load(out: Path):
     samples = list(csv.DictReader(opent(out / "samples.csv")))
     tabs = list(csv.DictReader(opent(out / "tabs.csv")))
     events = [json.loads(line) for line in open(out / "events.jsonl") if line.strip()]
-    prof = json.loads((out / "profile.json").read_text()) if (out / "profile.json").exists() else {}
-    return samples, tabs, events, prof
+    return samples, tabs, events
 
 
 def run_clock(samples):
@@ -315,7 +314,7 @@ def shade(ax, wins, label=True, strip=False):
 
 def main() -> int:
     out = Path(sys.argv[1])
-    samples, tabs, events, prof = load(out)
+    samples, tabs, events = load(out)
     md: list[str] = []
     stats: dict = {}
     soak = [s for s in samples if s["phase"] in ("soak", "steady", "end")]

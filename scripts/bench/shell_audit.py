@@ -687,7 +687,6 @@ def scenario_switch(a) -> dict:
             idx0 = len(r.snapshot())
             t_send = r.now()
             resp = r.palette({"type": "palette_exec", "item_id": f"tab:{tid}"})
-            rtt = (r.now() - t_send) * 1000
             ok = (resp.get("result") or {}).get("status") == "ok"
             got = r.wait_for(lambda l, tid=tid: (m := PAGE_RE.search(l)) is not None and int(m.group(1)) == tid
                              and m.group(2) != "0", 15, idx0)

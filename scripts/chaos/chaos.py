@@ -413,7 +413,6 @@ class Ctx:
         self.sandboxes = []
         self.procs = []
         self.servers = []
-        self.notes = []
 
     def log(self, *a):
         line = " ".join(str(x) for x in a)
@@ -591,7 +590,6 @@ def c_sock_malformed(ctx):
 @case("sock-deep-nesting", "automation-socket")
 def c_sock_deep(ctx):
     sb, sh = automation_shell(ctx)
-    results = []
     for depth in (1000, 5000, 20000):
         payload = ("{\"version\":1,\"id\":1,\"command\":{\"type\":\"tabs\",\"x\":" + "[" * depth + "]" * depth + "}}\n").encode()
         if len(payload) > 64 * 1024:
@@ -600,7 +598,6 @@ def c_sock_deep(ctx):
             resp, raw = unix_request(sb.sock("automation.sock"), raw=payload, timeout=8)
         except OSError as e:
             raw = str(e).encode()
-        results.append("%d:%s" % (depth, raw[:60].decode("utf-8", "replace")))
         ctx.log("depth", depth, raw[:200])
         ctx.check_alive(sh)
     ctx.check_responsive(sh, sb)
@@ -2275,9 +2272,8 @@ def c_disk_full(ctx):
     out = sb.p("session-after.json")
     state = sb.p("state", "ravel")
     script = ('trap "" TERM INT; mount -t tmpfs -o size=1m tmpfs "$1" || exit 90; cp "$2" "$1/session.json"; '
-              'dd if=/dev/zero of="$1/fill" bs=4k 2>/dev/null; shift 3; "$@"; rc=$?; cp "$1/session.json" "$OUT_COPY" 2>/dev/null; '
+              'dd if=/dev/zero of="$1/fill" bs=4k 2>/dev/null; shift 3; "$@"; rc=$?; cp "$STATE_DIR/session.json" "$OUT_COPY" 2>/dev/null; '
               'ls -la "$STATE_DIR" > "$OUT_COPY.ls" 2>&1; exit $rc')
-    script = script.replace('cp "$1/session.json" "$OUT_COPY"', 'cp "$STATE_DIR/session.json" "$OUT_COPY"')
     argv = ["unshare", "-rm", "sh", "-c", script, "sh", state, src, "x", bin_path("ravel-shell")]
     log = sb.p("shell-ns.log")
     pr = Proc(sb, argv, log, {"OUT_COPY": out, "STATE_DIR": state})

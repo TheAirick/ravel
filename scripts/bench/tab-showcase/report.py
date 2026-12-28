@@ -33,18 +33,18 @@ import matplotlib.pyplot as plt
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-ORDER = ["ravel", "ravel-aggressive", "ravel-as-installed", "chromium", "firefox", "helium", "zen"]
+ORDER = ["ravel", "ravel-aggressive", "ravel-as-installed", "chromium", "firefox", "helium"]
 NAMES = {"ravel": "Ravel (default sleep)", "ravel-aggressive": "Ravel (most aggressive sleep)",
          "ravel-as-installed": "Ravel (as installed, ad blocker on)",
          "chromium": "Chromium (Memory Saver: Maximum)", "firefox": "Firefox (tab unloading on)",
-         "helium": "Helium (Memory Saver: Maximum)", "zen": "Zen (tab unloading on)"}
+         "helium": "Helium (Memory Saver: Maximum)"}
 SHORT = {"ravel": "Ravel", "ravel-aggressive": "Ravel, aggressive", "ravel-as-installed": "Ravel, as installed", "chromium": "Chromium", "firefox": "Firefox",
-         "helium": "Helium", "zen": "Zen"}
+         "helium": "Helium"}
 # Categorical slots in fixed order (validated reference palette, light surface): blue, orange, aqua, yellow.
 COLOR = {"ravel": "#257de0", "chromium": "#f47230", "firefox": "#00b894", "ravel-aggressive": "#f2a600",
          "ravel-as-installed": "#257de0",
-         # The PC run (Helium, Zen) is charted on its own: Chromium's and Firefox's slots by engine family.
-         "helium": "#f47230", "zen": "#00b894"}
+         # The PC run (Helium) is charted on its own: Chromium's slot by engine family.
+         "helium": "#f47230"}
 TEXT, TEXT2, GRID = "#191919", "#666666", "#e6e6e6"
 
 
@@ -239,7 +239,7 @@ def hero(data: dict, summ: dict, out: Path, skip: frozenset = frozenset()) -> No
               f"{me.get('peak_total_gb') or 0:.1f} GB", fill="#9fb0c3", font=font(18, bold=False))
     draw.text((x, 376), f"{f.get('idle_cpu_pct', 0):.2f}% CPU", fill="#ffffff", font=font(40))
     draw.text((x, 424), "while idle, % of one core", fill="#cfd8e3", font=font(22, bold=False))
-    others = [o for o in ("chromium", "firefox", "helium", "zen") if o not in skip and o in summ
+    others = [o for o in ("chromium", "firefox", "helium") if o not in skip and o in summ
               and summ[o].get("total_rest_gb") is not None]
     if others:
         draw.text((x, 476), "Same sites, same steps, counted the same way. One run per browser.", fill="#9fb0c3", font=font(20, bold=False))
@@ -280,8 +280,7 @@ SETTING = {"ravel": "freeze after 2 min; unload after 15 min or over 4 GB",
            "ravel-aggressive": "freeze after 30 s; unload after 15 min or over 4 GB",
            "chromium": "Memory Saver at Maximum (off by default): after 2 h",
            "firefox": "unloading on (off by default): only when memory is low",
-           "helium": "Memory Saver Maximum: discard after 2 h unused",
-           "zen": "tab unloading on (unloads only when memory runs low)"}
+           "helium": "Memory Saver Maximum: discard after 2 h unused"}
 
 
 def summary_card(groups: list[tuple[str, dict, dict]], out: Path, bg_min, n_sites=100) -> None:

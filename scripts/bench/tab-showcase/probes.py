@@ -24,7 +24,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import urlparse
 
 # Name -> loopback host index (127.0.0.<n>). One host per page: one renderer each.
 PAGES = {"home": 2, "probe": 1}
@@ -205,9 +205,6 @@ def _handler(state: ProbeState, video: Path, name: str):
 
         def do_OPTIONS(self):
             self._send(204, b"", "text/plain")
-
-        def parse_qs(self):  # pragma: no cover - kept for symmetry
-            return parse_qs(urlparse(self.path).query)
 
     return H
 

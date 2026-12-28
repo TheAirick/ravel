@@ -29,9 +29,7 @@ from __future__ import annotations
 
 import argparse
 import base64
-import hashlib
 import json
-import math
 import os
 import re
 import shutil
@@ -149,25 +147,6 @@ def grid_diff_fraction(a: bytes, b: bytes, tol: int = 8) -> float:
         if abs(a[i] - b[i]) > tol or abs(a[i + 1] - b[i + 1]) > tol or abs(a[i + 2] - b[i + 2]) > tol:
             changed += 1
     return changed / n if n else 0.0
-
-
-def grid_non_bg_fraction(grid: bytes, tol: int = 12) -> float:
-    """Fraction of sampled pixels that differ from the dominant (background) pixel color."""
-    if not grid:
-        return 0.0
-    # Sample background from corners/edges (first 20 pixels)
-    n = len(grid) // 3
-    counts: dict[tuple[int, int, int], int] = {}
-    for i in range(0, len(grid), 3):
-        k = (grid[i] >> 3, grid[i + 1] >> 3, grid[i + 2] >> 3)
-        counts[k] = counts.get(k, 0) + 1
-    bg_bucket = max(counts, key=counts.get)
-    bg = (bg_bucket[0] << 3, bg_bucket[1] << 3, bg_bucket[2] << 3)
-    diff = 0
-    for i in range(0, len(grid), 3):
-        if abs(grid[i] - bg[0]) > tol or abs(grid[i + 1] - bg[1]) > tol or abs(grid[i + 2] - bg[2]) > tol:
-            diff += 1
-    return diff / n if n else 0.0
 
 
 # --------------------------------------------------------------------------------------
@@ -772,7 +751,6 @@ def run_load_once(
             if r.returncode == 0 and pngs:
                 shot_ms = round((t_shot - t0) * 1000.0, 1)
                 grid = decode_png_rgb_grid(pngs[0], crop, step=10)
-                non_bg = grid_non_bg_fraction(grid)
                 frames += 1
                 # Wait until network has started + 120ms so initial window chrome isn't counted as page content.
                 fc_so_far = proxy.records[0]["start_ms"] if (proxy and proxy.records) else None
@@ -1238,7 +1216,6 @@ def find_free_port() -> int:
 def run_interactive_once(
     browser: str,
     binfo: dict,
-    profile_url: str,
     post_url: str,
     weston_bin: Path,
     renderer: str,
@@ -1563,7 +1540,6 @@ def main() -> int:
                 res = run_interactive_once(
                     b,
                     bins[b],
-                    args.url,
                     args.post_url,
                     weston_bin,
                     args.renderer,

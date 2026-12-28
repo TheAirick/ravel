@@ -75,38 +75,23 @@ for rel in "${REQUIRED_LIBS[@]}"; do
 done
 echo "  libs:     ${#REQUIRED_LIBS[@]} core shared libraries verified"
 
-# Verify multi-process helper binaries (post-Alpha ladybird-* naming, with fallback to pre-rename names)
-if [[ -x "${LADYBIRD_PREFIX}/libexec/ladybird-render" ]]; then
-    REQUIRED_HELPERS=(
-        "libexec/ladybird-render"
-        "libexec/ladybird-net"
-        "libexec/ladybird-gpu"
-        "libexec/ladybird-image"
-        "libexec/ladybird-audio"
-        "libexec/ladybird-media"
-        "libexec/ladybird-video"
-        "libexec/ladybird-camera"
-        "libexec/ladybird-screen"
-        "libexec/ladybird-hub"
-        "libexec/ladybird-probe"
-        "libexec/ladybird-webrtc"
-    )
-    RENDER_HELPER="libexec/ladybird-render"
-    NET_HELPER="libexec/ladybird-net"
-else
-    REQUIRED_HELPERS=(
-        "libexec/WebContent"
-        "libexec/RequestServer"
-        "libexec/Compositor"
-        "libexec/ImageDecoder"
-        "libexec/AudioServer"
-        "libexec/MediaServer"
-        "libexec/VideoDecoderServer"
-        "libexec/WebWorker"
-    )
-    RENDER_HELPER="libexec/WebContent"
-    NET_HELPER="libexec/RequestServer"
-fi
+# Verify multi-process helper binaries (post-Alpha ladybird-* naming)
+REQUIRED_HELPERS=(
+    "libexec/ladybird-render"
+    "libexec/ladybird-net"
+    "libexec/ladybird-gpu"
+    "libexec/ladybird-image"
+    "libexec/ladybird-audio"
+    "libexec/ladybird-media"
+    "libexec/ladybird-video"
+    "libexec/ladybird-camera"
+    "libexec/ladybird-screen"
+    "libexec/ladybird-hub"
+    "libexec/ladybird-probe"
+    "libexec/ladybird-webrtc"
+)
+RENDER_HELPER="libexec/ladybird-render"
+NET_HELPER="libexec/ladybird-net"
 
 for rel in "${REQUIRED_HELPERS[@]}"; do
     if [[ ! -x "${LADYBIRD_PREFIX}/${rel}" ]]; then

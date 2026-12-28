@@ -32,7 +32,6 @@ Window {
 
     // Brand palette (RAV-4 / packaging icons).
     readonly property color carbonVoid: "#060709"
-    readonly property color coldGraphite: "#171A21"
     readonly property color aeroSlate: "#858A92"
     readonly property color vaporWhite: "#E6E7E9"
     readonly property color indigo: "#6E6CF0"
@@ -250,7 +249,6 @@ Window {
             WindowFrame {
                 anchors.fill: parent
                 source: stage.j.main ? win.rawUrl(stage.j.main) : ""
-                imageItem: mainImg
                 radius: stage.radius
                 backdrop: wallpaper
                 dark: stage.dark
@@ -269,7 +267,6 @@ Window {
             WindowFrame {
                 anchors.fill: parent
                 source: stage.j.peek ? win.rawUrl(stage.j.peek) : ""
-                imageItem: peekImg
                 radius: 12 * peekGroup.s / 2
                 backdrop: wallpaper
                 dark: stage.dark
@@ -299,7 +296,6 @@ Window {
                 height: detail.cropH * detail.scale
                 anchors.centerIn: parent
                 source: stage.j.kind === "detail" ? win.rawUrl(stage.j.main) : ""
-                imageItem: mainImg
                 sourceClip: Qt.rect(detail.cropX * detail.dpr, detail.cropY * detail.dpr, detail.cropW * detail.dpr, detail.cropH * detail.dpr)
                 radius: 12 * detail.scale
                 backdrop: wallpaper
@@ -417,7 +413,6 @@ Window {
     component WindowFrame: Item {
         id: frame
         property url source
-        property Image imageItem
         property rect sourceClip: Qt.rect(0, 0, 0, 0)
         property real radius: 24
         property Item backdrop

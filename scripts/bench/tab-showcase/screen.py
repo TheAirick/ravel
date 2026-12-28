@@ -10,7 +10,6 @@ render check thumbnails and the hero image are taken. Needs numpy (and Pillow fo
 from __future__ import annotations
 
 import mmap
-import os
 import struct
 import subprocess
 import time
@@ -169,12 +168,3 @@ def watch_paint(disp: Display, box, before: np.ndarray, t_send: float, timeout: 
         prev = img
         time.sleep(0.002)
     return out
-
-
-def x_window_ready(display: str, timeout: float = 60.0) -> bool:  # pragma: no cover - helper
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if os.path.exists(f"/tmp/.X11-unix/X{display.lstrip(':')}"):
-            return True
-        time.sleep(0.2)
-    return False

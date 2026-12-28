@@ -140,7 +140,7 @@ def cell(status: str, note: str = "") -> str:
     return f"**{status}**" + (f" {note}" if note else "") if kind(status) != "PASS" else ("PASS" + (f" {note}" if note else ""))
 
 
-def aggregate(results: list[dict], label: str = "") -> tuple[str, str]:
+def aggregate(results: list[dict]) -> tuple[str, str]:
     """Worst of a group: ERROR > CRASH > FAIL > SKIP > PASS; never PASS if anything was skipped."""
     if not results:
         return "SKIP(not run)", ""
@@ -353,7 +353,7 @@ def cmd_report(a) -> None:
             udma = UDMABUF_NOTE if udmabuf_given(gp) and res else ""
             dcells.append(cell(st, "; ".join(x for x in (note, extra, GL_NOTE if shim and res else "", udma) if x)))
             drs[desk] = {r["name"]: r for r in res}
-        desktop_rows.append((rid, title, drs, {"d": d, "shim": shim}))
+        desktop_rows.append((rid, drs, {"d": d, "shim": shim}))
         w(f"| {title} | {cpu_cell} | {distro} | {gpu} | " + " | ".join(cells + dcells) + f" | {cost} |")
         for r in off:
             if r["name"] not in per_gate_cols:
@@ -380,10 +380,10 @@ def cmd_report(a) -> None:
 
     # ---- desktops
     # Leave out checks no row ran (e.g. one added after these rows ran).
-    gates = [gname for gname in DESKTOP_GATES if any(gname in res for _, _, drs, _ in desktop_rows for res in drs.values())]
+    gates = [gname for gname in DESKTOP_GATES if any(gname in res for _, drs, _ in desktop_rows for res in drs.values())]
     w("| Machine · desktop | " + " | ".join(gates) + " | GPU path the shell picked |")
     w("| " + " | ".join(["---"] * (2 + len(gates))) + " |")
-    for rid, title, drs, ctx in desktop_rows:
+    for rid, drs, ctx in desktop_rows:
         for desk, res in drs.items():
             cells = []
             for gname in gates:

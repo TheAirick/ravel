@@ -17,7 +17,6 @@ import datetime as dt
 import fcntl
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -465,11 +464,6 @@ def _handle_nullbee(
             return 2, "", err, {"nullbee": {"action": "usage_error"}}
         author = rest[0]
         rest = rest[1:]
-
-    if not rest:
-        out = "mock nullbee CLI (sandbox)\n"
-        sys.stdout.write(out)
-        return 0, out, "", {"nullbee": {"action": "help"}}
 
     with open(lock_path, "a+", encoding="utf-8") as lf:
         fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
