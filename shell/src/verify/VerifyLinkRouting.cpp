@@ -5,6 +5,7 @@
 #include "engine/RavelWebViewItem.h"
 #include "media/MediaController.h"
 #include "model/TabManager.h"
+#include "model/WindowSight.h"
 #include "verify/VerifyContext.h"
 #include "verify/VerifyHelpers.h"
 
@@ -2730,6 +2731,14 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
 
         auto runZeroFlashOnceCheck = [&](int targetTab, QString const& route, QString const& expectedCase, QString& detailOut) -> bool {
             dismissPeek();
+            // The previous hide starts WindowSight's away timer. If it fires as the next
+            // page opens, noteSight(false) can give that page a tab so it can sleep.
+            // Finish the hide before the click, then count every insertion as usual.
+            auto* sight = peekWin->findChild<WindowSight*>();
+            if (!sight || !waitUntil([&]() { return !peekWin->isVisible() && !sight->inSight(); }, 3000)) {
+                detailOut = QStringLiteral("previous Mini Ravel did not settle out of sight");
+                return false;
+            }
             server.resetHitCounters();
             auto* v = loadAndReady(targetTab, ipBase + route);
             if (!v) {
