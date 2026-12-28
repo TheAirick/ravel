@@ -5,6 +5,7 @@
 #include "model/TabManager.h"
 #include "verify/VerifyContext.h"
 #include "verify/VerifyGates.h"
+#include "verify/VerifyHelpers.h"
 
 #include <LibWebView/ViewImplementation.h>
 
@@ -72,34 +73,17 @@ struct SplitViewVerify {
     void report(QString const& name, bool ok, QString const& detail = {})
     {
         ++checks;
-        if (!ok)
-            ++failures;
-        std::cout << "ravel-shell: verify-split-view [" << name.toStdString() << "] " << (ok ? "PASS" : "FAIL")
-                  << (detail.isEmpty() ? "" : (" — " + detail.toStdString())) << '\n'
-                  << std::flush;
+        reportVerifyStep("verify-split-view", name, ok, detail, failures);
     }
 
     void pump(int ms = 0)
     {
-        QElapsedTimer t;
-        t.start();
-        do {
-            QCoreApplication::processEvents(QEventLoop::AllEvents, 8);
-            if (ms > 0)
-                QThread::msleep(2);
-        } while (t.elapsed() < ms);
+        verifyWaitMs(ms, 2, 8);
     }
 
     bool waitFor(std::function<bool()> const& pred, int timeoutMs = 4000)
     {
-        QElapsedTimer t;
-        t.start();
-        while (!pred()) {
-            if (t.elapsed() > timeoutMs)
-                return false;
-            pump(8);
-        }
-        return true;
+        return verifyWaitUntil(pred, timeoutMs, 2, 8);
     }
 
     // ---- Pages ----
@@ -237,15 +221,18 @@ struct SplitViewVerify {
 
     static QQuickItem* findInTree(QQuickItem* root, QString const& name)
     {
-        if (!root)
-            return nullptr;
-        if (root->objectName() == name)
-            return root;
-        for (QQuickItem* c : root->childItems()) {
-            if (QQuickItem* hit = findInTree(c, name))
-                return hit;
-        }
-        return nullptr;
+        return findVisualItem(root, name);
+    }
+
+    static bool sameRect(QRectF const& p, QRectF const& q)
+    {
+        return std::abs(p.x() - q.x()) < 1.5 && std::abs(p.y() - q.y()) < 1.5
+            && std::abs(p.width() - q.width()) < 1.5 && std::abs(p.height() - q.height()) < 1.5;
+    }
+
+    static QString rectText(QRectF const& r)
+    {
+        return QStringLiteral("%1x%2 at %3,%4").arg(r.width()).arg(r.height()).arg(r.x()).arg(r.y());
     }
 
     static QQuickItem* itemFrom(QObject* on, char const* fn, QVariant const& arg)
@@ -1411,8 +1398,7 @@ void SplitViewVerify::theDrops(int a, int b, int c, int d, int e)
         settle(all);
         QRectF const got = pageRect(id);
         shot(QStringLiteral("landed-%1").arg(shots));
-        return std::abs(got.x() - drop.glass.x()) < 1.5 && std::abs(got.y() - drop.glass.y()) < 1.5 && std::abs(got.width() - drop.glass.width()) < 1.5
-            && std::abs(got.height() - drop.glass.height()) < 1.5;
+        return sameRect(got, drop.glass);
     };
 
     struct Side {
@@ -1690,9 +1676,7 @@ void SplitViewVerify::movingPages(int a, int b, int c, int d)
         return out;
     };
     auto lands = [&](Move const& m, int id) {
-        QRectF const got = pageRect(id);
-        return std::abs(got.x() - m.glass.x()) < 1.5 && std::abs(got.y() - m.glass.y()) < 1.5 && std::abs(got.width() - m.glass.width()) < 1.5
-            && std::abs(got.height() - m.glass.height()) < 1.5;
+        return sameRect(pageRect(id), m.glass);
     };
 
     layOut(ids); // a b over c d
@@ -1743,7 +1727,7 @@ void SplitViewVerify::movingPages(int a, int b, int c, int d)
         settle(three);
         pump(300);
         QRectF const got = pageRect(id);
-        bool const same = std::abs(got.x() - shown.x()) < 1.5 && std::abs(got.y() - shown.y()) < 1.5 && std::abs(got.width() - shown.width()) < 1.5 && std::abs(got.height() - shown.height()) < 1.5;
+        bool const same = sameRect(got, shown);
         return shape(id) == want && same && resized == 0 && rest(three) && badFit(three).isEmpty() ? QString() : QStringLiteral("%1 instead of %2, where shown %3, resized %4; ").arg(shape(id), want).arg(same).arg(resized);
     };
     QString wrong = edge(c, a, 0.5, 0.95, QStringLiteral("%1,%2 / %3").arg(a).arg(c).arg(b)); // from the right column to below the left page
@@ -2635,10 +2619,6 @@ void SplitViewVerify::leavingPages(int a, int b, int c, int d, int outside)
 // What is under a held tab changes, and what letting go does to a pinned tab.
 void SplitViewVerify::heldTab(int a, int b, int c, int d, int e)
 {
-    auto same = [](QRectF const& p, QRectF const& q) {
-        return std::abs(p.x() - q.x()) < 1.5 && std::abs(p.y() - q.y()) < 1.5 && std::abs(p.width() - q.width()) < 1.5 && std::abs(p.height() - q.height()) < 1.5;
-    };
-    auto text = [](QRectF const& r) { return QStringLiteral("%1x%2 at %3,%4").arg(r.width()).arg(r.height()).arg(r.x()).arg(r.y()); };
     auto hold = [&](int id, QPointF to) {
         QPointF const from = atRow(id);
         moveTo(from);
@@ -2665,8 +2645,8 @@ void SplitViewVerify::heldTab(int a, int b, int c, int d, int e)
     QRectF const shown = glassRect();
     release(pointer);
     settle({ a, b, e });
-    report(QStringLiteral("a page of the split closes while a tab is held over it: the glass follows at once"), first.width() > 0 && first.width() < still.width() && word == QLatin1String("Split") && same(still, pageRect(e)) && same(shown, pageRect(e)) && !splitOf(e).isEmpty(),
-        QStringLiteral("said \"%1\", after closing \"%2\" %3, after a move %4, landed %5").arg(text(first), word, text(still), text(shown), text(pageRect(e))));
+    report(QStringLiteral("a page of the split closes while a tab is held over it: the glass follows at once"), first.width() > 0 && first.width() < still.width() && word == QLatin1String("Split") && sameRect(still, pageRect(e)) && sameRect(shown, pageRect(e)) && !splitOf(e).isEmpty(),
+        QStringLiteral("said \"%1\", after closing \"%2\" %3, after a move %4, landed %5").arg(rectText(first), word, rectText(still), rectText(shown), rectText(pageRect(e))));
 
     layOut({ a, b, c, d });
     hold(e, onPage(a, 0.5, 0.93));
@@ -2778,10 +2758,6 @@ void SplitViewVerify::heldTab(int a, int b, int c, int d, int e)
 // token, so a reload shows. RAVEL_SPLIT_VIEW_ONLY=live, RAVEL_SPLIT_VIEW_SEED=<n>.
 void SplitViewVerify::randomMoves(QVector<int> const& ours)
 {
-    auto same = [](QRectF const& p, QRectF const& q) {
-        return std::abs(p.x() - q.x()) < 1.5 && std::abs(p.y() - q.y()) < 1.5 && std::abs(p.width() - q.width()) < 1.5 && std::abs(p.height() - q.height()) < 1.5;
-    };
-    auto rect = [](QRectF const& r) { return QStringLiteral("%1x%2 at %3,%4").arg(r.width()).arg(r.height()).arg(r.x()).arg(r.y()); };
     // Random moves in the real window. Every page keeps its own token, so a reload shows.
     QVector<int> mine;
     QStringList tokens;
@@ -2865,9 +2841,9 @@ void SplitViewVerify::randomMoves(QVector<int> const& ours)
             did = QStringLiteral("drop %1 on %2 %3 \"%4\" [%5]").arg(p).arg(q).arg(QLatin1String(side), label, preview.value(QStringLiteral("reason")).toString());
             if (trades || label.startsWith(QLatin1String("Split"))) {
                 ++drops;
-                waitFor([&]() { return onScreen(p) && same(pageRect(p), shown); }, 1500);
-                if (!same(pageRect(p), shown))
-                    bad << QStringLiteral("landed %1, glass %2").arg(rect(pageRect(p)), rect(shown));
+                waitFor([&]() { return onScreen(p) && sameRect(pageRect(p), shown); }, 1500);
+                if (!sameRect(pageRect(p), shown))
+                    bad << QStringLiteral("landed %1, glass %2").arg(rectText(pageRect(p)), rectText(shown));
             } else if (shape(p) != s0) {
                 bad << QStringLiteral("nothing was shown, but the split changed %1 -> %2").arg(s0, shape(p));
             }

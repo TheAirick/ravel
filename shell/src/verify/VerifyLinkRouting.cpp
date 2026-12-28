@@ -6,6 +6,7 @@
 #include "media/MediaController.h"
 #include "model/TabManager.h"
 #include "verify/VerifyContext.h"
+#include "verify/VerifyHelpers.h"
 
 #include <QAbstractItemModel>
 #include <QApplication>
@@ -208,24 +209,38 @@ private:
             return fallback;
         };
 
+        auto sendRedirect = [&](QByteArray const& location) {
+            QByteArray const redirResp = QByteArrayLiteral("HTTP/1.1 302 Found\r\n"
+                                                           "Location: ")
+                + location
+                + QByteArrayLiteral("\r\n"
+                                    "Cache-Control: no-store\r\n"
+                                    "Content-Length: 0\r\n"
+                                    "Connection: close\r\n\r\n");
+            (void)::send(clientFd, redirResp.constData(), static_cast<size_t>(redirResp.size()), MSG_NOSIGNAL);
+        };
+        auto linkPage = [](QByteArray const& title, QByteArray const& bg, QByteArray const& aAttrs, QByteArray const& label, QByteArray const& afterLink = {}) -> QByteArray {
+            return "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>" + title + "</title>"
+                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:" + bg + ";color:#fff}"
+                "a{position:fixed;inset:0;display:block;width:100%;height:100%;color:#fff;font:600 24px sans-serif;padding:24px}</style>"
+                "</head><body><a " + aAttrs + ">" + label + "</a>" + afterLink + "</body></html>";
+        };
+        auto buttonPage = [](QByteArray const& title, QByteArray const& bodyBg, QByteArray const& btnBg, QByteArray const& label, QByteArray const& script) -> QByteArray {
+            return "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>" + title + "</title>"
+                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:" + bodyBg + ";color:#fff}"
+                "button{position:fixed;inset:0;width:100%;height:100%;border:0;background:" + btnBg + ";color:#fff;font:600 24px sans-serif}</style>"
+                "</head><body><button id=\"openBtn\">" + label + "</button><script>" + script + "</script></body></html>";
+        };
+        auto clickScript = [](QByteArray const& body, QByteArray const& beforeClick = {}) -> QByteArray {
+            return beforeClick + "document.getElementById('openBtn').addEventListener('click', function(){" + body + "});";
+        };
+
         if (path == "/cross") {
-            sendResponse(clientFd,
-                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Cross Source</title>"
-                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#0f172a;color:#fff}"
-                "a{position:fixed;inset:0;display:block;width:100%;height:100%;color:#fff;font:600 24px sans-serif;padding:24px}</style>"
-                "</head><body><a href=\"" + hostLocal + "/dest\">Open Cross-Site Link</a></body></html>");
+            sendResponse(clientFd, linkPage("Cross Source", "#0f172a", "href=\"" + hostLocal + "/dest\"", "Open Cross-Site Link"));
         } else if (path == "/cross-blank") {
-            sendResponse(clientFd,
-                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Cross Blank Source</title>"
-                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#1e293b;color:#fff}"
-                "a{position:fixed;inset:0;display:block;width:100%;height:100%;color:#fff;font:600 24px sans-serif;padding:24px}</style>"
-                "</head><body><a href=\"" + hostLocal + "/dest\" target=\"_blank\">Open Target Blank</a></body></html>");
+            sendResponse(clientFd, linkPage("Cross Blank Source", "#1e293b", "href=\"" + hostLocal + "/dest\" target=\"_blank\"", "Open Target Blank"));
         } else if (path == "/same") {
-            sendResponse(clientFd,
-                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Same Source</title>"
-                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#064e3b;color:#fff}"
-                "a{position:fixed;inset:0;display:block;width:100%;height:100%;color:#fff;font:600 24px sans-serif;padding:24px}</style>"
-                "</head><body><a href=\"" + hostIp + "/same-dest\">Open Same-Site Link</a></body></html>");
+            sendResponse(clientFd, linkPage("Same Source", "#064e3b", "href=\"" + hostIp + "/same-dest\"", "Open Same-Site Link"));
         } else if (path == "/same-dest") {
             sendResponse(clientFd,
                 "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Same Dest</title></head>"
@@ -262,76 +277,31 @@ private:
                 "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Cookie Read</title></head>"
                 "<body><script>document.title='READ:'+(document.cookie||'EMPTY');</script></body></html>");
         } else if (path == "/cross-cookie") {
-            sendResponse(clientFd,
-                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Cookie Source</title>"
-                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#3b0764;color:#fff}"
-                "a{position:fixed;inset:0;display:block;width:100%;height:100%;color:#fff;font:600 24px sans-serif;padding:24px}</style>"
-                "</head><body><a href=\"" + hostLocal + "/read-cookie\">Check Cookie</a></body></html>");
+            sendResponse(clientFd, linkPage("Cookie Source", "#3b0764", "href=\"" + hostLocal + "/read-cookie\"", "Check Cookie"));
         } else if (path == "/window-open") {
-            sendResponse(clientFd,
-                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Window Open Source</title>"
-                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#1e293b;color:#fff}"
-                "button{position:fixed;inset:0;width:100%;height:100%;border:0;background:#0f766e;color:#fff;font:600 24px sans-serif}</style>"
-                "</head><body><button id=\"openBtn\">Open Popup</button><script>"
-                "document.getElementById('openBtn').addEventListener('click', function(){"
-                "  window.__w = window.open(\"" + hostLocal + "/dest\", \"rav113win\", \"width=600,height=400\");"
-                "  document.title = (window.__w && !window.__w.closed) ? 'OPENED:ok' : 'OPENED:closed';"
-                "});"
-                "</script></body></html>");
+            sendResponse(clientFd, buttonPage("Window Open Source", "#1e293b", "#0f766e", "Open Popup",
+                clickScript(
+                    "  window.__w = window.open(\"" + hostLocal + "/dest\", \"rav113win\", \"width=600,height=400\");"
+                    "  document.title = (window.__w && !window.__w.closed) ? 'OPENED:ok' : 'OPENED:closed';")));
         } else if (path == "/window-open-cookie") {
-            sendResponse(clientFd,
-                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Window Open Cookie Source</title>"
-                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#1e293b;color:#fff}"
-                "button{position:fixed;inset:0;width:100%;height:100%;border:0;background:#7c3aed;color:#fff;font:600 24px sans-serif}</style>"
-                "</head><body><button id=\"openBtn\">Open Cookie Popup</button><script>"
-                "document.getElementById('openBtn').addEventListener('click', function(){"
-                "  window.__w = window.open(\"" + hostLocal + "/read-cookie\", \"rav120win\", \"width=600,height=400\");"
-                "});"
-                "</script></body></html>");
+            sendResponse(clientFd, buttonPage("Window Open Cookie Source", "#1e293b", "#7c3aed", "Open Cookie Popup",
+                clickScript("  window.__w = window.open(\"" + hostLocal + "/read-cookie\", \"rav120win\", \"width=600,height=400\");")));
         } else if (path == "/same-blank") {
-            sendResponse(clientFd,
-                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Same Blank Source</title>"
-                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#14532d;color:#fff}"
-                "a{position:fixed;inset:0;display:block;width:100%;height:100%;color:#fff;font:600 24px sans-serif;padding:24px}</style>"
-                "</head><body><a href=\"" + hostIp + "/same-dest\" target=\"_blank\">Open Same Blank</a></body></html>");
+            sendResponse(clientFd, linkPage("Same Blank Source", "#14532d", "href=\"" + hostIp + "/same-dest\" target=\"_blank\"", "Open Same Blank"));
         } else if (path == "/cross-focus") {
-            sendResponse(clientFd,
-                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Cross Focus Source</title>"
-                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#312e81;color:#fff}"
-                "a{position:fixed;inset:0;display:block;width:100%;height:100%;color:#fff;font:600 24px sans-serif;padding:24px}</style>"
-                "</head><body><a id=\"lnk\" href=\"" + hostLocal + "/dest\" autofocus>Focused Cross Link</a>"
-                "<script>document.getElementById('lnk').focus();</script></body></html>");
+            sendResponse(clientFd, linkPage("Cross Focus Source", "#312e81",
+                "id=\"lnk\" href=\"" + hostLocal + "/dest\" autofocus", "Focused Cross Link",
+                "<script>document.getElementById('lnk').focus();</script>"));
         } else if (path == "/script-noopener-popup") {
-            sendResponse(clientFd,
-                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Script Noopener Source</title>"
-                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#1e293b;color:#fff}"
-                "button{position:fixed;inset:0;width:100%;height:100%;border:0;background:#334155;color:#fff;font:600 24px sans-serif}</style>"
-                "</head><body><button id=\"openBtn\">Open Noopener Popup</button><script>"
-                "document.getElementById('openBtn').addEventListener('click', function(){"
-                "  window.open(\"" + hostIp + "/cross\", \"_blank\", \"noopener\");"
-                "});"
-                "</script></body></html>");
+            sendResponse(clientFd, buttonPage("Script Noopener Source", "#1e293b", "#334155", "Open Noopener Popup",
+                clickScript("  window.open(\"" + hostIp + "/cross\", \"_blank\", \"noopener\");")));
         } else if (path == "/script-popup-delayed") {
-            sendResponse(clientFd,
-                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Script Delayed Popup Source</title>"
-                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#1e293b;color:#fff}"
-                "button{position:fixed;inset:0;width:100%;height:100%;border:0;background:#475569;color:#fff;font:600 24px sans-serif}</style>"
-                "</head><body><button id=\"openBtn\">Open Delayed Popup</button><script>"
-                "document.getElementById('openBtn').addEventListener('click', function(){"
-                "  var w = window.open(\"\", \"rav113pop\");"
-                "  setTimeout(function(){ w.location.href = \"" + hostIp + "/cross\"; }, 50);"
-                "});"
-                "</script></body></html>");
+            sendResponse(clientFd, buttonPage("Script Delayed Popup Source", "#1e293b", "#475569", "Open Delayed Popup",
+                clickScript(
+                    "  var w = window.open(\"\", \"rav113pop\");"
+                    "  setTimeout(function(){ w.location.href = \"" + hostIp + "/cross\"; }, 50);")));
         } else if (path == "/url-redirect-302") {
-            QByteArray const target = queryTargetOrDefault(hostLocal + "/read-cookie");
-            QByteArray const redirResp = QByteArrayLiteral("HTTP/1.1 302 Found\r\n"
-                                                           "Location: ")
-                + target
-                + QByteArrayLiteral("\r\n"
-                                    "Cache-Control: no-store\r\n"
-                                    "Content-Length: 0\r\n"
-                                    "Connection: close\r\n\r\n");
-            (void)::send(clientFd, redirResp.constData(), static_cast<size_t>(redirResp.size()), MSG_NOSIGNAL);
+            sendRedirect(queryTargetOrDefault(hostLocal + "/read-cookie"));
         } else if (path == "/url-redirect-meta") {
             QByteArray const target = queryTargetOrDefault(hostLocal + "/read-cookie");
             sendResponse(clientFd,
@@ -339,100 +309,47 @@ private:
                 "<meta http-equiv=\"refresh\" content=\"0;url=" + target + "\">"
                 "</head><body><script>window.location.replace(\"" + target + "\");</script></body></html>");
         } else if (path == "/gmail-blank-redirect") {
-            sendResponse(clientFd,
-                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Gmail Blank Redirect</title>"
-                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#0f172a;color:#fff}"
-                "a{position:fixed;inset:0;display:block;width:100%;height:100%;color:#fff;font:600 24px sans-serif;padding:24px}</style>"
-                "</head><body><a href=\"" + hostIp + "/url-redirect-302?q=" + encodedReadCookie + "\" target=\"_blank\" rel=\"noopener noreferrer\">Open Gmail Redirect</a></body></html>");
+            sendResponse(clientFd, linkPage("Gmail Blank Redirect", "#0f172a",
+                "href=\"" + hostIp + "/url-redirect-302?q=" + encodedReadCookie + "\" target=\"_blank\" rel=\"noopener noreferrer\"",
+                "Open Gmail Redirect"));
         } else if (path == "/gmail-blank-meta-redirect") {
-            sendResponse(clientFd,
-                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Gmail Meta Redirect</title>"
-                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#0f172a;color:#fff}"
-                "a{position:fixed;inset:0;display:block;width:100%;height:100%;color:#fff;font:600 24px sans-serif;padding:24px}</style>"
-                "</head><body><a href=\"" + hostIp + "/url-redirect-meta?q=" + encodedReadCookie + "\" target=\"_blank\" rel=\"noopener noreferrer\">Open Gmail Meta Redirect</a></body></html>");
+            sendResponse(clientFd, linkPage("Gmail Meta Redirect", "#0f172a",
+                "href=\"" + hostIp + "/url-redirect-meta?q=" + encodedReadCookie + "\" target=\"_blank\" rel=\"noopener noreferrer\"",
+                "Open Gmail Meta Redirect"));
         } else if (path == "/gmail-intab-redirect") {
-            sendResponse(clientFd,
-                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Gmail In-Tab Redirect</title>"
-                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#0f172a;color:#fff}"
-                "a{position:fixed;inset:0;display:block;width:100%;height:100%;color:#fff;font:600 24px sans-serif;padding:24px}</style>"
-                "</head><body><a href=\"" + hostIp + "/url-redirect-302?q=" + encodedReadCookie + "\">Open Gmail In-Tab Redirect</a></body></html>");
+            sendResponse(clientFd, linkPage("Gmail In-Tab Redirect", "#0f172a",
+                "href=\"" + hostIp + "/url-redirect-302?q=" + encodedReadCookie + "\"",
+                "Open Gmail In-Tab Redirect"));
         } else if (path == "/gmail-window-open-noopener") {
-            sendResponse(clientFd,
-                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Gmail Window Open Noopener</title>"
-                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#1e293b;color:#fff}"
-                "button{position:fixed;inset:0;width:100%;height:100%;border:0;background:#2563eb;color:#fff;font:600 24px sans-serif}</style>"
-                "</head><body><button id=\"openBtn\">Open Noopener Redirect</button><script>"
-                "document.getElementById('openBtn').addEventListener('click', function(){"
-                "  window.open(\"" + hostIp + "/url-redirect-302?q=" + encodedReadCookie + "\", \"_blank\", \"noopener\");"
-                "});"
-                "</script></body></html>");
+            sendResponse(clientFd, buttonPage("Gmail Window Open Noopener", "#1e293b", "#2563eb", "Open Noopener Redirect",
+                clickScript("  window.open(\"" + hostIp + "/url-redirect-302?q=" + encodedReadCookie + "\", \"_blank\", \"noopener\");")));
         } else if (path == "/gmail-window-open-noopener-direct") {
-            sendResponse(clientFd,
-                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Gmail Window Open Noopener Direct</title>"
-                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#1e293b;color:#fff}"
-                "button{position:fixed;inset:0;width:100%;height:100%;border:0;background:#1d4ed8;color:#fff;font:600 24px sans-serif}</style>"
-                "</head><body><button id=\"openBtn\">Open Noopener Direct</button><script>"
-                "document.getElementById('openBtn').addEventListener('click', function(){"
-                "  window.open(\"" + hostLocal + "/read-cookie\", \"_blank\", \"noopener\");"
-                "});"
-                "</script></body></html>");
+            sendResponse(clientFd, buttonPage("Gmail Window Open Noopener Direct", "#1e293b", "#1d4ed8", "Open Noopener Direct",
+                clickScript("  window.open(\"" + hostLocal + "/read-cookie\", \"_blank\", \"noopener\");")));
         } else if (path == "/gmail-window-open-blank-then-nav") {
-            sendResponse(clientFd,
-                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Gmail Blank Then Nav</title>"
-                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#1e293b;color:#fff}"
-                "button{position:fixed;inset:0;width:100%;height:100%;border:0;background:#0e7490;color:#fff;font:600 24px sans-serif}</style>"
-                "</head><body><button id=\"openBtn\">Open Blank Then Nav</button><script>"
-                "document.getElementById('openBtn').addEventListener('click', function(){"
-                "  var w = window.open(\"\", \"rav120gmailblank\");"
-                "  setTimeout(function(){ if (w) w.location.href = \"" + hostIp + "/url-redirect-302?q=" + encodedReadCookie + "\"; }, 30);"
-                "});"
-                "</script></body></html>");
+            sendResponse(clientFd, buttonPage("Gmail Blank Then Nav", "#1e293b", "#0e7490", "Open Blank Then Nav",
+                clickScript(
+                    "  var w = window.open(\"\", \"rav120gmailblank\");"
+                    "  setTimeout(function(){ if (w) w.location.href = \"" + hostIp + "/url-redirect-302?q=" + encodedReadCookie + "\"; }, 30);")));
         } else if (path == "/sso-source") {
             m_ssoSourceHits.fetch_add(1, std::memory_order_acq_rel);
-            sendResponse(clientFd,
-                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>SSO Source</title>"
-                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#0f172a;color:#fff}"
-                "a{position:fixed;inset:0;display:block;width:100%;height:100%;color:#fff;font:600 24px sans-serif;padding:24px}</style>"
-                "</head><body><a href=\"" + hostIp + "/sso-start\">Sign In</a></body></html>");
+            sendResponse(clientFd, linkPage("SSO Source", "#0f172a", "href=\"" + hostIp + "/sso-start\"", "Sign In"));
         } else if (path == "/sso-source-blank") {
-            sendResponse(clientFd,
-                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>SSO Source Blank</title>"
-                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#0f172a;color:#fff}"
-                "a{position:fixed;inset:0;display:block;width:100%;height:100%;color:#fff;font:600 24px sans-serif;padding:24px}</style>"
-                "</head><body><a href=\"" + hostIp + "/sso-start\" target=\"_blank\" rel=\"noopener noreferrer\">Sign In Blank</a></body></html>");
+            sendResponse(clientFd, linkPage("SSO Source Blank", "#0f172a",
+                "href=\"" + hostIp + "/sso-start\" target=\"_blank\" rel=\"noopener noreferrer\"", "Sign In Blank"));
         } else if (path == "/sso-start") {
-            QByteArray const redirResp = QByteArrayLiteral("HTTP/1.1 302 Found\r\n"
-                                                           "Location: ")
-                + hostLocal
-                + QByteArrayLiteral("/idp?return=back\r\n"
-                                    "Cache-Control: no-store\r\n"
-                                    "Content-Length: 0\r\n"
-                                    "Connection: close\r\n\r\n");
-            (void)::send(clientFd, redirResp.constData(), static_cast<size_t>(redirResp.size()), MSG_NOSIGNAL);
+            sendRedirect(hostLocal + "/idp?return=back");
         } else if (path == "/oauth2-source") {
             m_ssoSourceHits.fetch_add(1, std::memory_order_acq_rel);
             QByteArray const encIdp = QUrl::toPercentEncoding(QString::fromLatin1(hostLocal + "/idp?return=oauth2"));
-            sendResponse(clientFd,
-                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>OAuth2 Source</title>"
-                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#0f172a;color:#fff}"
-                "a{position:fixed;inset:0;display:block;width:100%;height:100%;color:#fff;font:600 24px sans-serif;padding:24px}</style>"
-                "</head><body><a href=\"" + hostIp + "/oauth2/redirect?url=" + encIdp + "\">Continue with OAuth2</a></body></html>");
+            sendResponse(clientFd, linkPage("OAuth2 Source", "#0f172a",
+                "href=\"" + hostIp + "/oauth2/redirect?url=" + encIdp + "\"", "Continue with OAuth2"));
         } else if (path == "/oauth2/redirect") {
-            QByteArray const redirResp = QByteArrayLiteral("HTTP/1.1 302 Found\r\n"
-                                                           "Location: ")
-                + hostLocal
-                + QByteArrayLiteral("/idp?return=oauth2\r\n"
-                                    "Cache-Control: no-store\r\n"
-                                    "Content-Length: 0\r\n"
-                                    "Connection: close\r\n\r\n");
-            (void)::send(clientFd, redirResp.constData(), static_cast<size_t>(redirResp.size()), MSG_NOSIGNAL);
+            sendRedirect(hostLocal + "/idp?return=oauth2");
         } else if (path == "/userinfo-wrapper-source") {
             QByteArray const encUserInfo = QUrl::toPercentEncoding(QString::fromLatin1("http://user:pass@localhost:" + portStr + "/idp"));
-            sendResponse(clientFd,
-                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Userinfo Wrapper Source</title>"
-                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#0f172a;color:#fff}"
-                "a{position:fixed;inset:0;display:block;width:100%;height:100%;color:#fff;font:600 24px sans-serif;padding:24px}</style>"
-                "</head><body><a href=\"" + hostIp + "/url-redirect-warn?q=" + encUserInfo + "\">Userinfo Link</a></body></html>");
+            sendResponse(clientFd, linkPage("Userinfo Wrapper Source", "#0f172a",
+                "href=\"" + hostIp + "/url-redirect-warn?q=" + encUserInfo + "\"", "Userinfo Link"));
         } else if (path == "/url-redirect-warn") {
             sendResponse(clientFd,
                 "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Wrapper Warning</title></head>"
@@ -454,18 +371,11 @@ private:
                 attrs = "href=\"#\" onclick=\"window.open('" + dest + "', '_blank'); return false;\"";
             else if (path == "/referrer-blank-wrapped")
                 attrs = "href=\"" + hostIp + "/url-redirect-302?q=" + QUrl::toPercentEncoding(QString::fromLatin1(dest)) + "\" target=\"_blank\" rel=\"noopener\"";
-            sendResponse(clientFd,
-                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Referrer Source</title>"
-                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#0f172a;color:#fff}"
-                "a{position:fixed;inset:0;display:block;width:100%;height:100%;color:#fff;font:600 24px sans-serif;padding:24px}</style>"
-                "</head><body><a " + attrs + ">Open Link</a></body></html>");
+            sendResponse(clientFd, linkPage("Referrer Source", "#0f172a", attrs, "Open Link"));
         } else if (path == "/link-to") {
             // A target=_blank link to the address in ?q=.
-            sendResponse(clientFd,
-                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Link Source</title>"
-                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#0f172a;color:#fff}"
-                "a{position:fixed;inset:0;display:block;width:100%;height:100%;color:#fff;font:600 24px sans-serif;padding:24px}</style>"
-                "</head><body><a href=\"" + queryTargetOrDefault(hostLocal + "/dest") + "\" target=\"_blank\" rel=\"noopener\">Open Link</a></body></html>");
+            sendResponse(clientFd, linkPage("Link Source", "#0f172a",
+                "href=\"" + queryTargetOrDefault(hostLocal + "/dest") + "\" target=\"_blank\" rel=\"noopener\"", "Open Link"));
         } else if (path == "/referrer-dest") {
             {
                 std::lock_guard<std::mutex> lock(m_referrerDestMutex);
@@ -512,128 +422,62 @@ private:
         } else if (path == "/once-source-blank-302") {
             m_onceSourceHits.fetch_add(1, std::memory_order_acq_rel);
             QByteArray const encOnce = QUrl::toPercentEncoding(QString::fromLatin1(hostLocal + "/once-dest?case=blank302"));
-            sendResponse(clientFd,
-                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Once Blank 302</title>"
-                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#0f172a;color:#fff}"
-                "a{position:fixed;inset:0;display:block;width:100%;height:100%;color:#fff;font:600 24px sans-serif;padding:24px}</style>"
-                "</head><body><a href=\"" + hostIp + "/url-redirect-302?q=" + encOnce + "\" target=\"_blank\" rel=\"noopener noreferrer\">Once Blank 302</a></body></html>");
+            sendResponse(clientFd, linkPage("Once Blank 302", "#0f172a",
+                "href=\"" + hostIp + "/url-redirect-302?q=" + encOnce + "\" target=\"_blank\" rel=\"noopener noreferrer\"", "Once Blank 302"));
         } else if (path == "/once-source-blank-meta") {
             m_onceSourceHits.fetch_add(1, std::memory_order_acq_rel);
             QByteArray const encOnce = QUrl::toPercentEncoding(QString::fromLatin1(hostLocal + "/once-dest?case=blankmeta"));
-            sendResponse(clientFd,
-                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Once Blank Meta</title>"
-                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#0f172a;color:#fff}"
-                "a{position:fixed;inset:0;display:block;width:100%;height:100%;color:#fff;font:600 24px sans-serif;padding:24px}</style>"
-                "</head><body><a href=\"" + hostIp + "/url-redirect-meta?q=" + encOnce + "\" target=\"_blank\" rel=\"noopener noreferrer\">Once Blank Meta</a></body></html>");
+            sendResponse(clientFd, linkPage("Once Blank Meta", "#0f172a",
+                "href=\"" + hostIp + "/url-redirect-meta?q=" + encOnce + "\" target=\"_blank\" rel=\"noopener noreferrer\"", "Once Blank Meta"));
         } else if (path == "/once-source-intab-302") {
             m_onceSourceHits.fetch_add(1, std::memory_order_acq_rel);
             QByteArray const encOnce = QUrl::toPercentEncoding(QString::fromLatin1(hostLocal + "/once-dest?case=intab302"));
-            sendResponse(clientFd,
-                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Once InTab 302</title>"
-                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#0f172a;color:#fff}"
-                "a{position:fixed;inset:0;display:block;width:100%;height:100%;color:#fff;font:600 24px sans-serif;padding:24px}</style>"
-                "</head><body><a href=\"" + hostIp + "/url-redirect-302?q=" + encOnce + "\">Once InTab 302</a></body></html>");
+            sendResponse(clientFd, linkPage("Once InTab 302", "#0f172a",
+                "href=\"" + hostIp + "/url-redirect-302?q=" + encOnce + "\"", "Once InTab 302"));
         } else if (path == "/once-source-intab-meta") {
             m_onceSourceHits.fetch_add(1, std::memory_order_acq_rel);
             QByteArray const encOnce = QUrl::toPercentEncoding(QString::fromLatin1(hostLocal + "/once-dest?case=intabmeta"));
-            sendResponse(clientFd,
-                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Once InTab Meta</title>"
-                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#0f172a;color:#fff}"
-                "a{position:fixed;inset:0;display:block;width:100%;height:100%;color:#fff;font:600 24px sans-serif;padding:24px}</style>"
-                "</head><body><a href=\"" + hostIp + "/url-redirect-meta?q=" + encOnce + "\">Once InTab Meta</a></body></html>");
+            sendResponse(clientFd, linkPage("Once InTab Meta", "#0f172a",
+                "href=\"" + hostIp + "/url-redirect-meta?q=" + encOnce + "\"", "Once InTab Meta"));
         } else if (path == "/gmail-window-open-click") {
-            sendResponse(clientFd,
-                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Gmail Window Open Click</title>"
-                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#1e293b;color:#fff}"
-                "button{position:fixed;inset:0;width:100%;height:100%;border:0;background:#2563eb;color:#fff;font:600 24px sans-serif}</style>"
-                "</head><body><button id=\"openBtn\">Open Window</button><script>"
-                "document.getElementById('openBtn').addEventListener('click', function(){"
-                "  window.open(\"" + hostLocal + "/once-dest?case=winopen\", \"_blank\");"
-                "});"
-                "</script></body></html>");
+            sendResponse(clientFd, buttonPage("Gmail Window Open Click", "#1e293b", "#2563eb", "Open Window",
+                clickScript("  window.open(\"" + hostLocal + "/once-dest?case=winopen\", \"_blank\");")));
         } else if (path == "/gmail-window-open-wrapped") {
             QByteArray const encOnce = QUrl::toPercentEncoding(QString::fromLatin1(hostLocal + "/once-dest?case=winopenwrap"));
-            sendResponse(clientFd,
-                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Gmail Window Open Wrapped</title>"
-                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#1e293b;color:#fff}"
-                "button{position:fixed;inset:0;width:100%;height:100%;border:0;background:#1d4ed8;color:#fff;font:600 24px sans-serif}</style>"
-                "</head><body><button id=\"openBtn\">Open Wrapped</button><script>"
-                "document.getElementById('openBtn').addEventListener('click', function(){"
-                "  window.open(\"" + hostIp + "/url-redirect-302?q=" + encOnce + "\", \"_blank\");"
-                "});"
-                "</script></body></html>");
+            sendResponse(clientFd, buttonPage("Gmail Window Open Wrapped", "#1e293b", "#1d4ed8", "Open Wrapped",
+                clickScript("  window.open(\"" + hostIp + "/url-redirect-302?q=" + encOnce + "\", \"_blank\");")));
         } else if (path == "/gmail-window-open-cookie") {
-            sendResponse(clientFd,
-                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Gmail Window Open Cookie</title>"
-                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#1e293b;color:#fff}"
-                "button{position:fixed;inset:0;width:100%;height:100%;border:0;background:#0284c7;color:#fff;font:600 24px sans-serif}</style>"
-                "</head><body><button id=\"openBtn\">Open Cookie</button><script>"
-                "document.getElementById('openBtn').addEventListener('click', function(){"
-                "  window.open(\"" + hostLocal + "/read-cookie\", \"_blank\");"
-                "});"
-                "</script></body></html>");
+            sendResponse(clientFd, buttonPage("Gmail Window Open Cookie", "#1e293b", "#0284c7", "Open Cookie",
+                clickScript("  window.open(\"" + hostLocal + "/read-cookie\", \"_blank\");")));
         } else if (path == "/cross-blank-opener") {
-            sendResponse(clientFd,
-                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Cross Blank Opener</title>"
-                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#1e293b;color:#fff}"
-                "a{position:fixed;inset:0;display:block;width:100%;height:100%;color:#fff;font:600 24px sans-serif;padding:24px}</style>"
-                "</head><body><a href=\"" + hostLocal + "/once-dest?case=relopener\" target=\"_blank\" rel=\"opener\">Open Rel Opener</a></body></html>");
+            sendResponse(clientFd, linkPage("Cross Blank Opener", "#1e293b",
+                "href=\"" + hostLocal + "/once-dest?case=relopener\" target=\"_blank\" rel=\"opener\"", "Open Rel Opener"));
         } else if (path == "/blank-then-nav-sync") {
-            sendResponse(clientFd,
-                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Blank Then Nav Sync</title>"
-                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#1e293b;color:#fff}"
-                "button{position:fixed;inset:0;width:100%;height:100%;border:0;background:#0f766e;color:#fff;font:600 24px sans-serif}</style>"
-                "</head><body><button id=\"openBtn\">Open Blank Sync</button><script>"
-                "document.getElementById('openBtn').addEventListener('click', function(){"
-                "  var w = window.open(\"\", \"_blank\");"
-                "  if (w) { w.location.href = \"" + hostLocal + "/once-dest?case=blanksync\"; }"
-                "});"
-                "</script></body></html>");
+            sendResponse(clientFd, buttonPage("Blank Then Nav Sync", "#1e293b", "#0f766e", "Open Blank Sync",
+                clickScript(
+                    "  var w = window.open(\"\", \"_blank\");"
+                    "  if (w) { w.location.href = \"" + hostLocal + "/once-dest?case=blanksync\"; }")));
         } else if (path == "/blank-then-nav-delayed-wrapped") {
             QByteArray const encOnce = QUrl::toPercentEncoding(QString::fromLatin1(hostLocal + "/once-dest?case=blankwrap"));
-            sendResponse(clientFd,
-                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Blank Then Nav Delayed Wrapped</title>"
-                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#1e293b;color:#fff}"
-                "button{position:fixed;inset:0;width:100%;height:100%;border:0;background:#0e7490;color:#fff;font:600 24px sans-serif}</style>"
-                "</head><body><button id=\"openBtn\">Open Blank Delayed</button><script>"
-                "document.getElementById('openBtn').addEventListener('click', function(){"
-                "  var w = window.open(\"about:blank\", \"_blank\");"
-                "  setTimeout(function(){ if (w) { w.opener = null; w.location.href = \"" + hostIp + "/url-redirect-302?q=" + encOnce + "\"; } }, 40);"
-                "});"
-                "</script></body></html>");
+            sendResponse(clientFd, buttonPage("Blank Then Nav Delayed Wrapped", "#1e293b", "#0e7490", "Open Blank Delayed",
+                clickScript(
+                    "  var w = window.open(\"about:blank\", \"_blank\");"
+                    "  setTimeout(function(){ if (w) { w.opener = null; w.location.href = \"" + hostIp + "/url-redirect-302?q=" + encOnce + "\"; } }, 40);")));
         } else if (path == "/blank-then-nav-same-site") {
-            sendResponse(clientFd,
-                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Blank Then Nav Same Site</title>"
-                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#14532d;color:#fff}"
-                "button{position:fixed;inset:0;width:100%;height:100%;border:0;background:#15803d;color:#fff;font:600 24px sans-serif}</style>"
-                "</head><body><button id=\"openBtn\">Open Blank Same</button><script>"
-                "document.getElementById('openBtn').addEventListener('click', function(){"
-                "  var w = window.open(\"\", \"_blank\");"
-                "  setTimeout(function(){ if (w) { w.location.href = \"" + hostIp + "/same-dest\"; } }, 40);"
-                "});"
-                "</script></body></html>");
+            sendResponse(clientFd, buttonPage("Blank Then Nav Same Site", "#14532d", "#15803d", "Open Blank Same",
+                clickScript(
+                    "  var w = window.open(\"\", \"_blank\");"
+                    "  setTimeout(function(){ if (w) { w.location.href = \"" + hostIp + "/same-dest\"; } }, 40);")));
         } else if (path == "/oauth-popup-features-src") {
-            sendResponse(clientFd,
-                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>OAuth Features Src</title>"
-                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#1e293b;color:#fff}"
-                "button{position:fixed;inset:0;width:100%;height:100%;border:0;background:#7c3aed;color:#fff;font:600 24px sans-serif}</style>"
-                "</head><body><button id=\"openBtn\">Sign in Popup</button><script>"
-                "window.addEventListener('message', function(ev){ document.title = 'OAUTH:' + ev.data; });"
-                "document.getElementById('openBtn').addEventListener('click', function(){"
-                "  window.__oauthWin = window.open(\"" + hostLocal + "/oauth-reply\", \"oauth_win\", \"width=500,height=600\");"
-                "});"
-                "</script></body></html>");
+            sendResponse(clientFd, buttonPage("OAuth Features Src", "#1e293b", "#7c3aed", "Sign in Popup",
+                clickScript(
+                    "  window.__oauthWin = window.open(\"" + hostLocal + "/oauth-reply\", \"oauth_win\", \"width=500,height=600\");",
+                    "window.addEventListener('message', function(ev){ document.title = 'OAUTH:' + ev.data; });")));
         } else if (path == "/oauth-popup-blank-src") {
-            sendResponse(clientFd,
-                "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>OAuth Blank Src</title>"
-                "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#1e293b;color:#fff}"
-                "button{position:fixed;inset:0;width:100%;height:100%;border:0;background:#6d28d9;color:#fff;font:600 24px sans-serif}</style>"
-                "</head><body><button id=\"openBtn\">Sign in Blank</button><script>"
-                "window.addEventListener('message', function(ev){ document.title = 'OAUTH:' + ev.data; });"
-                "document.getElementById('openBtn').addEventListener('click', function(){"
-                "  window.__oauthWin = window.open(\"" + hostLocal + "/oauth/authorize?client_id=rav113\", \"_blank\");"
-                "});"
-                "</script></body></html>");
+            sendResponse(clientFd, buttonPage("OAuth Blank Src", "#1e293b", "#6d28d9", "Sign in Blank",
+                clickScript(
+                    "  window.__oauthWin = window.open(\"" + hostLocal + "/oauth/authorize?client_id=rav113\", \"_blank\");",
+                    "window.addEventListener('message', function(ev){ document.title = 'OAUTH:' + ev.data; });")));
         } else if (path == "/oauth-reply" || path == "/oauth/authorize") {
             sendResponse(clientFd,
                 "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>OAuth Reply</title></head>"
@@ -720,15 +564,7 @@ bool waitUntil(std::function<bool()> const& pred, int timeoutMs = 8000)
 
 QQuickItem* findQuickItem(QQuickItem* root, QString const& objectName)
 {
-    if (!root)
-        return nullptr;
-    if (root->objectName() == objectName)
-        return root;
-    for (QQuickItem* child : root->childItems()) {
-        if (auto* found = findQuickItem(child, objectName))
-            return found;
-    }
-    return nullptr;
+    return findVisualItem(root, objectName);
 }
 
 } // namespace
@@ -1477,6 +1313,34 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
                 SLOT(onPromoted(QString, QString, int)));
             auto* webCanvas = rootObj->findChild<QObject*>(QStringLiteral("webCanvasFrame"));
             auto* webContextMenu = rootObj->findChild<QObject*>(QStringLiteral("webContextMenu"));
+            auto triggerContextOpenLinkPeek = [&](RavelWebViewItem* view, int tabId, QString const& linkUrl, bool* hasMenuItemOut = nullptr) {
+                QVariantMap ctx;
+                ctx.insert(QStringLiteral("x"), 60.0);
+                ctx.insert(QStringLiteral("y"), 60.0);
+                ctx.insert(QStringLiteral("tabId"), tabId);
+                ctx.insert(QStringLiteral("kind"), QStringLiteral("link"));
+                ctx.insert(QStringLiteral("scopes"), QStringList({ QStringLiteral("link"), QStringLiteral("page") }));
+                ctx.insert(QStringLiteral("pageUrl"), view->url());
+                ctx.insert(QStringLiteral("linkUrl"), linkUrl);
+                ctx.insert(QStringLiteral("canGoBack"), false);
+                ctx.insert(QStringLiteral("canGoForward"), false);
+                view->triggerContextMenuForTesting(ctx);
+                pumpMs(80);
+                if (hasMenuItemOut) {
+                    *hasMenuItemOut = false;
+                    for (QVariant const& entry : webContextMenu->property("menuItems").toList()) {
+                        if (entry.toMap().value(QStringLiteral("id")).toString() == QStringLiteral("web:open-link-peek")) {
+                            *hasMenuItemOut = true;
+                            break;
+                        }
+                    }
+                }
+                QMetaObject::invokeMethod(
+                    webCanvas,
+                    "handleWebContextMenuAction",
+                    Q_ARG(QVariant, QStringLiteral("web:open-link-peek")));
+                QMetaObject::invokeMethod(webContextMenu, "closeInternally");
+            };
 
             tabMgr->switchWorkspace(sbWs);
             pumpMs(150);
@@ -1515,30 +1379,7 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
 
             if (webCanvas && webContextMenu && sbCookieSet && normalPeekReady) {
                 if (auto* sv = loadAndReady(sbTab, ipBase + QStringLiteral("/cross-cookie"))) {
-                    QVariantMap ctx;
-                    ctx.insert(QStringLiteral("x"), 60.0);
-                    ctx.insert(QStringLiteral("y"), 60.0);
-                    ctx.insert(QStringLiteral("tabId"), sbTab);
-                    ctx.insert(QStringLiteral("kind"), QStringLiteral("link"));
-                    ctx.insert(QStringLiteral("scopes"), QStringList({ QStringLiteral("link"), QStringLiteral("page") }));
-                    ctx.insert(QStringLiteral("pageUrl"), sv->url());
-                    ctx.insert(QStringLiteral("linkUrl"), localBase + QStringLiteral("/read-cookie"));
-                    ctx.insert(QStringLiteral("canGoBack"), false);
-                    ctx.insert(QStringLiteral("canGoForward"), false);
-                    sv->triggerContextMenuForTesting(ctx);
-                    pumpMs(80);
-
-                    for (QVariant const& entry : webContextMenu->property("menuItems").toList()) {
-                        if (entry.toMap().value(QStringLiteral("id")).toString() == QStringLiteral("web:open-link-peek")) {
-                            hasMenuItem = true;
-                            break;
-                        }
-                    }
-                    QMetaObject::invokeMethod(
-                        webCanvas,
-                        "handleWebContextMenuAction",
-                        Q_ARG(QVariant, QStringLiteral("web:open-link-peek")));
-                    QMetaObject::invokeMethod(webContextMenu, "closeInternally");
+                    triggerContextOpenLinkPeek(sv, sbTab, localBase + QStringLiteral("/read-cookie"), &hasMenuItem);
 
                     ctxOpened = waitUntil([&]() {
                         auto* pv = latestView();
@@ -1832,23 +1673,7 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
                 if (webCanvas && webContextMenu) {
                     if (auto* ev = loadAndReady(essTab, ipBase + QStringLiteral("/cross-cookie"))) {
                         essLoaded = true;
-                        QVariantMap ctx;
-                        ctx.insert(QStringLiteral("x"), 60.0);
-                        ctx.insert(QStringLiteral("y"), 60.0);
-                        ctx.insert(QStringLiteral("tabId"), essTab);
-                        ctx.insert(QStringLiteral("kind"), QStringLiteral("link"));
-                        ctx.insert(QStringLiteral("scopes"), QStringList({ QStringLiteral("link"), QStringLiteral("page") }));
-                        ctx.insert(QStringLiteral("pageUrl"), ev->url());
-                        ctx.insert(QStringLiteral("linkUrl"), localBase + QStringLiteral("/read-cookie"));
-                        ctx.insert(QStringLiteral("canGoBack"), false);
-                        ctx.insert(QStringLiteral("canGoForward"), false);
-                        ev->triggerContextMenuForTesting(ctx);
-                        pumpMs(80);
-                        QMetaObject::invokeMethod(
-                            webCanvas,
-                            "handleWebContextMenuAction",
-                            Q_ARG(QVariant, QStringLiteral("web:open-link-peek")));
-                        QMetaObject::invokeMethod(webContextMenu, "closeInternally");
+                        triggerContextOpenLinkPeek(ev, essTab, localBase + QStringLiteral("/read-cookie"));
                         essPeekOpened = waitUntil([&]() {
                             auto* pv = peekWebView();
                             return peekActive()
@@ -2903,6 +2728,42 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
                 QStringLiteral("oauth2(%1) userinfo(%2)").arg(dOauth, dUserinfo));
         }
 
+        auto runZeroFlashOnceCheck = [&](int targetTab, QString const& route, QString const& expectedCase, QString& detailOut) -> bool {
+            dismissPeek();
+            server.resetHitCounters();
+            auto* v = loadAndReady(targetTab, ipBase + route);
+            if (!v) {
+                detailOut = QStringLiteral("not-ready");
+                return false;
+            }
+            int const rowsBefore = tabMgr->rowCount();
+            int rowsInserted = 0;
+            int activeChanged = 0;
+            auto const rowConn = QObject::connect(tabMgr, &QAbstractItemModel::rowsInserted, tabMgr, [&](QModelIndex const&, int, int) {
+                ++rowsInserted;
+            });
+            auto const activeConn = QObject::connect(tabMgr, &TabManager::activeTabChanged, tabMgr, [&]() {
+                ++activeChanged;
+            });
+            clickViewport(v);
+            bool const opened = waitUntil([&]() {
+                auto* pv = peekWebView();
+                return peekActive() && pv
+                    && pv->url().startsWith(localBase + QStringLiteral("/once-dest?case=") + expectedCase)
+                    && pv->title().startsWith(QStringLiteral("ONCE:"))
+                    && !pv->isLoading();
+            }, 6000);
+            pumpMs(250);
+            QObject::disconnect(rowConn);
+            QObject::disconnect(activeConn);
+            int const hits = server.onceDestHits();
+            bool const ok = opened && hits == 1 && rowsInserted == 0 && activeChanged == 0 && tabMgr->rowCount() == rowsBefore;
+            detailOut = QStringLiteral("opened=%1 hits=%2 rowsIns=%3 actChg=%4 rows=%5/%6")
+                .arg(opened).arg(hits).arg(rowsInserted).arg(activeChanged).arg(tabMgr->rowCount()).arg(rowsBefore);
+            dismissPeek();
+            return ok;
+        };
+
         // 36. RAV-113 Gmail Essential bug: window.open(url, "_blank") (without noopener),
         // wrapped window.open, and target="_blank" rel="opener" from Essential & Pinned tabs
         // open in Mini Ravel with zero tab flash, single destination load, and proper login isolation.
@@ -2913,42 +2774,6 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
             config->flushPendingWrites();
             tabMgr->switchWorkspace(QStringLiteral("default"));
             pumpMs(100);
-
-            auto runZeroFlashOnceCheck = [&](int targetTab, QString const& route, QString const& expectedCase, QString& detailOut) -> bool {
-                dismissPeek();
-                server.resetHitCounters();
-                auto* v = loadAndReady(targetTab, ipBase + route);
-                if (!v) {
-                    detailOut = QStringLiteral("not-ready");
-                    return false;
-                }
-                int const rowsBefore = tabMgr->rowCount();
-                int rowsInserted = 0;
-                int activeChanged = 0;
-                auto const rowConn = QObject::connect(tabMgr, &QAbstractItemModel::rowsInserted, tabMgr, [&](QModelIndex const&, int, int) {
-                    ++rowsInserted;
-                });
-                auto const activeConn = QObject::connect(tabMgr, &TabManager::activeTabChanged, tabMgr, [&]() {
-                    ++activeChanged;
-                });
-                clickViewport(v);
-                bool const opened = waitUntil([&]() {
-                    auto* pv = peekWebView();
-                    return peekActive() && pv
-                        && pv->url().startsWith(localBase + QStringLiteral("/once-dest?case=") + expectedCase)
-                        && pv->title().startsWith(QStringLiteral("ONCE:"))
-                        && !pv->isLoading();
-                }, 6000);
-                pumpMs(250);
-                QObject::disconnect(rowConn);
-                QObject::disconnect(activeConn);
-                int const hits = server.onceDestHits();
-                bool const ok = opened && hits == 1 && rowsInserted == 0 && activeChanged == 0 && tabMgr->rowCount() == rowsBefore;
-                detailOut = QStringLiteral("opened=%1 hits=%2 rowsIns=%3 actChg=%4 rows=%5/%6")
-                    .arg(opened).arg(hits).arg(rowsInserted).arg(activeChanged).arg(tabMgr->rowCount()).arg(rowsBefore);
-                dismissPeek();
-                return ok;
-            };
 
             QString dEssOpen, dEssWrap, dEssRelOpener, dPinOpen, dEssCookie, dSbPinCookie;
             bool const okEssOpen = runZeroFlashOnceCheck(essTab, QStringLiteral("/gmail-window-open-click"), QStringLiteral("winopen"), dEssOpen);
@@ -3017,45 +2842,9 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
             tabMgr->switchWorkspace(QStringLiteral("default"));
             pumpMs(100);
 
-            auto runBlankNavPeek = [&](QString const& route, QString const& expectedCase, QString& detailOut) -> bool {
-                dismissPeek();
-                server.resetHitCounters();
-                auto* ev = loadAndReady(essTab, ipBase + route);
-                if (!ev) {
-                    detailOut = QStringLiteral("not-ready");
-                    return false;
-                }
-                int const rowsBefore = tabMgr->rowCount();
-                int rowsInserted = 0;
-                int activeChanged = 0;
-                auto const rowConn = QObject::connect(tabMgr, &QAbstractItemModel::rowsInserted, tabMgr, [&](QModelIndex const&, int, int) {
-                    ++rowsInserted;
-                });
-                auto const activeConn = QObject::connect(tabMgr, &TabManager::activeTabChanged, tabMgr, [&]() {
-                    ++activeChanged;
-                });
-                clickViewport(ev);
-                bool const opened = waitUntil([&]() {
-                    auto* pv = peekWebView();
-                    return peekActive() && pv
-                        && pv->url().startsWith(localBase + QStringLiteral("/once-dest?case=") + expectedCase)
-                        && pv->title().startsWith(QStringLiteral("ONCE:"))
-                        && !pv->isLoading();
-                }, 6000);
-                pumpMs(250);
-                QObject::disconnect(rowConn);
-                QObject::disconnect(activeConn);
-                int const hits = server.onceDestHits();
-                bool const ok = opened && hits == 1 && rowsInserted == 0 && activeChanged == 0 && tabMgr->rowCount() == rowsBefore;
-                detailOut = QStringLiteral("opened=%1 hits=%2 rowsIns=%3 actChg=%4 rows=%5/%6")
-                    .arg(opened).arg(hits).arg(rowsInserted).arg(activeChanged).arg(tabMgr->rowCount()).arg(rowsBefore);
-                dismissPeek();
-                return ok;
-            };
-
             QString dSync, dDelayedWrap, dSameSite;
-            bool const okSync = runBlankNavPeek(QStringLiteral("/blank-then-nav-sync"), QStringLiteral("blanksync"), dSync);
-            bool const okDelayedWrap = runBlankNavPeek(QStringLiteral("/blank-then-nav-delayed-wrapped"), QStringLiteral("blankwrap"), dDelayedWrap);
+            bool const okSync = runZeroFlashOnceCheck(essTab, QStringLiteral("/blank-then-nav-sync"), QStringLiteral("blanksync"), dSync);
+            bool const okDelayedWrap = runZeroFlashOnceCheck(essTab, QStringLiteral("/blank-then-nav-delayed-wrapped"), QStringLiteral("blankwrap"), dDelayedWrap);
 
             bool okSameSite = false;
             if (auto* ev = loadAndReady(essTab, ipBase + QStringLiteral("/blank-then-nav-same-site"))) {
@@ -3184,134 +2973,73 @@ bool runVerifyLinkRouting(VerifyContext& ctx)
             tabMgr->switchWorkspace(QStringLiteral("default"));
             pumpMs(100);
 
-            // (a) Shift+click on target=_blank opens a normal tab.
-            bool okShiftBlank = false;
-            QString dShiftBlank;
-            if (auto* ev = loadAndReady(essTab, ipBase + QStringLiteral("/cross-blank"))) {
+            auto expectNewTab = [&](int tabId, QString const& route, QString const& expectedUrlPrefix, QString& detailOut, Qt::KeyboardModifiers mods = Qt::NoModifier) -> bool {
+                auto* v = loadAndReady(tabId, ipBase + route);
+                if (!v) {
+                    detailOut = QStringLiteral("not-ready");
+                    return false;
+                }
                 QSet<int> const idsBefore = currentTabIds();
-                clickViewport(ev, Qt::LeftButton, Qt::ShiftModifier);
+                clickViewport(v, Qt::LeftButton, mods);
                 int newId = -1;
                 bool const opened = waitUntil([&]() {
                     newId = findNewTabId(idsBefore);
                     auto* nv = newId >= 0 ? tabMgr->webViewForTab(newId) : nullptr;
-                    return nv && nv->url().startsWith(localBase + QStringLiteral("/dest"));
+                    return nv && nv->url().startsWith(expectedUrlPrefix);
                 }, 6000);
                 pumpMs(200);
-                okShiftBlank = opened && !peekActive() && newId >= 0;
-                dShiftBlank = QStringLiteral("opened=%1 peek=%2 newId=%3").arg(opened).arg(peekActive()).arg(newId);
+                bool const ok = opened && !peekActive() && newId >= 0;
+                detailOut = QStringLiteral("opened=%1 peek=%2 newId=%3").arg(opened).arg(peekActive()).arg(newId);
                 if (newId >= 0)
                     tabMgr->closeTab(newId);
-            } else {
-                dShiftBlank = QStringLiteral("not-ready");
-            }
+                return ok;
+            };
+            auto expectMiniRavel = [&](int tabId, QString const& route, QString const& expectedUrlPrefix, QString& detailOut) -> bool {
+                auto* v = loadAndReady(tabId, ipBase + route);
+                if (!v) {
+                    detailOut = QStringLiteral("not-ready");
+                    return false;
+                }
+                int const rowsBefore = tabMgr->rowCount();
+                clickViewport(v);
+                bool const opened = waitUntil([&]() {
+                    auto* pv = peekWebView();
+                    return peekActive() && pv && pv->url().startsWith(expectedUrlPrefix);
+                }, 6000);
+                pumpMs(200);
+                bool const ok = opened && tabMgr->rowCount() == rowsBefore;
+                detailOut = QStringLiteral("opened=%1 rows=%2/%3 peekUrl=%4")
+                    .arg(opened).arg(tabMgr->rowCount()).arg(rowsBefore).arg(peekUrl());
+                dismissPeek();
+                return ok;
+            };
+
+            // (a) Shift+click on target=_blank opens a normal tab.
+            QString dShiftBlank;
+            bool const okShiftBlank = expectNewTab(essTab, QStringLiteral("/cross-blank"), localBase + QStringLiteral("/dest"), dShiftBlank, Qt::ShiftModifier);
 
             // (b) Switch off (peekNewTabLinks = false) keeps window.open and target=_blank in a normal tab.
             config->setPeekNewTabLinks(false);
             config->flushPendingWrites();
-            bool okWinOpenOff = false;
-            QString dWinOpenOff;
-            if (auto* ev = loadAndReady(essTab, ipBase + QStringLiteral("/gmail-window-open-click"))) {
-                QSet<int> const idsBefore = currentTabIds();
-                clickViewport(ev);
-                int newId = -1;
-                bool const opened = waitUntil([&]() {
-                    newId = findNewTabId(idsBefore);
-                    auto* nv = newId >= 0 ? tabMgr->webViewForTab(newId) : nullptr;
-                    return nv && nv->url().startsWith(localBase + QStringLiteral("/once-dest"));
-                }, 6000);
-                pumpMs(200);
-                okWinOpenOff = opened && !peekActive() && newId >= 0;
-                dWinOpenOff = QStringLiteral("opened=%1 peek=%2 newId=%3").arg(opened).arg(peekActive()).arg(newId);
-                if (newId >= 0)
-                    tabMgr->closeTab(newId);
-            } else {
-                dWinOpenOff = QStringLiteral("not-ready");
-            }
-
-            bool okOrdBlankOff = false;
-            QString dOrdBlankOff;
-            if (auto* ov = loadAndReady(ordTab, ipBase + QStringLiteral("/cross-blank"))) {
-                QSet<int> const idsBefore = currentTabIds();
-                clickViewport(ov);
-                int newId = -1;
-                bool const opened = waitUntil([&]() {
-                    newId = findNewTabId(idsBefore);
-                    auto* nv = newId >= 0 ? tabMgr->webViewForTab(newId) : nullptr;
-                    return nv && nv->url().startsWith(localBase + QStringLiteral("/dest"));
-                }, 6000);
-                pumpMs(200);
-                okOrdBlankOff = opened && !peekActive() && newId >= 0;
-                dOrdBlankOff = QStringLiteral("opened=%1 peek=%2 newId=%3").arg(opened).arg(peekActive()).arg(newId);
-                if (newId >= 0)
-                    tabMgr->closeTab(newId);
-            } else {
-                dOrdBlankOff = QStringLiteral("not-ready");
-            }
+            QString dWinOpenOff, dOrdBlankOff;
+            bool const okWinOpenOff = expectNewTab(essTab, QStringLiteral("/gmail-window-open-click"), localBase + QStringLiteral("/once-dest"), dWinOpenOff);
+            bool const okOrdBlankOff = expectNewTab(ordTab, QStringLiteral("/cross-blank"), localBase + QStringLiteral("/dest"), dOrdBlankOff);
             config->setPeekNewTabLinks(true);
 
             // (c) Per-site override "normal" wins over peekNewTabLinks = true (gives normal tab).
             config->setPeekSiteOverrideForUrl(ipBase + QStringLiteral("/cross-blank"), QStringLiteral("normal"));
             config->flushPendingWrites();
-            bool okSiteOverride = false;
             QString dSiteOverride;
-            if (auto* ov = loadAndReady(ordTab, ipBase + QStringLiteral("/cross-blank"))) {
-                QSet<int> const idsBefore = currentTabIds();
-                clickViewport(ov);
-                int newId = -1;
-                bool const opened = waitUntil([&]() {
-                    newId = findNewTabId(idsBefore);
-                    auto* nv = newId >= 0 ? tabMgr->webViewForTab(newId) : nullptr;
-                    return nv && nv->url().startsWith(localBase + QStringLiteral("/dest"));
-                }, 6000);
-                pumpMs(200);
-                okSiteOverride = opened && !peekActive() && newId >= 0;
-                dSiteOverride = QStringLiteral("opened=%1 peek=%2 newId=%3").arg(opened).arg(peekActive()).arg(newId);
-                if (newId >= 0)
-                    tabMgr->closeTab(newId);
-            } else {
-                dSiteOverride = QStringLiteral("not-ready");
-            }
+            bool const okSiteOverride = expectNewTab(ordTab, QStringLiteral("/cross-blank"), localBase + QStringLiteral("/dest"), dSiteOverride);
             config->setPeekSiteOverrideForUrl(ipBase + QStringLiteral("/cross-blank"), QStringLiteral("default"));
             config->flushPendingWrites();
 
             // (d) Ordinary tab default (peekNewTabLinks = true, peekTabLinks = "normal"):
             // target=_blank (cross-site AND same-site) and window.open open in Mini Ravel,
             // while normal same-tab links still stay in the tab.
-            bool okOrdBlankDefault = false;
-            QString dOrdBlankDefault;
-            if (auto* ov = loadAndReady(ordTab, ipBase + QStringLiteral("/cross-blank"))) {
-                int const rowsBefore = tabMgr->rowCount();
-                clickViewport(ov);
-                bool const opened = waitUntil([&]() {
-                    auto* pv = peekWebView();
-                    return peekActive() && pv && pv->url().startsWith(localBase + QStringLiteral("/dest"));
-                }, 6000);
-                pumpMs(200);
-                okOrdBlankDefault = opened && tabMgr->rowCount() == rowsBefore;
-                dOrdBlankDefault = QStringLiteral("opened=%1 rows=%2/%3 peekUrl=%4")
-                    .arg(opened).arg(tabMgr->rowCount()).arg(rowsBefore).arg(peekUrl());
-                dismissPeek();
-            } else {
-                dOrdBlankDefault = QStringLiteral("not-ready");
-            }
-
-            bool okOrdWinOpenDefault = false;
-            QString dOrdWinOpenDefault;
-            if (auto* ov = loadAndReady(ordTab, ipBase + QStringLiteral("/gmail-window-open-click"))) {
-                int const rowsBefore = tabMgr->rowCount();
-                clickViewport(ov);
-                bool const opened = waitUntil([&]() {
-                    auto* pv = peekWebView();
-                    return peekActive() && pv && pv->url().startsWith(localBase + QStringLiteral("/once-dest"));
-                }, 6000);
-                pumpMs(200);
-                okOrdWinOpenDefault = opened && tabMgr->rowCount() == rowsBefore;
-                dOrdWinOpenDefault = QStringLiteral("opened=%1 rows=%2/%3 peekUrl=%4")
-                    .arg(opened).arg(tabMgr->rowCount()).arg(rowsBefore).arg(peekUrl());
-                dismissPeek();
-            } else {
-                dOrdWinOpenDefault = QStringLiteral("not-ready");
-            }
+            QString dOrdBlankDefault, dOrdWinOpenDefault;
+            bool const okOrdBlankDefault = expectMiniRavel(ordTab, QStringLiteral("/cross-blank"), localBase + QStringLiteral("/dest"), dOrdBlankDefault);
+            bool const okOrdWinOpenDefault = expectMiniRavel(ordTab, QStringLiteral("/gmail-window-open-click"), localBase + QStringLiteral("/once-dest"), dOrdWinOpenDefault);
 
             bool okOrdSameTabStays = false;
             QString dOrdSameTabStays;

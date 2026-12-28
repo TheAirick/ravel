@@ -3,6 +3,7 @@
 #include "verify/LoopbackVerifyHttpServer.h"
 #include "verify/VerifyContext.h"
 #include "verify/VerifyGates.h"
+#include "verify/VerifyHelpers.h"
 
 #include <QApplication>
 #include <QClipboard>
@@ -52,36 +53,13 @@ bool runVerifyClipboard(VerifyContext& ctx)
         auto* rootWindow = engine.rootObjects().first();
                 int clipFailures = 0;
                 auto reportStep = [&](QString const& name, bool ok, QString const& detail) {
-                    std::cout << "ravel-shell: verify-clipboard [" << name.toStdString() << "] "
-                              << (ok ? "PASS" : "FAIL")
-                              << (detail.isEmpty() ? "" : (" — " + detail.toStdString())) << '\n'
-                              << std::flush;
-                    if (!ok)
-                        ++clipFailures;
+                    reportVerifyStep("verify-clipboard", name, ok, detail, clipFailures);
                 };
-                auto waitUntil = [&](auto&& pred, int timeoutMs) -> bool {
-                    QElapsedTimer t;
-                    t.start();
-                    while (t.elapsed() < timeoutMs) {
-                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-                        if (pred())
-                            return true;
-                        QThread::msleep(10);
-                    }
-                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-                    return pred();
+                auto waitUntil = [](auto&& pred, int timeoutMs) -> bool {
+                    return verifyWaitUntil(pred, timeoutMs, 10, 20);
                 };
-                auto evalJs = [&](Ravel::RavelWebViewItem* view, QString const& js) -> QString {
-                    if (!view)
-                        return {};
-                    bool done = false;
-                    QString out;
-                    view->evaluateJavaScript(js, [&](QString const& res) {
-                        out = res;
-                        done = true;
-                    });
-                    waitUntil([&]() { return done; }, 4000);
-                    return out;
+                auto evalJs = [](Ravel::RavelWebViewItem* view, QString const& js) -> QString {
+                    return verifyEvalJsSync(view, js, 4000);
                 };
                 auto sendShortcut = [&](Ravel::RavelWebViewItem* view, Qt::Key key, Qt::KeyboardModifiers mods, QString const& ctrlText) {
                     if (!view)

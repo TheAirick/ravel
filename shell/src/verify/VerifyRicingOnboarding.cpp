@@ -6,6 +6,7 @@
 #include "verify/LoopbackVerifyHttpServer.h"
 #include "verify/VerifyContext.h"
 #include "verify/VerifyGates.h"
+#include "verify/VerifyHelpers.h"
 #include "vim/VimHintController.h"
 
 #include <QApplication>
@@ -63,46 +64,17 @@ bool runVerifyRicingOnboarding(VerifyContext& ctx)
         auto* config = ctx.config;
         auto* verifyConfigSandboxDir = ctx.verifyConfigSandboxDir;
         auto const& verifySandboxThemePath = ctx.verifySandboxThemePath;
-        auto const& realUserRavelConfigDir = ctx.snapshots.realUserRavelConfigDir;
-        auto const& realUserRavelExistedBefore = ctx.snapshots.realUserRavelExistedBefore;
-        auto const& realUserRavelMtimeBefore = ctx.snapshots.realUserRavelMtimeBefore;
-        auto const& realUserRavelStateDir = ctx.snapshots.realUserRavelStateDir;
-        auto const& realUserStateExistedBefore = ctx.snapshots.realUserStateExistedBefore;
-        auto const& realUserStateMtimeBefore = ctx.snapshots.realUserStateMtimeBefore;
                 int ricingFailures = 0;
                 auto reportStep = [&](QString const& name, bool ok, QString const& detail) {
-                    std::cout << "ravel-shell: verify-ricing-onboarding [" << name.toStdString() << "] "
-                              << (ok ? "PASS" : "FAIL")
-                              << (detail.isEmpty() ? "" : (" — " + detail.toStdString()))
-                              << '\n' << std::flush;
-                    if (!ok)
-                        ++ricingFailures;
+                    reportVerifyStep("verify-ricing-onboarding", name, ok, detail, ricingFailures);
                 };
 
                 auto waitUntil = [](std::function<bool()> const& pred, int timeoutMs) -> bool {
-                    QElapsedTimer t;
-                    t.start();
-                    while (t.elapsed() < timeoutMs) {
-                        QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
-                        if (pred())
-                            return true;
-                        QThread::msleep(10);
-                    }
-                    QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
-                    return pred();
+                    return verifyWaitUntil(pred, timeoutMs, 10, 15);
                 };
 
-                auto evalJsSync = [&](Ravel::RavelWebViewItem* view, QString const& script, int timeoutMs = 4000) -> QString {
-                    if (!view)
-                        return {};
-                    bool done = false;
-                    QString out;
-                    view->evaluateJavaScript(script, [&](QString const& res) {
-                        out = res;
-                        done = true;
-                    });
-                    waitUntil([&]() { return done; }, timeoutMs);
-                    return out;
+                auto evalJsSync = [](Ravel::RavelWebViewItem* view, QString const& script, int timeoutMs = 4000) -> QString {
+                    return verifyEvalJsSync(view, script, timeoutMs);
                 };
 
                 auto* rootObj = engine.rootObjects().first();
@@ -504,12 +476,8 @@ bool runVerifyRicingOnboarding(VerifyContext& ctx)
                         .arg(configIsReadOnly).arg(stepped).arg(closed).arg(stateJsonOk).arg(secondLaunchSkips));
 
                 // Check 6: Zero QML warnings & live user config/state untouched
-                QFileInfo const realCfgAfter(realUserRavelConfigDir);
-                bool const cfgUntouched = (realCfgAfter.exists() == realUserRavelExistedBefore)
-                    && (!realUserRavelExistedBefore || realCfgAfter.lastModified().toMSecsSinceEpoch() == realUserRavelMtimeBefore);
-                QFileInfo const realStateAfter(realUserRavelStateDir);
-                bool const stateUntouched = (realStateAfter.exists() == realUserStateExistedBefore)
-                    && (!realUserStateExistedBefore || realStateAfter.lastModified().toMSecsSinceEpoch() == realUserStateMtimeBefore);
+                bool const cfgUntouched = ctx.snapshots.ravelConfigDir.isUntouched();
+                bool const stateUntouched = ctx.snapshots.ravelStateDir.isUntouched();
                 bool const zeroWarnings = qmlWarnings.isEmpty();
 
                 reportStep(

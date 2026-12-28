@@ -9,6 +9,7 @@
 #include "palette/PaletteServer.h"
 #include "verify/LoopbackVerifyHttpServer.h"
 #include "verify/VerifyContext.h"
+#include "verify/VerifyHelpers.h"
 
 #include <QAccessible>
 #include <QApplication>
@@ -78,6 +79,18 @@ QQuickItem* findShown(QQuickItem* from, QString const& name)
     return nullptr;
 }
 
+void sendPointerMove(QQuickWindow* win, QPointF p, bool sendHover = false)
+{
+    if (!win)
+        return;
+    QMouseEvent mv(QEvent::MouseMove, p, p, win->mapToGlobal(p), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+    QCoreApplication::sendEvent(win, &mv);
+    if (sendHover) {
+        QHoverEvent hv(QEvent::HoverMove, p, p, p, Qt::NoModifier);
+        QCoreApplication::sendEvent(win, &hv);
+    }
+}
+
 // RAV-223: a typed address goes to that site from the palette, the address box, the start page, the
 // address bar and Mini Ravel. Sites are *.ravel.test names, which exist nowhere. With `shotDir`, saves
 // a picture of the new rows in each place, in light and dark.
@@ -89,21 +102,8 @@ QStringList checkTypedAddresses(QObject* root, TabManager* tabs, QObject* palett
         if (!ok)
             fails << what;
     };
-    auto pump = [](int ms) {
-        QElapsedTimer t;
-        t.start();
-        do {
-            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-            QThread::msleep(4);
-        } while (t.elapsed() < ms);
-    };
-    auto until = [&](auto&& pred) {
-        QElapsedTimer t;
-        t.start();
-        while (!pred() && t.elapsed() < 3000)
-            pump(10);
-        return pred();
-    };
+    auto pump = [](int ms) { verifyWaitMs(ms, 4, 10); };
+    auto until = [](auto&& pred) { return verifyWaitUntil(pred, 3000, 10, 10); };
     auto press = [](QObject* to, Qt::Key key, Qt::KeyboardModifiers mods = Qt::NoModifier) {
         QKeyEvent down(QEvent::KeyPress, key, mods);
         QKeyEvent up(QEvent::KeyRelease, key, mods);
@@ -375,10 +375,7 @@ QStringList checkTypedAddresses(QObject* root, TabManager* tabs, QObject* palett
     expect(activeUrl() == QStringLiteral("https://find.ravel.test/?q=shop.ravel.test"), QStringLiteral("box-search[%1]").arg(activeUrl()));
 
     auto* content = window->contentItem();
-    auto movePointer = [&](QPointF at) {
-        QMouseEvent move(QEvent::MouseMove, at, window->mapToGlobal(at), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
-        QCoreApplication::sendEvent(window, &move);
-    };
+    auto movePointer = [&](QPointF at) { sendPointerMove(window, at); };
     tabs->beginDraft();
     pump(200);
     auto* page = findShown(content, QStringLiteral("startPageRoot"));
@@ -483,12 +480,6 @@ bool runVerifyPalette(VerifyContext& ctx)
         auto* verifyConfigSandboxDir = ctx.verifyConfigSandboxDir;
         auto const& verifySandboxConfigPath = ctx.verifySandboxConfigPath;
         auto const& activePaletteSocketPath = ctx.activePaletteSocketPath;
-        auto const& realUserRavelConfigDir = ctx.snapshots.realUserRavelConfigDir;
-        auto const& realUserRavelExistedBefore = ctx.snapshots.realUserRavelExistedBefore;
-        auto const& realUserRavelMtimeBefore = ctx.snapshots.realUserRavelMtimeBefore;
-        auto const& realUserRavelRuntimeDir = ctx.snapshots.realUserRavelRuntimeDir;
-        auto const& realRuntimeExistedBefore = ctx.snapshots.realRuntimeExistedBefore;
-        auto const& realRuntimeMtimeBefore = ctx.snapshots.realRuntimeMtimeBefore;
                 auto* rootObj = engine.rootObjects().first();
                 auto* tabMgr = rootObj->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"));
                 auto* paletteObj = rootObj->findChild<QObject*>(QStringLiteral("commandPalette"));
@@ -840,21 +831,17 @@ bool runVerifyPalette(VerifyContext& ctx)
                         cliDetail + QStringLiteral(" liveTabSwitched=%1").arg(switchedByCli ? "true" : "false"));
                 }
 
+                auto waitUntil = [](auto&& pred, int timeoutMs) -> bool {
+                    return verifyWaitUntil(pred, timeoutMs, 5, 15);
+                };
+                auto pumpFor = [](int ms) { verifyWaitMs(ms, 5, 15); };
+                auto waitFor = waitUntil;
+                auto findVisualIn = [](QQuickItem* root, QString const& objectName) -> QQuickItem* {
+                    return findVisualItem(root, objectName);
+                };
+
                 // ---- Step 5 (RAV-123): Palette web search row, Enter -> Mini Ravel, Ctrl+Enter -> new tab, live DOM selection pre-fill, Sandboxed privacy ----
                 {
-                    auto waitUntil = [](auto&& pred, int timeoutMs) -> bool {
-                        QElapsedTimer t;
-                        t.start();
-                        while (t.elapsed() < timeoutMs) {
-                            QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
-                            if (pred())
-                                return true;
-                            QThread::msleep(5);
-                        }
-                        QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
-                        return pred();
-                    };
-
                     QString const prevEngine = config->searchEngine();
                     QString const prevCustomUrl = config->searchCustomUrl();
                     bool const prevPeekEnabled = config->peekEnabled();
@@ -1024,19 +1011,6 @@ bool runVerifyPalette(VerifyContext& ctx)
                 // ---- Step 5b (RAV-123 follow-up): Palette close restores page focus while Mini Ravel is already open,
                 //      but skips restoring main-page focus when this palette run itself opened Mini Ravel ----
                 {
-                    auto waitUntil = [](auto&& pred, int timeoutMs) {
-                        QElapsedTimer t;
-                        t.start();
-                        while (t.elapsed() < timeoutMs) {
-                            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-                            if (pred())
-                                return true;
-                            QThread::msleep(10);
-                        }
-                        QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
-                        return pred();
-                    };
-
                     QString const prevEngine = config->searchEngine();
                     QString const prevCustomUrl = config->searchCustomUrl();
                     bool const prevPeekEnabled = config->peekEnabled();
@@ -1157,27 +1131,6 @@ bool runVerifyPalette(VerifyContext& ctx)
                 }
 
                 // ---- RAV-135 shared helpers for Steps 7-10 ----
-                auto pumpFor = [](int ms) {
-                    QElapsedTimer t;
-                    t.start();
-                    while (t.elapsed() < ms) {
-                        QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
-                        QThread::msleep(5);
-                    }
-                    QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
-                };
-                auto waitFor = [](auto&& pred, int timeoutMs) -> bool {
-                    QElapsedTimer t;
-                    t.start();
-                    while (t.elapsed() < timeoutMs) {
-                        QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
-                        if (pred())
-                            return true;
-                        QThread::msleep(5);
-                    }
-                    QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
-                    return pred();
-                };
                 auto sendKeyTo = [](QObject* receiver, Qt::Key key, Qt::KeyboardModifiers mods = Qt::NoModifier, QString const& text = QString()) {
                     if (!receiver)
                         return;
@@ -1357,12 +1310,7 @@ bool runVerifyPalette(VerifyContext& ctx)
 
                     // Resting pointer: a cursor parked where the palette opens or scrolls must not steal selection.
                     // Only genuine pointer movement (>= 2 px) transfers selection to the hovered row.
-                    auto moveMouse = [&](QPointF p) {
-                        if (!quickWin)
-                            return;
-                        QMouseEvent mv(QEvent::MouseMove, p, p, quickWin->mapToGlobal(p), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
-                        QCoreApplication::sendEvent(quickWin, &mv);
-                    };
+                    auto moveMouse = [&](QPointF p) { sendPointerMove(quickWin, p); };
                     auto rowSceneCenter = [&](int idx) -> QPointF {
                         if (!palList)
                             return QPointF(0, 0);
@@ -1738,27 +1686,6 @@ bool runVerifyPalette(VerifyContext& ctx)
                     auto* historyStore = Ravel::HistoryStore::instance();
                     QStringList fails;
 
-                    auto findVisualIn = [](QQuickItem* root, QString const& objectName) -> QQuickItem* {
-                        if (!root)
-                            return nullptr;
-                        if (root->objectName() == objectName)
-                            return root;
-                        std::vector<QQuickItem*> stack;
-                        stack.push_back(root);
-                        while (!stack.empty()) {
-                            QQuickItem* cur = stack.back();
-                            stack.pop_back();
-                            for (QQuickItem* child : cur->childItems()) {
-                                if (!child)
-                                    continue;
-                                if (child->objectName() == objectName)
-                                    return child;
-                                stack.push_back(child);
-                            }
-                        }
-                        return nullptr;
-                    };
-
                     auto findRowById = [&](QString const& targetId) -> QQuickItem* {
                         if (!palList)
                             return nullptr;
@@ -2103,12 +2030,7 @@ bool runVerifyPalette(VerifyContext& ctx)
 
                     // Live shared ToolTip popup checks on pinned, asleep-pinned, essential state slots, and Work dot.
                     if (quickWin && sharedTip) {
-                        auto movePtr = [&](QPointF p) {
-                            QMouseEvent mv(QEvent::MouseMove, p, p, quickWin->mapToGlobal(p), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
-                            QCoreApplication::sendEvent(quickWin, &mv);
-                            QHoverEvent hv(QEvent::HoverMove, p, p, p, Qt::NoModifier);
-                            QCoreApplication::sendEvent(quickWin, &hv);
-                        };
+                        auto movePtr = [&](QPointF p) { sendPointerMove(quickWin, p, /*sendHover=*/true); };
                         auto tipVisible = [&]() { return sharedTip->property("visible").toBool(); };
                         auto tipText = [&]() -> QString {
                             auto* tipContent = qobject_cast<QQuickItem*>(sharedTip->property("contentItem").value<QObject*>());
@@ -2302,27 +2224,6 @@ bool runVerifyPalette(VerifyContext& ctx)
                     auto* palList = paletteObj->findChild<QQuickItem*>(QStringLiteral("commandPaletteList"));
                     QStringList fails;
 
-                    auto findVisualIn = [](QQuickItem* root, QString const& objectName) -> QQuickItem* {
-                        if (!root)
-                            return nullptr;
-                        if (root->objectName() == objectName)
-                            return root;
-                        std::vector<QQuickItem*> stack;
-                        stack.push_back(root);
-                        while (!stack.empty()) {
-                            QQuickItem* cur = stack.back();
-                            stack.pop_back();
-                            for (QQuickItem* child : cur->childItems()) {
-                                if (!child)
-                                    continue;
-                                if (child->objectName() == objectName)
-                                    return child;
-                                stack.push_back(child);
-                            }
-                        }
-                        return nullptr;
-                    };
-
                     auto findRowIconResolved = [&](QString const& targetId) -> QString {
                         if (!palList)
                             return {};
@@ -2414,16 +2315,8 @@ bool runVerifyPalette(VerifyContext& ctx)
                 // ---- Step 6: Zero QML warnings & zero touches to live ~/.config/ravel or $XDG_RUNTIME_DIR/ravel ----
                 {
                     provider->clearTestingOverrides();
-                    QFileInfo const cfgAfter(realUserRavelConfigDir);
-                    bool const cfgUntouched = (cfgAfter.exists() == realUserRavelExistedBefore)
-                        && ((!cfgAfter.exists()) || cfgAfter.lastModified().toMSecsSinceEpoch() == realUserRavelMtimeBefore);
-
-                    bool runtimeUntouched = true;
-                    if (!realUserRavelRuntimeDir.isEmpty()) {
-                        QFileInfo const rtAfter(realUserRavelRuntimeDir);
-                        runtimeUntouched = (rtAfter.exists() == realRuntimeExistedBefore)
-                            && ((!rtAfter.exists()) || rtAfter.lastModified().toMSecsSinceEpoch() == realRuntimeMtimeBefore);
-                    }
+                    bool const cfgUntouched = ctx.snapshots.ravelConfigDir.isUntouched();
+                    bool const runtimeUntouched = ctx.snapshots.ravelRuntimeDir.isUntouched();
                     bool const step6Ok = qmlWarnings.isEmpty() && cfgUntouched && runtimeUntouched;
                     reportStep(
                         QStringLiteral("6.warnings-and-isolation"),

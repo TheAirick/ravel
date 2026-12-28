@@ -4,6 +4,7 @@
 #include "verify/LoopbackVerifyHttpServer.h"
 #include "verify/VerifyContext.h"
 #include "verify/VerifyGates.h"
+#include "verify/VerifyHelpers.h"
 
 #include <QApplication>
 #include <QByteArray>
@@ -49,12 +50,6 @@ bool runVerifyTileFolders(VerifyContext& ctx)
         auto& verifyPeekHttpServer = *ctx.verifyPeekHttpServer;
         auto* verifyConfigSandboxDir = ctx.verifyConfigSandboxDir;
         auto const& verifySandboxSessionPath = ctx.verifySandboxSessionPath;
-        auto const& realUserRavelConfigDir = ctx.snapshots.realUserRavelConfigDir;
-        auto const& realUserRavelExistedBefore = ctx.snapshots.realUserRavelExistedBefore;
-        auto const& realUserRavelMtimeBefore = ctx.snapshots.realUserRavelMtimeBefore;
-        auto const& realUserRavelStateDir = ctx.snapshots.realUserRavelStateDir;
-        auto const& realUserStateExistedBefore = ctx.snapshots.realUserStateExistedBefore;
-        auto const& realUserStateMtimeBefore = ctx.snapshots.realUserStateMtimeBefore;
         auto* rootWindow = engine.rootObjects().first();
                 int tileFailures = 0;
                 static int tileBindingLoops = 0;
@@ -70,33 +65,11 @@ bool runVerifyTileFolders(VerifyContext& ctx)
                 });
 
                 auto reportStep = [&](QString const& name, bool ok, QString const& detail) {
-                    std::cout << "ravel-shell: verify-tile-folders [" << name.toStdString() << "] "
-                              << (ok ? "PASS" : "FAIL")
-                              << (detail.isEmpty() ? "" : (" — " + detail.toStdString())) << '\n'
-                              << std::flush;
-                    if (!ok)
-                        ++tileFailures;
+                    reportVerifyStep("verify-tile-folders", name, ok, detail, tileFailures);
                 };
-                auto waitMs = [](int ms) {
-                    QElapsedTimer t;
-                    t.start();
-                    while (t.elapsed() < ms) {
-                        QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
-                        QThread::msleep(8);
-                    }
-                    QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
-                };
-                auto waitUntil = [&](auto&& pred, int timeoutMs) -> bool {
-                    QElapsedTimer t;
-                    t.start();
-                    while (t.elapsed() < timeoutMs) {
-                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-                        if (pred())
-                            return true;
-                        QThread::msleep(10);
-                    }
-                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-                    return pred();
+                auto waitMs = [](int ms) { verifyWaitMs(ms, 8, 16); };
+                auto waitUntil = [](auto&& pred, int timeoutMs) -> bool {
+                    return verifyWaitUntil(pred, timeoutMs, 10, 20);
                 };
 
                 auto* quickWin = qobject_cast<QQuickWindow*>(rootWindow);
@@ -354,12 +327,8 @@ bool runVerifyTileFolders(VerifyContext& ctx)
                 waitMs(120);
                 QMetaObject::invokeMethod(tabList, "forceLayout");
                 QCoreApplication::processEvents();
-                QFileInfo const cfgAfter(realUserRavelConfigDir);
-                bool const cfgUntouched = (cfgAfter.exists() == realUserRavelExistedBefore)
-                    && ((!cfgAfter.exists()) || cfgAfter.lastModified().toMSecsSinceEpoch() == realUserRavelMtimeBefore);
-                QFileInfo const stateAfter(realUserRavelStateDir);
-                bool const stateUntouched = (stateAfter.exists() == realUserStateExistedBefore)
-                    && ((!stateAfter.exists()) || stateAfter.lastModified().toMSecsSinceEpoch() == realUserStateMtimeBefore);
+                bool const cfgUntouched = ctx.snapshots.ravelConfigDir.isUntouched();
+                bool const stateUntouched = ctx.snapshots.ravelStateDir.isUntouched();
                 bool const backToList = (tabMgr->groupViewMode(gid) == QStringLiteral("list"))
                     && (getGridItem(gid) == nullptr);
                 bool const step8Ok = backToList && qmlWarnings.isEmpty() && tileBindingLoops == 0

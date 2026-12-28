@@ -7,6 +7,7 @@
 #include "verify/LoopbackVerifyHttpServer.h"
 #include "verify/VerifyContext.h"
 #include "verify/VerifyGates.h"
+#include "verify/VerifyHelpers.h"
 
 #include <QApplication>
 #include <QByteArray>
@@ -50,48 +51,16 @@ bool runVerifyEssentials(VerifyContext& ctx)
         auto& verifyPeekHttpServer = *ctx.verifyPeekHttpServer;
         auto* verifyConfigSandboxDir = ctx.verifyConfigSandboxDir;
         auto const& verifySandboxDownloadsDir = ctx.verifySandboxDownloadsDir;
-        auto const& realUserRavelConfigDir = ctx.snapshots.realUserRavelConfigDir;
-        auto const& realUserRavelExistedBefore = ctx.snapshots.realUserRavelExistedBefore;
-        auto const& realUserRavelMtimeBefore = ctx.snapshots.realUserRavelMtimeBefore;
-        auto const& realUserRavelStateDir = ctx.snapshots.realUserRavelStateDir;
-        auto const& realUserStateExistedBefore = ctx.snapshots.realUserStateExistedBefore;
-        auto const& realUserStateMtimeBefore = ctx.snapshots.realUserStateMtimeBefore;
-        auto const& realUserDownloadsDir = ctx.snapshots.realUserDownloadsDir;
-        auto const& realUserDownloadsExistedBefore = ctx.snapshots.realUserDownloadsExistedBefore;
-        auto const& realUserDownloadsMtimeBefore = ctx.snapshots.realUserDownloadsMtimeBefore;
         auto* rootWindow = engine.rootObjects().first();
                 int essFailures = 0;
                 auto reportStep = [&](QString const& name, bool ok, QString const& detail) {
-                    std::cout << "ravel-shell: verify-essentials [" << name.toStdString() << "] "
-                              << (ok ? "PASS" : "FAIL")
-                              << (detail.isEmpty() ? "" : (" — " + detail.toStdString())) << '\n'
-                              << std::flush;
-                    if (!ok)
-                        ++essFailures;
+                    reportVerifyStep("verify-essentials", name, ok, detail, essFailures);
                 };
-                auto waitUntil = [&](auto&& pred, int timeoutMs) -> bool {
-                    QElapsedTimer t;
-                    t.start();
-                    while (t.elapsed() < timeoutMs) {
-                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-                        if (pred())
-                            return true;
-                        QThread::msleep(10);
-                    }
-                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-                    return pred();
+                auto waitUntil = [](auto&& pred, int timeoutMs) -> bool {
+                    return verifyWaitUntil(pred, timeoutMs, 10, 20);
                 };
-                auto evalJs = [&](Ravel::RavelWebViewItem* view, QString const& js) -> QString {
-                    if (!view)
-                        return {};
-                    bool done = false;
-                    QString out;
-                    view->evaluateJavaScript(js, [&](QString const& res) {
-                        out = res;
-                        done = true;
-                    });
-                    waitUntil([&]() { return done; }, 4000);
-                    return out;
+                auto evalJs = [](Ravel::RavelWebViewItem* view, QString const& js) -> QString {
+                    return verifyEvalJsSync(view, js, 4000);
                 };
 
                 auto* tabMgr = rootWindow->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"));
@@ -356,15 +325,9 @@ bool runVerifyEssentials(VerifyContext& ctx)
                 reportStep(QStringLiteral("5.native-file-picker"), step5Ok, step5Detail);
 
                 // Step 6: Zero QML warnings & zero touches to real ~/.config/ravel, ~/.local/state/ravel, or ~/Downloads
-                QFileInfo const cfgAfter(realUserRavelConfigDir);
-                bool const cfgUntouched = (cfgAfter.exists() == realUserRavelExistedBefore)
-                    && ((!cfgAfter.exists()) || cfgAfter.lastModified().toMSecsSinceEpoch() == realUserRavelMtimeBefore);
-                QFileInfo const stateAfter(realUserRavelStateDir);
-                bool const stateUntouched = (stateAfter.exists() == realUserStateExistedBefore)
-                    && ((!stateAfter.exists()) || stateAfter.lastModified().toMSecsSinceEpoch() == realUserStateMtimeBefore);
-                QFileInfo const dlAfter(realUserDownloadsDir);
-                bool const downloadsUntouched = (dlAfter.exists() == realUserDownloadsExistedBefore)
-                    && ((!dlAfter.exists()) || dlAfter.lastModified().toMSecsSinceEpoch() == realUserDownloadsMtimeBefore);
+                bool const cfgUntouched = ctx.snapshots.ravelConfigDir.isUntouched();
+                bool const stateUntouched = ctx.snapshots.ravelStateDir.isUntouched();
+                bool const downloadsUntouched = ctx.snapshots.downloadsDir.isUntouched();
                 bool const step6Ok = qmlWarnings.isEmpty() && cfgUntouched && stateUntouched && downloadsUntouched;
                 reportStep(
                     QStringLiteral("6.warnings-and-sandboxing"),

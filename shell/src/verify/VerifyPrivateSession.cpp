@@ -8,6 +8,7 @@
 #include "verify/LoopbackVerifyHttpServer.h"
 #include "verify/VerifyContext.h"
 #include "verify/VerifyGates.h"
+#include "verify/VerifyHelpers.h"
 
 #include <QApplication>
 #include <QCoreApplication>
@@ -51,24 +52,10 @@ bool runVerifyPrivateSession(VerifyContext& ctx)
                 int keeperChecks = 0;
                 auto reportStep = [&](QString const& name, bool ok, QString const& detail) {
                     ++keeperChecks;
-                    std::cout << "ravel-shell: verify-private-session [" << name.toStdString() << "] "
-                              << (ok ? "PASS" : "FAIL")
-                              << (detail.isEmpty() ? "" : (" — " + detail.toStdString())) << '\n'
-                              << std::flush;
-                    if (!ok)
-                        ++keeperFailures;
+                    reportVerifyStep("verify-private-session", name, ok, detail, keeperFailures);
                 };
-                auto waitUntil = [&](auto&& pred, int timeoutMs) -> bool {
-                    QElapsedTimer t;
-                    t.start();
-                    while (t.elapsed() < timeoutMs) {
-                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-                        if (pred())
-                            return true;
-                        QThread::msleep(10);
-                    }
-                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-                    return pred();
+                auto waitUntil = [](auto&& pred, int timeoutMs) -> bool {
+                    return verifyWaitUntil(pred, timeoutMs, 10, 20);
                 };
                 auto settle = [&](int ms) { waitUntil([]() { return false; }, ms); };
                 auto applyConfig = [&]() {

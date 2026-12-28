@@ -7,6 +7,7 @@
 #include "model/TabManager.h"
 #include "verify/LoopbackVerifyHttpServer.h"
 #include "verify/VerifyContext.h"
+#include "verify/VerifyHelpers.h"
 
 #include <QApplication>
 #include <QColor>
@@ -449,33 +450,11 @@ bool runVerifyGlass(VerifyContext& ctx)
 
         int failures = 0;
         auto reportStep = [&](QString const& name, bool ok, QString const& detail) {
-            std::cout << "ravel-shell: verify-glass [" << name.toStdString() << "] "
-                      << (ok ? "PASS" : "FAIL")
-                      << (detail.isEmpty() ? "" : (" — " + detail.toStdString())) << '\n'
-                      << std::flush;
-            if (!ok)
-                ++failures;
+            reportVerifyStep("verify-glass", name, ok, detail, failures);
         };
-        auto pumpMs = [&](int ms) {
-            QElapsedTimer t;
-            t.start();
-            while (t.elapsed() < ms) {
-                QCoreApplication::processEvents(QEventLoop::AllEvents, 12);
-                QThread::msleep(8);
-            }
-            QCoreApplication::processEvents(QEventLoop::AllEvents, 12);
-        };
-        auto pumpUntil = [&](auto&& pred, int timeoutMs) -> bool {
-            QElapsedTimer t;
-            t.start();
-            while (t.elapsed() < timeoutMs) {
-                QCoreApplication::processEvents(QEventLoop::AllEvents, 12);
-                if (pred())
-                    return true;
-                QThread::msleep(10);
-            }
-            QCoreApplication::processEvents(QEventLoop::AllEvents, 12);
-            return pred();
+        auto pumpMs = [](int ms) { verifyWaitMs(ms, 8, 12); };
+        auto pumpUntil = [](auto&& pred, int timeoutMs) -> bool {
+            return verifyWaitUntil(pred, timeoutMs, 10, 12);
         };
 
         auto* rootObj = engine.rootObjects().first();
@@ -1425,55 +1404,22 @@ Item {
                           << rep.detail.toStdString() << '\n';
             }
 
-            if (auto* subMenu = findByName(mainObjects, QStringLiteral("webContextMenu_submenu"), false)) {
-                SurfaceSpec const subSpec { 4, "PopoverCard submenu", "webContextMenu_submenu", false, "card", false, false, rowH, false };
-                SurfaceReport const subRep = inspectSurface(subMenu, subSpec, theme);
-                if (subRep.compliant && subRep.glassBg)
-                    compliantGlassBgs.append({ QStringLiteral("webContextMenu_submenu"), subRep.glassBg });
-                std::cout << "  #4b PopoverCard submenu [webContextMenu_submenu] "
-                          << (subRep.compliant ? "COMPLIANT" : "PENDING") << " — "
-                          << subRep.detail.toStdString() << '\n';
-            }
-
-            if (auto* wsEd = findByName(mainObjects, QStringLiteral("workspaceEditorPopover"), false)) {
-                SurfaceSpec const wsSpec { 11, "Space editor", "workspaceEditorPopover", false, "card", false, false, 0, false };
-                SurfaceReport const wsRep = inspectSurface(wsEd, wsSpec, theme);
-                if (wsRep.compliant && wsRep.glassBg)
-                    compliantGlassBgs.append({ QStringLiteral("workspaceEditorPopover"), wsRep.glassBg });
-                std::cout << "  #11b Space editor [workspaceEditorPopover] "
-                          << (wsRep.compliant ? "COMPLIANT" : "PENDING") << " — "
-                          << wsRep.detail.toStdString() << '\n';
-            }
-
-            if (auto* peekMenu = findByName(peekObjects, QStringLiteral("peekWebContextMenu"), false)) {
-                SurfaceSpec const pmSpec { 24, "Mini Ravel context menu", "peekWebContextMenu", false, "card", false, false, rowH, true };
-                SurfaceReport const pmRep = inspectSurface(peekMenu, pmSpec, theme);
-                if (pmRep.compliant && pmRep.glassBg)
-                    compliantGlassBgs.append({ QStringLiteral("peekWebContextMenu"), pmRep.glassBg });
-                std::cout << "  #24b Mini Ravel context menu [peekWebContextMenu] "
-                          << (pmRep.compliant ? "COMPLIANT" : "PENDING") << " — "
-                          << pmRep.detail.toStdString() << '\n';
-            }
-
-            if (auto* peekSub = findByName(peekObjects, QStringLiteral("peekWebContextMenu_submenu"), false)) {
-                SurfaceSpec const psSpec { 24, "Mini Ravel context submenu", "peekWebContextMenu_submenu", false, "card", false, false, rowH, true };
-                SurfaceReport const psRep = inspectSurface(peekSub, psSpec, theme);
-                if (psRep.compliant && psRep.glassBg)
-                    compliantGlassBgs.append({ QStringLiteral("peekWebContextMenu_submenu"), psRep.glassBg });
-                std::cout << "  #24c Mini Ravel context submenu [peekWebContextMenu_submenu] "
-                          << (psRep.compliant ? "COMPLIANT" : "PENDING") << " — "
-                          << psRep.detail.toStdString() << '\n';
-            }
-
-            if (auto* peekSel = findByName(peekObjects, QStringLiteral("peekSelectPopup"), false)) {
-                SurfaceSpec const pSelSpec { 24, "Mini Ravel <select> list", "peekSelectPopup", false, "card", false, false, rowH, true };
-                SurfaceReport const pSelRep = inspectSurface(peekSel, pSelSpec, theme);
-                if (pSelRep.compliant && pSelRep.glassBg)
-                    compliantGlassBgs.append({ QStringLiteral("peekSelectPopup"), pSelRep.glassBg });
-                std::cout << "  #24d Mini Ravel <select> list [peekSelectPopup] "
-                          << (pSelRep.compliant ? "COMPLIANT" : "PENDING") << " — "
-                          << pSelRep.detail.toStdString() << '\n';
-            }
+            auto auditExtraSurface = [&](QList<QObject*> const& pool, char const* tag, SurfaceSpec const& spec) {
+                QString const objName = QString::fromLatin1(spec.objectName);
+                if (auto* obj = findByName(pool, objName, false)) {
+                    SurfaceReport const rep = inspectSurface(obj, spec, theme);
+                    if (rep.compliant && rep.glassBg)
+                        compliantGlassBgs.append({ objName, rep.glassBg });
+                    std::cout << "  " << tag << ' ' << spec.label << " [" << spec.objectName << "] "
+                              << (rep.compliant ? "COMPLIANT" : "PENDING") << " — "
+                              << rep.detail.toStdString() << '\n';
+                }
+            };
+            auditExtraSurface(mainObjects, "#4b", { 4, "PopoverCard submenu", "webContextMenu_submenu", false, "card", false, false, rowH, false });
+            auditExtraSurface(mainObjects, "#11b", { 11, "Space editor", "workspaceEditorPopover", false, "card", false, false, 0, false });
+            auditExtraSurface(peekObjects, "#24b", { 24, "Mini Ravel context menu", "peekWebContextMenu", false, "card", false, false, rowH, true });
+            auditExtraSurface(peekObjects, "#24c", { 24, "Mini Ravel context submenu", "peekWebContextMenu_submenu", false, "card", false, false, rowH, true });
+            auditExtraSurface(peekObjects, "#24d", { 24, "Mini Ravel <select> list", "peekSelectPopup", false, "card", false, false, rowH, true });
 
             std::cout << "ravel-shell: verify-glass [audit-summary] compliant=" << compliantCount
                       << "/31 pending=" << pendingCount

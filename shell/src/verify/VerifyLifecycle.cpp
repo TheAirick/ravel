@@ -83,9 +83,6 @@ bool runVerifyLifecycle(VerifyContext& ctx)
         auto const& lifecycleHeavyUrlF = ctx.lifecycleHeavyUrlF;
         auto const& lifecycleUploadUrl = ctx.lifecycleUploadUrl;
         auto const& lifecycleSameSiteUrlF = ctx.lifecycleSameSiteUrlF;
-        auto const& realUserRavelConfigDir = ctx.snapshots.realUserRavelConfigDir;
-        auto const& realUserRavelExistedBefore = ctx.snapshots.realUserRavelExistedBefore;
-        auto const& realUserRavelMtimeBefore = ctx.snapshots.realUserRavelMtimeBefore;
                 auto* rootObj = engine.rootObjects().first();
                 auto* rootWindow = qobject_cast<QQuickWindow*>(rootObj);
                 auto* tabMgr = rootObj->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"));
@@ -1446,11 +1443,7 @@ bool runVerifyLifecycle(VerifyContext& ctx)
                         && tabMgr->tabLifecycleState(tabA) == QStringLiteral("frozen");
                 }, 4000);
 
-                QFileInfo const afterInfo(realUserRavelConfigDir);
-                bool const existedAfter = afterInfo.exists();
-                qint64 const mtimeAfter = existedAfter ? afterInfo.lastModified().toMSecsSinceEpoch() : -1;
-                bool const userConfigUntouched = (existedAfter == realUserRavelExistedBefore)
-                    && (mtimeAfter == realUserRavelMtimeBefore);
+                bool const userConfigUntouched = ctx.snapshots.ravelConfigDir.isUntouched();
 
                 bool const step5Ok = refrozenForExit && qmlWarnings.isEmpty() && userConfigUntouched
                     && (!lifecycle->psiAvailable() || realPsiArmedAtStart);

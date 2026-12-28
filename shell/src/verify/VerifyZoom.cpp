@@ -6,6 +6,7 @@
 #include "model/TabManager.h"
 #include "verify/LoopbackVerifyHttpServer.h"
 #include "verify/VerifyContext.h"
+#include "verify/VerifyHelpers.h"
 
 #include <LibWebView/Application.h>
 #include <LibWebView/Settings.h>
@@ -48,27 +49,12 @@ namespace {
 
 bool waitUntil(auto&& pred, int timeoutMs)
 {
-    QElapsedTimer t;
-    t.start();
-    while (t.elapsed() < timeoutMs) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
-        if (pred())
-            return true;
-        QThread::msleep(10);
-    }
-    QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
-    return pred();
+    return verifyWaitUntil(pred, timeoutMs, 10, 15);
 }
 
 void waitMs(int ms)
 {
-    QElapsedTimer t;
-    t.start();
-    while (t.elapsed() < ms) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-        QThread::msleep(8);
-    }
-    QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    verifyWaitMs(ms, 8, 10);
 }
 
 QQuickItem* popupItem(QObject* popupObj)
@@ -78,23 +64,7 @@ QQuickItem* popupItem(QObject* popupObj)
 
 QQuickItem* findVisual(QObject* root, QString const& name)
 {
-    if (!root)
-        return nullptr;
-    if (root->objectName() == name) {
-        if (auto* qi = qobject_cast<QQuickItem*>(root))
-            return qi;
-    }
-    if (auto* qi = qobject_cast<QQuickItem*>(root)) {
-        for (QQuickItem* child : qi->childItems()) {
-            if (auto* found = findVisual(child, name))
-                return found;
-        }
-    }
-    for (QObject* child : root->children()) {
-        if (auto* found = findVisual(child, name))
-            return found;
-    }
-    return nullptr;
+    return findVisualObject(root, name);
 }
 
 QByteArray buildSampleHtml(QString const& title, QString const& accentHex)
@@ -922,36 +892,23 @@ bool runVerifyZoom(VerifyContext& ctx)
 
             bool allShotsVisible = true;
             auto shootPair = [&](QString const& stem, QObject* surface) {
-                config->setThemeMode(QStringLiteral("dark"));
-                config->flushPendingWrites();
-                waitMs(350);
-                bool const darkVis = surface && surface->property("visible").toBool();
-                std::cout << "ravel-shell: verify-zoom shot " << stem.toStdString() << "-dark"
-                          << " vis=" << darkVis
-                          << " op=" << (surface ? surface->property("opacity").toDouble() : -1.0)
-                          << " pos=(" << (surface ? surface->property("x").toDouble() : -1.0)
-                          << "," << (surface ? surface->property("y").toDouble() : -1.0)
-                          << ") sz=(" << (surface ? surface->property("width").toDouble() : -1.0)
-                          << "," << (surface ? surface->property("height").toDouble() : -1.0)
-                          << ")\n" << std::flush;
-                if (!darkVis)
-                    allShotsVisible = false;
-                quickWin->grabWindow().save(QDir(shotDir).filePath(stem + QStringLiteral("-dark.png")));
-                config->setThemeMode(QStringLiteral("light"));
-                config->flushPendingWrites();
-                waitMs(350);
-                bool const lightVis = surface && surface->property("visible").toBool();
-                std::cout << "ravel-shell: verify-zoom shot " << stem.toStdString() << "-light"
-                          << " vis=" << lightVis
-                          << " op=" << (surface ? surface->property("opacity").toDouble() : -1.0)
-                          << " pos=(" << (surface ? surface->property("x").toDouble() : -1.0)
-                          << "," << (surface ? surface->property("y").toDouble() : -1.0)
-                          << ") sz=(" << (surface ? surface->property("width").toDouble() : -1.0)
-                          << "," << (surface ? surface->property("height").toDouble() : -1.0)
-                          << ")\n" << std::flush;
-                if (!lightVis)
-                    allShotsVisible = false;
-                quickWin->grabWindow().save(QDir(shotDir).filePath(stem + QStringLiteral("-light.png")));
+                for (QString const& mode : { QStringLiteral("dark"), QStringLiteral("light") }) {
+                    config->setThemeMode(mode);
+                    config->flushPendingWrites();
+                    waitMs(350);
+                    bool const vis = surface && surface->property("visible").toBool();
+                    std::cout << "ravel-shell: verify-zoom shot " << stem.toStdString() << '-' << mode.toStdString()
+                              << " vis=" << vis
+                              << " op=" << (surface ? surface->property("opacity").toDouble() : -1.0)
+                              << " pos=(" << (surface ? surface->property("x").toDouble() : -1.0)
+                              << "," << (surface ? surface->property("y").toDouble() : -1.0)
+                              << ") sz=(" << (surface ? surface->property("width").toDouble() : -1.0)
+                              << "," << (surface ? surface->property("height").toDouble() : -1.0)
+                              << ")\n" << std::flush;
+                    if (!vis)
+                        allShotsVisible = false;
+                    quickWin->grabWindow().save(QDir(shotDir).filePath(QStringLiteral("%1-%2.png").arg(stem, mode)));
+                }
                 config->setThemeMode(QStringLiteral("dark"));
                 config->flushPendingWrites();
                 waitMs(150);

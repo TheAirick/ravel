@@ -21,6 +21,7 @@
 #include "rules/RulesManager.h"
 #include "verify/LoopbackVerifyHttpServer.h"
 #include "verify/VerifyContext.h"
+#include "verify/VerifyHelpers.h"
 
 #include <LibURL/Parser.h>
 #include <LibWebView/Application.h>
@@ -107,18 +108,6 @@ bool runVerifySettings(VerifyContext& ctx)
         auto* verifyConfigSandboxDir = ctx.verifyConfigSandboxDir;
         auto const& verifySandboxConfigPath = ctx.verifySandboxConfigPath;
         auto const& verifySandboxSessionPath = ctx.verifySandboxSessionPath;
-        auto const& realUserRavelConfigDir = ctx.snapshots.realUserRavelConfigDir;
-        auto const& realUserRavelExistedBefore = ctx.snapshots.realUserRavelExistedBefore;
-        auto const& realUserRavelMtimeBefore = ctx.snapshots.realUserRavelMtimeBefore;
-        auto const& realUserHicolorDir = ctx.snapshots.realUserHicolorDir;
-        auto const& realUserHicolorExistedBefore = ctx.snapshots.realUserHicolorExistedBefore;
-        auto const& realUserHicolorMtimeBefore = ctx.snapshots.realUserHicolorMtimeBefore;
-        auto const& realUserScalableIcon = ctx.snapshots.realUserScalableIcon;
-        auto const& realUserScalableExistedBefore = ctx.snapshots.realUserScalableExistedBefore;
-        auto const& realUserScalableMtimeBefore = ctx.snapshots.realUserScalableMtimeBefore;
-        auto const& realUserAppIconManifest = ctx.snapshots.realUserAppIconManifest;
-        auto const& realUserAppIconManifestExistedBefore = ctx.snapshots.realUserAppIconManifestExistedBefore;
-        auto const& realUserAppIconManifestMtimeBefore = ctx.snapshots.realUserAppIconManifestMtimeBefore;
                 auto* rootObj = engine.rootObjects().first();
                 auto* rootWindow = qobject_cast<QQuickWindow*>(rootObj);
                 auto* tabMgr = rootObj->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"));
@@ -154,14 +143,7 @@ bool runVerifySettings(VerifyContext& ctx)
                     return pred();
                 };
 
-                auto pumpMs = [](int ms) {
-                    QElapsedTimer t;
-                    t.start();
-                    while (t.elapsed() < ms) {
-                        QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
-                        QThread::msleep(10);
-                    }
-                };
+                auto pumpMs = [](int ms) { verifyWaitMs(ms, 10, 15); };
 
                 // Goes on until `since` says `ms`, leaving out the time this program got no CPU.
                 auto pumpUntilMs = [](UnstarvedTimer const& since, qint64 ms) {
@@ -224,21 +206,28 @@ bool runVerifySettings(VerifyContext& ctx)
                 };
 
                 auto findQuickItem = [](QQuickItem* root, QString const& objName) -> QQuickItem* {
-                    if (!root)
-                        return nullptr;
-                    QVector<QQuickItem*> stack;
-                    stack.append(root);
-                    while (!stack.isEmpty()) {
-                        QQuickItem* cur = stack.takeLast();
-                        if (cur->objectName() == objName)
-                            return cur;
-                        auto const children = cur->childItems();
-                        for (QQuickItem* ch : children) {
-                            if (ch)
-                                stack.append(ch);
-                        }
-                    }
-                    return nullptr;
+                    return findVisualItem(root, objName);
+                };
+                auto textOf = [&](QQuickItem* root, QString const& name) -> QString {
+                    auto* it = findQuickItem(root, name);
+                    return it ? it->property("text").toString() : QStringLiteral("<missing %1>").arg(name);
+                };
+                auto clickWindowPoint = [](QQuickWindow* win, QPointF const& pt) {
+                    if (!win)
+                        return;
+                    QPointF const gp = win->mapToGlobal(pt);
+                    QMouseEvent press(QEvent::MouseButtonPress, pt, gp, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                    QMouseEvent release(QEvent::MouseButtonRelease, pt, gp, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                    QCoreApplication::sendEvent(win, &press);
+                    QCoreApplication::sendEvent(win, &release);
+                };
+                auto clickItem = [&](QQuickItem* it, int settleMs = 30) {
+                    if (!it)
+                        return;
+                    QPointF const c = it->mapToScene(QPointF(it->width() * 0.5, it->height() * 0.5));
+                    clickWindowPoint(rootWindow, c);
+                    if (settleMs > 0)
+                        pumpMs(settleMs);
                 };
                 auto findVisibleQuickItem = [](QQuickItem* root, QString const& objName) -> QQuickItem* {
                     if (!root || !root->isVisible())
@@ -780,25 +769,28 @@ bool runVerifySettings(VerifyContext& ctx)
                                           .arg(smoothRow->property("subtitle").toString()));
                             }
 
-                            if (!shotDir.isEmpty()) {
-                                QDir().mkpath(shotDir);
+                            auto grabSmoothShots = [&](QString const& stem, bool initDirAndChrome) {
+                                if (shotDir.isEmpty())
+                                    return;
+                                if (initDirAndChrome) {
+                                    QDir().mkpath(shotDir);
+                                    config->setChromeMode(QStringLiteral("sidebar"));
+                                }
                                 if (auto* toast = findQuickItem(rootWindow->contentItem(), QStringLiteral("chromeToastBanner")))
                                     QMetaObject::invokeMethod(toast, "dismiss");
                                 if (auto* tray = findQuickItem(rootWindow->contentItem(), QStringLiteral("sidebarTray")))
                                     QMetaObject::invokeMethod(tray, "dismissChromeError");
-                                config->setChromeMode(QStringLiteral("sidebar"));
-                                config->setThemeMode(QStringLiteral("dark"));
-                                config->flushPendingWrites();
-                                pumpMs(220);
-                                rootWindow->grabWindow().save(QDir(shotDir).filePath(QStringLiteral("settings-general-smooth-scrolling-dark.png")));
-                                config->setThemeMode(QStringLiteral("light"));
-                                config->flushPendingWrites();
-                                pumpMs(220);
-                                rootWindow->grabWindow().save(QDir(shotDir).filePath(QStringLiteral("settings-general-smooth-scrolling-light.png")));
+                                for (QString const& mode : { QStringLiteral("dark"), QStringLiteral("light") }) {
+                                    config->setThemeMode(mode);
+                                    config->flushPendingWrites();
+                                    pumpMs(220);
+                                    rootWindow->grabWindow().save(QDir(shotDir).filePath(QStringLiteral("%1-%2.png").arg(stem, mode)));
+                                }
                                 config->setThemeMode(QStringLiteral("dark"));
                                 config->flushPendingWrites();
                                 pumpMs(120);
-                            }
+                            };
+                            grabSmoothShots(QStringLiteral("settings-general-smooth-scrolling"), true);
 
                             QMetaObject::invokeMethod(smoothCtrl, "activate", Q_ARG(QVariant, false));
                             config->flushPendingWrites();
@@ -842,23 +834,7 @@ bool runVerifySettings(VerifyContext& ctx)
                                           .arg(config->scrollingSmooth())
                                           .arg(smoothRow->property("subtitle").toString()));
                             }
-                            if (!shotDir.isEmpty()) {
-                                if (auto* toast = findQuickItem(rootWindow->contentItem(), QStringLiteral("chromeToastBanner")))
-                                    QMetaObject::invokeMethod(toast, "dismiss");
-                                if (auto* tray = findQuickItem(rootWindow->contentItem(), QStringLiteral("sidebarTray")))
-                                    QMetaObject::invokeMethod(tray, "dismissChromeError");
-                                config->setThemeMode(QStringLiteral("dark"));
-                                config->flushPendingWrites();
-                                pumpMs(220);
-                                rootWindow->grabWindow().save(QDir(shotDir).filePath(QStringLiteral("settings-general-smooth-scrolling-reduced-dark.png")));
-                                config->setThemeMode(QStringLiteral("light"));
-                                config->flushPendingWrites();
-                                pumpMs(220);
-                                rootWindow->grabWindow().save(QDir(shotDir).filePath(QStringLiteral("settings-general-smooth-scrolling-reduced-light.png")));
-                                config->setThemeMode(QStringLiteral("dark"));
-                                config->flushPendingWrites();
-                                pumpMs(120);
-                            }
+                            grabSmoothShots(QStringLiteral("settings-general-smooth-scrolling-reduced"), false);
 
                             config->setMotionMode(QStringLiteral("off"));
                             pumpMs(40);
@@ -1239,13 +1215,7 @@ bool runVerifySettings(VerifyContext& ctx)
                                 QCoreApplication::sendEvent(peekWin, &mv);
                                 pumpMs(25);
                             };
-                            auto clickChevron = [&]() {
-                                QPointF const gp = peekWin->mapToGlobal(chevronCenter);
-                                QMouseEvent press(QEvent::MouseButtonPress, chevronCenter, gp, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-                                QMouseEvent release(QEvent::MouseButtonRelease, chevronCenter, gp, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
-                                QCoreApplication::sendEvent(peekWin, &press);
-                                QCoreApplication::sendEvent(peekWin, &release);
-                            };
+                            auto clickChevron = [&]() { clickWindowPoint(peekWin, chevronCenter); };
 
                             moveToChevron(QPointF(0, 0));
                             clickChevron();
@@ -1482,13 +1452,7 @@ bool runVerifySettings(VerifyContext& ctx)
 
                 // ---- Step 12: Shortcut catalog parity ----
                 {
-                    auto readQrc = [](QString const& resPath) -> QString {
-                        QFile f(resPath);
-                        if (!f.open(QIODevice::ReadOnly))
-                            return {};
-                        return QString::fromUtf8(f.readAll());
-                    };
-                    QString const catalog = readQrc(QStringLiteral(":/qt/qml/Ravel/Shell/components/SettingsShortcutCatalog.js"));
+                    QString const catalog = readTempFile(QStringLiteral(":/qt/qml/Ravel/Shell/components/SettingsShortcutCatalog.js"));
                     QStringList extracted;
                     QRegularExpression const singleRe(QStringLiteral(R"re(\bsequence\s*:\s*("([^"]+)"|(RavelConfig\.\w+)))re"));
                     QRegularExpression const multiRe(QStringLiteral(R"re(\bsequences\s*:\s*\[([^\]]+)\])re"));
@@ -1497,7 +1461,7 @@ bool runVerifySettings(VerifyContext& ctx)
                     for (QString const& qrc : {
                              QStringLiteral(":/qt/qml/Ravel/Shell/CoreShortcuts.qml"),
                              QStringLiteral(":/qt/qml/Ravel/Shell/components/PeekWindow.qml") }) {
-                        QString const src = readQrc(qrc);
+                        QString const src = readTempFile(qrc);
                         auto it1 = singleRe.globalMatch(src);
                         while (it1.hasNext()) {
                             auto const m = it1.next();
@@ -1839,11 +1803,7 @@ bool runVerifySettings(VerifyContext& ctx)
                         && runCliReject({ QStringLiteral("file:///etc/passwd") })
                         && runCliReject({ QStringLiteral("/etc/passwd") });
 
-                    QFileInfo const afterInfo(realUserRavelConfigDir);
-                    bool const existedAfter = afterInfo.exists();
-                    qint64 const mtimeAfter = existedAfter ? afterInfo.lastModified().toMSecsSinceEpoch() : -1;
-                    bool const userConfigUntouched = (existedAfter == realUserRavelExistedBefore)
-                        && (mtimeAfter == realUserRavelMtimeBefore);
+                    bool const userConfigUntouched = ctx.snapshots.ravelConfigDir.isUntouched();
                     bool const step14Ok = cliRejected && qmlWarnings.isEmpty() && userConfigUntouched;
                     reportStep(
                         QStringLiteral("14.warnings-and-user-config"),
@@ -2148,15 +2108,9 @@ bool runVerifySettings(VerifyContext& ctx)
                         && iconMgr->desktopStatus() == QStringLiteral("off");
 
                     // (f) Real-home snapshots unchanged & zero QML warnings
-                    auto snapshotUnchanged = [](QString const& p, bool existedBefore, qint64 mtimeBefore) -> bool {
-                        QFileInfo const fi(p);
-                        bool const existedAfter = fi.exists();
-                        qint64 const mtimeAfter = existedAfter ? fi.lastModified().toMSecsSinceEpoch() : -1;
-                        return existedAfter == existedBefore && mtimeAfter == mtimeBefore;
-                    };
-                    bool const step17f = snapshotUnchanged(realUserHicolorDir, realUserHicolorExistedBefore, realUserHicolorMtimeBefore)
-                        && snapshotUnchanged(realUserScalableIcon, realUserScalableExistedBefore, realUserScalableMtimeBefore)
-                        && snapshotUnchanged(realUserAppIconManifest, realUserAppIconManifestExistedBefore, realUserAppIconManifestMtimeBefore)
+                    bool const step17f = ctx.snapshots.hicolorDir.isUntouched()
+                        && ctx.snapshots.scalableIcon.isUntouched()
+                        && ctx.snapshots.appIconManifest.isUntouched()
                         && qmlWarnings.isEmpty();
 
                     bool const step17Ok = step17a && step17b && step17c && step17d && step17e && step17f;
@@ -2197,10 +2151,6 @@ bool runVerifySettings(VerifyContext& ctx)
                             return page != nullptr && page->isVisible();
                         }, 800);
                         return page;
-                    };
-                    auto textOf = [&](QQuickItem* root, QString const& name) -> QString {
-                        auto* it = findQuickItem(root, name);
-                        return it ? it->property("text").toString() : QStringLiteral("<missing %1>").arg(name);
                     };
                     auto sceneY = [](QQuickItem* it) -> qreal { return it ? it->mapToScene(QPointF(0, 0)).y() : -1.0; };
                     QStringList const slugs = Ravel::TabManager::settingsPageSlugs();
@@ -2258,14 +2208,8 @@ bool runVerifySettings(VerifyContext& ctx)
                         }
                         auto* footer = findQuickItem(page, QStringLiteral("settingsRailFooter"));
                         int const opensBefore = config->desktopOpenRequestCountForTesting();
-                        if (footer && footer->isVisible()) {
-                            QPointF const pt = footer->mapToScene(QPointF(footer->width() * 0.5, footer->height() * 0.5));
-                            QMouseEvent press(QEvent::MouseButtonPress, pt, pt, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-                            QMouseEvent release(QEvent::MouseButtonRelease, pt, pt, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
-                            QCoreApplication::sendEvent(rootWindow, &press);
-                            QCoreApplication::sendEvent(rootWindow, &release);
-                            pumpMs(30);
-                        }
+                        if (footer && footer->isVisible())
+                            clickItem(footer, 30);
                         if (!footer || config->desktopOpenRequestCountForTesting() != opensBefore + 1
                             || !config->lastDesktopOpenTargetForTesting().endsWith(QStringLiteral("config.toml")))
                             fail18(QStringLiteral("rail footer did not open config.toml (target '%1')").arg(config->lastDesktopOpenTargetForTesting()));
@@ -2673,23 +2617,13 @@ bool runVerifySettings(VerifyContext& ctx)
                             std::cout << "  step18: " << found << " pre-RAV-51 rows found on their new pages\n";
                     }
 
-                    // (i) Optional review screenshots (RAVEL_SETTINGS_SHOT_DIR), 1600 x 1000, dark.
-                    QString const shotDir = qEnvironmentVariable("RAVEL_SETTINGS_SHOT_DIR");
-                    if (!shotDir.isEmpty()) {
-                        QDir().mkpath(shotDir);
-                        tabMgr->activateTab(freshTab);
-                        for (QString const& slug : slugs) {
-                            tabMgr->settingsNavigate(freshTab, slug);
-                            pumpMs(450);
-                            QImage const img = rootWindow->grabWindow();
-                            img.save(QDir(shotDir).filePath(QStringLiteral("settings-%1.png").arg(slug)));
-                        }
-                    }
-
                     // (j) RAV-75: while hidden tabs can't doze or freeze, Performance says why, above the choices it is
                     // about. The note comes and goes by itself with what it says.
                     {
                         using Support = Ravel::CgroupFreezer::Support;
+                        QString const shotDir = qEnvironmentVariable("RAVEL_SETTINGS_SHOT_DIR");
+                        if (!shotDir.isEmpty())
+                            QDir().mkpath(shotDir);
                         auto* lifecycle = Ravel::TabLifecycleManager::instance();
                         bool const lifecycleWas = config->lifecycleEnabled();
                         config->setLifecycleEnabled(true);
@@ -3129,12 +3063,7 @@ bool runVerifySettings(VerifyContext& ctx)
                                         pumpMs(30);
                                     }
                                 }
-                                QPointF const pt = item->mapToScene(QPointF(item->width() * 0.5, item->height() * 0.5));
-                                QMouseEvent press(QEvent::MouseButtonPress, pt, pt, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-                                QMouseEvent release(QEvent::MouseButtonRelease, pt, pt, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
-                                QCoreApplication::sendEvent(rootWindow, &press);
-                                QCoreApplication::sendEvent(rootWindow, &release);
-                                pumpMs(40);
+                                clickItem(item, 40);
                             };
                             auto clickSearchRow = [&](QQuickItem* item) {
                                 clickItemAt(findQuickItem(item, QStringLiteral("settingsShowInSection")));
@@ -4545,12 +4474,7 @@ bool runVerifySettings(VerifyContext& ctx)
                         int const histBefore = tabMgr->settingsHistoryLength(listTab);
                         bool picked = false;
                         if (auto* tabsItem = lp ? findQuickItem(lp, QStringLiteral("settingsListItem_tabs")) : nullptr) {
-                            QPointF const c = tabsItem->mapToScene(QPointF(tabsItem->width() * 0.5, tabsItem->height() * 0.5));
-                            QMouseEvent press(QEvent::MouseButtonPress, c, c, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-                            QMouseEvent release(QEvent::MouseButtonRelease, c, c, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
-                            QCoreApplication::sendEvent(rootWindow, &press);
-                            QCoreApplication::sendEvent(rootWindow, &release);
-                            pumpMs(300);
+                            clickItem(tabsItem, 300);
                             picked = lp->property("activeCategory").toString() == QStringLiteral("tabs")
                                 && !lp->property("showingNarrowList").toBool()
                                 && tabMgr->settingsHistoryLength(listTab) == histBefore + 1
@@ -4663,20 +4587,6 @@ bool runVerifySettings(VerifyContext& ctx)
                             f.close();
                         }
                         ::rename(QFile::encodeName(tmp).constData(), QFile::encodeName(rulesPath).constData());
-                    };
-                    auto clickItem = [&](QQuickItem* it) {
-                        if (!it)
-                            return;
-                        QPointF const c = it->mapToScene(QPointF(it->width() * 0.5, it->height() * 0.5));
-                        QMouseEvent press(QEvent::MouseButtonPress, c, c, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-                        QMouseEvent release(QEvent::MouseButtonRelease, c, c, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
-                        QCoreApplication::sendEvent(rootWindow, &press);
-                        QCoreApplication::sendEvent(rootWindow, &release);
-                        pumpMs(30);
-                    };
-                    auto textOf = [&](QQuickItem* root, QString const& name) {
-                        auto* it = root ? findQuickItem(root, name) : nullptr;
-                        return it ? it->property("text").toString() : QStringLiteral("<missing %1>").arg(name);
                     };
                     auto visibleItem = [&](QQuickItem* root, QString const& name) {
                         auto* it = root ? findQuickItem(root, name) : nullptr;

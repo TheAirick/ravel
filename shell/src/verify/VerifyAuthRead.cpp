@@ -8,6 +8,7 @@
 #include "verify/LoopbackVerifyHttpServer.h"
 #include "verify/VerifyContext.h"
 #include "verify/VerifyGates.h"
+#include "verify/VerifyHelpers.h"
 
 #include <QApplication>
 #include <QByteArray>
@@ -59,42 +60,14 @@ bool runVerifyAuthRead(VerifyContext& ctx)
         auto* verifyConfigSandboxDir = ctx.verifyConfigSandboxDir;
         auto const& verifySandboxDownloadsDir = ctx.verifySandboxDownloadsDir;
         auto const& activeAutomationSocketPath = ctx.activeAutomationSocketPath;
-        auto const& realUserRavelConfigDir = ctx.snapshots.realUserRavelConfigDir;
-        auto const& realUserRavelExistedBefore = ctx.snapshots.realUserRavelExistedBefore;
-        auto const& realUserRavelMtimeBefore = ctx.snapshots.realUserRavelMtimeBefore;
-        auto const& realUserRavelStateDir = ctx.snapshots.realUserRavelStateDir;
-        auto const& realUserStateExistedBefore = ctx.snapshots.realUserStateExistedBefore;
-        auto const& realUserStateMtimeBefore = ctx.snapshots.realUserStateMtimeBefore;
-        auto const& realUserDownloadsDir = ctx.snapshots.realUserDownloadsDir;
-        auto const& realUserDownloadsExistedBefore = ctx.snapshots.realUserDownloadsExistedBefore;
-        auto const& realUserDownloadsMtimeBefore = ctx.snapshots.realUserDownloadsMtimeBefore;
-        auto const& realUserRavelRuntimeDir = ctx.snapshots.realUserRavelRuntimeDir;
-        auto const& realRuntimeExistedBefore = ctx.snapshots.realRuntimeExistedBefore;
-        auto const& realRuntimeMtimeBefore = ctx.snapshots.realRuntimeMtimeBefore;
         auto* rootWindow = engine.rootObjects().first();
                 int authPassed = 0;
                 int authFailures = 0;
                 auto reportStep = [&](QString const& name, bool ok, QString const& detail) {
-                    std::cout << "ravel-shell: verify-auth-read [" << name.toStdString() << "] "
-                              << (ok ? "PASS" : "FAIL")
-                              << (detail.isEmpty() ? "" : (" — " + detail.toStdString())) << '\n'
-                              << std::flush;
-                    if (ok)
-                        ++authPassed;
-                    else
-                        ++authFailures;
+                    reportVerifyStep("verify-auth-read", name, ok, detail, authFailures, &authPassed);
                 };
-                auto waitUntil = [&](auto&& pred, int timeoutMs) -> bool {
-                    QElapsedTimer t;
-                    t.start();
-                    while (t.elapsed() < timeoutMs) {
-                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-                        if (pred())
-                            return true;
-                        QThread::msleep(10);
-                    }
-                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-                    return pred();
+                auto waitUntil = [](auto&& pred, int timeoutMs) -> bool {
+                    return verifyWaitUntil(pred, timeoutMs, 10, 20);
                 };
                 qint64 nextReqId = 1;
                 auto sendAutomationJson = [&](QJsonObject const& cmdObj, int timeoutMs = 15000) -> QJsonObject {
@@ -837,22 +810,10 @@ bool runVerifyAuthRead(VerifyContext& ctx)
                 bool const socketCleanedUp = !automationServer.isListening() && !QFileInfo::exists(activeAutomationSocketPath);
                 bool const zeroActiveJobs = waitUntil([&]() { return authReadService.activeJobCount() == 0; }, 2000);
 
-                QFileInfo const cfgAfter(realUserRavelConfigDir);
-                bool const cfgUntouched = (cfgAfter.exists() == realUserRavelExistedBefore)
-                    && ((!cfgAfter.exists()) || cfgAfter.lastModified().toMSecsSinceEpoch() == realUserRavelMtimeBefore);
-                QFileInfo const stateAfter(realUserRavelStateDir);
-                bool const stateUntouched = (stateAfter.exists() == realUserStateExistedBefore)
-                    && ((!stateAfter.exists()) || stateAfter.lastModified().toMSecsSinceEpoch() == realUserStateMtimeBefore);
-                bool runtimeUntouched = true;
-                if (!realUserRavelRuntimeDir.isEmpty()) {
-                    QFileInfo const rtAfter(realUserRavelRuntimeDir);
-                    runtimeUntouched = (rtAfter.exists() == realRuntimeExistedBefore)
-                        && ((!rtAfter.exists()) || rtAfter.lastModified().toMSecsSinceEpoch() == realRuntimeMtimeBefore);
-                }
-
-                QFileInfo const dlAfter(realUserDownloadsDir);
-                bool const downloadsUntouched = (dlAfter.exists() == realUserDownloadsExistedBefore)
-                    && ((!dlAfter.exists()) || dlAfter.lastModified().toMSecsSinceEpoch() == realUserDownloadsMtimeBefore);
+                bool const cfgUntouched = ctx.snapshots.ravelConfigDir.isUntouched();
+                bool const stateUntouched = ctx.snapshots.ravelStateDir.isUntouched();
+                bool const runtimeUntouched = ctx.snapshots.ravelRuntimeDir.isUntouched();
+                bool const downloadsUntouched = ctx.snapshots.downloadsDir.isUntouched();
 
                 bool const step7Ok = socketCleanedUp && zeroActiveJobs && qmlWarnings.isEmpty() && cfgUntouched && stateUntouched && runtimeUntouched && downloadsUntouched;
                 reportStep(

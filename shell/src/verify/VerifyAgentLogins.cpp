@@ -7,6 +7,7 @@
 #include "model/TabManager.h"
 #include "verify/FakeSecretService.h"
 #include "verify/VerifyGates.h"
+#include "verify/VerifyHelpers.h"
 
 #include <LibWebView/Application.h>
 #include <LibWebView/BrowsingSession.h>
@@ -208,20 +209,12 @@ private:
 
 bool pumpUntil(auto&& done, int timeoutMs)
 {
-    QElapsedTimer waited;
-    waited.start();
-    while (!done()) {
-        if (waited.elapsed() >= timeoutMs)
-            return false;
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-        QThread::msleep(5);
-    }
-    return true;
+    return verifyWaitUntil(done, timeoutMs, 5, 20);
 }
 
 void pump(int ms)
 {
-    pumpUntil([]() { return false; }, ms);
+    verifyWaitMs(ms, 5, 20);
 }
 
 // ---- Child shell ----
@@ -232,13 +225,7 @@ QString const kPersonSignedIn = QStringLiteral("agentCookie=0 agentLongCookie=0 
 
 QQuickItem* findItem(QQuickItem* root, QString const& name)
 {
-    if (!root || root->objectName() == name)
-        return root;
-    for (QQuickItem* child : root->childItems()) {
-        if (QQuickItem* found = findItem(child, name))
-            return found;
-    }
-    return nullptr;
+    return findVisualItem(root, name);
 }
 
 // Settings shows two lines of help at most, unless a row asks for more; what is cut off isn't said.

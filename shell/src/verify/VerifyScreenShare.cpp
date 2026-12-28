@@ -4,6 +4,7 @@
 #include "verify/LoopbackVerifyHttpServer.h"
 #include "verify/VerifyContext.h"
 #include "verify/VerifyGates.h"
+#include "verify/VerifyHelpers.h"
 
 #include <QApplication>
 #include <QCoreApplication>
@@ -38,22 +39,10 @@ bool runVerifyScreenShare(VerifyContext& ctx)
 
         int failures = 0;
         auto step = [&](char const* name, bool ok, QString const& detail) {
-            std::cout << "ravel-shell: verify-screen-share [" << name << "] " << (ok ? "PASS" : "FAIL")
-                      << (detail.isEmpty() ? "" : " (" + detail.toStdString() + ")") << '\n'
-                      << std::flush;
-            if (!ok)
-                ++failures;
+            reportVerifyStep("verify-screen-share", QString::fromUtf8(name), ok, detail, failures, nullptr, "(");
         };
         auto pumpUntil = [](auto&& pred, int timeoutMs) {
-            QElapsedTimer t;
-            t.start();
-            while (t.elapsed() < timeoutMs) {
-                QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
-                if (pred())
-                    return true;
-                QThread::msleep(5);
-            }
-            return static_cast<bool>(pred());
+            return verifyWaitUntil(pred, timeoutMs, 5, 15);
         };
         if (!tabs || !server.start()) {
             std::cerr << "ravel-shell: verify-screen-share FAILED: no tab manager or local HTTP server\n";
@@ -64,16 +53,7 @@ bool runVerifyScreenShare(VerifyContext& ctx)
         QString const url = QStringLiteral("http://127.0.0.1:%1/screen-share").arg(server.port());
         int const tab = tabs->createTab(url, /*activate=*/true, -1, /*skipStartPage=*/true);
         auto evalJs = [&](QString const& script) {
-            auto done = std::make_shared<bool>(false);
-            auto out = std::make_shared<QString>();
-            if (auto* view = tabs->webViewForTab(tab)) {
-                view->evaluateJavaScript(script, [done, out](QString const& result) {
-                    *out = result;
-                    *done = true;
-                });
-                pumpUntil([&]() { return *done; }, 1500);
-            }
-            return *out;
+            return verifyEvalJsSync(tabs->webViewForTab(tab), script, 1500);
         };
         auto result = [&](char const* which) { return evalJs(QStringLiteral("String(window.%1 || 'none')").arg(QLatin1String(which))); };
         auto isSharing = [&]() {

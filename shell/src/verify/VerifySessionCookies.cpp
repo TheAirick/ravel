@@ -4,6 +4,7 @@
 #include "model/TabManager.h"
 #include "verify/VerifyContext.h"
 #include "verify/VerifyGates.h"
+#include "verify/VerifyHelpers.h"
 
 #include <QApplication>
 #include <QCoreApplication>
@@ -245,30 +246,14 @@ private:
 
 bool pumpUntil(auto&& pred, int timeoutMs)
 {
-    QElapsedTimer t;
-    t.start();
-    while (t.elapsed() < timeoutMs) {
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-        if (pred())
-            return true;
-        QThread::msleep(10);
-    }
-    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-    return pred();
+    return verifyWaitUntil(pred, timeoutMs, 10, 20);
 }
 
 QString evalJsString(RavelWebViewItem* view, QString const& script, int timeoutMs = 5000)
 {
     if (!view || !view->hasLivePageView())
         return {};
-    bool done = false;
-    QString out;
-    view->evaluateJavaScript(script, [&](QString const& res) {
-        out = res;
-        done = true;
-    });
-    pumpUntil([&]() { return done; }, timeoutMs);
-    return out;
+    return verifyEvalJsSync(view, script, timeoutMs);
 }
 
 RavelWebViewItem* waitForTabUrl(TabManager* tabs, int tabId, QString const& needle, int timeoutMs = 15000)
@@ -561,12 +546,7 @@ bool runVerifySessionCookies(VerifyContext& ctx)
         int failures = 0;
         auto report = [&](QString const& name, bool ok, QString const& detail = {}) {
             ++checks;
-            std::cout << "ravel-shell: verify-session-cookies [" << name.toStdString() << "] "
-                      << (ok ? "PASS" : "FAIL")
-                      << (detail.isEmpty() ? "" : (" — " + detail.toStdString())) << '\n'
-                      << std::flush;
-            if (!ok)
-                ++failures;
+            reportVerifyStep("verify-session-cookies", name, ok, detail, failures);
         };
 
         SessionCookiesFixtureServer server;
