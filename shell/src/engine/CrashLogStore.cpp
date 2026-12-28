@@ -447,7 +447,19 @@ bool parseEntryObject(QJsonObject const& obj, CrashLogEntry& out)
     out.workspaceId = isEssential ? QString() : obj.value(QStringLiteral("workspace_id")).toString().trimmed();
 
     bool const redactUrls = out.site.isEmpty() || out.essentialTab || out.sandboxedSession;
-    out.engineOutput = CrashLogStore::sanitizeEngineOutput(lines, redactUrls);
+    QStringList sanitizedLines;
+    for (QString const& raw : lines) {
+        QString cleaned = redactUrls
+            ? CrashDiagnostics::redactUrlsInLine(raw)
+            : CrashDiagnostics::sanitizeUrlsInLine(raw);
+        if (cleaned.size() > CrashLogStore::kMaxLineChars)
+            cleaned.truncate(CrashLogStore::kMaxLineChars);
+        if (!cleaned.isEmpty())
+            sanitizedLines.append(cleaned);
+    }
+    if (sanitizedLines.size() > CrashLogStore::kMaxEngineLines)
+        sanitizedLines = sanitizedLines.mid(sanitizedLines.size() - CrashLogStore::kMaxEngineLines);
+    out.engineOutput = sanitizedLines;
     return true;
 }
 
