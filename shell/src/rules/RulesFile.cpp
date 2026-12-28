@@ -1135,10 +1135,8 @@ private:
 
     void finishRule()
     {
-        if (m_state != State::Rule) {
-            m_state = m_state == State::Top ? State::Top : State::Ignore;
+        if (m_state != State::Rule)
             return;
-        }
         m_state = State::Ignore;
         RawRule const& raw = m_raw;
         Rule rule;

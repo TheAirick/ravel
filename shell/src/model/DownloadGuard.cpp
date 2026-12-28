@@ -58,11 +58,6 @@ private:
 
 namespace {
 
-QString permissionLabelForLog(AutoDownloadPermission permission)
-{
-    return autoDownloadPermissionToString(permission);
-}
-
 // RAVEL_TRACE_DOWNLOADS=1: one stderr line per gate decision (for --verify-download-flood and bug reports).
 bool traceOn()
 {
@@ -695,7 +690,7 @@ void DownloadGuard::storePermission(QString const& site, bool isPrivate, AutoDow
             Q_ARG(QVariant, QVariant(autoDownloadPermissionToString(permission))));
     }
     std::cerr << "ravel-shell: downloads: automatic downloads for " << key.toStdString() << ": "
-              << permissionLabelForLog(permission).toStdString() << (isPrivate ? " (private, not saved)" : "") << '\n';
+              << autoDownloadPermissionToString(permission).toStdString() << (isPrivate ? " (private, not saved)" : "") << '\n';
     ++m_permissionsRevision;
     emit sitePermissionsChanged();
 }

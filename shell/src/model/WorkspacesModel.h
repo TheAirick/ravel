@@ -62,8 +62,6 @@ public:
     TabManager* tabManager() const { return m_tabManager.data(); }
     void setTabManager(TabManager* manager);
 
-    WorkspaceRow const* workspaceAt(int index) const;
-
 signals:
     void tabManagerChanged();
     void countChanged();
@@ -79,7 +77,6 @@ private:
     QMetaObject::Connection m_agentActiveConn;
     QMetaObject::Connection m_agentPausedConn;
     QMetaObject::Connection m_attentionConn;
-    QMetaObject::Connection m_configConn;
     QVector<WorkspaceRow> m_rows;
 };
 

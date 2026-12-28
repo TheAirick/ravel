@@ -61,7 +61,6 @@ public:
     static int directorySyncCountForTesting();
     static LoadResult inspectJsonFile(QString const& filePath, int expectedVersion = kSchemaVersion);
     static bool loadJsonFromFile(QString const& filePath, QJsonObject& outRoot, QString* errorOut = nullptr);
-    static bool backupSessionFile(QString const& filePath, QString* backupPathOut = nullptr);
 
     static QDate currentBackupDate();
     static void setDateForTesting(QDate date);
@@ -103,7 +102,6 @@ public:
 // background write can never land on top of a newer synchronous one.
 class SessionWriter {
 public:
-    using Producer = std::function<QByteArray()>;
     struct Payload {
         QByteArray bytes;
         std::optional<bool> meaningful;
@@ -125,7 +123,6 @@ public:
     SessionWriter(SessionWriter const&) = delete;
     SessionWriter& operator=(SessionWriter const&) = delete;
 
-    void submit(QString const& path, Producer producer);
     void submitPayload(QString const& path, PayloadProducer producer);
     bool writeNow(
         QString const& path,

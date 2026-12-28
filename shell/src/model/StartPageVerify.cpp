@@ -15,7 +15,6 @@
 #include <QEvent>
 #include <QFile>
 #include <QImage>
-#include <QJSValue>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QProcess>
@@ -1398,12 +1397,6 @@ void runStartPageVerify(QQmlApplicationEngine& engine)
 
         bool const suggOrderOk = spRoot && spRoot->property("suggestions").toList().size() >= 2
             && spRoot->property("suggestions").toList().first().toMap().value(QStringLiteral("kind")).toString() == QStringLiteral("search");
-        if (spRoot) {
-            int const n = spRoot->property("suggestions").toList().size();
-            spRoot->setProperty("selectedSuggestion", 0);
-            if (n >= 2)
-                spRoot->setProperty("selectedSuggestion", 1);
-        }
 
         // Evaluate parity while tabHoverCard, suggestions, search box, and add-shortcut are all active
         // (inactive FrostedBackdrops drop Space-tint tracking for RAV-112).

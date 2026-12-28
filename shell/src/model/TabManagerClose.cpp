@@ -3,10 +3,8 @@
 
 #include "config/RavelConfig.h"
 #include "engine/RavelWebViewItem.h"
-#include "model/DownloadGuard.h"
 
 #include <QDateTime>
-#include <QElapsedTimer>
 #include <QHash>
 #include <QSet>
 #include <QTimer>
@@ -34,11 +32,6 @@ void TabManager::notifyBeforeUnloadRequestedForTesting(int tabId)
     handleTabBeforeUnloadRequested(tabId);
 }
 
-void TabManager::notifyBeforeUnloadAnsweredForTesting(int tabId, bool leave)
-{
-    handleTabBeforeUnloadAnswered(tabId, leave);
-}
-
 void TabManager::notifyEngineClosedForTesting(int tabId)
 {
     handleTabCloseRequested(tabId);
@@ -51,11 +44,6 @@ void TabManager::notifyPreflightCompletedForTesting(int tabId, bool approved)
         return;
     }
     handleQuitPreflightResult(tabId, m_quitPreflightGeneration, approved);
-}
-
-void TabManager::notifyWebContentCrashedForTesting(int tabId)
-{
-    handleTabWebContentCrashed(tabId);
 }
 
 void TabManager::notifyBeforeUnloadDismissedForTesting(int tabId)
@@ -610,22 +598,11 @@ bool TabManager::requestSleepDiscardCheck(int tabId, std::function<void()> onApp
 
     connect(timer, &QTimer::timeout, this, [this, tabId]() {
         auto it = m_pendingTabCloses.find(tabId);
-        if (it == m_pendingTabCloses.end())
+        if (it == m_pendingTabCloses.end() || !it.value().smartDiscardAction)
             return;
-        if (it.value().smartDiscardAction) {
-            if (auto const* tab = tabById(tabId); tab && tab->webView)
-                tab->webView->cancelPendingBeforeUnload(false);
-            finishSmartDiscardCheck(tabId, true);
-            return;
-        }
-        bool const unloadOnly = it.value().unloadOnly;
-        cancelPendingTabCloseTimer(tabId);
         if (auto const* tab = tabById(tabId); tab && tab->webView)
             tab->webView->cancelPendingBeforeUnload(false);
-        if (unloadOnly)
-            unloadTab(tabId);
-        else
-            closeTab(tabId);
+        finishSmartDiscardCheck(tabId, true);
     });
     timer->start(m_closeTimeoutMs);
 
@@ -1074,7 +1051,7 @@ bool TabManager::closeTabInternal(int tabId, bool quiet, int miniRavelUndo)
     if (!m_tabs.at(refreshedRow).stackId.isEmpty())
         removeTabFromStackInternal(tabId, /*insertBesideInEssentials=*/false);
     else if (wasEssential)
-        removeEssentialSlotKey(essential_tab_slot_key(tabId));
+        m_essentialSlots.removeAll(essential_tab_slot_key(tabId));
 
     if (!teardownAndRemoveClosingTab(tabId))
         return false;
@@ -1446,7 +1423,7 @@ void TabManager::attachReopenedStack(QVector<int> const& ids, TabStackEntry stac
     m_stacks.append(stack);
     if (stack.isEssential) {
         for (int const id : ids)
-            removeEssentialSlotKey(essential_tab_slot_key(id));
+            m_essentialSlots.removeAll(essential_tab_slot_key(id));
         int const slot = (essentialSlot >= 0 && essentialSlot <= m_essentialSlots.size())
             ? essentialSlot
             : static_cast<int>(m_essentialSlots.size());
@@ -1729,7 +1706,7 @@ int TabManager::reopenClosedTab(ClosedTabRecord const& rec)
             && existingStack->memberTabIds.size() < kMaxStackMembers;
         if (compatible) {
             if (rec.isEssential)
-                removeEssentialSlotKey(essential_tab_slot_key(reopenedId));
+                m_essentialSlots.removeAll(essential_tab_slot_key(reopenedId));
             int const insertPos = (rec.stackMemberIndex >= 0 && rec.stackMemberIndex <= existingStack->memberTabIds.size())
                 ? rec.stackMemberIndex
                 : static_cast<int>(existingStack->memberTabIds.size());

@@ -452,7 +452,6 @@ struct CurveSpec {
     std::function<std::optional<double>()> from; // value at t = 0 when it isn't the previous sample
     double pxPerUnit { 1.0 };                    // converts the value's travel to pixels (scale)
     std::function<std::optional<double>()> to;   // value the curve heads for when it isn't the last sample
-    QString fromAfterKey;                        // start from this watch's value right after the trigger
     QString unitName;                            // what pxPerUnit converts to, when it isn't px
     double delayMs { 0 };                        // the curve starts this long after the trigger (stagger, fold delay)
 };
@@ -2860,8 +2859,6 @@ CurveFit fitCurve(Scenario const& s, RunResult const& r, CurveSpec const& c, std
     f.first = r.triggerIndex.value(c.trigger);
     f.t0 = r.triggerClock.value(c.trigger);
     std::optional<double> from = c.from ? c.from() : std::nullopt;
-    if (!c.fromAfterKey.isEmpty())
-        from = r.valuesAfter.value(c.trigger).value(watchIndex(s, c.fromAfterKey));
     f.fromV = from.has_value() ? *from : r.valuesBefore.value(c.trigger).value(wi);
     if (std::isnan(f.fromV)) {
         f.problem = QStringLiteral("no start value (the watched item didn't exist before the trigger)");
@@ -3182,7 +3179,6 @@ void checkTokens(Ctx& ctx)
                 .arg(e.jumpScale)
                 .arg(e.revealMarginPx));
     }
-    cfg->setMotionBounce(QStringLiteral("subtle"));
 
     // Never-bouncing tokens don't depend on Bounce.
     cfg->setMotionBounce(QStringLiteral("playful"));
@@ -5267,7 +5263,6 @@ void checkPagerTrace(Ctx& ctx, Scenario const& s, RunResult const& r, QString co
     bool restExact = true;
     QString restErr;
     int consecutiveLayerHold = 0;
-    int maxConsecutiveLayerHold = 0;
 
     bool sawMidPage = false;
     bool sawLiveNeighbour = false;
@@ -5406,7 +5401,6 @@ void checkPagerTrace(Ctx& ctx, Scenario const& s, RunResult const& r, QString co
         if (!moving) {
             if (layerHold) {
                 ++consecutiveLayerHold;
-                maxConsecutiveLayerHold = std::max(maxConsecutiveLayerHold, consecutiveLayerHold);
             } else {
                 consecutiveLayerHold = 0;
             }
@@ -6312,7 +6306,6 @@ void checkRapidSpaceSwitch(Ctx& ctx)
         tabs->createTabInWorkspace(id, QStringLiteral("data:text/html,<title>Rapid%1</title>").arg(i + 4), true);
         extras.append(id);
     }
-    QString const targetWs = extras.last(); // index 6
 
     auto sendSpaceKey = [&ctx](QEvent::Type type, bool autoRepeat) {
         QKeyEvent ev(type, Qt::Key_Right, Qt::ControlModifier | Qt::AltModifier, QString(), autoRepeat);
@@ -6323,14 +6316,6 @@ void checkRapidSpaceSwitch(Ctx& ctx)
     s.name = QStringLiteral("space-rapid");
     s.recordPagerTrace = true;
     s.lengthMs = 1600;
-    s.setup = [&ctx, tabs, ws0]() {
-        tabs->switchWorkspace(ws0);
-        settleFrames(ctx, 50);
-    };
-    s.teardown = [&ctx, tabs, ws0]() {
-        tabs->switchWorkspace(ws0);
-        settleFrames(ctx, 50);
-    };
     auto stillItemPos = [&ctx](QString const& objName, bool yAxis) {
         return [&ctx, objName, yAxis]() -> double {
             QQuickItem* it = ctx.item(objName);
@@ -6448,7 +6433,6 @@ void checkRapidSpaceSwitch(Ctx& ctx)
     for (int i = extras.size() - 1; i >= 0; --i)
         tabs->deleteWorkspace(extras[i]);
     settleFrames(ctx, 20);
-    (void)targetWs;
 }
 
 // RAV-76 / item 4 budget: 200-tab Space switch keeps p95 <= 2 ms after the first frame;

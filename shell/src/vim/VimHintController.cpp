@@ -9,7 +9,6 @@
 #include <QRectF>
 
 #include <algorithm>
-#include <cmath>
 
 namespace Ravel {
 

@@ -326,7 +326,7 @@ bool TabManager::sameSpaceOrEssentialSource(TabEntry const& dragged, QString con
 void TabManager::unloadForSessionBoundary(int tabId)
 {
     // Mini Ravel can't keep showing a page that is about to be put away (RAV-192).
-    settleMiniRavelTab(tabId);
+    returnMiniRavelTab(tabId);
     int const row = findIndexById(tabId);
     if (row < 0 || !m_tabs[row].internalPage.isEmpty())
         return;
@@ -848,7 +848,7 @@ QVariantMap TabManager::applyWorkspaceMove(
             if (!m_tabs.at(r).stackId.isEmpty())
                 removeTabFromStackInternal(tid, /*insertBesideInEssentials=*/false);
             else
-                removeEssentialSlotKey(essential_tab_slot_key(tid));
+                m_essentialSlots.removeAll(essential_tab_slot_key(tid));
         }
     }
 
@@ -1455,7 +1455,7 @@ bool TabManager::undoLastWorkspaceMove()
     for (auto const& ut : snap.tabs) {
         if (ut.tabId != m_activeTabId || ut.isEssential || ut.workspaceId == m_currentWorkspaceId)
             continue;
-        activateFallbackOnScreen(snapTabIds);
+        showNextAfterLeaving(-1, snapTabIds);
         break;
     }
 
@@ -1937,7 +1937,7 @@ bool TabManager::deleteWorkspace(QString const& id)
         m_activeTabId = -1;
         emit activeTabChanged();
         emit activeTabStateChanged();
-        activateFallbackOnScreen();
+        showNextAfterLeaving();
     }
 
     // Remove archived entries belonging to deleted workspace.

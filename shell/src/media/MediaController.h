@@ -92,7 +92,6 @@ public:
 
     int count() const { return static_cast<int>(m_rows.size()); }
     QVector<MediaItemRow> const& rows() const { return m_rows; }
-    Q_INVOKABLE QVariantMap get(int row) const;
     void setRows(QVector<MediaItemRow> const& rows);
 
 signals:
@@ -126,11 +125,8 @@ class MediaController : public QObject {
     Q_PROPERTY(bool isLiveStream READ isLiveStream NOTIFY metadataChanged)
     Q_PROPERTY(bool hasVideo READ hasVideo NOTIFY mediaChanged)
     Q_PROPERTY(bool canSeek READ canSeek NOTIFY mediaChanged)
-    Q_PROPERTY(int videoWidth READ videoWidth NOTIFY mediaChanged)
-    Q_PROPERTY(int videoHeight READ videoHeight NOTIFY mediaChanged)
     Q_PROPERTY(bool canGoNext READ canGoNext NOTIFY mediaChanged)
     Q_PROPERTY(bool canGoPrevious READ canGoPrevious NOTIFY mediaChanged)
-    Q_PROPERTY(bool dismissed READ dismissed NOTIFY visibleInTrayChanged)
     // RAV-30: whether the media's tab is asleep and what Play does about it, in plain words.
     // "" (awake) | "asleep" (frozen or unloaded: Play wakes it where it is) | "waking" |
     // "tap-to-resume" (the page wouldn't start without a click: Play takes you to the tab).
@@ -168,7 +164,6 @@ class MediaController : public QObject {
     Q_PROPERTY(bool pipActive READ pipActive NOTIFY pipStateChanged)
     Q_PROPERTY(int pipTabId READ pipTabId NOTIFY pipStateChanged)
     Q_PROPERTY(QString pipTitle READ pipTitle NOTIFY pipStateChanged)
-    Q_PROPERTY(QString pipArtist READ pipArtist NOTIFY pipStateChanged)
     Q_PROPERTY(bool pipIsPlaying READ pipIsPlaying NOTIFY pipStateChanged)
     Q_PROPERTY(bool pipIsMuted READ pipIsMuted NOTIFY pipStateChanged)
     Q_PROPERTY(qreal pipPositionSec READ pipPositionSec NOTIFY pipStateChanged)
@@ -177,7 +172,6 @@ class MediaController : public QObject {
     Q_PROPERTY(bool pipCanSeek READ pipCanSeek NOTIFY pipStateChanged)
     Q_PROPERTY(qreal pipVideoAspectRatio READ pipVideoAspectRatio NOTIFY pipStateChanged)
     Q_PROPERTY(QString pipResumeState READ pipResumeState NOTIFY pipStateChanged)
-    Q_PROPERTY(QString pipResumeHint READ pipResumeHint NOTIFY pipStateChanged)
     Q_PROPERTY(bool autoPipEnabled READ autoPipEnabled WRITE setAutoPipEnabled NOTIFY autoPipEnabledChanged)
     Q_PROPERTY(bool deferPipCssRestore READ deferPipCssRestore WRITE setDeferPipCssRestore NOTIFY deferPipCssRestoreChanged)
 
@@ -249,11 +243,8 @@ public:
     bool isLiveStream() const { return m_isLiveStream; }
     bool hasVideo() const { return m_hasVideo; }
     bool canSeek() const { return m_canSeek; }
-    int videoWidth() const { return m_videoWidth; }
-    int videoHeight() const { return m_videoHeight; }
     bool canGoNext() const { return m_canGoNext; }
     bool canGoPrevious() const { return m_canGoPrevious; }
-    bool dismissed() const { return m_dismissed; }
     QString resumeState() const { return m_resumeState; }
     QString resumeHint() const { return m_resumeHint; }
     bool primaryIsPrivate() const { return m_hasMedia && isPrivateMediaTab(m_mediaTabId); }
@@ -286,7 +277,6 @@ public:
     bool pipActive() const { return m_pipActive; }
     int pipTabId() const { return m_pipTabId; }
     QString pipTitle() const;
-    QString pipArtist() const;
     bool pipIsPlaying() const;
     bool pipIsMuted() const;
     qreal pipPositionSec() const;
@@ -295,7 +285,6 @@ public:
     bool pipCanSeek() const;
     qreal pipVideoAspectRatio() const;
     QString pipResumeState() const;
-    QString pipResumeHint() const;
     bool autoPipEnabled() const;
     void setAutoPipEnabled(bool enabled);
     bool deferPipCssRestore() const { return m_deferPipCssRestore; }
@@ -467,7 +456,6 @@ private:
         bool autoPipEligible { false };
         bool hadAudibleVideo { false };
         bool hadAudibleAudio { false };
-        bool suppressedAdOnly { false };
         bool canSeek { false };
         int videoWidth { 0 };
         int videoHeight { 0 };
@@ -597,7 +585,7 @@ private:
     bool endGraceActive(TabMediaState const& st, qint64 now) const;
     bool endedExpired(TabMediaState const& st, qint64 now) const;
     void notePlayStart(TabMediaState& st, bool wasPlaying);
-    bool shownInCurrentSpace(TabMediaState const& st, qint64 now, bool ignoreHideAndDismiss) const;
+    bool shownInCurrentSpace(TabMediaState const& st, qint64 now) const;
     QVector<int> computeVisibleOrder(qint64 now) const;
     int computeFallbackPrimary() const;
     int computeMprisTabId(qint64 now, int frontTabId) const;
@@ -644,11 +632,8 @@ private:
     bool m_isLiveStream { false };
     bool m_hasVideo { false };
     bool m_canSeek { false };
-    int m_videoWidth { 0 };
-    int m_videoHeight { 0 };
     bool m_canGoNext { false };
     bool m_canGoPrevious { false };
-    bool m_dismissed { false };
     bool m_lastVisibleInTray { false };
 
     // RAV-62 media items

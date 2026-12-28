@@ -14,11 +14,6 @@ namespace Ravel {
 
 using namespace TabManagerInternal;
 
-void TabManager::removeEssentialSlotKey(QString const& slotKey)
-{
-    m_essentialSlots.removeAll(slotKey);
-}
-
 void TabManager::removeTabFromStackInternal(int tabId, bool insertBesideInEssentials)
 {
     int const tabRow = findIndexById(tabId);
@@ -90,7 +85,7 @@ void TabManager::setTabEssential(int tabId, bool essential)
     if (row < 0 || m_tabs.at(row).isEssential == essential)
         return;
 
-    settleMiniRavelTab(tabId);
+    returnMiniRavelTab(tabId);
     // B6: Essentials always run in the Shared jar; unload before crossing Sandboxed <-> Essential.
     SessionJar const beforeJar = jarForTab(m_tabs.at(row));
     SessionJar const afterJar = essential ? SessionJar::Shared : jarFor(m_currentWorkspaceId, false);
@@ -147,7 +142,7 @@ void TabManager::setTabEssential(int tabId, bool essential)
         if (!m_tabs.at(row).stackId.isEmpty())
             removeTabFromStackInternal(tabId, /*insertBesideInEssentials=*/false);
         else
-            removeEssentialSlotKey(essential_tab_slot_key(tabId));
+            m_essentialSlots.removeAll(essential_tab_slot_key(tabId));
         m_tabs[row].isEssential = false;
         m_tabs[row].isPinned = false;
         m_tabs[row].groupId.clear();
@@ -232,8 +227,8 @@ QString TabManager::stackTabs(int targetTabId, int draggedTabId)
 
     if (!bothEssential && !bothPinnedSameSpace)
         return {};
-    settleMiniRavelTab(targetTabId);
-    settleMiniRavelTab(draggedTabId);
+    returnMiniRavelTab(targetTabId);
+    returnMiniRavelTab(draggedTabId);
 
     // Cleanly unsplit either tab first so Stacks and Split Groups never conflict (RAV-29).
     QString const activeSplitBefore = activeSplitGroupId();
@@ -283,12 +278,12 @@ QString TabManager::stackTabs(int targetTabId, int draggedTabId)
     // Detach dragged stack (if any) and clean its slot entry.
     if (!oldDraggedStackId.isEmpty()) {
         if (bothEssential)
-            removeEssentialSlotKey(essential_stack_slot_key(oldDraggedStackId));
+            m_essentialSlots.removeAll(essential_stack_slot_key(oldDraggedStackId));
         int const oldIdx = findStackIndexById(oldDraggedStackId);
         if (oldIdx >= 0)
             m_stacks.remove(oldIdx);
     } else if (bothEssential) {
-        removeEssentialSlotKey(essential_tab_slot_key(draggedTabId));
+        m_essentialSlots.removeAll(essential_tab_slot_key(draggedTabId));
     }
 
     QString resultStackId;
@@ -456,7 +451,7 @@ bool TabManager::closeStack(QString const& stackId)
         closedStep.essentialSlot = static_cast<int>(m_essentialSlots.indexOf(essential_stack_slot_key(stackId)));
     m_stacks.remove(stackIdx);
     if (stack.isEssential)
-        removeEssentialSlotKey(essential_stack_slot_key(stackId));
+        m_essentialSlots.removeAll(essential_stack_slot_key(stackId));
 
     QSet<int> memberSet(stack.memberTabIds.begin(), stack.memberTabIds.end());
     QVector<int> memberTabIds;

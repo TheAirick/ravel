@@ -554,8 +554,6 @@ qint64 HyprlandPipPlacement::expectedPid() const
 
 QSize HyprlandPipPlacement::currentScreenSize() const
 {
-    if (m_fakeScreenSize.isValid() && !m_fakeScreenSize.isEmpty())
-        return m_fakeScreenSize;
     if (m_targetWindow && m_targetWindow->screen()) {
         QSize const full = m_targetWindow->screen()->size();
         if (full.isValid() && !full.isEmpty())
@@ -584,12 +582,10 @@ void HyprlandPipPlacement::onPipShown(
     m_pollElapsedMs = 0;
 
     bool const prevApplied = m_placementApplied;
-    QString const prevAddr = m_lastAddress;
     m_placementApplied = false;
-    m_lastAddress.clear();
     m_placedRect = QRect();
     m_hadSavedGlobalOnShow = hasSavedGlobalPos;
-    if (prevApplied || !prevAddr.isEmpty())
+    if (prevApplied)
         emit placementAppliedChanged();
 
     QSize const screenSize = currentScreenSize();
@@ -611,9 +607,8 @@ void HyprlandPipPlacement::onPipHidden()
     m_captureDebounceTimer.stop();
     m_cancelledByUserInteraction = true;
     m_pollQueryInFlight = false;
-    bool const hadState = m_placementApplied || !m_lastAddress.isEmpty();
+    bool const hadState = m_placementApplied;
     m_placementApplied = false;
-    m_lastAddress.clear();
     m_placedRect = QRect();
     if (hadState)
         emit placementAppliedChanged();
@@ -714,7 +709,6 @@ void HyprlandPipPlacement::handlePollResponse(
     if (sock.isEmpty())
         return;
 
-    m_lastAddress = clientOpt->address;
     m_placedRect = QRect(targetPos, targetSize);
     m_placementApplied = true;
     emit placementAppliedChanged();
@@ -799,8 +793,6 @@ void HyprlandPipPlacement::applyCapturedClient(HyprClient const& client, bool sa
     if (w < kMinWidth || h < kMinHeight)
         return;
 
-    m_lastAddress = client.address;
-
     bool const movedFromInitialPlacement = m_placedRect.isValid()
         ? (std::abs(client.x - m_placedRect.x()) > 2 || std::abs(client.y - m_placedRect.y()) > 2)
         : m_cancelledByUserInteraction;
@@ -823,8 +815,6 @@ void HyprlandPipPlacement::applyCapturedClient(HyprClient const& client, bool sa
         if (saveImmediately && m_geometryStore->persistenceEnabled())
             m_geometryStore->saveNow();
     }
-
-    emit geometryCaptured(client.x, client.y, w, h, shouldRecordPos);
 }
 
 void HyprlandPipPlacement::setSocketPathOverrideForTesting(QString const& socketPath)
@@ -846,14 +836,6 @@ void HyprlandPipPlacement::setSimulateWaylandForTesting(bool simulated)
 void HyprlandPipPlacement::setExpectedPidForTesting(qint64 pid)
 {
     m_expectedPidOverride = pid;
-}
-
-void HyprlandPipPlacement::setFakeScreenSizeForTesting(QSize const& screenSize)
-{
-    if (m_fakeScreenSize == screenSize)
-        return;
-    m_fakeScreenSize = screenSize;
-    emit screenBoundsChanged();
 }
 
 }

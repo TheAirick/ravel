@@ -123,33 +123,9 @@ QStringList LauncherDiscovery::systemPathDirs()
     return dirs;
 }
 
-QStringList LauncherDiscovery::systemDataDirs()
-{
-    QStringList dirs;
-    QString const dataHome = QString::fromLocal8Bit(qgetenv("XDG_DATA_HOME")).trimmed();
-    if (!dataHome.isEmpty())
-        dirs.append(dataHome);
-    else
-        dirs.append(QDir::homePath() + QStringLiteral("/.local/share"));
-
-    QString const dataDirs = QString::fromLocal8Bit(qgetenv("XDG_DATA_DIRS")).trimmed();
-    QString const effective = dataDirs.isEmpty()
-        ? QStringLiteral("/usr/local/share:/usr/share")
-        : dataDirs;
-    for (QString const& entry : effective.split(QLatin1Char(':'), Qt::SkipEmptyParts)) {
-        QString const trimmed = entry.trimmed();
-        if (!trimmed.isEmpty() && !dirs.contains(trimmed))
-            dirs.append(trimmed);
-    }
-    return dirs;
-}
-
 QVector<DetectedLauncher> LauncherDiscovery::discover(
-    QStringList const& pathDirs,
-    QStringList const& dataDirs)
+    QStringList const& pathDirs)
 {
-    Q_UNUSED(dataDirs);
-
     QVector<DetectedLauncher> results;
     results.reserve(static_cast<qsizetype>(std::size(kLaunchers)));
 
@@ -171,15 +147,6 @@ QVector<DetectedLauncher> LauncherDiscovery::discover(
     }
 
     return results;
-}
-
-QStringList LauncherDiscovery::supportedLauncherIds()
-{
-    QStringList ids;
-    ids.reserve(static_cast<qsizetype>(std::size(kLaunchers)));
-    for (LauncherSpec const& spec : kLaunchers)
-        ids.append(QString::fromLatin1(spec.id));
-    return ids;
 }
 
 QString LauncherDiscovery::displayNameForId(QString const& id)

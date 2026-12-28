@@ -106,9 +106,7 @@ bool DownloadGate::movePage(int fromKey, int toKey)
     from->pageId = m_nextPageId++;
     from->tabId = moved.tabId;
     from->isPrivate = moved.isPrivate;
-    from->agentForTesting = moved.agentForTesting;
     moved.tabId = to->tabId;
-    moved.agentForTesting = to->agentForTesting;
     *to = std::move(moved);
     return true;
 }
@@ -127,13 +125,6 @@ void DownloadGate::setViewPrivate(int viewKey, bool isPrivate)
         it->isPrivate = isPrivate;
 }
 
-void DownloadGate::setViewAgentForTesting(int viewKey, bool isAgent)
-{
-    auto it = m_views.find(viewKey);
-    if (it != m_views.end())
-        it->agentForTesting = isAgent;
-}
-
 void DownloadGate::addAgentBlockedForTesting(int viewKey, int n)
 {
     auto it = m_views.find(viewKey);
@@ -143,8 +134,6 @@ void DownloadGate::addAgentBlockedForTesting(int viewKey, int n)
 
 bool DownloadGate::isAgent(ViewState const& view) const
 {
-    if (view.agentForTesting)
-        return true;
     return m_agentLookup && view.tabId >= 0 && m_agentLookup(view.tabId);
 }
 
@@ -417,16 +406,6 @@ int DownloadGate::agentBlockedCountForTab(int tabId) const
             total += view.agentBlocked;
     }
     return total;
-}
-
-int DownloadGate::viewKeyForTab(int tabId) const
-{
-    int best = -1;
-    for (auto it = m_views.constBegin(); it != m_views.constEnd(); ++it) {
-        if (it->tabId == tabId && tabId >= 0 && (best < 0 || it.key() < best))
-            best = it.key();
-    }
-    return best;
 }
 
 QVector<int> DownloadGate::viewKeysForTab(int tabId) const

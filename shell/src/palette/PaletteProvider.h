@@ -65,7 +65,6 @@ class PaletteProvider : public QObject {
     Q_PROPERTY(QString effectivePaletteProvider READ effectivePaletteProvider NOTIFY stateChanged)
     Q_PROPERTY(bool builtinPaletteActive READ builtinPaletteActive NOTIFY stateChanged)
     Q_PROPERTY(QString activeLauncherCommand READ activeLauncherCommand NOTIFY stateChanged)
-    Q_PROPERTY(QString activeLauncherName READ activeLauncherName NOTIFY stateChanged)
 
 public:
     static constexpr int kDefaultSearchLimit = 40;
@@ -93,7 +92,6 @@ public:
     QString effectivePaletteProvider() const;
     bool builtinPaletteActive() const;
     QString activeLauncherCommand() const;
-    QString activeLauncherName() const;
 
     Q_INVOKABLE void refreshLaunchers();
     Q_INVOKABLE QString displayNameForProvider(QString const& providerId) const;
@@ -186,7 +184,6 @@ private:
 
     bool m_hasTestSearchDirs { false };
     QStringList m_testPathDirs;
-    QStringList m_testDataDirs;
     QVector<DetectedLauncher> m_detectedLaunchers;
 };
 

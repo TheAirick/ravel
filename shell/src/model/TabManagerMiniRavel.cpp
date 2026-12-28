@@ -142,11 +142,6 @@ void TabManager::returnMiniRavelTabQuietly()
     emit miniRavelNeedsWindow(tabId);
 }
 
-void TabManager::settleMiniRavelTab(int tabId)
-{
-    returnMiniRavelTab(tabId);
-}
-
 QVariantMap TabManager::miniRavelTabContext(int tabId) const
 {
     QVariantMap out;

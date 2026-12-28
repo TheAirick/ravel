@@ -30,7 +30,6 @@ public:
 
 protected:
     void start() override;
-    void stop() override;
 
 private:
     double m_stepMs { 1000.0 / 120.0 };

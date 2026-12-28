@@ -7,13 +7,11 @@
 #include "rules/RuleApprovals.h"
 
 #include <QCryptographicHash>
-#include <QDesktopServices>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QFuture>
 #include <QLoggingCategory>
-#include <QProcess>
 #include <QPromise>
 #include <QThreadPool>
 #include <QUrl>
@@ -864,16 +862,9 @@ QVariantList RulesManager::testUrl(QString const& rawUrl) const
         url.prepend(QStringLiteral("https://"));
     Rules::Target t;
     t.url = url;
-    static QHash<QString, QString> const labels {
-        { QStringLiteral("sleep"), QStringLiteral("sleep") },
-        { QStringLiteral("open_in_space"), QStringLiteral("open_in_space") },
-        { QStringLiteral("rewrite"), QStringLiteral("rewrite") },
-        { QStringLiteral("download_to"), QStringLiteral("download_to") },
-        { QStringLiteral("run"), QStringLiteral("run") },
-    };
     for (Rules::Decision const& d : Rules::evaluate(m_set.rules, t)) {
         QVariantMap row;
-        row.insert(QStringLiteral("key"), labels.value(d.key, d.key));
+        row.insert(QStringLiteral("key"), d.key);
         row.insert(QStringLiteral("matched"), d.matched);
         row.insert(QStringLiteral("later"), d.later && d.matched);
         if (d.matched) {

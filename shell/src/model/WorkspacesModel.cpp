@@ -10,7 +10,7 @@ namespace Ravel {
 WorkspacesModel::WorkspacesModel(QObject* parent)
     : QAbstractListModel(parent)
 {
-    m_configConn = QObject::connect(
+    QObject::connect(
         RavelConfig::instance(),
         &RavelConfig::configChanged,
         this,
@@ -146,13 +146,6 @@ void WorkspacesModel::setTabManager(TabManager* manager)
 
     emit tabManagerChanged();
     rebuildRows();
-}
-
-WorkspaceRow const* WorkspacesModel::workspaceAt(int index) const
-{
-    if (index < 0 || index >= m_rows.size())
-        return nullptr;
-    return &m_rows.at(index);
 }
 
 void WorkspacesModel::rebuildRows()

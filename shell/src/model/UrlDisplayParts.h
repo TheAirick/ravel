@@ -60,7 +60,7 @@ inline bool is_blocked_about_webui_url(QString const& rawUrl, bool hasCertificat
     }
     rawPath = rawPath.left(end);
 
-    // Strip WHATWG URL tab/newline characters, then percent-decode and normalize case.
+    // Strip WHATWG URL tab/newline characters and normalize case.
     QString cleaned;
     cleaned.reserve(rawPath.size());
     for (QChar const ch : rawPath) {
@@ -68,12 +68,9 @@ inline bool is_blocked_about_webui_url(QString const& rawUrl, bool hasCertificat
             cleaned.append(ch);
     }
     QString const normalizedRaw = cleaned.trimmed().toLower();
-    QString const decoded = QUrl::fromPercentEncoding(normalizedRaw.toUtf8()).trimmed().toLower();
-    if ((normalizedRaw == QStringLiteral("blank") && decoded == QStringLiteral("blank"))
-        || (normalizedRaw == QStringLiteral("srcdoc") && decoded == QStringLiteral("srcdoc"))) {
+    if (normalizedRaw == QStringLiteral("blank") || normalizedRaw == QStringLiteral("srcdoc"))
         return false;
-    }
-    if (normalizedRaw == QStringLiteral("certificate") && decoded == QStringLiteral("certificate"))
+    if (normalizedRaw == QStringLiteral("certificate"))
         return !hasCertificateWarning;
     return true;
 }

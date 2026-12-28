@@ -25,15 +25,12 @@ struct DetectedLauncher {
 class LauncherDiscovery final {
 public:
     static QStringList systemPathDirs();
-    static QStringList systemDataDirs();
 
-    // Scans `pathDirs` (and optional `dataDirs`) deterministically in priority order.
+    // Scans `pathDirs` deterministically in priority order.
     // Never invokes subprocesses and preserves clean non-canonical absolute paths.
     static QVector<DetectedLauncher> discover(
-        QStringList const& pathDirs = systemPathDirs(),
-        QStringList const& dataDirs = {});
+        QStringList const& pathDirs = systemPathDirs());
 
-    static QStringList supportedLauncherIds();
     static QString displayNameForId(QString const& id);
     static QString commandSnippetForId(QString const& id);
 };

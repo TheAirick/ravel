@@ -146,7 +146,6 @@ public:
     bool movePage(int fromKey, int toKey);
     void setViewTabId(int viewKey, int tabId);
     void setViewPrivate(int viewKey, bool isPrivate);
-    void setViewAgentForTesting(int viewKey, bool isAgent);
     // The agent bridge's own check: as if the view's page had tried `n` more downloads.
     void addAgentBlockedForTesting(int viewKey, int n);
 
@@ -174,7 +173,6 @@ public:
 
     // Lookups.
     bool hasView(int viewKey) const { return m_views.contains(viewKey); }
-    int viewKeyForTab(int tabId) const;
     QVector<int> viewKeysForTab(int tabId) const;
     int tabIdForView(int viewKey) const { return m_views.value(viewKey).tabId; }
     int downloadCount(int viewKey) const;
@@ -189,7 +187,6 @@ private:
     struct ViewState {
         int tabId { -1 };
         bool isPrivate { false };
-        bool agentForTesting { false };
         QString site;
         QString pageUrl;
         quint64 pageId { 0 }; // new whenever the count starts again; moves with the page

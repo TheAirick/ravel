@@ -237,8 +237,6 @@ struct TabEntry {
     QString readerState { QStringLiteral("off") }; // "off" | "loading" | "on"
     QPointer<ReaderArticleModel> readerModel;
     QString readerUrlNoFragment;
-    quint64 readerNavGen { 0 };
-    QPointer<RavelWebViewItem> readerView;
     quint64 readerRequestSeq { 0 };
     QString readerUnavailableUrl;
     QString readerUnavailableReason;
@@ -279,7 +277,6 @@ class TabManager : public QAbstractListModel {
     Q_PROPERTY(QString activeHoveredUrl READ activeHoveredUrl NOTIFY activeTabStateChanged)
     Q_PROPERTY(int activeHoveredTabId READ activeHoveredTabId NOTIFY activeTabStateChanged)
     Q_PROPERTY(QString activePresentationMode READ activePresentationMode NOTIFY activeTabStateChanged)
-    Q_PROPERTY(QString activeFaviconSource READ activeFaviconSource NOTIFY activeTabStateChanged)
     Q_PROPERTY(bool activeHtmlFullscreen READ activeHtmlFullscreen NOTIFY activeHtmlFullscreenChanged)
     Q_PROPERTY(double activeZoomLevel READ activeZoomLevel NOTIFY activeTabStateChanged)
     Q_PROPERTY(QString activeReaderState READ activeReaderState NOTIFY activeTabStateChanged)
@@ -322,7 +319,6 @@ class TabManager : public QAbstractListModel {
     Q_PROPERTY(QString startPageState READ startPageState NOTIFY startPageStateChanged)
     Q_PROPERTY(int draftReturnTabId READ draftReturnTabId NOTIFY startPageStateChanged)
     Q_PROPERTY(bool quietResting READ quietResting NOTIFY startPageStateChanged)
-    Q_PROPERTY(int startPageShortcutsRevision READ startPageShortcutsRevision NOTIFY startPageShortcutsChanged)
     Q_PROPERTY(QString sessionNotice READ sessionNotice NOTIFY sessionNoticeChanged)
     Q_PROPERTY(bool sessionWriteProtected READ sessionWriteProtected NOTIFY sessionWriteProtectedChanged)
     // RAV-92: actual QGuiApplication::focusWindow() (unlike Window.active, does not propagate across transientParent).
@@ -407,7 +403,6 @@ public:
     QString activeHoveredUrl() const;
     int activeHoveredTabId() const;
     QString activePresentationMode() const;
-    QString activeFaviconSource() const;
     bool activeHtmlFullscreen() const;
     double activeZoomLevel() const;
     QString activeReaderState() const;
@@ -473,7 +468,6 @@ public:
     QString startPageState() const { return m_startPageState; }
     int draftReturnTabId() const { return m_draftReturnTabId; }
     bool quietResting() const { return m_quietResting; }
-    int startPageShortcutsRevision() const { return m_startPageShortcutsRevision; }
 
     Q_INVOKABLE int createTab(
         QString const& url = QString(),
@@ -763,10 +757,8 @@ public:
     void setCloseHooksForTesting(CloseHooksForTesting hooks);
     Q_INVOKABLE void setCloseTimeoutMsForTesting(int timeoutMs);
     void notifyBeforeUnloadRequestedForTesting(int tabId);
-    void notifyBeforeUnloadAnsweredForTesting(int tabId, bool leave);
     void notifyEngineClosedForTesting(int tabId);
     void notifyPreflightCompletedForTesting(int tabId, bool approved);
-    void notifyWebContentCrashedForTesting(int tabId);
     void notifyBeforeUnloadDismissedForTesting(int tabId);
     // RAV-48 "Wake now": a woken tab starts its hidden timer again, so it isn't put back to sleep
     // on the next sweep.
@@ -1012,8 +1004,6 @@ public:
     Q_INVOKABLE void loadActiveTabLeftAsleep();
 
     Q_INVOKABLE static QString displayHostForUrl(QString const& rawUrl);
-    // RAV-40: two-tone pill display parts. kind: "web" | "insecure" | "file" | "internal" | "data" | "blank"
-    Q_INVOKABLE static QVariantMap urlDisplayParts(QString const& rawUrl);
     Q_INVOKABLE static bool isUrlInsecure(QString const& rawUrl);
     Q_INVOKABLE static QString internalPageForUrl(QString const& url);
     Q_INVOKABLE static QString internalSectionForUrl(QString const& url);
@@ -1271,7 +1261,6 @@ private:
     void moveSplitRowsInOrder(QVector<int> const& order);
     void moveTabRowBeside(int tabId, int otherTabId, bool after);
     SplitLayout frontLayout() const;
-    void removeEssentialSlotKey(QString const& slotKey);
     bool isTabAwake(TabEntry const& tab) const;
     bool isTabInCollapsedFolder(TabEntry const& tab) const;
     TabGroupEntry const* outermostCollapsedAncestor(TabEntry const& tab) const;
@@ -1293,16 +1282,9 @@ private:
     void scheduleMiniRavelsChanged();
     bool hasMiniRavelOwnPage() const;
     bool admitMiniRavel();
-    // Puts the page back first when its tab is about to be unloaded, re-filed or combined.
-    void settleMiniRavelTab(int tabId);
     bool isTabInPrivateSession(int tabId) const;
     int openFreshFromMiniRavel(int tabId, QString const& workspaceId);
     void showNextAfterLeaving(int preferredSplitSiblingId = -1, QSet<int> const& exclude = {}, bool quiet = false);
-    int pickFallbackTabIdForWorkspace(QString const& workspaceId) const;
-    int pickFallbackTabIdForWorkspace(QString const& workspaceId, QSet<int> const& exclude) const;
-    // Activates a tab in the Space on screen (or enters resting Start Page) instead of the
-    // active one, which is leaving the screen; `leaving` are never picked (RAV-56 / RAV-67).
-    void activateFallbackOnScreen(QSet<int> const& leaving = {}, bool quiet = false);
     void unloadForSessionBoundary(int tabId);
     bool sameSpaceOrEssentialSource(TabEntry const& dragged, QString const& targetWs) const;
     QString createGroupInWorkspace(
@@ -1558,7 +1540,6 @@ private:
     qint64 m_peekUsedMs { 0 };
     std::optional<QPair<QString, QString>> m_peekPageForRestart; // address and Space
     int m_closedTabsRevision { 0 };
-    int m_startPageShortcutsRevision { 0 };
     bool m_pinnedCollapsed { false };
     QString m_currentWorkspaceId { QStringLiteral("default") };
     QString m_todaySortMode { QStringLiteral("manual") };
