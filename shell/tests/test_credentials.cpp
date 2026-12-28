@@ -10,6 +10,7 @@
 #include <QDir>
 #include <QDirIterator>
 #include <QElapsedTimer>
+#include <QEvent>
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
@@ -17,6 +18,7 @@
 #include <QMutex>
 #include <QProcess>
 #include <QProcessEnvironment>
+#include <QSemaphore>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QThread>
@@ -26,6 +28,7 @@
 #include <cstdlib>
 #include <fcntl.h>
 #include <iostream>
+#include <stdexcept>
 #include <sys/stat.h>
 #include <termios.h>
 #include <unistd.h>
@@ -127,12 +130,26 @@ public:
     std::atomic<int> getSecretCalls { 0 };
     QString lastFetchedPath;
 
-    bool isServiceRegistered() override { return registered; }
+    std::atomic<bool> throwOnDetection { false };
+    std::atomic<bool> throwOnSearch { false };
+    bool pauseSearch { false };
+    QSemaphore resumeSearch;
+
+    bool isServiceRegistered() override
+    {
+        if (throwOnDetection.load())
+            throw std::runtime_error("private detection detail");
+        return registered;
+    }
 
     bool searchAllItemMetadata(QVector<Ravel::SecretServiceItemMeta>& out, QString& errorOut) override
     {
         Q_UNUSED(errorOut);
         ++searchCalls;
+        if (pauseSearch && !resumeSearch.tryAcquire(1, 10000))
+            throw std::runtime_error("test search was never released");
+        if (throwOnSearch.load())
+            throw std::runtime_error("private search detail");
         out = items;
         return true;
     }
@@ -640,6 +657,119 @@ void testSecretServiceMetadataOnlyIndexingAndSingleFetch()
     expect(lockedErr.contains(QStringLiteral("locked"), Qt::CaseInsensitive),
         QStringLiteral("M4: locked item error explains unlocking keyring cleanly"));
 
+    cfg->setCredentialsProvider(QStringLiteral("auto"));
+}
+
+void testProviderChangeDuringIndex()
+{
+    auto* cfg = Ravel::RavelConfig::instance();
+    cfg->setCredentialsEnabled(true);
+    cfg->setCredentialsProvider(QStringLiteral("secret-service"));
+    QString const url = QStringLiteral("https://github.com/login");
+    QTemporaryDir bin;
+    writeExecutable(bin.filePath(QStringLiteral("op")),
+        "#!/bin/sh\nprintf '[{\"id\":\"op-1\",\"title\":\"New\",\"urls\":[{\"href\":\"https://github.com\"}]}]'\n");
+    auto old = std::make_shared<MockSecretServiceClient>();
+    Ravel::SecretServiceItemMeta item;
+    item.objectPath = QStringLiteral("/org/freedesktop/secrets/collection/login/1");
+    item.label = QStringLiteral("Old");
+    item.attributes.insert(QStringLiteral("domain"), QStringLiteral("github.com"));
+    old->items = { item };
+    old->pauseSearch = true;
+
+    Ravel::CredentialManager mgr(false);
+    mgr.setSecretServiceClientForTesting(old);
+    mgr.setSearchPathsForTesting({ bin.path() });
+    expect(waitUntil([&] { return mgr.providerStatusText().contains(QStringLiteral("ready")); }),
+        QStringLiteral("RAV-464 isolated providers detected"));
+    QMap<int, QVariantList> replies;
+    int answers = 0;
+    QObject::connect(&mgr, &Ravel::CredentialManager::originQueryReady,
+        [&](int tab, QString const&, QVariantList const& entries, QString const&) {
+            ++answers;
+            replies.insert(tab, entries);
+        });
+    auto const releaseAndDrain = [&] {
+        old->resumeSearch.release();
+        expect(waitUntil([&] { return mgr.workersIdleForTesting(); }),
+            QStringLiteral("RAV-464 old worker returned"));
+        QCoreApplication::sendPostedEvents(&mgr, QEvent::MetaCall);
+    };
+
+    mgr.queryForOrigin(url, 81);
+    expect(waitUntil([&] { return mgr.indexing() && old->searchCalls.load() == 1; }),
+        QStringLiteral("RAV-464 old provider is still indexing"));
+    cfg->setCredentialsProvider(QStringLiteral("1password"));
+    expect(!mgr.indexing() && !mgr.hasIndex() && replies.contains(81) && replies.value(81).isEmpty(),
+        QStringLiteral("RAV-464 switch cancels outstanding queries without revealing old logins"));
+    mgr.queryForOrigin(url, 82);
+    expect(waitUntil([&] { return replies.contains(82); })
+            && replies.value(82).size() == 1
+            && replies.value(82).first().toMap().value(QStringLiteral("providerId")).toString() == QStringLiteral("1password"),
+        QStringLiteral("RAV-464 replacement provider answers before the old one returns"));
+    releaseAndDrain();
+    mgr.queryForOrigin(url, 83);
+    expect(answers == 3 && replies.value(83) == replies.value(82) && !replies.value(83).isEmpty(),
+        QStringLiteral("RAV-464 stale completion neither replaces the cache nor replies twice"));
+
+    cfg->setCredentialsProvider(QStringLiteral("secret-service"));
+    mgr.queryForOrigin(url, 84);
+    expect(waitUntil([&] { return mgr.indexing() && old->searchCalls.load() == 2; }),
+        QStringLiteral("RAV-464 disabling during an active search"));
+    cfg->setCredentialsEnabled(false);
+    releaseAndDrain();
+    expect(!mgr.indexing() && !mgr.hasIndex() && mgr.indexedCount() == 0
+            && answers == 4 && replies.contains(84) && replies.value(84).isEmpty(),
+        QStringLiteral("RAV-464 disabling discards a late result and settles the pending query once"));
+    cfg->setCredentialsEnabled(true);
+    cfg->setCredentialsProvider(QStringLiteral("auto"));
+}
+
+void testCredentialWorkerExceptions()
+{
+    auto* cfg = Ravel::RavelConfig::instance();
+    cfg->setCredentialsEnabled(true);
+    cfg->setCredentialsProvider(QStringLiteral("secret-service"));
+    auto client = std::make_shared<MockSecretServiceClient>();
+    client->throwOnDetection = true;
+    Ravel::CredentialManager mgr(false);
+    mgr.setSecretServiceClientForTesting(client);
+    mgr.setSearchPathsForTesting({});
+    QString const url = QStringLiteral("https://github.com/login");
+    QMap<int, QString> errors;
+    int answers = 0;
+    QObject::connect(&mgr, &Ravel::CredentialManager::originQueryReady,
+        [&](int tab, QString const&, QVariantList const& entries, QString const& status) {
+            ++answers;
+            expect(entries.isEmpty() && !status.contains(QStringLiteral("private")),
+                QStringLiteral("RAV-464 worker exceptions return no entries or private details"));
+            errors.insert(tab, status);
+        });
+    mgr.queryForOrigin(url, 91);
+    expect(waitUntil([&] { return errors.contains(91); }) && !errors.value(91).isEmpty()
+            && !mgr.indexing() && !mgr.hasIndex(),
+        QStringLiteral("RAV-464 detection exception answers its waiting query"));
+
+    mgr.queryForOrigin(url, 95);
+    expect(errors.contains(95) && !errors.value(95).isEmpty(),
+        QStringLiteral("RAV-464 a failed detection leaves no queries waiting on the dead worker"));
+
+    client->throwOnDetection = false;
+    client->throwOnSearch = true;
+    mgr.retryForOrigin(url, 92);
+    mgr.queryForOrigin(url, 93);
+    expect(waitUntil([&] { return errors.contains(92) && errors.contains(93); })
+            && !errors.value(92).isEmpty() && errors.value(92) == errors.value(93)
+            && !mgr.indexing() && !mgr.hasIndex() && mgr.lastIndexError() == errors.value(92)
+            && client->searchCalls.load() == 1,
+        QStringLiteral("RAV-464 indexing exception clears busy state and answers both pending queries"));
+
+    client->throwOnSearch = false;
+    mgr.retryForOrigin(url, 94);
+    expect(waitUntil([&] { return errors.contains(94); }) && answers == 5
+            && mgr.hasIndex() && !mgr.indexing() && mgr.lastIndexError().isEmpty()
+            && client->searchCalls.load() == 2,
+        QStringLiteral("RAV-464 explicit retry succeeds immediately after a worker exception"));
     cfg->setCredentialsProvider(QStringLiteral("auto"));
 }
 
@@ -1526,6 +1656,8 @@ int main(int argc, char** argv)
     testSubprocessSecurityHardening();
     testSubprocessGetsHostEnvironment();
     testSecretServiceMetadataOnlyIndexingAndSingleFetch();
+    testProviderChangeDuringIndex();
+    testCredentialWorkerExceptions();
     testCredentialManagerDetectionAndSecurityFlow();
     testFramesAndSites();
     testCredentialsConfigRoundTripAndReset();

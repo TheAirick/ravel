@@ -34,17 +34,7 @@ CredentialManager::CredentialManager(bool autoRefreshProviders, QObject* parent)
 {
     if (auto* cfg = RavelConfig::instance()) {
         connect(cfg, &RavelConfig::configChanged, this, [this]() {
-            QString const prevActive = m_activeProviderId;
             recomputeActiveProvider(/*forceEmit=*/false);
-            if (prevActive != m_activeProviderId) {
-                m_hasIndex = false;
-                m_lastIndexFailed = false;
-                m_lastIndexFailureTimer.invalidate();
-                m_indexedProviderId.clear();
-                m_cachedEntries.clear();
-                m_lastIndexError.clear();
-                emit indexUpdated();
-            }
         });
     }
 
@@ -131,19 +121,33 @@ bool CredentialManager::isTabEligibleForAutofill(int tabId, QString const& url) 
     return isOriginEligible(url);
 }
 
-void CredentialManager::setTestProviderForTesting(std::shared_ptr<CredentialBackendInterface> provider)
+void CredentialManager::invalidateIndex(bool cancelPending)
 {
-    m_testProvider = std::move(provider);
-    ++m_providerGen;
     ++m_indexGen;
+    ++m_providerEpoch;
+    bool const wasIndexing = m_indexing;
+    m_indexing = false;
     m_hasIndex = false;
-    m_pendingRefreshIndex = false;
     m_lastIndexFailed = false;
     m_lastIndexFailureTimer.invalidate();
     m_indexedProviderId.clear();
     m_cachedEntries.clear();
     m_lastIndexError.clear();
-    m_pendingQueries.clear();
+    if (cancelPending) {
+        m_pendingRefreshIndex = false;
+        flushPendingOriginQueries(QStringLiteral("Password manager changed. Try again."));
+    }
+    if (wasIndexing)
+        emit indexingChanged();
+    emit indexUpdated();
+}
+
+void CredentialManager::setTestProviderForTesting(std::shared_ptr<CredentialBackendInterface> provider)
+{
+    m_testProvider = std::move(provider);
+    ++m_providerGen;
+    m_providersRefreshing = false;
+    invalidateIndex(/*cancelPending=*/true);
 
     if (m_testProvider) {
         DetectedCredentialProvider p;
@@ -157,21 +161,12 @@ void CredentialManager::setTestProviderForTesting(std::shared_ptr<CredentialBack
         m_providers.clear();
     }
     recomputeActiveProvider(/*forceEmit=*/true);
-    emit indexUpdated();
 }
 
 void CredentialManager::setSecretServiceClientForTesting(std::shared_ptr<SecretServiceClient> client)
 {
     m_secretServiceClientOverride = std::move(client);
-    ++m_indexGen;
-    m_hasIndex = false;
-    m_lastIndexFailed = false;
-    m_lastIndexFailureTimer.invalidate();
-    m_indexedProviderId.clear();
-    m_cachedEntries.clear();
-    m_lastIndexError.clear();
-    m_pendingQueries.clear();
-    emit indexUpdated();
+    invalidateIndex(/*cancelPending=*/true);
     refreshProviders();
 }
 
@@ -206,34 +201,28 @@ void CredentialManager::clearTestingOverrides()
     m_indexTtlMs = kDefaultIndexTtlMs;
     m_failureBackoffMs = kDefaultFailureBackoffMs;
     ++m_providerGen;
-    ++m_indexGen;
-    m_hasIndex = false;
-    m_pendingRefreshIndex = false;
-    m_lastIndexFailed = false;
-    m_lastIndexFailureTimer.invalidate();
-    m_indexedProviderId.clear();
-    m_cachedEntries.clear();
-    m_lastIndexError.clear();
-    m_pendingQueries.clear();
+    m_providersRefreshing = false;
+    invalidateIndex(/*cancelPending=*/true);
     recomputeActiveProvider(/*forceEmit=*/true);
-    emit indexUpdated();
 }
 
-void CredentialManager::spawnBackgroundWorker(std::function<void()> task)
+void CredentialManager::spawnBackgroundWorker(std::function<void()> task, std::function<void()> onFailure)
 {
     {
         std::lock_guard<std::mutex> lock(m_workerMutex);
         ++m_activeWorkers;
     }
-    std::thread([this, fn = std::move(task)]() {
+    std::thread([this, fn = std::move(task), onFailure = std::move(onFailure)]() mutable {
         try {
             fn();
         } catch (...) {
+            // Exception text can contain secrets. Recover only the operation
+            // that failed, on the manager's thread, while it still exists.
+            if (m_alive->load(std::memory_order_acquire))
+                QMetaObject::invokeMethod(this, std::move(onFailure), Qt::QueuedConnection);
         }
-        {
-            std::lock_guard<std::mutex> lock(m_workerMutex);
-            --m_activeWorkers;
-        }
+        std::lock_guard<std::mutex> lock(m_workerMutex);
+        --m_activeWorkers;
         m_workerCv.notify_all();
     }).detach();
 }
@@ -361,14 +350,22 @@ void CredentialManager::refreshProviders()
                 self->applyDetectedProviders(std::move(detected));
             },
             Qt::QueuedConnection);
+    }, [this, gen] {
+        if (gen != m_providerGen)
+            return;
+        m_providersRefreshing = false;
+        m_pendingRefreshIndex = false;
+        if (!m_indexing)
+            finishIndex(++m_indexGen, false, {}, QStringLiteral("Couldn't check for password managers. Try again."));
     });
 }
 
 void CredentialManager::applyDetectedProviders(QVector<DetectedCredentialProvider> providers)
 {
     m_providers = std::move(providers);
+    bool const requestedRefresh = m_pendingRefreshIndex;
     recomputeActiveProvider(/*forceEmit=*/true);
-    bool const shouldRefresh = m_pendingRefreshIndex || !m_pendingQueries.isEmpty();
+    bool const shouldRefresh = requestedRefresh || !m_pendingQueries.isEmpty();
     m_pendingRefreshIndex = false;
     if (shouldRefresh && !m_indexing)
         refreshIndex();
@@ -445,6 +442,13 @@ void CredentialManager::recomputeActiveProvider(bool forceEmit)
             m_providerStatusText = QStringLiteral("%1 not detected on this system").arg(m_activeProviderName);
     }
 
+    // Invalidate before notifying observers, including when automatic
+    // detection changes the selected provider. Queries waiting for the
+    // first detection have no old provider and can use the new one.
+    bool const off = !enabled || configured == QStringLiteral("none");
+    if (prevId != m_activeProviderId || (off && !m_pendingQueries.isEmpty()))
+        invalidateIndex(/*cancelPending=*/off || prevId != QStringLiteral("none"));
+
     if (forceEmit
         || prevId != m_activeProviderId
         || prevName != m_activeProviderName
@@ -468,7 +472,8 @@ std::optional<CredentialEntry> CredentialManager::findVerifiedCachedEntry(
     QString const& itemId,
     ParsedAutofillOrigin const& origin) const
 {
-    if (!m_hasIndex || !origin.eligible || !CredentialMatcher::isValidItemId(itemId))
+    if (!m_hasIndex || providerId != m_activeProviderId || m_indexedProviderId != providerId
+        || !origin.eligible || !CredentialMatcher::isValidItemId(itemId))
         return std::nullopt;
     for (CredentialEntry const& entry : m_cachedEntries) {
         if (entry.itemId == itemId && entry.providerId == providerId) {
@@ -499,13 +504,7 @@ void CredentialManager::refreshIndex()
 
     auto* cfg = RavelConfig::instance();
     if ((cfg && !cfg->credentialsEnabled()) || m_activeProviderId.isEmpty() || m_activeProviderId == QStringLiteral("none")) {
-        m_hasIndex = false;
-        m_lastIndexFailed = false;
-        m_lastIndexFailureTimer.invalidate();
-        m_cachedEntries.clear();
-        m_indexedProviderId.clear();
-        m_lastIndexError.clear();
-        emit indexUpdated();
+        invalidateIndex(/*cancelPending=*/false);
         flushPendingOriginQueries(m_providerStatusText);
         return;
     }
@@ -515,24 +514,19 @@ void CredentialManager::refreshIndex()
     auto testBackend = m_testProvider;
     auto ssClient = m_secretServiceClientOverride;
 
-    if (!testBackend && programPath.isEmpty()) {
-        m_hasIndex = false;
-        m_cachedEntries.clear();
-        m_indexedProviderId.clear();
-        m_lastIndexError = m_providerStatusText;
-        m_lastIndexFailed = true;
-        m_lastIndexFailureTimer.restart();
-        emit indexUpdated();
-        flushPendingOriginQueries(m_providerStatusText);
+    quint64 const gen = ++m_indexGen;
+    if ((!testBackend && programPath.isEmpty()) || (testBackend && testBackend->providerId() != targetProviderId)) {
+        finishIndex(gen, false, {}, m_providerStatusText);
         return;
     }
 
     m_lastIndexFailed = false;
     m_lastIndexFailureTimer.invalidate();
-    quint64 const gen = ++m_indexGen;
     if (!m_indexing) {
         m_indexing = true;
         emit indexingChanged();
+        if (gen != m_indexGen)
+            return;
     }
 
     auto alive = m_alive;
@@ -551,38 +545,44 @@ void CredentialManager::refreshIndex()
             return;
         QMetaObject::invokeMethod(
             self,
-            [alive, self, gen, targetProviderId, ok, entries = std::move(entries), err]() mutable {
-                if (!alive->load(std::memory_order_acquire) || !self || gen != self->m_indexGen)
-                    return;
-                self->m_indexing = false;
-                emit self->indexingChanged();
-
-                bool const effectiveOk = ok && !(entries.isEmpty() && !err.isEmpty());
-                if (effectiveOk) {
-                    self->m_cachedEntries = std::move(entries);
-                    self->m_indexedProviderId = targetProviderId;
-                    self->m_hasIndex = true;
-                    self->m_lastIndexError.clear();
-                    self->m_lastIndexFailed = false;
-                    self->m_lastIndexFailureTimer.invalidate();
-                    self->m_indexAgeTimer.restart();
-                    emit self->indexUpdated();
-                    self->flushPendingOriginQueries(QString());
-                } else {
-                    self->m_hasIndex = false;
-                    self->m_cachedEntries.clear();
-                    self->m_indexedProviderId.clear();
-                    self->m_lastIndexError = err.isEmpty()
-                        ? QStringLiteral("Couldn't load your logins from %1. Try again.").arg(displayNameForProvider(targetProviderId))
-                        : err;
-                    self->m_lastIndexFailed = true;
-                    self->m_lastIndexFailureTimer.restart();
-                    emit self->indexUpdated();
-                    self->flushPendingOriginQueries(self->m_lastIndexError);
-                }
+            [alive, self, gen, ok, entries = std::move(entries), err]() mutable {
+                if (alive->load(std::memory_order_acquire) && self)
+                    self->finishIndex(gen, ok, std::move(entries), std::move(err));
             },
             Qt::QueuedConnection);
+    }, [this, gen] {
+        finishIndex(gen, false, {}, {});
     });
+}
+
+void CredentialManager::finishIndex(quint64 gen, bool ok, QVector<CredentialEntry> entries, QString error)
+{
+    if (gen != m_indexGen)
+        return;
+    bool const wasIndexing = m_indexing;
+    m_indexing = false;
+    m_hasIndex = ok && !(entries.isEmpty() && !error.isEmpty());
+    m_lastIndexFailed = !m_hasIndex;
+    if (m_hasIndex) {
+        m_cachedEntries = std::move(entries);
+        m_indexedProviderId = m_activeProviderId;
+        m_lastIndexError.clear();
+        m_lastIndexFailureTimer.invalidate();
+        m_indexAgeTimer.restart();
+    } else {
+        m_cachedEntries.clear();
+        m_indexedProviderId.clear();
+        m_lastIndexError = error.isEmpty()
+            ? QStringLiteral("Couldn't load your logins from %1. Try again.").arg(displayNameForProvider(m_activeProviderId))
+            : std::move(error);
+        m_lastIndexFailureTimer.restart();
+    }
+    if (wasIndexing)
+        emit indexingChanged();
+    emit indexUpdated();
+    // A signal handler can switch providers or start another refresh.
+    if (gen == m_indexGen)
+        flushPendingOriginQueries(m_lastIndexError);
 }
 
 void CredentialManager::answerOriginQueryFromCache(PendingOriginQuery const& query)
@@ -612,10 +612,13 @@ void CredentialManager::answerOriginQueryFromCache(PendingOriginQuery const& que
 
 void CredentialManager::flushPendingOriginQueries(QString const& errorStatus)
 {
+    quint64 const epoch = m_providerEpoch;
     QVector<PendingOriginQuery> queued = std::move(m_pendingQueries);
     m_pendingQueries.clear();
     for (PendingOriginQuery const& q : queued) {
-        if (!errorStatus.isEmpty() && !m_hasIndex)
+        if (epoch != m_providerEpoch)
+            emit originQueryReady(q.tabId, q.origin.origin, {}, QStringLiteral("Password manager changed. Try again."));
+        else if (!errorStatus.isEmpty())
             emit originQueryReady(q.tabId, q.origin.origin, {}, errorStatus);
         else
             answerOriginQueryFromCache(q);
@@ -749,7 +752,8 @@ void CredentialManager::fillCredential(
     auto alive = m_alive;
     QPointer<CredentialManager> self(this);
 
-    spawnBackgroundWorker([alive, self, tabId, expectedOrigin, displayHost, effectiveProviderId, programPath, itemId, totpOnly, cachedUsername, explicitFieldKind, fieldToken, testBackend, ssClient]() {
+    quint64 const epoch = m_providerEpoch;
+    spawnBackgroundWorker([alive, self, epoch, tabId, expectedOrigin, displayHost, effectiveProviderId, programPath, itemId, totpOnly, cachedUsername, explicitFieldKind, fieldToken, testBackend, ssClient]() {
         auto secret = std::make_shared<CredentialSecret>();
         QString err;
         bool ok = false;
@@ -776,7 +780,7 @@ void CredentialManager::fillCredential(
 
         QMetaObject::invokeMethod(
             self,
-            [alive, self, tabId, expectedOrigin, displayHost, totpOnly, explicitFieldKind, fieldToken, ok, secret, err]() {
+            [alive, self, epoch, tabId, expectedOrigin, displayHost, totpOnly, explicitFieldKind, fieldToken, ok, secret, err]() {
                 struct ScopeWipe {
                     std::shared_ptr<CredentialSecret> s;
                     ~ScopeWipe()
@@ -789,6 +793,10 @@ void CredentialManager::fillCredential(
                 if (!alive->load(std::memory_order_acquire) || !self)
                     return;
 
+                if (epoch != self->m_providerEpoch) {
+                    emit self->autofillAborted(tabId, QStringLiteral("Password manager changed. Try again."));
+                    return;
+                }
                 auto* currentCfg = RavelConfig::instance();
                 if (totpOnly && currentCfg && !currentCfg->credentialsFillTotp()) {
                     emit self->autofillFailed(tabId, QStringLiteral("One-time code autofill is turned off in Settings."));
@@ -844,6 +852,8 @@ void CredentialManager::fillCredential(
                 secret->wipe();
             },
             Qt::QueuedConnection);
+    }, [this, tabId] {
+        emit autofillFailed(tabId, QStringLiteral("Could not retrieve login from password manager."));
     });
 }
 
