@@ -776,11 +776,11 @@ void TabManager::bindToWebApplication()
                 && (sourceSpaceId.isEmpty() || !isWorkspaceSandboxed(sourceSpaceId))) {
                 return {};
             }
-            RavelWebViewItem::setPendingParentTraversable(&traversable, parentIsPrivate);
+            RavelWebViewItem::setPendingParentTraversable(&traversable, parentIsPrivate, sourceHadUserGesture);
             int const newTabId = fromPeek
                 ? createPopupTabInWorkspace(sourceSpaceId, activate)
                 : openUrlFromSource(QString(), activate, sourceTabId, /*skipStartPage=*/true);
-            RavelWebViewItem::setPendingParentTraversable(nullptr, std::nullopt);
+            RavelWebViewItem::setPendingParentTraversable(nullptr, std::nullopt, false);
             auto const* entry = tabById(newTabId);
             if (entry && entry->webView && entry->webView->hasLivePageView()) {
                 String const handle = entry->webView->pageViewHandle();

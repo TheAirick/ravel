@@ -312,6 +312,8 @@ String RavelWebViewItem::createStagingPageViewForNewTab(
     quint64 const id = ++s_nextStagingNewTabId;
     auto entry = std::make_unique<StagingNewTabView>();
     entry->view = view_or_error.release_value();
+    if (createdFromUserGesture)
+        entry->view->allow_next_external_url_from_user_gesture();
     entry->sourceUrl = sourceUrl;
     entry->isPrivate = isPrivate;
     entry->routeSameSiteToPeek = routeSameSiteToPeek;

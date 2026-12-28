@@ -665,6 +665,186 @@ bool hasRawWhitespace(QString const& text)
     return false;
 }
 
+bool isAsciiHexDigit(ushort u)
+{
+    return (u >= '0' && u <= '9')
+        || (u >= 'a' && u <= 'f')
+        || (u >= 'A' && u <= 'F');
+}
+
+bool isRfc3986UnreservedOrSubDelim(ushort u)
+{
+    if ((u >= 'a' && u <= 'z') || (u >= 'A' && u <= 'Z') || (u >= '0' && u <= '9'))
+        return true;
+    switch (u) {
+    case '-':
+    case '.':
+    case '_':
+    case '~':
+    case '!':
+    case '$':
+    case '&':
+    case '\'':
+    case '(':
+    case ')':
+    case '*':
+    case '+':
+    case ',':
+    case ';':
+    case '=':
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool isRfc3986IpLiteralBody(QStringView body)
+{
+    if (body.isEmpty())
+        return false;
+    // IPvFuture: v<HEXDIG>+.<unreserved|sub-delims|:>+
+    if (body.at(0) == QLatin1Char('v') || body.at(0) == QLatin1Char('V')) {
+        qsizetype const dot = body.indexOf(QLatin1Char('.'));
+        if (dot <= 1 || dot + 1 >= body.size())
+            return false;
+        for (qsizetype i = 1; i < dot; ++i) {
+            if (!isAsciiHexDigit(body.at(i).unicode()))
+                return false;
+        }
+        for (qsizetype i = dot + 1; i < body.size(); ++i) {
+            ushort const u = body.at(i).unicode();
+            if (!isRfc3986UnreservedOrSubDelim(u) && u != ':')
+                return false;
+        }
+        return true;
+    }
+    // IPv6 address: only hex digits, ':', and '.' (for IPv4-embedded suffix), must contain ':'.
+    bool hasColon = false;
+    for (QChar const ch : body) {
+        ushort const u = ch.unicode();
+        if (u == ':')
+            hasColon = true;
+        else if (!isAsciiHexDigit(u) && u != '.')
+            return false;
+    }
+    return hasColon;
+}
+
+// Strict RFC 3986 URI remainder check (zero tolerant mutation): validates percent-encoding,
+// allowed URI character classes, authority host (allowing RFC 3986 reg-name like `discord://-/...`
+// while strictly checking IP-literals `[...]` and numeric ports), and non-empty target.
+bool isValidStrictRfc3986Remainder(QString const& rawUrl, qsizetype colonPos)
+{
+    QStringView const rest = QStringView(rawUrl).mid(colonPos + 1);
+    if (rest.isEmpty())
+        return false;
+
+    qsizetype pos = 0;
+    if (rest.startsWith(QStringLiteral("//"))) {
+        pos = 2;
+        qsizetype authEnd = pos;
+        while (authEnd < rest.size()) {
+            QChar const ch = rest.at(authEnd);
+            if (ch == QLatin1Char('/') || ch == QLatin1Char('?') || ch == QLatin1Char('#'))
+                break;
+            ++authEnd;
+        }
+        QStringView const authority = rest.mid(pos, authEnd - pos);
+        QStringView const afterAuth = rest.mid(authEnd);
+        if (authority.isEmpty() && afterAuth.isEmpty())
+            return false;
+
+        qsizetype const atPos = authority.indexOf(QLatin1Char('@'));
+        QStringView const userinfo = atPos >= 0 ? authority.left(atPos) : QStringView {};
+        QStringView const hostPort = atPos >= 0 ? authority.mid(atPos + 1) : authority;
+
+        for (qsizetype i = 0; i < userinfo.size(); ++i) {
+            ushort const u = userinfo.at(i).unicode();
+            if (u == '%') {
+                if (i + 2 >= userinfo.size()
+                    || !isAsciiHexDigit(userinfo.at(i + 1).unicode())
+                    || !isAsciiHexDigit(userinfo.at(i + 2).unicode())) {
+                    return false;
+                }
+                i += 2;
+            } else if (!isRfc3986UnreservedOrSubDelim(u) && u != ':') {
+                return false;
+            }
+        }
+
+        QStringView host = hostPort;
+        QStringView port;
+        if (hostPort.startsWith(QLatin1Char('['))) {
+            qsizetype const closeBracket = hostPort.indexOf(QLatin1Char(']'));
+            if (closeBracket <= 1)
+                return false;
+            if (!isRfc3986IpLiteralBody(hostPort.mid(1, closeBracket - 1)))
+                return false;
+            QStringView const tail = hostPort.mid(closeBracket + 1);
+            if (!tail.isEmpty()) {
+                if (!tail.startsWith(QLatin1Char(':')))
+                    return false;
+                port = tail.mid(1);
+            }
+            host = {};
+        } else {
+            qsizetype const portColon = hostPort.lastIndexOf(QLatin1Char(':'));
+            if (portColon >= 0) {
+                host = hostPort.left(portColon);
+                port = hostPort.mid(portColon + 1);
+            }
+            for (qsizetype i = 0; i < host.size(); ++i) {
+                ushort const u = host.at(i).unicode();
+                if (u == '%') {
+                    if (i + 2 >= host.size()
+                        || !isAsciiHexDigit(host.at(i + 1).unicode())
+                        || !isAsciiHexDigit(host.at(i + 2).unicode())) {
+                        return false;
+                    }
+                    i += 2;
+                } else if (!isRfc3986UnreservedOrSubDelim(u)) {
+                    return false;
+                }
+            }
+        }
+
+        if (!port.isEmpty()) {
+            if (port.size() > 5)
+                return false;
+            int portVal = 0;
+            for (QChar const ch : port) {
+                ushort const u = ch.unicode();
+                if (u < '0' || u > '9')
+                    return false;
+                portVal = portVal * 10 + (u - '0');
+            }
+            if (portVal > 65535)
+                return false;
+        }
+        pos = authEnd;
+    }
+
+    // Validate path, query, and fragment characters strictly per RFC 3986 (no raw brackets, spaces, or bad % escapes).
+    for (qsizetype i = pos; i < rest.size(); ++i) {
+        ushort const u = rest.at(i).unicode();
+        if (u == '%') {
+            if (i + 2 >= rest.size()
+                || !isAsciiHexDigit(rest.at(i + 1).unicode())
+                || !isAsciiHexDigit(rest.at(i + 2).unicode())) {
+                return false;
+            }
+            i += 2;
+            continue;
+        }
+        if (isRfc3986UnreservedOrSubDelim(u)
+            || u == ':' || u == '@' || u == '/' || u == '?' || u == '#') {
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 ExternalProtocolHandler::ExternalProtocolHandler(QObject* parent)
@@ -834,15 +1014,12 @@ ExternalProtocolHandler::UrlClassification ExternalProtocolHandler::classifyUrl(
     if (scheme.isEmpty())
         return UrlClassification::Invalid;
 
-    // Strict RFC 3986 URI check on the complete bounded input (no tolerant fallback).
-    QUrl const strict = QUrl::fromEncoded(utf8, QUrl::StrictMode);
-    if (!strict.isValid() || strict.isRelative())
-        return UrlClassification::Invalid;
-    if (strict.scheme().toLower() != scheme)
-        return UrlClassification::Invalid;
-
     if (isDeniedScheme(scheme))
         return UrlClassification::Denied;
+
+    // Strict RFC 3986 URI check on the complete bounded input (no tolerant fallback or mutation).
+    if (!isValidStrictRfc3986Remainder(rawUrl, colon))
+        return UrlClassification::Invalid;
 
     return UrlClassification::Allowed;
 }

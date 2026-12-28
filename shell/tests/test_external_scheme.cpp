@@ -156,6 +156,8 @@ void testSchemeClassificationDenyListAndBoundedValidation()
         QStringLiteral("unityhub://login?code=") + QChar(0x9f),
         QStringLiteral("unityhub://login with spaces?code=1"),
         QStringLiteral("unityhub://[bad-ipv6]/login"),
+        QStringLiteral("unityhub://"),
+        QStringLiteral("unityhub://login?code=%ZZ"),
         overlongUrl,
     };
     for (QString const& url : invalidUrls) {
@@ -245,6 +247,7 @@ void testXdgValidationShellMissingBinaryDefaultsAndBoundLaunch()
                              "x-scheme-handler/unityhub=unityhub.desktop;\n"
                              "x-scheme-handler/envok=env-unity.desktop;\n"
                              "x-scheme-handler/shellraw=shell-raw.desktop;\n"
+                             "x-scheme-handler/shellmeta=shell-unquoted-meta.desktop;\n"
                              "x-scheme-handler/shellenv=shell-env.desktop;\n"
                              "x-scheme-handler/shellenvopts=shell-env-opts.desktop;\n"
                              "x-scheme-handler/shellenvsplit=shell-env-split.desktop;\n"
@@ -305,16 +308,19 @@ void testXdgValidationShellMissingBinaryDefaultsAndBoundLaunch()
               QStringLiteral("[Desktop Entry]\nType=Application\nName=Removed App\nExec=%1 %U\nMimeType=x-scheme-handler/removedapp;\n").arg(unityBin)),
         QStringLiteral("wrote removed.desktop"));
     check(writeDesktop(QStringLiteral("shell-raw.desktop"),
-              QStringLiteral("[Desktop Entry]\nType=Application\nName=Bad Shell\nExec=%1 -c 'echo $1' _ %u\n").arg(shBin)),
+              QStringLiteral("[Desktop Entry]\nType=Application\nName=Bad Shell\nExec=%1 -c \"echo hi\" _ %u\n").arg(shBin)),
         QStringLiteral("wrote shell-raw.desktop"));
+    check(writeDesktop(QStringLiteral("shell-unquoted-meta.desktop"),
+              QStringLiteral("[Desktop Entry]\nType=Application\nName=Unquoted Meta\nExec=%1 -c 'echo $1' _ %u\n").arg(shBin)),
+        QStringLiteral("wrote shell-unquoted-meta.desktop"));
     check(writeDesktop(QStringLiteral("shell-env.desktop"),
-              QStringLiteral("[Desktop Entry]\nType=Application\nName=Env Shell\nExec=env bash -c 'true' %u\n")),
+              QStringLiteral("[Desktop Entry]\nType=Application\nName=Env Shell\nExec=env bash -c \"true\" %u\n")),
         QStringLiteral("wrote shell-env.desktop"));
     check(writeDesktop(QStringLiteral("shell-env-opts.desktop"),
               QStringLiteral("[Desktop Entry]\nType=Application\nName=Env Opts Shell\nExec=%1 -i -u HOME -C /tmp FOO=1 -- %2 %u\n").arg(envBin, bashBin)),
         QStringLiteral("wrote shell-env-opts.desktop"));
     check(writeDesktop(QStringLiteral("shell-env-split.desktop"),
-              QStringLiteral("[Desktop Entry]\nType=Application\nName=Env Split\nExec=%1 -S 'fake-unityhub %u'\n").arg(envBin)),
+              QStringLiteral("[Desktop Entry]\nType=Application\nName=Env Split\nExec=%1 -S \"fake-unityhub %u\"\n").arg(envBin)),
         QStringLiteral("wrote shell-env-split.desktop"));
     check(writeDesktop(QStringLiteral("shell-sym.desktop"),
               QStringLiteral("[Desktop Entry]\nType=Application\nName=Sym Shell\nExec=%1 %u\n").arg(symToBash)),
@@ -418,6 +424,8 @@ void testXdgValidationShellMissingBinaryDefaultsAndBoundLaunch()
         check(!r.found && r.refusedShell,
             QStringLiteral("shell wrapper scheme '%1' refused (refusedShell=%2)").arg(sc).arg(r.refusedShell));
     }
+    check(!ExternalProtocolHandler::resolveHandlerInEnv(QStringLiteral("shellmeta"), env).found,
+        QStringLiteral("unquoted XDG shell metacharacters in Exec= are rejected"));
 
     // 3. Missing Exec, missing TryExec, Terminal=true, path-traversal desktopId, and CWD-only binary ALL refused!
     check(!ExternalProtocolHandler::resolveHandlerInEnv(QStringLiteral("missingexec"), env).found,
@@ -929,12 +937,19 @@ void testQmlPageQuestionsMainNarrowMiniRavelAndKeyboard()
                 lastAccepted = allow;
             });
         QCoreApplication::processEvents();
+        QPointF const allowLeft = allowBtn->mapToItem(bar, QPointF(0, 0));
         QPointF const allowRight = allowBtn->mapToItem(bar, QPointF(allowBtn->width(), 0));
+        QPointF const cancelLeft = cancelBtn->mapToItem(bar, QPointF(0, 0));
         QPointF const cancelRight = cancelBtn->mapToItem(bar, QPointF(cancelBtn->width(), 0));
-        check(allowRight.x() <= bar->width() + 1.0 && cancelRight.x() <= bar->width() + 1.0,
-            QStringLiteral("%1: long app name buttons stay inside bar width (allowRight=%2 cancelRight=%3 barW=%4)")
+        check(allowLeft.x() >= 0.0
+                && allowRight.x() <= cancelLeft.x() + 0.5
+                && allowRight.x() <= bar->width() + 1.0
+                && cancelRight.x() <= bar->width() + 1.0,
+            QStringLiteral("%1: long app name buttons stay inside bar width without overlap (allow=[%2,%3] cancel=[%4,%5] barW=%6)")
                 .arg(label)
+                .arg(allowLeft.x(), 0, 'f', 1)
                 .arg(allowRight.x(), 0, 'f', 1)
+                .arg(cancelLeft.x(), 0, 'f', 1)
                 .arg(cancelRight.x(), 0, 'f', 1)
                 .arg(bar->width(), 0, 'f', 1));
 

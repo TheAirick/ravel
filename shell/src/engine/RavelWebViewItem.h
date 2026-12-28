@@ -317,7 +317,8 @@ public:
     bool recentAutomationInput() const;
     static void setPendingParentTraversable(
         WebView::CanonicalTraversable* traversable,
-        std::optional<bool> parentIsPrivate = std::nullopt);
+        std::optional<bool> parentIsPrivate = std::nullopt,
+        bool parentHadUserGesture = false);
     static void setNewWebViewCallback(Function<String(RavelWebViewItem* sourceView, int sourceTabId, bool activate, Web::HTML::WebViewHints const& hints, WebView::CanonicalTraversable&)> callback);
     // The navigation a page started for a link that Ravel opens in Mini Ravel instead (RAV-189). Loading
     // this rather than the bare address keeps what the page sent with the click: the referrer (or

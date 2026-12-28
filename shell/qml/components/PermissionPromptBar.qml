@@ -219,6 +219,7 @@ Item {
             objectName: promptBar.allowObjectName
             height: promptBar.buttonHeight
             width: allowLabel.width + (promptBar.emphasizeDeny ? (promptBar.compact ? Theme.spaceMd - 2 : Theme.spaceMd) : (promptBar.compact ? Theme.spaceMd : Theme.spaceMd + 2))
+            onWidthChanged: buttons.forceLayout()
             radius: Theme.radiusButton
             color: promptBar.emphasizeDeny
                 ? (allowMouse.containsMouse ? Theme.fillHover : Theme.fillMuted)
@@ -258,6 +259,7 @@ Item {
             visible: promptBar.denyText.length > 0
             height: promptBar.buttonHeight
             width: denyLabel.implicitWidth + (promptBar.emphasizeDeny ? (promptBar.compact ? Theme.spaceMd : Theme.spaceMd + 2) : (promptBar.compact ? Theme.spaceMd - 2 : Theme.spaceMd))
+            onWidthChanged: buttons.forceLayout()
             radius: Theme.radiusButton
             color: promptBar.emphasizeDeny
                 ? (denyMouse.containsMouse

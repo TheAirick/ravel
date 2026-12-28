@@ -99,6 +99,7 @@ namespace {
 
 WebView::CanonicalTraversable* s_pendingParentTraversable = nullptr;
 std::optional<bool> s_pendingParentIsPrivate;
+bool s_pendingParentHadUserGesture = false;
 
 }
 
@@ -215,10 +216,12 @@ QVariantList selectDropdownItemsToVariant(Vector<Web::HTML::SelectItem> const& i
 
 void RavelWebViewItem::setPendingParentTraversable(
     WebView::CanonicalTraversable* traversable,
-    std::optional<bool> parentIsPrivate)
+    std::optional<bool> parentIsPrivate,
+    bool parentHadUserGesture)
 {
     s_pendingParentTraversable = traversable;
     s_pendingParentIsPrivate = traversable ? parentIsPrivate : std::nullopt;
+    s_pendingParentHadUserGesture = traversable && parentHadUserGesture;
 }
 
 void RavelWebViewItem::setNewWebViewCallback(Function<String(RavelWebViewItem* sourceView, int sourceTabId, bool activate, Web::HTML::WebViewHints const& hints, WebView::CanonicalTraversable&)> callback)
@@ -453,11 +456,13 @@ void RavelWebViewItem::ensurePageView()
                 : Web::HTML::VisibilityState::Hidden);
         adopted = true;
     } else {
+        bool parentHadUserGesture = false;
         if (s_pendingParentTraversable) {
             if (s_pendingParentIsPrivate.has_value() && *s_pendingParentIsPrivate != m_privateSession) {
                 // RAV-42 §2.1 rule 3: fail closed if popup opener privacy disagrees with target Space.
                 s_pendingParentTraversable = nullptr;
                 s_pendingParentIsPrivate.reset();
+                s_pendingParentHadUserGesture = false;
                 QPointer<RavelWebViewItem> safeThis(this);
                 QTimer::singleShot(0, this, [safeThis]() {
                     if (safeThis)
@@ -466,8 +471,10 @@ void RavelWebViewItem::ensurePageView()
                 return;
             }
             parentTraversable = *s_pendingParentTraversable;
+            parentHadUserGesture = s_pendingParentHadUserGesture;
             s_pendingParentTraversable = nullptr;
             s_pendingParentIsPrivate.reset();
+            s_pendingParentHadUserGesture = false;
         }
 
         auto page_view_or_error = RavelPageView::try_create(
@@ -487,6 +494,8 @@ void RavelWebViewItem::ensurePageView()
             return;
         }
         m_pageView = page_view_or_error.release_value();
+        if (parentTraversable.has_value() && parentHadUserGesture)
+            m_pageView->allow_next_external_url_from_user_gesture();
     }
     m_pageView->has_committed_document = handedOver
         ? s_pendingHandover->committedDocument

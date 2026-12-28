@@ -27,6 +27,7 @@
 #include <cstdio>
 #include <iostream>
 #include <mutex>
+#include <poll.h>
 #include <thread>
 #include <unistd.h>
 
@@ -70,6 +71,22 @@ public:
         m_reader = std::thread([this]() {
             char buf[2048];
             for (;;) {
+                pollfd pfd {};
+                pfd.fd = m_readFd;
+                pfd.events = POLLIN;
+                int const rc = ::poll(&pfd, 1, 40);
+                if (rc < 0)
+                    break;
+                if (rc == 0) {
+                    if (m_stop.load())
+                        break;
+                    continue;
+                }
+                if ((pfd.revents & POLLIN) == 0) {
+                    if (m_stop.load() || (pfd.revents & (POLLHUP | POLLERR | POLLNVAL)) != 0)
+                        break;
+                    continue;
+                }
                 ssize_t const n = ::read(m_readFd, buf, sizeof(buf));
                 if (n <= 0)
                     break;
@@ -107,11 +124,15 @@ private:
         if (m_savedStderr >= 0) {
             ::fflush(stderr);
             ::dup2(m_savedStderr, STDERR_FILENO);
+            m_stop.store(true);
+            if (m_reader.joinable())
+                m_reader.join();
             ::close(m_savedStderr);
             m_savedStderr = -1;
-        }
-        if (m_reader.joinable())
+        } else if (m_reader.joinable()) {
+            m_stop.store(true);
             m_reader.join();
+        }
         if (m_readFd >= 0) {
             ::close(m_readFd);
             m_readFd = -1;
@@ -120,6 +141,7 @@ private:
 
     int m_savedStderr { -1 };
     int m_readFd { -1 };
+    std::atomic<bool> m_stop { false };
     std::mutex m_mutex;
     QByteArray m_captured;
     std::thread m_reader;
@@ -551,16 +573,24 @@ void runExternalSchemeVerify(
     int const tabCountBeforeBlank = tabs->rowCount();
     bool const blankClicked = clickElementById(window, mainView, QStringLiteral("link-blank-302"));
     bool const blankPromptShown = blankClicked && EngineHarness::pumpUntil([&]() { return mainBar() != nullptr; }, 8000);
+    int const tabCountAfterBlank = tabs->rowCount();
+    int const blankCreatedTab = tabs->activeTabId();
+    auto* blankView = blankCreatedTab >= 0 ? tabs->webViewForTab(blankCreatedTab) : nullptr;
     if (auto* bar = mainBar())
         QMetaObject::invokeMethod(bar, "denyClicked");
     EngineHarness::pumpUntil([&]() { return mainBar() == nullptr; }, 3000);
-    int const blankCreatedTab = tabs->activeTabId();
-    if (tabs->rowCount() > tabCountBeforeBlank && blankCreatedTab != mainTab && blankCreatedTab >= 0)
+    if (tabCountAfterBlank > tabCountBeforeBlank && blankCreatedTab != mainTab && blankCreatedTab >= 0)
         tabs->closeTab(blankCreatedTab);
     tabs->activateTab(mainTab);
     EngineHarness::pumpMs(120);
     h.step(QStringLiteral("6.target-blank-302-delivers-prompt"),
-        blankPromptShown && !QFileInfo::exists(unityOut + QStringLiteral(".done")));
+        blankPromptShown && !QFileInfo::exists(unityOut + QStringLiteral(".done")),
+        QStringLiteral("clicked=%1 tabs=%2->%3 active=%4 pending=%5")
+            .arg(blankClicked)
+            .arg(tabCountBeforeBlank)
+            .arg(tabCountAfterBlank)
+            .arg(blankCreatedTab)
+            .arg(blankView ? blankView->externalAppPromptPending() : false));
 
     // 7. Mini Ravel (PeekWindow): frosted prompt inside Mini Ravel + exact launch!
     clearLaunchOutput(unityOut);

@@ -101,6 +101,14 @@ public:
         return true;
     }
 
+    // RAV-471: Propagate an opener tab's real user-click gesture to a newly opened target="_blank"
+    // child view so OAuth 302 redirects to custom desktop schemes reach the confirmation prompt
+    // (never auto-launching without explicit user confirmation).
+    void allow_next_external_url_from_user_gesture()
+    {
+        m_external_url_request_policy.allow_next_request();
+    }
+
     // Whether a load of the host failed before, or is getting no answer right now.
     bool failed_before(URL::URL const& url) const
     {
