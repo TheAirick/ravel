@@ -1657,7 +1657,7 @@ bool ExternalProtocolHandler::launchBoundHandler(DesktopHandlerInfo const& bound
     if (m_launchHookForTesting)
         return m_launchHookForTesting(boundHandler.execProgram, expandedArgs);
 
-    return HostEnvironment::startDetached(boundHandler.execProgram, expandedArgs);
+    return HostEnvironment::startDetachedExternalApp(boundHandler.execProgram, expandedArgs);
 }
 
 ExternalProtocolHandler::DesktopHandlerInfo ExternalProtocolHandler::handlerInfoFromEngineHandler(

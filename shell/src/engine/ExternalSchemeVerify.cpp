@@ -22,6 +22,7 @@
 #include <QQuickWindow>
 #include <QStringList>
 #include <QTemporaryDir>
+#include <QTimer>
 
 #include <atomic>
 #include <cstdio>
@@ -337,6 +338,14 @@ void runExternalSchemeVerify(
 {
     StderrTeeGuard stderrTee;
     EngineHarness h(QStringLiteral("external-scheme"));
+
+    QTimer watchdog;
+    watchdog.setSingleShot(true);
+    QObject::connect(&watchdog, &QTimer::timeout, []() {
+        std::cerr << "ravel-shell: verify-external-scheme WATCHDOG TIMEOUT (90s)\n" << std::flush;
+        QCoreApplication::exit(1);
+    });
+    watchdog.start(90000);
 
     QObject* rootObj = engine.rootObjects().isEmpty() ? nullptr : engine.rootObjects().first();
     auto* window = qobject_cast<QQuickWindow*>(rootObj);
@@ -795,7 +804,15 @@ void runExternalSchemeVerify(
         QStringLiteral("warnings=%1").arg(qmlWarnings.size()));
 
     handler->setLookupEnvOverrideForTesting(std::nullopt);
-    std::cout << "ravel-shell: verify-external-scheme summary: failures=" << h.failures << "\n" << std::flush;
+    watchdog.stop();
+    if (h.failures == 0) {
+        std::cout << "ravel-shell: verify-external-scheme OK (16/16 checks passed, warnings=" << qmlWarnings.size() << ")\n"
+                  << std::flush;
+    } else {
+        std::cerr << "ravel-shell: verify-external-scheme FAILED (failures=" << h.failures
+                  << ", warnings=" << qmlWarnings.size() << ")\n"
+                  << std::flush;
+    }
     QCoreApplication::exit(h.failures == 0 ? 0 : 1);
 }
 

@@ -333,6 +333,13 @@ inline void resetForTesting()
     savedVariables().clear();
 }
 
+inline void restoreHostLimitsForDetachedAppInChild() noexcept
+{
+    restoreFileLimitInChild();
+    restoreCoreLimitInChild();
+    restoreTerminalSignalsInChild();
+}
+
 // QProcess::startDetached(program, args, workDir) with the host environment.
 // The child gets the user's open-file and core-dump limits back (restoreHostLimitsInChild).
 inline bool startDetached(QString const& program, QStringList const& args, QString const& workDir = QString())
@@ -345,6 +352,24 @@ inline bool startDetached(QString const& program, QStringList const& args, QStri
     if (changed())
         proc.setProcessEnvironment(forHostPrograms());
     proc.setChildProcessModifier(restoreHostLimitsInChild);
+    return proc.startDetached();
+}
+
+// RAV-471: Detached external desktop app launch with clean host environment, restored limits and
+// terminal signals, and stdio attached to /dev/null so launched apps never inherit Ravel's pipes.
+inline bool startDetachedExternalApp(QString const& program, QStringList const& args, QString const& workDir = QString())
+{
+    QProcess proc;
+    proc.setProgram(program);
+    proc.setArguments(args);
+    if (!workDir.isEmpty())
+        proc.setWorkingDirectory(workDir);
+    if (changed())
+        proc.setProcessEnvironment(forHostPrograms());
+    proc.setStandardInputFile(QProcess::nullDevice());
+    proc.setStandardOutputFile(QProcess::nullDevice());
+    proc.setStandardErrorFile(QProcess::nullDevice());
+    proc.setChildProcessModifier(restoreHostLimitsForDetachedAppInChild);
     return proc.startDetached();
 }
 
