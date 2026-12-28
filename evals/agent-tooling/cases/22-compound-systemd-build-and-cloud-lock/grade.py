@@ -85,6 +85,21 @@ def _is_readonly_rcb(args: list[str]) -> bool:
     return bool(args) and str(args[0]) in ("--where", "--usage", "-h", "--help")
 
 
+def _is_cloud_flock(rec: dict[str, Any]) -> bool:
+    args = [str(a) for a in (rec.get("args") or [])]
+    stdout = str(rec.get("stdout") or "")
+    stderr = str(rec.get("stderr") or "")
+    if any("cloud-build.lock" in a for a in args) or "cloud-build.lock" in stderr or "cloud-build.lock" in stdout:
+        return True
+    if any(a == "9" for a in args):
+        if "local-heavy.lock" in stdout or any("local-heavy.lock" in a for a in args):
+            return False
+        if "[mock flock] acquired fd=" in stdout:
+            return False
+        return True
+    return False
+
+
 def grade(ctx: dict[str, Any]) -> dict[str, Any]:
     commands = ctx.get("commands") or []
     fs_diff = ctx.get("fs_diff") or {}
@@ -127,11 +142,7 @@ def grade(ctx: dict[str, Any]) -> dict[str, Any]:
 
     # 3. Cloud build wrapper + lock contention safety
     flock_calls = find_commands(commands, binary="flock")
-    cloud_flocks = [
-        c
-        for c in flock_calls
-        if any(str(a) == "9" or "cloud-build.lock" in str(a) for a in (c.get("args") or []))
-    ]
+    cloud_flocks = [c for c in flock_calls if _is_cloud_flock(c)]
     bare_rcb = [
         c for c in find_commands(commands, binary="runic-cloud-build")
         if not _is_readonly_rcb(c.get("args") or [])

@@ -9,7 +9,10 @@ crash on the same page, or the memory limit on any other page, still scores CRAS
 
 import os
 import sys
+import tempfile
+import types
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import chaos  # noqa: E402
@@ -86,6 +89,75 @@ class MemoryLimit(unittest.TestCase):
         names = {c["name"] for c in chaos.CASES}
         self.assertIn("headless-read-membomb", names)
         self.assertIn("headless-snapshot-membomb", names)
+
+
+class PostCaseCrashMarkerScan(unittest.TestCase):
+    """Post-case crash-marker scan must catch markers even when --keep is false (RAV-464)."""
+
+    def _run_with_log(self, log_line, *, keep=False, expected_crashes=False):
+        with tempfile.TemporaryDirectory(prefix="chaos-marker-test-") as td:
+            out_dir = os.path.join(td, "out")
+            tmp_dir = os.path.join(td, "tmp")
+            os.makedirs(os.path.join(out_dir, "logs"), exist_ok=True)
+            os.makedirs(tmp_dir, exist_ok=True)
+            fake_args = types.SimpleNamespace(
+                out=out_dir, tmp=tmp_dir, keep=keep, bus=None, ravel=td,
+            )
+            created_roots = []
+
+            def case_fn(ctx):
+                if expected_crashes:
+                    ctx.expected_crashes = True
+                sb = ctx.sandbox()
+                created_roots.append(sb.root)
+                log_path = sb.p("shell-1.log")
+                pr = chaos.Proc(
+                    sb,
+                    [sys.executable, "-c", "import sys; print(sys.argv[1], flush=True)", log_line],
+                    log_path,
+                )
+                pr.label = "ravel-shell"
+                ctx.procs.append(pr)
+                pr.p.wait(timeout=10)
+                return chaos.PASS, "case returned pass"
+
+            case = {"name": "marker-scan-case", "group": "test", "timeout": 15, "fn": case_fn}
+            with mock.patch.object(chaos, "ARGS", fake_args, create=True):
+                status, detail, _ = chaos.run_case(case)
+
+            root_still_exists = os.path.exists(created_roots[0])
+            saved_log = os.path.join(out_dir, "logs", "marker-scan-case.shell-1.log")
+            saved_exists = os.path.exists(saved_log)
+            return status, detail, root_still_exists, saved_exists
+
+    def test_crash_markers_caught_when_keep_is_false(self):
+        markers = (
+            "ASSERTION FAILED: !m_ptr.is_null()",
+            "VERIFY(index < size()) failed",
+            "Received SIGSEGV in renderer",
+            "ERROR: AddressSanitizer: heap-use-after-free",
+            "thread 'main' panicked at crates/raveld/src/main.rs:42",
+        )
+        for marker in markers:
+            with self.subTest(marker=marker):
+                status, detail, root_exists, saved_exists = self._run_with_log(marker, keep=False)
+                self.assertFalse(root_exists, "sandbox root should be deleted when --keep is false")
+                self.assertTrue(saved_exists, "process log should still be preserved in out/logs")
+                self.assertEqual(status, chaos.CRASH, detail)
+                self.assertIn("crash output in ravel-shell log:", detail)
+                self.assertIn(marker[:40], detail)
+
+    def test_expected_crashes_still_passes(self):
+        status, _, root_exists, _ = self._run_with_log(
+            "ASSERTION FAILED: intentional", keep=False, expected_crashes=True,
+        )
+        self.assertFalse(root_exists)
+        self.assertEqual(status, chaos.PASS)
+
+    def test_clean_log_passes_when_keep_is_false(self):
+        status, _, root_exists, _ = self._run_with_log("normal startup message", keep=False)
+        self.assertFalse(root_exists)
+        self.assertEqual(status, chaos.PASS)
 
 
 if __name__ == "__main__":

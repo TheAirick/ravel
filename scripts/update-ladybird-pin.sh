@@ -21,6 +21,18 @@
 # Exits 0 when the pin was written (or already matched), 3 on a network/Nix problem, 2 on usage.
 set -uo pipefail
 
+PIN_PATH=""
+PIN_BACKUP=""
+PIN_COMMITTED=0
+
+cleanup_pin_backup() {
+  if [ "$PIN_COMMITTED" != 1 ] && [ -n "$PIN_BACKUP" ] && [ -f "$PIN_BACKUP" ] && [ -n "$PIN_PATH" ]; then
+    cp "$PIN_BACKUP" "$PIN_PATH" 2>/dev/null || true
+  fi
+  [ -n "$PIN_BACKUP" ] && rm -f "$PIN_BACKUP"
+  PIN_BACKUP=""
+}
+
 main() {
   local root rev="master" print_source=0
   root=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
@@ -62,9 +74,8 @@ main() {
   # Normalise to UTC Z form, as the pin has always been written.
   date=$(date -u -d "$date" +%Y-%m-%dT%H:%M:%SZ)
 
-  local old_rev old_cargo
+  local old_rev
   old_rev=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["rev"])' "$pin")
-  old_cargo=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["cargo_deps_hash"])' "$pin")
   if [ "$old_rev" = "$sha" ]; then
     echo "update-ladybird-pin: pin already is $sha" >&2
     [ "$print_source" = 1 ] && echo "$store"
@@ -112,23 +123,35 @@ open(path, "w").write(json.dumps(d, indent=2) + "\n")
 EOF
   }
 
+  # Save an exact copy of pins/ladybird.json before modifying it, and restore byte-for-byte on failure.
+  PIN_PATH=$pin
+  PIN_COMMITTED=0
+  PIN_BACKUP=$(mktemp "${TMPDIR:-/tmp}/update-ladybird-pin-XXXXXX") || return 3
+  cp "$pin" "$PIN_BACKUP" || { rm -f "$PIN_BACKUP"; PIN_BACKUP=""; return 3; }
+  trap cleanup_pin_backup EXIT
+  trap 'cleanup_pin_backup; exit 130' INT
+  trap 'cleanup_pin_backup; exit 143' TERM
+
   # The vendor directory's hash: build it with a placeholder and read the real one back.
   local fake="sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" slot=() out got
   command -v runic-build-slot >/dev/null 2>&1 && slot=(runic-build-slot ladybird-pin-cargo-vendor --)
-  write_pin "$fake" || return 3
+  write_pin "$fake" || { cleanup_pin_backup; return 3; }
   out=$(cd "$root" && "${slot[@]}" nix build --no-link ".#ladybird-engine.cargoDeps" 2>&1)
   got=$(printf '%s\n' "$out" | sed -n -E 's/^[[:space:]]*got:[[:space:]]*(sha256-[A-Za-z0-9+/=]+).*/\1/p' | tail -n1)
   if [ -z "$got" ]; then
     printf '%s\n' "$out" | tail -n 20 >&2
-    echo "update-ladybird-pin: could not compute cargo_deps_hash; restoring the old value" >&2
-    write_pin "$old_cargo"
+    echo "update-ladybird-pin: could not compute cargo_deps_hash; restoring original $pin" >&2
+    cleanup_pin_backup
     return 3
   fi
-  write_pin "$got" || return 3
+  write_pin "$got" || { cleanup_pin_backup; return 3; }
   if ! (cd "$root" && "${slot[@]}" nix build --no-link ".#ladybird-engine.cargoDeps" >/dev/null 2>&1); then
-    echo "update-ladybird-pin: the vendor directory does not build with $got" >&2
+    echo "update-ladybird-pin: the vendor directory does not build with $got; restoring original $pin" >&2
+    cleanup_pin_backup
     return 3
   fi
+  PIN_COMMITTED=1
+  cleanup_pin_backup
   echo "update-ladybird-pin: $old_rev -> $sha ($date)" >&2
   echo "update-ladybird-pin:   src_hash $src_hash, cargo_deps_hash $got" >&2
   [ "$print_source" = 1 ] && echo "$store"
