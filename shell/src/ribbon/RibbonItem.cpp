@@ -173,6 +173,9 @@ void RibbonItem::setRunning(bool running)
         m_window->update();
     } else {
         disconnect(m_frames);
+        m_frames = {};
+        if (!running)
+            m_clock.invalidate();
     }
     emit runningChanged();
 }
@@ -188,11 +191,20 @@ void RibbonItem::itemChange(ItemChange change, ItemChangeData const& data)
 
 void RibbonItem::watch(QQuickWindow* window)
 {
+    disconnect(m_frames);
+    m_frames = {};
     if (m_window)
         m_window->removeEventFilter(this);
     m_window = window;
-    if (m_window)
+    if (m_window) {
         m_window->installEventFilter(this);
+        if (m_running) {
+            if (!m_clock.isValid())
+                m_clock.start();
+            m_frames = connect(m_window, &QQuickWindow::afterAnimating, this, &RibbonItem::tick);
+            m_window->update();
+        }
+    }
 }
 
 bool RibbonItem::eventFilter(QObject* watched, QEvent* event)
@@ -211,6 +223,8 @@ double RibbonItem::framePeriod() const
 
 void RibbonItem::tick()
 {
+    if (!m_window)
+        return;
     m_window->update();
     if (m_clockByHand)
         return;

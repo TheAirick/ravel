@@ -129,64 +129,43 @@ void TabManager::connectConfigSignals()
         m_configSidebarCollapsedConn = {};
     }
     if (auto* cfg = effectiveConfig()) {
-        auto currentAutomationAllowAuth = [this](RavelConfig const* c) -> bool {
-            if (!c)
-                return false;
-            QString autoId = QStringLiteral("automation");
-            QString autoName = QStringLiteral("Automation");
-            for (auto const& ws : m_workspaces) {
-                if (isAutomationWorkspace(ws.id)) {
-                    autoId = ws.id;
-                    autoName = ws.name;
-                    break;
-                }
-            }
-            return c->spaceAutomationAllowAuth(autoId, autoName);
-        };
         m_lastAutomationSpaceConfigEnabled = cfg->automationSpaceEnabled();
         m_lastAutomationSpaceEffective = isAutomationSpaceEffectivelyEnabled();
-        m_lastAutomationAllowAuth = currentAutomationAllowAuth(cfg);
-        m_configChangedConn = QObject::connect(cfg, &RavelConfig::configChanged, this, [this, currentAutomationAllowAuth]() {
+        m_configChangedConn = QObject::connect(cfg, &RavelConfig::configChanged, this, [this]() {
             emit loginsPolicyAboutToApply();
             auto* curCfg = effectiveConfig();
             if (!curCfg || !curCfg->automationEnabled())
                 clearAllAgentStates();
             syncAutomationSpaceState(/*createdOnEnableTransition=*/true);
-            // Emit WorkspaceSandboxedRole updates for any Space whose logins mode changed, and
-            // for Automation Space agent tabs when signed-in reads flip on/off (RAV-42 §2.2, RAV-49 S2).
+            // Emit WorkspaceSandboxedRole updates for any Space whose effective logins mode changed
+            // (including Automation Space when allow_agent_auth toggles while logins == "shared").
             // Sync privateSession synchronously on attached views so no request or read can observe
             // the stale session jar while waiting for QML bindings.
             QSet<QString> changedSpaces;
             QSet<QString> authRevokedSpaces;
             for (auto const& ws : m_workspaces) {
                 bool const nowSandboxed = isWorkspaceSandboxed(ws.id);
-                bool const prevSandboxed = m_lastWorkspaceSandboxed.value(ws.id, false);
+                bool const prevSandboxed = m_lastWorkspaceSandboxed.value(ws.id, nowSandboxed);
                 m_lastWorkspaceSandboxed.insert(ws.id, nowSandboxed);
                 if (prevSandboxed != nowSandboxed)
                     changedSpaces.insert(ws.id);
 
                 bool const nowAllowAuth = curCfg && curCfg->spaceAutomationAllowAuth(ws.id, ws.name);
-                bool const prevAllowAuth = m_lastWorkspaceAllowAuth.value(ws.id, false);
+                bool const prevAllowAuth = m_lastWorkspaceAllowAuth.value(ws.id, nowAllowAuth);
                 m_lastWorkspaceAllowAuth.insert(ws.id, nowAllowAuth);
                 if (prevAllowAuth && !nowAllowAuth)
                     authRevokedSpaces.insert(ws.id);
             }
-            bool const nowAutoAllowAuth = currentAutomationAllowAuth(curCfg);
-            bool const autoAllowAuthChanged = (nowAutoAllowAuth != m_lastAutomationAllowAuth);
-            m_lastAutomationAllowAuth = nowAutoAllowAuth;
             QList<int> agentStateClearIds;
             for (int i = 0; i < m_tabs.size(); ++i) {
                 int const tabId = m_tabs.at(i).id;
                 QString const wsId = m_tabs.at(i).workspaceId;
                 bool const isEssential = m_tabs.at(i).isEssential;
-                bool const isAgentOpened = m_tabs.at(i).agentOpened;
                 bool const isLoaded = m_tabs.at(i).isLoaded;
                 bool const affectedBySpaceLogins = !isEssential && changedSpaces.contains(wsId);
-                bool const affectedByAutoAuth = autoAllowAuthChanged && !isEssential
-                    && isAgentOpened && isAutomationWorkspace(wsId);
                 bool const wantSandboxed = isTabSandboxedSession(m_tabs.at(i));
                 bool const viewMismatched = m_tabs.at(i).webView && m_tabs.at(i).webView->privateSession() != wantSandboxed;
-                if (affectedBySpaceLogins || affectedByAutoAuth || viewMismatched) {
+                if (affectedBySpaceLogins || viewMismatched) {
                     if (!isLoaded) {
                         unloadForSessionBoundary(tabId);
                         if (auto const* refreshed = tabById(tabId); refreshed && refreshed->webView && refreshed->webView->privateSession() != wantSandboxed)
@@ -219,12 +198,7 @@ void TabManager::connectConfigSignals()
             }
             emit workspacesChanged();
         });
-        m_lastWorkspaceSandboxed.clear();
-        m_lastWorkspaceAllowAuth.clear();
-        for (auto const& ws : m_workspaces) {
-            m_lastWorkspaceSandboxed.insert(ws.id, isWorkspaceSandboxed(ws.id));
-            m_lastWorkspaceAllowAuth.insert(ws.id, cfg->spaceAutomationAllowAuth(ws.id, ws.name));
-        }
+        resetWorkspacePolicySnapshots();
         m_configSidebarWidthConn = QObject::connect(cfg, &RavelConfig::sidebarWidthChanged, this, &TabManager::scheduleSessionSave);
         m_configSidebarCollapsedConn = QObject::connect(cfg, &RavelConfig::sidebarCollapsedChanged, this, &TabManager::scheduleSessionSave);
     }
@@ -1553,8 +1527,8 @@ bool TabManager::activateTab(int tabId)
 
     int const prevActiveId = m_activeTabId;
     auto const* prevActiveEntry = (prevActiveId >= 0 && prevActiveId != tabId) ? tabById(prevActiveId) : nullptr;
-    int const literalPrev = (prevActiveId >= 0 && prevActiveId != tabId)
-        ? ((prevActiveEntry && prevActiveEntry->isDraftTab) ? m_draftReturnTabId : prevActiveId)
+    int const literalPrev = prevActiveEntry
+        ? (prevActiveEntry->isDraftTab ? m_draftReturnTabId : prevActiveId)
         : (m_startPageState == QLatin1String("draft") ? m_draftReturnTabId : -1);
 
     // Switching to another tab discards any untouched draft tab silently.

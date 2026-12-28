@@ -783,6 +783,17 @@ public:
     // back in the page's window.__ravelPlayResult. False when the tab has no resume point left.
     bool setResumePlaybackOnRestore(int tabId, bool play, quint64 seq = 0);
     Q_INVOKABLE void setConfigForTesting(Ravel::RavelConfig* cfg);
+    int previousVisitedTabIdForTesting() const { return m_previousVisitedTabId; }
+    int hoveredPaneTabIdForTesting() const { return m_hoveredPaneTabId; }
+    void setHoveredPaneTabIdForTesting(int tabId) { m_hoveredPaneTabId = tabId; }
+    bool hasLastWorkspaceSandboxedForTesting(QString const& workspaceId) const
+    {
+        return m_lastWorkspaceSandboxed.contains(workspaceId);
+    }
+    bool lastWorkspaceSandboxedForTesting(QString const& workspaceId) const
+    {
+        return m_lastWorkspaceSandboxed.value(workspaceId, false);
+    }
 
     // Essentials & Stacks (§2.5, §3.1–§3.6)
     Q_INVOKABLE void setTabEssential(int tabId, bool essential);
@@ -1270,6 +1281,7 @@ private:
     void pruneCollapsedKeptTabs();
     void syncCollapsedKeptTabs();
     bool closeTabInternal(int tabId, bool quiet, int miniRavelUndo = 0);
+    bool teardownAndRemoveClosingTab(int tabId);
     int createDraftWebsiteTab(QString const& url);
     int newTabInsertIndexForWorkspace(QString const& workspaceId) const;
     void removeUntouchedDraftTabs(int* adjustIndex = nullptr);
@@ -1392,6 +1404,8 @@ private:
     };
     QVector<int> visibleTabOrderForActiveWorkspace() const;
     void connectConfigSignals();
+    void seedWorkspacePolicySnapshot(WorkspaceEntry const& ws);
+    void resetWorkspacePolicySnapshots();
     void syncAutomationSpaceState(bool createdOnEnableTransition);
     void scheduleSessionSave();
     void notifyBeforeTabWake(int tabId);
@@ -1578,7 +1592,6 @@ private:
     QString m_sessionNotice;
     QHash<QString, bool> m_lastWorkspaceSandboxed;
     QHash<QString, bool> m_lastWorkspaceAllowAuth;
-    bool m_lastAutomationAllowAuth { false };
     bool m_lastAutomationSpaceConfigEnabled { true };
     bool m_lastAutomationSpaceEffective { false };
     QHash<QString, QString> m_spaceAttention;

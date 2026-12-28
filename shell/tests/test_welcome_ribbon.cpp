@@ -1,14 +1,20 @@
 // RAV-182, RAV-201: the road and the run of the welcome's ribbon, without a window or graphics.
 
+#include "ribbon/RibbonItem.h"
 #include "ribbon/RibbonLook.h"
 #include "ribbon/RibbonMesh.h"
 #include "ribbon/RibbonMotion.h"
 #include "ribbon/RibbonTrack.h"
 
+#include <QCoreApplication>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QGuiApplication>
 #include <QPainter>
+#include <QQuickWindow>
 #include <QSvgRenderer>
+#include <QThread>
+#include <QUrl>
 
 #include <cmath>
 #include <iostream>
@@ -175,6 +181,57 @@ void checkOrder()
     check(out && !mesh.indices.empty(), "mesh.nothing-in-sight-while-waiting");
 }
 
+// RAV-464: detaching a running RibbonItem from its QQuickWindow must disconnect afterAnimating
+// and survive signals from the old window without null-dereferencing m_window in tick().
+void checkWindowDetachWhileRunning()
+{
+    QQuickWindow window1;
+    QQuickWindow window2;
+    RibbonItem item;
+    item.setParentItem(window1.contentItem());
+    item.setSize(QSizeF(1280, 800));
+    item.setProperty("mark", at({ 1280, 800 }).mark);
+    item.setProperty("icon", QUrl::fromLocalFile(QStringLiteral(RAVEL_SHELL_SOURCE_DIR "/qml/icons/ravel.svg")));
+    item.assumeGraphics(RibbonItem::Graphics::Card);
+    item.assumeRefresh(60.0);
+    item.run();
+
+    QElapsedTimer waitTimer;
+    waitTimer.start();
+    while (!item.isRunning() && waitTimer.elapsed() < 5000)
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    check(item.isRunning() && item.window() == &window1, "item.starts-running-attached");
+    if (!item.isRunning()) {
+        item.setParentItem(nullptr);
+        return;
+    }
+
+    int movedCount = 0;
+    QObject::connect(&item, &RibbonItem::moved, [&]() { ++movedCount; });
+
+    emit window1.afterAnimating();
+    check(movedCount == 1, "item.ticks-while-attached", std::to_string(movedCount));
+
+    // Detach while running: old window's afterAnimating must neither crash nor advance the ribbon.
+    item.setParentItem(nullptr);
+    check(item.window() == nullptr && item.isRunning(), "item.detached-while-running");
+    emit window1.afterAnimating();
+    check(movedCount == 1, "item.old-window-disconnected-on-detach", std::to_string(movedCount));
+
+    // Reattach to a new window while still running: new window drives frames, old window stays disconnected.
+    item.setParentItem(window2.contentItem());
+    QThread::msleep(25);
+    emit window1.afterAnimating();
+    check(movedCount == 1, "item.old-window-stays-disconnected-after-reattach", std::to_string(movedCount));
+    emit window2.afterAnimating();
+    check(movedCount == 2, "item.reattached-window-drives-ticks", std::to_string(movedCount));
+
+    // Detach again before destruction: window2's afterAnimating must not crash either.
+    item.setParentItem(nullptr);
+    emit window2.afterAnimating();
+    check(movedCount == 2, "item.reattached-window-disconnected-on-detach", std::to_string(movedCount));
+}
+
 }
 
 int main(int argc, char** argv)
@@ -185,6 +242,7 @@ int main(int argc, char** argv)
         checkRoadAndRun(size);
     checkIcon();
     checkOrder();
+    checkWindowDetachWhileRunning();
     std::cout << (failed ? "FAILED " : "OK ") << failed << " failing\n";
     return failed ? 1 : 0;
 }

@@ -1279,6 +1279,66 @@ void testStoppedButStillLoadingTabRefreezesBacksOffAndUnloads()
         QStringLiteral("a tab still loading after its stop unloads on the retry, without another stop (stops %1)").arg(stops));
 }
 
+void testDeclinedCanStopLoadingRefreezesAndBacksOff()
+{
+    QHash<int, quint32> blockers;
+    int stopCalls = 0;
+    int canStopCalls = 0;
+    bool allowStop = false;
+    LifecycleFixture fx(QStringLiteral(
+        "[lifecycle]\n"
+        "enabled = true\n"
+        "freeze_after = \"2m\"\n"
+        "discard_after = \"30m\"\n"));
+    int const active = fx.tabs.createTab(QStringLiteral("https://active.example"), true);
+    int const loading = fx.tabs.createTab(QStringLiteral("https://blocked-loading.example"), false);
+    fx.tabs.activateTab(active);
+    blockers = { { loading, DiscardBlocker::Loading } };
+    fx.mgr.setDiscardSignalsForTesting(
+        [&](int tabId, DiscardReason) -> quint32 { return blockers.value(tabId, DiscardBlocker::None); },
+        [](int) { return true; });
+    fx.mgr.setStopLoadingForTesting([&](int tabId) {
+        ++stopCalls;
+        blockers.remove(tabId);
+    });
+    fx.mgr.setCanStopLoadingForTesting([&](int, DiscardReason) {
+        ++canStopCalls;
+        return allowStop;
+    });
+    fx.mgr.freezer().associateTabWithPid(loading, 78011);
+    fx.tabs.setTabLastActivatedMsForTesting(loading, fx.now - 10LL * 60LL * 1000LL);
+    fx.sweep();
+    expect(fx.tabs.tabLifecycleState(loading) == QStringLiteral("frozen"),
+        QStringLiteral("RAV-464: hidden loading tab starts frozen before unload attempt"));
+
+    // Due to unload, but upstream refuses canStopLoading(): must decline through the full path
+    // (no stopLoading call, tab refreezes, retry back-off set, StateNotKept recorded).
+    fx.now += 25LL * 60LL * 1000LL;
+    fx.sweep();
+    expect(canStopCalls == 1 && stopCalls == 0,
+        QStringLiteral("RAV-464: refused canStopLoading does not invoke stopLoading (canStop=%1 stop=%2)").arg(canStopCalls).arg(stopCalls));
+    expect(!fx.tabs.isTabUnloaded(loading) && fx.tabs.tabLifecycleState(loading) == QStringLiteral("frozen"),
+        QStringLiteral("RAV-464: refused canStopLoading refreezes the thawed tab (state %1)").arg(fx.tabs.tabLifecycleState(loading)));
+    expect(fx.mgr.discardRetryAfterMs(loading) == fx.now + TabLifecycleManager::kDiscardDeclinedRetryMs,
+        QStringLiteral("RAV-464: refused canStopLoading sets declined retry back-off (%1)").arg(fx.mgr.discardRetryAfterMs(loading)));
+    expect((fx.mgr.lastDiscardBlockers(loading) & DiscardBlocker::StateNotKept) != 0,
+        QStringLiteral("RAV-464: refused canStopLoading records StateNotKept blocker"));
+
+    // Next sweep inside back-off must not thaw or re-enter the retry loop.
+    fx.now += 15LL * 1000LL;
+    fx.sweep();
+    expect(canStopCalls == 1 && stopCalls == 0 && fx.tabs.tabLifecycleState(loading) == QStringLiteral("frozen")
+            && !fx.tabs.isTabUnloaded(loading),
+        QStringLiteral("RAV-464: tab stays frozen and does not retry during back-off (canStop=%1)").arg(canStopCalls));
+
+    // Once back-off expires and upstream permits stopping the load, the tab unloads cleanly.
+    allowStop = true;
+    fx.now += TabLifecycleManager::kDiscardDeclinedRetryMs;
+    fx.sweep();
+    expect(canStopCalls == 2 && stopCalls == 1 && fx.tabs.isTabUnloaded(loading),
+        QStringLiteral("RAV-464: tab retries and unloads once back-off expires and canStopLoading succeeds"));
+}
+
 void testActivationThawsEveryProcessBeforeShowing()
 {
     LifecycleFixture fx(QStringLiteral(
@@ -5124,6 +5184,7 @@ int main(int argc, char** argv)
     testPsiPrefersTabsWhoseDiscardEndsAProcess();
     testStuckLoadingTabStillUnloadsAndBigTabsGoFirst();
     testStoppedButStillLoadingTabRefreezesBacksOffAndUnloads();
+    testDeclinedCanStopLoadingRefreezesAndBacksOff();
     testFormResultUnloadsOnlyUnderMemoryPressure();
     testActivationThawsEveryProcessBeforeShowing();
     testVisibleGuardUsesFreshProcessSets();
