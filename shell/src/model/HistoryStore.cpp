@@ -1,4 +1,5 @@
 #include "model/HistoryStore.h"
+#include "model/StatePath.h"
 
 #include "config/RavelConfig.h"
 #include "engine/ErrorPage.h"
@@ -17,14 +18,12 @@
 #include <QJsonObject>
 #include <QJSEngine>
 #include <QSet>
-#include <QStandardPaths>
 #include <QUrl>
 
 #include <algorithm>
 #include <chrono>
 #include <iostream>
-
-#include <pthread.h>
+#include <thread>
 
 namespace Ravel {
 
@@ -113,12 +112,7 @@ HistoryStore* HistoryStore::create(QQmlEngine*, QJSEngine*)
 
 QString HistoryStore::defaultHistoryPath()
 {
-    QString stateHome = qEnvironmentVariable("XDG_STATE_HOME").trimmed();
-    if (stateHome.isEmpty())
-        stateHome = QStandardPaths::writableLocation(QStandardPaths::GenericStateLocation).trimmed();
-    if (stateHome.isEmpty())
-        stateHome = QDir::homePath() + QStringLiteral("/.local/state");
-    return QDir(stateHome).filePath(QStringLiteral("ravel/history.json"));
+    return stateFilePath(QStringLiteral("ravel/history.json"));
 }
 
 QString HistoryStore::sanitizeUrlForHistory(QString const& rawUrl)
@@ -714,15 +708,7 @@ bool HistoryStore::saveNow()
         return false;
     }
 
-    quint64 seq = 0;
-    {
-        std::lock_guard lock(m_mutex);
-        if (m_pending.has_value()) {
-            m_pending.reset();
-            m_idle.notify_all();
-        }
-        seq = m_nextSeq++;
-    }
+    quint64 const seq = m_writer.reserveSyncWrite();
     SaveSnapshot const snap = captureSnapshot(seq);
     std::lock_guard writeLock(m_writeMutex);
     bool const ok = writeSnapshotLocked(snap);
@@ -746,91 +732,53 @@ void HistoryStore::saveInBackground()
         return;
     }
 
-    quint64 seq = 0;
-    {
-        std::lock_guard lock(m_mutex);
-        if (m_stop)
-            return;
-        seq = m_nextSeq++;
-        SaveSnapshot snap = captureSnapshot(seq);
-        m_pending = std::move(snap);
-        if (!m_thread.joinable())
-            m_thread = std::thread([this]() { workerRun(); });
-    }
+    if (!m_writer.submit([this](quint64 seq) { return captureSnapshot(seq); }))
+        return;
     m_dirty = false;
     if (m_entries.isEmpty() && m_explicitlyCleared)
         m_explicitlyCleared = false;
-    m_wake.notify_one();
 }
 
-void HistoryStore::workerRun()
+void HistoryStore::writeInBackground(SaveSnapshot snap)
 {
-    pthread_setname_np(pthread_self(), "ravel-history");
-    for (;;) {
-        SaveSnapshot snap;
-        {
-            std::unique_lock lock(m_mutex);
-            m_wake.wait(lock, [this]() { return m_stop || m_pending.has_value(); });
-            if (!m_pending.has_value())
-                return;
-            snap = std::move(*m_pending);
-            m_pending.reset();
-            m_inFlight = true;
-        }
+    int const testDelayMs = m_writeDelayMsForTesting.load(std::memory_order_relaxed);
+    if (testDelayMs > 0)
+        std::this_thread::sleep_for(std::chrono::milliseconds(testDelayMs));
 
-        int const testDelayMs = m_writeDelayMsForTesting.load(std::memory_order_relaxed);
-        if (testDelayMs > 0)
-            std::this_thread::sleep_for(std::chrono::milliseconds(testDelayMs));
+    bool writeOk = false;
+    bool stillRelevantAfterFail = false;
+    {
+        std::lock_guard writeLock(m_writeMutex);
+        writeOk = writeSnapshotLocked(snap);
+        if (!writeOk)
+            stillRelevantAfterFail = (snap.seq >= m_lastCommittedSeq);
+    }
+    bool const snapExplicitlyCleared = snap.explicitlyCleared;
+    quint64 const snapSeq = snap.seq;
+    snap.entries.clear();
+    snap.hostFavicons.clear();
+    snap.hostFaviconOrder.clear();
 
-        bool writeOk = false;
-        bool stillRelevantAfterFail = false;
-        {
-            std::lock_guard writeLock(m_writeMutex);
-            writeOk = writeSnapshotLocked(snap);
-            if (!writeOk)
-                stillRelevantAfterFail = (snap.seq >= m_lastCommittedSeq);
-        }
-        bool const snapExplicitlyCleared = snap.explicitlyCleared;
-        quint64 const snapSeq = snap.seq;
-        snap.entries.clear();
-        snap.hostFavicons.clear();
-        snap.hostFaviconOrder.clear();
-
-        if (!writeOk && stillRelevantAfterFail) {
-            QPointer<HistoryStore> self(this);
-            QMetaObject::invokeMethod(
-                this,
-                [self, snapSeq, snapExplicitlyCleared]() {
-                    if (!self || self->m_shutdown)
-                        return;
-                    bool hasNewer = false;
-                    {
-                        std::lock_guard lock(self->m_mutex);
-                        hasNewer = self->m_nextSeq > snapSeq + 1;
-                    }
-                    if (!hasNewer) {
-                        self->m_dirty = true;
-                        if (snapExplicitlyCleared && self->m_entries.isEmpty())
-                            self->m_explicitlyCleared = true;
-                    }
-                },
-                Qt::QueuedConnection);
-        }
-
-        {
-            std::lock_guard lock(m_mutex);
-            m_inFlight = false;
-        }
-        m_idle.notify_all();
+    if (!writeOk && stillRelevantAfterFail) {
+        QPointer<HistoryStore> self(this);
+        QMetaObject::invokeMethod(
+            this,
+            [self, snapSeq, snapExplicitlyCleared]() {
+                if (!self || self->m_shutdown)
+                    return;
+                if (!self->m_writer.hasNewer(snapSeq)) {
+                    self->m_dirty = true;
+                    if (snapExplicitlyCleared && self->m_entries.isEmpty())
+                        self->m_explicitlyCleared = true;
+                }
+            },
+            Qt::QueuedConnection);
     }
 }
 
 bool HistoryStore::waitForIdle(int timeoutMs)
 {
-    std::unique_lock lock(m_mutex);
-    return m_idle.wait_for(lock, std::chrono::milliseconds(std::max(0, timeoutMs)), [this]() {
-        return !m_inFlight && !m_pending.has_value();
-    });
+    return m_writer.waitForIdle(timeoutMs);
 }
 
 void HistoryStore::shutdown()
@@ -849,13 +797,7 @@ void HistoryStore::shutdown()
             disconnect(c);
     }
     m_webViewConns.clear();
-    {
-        std::lock_guard lock(m_mutex);
-        m_stop = true;
-    }
-    m_wake.notify_all();
-    if (m_thread.joinable())
-        m_thread.join();
+    m_writer.shutdown(CoalescingWriter<SaveSnapshot>::Shutdown::Drain);
 }
 
 void HistoryStore::bindTabManager(TabManager* manager)
@@ -949,11 +891,7 @@ void HistoryStore::handleTabClosed(int tabId)
 void HistoryStore::clearForTesting()
 {
     m_saveTimer.stop();
-    {
-        std::lock_guard lock(m_mutex);
-        m_pending.reset();
-        m_idle.notify_all();
-    }
+    m_writer.reserveSyncWrite(); // Cancel pending work and invalidate queued failure callbacks.
     waitForIdle();
     m_dirty = false;
     m_restoredFromBackup = false;

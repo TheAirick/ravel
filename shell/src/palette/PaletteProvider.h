@@ -178,7 +178,6 @@ private:
     QPointer<RavelConfig> m_configOverride;
     QPointer<TabLifecycleManager> m_lifecycleManager;
     QPointer<FallbackLauncher> m_fallbackLauncher;
-    QPointer<WorkspacesModel> m_workspacesModel;
     QPointer<HistoryStore> m_historyStore;
     QMetaObject::Connection m_configConn;
 

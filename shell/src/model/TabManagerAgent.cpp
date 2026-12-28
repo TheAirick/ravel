@@ -3,6 +3,8 @@
 #include "config/RavelConfig.h"
 #include "engine/RavelWebViewItem.h"
 
+#include <utility>
+
 namespace Ravel {
 
 QString TabManager::sanitizeAgentName(QString const& raw)
@@ -111,61 +113,74 @@ bool TabManager::leaveTabForUser(int tabId, QString const& agentName)
     return true;
 }
 
-bool TabManager::claimLeftForUserTabIfNeeded(int tabId)
+void TabManager::resetAgentState(int row, AgentReset mode, QList<int> roles)
+{
+    TabEntry& tab = m_tabs[row];
+    int const tabId = tab.id;
+    bool const wasSandboxed = isTabSandboxedSession(tab);
+    bool const wasTakenOver = tab.agentTakenOver;
+    bool const wasActive = std::exchange(tab.agentActive, false);
+    bool const wasPaused = std::exchange(tab.agentPaused, false);
+    bool const wasLive = std::exchange(tab.agentLive, false);
+    tab.agentBusy = false;
+    tab.agentTakenOver = mode != AgentReset::Clear;
+
+    // RAV-146: disabling automation preserves tabs left for the user, including their mute state.
+    bool const releaseOpened = tab.agentOpened && (mode != AgentReset::Clear || !tab.leftForUser);
+    if (releaseOpened)
+        tab.agentOpened = false;
+    bool const wasLeft = mode != AgentReset::Clear && tab.leftForUser;
+    if (wasActive)
+        roles.append(AgentActiveRole);
+    if (wasPaused)
+        roles.append(AgentPausedRole);
+    if (releaseOpened)
+        roles.append(AgentOpenedRole);
+    if (wasLive)
+        roles.append(AgentLiveRole);
+    if (wasLeft) {
+        tab.leftForUser = false;
+        roles.append(LeftForUserRole);
+    }
+    if (mode != AgentReset::Clear && !tab.leftByAgent.isEmpty()) {
+        tab.leftByAgent.clear();
+        roles.append(LeftByAgentRole);
+    }
+    if (mode != AgentReset::TakeOver && releaseOpened && tab.isMuted) {
+        tab.isMuted = false;
+        if (tab.webView)
+            tab.webView->setMuted(false);
+        roles.append(IsMutedRole);
+    }
+    bool const nowSandboxed = isTabSandboxedSession(tab);
+    if (mode == AgentReset::Claim || wasSandboxed != nowSandboxed) {
+        if (tab.webView && tab.webView->privateSession() != nowSandboxed)
+            tab.webView->setPrivateSession(nowSandboxed);
+        if (mode != AgentReset::Claim)
+            roles.append(WorkspaceSandboxedRole);
+    }
+    if (!roles.isEmpty())
+        emitRowDataChanged(row, roles);
+    if (mode == AgentReset::TakeOver && releaseOpened)
+        setTabMuted(tabId, false);
+    if (wasActive)
+        emit tabAgentActiveChanged(tabId, false);
+    if (wasPaused)
+        emit tabAgentPausedChanged(tabId, false);
+    if (wasLeft)
+        emit tabLeftForUserChanged(tabId, false);
+    if (mode == AgentReset::Claim && !wasTakenOver)
+        emit tabAgentTakenOver(tabId);
+    if (wasLeft)
+        scheduleSessionSave();
+}
+
+bool TabManager::claimLeftForUserTabIfNeeded(int tabId, QList<int> roles)
 {
     int const row = findIndexById(tabId);
     if (row < 0 || !m_tabs[row].leftForUser)
         return false;
-
-    TabEntry& tab = m_tabs[row];
-    bool const wasAgentOpened = tab.agentOpened;
-    bool const wasAgentActive = tab.agentActive;
-    bool const wasAgentPaused = tab.agentPaused;
-    bool const wasAgentLive = tab.agentLive;
-    bool const wasTakenOver = tab.agentTakenOver;
-    bool const hadAgentName = !tab.leftByAgent.isEmpty();
-
-    tab.leftForUser = false;
-    tab.leftByAgent.clear();
-    tab.agentOpened = false;
-    tab.agentActive = false;
-    tab.agentPaused = false;
-    tab.agentLive = false;
-    tab.agentBusy = false;
-    tab.agentTakenOver = true;
-
-    QList<int> changedRoles { LeftForUserRole };
-    if (hadAgentName)
-        changedRoles.append(LeftByAgentRole);
-    if (wasAgentOpened)
-        changedRoles.append(AgentOpenedRole);
-    if (wasAgentActive)
-        changedRoles.append(AgentActiveRole);
-    if (wasAgentPaused)
-        changedRoles.append(AgentPausedRole);
-    if (wasAgentLive)
-        changedRoles.append(AgentLiveRole);
-
-    if (wasAgentOpened && tab.isMuted) {
-        tab.isMuted = false;
-        if (tab.webView)
-            tab.webView->setMuted(false);
-        changedRoles.append(IsMutedRole);
-    }
-
-    bool const nowSandboxed = isTabSandboxedSession(tab);
-    if (tab.webView && tab.webView->privateSession() != nowSandboxed)
-        tab.webView->setPrivateSession(nowSandboxed);
-
-    emitRowDataChanged(row, changedRoles);
-    if (wasAgentActive)
-        emit tabAgentActiveChanged(tabId, false);
-    if (wasAgentPaused)
-        emit tabAgentPausedChanged(tabId, false);
-    emit tabLeftForUserChanged(tabId, false);
-    if (!wasTakenOver)
-        emit tabAgentTakenOver(tabId);
-    scheduleSessionSave();
+    resetAgentState(row, AgentReset::Claim, std::move(roles));
     return true;
 }
 
@@ -316,52 +331,7 @@ void TabManager::takeOverAgentTab(int tabId)
     int const row = findIndexById(tabId);
     if (row < 0)
         return;
-    bool const wasActive = m_tabs[row].agentActive;
-    bool const wasPaused = m_tabs[row].agentPaused;
-    bool const wasOpened = m_tabs[row].agentOpened;
-    bool const wasLive = m_tabs[row].agentLive;
-    bool const wasLeft = m_tabs[row].leftForUser;
-    bool const hadAgentName = !m_tabs[row].leftByAgent.isEmpty();
-    bool const wasSandboxed = isTabSandboxedSession(m_tabs[row]);
-    m_tabs[row].agentActive = false;
-    m_tabs[row].agentPaused = false;
-    m_tabs[row].agentTakenOver = true;
-    m_tabs[row].agentOpened = false;
-    m_tabs[row].agentLive = false;
-    m_tabs[row].agentBusy = false;
-    m_tabs[row].leftForUser = false;
-    m_tabs[row].leftByAgent.clear();
-    bool const nowSandboxed = isTabSandboxedSession(m_tabs[row]);
-    QList<int> changedRoles;
-    if (wasActive)
-        changedRoles.append(AgentActiveRole);
-    if (wasPaused)
-        changedRoles.append(AgentPausedRole);
-    if (wasOpened)
-        changedRoles.append(AgentOpenedRole);
-    if (wasLive)
-        changedRoles.append(AgentLiveRole);
-    if (wasLeft)
-        changedRoles.append(LeftForUserRole);
-    if (hadAgentName)
-        changedRoles.append(LeftByAgentRole);
-    if (wasSandboxed != nowSandboxed) {
-        if (m_tabs[row].webView && m_tabs[row].webView->privateSession() != nowSandboxed)
-            m_tabs[row].webView->setPrivateSession(nowSandboxed);
-        changedRoles.append(WorkspaceSandboxedRole);
-    }
-    if (!changedRoles.isEmpty())
-        emitRowDataChanged(row, changedRoles);
-    if (wasOpened)
-        setTabMuted(tabId, false);
-    if (wasActive)
-        emit tabAgentActiveChanged(tabId, false);
-    if (wasPaused)
-        emit tabAgentPausedChanged(tabId, false);
-    if (wasLeft) {
-        emit tabLeftForUserChanged(tabId, false);
-        scheduleSessionSave();
-    }
+    resetAgentState(row, AgentReset::TakeOver);
     emit tabAgentTakenOver(tabId);
     activateTab(tabId);
     focusActiveWebView();
@@ -389,45 +359,7 @@ void TabManager::clearAllAgentStates()
         bool const isLeft = m_tabs[i].leftForUser;
         if (!wasActive && !wasPaused && !m_tabs[i].agentTakenOver && !(wasOpened && !isLeft) && !wasLive && !wasBusy)
             continue;
-        int const tid = m_tabs[i].id;
-        bool const wasSandboxed = isTabSandboxedSession(m_tabs[i]);
-        m_tabs[i].agentActive = false;
-        m_tabs[i].agentPaused = false;
-        m_tabs[i].agentTakenOver = false;
-        // RAV-146: Keep left-for-you tabs marked and saved (Automation Space hides non-destructively
-        // while automation is off, and QML hides all agent UI when automationEnabled is false).
-        if (!isLeft)
-            m_tabs[i].agentOpened = false;
-        m_tabs[i].agentLive = false;
-        m_tabs[i].agentBusy = false;
-        bool const nowSandboxed = isTabSandboxedSession(m_tabs[i]);
-        QList<int> roles;
-        if (wasActive)
-            roles.append(AgentActiveRole);
-        if (wasPaused)
-            roles.append(AgentPausedRole);
-        if (wasOpened && !isLeft) {
-            roles.append(AgentOpenedRole);
-            if (m_tabs[i].isMuted) {
-                m_tabs[i].isMuted = false;
-                if (m_tabs[i].webView)
-                    m_tabs[i].webView->setMuted(false);
-                roles.append(IsMutedRole);
-            }
-        }
-        if (wasLive)
-            roles.append(AgentLiveRole);
-        if (wasSandboxed != nowSandboxed) {
-            if (m_tabs[i].webView && m_tabs[i].webView->privateSession() != nowSandboxed)
-                m_tabs[i].webView->setPrivateSession(nowSandboxed);
-            roles.append(WorkspaceSandboxedRole);
-        }
-        if (!roles.isEmpty())
-            emitRowDataChanged(i, roles);
-        if (wasActive)
-            emit tabAgentActiveChanged(tid, false);
-        if (wasPaused)
-            emit tabAgentPausedChanged(tid, false);
+        resetAgentState(i, AgentReset::Clear);
         anyChanged = true;
     }
     if (!m_spaceAttention.isEmpty()) {

@@ -487,25 +487,8 @@ void DownloadsManager::attachToWebApplication()
         m_observer = std::make_unique<RavelFileDownloaderObserver>(this);
 
     auto const existing = webApp.file_downloader().downloads();
-    for (auto const& dl : existing) {
-        QString const urlStr = qstring_from_ak_string(dl.url.serialize());
-        auto const destBytes = dl.destination.string();
-        QString const destPath = QString::fromUtf8(destBytes.characters(), static_cast<qsizetype>(destBytes.length()));
-        QString const state = mapNativeStatus(dl.status);
-        double progress = dl.progress().value_or(state == QStringLiteral("completed") ? 1.0 : 0.0);
-        if (!std::isfinite(progress))
-            progress = 0.0;
-        syncFromNativeDownload(
-            static_cast<quint64>(dl.id),
-            urlStr,
-            destPath,
-            static_cast<qint64>(dl.downloaded_size),
-            dl.total_size.has_value() ? static_cast<qint64>(*dl.total_size) : -1,
-            std::clamp(progress, 0.0, 1.0),
-            state,
-            dl.error.has_value() ? qstring_from_ak_string(*dl.error) : QString(),
-            static_cast<qint64>(dl.created_time.milliseconds_since_epoch()));
-    }
+    for (auto const& dl : existing)
+        static_cast<RavelFileDownloaderObserver&>(*m_observer).forward(dl);
 }
 
 void DownloadsManager::detachFromWebApplication()

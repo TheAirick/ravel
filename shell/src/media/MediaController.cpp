@@ -1117,46 +1117,73 @@ void MediaController::handleTabAudioPlayingChanged(int tabId, bool audible, bool
     if (m_debugPoll)
         std::cerr << "ravel-shell: media audible tab=" << tabId << " audible=" << (audible ? 1 : 0) << '\n';
 
+    if (applyAudioChange(tabId, audible, muted, AudioSource::View))
+        updatePollTimer();
+}
+
+void MediaController::applyModelMute(TabMediaState& state, bool muted)
+{
+    state.isMuted = muted;
+    if (muted) {
+        state.autoPipEligible = false;
+        cancelPendingAutoPip(state.tabId);
+    }
+}
+
+bool MediaController::applyAudioChange(int tabId, bool audible, bool muted, AudioSource source)
+{
+    if (!audible && !m_tabStates.contains(tabId))
+        return false;
+
+    // Model changes are batched and only probe on an edge. Direct view signals
+    // refresh playback even on repeats and publish the playing state before probing.
+    bool const direct = source == AudioSource::View;
+    auto& st = m_tabStates[tabId];
+    bool const edge = st.isAudible != audible;
     if (audible) {
-        auto& st = m_tabStates[tabId];
         st.tabId = tabId;
         if (st.sessionUrl.isEmpty()) {
             if (auto const* tab = m_tabManager ? m_tabManager->tabById(tabId) : nullptr; tab && !tab->url.isEmpty())
                 st.sessionUrl = tab->url;
         }
         st.unloadedForResume = false;
-        bool const edge = !st.isAudible;
-        bool const wasPlaying = st.isPlaying || st.isAudible || st.wakePending;
-        st.isAudible = true;
-        st.isPlaying = true;
-        st.isMuted = muted;
-        notePlayStart(st, wasPlaying);
-        recordEssentialPlaySpace(st, wasPlaying);
-        keepPolling(st);
-        if (edge)
-            markPlayStarted(st);
-        st.pendingLeftPausedCheck = false;
-        st.leftCheckMinProbeSeq = 0;
-        st.ignorePlayingProbeBeforeSeq = 0;
-        st.ended = false;
-        st.endedAtMs = -1;
-        recomputePrimaryMedia();
-        if (!st.injectedForTesting) {
-            // Cancel any pending poll delay and probe immediately so hasVideo/title/artist/duration
-            // populate within ~50-100ms on Essential, Pinned, and Today tabs alike.
-            m_pollTimer.stop();
-            probeTab(tabId, /*openPipIfVideoFound=*/false, /*urgent=*/true);
+        if (direct || edge) {
+            bool const wasPlaying = st.isPlaying || st.isAudible || st.wakePending;
+            st.isAudible = true;
+            st.isPlaying = true;
+            if (direct)
+                st.isMuted = muted;
+            notePlayStart(st, wasPlaying);
+            recordEssentialPlaySpace(st, wasPlaying);
+            keepPolling(st);
+            if (edge)
+                markPlayStarted(st);
+            st.pendingLeftPausedCheck = false;
+            st.leftCheckMinProbeSeq = 0;
+            st.ignorePlayingProbeBeforeSeq = 0;
+            st.ended = false;
+            st.endedAtMs = -1;
+            if (direct)
+                recomputePrimaryMedia();
+            if (!st.injectedForTesting) {
+                m_pollTimer.stop();
+                probeTab(tabId, /*openPipIfVideoFound=*/false, /*urgent=*/true);
+            }
         }
-        updatePollTimer();
-    } else if (m_tabStates.contains(tabId)) {
-        m_tabStates[tabId].isAudible = false;
-        // Poll a little longer so the mini player sees the pause (or the next track) settle.
-        keepPolling(m_tabStates[tabId]);
-        if (!m_tabStates[tabId].injectedForTesting)
+        if (!direct)
+            applyModelMute(st, muted);
+    } else {
+        st.isAudible = false;
+        if (direct || edge)
+            keepPolling(st);
+        if (!direct)
+            applyModelMute(st, muted);
+        if ((direct || edge) && !st.injectedForTesting)
             probeTab(tabId, /*openPipIfVideoFound=*/false, /*urgent=*/true);
-        recomputePrimaryMedia();
-        updatePollTimer();
+        if (direct)
+            recomputePrimaryMedia();
     }
+    return true;
 }
 
 void MediaController::handleTabDataChanged(QModelIndex const& topLeft, QModelIndex const& bottomRight, QList<int> const& roles)
@@ -1256,58 +1283,9 @@ void MediaController::handleTabDataChanged(QModelIndex const& topLeft, QModelInd
         bool const audibleRole = roles.isEmpty() || roles.contains(TabManager::IsAudibleRole);
         bool const mutedRole = roles.isEmpty() || roles.contains(TabManager::IsMutedRole);
         if (audibleRole) {
-            if (tab->isAudible) {
-                auto& st = m_tabStates[tab->id];
-                st.tabId = tab->id;
-                if (st.sessionUrl.isEmpty() && !tab->url.isEmpty())
-                    st.sessionUrl = tab->url;
-                st.unloadedForResume = false;
-                if (!st.isAudible) {
-                    bool const wasPlaying = st.isPlaying || st.wakePending;
-                    st.isAudible = true;
-                    st.isPlaying = true;
-                    notePlayStart(st, wasPlaying);
-                    recordEssentialPlaySpace(st, wasPlaying);
-                    keepPolling(st);
-                    markPlayStarted(st);
-                    st.pendingLeftPausedCheck = false;
-                    st.leftCheckMinProbeSeq = 0;
-                    st.ignorePlayingProbeBeforeSeq = 0;
-                    st.ended = false;
-                    st.endedAtMs = -1;
-                    if (!st.injectedForTesting) {
-                        m_pollTimer.stop();
-                        probeTab(tab->id, /*openPipIfVideoFound=*/false, /*urgent=*/true);
-                    }
-                }
-                st.isMuted = tab->isMuted;
-                if (st.isMuted) {
-                    st.autoPipEligible = false;
-                    cancelPendingAutoPip(tab->id);
-                }
-                changed = true;
-            } else if (m_tabStates.contains(tab->id)) {
-                auto& st = m_tabStates[tab->id];
-                bool const wasAudible = st.isAudible;
-                if (wasAudible)
-                    keepPolling(st);
-                st.isAudible = false;
-                st.isMuted = tab->isMuted;
-                if (st.isMuted) {
-                    st.autoPipEligible = false;
-                    cancelPendingAutoPip(tab->id);
-                }
-                if (wasAudible && !st.injectedForTesting)
-                    probeTab(tab->id, /*openPipIfVideoFound=*/false, /*urgent=*/true);
-                changed = true;
-            }
+            changed |= applyAudioChange(tab->id, tab->isAudible, tab->isMuted, AudioSource::Model);
         } else if (mutedRole && m_tabStates.contains(tab->id)) {
-            auto& st = m_tabStates[tab->id];
-            st.isMuted = tab->isMuted;
-            if (st.isMuted) {
-                st.autoPipEligible = false;
-                cancelPendingAutoPip(tab->id);
-            }
+            applyModelMute(m_tabStates[tab->id], tab->isMuted);
             changed = true;
         } else if (m_tabStates.contains(tab->id)) {
             changed = true;
@@ -1919,13 +1897,9 @@ void MediaController::applyProbeResult(int tabId, QString const& jsonStr, quint6
     }
 
     bool const hasExplicitAutoPipFlag = obj.contains(QStringLiteral("autoPipEligible"));
-    bool const inferredAutoPipEligible = it->hasVideo
-        && it->isPlaying
-        && (it->isLiveStream || it->durationSec <= 0.0 || it->durationSec >= 15.0)
-        && ((it->videoWidth == 0 && it->videoHeight == 0) || (it->videoWidth >= 240 && it->videoHeight >= 140));
     bool const jsAutoPipEligible = hasExplicitAutoPipFlag
         ? obj.value(QStringLiteral("autoPipEligible")).toBool(false)
-        : inferredAutoPipEligible;
+        : inferredAutoPipEligible(*it);
     it->autoPipEligible = jsAutoPipEligible
         && it->hasVideo
         && it->isPlaying
@@ -2280,6 +2254,13 @@ bool MediaController::isValidMediaState(TabMediaState const& st) const
     if (!st.hasMediaElement && !st.isAudible && !st.injectedForTesting)
         return false;
     return true;
+}
+
+bool MediaController::inferredAutoPipEligible(TabMediaState const& st)
+{
+    return st.hasVideo && st.isPlaying && !st.isMuted && st.volume > 0.01
+        && (st.isLiveStream || st.durationSec <= 0.0 || st.durationSec >= 15.0)
+        && ((st.videoWidth == 0 && st.videoHeight == 0) || (st.videoWidth >= 240 && st.videoHeight >= 140));
 }
 
 bool MediaController::isAudiblePlaying(TabMediaState const& st) const
@@ -2983,10 +2964,10 @@ void MediaController::togglePlayPauseOnTab(int tabId, bool fromPlayer)
     if (st.isPlaying || st.isAudible || st.wakePending)
         pauseOnTab(tabId, fromPlayer);
     else
-        playOnTab(tabId);
+        playTab(tabId);
 }
 
-void MediaController::playOnTab(int tabId)
+void MediaController::playTab(int tabId)
 {
     if (tabId < 0 || !m_tabStates.contains(tabId))
         return;
@@ -3047,9 +3028,7 @@ void MediaController::playOnTab(int tabId)
     if (st.injectedForTesting) {
         auto const* tab = m_tabManager ? m_tabManager->tabById(tabId) : nullptr;
         bool const tabMuted = tab && (tab->isMuted || (tab->webView && tab->webView->isMuted()));
-        st.autoPipEligible = st.hasVideo && !st.isMuted && !tabMuted && st.volume > 0.01
-            && (st.isLiveStream || st.durationSec <= 0.0 || st.durationSec >= 15.0)
-            && ((st.videoWidth == 0 && st.videoHeight == 0) || (st.videoWidth >= 240 && st.videoHeight >= 140));
+        st.autoPipEligible = !tabMuted && inferredAutoPipEligible(st);
     }
     keepPolling(st);
     st.dismissed = false;
@@ -3503,7 +3482,7 @@ QString MediaController::resumeHintFor(TabMediaState const& st) const
     }
 }
 
-void MediaController::seekByOnTab(int tabId, double deltaSec)
+void MediaController::seekByTab(int tabId, double deltaSec)
 {
     if (tabId < 0 || !m_tabStates.contains(tabId) || !std::isfinite(deltaSec))
         return;
@@ -3515,10 +3494,10 @@ void MediaController::seekByOnTab(int tabId, double deltaSec)
         target = std::clamp(target, 0.0, st.durationSec);
     else
         target = std::max(0.0, target);
-    seekToOnTab(tabId, target);
+    seekToTab(tabId, target);
 }
 
-void MediaController::seekToOnTab(int tabId, double positionSec)
+void MediaController::seekToTab(int tabId, double positionSec)
 {
     if (tabId < 0 || !m_tabStates.contains(tabId) || !std::isfinite(positionSec))
         return;
@@ -3544,7 +3523,7 @@ void MediaController::seekToOnTab(int tabId, double positionSec)
     updatePollTimer();
 }
 
-void MediaController::setMutedOnTab(int tabId, bool muted)
+void MediaController::setMutedTab(int tabId, bool muted)
 {
     if (tabId < 0 || !m_tabStates.contains(tabId))
         return;
@@ -3555,9 +3534,7 @@ void MediaController::setMutedOnTab(int tabId, bool muted)
         st.autoPipEligible = false;
         cancelPendingAutoPip(tabId);
     } else if (st.injectedForTesting) {
-        st.autoPipEligible = st.hasVideo && st.isPlaying && st.volume > 0.01
-            && (st.isLiveStream || st.durationSec <= 0.0 || st.durationSec >= 15.0)
-            && ((st.videoWidth == 0 && st.videoHeight == 0) || (st.videoWidth >= 240 && st.videoHeight >= 140));
+        st.autoPipEligible = inferredAutoPipEligible(st);
     }
     if (m_tabManager)
         m_tabManager->setTabMuted(tabId, muted);
@@ -3580,7 +3557,7 @@ void MediaController::togglePlayPause()
 
 void MediaController::play()
 {
-    playOnTab(m_mediaTabId);
+    playTab(m_mediaTabId);
 }
 
 void MediaController::pause()
@@ -3617,24 +3594,24 @@ void MediaController::stopTab(int tabId)
 
 void MediaController::seekBy(double deltaSec)
 {
-    seekByOnTab(m_mediaTabId, deltaSec);
+    seekByTab(m_mediaTabId, deltaSec);
 }
 
 void MediaController::seekTo(double positionSec)
 {
-    seekToOnTab(m_mediaTabId, positionSec);
+    seekToTab(m_mediaTabId, positionSec);
 }
 
 void MediaController::toggleMute()
 {
     if (m_mediaTabId < 0)
         return;
-    setMutedOnTab(m_mediaTabId, !m_isMuted);
+    setMutedTab(m_mediaTabId, !m_isMuted);
 }
 
 void MediaController::setMuted(bool muted)
 {
-    setMutedOnTab(m_mediaTabId, muted);
+    setMutedTab(m_mediaTabId, muted);
 }
 
 void MediaController::setVolume(double vol)
@@ -3661,9 +3638,7 @@ void MediaController::setVolumeTab(int tabId, double vol)
         st.autoPipEligible = false;
         cancelPendingAutoPip(tabId);
     } else if (st.injectedForTesting && !st.isMuted) {
-        st.autoPipEligible = st.hasVideo && st.isPlaying
-            && (st.isLiveStream || st.durationSec <= 0.0 || st.durationSec >= 15.0)
-            && ((st.videoWidth == 0 && st.videoHeight == 0) || (st.videoWidth >= 240 && st.videoHeight >= 140));
+        st.autoPipEligible = inferredAutoPipEligible(st);
     }
     executeMediaCommandOnTab(
         tabId,
@@ -4067,20 +4042,20 @@ void MediaController::pipTogglePlayPause()
 void MediaController::pipSeekBy(double deltaSec)
 {
     if (m_pipActive && m_pipTabId >= 0)
-        seekByOnTab(m_pipTabId, deltaSec);
+        seekByTab(m_pipTabId, deltaSec);
 }
 
 void MediaController::pipSeekTo(double positionSec)
 {
     if (m_pipActive && m_pipTabId >= 0)
-        seekToOnTab(m_pipTabId, positionSec);
+        seekToTab(m_pipTabId, positionSec);
 }
 
 void MediaController::pipToggleMute()
 {
     if (m_pipActive && m_pipTabId >= 0) {
         bool const currentlyMuted = pipIsMuted();
-        setMutedOnTab(m_pipTabId, !currentlyMuted);
+        setMutedTab(m_pipTabId, !currentlyMuted);
     }
 }
 
@@ -4195,18 +4170,8 @@ void MediaController::setMediaStateForTesting(int tabId, QVariantMap const& stat
     st.videoHeight = state.value(QStringLiteral("videoHeight"), st.hasVideo ? 1080 : 0).toInt();
     bool const loopClip = state.value(QStringLiteral("loop"), false).toBool();
     bool const disablePip = state.value(QStringLiteral("disablePictureInPicture"), false).toBool();
-    bool const shortOrLoop = !st.isLiveStream
-        && ((loopClip && st.durationSec > 0.0 && st.durationSec < 60.0)
-            || (st.durationSec > 0.0 && st.durationSec < 15.0));
-    bool const sizeOk = (st.videoWidth == 0 && st.videoHeight == 0)
-        || (st.videoWidth >= 240 && st.videoHeight >= 140);
-    bool const inferredAutoPip = st.hasVideo
-        && st.isPlaying
-        && !st.isMuted
-        && st.volume > 0.01
-        && !disablePip
-        && !shortOrLoop
-        && sizeOk;
+    bool const shortLoop = loopClip && !st.isLiveStream && st.durationSec > 0.0 && st.durationSec < 60.0;
+    bool const inferredAutoPip = !disablePip && !shortLoop && inferredAutoPipEligible(st);
     st.autoPipEligible = state.contains(QStringLiteral("autoPipEligible"))
         ? (state.value(QStringLiteral("autoPipEligible")).toBool() && !st.isMuted && st.volume > 0.01)
         : inferredAutoPip;

@@ -6,7 +6,6 @@
 #include "model/HistoryStore.h"
 #include "model/TabManager.h"
 #include "model/TextMatch.h"
-#include "model/WorkspacesModel.h"
 
 #include <QJsonArray>
 #include <QJSEngine>
@@ -206,13 +205,12 @@ void PaletteProvider::bind(
     RavelConfig* config,
     TabLifecycleManager* lifecycleManager,
     FallbackLauncher* fallbackLauncher,
-    WorkspacesModel* workspacesModel,
+    WorkspacesModel* /*workspacesModel*/, // Retained for the QML bind signature.
     HistoryStore* historyStore)
 {
     m_tabManager = tabManager;
     m_lifecycleManager = lifecycleManager;
     m_fallbackLauncher = fallbackLauncher;
-    m_workspacesModel = workspacesModel;
     m_historyStore = historyStore;
 
     if (m_configConn)

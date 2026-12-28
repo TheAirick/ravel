@@ -9,6 +9,7 @@
 #include <QVariantMap>
 
 #include <algorithm>
+#include <utility>
 
 namespace Ravel {
 
@@ -453,52 +454,14 @@ bool TabManager::closeStack(QString const& stackId)
     if (stack.isEssential)
         m_essentialSlots.removeAll(essential_stack_slot_key(stackId));
 
-    QSet<int> memberSet(stack.memberTabIds.begin(), stack.memberTabIds.end());
+    QSet<int> const memberSet(stack.memberTabIds.begin(), stack.memberTabIds.end());
     QVector<int> memberTabIds;
-    bool closedActive = false;
-
-    for (int i = 0; i < m_tabs.size(); ++i) {
-        if (memberSet.contains(m_tabs.at(i).id)) {
-            if (m_tabs.at(i).id == m_activeTabId)
-                closedActive = true;
-            memberTabIds.append(m_tabs.at(i).id);
-        }
+    for (auto const& tab : std::as_const(m_tabs)) {
+        if (memberSet.contains(tab.id))
+            memberTabIds.append(tab.id);
     }
 
-    bool anyRemoved = false;
-    for (int idx = static_cast<int>(memberTabIds.size()) - 1; idx >= 0; --idx) {
-        int const tabId = memberTabIds.at(idx);
-        if (teardownAndRemoveClosingTab(tabId)) {
-            anyRemoved = true;
-            emit tabClosed(tabId);
-        }
-    }
-    pruneCollapsedKeptTabs();
-
-    for (auto& ws : m_workspaces) {
-        if (memberSet.contains(ws.lastActiveTabId))
-            ws.lastActiveTabId = -1;
-    }
-
-    rememberClosedStep(std::move(closedStep));
-
-    if (anyRemoved)
-        emit countChanged();
-    emit workspacesChanged();
-
-    if (m_tabs.isEmpty()) {
-        deactivateActiveTabInternal();
-        emit structureChanged();
-        enterRestingStartPage(/*quiet=*/false);
-        return true;
-    }
-
-    if (closedActive) {
-        showNextAfterLeaving();
-    } else {
-        emit structureChanged();
-    }
-
+    closeGroupMembers(ClosedTabsStep::Kind::Stack, memberTabIds, std::move(closedStep), memberSet);
     return true;
 }
 

@@ -33,23 +33,6 @@ QString normalized_http_host(QString const& rawUrl)
     return host;
 }
 
-// A pinned tab lent to a split with a loose page (splitReturnStands), and where it stood in Today.
-struct LentTab {
-    int id;
-    QString workspaceId;
-    int order;
-};
-
-// The lent tabs that went home are no longer in Today, so Undo mustn't count them there.
-void forgetReturnedInOrder(QVector<ArchivedTabEntry>& entries, QVector<LentTab> const& returned)
-{
-    for (auto& entry : entries) {
-        entry.originalTodayOrder -= static_cast<int>(std::count_if(returned.cbegin(), returned.cend(), [&](LentTab const& tab) {
-            return tab.workspaceId == entry.workspaceId && tab.order < entry.originalTodayOrder;
-        }));
-    }
-}
-
 } // namespace
 
 // ============================================================================
@@ -133,6 +116,33 @@ bool TabManager::isProtectedFromAutoArchive(TabEntry const& tab, QString const& 
         != DiscardBlocker::None;
 }
 
+void TabManager::removeTodayTabs(QVector<int> const& ids, QVector<ArchivedTabEntry>& entries, QVector<LentTab>& lentTabs, bool clearing)
+{
+    // Split changes and wake notifications can move rows. Work from the captured IDs.
+    for (auto it = ids.crbegin(); it != ids.crend(); ++it) {
+        int const tabId = *it;
+        if (clearing)
+            cancelPendingTabCloseTimer(tabId);
+        if (auto const* tab = tabById(tabId); tab && !tab->splitGroupId.isEmpty())
+            removeTabFromSplitInternal(tabId);
+        if (teardownAndRemoveClosingTab(tabId))
+            emit tabClosed(tabId);
+    }
+
+    // A split that ended here sends its pinned tab home.
+    returnTabsFromSplits();
+    lentTabs.removeIf([this](LentTab const& lent) {
+        auto const* tab = tabById(lent.id);
+        return !tab || !tab->isPinned;
+    });
+    // Undo mustn't count returned pinned tabs in Today.
+    for (auto& entry : entries) {
+        entry.originalTodayOrder -= static_cast<int>(std::count_if(lentTabs.cbegin(), lentTabs.cend(), [&](LentTab const& tab) {
+            return tab.workspaceId == entry.workspaceId && tab.order < entry.originalTodayOrder;
+        }));
+    }
+}
+
 int TabManager::runAutoArchivePass(qint64 nowMs)
 {
     qint64 const now = (nowMs >= 0) ? nowMs : QDateTime::currentMSecsSinceEpoch();
@@ -145,7 +155,7 @@ int TabManager::runAutoArchivePass(qint64 nowMs)
 
     // Track per-workspace Today order so Undo restores exact relative order.
     QHash<QString, int> todayOrderCounter;
-    QVector<int> rowsToArchive;
+    QVector<int> idsToArchive;
     QVector<ArchivedTabEntry> newEntries;
     QVector<LentTab> lentTabs;
 
@@ -162,7 +172,7 @@ int TabManager::runAutoArchivePass(qint64 nowMs)
         if ((now - tab.lastActiveMs) < thresholdMs)
             continue;
 
-        rowsToArchive.append(i);
+        idsToArchive.append(tab.id);
         // Idle internal pages (e.g. Settings) close cleanly without entering the Archive (§3.1).
         if (!tab.internalPage.isEmpty())
             continue;
@@ -180,31 +190,10 @@ int TabManager::runAutoArchivePass(qint64 nowMs)
         newEntries.append(archived);
     }
 
-    if (rowsToArchive.isEmpty())
+    if (idsToArchive.isEmpty())
         return 0;
 
-    for (int idx = static_cast<int>(rowsToArchive.size()) - 1; idx >= 0; --idx) {
-        int const row = rowsToArchive.at(idx);
-        int const tabId = m_tabs.at(row).id;
-        if (!m_tabs.at(row).splitGroupId.isEmpty())
-            removeTabFromSplitInternal(tabId);
-        disconnectTabConnections(m_tabs[row]);
-        if (m_tabs[row].webView)
-            m_tabs[row].webView->shutdown();
-
-        beginRemoveRows(QModelIndex(), row, row);
-        m_tabs.remove(row);
-        endRemoveRows();
-        emit tabClosed(tabId);
-    }
-
-    // A split that ended here sends its pinned tab home.
-    returnTabsFromSplits();
-    lentTabs.removeIf([this](LentTab const& lent) {
-        auto const* tab = tabById(lent.id);
-        return !tab || !tab->isPinned;
-    });
-    forgetReturnedInOrder(newEntries, lentTabs);
+    removeTodayTabs(idsToArchive, newEntries, lentTabs, /*clearing=*/false);
 
     if (!newEntries.isEmpty()) {
         m_lastArchivedIds.clear();
@@ -495,7 +484,7 @@ bool TabManager::requestClearTodayTabs()
 int TabManager::clearTodayTabsByIds(QSet<int> const* onlyTabIds, int restoreActiveTabId)
 {
     qint64 const now = QDateTime::currentMSecsSinceEpoch();
-    QVector<int> rowsToArchive;
+    QVector<int> idsToArchive;
     QVector<ArchivedTabEntry> newEntries;
     QVector<LentTab> lentTabs;
     int orderInWorkspace = 0;
@@ -534,37 +523,15 @@ int TabManager::clearTodayTabsByIds(QSet<int> const* onlyTabIds, int restoreActi
         archived.sandboxed = isWorkspaceSandboxed(tab.workspaceId);
         archived.archivedAtMs = now;
         archived.originalTodayOrder = curOrder;
-        rowsToArchive.append(i);
+        idsToArchive.append(tab.id);
         newEntries.append(archived);
     }
 
-    int const clearedCount = static_cast<int>(rowsToArchive.size());
+    int const clearedCount = static_cast<int>(idsToArchive.size());
     if (clearedCount == 0)
         return 0;
 
-    for (int idx = clearedCount - 1; idx >= 0; --idx) {
-        int const row = rowsToArchive.at(idx);
-        int const tabId = m_tabs.at(row).id;
-        cancelPendingTabCloseTimer(tabId);
-        if (!m_tabs.at(row).splitGroupId.isEmpty())
-            removeTabFromSplitInternal(tabId);
-        disconnectTabConnections(m_tabs[row]);
-        if (m_tabs[row].webView)
-            m_tabs[row].webView->shutdown();
-
-        beginRemoveRows(QModelIndex(), row, row);
-        m_tabs.remove(row);
-        endRemoveRows();
-        emit tabClosed(tabId);
-    }
-
-    // A split that ended here sends its pinned tab home, out of the folder it was lent to.
-    returnTabsFromSplits();
-    lentTabs.removeIf([this](LentTab const& lent) {
-        auto const* tab = tabById(lent.id);
-        return !tab || !tab->isPinned;
-    });
-    forgetReturnedInOrder(newEntries, lentTabs);
+    removeTodayTabs(idsToArchive, newEntries, lentTabs, /*clearing=*/true);
 
     // Prune now-empty unpinned Today groups (pinned folders above divider stay intact). A folder with a
     // folder in it that keeps a tab isn't empty.

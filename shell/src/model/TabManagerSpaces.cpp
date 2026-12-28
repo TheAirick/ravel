@@ -115,11 +115,7 @@ QString TabManager::activeWorkspaceName() const
 
 QColor TabManager::activeWorkspaceAccent() const
 {
-    auto const* ws = workspaceById(m_currentWorkspaceId);
-    if (ws && ws->accent.isValid() && ws->accent.alpha() > 0)
-        return ws->accent;
-    auto* cfg = effectiveConfig();
-    return cfg ? cfg->accent() : QColor(QStringLiteral("#7AA2F7"));
+    return workspaceAccentForId(m_currentWorkspaceId);
 }
 
 int TabManager::activeWorkspaceIndex() const
@@ -997,24 +993,7 @@ QVariantMap TabManager::applyWorkspaceMove(
         }
 
         if (resolvedAnchorId >= 0) {
-            for (int i = 0; i < unit.tabIds.size(); ++i) {
-                int const tid = unit.tabIds.at(i);
-                int const fromRow = findIndexById(tid);
-                int const refRow = findIndexById(i == 0 ? resolvedAnchorId : unit.tabIds.at(i - 1));
-                if (fromRow < 0 || refRow < 0)
-                    continue;
-                bool const placeAfterRef = (i == 0) ? resolvedInsertAfter : true;
-                int desiredRow = placeAfterRef ? (refRow + 1) : refRow;
-                if (fromRow < desiredRow)
-                    --desiredRow;
-                desiredRow = std::clamp(desiredRow, 0, static_cast<int>(m_tabs.size()) - 1);
-                if (fromRow != desiredRow) {
-                    int const destRow = (fromRow < desiredRow) ? (desiredRow + 1) : desiredRow;
-                    beginMoveRows(QModelIndex(), fromRow, fromRow, QModelIndex(), destRow);
-                    m_tabs.move(fromRow, desiredRow);
-                    endMoveRows();
-                }
-            }
+            moveTabRowsBeside(unit.tabIds, resolvedAnchorId, resolvedInsertAfter);
         } else {
             // Destination has no other tabs: move unit rows to the end of m_tabs in relative order.
             for (int tid : unit.tabIds) {
@@ -2123,29 +2102,26 @@ bool TabManager::switchWorkspaceByIndex(int index)
 
 void TabManager::nextWorkspace()
 {
-    QStringList const visibleIds = visibleWorkspaceIds();
-    if (visibleIds.size() <= 1)
-        return;
-    int const idx = static_cast<int>(visibleIds.indexOf(m_currentWorkspaceId));
-    if (idx < 0) {
-        switchWorkspace(visibleIds.first());
-        return;
-    }
-    switchWorkspace(visibleIds.at((idx + 1) % visibleIds.size()));
+    cycleWorkspaceBy(1);
 }
 
 void TabManager::previousWorkspace()
+{
+    cycleWorkspaceBy(-1);
+}
+
+void TabManager::cycleWorkspaceBy(int delta)
 {
     QStringList const visibleIds = visibleWorkspaceIds();
     if (visibleIds.size() <= 1)
         return;
     int const idx = static_cast<int>(visibleIds.indexOf(m_currentWorkspaceId));
-    int const n = static_cast<int>(visibleIds.size());
     if (idx < 0) {
         switchWorkspace(visibleIds.first());
         return;
     }
-    switchWorkspace(visibleIds.at((idx - 1 + n) % n));
+    int const n = static_cast<int>(visibleIds.size());
+    switchWorkspace(visibleIds.at((idx + delta + n) % n));
 }
 
 

@@ -1259,6 +1259,11 @@ private:
     QString joinSplit(int targetTabId, int draggedTabId, std::function<std::optional<SplitLayout>(SplitLayout const&)> const& place, bool activate);
     bool applySplitLayout(QString const& splitGroupId, SplitLayout const& next);
     void moveSplitRowsInOrder(QVector<int> const& order);
+    void cycleTabBy(int delta);
+    void cycleWorkspaceBy(int delta);
+    void focusSplitPaneBy(int delta);
+    bool moveTabToSection(int tabId, int targetIndex, QString const& workspaceId, bool pinned);
+    void moveTabRowsBeside(QVector<int> const& ids, int anchorId, bool after);
     void moveTabRowBeside(int tabId, int otherTabId, bool after);
     SplitLayout frontLayout() const;
     bool isTabAwake(TabEntry const& tab) const;
@@ -1270,6 +1275,12 @@ private:
     void pruneCollapsedKeptTabs();
     void syncCollapsedKeptTabs();
     bool closeTabInternal(int tabId, bool quiet, int miniRavelUndo = 0);
+    struct LentTab {
+        int id;
+        QString workspaceId;
+        int order;
+    };
+    void removeTodayTabs(QVector<int> const& ids, QVector<ArchivedTabEntry>& entries, QVector<LentTab>& lentTabs, bool clearing);
     bool teardownAndRemoveClosingTab(int tabId);
     int createDraftWebsiteTab(QString const& url);
     int newTabInsertIndexForWorkspace(QString const& workspaceId) const;
@@ -1391,7 +1402,9 @@ private:
     void syncAutomationSpaceState(bool createdOnEnableTransition);
     void scheduleSessionSave();
     void notifyBeforeTabWake(int tabId);
-    bool claimLeftForUserTabIfNeeded(int tabId);
+    enum class AgentReset { Claim, TakeOver, Clear };
+    void resetAgentState(int row, AgentReset mode, QList<int> roles = {});
+    bool claimLeftForUserTabIfNeeded(int tabId, QList<int> roles = {});
     bool isProtectedFromAutoArchive(TabEntry const& tab, QString const& activeSplitId) const;
     static QString tidyGroupNameForHost(QString const& normalizedHost);
 
@@ -1482,6 +1495,7 @@ private:
     ClosedTabsStep closedStepForTabs(ClosedTabsStep::Kind kind, QVector<int> const& tabIds, int preferredShownTabId) const;
     ClosedTabsStep closedStepForFolder(QString const& groupId) const;
     int frontTabAmong(QVector<int> const& tabIds) const;
+    void closeGroupMembers(ClosedTabsStep::Kind kind, QVector<int> const& ids, ClosedTabsStep step, QSet<int> const& memberSet = {});
     void rememberClosedStep(ClosedTabsStep step);
     void forgetClosedSteps(std::function<bool(ClosedTabRecord const&)> const& matches);
     // Also from Undo, with the folders it would bring back. False when nothing was archived there.
@@ -1602,6 +1616,8 @@ private:
         QString returnWorkspaceId;
         int returnTabId { -1 };
     };
+    bool handlePendingTabClose(TabEntry const& tab, bool closing);
+    void armPendingTabClose(int tabId, PendingTabClose pending, bool preflight = false);
     QHash<int, PendingTabClose> m_pendingTabCloses;
     QPointer<QObject> m_peekRestartWindow;
     std::function<void()> m_peekRestartApprovedAction;
