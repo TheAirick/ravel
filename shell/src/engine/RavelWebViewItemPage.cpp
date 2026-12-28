@@ -107,6 +107,7 @@ namespace RavelWebViewItemInternal {
 
 OwnPtr<RavelPageView> s_pendingAdoptedPageView;
 std::optional<bool> s_pendingAdoptedIsPrivate;
+std::optional<QString> s_pendingAdoptedSpaceId;
 std::optional<PendingAdoptedExternalUrlRequest> s_pendingAdoptedExternalUrl;
 
 } // namespace RavelWebViewItemInternal
@@ -413,12 +414,15 @@ void RavelWebViewItem::ensurePageView()
                                                || *s_pendingAdoptedIsPrivate == m_privateSession)
             && ((s_pendingAdoptedPageView->is_private() == WebView::IsPrivate::Yes) == m_privateSession)
             && isInCurrentSession(*s_pendingAdoptedPageView);
-        if (!adoptedMatchesPrivacy) {
-            // Never show a page in the other session. A handed-over one stays pending: handPageOver
-            // gives it back to the view it came from.
+        QString const expectedSpace = s_pendingAdoptedSpaceId.has_value() ? s_pendingAdoptedSpaceId->trimmed() : QString();
+        bool const adoptedMatchesSpace = expectedSpace.isEmpty() || m_workspaceId.trimmed() == expectedSpace;
+        if (!adoptedMatchesPrivacy || !adoptedMatchesSpace) {
+            // Never show a page in the other session or Space. A handed-over one stays pending:
+            // handPageOver gives it back to the view it came from.
             if (!handedOver) {
                 s_pendingAdoptedPageView.clear();
                 s_pendingAdoptedIsPrivate.reset();
+                s_pendingAdoptedSpaceId.reset();
                 if (s_pendingAdoptedExternalUrl.has_value()) {
                     auto pendingExt = std::exchange(s_pendingAdoptedExternalUrl, std::nullopt);
                     if (pendingExt->onComplete)
@@ -434,6 +438,7 @@ void RavelWebViewItem::ensurePageView()
         }
         m_pageView = s_pendingAdoptedPageView.release_nonnull();
         s_pendingAdoptedIsPrivate.reset();
+        s_pendingAdoptedSpaceId.reset();
         m_pageView->attach_owner(*this);
         if (handedOver) {
             s_handoverReceiver = this;
@@ -1465,8 +1470,27 @@ void RavelWebViewItem::ensurePageView()
         if (adoptedExternalUrl.has_value()) {
             auto pending = std::make_shared<PendingAdoptedExternalUrlRequest>(std::move(*adoptedExternalUrl));
             QPointer<RavelWebViewItem> safeAdopted(this);
-            QTimer::singleShot(0, this, [safeAdopted, pending]() {
+            RavelPageView* const adoptedPagePtr = m_pageView.ptr();
+            QString const adoptedSpaceId = m_workspaceId.trimmed();
+            bool const adoptedPrivate = isPageViewPrivate();
+            quint64 const adoptedNavGen = m_navigationGeneration;
+            QTimer::singleShot(0, this, [safeAdopted, pending, adoptedPagePtr, adoptedSpaceId, adoptedPrivate, adoptedNavGen]() {
                 if (!safeAdopted || !safeAdopted->m_pageView) {
+                    if (pending->onComplete)
+                        pending->onComplete(false);
+                    return;
+                }
+                // Re-validate adopted page identity, Space, privacy, and navigation generation
+                // BEFORE any permission lookup or automatic approval.
+                QString const curSpaceId = safeAdopted->m_workspaceId.trimmed();
+                bool const curPrivate = safeAdopted->isPageViewPrivate();
+                bool const spaceMatches = (curSpaceId == adoptedSpaceId)
+                    && (pending->sourceSpaceId.isEmpty() || curSpaceId == pending->sourceSpaceId);
+                bool const samePageAndSession = (safeAdopted->m_pageView.ptr() == adoptedPagePtr)
+                    && (curPrivate == adoptedPrivate)
+                    && (curPrivate == pending->isPrivate)
+                    && (safeAdopted->m_navigationGeneration == adoptedNavGen);
+                if (!spaceMatches || !samePageAndSession) {
                     if (pending->onComplete)
                         pending->onComplete(false);
                     return;

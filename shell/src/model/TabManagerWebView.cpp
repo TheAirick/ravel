@@ -715,6 +715,7 @@ void TabManager::bindToWebApplication()
                 return RavelWebViewItem::createStagingPageViewForNewTab(
                     traversable,
                     sourceUrl,
+                    sourceSpaceId,
                     isPrivate,
                     routeSameSiteToPeek,
                     forceBoundaryFallbackToPeek,
@@ -759,11 +760,10 @@ void TabManager::bindToWebApplication()
                     [selfForPeek, sourceTabId, activate, linkWindow, sourceSpaceId, isPrivate]() {
                         if (!selfForPeek)
                             return;
+                        if (!selfForPeek->canPromoteStagedNewTab(sourceTabId, sourceSpaceId, isPrivate))
+                            return;
                         // Adopt forms and sign-ins intact, including their original opener.
                         if (linkWindow) {
-                            if (!selfForPeek->workspaceById(sourceSpaceId)
-                                || selfForPeek->isWorkspaceSandboxed(sourceSpaceId) != isPrivate)
-                                return;
                             int const id = selfForPeek->createPopupTabInWorkspace(sourceSpaceId, activate);
                             if (selfForPeek->isTabInMiniRavel(id))
                                 emit selfForPeek->miniRavelNewTabOpened(id);

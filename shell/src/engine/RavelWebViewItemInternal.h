@@ -50,6 +50,7 @@ void clearAllPageViewCallbacks(RavelPageView& view);
 // (RavelWebViewItemPage.cpp).
 extern OwnPtr<RavelPageView> s_pendingAdoptedPageView;
 extern std::optional<bool> s_pendingAdoptedIsPrivate;
+extern std::optional<QString> s_pendingAdoptedSpaceId;
 
 // RAV-471: external-app confirmation requested on a hidden staging view before tab adoption.
 struct PendingAdoptedExternalUrlRequest {
@@ -57,6 +58,8 @@ struct PendingAdoptedExternalUrlRequest {
     URL::Origin initiatorOrigin;
     NonnullRefPtr<WebView::ExternalURLHandler> handler;
     Function<void(bool)> onComplete;
+    QString sourceSpaceId;
+    bool isPrivate { false };
 };
 extern std::optional<PendingAdoptedExternalUrlRequest> s_pendingAdoptedExternalUrl;
 

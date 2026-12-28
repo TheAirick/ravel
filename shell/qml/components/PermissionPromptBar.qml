@@ -47,7 +47,7 @@ Item {
     readonly property real textRoom: Math.max(80, promptBar.maxWidth - promptBar.fixedWidth
         - (promptBar.hasSubject ? textBlock.columnSpacing : 0))
     readonly property bool wrapped: promptBar.wraps && promptBar.textRoom
-        < promptMessage.implicitWidth + (promptBar.hasSubject ? Math.min(60, promptSubject.implicitWidth) : 0)
+        < promptMessage.implicitWidth + (promptBar.hasSubject ? promptSubject.implicitWidth : 0)
     readonly property real wrappedRoom: Math.max(80, promptBar.maxWidth - promptIcon.width - promptBar.spacing - 2 * promptBar.sidePadding)
     readonly property real textWidth: promptBar.wrapped
         ? Math.max(promptBar.hasSubject ? promptSubject.width : 0, promptMessage.width)
@@ -113,7 +113,8 @@ Item {
             width: Math.min(implicitWidth, promptBar.wrapped ? promptBar.wrappedRoom
                 : Math.max(60, promptBar.textRoom - promptMessage.implicitWidth))
             text: promptBar.subject
-            elide: Text.ElideLeft
+            wrapMode: promptBar.wrapped ? Text.WrapAnywhere : Text.NoWrap
+            elide: promptBar.wrapped ? Text.ElideNone : Text.ElideMiddle
             textFormat: Text.PlainText
             color: Theme.textPrimary
             font.family: Theme.fontFamily
@@ -227,6 +228,7 @@ Item {
         Rectangle {
             id: allowBtn
             objectName: promptBar.allowObjectName
+            activeFocusOnTab: promptBar.visible
             x: 0
             y: 0
             height: promptBar.buttonHeight
@@ -238,7 +240,21 @@ Item {
                     ? Theme.withA(Theme.workspaceAccent, 0.28)
                     : Theme.withA(Theme.workspaceAccent, 0.18))
             border.width: Theme.borderWidth
-            border.color: promptBar.emphasizeDeny ? Theme.stroke : Theme.withA(Theme.workspaceAccent, 0.55)
+            border.color: allowBtn.activeFocus
+                ? Theme.focusRing
+                : (promptBar.emphasizeDeny ? Theme.stroke : Theme.withA(Theme.workspaceAccent, 0.55))
+            Keys.onReturnPressed: function(event) {
+                promptBar.allowClicked()
+                event.accepted = true
+            }
+            Keys.onEnterPressed: function(event) {
+                promptBar.allowClicked()
+                event.accepted = true
+            }
+            Keys.onSpacePressed: function(event) {
+                promptBar.allowClicked()
+                event.accepted = true
+            }
 
             Text {
                 id: allowLabel
@@ -268,6 +284,7 @@ Item {
             id: denyBtn
             objectName: promptBar.denyObjectName
             visible: promptBar.hasDeny
+            activeFocusOnTab: promptBar.hasDeny && promptBar.visible
             x: allowBtn.width + buttons.spacing
             y: 0
             height: promptBar.buttonHeight
@@ -279,7 +296,21 @@ Item {
                     : Theme.withA(Theme.workspaceAccent, 0.18))
                 : (denyMouse.containsMouse ? Theme.fillHover : Theme.fillMuted)
             border.width: Theme.borderWidth
-            border.color: promptBar.emphasizeDeny ? Theme.withA(Theme.workspaceAccent, 0.55) : Theme.stroke
+            border.color: denyBtn.activeFocus
+                ? Theme.focusRing
+                : (promptBar.emphasizeDeny ? Theme.withA(Theme.workspaceAccent, 0.55) : Theme.stroke)
+            Keys.onReturnPressed: function(event) {
+                promptBar.denyClicked()
+                event.accepted = true
+            }
+            Keys.onEnterPressed: function(event) {
+                promptBar.denyClicked()
+                event.accepted = true
+            }
+            Keys.onSpacePressed: function(event) {
+                promptBar.denyClicked()
+                event.accepted = true
+            }
 
             Text {
                 id: denyLabel

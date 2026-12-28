@@ -21,6 +21,8 @@
 #include <QUrl>
 
 #include <algorithm>
+#include <arpa/inet.h>
+#include <netinet/in.h>
 #include <unistd.h>
 #include <utility>
 
@@ -353,11 +355,22 @@ bool isEnvBasename(QString const& programPath, QString const& canonicalPath)
     return base == QStringLiteral("env") || canonBase == QStringLiteral("env");
 }
 
-// Extracts the real command token behind `env [OPTIONS] [NAME=VAL ...] COMMAND [ARGS...]`.
-// Rejects `-S`/`--split-string` (arbitrary string splitting) and malformed/missing operands.
-bool unwrapEnvCommandToken(QStringList const& args, QString& outCommandToken)
+// Parses strictly supported `env` wrapper options into an explicit child-environment plan
+// (`-i`, `-`, `--ignore-environment`, `-u VAR`, `--unset=VAR`, `--`, and `NAME=VAL`) and
+// extracts the final wrapped command token plus its remaining arguments.
+// Rejects `-C`/`--chdir`, `-S`/`--split-string`, unknown flags, and missing command operands
+// so Ravel can launch the canonical absolute target executable directly with zero second PATH lookup.
+bool parseEnvWrapperPlan(
+    QStringList const& args,
+    ExternalProtocolHandler::EnvPlan& outPlan,
+    QString& outCommandToken,
+    QStringList& outRemainingArgs)
 {
+    outPlan = {};
+    outPlan.active = true;
     outCommandToken.clear();
+    outRemainingArgs.clear();
+
     bool endOfOptions = false;
     for (qsizetype i = 0; i < args.size(); ++i) {
         QString const& tok = args.at(i);
@@ -366,36 +379,41 @@ bool unwrapEnvCommandToken(QStringList const& args, QString& outCommandToken)
                 endOfOptions = true;
                 continue;
             }
-            if (tok == QStringLiteral("-S") || tok.startsWith(QStringLiteral("-S"))
-                || tok == QStringLiteral("--split-string")
-                || tok.startsWith(QStringLiteral("--split-string="))) {
-                return false; // Refuse shell-like re-splitting.
+            if (tok == QStringLiteral("-i") || tok == QStringLiteral("-")
+                || tok == QStringLiteral("--ignore-environment")) {
+                outPlan.clearEnvironment = true;
+                outPlan.unsetVars.clear();
+                outPlan.setVars.clear();
+                continue;
             }
-            if (tok == QStringLiteral("-u") || tok == QStringLiteral("--unset")
-                || tok == QStringLiteral("-C") || tok == QStringLiteral("--chdir")) {
+            if (tok == QStringLiteral("-u") || tok == QStringLiteral("--unset")) {
                 if (i + 1 >= args.size())
                     return false;
-                ++i; // Skip the option's operand.
+                QString const var = args.at(++i);
+                if (var.isEmpty() || var.contains(QLatin1Char('=')))
+                    return false;
+                outPlan.unsetVars.append(var);
                 continue;
             }
-            if (tok.startsWith(QStringLiteral("-u")) || tok.startsWith(QStringLiteral("--unset="))
-                || tok.startsWith(QStringLiteral("-C")) || tok.startsWith(QStringLiteral("--chdir="))) {
+            if (tok.startsWith(QStringLiteral("--unset="))) {
+                QString const var = tok.mid(8);
+                if (var.isEmpty() || var.contains(QLatin1Char('=')))
+                    return false;
+                outPlan.unsetVars.append(var);
                 continue;
             }
-            if (tok == QStringLiteral("-i") || tok == QStringLiteral("-")
-                || tok == QStringLiteral("-0") || tok == QStringLiteral("--null")
-                || tok == QStringLiteral("-v") || tok == QStringLiteral("--debug")
-                || tok == QStringLiteral("--ignore-environment")
-                || tok.startsWith(QStringLiteral("--default-signal"))
-                || tok.startsWith(QStringLiteral("--ignore-signal"))
-                || tok.startsWith(QStringLiteral("--block-signal"))
-                || tok == QStringLiteral("--list-signal-handling")) {
+            if (tok.startsWith(QStringLiteral("-u")) && tok.size() > 2) {
+                QString const var = tok.mid(2);
+                if (var.contains(QLatin1Char('=')))
+                    return false;
+                outPlan.unsetVars.append(var);
                 continue;
             }
+            // Refuse -S/--split-string, -C/--chdir, signal flags, and any unknown flag.
             if (tok.startsWith(QLatin1Char('-')))
-                return false; // Unknown env flag: fail closed rather than misparsing operand.
+                return false;
         }
-        // `NAME=VALUE` assignment: valid env var name before `=`, no `/` before `=`.
+        // `NAME=VALUE` assignment: valid POSIX env var name before `=`, no `/` before `=`.
         qsizetype const eq = tok.indexOf(QLatin1Char('='));
         if (eq > 0 && !tok.left(eq).contains(QLatin1Char('/'))) {
             bool validVar = true;
@@ -408,10 +426,13 @@ bool unwrapEnvCommandToken(QStringList const& args, QString& outCommandToken)
                     break;
                 }
             }
-            if (validVar)
+            if (validVar) {
+                outPlan.setVars.append({ tok.left(eq), tok.mid(eq + 1) });
                 continue;
+            }
         }
         outCommandToken = tok;
+        outRemainingArgs = args.mid(i + 1);
         return !outCommandToken.isEmpty();
     }
     return false;
@@ -718,16 +739,20 @@ bool isRfc3986IpLiteralBody(QStringView body)
         }
         return true;
     }
-    // IPv6 address: only hex digits, ':', and '.' (for IPv4-embedded suffix), must contain ':'.
-    bool hasColon = false;
+    // Strict RFC 3986 / RFC 4291 IPv6 address validation via POSIX inet_pton(AF_INET6).
+    // Rejects malformed group counts (e.g. [1:2]), non-ASCII characters, and zone IDs.
+    if (body.size() > 64)
+        return false;
+    QByteArray ascii;
+    ascii.reserve(body.size());
     for (QChar const ch : body) {
         ushort const u = ch.unicode();
-        if (u == ':')
-            hasColon = true;
-        else if (!isAsciiHexDigit(u) && u != '.')
+        if (!isAsciiHexDigit(u) && u != ':' && u != '.')
             return false;
+        ascii.append(static_cast<char>(u));
     }
-    return hasColon;
+    in6_addr addr6 {};
+    return ::inet_pton(AF_INET6, ascii.constData(), &addr6) == 1;
 }
 
 // Strict RFC 3986 URI remainder check (zero tolerant mutation): validates percent-encoding,
@@ -824,7 +849,9 @@ bool isValidStrictRfc3986Remainder(QString const& rawUrl, qsizetype colonPos)
         pos = authEnd;
     }
 
-    // Validate path, query, and fragment characters strictly per RFC 3986 (no raw brackets, spaces, or bad % escapes).
+    // Validate path, query, and fragment characters strictly per RFC 3986 (no raw brackets,
+    // spaces, bad % escapes, or duplicate raw `#` fragment delimiters).
+    bool seenFragmentDelimiter = false;
     for (qsizetype i = pos; i < rest.size(); ++i) {
         ushort const u = rest.at(i).unicode();
         if (u == '%') {
@@ -836,8 +863,14 @@ bool isValidStrictRfc3986Remainder(QString const& rawUrl, qsizetype colonPos)
             i += 2;
             continue;
         }
+        if (u == '#') {
+            if (seenFragmentDelimiter)
+                return false;
+            seenFragmentDelimiter = true;
+            continue;
+        }
         if (isRfc3986UnreservedOrSubDelim(u)
-            || u == ':' || u == '@' || u == '/' || u == '?' || u == '#') {
+            || u == ':' || u == '@' || u == '/' || u == '?') {
             continue;
         }
         return false;
@@ -1224,12 +1257,48 @@ QString ExternalProtocolHandler::makeHandlerId(QString const& desktopId, QString
     return QStringLiteral("desktop:") + desktopId.trimmed() + QLatin1Char(':') + canonicalExecutable;
 }
 
+int ExternalProtocolHandler::countUrlPlaceholders(QStringList const& argTemplate)
+{
+    int count = 0;
+    for (QString const& tok : argTemplate) {
+        if (tok == QStringLiteral("%u") || tok == QStringLiteral("%U")
+            || tok == QStringLiteral("%f") || tok == QStringLiteral("%F")) {
+            ++count;
+            continue;
+        }
+        for (qsizetype i = 0; i < tok.size(); ++i) {
+            if (tok.at(i) == QLatin1Char('%') && i + 1 < tok.size()) {
+                QChar const code = tok.at(i + 1);
+                if (code == QLatin1Char('%')) {
+                    ++i;
+                    continue;
+                }
+                if (code == QLatin1Char('u') || code == QLatin1Char('U')
+                    || code == QLatin1Char('f') || code == QLatin1Char('F')) {
+                    ++count;
+                    ++i;
+                }
+            }
+        }
+    }
+    return count;
+}
+
 QStringList ExternalProtocolHandler::expandDesktopArgTemplate(
     QStringList const& argTemplate,
     QString const& exactUrl,
     QString const& appName,
-    QString const& desktopFilePath)
+    QString const& desktopFilePath,
+    bool* okOut)
 {
+    if (countUrlPlaceholders(argTemplate) > 1) {
+        if (okOut)
+            *okOut = false;
+        return {};
+    }
+    if (okOut)
+        *okOut = true;
+
     QStringList out;
     bool urlInserted = false;
 
@@ -1360,17 +1429,18 @@ ExternalProtocolHandler::DesktopHandlerInfo ExternalProtocolHandler::parseDeskto
         return info;
     }
 
-    info.execProgram = resolvedProgram;
-    info.canonicalExecutable = canonicalProgram;
-    info.argTemplate = argTemplate;
-
-    // Check both the primary program and any `env`-wrapped target binary against
-    // shell, Ravel self, and dispatcher blocklists (including symlink targets!).
     QString effectiveProgram = resolvedProgram;
     QString effectiveCanonical = canonicalProgram;
+    QStringList effectiveArgs = argTemplate;
+    EnvPlan envPlan;
+
+    // For `env` wrappers: peel only explicitly supported env options into an explicit child
+    // environment plan, refuse nested wrappers, resolve the wrapped binary ONCE to its canonical
+    // absolute path, and launch that canonical binary directly (zero second PATH lookup).
     if (isEnvBasename(resolvedProgram, canonicalProgram)) {
         QString wrappedToken;
-        if (!unwrapEnvCommandToken(argTemplate, wrappedToken)) {
+        QStringList remainingArgs;
+        if (!parseEnvWrapperPlan(argTemplate, envPlan, wrappedToken, remainingArgs)) {
             info.refusedShell = true;
             return info;
         }
@@ -1384,8 +1454,14 @@ ExternalProtocolHandler::DesktopHandlerInfo ExternalProtocolHandler::parseDeskto
             info.refusedMissingBinary = true;
             return info;
         }
-        effectiveProgram = resolvedWrapped;
+        // Refuse nested `env env ...` wrappers.
+        if (isEnvBasename(resolvedWrapped, canonicalWrapped)) {
+            info.refusedShell = true;
+            return info;
+        }
+        effectiveProgram = canonicalWrapped;
         effectiveCanonical = canonicalWrapped;
+        effectiveArgs = remainingArgs;
     }
 
     if (isShellProgram(effectiveProgram) || isShellProgram(effectiveCanonical)) {
@@ -1402,6 +1478,17 @@ ExternalProtocolHandler::DesktopHandlerInfo ExternalProtocolHandler::parseDeskto
         info.isSelfRavel = selfRavel;
         return info;
     }
+
+    // Require at most one URL placeholder so a single verbatim URL argument is guaranteed.
+    if (countUrlPlaceholders(effectiveArgs) > 1) {
+        info.refusedDuplicateUrlPlaceholder = true;
+        return info;
+    }
+
+    info.execProgram = effectiveProgram;
+    info.canonicalExecutable = effectiveCanonical;
+    info.argTemplate = effectiveArgs;
+    info.envPlan = envPlan;
 
     // Bind identity to the desktop ID AND the effective canonical executable so a wrapper
     // symlink/default swap cannot silently transfer approval to a different binary.
@@ -1601,63 +1688,75 @@ bool ExternalProtocolHandler::launchBoundHandler(DesktopHandlerInfo const& bound
 {
     if (!isAllowedExternalUrl(rawUrl))
         return false;
-    if (!boundHandler.found || boundHandler.refusedLoopback || boundHandler.refusedShell || boundHandler.refusedMissingBinary)
+    if (!boundHandler.found || boundHandler.refusedLoopback || boundHandler.refusedShell
+        || boundHandler.refusedMissingBinary || boundHandler.refusedDuplicateUrlPlaceholder) {
         return false;
-    if (boundHandler.execProgram.isEmpty() || boundHandler.handlerId.isEmpty())
+    }
+    if (boundHandler.execProgram.isEmpty() || boundHandler.canonicalExecutable.isEmpty()
+        || boundHandler.handlerId.isEmpty()) {
+        return false;
+    }
+
+    // Bind the launch URL's normalized scheme to the validated handler's scheme.
+    QString const urlScheme = extractScheme(rawUrl);
+    QString const handlerScheme = normalizeScheme(boundHandler.scheme);
+    if (urlScheme.isEmpty() || (!handlerScheme.isEmpty() && urlScheme != handlerScheme))
         return false;
 
     LookupEnv const env = m_lookupEnvOverrideForTesting.has_value()
         ? *m_lookupEnvOverrideForTesting
         : systemLookupEnv();
 
-    // Re-verify the bound executable right before spawn (prevents TOCTOU binary swap).
+    // Re-verify the bound executable right before spawn (prevents TOCTOU symlink/binary swap).
     QFileInfo const execInfo(boundHandler.execProgram);
     if (!execInfo.exists() || !execInfo.isFile() || !execInfo.isExecutable())
         return false;
     QString const currentCanonical = execInfo.canonicalFilePath();
-    if (currentCanonical.isEmpty())
-        return false;
-    if (!boundHandler.canonicalExecutable.isEmpty() && currentCanonical != boundHandler.canonicalExecutable)
+    if (currentCanonical.isEmpty() || currentCanonical != boundHandler.canonicalExecutable)
         return false;
 
-    QString effectiveProgram = boundHandler.execProgram;
-    QString effectiveCanonical = currentCanonical;
-    if (isEnvBasename(boundHandler.execProgram, currentCanonical)) {
-        QString wrappedToken;
-        if (!unwrapEnvCommandToken(boundHandler.argTemplate, wrappedToken))
-            return false;
-        QString const resolvedWrapped = resolveExecutableInPathDirs(wrappedToken, env.pathDirs);
-        if (resolvedWrapped.isEmpty())
-            return false;
-        QString const canonicalWrapped = canonicalExistingFile(resolvedWrapped);
-        if (canonicalWrapped.isEmpty())
-            return false;
-        effectiveProgram = resolvedWrapped;
-        effectiveCanonical = canonicalWrapped;
+    // Never execute `env` as a launch wrapper; wrapped handlers always resolve directly to
+    // their canonical absolute target executable with an explicit child environment.
+    if (isEnvBasename(boundHandler.execProgram, currentCanonical)
+        || isShellProgram(boundHandler.execProgram)
+        || isShellProgram(currentCanonical)) {
+        return false;
     }
-
-    if (isShellProgram(effectiveProgram) || isShellProgram(effectiveCanonical))
-        return false;
-    if (isSelfRavelDesktop(boundHandler.desktopId, boundHandler.desktopFilePath, effectiveProgram, effectiveCanonical, env)
+    if (isSelfRavelDesktop(boundHandler.desktopId, boundHandler.desktopFilePath, boundHandler.execProgram, currentCanonical, env)
         || isLoopbackDesktopId(boundHandler.desktopId, env.selfDesktopId)
-        || isLoopbackOrDispatcherProgram(effectiveProgram, env.selfExecutable)
-        || isLoopbackOrDispatcherProgram(effectiveCanonical, env.selfExecutable)) {
+        || isLoopbackOrDispatcherProgram(boundHandler.execProgram, env.selfExecutable)
+        || isLoopbackOrDispatcherProgram(currentCanonical, env.selfExecutable)) {
         return false;
     }
-    if (makeHandlerId(boundHandler.desktopId, effectiveCanonical) != boundHandler.handlerId)
+    if (makeHandlerId(boundHandler.desktopId, currentCanonical) != boundHandler.handlerId)
         return false;
 
-    // Pass the exact validated URL as a single argv token (zero shell, zero tolerant mutation).
+    // Pass the exact validated URL as a single argv token (reject duplicate placeholders).
+    bool argsOk = false;
     QStringList const expandedArgs = expandDesktopArgTemplate(
         boundHandler.argTemplate,
         rawUrl,
         boundHandler.appName,
-        boundHandler.desktopFilePath);
+        boundHandler.desktopFilePath,
+        &argsOk);
+    if (!argsOk)
+        return false;
 
     if (m_launchHookForTesting)
-        return m_launchHookForTesting(boundHandler.execProgram, expandedArgs);
+        return m_launchHookForTesting(currentCanonical, expandedArgs);
 
-    return HostEnvironment::startDetachedExternalApp(boundHandler.execProgram, expandedArgs);
+    if (boundHandler.envPlan.active) {
+        QProcessEnvironment childEnv = boundHandler.envPlan.clearEnvironment
+            ? QProcessEnvironment()
+            : (HostEnvironment::changed() ? HostEnvironment::forHostPrograms() : QProcessEnvironment::systemEnvironment());
+        for (QString const& var : boundHandler.envPlan.unsetVars)
+            childEnv.remove(var);
+        for (auto const& kv : boundHandler.envPlan.setVars)
+            childEnv.insert(kv.first, kv.second);
+        return HostEnvironment::startDetachedExternalApp(currentCanonical, expandedArgs, QString(), &childEnv);
+    }
+
+    return HostEnvironment::startDetachedExternalApp(currentCanonical, expandedArgs);
 }
 
 ExternalProtocolHandler::DesktopHandlerInfo ExternalProtocolHandler::handlerInfoFromEngineHandler(

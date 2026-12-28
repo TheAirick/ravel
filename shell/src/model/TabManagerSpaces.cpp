@@ -195,6 +195,25 @@ bool TabManager::isTabInSandboxedSpace(int tabId) const
     return isTabSandboxedSession(*tab);
 }
 
+bool TabManager::canPromoteStagedNewTab(int sourceTabId, QString const& sourceSpaceId, bool isPrivate) const
+{
+    QString const cleanSpace = sourceSpaceId.trimmed();
+    if (!cleanSpace.isEmpty()) {
+        if (!workspaceById(cleanSpace) || isWorkspaceSandboxed(cleanSpace) != isPrivate)
+            return false;
+    }
+    if (sourceTabId >= 0) {
+        auto const* srcTab = tabById(sourceTabId);
+        if (!srcTab)
+            return false;
+        if (workspaceIdForTab(sourceTabId) != cleanSpace)
+            return false;
+        if (isTabSandboxedSession(*srcTab) != isPrivate)
+            return false;
+    }
+    return true;
+}
+
 QString TabManager::defaultSharedWorkspaceId() const
 {
     if (!m_currentWorkspaceId.isEmpty()

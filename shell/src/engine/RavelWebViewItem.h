@@ -335,6 +335,7 @@ public:
     static String createStagingPageViewForNewTab(
         WebView::CanonicalTraversable& traversable,
         QString const& sourceUrl,
+        QString const& sourceSpaceId,
         bool isPrivate,
         bool routeSameSiteToPeek,
         bool forceBoundaryFallbackToPeek,
@@ -443,6 +444,16 @@ public:
         QString const& appName,
         QString const& handlerId,
         std::function<void(bool)> onComplete = {});
+    // Exercises the exact queued-delivery Space/privacy/navigation guard used after staging adoption.
+    void scheduleDeferredExternalAppConfirmationForTesting(
+        QString const& targetUrl,
+        QString const& initiatorOrigin,
+        QString const& appName,
+        QString const& handlerId,
+        QString const& expectedSpaceId,
+        bool expectedPrivate,
+        std::function<void(bool)> onComplete = {});
+    void bumpNavigationGenerationForTesting() { ++m_navigationGeneration; }
     bool beforeUnloadPending() const { return m_beforeUnloadPending; }
     bool editableFieldFocused() const { return m_editableFieldFocused; }
     Q_INVOKABLE bool hasLivePage() const;

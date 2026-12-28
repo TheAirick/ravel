@@ -433,6 +433,7 @@ public:
     QString activeWorkspaceName() const;
     QColor activeWorkspaceAccent() const;
     Q_INVOKABLE bool isWorkspaceSandboxed(QString const& workspaceId) const;
+    bool canPromoteStagedNewTab(int sourceTabId, QString const& sourceSpaceId, bool isPrivate) const;
     Q_INVOKABLE bool isAutomationWorkspace(QString const& workspaceId) const;
     Q_INVOKABLE bool isTabInSandboxedSpace(int tabId) const;
     Q_INVOKABLE bool isActiveContextSandboxed() const;

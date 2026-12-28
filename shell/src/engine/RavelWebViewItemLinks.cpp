@@ -94,6 +94,7 @@ struct StagingNewTabView {
     u64 navigationListenerId { 0 };
     QPointer<QTimer> fallbackTimer;
     QString sourceUrl;
+    QString sourceSpaceId;
     bool isPrivate { false };
     bool routeSameSiteToPeek { false };
     bool forceBoundaryFallbackToPeek { false };
@@ -176,6 +177,7 @@ void schedulePromoteStagingView(quint64 id)
         if (entry->view) {
             s_pendingAdoptedPageView = move(entry->view);
             s_pendingAdoptedIsPrivate = entry->isPrivate;
+            s_pendingAdoptedSpaceId = entry->sourceSpaceId;
             if (entry->deferredExternalUrl.has_value())
                 s_pendingAdoptedExternalUrl = std::exchange(entry->deferredExternalUrl, std::nullopt);
         }
@@ -189,6 +191,9 @@ void schedulePromoteStagingView(quint64 id)
         if (s_pendingAdoptedPageView) {
             s_pendingAdoptedPageView.clear();
             s_pendingAdoptedIsPrivate.reset();
+            s_pendingAdoptedSpaceId.reset();
+        } else {
+            s_pendingAdoptedSpaceId.reset();
         }
     });
 }
@@ -280,6 +285,7 @@ void decideStagingNewTabView(quint64 id)
 String RavelWebViewItem::createStagingPageViewForNewTab(
     WebView::CanonicalTraversable& traversable,
     QString const& sourceUrl,
+    QString const& sourceSpaceId,
     bool isPrivate,
     bool routeSameSiteToPeek,
     bool forceBoundaryFallbackToPeek,
@@ -315,6 +321,7 @@ String RavelWebViewItem::createStagingPageViewForNewTab(
     if (createdFromUserGesture)
         entry->view->allow_next_external_url_from_user_gesture();
     entry->sourceUrl = sourceUrl;
+    entry->sourceSpaceId = sourceSpaceId.trimmed();
     entry->isPrivate = isPrivate;
     entry->routeSameSiteToPeek = routeSameSiteToPeek;
     entry->forceBoundaryFallbackToPeek = forceBoundaryFallbackToPeek;
@@ -372,6 +379,8 @@ String RavelWebViewItem::createStagingPageViewForNewTab(
             .initiatorOrigin = initiator_origin,
             .handler = NonnullRefPtr<WebView::ExternalURLHandler>(const_cast<WebView::ExternalURLHandler&>(handler)),
             .onComplete = move(on_complete),
+            .sourceSpaceId = entry.sourceSpaceId,
+            .isPrivate = entry.isPrivate,
         };
         if (!entry.decided) {
             entry.decided = true;
@@ -412,6 +421,9 @@ void RavelWebViewItem::clearStagingNewTabViews()
     if (s_pendingAdoptedPageView) {
         s_pendingAdoptedPageView.clear();
         s_pendingAdoptedIsPrivate.reset();
+        s_pendingAdoptedSpaceId.reset();
+    } else {
+        s_pendingAdoptedSpaceId.reset();
     }
     auto& map = stagingNewTabViews();
     while (!map.empty()) {

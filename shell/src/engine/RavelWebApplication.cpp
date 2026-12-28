@@ -413,29 +413,12 @@ void RavelWebApplication::resolve_external_url_handler(
     callback(nullptr);
 }
 
-ByteString RavelWebApplication::sanitize_error_dialog_message(StringView error_message)
+ByteString RavelWebApplication::sanitize_error_dialog_message(StringView)
 {
-    // RAV-471: Never leak raw URLs, opaque scheme targets, fragments (#access_token=...),
-    // query strings (?code=...), or userinfo (user:pass@...) into logs or stderr.
-    bool has_sensitive = error_message.contains(':')
-        || error_message.contains('?')
-        || error_message.contains('#')
-        || error_message.contains('@');
-    if (!has_sensitive) {
-        for (char c : error_message) {
-            unsigned char const u = static_cast<unsigned char>(c);
-            if (u < 0x20 || u == 0x7f) {
-                has_sensitive = true;
-                break;
-            }
-        }
-    }
-    if (has_sensitive
-        || error_message.contains("external"sv, CaseSensitivity::CaseInsensitive)
-        || error_message.contains("application is registered"sv, CaseSensitivity::CaseInsensitive)) {
-        return "ravel-shell: unable to open external link"sv;
-    }
-    return ByteString(error_message);
+    // RAV-471: Always emit a fixed safe diagnostic for external-link failures without relying on
+    // message punctuation, so standalone tokens (e.g. access_token=...), queries, fragments,
+    // userinfo, or opaque targets can never leak to stderr or logs.
+    return "ravel-shell: unable to open external link"sv;
 }
 
 void RavelWebApplication::display_error_dialog(StringView error_message) const

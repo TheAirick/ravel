@@ -9,9 +9,11 @@
 #include "engine/RavelWebViewItem.h"
 #include "model/DownloadGuard.h"
 #include "model/SitePrefsStore.h"
+#include "model/TabManager.h"
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
@@ -26,9 +28,12 @@
 #include <QString>
 #include <QStringList>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QUrl>
 
+#include <cstdio>
 #include <iostream>
+#include <poll.h>
 #include <unistd.h>
 
 namespace {
@@ -156,6 +161,8 @@ void testSchemeClassificationDenyListAndBoundedValidation()
         QStringLiteral("unityhub://login?code=") + QChar(0x9f),
         QStringLiteral("unityhub://login with spaces?code=1"),
         QStringLiteral("unityhub://[bad-ipv6]/login"),
+        QStringLiteral("app://[1:2]/"),
+        QStringLiteral("app:callback#one#two"),
         QStringLiteral("unityhub://"),
         QStringLiteral("unityhub://login?code=%ZZ"),
         overlongUrl,
@@ -183,6 +190,8 @@ void testSchemeClassificationDenyListAndBoundedValidation()
         QStringLiteral("steam://rungameid/440"),
         QStringLiteral("obsidian://open?vault=Notes"),
         QStringLiteral("mailto:hello@example.com"),
+        QStringLiteral("app://[2001:db8::1]/path?k=v"),
+        QStringLiteral("app:callback#one%23two"),
         QStringLiteral("MS-App+1.0://launch"),
         QString(64, QLatin1Char('a')) + QStringLiteral("://max-scheme-length-ok"),
     };
@@ -251,6 +260,9 @@ void testXdgValidationShellMissingBinaryDefaultsAndBoundLaunch()
                              "x-scheme-handler/shellenv=shell-env.desktop;\n"
                              "x-scheme-handler/shellenvopts=shell-env-opts.desktop;\n"
                              "x-scheme-handler/shellenvsplit=shell-env-split.desktop;\n"
+                             "x-scheme-handler/shellenvchdir=shell-env-chdir.desktop;\n"
+                             "x-scheme-handler/shellenvnested=shell-env-nested.desktop;\n"
+                             "x-scheme-handler/dupurl=dup-url.desktop;\n"
                              "x-scheme-handler/shellsym=shell-sym.desktop;\n"
                              "x-scheme-handler/shellbusybox=shell-busybox.desktop;\n"
                              "x-scheme-handler/missingexec=missing-exec.desktop;\n"
@@ -322,6 +334,15 @@ void testXdgValidationShellMissingBinaryDefaultsAndBoundLaunch()
     check(writeDesktop(QStringLiteral("shell-env-split.desktop"),
               QStringLiteral("[Desktop Entry]\nType=Application\nName=Env Split\nExec=%1 -S \"fake-unityhub --open\" %u\n").arg(envBin)),
         QStringLiteral("wrote shell-env-split.desktop"));
+    check(writeDesktop(QStringLiteral("shell-env-chdir.desktop"),
+              QStringLiteral("[Desktop Entry]\nType=Application\nName=Env Chdir\nExec=%1 -C /tmp fake-unityhub %u\n").arg(envBin)),
+        QStringLiteral("wrote shell-env-chdir.desktop"));
+    check(writeDesktop(QStringLiteral("shell-env-nested.desktop"),
+              QStringLiteral("[Desktop Entry]\nType=Application\nName=Env Nested\nExec=%1 FOO=1 %1 fake-unityhub %u\n").arg(envBin)),
+        QStringLiteral("wrote shell-env-nested.desktop"));
+    check(writeDesktop(QStringLiteral("dup-url.desktop"),
+              QStringLiteral("[Desktop Entry]\nType=Application\nName=Dup Url\nExec=%1 %u %U\n").arg(unityBin)),
+        QStringLiteral("wrote dup-url.desktop"));
     check(writeDesktop(QStringLiteral("shell-sym.desktop"),
               QStringLiteral("[Desktop Entry]\nType=Application\nName=Sym Shell\nExec=%1 %u\n").arg(symToBash)),
         QStringLiteral("wrote shell-sym.desktop"));
@@ -379,11 +400,16 @@ void testXdgValidationShellMissingBinaryDefaultsAndBoundLaunch()
             && unity.canonicalExecutable == QFileInfo(unityBin).canonicalFilePath(),
         QStringLiteral("unityhub.desktop resolves with bound handlerId (%1)").arg(unity.handlerId));
 
-    // env wrapping a real safe binary resolves and binds handlerId to the wrapped executable!
+    // env wrapping a real safe binary resolves and binds directly to the canonical final binary + envPlan!
     auto const envOk = ExternalProtocolHandler::resolveHandlerInEnv(QStringLiteral("envok"), env);
-    check(envOk.found && envOk.handlerId == ExternalProtocolHandler::makeHandlerId(
-              QStringLiteral("env-unity.desktop"), QFileInfo(unityBin).canonicalFilePath()),
-        QStringLiteral("env -i -u BAD FOO=1 -- fake-unityhub resolves and binds wrapped canonical path"));
+    check(envOk.found
+            && envOk.execProgram == QFileInfo(unityBin).canonicalFilePath()
+            && envOk.canonicalExecutable == QFileInfo(unityBin).canonicalFilePath()
+            && envOk.envPlan.active
+            && envOk.envPlan.clearEnvironment
+            && envOk.handlerId == ExternalProtocolHandler::makeHandlerId(
+                QStringLiteral("env-unity.desktop"), QFileInfo(unityBin).canonicalFilePath()),
+        QStringLiteral("env -i -u BAD FOO=1 -- fake-unityhub binds directly to canonical final executable"));
 
     // defaults.list resolves when mimeapps.list has no entry
     auto const defApp = ExternalProtocolHandler::resolveHandlerInEnv(QStringLiteral("defapp"), env);
@@ -411,21 +437,26 @@ void testXdgValidationShellMissingBinaryDefaultsAndBoundLaunch()
     check(noname.found && noname.appName == QStringLiteral("noname"),
         QStringLiteral("missing Name= falls back to scheme name"));
 
-    // 2. Shell wrappers (direct, env, env options, env -S, symlink to bash, busybox) ALL refused!
+    // 2. Shell wrappers, -C, -S, nested `env env`, symlink to bash, busybox ALL refused!
     for (QString const& sc : {
              QStringLiteral("shellraw"),
              QStringLiteral("shellenv"),
              QStringLiteral("shellenvopts"),
              QStringLiteral("shellenvsplit"),
+             QStringLiteral("shellenvchdir"),
+             QStringLiteral("shellenvnested"),
              QStringLiteral("shellsym"),
              QStringLiteral("shellbusybox"),
          }) {
         auto const r = ExternalProtocolHandler::resolveHandlerInEnv(sc, env);
         check(!r.found && r.refusedShell,
-            QStringLiteral("shell wrapper scheme '%1' refused (refusedShell=%2)").arg(sc).arg(r.refusedShell));
+            QStringLiteral("shell/ambiguous wrapper scheme '%1' refused (refusedShell=%2)").arg(sc).arg(r.refusedShell));
     }
     check(!ExternalProtocolHandler::resolveHandlerInEnv(QStringLiteral("shellmeta"), env).found,
         QStringLiteral("unquoted XDG shell metacharacters in Exec= are rejected"));
+    auto const dupUrlRes = ExternalProtocolHandler::resolveHandlerInEnv(QStringLiteral("dupurl"), env);
+    check(!dupUrlRes.found && dupUrlRes.refusedDuplicateUrlPlaceholder,
+        QStringLiteral("duplicate %%u/%%U placeholders in Exec= are rejected"));
 
     // 3. Missing Exec, missing TryExec, Terminal=true, path-traversal desktopId, and CWD-only binary ALL refused!
     check(!ExternalProtocolHandler::resolveHandlerInEnv(QStringLiteral("missingexec"), env).found,
@@ -484,9 +515,15 @@ void testXdgValidationShellMissingBinaryDefaultsAndBoundLaunch()
     auto const swapInfo = ExternalProtocolHandler::resolveHandlerInEnv(QStringLiteral("swapapp"), env);
     check(swapInfo.found && handler->launchBoundHandler(swapInfo, exactOAuthUrl)
             && launchCount == 1
-            && launchedProg == swapLink
+            && launchedProg == QFileInfo(swapTargetA).canonicalFilePath()
             && launchedArgs == QStringList({ QStringLiteral("--arg"), exactOAuthUrl }),
-        QStringLiteral("bound handler launches with exact single-token URL verbatim"));
+        QStringLiteral("bound handler launches canonical executable with exact single-token URL verbatim"));
+
+    // Scheme mismatch refused at launch time (swapapp handler cannot launch a unityhub:// URL)!
+    bool const wrongSchemeLaunched = handler->launchBoundHandler(
+        swapInfo, QStringLiteral("unityhub://login?code=WRONG_SCHEME"));
+    check(!wrongSchemeLaunched && launchCount == 1,
+        QStringLiteral("scheme mismatch between URL and bound handler is refused"));
 
     // TOCTOU: swap symlink target to swapTargetB after resolution -> launchBoundHandler MUST refuse!
     check(createSymlink(swapTargetB, swapLink), QStringLiteral("swapped symlink target for TOCTOU test"));
@@ -494,12 +531,74 @@ void testXdgValidationShellMissingBinaryDefaultsAndBoundLaunch()
     check(!toctouLaunched && launchCount == 1,
         QStringLiteral("TOCTOU canonical binary swap refused at launch time (launches=%1)").arg(launchCount));
 
-    // Also test expandDesktopArgTemplate directly for %% / %c / %k / %i / missing placeholder
+    // Real env-wrapped launch under poisoned PATH: proves canonical approved binary runs directly
+    // with explicit child environment and NEVER falls through to a decoy executable on PATH!
+    handler->setProcessLaunchHookForTesting({});
+    QString const approvedDir = tmp.filePath(QStringLiteral("approved-bin"));
+    QString const decoyDir = tmp.filePath(QStringLiteral("decoy-bin"));
+    QString const approvedOut = tmp.filePath(QStringLiteral("approved-out.txt"));
+    QString const decoyOut = tmp.filePath(QStringLiteral("decoy-out.txt"));
+    QString const approvedExe = approvedDir + QStringLiteral("/same-name-app");
+    QString const decoyExe = decoyDir + QStringLiteral("/same-name-app");
+    check(writeTextFile(approvedExe,
+              QStringLiteral("#!/bin/sh\nprintf '%s|%s|%s\\n' \"$#\" \"$1\" \"${KEEP_ME:-}:${DROP_ME:-}\" > '%1'\nprintf 'ok\\n' > '%1.done'\n").arg(approvedOut),
+              true),
+        QStringLiteral("created real approved dummy recipient"));
+    check(writeTextFile(decoyExe,
+              QStringLiteral("#!/bin/sh\nprintf 'DECOY\\n' > '%1'\n").arg(decoyOut),
+              true),
+        QStringLiteral("created real decoy dummy recipient"));
+    check(writeDesktop(QStringLiteral("real-env-app.desktop"),
+              QStringLiteral("[Desktop Entry]\nType=Application\nName=Real Env App\nExec=env -u DROP_ME KEEP_ME=ok471 -- same-name-app %u\n")),
+        QStringLiteral("wrote real-env-app.desktop"));
+    check(writeTextFile(cfgDir + QStringLiteral("/mimeapps.list"),
+              QStringLiteral("[Default Applications]\nx-scheme-handler/realenv=real-env-app.desktop;\n")),
+        QStringLiteral("updated mimeapps.list for realenv"));
+
+    ExternalProtocolHandler::LookupEnv envReal = env;
+    envReal.pathDirs = { binDir, approvedDir };
+    handler->setLookupEnvOverrideForTesting(envReal);
+    auto const realEnvInfo = ExternalProtocolHandler::resolveHandlerInEnv(QStringLiteral("realenv"), envReal);
+    QByteArray const savedPathEnv = qgetenv("PATH");
+    QByteArray const savedDropEnv = qgetenv("DROP_ME");
+    qputenv("PATH", (decoyDir + QStringLiteral(":") + QString::fromLocal8Bit(savedPathEnv)).toLocal8Bit());
+    qputenv("DROP_ME", "should_be_unset");
+    QString const realEnvUrl = QStringLiteral("realenv://cb?tok=EXACT_471#f=1%232");
+    bool const realEnvStarted = realEnvInfo.found && handler->launchBoundHandler(realEnvInfo, realEnvUrl);
+    if (savedPathEnv.isEmpty())
+        qunsetenv("PATH");
+    else
+        qputenv("PATH", savedPathEnv);
+    if (savedDropEnv.isEmpty())
+        qunsetenv("DROP_ME");
+    else
+        qputenv("DROP_ME", savedDropEnv);
+
+    QElapsedTimer waitT;
+    waitT.start();
+    while (waitT.elapsed() < 4000 && !QFileInfo::exists(approvedOut + QStringLiteral(".done")))
+        QThread::msleep(15);
+    QFile outF(approvedOut);
+    QString realEnvGot;
+    if (outF.open(QIODevice::ReadOnly))
+        realEnvGot = QString::fromUtf8(outF.readAll()).trimmed();
+    check(realEnvStarted && realEnvGot == QStringLiteral("1|%1|ok471:").arg(realEnvUrl)
+            && !QFileInfo::exists(decoyOut),
+        QStringLiteral("env-wrapped real launch executed canonical approved recipient with explicit env, never decoy ('%1')").arg(realEnvGot));
+
+    // Also test expandDesktopArgTemplate directly for %% / %c / %k / %i / missing placeholder / duplicate refusal
+    bool okSingle = false;
     QStringList const expanded = ExternalProtocolHandler::expandDesktopArgTemplate(
         { QStringLiteral("--pct=100%%"), QStringLiteral("%i"), QStringLiteral("%c"), QStringLiteral("--url=%u") },
-        exactOAuthUrl, QStringLiteral("Unity Hub"), QStringLiteral("/a/unityhub.desktop"));
-    check(expanded == QStringList({ QStringLiteral("--pct=100%"), QStringLiteral("Unity Hub"), QStringLiteral("--url=") + exactOAuthUrl }),
+        exactOAuthUrl, QStringLiteral("Unity Hub"), QStringLiteral("/a/unityhub.desktop"), &okSingle);
+    check(okSingle && expanded == QStringList({ QStringLiteral("--pct=100%"), QStringLiteral("Unity Hub"), QStringLiteral("--url=") + exactOAuthUrl }),
         QStringLiteral("expandDesktopArgTemplate handles %%, %i, %c, and exact %u"));
+    bool okDup = true;
+    QStringList const dupExpanded = ExternalProtocolHandler::expandDesktopArgTemplate(
+        { QStringLiteral("%u"), QStringLiteral("%U") },
+        exactOAuthUrl, QStringLiteral("App"), QString(), &okDup);
+    check(!okDup && dupExpanded.isEmpty(),
+        QStringLiteral("expandDesktopArgTemplate refuses duplicate %%u/%%U placeholders"));
     QStringList const appended = ExternalProtocolHandler::expandDesktopArgTemplate(
         { QStringLiteral("--no-placeholder") }, exactOAuthUrl, QStringLiteral("App"), QString());
     check(appended == QStringList({ QStringLiteral("--no-placeholder"), exactOAuthUrl }),
@@ -561,13 +660,15 @@ void testOriginKeysIdnResetDurableRevocationAndDiagnostics()
             && ExternalProtocolHandler::formatAlwaysAllowText(QStringLiteral("null"), QStringLiteral("Unity Hub"), QStringLiteral("unityhub")).isEmpty(),
         QStringLiteral("opaque origin shows 'This page' + scheme and omits Always-allow copy"));
 
-    // 3. Blocker 4: Production RavelWebApplication::sanitize_error_dialog_message never leaks secrets
+    // 3. Blocker 4: Production RavelWebApplication::sanitize_error_dialog_message ALWAYS returns fixed safe text
+    //    (even for standalone tokens with zero URL punctuation like `access_token=redaction-test`).
     QStringList const sensitiveDiagnostics = {
         QStringLiteral("Failed to launch external URL unityhub://login?code=SECRET_CODE_471"),
         QStringLiteral("No external application is registered for app:callback#access_token=SECRET_FRAG_471"),
         QStringLiteral("app:callback#access_token=SECRET_OPAQUE_471"),
         QStringLiteral("Could not open mailto:user:SECRET_PASS@example.com?subject=hi"),
         QStringLiteral("Error with control\nchar SECRET_CTRL_471"),
+        QStringLiteral("access_token=redaction-test"),
     };
     for (QString const& raw : sensitiveDiagnostics) {
         QByteArray const utf8 = raw.toUtf8();
@@ -575,8 +676,10 @@ void testOriginKeysIdnResetDurableRevocationAndDiagnostics()
             StringView { utf8.constData(), static_cast<size_t>(utf8.size()) });
         QString const safeQ = QString::fromUtf8(safe.characters(), static_cast<qsizetype>(safe.length()));
         check(safeQ == QStringLiteral("ravel-shell: unable to open external link")
-                && !safeQ.contains(QStringLiteral("SECRET")),
-            QStringLiteral("sanitize_error_dialog_message redacts sensitive diagnostic to fixed string"));
+                && !safeQ.contains(QStringLiteral("SECRET"))
+                && !safeQ.contains(QStringLiteral("redaction-test"))
+                && !safeQ.contains(QStringLiteral("access_token")),
+            QStringLiteral("sanitize_error_dialog_message always returns fixed safe diagnostic"));
     }
 
     // 4. IDN/punycode bucket normalization + durable revocation + failed save error surfacing
@@ -613,6 +716,25 @@ void testOriginKeysIdnResetDurableRevocationAndDiagnostics()
     handler->setSitePrefsStore(&reloaded);
     check(!handler->isAlwaysAllowed(idnOrigin, QStringLiteral("unityhub"), hUnity, false, QString()),
         QStringLiteral("revocation persisted durably across SitePrefsStore reload"));
+
+    // 4b. Blocker 5 double-www. regression: passing original site URL (not pre-stripped downloads key)
+    //     normalizes ONCE so resetting https://www.www.example.com clears ONLY www.example.com,
+    //     leaving https://www.example.com intact across disk reload!
+    QString const doubleWwwOrigin = QStringLiteral("https://www.www.example.com");
+    QString const singleWwwOrigin = QStringLiteral("https://www.example.com");
+    handler->setAlwaysAllowed(doubleWwwOrigin, QStringLiteral("unityhub"), hUnity, false, QString(), true);
+    handler->setAlwaysAllowed(singleWwwOrigin, QStringLiteral("unityhub"), hUnity, false, QString(), true);
+    check(reloaded.saveNow(), QStringLiteral("saved both www.www.example.com and www.example.com grants"));
+    check(handler->resetSitePermissions(QStringLiteral("https://www.www.example.com/auth/cb"), false, QString()),
+        QStringLiteral("resetSitePermissions(site.url) succeeded for www.www.example.com"));
+    Ravel::SitePrefsStore reloadedWww;
+    reloadedWww.setPrefsPathForTesting(prefsPath);
+    reloadedWww.setPersistenceEnabled(true);
+    check(reloadedWww.load(), QStringLiteral("reloaded SitePrefsStore after double-www reset"));
+    handler->setSitePrefsStore(&reloadedWww);
+    check(!handler->isAlwaysAllowed(doubleWwwOrigin, QStringLiteral("unityhub"), hUnity, false, QString())
+            && handler->isAlwaysAllowed(singleWwwOrigin, QStringLiteral("unityhub"), hUnity, false, QString()),
+        QStringLiteral("Site Controls reset of www.www.example.com revokes only www.www.example.com and preserves www.example.com"));
 
     // Simulate failed disk flush on revocation -> returns false and emits revocationSaveFailed!
     QString const blockerFile = prefsTmp.filePath(QStringLiteral("not-a-directory"));
@@ -769,6 +891,93 @@ void testPrivateSpaceIsolationAndScopeRevalidation()
         QStringLiteral("Private Space 3 still prompts (never inherits Private Space 2 grant)"));
     view.answerExternalAppPrompt(false, false);
 
+    // 7. Blocker 1 deferred staging adoption guards: grant exists ONLY in Private Space B!
+    handler->clearPrivatePermissions();
+    handler->setAlwaysAllowed(origin, scheme, hUnity, /*isPrivate=*/true, QStringLiteral("priv-b"), true);
+
+    // 7a. Queued delivery scheduled in priv-a while view moves to priv-b before delivery -> DENIED (no auto-allow from priv-b)!
+    view.setPrivateSession(true);
+    view.setWorkspaceId(QStringLiteral("priv-a"));
+    int defCalls = 0;
+    bool defAllowed = true;
+    view.scheduleDeferredExternalAppConfirmationForTesting(
+        QStringLiteral("unityhub://login?code=DEF_1"),
+        origin,
+        QStringLiteral("Unity Hub"),
+        hUnity,
+        QStringLiteral("priv-a"),
+        true,
+        [&](bool allow) {
+            ++defCalls;
+            defAllowed = allow;
+        });
+    view.setWorkspaceId(QStringLiteral("priv-b"));
+    QCoreApplication::processEvents();
+    check(defCalls == 1 && !defAllowed && !view.externalAppPromptPending()
+            && !handler->isAlwaysAllowed(origin, scheme, hUnity, true, QStringLiteral("priv-a")),
+        QStringLiteral("deferred delivery denied when view moves from Private Space A to B before delivery"));
+
+    // 7b. Queued delivery scheduled in priv-b while view navigates before delivery -> DENIED (even though priv-b has Always-allow)!
+    view.setWorkspaceId(QStringLiteral("priv-b"));
+    defCalls = 0;
+    defAllowed = true;
+    view.scheduleDeferredExternalAppConfirmationForTesting(
+        QStringLiteral("unityhub://login?code=DEF_2"),
+        origin,
+        QStringLiteral("Unity Hub"),
+        hUnity,
+        QStringLiteral("priv-b"),
+        true,
+        [&](bool allow) {
+            ++defCalls;
+            defAllowed = allow;
+        });
+    view.bumpNavigationGenerationForTesting();
+    QCoreApplication::processEvents();
+    check(defCalls == 1 && !defAllowed && !view.externalAppPromptPending(),
+        QStringLiteral("deferred delivery denied when receiver navigates before queued delivery"));
+
+    // 7c. Queued delivery denied if receiver switches privacy session before delivery!
+    defCalls = 0;
+    defAllowed = true;
+    view.scheduleDeferredExternalAppConfirmationForTesting(
+        QStringLiteral("unityhub://login?code=DEF_3"),
+        origin,
+        QStringLiteral("Unity Hub"),
+        hUnity,
+        QStringLiteral("priv-b"),
+        true,
+        [&](bool allow) {
+            ++defCalls;
+            defAllowed = allow;
+        });
+    view.setPrivateSession(false);
+    QCoreApplication::processEvents();
+    check(defCalls == 1 && !defAllowed && !view.externalAppPromptPending(),
+        QStringLiteral("deferred delivery denied when receiver changes privacy mode before delivery"));
+
+    // 7d. TabManager staged-promotion guard: opener in Private Space A moved to Private Space B or closed!
+    Ravel::TabManager tm;
+    auto* cfg = Ravel::RavelConfig::instance();
+    QString const wsA = tm.createWorkspace(QStringLiteral("StagedPrivA"));
+    QString const wsB = tm.createWorkspace(QStringLiteral("StagedPrivB"));
+    cfg->setSpaceLoginsMode(wsA, QStringLiteral("sandboxed"));
+    cfg->setSpaceLoginsMode(wsB, QStringLiteral("sandboxed"));
+    int const openerTab = tm.createTabInWorkspace(wsA, QStringLiteral("https://api.unity.com"), true);
+    check(openerTab >= 0 && tm.canPromoteStagedNewTab(openerTab, wsA, true),
+        QStringLiteral("staged promotion allowed while opener remains in initiating Private Space A"));
+    check(!tm.canPromoteStagedNewTab(openerTab, wsB, true),
+        QStringLiteral("staged promotion refused when initiating Space disagrees with opener Space"));
+    tm.moveTabToWorkspace(openerTab, wsB);
+    check(!tm.canPromoteStagedNewTab(openerTab, wsA, true),
+        QStringLiteral("staged promotion refused after opener tab moved from Private Space A to Private Space B"));
+    int const closingOpener = tm.createTabInWorkspace(wsA, QStringLiteral("https://api.unity.com"), true);
+    check(closingOpener >= 0 && tm.canPromoteStagedNewTab(closingOpener, wsA, true),
+        QStringLiteral("second opener eligible in Private Space A before close"));
+    tm.closeTab(closingOpener);
+    check(!tm.canPromoteStagedNewTab(closingOpener, wsA, true),
+        QStringLiteral("staged promotion refused after opener tab closed before promotion"));
+
     handler->setSitePrefsStore(nullptr);
     handler->resetForTesting();
 }
@@ -908,9 +1117,9 @@ void testQmlPageQuestionsMainNarrowMiniRavelAndKeyboard()
                 && !shownRemember.contains(QStringLiteral("SECRET_")),
             QStringLiteral("%1: OAuth token & fragment never exposed in QML prompt bindings").arg(label));
 
-        // Keyboard accessibility on Always-allow toggle: activeFocusOnTab + Space toggles!
-        check(rememberItem->activeFocusOnTab(),
-            QStringLiteral("%1: Always-allow toggle supports keyboard Tab focus").arg(label));
+        // Keyboard accessibility on Always-allow toggle AND Open/Cancel buttons (Tab focus + Space/Return activation)!
+        check(rememberItem->activeFocusOnTab() && allowBtn->activeFocusOnTab() && cancelBtn->activeFocusOnTab(),
+            QStringLiteral("%1: Always-allow toggle, Open button, and Cancel button all support keyboard Tab focus").arg(label));
         rememberItem->forceActiveFocus();
         QKeyEvent spacePress(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier, QStringLiteral(" "));
         QCoreApplication::sendEvent(rememberItem, &spacePress);
@@ -923,16 +1132,34 @@ void testQmlPageQuestionsMainNarrowMiniRavelAndKeyboard()
         check(!bar->property("rememberChecked").toBool(),
             QStringLiteral("%1: second Space key unchecks Always-allow checkbox").arg(label));
 
-        // Cancel dismisses without launching
-        QMetaObject::invokeMethod(bar, "denyClicked");
+        // Keyboard Tab traversal from Always-allow toggle -> Open button -> Cancel button!
+        win->requestActivate();
+        rememberItem->forceActiveFocus();
+        QCoreApplication::processEvents();
+        QKeyEvent tab1(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier);
+        QCoreApplication::sendEvent(win, &tab1);
+        QCoreApplication::processEvents();
+        QQuickItem* focusAfterTab1 = win->activeFocusItem();
+        QKeyEvent tab2(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier);
+        QCoreApplication::sendEvent(win, &tab2);
+        QCoreApplication::processEvents();
+        QQuickItem* focusAfterTab2 = win->activeFocusItem();
+        check(focusAfterTab1 == allowBtn && focusAfterTab2 == cancelBtn,
+            QStringLiteral("%1: real Tab traversal reaches Open then Cancel button").arg(label));
+
+        // Keyboard Return on Cancel button (focused via Tab!) dismisses without launching
+        QKeyEvent cancelReturn(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+        QCoreApplication::sendEvent(cancelBtn, &cancelReturn);
         QCoreApplication::processEvents();
         check(!bar->isVisible() && callbackCount == 1 && !lastAccepted,
-            QStringLiteral("%1: Cancel hides bar and calls callback(false)").arg(label));
+            QStringLiteral("%1: keyboard Return on Cancel button hides bar and calls callback(false)").arg(label));
 
-        // Narrow layout with very long app name: buttons stay inside bar bounds (elided, never pushed off)!
+        // Long origin + very long app name: complete origin stays visible without truncation,
+        // and buttons stay inside bar bounds without overlap!
+        QString const longOrigin = QStringLiteral("https://very-long-oauth-subdomain.accounts.example-enterprise.com:8443");
         view->requestExternalAppConfirmationForTesting(
             oauthUrl,
-            QStringLiteral("https://www.api.unity.com:8443"),
+            longOrigin,
             QStringLiteral("Extremely Long Custom Desktop Application Name That Must Elide Cleanly"),
             hUnity,
             [&](bool allow) {
@@ -940,6 +1167,11 @@ void testQmlPageQuestionsMainNarrowMiniRavelAndKeyboard()
                 lastAccepted = allow;
             });
         QCoreApplication::processEvents();
+        check(siteText->property("text").toString() == longOrigin
+                && !siteText->property("truncated").toBool(),
+            QStringLiteral("%1: long origin remains completely visible without losing protocol or host (truncated=%2)")
+                .arg(label)
+                .arg(siteText->property("truncated").toBool()));
         QPointF const allowLeft = allowBtn->mapToItem(bar, QPointF(0, 0));
         QPointF const allowRight = allowBtn->mapToItem(bar, QPointF(allowBtn->width(), 0));
         QPointF const cancelLeft = cancelBtn->mapToItem(bar, QPointF(0, 0));
@@ -956,16 +1188,18 @@ void testQmlPageQuestionsMainNarrowMiniRavelAndKeyboard()
                 .arg(cancelRight.x(), 0, 'f', 1)
                 .arg(bar->width(), 0, 'f', 1));
 
-        // Open + Always allow -> remembers exact handlerId; different handlerId STILL prompts!
+        // Keyboard Return on Open button + Always allow -> remembers exact handlerId; different handlerId STILL prompts!
         bar->setProperty("rememberChecked", true);
-        QMetaObject::invokeMethod(bar, "allowClicked");
+        allowBtn->forceActiveFocus();
+        QKeyEvent allowReturn(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+        QCoreApplication::sendEvent(allowBtn, &allowReturn);
         QCoreApplication::processEvents();
         check(!bar->isVisible() && callbackCount == 2 && lastAccepted && !bar->property("rememberChecked").toBool(),
-            QStringLiteral("%1: Open + Always allow accepts and resets checkbox").arg(label));
+            QStringLiteral("%1: keyboard Return on Open + Always allow accepts and resets checkbox").arg(label));
 
         // Same handlerId auto-allows
         view->requestExternalAppConfirmationForTesting(
-            oauthUrl, QStringLiteral("https://www.api.unity.com:8443"), QStringLiteral("Unity Hub"), hUnity,
+            oauthUrl, longOrigin, QStringLiteral("Unity Hub"), hUnity,
             [&](bool allow) {
                 ++callbackCount;
                 lastAccepted = allow;
@@ -976,7 +1210,7 @@ void testQmlPageQuestionsMainNarrowMiniRavelAndKeyboard()
 
         // Different handlerId MUST re-prompt instead of auto-launching!
         view->requestExternalAppConfirmationForTesting(
-            oauthUrl, QStringLiteral("https://www.api.unity.com:8443"), QStringLiteral("Alt App"), hAlt,
+            oauthUrl, longOrigin, QStringLiteral("Alt App"), hAlt,
             [&](bool allow) {
                 ++callbackCount;
                 lastAccepted = allow;

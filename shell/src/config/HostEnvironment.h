@@ -343,19 +343,23 @@ inline void restoreHostLimitsForDetachedAppInChild() noexcept
 // QProcess::startDetached(program, args, workDir) with the host environment.
 // The child gets the user's open-file and core-dump limits back (restoreHostLimitsInChild).
 // When detachStdio is true (external desktop app launch), stdio is redirected to /dev/null so
-// launched apps never inherit Ravel's pipes or block headless callers.
+// launched apps never inherit Ravel's pipes or block headless callers. When customEnv is
+// provided, that explicit child environment is applied directly (zero wrapper re-execution).
 inline bool startDetached(
     QString const& program,
     QStringList const& args,
     QString const& workDir = QString(),
-    bool detachStdio = false)
+    bool detachStdio = false,
+    QProcessEnvironment const* customEnv = nullptr)
 {
     QProcess proc;
     proc.setProgram(program);
     proc.setArguments(args);
     if (!workDir.isEmpty())
         proc.setWorkingDirectory(workDir);
-    if (changed())
+    if (customEnv)
+        proc.setProcessEnvironment(*customEnv);
+    else if (changed())
         proc.setProcessEnvironment(forHostPrograms());
     if (detachStdio) {
         proc.setStandardInputFile(QProcess::nullDevice());
@@ -368,11 +372,15 @@ inline bool startDetached(
     return proc.startDetached();
 }
 
-// RAV-471: Detached external desktop app launch with clean host environment, restored limits and
-// terminal signals, and stdio attached to /dev/null so launched apps never inherit Ravel's pipes.
-inline bool startDetachedExternalApp(QString const& program, QStringList const& args, QString const& workDir = QString())
+// RAV-471: Detached external desktop app launch with clean host environment (or validated explicit
+// child environment), restored limits and terminal signals, and stdio attached to /dev/null.
+inline bool startDetachedExternalApp(
+    QString const& program,
+    QStringList const& args,
+    QString const& workDir = QString(),
+    QProcessEnvironment const* customEnv = nullptr)
 {
-    return startDetached(program, args, workDir, /*detachStdio=*/true);
+    return startDetached(program, args, workDir, /*detachStdio=*/true, customEnv);
 }
 
 // RAV-270: starts PROGRAM as this Ravel's replacement (a restart after an update). To everyone else it

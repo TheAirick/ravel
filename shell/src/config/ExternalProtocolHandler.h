@@ -1,7 +1,9 @@
 #pragma once
 
 #include <QHash>
+#include <QList>
 #include <QObject>
+#include <QPair>
 #include <QPointer>
 #include <QQmlEngine>
 #include <QSet>
@@ -44,19 +46,29 @@ public:
         Allowed,
     };
 
+    struct EnvPlan {
+        bool active { false };
+        bool clearEnvironment { false };
+        QStringList unsetVars;
+        QList<QPair<QString, QString>> setVars;
+    };
+
     struct DesktopHandlerInfo {
         bool found { false };
         bool refusedLoopback { false };
         bool refusedShell { false };
         bool refusedMissingBinary { false };
+        bool refusedDuplicateUrlPlaceholder { false };
         bool isSelfRavel { false };
         QString scheme;
         QString desktopId;
         QString appName;
         QString desktopFilePath;
+        // Always the validated final executable (canonical absolute path for env-wrapped entries).
         QString execProgram;
         QString canonicalExecutable;
         QStringList argTemplate;
+        EnvPlan envPlan;
         // Bound identity tying user consent to both the desktop entry and canonical executable.
         QString handlerId;
     };
@@ -109,11 +121,13 @@ public:
     static QString parseDesktopName(QString const& content, QString const& locale = {});
     static QString sanitizeDisplayName(QString const& rawName, QString const& fallbackScheme = {});
     static QString makeHandlerId(QString const& desktopId, QString const& canonicalExecutable);
+    static int countUrlPlaceholders(QStringList const& argTemplate);
     static QStringList expandDesktopArgTemplate(
         QStringList const& argTemplate,
         QString const& exactUrl,
         QString const& appName,
-        QString const& desktopFilePath);
+        QString const& desktopFilePath,
+        bool* okOut = nullptr);
     static DesktopHandlerInfo parseDesktopContent(
         QString const& content,
         QString const& filePath,

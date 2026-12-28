@@ -13,9 +13,12 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QKeyEvent>
 #include <QMetaObject>
 #include <QMouseEvent>
+#include <QPointer>
 #include <QQmlApplicationEngine>
 #include <QQmlError>
 #include <QQuickItem>
@@ -49,6 +52,8 @@ constexpr char const* kJsUrl = "unityhub://js?code=SECRET_JS_471#frag=SECRET_JS_
 // RavelWebApplication::display_error_dialog) while still forwarding bytes to the real stderr.
 class StderrTeeGuard {
 public:
+    static constexpr qsizetype kMaxCapturedBytes = 4 * 1024 * 1024;
+
     StderrTeeGuard()
     {
         int pipeFds[2] { -1, -1 };
@@ -69,6 +74,7 @@ public:
         }
         ::close(pipeFds[1]);
         m_readFd = pipeFds[0];
+        m_active = true;
         m_reader = std::thread([this]() {
             char buf[2048];
             for (;;) {
@@ -93,8 +99,14 @@ public:
                     break;
                 {
                     std::lock_guard<std::mutex> lock(m_mutex);
-                    if (m_captured.size() < 256 * 1024)
+                    if (m_captured.size() + n <= kMaxCapturedBytes) {
                         m_captured.append(buf, static_cast<qsizetype>(n));
+                    } else {
+                        qsizetype const room = kMaxCapturedBytes - m_captured.size();
+                        if (room > 0)
+                            m_captured.append(buf, room);
+                        m_truncated = true;
+                    }
                 }
                 ssize_t off = 0;
                 while (off < n) {
@@ -110,6 +122,14 @@ public:
     ~StderrTeeGuard()
     {
         stop();
+    }
+
+    bool isActive() const { return m_active; }
+
+    bool wasTruncated()
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_truncated;
     }
 
     QString finishAndCapture()
@@ -142,6 +162,8 @@ private:
 
     int m_savedStderr { -1 };
     int m_readFd { -1 };
+    bool m_active { false };
+    bool m_truncated { false };
     std::atomic<bool> m_stop { false };
     std::mutex m_mutex;
     QByteArray m_captured;
@@ -169,12 +191,27 @@ bool writeFile(QString const& path, QString const& content, bool executable = fa
     return true;
 }
 
-QString readTextFile(QString const& path)
+bool readFileStrict(QString const& path, QByteArray& outBytes)
 {
     QFile f(path);
     if (!f.open(QIODevice::ReadOnly))
-        return {};
-    return QString::fromUtf8(f.readAll());
+        return false;
+    outBytes = f.readAll();
+    return true;
+}
+
+bool readAndParsePrefsFile(QString const& path, QString& outRawText, QJsonObject& outRoot)
+{
+    QByteArray bytes;
+    if (!readFileStrict(path, bytes))
+        return false;
+    QJsonParseError err {};
+    QJsonDocument const doc = QJsonDocument::fromJson(bytes, &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject())
+        return false;
+    outRawText = QString::fromUtf8(bytes);
+    outRoot = doc.object();
+    return true;
 }
 
 void clearLaunchOutput(QString const& outPath)
@@ -188,8 +225,10 @@ bool waitForLaunchOutput(QString const& outPath, int& outArgc, QString& outArg1,
     QString const donePath = outPath + QStringLiteral(".done");
     if (!EngineHarness::pumpUntil([&]() { return QFileInfo::exists(donePath); }, timeoutMs))
         return false;
-    QString const raw = readTextFile(outPath);
-    QStringList const lines = raw.split(QLatin1Char('\n'));
+    QByteArray bytes;
+    if (!readFileStrict(outPath, bytes))
+        return false;
+    QStringList const lines = QString::fromUtf8(bytes).split(QLatin1Char('\n'));
     if (lines.size() < 2)
         return false;
     bool ok = false;
@@ -259,6 +298,7 @@ QByteArray signinPageHtml()
         "<a id=\"link-missingbad\" href=\"missingbad://x?code=SECRET_MISSING_471\">Missing Bad</a>"
         "<a id=\"link-loopbad\" href=\"loopbad://x?code=SECRET_LOOP_471\">Loop Bad</a>"
         "<a id=\"link-unreg\" href=\"unregapp://x?code=SECRET_UNREG_471#frag=SECRET_UNREG_FRAG\">Unregistered</a>"
+        "<a id=\"link-failapp\" href=\"failapp://cb?access_token=SECRET_FAIL_DIAG_471\">Fail Launch</a>"
         "<a id=\"link-devtools\" href=\"devtools://devtools/bundled/inspector.html\">DevTools</a>"
         "<script>"
         "window.__probe='ext-signin';"
@@ -338,6 +378,11 @@ void runExternalSchemeVerify(
 {
     StderrTeeGuard stderrTee;
     EngineHarness h(QStringLiteral("external-scheme"));
+    int totalChecks = 0;
+    auto recordStep = [&](QString const& name, bool ok, QString const& detail = QString()) {
+        ++totalChecks;
+        h.step(name, ok, detail);
+    };
 
     QTimer watchdog;
     watchdog.setSingleShot(true);
@@ -353,8 +398,8 @@ void runExternalSchemeVerify(
     auto* config = RavelConfig::instance();
     auto* handler = ExternalProtocolHandler::instance();
     auto* sitePrefs = qobject_cast<SitePrefsStore*>(handler ? handler->sitePrefsStore() : nullptr);
-    if (!window || !tabs || !config || !handler) {
-        std::cerr << "ravel-shell: verify-external-scheme missing window, tabManager, config, or handler\n";
+    if (!window || !tabs || !config || !handler || !sitePrefs) {
+        std::cerr << "ravel-shell: verify-external-scheme missing window, tabManager, config, handler, or sitePrefsStore\n";
         QCoreApplication::exit(1);
         return;
     }
@@ -366,6 +411,12 @@ void runExternalSchemeVerify(
         return;
     }
 
+    // Give SitePrefsStore a real temp file with persistence enabled so disk privacy AND
+    // normal-Space persistence are actually proven on disk (never passing on a no-op save).
+    QString const tempPrefsPath = fixtureTmp.filePath(QStringLiteral("verify-site-prefs.json"));
+    sitePrefs->setPrefsPathForTesting(tempPrefsPath);
+    sitePrefs->setPersistenceEnabled(true);
+
     QString const cfgDir = fixtureTmp.filePath(QStringLiteral("config"));
     QString const dataDir = fixtureTmp.filePath(QStringLiteral("share"));
     QString const appsDir = dataDir + QStringLiteral("/applications");
@@ -374,6 +425,7 @@ void runExternalSchemeVerify(
     QString const altOut = fixtureTmp.filePath(QStringLiteral("alt-received.txt"));
     QString const unityBin = binDir + QStringLiteral("/fake-unity-app");
     QString const altBin = binDir + QStringLiteral("/fake-alt-app");
+    QString const failBin = binDir + QStringLiteral("/fake-fail-app");
     QString const mimeAppsPath = cfgDir + QStringLiteral("/mimeapps.list");
 
     // Pure POSIX shell builtins so recipient scripts work identically across NixOS/Debian/sandbox PATHs.
@@ -383,12 +435,15 @@ void runExternalSchemeVerify(
     fixturesOk = fixturesOk && writeFile(altBin,
         QStringLiteral("#!/bin/sh\nprintf '%s\\n%s\\n' \"$#\" \"$1\" > '%1'\nprintf 'ok\\n' > '%1.done'\n").arg(altOut),
         true);
+    fixturesOk = fixturesOk && writeFile(failBin, QStringLiteral("#!/bin/sh\nexit 0\n"), true);
     fixturesOk = fixturesOk && writeFile(appsDir + QStringLiteral("/unityhub.desktop"),
         QStringLiteral("[Desktop Entry]\nType=Application\nName=Unity Hub\nExec=%1 %U\nMimeType=x-scheme-handler/unityhub;\n").arg(unityBin));
     fixturesOk = fixturesOk && writeFile(appsDir + QStringLiteral("/unityhub-alt.desktop"),
         QStringLiteral("[Desktop Entry]\nType=Application\nName=Alt Unity App\nExec=%1 %U\nMimeType=x-scheme-handler/unityhub;\n").arg(altBin));
+    fixturesOk = fixturesOk && writeFile(appsDir + QStringLiteral("/fail-app.desktop"),
+        QStringLiteral("[Desktop Entry]\nType=Application\nName=Fail App\nExec=%1 %U\nMimeType=x-scheme-handler/failapp;\n").arg(failBin));
     fixturesOk = fixturesOk && writeFile(appsDir + QStringLiteral("/shell-bad.desktop"),
-        QStringLiteral("[Desktop Entry]\nType=Application\nName=Bad Shell\nExec=/bin/sh -c 'true' %u\n"));
+        QStringLiteral("[Desktop Entry]\nType=Application\nName=Bad Shell\nExec=/bin/sh -c \"true\" %u\n"));
     fixturesOk = fixturesOk && writeFile(appsDir + QStringLiteral("/missing-bad.desktop"),
         QStringLiteral("[Desktop Entry]\nType=Application\nName=Missing App\nExec=/nonexistent/missing-471 %u\n"));
     fixturesOk = fixturesOk && writeFile(appsDir + QStringLiteral("/ravel-loop.desktop"),
@@ -398,6 +453,7 @@ void runExternalSchemeVerify(
         return writeFile(mimeAppsPath,
             QStringLiteral("[Default Applications]\n"
                            "x-scheme-handler/unityhub=%1;\n"
+                           "x-scheme-handler/failapp=fail-app.desktop;\n"
                            "x-scheme-handler/shellbad=shell-bad.desktop;\n"
                            "x-scheme-handler/missingbad=missing-bad.desktop;\n"
                            "x-scheme-handler/loopbad=ravel-loop.desktop;\n")
@@ -421,6 +477,7 @@ void runExternalSchemeVerify(
     QString const signinUrl = base + QStringLiteral("/signin");
     QString const plainUrl = base + QStringLiteral("/plain");
     QString const expectedOrigin = ExternalProtocolHandler::normalizeOriginKey(base);
+    QString const expectedBucket = ExternalProtocolHandler::siteBucketForOrigin(expectedOrigin);
 
     auto waitForProbe = [&](RavelWebViewItem* view, QString const& probe, int timeoutMs = 15000) -> bool {
         return EngineHarness::pumpUntil([&]() {
@@ -447,9 +504,10 @@ void runExternalSchemeVerify(
     auto mainSite = [&]() { return findVisibleItem(window->contentItem(), QStringLiteral("externalAppPromptSite")); };
     auto mainMsg = [&]() { return findVisibleItem(window->contentItem(), QStringLiteral("externalAppPromptMessage")); };
 
-    h.step(QStringLiteral("0.fixtures-ready"), fixturesOk && !expectedOrigin.isEmpty() && !expectedUnityHandlerId.isEmpty(),
-        QStringLiteral("origin=%1").arg(expectedOrigin));
-    if (!fixturesOk) {
+    recordStep(QStringLiteral("0.fixtures-and-stderr-tee-ready"),
+        fixturesOk && stderrTee.isActive() && !expectedOrigin.isEmpty() && !expectedUnityHandlerId.isEmpty(),
+        QStringLiteral("origin=%1 tee=%2").arg(expectedOrigin).arg(stderrTee.isActive()));
+    if (!fixturesOk || !stderrTee.isActive()) {
         handler->setLookupEnvOverrideForTesting(std::nullopt);
         QCoreApplication::exit(1);
         return;
@@ -458,7 +516,7 @@ void runExternalSchemeVerify(
     // 1. Direct <a href="unityhub://..."> click -> prompt copy + OAuth privacy -> Open -> exact single argv!
     int const mainTab = openTabAndWait(QString(), signinUrl, QStringLiteral("ext-signin"));
     auto* mainView = mainTab >= 0 ? tabs->webViewForTab(mainTab) : nullptr;
-    h.step(QStringLiteral("1a.signin-tab-loaded"), mainTab >= 0 && mainView != nullptr);
+    recordStep(QStringLiteral("1a.signin-tab-loaded"), mainTab >= 0 && mainView != nullptr);
     if (!mainView) {
         handler->setLookupEnvOverrideForTesting(std::nullopt);
         QCoreApplication::exit(1);
@@ -482,7 +540,7 @@ void runExternalSchemeVerify(
         && !directMsgText.contains(QStringLiteral("SECRET_"))
         && !directAllowText.contains(QStringLiteral("SECRET_"))
         && !directRememberText.contains(QStringLiteral("SECRET_"));
-    h.step(QStringLiteral("1b.direct-link-prompt-and-privacy"), directCopyOk,
+    recordStep(QStringLiteral("1b.direct-link-prompt-and-privacy"), directCopyOk,
         QStringLiteral("site='%1' msg='%2'").arg(directSiteText, directMsgText));
 
     int recvArgc = 0;
@@ -492,7 +550,7 @@ void runExternalSchemeVerify(
         QMetaObject::invokeMethod(bar, "allowClicked");
         directLaunched = waitForLaunchOutput(unityOut, recvArgc, recvArg1);
     }
-    h.step(QStringLiteral("1c.direct-link-exact-argv"),
+    recordStep(QStringLiteral("1c.direct-link-exact-argv"),
         directLaunched && recvArgc == 1 && recvArg1 == QString::fromLatin1(kDirectUrl),
         QStringLiteral("argc=%1 match=%2").arg(recvArgc).arg(recvArg1 == QString::fromLatin1(kDirectUrl)));
 
@@ -507,7 +565,7 @@ void runExternalSchemeVerify(
         QMetaObject::invokeMethod(bar, "allowClicked");
         redirLaunched = waitForLaunchOutput(unityOut, redirArgc, redirArg1);
     }
-    h.step(QStringLiteral("2.http-302-redirect-exact-argv"),
+    recordStep(QStringLiteral("2.http-302-redirect-exact-argv"),
         redirPromptShown && redirLaunched && redirArgc == 1 && redirArg1 == QString::fromLatin1(kRedirectUrl),
         QStringLiteral("prompt=%1 launched=%2 argc=%3 match=%4")
             .arg(redirPromptShown)
@@ -523,7 +581,7 @@ void runExternalSchemeVerify(
     bool const jsDismissed = EngineHarness::pumpUntil([&]() { return mainBar() == nullptr && !mainView->externalAppPromptPending(); }, 4000);
     EngineHarness::pumpMs(350);
     bool const jsNotLaunched = !QFileInfo::exists(unityOut + QStringLiteral(".done"));
-    h.step(QStringLiteral("3.js-redirect-escape-cancels"),
+    recordStep(QStringLiteral("3.js-redirect-escape-cancels"),
         jsPromptShown && jsDismissed && jsNotLaunched,
         QStringLiteral("prompt=%1 dismissed=%2 noLaunch=%3").arg(jsPromptShown).arg(jsDismissed).arg(jsNotLaunched));
     Q_UNUSED(kJsUrl);
@@ -537,19 +595,20 @@ void runExternalSchemeVerify(
         && EngineHarness::pumpUntil([&]() { return mainBar() == nullptr && !mainView->externalAppPromptPending(); }, 4000);
     EngineHarness::pumpMs(300);
     bool const navNoLaunch = !QFileInfo::exists(unityOut + QStringLiteral(".done"));
-    h.step(QStringLiteral("4a.navigation-cancels-pending-prompt"),
+    recordStep(QStringLiteral("4a.navigation-cancels-pending-prompt"),
         navPromptShown && navCancelled && navNoLaunch);
 
     int const closeTab = openTabAndWait(QString(), signinUrl, QStringLiteral("ext-signin"));
-    auto* closeView = closeTab >= 0 ? tabs->webViewForTab(closeTab) : nullptr;
+    QPointer<RavelWebViewItem> closeView = closeTab >= 0 ? tabs->webViewForTab(closeTab) : nullptr;
     clearLaunchOutput(unityOut);
     bool const closePromptShown = closeView && clickElementById(window, closeView, QStringLiteral("link-direct"))
-        && EngineHarness::pumpUntil([&]() { return closeView->externalAppPromptPending(); }, 8000);
-    if (closeTab >= 0)
-        tabs->closeTab(closeTab);
+        && EngineHarness::pumpUntil([&]() { return closeView && closeView->externalAppPromptPending(); }, 8000);
+    bool const tabClosed = closeTab >= 0 && tabs->closeTab(closeTab) && tabs->webViewForTab(closeTab) == nullptr;
     EngineHarness::pumpMs(350);
     bool const closeNoLaunch = !QFileInfo::exists(unityOut + QStringLiteral(".done"));
-    h.step(QStringLiteral("4b.tab-close-cancels-pending-prompt"), closePromptShown && closeNoLaunch);
+    recordStep(QStringLiteral("4b.tab-close-cancels-pending-prompt"),
+        closePromptShown && tabClosed && closeNoLaunch,
+        QStringLiteral("prompt=%1 closed=%2 noLaunch=%3").arg(closePromptShown).arg(tabClosed).arg(closeNoLaunch));
 
     // Reload mainTab to /signin for Split View, target=_blank, and TOCTOU checks.
     mainView->loadUrl(signinUrl);
@@ -557,7 +616,7 @@ void runExternalSchemeVerify(
 
     // 5. Split View: prompt appears ONLY over the requesting pane, never the sibling pane!
     int const splitSiblingTab = openTabAndWait(QString(), plainUrl, QStringLiteral("ext-plain"));
-    auto* splitSiblingView = splitSiblingTab >= 0 ? tabs->webViewForTab(splitSiblingTab) : nullptr;
+    QPointer<RavelWebViewItem> splitSiblingView = splitSiblingTab >= 0 ? tabs->webViewForTab(splitSiblingTab) : nullptr;
     QString const splitGroup = (reloadedMain && splitSiblingTab >= 0)
         ? tabs->splitTabs(mainTab, splitSiblingTab, /*insertBefore=*/false, /*activate=*/true)
         : QString();
@@ -575,16 +634,23 @@ void runExternalSchemeVerify(
     }
     tabs->activateTab(mainTab);
     EngineHarness::pumpMs(120);
-    h.step(QStringLiteral("5.split-view-prompt-scoped-to-requesting-pane"), splitPromptScoped);
+    recordStep(QStringLiteral("5.split-view-prompt-scoped-to-requesting-pane"), splitPromptScoped);
 
-    // 6. target="_blank" /oauth-302 (staging view -> promoted tab) delivers external-app prompt cleanly!
+    // 6. target="_blank" /oauth-302 (staging view -> promoted child tab) owns and delivers prompt cleanly!
     clearLaunchOutput(unityOut);
     int const tabCountBeforeBlank = tabs->rowCount();
     bool const blankClicked = clickElementById(window, mainView, QStringLiteral("link-blank-302"));
     bool const blankPromptShown = blankClicked && EngineHarness::pumpUntil([&]() { return mainBar() != nullptr; }, 8000);
     int const tabCountAfterBlank = tabs->rowCount();
     int const blankCreatedTab = tabs->activeTabId();
-    auto* blankView = blankCreatedTab >= 0 ? tabs->webViewForTab(blankCreatedTab) : nullptr;
+    QPointer<RavelWebViewItem> blankView = blankCreatedTab >= 0 ? tabs->webViewForTab(blankCreatedTab) : nullptr;
+    bool const childOwnsPrompt = blankPromptShown
+        && tabCountAfterBlank == tabCountBeforeBlank + 1
+        && blankCreatedTab >= 0
+        && blankCreatedTab != mainTab
+        && blankView != nullptr
+        && blankView->externalAppPromptPending()
+        && !mainView->externalAppPromptPending();
     if (auto* bar = mainBar())
         QMetaObject::invokeMethod(bar, "denyClicked");
     EngineHarness::pumpUntil([&]() { return mainBar() == nullptr; }, 3000);
@@ -592,14 +658,14 @@ void runExternalSchemeVerify(
         tabs->closeTab(blankCreatedTab);
     tabs->activateTab(mainTab);
     EngineHarness::pumpMs(120);
-    h.step(QStringLiteral("6.target-blank-302-delivers-prompt"),
-        blankPromptShown && !QFileInfo::exists(unityOut + QStringLiteral(".done")),
-        QStringLiteral("clicked=%1 tabs=%2->%3 active=%4 pending=%5")
+    recordStep(QStringLiteral("6.target-blank-302-delivers-prompt"),
+        childOwnsPrompt && !QFileInfo::exists(unityOut + QStringLiteral(".done")),
+        QStringLiteral("clicked=%1 tabs=%2->%3 childId=%4 childOwned=%5")
             .arg(blankClicked)
             .arg(tabCountBeforeBlank)
             .arg(tabCountAfterBlank)
             .arg(blankCreatedTab)
-            .arg(blankView ? blankView->externalAppPromptPending() : false));
+            .arg(childOwnsPrompt));
 
     // 7. Mini Ravel (PeekWindow): frosted prompt inside Mini Ravel + exact launch!
     clearLaunchOutput(unityOut);
@@ -607,7 +673,7 @@ void runExternalSchemeVerify(
         Q_ARG(QVariant, QVariant(signinUrl)),
         Q_ARG(QVariant, QVariant(false)));
     auto* peekWin = rootObj->findChild<QQuickWindow*>(QStringLiteral("peekWindow"));
-    RavelWebViewItem* peekView = nullptr;
+    QPointer<RavelWebViewItem> peekView;
     bool const peekLoaded = peekWin && EngineHarness::pumpUntil([&]() {
         if (!peekWin->isVisible())
             return false;
@@ -629,10 +695,10 @@ void runExternalSchemeVerify(
     }
     QMetaObject::invokeMethod(rootObj, "dismissPeekWindow");
     EngineHarness::pumpUntil([&]() { return !peekWin || !peekWin->isVisible(); }, 5000);
-    h.step(QStringLiteral("7.mini-ravel-prompt-and-exact-launch"),
+    recordStep(QStringLiteral("7.mini-ravel-prompt-and-exact-launch"),
         peekLoaded && peekPromptShown && peekLaunched && peekArgc == 1 && peekArg1 == QString::fromLatin1(kDirectUrl));
 
-    // 8. Private Space A vs Private Space B isolation + zero disk writes + Space deletion clears grant!
+    // 8. Private Space A vs Private Space B isolation + real verified disk check + Space deletion cleanup!
     QString const defaultSpaceId = tabs->activeWorkspaceId();
     QString const privA = tabs->createWorkspace(QStringLiteral("ExtPrivA"));
     QString const privB = tabs->createWorkspace(QStringLiteral("ExtPrivB"));
@@ -642,7 +708,7 @@ void runExternalSchemeVerify(
 
     tabs->switchWorkspace(privA);
     int const privATab = openTabAndWait(privA, signinUrl, QStringLiteral("ext-signin"));
-    auto* privAView = privATab >= 0 ? tabs->webViewForTab(privATab) : nullptr;
+    QPointer<RavelWebViewItem> privAView = privATab >= 0 ? tabs->webViewForTab(privATab) : nullptr;
     clearLaunchOutput(unityOut);
     bool const privAPrompt = privAView && privAView->privateSession() && privAView->workspaceId() == privA
         && clickElementById(window, privAView, QStringLiteral("link-direct"))
@@ -666,19 +732,19 @@ void runExternalSchemeVerify(
            }()
         && mainBar() == nullptr;
 
-    // Zero private grants persisted to SitePrefsStore on disk!
-    bool privNotOnDisk = true;
-    if (sitePrefs) {
-        sitePrefs->saveNow();
-        QString const diskJson = readTextFile(sitePrefs->prefsPath());
-        privNotOnDisk = !diskJson.contains(QStringLiteral("permission.externalApp."))
-            && !diskJson.contains(QStringLiteral("SECRET_"));
-    }
+    // Require real disk save + readable JSON proving Private Space A wrote ZERO external-app grants!
+    bool const privSaveOk = sitePrefs->saveNow();
+    QString privDiskJson;
+    QJsonObject privDiskObj;
+    bool const privDiskReadable = privSaveOk && readAndParsePrefsFile(tempPrefsPath, privDiskJson, privDiskObj);
+    bool const privNotOnDisk = privDiskReadable
+        && !privDiskJson.contains(QStringLiteral("permission.externalApp."))
+        && !privDiskJson.contains(QStringLiteral("SECRET_"));
 
     // Private Space B MUST still prompt (zero cross-Private-Space leak)!
     tabs->switchWorkspace(privB);
     int const privBTab = openTabAndWait(privB, signinUrl, QStringLiteral("ext-signin"));
-    auto* privBView = privBTab >= 0 ? tabs->webViewForTab(privBTab) : nullptr;
+    QPointer<RavelWebViewItem> privBView = privBTab >= 0 ? tabs->webViewForTab(privBTab) : nullptr;
     clearLaunchOutput(unityOut);
     bool const privBStillPrompts = privBView && privBView->privateSession() && privBView->workspaceId() == privB
         && clickElementById(window, privBView, QStringLiteral("link-direct"))
@@ -695,16 +761,18 @@ void runExternalSchemeVerify(
     EngineHarness::pumpMs(120);
     bool const privAClearedOnDelete = !handler->isAlwaysAllowed(
         expectedOrigin, QStringLiteral("unityhub"), expectedUnityHandlerId, /*isPrivate=*/true, privA);
-    h.step(QStringLiteral("8.private-space-isolation-and-cleanup"),
+    recordStep(QStringLiteral("8.private-space-isolation-and-disk-privacy"),
         privAPrompt && privAAlwaysLaunched && privAAutoLaunched && privNotOnDisk && privBStillPrompts && privAClearedOnDelete,
-        QStringLiteral("pA=%1 auto=%2 noDisk=%3 pBPrompts=%4 deleted=%5")
+        QStringLiteral("pA=%1 auto=%2 saved=%3 parsed=%4 noDisk=%5 pBPrompts=%6 deleted=%7")
             .arg(privAAlwaysLaunched)
             .arg(privAAutoLaunched)
+            .arg(privSaveOk)
+            .arg(privDiskReadable)
             .arg(privNotOnDisk)
             .arg(privBStillPrompts)
             .arg(privAClearedOnDelete));
 
-    // 9. TOCTOU mid-prompt default swap + Post-Always-allow handler identity swap!
+    // 9. TOCTOU mid-prompt default swap + real normal-grant disk reload proof + Post-Always-allow handler swap!
     tabs->activateTab(mainTab);
     EngineHarness::pumpMs(120);
     clearLaunchOutput(unityOut);
@@ -723,9 +791,25 @@ void runExternalSchemeVerify(
     }
     EngineHarness::pumpMs(250);
     bool const altDidNotRunDuringToctou = !QFileInfo::exists(altOut + QStringLiteral(".done"));
-    h.step(QStringLiteral("9a.toctou-mid-prompt-launches-approved-app-only"),
+    recordStep(QStringLiteral("9a.toctou-mid-prompt-launches-approved-app-only"),
         toctouPromptShown && swappedDefault && toctouLaunchedOriginal && toctouArgc == 1
             && toctouArg1 == QString::fromLatin1(kDirectUrl) && altDidNotRunDuringToctou);
+
+    // Prove the normal Always-allow grant genuinely persists to disk and survives a fresh SitePrefsStore reload!
+    bool const normalSaveOk = sitePrefs->saveNow();
+    QString normalDiskJson;
+    QJsonObject normalDiskObj;
+    bool const normalDiskReadable = normalSaveOk && readAndParsePrefsFile(tempPrefsPath, normalDiskJson, normalDiskObj);
+    SitePrefsStore reloadedStore;
+    reloadedStore.setPrefsPathForTesting(tempPrefsPath);
+    reloadedStore.setPersistenceEnabled(true);
+    bool const reloadedOk = normalDiskReadable && reloadedStore.load();
+    QString const expectedPrefKey = ExternalProtocolHandler::permissionPrefKey(expectedOrigin, QStringLiteral("unityhub"));
+    QString const reloadedHandlerId = reloadedStore.sitePref(expectedBucket, expectedPrefKey).toString();
+    recordStep(QStringLiteral("9b.normal-grant-persists-and-reloads-from-disk"),
+        reloadedOk && reloadedHandlerId == expectedUnityHandlerId
+            && !normalDiskJson.contains(privA) && !normalDiskJson.contains(privB),
+        QStringLiteral("saved=%1 loaded=%2 match=%3").arg(normalSaveOk).arg(reloadedOk).arg(reloadedHandlerId == expectedUnityHandlerId));
 
     // Now mimeapps.list points to unityhub-alt.desktop ("Alt Unity App").
     // Saved Always-allow for Unity Hub MUST NOT silently launch Alt Unity App -> MUST re-prompt!
@@ -740,13 +824,15 @@ void runExternalSchemeVerify(
     if (auto* bar = mainBar())
         QMetaObject::invokeMethod(bar, "denyClicked");
     EngineHarness::pumpUntil([&]() { return mainBar() == nullptr; }, 3000);
-    h.step(QStringLiteral("9b.handler-identity-swap-invalidates-always-allow"),
+    recordStep(QStringLiteral("9c.handler-identity-swap-invalidates-always-allow"),
         swapRepromptShown && swapMsg == QStringLiteral("wants to open Alt Unity App (unityhub://)") && noSilentAltLaunch,
         QStringLiteral("msg='%1' noSilent=%2").arg(swapMsg).arg(noSilentAltLaunch));
 
-    // 10. Shell-wrapper, missing-binary, loopback, unregistered, and denied (devtools) schemes produce ZERO prompts!
+    // 10. Shell-wrapper, missing-binary, loopback, unregistered, and denied (devtools) schemes:
+    // require every click to succeed, zero prompts, and zero launches.
     clearLaunchOutput(unityOut);
     clearLaunchOutput(altOut);
+    bool allClicksOk = true;
     bool blockedAllClean = true;
     for (QString const& id : {
              QStringLiteral("link-shellbad"),
@@ -755,7 +841,8 @@ void runExternalSchemeVerify(
              QStringLiteral("link-unreg"),
              QStringLiteral("link-devtools"),
          }) {
-        clickElementById(window, mainView, id);
+        if (!clickElementById(window, mainView, id))
+            allClicksOk = false;
         EngineHarness::pumpMs(250);
         if (mainBar() != nullptr || mainView->externalAppPromptPending()) {
             blockedAllClean = false;
@@ -766,15 +853,30 @@ void runExternalSchemeVerify(
     }
     bool const zeroBadLaunches = !QFileInfo::exists(unityOut + QStringLiteral(".done"))
         && !QFileInfo::exists(altOut + QStringLiteral(".done"));
-    h.step(QStringLiteral("10.denied-shell-missing-loopback-unreg-no-prompt"), blockedAllClean && zeroBadLaunches);
+    recordStep(QStringLiteral("10.denied-shell-missing-loopback-unreg-no-prompt"),
+        allClicksOk && blockedAllClean && zeroBadLaunches,
+        QStringLiteral("clicks=%1 clean=%2 noLaunch=%3").arg(allClicksOk).arg(blockedAllClean).arg(zeroBadLaunches));
 
-    // 11. OAuth token & fragment privacy across disk (site-prefs.json) and captured stderr + zero QML warnings!
-    QString diskPrefsText;
-    if (sitePrefs) {
-        sitePrefs->saveNow();
-        diskPrefsText = readTextFile(sitePrefs->prefsPath());
-    }
+    // 10b. Trigger a real launch failure through Ladybird -> RavelWebApplication::display_error_dialog
+    // by removing fake-fail-app after the prompt opens, then clicking Open.
+    bool const failPromptShown = clickElementById(window, mainView, QStringLiteral("link-failapp"))
+        && EngineHarness::pumpUntil([&]() { return mainBar() != nullptr; }, 8000);
+    bool const removedFailBin = QFile::remove(failBin);
+    if (auto* bar = mainBar())
+        QMetaObject::invokeMethod(bar, "allowClicked");
+    EngineHarness::pumpMs(300);
+    recordStep(QStringLiteral("10b.real-launch-failure-reaches-diagnostic-sink"),
+        failPromptShown && removedFailBin && mainBar() == nullptr);
+
+    // 11. OAuth token & fragment privacy across verified disk JSON and complete captured stderr,
+    // plus positive confirmation that the fixed safe diagnostic sink ran for failed external links!
+    bool const finalSaveOk = sitePrefs->saveNow();
+    QString finalDiskJson;
+    QJsonObject finalDiskObj;
+    bool const finalDiskReadable = finalSaveOk && readAndParsePrefsFile(tempPrefsPath, finalDiskJson, finalDiskObj);
     QString const capturedStderr = stderrTee.finishAndCapture();
+    bool const stderrComplete = !stderrTee.wasTruncated();
+    bool const sawSafeDiag = capturedStderr.contains(QStringLiteral("ravel-shell: unable to open external link"));
     QStringList const secrets = {
         QStringLiteral("SECRET_CODE_471"),
         QStringLiteral("SECRET_FRAG_471"),
@@ -787,30 +889,39 @@ void runExternalSchemeVerify(
         QStringLiteral("SECRET_LOOP_471"),
         QStringLiteral("SECRET_UNREG_471"),
         QStringLiteral("SECRET_UNREG_FRAG"),
+        QStringLiteral("SECRET_FAIL_DIAG_471"),
     };
     QString leakedToken;
     for (QString const& s : secrets) {
-        if (diskPrefsText.contains(s) || capturedStderr.contains(s)) {
+        if (finalDiskJson.contains(s) || capturedStderr.contains(s)) {
             leakedToken = s;
             break;
         }
     }
-    h.step(QStringLiteral("11.zero-oauth-token-leak-disk-and-stderr"), leakedToken.isEmpty(),
-        leakedToken.isEmpty() ? QString() : QStringLiteral("leaked=%1").arg(leakedToken));
+    recordStep(QStringLiteral("11.zero-oauth-token-leak-disk-and-stderr"),
+        finalDiskReadable && stderrComplete && sawSafeDiag && leakedToken.isEmpty(),
+        leakedToken.isEmpty()
+            ? QStringLiteral("diskReadable=%1 stderrComplete=%2 sawSafeDiag=%3")
+                  .arg(finalDiskReadable)
+                  .arg(stderrComplete)
+                  .arg(sawSafeDiag)
+            : QStringLiteral("leaked=%1").arg(leakedToken));
 
     for (auto const& w : qmlWarnings)
         std::cerr << "ravel-shell: verify-external-scheme QML warning: " << w.toString().toStdString() << '\n';
-    h.step(QStringLiteral("12.zero-qml-warnings"), qmlWarnings.isEmpty(),
+    recordStep(QStringLiteral("12.zero-qml-warnings"), qmlWarnings.isEmpty(),
         QStringLiteral("warnings=%1").arg(qmlWarnings.size()));
 
     handler->setLookupEnvOverrideForTesting(std::nullopt);
     watchdog.stop();
+    int const passedChecks = totalChecks - h.failures;
     if (h.failures == 0) {
-        std::cout << "ravel-shell: verify-external-scheme OK (16/16 checks passed, warnings=" << qmlWarnings.size() << ")\n"
+        std::cout << "ravel-shell: verify-external-scheme OK (" << passedChecks << "/" << totalChecks
+                  << " checks passed, warnings=" << qmlWarnings.size() << ")\n"
                   << std::flush;
     } else {
-        std::cerr << "ravel-shell: verify-external-scheme FAILED (failures=" << h.failures
-                  << ", warnings=" << qmlWarnings.size() << ")\n"
+        std::cerr << "ravel-shell: verify-external-scheme FAILED (" << passedChecks << "/" << totalChecks
+                  << " passed, failures=" << h.failures << ", warnings=" << qmlWarnings.size() << ")\n"
                   << std::flush;
     }
     QCoreApplication::exit(h.failures == 0 ? 0 : 1);

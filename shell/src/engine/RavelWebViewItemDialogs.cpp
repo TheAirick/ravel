@@ -175,6 +175,53 @@ void RavelWebViewItem::requestExternalAppConfirmationForTesting(
     handleExternalUrlConfirmationInternal(targetUrl, initiatorOrigin, appName, handlerId, move(cb));
 }
 
+void RavelWebViewItem::scheduleDeferredExternalAppConfirmationForTesting(
+    QString const& targetUrl,
+    QString const& initiatorOrigin,
+    QString const& appName,
+    QString const& handlerId,
+    QString const& expectedSpaceId,
+    bool expectedPrivate,
+    std::function<void(bool)> onComplete)
+{
+    QPointer<RavelWebViewItem> safeThis(this);
+    RavelPageView* const snapPagePtr = m_pageView.ptr();
+    QString const snapSpaceId = m_workspaceId.trimmed();
+    bool const snapPrivate = isPageViewPrivate();
+    quint64 const snapNavGen = m_navigationGeneration;
+    QString const cleanExpectedSpace = expectedSpaceId.trimmed();
+    auto cbHolder = std::make_shared<std::function<void(bool)>>(std::move(onComplete));
+    QTimer::singleShot(0, this, [safeThis, targetUrl, initiatorOrigin, appName, handlerId, cleanExpectedSpace, expectedPrivate, snapPagePtr, snapSpaceId, snapPrivate, snapNavGen, cbHolder]() {
+        auto deny = [&]() {
+            if (cbHolder && *cbHolder)
+                (*cbHolder)(false);
+        };
+        if (!safeThis) {
+            deny();
+            return;
+        }
+        QString const curSpaceId = safeThis->m_workspaceId.trimmed();
+        bool const curPrivate = safeThis->isPageViewPrivate();
+        bool const spaceMatches = (curSpaceId == snapSpaceId)
+            && (cleanExpectedSpace.isEmpty() || curSpaceId == cleanExpectedSpace);
+        bool const samePageAndSession = (safeThis->m_pageView.ptr() == snapPagePtr)
+            && (curPrivate == snapPrivate)
+            && (curPrivate == expectedPrivate)
+            && (safeThis->m_navigationGeneration == snapNavGen);
+        if (!spaceMatches || !samePageAndSession) {
+            deny();
+            return;
+        }
+        Function<void(bool)> fn;
+        if (cbHolder && *cbHolder) {
+            fn = [cbHolder](bool allow) {
+                (*cbHolder)(allow);
+            };
+        }
+        safeThis->handleExternalUrlConfirmationInternal(targetUrl, initiatorOrigin, appName, handlerId, move(fn));
+    });
+}
+
 void RavelWebViewItem::showSelectDropdown(u64 requestId, QVariantMap request)
 {
     // A new request id is a new box; the same id again is the open box with options script changed.
