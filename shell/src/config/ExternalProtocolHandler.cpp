@@ -1559,7 +1559,7 @@ ExternalProtocolHandler::DesktopHandlerInfo ExternalProtocolHandler::resolveHand
         if (entries.removed.contains(id))
             continue;
         DesktopHandlerInfo res = tryDesktopId(id);
-        if (res.found || res.refusedLoopback || res.refusedShell)
+        if (res.found || res.refusedLoopback || res.refusedShell || res.refusedDuplicateUrlPlaceholder)
             return res;
     }
 
@@ -1576,7 +1576,7 @@ ExternalProtocolHandler::DesktopHandlerInfo ExternalProtocolHandler::resolveHand
     }
     for (QString const& id : defaultsListIds) {
         DesktopHandlerInfo res = tryDesktopId(id);
-        if (res.found || res.refusedLoopback || res.refusedShell)
+        if (res.found || res.refusedLoopback || res.refusedShell || res.refusedDuplicateUrlPlaceholder)
             return res;
     }
 
@@ -1585,7 +1585,7 @@ ExternalProtocolHandler::DesktopHandlerInfo ExternalProtocolHandler::resolveHand
         if (entries.removed.contains(id))
             continue;
         DesktopHandlerInfo res = tryDesktopId(id);
-        if (res.found || res.refusedLoopback || res.refusedShell)
+        if (res.found || res.refusedLoopback || res.refusedShell || res.refusedDuplicateUrlPlaceholder)
             return res;
     }
 
@@ -1599,7 +1599,7 @@ ExternalProtocolHandler::DesktopHandlerInfo ExternalProtocolHandler::resolveHand
     }
     for (QString const& id : cachedIds) {
         DesktopHandlerInfo res = tryDesktopId(id);
-        if (res.found || res.refusedLoopback || res.refusedShell)
+        if (res.found || res.refusedLoopback || res.refusedShell || res.refusedDuplicateUrlPlaceholder)
             return res;
     }
 
@@ -1629,7 +1629,7 @@ ExternalProtocolHandler::DesktopHandlerInfo ExternalProtocolHandler::resolveHand
             if (!desktopFieldsDeclareMime(fields, targetMime))
                 continue;
             DesktopHandlerInfo res = parseDesktopContent(read.content, fullPath, fileName, scheme, env);
-            if (res.found || res.refusedLoopback || res.refusedShell)
+            if (res.found || res.refusedLoopback || res.refusedShell || res.refusedDuplicateUrlPlaceholder)
                 return res;
         }
     }
