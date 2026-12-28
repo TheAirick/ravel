@@ -3,7 +3,6 @@
 #include "EmbeddedMetadata.h"
 #include "RavelPageView.h"
 #include "StringUtils.h"
-#include "model/TabManager.h"
 #include "reader/ReaderExtractor.h"
 
 #include <QJSEngine>
@@ -12,10 +11,37 @@
 #include <QJsonObject>
 #include <QPointer>
 #include <QTimer>
+#include <QUrl>
 
 #include <algorithm>
 
 namespace Ravel {
+
+namespace {
+
+QString computeWebOrigin(QString const& rawUrl)
+{
+    QUrl const u(rawUrl.trimmed(), QUrl::TolerantMode);
+    if (!u.isValid() || u.isRelative())
+        return {};
+    QString const scheme = u.scheme().toLower();
+    if (scheme != QStringLiteral("http") && scheme != QStringLiteral("https"))
+        return {};
+    QString host = u.host(QUrl::FullyEncoded).trimmed().toLower();
+    if (host.isEmpty())
+        return {};
+    if (host.contains(QLatin1Char(':')) && !host.startsWith(QLatin1Char('[')))
+        host = QLatin1Char('[') + host + QLatin1Char(']');
+    int const port = u.port(-1);
+    bool const isDefaultPort = (port == -1)
+        || (scheme == QStringLiteral("http") && port == 80)
+        || (scheme == QStringLiteral("https") && port == 443);
+    if (isDefaultPort)
+        return scheme + QStringLiteral("://") + host;
+    return scheme + QStringLiteral("://") + host + QLatin1Char(':') + QString::number(port);
+}
+
+} // namespace
 
 // Running scripts in the page, its console messages, and reading its article or text.
 
@@ -101,7 +127,7 @@ void RavelWebViewItem::extractReadabilityPayload(
 
     QString const pageUrlSnapshot = m_url;
     quint64 const navGenSnapshot = m_navigationGeneration;
-    QString const expectedOrigin = TabManager::urlOrigin(pageUrlSnapshot);
+    QString const expectedOrigin = computeWebOrigin(pageUrlSnapshot);
     bool const shouldExtractEmbedded = includeEmbedded
         && EmbeddedMetadata::isHttpPageUrl(pageUrlSnapshot)
         && !expectedOrigin.isEmpty();
@@ -216,7 +242,7 @@ void RavelWebViewItem::extractReadabilityPayload(
             if (shouldExtractEmbedded
                 && safeSelf
                 && safeSelf->m_navigationGeneration == navGenSnapshot
-                && TabManager::urlOrigin(safeSelf->m_url) == expectedOrigin
+                && computeWebOrigin(safeSelf->m_url) == expectedOrigin
                 && obj.value(QStringLiteral("embedded")).isObject()) {
                 QJsonObject const cleanEmbedded = EmbeddedMetadata::sanitize(
                     obj.value(QStringLiteral("embedded")).toObject(),
@@ -244,7 +270,7 @@ void RavelWebViewItem::extractReaderArticle(
         return;
     }
 
-    QString const expectedOrigin = TabManager::urlOrigin(pageUrlSnapshot);
+    QString const expectedOrigin = computeWebOrigin(pageUrlSnapshot);
     if (expectedOrigin.isEmpty()) {
         callback(QString(), navGenSnapshot, pageUrlSnapshot);
         return;
