@@ -420,10 +420,23 @@ void test_history_store()
             check(clearStore.load() && clearStore.count() == 1, "RAV-73 history: reloads before clearHistory");
             check(!Ravel::SessionStore::listDamagedFiles(safePath).isEmpty(),
                 "RAV-73 history: quarantined .damaged-* files exist prior to clearHistory");
+            QString const page = clearStore.urlAt(0);
+            QString const icon = QStringLiteral("data:image/svg+xml;utf8,<svg>late</svg>");
             clearStore.clearHistory();
+            clearStore.updateMetadataForTesting(page, QStringLiteral("Late title"), {});
+            clearStore.updateMetadataForTesting(page, {}, icon);
+            check(clearStore.count() == 0 && clearStore.hostFaviconCount() == 0,
+                "RAV-464 history: late metadata cannot recreate cleared entries or host icons");
             check(clearStore.saveNow() && !QFileInfo::exists(lastGoodPath)
                     && Ravel::SessionStore::listDamagedFiles(safePath).isEmpty(),
-                "RAV-73 history: clearHistory() + saveNow() removes .last-good and .damaged-* files");
+                "RAV-464 history: clear still removes all backups after late title and icon updates");
+            check(clearStore.load() && clearStore.count() == 0 && clearStore.hostFaviconCount() == 0,
+                "RAV-464 history: cleared history stays empty on disk");
+            clearStore.recordVisit(page);
+            clearStore.updateMetadataForTesting(page, QStringLiteral("New visit"), icon);
+            check(clearStore.count() == 1 && clearStore.entries().first().title == QStringLiteral("New visit")
+                    && clearStore.faviconForUrl(page) == icon,
+                "RAV-464 history: a real revisit accepts title and icon updates");
         }
 
         // Corrupt without any backup -> quarantines, refuses empty overwrite, saves once a new visit arrives
@@ -443,8 +456,10 @@ void test_history_store()
             QString const damagedPath = noBakPath + QStringLiteral(".damaged-") + todayStr;
             check(!s.load() && s.count() == 0 && QFileInfo::exists(damagedPath) && !QFileInfo::exists(noBakPath),
                 "RAV-73 history: corrupt file without backup is quarantined and load() returns false");
-            check(!s.saveNow() && !QFileInfo::exists(noBakPath),
-                "RAV-73 history: saveNow() while empty after failed load never writes empty history.json");
+            s.updateMetadataForTesting(QStringLiteral("https://keep.example/work"), {}, QStringLiteral("data:image/svg+xml;utf8,<svg/>"));
+            check(!s.saveNow() && !QFileInfo::exists(noBakPath) && s.hostFaviconCount() == 0
+                    && readBytes(damagedPath) == QByteArray("not-json-at-all"),
+                "RAV-464 history: a late icon after a failed load cannot authorize an empty save");
             s.recordVisit(QStringLiteral("https://fresh-visit.example/"), QStringLiteral("Fresh"), {}, QStringLiteral("default"), 1700003000000LL);
             check(s.saveNow() && QFileInfo::exists(noBakPath) && QFileInfo::exists(damagedPath),
                 "RAV-73 history: after recording a new visit, saveNow() saves while keeping .damaged-* intact");

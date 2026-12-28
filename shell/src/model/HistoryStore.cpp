@@ -333,8 +333,11 @@ void HistoryStore::updateMetadataForUrl(QString const& url, QString const& title
     if (normalizedUrl.isEmpty())
         return;
 
-    m_loadFailedNoBackup = false;
-    m_explicitlyCleared = false;
+    // A late title or icon cannot undo a clear or authorize a write after
+    // a failed load. Check the visit before touching the host icon cache.
+    int const idx = findIndexByUrl(normalizedUrl);
+    if (idx < 0)
+        return;
 
     QString const host = displayHostForUrl(normalizedUrl);
     bool changed = false;
@@ -349,14 +352,11 @@ void HistoryStore::updateMetadataForUrl(QString const& url, QString const& title
         }
     }
 
-    int const idx = findIndexByUrl(normalizedUrl);
-    if (idx >= 0) {
-        HistoryEntry& entry = m_entries[idx];
-        QString const cleanTitle = title.trimmed();
-        if (entry.title != cleanTitle && namesPage(cleanTitle, url, normalizedUrl)) {
-            entry.title = cleanTitle;
-            changed = true;
-        }
+    HistoryEntry& entry = m_entries[idx];
+    QString const cleanTitle = title.trimmed();
+    if (entry.title != cleanTitle && namesPage(cleanTitle, url, normalizedUrl)) {
+        entry.title = cleanTitle;
+        changed = true;
     }
 
     if (changed) {

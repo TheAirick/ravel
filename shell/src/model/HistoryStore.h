@@ -115,6 +115,10 @@ public:
     QVector<HistoryEntry> const& entries() const { return m_entries; }
 
     void clearForTesting();
+    void updateMetadataForTesting(QString const& url, QString const& title, QString const& faviconSource)
+    {
+        updateMetadataForUrl(url, title, faviconSource);
+    }
     void setWriteDelayMsForTesting(int delayMs) { m_writeDelayMsForTesting.store(delayMs, std::memory_order_relaxed); }
     bool isDirtyForTesting() const { return m_dirty; }
 
