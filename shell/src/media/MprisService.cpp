@@ -266,7 +266,6 @@ void MprisService::connectMediaSignals()
             // Another item, or none (it may have just become private: an assistant took over its
             // tab, or its Space was made Sandboxed). Say so on the bus now, not after the batch delay.
             m_lastMprisTabId = tabId;
-            emit stateSynced();
             flushPropertyChangesNow();
             return;
         }
@@ -516,7 +515,6 @@ void MprisService::registerOnBus()
     m_active = true;
     m_lastBroadcastProps = collectPlayerProperties();
     emit activeChanged();
-    emit stateSynced();
 #endif
 }
 
@@ -555,7 +553,6 @@ QVariantMap MprisService::collectPlayerProperties() const
 
 void MprisService::schedulePropertyBroadcast()
 {
-    emit stateSynced();
     if (!m_active)
         return;
     if (!m_broadcastTimer.isActive())

@@ -11,7 +11,6 @@
 
 #include <LibWebView/Application.h>
 
-#include <QDate>
 #include <QClipboard>
 #include <QDateTime>
 #include <QGuiApplication>
@@ -638,12 +637,6 @@ QString TabManager::activePresentationMode() const
 {
     auto const* tab = tabById(m_activeTabId);
     return tab ? tab->presentationMode : QStringLiteral("none");
-}
-
-QString TabManager::activeFaviconSource() const
-{
-    auto const* tab = tabById(m_activeTabId);
-    return tab ? tab->faviconSource : QString();
 }
 
 bool TabManager::activeHtmlFullscreen() const
@@ -2030,16 +2023,6 @@ int TabManager::pickNextTabId(
     return fallbackChildId;
 }
 
-int TabManager::pickFallbackTabIdForWorkspace(QString const& workspaceId) const
-{
-    return pickFallbackTabIdForWorkspace(workspaceId, {});
-}
-
-int TabManager::pickFallbackTabIdForWorkspace(QString const& workspaceId, QSet<int> const& exclude) const
-{
-    return pickNextTabId(workspaceId, exclude, -1, QStringLiteral("main"), !isWorkspaceSandboxed(workspaceId));
-}
-
 void TabManager::deactivateActiveTabInternal()
 {
     if (m_activeTabId < 0)
@@ -2085,11 +2068,6 @@ void TabManager::showNextAfterLeaving(int preferredSplitSiblingId, QSet<int> con
         emit structureChanged();
         enterRestingStartPage(quiet);
     }
-}
-
-void TabManager::activateFallbackOnScreen(QSet<int> const& leaving, bool quiet)
-{
-    showNextAfterLeaving(-1, leaving, quiet);
 }
 
 QVector<int> TabManager::visibleTabOrderForActiveWorkspace() const

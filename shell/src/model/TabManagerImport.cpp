@@ -320,7 +320,7 @@ bool TabManager::undoImportBatch(QString const& batchId)
             for (int r = rangeStart; r <= rangeEnd; ++r) {
                 int const removedId = m_tabs[r].id;
                 if (m_tabs[r].isEssential)
-                    removeEssentialSlotKey(essential_tab_slot_key(removedId));
+                    m_essentialSlots.removeAll(essential_tab_slot_key(removedId));
                 if (m_hoveredPaneTabId == removedId)
                     m_hoveredPaneTabId = -1;
                 for (WorkspaceEntry& ws : m_workspaces) {

@@ -677,7 +677,6 @@ void TabManager::bindToWebApplication()
             }
             auto const* cfg = effectiveConfig();
             bool const isPrivate = parentIsPrivate.value_or(false);
-            bool const essentialInSandboxedSpace = sourceIsEssential && isWorkspaceSandboxed(m_currentWorkspaceId);
             bool const essentialHasNoSharedSpace = sourceIsEssential
                 && (sourceSpaceId.isEmpty() || isWorkspaceSandboxed(sourceSpaceId));
             bool const newTabPeekEnabled = cfg
@@ -711,8 +710,7 @@ void TabManager::bindToWebApplication()
             if (shouldStage || stageOpenerBoundaryFallback) {
                 if (sourceTabView && sourceHadUserGesture)
                     sourceTabView->consumeRecentUserGestureForLinkRouting();
-                bool const routeSameSiteToPeek = linkWindow || newTabPeekEnabled
-                    || (essentialInSandboxedSpace && newTabPeekEnabled);
+                bool const routeSameSiteToPeek = linkWindow || newTabPeekEnabled;
                 bool const forceBoundaryFallbackToPeek = stageOpenerBoundaryFallback || essentialHasNoSharedSpace;
                 return RavelWebViewItem::createStagingPageViewForNewTab(
                     traversable,

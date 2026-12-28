@@ -280,15 +280,10 @@ QString PaletteProvider::activeLauncherCommand() const
     return LauncherDiscovery::commandSnippetForId(eff);
 }
 
-QString PaletteProvider::activeLauncherName() const
-{
-    return LauncherDiscovery::displayNameForId(effectivePaletteProvider());
-}
-
 void PaletteProvider::refreshLaunchers()
 {
     QVector<DetectedLauncher> const next = m_hasTestSearchDirs
-        ? LauncherDiscovery::discover(m_testPathDirs, m_testDataDirs)
+        ? LauncherDiscovery::discover(m_testPathDirs)
         : LauncherDiscovery::discover();
     bool const changed = (next != m_detectedLaunchers);
     m_detectedLaunchers = next;
@@ -305,9 +300,9 @@ QString PaletteProvider::displayNameForProvider(QString const& providerId) const
 
 void PaletteProvider::setLauncherSearchDirsForTesting(QStringList const& pathDirs, QStringList const& dataDirs)
 {
+    Q_UNUSED(dataDirs);
     m_hasTestSearchDirs = true;
     m_testPathDirs = pathDirs;
-    m_testDataDirs = dataDirs;
     refreshLaunchers();
 }
 
@@ -320,7 +315,6 @@ void PaletteProvider::clearTestingOverrides()
 {
     m_hasTestSearchDirs = false;
     m_testPathDirs.clear();
-    m_testDataDirs.clear();
     refreshLaunchers();
 }
 

@@ -42,11 +42,6 @@ QColor parse_optional_color(QString const& hex)
     return (c.isValid() && c.alpha() > 0) ? c : QColor();
 }
 
-QString sanitize_session_url(QString const& rawUrl)
-{
-    return SessionStore::sanitizeSessionUrl(rawUrl);
-}
-
 } // namespace
 
 void TabManager::setSessionPathForTesting(QString const& path)
@@ -381,7 +376,7 @@ QJsonObject TabManager::sessionSnapshotToJson(SessionSnapshot const& snap)
         QJsonObject obj;
         obj.insert(QStringLiteral("id"), tab.id);
         obj.insert(QStringLiteral("title"), tab.title);
-        obj.insert(QStringLiteral("url"), sanitize_session_url(tab.url));
+        obj.insert(QStringLiteral("url"), SessionStore::sanitizeSessionUrl(tab.url));
         obj.insert(QStringLiteral("faviconSource"), tab.faviconSource);
         if (tab.themeColor.isValid() && tab.themeColor.alpha() > 0)
             obj.insert(QStringLiteral("themeColor"), tab.themeColor.name(QColor::HexRgb));
@@ -423,7 +418,7 @@ QJsonObject TabManager::sessionSnapshotToJson(SessionSnapshot const& snap)
 
     QJsonArray archivedArr;
     for (auto const& arch : snap.archivedTabs) {
-        QString const sanitizedArchUrl = sanitize_session_url(arch.url);
+        QString const sanitizedArchUrl = SessionStore::sanitizeSessionUrl(arch.url);
         if (sanitizedArchUrl.isEmpty())
             continue;
         QJsonObject obj;
@@ -602,7 +597,7 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
         maxTabId = std::max(maxTabId, id);
 
         QString const rawUrl = obj.value(QStringLiteral("url")).toString().trimmed();
-        QString const sanitizedUrl = sanitize_session_url(rawUrl);
+        QString const sanitizedUrl = SessionStore::sanitizeSessionUrl(rawUrl);
         QString const rawTitle = obj.value(QStringLiteral("title")).toString().trimmed();
         QString const parsedInternal = internalPageForUrl(sanitizedUrl);
         // RAV-67 session migration: drop legacy empty / "Ravel — Start" / blank / about:srcdoc tabs
@@ -947,7 +942,7 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
         seenArchiveIds.insert(archId);
         maxArchiveNum = std::max(maxArchiveNum, numeric_suffix_for_prefix(archId, QStringLiteral("archive-")));
 
-        QString const sanitizedArchUrl = sanitize_session_url(obj.value(QStringLiteral("url")).toString());
+        QString const sanitizedArchUrl = SessionStore::sanitizeSessionUrl(obj.value(QStringLiteral("url")).toString());
         if (sanitizedArchUrl.isEmpty())
             continue;
 
@@ -955,8 +950,11 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
         arch.archiveId = archId;
         arch.url = sanitizedArchUrl;
         arch.title = obj.value(QStringLiteral("title")).toString().trimmed();
-        if (arch.title.isEmpty() || isErrorPageTitle(arch.title, arch.url))
-            arch.title = arch.url.isEmpty() ? QStringLiteral("Archived Tab") : displayHostForUrl(arch.url);
+        if (arch.title.isEmpty() || isErrorPageTitle(arch.title, arch.url)) {
+            arch.title = displayHostForUrl(arch.url);
+            if (arch.title.isEmpty())
+                arch.title = QStringLiteral("Archived Tab");
+        }
         arch.faviconSource = obj.value(QStringLiteral("faviconSource")).toString();
         QString const wsId = obj.value(QStringLiteral("workspaceId")).toString().trimmed();
         arch.workspaceId = seenWorkspaceIds.contains(wsId) ? wsId : fallbackWorkspaceId;

@@ -46,7 +46,6 @@ class HyprlandPipPlacement : public QObject {
     Q_PROPERTY(int maxWidth READ maxWidth NOTIFY screenBoundsChanged)
     Q_PROPERTY(int maxHeight READ maxHeight NOTIFY screenBoundsChanged)
     Q_PROPERTY(bool placementApplied READ placementApplied NOTIFY placementAppliedChanged)
-    Q_PROPERTY(QString lastAddress READ lastAddress NOTIFY placementAppliedChanged)
 
 public:
     static constexpr char const* kDefaultPipTitle = "Picture-in-Picture \u2014 Ravel";
@@ -152,7 +151,6 @@ public:
     int maxWidth() const { return maxSizeForScreen(currentScreenSize()).width(); }
     int maxHeight() const { return maxSizeForScreen(currentScreenSize()).height(); }
     bool placementApplied() const { return m_placementApplied; }
-    QString lastAddress() const { return m_lastAddress; }
 
     Q_INVOKABLE void onPipShown(
         int desiredWidth,
@@ -169,9 +167,6 @@ public:
     Q_INVOKABLE void setSocketPathOverrideForTesting(QString const& socketPath);
     Q_INVOKABLE void setSimulateWaylandForTesting(bool simulated);
     Q_INVOKABLE void setExpectedPidForTesting(qint64 pid);
-    Q_INVOKABLE void setFakeScreenSizeForTesting(QSize const& screenSize);
-    QRect lastPlacedRectForTesting() const { return m_placedRect; }
-    bool pollActiveForTesting() const { return m_pollTimer.isActive() || m_pollQueryInFlight; }
 
 signals:
     void targetWindowChanged();
@@ -179,7 +174,6 @@ signals:
     void hyprlandActiveChanged();
     void screenBoundsChanged();
     void placementAppliedChanged();
-    void geometryCaptured(int x, int y, int width, int height, bool userPositioned);
 
 private:
     QString effectiveSocketPath() const;
@@ -201,7 +195,6 @@ private:
     QString m_socketPathOverride;
     bool m_simulateWaylandForTesting { false };
     qint64 m_expectedPidOverride { -1 };
-    QSize m_fakeScreenSize;
 
     std::shared_ptr<std::atomic<bool>> m_alive { std::make_shared<std::atomic<bool>>(true) };
     quint64 m_showGeneration { 0 };
@@ -216,7 +209,6 @@ private:
 
     bool m_placementApplied { false };
     bool m_hadSavedGlobalOnShow { false };
-    QString m_lastAddress;
     QRect m_placedRect;
 
     QTimer m_pollTimer;

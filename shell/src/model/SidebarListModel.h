@@ -136,7 +136,7 @@ public:
     Q_ENUM(Roles)
 
     explicit SidebarListModel(QObject* parent = nullptr);
-    ~SidebarListModel() override;
+    ~SidebarListModel() override = default;
 
     int rowCount(QModelIndex const& parent = QModelIndex()) const override;
     QVariant data(QModelIndex const& index, int role = Qt::DisplayRole) const override;

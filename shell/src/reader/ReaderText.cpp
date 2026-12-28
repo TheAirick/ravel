@@ -7,8 +7,8 @@
 #include <QFont>
 #include <QFontDatabase>
 #include <QFontInfo>
+#include <QHash>
 #include <QJSEngine>
-#include <QSet>
 #include <QUrl>
 
 #include <algorithm>
@@ -42,7 +42,6 @@ double contrastRatio(QColor const& a, QColor const& b)
 
 QString resolvePreferredFamily(QStringList const& candidates, QString const& fallback)
 {
-    static QSet<QString> s_lowerFamilies;
     static QHash<QString, QString> s_exactByLower;
     static bool s_loaded = false;
     if (!s_loaded) {
@@ -50,16 +49,14 @@ QString resolvePreferredFamily(QStringList const& candidates, QString const& fal
         QStringList const all = QFontDatabase::families();
         for (QString const& fam : all) {
             QString const low = fam.toLower();
-            if (!s_lowerFamilies.contains(low)) {
-                s_lowerFamilies.insert(low);
+            if (!s_exactByLower.contains(low))
                 s_exactByLower.insert(low, fam);
-            }
         }
     }
     for (QString const& cand : candidates) {
-        QString const low = cand.toLower();
-        if (s_lowerFamilies.contains(low))
-            return s_exactByLower.value(low);
+        auto const it = s_exactByLower.constFind(cand.toLower());
+        if (it != s_exactByLower.constEnd())
+            return it.value();
     }
     // As a real font name: the interface's default font asks for sans-serif when in doubt, which
     // would win over a bare "serif" (RAV-195).
@@ -159,14 +156,6 @@ QColor ReaderText::readableInk(QColor const& accent, QColor const& bg) const
             return next;
     }
     return darkBg ? QColor(QStringLiteral("#A9C7FF")) : QColor(QStringLiteral("#1D4ED8"));
-}
-
-QString ReaderText::hostForUrl(QString const& url) const
-{
-    QString const safe = EmbeddedMetadata::sanitizeHttpUrl(url);
-    if (safe.isEmpty())
-        return {};
-    return display_host_for_url(safe);
 }
 
 QString ReaderText::linkPreviewText(QString const& url) const

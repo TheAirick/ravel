@@ -19,7 +19,7 @@ void TabManager::setTabPinned(int tabId, bool pinned)
     int const row = findIndexById(tabId);
     if (row < 0)
         return;
-    settleMiniRavelTab(tabId);
+    returnMiniRavelTab(tabId);
 
     if (m_tabs.at(row).isEssential) {
         // B6: unload before crossing Shared (Essential) -> Sandboxed Space jar.
@@ -33,7 +33,7 @@ void TabManager::setTabPinned(int tabId, bool pinned)
         if (!m_tabs.at(r).stackId.isEmpty())
             removeTabFromStackInternal(tabId, /*insertBesideInEssentials=*/false);
         else
-            removeEssentialSlotKey(essential_tab_slot_key(tabId));
+            m_essentialSlots.removeAll(essential_tab_slot_key(tabId));
         m_tabs[r].isEssential = false;
         m_tabs[r].workspaceId = m_currentWorkspaceId;
         m_tabs[r].isPinned = pinned;
@@ -64,7 +64,6 @@ void TabManager::setTabPinned(int tabId, bool pinned)
     bool const wasAgentPaused = m_tabs[row].agentPaused;
     bool const wasAgentLive = m_tabs[row].agentLive;
     bool const hadLeftByAgent = !m_tabs[row].leftByAgent.isEmpty();
-    bool unmuted = false;
 
     m_tabs[row].isPinned = pinned;
 
@@ -94,7 +93,6 @@ void TabManager::setTabPinned(int tabId, bool pinned)
             if (m_tabs[row].webView)
                 m_tabs[row].webView->setMuted(false);
             changedRoles.append(IsMutedRole);
-            unmuted = true;
         }
     }
     if (!m_tabs[row].groupId.isEmpty()) {
@@ -105,7 +103,6 @@ void TabManager::setTabPinned(int tabId, bool pinned)
     }
     emitRowDataChanged(row, changedRoles);
     if (pinned && wasLeftForUser) {
-        Q_UNUSED(unmuted);
         if (wasAgentActive)
             emit tabAgentActiveChanged(tabId, false);
         if (wasAgentPaused)
@@ -122,7 +119,7 @@ void TabManager::setTabGroup(int tabId, QString const& groupId)
     int row = findIndexById(tabId);
     if (row < 0)
         return;
-    settleMiniRavelTab(tabId);
+    returnMiniRavelTab(tabId);
 
     TabGroupEntry const* grp = nullptr;
     if (!groupId.isEmpty()) {
@@ -140,7 +137,7 @@ void TabManager::setTabGroup(int tabId, QString const& groupId)
         // automation) picks a new active tab on screen first (RAV-56 fuzz).
         if (tabId == m_activeTabId && grp->workspaceId != m_currentWorkspaceId) {
             QString const targetGroupId = grp->id;
-            activateFallbackOnScreen({ tabId });
+            showNextAfterLeaving(-1, { tabId });
             grp = groupById(targetGroupId);
             row = findIndexById(tabId);
             if (!grp || row < 0)
@@ -155,7 +152,7 @@ void TabManager::setTabGroup(int tabId, QString const& groupId)
         if (!m_tabs.at(row).stackId.isEmpty())
             removeTabFromStackInternal(tabId, /*insertBesideInEssentials=*/false);
         else
-            removeEssentialSlotKey(essential_tab_slot_key(tabId));
+            m_essentialSlots.removeAll(essential_tab_slot_key(tabId));
         m_tabs[row].isEssential = false;
     }
 
@@ -241,7 +238,7 @@ bool TabManager::moveTabToPinned(int tabId, int targetIndex, QString const& work
 
     if (!workspaceById(targetWs))
         return false;
-    settleMiniRavelTab(tabId);
+    returnMiniRavelTab(tabId);
     if (!wasEssential && targetWs != m_tabs.at(row).workspaceId)
         return false;
 
@@ -259,7 +256,7 @@ bool TabManager::moveTabToPinned(int tabId, int targetIndex, QString const& work
         if (!m_tabs.at(row).stackId.isEmpty())
             removeTabFromStackInternal(tabId, /*insertBesideInEssentials=*/false);
         else
-            removeEssentialSlotKey(essential_tab_slot_key(tabId));
+            m_essentialSlots.removeAll(essential_tab_slot_key(tabId));
         m_tabs[row].isEssential = false;
         m_tabs[row].workspaceId = targetWs;
     }
@@ -308,7 +305,7 @@ bool TabManager::moveTabToToday(int tabId, int targetIndex, QString const& works
 
     if (!workspaceById(targetWs))
         return false;
-    settleMiniRavelTab(tabId);
+    returnMiniRavelTab(tabId);
     if (!wasEssential && targetWs != m_tabs.at(row).workspaceId)
         return false;
 
@@ -328,7 +325,7 @@ bool TabManager::moveTabToToday(int tabId, int targetIndex, QString const& works
     if (!m_tabs.at(row).stackId.isEmpty())
         removeTabFromStackInternal(tabId, /*insertBesideInEssentials=*/false);
     else if (m_tabs.at(row).isEssential)
-        removeEssentialSlotKey(essential_tab_slot_key(tabId));
+        m_essentialSlots.removeAll(essential_tab_slot_key(tabId));
 
     row = findIndexById(tabId);
     if (row < 0)
@@ -477,7 +474,7 @@ bool TabManager::reorderTabRelative(int draggedTabId, int targetTabId, bool inse
     // leave an off-screen active tab: pick a new one on screen first, as moveTabToWorkspace does
     // (RAV-56 fuzz).
     if (m_tabs.at(fromRow).isEssential && draggedTabId == m_activeTabId && targetCopy.workspaceId != m_currentWorkspaceId) {
-        activateFallbackOnScreen({ draggedTabId });
+        showNextAfterLeaving(-1, { draggedTabId });
         fromRow = findIndexById(draggedTabId);
         targetRow = findIndexById(targetTabId);
         if (fromRow < 0 || targetRow < 0)
@@ -498,7 +495,7 @@ bool TabManager::reorderTabRelative(int draggedTabId, int targetTabId, bool inse
         if (!m_tabs.at(fromRow).stackId.isEmpty())
             removeTabFromStackInternal(draggedTabId, /*insertBesideInEssentials=*/false);
         else
-            removeEssentialSlotKey(essential_tab_slot_key(draggedTabId));
+            m_essentialSlots.removeAll(essential_tab_slot_key(draggedTabId));
         m_tabs[fromRow].isEssential = false;
     } else if (!m_tabs.at(fromRow).stackId.isEmpty() && m_tabs.at(fromRow).stackId != targetCopy.stackId) {
         removeTabFromStackInternal(draggedTabId, /*insertBesideInEssentials=*/false);

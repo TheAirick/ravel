@@ -121,8 +121,6 @@ void TabManager::clearReaderModelSilent(TabEntry& entry)
         old->deleteLater();
     }
     entry.readerUrlNoFragment.clear();
-    entry.readerNavGen = 0;
-    entry.readerView = nullptr;
 }
 
 QObject* TabManager::readerArticleModel(int tabId) const
@@ -152,8 +150,6 @@ bool TabManager::toggleReaderMode(int tabId)
         ++m_tabs[row].readerRequestSeq;
         m_tabs[row].readerState = QStringLiteral("off");
         m_tabs[row].readerUrlNoFragment.clear();
-        m_tabs[row].readerNavGen = 0;
-        m_tabs[row].readerView = nullptr;
         emitRowDataChanged(row, { ReaderStateRole, ReaderOnRole });
         if (m_activeTabId == tabId)
             emit activeTabStateChanged();
@@ -187,8 +183,6 @@ bool TabManager::enterReaderMode(int tabId)
 
     entry.readerState = QStringLiteral("loading");
     entry.readerUrlNoFragment = urlNoFragSnapshot;
-    entry.readerNavGen = navGenSnapshot;
-    entry.readerView = viewSnapshot;
 
     emitRowDataChanged(row, { ReaderStateRole, ReaderOnRole });
     if (m_activeTabId == tabId)
@@ -204,14 +198,6 @@ bool TabManager::enterReaderMode(int tabId)
                     tabId, requestSeq, navGenSnapshot, urlSnapshot, urlNoFragSnapshot, originSnapshot, viewSnapshot, rawJson);
             });
         return true;
-    }
-
-    if (!viewSnapshot) {
-        entry.readerState = QStringLiteral("off");
-        emitRowDataChanged(row, { ReaderStateRole, ReaderOnRole });
-        if (m_activeTabId == tabId)
-            emit activeTabStateChanged();
-        return false;
     }
 
     viewSnapshot->extractReaderArticle(
@@ -239,8 +225,6 @@ void TabManager::resetStaleReaderLoading(int tabId, quint64 requestSeq)
         return;
     entry.readerState = QStringLiteral("off");
     entry.readerUrlNoFragment.clear();
-    entry.readerNavGen = 0;
-    entry.readerView = nullptr;
     emitRowDataChanged(row, { ReaderStateRole, ReaderOnRole });
     if (m_activeTabId == tabId)
         emit activeTabStateChanged();
@@ -296,8 +280,6 @@ void TabManager::handleReaderExtractionResult(
     if (!res.ok) {
         entry.readerState = QStringLiteral("off");
         entry.readerUrlNoFragment.clear();
-        entry.readerNavGen = 0;
-        entry.readerView = nullptr;
         entry.readerUnavailableUrl = urlNoFragmentSnapshot;
         entry.readerUnavailableReason = res.reason.isEmpty() ? QStringLiteral("error") : res.reason;
         emitRowDataChanged(row, { ReaderStateRole, ReaderOnRole });
@@ -356,8 +338,6 @@ void TabManager::exitReaderMode(int tabId, QString const& cause)
         old->deleteLater();
     }
     entry.readerUrlNoFragment.clear();
-    entry.readerNavGen = 0;
-    entry.readerView = nullptr;
 
     emitRowDataChanged(row, { ReaderStateRole, ReaderOnRole });
     if (m_activeTabId == tabId)

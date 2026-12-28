@@ -18,11 +18,6 @@ QString TabManager::displayHostForUrl(QString const& rawUrl)
     return display_host_for_url(rawUrl);
 }
 
-QVariantMap TabManager::urlDisplayParts(QString const& rawUrl)
-{
-    return url_display_parts(rawUrl);
-}
-
 bool TabManager::isUrlInsecure(QString const& rawUrl)
 {
     return rawUrl.trimmed().startsWith(QStringLiteral("http://"), Qt::CaseInsensitive);

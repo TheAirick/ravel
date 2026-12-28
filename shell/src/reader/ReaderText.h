@@ -25,7 +25,6 @@ public:
     Q_INVOKABLE QString markup(QVariantList const& runs, QString const& codeHex) const;
     Q_INVOKABLE QString resolveFamily(QString const& kind, QString const& uiFamily = QString()) const;
     Q_INVOKABLE QColor readableInk(QColor const& accent, QColor const& bg) const;
-    Q_INVOKABLE QString hostForUrl(QString const& url) const;
     Q_INVOKABLE QString linkPreviewText(QString const& url) const;
     Q_INVOKABLE QString safeLink(QString const& url) const;
 };

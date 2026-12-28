@@ -219,8 +219,8 @@ QString TabManager::joinSplit(int targetTabId, int draggedTabId,
     if (!place(layoutNow()))
         return {};
 
-    settleMiniRavelTab(targetTabId);
-    settleMiniRavelTab(draggedTabId);
+    returnMiniRavelTab(targetTabId);
+    returnMiniRavelTab(draggedTabId);
     // Detach draggedTabId from any previous split group cleanly before joining target.
     if (!draggedInit.splitGroupId.isEmpty())
         removeTabFromSplitInternal(draggedTabId);

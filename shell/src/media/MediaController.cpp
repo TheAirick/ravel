@@ -29,11 +29,6 @@ constexpr int kPlayingPollIntervalMs = 500;
 constexpr int kSettlingPollIntervalMs = 1500;
 constexpr qint64 kRecentMediaPollWindowMs = 10000;
 
-QString build_media_filter_helpers_js()
-{
-    return media_filter_helpers_js();
-}
-
 QString build_media_probe_script(
     quint64 seq,
     bool allowMutedVideo,
@@ -112,7 +107,6 @@ QString build_media_probe_script(
         // Phase B: If no active-PiP or Auto-PiP-eligible video is selected, pick primary
         // substantive media for the Mini Media Player / MPRIS (or manual PiP when requested).
         let best = activePipEl || bestAutoPipVideo;
-        let sawRejectedPlayingVideo = false;
         if (!best) {
             let bestScore = -1;
             for (const el of elems) {
@@ -129,7 +123,6 @@ QString build_media_probe_script(
                     const natOk = __ravelNaturalVideoSizeOk(el);
                     if (manualPipProbe || activePipTab) {
                         if (!vis.ok || !(vis.width >= 160 && vis.height >= 90)) {
-                            if (playing) sawRejectedPlayingVideo = true;
                             continue;
                         }
                         let score = (playing ? 1000000 : 0)
@@ -145,7 +138,6 @@ QString build_media_probe_script(
                     } else {
                         const meaningfulSize = vis.ok && vis.width >= 320 && vis.height >= 180 && natOk;
                         if (!meaningfulSize || shortOrLoop || (!audible && !allowMutedVideo)) {
-                            if (playing) sawRejectedPlayingVideo = true;
                             continue;
                         }
                         let score = (playing ? 1000000 : 0)
@@ -236,7 +228,6 @@ QString build_media_probe_script(
             return JSON.stringify({
                 __ravelMediaProbe: %1,
                 found: false,
-                rejectedVideoOnly: Boolean(sawRejectedPlayingVideo),
                 playResult: (window.__ravelPlayResult && typeof window.__ravelPlayResult === 'object') ? window.__ravelPlayResult : null
             });
         }
@@ -293,7 +284,7 @@ QString build_media_probe_script(
 })()
 )RAVEL_JS")
         .arg(seq)
-        .arg(build_media_filter_helpers_js())
+        .arg(media_filter_helpers_js())
         .arg(allowMutedVideo ? QStringLiteral("true") : QStringLiteral("false"))
         .arg(allowMutedAudio ? QStringLiteral("true") : QStringLiteral("false"))
         .arg(manualPipProbe ? QStringLiteral("true") : QStringLiteral("false"))
@@ -353,7 +344,7 @@ const __ravelPickMedia = () => {
     return best;
 };
 )RAVEL_JS")
-        .arg(build_media_filter_helpers_js());
+        .arg(media_filter_helpers_js());
 }
 
 // RAV-204: keeps the page where the person left it while its video is in Picture-in-Picture.
@@ -757,7 +748,7 @@ QString build_pip_css_script(bool enable)
     } catch (_) {}
 })();
 )RAVEL_JS")
-        .arg(build_media_filter_helpers_js(), build_pip_place_js());
+        .arg(media_filter_helpers_js(), build_pip_place_js());
 }
 
 }
@@ -850,18 +841,6 @@ QHash<int, QByteArray> MediaItemsModel::roleNames() const
         { SpaceIconRole, "spaceIcon" },
         { ResumeHintRole, "resumeHint" },
     };
-}
-
-QVariantMap MediaItemsModel::get(int row) const
-{
-    QVariantMap out;
-    if (row < 0 || row >= m_rows.size())
-        return out;
-    QModelIndex const idx = index(row, 0);
-    auto const names = roleNames();
-    for (auto it = names.constBegin(); it != names.constEnd(); ++it)
-        out.insert(QString::fromUtf8(it.value()), data(idx, it.key()));
-    return out;
 }
 
 void MediaItemsModel::setRows(QVector<MediaItemRow> const& next)
@@ -1828,22 +1807,18 @@ void MediaController::applyProbeResult(int tabId, QString const& jsonStr, quint6
             return;
         }
         cancelPendingAutoPip(tabId);
-        bool const rejectedVideoOnly = obj.value(QStringLiteral("rejectedVideoOnly")).toBool(false);
         it->hasVideo = false;
         it->autoPipEligible = false;
         it->hadAudibleVideo = false;
         if (!it->isAudible) {
             if (m_pipActive && m_pipTabId == tabId)
                 exitPip(false);
-            if (rejectedVideoOnly)
-                it->suppressedAdOnly = true;
             m_tabStates.erase(it);
         } else {
             // Engine-audible tabs (including web audio/podcast players backed by hidden/0x0,
             // tiny, or short <video> elements) stay visible in Mini Media Player & MPRIS while
             // still refusing Auto-PiP (hasVideo=false, autoPipEligible=false).
             it->hasMediaElement = false;
-            it->suppressedAdOnly = false;
         }
         recomputePrimaryMedia();
         updatePollTimer();
@@ -1865,7 +1840,6 @@ void MediaController::applyProbeResult(int tabId, QString const& jsonStr, quint6
     if (probeIsPlaying && probeSeq >= it->ignorePlayingProbeBeforeSeq)
         it->ignorePlayingProbeBeforeSeq = 0;
     it->hasMediaElement = true;
-    it->suppressedAdOnly = false;
     it->isPlaying = probeIsPlaying;
     if (it->isPlaying) {
         it->unloadedForResume = false;
@@ -2305,8 +2279,6 @@ bool MediaController::isValidMediaState(TabMediaState const& st) const
     }
     if (!st.hasMediaElement && !st.isAudible && !st.injectedForTesting)
         return false;
-    if (st.suppressedAdOnly && !st.isAudible && !st.hasMediaElement && !st.injectedForTesting)
-        return false;
     return true;
 }
 
@@ -2451,10 +2423,10 @@ void MediaController::trackPlayEdges(qint64 now)
         emit playingTabsChanged();
 }
 
-bool MediaController::shownInCurrentSpace(TabMediaState const& st, qint64 now, bool ignoreHideAndDismiss) const
+bool MediaController::shownInCurrentSpace(TabMediaState const& st, qint64 now) const
 {
     auto* cfg = effectiveConfig();
-    if (!ignoreHideAndDismiss && st.dismissed)
+    if (st.dismissed)
         return false;
     auto const* tab = m_tabManager ? m_tabManager->tabById(st.tabId) : nullptr;
     QString const current = currentWorkspaceId();
@@ -2464,7 +2436,7 @@ bool MediaController::shownInCurrentSpace(TabMediaState const& st, qint64 now, b
     bool const inEndGrace = endGraceActive(st, now);
 
     // §5.3: skipped while its tab is the tab on screen (PiP shows in the sidebar even if active).
-    if (!ignoreHideAndDismiss && !inPip && tab && (!cfg || cfg->mediaHideWhenWatching())
+    if (!inPip && tab && (!cfg || cfg->mediaHideWhenWatching())
         && m_tabManager->activeTabId() == st.tabId) {
         return false;
     }
@@ -2472,17 +2444,17 @@ bool MediaController::shownInCurrentSpace(TabMediaState const& st, qint64 now, b
     // RAV-62: while watching a playing video on screen (Hide while you're watching it on),
     // hide older paused cards too; anything else really playing, in PiP, or just parked from PiP
     // beside this already-playing video (S9) still shows.
-    if (!ignoreHideAndDismiss && !inPip && !held && isActiveTabPlayingOnScreen(now)
+    if (!inPip && !held && isActiveTabPlayingOnScreen(now)
         && st.pipClosedUnderOnScreenTabId != m_onScreenPlayedTabId) {
         return false;
     }
 
     // Rule 7: ended media goes away after kEndedGraceMs (2.5 s) unless something next starts.
-    if (!ignoreHideAndDismiss && !inPip && !reallyPlaying && endedExpired(st, now))
+    if (!inPip && !reallyPlaying && endedExpired(st, now))
         return false;
 
     // Q1: "Paused videos you switch away from: Hide them" (Arc/Ardia/Cra style).
-    if (!ignoreHideAndDismiss && !inPip && !reallyPlaying && st.leftPaused
+    if (!inPip && !reallyPlaying && st.leftPaused
         && cfg && cfg->mediaLeftPaused() == QStringLiteral("hide")) {
         return false;
     }
@@ -2527,7 +2499,7 @@ QVector<int> MediaController::computeVisibleOrder(qint64 now) const
     QVector<Candidate> list;
     for (auto it = m_tabStates.constBegin(); it != m_tabStates.constEnd(); ++it) {
         TabMediaState const& st = it.value();
-        if (!isListedItem(st) || !shownInCurrentSpace(st, now, false))
+        if (!isListedItem(st) || !shownInCurrentSpace(st, now))
             continue;
         auto const* tab = m_tabManager ? m_tabManager->tabById(st.tabId) : nullptr;
         bool const here = !tab || tab->isEssential || tab->workspaceId == current;
@@ -2879,13 +2851,10 @@ void MediaController::recomputePrimaryMedia()
     bool nextLive = false;
     bool nextHasVideo = false;
     bool nextCanSeek = false;
-    int nextVW = 0;
-    int nextVH = 0;
     bool nextCanNext = false;
     bool nextCanPrev = false;
     QString nextResumeState;
     QString nextResumeHint;
-    bool nextDismissed = false;
 
     if (nextHasMedia) {
         TabMediaState const& st = m_tabStates[bestTabId];
@@ -2901,13 +2870,10 @@ void MediaController::recomputePrimaryMedia()
         nextLive = st.isLiveStream;
         nextHasVideo = st.hasVideo;
         nextCanSeek = st.canSeek;
-        nextVW = st.videoWidth;
-        nextVH = st.videoHeight;
         nextCanNext = st.canGoNext;
         nextCanPrev = st.canGoPrevious;
         nextResumeState = resumeStateFor(st);
         nextResumeHint = resumeHintFor(st);
-        nextDismissed = st.dismissed;
         if (tabSleep(bestTabId) == TabSleep::Unloaded) {
             // No page to seek or skip in until Play reloads it.
             nextCanSeek = false;
@@ -2924,7 +2890,6 @@ void MediaController::recomputePrimaryMedia()
     bool const posChanged = (std::abs(m_positionSec - nextPos) > 0.05);
     bool const generalChanged = playbackChanged || metaChanged || volChanged
         || m_hasVideo != nextHasVideo || m_canSeek != nextCanSeek
-        || m_videoWidth != nextVW || m_videoHeight != nextVH
         || m_canGoNext != nextCanNext || m_canGoPrevious != nextCanPrev
         || m_resumeState != nextResumeState || m_resumeHint != nextResumeHint
         || m_primaryIsPrivate != nextIsPrivate;
@@ -2943,14 +2908,11 @@ void MediaController::recomputePrimaryMedia()
     m_isLiveStream = nextLive;
     m_hasVideo = nextHasVideo;
     m_canSeek = nextCanSeek;
-    m_videoWidth = nextVW;
-    m_videoHeight = nextVH;
     m_canGoNext = nextCanNext;
     m_canGoPrevious = nextCanPrev;
     m_resumeState = nextResumeState;
     m_resumeHint = nextResumeHint;
     m_primaryIsPrivate = nextIsPrivate;
-    m_dismissed = nextDismissed;
 
     if (metaChanged)
         emit metadataChanged();
@@ -3074,7 +3036,6 @@ void MediaController::playOnTab(int tabId)
     st.pipClosedUnderOnScreenTabId = -1;
     st.pausedBySpaceSwitch = false;
     st.pendingLeftPausedCheck = false;
-    st.leftWhilePlaying = false;
     st.leftCheckMinProbeSeq = 0;
     st.ignorePlayingProbeBeforeSeq = 0;
     st.ended = false;
@@ -4134,15 +4095,6 @@ QString MediaController::pipTitle() const
     return {};
 }
 
-QString MediaController::pipArtist() const
-{
-    if (!m_pipActive || m_pipTabId < 0)
-        return {};
-    if (auto it = m_tabStates.constFind(m_pipTabId); it != m_tabStates.constEnd())
-        return resolvedArtistForState(it.value());
-    return {};
-}
-
 bool MediaController::pipIsPlaying() const
 {
     if (!m_pipActive || m_pipTabId < 0)
@@ -4217,15 +4169,6 @@ QString MediaController::pipResumeState() const
     return {};
 }
 
-QString MediaController::pipResumeHint() const
-{
-    if (!m_pipActive || m_pipTabId < 0)
-        return {};
-    if (auto it = m_tabStates.constFind(m_pipTabId); it != m_tabStates.constEnd())
-        return resumeHintFor(it.value());
-    return {};
-}
-
 void MediaController::setMediaStateForTesting(int tabId, QVariantMap const& state)
 {
     if (tabId < 0)
@@ -4269,7 +4212,6 @@ void MediaController::setMediaStateForTesting(int tabId, QVariantMap const& stat
         : inferredAutoPip;
     st.hadAudibleVideo = st.hasVideo && !st.isMuted && st.volume > 0.01;
     st.hadAudibleAudio = !st.hasVideo && !st.isMuted && st.volume > 0.01;
-    st.suppressedAdOnly = false;
     st.canGoNext = state.value(QStringLiteral("canGoNext"), false).toBool();
     st.canGoPrevious = state.value(QStringLiteral("canGoPrevious"), false).toBool();
     st.mediaTitle = state.value(QStringLiteral("title")).toString();
@@ -4345,12 +4287,9 @@ void MediaController::clearMediaStateForTesting()
     cancelPendingAutoPip();
     if (m_pipActive)
         exitPip(false);
-    if (m_tabManager && m_pipActive && m_pipTabId >= 0)
-        m_tabManager->setTabInPip(m_pipTabId, false);
 
     m_tabStates.clear();
     m_lastEssentialActiveSpace.clear();
-    m_dismissed = false;
     m_autoPipSuppressedTabId = -1;
     m_broughtForwardTabId = -1;
     m_onScreenPlayedTabId = -1;

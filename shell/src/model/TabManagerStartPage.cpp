@@ -333,7 +333,6 @@ bool TabManager::addStartPageShortcut(
             existing.title = cleanTitle;
             if (!faviconSource.trimmed().isEmpty())
                 existing.faviconSource = faviconSource.trimmed();
-            ++m_startPageShortcutsRevision;
             emit startPageShortcutsChanged();
             emit workspacesChanged();
             scheduleSessionSave();
@@ -348,7 +347,6 @@ bool TabManager::addStartPageShortcut(
     entry.title = cleanTitle;
     entry.faviconSource = faviconSource.trimmed();
     ws->startPageShortcuts.append(std::move(entry));
-    ++m_startPageShortcutsRevision;
     emit startPageShortcutsChanged();
     emit workspacesChanged();
     scheduleSessionSave();
@@ -375,7 +373,6 @@ bool TabManager::removeStartPageShortcut(QString const& url, QString const& work
     for (int i = 0; i < ws->startPageShortcuts.size(); ++i) {
         if (ws->startPageShortcuts.at(i).url == target || ws->startPageShortcuts.at(i).url == url.trimmed()) {
             ws->startPageShortcuts.remove(i);
-            ++m_startPageShortcutsRevision;
             emit startPageShortcutsChanged();
             emit workspacesChanged();
             scheduleSessionSave();

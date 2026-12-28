@@ -128,8 +128,6 @@ public:
     bool saveNow(int waitMs);
     bool waitForIdle(int timeoutMs);
 
-    void setLoadDeadlineForTesting(int ms) { m_loadDeadline.setInterval(ms); }
-
 signals:
     void stateChanged();
     // Pages in the private session may load now.

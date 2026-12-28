@@ -15,22 +15,6 @@ SidebarListModel::SidebarListModel(QObject* parent)
     setConfig(RavelConfig::instance());
 }
 
-SidebarListModel::~SidebarListModel()
-{
-    if (m_tabStructureConn)
-        QObject::disconnect(m_tabStructureConn);
-    if (m_workspaceConn)
-        QObject::disconnect(m_workspaceConn);
-    if (m_workspacesConn)
-        QObject::disconnect(m_workspacesConn);
-    if (m_archiveNoticeConn)
-        QObject::disconnect(m_archiveNoticeConn);
-    if (m_startPageConn)
-        QObject::disconnect(m_startPageConn);
-    if (m_configConn)
-        QObject::disconnect(m_configConn);
-}
-
 int SidebarListModel::rowCount(QModelIndex const& parent) const
 {
     if (parent.isValid())

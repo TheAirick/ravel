@@ -30,8 +30,6 @@ class MprisService : public QObject {
     Q_PROPERTY(Ravel::MediaController* mediaController READ mediaController WRITE setMediaController NOTIFY mediaControllerChanged)
     Q_PROPERTY(bool active READ active NOTIFY activeChanged)
     Q_PROPERTY(QString serviceName READ serviceName NOTIFY activeChanged)
-    Q_PROPERTY(QString playbackStatus READ playbackStatus NOTIFY stateSynced)
-    Q_PROPERTY(QVariantMap metadata READ metadata NOTIFY stateSynced)
 
 public:
     explicit MprisService(QObject* parent = nullptr);
@@ -59,7 +57,6 @@ public:
     bool canPlay() const;
     bool canPause() const;
     bool canSeek() const;
-    bool canControl() const { return true; }
 
     // Invoked by D-Bus adaptors
     // RAV-62: MPRIS shows MediaController::mprisTabId (the audible item across Spaces, never
@@ -85,7 +82,6 @@ public:
 signals:
     void mediaControllerChanged();
     void activeChanged();
-    void stateSynced();
     void seekedSignal(qlonglong positionUs);
 
 private:

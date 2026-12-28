@@ -9,7 +9,7 @@ namespace Ravel {
 EssentialsModel::EssentialsModel(QObject* parent)
     : QAbstractListModel(parent)
 {
-    m_configConn = QObject::connect(
+    QObject::connect(
         RavelConfig::instance(),
         &RavelConfig::configChanged,
         this,

@@ -3,9 +3,6 @@
 #include "config/RavelConfig.h"
 #include "engine/RavelWebViewItem.h"
 
-#include <QDateTime>
-#include <QSet>
-
 namespace Ravel {
 
 QString TabManager::sanitizeAgentName(QString const& raw)
@@ -120,16 +117,7 @@ bool TabManager::claimLeftForUserTabIfNeeded(int tabId)
     if (row < 0 || !m_tabs[row].leftForUser)
         return false;
 
-    bool const wasSandboxed = isTabSandboxedSession(m_tabs[row]);
-    bool const willBeSandboxed = !m_tabs[row].isEssential && isWorkspaceSandboxed(m_tabs[row].workspaceId);
-    if (wasSandboxed != willBeSandboxed && m_tabs[row].isLoaded)
-        unloadForSessionBoundary(tabId);
-
-    int const updatedRow = findIndexById(tabId);
-    if (updatedRow < 0)
-        return false;
-
-    TabEntry& tab = m_tabs[updatedRow];
+    TabEntry& tab = m_tabs[row];
     bool const wasAgentOpened = tab.agentOpened;
     bool const wasAgentActive = tab.agentActive;
     bool const wasAgentPaused = tab.agentPaused;
@@ -168,10 +156,8 @@ bool TabManager::claimLeftForUserTabIfNeeded(int tabId)
     bool const nowSandboxed = isTabSandboxedSession(tab);
     if (tab.webView && tab.webView->privateSession() != nowSandboxed)
         tab.webView->setPrivateSession(nowSandboxed);
-    if (wasSandboxed != nowSandboxed)
-        changedRoles.append(WorkspaceSandboxedRole);
 
-    emitRowDataChanged(updatedRow, changedRoles);
+    emitRowDataChanged(row, changedRoles);
     if (wasAgentActive)
         emit tabAgentActiveChanged(tabId, false);
     if (wasAgentPaused)
@@ -263,16 +249,8 @@ void TabManager::setTabAgentOpened(int tabId, bool opened)
     int const row = findIndexById(tabId);
     if (row < 0 || m_tabs[row].agentOpened == opened)
         return;
-    bool const wasSandboxed = isTabSandboxedSession(m_tabs[row]);
     m_tabs[row].agentOpened = opened;
-    bool const nowSandboxed = isTabSandboxedSession(m_tabs[row]);
-    QList<int> roles { AgentOpenedRole };
-    if (wasSandboxed != nowSandboxed) {
-        if (m_tabs[row].webView && m_tabs[row].webView->privateSession() != nowSandboxed)
-            m_tabs[row].webView->setPrivateSession(nowSandboxed);
-        roles.append(WorkspaceSandboxedRole);
-    }
-    emitRowDataChanged(row, roles);
+    emitRowDataChanged(row, { AgentOpenedRole });
     emit structureChanged();
 }
 

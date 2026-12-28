@@ -95,7 +95,6 @@ bool write_bytes_atomically(
     // final filename rather than the open temporary file.
     if (int const fd = file.handle(); fd >= 0)
         (void)::fchmod(fd, S_IRUSR | S_IWUSR);
-    file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
 
     std::function<void()> hook;
     if (runMidWriteHook) {
@@ -598,29 +597,6 @@ bool SessionStore::quarantineDamagedFile(QString const& filePath, QString* quara
     return ok;
 }
 
-bool SessionStore::backupSessionFile(QString const& filePath, QString* backupPathOut)
-{
-    if (filePath.trimmed().isEmpty() || !QFile::exists(filePath))
-        return false;
-
-    QString const bakPath = filePath + QStringLiteral(".bak");
-    if (QFile::exists(bakPath))
-        QFile::remove(bakPath);
-
-    bool ok = QFile::rename(filePath, bakPath);
-    if (!ok) {
-        ok = QFile::copy(filePath, bakPath);
-        if (ok)
-            QFile::remove(filePath);
-    }
-    if (ok) {
-        QFile::setPermissions(bakPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-        if (backupPathOut)
-            *backupPathOut = bakPath;
-    }
-    return ok;
-}
-
 // ---- SessionWriter (RAV-55) ----
 
 SessionWriter::SessionWriter() = default;
@@ -634,13 +610,6 @@ SessionWriter::~SessionWriter()
     m_wake.notify_all();
     if (m_thread.joinable())
         m_thread.join();
-}
-
-void SessionWriter::submit(QString const& path, Producer producer)
-{
-    submitPayload(path, [p = std::move(producer)]() -> Payload {
-        return { p ? p() : QByteArray(), std::nullopt };
-    });
 }
 
 void SessionWriter::submitPayload(QString const& path, PayloadProducer producer)

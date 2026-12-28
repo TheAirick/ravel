@@ -8,7 +8,6 @@
 #include <LibWebView/FileDownloader.h>
 
 #include <QDateTime>
-#include <QDesktopServices>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>

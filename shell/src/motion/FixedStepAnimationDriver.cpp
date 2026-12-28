@@ -26,11 +26,6 @@ void FixedStepAnimationDriver::start()
     QAnimationDriver::start();
 }
 
-void FixedStepAnimationDriver::stop()
-{
-    QAnimationDriver::stop();
-}
-
 void FixedStepAnimationDriver::step()
 {
     m_clock += m_stepMs;

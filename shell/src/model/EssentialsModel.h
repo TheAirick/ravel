@@ -101,7 +101,6 @@ private:
     QPointer<TabManager> m_tabManager;
     QMetaObject::Connection m_structureConn;
     QMetaObject::Connection m_workspaceConn;
-    QMetaObject::Connection m_configConn;
     FaviconPalette m_palette;
     QVector<EssentialSlotRow> m_slots;
 };
