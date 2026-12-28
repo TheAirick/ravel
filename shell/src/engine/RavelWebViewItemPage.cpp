@@ -83,6 +83,7 @@ void clearAllPageViewCallbacks(RavelPageView& view)
     view.on_find_in_page = nullptr;
     view.on_request_paste_confirmation = nullptr;
     view.on_cancel_paste_confirmation = nullptr;
+    view.on_request_external_url_confirmation = nullptr;
     view.on_request_before_unload = nullptr;
     view.on_input_method_state_change = nullptr;
     view.on_request_select_dropdown = nullptr;
@@ -98,6 +99,7 @@ namespace {
 
 WebView::CanonicalTraversable* s_pendingParentTraversable = nullptr;
 std::optional<bool> s_pendingParentIsPrivate;
+bool s_pendingParentHadUserGesture = false;
 
 }
 
@@ -105,6 +107,8 @@ namespace RavelWebViewItemInternal {
 
 OwnPtr<RavelPageView> s_pendingAdoptedPageView;
 std::optional<bool> s_pendingAdoptedIsPrivate;
+std::optional<QString> s_pendingAdoptedSpaceId;
+std::optional<PendingAdoptedExternalUrlRequest> s_pendingAdoptedExternalUrl;
 
 } // namespace RavelWebViewItemInternal
 
@@ -213,10 +217,12 @@ QVariantList selectDropdownItemsToVariant(Vector<Web::HTML::SelectItem> const& i
 
 void RavelWebViewItem::setPendingParentTraversable(
     WebView::CanonicalTraversable* traversable,
-    std::optional<bool> parentIsPrivate)
+    std::optional<bool> parentIsPrivate,
+    bool parentHadUserGesture)
 {
     s_pendingParentTraversable = traversable;
     s_pendingParentIsPrivate = traversable ? parentIsPrivate : std::nullopt;
+    s_pendingParentHadUserGesture = traversable && parentHadUserGesture;
 }
 
 void RavelWebViewItem::setNewWebViewCallback(Function<String(RavelWebViewItem* sourceView, int sourceTabId, bool activate, Web::HTML::WebViewHints const& hints, WebView::CanonicalTraversable&)> callback)
@@ -228,6 +234,7 @@ void RavelWebViewItem::setPrivateSession(bool isPrivate)
 {
     if (m_privateSession == isPrivate)
         return;
+    cancelPendingExternalAppPrompt(true);
     m_privateSession = isPrivate;
     emit privateSessionChanged();
     if (m_pageView)
@@ -270,7 +277,7 @@ bool RavelWebViewItem::frameFitsView(int frameWidth, int frameHeight) const
 bool RavelWebViewItem::canHandOverPage() const
 {
     return hasLivePage() && !m_beforeUnloadPending && !m_closeBeforeUnloadInFlight && !m_startupNavigationHeld
-        && !m_loadHeldForLookup;
+        && !m_loadHeldForLookup && !m_externalAppPromptPending;
 }
 
 bool RavelWebViewItem::handPageOver(RavelWebViewItem& from, std::function<void()> const& makeReceiver)
@@ -407,12 +414,20 @@ void RavelWebViewItem::ensurePageView()
                                                || *s_pendingAdoptedIsPrivate == m_privateSession)
             && ((s_pendingAdoptedPageView->is_private() == WebView::IsPrivate::Yes) == m_privateSession)
             && isInCurrentSession(*s_pendingAdoptedPageView);
-        if (!adoptedMatchesPrivacy) {
-            // Never show a page in the other session. A handed-over one stays pending: handPageOver
-            // gives it back to the view it came from.
+        QString const expectedSpace = s_pendingAdoptedSpaceId.has_value() ? s_pendingAdoptedSpaceId->trimmed() : QString();
+        bool const adoptedMatchesSpace = expectedSpace.isEmpty() || m_workspaceId.trimmed() == expectedSpace;
+        if (!adoptedMatchesPrivacy || !adoptedMatchesSpace) {
+            // Never show a page in the other session or Space. A handed-over one stays pending:
+            // handPageOver gives it back to the view it came from.
             if (!handedOver) {
                 s_pendingAdoptedPageView.clear();
                 s_pendingAdoptedIsPrivate.reset();
+                s_pendingAdoptedSpaceId.reset();
+                if (s_pendingAdoptedExternalUrl.has_value()) {
+                    auto pendingExt = std::exchange(s_pendingAdoptedExternalUrl, std::nullopt);
+                    if (pendingExt->onComplete)
+                        pendingExt->onComplete(false);
+                }
             }
             QPointer<RavelWebViewItem> safeThis(this);
             QTimer::singleShot(0, this, [safeThis]() {
@@ -423,6 +438,7 @@ void RavelWebViewItem::ensurePageView()
         }
         m_pageView = s_pendingAdoptedPageView.release_nonnull();
         s_pendingAdoptedIsPrivate.reset();
+        s_pendingAdoptedSpaceId.reset();
         m_pageView->attach_owner(*this);
         if (handedOver) {
             s_handoverReceiver = this;
@@ -445,11 +461,13 @@ void RavelWebViewItem::ensurePageView()
                 : Web::HTML::VisibilityState::Hidden);
         adopted = true;
     } else {
+        bool parentHadUserGesture = false;
         if (s_pendingParentTraversable) {
             if (s_pendingParentIsPrivate.has_value() && *s_pendingParentIsPrivate != m_privateSession) {
                 // RAV-42 §2.1 rule 3: fail closed if popup opener privacy disagrees with target Space.
                 s_pendingParentTraversable = nullptr;
                 s_pendingParentIsPrivate.reset();
+                s_pendingParentHadUserGesture = false;
                 QPointer<RavelWebViewItem> safeThis(this);
                 QTimer::singleShot(0, this, [safeThis]() {
                     if (safeThis)
@@ -458,8 +476,10 @@ void RavelWebViewItem::ensurePageView()
                 return;
             }
             parentTraversable = *s_pendingParentTraversable;
+            parentHadUserGesture = s_pendingParentHadUserGesture;
             s_pendingParentTraversable = nullptr;
             s_pendingParentIsPrivate.reset();
+            s_pendingParentHadUserGesture = false;
         }
 
         auto page_view_or_error = RavelPageView::try_create(
@@ -479,6 +499,8 @@ void RavelWebViewItem::ensurePageView()
             return;
         }
         m_pageView = page_view_or_error.release_value();
+        if (parentTraversable.has_value() && parentHadUserGesture)
+            m_pageView->allow_next_external_url_from_user_gesture();
     }
     m_pageView->has_committed_document = handedOver
         ? s_pendingHandover->committedDocument
@@ -590,6 +612,7 @@ void RavelWebViewItem::ensurePageView()
         m_autoAcceptAgentNavigationBeforeUnload = false;
         m_agentNavBeforeUnloadTimer.stop();
         cancelPendingBeforeUnload(false);
+        cancelPendingExternalAppPrompt(true);
         if (m_editableFieldFocused) {
             m_editableFieldFocused = false;
             emit editableFieldFocusedChanged();
@@ -938,50 +961,19 @@ void RavelWebViewItem::ensurePageView()
     m_pageView->on_web_content_crashed = [safeThis](WebView::ViewImplementation::WebContentCrashReason reason) {
         if (!safeThis)
             return;
-        safeThis->releaseSettledLinkNavigationsSoon();
-        safeThis->m_pageClicks.clear();
-        safeThis->releaseCrashDiagnostics();
-        safeThis->m_lastCrashedPid = safeThis->m_webContentPid;
-        safeThis->m_lastCrashTimestampMs = CrashDiagnostics::nowMonotonicMs();
-        if (safeThis->m_lastCrashedPid > 0) {
-            CrashDiagnostics::noteCrashedView(
-                safeThis->m_lastCrashedPid,
-                safeThis->m_lastCrashTimestampMs,
-                safeThis->m_privateSession);
-            safeThis->m_crashDiagnosticsRegistered = true;
-            safeThis->m_crashDiagnosticsRegisteredPrivate = safeThis->m_privateSession;
-        }
+        QString reasonName;
         switch (reason) {
         case WebView::ViewImplementation::WebContentCrashReason::ProcessCrash:
-            safeThis->m_lastCrashReason = QStringLiteral("ProcessCrash");
+            reasonName = QStringLiteral("ProcessCrash");
             break;
         case WebView::ViewImplementation::WebContentCrashReason::RejectedIPC:
-            safeThis->m_lastCrashReason = QStringLiteral("RejectedIPC");
+            reasonName = QStringLiteral("RejectedIPC");
             break;
         case WebView::ViewImplementation::WebContentCrashReason::ExceededMemoryLimit:
-            safeThis->m_lastCrashReason = QStringLiteral("ExceededMemoryLimit");
+            reasonName = QStringLiteral("ExceededMemoryLimit");
             break;
         }
-        safeThis->setStartupNavigationHeld(false);
-        if (safeThis->m_pageView)
-            safeThis->m_pageView->has_committed_document = false;
-        safeThis->m_closeBeforeUnloadInFlight = false;
-        safeThis->m_autoAcceptAgentNavigationBeforeUnload = false;
-        safeThis->m_agentNavBeforeUnloadTimer.stop();
-        safeThis->disarmAgentFilePicker(0, AgentFilePickerDisarmReason::Crashed);
-        safeThis->cancelPendingBeforeUnload(false);
-        safeThis->m_autofillFocusProbeTimer.stop();
-        safeThis->clearPendingLateAutofillProbe();
-        if (safeThis->m_editableFieldFocused) {
-            safeThis->m_editableFieldFocused = false;
-            emit safeThis->editableFieldFocusedChanged();
-        }
-        safeThis->clearSelectDropdown();
-        safeThis->resetHangProbe();
-        safeThis->updateWebContentPid();
-        safeThis->syncHangProbeTimer();
-        if (safeThis->m_crashed)
-            safeThis->refreshCrashDetails();
+        safeThis->handleWebContentCrashed(reasonName);
     };
 
     // RAV-56: upstream replaced the crashed renderer and keeps a crash state until the page is
@@ -1024,6 +1016,19 @@ void RavelWebViewItem::ensurePageView()
         if (!safeThis)
             return;
         safeThis->cancelPendingPasteConfirmation(false);
+    };
+
+    m_pageView->on_request_external_url_confirmation = [safeThis](
+                                                           URL::URL const& url,
+                                                           URL::Origin const& initiator_origin,
+                                                           WebView::ExternalURLHandler const& handler,
+                                                           Function<void(bool)> on_complete) {
+        if (!safeThis || !safeThis->m_pageView) {
+            if (on_complete)
+                on_complete(false);
+            return;
+        }
+        safeThis->handleExternalUrlConfirmationRequest(url, initiator_origin, handler, move(on_complete));
     };
 
     m_pageView->on_request_before_unload = [safeThis](String const&, Function<void(bool)> on_complete) {
@@ -1406,6 +1411,7 @@ void RavelWebViewItem::ensurePageView()
     }
 
     if (adopted) {
+        auto adoptedExternalUrl = std::exchange(s_pendingAdoptedExternalUrl, std::nullopt);
         QString const adoptedUrl = qstring_from_ak_string(m_pageView->url().serialize());
         if (!adoptedUrl.isEmpty() && adoptedUrl != QStringLiteral("about:blank") && m_url != adoptedUrl) {
             QString const prevUrl = m_url;
@@ -1429,6 +1435,34 @@ void RavelWebViewItem::ensurePageView()
         update();
         syncHangProbeTimer();
         m_hasDispatchedInitialNavigation = true;
+        if (adoptedExternalUrl.has_value()) {
+            auto pending = std::make_shared<PendingAdoptedExternalUrlRequest>(std::move(*adoptedExternalUrl));
+            QPointer<RavelWebViewItem> safeAdopted(this);
+            scheduleAdoptedExternalUrlDelivery(
+                [safeAdopted, pending]() {
+                    if (!safeAdopted || !safeAdopted->m_pageView) {
+                        if (pending->onComplete)
+                            pending->onComplete(false);
+                        return;
+                    }
+                    safeAdopted->handleExternalUrlConfirmationRequest(
+                        pending->url,
+                        pending->initiatorOrigin,
+                        *pending->handler,
+                        move(pending->onComplete));
+                },
+                [pending]() {
+                    if (pending->onComplete)
+                        pending->onComplete(false);
+                },
+                pending->sourceSpaceId,
+                pending->isPrivate,
+                pending->sourceView,
+                pending->hadSourceView,
+                pending->sourceNavigationGeneration,
+                pending->stagingGenTracker,
+                pending->expectedStagingGen);
+        }
         return;
     }
 

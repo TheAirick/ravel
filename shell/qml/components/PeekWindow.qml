@@ -71,7 +71,9 @@ Window {
     property var _leavingPage: null
     property real cardOpacity: 1.0
     property real cardScale: 1.0
-    readonly property bool pageInputBlocked: Boolean(peekSelectPopup.visible || peekPageQuestions.beforeUnloadVisible
+    readonly property bool pageInputBlocked: Boolean(peekSelectPopup.visible
+        || peekPageQuestions.beforeUnloadVisible
+        || peekPageQuestions.externalAppVisible
         || (peekWin.activeWebView && (peekWin.activeWebView.crashed || peekWin.activeWebView.unresponsive)))
     readonly property bool pageCovered: Boolean(peekWin.spacePickerOpen || spacePickerPopover.visible
         || miniRavelNumber.list.visible
@@ -1203,6 +1205,8 @@ Window {
             return true
         if (peekWin.activeWebView && peekWin.activeWebView.beforeUnloadPending)
             return true
+        if (peekWin.activeWebView && peekWin.activeWebView.externalAppPromptPending)
+            return true
         if (spacePickerPopover.visible || peekWin.spacePickerOpen)
             return true
         if (peekWin.urlBarFocused)
@@ -1234,6 +1238,10 @@ Window {
         }
         if (peekWin.activeWebView && peekWin.activeWebView.beforeUnloadPending) {
             peekWin.activeWebView.answerBeforeUnload(false)
+            return
+        }
+        if (peekWin.activeWebView && peekWin.activeWebView.externalAppPromptPending) {
+            peekWin.activeWebView.answerExternalAppPrompt(false, false)
             return
         }
         if (spacePickerPopover.visible || peekWin.spacePickerOpen) {

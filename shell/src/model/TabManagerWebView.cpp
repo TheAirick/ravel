@@ -712,9 +712,16 @@ void TabManager::bindToWebApplication()
                     sourceTabView->consumeRecentUserGestureForLinkRouting();
                 bool const routeSameSiteToPeek = linkWindow || newTabPeekEnabled;
                 bool const forceBoundaryFallbackToPeek = stageOpenerBoundaryFallback || essentialHasNoSharedSpace;
+                RavelWebViewItem* const stagingOpenerView = sourceTabView ? sourceTabView : sourceView;
+                QPointer<RavelWebViewItem> const safeOpenerView(stagingOpenerView);
+                std::optional<quint64> const openerNavGen = stagingOpenerView
+                    ? std::optional<quint64>(stagingOpenerView->navigationGeneration())
+                    : std::nullopt;
                 return RavelWebViewItem::createStagingPageViewForNewTab(
                     traversable,
                     sourceUrl,
+                    sourceSpaceId,
+                    stagingOpenerView,
                     isPrivate,
                     routeSameSiteToPeek,
                     forceBoundaryFallbackToPeek,
@@ -756,14 +763,17 @@ void TabManager::bindToWebApplication()
                         }
                         selfForPeek->openLinkInPeek(targetUrl, std::move(navigation), sourceSpaceId, isPrivate, sourceIsEssential);
                     },
-                    [selfForPeek, sourceTabId, activate, linkWindow, sourceSpaceId, isPrivate]() {
+                    [selfForPeek, sourceTabId, activate, linkWindow, sourceSpaceId, isPrivate, safeOpenerView, openerNavGen]() {
                         if (!selfForPeek)
                             return;
+                        if (openerNavGen.has_value() && !safeOpenerView)
+                            return;
+                        if (!selfForPeek->canPromoteStagedNewTab(
+                                sourceTabId, sourceSpaceId, isPrivate, safeOpenerView.data(), openerNavGen)) {
+                            return;
+                        }
                         // Adopt forms and sign-ins intact, including their original opener.
                         if (linkWindow) {
-                            if (!selfForPeek->workspaceById(sourceSpaceId)
-                                || selfForPeek->isWorkspaceSandboxed(sourceSpaceId) != isPrivate)
-                                return;
                             int const id = selfForPeek->createPopupTabInWorkspace(sourceSpaceId, activate);
                             if (selfForPeek->isTabInMiniRavel(id))
                                 emit selfForPeek->miniRavelNewTabOpened(id);
@@ -776,11 +786,11 @@ void TabManager::bindToWebApplication()
                 && (sourceSpaceId.isEmpty() || !isWorkspaceSandboxed(sourceSpaceId))) {
                 return {};
             }
-            RavelWebViewItem::setPendingParentTraversable(&traversable, parentIsPrivate);
+            RavelWebViewItem::setPendingParentTraversable(&traversable, parentIsPrivate, sourceHadUserGesture);
             int const newTabId = fromPeek
                 ? createPopupTabInWorkspace(sourceSpaceId, activate)
                 : openUrlFromSource(QString(), activate, sourceTabId, /*skipStartPage=*/true);
-            RavelWebViewItem::setPendingParentTraversable(nullptr, std::nullopt);
+            RavelWebViewItem::setPendingParentTraversable(nullptr, std::nullopt, false);
             auto const* entry = tabById(newTabId);
             if (entry && entry->webView && entry->webView->hasLivePageView()) {
                 String const handle = entry->webView->pageViewHandle();

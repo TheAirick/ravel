@@ -38,6 +38,7 @@
 #include "engine/DownloadFloodVerify.h"
 #include "engine/AddressRetryVerify.h"
 #include "engine/BeforeUnloadVerify.h"
+#include "engine/ExternalSchemeVerify.h"
 #include "engine/PageProblemVerify.h"
 #include "engine/SelectDropdownVerify.h"
 #include "lifecycle/TabLifecycleManager.h"
@@ -608,6 +609,9 @@ int main(int argc, char* argv[])
     const QCommandLineOption verifyBeforeUnloadOption(
         QStringLiteral("verify-before-unload"),
         QStringLiteral("Verify RAV-73 beforeunload prompts (Leave/Stay), pagehide beacon delivery, sleep/unload bypass, Automation Space prompt focus, hung-page close timeout, and multi-tab quit preflight/drain. Screenshots to $RAVEL_BEFORE_UNLOAD_SHOT_DIR."));
+    const QCommandLineOption verifyExternalSchemeOption(
+        QStringLiteral("verify-external-scheme"),
+        QStringLiteral("Verify RAV-471 external desktop app protocol handoff end to end: direct links, HTTP 302 and JS redirects, target=_blank staging views, Split View, Mini Ravel, Private Space isolation, TOCTOU/handler-identity binding, denied/shell/loopback refusal, and OAuth token privacy."));
     const QCommandLineOption verifyMiniRavelsOption(
         QStringLiteral("verify-mini-ravels"),
         QStringLiteral("Verify RAV-305: every link from another app gets its own Mini Ravel, with one list of the open ones: bring, open as tab, close, undo, the limit, sleep, restart, palette and assistants."));
@@ -723,6 +727,7 @@ int main(int argc, char* argv[])
     parser.addOption(verifyDownloadFloodOption);
     parser.addOption(verifyContentBlockerOption);
     parser.addOption(verifyBeforeUnloadOption);
+    parser.addOption(verifyExternalSchemeOption);
     parser.addOption(verifyAddressRetryOption);
     parser.addOption(verifyMiniRavelMoveOption);
     parser.addOption(verifyMiniRavelsOption);
@@ -875,6 +880,7 @@ int main(int argc, char* argv[])
     const bool verifyDownloadFlood = parser.isSet(verifyDownloadFloodOption);
     const bool verifyContentBlocker = parser.isSet(verifyContentBlockerOption);
     const bool verifyBeforeUnload = parser.isSet(verifyBeforeUnloadOption);
+    const bool verifyExternalScheme = parser.isSet(verifyExternalSchemeOption);
     const bool verifyAddressRetry = parser.isSet(verifyAddressRetryOption);
     const bool verifyMiniRavelMove = parser.isSet(verifyMiniRavelMoveOption);
     const bool verifyMiniRavels = parser.isSet(verifyMiniRavelsOption);
@@ -907,7 +913,7 @@ int main(int argc, char* argv[])
         || verifyZoom || verifyGlass || verifyTileFolders || verifyTabDrag || verifySplitView
         || verifyWelcome || verifyImport || verifyReader || verifySpaceOrganizer
         || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect
-        || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload
+        || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || verifyExternalScheme
         || verifyAddressRetry || verifyMiniRavelMove || verifyMiniRavels || motionHarness;
     // Sandboxed verification/capture modes that use a throwaway XDG sandbox without the
     // end-of-loop QML-warning exit gate (live/public pages or SmartResumeVerify self-gating).
@@ -1701,6 +1707,13 @@ int main(int argc, char* argv[])
             return 1;
         }
 
+        // RAV-471: the --verify-external-scheme fixture server.
+        Ravel::ExternalSchemeFixtureServer externalSchemeServer;
+        if (verifyExternalScheme && !externalSchemeServer.start()) {
+            std::cerr << "ravel-shell: verify-external-scheme fixture server failed to start\n";
+            return 1;
+        }
+
         QVariantMap initialProps;
         if (startInPeekMode) {
             initialProps.insert(QStringLiteral("startInPeekMode"), true);
@@ -2309,6 +2322,12 @@ int main(int argc, char* argv[])
             { verifyBeforeUnload, false, [&](Ravel::VerifyContext&) {
                 QTimer::singleShot(0, &app, [&]() {
                     Ravel::runBeforeUnloadVerify(engine, beforeUnloadServer, qmlWarnings);
+                });
+                return true;
+            } },
+            { verifyExternalScheme, false, [&](Ravel::VerifyContext&) {
+                QTimer::singleShot(0, &app, [&]() {
+                    Ravel::runExternalSchemeVerify(engine, externalSchemeServer, qmlWarnings);
                 });
                 return true;
             } },

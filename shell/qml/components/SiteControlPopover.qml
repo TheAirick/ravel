@@ -158,6 +158,10 @@ GlassPopup {
     readonly property string downloadsSiteKey: DownloadGuard.siteKeyForUrl(String(siteControls.site.url || ""))
     readonly property bool downloadsPrivate: Boolean(siteControls.tabManager && siteControls.tabManager.activeWebView
         && siteControls.tabManager.activeWebView.privateSession)
+    readonly property string downloadsSpaceId: (siteControls.tabManager && siteControls.tabManager.activeWebView
+        && String(siteControls.tabManager.activeWebView.workspaceId || "").length > 0)
+        ? String(siteControls.tabManager.activeWebView.workspaceId)
+        : (siteControls.tabManager ? String(siteControls.tabManager.activeWorkspaceId || "") : "")
     readonly property string downloadsPermission: siteControls.downloadsPermissionFor(
         siteControls.downloadsSiteKey, siteControls.downloadsPrivate, DownloadGuard.permissionsRevision)
     readonly property bool showDownloadsRow: !siteControls.isInternalPage && siteControls.isWebUrl
@@ -1470,6 +1474,7 @@ GlassPopup {
                 siteControls.close()
             } else if (actionId === "reset-permissions") {
                 DownloadGuard.resetSitePermissions(siteControls.downloadsSiteKey, siteControls.downloadsPrivate)
+                ExternalProtocolHandler.resetSitePermissions(String(siteControls.site.url || ""), siteControls.downloadsPrivate, siteControls.downloadsSpaceId)
             }
         }
     }

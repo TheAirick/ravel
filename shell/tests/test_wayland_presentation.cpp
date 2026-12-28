@@ -33,6 +33,7 @@
 #include "media/MprisService.h"
 #include "media/PipGeometryStore.h"
 #include "model/AgentSessionStore.h"
+#include "config/ExternalProtocolHandler.h"
 #include "model/DownloadGuard.h"
 #include "model/DownloadsManager.h"
 #include "model/EssentialsModel.h"
@@ -1473,6 +1474,7 @@ void test_hover_overlay_and_qml_policy()
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "PaletteProvider", Ravel::PaletteProvider::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "DownloadsManager", Ravel::DownloadsManager::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "DownloadGuard", Ravel::DownloadGuard::instance());
+        qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "ExternalProtocolHandler", Ravel::ExternalProtocolHandler::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "HistoryStore", Ravel::HistoryStore::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "ContextActionsManager", Ravel::ContextActionsManager::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "UpdateWatcher", Ravel::UpdateWatcher::instance());

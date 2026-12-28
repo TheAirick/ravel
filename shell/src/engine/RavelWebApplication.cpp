@@ -400,6 +400,32 @@ void RavelWebApplication::open_navigation_in_new_window(
     open_url_in_new_window(navigation.descriptor.url, is_private);
 }
 
+void RavelWebApplication::resolve_external_url_handler(
+    URL::URL const& url,
+    WebView::ExternalURLHandlerCallback callback) const
+{
+    if (!callback)
+        return;
+    if (m_external_url_handler_resolver) {
+        m_external_url_handler_resolver(url, move(callback));
+        return;
+    }
+    callback(nullptr);
+}
+
+ByteString RavelWebApplication::sanitize_error_dialog_message(StringView)
+{
+    // RAV-471: Always emit a fixed safe diagnostic for external-link failures without relying on
+    // message punctuation, so standalone tokens (e.g. access_token=...), queries, fragments,
+    // userinfo, or opaque targets can never leak to stderr or logs.
+    return "ravel-shell: unable to open external link"sv;
+}
+
+void RavelWebApplication::display_error_dialog(StringView error_message) const
+{
+    warnln("{}", sanitize_error_dialog_message(error_message));
+}
+
 Web::Clipboard::SystemClipboardItem RavelWebApplication::read_qt_clipboard_item()
 {
     Web::Clipboard::SystemClipboardItem item;

@@ -182,6 +182,7 @@ void RavelWebViewItem::setWorkspaceId(QString const& workspaceId)
     QString const clean = workspaceId.trimmed();
     if (m_workspaceId == clean)
         return;
+    cancelPendingExternalAppPrompt(true);
     m_workspaceId = clean;
     emit workspaceIdChanged();
 }

@@ -146,8 +146,11 @@ void TabManager::connectConfigSignals()
                 bool const nowSandboxed = isWorkspaceSandboxed(ws.id);
                 bool const prevSandboxed = m_lastWorkspaceSandboxed.value(ws.id, nowSandboxed);
                 m_lastWorkspaceSandboxed.insert(ws.id, nowSandboxed);
-                if (prevSandboxed != nowSandboxed)
+                if (prevSandboxed != nowSandboxed) {
                     changedSpaces.insert(ws.id);
+                    if (prevSandboxed && !nowSandboxed)
+                        emit workspaceLeftSandbox(ws.id);
+                }
 
                 bool const nowAllowAuth = curCfg && curCfg->spaceAutomationAllowAuth(ws.id, ws.name);
                 bool const prevAllowAuth = m_lastWorkspaceAllowAuth.value(ws.id, nowAllowAuth);

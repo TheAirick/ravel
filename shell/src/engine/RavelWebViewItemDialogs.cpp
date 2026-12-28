@@ -2,8 +2,12 @@
 
 #include "RavelPageView.h"
 #include "StringUtils.h"
+#include "config/ExternalProtocolHandler.h"
 
+#include <LibURL/Origin.h>
+#include <LibURL/URL.h>
 #include <LibWebCommon/HTML/FileFilter.h>
+#include <LibWebView/ExternalURLHandler.h>
 
 #include <QFileDialog>
 #include <QMimeDatabase>
@@ -11,6 +15,7 @@
 #include <QTimer>
 
 #include <algorithm>
+#include <utility>
 
 namespace Ravel {
 
@@ -38,6 +43,198 @@ void RavelWebViewItem::cancelPendingPasteConfirmation(bool answerDeny)
     }
     if (answerDeny && callback)
         callback(false);
+}
+
+void RavelWebViewItem::handleExternalUrlConfirmationRequest(
+    URL::URL const& url,
+    URL::Origin const& initiatorOrigin,
+    WebView::ExternalURLHandler const& handler,
+    Function<void(bool)> onComplete)
+{
+    QString const serializedUrl = qstring_from_ak_string(url.serialize());
+    QString const scheme = ExternalProtocolHandler::extractScheme(serializedUrl);
+    auto const info = ExternalProtocolHandler::handlerInfoFromEngineHandler(handler, scheme);
+    handleExternalUrlConfirmationInternal(
+        serializedUrl,
+        qstring_from_ak_string(initiatorOrigin.serialize()),
+        info.appName,
+        info.handlerId,
+        move(onComplete));
+}
+
+void RavelWebViewItem::handleExternalUrlConfirmationInternal(
+    QString const& targetUrl,
+    QString const& rawOrigin,
+    QString const& appName,
+    QString const& handlerId,
+    Function<void(bool)> onComplete)
+{
+    if (!ExternalProtocolHandler::isAllowedExternalUrl(targetUrl)) {
+        if (onComplete)
+            onComplete(false);
+        return;
+    }
+
+    QString const scheme = ExternalProtocolHandler::extractScheme(targetUrl);
+    QString const originKey = ExternalProtocolHandler::normalizeOriginKey(rawOrigin);
+    QString const cleanHandlerId = handlerId.trimmed();
+    bool const isPrivate = isPageViewPrivate();
+    QString const spaceId = m_workspaceId.trimmed();
+
+    if (!originKey.isEmpty() && !cleanHandlerId.isEmpty()
+        && ExternalProtocolHandler::instance()->isAlwaysAllowed(originKey, scheme, cleanHandlerId, isPrivate, spaceId)) {
+        if (onComplete)
+            onComplete(true);
+        return;
+    }
+
+    cancelPendingExternalAppPrompt(true);
+    m_pendingExternalUrlCallback = move(onComplete);
+    m_externalAppPromptOrigin = originKey;
+    m_externalAppPromptSite = ExternalProtocolHandler::displayOriginForPrompt(originKey);
+    m_externalAppPromptAppName = ExternalProtocolHandler::sanitizeDisplayName(appName, scheme);
+    m_externalAppPromptScheme = scheme;
+    m_externalAppPromptHandlerId = cleanHandlerId;
+    m_externalAppPromptSpaceId = spaceId;
+    m_externalAppPromptIsPrivate = isPrivate;
+    // Private Spaces fail closed when Space ID is unknown; opaque origins cannot be remembered.
+    m_externalAppPromptCanAlwaysAllow = !originKey.isEmpty()
+        && !cleanHandlerId.isEmpty()
+        && (!isPrivate || !spaceId.isEmpty());
+    m_externalAppPromptNavGen = m_navigationGeneration;
+    m_externalAppPromptPending = true;
+    emit externalAppPromptChanged();
+}
+
+void RavelWebViewItem::answerExternalAppPrompt(bool allow, bool alwaysAllow)
+{
+    auto callback = move(m_pendingExternalUrlCallback);
+    m_pendingExternalUrlCallback = nullptr;
+    QString const origin = std::exchange(m_externalAppPromptOrigin, QString());
+    QString const scheme = std::exchange(m_externalAppPromptScheme, QString());
+    QString const handlerId = std::exchange(m_externalAppPromptHandlerId, QString());
+    QString const snapSpaceId = std::exchange(m_externalAppPromptSpaceId, QString());
+    bool const snapPrivate = std::exchange(m_externalAppPromptIsPrivate, false);
+    bool const canRemember = std::exchange(m_externalAppPromptCanAlwaysAllow, false);
+    quint64 const snapNavGen = std::exchange(m_externalAppPromptNavGen, 0);
+    m_externalAppPromptSite.clear();
+    m_externalAppPromptAppName.clear();
+    if (m_externalAppPromptPending) {
+        m_externalAppPromptPending = false;
+        emit externalAppPromptChanged();
+    }
+
+    // Re-validate scope before persisting or launching: reject if the view changed Space,
+    // crossed a private/normal session boundary, or navigated while the prompt was open.
+    bool const scopeMatches = (m_workspaceId.trimmed() == snapSpaceId)
+        && (isPageViewPrivate() == snapPrivate)
+        && (m_navigationGeneration == snapNavGen);
+    bool const effectiveAllow = allow && scopeMatches;
+    if (effectiveAllow && alwaysAllow && canRemember && !origin.isEmpty() && !scheme.isEmpty() && !handlerId.isEmpty()) {
+        ExternalProtocolHandler::instance()->setAlwaysAllowed(
+            origin, scheme, handlerId, snapPrivate, snapSpaceId, true);
+    }
+    if (callback)
+        callback(effectiveAllow);
+}
+
+void RavelWebViewItem::cancelPendingExternalAppPrompt(bool answerDeny)
+{
+    auto callback = move(m_pendingExternalUrlCallback);
+    m_pendingExternalUrlCallback = nullptr;
+    m_externalAppPromptOrigin.clear();
+    m_externalAppPromptSite.clear();
+    m_externalAppPromptAppName.clear();
+    m_externalAppPromptScheme.clear();
+    m_externalAppPromptHandlerId.clear();
+    m_externalAppPromptSpaceId.clear();
+    m_externalAppPromptIsPrivate = false;
+    m_externalAppPromptCanAlwaysAllow = false;
+    m_externalAppPromptNavGen = 0;
+    if (m_externalAppPromptPending) {
+        m_externalAppPromptPending = false;
+        emit externalAppPromptChanged();
+    }
+    if (answerDeny && callback)
+        callback(false);
+}
+
+void RavelWebViewItem::requestExternalAppConfirmationForTesting(
+    QString const& targetUrl,
+    QString const& initiatorOrigin,
+    QString const& appName,
+    QString const& handlerId,
+    std::function<void(bool)> onComplete)
+{
+    Function<void(bool)> cb;
+    if (onComplete) {
+        cb = [fn = std::move(onComplete)](bool allow) {
+            fn(allow);
+        };
+    }
+    handleExternalUrlConfirmationInternal(targetUrl, initiatorOrigin, appName, handlerId, move(cb));
+}
+
+void RavelWebViewItem::scheduleAdoptedExternalUrlDelivery(
+    std::function<void()> deliverRequest,
+    std::function<void()> denyRequest,
+    QString const& expectedSpaceId,
+    bool expectedPrivate,
+    QPointer<RavelWebViewItem> sourceView,
+    bool hadSourceView,
+    quint64 expectedSourceNavGen,
+    std::shared_ptr<std::atomic<quint64>> stagingGenTracker,
+    quint64 expectedStagingGen)
+{
+    QPointer<RavelWebViewItem> safeThis(this);
+    RavelPageView* const snapPagePtr = m_pageView.ptr();
+    QString const snapSpaceId = m_workspaceId.trimmed();
+    bool const snapPrivate = isPageViewPrivate();
+    quint64 const snapNavGen = m_navigationGeneration;
+    QString const cleanExpectedSpace = expectedSpaceId.trimmed();
+    auto deliverHolder = std::make_shared<std::function<void()>>(std::move(deliverRequest));
+    auto denyHolder = std::make_shared<std::function<void()>>(std::move(denyRequest));
+
+    QTimer::singleShot(0, this,
+        [safeThis, deliverHolder, denyHolder, cleanExpectedSpace, expectedPrivate,
+            sourceView, hadSourceView, expectedSourceNavGen,
+            stagingGenTracker, expectedStagingGen,
+            snapPagePtr, snapSpaceId, snapPrivate, snapNavGen]() {
+            auto deny = [&]() {
+                if (denyHolder && *denyHolder)
+                    (*denyHolder)();
+            };
+            if (!safeThis) {
+                deny();
+                return;
+            }
+            // Re-validate receiver Space, privacy, page pointer, navigation generation,
+            // staged-document generation, and opener view/generation BEFORE any permission
+            // lookup or automatic approval.
+            QString const curSpaceId = safeThis->m_workspaceId.trimmed();
+            bool const curPrivate = safeThis->isPageViewPrivate();
+            bool const spaceMatches = (curSpaceId == snapSpaceId)
+                && (cleanExpectedSpace.isEmpty() || curSpaceId == cleanExpectedSpace);
+            bool const receiverMatches = (safeThis->m_pageView.ptr() == snapPagePtr)
+                && !safeThis->crashed()
+                && (curPrivate == snapPrivate)
+                && (curPrivate == expectedPrivate)
+                && (safeThis->m_navigationGeneration == snapNavGen);
+            bool const stagedDocMatches = !stagingGenTracker
+                || (stagingGenTracker->load() == expectedStagingGen);
+            bool const openerMatches = !hadSourceView
+                || (sourceView != nullptr
+                    && !sourceView->crashed()
+                    && sourceView->navigationGeneration() == expectedSourceNavGen
+                    && (cleanExpectedSpace.isEmpty() || sourceView->workspaceId().trimmed() == cleanExpectedSpace)
+                    && sourceView->isPageViewPrivate() == expectedPrivate);
+            if (!spaceMatches || !receiverMatches || !stagedDocMatches || !openerMatches) {
+                deny();
+                return;
+            }
+            if (deliverHolder && *deliverHolder)
+                (*deliverHolder)();
+        });
 }
 
 void RavelWebViewItem::showSelectDropdown(u64 requestId, QVariantMap request)

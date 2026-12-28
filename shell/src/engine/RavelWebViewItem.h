@@ -19,6 +19,12 @@
 
 namespace WebView {
 struct ContextMenuRequest;
+class ExternalURLHandler;
+}
+
+namespace URL {
+class URL;
+class Origin;
 }
 
 namespace Web::UIEvents {
@@ -131,6 +137,12 @@ class RavelWebViewItem : public QQuickItem {
     Q_PROPERTY(QString findQuery READ findQuery NOTIFY findInPageChanged)
     Q_PROPERTY(bool pasteConfirmationPending READ pasteConfirmationPending NOTIFY pasteConfirmationChanged)
     Q_PROPERTY(bool beforeUnloadPending READ beforeUnloadPending NOTIFY beforeUnloadChanged)
+    // RAV-471: page asked to open a registered external Linux desktop app (unityhub://, vscode://, etc.).
+    Q_PROPERTY(bool externalAppPromptPending READ externalAppPromptPending NOTIFY externalAppPromptChanged)
+    Q_PROPERTY(QString externalAppPromptSite READ externalAppPromptSite NOTIFY externalAppPromptChanged)
+    Q_PROPERTY(QString externalAppPromptAppName READ externalAppPromptAppName NOTIFY externalAppPromptChanged)
+    Q_PROPERTY(QString externalAppPromptScheme READ externalAppPromptScheme NOTIFY externalAppPromptChanged)
+    Q_PROPERTY(bool externalAppPromptCanAlwaysAllow READ externalAppPromptCanAlwaysAllow NOTIFY externalAppPromptChanged)
     // RAV-92: true while the page's focused element accepts text input (<input>, <textarea>, contenteditable).
     Q_PROPERTY(bool editableFieldFocused READ editableFieldFocused NOTIFY editableFieldFocusedChanged)
     // The page asks for the list of a <select> (or the suggestions of an <input list>) that it doesn't
@@ -306,7 +318,8 @@ public:
     bool recentAutomationInput() const;
     static void setPendingParentTraversable(
         WebView::CanonicalTraversable* traversable,
-        std::optional<bool> parentIsPrivate = std::nullopt);
+        std::optional<bool> parentIsPrivate = std::nullopt,
+        bool parentHadUserGesture = false);
     static void setNewWebViewCallback(Function<String(RavelWebViewItem* sourceView, int sourceTabId, bool activate, Web::HTML::WebViewHints const& hints, WebView::CanonicalTraversable&)> callback);
     // The navigation a page started for a link that Ravel opens in Mini Ravel instead (RAV-189). Loading
     // this rather than the bare address keeps what the page sent with the click: the referrer (or
@@ -323,6 +336,8 @@ public:
     static String createStagingPageViewForNewTab(
         WebView::CanonicalTraversable& traversable,
         QString const& sourceUrl,
+        QString const& sourceSpaceId,
+        RavelWebViewItem* sourceView,
         bool isPrivate,
         bool routeSameSiteToPeek,
         bool forceBoundaryFallbackToPeek,
@@ -419,6 +434,32 @@ public:
     Q_INVOKABLE void selectAll();
     bool pasteConfirmationPending() const { return m_pasteConfirmationPending; }
     Q_INVOKABLE void answerPasteConfirmation(bool allow);
+    bool externalAppPromptPending() const { return m_externalAppPromptPending; }
+    QString externalAppPromptSite() const { return m_externalAppPromptSite; }
+    QString externalAppPromptAppName() const { return m_externalAppPromptAppName; }
+    QString externalAppPromptScheme() const { return m_externalAppPromptScheme; }
+    bool externalAppPromptCanAlwaysAllow() const { return m_externalAppPromptCanAlwaysAllow; }
+    Q_INVOKABLE void answerExternalAppPrompt(bool allow, bool alwaysAllow = false);
+    void requestExternalAppConfirmationForTesting(
+        QString const& targetUrl,
+        QString const& initiatorOrigin,
+        QString const& appName,
+        QString const& handlerId,
+        std::function<void(bool)> onComplete = {});
+    // Single production delivery guard shared by adopted staging views (ensurePageView) and unit tests.
+    void scheduleAdoptedExternalUrlDelivery(
+        std::function<void()> deliverRequest,
+        std::function<void()> denyRequest,
+        QString const& expectedSpaceId,
+        bool expectedPrivate,
+        QPointer<RavelWebViewItem> sourceView,
+        bool hadSourceView,
+        quint64 expectedSourceNavGen,
+        std::shared_ptr<std::atomic<quint64>> stagingGenTracker = {},
+        quint64 expectedStagingGen = 0);
+    // Production WebContent crash handler invoked from m_pageView->on_web_content_crashed.
+    void handleWebContentCrashed(QString const& crashReasonName);
+    void bumpNavigationGenerationForTesting() { ++m_navigationGeneration; }
     bool beforeUnloadPending() const { return m_beforeUnloadPending; }
     bool editableFieldFocused() const { return m_editableFieldFocused; }
     Q_INVOKABLE bool hasLivePage() const;
@@ -625,6 +666,7 @@ signals:
     void autofillFieldDetected(QVariantMap context);
     void inlineAutofillDismissRequested();
     void pasteConfirmationChanged();
+    void externalAppPromptChanged();
     void beforeUnloadChanged();
     void beforeUnloadRequested();
     void beforeUnloadAnswered(bool leave);
@@ -717,6 +759,18 @@ private:
     void handleEngineZoomChanged();
     void syncEngineHostZoomSetting(double zoom);
     void cancelPendingPasteConfirmation(bool answerDeny = false);
+    void handleExternalUrlConfirmationRequest(
+        URL::URL const& url,
+        URL::Origin const& initiatorOrigin,
+        WebView::ExternalURLHandler const& handler,
+        Function<void(bool)> onComplete);
+    void handleExternalUrlConfirmationInternal(
+        QString const& targetUrl,
+        QString const& rawOrigin,
+        QString const& appName,
+        QString const& handlerId,
+        Function<void(bool)> onComplete);
+    void cancelPendingExternalAppPrompt(bool answerDeny = false);
     void loadUrlInternal(QString const& url, bool fromAgent);
     LinkNavigation takePendingPeekNavigation(QString const& url) const;
     void releaseSettledLinkNavigationsSoon();
@@ -1058,6 +1112,17 @@ private:
     QTimer m_armedAgentFilePickerTimer;
     Function<void(bool)> m_pendingPasteConfirmationCallback;
     bool m_pasteConfirmationPending { false };
+    Function<void(bool)> m_pendingExternalUrlCallback;
+    bool m_externalAppPromptPending { false };
+    QString m_externalAppPromptOrigin;
+    QString m_externalAppPromptSite;
+    QString m_externalAppPromptAppName;
+    QString m_externalAppPromptScheme;
+    QString m_externalAppPromptHandlerId;
+    QString m_externalAppPromptSpaceId;
+    bool m_externalAppPromptIsPrivate { false };
+    bool m_externalAppPromptCanAlwaysAllow { false };
+    quint64 m_externalAppPromptNavGen { 0 };
     Function<void(bool)> m_pendingBeforeUnloadCallback;
     bool m_beforeUnloadPending { false };
     bool m_editableFieldFocused { false };

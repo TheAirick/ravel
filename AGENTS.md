@@ -154,6 +154,8 @@ nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-download-flood
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-content-blocker
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-before-unload
+# RAV-471: links and redirects to registered desktop apps ask cleanly over that page (including Split View and Mini Ravel)
+nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-external-scheme
 # RAV-59: a page never gets the screen unless the person is asked (no dialog can open during this gate)
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-screen-share
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-address-retry

@@ -94,6 +94,11 @@ struct StagingNewTabView {
     u64 navigationListenerId { 0 };
     QPointer<QTimer> fallbackTimer;
     QString sourceUrl;
+    QString sourceSpaceId;
+    QPointer<RavelWebViewItem> sourceView;
+    bool hadSourceView { false };
+    quint64 sourceNavigationGeneration { 0 };
+    std::shared_ptr<std::atomic<quint64>> stagingGenTracker { std::make_shared<std::atomic<quint64>>(0) };
     bool isPrivate { false };
     bool routeSameSiteToPeek { false };
     bool forceBoundaryFallbackToPeek { false };
@@ -101,6 +106,7 @@ struct StagingNewTabView {
     bool createdFromUserGesture { false };
     bool decided { false };
     RavelWebViewItem::LinkNavigation linkNavigation;
+    std::optional<PendingAdoptedExternalUrlRequest> deferredExternalUrl;
     std::function<void(QString const& targetUrl, RavelWebViewItem::LinkNavigation navigation)> onRouteToPeek;
     std::function<void()> onPromoteToTab;
 };
@@ -130,10 +136,22 @@ void clearStagingEntryCallbacks(StagingNewTabView& entry)
     }
 }
 
+void invalidateStagingDeferredExternalUrl(StagingNewTabView& entry)
+{
+    if (entry.stagingGenTracker)
+        entry.stagingGenTracker->fetch_add(1);
+    if (entry.deferredExternalUrl.has_value()) {
+        auto pending = std::exchange(entry.deferredExternalUrl, std::nullopt);
+        if (pending->onComplete)
+            pending->onComplete(false);
+    }
+}
+
 void releaseStagingNewTabEntry(std::unique_ptr<StagingNewTabView> entry)
 {
     if (!entry)
         return;
+    invalidateStagingDeferredExternalUrl(*entry);
     clearStagingEntryCallbacks(*entry);
     entry->view.clear();
 }
@@ -168,14 +186,40 @@ void schedulePromoteStagingView(quint64 id)
         entry->onRouteToPeek = nullptr;
         clearStagingEntryCallbacks(*entry);
         if (entry->view) {
+            // Re-validate opener and staged-document generation before handing a queued
+            // external-URL request to adoption.
+            if (entry->deferredExternalUrl.has_value()) {
+                auto const& def = *entry->deferredExternalUrl;
+                bool const genOk = entry->stagingGenTracker
+                    && entry->stagingGenTracker->load() == def.expectedStagingGen;
+                bool const openerOk = !entry->hadSourceView
+                    || (entry->sourceView != nullptr
+                        && !entry->sourceView->crashed()
+                        && entry->sourceView->navigationGeneration() == entry->sourceNavigationGeneration
+                        && entry->sourceView->workspaceId().trimmed() == entry->sourceSpaceId
+                        && entry->sourceView->isPageViewPrivate() == entry->isPrivate);
+                if (!genOk || !openerOk)
+                    invalidateStagingDeferredExternalUrl(*entry);
+            }
             s_pendingAdoptedPageView = move(entry->view);
             s_pendingAdoptedIsPrivate = entry->isPrivate;
+            s_pendingAdoptedSpaceId = entry->sourceSpaceId;
+            if (entry->deferredExternalUrl.has_value())
+                s_pendingAdoptedExternalUrl = std::exchange(entry->deferredExternalUrl, std::nullopt);
         }
         if (promoteCb)
             promoteCb();
+        if (s_pendingAdoptedExternalUrl.has_value()) {
+            auto unconsumed = std::exchange(s_pendingAdoptedExternalUrl, std::nullopt);
+            if (unconsumed->onComplete)
+                unconsumed->onComplete(false);
+        }
         if (s_pendingAdoptedPageView) {
             s_pendingAdoptedPageView.clear();
             s_pendingAdoptedIsPrivate.reset();
+            s_pendingAdoptedSpaceId.reset();
+        } else {
+            s_pendingAdoptedSpaceId.reset();
         }
     });
 }
@@ -267,6 +311,8 @@ void decideStagingNewTabView(quint64 id)
 String RavelWebViewItem::createStagingPageViewForNewTab(
     WebView::CanonicalTraversable& traversable,
     QString const& sourceUrl,
+    QString const& sourceSpaceId,
+    RavelWebViewItem* sourceView,
     bool isPrivate,
     bool routeSameSiteToPeek,
     bool forceBoundaryFallbackToPeek,
@@ -299,7 +345,13 @@ String RavelWebViewItem::createStagingPageViewForNewTab(
     quint64 const id = ++s_nextStagingNewTabId;
     auto entry = std::make_unique<StagingNewTabView>();
     entry->view = view_or_error.release_value();
+    if (createdFromUserGesture)
+        entry->view->allow_next_external_url_from_user_gesture();
     entry->sourceUrl = sourceUrl;
+    entry->sourceSpaceId = sourceSpaceId.trimmed();
+    entry->sourceView = sourceView;
+    entry->hadSourceView = (sourceView != nullptr);
+    entry->sourceNavigationGeneration = sourceView ? sourceView->navigationGeneration() : 0;
     entry->isPrivate = isPrivate;
     entry->routeSameSiteToPeek = routeSameSiteToPeek;
     entry->forceBoundaryFallbackToPeek = forceBoundaryFallbackToPeek;
@@ -325,19 +377,78 @@ String RavelWebViewItem::createStagingPageViewForNewTab(
     }
 
     RavelPageView* rawView = entry->view.ptr();
+    auto handleStagingNavigationChange = [id]() {
+        auto& map = stagingNewTabViews();
+        auto it = map.find(id);
+        if (it != map.end() && it->second)
+            invalidateStagingDeferredExternalUrl(*it->second);
+        decideStagingNewTabView(id);
+    };
     entry->navigationListenerId = rawView->add_navigation_listener({
-        .on_load_start = [id](URL::URL const&) { decideStagingNewTabView(id); },
+        .on_load_start = [handleStagingNavigationChange](URL::URL const&) { handleStagingNavigationChange(); },
         .on_load_finish = [](URL::URL const&) {},
     });
-    rawView->on_load_start = [id]() { decideStagingNewTabView(id); };
+    rawView->on_load_start = [handleStagingNavigationChange]() { handleStagingNavigationChange(); };
     rawView->on_loading_state_change = [id](bool loading) {
         if (loading)
             decideStagingNewTabView(id);
     };
+    rawView->on_request_external_url_confirmation = [id](
+                                                      URL::URL const& url,
+                                                      URL::Origin const& initiator_origin,
+                                                      WebView::ExternalURLHandler const& handler,
+                                                      Function<void(bool)> on_complete) {
+        auto& map = stagingNewTabViews();
+        auto it = map.find(id);
+        if (it == map.end() || !it->second) {
+            if (on_complete)
+                on_complete(false);
+            return;
+        }
+        auto& entry = *it->second;
+        if (entry.hadSourceView
+            && (!entry.sourceView
+                || entry.sourceView->crashed()
+                || entry.sourceView->navigationGeneration() != entry.sourceNavigationGeneration
+                || entry.sourceView->workspaceId().trimmed() != entry.sourceSpaceId
+                || entry.sourceView->isPageViewPrivate() != entry.isPrivate)) {
+            if (on_complete)
+                on_complete(false);
+            return;
+        }
+        if (entry.deferredExternalUrl.has_value()) {
+            auto prev = std::exchange(entry.deferredExternalUrl, std::nullopt);
+            if (prev->onComplete)
+                prev->onComplete(false);
+        }
+        quint64 const stagedGen = entry.stagingGenTracker ? entry.stagingGenTracker->load() : 0;
+        entry.deferredExternalUrl = PendingAdoptedExternalUrlRequest {
+            .url = url,
+            .initiatorOrigin = initiator_origin,
+            .handler = NonnullRefPtr<WebView::ExternalURLHandler>(const_cast<WebView::ExternalURLHandler&>(handler)),
+            .onComplete = move(on_complete),
+            .sourceSpaceId = entry.sourceSpaceId,
+            .isPrivate = entry.isPrivate,
+            .sourceView = entry.sourceView,
+            .hadSourceView = entry.hadSourceView,
+            .sourceNavigationGeneration = entry.sourceNavigationGeneration,
+            .stagingGenTracker = entry.stagingGenTracker,
+            .expectedStagingGen = stagedGen,
+        };
+        if (!entry.decided) {
+            entry.decided = true;
+            if (entry.fallbackTimer)
+                entry.fallbackTimer->stop();
+            schedulePromoteStagingView(id);
+        }
+    };
     rawView->on_close = [id]() {
         auto& map = stagingNewTabViews();
         auto it = map.find(id);
-        if (it == map.end() || !it->second || it->second->decided)
+        if (it == map.end() || !it->second)
+            return;
+        invalidateStagingDeferredExternalUrl(*it->second);
+        if (it->second->decided)
             return;
         it->second->decided = true;
         scheduleDropStagingView(id);
@@ -345,7 +456,10 @@ String RavelWebViewItem::createStagingPageViewForNewTab(
     rawView->on_web_content_crashed = [id](WebView::ViewImplementation::WebContentCrashReason) {
         auto& map = stagingNewTabViews();
         auto it = map.find(id);
-        if (it == map.end() || !it->second || it->second->decided)
+        if (it == map.end() || !it->second)
+            return;
+        invalidateStagingDeferredExternalUrl(*it->second);
+        if (it->second->decided)
             return;
         it->second->decided = true;
         scheduleDropStagingView(id);
@@ -358,9 +472,17 @@ String RavelWebViewItem::createStagingPageViewForNewTab(
 void RavelWebViewItem::clearStagingNewTabViews()
 {
     s_pendingPeekNavigation.navigation = nullptr;
+    if (s_pendingAdoptedExternalUrl.has_value()) {
+        auto pending = std::exchange(s_pendingAdoptedExternalUrl, std::nullopt);
+        if (pending->onComplete)
+            pending->onComplete(false);
+    }
     if (s_pendingAdoptedPageView) {
         s_pendingAdoptedPageView.clear();
         s_pendingAdoptedIsPrivate.reset();
+        s_pendingAdoptedSpaceId.reset();
+    } else {
+        s_pendingAdoptedSpaceId.reset();
     }
     auto& map = stagingNewTabViews();
     while (!map.empty()) {

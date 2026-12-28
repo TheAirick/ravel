@@ -1,9 +1,10 @@
 import QtQuick
 import Ravel.Shell
 
-// RAV-309: what one page asks the person, over that page and nothing else, whichever page is in front:
-// reading the clipboard, saving several files, and leaving with changes. Fills its page. A question the
-// page has no height left for waits until the one above it is answered.
+// RAV-309 / RAV-471: what one page asks the person, over that page and nothing else, whichever page is
+// in front: reading the clipboard, saving several files, opening an external desktop app, and leaving
+// with changes. Fills its page. A question the page has no height left for waits until the one above it
+// is answered.
 Item {
     id: questions
 
@@ -17,20 +18,27 @@ Item {
 
     readonly property bool asksPaste: Boolean(view && view.pasteConfirmationPending)
     readonly property bool asksLeave: Boolean(view && view.beforeUnloadPending)
+    readonly property bool asksExternalApp: Boolean(view && view.externalAppPromptPending)
     readonly property var downloads: questions.downloadsOf(questions.view, DownloadGuard.revision)
     readonly property bool asksDownload: Number(downloads.count) > 0
     // Files the person allowed that couldn't be fetched again (blob: or data: addresses, or a request that
     // failed); the page has to start them again.
     readonly property bool tellsDownload: !asksDownload && Number(downloads.notice) > 0
     readonly property bool beforeUnloadVisible: beforeUnloadBar.visible
+    readonly property bool externalAppVisible: externalAppPromptBar.visible
 
-    readonly property real widest: Math.max(asksPaste ? pasteConfirmBar.width : 0, asksDownload ? downloadPromptBar.width : 0,
-        tellsDownload ? downloadNoticeBar.width : 0, asksLeave ? beforeUnloadBar.width : 0)
+    readonly property real widest: Math.max(
+        asksPaste ? pasteConfirmBar.width : 0,
+        asksDownload ? downloadPromptBar.width : 0,
+        tellsDownload ? downloadNoticeBar.width : 0,
+        asksExternalApp ? externalAppPromptBar.width : 0,
+        asksLeave ? beforeUnloadBar.width : 0)
     readonly property real first: Theme.spaceSm
         + (cornerWidth > 0 && (width + widest) / 2 + Theme.spaceSm > width - cornerWidth ? cornerHeight : 0)
     readonly property real second: first + (asksPaste ? pasteConfirmBar.height + Theme.spaceSm : 0)
     readonly property real third: second + (asksDownload ? downloadPromptBar.height + Theme.spaceSm
         : tellsDownload ? downloadNoticeBar.height + Theme.spaceSm : 0)
+    readonly property real fourth: third + (asksExternalApp ? externalAppPromptBar.height + Theme.spaceSm : 0)
 
     clip: true
 
@@ -74,6 +82,7 @@ Item {
     PermissionPromptBar {
         id: pasteConfirmBar
         objectName: questions._named("pasteConfirmBar")
+        backdropSource: questions.view
         visible: questions.asksPaste
         compact: questions.compact
         wraps: questions.wraps
@@ -99,6 +108,7 @@ Item {
     PermissionPromptBar {
         id: downloadPromptBar
         objectName: questions._named("downloadPromptBar")
+        backdropSource: questions.view
         visible: questions.asksDownload && questions.fits(y, height)
         compact: questions.compact
         wraps: questions.wraps
@@ -126,6 +136,7 @@ Item {
     PermissionPromptBar {
         id: downloadNoticeBar
         objectName: questions._named("downloadNoticeBar")
+        backdropSource: questions.view
         visible: questions.tellsDownload && questions.fits(y, height)
         compact: questions.compact
         wraps: questions.wraps
@@ -143,14 +154,67 @@ Item {
         }
     }
 
+    // RAV-471: a page wants to open a registered external Linux desktop app (e.g. Unity Hub, VS Code).
+    PermissionPromptBar {
+        id: externalAppPromptBar
+        objectName: questions._named("externalAppPromptBar")
+        backdropSource: questions.view
+        visible: questions.asksExternalApp && questions.fits(y, height)
+        compact: questions.compact
+        wraps: true
+        autoFocusOnOpen: true
+        y: questions.third
+        anchors.horizontalCenter: parent.horizontalCenter
+        iconName: "external-link"
+        readonly property string promptSite: questions.view ? String(questions.view.externalAppPromptSite || "") : ""
+        readonly property string promptApp: questions.view ? String(questions.view.externalAppPromptAppName || "") : ""
+        readonly property string promptScheme: questions.view ? String(questions.view.externalAppPromptScheme || "") : ""
+        readonly property bool canRemember: Boolean(questions.view && questions.view.externalAppPromptCanAlwaysAllow && promptSite.length > 0)
+        subject: promptSite.length > 0 ? promptSite : qsTr("This page")
+        message: promptApp.length > 0
+            ? (promptScheme.length > 0
+                ? qsTr("wants to open %1 (%2://)").arg(promptApp).arg(promptScheme)
+                : qsTr("wants to open %1").arg(promptApp))
+            : (promptScheme.length > 0
+                ? qsTr("wants to open %1://").arg(promptScheme)
+                : qsTr("wants to open an external app"))
+        allowText: promptApp.length > 0 ? qsTr("Open %1").arg(promptApp) : qsTr("Open")
+        denyText: qsTr("Cancel")
+        rememberText: canRemember && promptApp.length > 0
+            ? (promptScheme.length > 0
+                ? qsTr("Always allow %1 to open %2 (%3://)").arg(promptSite).arg(promptApp).arg(promptScheme)
+                : qsTr("Always allow %1 to open %2").arg(promptSite).arg(promptApp))
+            : ""
+        subjectObjectName: questions._named("externalAppPromptSite")
+        messageObjectName: questions._named("externalAppPromptMessage")
+        allowObjectName: questions._named("externalAppPromptAllowButton")
+        denyObjectName: questions._named("externalAppPromptCancelButton")
+        rememberObjectName: questions._named("externalAppPromptAlwaysAllowCheck")
+        onVisibleChanged: {
+            if (!visible)
+                rememberChecked = false
+        }
+        onPromptSiteChanged: rememberChecked = false
+        onPromptSchemeChanged: rememberChecked = false
+        onAllowClicked: {
+            if (questions.view)
+                questions.view.answerExternalAppPrompt(true, externalAppPromptBar.rememberChecked)
+        }
+        onDenyClicked: {
+            if (questions.view)
+                questions.view.answerExternalAppPrompt(false, false)
+        }
+    }
+
     // RAV-73: Leave or Stay when a page asks before it closes.
     PermissionPromptBar {
         id: beforeUnloadBar
         objectName: questions._named("beforeUnloadBar")
+        backdropSource: questions.view
         visible: questions.asksLeave && questions.fits(y, height)
         compact: questions.compact
         wraps: questions.wraps
-        y: questions.third
+        y: questions.fourth
         anchors.horizontalCenter: parent.horizontalCenter
         iconName: "warning"
         emphasizeDeny: true
