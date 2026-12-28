@@ -2,16 +2,19 @@
 
 #include <QByteArray>
 #include <QObject>
-#include <QSocketNotifier>
 #include <QString>
-#include <QTimer>
 
 #include <cstddef>
 #include <functional>
-#include <sys/types.h>
+#include <memory>
 #include <vector>
 
 namespace Ravel {
+
+namespace UnixSocket {
+class Listener;
+struct Client;
+}
 
 // Local single-instance Unix domain socket handoff ($XDG_RUNTIME_DIR/ravel/shell-handoff.sock)
 // for instant Little Arc Peek and external URL delivery (xdg-open / `ravel-shell --peek`).
@@ -117,19 +120,14 @@ public:
     bool startListening(QString const& socketPath, QString* outError = nullptr, bool* outAlreadyRunning = nullptr);
     void stop();
 
-    bool isListening() const { return m_listenFd >= 0; }
-    QString socketPath() const { return m_boundPath; }
+    bool isListening() const;
+    QString socketPath() const;
 
 signals:
     void requestReceived(QString const& action, QString const& normalizedUrl);
 
 private:
-    struct PendingClient {
-        int fd { -1 };
-        QSocketNotifier* notifier { nullptr };
-        QTimer* timeoutTimer { nullptr };
-        QByteArray buffer;
-    };
+    using PendingClient = UnixSocket::Client;
 
     void handleNewConnection();
     // True when the client is finished (and gone).
@@ -138,12 +136,7 @@ private:
     bool finishClient(PendingClient* client, bool ok, QString const& errorMessage);
     void destroyClient(PendingClient* client);
 
-    int m_listenFd { -1 };
-    QSocketNotifier* m_acceptNotifier { nullptr };
-    QString m_boundPath;
-    dev_t m_boundDev { 0 };
-    ino_t m_boundIno { 0 };
-    bool m_hasBoundStat { false };
+    std::unique_ptr<UnixSocket::Listener> m_listener;
     std::vector<PendingClient*> m_clients;
 };
 
