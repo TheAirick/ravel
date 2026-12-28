@@ -2,69 +2,98 @@ import QtQuick
 import Ravel.Shell
 
 // A page asks for something only the user can grant (reading the clipboard, saving several
-// files at once): a small popover-coloured bar at the top centre of the page with one accent
-// button that grants and one muted button that refuses. Shared by the clipboard and
-// multiple-downloads prompts in the main window and in Peek (compact). An optional subject (the
-// site asking) is shown in bold before the message and shortened from the left, so the end of a
-// long host name, the part that says whose it is, always shows. With no deny text the bar has one
-// button (a notice the user acknowledges).
-Rectangle {
+// files at once, opening an external desktop app, or leaving with unsaved changes): a frosted
+// glass bar at the top centre of the page with one accent button that grants and one muted
+// button that refuses. Shared across main tabs, Split View, and Mini Ravel (compact). An
+// optional subject (the site asking) is shown in bold before the message and shortened from
+// the left, so the end of a long host name, the part that says whose it is, always shows.
+// With no deny text the bar has one button (a notice the user acknowledges). When rememberText
+// is non-empty, a clean checkbox row lets the user opt into remembering their choice.
+Item {
     id: promptBar
 
+    property Item backdropSource: null
     property string iconName: ""
     property string subject: ""
     property string message: ""
     property string allowText: qsTr("Allow")
     property string denyText: qsTr("Deny")
+    property string rememberText: ""
+    property bool rememberChecked: false
     property bool compact: false
     property bool emphasizeDeny: false
     property string subjectObjectName: ""
     property string messageObjectName: ""
     property string allowObjectName: ""
     property string denyObjectName: ""
+    property string rememberObjectName: ""
     // Where the message doesn't fit in one line, show all of it on more lines with the buttons below.
     property bool wraps: false
     // The widest the bar may get (the message is shortened in the middle past that).
-    property real maxWidth: parent ? parent.width - (promptBar.compact ? 20 : 24) : 480
+    property real maxWidth: parent ? parent.width - (promptBar.compact ? Theme.spaceMd + Theme.spaceXs : Theme.spaceMd + Theme.spaceSm) : 480
 
     signal allowClicked()
     signal denyClicked()
 
-    readonly property int buttonHeight: promptBar.compact ? 24 : 26
-    readonly property int sidePadding: promptBar.compact ? 10 : 12
-    readonly property int spacing: promptBar.compact ? 8 : 10
+    readonly property bool hasRemember: promptBar.rememberText.length > 0
+    readonly property int buttonHeight: promptBar.compact ? Theme.windowControlSize : Theme.settingsControlH
+    readonly property int sidePadding: promptBar.compact ? Theme.popoutPad : Theme.urlPadX
+    readonly property int spacing: promptBar.compact ? Theme.spaceSm : Theme.popoutPad
+    readonly property int topPadding: Theme.popoutPad
+    readonly property int singleRowHeight: promptBar.compact ? Theme.folderTileH : (Theme.folderTileH + Theme.borderWidth * 2)
     readonly property real fixedWidth: promptIcon.width + buttons.width + 2 * promptBar.spacing + 2 * promptBar.sidePadding
     readonly property real textRoom: Math.max(80, promptBar.maxWidth - promptBar.fixedWidth
         - (promptSubject.visible ? textBlock.columnSpacing : 0))
     readonly property bool wrapped: promptBar.wraps && promptBar.textRoom
         < promptMessage.implicitWidth + (promptSubject.visible ? Math.min(60, promptSubject.implicitWidth) : 0)
     readonly property real wrappedRoom: Math.max(80, promptBar.maxWidth - promptIcon.width - promptBar.spacing - 2 * promptBar.sidePadding)
+    readonly property real rememberMaxWidth: Math.max(80, promptBar.maxWidth - textBlock.x - promptBar.sidePadding)
+    readonly property real mainWidth: promptBar.wrapped
+        ? Math.max(buttons.width, textBlock.x - promptBar.sidePadding + textBlock.width) + 2 * promptBar.sidePadding
+        : promptBar.fixedWidth + textBlock.width
+    readonly property real rememberTotalWidth: promptBar.hasRemember
+        ? (textBlock.x + rememberToggle.width + promptBar.sidePadding)
+        : 0
 
     z: 25
-    height: promptBar.wrapped ? textBlock.height + buttons.height + 26 : (promptBar.compact ? 36 : 38)
-    width: Math.min(promptBar.maxWidth, promptBar.wrapped
-        ? Math.max(buttons.width, textBlock.x - promptBar.sidePadding + textBlock.width) + 2 * promptBar.sidePadding
-        : promptBar.fixedWidth + textBlock.width)
-    radius: Theme.radiusControl
-    color: Theme.popover
-    border.width: Theme.borderWidth
-    border.color: Theme.popoverStroke
+    height: promptBar.wrapped
+        ? (textBlock.height + buttons.height + (promptBar.hasRemember ? rememberToggle.height + Theme.spaceSm : 0) + 2 * promptBar.topPadding + Theme.spaceSm)
+        : (promptBar.singleRowHeight + (promptBar.hasRemember ? rememberToggle.height + Theme.spaceSm : 0))
+    width: Math.min(promptBar.maxWidth, Math.max(promptBar.mainWidth, promptBar.rememberTotalWidth))
+
+    // Frost the page under the bar (never the window's popoverBackdropSource, which contains this bar).
+    // Keep showShadow off so no child extends past the bar's own bounds over adjacent split panes.
+    GlassBackground {
+        id: promptGlassBg
+        objectName: "permissionPromptGlassBackground"
+        anchors.fill: parent
+        size: "card"
+        radius: Theme.radiusControl
+        showShadow: false
+        autoBackdropSource: false
+        sourceItem: (promptBar.backdropSource && promptBar.backdropSource.visible) ? promptBar.backdropSource : null
+        active: promptBar.visible
+        sourceOffsetX: (promptBar.backdropSource && promptBar.parent)
+            ? promptBar.parent.mapToItem(promptBar.backdropSource, promptBar.x, promptBar.y).x : 0
+        sourceOffsetY: (promptBar.backdropSource && promptBar.parent)
+            ? promptBar.parent.mapToItem(promptBar.backdropSource, promptBar.x, promptBar.y).y : 0
+    }
 
     WonderIcon {
         id: promptIcon
         x: promptBar.sidePadding
-        y: promptBar.wrapped ? textBlock.y : Math.round((promptBar.height - height) / 2)
+        y: promptBar.wrapped ? textBlock.y : Math.round((promptBar.singleRowHeight - height) / 2)
         name: promptBar.iconName
-        opticalSize: 16
+        opticalSize: Theme.favicon
         color: Theme.iconSecondary
     }
 
     Grid {
         id: textBlock
         x: promptIcon.x + promptIcon.width + promptBar.spacing
-        y: promptBar.wrapped ? 10 : Math.round((promptBar.height - height) / 2)
+        y: promptBar.wrapped ? promptBar.topPadding : Math.round((promptBar.singleRowHeight - height) / 2)
         columns: promptBar.wrapped ? 1 : 2
-        columnSpacing: 4
+        columnSpacing: Theme.spaceXs
         verticalItemAlignment: Grid.AlignVCenter
 
         Text {
@@ -100,17 +129,81 @@ Rectangle {
         }
     }
 
+    Item {
+        id: rememberToggle
+        objectName: promptBar.rememberObjectName
+        visible: promptBar.hasRemember
+        x: textBlock.x
+        y: promptBar.wrapped
+            ? (textBlock.y + textBlock.height + Theme.spaceXs + Theme.borderWidth * 2)
+            : (promptBar.singleRowHeight - Theme.borderWidth * 2)
+        width: rememberBox.width + Theme.iconTextGap + rememberLabel.width
+        height: Math.max(rememberBox.height, rememberLabel.implicitHeight)
+
+        Rectangle {
+            id: rememberBox
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            width: Theme.favicon - Theme.borderWidth * 2
+            height: Theme.favicon - Theme.borderWidth * 2
+            radius: Theme.radiusClose
+            color: promptBar.rememberChecked
+                ? Theme.withA(Theme.workspaceAccent, 0.24)
+                : (rememberMouse.containsMouse ? Theme.fillHover : Theme.fillMuted)
+            border.width: Theme.borderWidth
+            border.color: promptBar.rememberChecked
+                ? Theme.withA(Theme.workspaceAccent, 0.70)
+                : Theme.stroke
+
+            WonderIcon {
+                anchors.centerIn: parent
+                visible: promptBar.rememberChecked
+                name: "check"
+                opticalSize: Theme.fontSmall
+                color: Theme.textPrimary
+            }
+        }
+
+        Text {
+            id: rememberLabel
+            anchors.left: rememberBox.right
+            anchors.leftMargin: Theme.iconTextGap
+            anchors.verticalCenter: parent.verticalCenter
+            width: Math.min(implicitWidth, Math.max(40, promptBar.rememberMaxWidth - rememberBox.width - Theme.iconTextGap))
+            text: promptBar.rememberText
+            elide: Text.ElideRight
+            textFormat: Text.PlainText
+            color: Theme.textSecondary
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSmall
+            font.weight: Theme.fontWeightRegular
+            font.hintingPreference: Font.PreferNoHinting
+        }
+
+        MouseArea {
+            id: rememberMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: promptBar.rememberChecked = !promptBar.rememberChecked
+        }
+    }
+
     Row {
         id: buttons
-        x: promptBar.wrapped ? promptBar.width - width - promptBar.sidePadding : textBlock.x + textBlock.width + promptBar.spacing
-        y: promptBar.wrapped ? textBlock.y + textBlock.height + 8 : Math.round((promptBar.height - height) / 2)
+        x: promptBar.wrapped
+            ? (promptBar.width - width - promptBar.sidePadding)
+            : Math.max(textBlock.x + textBlock.width + promptBar.spacing, promptBar.width - width - promptBar.sidePadding)
+        y: promptBar.wrapped
+            ? ((promptBar.hasRemember ? (rememberToggle.y + rememberToggle.height) : (textBlock.y + textBlock.height)) + Theme.spaceSm)
+            : Math.round((promptBar.singleRowHeight - height) / 2)
         spacing: promptBar.spacing
 
         Rectangle {
             id: allowBtn
             objectName: promptBar.allowObjectName
             height: promptBar.buttonHeight
-            width: allowLabel.implicitWidth + (promptBar.emphasizeDeny ? (promptBar.compact ? 14 : 16) : (promptBar.compact ? 16 : 18))
+            width: allowLabel.implicitWidth + (promptBar.emphasizeDeny ? (promptBar.compact ? Theme.spaceMd - 2 : Theme.spaceMd) : (promptBar.compact ? Theme.spaceMd : Theme.spaceMd + 2))
             radius: Theme.radiusButton
             color: promptBar.emphasizeDeny
                 ? (allowMouse.containsMouse ? Theme.fillHover : Theme.fillMuted)
@@ -146,7 +239,7 @@ Rectangle {
             objectName: promptBar.denyObjectName
             visible: promptBar.denyText.length > 0
             height: promptBar.buttonHeight
-            width: denyLabel.implicitWidth + (promptBar.emphasizeDeny ? (promptBar.compact ? 16 : 18) : (promptBar.compact ? 14 : 16))
+            width: denyLabel.implicitWidth + (promptBar.emphasizeDeny ? (promptBar.compact ? Theme.spaceMd : Theme.spaceMd + 2) : (promptBar.compact ? Theme.spaceMd - 2 : Theme.spaceMd))
             radius: Theme.radiusButton
             color: promptBar.emphasizeDeny
                 ? (denyMouse.containsMouse

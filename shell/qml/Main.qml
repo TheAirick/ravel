@@ -742,6 +742,8 @@ Window {
             return true
         if (webCanvas.beforeUnloadBarVisible)
             return true
+        if (webCanvas.externalAppBarVisible)
+            return true
         if (VimHintController.active)
             return true
         if (webCanvas.autofillPopupOpen)
@@ -796,6 +798,10 @@ Window {
         }
         if (webCanvas.beforeUnloadBarVisible && tabManager && tabManager.activeWebView) {
             tabManager.activeWebView.answerBeforeUnload(false)
+            return
+        }
+        if (webCanvas.externalAppBarVisible && tabManager && tabManager.activeWebView) {
+            tabManager.activeWebView.answerExternalAppPrompt(false, false)
             return
         }
         if (VimHintController.active) {
@@ -1127,6 +1133,7 @@ Window {
         TabLifecycleManager.thawAllAndShutdown()
         DownloadsManager.detachFromWebApplication()
         DownloadGuard.detachFromWebApplication()
+        ExternalProtocolHandler.detachFromWebApplication()
         mediaController.exitPip(false)
         tabManager.keepMiniRavelPageForRestart()
         miniRavels.closeWindowsForQuit()
@@ -1152,6 +1159,7 @@ Window {
         TabLifecycleManager.thawAllAndShutdown()
         DownloadsManager.detachFromWebApplication()
         DownloadGuard.detachFromWebApplication()
+        ExternalProtocolHandler.detachFromWebApplication()
         mediaController.exitPip(false)
         peekWindow.teardownWebView()
     }
@@ -1190,6 +1198,9 @@ Window {
         DownloadGuard.tabManager = tabManager
         DownloadGuard.sitePrefsStore = sitePrefsStore
         DownloadGuard.attachToWebApplication()
+        ExternalProtocolHandler.tabManager = tabManager
+        ExternalProtocolHandler.sitePrefsStore = sitePrefsStore
+        ExternalProtocolHandler.attachToWebApplication()
         HistoryStore.bindTabManager(tabManager)
         BoostsManager.bindTabManager(tabManager)
         VimHintController.bindTabManager(tabManager)

@@ -1470,6 +1470,7 @@ GlassPopup {
                 siteControls.close()
             } else if (actionId === "reset-permissions") {
                 DownloadGuard.resetSitePermissions(siteControls.downloadsSiteKey, siteControls.downloadsPrivate)
+                ExternalProtocolHandler.resetSitePermissions(siteControls.downloadsSiteKey, siteControls.downloadsPrivate)
             }
         }
     }

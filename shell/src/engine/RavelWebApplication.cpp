@@ -400,6 +400,29 @@ void RavelWebApplication::open_navigation_in_new_window(
     open_url_in_new_window(navigation.descriptor.url, is_private);
 }
 
+void RavelWebApplication::resolve_external_url_handler(
+    URL::URL const& url,
+    WebView::ExternalURLHandlerCallback callback) const
+{
+    if (!callback)
+        return;
+    if (m_external_url_handler_resolver) {
+        m_external_url_handler_resolver(url, move(callback));
+        return;
+    }
+    callback(nullptr);
+}
+
+void RavelWebApplication::display_error_dialog(StringView error_message) const
+{
+    // RAV-471: Never leak raw URL query parameters or OAuth tokens into logs.
+    if (error_message.contains('?') || error_message.contains("://"sv)) {
+        warnln("ravel-shell: unable to open external link");
+        return;
+    }
+    warnln("{}", error_message);
+}
+
 Web::Clipboard::SystemClipboardItem RavelWebApplication::read_qt_clipboard_item()
 {
     Web::Clipboard::SystemClipboardItem item;

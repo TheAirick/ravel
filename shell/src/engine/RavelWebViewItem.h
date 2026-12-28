@@ -19,6 +19,12 @@
 
 namespace WebView {
 struct ContextMenuRequest;
+class ExternalURLHandler;
+}
+
+namespace URL {
+class URL;
+class Origin;
 }
 
 namespace Web::UIEvents {
@@ -130,6 +136,12 @@ class RavelWebViewItem : public QQuickItem {
     Q_PROPERTY(QString findQuery READ findQuery NOTIFY findInPageChanged)
     Q_PROPERTY(bool pasteConfirmationPending READ pasteConfirmationPending NOTIFY pasteConfirmationChanged)
     Q_PROPERTY(bool beforeUnloadPending READ beforeUnloadPending NOTIFY beforeUnloadChanged)
+    // RAV-471: page asked to open a registered external Linux desktop app (unityhub://, vscode://, etc.).
+    Q_PROPERTY(bool externalAppPromptPending READ externalAppPromptPending NOTIFY externalAppPromptChanged)
+    Q_PROPERTY(QString externalAppPromptSite READ externalAppPromptSite NOTIFY externalAppPromptChanged)
+    Q_PROPERTY(QString externalAppPromptAppName READ externalAppPromptAppName NOTIFY externalAppPromptChanged)
+    Q_PROPERTY(QString externalAppPromptScheme READ externalAppPromptScheme NOTIFY externalAppPromptChanged)
+    Q_PROPERTY(bool externalAppPromptCanAlwaysAllow READ externalAppPromptCanAlwaysAllow NOTIFY externalAppPromptChanged)
     // RAV-92: true while the page's focused element accepts text input (<input>, <textarea>, contenteditable).
     Q_PROPERTY(bool editableFieldFocused READ editableFieldFocused NOTIFY editableFieldFocusedChanged)
     // The page asks for the list of a <select> (or the suggestions of an <input list>) that it doesn't
@@ -418,6 +430,17 @@ public:
     Q_INVOKABLE void selectAll();
     bool pasteConfirmationPending() const { return m_pasteConfirmationPending; }
     Q_INVOKABLE void answerPasteConfirmation(bool allow);
+    bool externalAppPromptPending() const { return m_externalAppPromptPending; }
+    QString externalAppPromptSite() const { return m_externalAppPromptSite; }
+    QString externalAppPromptAppName() const { return m_externalAppPromptAppName; }
+    QString externalAppPromptScheme() const { return m_externalAppPromptScheme; }
+    bool externalAppPromptCanAlwaysAllow() const { return m_externalAppPromptCanAlwaysAllow; }
+    Q_INVOKABLE void answerExternalAppPrompt(bool allow, bool alwaysAllow = false);
+    void triggerExternalAppPromptForTesting(
+        QString const& targetUrl,
+        QString const& initiatorOrigin,
+        QString const& appName,
+        std::function<void(bool)> onComplete = {});
     bool beforeUnloadPending() const { return m_beforeUnloadPending; }
     bool editableFieldFocused() const { return m_editableFieldFocused; }
     Q_INVOKABLE bool hasLivePage() const;
@@ -624,6 +647,7 @@ signals:
     void autofillFieldDetected(QVariantMap context);
     void inlineAutofillDismissRequested();
     void pasteConfirmationChanged();
+    void externalAppPromptChanged();
     void beforeUnloadChanged();
     void beforeUnloadRequested();
     void beforeUnloadAnswered(bool leave);
@@ -715,6 +739,12 @@ private:
     void handleEngineZoomChanged();
     void syncEngineHostZoomSetting(double zoom);
     void cancelPendingPasteConfirmation(bool answerDeny = false);
+    void handleExternalUrlConfirmationRequest(
+        URL::URL const& url,
+        URL::Origin const& initiatorOrigin,
+        WebView::ExternalURLHandler const& handler,
+        Function<void(bool)> onComplete);
+    void cancelPendingExternalAppPrompt(bool answerDeny = false);
     void loadUrlInternal(QString const& url, bool fromAgent);
     LinkNavigation takePendingPeekNavigation(QString const& url) const;
     void releaseSettledLinkNavigationsSoon();
@@ -1048,6 +1078,13 @@ private:
     QTimer m_armedAgentFilePickerTimer;
     Function<void(bool)> m_pendingPasteConfirmationCallback;
     bool m_pasteConfirmationPending { false };
+    Function<void(bool)> m_pendingExternalUrlCallback;
+    bool m_externalAppPromptPending { false };
+    QString m_externalAppPromptOrigin;
+    QString m_externalAppPromptSite;
+    QString m_externalAppPromptAppName;
+    QString m_externalAppPromptScheme;
+    bool m_externalAppPromptCanAlwaysAllow { false };
     Function<void(bool)> m_pendingBeforeUnloadCallback;
     bool m_beforeUnloadPending { false };
     bool m_editableFieldFocused { false };

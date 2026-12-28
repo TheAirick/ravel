@@ -712,6 +712,8 @@ qt_add_qml_module(ravel-shell
         src/config/ChromeResolver.cpp
         src/config/ConfigTomlEditor.h
         src/config/ConfigTomlEditor.cpp
+        src/config/ExternalProtocolHandler.h
+        src/config/ExternalProtocolHandler.cpp
         src/config/FallbackLauncher.h
         src/config/FallbackLauncher.cpp
         src/config/OnboardingManager.h
@@ -1344,6 +1346,8 @@ add_library(ravel-test-shell-core-objs OBJECT
     src/automation/UploadPolicy.h
     src/automation/UploadPolicy.cpp
     src/engine/FailedHostLookups.cpp
+    src/config/ExternalProtocolHandler.h
+    src/config/ExternalProtocolHandler.cpp
     src/model/DownloadGate.h
     src/model/DownloadGate.cpp
     src/model/DownloadGuard.h
@@ -1748,6 +1752,15 @@ add_executable(ravel-download-gate-tests tests/test_download_gate.cpp)
 set_target_properties(ravel-download-gate-tests PROPERTIES AUTOMOC ON)
 _ravel_copy_test_settings(ravel-download-gate-tests ravel-essentials-tests)
 add_test(NAME ravel-download-gate-tests COMMAND ravel-download-gate-tests)
+
+# RAV-471: external desktop app URL scheme classification, XDG lookup, loopback guard,
+# per-(origin, scheme) permissions, OAuth privacy, and PageQuestions QML bindings.
+add_executable(ravel-external-scheme-tests tests/test_external_scheme.cpp)
+set_target_properties(ravel-external-scheme-tests PROPERTIES AUTOMOC ON)
+_ravel_copy_test_settings(ravel-external-scheme-tests ravel-essentials-tests)
+target_compile_definitions(ravel-external-scheme-tests PRIVATE ${_ravel_shell_source_def})
+add_test(NAME ravel-external-scheme-tests COMMAND ravel-external-scheme-tests)
+set_tests_properties(ravel-external-scheme-tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
 
 add_executable(ravel-auth-read-tests
     tests/test_auth_read.cpp

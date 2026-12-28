@@ -57,6 +57,10 @@ Item {
         && canvasFrame.tabManager.activeWebView
         && canvasFrame.tabManager.activeWebView.beforeUnloadPending
         && String(canvasFrame.tabManager.activeInternalPage || "").length === 0)
+    readonly property bool externalAppBarVisible: Boolean(canvasFrame.tabManager
+        && canvasFrame.tabManager.activeWebView
+        && canvasFrame.tabManager.activeWebView.externalAppPromptPending
+        && String(canvasFrame.tabManager.activeInternalPage || "").length === 0)
 
     signal searchBoxRequested()
 
@@ -644,6 +648,7 @@ Item {
                 readonly property int askedDownloads: askingView && DownloadGuard.revision >= 0
                     ? DownloadGuard.promptCount(askingView) + DownloadGuard.noticeCount(askingView) : 0
                 readonly property bool asks: Boolean(askingView && (askingView.pasteConfirmationPending
+                    || askingView.externalAppPromptPending
                     || askingView.beforeUnloadPending || askedDownloads > 0))
 
                 onShowAgentChromeChanged: {

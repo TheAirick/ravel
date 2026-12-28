@@ -83,6 +83,7 @@ void clearAllPageViewCallbacks(RavelPageView& view)
     view.on_find_in_page = nullptr;
     view.on_request_paste_confirmation = nullptr;
     view.on_cancel_paste_confirmation = nullptr;
+    view.on_request_external_url_confirmation = nullptr;
     view.on_request_before_unload = nullptr;
     view.on_input_method_state_change = nullptr;
     view.on_request_select_dropdown = nullptr;
@@ -270,7 +271,7 @@ bool RavelWebViewItem::frameFitsView(int frameWidth, int frameHeight) const
 bool RavelWebViewItem::canHandOverPage() const
 {
     return hasLivePage() && !m_beforeUnloadPending && !m_closeBeforeUnloadInFlight && !m_startupNavigationHeld
-        && !m_loadHeldForLookup;
+        && !m_loadHeldForLookup && !m_externalAppPromptPending;
 }
 
 bool RavelWebViewItem::handPageOver(RavelWebViewItem& from, std::function<void()> const& makeReceiver)
@@ -590,6 +591,7 @@ void RavelWebViewItem::ensurePageView()
         m_autoAcceptAgentNavigationBeforeUnload = false;
         m_agentNavBeforeUnloadTimer.stop();
         cancelPendingBeforeUnload(false);
+        cancelPendingExternalAppPrompt(true);
         if (m_editableFieldFocused) {
             m_editableFieldFocused = false;
             emit editableFieldFocusedChanged();
@@ -970,6 +972,7 @@ void RavelWebViewItem::ensurePageView()
         safeThis->m_agentNavBeforeUnloadTimer.stop();
         safeThis->disarmAgentFilePicker(0, AgentFilePickerDisarmReason::Crashed);
         safeThis->cancelPendingBeforeUnload(false);
+        safeThis->cancelPendingExternalAppPrompt(true);
         safeThis->m_autofillFocusProbeTimer.stop();
         safeThis->clearPendingLateAutofillProbe();
         if (safeThis->m_editableFieldFocused) {
@@ -1024,6 +1027,19 @@ void RavelWebViewItem::ensurePageView()
         if (!safeThis)
             return;
         safeThis->cancelPendingPasteConfirmation(false);
+    };
+
+    m_pageView->on_request_external_url_confirmation = [safeThis](
+                                                           URL::URL const& url,
+                                                           URL::Origin const& initiator_origin,
+                                                           WebView::ExternalURLHandler const& handler,
+                                                           Function<void(bool)> on_complete) {
+        if (!safeThis || !safeThis->m_pageView) {
+            if (on_complete)
+                on_complete(false);
+            return;
+        }
+        safeThis->handleExternalUrlConfirmationRequest(url, initiator_origin, handler, move(on_complete));
     };
 
     m_pageView->on_request_before_unload = [safeThis](String const&, Function<void(bool)> on_complete) {

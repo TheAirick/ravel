@@ -80,6 +80,12 @@ public:
     {
         m_download_gate = move(gate);
     }
+    // RAV-471: External desktop app scheme resolver (x-scheme-handler/*).
+    using ExternalUrlHandlerResolver = Function<void(URL::URL const&, WebView::ExternalURLHandlerCallback)>;
+    void set_external_url_handler_resolver(ExternalUrlHandlerResolver resolver)
+    {
+        m_external_url_handler_resolver = move(resolver);
+    }
     // RAV-98 (S3): Ravel's own [privacy].update_lists_daily opt-in is the only path allowed to
     // enable automatic filter-list updates and background networking; crash-report sending and
     // Ladybird update checks always stay off even if engine settings change at runtime.
@@ -111,6 +117,8 @@ private:
     void open_url_in_new_window(URL::URL const&, WebView::IsPrivate) override;
     void open_navigation_in_new_tab(WebView::WebContentPage::NavigationFromPage, Web::HTML::ActivateTab, WebView::ViewImplementation const* source_view = nullptr) const override;
     void open_navigation_in_new_window(WebView::WebContentPage::NavigationFromPage, WebView::IsPrivate) override;
+    void resolve_external_url_handler(URL::URL const&, WebView::ExternalURLHandlerCallback) const override;
+    void display_error_dialog(StringView error_message) const override;
 
     bool supports_clipboard_type(ClipboardType) const override;
     Utf16String clipboard_text(ClipboardType = ClipboardType::Text) const override;
@@ -144,6 +152,7 @@ private:
     Function<ByteString(ByteString const&)> m_download_path_resolver;
     Function<bool(ByteString const&)> m_auth_read_download_guard;
     DownloadGate m_download_gate;
+    ExternalUrlHandlerResolver m_external_url_handler_resolver;
 };
 
 }

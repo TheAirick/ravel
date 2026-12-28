@@ -2,8 +2,12 @@
 
 #include "RavelPageView.h"
 #include "StringUtils.h"
+#include "config/ExternalProtocolHandler.h"
 
+#include <LibURL/Origin.h>
+#include <LibURL/URL.h>
 #include <LibWebCommon/HTML/FileFilter.h>
+#include <LibWebView/ExternalURLHandler.h>
 
 #include <QFileDialog>
 #include <QMimeDatabase>
@@ -11,6 +15,7 @@
 #include <QTimer>
 
 #include <algorithm>
+#include <utility>
 
 namespace Ravel {
 
@@ -38,6 +43,114 @@ void RavelWebViewItem::cancelPendingPasteConfirmation(bool answerDeny)
     }
     if (answerDeny && callback)
         callback(false);
+}
+
+void RavelWebViewItem::handleExternalUrlConfirmationRequest(
+    URL::URL const& url,
+    URL::Origin const& initiatorOrigin,
+    WebView::ExternalURLHandler const& handler,
+    Function<void(bool)> onComplete)
+{
+    QString const serializedUrl = qstring_from_ak_string(url.serialize());
+    if (!ExternalProtocolHandler::isAllowedExternalUrl(serializedUrl)) {
+        if (onComplete)
+            onComplete(false);
+        return;
+    }
+
+    QString const scheme = ExternalProtocolHandler::extractScheme(serializedUrl);
+    QString const rawOrigin = qstring_from_ak_string(initiatorOrigin.serialize());
+    QString const originKey = ExternalProtocolHandler::normalizeOriginKey(rawOrigin);
+    bool const isPrivate = isPageViewPrivate();
+
+    if (!originKey.isEmpty()
+        && ExternalProtocolHandler::instance()->isAlwaysAllowed(originKey, scheme, isPrivate)) {
+        if (onComplete)
+            onComplete(true);
+        return;
+    }
+
+    cancelPendingExternalAppPrompt(true);
+    m_pendingExternalUrlCallback = move(onComplete);
+    m_externalAppPromptOrigin = originKey;
+    m_externalAppPromptSite = ExternalProtocolHandler::displayHostForOrigin(originKey);
+    m_externalAppPromptAppName = ExternalProtocolHandler::sanitizeDisplayName(
+        qstring_from_ak_string(handler.application_name()),
+        scheme);
+    m_externalAppPromptScheme = scheme;
+    m_externalAppPromptCanAlwaysAllow = !originKey.isEmpty();
+    m_externalAppPromptPending = true;
+    emit externalAppPromptChanged();
+}
+
+void RavelWebViewItem::answerExternalAppPrompt(bool allow, bool alwaysAllow)
+{
+    auto callback = move(m_pendingExternalUrlCallback);
+    m_pendingExternalUrlCallback = nullptr;
+    QString const origin = std::exchange(m_externalAppPromptOrigin, QString());
+    QString const scheme = std::exchange(m_externalAppPromptScheme, QString());
+    bool const canRemember = std::exchange(m_externalAppPromptCanAlwaysAllow, false);
+    m_externalAppPromptSite.clear();
+    m_externalAppPromptAppName.clear();
+    if (m_externalAppPromptPending) {
+        m_externalAppPromptPending = false;
+        emit externalAppPromptChanged();
+    }
+    if (allow && alwaysAllow && canRemember && !origin.isEmpty() && !scheme.isEmpty())
+        ExternalProtocolHandler::instance()->setAlwaysAllowed(origin, scheme, isPageViewPrivate(), true);
+    if (callback)
+        callback(allow);
+}
+
+void RavelWebViewItem::cancelPendingExternalAppPrompt(bool answerDeny)
+{
+    auto callback = move(m_pendingExternalUrlCallback);
+    m_pendingExternalUrlCallback = nullptr;
+    m_externalAppPromptOrigin.clear();
+    m_externalAppPromptSite.clear();
+    m_externalAppPromptAppName.clear();
+    m_externalAppPromptScheme.clear();
+    m_externalAppPromptCanAlwaysAllow = false;
+    if (m_externalAppPromptPending) {
+        m_externalAppPromptPending = false;
+        emit externalAppPromptChanged();
+    }
+    if (answerDeny && callback)
+        callback(false);
+}
+
+void RavelWebViewItem::triggerExternalAppPromptForTesting(
+    QString const& targetUrl,
+    QString const& initiatorOrigin,
+    QString const& appName,
+    std::function<void(bool)> onComplete)
+{
+    if (!ExternalProtocolHandler::isAllowedExternalUrl(targetUrl)) {
+        if (onComplete)
+            onComplete(false);
+        return;
+    }
+    QString const scheme = ExternalProtocolHandler::extractScheme(targetUrl);
+    QString const originKey = ExternalProtocolHandler::normalizeOriginKey(initiatorOrigin);
+    if (!originKey.isEmpty()
+        && ExternalProtocolHandler::instance()->isAlwaysAllowed(originKey, scheme, isPageViewPrivate())) {
+        if (onComplete)
+            onComplete(true);
+        return;
+    }
+    cancelPendingExternalAppPrompt(true);
+    if (onComplete) {
+        m_pendingExternalUrlCallback = [cb = std::move(onComplete)](bool allow) {
+            cb(allow);
+        };
+    }
+    m_externalAppPromptOrigin = originKey;
+    m_externalAppPromptSite = ExternalProtocolHandler::displayHostForOrigin(originKey);
+    m_externalAppPromptAppName = ExternalProtocolHandler::sanitizeDisplayName(appName, scheme);
+    m_externalAppPromptScheme = scheme;
+    m_externalAppPromptCanAlwaysAllow = !originKey.isEmpty();
+    m_externalAppPromptPending = true;
+    emit externalAppPromptChanged();
 }
 
 void RavelWebViewItem::showSelectDropdown(u64 requestId, QVariantMap request)

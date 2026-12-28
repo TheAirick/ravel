@@ -169,6 +169,7 @@ void RavelWebViewItem::teardownPageViewState()
     m_blockingAboutWebUi = false;
     clearAllPageViewCallbacks(*m_pageView);
     cancelPendingPasteConfirmation(false);
+    cancelPendingExternalAppPrompt(false);
     cancelPendingBeforeUnload(false);
     m_visibilityBoostedForCloseCheck = false;
     clearSelectDropdown();
