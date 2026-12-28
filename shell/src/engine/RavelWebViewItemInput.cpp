@@ -586,6 +586,40 @@ void RavelWebViewItem::mouseUngrabEvent()
     QQuickItem::mouseUngrabEvent();
 }
 
+namespace {
+
+void enqueue_hover_mouse_move(RavelPageView& pageView, QHoverEvent const& event)
+{
+    double const dpr = pageView.device_pixel_ratio();
+    Web::DevicePixelPoint const pos {
+        static_cast<int>(std::lround(event.position().x() * dpr)),
+        static_cast<int>(std::lround(event.position().y() * dpr)),
+    };
+    Web::DevicePixelPoint const screen_pos {
+        static_cast<int>(std::lround(event.globalPosition().x() * dpr)),
+        static_cast<int>(std::lround(event.globalPosition().y() * dpr)),
+    };
+
+    pageView.enqueue_input_event(Web::MouseEvent {
+        Web::MouseEvent::Type::MouseMove,
+        pos,
+        screen_pos,
+        Web::UIEvents::MouseButton::None,
+        to_web_mouse_buttons(QGuiApplication::mouseButtons()),
+        to_web_modifiers(event.modifiers()),
+        0,
+        0,
+        0,
+        0,
+        Web::WheelDeltaPrecision::Discrete,
+        Web::ScrollGesturePhase::None,
+        0,
+        nullptr,
+    });
+}
+
+} // namespace
+
 void RavelWebViewItem::hoverEnterEvent(QHoverEvent* event)
 {
     m_pointerHovered = true;
@@ -600,32 +634,7 @@ void RavelWebViewItem::hoverEnterEvent(QHoverEvent* event)
         return;
     }
 
-    double const dpr = m_pageView->device_pixel_ratio();
-    Web::DevicePixelPoint const pos {
-        static_cast<int>(std::lround(event->position().x() * dpr)),
-        static_cast<int>(std::lround(event->position().y() * dpr)),
-    };
-    Web::DevicePixelPoint const screen_pos {
-        static_cast<int>(std::lround(event->globalPosition().x() * dpr)),
-        static_cast<int>(std::lround(event->globalPosition().y() * dpr)),
-    };
-
-    m_pageView->enqueue_input_event(Web::MouseEvent {
-        Web::MouseEvent::Type::MouseMove,
-        pos,
-        screen_pos,
-        Web::UIEvents::MouseButton::None,
-        to_web_mouse_buttons(QGuiApplication::mouseButtons()),
-        to_web_modifiers(event->modifiers()),
-        0,
-        0,
-        0,
-        0,
-        Web::WheelDeltaPrecision::Discrete,
-        Web::ScrollGesturePhase::None,
-        0,
-        nullptr,
-    });
+    enqueue_hover_mouse_move(*m_pageView, *event);
     event->accept();
 }
 
@@ -647,32 +656,7 @@ void RavelWebViewItem::hoverMoveEvent(QHoverEvent* event)
         return;
     }
 
-    double const dpr = m_pageView->device_pixel_ratio();
-    Web::DevicePixelPoint const pos {
-        static_cast<int>(std::lround(event->position().x() * dpr)),
-        static_cast<int>(std::lround(event->position().y() * dpr)),
-    };
-    Web::DevicePixelPoint const screen_pos {
-        static_cast<int>(std::lround(event->globalPosition().x() * dpr)),
-        static_cast<int>(std::lround(event->globalPosition().y() * dpr)),
-    };
-
-    m_pageView->enqueue_input_event(Web::MouseEvent {
-        Web::MouseEvent::Type::MouseMove,
-        pos,
-        screen_pos,
-        Web::UIEvents::MouseButton::None,
-        to_web_mouse_buttons(QGuiApplication::mouseButtons()),
-        to_web_modifiers(event->modifiers()),
-        0,
-        0,
-        0,
-        0,
-        Web::WheelDeltaPrecision::Discrete,
-        Web::ScrollGesturePhase::None,
-        0,
-        nullptr,
-    });
+    enqueue_hover_mouse_move(*m_pageView, *event);
     event->accept();
 }
 
@@ -923,48 +907,11 @@ void RavelWebViewItem::keyPressEvent(QKeyEvent* event)
     default:
         break;
     }
-    // Never swallow Ravel's browser Settings (Ctrl+,) or Autofill (Ctrl+Shift+\ / Ctrl+Shift+| / Ctrl+|)
-    // shortcuts into WebContent (RAV-33, RAV-9).
-    auto const cleanMods = event->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier | Qt::AltModifier | Qt::MetaModifier);
-    if (!event->isAutoRepeat()
-        && event->key() != Qt::Key_Escape
-        && (cleanMods == Qt::NoModifier || cleanMods == Qt::ShiftModifier)
-        && (!event->text().isEmpty()
-            || event->key() == Qt::Key_Return
-            || event->key() == Qt::Key_Enter
-            || event->key() == Qt::Key_Space
-            || event->key() == Qt::Key_Backspace
-            || event->key() == Qt::Key_Delete
-            || event->key() == Qt::Key_Tab
-            || (event->key() >= Qt::Key_Left && event->key() <= Qt::Key_Down))) {
-        m_userInteractedSinceLoadStart = true;
-        emit userInteracted();
-    }
-    if (event->key() == Qt::Key_Comma && cleanMods == Qt::ControlModifier) {
-        event->ignore();
+    // Never swallow Ravel's browser Settings (Ctrl+,), Zoom (Ctrl+0/=/+/-), or Autofill
+    // (Ctrl+Shift+\ / Ctrl+Shift+| / Ctrl+|) shortcuts into WebContent (RAV-33, RAV-116, RAV-9).
+    Qt::KeyboardModifiers cleanMods = Qt::NoModifier;
+    if (handleBrowserKeyPreFilter(event, &cleanMods))
         return;
-    }
-    // Never swallow browser zoom shortcuts (Ctrl+= / Ctrl++ / Ctrl+- / Ctrl+0) into WebContent (RAV-116).
-    bool const isZoomShortcut = (cleanMods == Qt::ControlModifier
-                                    && (event->key() == Qt::Key_0
-                                        || event->key() == Qt::Key_Equal
-                                        || event->key() == Qt::Key_Plus
-                                        || event->key() == Qt::Key_Minus))
-        || (cleanMods == (Qt::ControlModifier | Qt::ShiftModifier)
-            && (event->key() == Qt::Key_Plus || event->key() == Qt::Key_Equal));
-    if (isZoomShortcut) {
-        event->ignore();
-        return;
-    }
-    if (RavelConfig::instance() && RavelConfig::instance()->credentialsEnabled()) {
-        bool const isAutofillShortcut = ((event->key() == Qt::Key_Backslash || event->key() == Qt::Key_Bar)
-                                            && cleanMods == (Qt::ControlModifier | Qt::ShiftModifier))
-            || (event->key() == Qt::Key_Bar && cleanMods == Qt::ControlModifier);
-        if (isAutofillShortcut) {
-            event->ignore();
-            return;
-        }
-    }
 
     if (!m_pageView) {
         event->ignore();
@@ -1092,9 +1039,11 @@ void RavelWebViewItem::keyPressEvent(QKeyEvent* event)
     event->accept();
 }
 
-void RavelWebViewItem::keyReleaseEvent(QKeyEvent* event)
+bool RavelWebViewItem::handleBrowserKeyPreFilter(QKeyEvent* event, Qt::KeyboardModifiers* cleanModsOut)
 {
     auto const cleanMods = event->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier | Qt::AltModifier | Qt::MetaModifier);
+    if (cleanModsOut)
+        *cleanModsOut = cleanMods;
     if (!event->isAutoRepeat()
         && event->key() != Qt::Key_Escape
         && (cleanMods == Qt::NoModifier || cleanMods == Qt::ShiftModifier)
@@ -1111,7 +1060,7 @@ void RavelWebViewItem::keyReleaseEvent(QKeyEvent* event)
     }
     if (event->key() == Qt::Key_Comma && cleanMods == Qt::ControlModifier) {
         event->ignore();
-        return;
+        return true;
     }
     // Never swallow browser zoom shortcuts (Ctrl+= / Ctrl++ / Ctrl+- / Ctrl+0) into WebContent (RAV-116).
     bool const isZoomShortcut = (cleanMods == Qt::ControlModifier
@@ -1123,7 +1072,7 @@ void RavelWebViewItem::keyReleaseEvent(QKeyEvent* event)
             && (event->key() == Qt::Key_Plus || event->key() == Qt::Key_Equal));
     if (isZoomShortcut) {
         event->ignore();
-        return;
+        return true;
     }
     if (RavelConfig::instance() && RavelConfig::instance()->credentialsEnabled()) {
         bool const isAutofillShortcut = ((event->key() == Qt::Key_Backslash || event->key() == Qt::Key_Bar)
@@ -1131,9 +1080,16 @@ void RavelWebViewItem::keyReleaseEvent(QKeyEvent* event)
             || (event->key() == Qt::Key_Bar && cleanMods == Qt::ControlModifier);
         if (isAutofillShortcut) {
             event->ignore();
-            return;
+            return true;
         }
     }
+    return false;
+}
+
+void RavelWebViewItem::keyReleaseEvent(QKeyEvent* event)
+{
+    if (handleBrowserKeyPreFilter(event))
+        return;
 
     if (event->key() == Qt::Key_Escape && m_swallowNextEscapeKeyUp) {
         m_swallowNextEscapeKeyUp = false;

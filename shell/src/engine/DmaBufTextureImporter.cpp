@@ -84,20 +84,30 @@ bool extension_list_contains(char const* extensions, char const* target)
 #if defined(RAVEL_HAS_EGL_DMABUF)
 using GlEglImageTargetTexture2DOesFn = void (*)(GLenum target, void* image);
 
-EglDmaBufCapabilities probe_active_context()
-{
+struct ActiveEglProbe {
     EglDmaBufCapabilities caps;
+    EGLDisplay display { EGL_NO_DISPLAY };
+    void* fn_egl_create_image { nullptr };
+    void* fn_egl_destroy_image { nullptr };
+    void* fn_gl_egl_image_target_texture_2d { nullptr };
+};
+
+ActiveEglProbe probe_active_context()
+{
+    ActiveEglProbe probe;
+    auto& caps = probe.caps;
     auto* gl_ctx = QOpenGLContext::currentContext();
     if (!gl_ctx) {
         caps.unavailable_reason = QStringLiteral("no current OpenGL context");
-        return caps;
+        return probe;
     }
 
     EGLDisplay const dpy = eglGetCurrentDisplay();
     if (dpy == EGL_NO_DISPLAY) {
         caps.unavailable_reason = QStringLiteral("no current EGL display");
-        return caps;
+        return probe;
     }
+    probe.display = dpy;
 
     if (auto const* vendor = eglQueryString(dpy, EGL_VENDOR))
         caps.egl_vendor = QString::fromLatin1(vendor);
@@ -114,11 +124,11 @@ EglDmaBufCapabilities probe_active_context()
     caps.has_dmabuf_modifiers = extension_list_contains(egl_exts, "EGL_EXT_image_dma_buf_import_modifiers");
     caps.has_gl_oes_egl_image = gl_ctx->hasExtension(QByteArrayLiteral("GL_OES_EGL_image"));
 
-    auto* fn_create = reinterpret_cast<void*>(eglGetProcAddress("eglCreateImageKHR"));
-    auto* fn_destroy = reinterpret_cast<void*>(eglGetProcAddress("eglDestroyImageKHR"));
-    auto* fn_target = reinterpret_cast<void*>(eglGetProcAddress("glEGLImageTargetTexture2DOES"));
-    if (!fn_target)
-        fn_target = reinterpret_cast<void*>(gl_ctx->getProcAddress("glEGLImageTargetTexture2DOES"));
+    probe.fn_egl_create_image = reinterpret_cast<void*>(eglGetProcAddress("eglCreateImageKHR"));
+    probe.fn_egl_destroy_image = reinterpret_cast<void*>(eglGetProcAddress("eglDestroyImageKHR"));
+    probe.fn_gl_egl_image_target_texture_2d = reinterpret_cast<void*>(eglGetProcAddress("glEGLImageTargetTexture2DOES"));
+    if (!probe.fn_gl_egl_image_target_texture_2d)
+        probe.fn_gl_egl_image_target_texture_2d = reinterpret_cast<void*>(gl_ctx->getProcAddress("glEGLImageTargetTexture2DOES"));
 
     if (!caps.has_image_base) {
         caps.unavailable_reason = QStringLiteral("EGL_KHR_image_base unavailable");
@@ -126,12 +136,12 @@ EglDmaBufCapabilities probe_active_context()
         caps.unavailable_reason = QStringLiteral("EGL_EXT_image_dma_buf_import unavailable");
     } else if (!caps.has_gl_oes_egl_image) {
         caps.unavailable_reason = QStringLiteral("GL_OES_EGL_image unavailable");
-    } else if (!fn_create || !fn_destroy || !fn_target) {
+    } else if (!probe.fn_egl_create_image || !probe.fn_egl_destroy_image || !probe.fn_gl_egl_image_target_texture_2d) {
         caps.unavailable_reason = QStringLiteral("required EGL/GL dma-buf entrypoints unavailable");
     } else {
         caps.available = true;
     }
-    return caps;
+    return probe;
 }
 #endif
 
@@ -348,7 +358,7 @@ EglDmaBufCapabilities probe_egl_dmabuf_capabilities()
 {
 #if defined(RAVEL_HAS_EGL_DMABUF)
     if (QOpenGLContext::currentContext())
-        return probe_active_context();
+        return probe_active_context().caps;
 
     EglDmaBufCapabilities caps;
     if (!qGuiApp || QGuiApplication::platformName() == QStringLiteral("offscreen")) {
@@ -369,7 +379,7 @@ EglDmaBufCapabilities probe_egl_dmabuf_capabilities()
         return caps;
     }
 
-    caps = probe_active_context();
+    caps = probe_active_context().caps;
     ctx.doneCurrent();
     return caps;
 #else
@@ -399,29 +409,19 @@ bool DmaBufTextureImporter::ensure_egl_functions_resolved(QString& error_out)
     m_egl_probed = true;
 
 #if defined(RAVEL_HAS_EGL_DMABUF)
-    auto const caps = probe_active_context();
-    if (!caps.available) {
+    auto const probe = probe_active_context();
+    if (!probe.caps.available) {
         m_egl_supported = false;
-        m_egl_unavailable_reason = caps.unavailable_reason;
+        m_egl_unavailable_reason = probe.caps.unavailable_reason;
         error_out = m_egl_unavailable_reason;
         return false;
     }
 
-    auto* gl_ctx = QOpenGLContext::currentContext();
-    m_egl_display = eglGetCurrentDisplay();
-    m_supports_modifiers = caps.has_dmabuf_modifiers;
-    m_fn_egl_create_image = reinterpret_cast<void*>(eglGetProcAddress("eglCreateImageKHR"));
-    m_fn_egl_destroy_image = reinterpret_cast<void*>(eglGetProcAddress("eglDestroyImageKHR"));
-    m_fn_gl_egl_image_target_texture_2d = reinterpret_cast<void*>(eglGetProcAddress("glEGLImageTargetTexture2DOES"));
-    if (!m_fn_gl_egl_image_target_texture_2d && gl_ctx)
-        m_fn_gl_egl_image_target_texture_2d = reinterpret_cast<void*>(gl_ctx->getProcAddress("glEGLImageTargetTexture2DOES"));
-
-    if (!m_egl_display || !m_fn_egl_create_image || !m_fn_egl_destroy_image || !m_fn_gl_egl_image_target_texture_2d) {
-        m_egl_supported = false;
-        m_egl_unavailable_reason = QStringLiteral("failed to resolve EGL dma-buf function pointers");
-        error_out = m_egl_unavailable_reason;
-        return false;
-    }
+    m_egl_display = probe.display;
+    m_supports_modifiers = probe.caps.has_dmabuf_modifiers;
+    m_fn_egl_create_image = probe.fn_egl_create_image;
+    m_fn_egl_destroy_image = probe.fn_egl_destroy_image;
+    m_fn_gl_egl_image_target_texture_2d = probe.fn_gl_egl_image_target_texture_2d;
 
     m_egl_supported = true;
     return true;

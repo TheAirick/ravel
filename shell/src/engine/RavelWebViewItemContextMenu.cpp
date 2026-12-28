@@ -147,21 +147,9 @@ void RavelWebViewItem::handleContextMenuRequest(WebView::ContextMenuRequest cons
         return;
     }
 
-    auto completed = std::make_shared<bool>(false);
-    auto* timeoutTimer = new QTimer(this);
-    timeoutTimer->setSingleShot(true);
     QPointer<RavelWebViewItem> self(this);
-    QPointer<QTimer> safeTimer(timeoutTimer);
     quint64 const navGen = m_navigationGeneration;
-
-    auto finish = [self, completed, safeTimer, menuGen, navGen, ctx = std::move(ctx)](QString const& text) mutable {
-        if (*completed)
-            return;
-        *completed = true;
-        if (safeTimer) {
-            safeTimer->stop();
-            safeTimer->deleteLater();
-        }
+    fetchSelectedTextAsync(150, [self, menuGen, navGen, ctx = std::move(ctx)](QString const& text) mutable {
         if (!self
             || self->m_contextMenuRequestGeneration != menuGen
             || self->m_navigationGeneration != navGen
@@ -170,19 +158,6 @@ void RavelWebViewItem::handleContextMenuRequest(WebView::ContextMenuRequest cons
             return;
         }
         self->emitContextMenuWithSelection(std::move(ctx), text);
-    };
-
-    connect(timeoutTimer, &QTimer::timeout, this, [finish]() mutable {
-        finish(QString());
-    });
-    timeoutTimer->start(150);
-
-    auto promise = m_pageView->selected_text();
-    promise->when_resolved([finish](ByteString const& text) mutable {
-        finish(QString::fromUtf8(text.characters(), static_cast<qsizetype>(text.length())));
-    });
-    promise->when_rejected([finish](AK::Error const&) mutable {
-        finish(QString());
     });
 }
 
@@ -233,19 +208,8 @@ void RavelWebViewItem::requestSelectedText(QJSValue callback)
         200);
 }
 
-void RavelWebViewItem::requestSelectedText(std::function<void(QString)> callback, int timeoutMs)
+void RavelWebViewItem::fetchSelectedTextAsync(int timeoutMs, std::function<void(QString)> callback)
 {
-    if (!callback)
-        return;
-    if (m_selectedTextOverrideForTesting.has_value()) {
-        callback(*m_selectedTextOverrideForTesting);
-        return;
-    }
-    if (!m_pageView || m_crashed || m_deferredLoad || !hasLivePage()) {
-        callback(QString());
-        return;
-    }
-
     auto completed = std::make_shared<bool>(false);
     auto cb = std::make_shared<std::function<void(QString)>>(std::move(callback));
     int const clampedTimeout = std::clamp(timeoutMs, 50, 1000);
@@ -286,6 +250,22 @@ void RavelWebViewItem::requestSelectedText(std::function<void(QString)> callback
     promise->when_rejected([settle](AK::Error const&) {
         settle(QString());
     });
+}
+
+void RavelWebViewItem::requestSelectedText(std::function<void(QString)> callback, int timeoutMs)
+{
+    if (!callback)
+        return;
+    if (m_selectedTextOverrideForTesting.has_value()) {
+        callback(*m_selectedTextOverrideForTesting);
+        return;
+    }
+    if (!m_pageView || m_crashed || m_deferredLoad || !hasLivePage()) {
+        callback(QString());
+        return;
+    }
+
+    fetchSelectedTextAsync(timeoutMs, std::move(callback));
 }
 
 void RavelWebViewItem::cutSelection()

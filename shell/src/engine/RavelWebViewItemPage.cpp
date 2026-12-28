@@ -345,6 +345,25 @@ void RavelWebViewItem::componentComplete()
         ensurePageView();
 }
 
+bool RavelWebViewItem::applyUrlChange(QString const& serialized)
+{
+    if (m_url == serialized)
+        return false;
+    QString const prevUrl = m_url;
+    QString const prevOrigin = normalizedOriginKey(m_url);
+    QString const nextOrigin = normalizedOriginKey(serialized);
+    if (prevOrigin != nextOrigin) {
+        m_consoleEntries.clear();
+        m_lastConsoleOrigin = nextOrigin;
+    }
+    ++m_navigationGeneration;
+    m_hasRecentCtrlWheel = false;
+    m_url = serialized;
+    clearFaviconIfCrossSite(prevUrl, serialized);
+    emit urlChanged();
+    return true;
+}
+
 void RavelWebViewItem::ensurePageView()
 {
     if (m_pageView || !WebView::Application::is_initialized())
@@ -524,20 +543,7 @@ void RavelWebViewItem::ensurePageView()
         auto const serialized = qstring_from_ak_string(new_url.serialize());
         if (blockIfDisallowedAboutWebUi(serialized))
             return;
-        if (m_url != serialized) {
-            QString const prevUrl = m_url;
-            QString const prevOrigin = normalizedOriginKey(m_url);
-            QString const nextOrigin = normalizedOriginKey(serialized);
-            if (prevOrigin != nextOrigin) {
-                m_consoleEntries.clear();
-                m_lastConsoleOrigin = nextOrigin;
-            }
-            ++m_navigationGeneration;
-            m_hasRecentCtrlWheel = false;
-            m_url = serialized;
-            clearFaviconIfCrossSite(prevUrl, serialized);
-            emit urlChanged();
-        }
+        applyUrlChange(serialized);
     };
 
     m_pageView->on_title_change = [this](Utf16String const& new_title) {
@@ -642,22 +648,8 @@ void RavelWebViewItem::ensurePageView()
             return;
         if (m_pageView)
             m_pageView->has_committed_document = true;
-        if (m_url != serialized) {
-            QString const prevUrl = m_url;
-            QString const prevOrigin = normalizedOriginKey(m_url);
-            QString const nextOrigin = normalizedOriginKey(serialized);
-            if (prevOrigin != nextOrigin) {
-                m_consoleEntries.clear();
-                m_lastConsoleOrigin = nextOrigin;
-            }
-            ++m_navigationGeneration;
-            m_hasRecentCtrlWheel = false;
-            m_url = serialized;
-            clearFaviconIfCrossSite(prevUrl, serialized);
-            emit urlChanged();
-        } else {
+        if (!applyUrlChange(serialized))
             clearFaviconIfCrossSite(m_url, serialized);
-        }
         m_autoAcceptAgentNavigationBeforeUnload = false;
         m_agentNavBeforeUnloadTimer.stop();
         updateWebContentPid();

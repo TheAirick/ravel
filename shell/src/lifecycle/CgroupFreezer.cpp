@@ -118,6 +118,32 @@ void registerSystemdDbusTypesOnce()
     qDBusRegisterMetaType<SystemdAuxUnit>();
     qDBusRegisterMetaType<QList<SystemdAuxUnit>>();
 }
+
+QDBusMessage buildStartTransientScopeMessage(
+    QString const& unitName,
+    QList<quint32> const& pids,
+    QString const& description,
+    bool delegate)
+{
+    registerSystemdDbusTypesOnce();
+    QList<SystemdUnitProperty> props;
+    props.append(SystemdUnitProperty { QStringLiteral("PIDs"), QDBusVariant(QVariant::fromValue(pids)) });
+    if (delegate)
+        props.append(SystemdUnitProperty { QStringLiteral("Delegate"), QDBusVariant(true) });
+    props.append(SystemdUnitProperty { QStringLiteral("CollectMode"), QDBusVariant(QStringLiteral("inactive-or-failed")) });
+    props.append(SystemdUnitProperty { QStringLiteral("Description"), QDBusVariant(description) });
+
+    QDBusMessage msg = QDBusMessage::createMethodCall(
+        QString::fromLatin1(kSystemdService),
+        QString::fromLatin1(kSystemdPath),
+        QString::fromLatin1(kSystemdManagerIface),
+        QStringLiteral("StartTransientUnit"));
+    msg << unitName
+        << QStringLiteral("fail")
+        << QVariant::fromValue(props)
+        << QVariant::fromValue(QList<SystemdAuxUnit> {});
+    return msg;
+}
 #endif
 
 QByteArray readSmallProcOrSysFile(QString const& path)
@@ -126,6 +152,27 @@ QByteArray readSmallProcOrSysFile(QString const& path)
     if (!f.open(QIODevice::ReadOnly))
         return {};
     return f.read(8192);
+}
+
+// Count only memory that unloading can actually free: subtract reclaimable disk page cache
+// (active_file + inactive_file from memory.stat) from memory.current. shmem stays on anon
+// lists so renderer and GPU shared bitmaps remain counted.
+bool readCgroupMemoryResidentAndSwap(QString const& dir, quint64& residentOut, quint64& swapOut)
+{
+    bool okCur = false;
+    quint64 const cur = readSmallProcOrSysFile(dir + QStringLiteral("/memory.current")).trimmed().toULongLong(&okCur);
+    if (!okCur)
+        return false;
+    QHash<QString, quint64> const stat = CgroupFreezer::parseMemoryStat(
+        readSmallProcOrSysFile(dir + QStringLiteral("/memory.stat")));
+    quint64 const fileCache = stat.value(QStringLiteral("active_file"), 0)
+        + stat.value(QStringLiteral("inactive_file"), 0);
+    residentOut += (cur > fileCache) ? (cur - fileCache) : 0;
+    bool okSwap = false;
+    quint64 const swap = readSmallProcOrSysFile(dir + QStringLiteral("/memory.swap.current")).trimmed().toULongLong(&okSwap);
+    if (okSwap)
+        swapOut += swap;
+    return true;
 }
 
 bool writeSingleCharSysfs(QString const& path, char ch)
@@ -565,16 +612,11 @@ bool CgroupFreezer::startScopeForTesting(QString const& unitName, pid_t pid)
     QDBusConnection bus = sessionBus();
     if (!bus.isConnected())
         return false;
-    registerSystemdDbusTypesOnce();
-    QList<SystemdUnitProperty> props;
-    props.append(SystemdUnitProperty { QStringLiteral("PIDs"), QDBusVariant(QVariant::fromValue(QList<quint32> { static_cast<quint32>(pid) })) });
-    props.append(SystemdUnitProperty { QStringLiteral("Delegate"), QDBusVariant(true) });
-    props.append(SystemdUnitProperty { QStringLiteral("CollectMode"), QDBusVariant(QStringLiteral("inactive-or-failed")) });
-    props.append(SystemdUnitProperty { QStringLiteral("Description"), QDBusVariant(QStringLiteral("Ravel Tab (self-test)")) });
-    QDBusMessage msg = QDBusMessage::createMethodCall(
-        QString::fromLatin1(kSystemdService), QString::fromLatin1(kSystemdPath),
-        QString::fromLatin1(kSystemdManagerIface), QStringLiteral("StartTransientUnit"));
-    msg << unitName << QStringLiteral("fail") << QVariant::fromValue(props) << QVariant::fromValue(QList<SystemdAuxUnit> {});
+    QDBusMessage const msg = buildStartTransientScopeMessage(
+        unitName,
+        QList<quint32> { static_cast<quint32>(pid) },
+        QStringLiteral("Ravel Tab (self-test)"),
+        /*delegate=*/true);
     QDBusMessage const reply = bus.call(msg, QDBus::Block, 5000);
     return reply.type() == QDBusMessage::ReplyMessage;
 #else
@@ -1732,23 +1774,11 @@ void CgroupFreezer::startTransientScopeAsync(int scopeId, QSet<pid_t> const& pid
     QList<quint32> pidList;
     for (pid_t pid : pids)
         pidList.append(static_cast<quint32>(pid));
-    QList<SystemdUnitProperty> props;
-    props.append(SystemdUnitProperty { QStringLiteral("PIDs"), QDBusVariant(QVariant::fromValue(pidList)) });
-    props.append(SystemdUnitProperty { QStringLiteral("Delegate"), QDBusVariant(true) });
-    props.append(SystemdUnitProperty { QStringLiteral("CollectMode"), QDBusVariant(QStringLiteral("inactive-or-failed")) });
-    props.append(SystemdUnitProperty { QStringLiteral("Description"), QDBusVariant(QStringLiteral("Ravel tab process")) });
-
-    QList<SystemdAuxUnit> aux;
-
-    QDBusMessage msg = QDBusMessage::createMethodCall(
-        QString::fromLatin1(kSystemdService),
-        QString::fromLatin1(kSystemdPath),
-        QString::fromLatin1(kSystemdManagerIface),
-        QStringLiteral("StartTransientUnit"));
-    msg << rec.name
-        << QStringLiteral("fail")
-        << QVariant::fromValue(props)
-        << QVariant::fromValue(aux);
+    QDBusMessage const msg = buildStartTransientScopeMessage(
+        rec.name,
+        pidList,
+        QStringLiteral("Ravel tab process"),
+        /*delegate=*/true);
 
     QDBusPendingCall pending = bus.asyncCall(msg, 2000);
     auto* watcher = new QDBusPendingCallWatcher(pending, this);
@@ -2097,27 +2127,10 @@ std::optional<quint64> CgroupFreezer::readTabMemoryBytes(int tabId) const
         QString const curPath = scopeFilePath(it.value(), QStringLiteral("memory.current"));
         if (curPath.isEmpty())
             continue;
-        bool okCur = false;
-        quint64 const cur = readSmallProcOrSysFile(curPath).trimmed().toULongLong(&okCur);
-        if (!okCur)
-            continue;
-        // Subtract reclaimable disk page cache (active_file + inactive_file) so file reads/writes
-        // never inflate a tab's memory footprint; shmem sits on anon lists and stays counted.
-        quint64 fileCache = 0;
-        QString const statPath = scopeFilePath(it.value(), QStringLiteral("memory.stat"));
-        if (!statPath.isEmpty()) {
-            QHash<QString, quint64> const stat = parseMemoryStat(readSmallProcOrSysFile(statPath));
-            fileCache = stat.value(QStringLiteral("active_file"), 0) + stat.value(QStringLiteral("inactive_file"), 0);
-        }
-        quint64 const resident = cur > fileCache ? (cur - fileCache) : 0;
+        quint64 resident = 0;
         quint64 swap = 0;
-        QString const swapPath = scopeFilePath(it.value(), QStringLiteral("memory.swap.current"));
-        if (!swapPath.isEmpty()) {
-            bool okSwap = false;
-            quint64 const s = readSmallProcOrSysFile(swapPath).trimmed().toULongLong(&okSwap);
-            if (okSwap)
-                swap = s;
-        }
+        if (!readCgroupMemoryResidentAndSwap(it->dir, resident, swap))
+            continue;
         total = total.value_or(0) + resident + swap;
     }
     return total;
@@ -2129,24 +2142,6 @@ CgroupFreezer::CgroupMemoryFootprint CgroupFreezer::readBrowserMemoryFootprint()
     if (m_backendKind == Backend::Hooks)
         return out;
 
-    // Count only memory that unloading can actually free: subtract reclaimable disk page cache
-    // (active_file + inactive_file from memory.stat) from memory.current. shmem stays on anon
-    // lists so renderer and GPU shared bitmaps remain counted.
-    auto readCgroupPair = [](QString const& dir, quint64& resident, quint64& swap) -> bool {
-        bool okCur = false;
-        quint64 const cur = readSmallProcOrSysFile(dir + QStringLiteral("/memory.current")).trimmed().toULongLong(&okCur);
-        if (!okCur)
-            return false;
-        QHash<QString, quint64> const stat = parseMemoryStat(readSmallProcOrSysFile(dir + QStringLiteral("/memory.stat")));
-        quint64 const fileCache = stat.value(QStringLiteral("active_file"), 0) + stat.value(QStringLiteral("inactive_file"), 0);
-        resident += (cur > fileCache) ? (cur - fileCache) : 0;
-        bool okSwap = false;
-        quint64 const sw = readSmallProcOrSysFile(dir + QStringLiteral("/memory.swap.current")).trimmed().toULongLong(&okSwap);
-        if (okSwap)
-            swap += sw;
-        return true;
-    };
-
     // 1. All active tab process scopes (unique per scopeId, so shared processes are never double-counted).
     QSet<QString> countedDirs;
     for (auto it = m_scopes.constBegin(); it != m_scopes.constEnd(); ++it) {
@@ -2155,7 +2150,7 @@ CgroupFreezer::CgroupMemoryFootprint CgroupFreezer::readBrowserMemoryFootprint()
         QString const curPath = scopeFilePath(it.value(), QStringLiteral("memory.current"));
         if (curPath.isEmpty())
             continue;
-        if (readCgroupPair(it->dir, out.residentBytes, out.swapBytes)) {
+        if (readCgroupMemoryResidentAndSwap(it->dir, out.residentBytes, out.swapBytes)) {
             out.valid = true;
             countedDirs.insert(it->dir);
         }
@@ -2165,7 +2160,7 @@ CgroupFreezer::CgroupMemoryFootprint CgroupFreezer::readBrowserMemoryFootprint()
     if (m_backendKind == Backend::FakeTree) {
         QString const fakeShellDir = m_cgroupRoot + QStringLiteral("/app.slice/ravel-shell-%1.scope").arg(static_cast<qint64>(m_shellPid));
         if (!countedDirs.contains(fakeShellDir)
-            && readCgroupPair(fakeShellDir, out.shellResidentBytes, out.shellSwapBytes)) {
+            && readCgroupMemoryResidentAndSwap(fakeShellDir, out.shellResidentBytes, out.shellSwapBytes)) {
             out.residentBytes += out.shellResidentBytes;
             out.swapBytes += out.shellSwapBytes;
             out.valid = true;
@@ -2224,7 +2219,7 @@ CgroupFreezer::CgroupMemoryFootprint CgroupFreezer::readBrowserMemoryFootprint()
     }
 
     if (dedicated) {
-        if (readCgroupPair(shellDir, out.shellResidentBytes, out.shellSwapBytes)) {
+        if (readCgroupMemoryResidentAndSwap(shellDir, out.shellResidentBytes, out.shellSwapBytes)) {
             out.residentBytes += out.shellResidentBytes;
             out.swapBytes += out.shellSwapBytes;
             out.valid = true;
@@ -2702,15 +2697,11 @@ bool CgroupFreezer::moveShellUnderUserManager()
     QDBusConnection bus = sessionBus();
     if (!bus.isConnected())
         return false;
-    registerSystemdDbusTypesOnce();
-    QList<SystemdUnitProperty> props;
-    props.append(SystemdUnitProperty { QStringLiteral("PIDs"), QDBusVariant(QVariant::fromValue(QList<quint32> { static_cast<quint32>(::getpid()) })) });
-    props.append(SystemdUnitProperty { QStringLiteral("CollectMode"), QDBusVariant(QStringLiteral("inactive-or-failed")) });
-    props.append(SystemdUnitProperty { QStringLiteral("Description"), QDBusVariant(QStringLiteral("Ravel")) });
-    QDBusMessage msg = QDBusMessage::createMethodCall(QString::fromLatin1(kSystemdService), QString::fromLatin1(kSystemdPath),
-        QString::fromLatin1(kSystemdManagerIface), QStringLiteral("StartTransientUnit"));
-    msg << QStringLiteral("ravel-shell-%1.scope").arg(::getpid()) << QStringLiteral("fail")
-        << QVariant::fromValue(props) << QVariant::fromValue(QList<SystemdAuxUnit> {});
+    QDBusMessage const msg = buildStartTransientScopeMessage(
+        QStringLiteral("ravel-shell-%1.scope").arg(::getpid()),
+        QList<quint32> { static_cast<quint32>(::getpid()) },
+        QStringLiteral("Ravel"),
+        /*delegate=*/false);
     QDBusMessage const reply = bus.call(msg, QDBus::Block, 2000);
     if (reply.type() == QDBusMessage::ErrorMessage)
         return false;
@@ -2790,15 +2781,11 @@ void CgroupFreezer::startReadyScope()
         return;
     }
     m_readyScopes.append(ready);
-    QList<SystemdUnitProperty> props;
-    props.append(SystemdUnitProperty { QStringLiteral("PIDs"), QDBusVariant(QVariant::fromValue(QList<quint32> { static_cast<quint32>(ready.placeholder) })) });
-    props.append(SystemdUnitProperty { QStringLiteral("Delegate"), QDBusVariant(true) });
-    props.append(SystemdUnitProperty { QStringLiteral("CollectMode"), QDBusVariant(QStringLiteral("inactive-or-failed")) });
-    props.append(SystemdUnitProperty { QStringLiteral("Description"), QDBusVariant(QStringLiteral("Ravel tab process")) });
-    QDBusMessage msg = QDBusMessage::createMethodCall(QString::fromLatin1(kSystemdService), QString::fromLatin1(kSystemdPath),
-        QString::fromLatin1(kSystemdManagerIface), QStringLiteral("StartTransientUnit"));
-    msg << expectedScopeName(m_shellPid, ready.id) << QStringLiteral("fail")
-        << QVariant::fromValue(props) << QVariant::fromValue(QList<SystemdAuxUnit> {});
+    QDBusMessage const msg = buildStartTransientScopeMessage(
+        expectedScopeName(m_shellPid, ready.id),
+        QList<quint32> { static_cast<quint32>(ready.placeholder) },
+        QStringLiteral("Ravel tab process"),
+        /*delegate=*/true);
     int const id = ready.id;
     auto* watcher = new QDBusPendingCallWatcher(bus.asyncCall(msg, 2000), this);
     connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, id, watcher]() {

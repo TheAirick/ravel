@@ -200,43 +200,27 @@ void TabLifecycleManager::bind(TabManager* tabManager, MediaController* mediaCon
                 connectTabWebView(tabId, view);
             }));
 
-        m_managerConns.append(connect(m_tabManager, &TabManager::tabWebViewDetaching, this,
-            [this](int tabId) {
-                if (auto it = m_webViewPidConns.find(tabId); it != m_webViewPidConns.end()) {
-                    for (auto const& conn : it.value())
-                        QObject::disconnect(conn);
-                    m_webViewPidConns.erase(it);
-                }
-                m_freezer.dissociateTab(tabId);
-                m_discardInFlightTabs.remove(tabId);
-                m_discardInFlightSinceMs.remove(tabId);
-                m_discardRetryAfterMs.remove(tabId);
-                m_loadStoppedAtMs.remove(tabId);
-                m_unloadedReason.remove(tabId);
-                m_lastDiscardBlockers.remove(tabId);
-                m_lastDiscardPreparation.remove(tabId);
-                m_sleepRuntime.remove(tabId);
-                recomputeStats();
-            }));
+        auto cleanupDetachedOrClosedTab = [this](int tabId) {
+            if (auto it = m_webViewPidConns.find(tabId); it != m_webViewPidConns.end()) {
+                for (auto const& conn : it.value())
+                    QObject::disconnect(conn);
+                m_webViewPidConns.erase(it);
+            }
+            m_freezer.dissociateTab(tabId);
+            m_discardInFlightTabs.remove(tabId);
+            m_discardInFlightSinceMs.remove(tabId);
+            m_discardRetryAfterMs.remove(tabId);
+            m_loadStoppedAtMs.remove(tabId);
+            m_unloadedReason.remove(tabId);
+            m_lastDiscardBlockers.remove(tabId);
+            m_lastDiscardPreparation.remove(tabId);
+            m_sleepRuntime.remove(tabId);
+            recomputeStats();
+        };
 
-        m_managerConns.append(connect(m_tabManager, &TabManager::tabClosed, this,
-            [this](int tabId) {
-                if (auto it = m_webViewPidConns.find(tabId); it != m_webViewPidConns.end()) {
-                    for (auto const& conn : it.value())
-                        QObject::disconnect(conn);
-                    m_webViewPidConns.erase(it);
-                }
-                m_freezer.dissociateTab(tabId);
-                m_discardInFlightTabs.remove(tabId);
-                m_discardInFlightSinceMs.remove(tabId);
-                m_discardRetryAfterMs.remove(tabId);
-                m_loadStoppedAtMs.remove(tabId);
-                m_unloadedReason.remove(tabId);
-                m_lastDiscardBlockers.remove(tabId);
-                m_lastDiscardPreparation.remove(tabId);
-                m_sleepRuntime.remove(tabId);
-                recomputeStats();
-            }));
+        m_managerConns.append(connect(m_tabManager, &TabManager::tabWebViewDetaching, this, cleanupDetachedOrClosedTab));
+
+        m_managerConns.append(connect(m_tabManager, &TabManager::tabClosed, this, cleanupDetachedOrClosedTab));
 
         m_managerConns.append(connect(m_tabManager, &TabManager::tabUnloaded, this,
             [this](int tabId) {
@@ -693,7 +677,7 @@ void TabLifecycleManager::thawTabSync(int tabId)
     }
 }
 
-bool TabLifecycleManager::isTabExemptEntry(TabEntry const& tab, bool forFreeze) const
+bool TabLifecycleManager::isTabExemptEntry(TabEntry const& tab) const
 {
     if (!m_tabManager)
         return true;
@@ -733,18 +717,18 @@ bool TabLifecycleManager::isTabExemptEntry(TabEntry const& tab, bool forFreeze) 
     if (keptAwakeBlockers(tab) != DiscardBlocker::None)
         return true;
 
-    Q_UNUSED(forFreeze);
     return false;
 }
 
 bool TabLifecycleManager::isTabExempt(int tabId, bool forFreeze) const
 {
+    Q_UNUSED(forFreeze);
     if (!m_tabManager)
         return true;
     auto const* tab = m_tabManager->tabById(tabId);
     if (!tab)
         return true;
-    return isTabExemptEntry(*tab, forFreeze);
+    return isTabExemptEntry(*tab);
 }
 
 void TabLifecycleManager::enforceExemptionsNow()
@@ -757,7 +741,7 @@ void TabLifecycleManager::enforceExemptionsNow()
 
     QVector<int> toThaw;
     for (auto const& tab : m_tabManager->tabs()) {
-        if (!isTabExemptEntry(tab, /*forFreeze=*/true))
+        if (!isTabExemptEntry(tab))
             continue;
         if (m_freezer.isTabFreezeEligible(tab.id))
             m_freezer.setTabFreezeEligible(tab.id, false);
@@ -785,7 +769,7 @@ void TabLifecycleManager::handleTabFrozenChanged(int tabId, bool frozen)
     // cgroup.events, which flips asynchronously for multi-threaded WebContent) so a nested thaw
     // triggered by signals on a shared process never leaves a sibling marked Frozen.
     if (m_freezer.isTabFrozen(tabId)) {
-        if (tab->lifecycleState != LifecycleState::Frozen && !isTabExemptEntry(*tab, /*forFreeze=*/true)) {
+        if (tab->lifecycleState != LifecycleState::Frozen && !isTabExemptEntry(*tab)) {
             markFrozen(tabId);
             m_tabManager->setTabLifecycleState(tabId, LifecycleState::Frozen);
             if (!m_freezer.isTabFrozen(tabId)) {
@@ -818,7 +802,7 @@ bool TabLifecycleManager::canFreezeTab(int tabId) const
         return false;
     if (tab->lifecycleState == LifecycleState::Frozen)
         return false;
-    return !isTabExemptEntry(*tab, /*forFreeze=*/true);
+    return !isTabExemptEntry(*tab);
 }
 
 bool TabLifecycleManager::freezeTabNow(int tabId)
@@ -877,7 +861,7 @@ void TabLifecycleManager::runLifecycleSweepNow(qint64 nowMs)
             continue;
         // Kept-awake reasons (visible, PiP, sound, camera, assistant, ...) never sleep;
         // enforceExemptionsNow() wakes such tabs as soon as the reason starts.
-        if (isTabExemptEntry(tab, /*forFreeze=*/true))
+        if (isTabExemptEntry(tab))
             continue;
         qint64 const idleAnchor = tab.lastIdleSinceMs > 0 ? tab.lastIdleSinceMs : tab.lastActivatedMs;
         qint64 const hiddenMs = std::max<qint64>(0, now - idleAnchor);
@@ -906,8 +890,7 @@ void TabLifecycleManager::runLifecycleSweepNow(qint64 nowMs)
             // time hidden is stuck (a frozen one can never finish), so discardTabAsync stops the
             // load and unloads it (the cloud soak's 1.9 GB Stack Overflow tab stayed frozen for
             // the whole hour, frozen half-loaded).
-            if (hiddenMs >= sleep.unloadAfterMs && now >= m_discardRetryAfterMs.value(tab.id, 0)
-                && !isTabExemptEntry(tab, /*forFreeze=*/false)) {
+            if (hiddenMs >= sleep.unloadAfterMs && now >= m_discardRetryAfterMs.value(tab.id, 0)) {
                 quint32 const blockers = automaticDiscardBlockers(tab.id, DiscardReason::Inactivity);
                 if ((blockers & ~quint32(DiscardBlocker::Loading)) == DiscardBlocker::None) {
                     m_lastDiscardBlockers.remove(tab.id);
@@ -982,7 +965,7 @@ bool TabLifecycleManager::pumpNextReclaim(qint64 nowMs)
     QVector<int> recompressFrozenTabs;
     QVector<int> dozingTabs;
     for (auto const& tab : m_tabManager->tabs()) {
-        if (!tab.isLoaded || !tab.internalPage.isEmpty() || isTabExemptEntry(tab, /*forFreeze=*/true))
+        if (!tab.isLoaded || !tab.internalPage.isEmpty() || isTabExemptEntry(tab))
             continue;
         if (tab.lifecycleState == LifecycleState::Frozen) {
             if (m_sleepRuntime.value(tab.id).compressed)
@@ -1079,7 +1062,7 @@ int TabLifecycleManager::selectPressureDiscardCandidate(DiscardCandidateOptions 
     for (auto const& tab : m_tabManager->tabs()) {
         if (!tab.isLoaded || m_discardInFlightTabs.contains(tab.id) || now < m_discardRetryAfterMs.value(tab.id, 0))
             continue;
-        if (isTabExemptEntry(tab, /*forFreeze=*/false))
+        if (isTabExemptEntry(tab))
             continue;
         qint64 const idleAnchor = tab.lastIdleSinceMs > 0 ? tab.lastIdleSinceMs : tab.lastActivatedMs;
         qint64 const hiddenMs = std::max<qint64>(0, now - idleAnchor);
@@ -1647,7 +1630,7 @@ bool TabLifecycleManager::sleepTabNowInternal(int tabId, bool promptIfDirty)
     if (!m_tabManager)
         return false;
     auto const* tab = m_tabManager->tabById(tabId);
-    if (!tab || !tab->isLoaded || !tab->internalPage.isEmpty() || isTabExemptEntry(*tab, /*forFreeze=*/true))
+    if (!tab || !tab->isLoaded || !tab->internalPage.isEmpty() || isTabExemptEntry(*tab))
         return false;
     qint64 const now = currentTimeMs();
     switch (resolvedSleepForTab(tabId).level) {
@@ -1707,7 +1690,7 @@ void TabLifecycleManager::discardTabAsync(int tabId, DiscardReason reason)
     }
 
     auto const* tab = m_tabManager->tabById(tabId);
-    if (!tab || isTabExemptEntry(*tab, /*forFreeze=*/false))
+    if (!tab || isTabExemptEntry(*tab))
         return;
     bool stopIfStillLoading = false;
     if (reason != DiscardReason::UserRequest) {
@@ -1795,7 +1778,7 @@ void TabLifecycleManager::finishDiscard(int tabId, DiscardReason reason, Discard
     // Re-check full exemptions right before teardown: a tab that started playing audio, became
     // visible, entered PiP or became agent-active while its state was saved is spared (and not
     // refrozen: it has a reason to be awake).
-    if (!cur || !cur->isLoaded || isTabExemptEntry(*cur, /*forFreeze=*/false)) {
+    if (!cur || !cur->isLoaded || isTabExemptEntry(*cur)) {
         if (view)
             view->declineDiscard();
         return;
@@ -1905,7 +1888,7 @@ void TabLifecycleManager::noteKeptLoaded(int tabId, quint32 blockers)
 bool TabLifecycleManager::refreezeAfterDeclinedDiscard(int tabId)
 {
     auto const* tab = m_tabManager ? m_tabManager->tabById(tabId) : nullptr;
-    if (!tab || !tab->isLoaded || isTabExemptEntry(*tab, /*forFreeze=*/true) || !m_freezer.isAvailable())
+    if (!tab || !tab->isLoaded || isTabExemptEntry(*tab) || !m_freezer.isAvailable())
         return false;
     SleepLevel const level = resolvedSleepForTab(tabId).level;
     if (level != SleepLevel::Freeze && level != SleepLevel::Unload)
@@ -2251,17 +2234,7 @@ QVariantMap TabLifecycleManager::groupSleepInfo(QString const& groupId) const
     out.insert(QStringLiteral("name"), grp->name);
 
     // Tabs in this folder and the folders inside it.
-    QSet<QString> inFolder { groupId };
-    bool grew = true;
-    while (grew) {
-        grew = false;
-        for (auto const& g : m_tabManager->groups()) {
-            if (!inFolder.contains(g.id) && inFolder.contains(g.parentGroupId)) {
-                inFolder.insert(g.id);
-                grew = true;
-            }
-        }
-    }
+    QSet<QString> const inFolder = descendantGroupIds(groupId);
     int hidden = 0;
     int own = 0;
     QSet<int> const visible = visibleTabIds();
@@ -2357,11 +2330,11 @@ bool TabLifecycleManager::setKindSleepLevel(QString const& kind, QString const& 
     return changed;
 }
 
-int TabLifecycleManager::sleepGroupNow(QString const& groupId)
+QSet<QString> TabLifecycleManager::descendantGroupIds(QString const& groupId) const
 {
-    if (!m_tabManager || !m_tabManager->groupById(groupId))
-        return 0;
     QSet<QString> inFolder { groupId };
+    if (!m_tabManager)
+        return inFolder;
     bool grew = true;
     while (grew) {
         grew = false;
@@ -2372,6 +2345,14 @@ int TabLifecycleManager::sleepGroupNow(QString const& groupId)
             }
         }
     }
+    return inFolder;
+}
+
+int TabLifecycleManager::sleepGroupNow(QString const& groupId)
+{
+    if (!m_tabManager || !m_tabManager->groupById(groupId))
+        return 0;
+    QSet<QString> const inFolder = descendantGroupIds(groupId);
     QVector<int> ids;
     for (auto const& tab : m_tabManager->tabs()) {
         if (inFolder.contains(tab.groupId))
@@ -2409,7 +2390,7 @@ int TabLifecycleManager::sleepHiddenTabsNow()
 
 bool TabLifecycleManager::isBulkSleepCandidate(TabEntry const& tab, QSet<int> const& visible) const
 {
-    if (!tab.isLoaded || visible.contains(tab.id) || !tab.internalPage.isEmpty() || isTabExemptEntry(tab, true))
+    if (!tab.isLoaded || visible.contains(tab.id) || !tab.internalPage.isEmpty() || isTabExemptEntry(tab))
         return false;
     if (tab.lifecycleState == LifecycleState::Frozen || tab.lifecycleState == LifecycleState::Dozing)
         return false;

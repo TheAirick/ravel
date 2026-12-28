@@ -703,6 +703,9 @@ private:
     void handleExitHtmlFullscreenFromWeb();
     void handleContextMenuRequest(WebView::ContextMenuRequest const& request);
     void emitContextMenuWithSelection(QVariantMap ctx, QString const& rawSelectedText);
+    void fetchSelectedTextAsync(int timeoutMs, std::function<void(QString)> callback);
+    bool handleBrowserKeyPreFilter(QKeyEvent* event, Qt::KeyboardModifiers* cleanModsOut = nullptr);
+    bool applyUrlChange(QString const& serialized);
     void scheduleAutofillFocusProbe();
     void dispatchNextJsEvaluation();
     void updateWebContentPid();
@@ -716,6 +719,8 @@ private:
     LinkNavigation takePendingPeekNavigation(QString const& url) const;
     void releaseSettledLinkNavigationsSoon();
     void shutdownInternal(bool detachForCleanClose, int detachedCloseTimeoutMs);
+    void resetPendingPageWorkForTeardown();
+    void teardownPageViewState();
     void replayBufferedVimKeys();
     void cancelPendingVimProbe(bool replayKeys);
 
@@ -750,6 +755,8 @@ private:
         u64 compositor_context_id { 0 };
         i32 bitmap_id { -1 };
     };
+    void releaseBackingStoreEntry(PendingBackingStoreRelease const& entry);
+    void flushUnheldBackingStoreReleases();
 
     struct RetiredBackingStore {
         u64 page_id { 0 };

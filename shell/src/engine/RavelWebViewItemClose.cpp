@@ -142,9 +142,8 @@ void RavelWebViewItem::unloadPageView()
     unloadPageViewInternal(nullptr);
 }
 
-void RavelWebViewItem::unloadPageViewInternal(OwnPtr<RavelPageView>* handover)
+void RavelWebViewItem::resetPendingPageWorkForTeardown()
 {
-    clearPeekLoadStartSwallow();
     cancelPendingJsEvaluations();
     cancelPendingScreenshots();
     m_resizeWatchdogTimer.stop();
@@ -159,6 +158,40 @@ void RavelWebViewItem::unloadPageViewInternal(OwnPtr<RavelPageView>* handover)
         emit editableFieldFocusedChanged();
     }
     m_resizeCoalescer.reset();
+}
+
+void RavelWebViewItem::teardownPageViewState()
+{
+    if (m_navigationListenerId != 0) {
+        m_pageView->remove_navigation_listener(m_navigationListenerId);
+        m_navigationListenerId = 0;
+    }
+    m_blockingAboutWebUi = false;
+    clearAllPageViewCallbacks(*m_pageView);
+    cancelPendingPasteConfirmation(false);
+    cancelPendingBeforeUnload(false);
+    m_visibilityBoostedForCloseCheck = false;
+    clearSelectDropdown();
+    m_consoleCaptureActive = false;
+    m_consoleEntries.clear();
+    m_lastConsoleOrigin.clear();
+    ++m_navigationGeneration;
+    if (m_htmlFullscreen) {
+        m_htmlFullscreen = false;
+        if (m_pageView->has_traversable()) {
+            m_pageView->exit_fullscreen();
+            m_pageView->set_is_fullscreen(Web::ViewportIsFullscreen::No);
+        }
+        emit htmlFullscreenChanged();
+    }
+    if (WebView::Application::is_initialized())
+        RavelWebApplication::the().clear_active_view(m_pageView.ptr());
+}
+
+void RavelWebViewItem::unloadPageViewInternal(OwnPtr<RavelPageView>* handover)
+{
+    clearPeekLoadStartSwallow();
+    resetPendingPageWorkForTeardown();
     m_viewportSyncDeferred = false;
     m_hasAppliedDisplayMetadata = false;
     m_appliedDisplayId = {};
@@ -214,48 +247,8 @@ void RavelWebViewItem::unloadPageViewInternal(OwnPtr<RavelPageView>* handover)
     releaseAllRetiredBackingStores();
 
     if (m_pageView) {
-        if (m_navigationListenerId != 0) {
-            m_pageView->remove_navigation_listener(m_navigationListenerId);
-            m_navigationListenerId = 0;
-        }
-        m_blockingAboutWebUi = false;
-        m_pageView->on_fullscreen_window = nullptr;
-        m_pageView->on_exit_fullscreen_window = nullptr;
-        m_pageView->on_web_content_process_change_for_cross_site_navigation = nullptr;
-        m_pageView->on_web_content_crashed = nullptr;
-        m_pageView->on_top_level_navigation_commit = nullptr;
-        m_pageView->on_crash_overlay_state_change = nullptr;
-        m_pageView->on_request_paste_confirmation = nullptr;
-        m_pageView->on_cancel_paste_confirmation = nullptr;
-        m_pageView->on_request_before_unload = nullptr;
-        m_pageView->on_input_method_state_change = nullptr;
-        m_pageView->on_console_message = nullptr;
-        m_pageView->on_request_select_dropdown = nullptr;
-        m_pageView->on_update_select_dropdown = nullptr;
-        m_pageView->on_close_select_dropdown = nullptr;
-        cancelPendingPasteConfirmation(false);
-        cancelPendingBeforeUnload(false);
-        m_visibilityBoostedForCloseCheck = false;
-        m_closeBeforeUnloadInFlight = false;
-        m_autoAcceptAgentNavigationBeforeUnload = false;
-        m_agentNavBeforeUnloadTimer.stop();
-        clearSelectDropdown();
-        m_consoleCaptureActive = false;
-        m_consoleEntries.clear();
-        m_lastConsoleOrigin.clear();
-        ++m_navigationGeneration;
-        if (m_htmlFullscreen) {
-            m_htmlFullscreen = false;
-            if (m_pageView->has_traversable()) {
-                m_pageView->exit_fullscreen();
-                m_pageView->set_is_fullscreen(Web::ViewportIsFullscreen::No);
-            }
-            emit htmlFullscreenChanged();
-        }
-        if (WebView::Application::is_initialized())
-            RavelWebApplication::the().clear_active_view(m_pageView.ptr());
+        teardownPageViewState();
         if (handover) {
-            clearAllPageViewCallbacks(*m_pageView);
             m_pageView->detach_owner();
             *handover = move(m_pageView);
         } else {
@@ -300,23 +293,9 @@ void RavelWebViewItem::shutdownInternal(bool detachForCleanClose, int detachedCl
         declineDiscard();
     setPendingDiscardRestore(nullptr, QString(), QString());
     cancelPendingVimProbe(/*replayKeys=*/false);
-    clearPendingLateAutofillProbe();
     if (VimHintController::instance()->isActiveForView(this))
         VimHintController::instance()->dismiss();
-    cancelPendingJsEvaluations();
-    cancelPendingScreenshots();
-    m_resizeWatchdogTimer.stop();
-    m_dragResizeThrottleTimer.stop();
-    m_autofillFocusProbeTimer.stop();
-    clearPendingLateAutofillProbe();
-    m_agentNavBeforeUnloadTimer.stop();
-    m_autoAcceptAgentNavigationBeforeUnload = false;
-    m_closeBeforeUnloadInFlight = false;
-    if (m_editableFieldFocused) {
-        m_editableFieldFocused = false;
-        emit editableFieldFocusedChanged();
-    }
-    m_resizeCoalescer.reset();
+    resetPendingPageWorkForTeardown();
     if (m_screenChangedConnection) {
         QObject::disconnect(m_screenChangedConnection);
         m_screenChangedConnection = {};
@@ -378,30 +357,7 @@ void RavelWebViewItem::shutdownInternal(bool detachForCleanClose, int detachedCl
 
     OwnPtr<RavelPageView> detachedPageView;
     if (m_pageView) {
-        if (m_navigationListenerId != 0) {
-            m_pageView->remove_navigation_listener(m_navigationListenerId);
-            m_navigationListenerId = 0;
-        }
-        m_blockingAboutWebUi = false;
-        clearAllPageViewCallbacks(*m_pageView);
-        cancelPendingPasteConfirmation(false);
-        cancelPendingBeforeUnload(false);
-        m_visibilityBoostedForCloseCheck = false;
-        clearSelectDropdown();
-        m_consoleCaptureActive = false;
-        m_consoleEntries.clear();
-        m_lastConsoleOrigin.clear();
-        ++m_navigationGeneration;
-        if (m_htmlFullscreen) {
-            m_htmlFullscreen = false;
-            if (m_pageView->has_traversable()) {
-                m_pageView->exit_fullscreen();
-                m_pageView->set_is_fullscreen(Web::ViewportIsFullscreen::No);
-            }
-            emit htmlFullscreenChanged();
-        }
-        if (WebView::Application::is_initialized())
-            RavelWebApplication::the().clear_active_view(m_pageView.ptr());
+        teardownPageViewState();
         if (detachForCleanClose && m_pageView->has_traversable() && WebView::Application::is_initialized()) {
             detachedPageView = move(m_pageView);
         } else {
