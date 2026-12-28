@@ -293,20 +293,7 @@ class ShellRun:
         threading.Thread(target=self._reader, args=(self.proc,), daemon=True).start()
 
     def stop_shell(self) -> None:
-        p = self.proc
-        if p and p.poll() is None:
-            try:
-                os.killpg(p.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-            try:
-                p.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                try:
-                    os.killpg(p.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                p.wait()
+        _terminate_proc_group(self.proc, timeout=10)
         self.proc = None
 
     def _reader(self, proc) -> None:
@@ -363,24 +350,29 @@ class ShellRun:
 
     def stop(self) -> None:
         self.stop_shell()
-        for p in (self.weston,):
-            if p and p.poll() is None:
-                try:
-                    os.killpg(p.pid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
-        for p in (self.weston,):
-            if p:
-                try:
-                    p.wait(timeout=8)
-                except subprocess.TimeoutExpired:
-                    try:
-                        os.killpg(p.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                    p.wait()
+        _terminate_proc_group(self.weston, timeout=8)
         if not self.keep:
             shutil.rmtree(self.sb, ignore_errors=True)
+
+
+def _terminate_proc_group(proc, timeout: float = 5.0) -> None:
+    if not proc:
+        return
+    if proc.poll() is None:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
+    else:
+        proc.wait()
 
 
 # ---------------------------------------------------------------- /proc helpers
@@ -944,16 +936,7 @@ def stop_proc(proc) -> None:
         for p in proc:
             stop_proc(p)
         return
-    if proc and proc.poll() is None:
-        try:
-            os.killpg(proc.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGKILL)
-            proc.wait()
+    _terminate_proc_group(proc, timeout=5)
 
 
 def scenario_media(a) -> dict:

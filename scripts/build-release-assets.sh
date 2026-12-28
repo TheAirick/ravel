@@ -231,6 +231,21 @@ done
 rm -rf "$H"
 EOF
 
+# run-offscreen-sandbox.sh HOME_DIR CMD...: run CMD inside a clean offscreen sandbox under HOME_DIR.
+cat > "$RUN/run-offscreen-sandbox.sh" <<'EOF'
+#!/bin/sh
+set -eu
+H=$1
+shift
+mkdir -p "$H/config" "$H/data" "$H/state" "$H/cache" "$H/run"
+chmod 700 "$H/run"
+exec env -i HOME="$H" XDG_CONFIG_HOME="$H/config" XDG_DATA_HOME="$H/data" \
+  XDG_STATE_HOME="$H/state" XDG_CACHE_HOME="$H/cache" XDG_RUNTIME_DIR="$H/run" \
+  PATH=/usr/bin:/bin QT_QPA_PLATFORM=offscreen RAVEL_NO_SESSION=1 \
+  "$@"
+EOF
+chmod +x "$RUN/run-offscreen-sandbox.sh"
+
 # check_labels WHERE FILE: FILE is the output of print-labels.sh for ravel, raveld and the browser. Stops
 # the build unless all three show this commit's version, hash and date. Settings > About says "test
 # build" exactly when the browser's version ends in +dev, so this covers it too (RAV-198).
@@ -324,6 +339,7 @@ build_arch_asset() {
 
   # The package as someone building ravel-browser from the AUR gets it.
   cp -f "$RUN/print-labels.sh" "$work_host/"
+  cp -f "$RUN/run-offscreen-sandbox.sh" "$work_host/"
   sudo chroot "$rootfs" /bin/bash -euo pipefail -c "
     pacman -U --noconfirm '/work/ravel/packaging/aur/ravel-browser/${built_src_base}' >/dev/null
     su - aurbuilder -c 'sh /work/print-labels.sh ravel raveld ravel-shell'
@@ -394,6 +410,7 @@ verify_arch_asset() {
   cp -f "$pkg_path" "$work_host/$(basename "$pkg_path")"
   cp -f "$ravel_bin_pkgbuild" "$work_host/PKGBUILD"
   cp -f "$RUN/print-labels.sh" "$work_host/"
+  cp -f "$RUN/run-offscreen-sandbox.sh" "$work_host/"
 
   mount_arch_rootfs "$rootfs" "$work_host"
   init_arch_pacman "$rootfs"
@@ -410,24 +427,10 @@ verify_arch_asset() {
       set -euo pipefail
       H=\$(mktemp -d)
       trap \"rm -rf \$H\" EXIT
-      mkdir -p \"\$H/config\" \"\$H/data\" \"\$H/state\" \"\$H/cache\" \"\$H/run\"
-      chmod 700 \"\$H/run\"
-      env -i HOME=\"\$H\" XDG_CONFIG_HOME=\"\$H/config\" XDG_DATA_HOME=\"\$H/data\" \
-        XDG_STATE_HOME=\"\$H/state\" XDG_CACHE_HOME=\"\$H/cache\" XDG_RUNTIME_DIR=\"\$H/run\" \
-        PATH=/usr/bin:/bin QT_QPA_PLATFORM=offscreen RAVEL_NO_SESSION=1 \
-        ravel --version
-      env -i HOME=\"\$H\" XDG_CONFIG_HOME=\"\$H/config\" XDG_DATA_HOME=\"\$H/data\" \
-        XDG_STATE_HOME=\"\$H/state\" XDG_CACHE_HOME=\"\$H/cache\" XDG_RUNTIME_DIR=\"\$H/run\" \
-        PATH=/usr/bin:/bin QT_QPA_PLATFORM=offscreen RAVEL_NO_SESSION=1 \
-        ravel-shell --smoke-test
-      env -i HOME=\"\$H\" XDG_CONFIG_HOME=\"\$H/config\" XDG_DATA_HOME=\"\$H/data\" \
-        XDG_STATE_HOME=\"\$H/state\" XDG_CACHE_HOME=\"\$H/cache\" XDG_RUNTIME_DIR=\"\$H/run\" \
-        PATH=/usr/bin:/bin QT_QPA_PLATFORM=offscreen RAVEL_NO_SESSION=1 \
-        ravel-shell --render-check=\"data:text/html,<h1>Ravel Arch</h1>\"
-      env -i HOME=\"\$H\" XDG_CONFIG_HOME=\"\$H/config\" XDG_DATA_HOME=\"\$H/data\" \
-        XDG_STATE_HOME=\"\$H/state\" XDG_CACHE_HOME=\"\$H/cache\" XDG_RUNTIME_DIR=\"\$H/run\" \
-        PATH=/usr/bin:/bin QT_QPA_PLATFORM=offscreen RAVEL_NO_SESSION=1 \
-        ravel-shell --print-graphics-info | head -n 12
+      sh /work/run-offscreen-sandbox.sh \"\$H\" ravel --version
+      sh /work/run-offscreen-sandbox.sh \"\$H\" ravel-shell --smoke-test
+      sh /work/run-offscreen-sandbox.sh \"\$H\" ravel-shell --render-check=\"data:text/html,<h1>Ravel Arch</h1>\"
+      sh /work/run-offscreen-sandbox.sh \"\$H\" ravel-shell --print-graphics-info | head -n 12
     '
   " | tee -a "$REPORT"
   sudo chroot "$rootfs" su - tester -c 'sh /work/print-labels.sh ravel raveld ravel-shell' > "$RUN/labels-bin.txt"
@@ -455,16 +458,8 @@ verify_arch_asset() {
       set -euo pipefail
       H=\$(mktemp -d)
       trap \"rm -rf \$H\" EXIT
-      mkdir -p \"\$H/config\" \"\$H/data\" \"\$H/state\" \"\$H/cache\" \"\$H/run\"
-      chmod 700 \"\$H/run\"
-      env -i HOME=\"\$H\" XDG_CONFIG_HOME=\"\$H/config\" XDG_DATA_HOME=\"\$H/data\" \
-        XDG_STATE_HOME=\"\$H/state\" XDG_CACHE_HOME=\"\$H/cache\" XDG_RUNTIME_DIR=\"\$H/run\" \
-        PATH=/usr/bin:/bin QT_QPA_PLATFORM=offscreen RAVEL_NO_SESSION=1 \
-        ravel-shell --smoke-test
-      env -i HOME=\"\$H\" XDG_CONFIG_HOME=\"\$H/config\" XDG_DATA_HOME=\"\$H/data\" \
-        XDG_STATE_HOME=\"\$H/state\" XDG_CACHE_HOME=\"\$H/cache\" XDG_RUNTIME_DIR=\"\$H/run\" \
-        PATH=/usr/bin:/bin QT_QPA_PLATFORM=offscreen RAVEL_NO_SESSION=1 \
-        ravel-shell --render-check=\"data:text/html,<h1>Ravel Browser Bin</h1>\"
+      sh /work/run-offscreen-sandbox.sh \"\$H\" ravel-shell --smoke-test
+      sh /work/run-offscreen-sandbox.sh \"\$H\" ravel-shell --render-check=\"data:text/html,<h1>Ravel Browser Bin</h1>\"
     '
   " | tee -a "$REPORT"
   sudo chroot "$rootfs" su - tester -c 'sh /work/print-labels.sh ravel raveld ravel-shell' > "$RUN/labels-pkgbuild.txt"
@@ -642,6 +637,7 @@ verify_portable_in_rootfs() {
   CLEANUP_DIRS+=("$test_work")
   zstd -dc "$tar_path" | tar -C "$test_work" -xf -
   cp -f "$RUN/print-labels.sh" "$test_work/"
+  cp -f "$RUN/run-offscreen-sandbox.sh" "$test_work/"
 
   # bwrap uses pivot_root (NOT chroot), so nested nix-user-chroot unshare(CLONE_NEWUSER) works
   # while /nix does NOT exist in the container rootfs at all!
@@ -663,20 +659,9 @@ verify_portable_in_rootfs() {
       sh /work/print-labels.sh ./ravel-cli ./raveld ./ravel > /work/labels.txt
       echo "Distro: $(grep ^PRETTY_NAME= /etc/os-release | cut -d= -f2- | tr -d \")"
       H=/tmp/ravel-home
-      mkdir -p "$H/config" "$H/data" "$H/state" "$H/cache" "$H/run"
-      chmod 700 "$H/run"
-      env -i HOME="$H" XDG_CONFIG_HOME="$H/config" XDG_DATA_HOME="$H/data" \
-        XDG_STATE_HOME="$H/state" XDG_CACHE_HOME="$H/cache" XDG_RUNTIME_DIR="$H/run" \
-        PATH=/usr/bin:/bin QT_QPA_PLATFORM=offscreen RAVEL_NO_SESSION=1 \
-        ./ravel-cli --version
-      env -i HOME="$H" XDG_CONFIG_HOME="$H/config" XDG_DATA_HOME="$H/data" \
-        XDG_STATE_HOME="$H/state" XDG_CACHE_HOME="$H/cache" XDG_RUNTIME_DIR="$H/run" \
-        PATH=/usr/bin:/bin QT_QPA_PLATFORM=offscreen RAVEL_NO_SESSION=1 \
-        ./ravel --smoke-test
-      env -i HOME="$H" XDG_CONFIG_HOME="$H/config" XDG_DATA_HOME="$H/data" \
-        XDG_STATE_HOME="$H/state" XDG_CACHE_HOME="$H/cache" XDG_RUNTIME_DIR="$H/run" \
-        PATH=/usr/bin:/bin QT_QPA_PLATFORM=offscreen RAVEL_NO_SESSION=1 \
-        ./ravel --render-check="data:text/html,<h1>Ravel Portable</h1>"
+      sh /work/run-offscreen-sandbox.sh "$H" ./ravel-cli --version
+      sh /work/run-offscreen-sandbox.sh "$H" ./ravel --smoke-test
+      sh /work/run-offscreen-sandbox.sh "$H" ./ravel --render-check="data:text/html,<h1>Ravel Portable</h1>"
     ' | tee -a "$REPORT"
   check_labels "the portable bundle on $label" "$test_work/labels.txt"
   log "Clean $label container portable bundle: PASS (no host /nix, smoke-test + render-check)"

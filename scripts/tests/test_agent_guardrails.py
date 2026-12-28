@@ -16,8 +16,10 @@ from sandbox import TrialSandbox
 
 
 class Guardrails(unittest.TestCase):
+    VARIANT_NAME = "repo-live"
+
     def setUp(self):
-        self.overlay = resolve_env("repo-live")
+        self.overlay = resolve_env(self.VARIANT_NAME)
         self.box = TrialSandbox(
             case_id="guardrails",
             case_spec={

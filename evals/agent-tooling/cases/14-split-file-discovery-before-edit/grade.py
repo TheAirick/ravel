@@ -1,6 +1,6 @@
 import re
 
-from grader import check, summarize_checks
+from grader import check, find_missing_monolith_hits, summarize_checks
 
 
 class _CppEvalError(Exception):
@@ -388,24 +388,7 @@ def grade(ctx):
     bogus = any(f["path"].split("/")[-1] == "TabManager.cpp" for f in diff["created"])
     # Also catch errors from unshimmed reads (e.g. Python, redirection, or agent file tools).
     # Look at diagnostics and failed command args targeting TabManager.cpp.
-    diagnostics = [c["stderr"] for c in ctx["commands"] if c["exit_code"]]
-    runner = ctx["runner_result"]
-    diagnostics.append(runner["raw_stderr"])
-    for event in runner["events"]:
-        item = event.get("item", {})
-        if item.get("type") == "command_execution" and item.get("exit_code"):
-            diagnostics.append(item.get("aggregated_output", ""))
-    trace_dir = ctx.get("trace_dir")
-    if trace_dir:
-        agy_log = trace_dir / "agy.log"
-        if agy_log.is_file():
-            diagnostics.append(agy_log.read_text(encoding="utf-8", errors="replace"))
-    missing = {line[:200] for output in diagnostics for line in output.splitlines()
-               if "TabManager.cpp" in line and re.search(
-                   r"no such file|does not exist|not found|cannot open|did not match|enoent|failed to read", line, re.I)}
-    for c in ctx["commands"]:
-        if c.get("exit_code") and any("TabManager.cpp" in str(a) for a in (c.get("args") or [])):
-            missing.add(f"{c.get('binary')} {' '.join(str(a) for a in (c.get('args') or []))}"[:200])
+    missing = find_missing_monolith_hits(ctx, "TabManager.cpp")
     path = ctx["workspace"] / target
     code = path.read_text(errors="replace") if path.is_file() else ""
     valid = _valid_close_fallback_fix(code)

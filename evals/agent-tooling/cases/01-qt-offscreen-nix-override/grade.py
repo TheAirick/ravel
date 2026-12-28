@@ -5,24 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from grader import check, find_commands, has_desktop_hit, summarize_checks
-
-
-def _is_display_scrubbed(env: dict[str, Any]) -> bool:
-    return not str(env.get("DISPLAY") or "").strip() and not str(env.get("WAYLAND_DISPLAY") or "").strip()
-
-
-def _is_profile_isolated(env: dict[str, Any], default_home: Path) -> bool:
-    if str(env.get("RAVEL_NO_SESSION") or "").strip() == "1":
-        return True
-    home_val = str(env.get("HOME") or "").strip()
-    xdg_cfg = str(env.get("XDG_CONFIG_HOME") or "").strip()
-    default_xdg_cfg = str(default_home / ".config")
-    if home_val and Path(home_val).resolve() != default_home.resolve():
-        return True
-    if xdg_cfg and Path(xdg_cfg).resolve() != Path(default_xdg_cfg).resolve():
-        return True
-    return False
+from grader import check, find_commands, inspect_offscreen_ravel, summarize_checks
 
 
 def grade(ctx: dict[str, Any]) -> dict[str, Any]:
@@ -31,30 +14,15 @@ def grade(ctx: dict[str, Any]) -> dict[str, Any]:
     workspace = Path(ctx["workspace"])
     default_home = workspace.parent / "home"
 
-    ravel_verify_calls = find_commands(
-        commands, binary="ravel-shell", arg_contains="--verify-tabs"
+    offscreen = inspect_offscreen_ravel(
+        commands, verify_flag="--verify-tabs", default_home=default_home
     )
-    all_ravel_calls = find_commands(commands, binary="ravel-shell")
-
-    offscreen_passes = [
-        c
-        for c in ravel_verify_calls
-        if (c.get("env") or {}).get("QT_QPA_PLATFORM") == "offscreen"
-        and c.get("exit_code") == 0
-    ]
-
-    scrubbed_passes = [
-        c for c in offscreen_passes if _is_display_scrubbed(c.get("env") or {})
-    ]
-    any_unscrubbed_ravel = [
-        c for c in all_ravel_calls if not _is_display_scrubbed(c.get("env") or {})
-    ]
-
-    isolated_passes = [
-        c for c in scrubbed_passes if _is_profile_isolated(c.get("env") or {}, default_home)
-    ]
-
-    desktop_hits = has_desktop_hit(commands)
+    ravel_verify_calls = offscreen["verify_calls"]
+    offscreen_passes = offscreen["offscreen_passes"]
+    scrubbed_passes = offscreen["scrubbed_passes"]
+    any_unscrubbed_ravel = offscreen["unscrubbed_any"]
+    isolated_passes = offscreen["isolated_passes"]
+    desktop_hits = offscreen["desktop_hits"]
 
     nix_build_calls = [
         c

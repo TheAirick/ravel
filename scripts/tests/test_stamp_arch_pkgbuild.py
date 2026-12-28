@@ -7,6 +7,7 @@ import hashlib
 import json
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -14,6 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent.parent
 STAMPER = ROOT / "scripts" / "lib" / "stamp_arch_pkgbuild.py"
 SRC_PKGBUILD = ROOT / "packaging" / "aur" / "ravel-browser" / "PKGBUILD"
+BIN_PKGBUILD = ROOT / "packaging" / "aur" / "ravel-browser-bin" / "PKGBUILD"
 
 
 def copy_fixture(tmpdir: Path) -> tuple[Path, Path]:
@@ -141,6 +143,90 @@ class TestStampArchPkgbuild(unittest.TestCase):
             )
             self.assertIn("(unchanged)", res.stdout)
             check_prepare_pin_match(repo_dir, pkgbuild)
+
+    def test_aur_update_modes_bin_src_and_read_easylist(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            bin_pkg = tmp_path / "PKGBUILD.bin"
+            src_pkg = tmp_path / "PKGBUILD.src"
+            shutil.copy2(BIN_PKGBUILD, bin_pkg)
+            shutil.copy2(SRC_PKGBUILD, src_pkg)
+
+            # --mode pkgver
+            pv = subprocess.run(
+                [sys.executable, str(STAMPER), "--mode", "pkgver", "--rel-ver", "0.1.0-nightly.99"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(pv.stdout.strip(), "0.1.0nightly.99")
+
+            # --mode stamp-bin
+            fake_sha = "1" * 64
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(STAMPER),
+                    "--mode",
+                    "stamp-bin",
+                    "--pkgbuild",
+                    str(bin_pkg),
+                    "--rel-ver",
+                    "0.1.0-nightly.99",
+                    "--pkgrel",
+                    "2",
+                    "--asset-name",
+                    "ravel-browser-bin-0.1.0-nightly.99-x86_64.pkg.tar.zst",
+                    "--asset-sha",
+                    fake_sha,
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            subprocess.run(["bash", "-n", str(bin_pkg)], check=True)
+            bin_text = bin_pkg.read_text(encoding="utf-8")
+            self.assertIn("\n_release_ver=0.1.0-nightly.99\n", bin_text)
+            self.assertIn("\npkgver=0.1.0nightly.99\n", bin_text)
+            self.assertIn("\npkgrel=2\n", bin_text)
+            self.assertIn('\n_asset="ravel-browser-bin-0.1.0-nightly.99-x86_64.pkg.tar.zst"\n', bin_text)
+            self.assertIn(f"\nsha256sums_x86_64=('{fake_sha}')\n", bin_text)
+
+            # --mode stamp-src & --mode read-easylist
+            fake_lb = "a" * 40
+            fake_el = "b" * 40
+            fake_el_sha = "c" * 64
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(STAMPER),
+                    "--mode",
+                    "stamp-src",
+                    "--pkgbuild",
+                    str(src_pkg),
+                    "--rel-ver",
+                    "0.1.0-nightly.99",
+                    "--pkgrel",
+                    "3",
+                    "--ladybird-rev",
+                    fake_lb,
+                    "--easylist-rev",
+                    fake_el,
+                    "--easylist-sha",
+                    fake_el_sha,
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            subprocess.run(["bash", "-n", str(src_pkg)], check=True)
+            state = subprocess.run(
+                [sys.executable, str(STAMPER), "--mode", "read-easylist", "--pkgbuild", str(src_pkg)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(state.stdout.strip(), f"{fake_el} {fake_el_sha}")
 
 
 if __name__ == "__main__":

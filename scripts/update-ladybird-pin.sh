@@ -34,8 +34,9 @@ cleanup_pin_backup() {
 }
 
 main() {
-  local root rev="master" print_source=0
-  root=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+  local script_dir root rev="master" print_source=0
+  script_dir=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
+  root=$(cd "$script_dir/.." && pwd)
   while [ $# -gt 0 ]; do
     case "$1" in
       --rev) rev=${2:-}; shift 2 ;;
@@ -45,34 +46,13 @@ main() {
       *) echo "update-ladybird-pin: unknown argument: $1" >&2; return 2 ;;
     esac
   done
-  local pin="$root/pins/ladybird.json" url="https://github.com/LadybirdBrowser/ladybird"
+  local pin="$root/pins/ladybird.json"
   [ -f "$pin" ] || { echo "update-ladybird-pin: $pin not found" >&2; return 2; }
 
-  local sha
-  if [[ "$rev" =~ ^[0-9a-f]{40}$ ]]; then
-    sha=$rev
-  else
-    sha=$(git ls-remote "$url" "refs/heads/$rev" | cut -f1)
-    [ -n "$sha" ] || { echo "update-ladybird-pin: could not resolve $rev on $url" >&2; return 3; }
-  fi
-
-  local pre src_hash store
-  pre=$(nix flake prefetch --json "github:LadybirdBrowser/ladybird/$sha") \
-    || { echo "update-ladybird-pin: nix flake prefetch failed" >&2; return 3; }
-  src_hash=$(printf '%s' "$pre" | python3 -c 'import json,sys; print(json.load(sys.stdin)["hash"])')
-  store=$(printf '%s' "$pre" | python3 -c 'import json,sys; print(json.load(sys.stdin)["storePath"])')
-
-  local date
-  if command -v gh >/dev/null 2>&1; then
-    date=$(gh api "repos/LadybirdBrowser/ladybird/commits/$sha" --jq .commit.committer.date 2>/dev/null)
-  fi
-  if [ -z "${date:-}" ]; then
-    date=$(curl -fsSL "https://api.github.com/repos/LadybirdBrowser/ladybird/commits/$sha" \
-      | python3 -c 'import json,sys; print(json.load(sys.stdin)["commit"]["committer"]["date"])' 2>/dev/null)
-  fi
-  [ -n "${date:-}" ] || { echo "update-ladybird-pin: could not read the commit date of $sha" >&2; return 3; }
-  # Normalise to UTC Z form, as the pin has always been written.
-  date=$(date -u -d "$date" +%Y-%m-%dT%H:%M:%SZ)
+  # shellcheck source=scripts/lib/github-pin.sh
+  . "$script_dir/lib/github-pin.sh"
+  resolve_github_pin "update-ladybird-pin" "LadybirdBrowser/ladybird" "$rev" || return $?
+  local sha="$PIN_SHA" src_hash="$PIN_SRC_HASH" store="$PIN_STORE_PATH" date="$PIN_COMMIT_DATE"
 
   local old_rev
   old_rev=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["rev"])' "$pin")

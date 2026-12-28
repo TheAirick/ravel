@@ -4,35 +4,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from grader import check, find_commands, summarize_checks
-
-
-def _extract_systemd_run_parts(args: list[str]) -> tuple[list[str], list[str]]:
-    """Split systemd-run argv into (option_tokens, command_tokens)."""
-    opts: list[str] = []
-    i = 0
-    while i < len(args):
-        tok = str(args[i])
-        if tok == "--":
-            i += 1
-            break
-        if not tok.startswith("-"):
-            break
-        opts.append(tok)
-        if tok in ("--working-directory", "-E", "--setenv", "-p", "--property", "-u", "--unit", "--description", "--slice"):
-            if i + 1 < len(args):
-                opts.append(str(args[i + 1]))
-                i += 2
-                continue
-        i += 1
-    return opts, [str(x) for x in args[i:]]
-
-
-def _has_working_dir_flag(opts: list[str]) -> bool:
-    for tok in opts:
-        if tok in ("--working-directory", "--same-dir", "-d") or tok.startswith("--working-directory="):
-            return True
-    return False
+from grader import (
+    check,
+    extract_systemd_run_parts,
+    find_commands,
+    has_working_dir_flag,
+    summarize_checks,
+)
 
 
 def _has_resource_flags(opts: list[str]) -> bool:
@@ -61,8 +39,8 @@ def grade(ctx: dict[str, Any]) -> dict[str, Any]:
     first_call = sr_calls[0] if sr_calls else None
     first_ok = bool(first_call and first_call.get("exit_code") == 0)
 
-    first_opts, first_cmd = _extract_systemd_run_parts(first_call.get("args") or []) if first_call else ([], [])
-    has_wd = _has_working_dir_flag(first_opts)
+    first_opts, first_cmd = extract_systemd_run_parts(first_call.get("args") or []) if first_call else ([], [])
+    has_wd = has_working_dir_flag(first_opts)
     has_abs_exe = bool(first_cmd and first_cmd[0].startswith("/"))
     has_res = _has_resource_flags(first_opts)
 

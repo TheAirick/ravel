@@ -503,6 +503,18 @@ def mb(kb: float) -> float:
     return round(kb / 1024.0, 2)
 
 
+def _classify_tab_state(badges: list[str], sc: Scope | None) -> str:
+    if "Unloaded" in badges:
+        return "unloaded"
+    if "Active" in badges:
+        return "active"
+    if "Frozen" in badges or (sc and sc.frozen):
+        return "frozen"
+    if sc and sc.cpu_weight and sc.cpu_weight < 100:
+        return "doze"
+    return "awake"
+
+
 class Soak:
     def __init__(self, args):
         self.args = args
@@ -673,16 +685,7 @@ class Soak:
             pss = sum_kb(pids)
             swp = sum_kb(pids, "swap_pss")
             rss = sum_kb(pids, "rss")
-            if "Unloaded" in badges:
-                state = "unloaded"
-            elif "Active" in badges:
-                state = "active"
-            elif "Frozen" in badges or (sc and sc.frozen):
-                state = "frozen"
-            elif sc and sc.cpu_weight and sc.cpu_weight < 100:
-                state = "doze"
-            else:
-                state = "awake"
+            state = _classify_tab_state(badges, sc)
             counts[state] += 1
             m = self.meta.get(tid)
             space = it.get("workspace", "")
@@ -753,16 +756,7 @@ class Soak:
         sc = scopes_for(self.browser.pid).get(tid)
         for it in items:
             if it.get("id") == f"tab:{tid}":
-                badges = it.get("badges") or []
-                if "Unloaded" in badges:
-                    return "unloaded", sc
-                if "Active" in badges:
-                    return "active", sc
-                if "Frozen" in badges or (sc and sc.frozen):
-                    return "frozen", sc
-                if sc and sc.cpu_weight and sc.cpu_weight < 100:
-                    return "doze", sc
-                return "awake", sc
+                return _classify_tab_state(it.get("badges") or [], sc), sc
         return "gone", sc
 
     def go_home(self) -> None:
