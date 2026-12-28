@@ -268,6 +268,12 @@ RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
     setActiveFocusOnTab(true);
     setCursor(Qt::ArrowCursor);
 
+    m_dmaBufReleaseTimer.setSingleShot(true);
+    m_dmaBufReleaseTimer.setInterval(16);
+    QObject::connect(&m_dmaBufReleaseTimer, &QTimer::timeout, this, [this]() {
+        retryDmaBufReleases(false);
+    });
+
     m_resizeWatchdogTimer.setSingleShot(true);
     m_resizeWatchdogTimer.setInterval(150);
     QObject::connect(&m_resizeWatchdogTimer, &QTimer::timeout, this, [this]() {
@@ -364,6 +370,7 @@ RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
     QObject::connect(this, &QQuickItem::visibleChanged, this, [this]() {
         bool const nowVisible = isVisible();
         if (!nowVisible) {
+            discardPendingDmaBufFrame();
             clearPendingLateAutofillProbe();
             cancelPendingVimProbe(/*replayKeys=*/false);
             if (VimHintController::instance()->isActiveForView(this))

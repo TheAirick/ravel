@@ -49,6 +49,7 @@ struct WebViewHints;
 #include <QVariantMap>
 
 #include <atomic>
+#include <chrono>
 #include <deque>
 #include <functional>
 #include <memory>
@@ -383,7 +384,7 @@ public:
     // Tests: the page answered at least one hang probe since its renderer started.
     bool hangProbeHeardFromPageForTesting() const { return m_hangHeardSinceRendererStart; }
     bool hangProbeTimerActiveForTesting() const { return m_hangProbeTimer.isActive(); }
-    void syncHangProbeFromWindowExpose() { syncHangProbeTimer(); }
+    void syncFromWindowExpose();
     // RAV-69: per-screen display metadata inspection & simulated-screen test hooks.
     int displayMetadataSyncCountForTesting() const { return m_displayMetadataSyncCount; }
     void notifyScreenChangedForTesting();
@@ -655,6 +656,7 @@ protected:
 private:
     friend class RavelPageView;
     friend class RavelWebViewRootNode;
+    friend struct DmaBufPresentationTest;
 
     void ensurePageView();
     void dispatchInitialOrPendingNavigation();
@@ -754,7 +756,14 @@ private:
         u64 page_id { 0 };
         u64 compositor_context_id { 0 };
         i32 bitmap_id { -1 };
+        bool qtDmaBuf { false };
+        std::chrono::steady_clock::time_point queuedAt { std::chrono::steady_clock::now() };
+        bool stallReported { false };
     };
+    void syncDmaBufReleaseTimer();
+    void retryDmaBufReleases(bool fromExpose);
+    void discardPendingDmaBufFrame();
+    void retireDmaBufStores(u64 pageId, ReadonlySpan<i32> ids, bool all);
     void releaseBackingStoreEntry(PendingBackingStoreRelease const& entry);
     void flushUnheldBackingStoreReleases();
 
@@ -791,6 +800,7 @@ private:
 
     OwnPtr<RavelPageView> m_pageView;
     OwnPtr<WaylandPageSurface> m_pageSurface;
+    QTimer m_dmaBufReleaseTimer;
     Vector<PendingBackingStoreRelease> m_backingStoresWaitingForRelease;
     Vector<RetiredBackingStore> m_retiredBackingStores;
     PendingQtDmaBufFrame m_pendingQtDmaBufFrame;

@@ -80,6 +80,7 @@
 #include <QPointer>
 #include <QQuickItem>
 #include <QQuickWindow>
+#include <QSGNode>
 #include <QScreen>
 #include <QThread>
 #include <QUrl>
@@ -864,8 +865,14 @@ void test_rounded_rect_sdf_and_dmabuf_importer_helpers()
         check(!tracker.holds(1, 10) && tracker.holds(1, 11),
             "QtDmaBufLeaseTracker releases store once GPU fence completes");
 
-        tracker.clear_pending_store();
         tracker.clear_all_render_thread_stores();
+        check(!tracker.has_pending_store() && !tracker.holds(1, 11),
+            "binding consumes the pending lease even when the node goes away before another frame");
+        tracker.set_pending_store({ 1, 12 });
+        tracker.mark_bound_store({ 2, 12 });
+        tracker.clear_all_render_thread_stores();
+        check(tracker.holds(1, 12), "binding another page cannot consume the next pending lease");
+        tracker.clear_pending_store();
         check(!tracker.holds(1, 11) && tracker.all_held_stores().is_empty(),
             "QtDmaBufLeaseTracker clears all leases cleanly on teardown");
     }
@@ -924,8 +931,8 @@ void test_rounded_rect_sdf_and_dmabuf_importer_helpers()
 
     // 7b. RAV-69: qt-dmabuf draw-fence ordering and safe fallback.
     // A store is returned immediately on switch ONLY when a draw fence was recorded after the
-    // frame that last bound it (frameSwapped) AND that fence has already signaled. Otherwise any
-    // unsignaled draw fence is destroyed and a fresh in-flight fence is inserted at sync time.
+    // frame that last bound it (frameSwapped) AND that fence has already signaled. An
+    // unsignaled draw fence stays with its store until that GPU read finishes.
     {
         struct FakeFence {
             int id { 0 };
@@ -995,23 +1002,23 @@ void test_rounded_rect_sdf_and_dmabuf_importer_helpers()
             "qt-dmabuf fence ordering: signaled post-swap draw fence releases B immediately on B -> C");
 
         // Case 3: frameSwapped records draw fence for C that is NOT yet signaled; switching C -> D must
-        // destroy the old unsignaled draw fence and create a FRESH in-flight fence at sync time.
+        // retain that exact fence instead of waiting behind work submitted later.
         importer.record_active_draw_fence();
         check(fences.size() == 3 && !fences[2]->signaled,
             "qt-dmabuf fence ordering: draw fence for C starts unsignaled");
         tracker->set_pending_store(storeD);
         auto immUnsignaled = importer.set_active_binding(nullptr, storeD);
         check(immUnsignaled.is_empty()
-                && fences[2]->destroyed
-                && fences.size() == 4
-                && !fences[3]->destroyed
+                && !fences[2]->destroyed
+                && fences.size() == 3
+                && importer.poll_completed_releases(true).is_empty()
                 && tracker->holds(storeC.page_id, storeC.bitmap_id)
                 && importer.has_in_flight_releases(),
-            "qt-dmabuf fence ordering: unsignaled draw fence is destroyed and replaced with fresh in-flight fence");
-        fences[3]->signaled = true;
+            "qt-dmabuf fence ordering: unsignaled draw fence stays in flight without replacement");
+        fences[2]->signaled = true;
         auto polledC = importer.poll_completed_releases(true);
-        check(polledC.contains_slow(storeC) && fences[3]->destroyed && !tracker->holds(storeC.page_id, storeC.bitmap_id),
-            "qt-dmabuf fence ordering: fresh in-flight fence releases C once signaled");
+        check(polledC.contains_slow(storeC) && fences[2]->destroyed && !tracker->holds(storeC.page_id, storeC.bitmap_id),
+            "qt-dmabuf fence ordering: original draw fence releases C once signaled");
 
         // Case 4: When fences are unsupported (create_fence returns nullptr), fall back to old in-flight path.
         fencesSupported = false;
@@ -1037,6 +1044,84 @@ void test_rounded_rect_sdf_and_dmabuf_importer_helpers()
     }
 }
 
+} // namespace
+
+namespace Ravel {
+
+struct DmaBufPresentationTest {
+    static void run()
+    {
+        QQuickWindow win;
+        win.resize(128, 128);
+        RavelWebViewItem view;
+        view.setParentItem(win.contentItem());
+        view.setSize(QSizeF(100, 100));
+        win.show();
+        check(wait_until([&] { return win.isExposed(); }), "qt-dmabuf test window is exposed");
+
+        auto& tracker = *view.m_qtDmaBufLeaseTracker;
+        auto& timer = view.m_dmaBufReleaseTimer;
+        auto& waiting = view.m_backingStoresWaitingForRelease;
+        auto deferPending = [&] {
+            view.m_pendingQtDmaBufFrame = { .page_id = 7, .bitmap_id = 10, .valid = true };
+            tracker.set_pending_store({ 7, 10 });
+            check(view.deferBackingStoreReleaseIfHeld(7, 0, 10), "qt-dmabuf pending store defers release");
+        };
+        deferPending();
+        view.setVisible(false);
+        check(!tracker.holds(7, 10) && waiting.is_empty() && !timer.isActive(),
+            "qt-dmabuf hiding before bind flushes the superseded lease and stops retries");
+        view.setVisible(true);
+        deferPending();
+        view.presentCurrentFrame(false);
+        check(!tracker.holds(7, 10) && waiting.is_empty() && !timer.isActive(),
+            "qt-dmabuf early return without a page leaves no pending lease");
+
+        deferPending();
+        view.m_presentationMode = QStringLiteral("qt-dmabuf");
+        delete view.updatePaintNode(nullptr, nullptr);
+        check(tracker.has_pending_store(), "missing front buffer queues resync instead of changing GUI state during sync");
+        QCoreApplication::sendPostedEvents(&view, QEvent::MetaCall);
+        check(!tracker.has_pending_store() && waiting.is_empty() && !timer.isActive(),
+            "queued resync clears a missing front buffer without another paint");
+
+        deferPending();
+        Array<i32, 1> const retired { 10 };
+        view.retireDmaBufStores(8, retired.span(), false);
+        check(tracker.holds(7, 10) && timer.isActive(), "retirement is scoped to the owning page");
+        view.retireDmaBufStores(7, retired.span(), false);
+        check(!tracker.holds(7, 10) && waiting.is_empty() && !timer.isActive(),
+            "retiring a pending store removes its stale release");
+        deferPending();
+        view.retireDmaBufStores(7, {}, true);
+        check(!tracker.holds(7, 10) && waiting.is_empty() && !timer.isActive(),
+            "replacing the backing stores discards pending IDs");
+
+        tracker.add_in_flight_store({ 7, 11 });
+        check(view.deferBackingStoreReleaseIfHeld(7, 0, 11) && timer.isActive(),
+            "qt-dmabuf held store arms the fallback");
+        win.hide();
+        check(wait_until([&] { return !win.isExposed(); }) && !timer.isActive() && !waiting.is_empty(),
+            "unexposed window stops retries without returning a busy buffer");
+        win.show();
+        check(wait_until([&] { return win.isExposed() && timer.isActive(); }),
+            "exposure restarts a dropped fence retry without switching tabs");
+
+        int ticks = 0;
+        QObject::connect(&timer, &QTimer::timeout, &view, [&] { ++ticks; });
+        check(wait_until([&] { return ticks >= 2; }) && timer.isActive() && !waiting.is_empty(),
+            "fallback keeps retrying while the GPU still holds the store");
+        Array<BackingStoreId, 1> const done { BackingStoreId { 7, 11 } };
+        tracker.remove_in_flight_stores(done.span());
+        check(wait_until([&] { return waiting.is_empty(); }) && !timer.isActive(),
+            "fallback drains a lost completion and stops with no idle wakeups");
+    }
+};
+
+} // namespace Ravel
+
+namespace {
+
 void test_shell_handoff_and_peek_geometry_store();
 
 void test_hover_overlay_and_qml_policy()
@@ -1046,6 +1131,7 @@ void test_hover_overlay_and_qml_policy()
     char arg0[] = "ravel-presentation-tests";
     char* argv[1] = { arg0 };
     QGuiApplication app(argc, argv);
+    Ravel::DmaBufPresentationTest::run();
 
     // 1. Blank / whitespace URLs and impossibly narrow widths return a null image (hidden).
     {

@@ -159,9 +159,18 @@ void QtDmaBufLeaseTracker::clear_pending_store()
     m_pending_store = {};
 }
 
+bool QtDmaBufLeaseTracker::has_pending_store() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_pending_store.bitmap_id >= 0;
+}
+
 void QtDmaBufLeaseTracker::mark_bound_store(BackingStoreId store, void const* owner)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
+    // A departing window may still bind an older store.
+    if (m_pending_store == store)
+        m_pending_store = {};
     for (auto& entry : m_bound_stores) {
         if (entry.owner == owner) {
             entry.store = store;
@@ -596,9 +605,8 @@ Vector<BackingStoreId> DmaBufTextureImporter::set_active_binding(QSGTexture* tex
             destroy_gpu_fence(prev_fence);
             completed.append(m_active_store);
         } else {
-            if (prev_fence)
-                destroy_gpu_fence(prev_fence);
-            void* fence = create_gpu_fence();
+            // The draw fence already covers the last read. Don't wait for unrelated later work.
+            void* fence = prev_fence ? prev_fence : create_gpu_fence();
             m_in_flight_stores.push_back({ m_active_store, fence });
             if (m_lease_tracker)
                 m_lease_tracker->add_in_flight_store(m_active_store, this);

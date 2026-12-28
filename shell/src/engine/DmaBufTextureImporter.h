@@ -62,6 +62,7 @@ class QtDmaBufLeaseTracker {
 public:
     void set_pending_store(BackingStoreId store);
     void clear_pending_store();
+    bool has_pending_store() const;
 
     void mark_bound_store(BackingStoreId store, void const* owner = nullptr);
     void add_in_flight_store(BackingStoreId store, void const* owner = nullptr);
@@ -131,8 +132,8 @@ public:
     // - When a draw fence recorded on frameSwapped (after Qt RHI submitted that frame's GL
     //   draws) is already signaled, returns that store immediately so the GUI thread can
     //   release it before the new frame renders.
-    // - Otherwise destroys any unsignaled draw fence, inserts a fresh GPU fence at sync
-    //   time, and tracks the previous store in flight (same fallback when fences are unavailable).
+    // - Otherwise tracks that draw fence in flight, inserting a fence at sync only
+    //   if the previous frame had no draw fence.
     Vector<BackingStoreId> set_active_binding(QSGTexture* texture, BackingStoreId store);
 
     // Records a GPU completion fence after Qt Quick's RHI backend has submitted and swapped

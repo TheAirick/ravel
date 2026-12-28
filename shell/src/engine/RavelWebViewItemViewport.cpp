@@ -300,7 +300,7 @@ protected:
             }
             for (auto const& view : targets) {
                 if (view)
-                    view->syncHangProbeFromWindowExpose();
+                    view->syncFromWindowExpose();
             }
         }
         return QObject::eventFilter(watched, event);
@@ -323,8 +323,16 @@ void ensureWindowExposeWatcherInstalled(QQuickWindow* win)
 
 }
 
+void RavelWebViewItem::syncFromWindowExpose()
+{
+    syncHangProbeTimer();
+    if (!m_backingStoresWaitingForRelease.is_empty() || m_pendingQtDmaBufFrame.valid)
+        retryDmaBufReleases(true);
+}
+
 void RavelWebViewItem::syncWindowConnections(QQuickWindow* win)
 {
+    m_dmaBufReleaseTimer.stop();
     if (m_screenChangedConnection) {
         QObject::disconnect(m_screenChangedConnection);
         m_screenChangedConnection = {};
@@ -376,6 +384,7 @@ void RavelWebViewItem::syncWindowConnections(QQuickWindow* win)
         });
         m_windowVisibleConnection = QObject::connect(win, &QWindow::visibleChanged, this, [this, win](bool visible) {
             if (!visible || !isVisible()) {
+                discardPendingDmaBufFrame();
                 m_pointerHovered = false;
                 m_hasLastHoverPosition = false;
                 resetHiddenCursor();
@@ -438,8 +447,13 @@ void RavelWebViewItem::syncWindowConnections(QQuickWindow* win)
                 std::lock_guard<std::mutex> lock(state->mutex);
                 importer = state->importer.lock();
             }
-            if (!importer || !QOpenGLContext::currentContext())
+            if (!importer)
                 return;
+            if (!QOpenGLContext::currentContext()) {
+                if (importer->has_in_flight_releases())
+                    RavelWebViewItem::postQtDmaBufReleasesToGui(state, {}, true);
+                return;
+            }
 
             if (importer->has_in_flight_releases()) {
                 // Always poll non-blockingly (0 ns timeout); flush on frameSwapped and retry on
@@ -507,7 +521,8 @@ void RavelWebViewItem::geometryChange(QRectF const& newGeometry, QRectF const& o
         dismissSelectDropdown();
     if (newGeometry.size() != oldGeometry.size()) {
         syncViewportGeometry();
-        if (m_pageSurface && m_pageSurface->is_showing())
+        if ((m_pageSurface && m_pageSurface->is_showing())
+            || (m_qtDmaBufEnabled && (oldGeometry.width() < 2.0 || oldGeometry.height() < 2.0)))
             presentCurrentFrame(false);
         syncHoverOverlay();
         update();

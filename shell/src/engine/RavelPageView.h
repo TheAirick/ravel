@@ -352,6 +352,36 @@ private:
         };
     }
 
+    // ViewImplementation's allocation notifications aren't virtual, but it delegates
+    // the actual installation and retirement to PageBackingStores.
+    class BackingStores final : public WebView::PageBackingStores {
+    public:
+        explicit BackingStores(RavelPageView& view)
+            : m_view(view)
+        {
+        }
+
+        ErrorOr<void> install(Vector<i32> ids, Vector<Gfx::SharedImage> images) override
+        {
+            TRY(PageBackingStores::install(move(ids), move(images)));
+            if (m_view.m_owner)
+                m_view.m_owner->retireDmaBufStores(m_view.current_page_id(), {}, true);
+            return {};
+        }
+
+        void retire(ReadonlySpan<i32> ids) override
+        {
+            if (refuses_backing_stores())
+                return;
+            PageBackingStores::retire(ids);
+            if (m_view.m_owner)
+                m_view.m_owner->retireDmaBufStores(m_view.current_page_id(), ids, false);
+        }
+
+    private:
+        RavelPageView& m_view;
+    };
+
     explicit RavelPageView(
         RavelWebViewItem* owner,
         Core::AnonymousBuffer theme,
@@ -363,6 +393,7 @@ private:
         , m_theme(move(theme))
         , m_viewport_size(initial_viewport)
     {
+        m_backing_stores = make<BackingStores>(*this);
         m_device_pixel_ratio = initial_dpr > 0.0 ? initial_dpr : 1.0;
     }
 

@@ -52,7 +52,8 @@ void RavelWebViewItem::postQtDmaBufReleasesToGui(
                     return;
                 if (!completed.is_empty())
                     state->owner->releaseCompletedQtDmaBufStores(completed);
-                if (requestWindowUpdate && state->window && state->window->isVisible())
+                if (requestWindowUpdate && state->owner->isVisible() && state->window
+                    && state->window->isVisible() && state->window->isExposed())
                     state->window->update();
             },
             Qt::QueuedConnection);
@@ -280,6 +281,7 @@ void RavelWebViewItem::initWaylandPageSurface()
         if (!index.has_value())
             return;
         auto entry = m_backingStoresWaitingForRelease.take(*index);
+        syncDmaBufReleaseTimer();
 #ifdef RAVEL_SCROLL_BENCH
         std::cerr << "SCROLL_TRACE release_sent " << std::fixed << std::setprecision(3) << scroll_bench_trace_ms()
                   << " bmp=" << entry.bitmap_id << " deferred=1\n";
@@ -338,6 +340,7 @@ void RavelWebViewItem::destroyWaylandPageSurface()
     }
     updateUsesWaylandSubsurface();
 
+    m_dmaBufReleaseTimer.stop();
     // Unheld pending releases do not need to wait for a Wayland wl_buffer.release event.
     for (auto const& entry : exchange(m_backingStoresWaitingForRelease, {}))
         releaseBackingStoreEntry(entry);
@@ -366,6 +369,70 @@ void RavelWebViewItem::flushUnheldBackingStoreReleases()
         auto taken = m_backingStoresWaitingForRelease.take(i);
         releaseBackingStoreEntry(taken);
     }
+    syncDmaBufReleaseTimer();
+}
+
+void RavelWebViewItem::syncDmaBufReleaseTimer()
+{
+    // wl_buffer.release has its own callback. Only Qt's GL fences need a redraw to poll.
+    auto* win = window();
+    if (!m_backingStoresWaitingForRelease.contains([](auto const& entry) { return entry.qtDmaBuf; })
+        || !isVisible() || !win || !win->isVisible() || !win->isExposed()
+        || !m_renderState->alive.load(std::memory_order_acquire)) {
+        m_dmaBufReleaseTimer.stop();
+    } else if (!m_dmaBufReleaseTimer.isActive()) {
+        m_dmaBufReleaseTimer.start();
+    }
+}
+
+void RavelWebViewItem::retryDmaBufReleases(bool fromExpose)
+{
+    flushUnheldBackingStoreReleases();
+    auto* win = window();
+    if (!isVisible() || !win || !win->isVisible() || !win->isExposed()
+        || !m_renderState->alive.load(std::memory_order_acquire))
+        return;
+
+    auto oldest = m_backingStoresWaitingForRelease.find_first_index_if([](auto const& entry) { return entry.qtDmaBuf; });
+    bool const pending = m_pendingQtDmaBufFrame.valid && m_qtDmaBufLeaseTracker->has_pending_store();
+    if (!oldest.has_value() && !pending)
+        return;
+
+    bool resync = fromExpose || pending;
+    if (oldest.has_value()) {
+        auto& entry = m_backingStoresWaitingForRelease[*oldest];
+        if (!entry.stallReported && std::chrono::steady_clock::now() - entry.queuedAt > std::chrono::milliseconds(250)) {
+            entry.stallReported = true;
+            if (debug_graphics_enabled())
+                std::cerr << "ravel-shell: qt-dmabuf release pending over 250 ms, requesting redraw\n";
+            resync = true;
+        }
+    }
+    if (resync)
+        update();
+    win->update();
+}
+
+void RavelWebViewItem::discardPendingDmaBufFrame()
+{
+    m_pendingQtDmaBufFrame = {};
+    m_qtDmaBufLeaseTracker->clear_pending_store();
+    flushUnheldBackingStoreReleases();
+}
+
+void RavelWebViewItem::retireDmaBufStores(u64 pageId, ReadonlySpan<i32> ids, bool all)
+{
+    // Retired IDs no longer name compositor stores. Leave actual GL resources and
+    // bound/in-flight leases with their render-thread owner until safe to destroy.
+    m_backingStoresWaitingForRelease.remove_all_matching([&](auto const& entry) {
+        return entry.qtDmaBuf && entry.page_id == pageId && (all || ids.contains_slow(entry.bitmap_id));
+    });
+    if (m_pendingQtDmaBufFrame.valid && m_pendingQtDmaBufFrame.page_id == pageId
+        && (all || ids.contains_slow(m_pendingQtDmaBufFrame.bitmap_id))) {
+        m_pendingQtDmaBufFrame = {};
+        m_qtDmaBufLeaseTracker->clear_pending_store();
+    }
+    syncDmaBufReleaseTimer();
 }
 
 void RavelWebViewItem::releaseRetiredBackingStoresNoLongerPainted()
@@ -598,6 +665,7 @@ void RavelWebViewItem::releaseCompletedQtDmaBufStores(Vector<BackingStoreId> con
 #endif
         releaseBackingStoreEntry(entry);
     }
+    syncDmaBufReleaseTimer();
 }
 
 void RavelWebViewItem::fallbackFromWaylandSurface(char const* reason)
@@ -668,7 +736,9 @@ bool RavelWebViewItem::deferBackingStoreReleaseIfHeld(u64 pageId, u64 compositor
             .page_id = pageId,
             .compositor_context_id = compositorContextId,
             .bitmap_id = bitmapId,
+            .qtDmaBuf = heldByQtDmaBuf,
         });
+        syncDmaBufReleaseTimer();
     }
     return true;
 }
@@ -701,6 +771,9 @@ void RavelWebViewItem::handleFrameReady()
 
 QSize RavelWebViewItem::presentCurrentFrame(bool hasNewContent)
 {
+    // Clear superseded pending leases before every early return. Render-thread
+    // leases still protect bound textures and draws in flight.
+    discardPendingDmaBufFrame();
     if (!m_pageView)
         return {};
 
@@ -714,9 +787,6 @@ QSize RavelWebViewItem::presentCurrentFrame(bool hasNewContent)
         }
         return {};
     }
-
-    // Opportunistically flush any waiting backing-store releases that are no longer held by any live importer.
-    flushUnheldBackingStoreReleases();
 
     auto const displayed = m_pageView->backing_stores().displayed_frame();
     if (!displayed.has_value() || !displayed->shared_image_buffer)
@@ -981,17 +1051,20 @@ QSGNode* RavelWebViewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
             }
         };
 
-        if (!isOpenGL) {
+        auto const displayed = m_pageView ? m_pageView->backing_stores().displayed_frame() : Optional<WebView::PageBackingStores::Frame> {};
+        auto const* dmabuf = (displayed.has_value()
+                                 && displayed->shared_image_buffer
+                                 && displayed->bitmap_id.value_or(-1) == m_pendingQtDmaBufFrame.bitmap_id
+                                 && m_pageView->current_page_id() == m_pendingQtDmaBufFrame.page_id
+                                 && displayed->shared_image_buffer == m_pendingQtDmaBufFrame.shared_image_buffer)
+            ? displayed->shared_image_buffer->linux_dmabuf_handle()
+            : nullptr;
+
+        if (dmabuf && !isOpenGL) {
             rootNode->retireQtDmaBufImporter();
             postFallback(QStringLiteral("Qt Quick graphics API is not OpenGL"));
             return rootNode;
         }
-
-        auto const displayed = m_pageView ? m_pageView->backing_stores().displayed_frame() : Optional<WebView::PageBackingStores::Frame> {};
-        auto const* dmabuf = (displayed.has_value()
-                                 && displayed->shared_image_buffer == m_pendingQtDmaBufFrame.shared_image_buffer)
-            ? displayed->shared_image_buffer->linux_dmabuf_handle()
-            : nullptr;
 
         if (dmabuf && !dmabuf->objects.is_empty() && !dmabuf->planes.is_empty() && dmabuf->planes.size() <= 4) {
             Vector<DmaBufPlaneSpec, 4> planes;
@@ -1089,6 +1162,12 @@ QSGNode* RavelWebViewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
                 return rootNode;
             }
         }
+        // The front buffer changed between GUI presentation and scene graph sync.
+        // Re-read it on the GUI thread, without touching the old texture here.
+        QMetaObject::invokeMethod(this, [this]() {
+            if (m_renderState->alive.load(std::memory_order_acquire) && m_presentationMode == QStringLiteral("qt-dmabuf"))
+                presentCurrentFrame(false);
+        }, Qt::QueuedConnection);
         return rootNode;
     }
 
