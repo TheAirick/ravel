@@ -20,7 +20,6 @@
 #include <QQmlError>
 #include <QQuickItem>
 #include <QQuickWindow>
-#include <QScopeGuard>
 #include <QStringList>
 #include <QStyleHints>
 #include <QThread>
@@ -32,7 +31,6 @@
 #include <cmath>
 #include <functional>
 #include <iostream>
-#include <memory>
 
 namespace Ravel {
 

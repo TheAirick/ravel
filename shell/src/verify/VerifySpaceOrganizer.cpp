@@ -38,7 +38,6 @@
 
 #include <algorithm>
 #include <iostream>
-#include <unistd.h>
 
 namespace Ravel {
 

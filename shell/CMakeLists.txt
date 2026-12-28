@@ -75,7 +75,6 @@ set(RAVEL_HAS_WAYLAND_DMABUF FALSE)
 set(RAVEL_HAS_EGL_DMABUF FALSE)
 set(RAVEL_HAS_WAYLAND_CLIENT FALSE)
 set(RAVEL_HAS_EXT_BACKGROUND_EFFECT FALSE)
-set(RAVEL_WAYLAND_PROTOCOL_SOURCES "")
 set(RAVEL_WAYLAND_LINK_LIBS "")
 set(RAVEL_EGL_LINK_LIBS "")
 
@@ -284,7 +283,6 @@ foreach(_comp
     AnimatedSidebarIcon.qml
     AnimatedSoundIcon.qml
     AnimatedSparkleIcon.qml
-    AnimatedThemeIcon.qml
     AppIconPicker.qml
     ArchiveDrawer.qml
     AutofillPopup.qml
@@ -866,7 +864,6 @@ qt_add_qml_module(ravel-shell
         qml/components/AnimatedSidebarIcon.qml
         qml/components/AnimatedSoundIcon.qml
         qml/components/AnimatedSparkleIcon.qml
-        qml/components/AnimatedThemeIcon.qml
         qml/components/AppIconPicker.qml
         qml/components/ArchiveDrawer.qml
         qml/components/AutofillPopup.qml
@@ -2768,10 +2765,8 @@ target_link_libraries(ravel-build-info-tests PRIVATE
 
 add_test(NAME ravel-build-info-tests COMMAND ravel-build-info-tests)
 
-# RAV-56: known-bug repros (expected-fail). The binary exits 0 while every listed bug still
-# reproduces and fails on an unexpected pass, so a fix moves its check into the real suite.
-# `--fuzz N` runs the seeded TabManager structure fuzzer; ravel-tabmodel-fuzz runs 3000 sessions
-# of 200 steps and fails on any model invariant break.
+# RAV-56: ravel-tabmodel-fuzz runs 3000 seeded sessions of 200 steps for both the sidebar
+# and media models and fails on any invariant break.
 # Same shared objects and settings as ravel-tabmodel-tests, so the two never drift apart.
 get_target_property(_ravel_tabmodel_test_libs ravel-tabmodel-tests LINK_LIBRARIES)
 add_executable(ravel-known-bugs-tests tests/test_known_bugs.cpp)
@@ -2795,7 +2790,6 @@ foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS)
     endif()
 endforeach()
 target_link_libraries(ravel-session-cookies-tests PRIVATE ${_ravel_tabmodel_test_libs})
-add_dependencies(ravel-session-cookies-tests ravel-build-stamp)
 add_test(NAME ravel-session-cookies-tests COMMAND ravel-session-cookies-tests)
 
 # RAV-383: Ladybird's settings through engine/EngineSettings.h: what is saved, and that crash reports, update checks and
@@ -2809,7 +2803,6 @@ foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS)
     endif()
 endforeach()
 target_link_libraries(ravel-engine-settings-tests PRIVATE ${_ravel_tabmodel_test_libs})
-add_dependencies(ravel-engine-settings-tests ravel-build-stamp)
 add_test(NAME ravel-engine-settings-tests COMMAND ravel-engine-settings-tests)
 
 # RAV-130: the encrypted file and the keyring client, against a fake keyring on a private D-Bus.
@@ -2825,7 +2818,6 @@ foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS)
     endif()
 endforeach()
 target_link_libraries(ravel-agent-session-tests PRIVATE ${_ravel_tabmodel_test_libs})
-add_dependencies(ravel-agent-session-tests ravel-build-stamp)
 add_test(NAME ravel-agent-session-tests COMMAND ravel-agent-session-tests)
 
 # RAV-194: everything Ravel saves, on an account with an empty home folder.

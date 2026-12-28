@@ -196,17 +196,10 @@ void finish_bench(std::shared_ptr<BenchState> const& st)
     st->view->evaluateJavaScript(
         QStringLiteral("typeof window.__scrollBenchReport === 'function' ? JSON.stringify(window.__scrollBenchReport()) : JSON.stringify({scrollY: window.scrollY})"),
         [st](QString const& result) {
-            QJsonObject parsed;
             auto const doc = QJsonDocument::fromJson(result.toUtf8());
-            if (doc.isObject()) {
-                parsed = doc.object();
-            } else {
-                auto const inner = QJsonDocument::fromJson(doc.toVariant().toString().toUtf8());
-                if (inner.isObject())
-                    parsed = inner.object();
-                else
-                    parsed.insert(QStringLiteral("raw"), result);
-            }
+            QJsonObject parsed = doc.object();
+            if (!doc.isObject())
+                parsed.insert(QStringLiteral("raw"), result);
             write_result_and_exit(st, parsed, {});
         });
 }
@@ -230,9 +223,7 @@ void run_injected_media_probe(std::shared_ptr<BenchState> const& st)
     st->view->evaluateJavaScript(js, [st](QString const& result) {
         if (st->finished)
             return;
-        auto doc = QJsonDocument::fromJson(result.toUtf8());
-        if (!doc.isObject())
-            doc = QJsonDocument::fromJson(doc.toVariant().toString().toUtf8());
+        auto const doc = QJsonDocument::fromJson(result.toUtf8());
         if (doc.isObject())
             st->injectedMediaProbeMs.append(doc.object().value(QStringLiteral("ms")).toDouble(-1.0));
     });
@@ -551,7 +542,7 @@ private:
     std::thread m_thread;
 };
 
-int run_scroll_snap_verify(Ravel::RavelWebViewItem* view, QQuickWindow* window)
+int run_scroll_snap_verify(Ravel::RavelWebViewItem* view)
 {
     struct SnapCase {
         char const* name;
@@ -625,9 +616,7 @@ int run_scroll_snap_verify(Ravel::RavelWebViewItem* view, QQuickWindow* window)
         view->evaluateJavaScript(
             QStringLiteral("typeof window.__scrollBenchReport === 'function' ? JSON.stringify(window.__scrollBenchReport()) : JSON.stringify({final:-1})"),
             [&](QString const& result) {
-                auto doc = QJsonDocument::fromJson(result.toUtf8());
-                if (!doc.isObject())
-                    doc = QJsonDocument::fromJson(doc.toVariant().toString().toUtf8());
+                auto const doc = QJsonDocument::fromJson(result.toUtf8());
                 if (doc.isObject()) {
                     finalVal = doc.object().value(QStringLiteral("final")).toInt(-1);
                     gotReport = true;
@@ -657,7 +646,6 @@ int run_scroll_snap_verify(Ravel::RavelWebViewItem* view, QQuickWindow* window)
 
     server.stop();
     std::cout << "ravel-scroll-bench: verify-scroll-snap summary: failures=" << failures << '\n' << std::flush;
-    Q_UNUSED(window);
     return failures == 0 ? 0 : 1;
 }
 
@@ -761,7 +749,7 @@ int main(int argc, char* argv[])
     static_cast<QQmlParserStatus*>(view)->componentComplete();
 
     if (verifyScrollSnap) {
-        int const rc = run_scroll_snap_verify(view, &window);
+        int const rc = run_scroll_snap_verify(view);
         view->shutdown();
         return rc;
     }

@@ -1051,7 +1051,6 @@ void test_hover_overlay_and_qml_policy()
                  "AnimatedSidebarIcon",
                  "AnimatedSoundIcon",
                  "AnimatedSparkleIcon",
-                 "AnimatedThemeIcon",
                  "AppIconPicker",
                  "ArchiveDrawer",
                  "AutofillPopup",
@@ -8339,13 +8338,7 @@ void test_hover_overlay_and_qml_policy()
                     }
 
                     // Check 7: Zero QML warnings matching WonderIcon/Animated/Shape/PathSvg/Animator
-                    bool hasIconWarning = false;
-                    static QRegularExpression const iconWarnRe(QStringLiteral("WonderIcon|Animated|Shape|PathSvg|Animator"));
-                    for (auto const& w : warnings) {
-                        if (iconWarnRe.match(w.toString()).hasMatch())
-                            hasIconWarning = true;
-                    }
-                    check(!hasIconWarning && warnings.isEmpty(),
+                    check(warnings.isEmpty(),
                         "RAV-34 #7: zero QML warnings across WonderIcon, Animated*, Shape, PathSvg, and Animators");
 
                     // Check 8: settings-tab.svg parses as stroked Lucide settings gear with stroke #8A8A8F
@@ -11136,12 +11129,6 @@ void test_hover_overlay_and_qml_policy()
                             "        anchors.bottomMargin: 4\n"
                             "        tabManager: ssTm\n"
                             "    }\n"
-                            "    function showTipForItem(item) {\n"
-                            "        if (!item) return false\n"
-                            "        RavelToolTipStyle.apply(item.ToolTip.toolTip)\n"
-                            "        item.ToolTip.show(item.tooltipText)\n"
-                            "        return Boolean(item.ToolTip.toolTip && item.ToolTip.toolTip.visible)\n"
-                            "    }\n"
                             "    function hideTip() { if (sharedTip) sharedTip.hide() }\n"
                             "}\n",
                             QUrl(QStringLiteral("qrc:/test_rav42_space_switcher_tooltip.qml")));
@@ -13602,9 +13589,9 @@ Window {
                         if (!shotPath.isEmpty() && !grab.isNull())
                             grab.save(shotPath);
 
-                        auto checkImageGeometry = [&](QQuickItem* img, char const* label, bool expectFit, qreal minW, qreal maxW, qreal minH, qreal maxH) {
+                        auto checkImageGeometry = [&](QQuickItem* img, char const* label, qreal minW, qreal maxW, qreal minH, qreal maxH) {
                             bool const ok = img != nullptr
-                                && (!expectFit || img->property("fillMode").toInt() == 1)
+                                && img->property("fillMode").toInt() == 1
                                 && img->property("paintedWidth").toDouble() >= minW
                                 && img->property("paintedWidth").toDouble() <= maxW
                                 && img->property("paintedHeight").toDouble() >= minH
@@ -13621,37 +13608,37 @@ Window {
 
                         // Essentials Grid (16x16 slot, reference)
                         checkImageGeometry(findImageBySource(essRow, normalRedSquare),
-                            "RAV-46: EssentialTile keeps normal 32x32 icon full square", true, 15.0, 16.5, 15.0, 16.5);
+                            "RAV-46: EssentialTile keeps normal 32x32 icon full square", 15.0, 16.5, 15.0, 16.5);
                         checkImageGeometry(findImageBySource(essRow, linearLikeWidePng),
-                            "RAV-46: EssentialTile keeps wide 64x32 icon aspect-fitted (no crop/stretch)", true, 15.0, 16.5, 7.0, 9.0);
+                            "RAV-46: EssentialTile keeps wide 64x32 icon aspect-fitted (no crop/stretch)", 15.0, 16.5, 7.0, 9.0);
                         checkImageGeometry(findImageBySource(essRow, tallNarrowPng),
-                            "RAV-46: EssentialTile keeps tall 32x64 icon aspect-fitted", true, 7.0, 9.0, 15.0, 16.5);
+                            "RAV-46: EssentialTile keeps tall 32x64 icon aspect-fitted", 7.0, 9.0, 15.0, 16.5);
                         checkImageGeometry(findImageBySource(essRow, offsetViewBoxSvg),
-                            "RAV-46: EssentialTile keeps offset-viewBox 32x16 SVG aspect-fitted", true, 15.0, 16.5, 7.0, 9.0);
+                            "RAV-46: EssentialTile keeps offset-viewBox 32x16 SVG aspect-fitted", 15.0, 16.5, 7.0, 9.0);
 
                         // TabRow (16x16 slot, reference)
                         checkImageGeometry(findImageBySource(tabRowSample, linearLikeWidePng),
-                            "RAV-46: TabRow keeps wide 64x32 icon aspect-fitted", true, 15.0, 16.5, 7.0, 9.0);
+                            "RAV-46: TabRow keeps wide 64x32 icon aspect-fitted", 15.0, 16.5, 7.0, 9.0);
 
                         // PaletteResultRow (15x15 slot)
                         checkImageGeometry(findImageBySource(paletteCol, normalRedSquare),
-                            "RAV-46: PaletteResultRow uses PreserveAspectFit for normal 32x32 icon", true, 14.0, 15.5, 14.0, 15.5);
+                            "RAV-46: PaletteResultRow uses PreserveAspectFit for normal 32x32 icon", 14.0, 15.5, 14.0, 15.5);
                         checkImageGeometry(findImageBySource(paletteCol, linearLikeWidePng),
-                            "RAV-46: PaletteResultRow keeps wide 64x32 icon aspect-fitted (not stretched)", true, 14.0, 15.5, 6.5, 8.5);
+                            "RAV-46: PaletteResultRow keeps wide 64x32 icon aspect-fitted (not stretched)", 14.0, 15.5, 6.5, 8.5);
                         checkImageGeometry(findImageBySource(paletteCol, tallNarrowPng),
-                            "RAV-46: PaletteResultRow keeps tall 32x64 icon aspect-fitted (not stretched)", true, 6.5, 8.5, 14.0, 15.5);
+                            "RAV-46: PaletteResultRow keeps tall 32x64 icon aspect-fitted (not stretched)", 6.5, 8.5, 14.0, 15.5);
                         checkImageGeometry(findImageBySource(paletteCol, offsetViewBoxSvg),
-                            "RAV-46: PaletteResultRow keeps offset-viewBox 32x16 SVG aspect-fitted", true, 14.0, 15.5, 6.5, 8.5);
+                            "RAV-46: PaletteResultRow keeps offset-viewBox 32x16 SVG aspect-fitted", 14.0, 15.5, 6.5, 8.5);
 
                         // HistoryPopover (15x15 slot)
                         checkImageGeometry(findImageBySource(histContent, normalRedSquare),
-                            "RAV-46: HistoryPopover uses PreserveAspectFit for normal 32x32 icon", true, 14.0, 15.5, 14.0, 15.5);
+                            "RAV-46: HistoryPopover uses PreserveAspectFit for normal 32x32 icon", 14.0, 15.5, 14.0, 15.5);
                         checkImageGeometry(findImageBySource(histContent, linearLikeWidePng),
-                            "RAV-46: HistoryPopover keeps wide 64x32 icon aspect-fitted (not stretched)", true, 14.0, 15.5, 6.5, 8.5);
+                            "RAV-46: HistoryPopover keeps wide 64x32 icon aspect-fitted (not stretched)", 14.0, 15.5, 6.5, 8.5);
                         checkImageGeometry(findImageBySource(histContent, tallNarrowPng),
-                            "RAV-46: HistoryPopover keeps tall 32x64 icon aspect-fitted (not stretched)", true, 6.5, 8.5, 14.0, 15.5);
+                            "RAV-46: HistoryPopover keeps tall 32x64 icon aspect-fitted (not stretched)", 6.5, 8.5, 14.0, 15.5);
                         checkImageGeometry(findImageBySource(histContent, offsetViewBoxSvg),
-                            "RAV-46: HistoryPopover keeps offset-viewBox 32x16 SVG aspect-fitted", true, 14.0, 15.5, 6.5, 8.5);
+                            "RAV-46: HistoryPopover keeps offset-viewBox 32x16 SVG aspect-fitted", 14.0, 15.5, 6.5, 8.5);
 
                         // Pixel checks: inside the 15x15 slot for the wide 64x32 icon, painted pixels
                         // must occupy a centered band (spanHeight <= 10, minY >= 2, maxY <= 12).

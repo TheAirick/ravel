@@ -39,12 +39,10 @@
 #include <QVariantList>
 #include <QVariantMap>
 
-#include <algorithm>
-#include <fcntl.h>
 #include <functional>
 #include <iostream>
 #include <sys/stat.h>
-#include <unistd.h>
+#include <utility>
 
 namespace Ravel {
 
@@ -106,16 +104,14 @@ bool runVerifyContextActions(VerifyContext& ctx)
 
                 QString const pwnMarker = sandboxRoot + QStringLiteral("/pwned-by-shell");
                 QString const capturedJsonPath = sandboxRoot + QStringLiteral("/captured-stdin.json");
-                QString const capturedArgvPath = sandboxRoot + QStringLiteral("/captured-argv.txt");
                 QString const stubPath = binDir + QStringLiteral("/ravel-verify-action");
                 {
                     QFile f(stubPath);
                     if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
                         QByteArray const script = QStringLiteral(
                             "#!/bin/sh\n"
-                            "printf '%s\\n' \"$@\" > \"%1\"\n"
-                            "cat > \"%2\"\n")
-                                                      .arg(capturedArgvPath, capturedJsonPath)
+                            "cat > \"%1\"\n")
+                                                      .arg(capturedJsonPath)
                                                       .toUtf8();
                         f.write(script);
                         f.close();

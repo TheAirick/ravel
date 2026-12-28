@@ -542,7 +542,6 @@ private:
                 "a{position:fixed;inset:0;display:block;width:100%;height:100%;color:#fff;font:600 24px sans-serif;padding:24px}</style>"
                 "</head><body><a href=\"" + hostIp + "/url-redirect-meta?q=" + encOnce + "\">Once InTab Meta</a></body></html>");
         } else if (path == "/gmail-window-open-click") {
-            QByteArray const encOnce = QUrl::toPercentEncoding(QString::fromLatin1(hostLocal + "/once-dest?case=winopen"));
             sendResponse(clientFd,
                 "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Gmail Window Open Click</title>"
                 "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#1e293b;color:#fff}"
@@ -738,16 +737,13 @@ class LinkRoutingPromoteSpy final : public QObject {
     Q_OBJECT
 public:
     int tabId { -1 };
-    QString workspaceId;
     void reset()
     {
         tabId = -1;
-        workspaceId.clear();
     }
 public slots:
-    void onPromoted(QString const& wsId, QString const&, int createdTabId)
+    void onPromoted(QString const&, QString const&, int createdTabId)
     {
-        workspaceId = wsId;
         tabId = createdTabId;
     }
 };

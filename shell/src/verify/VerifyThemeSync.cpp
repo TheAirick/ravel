@@ -101,7 +101,7 @@ struct VerifyThemeSyncState final : std::enable_shared_from_this<VerifyThemeSync
                     if (probeInFlight)
                         return;
                     probeInFlight = true;
-                    view->evaluateJavaScript(probeScript, [&, self, failTheme](QString const& raw) {
+                    view->evaluateJavaScript(probeScript, [&, self](QString const& raw) {
                         probeInFlight = false;
                         lastProbeRaw = raw;
                         if (completed)

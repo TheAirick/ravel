@@ -6,11 +6,9 @@
 #include <QJSEngine>
 #include <QJSValue>
 #include <QQmlEngine>
-#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
-#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QXmlStreamReader>
@@ -18,7 +16,6 @@
 #include <algorithm>
 #include <iostream>
 #include <map>
-#include <vector>
 
 namespace {
 

@@ -42,7 +42,6 @@
 
 #if defined(RAVEL_HAS_QT_DBUS)
 #    include <QDBusConnection>
-#    include <QDBusConnectionInterface>
 #    include <QDBusMessage>
 #    include <QDBusObjectPath>
 #    include <QDBusVirtualObject>

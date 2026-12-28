@@ -1,69 +1,31 @@
-// RAV-56: known-bug repros (expected-fail) and a TabManager structure fuzzer.
-//
-// Every check in this file reproduces a bug that is logged but not fixed yet. The binary exits 0
-// while each bug still reproduces (XFAIL). When a fix lands, its check starts passing (XPASS) and
-// the binary fails on purpose: move that check into the real suite (test_tab_model.cpp etc.) as a
-// normal assertion and delete it here.
-//
-//   ravel-known-bugs-tests            run the repros (XFAIL = still broken, XPASS = fixed)
-//   ravel-known-bugs-tests --strict   treat XFAIL as failure too (shows what is still broken)
-//   ravel-known-bugs-tests --fuzz N [--steps S] [--seed FIRST]
-//                                     run N seeded random sidebar sessions and report the first
-//                                     invariant break per kind (exploration only, not in CTest)
+// RAV-56: seeded sidebar and media sessions. CTest runs both fuzzers in ravel-tabmodel-fuzz.
+// ravel-known-bugs-tests --fuzz N [--steps S] [--seed FIRST] [--trace]
 
 #include "config/RavelConfig.h"
 #include "lifecycle/DiscardSnapshot.h"
 #include "media/MediaController.h"
-#include "model/SessionStore.h"
 #include "model/TabManager.h"
 
 #include <QColor>
-#include <QCoreApplication>
-#include <QDir>
-#include <QFile>
-#include <QFileInfo>
 #include <QGuiApplication>
 #include <QHash>
-#include <QJsonArray>
-#include <QJsonDocument>
 #include <QJsonObject>
 #include <QMap>
 #include <QRandomGenerator>
-#include <QRegularExpression>
 #include <QSet>
 #include <QStringList>
-#include <QTemporaryDir>
 #include <QVariantMap>
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
-#include <functional>
 #include <iostream>
+#include <string>
 #include <utility>
 
 namespace {
 
-int xfailCount = 0;
-int xpassCount = 0;
-bool strictMode = false;
 bool traceMode = false;
-
-// `fixed` is true once the bug no longer reproduces.
-[[maybe_unused]] void known_bug(bool fixed, char const* id, char const* what)
-{
-    if (fixed) {
-        ++xpassCount;
-        std::cerr << "XPASS: " << id << ": " << what
-                  << " (bug looks fixed: move this check into the real suite)\n";
-        return;
-    }
-    ++xfailCount;
-    std::cout << "XFAIL: " << id << ": " << what << '\n';
-}
-
-// RAV56-CFG-1..4 (the shell's hand-written TOML subset read valid TOML differently from raveld)
-// were fixed by RAV-57 C1/M2 (toml++); their checks now live in test_tab_model.cpp
-// (test_config_reads_toml_like_raveld).
 
 // ---------------------------------------------------------------------------------------------
 // Structure fuzzer: random sidebar operations, then model invariants and a session round trip.
@@ -1012,9 +974,7 @@ int main(int argc, char* argv[])
     int fuzzSteps = 120;
     int fuzzSeed = 1000;
     for (int i = 1; i < argc; ++i) {
-        if (std::strcmp(argv[i], "--strict") == 0)
-            strictMode = true;
-        else if (std::strcmp(argv[i], "--fuzz") == 0 && i + 1 < argc)
+        if (std::strcmp(argv[i], "--fuzz") == 0 && i + 1 < argc)
             fuzzSessions = std::atoi(argv[++i]);
         else if (std::strcmp(argv[i], "--steps") == 0 && i + 1 < argc)
             fuzzSteps = std::atoi(argv[++i]);
@@ -1029,11 +989,6 @@ int main(int argc, char* argv[])
         return (rc1 != 0 || rc2 != 0) ? 1 : 0;
     }
 
-    std::cout << "ravel-known-bugs-tests: " << xfailCount << " known bug(s) still reproduce, "
-              << xpassCount << " look fixed\n";
-    if (xpassCount > 0)
-        return 1;
-    if (strictMode && xfailCount > 0)
-        return 1;
+    std::cout << "ravel-known-bugs-tests: no fuzz sessions requested (use --fuzz N)\n";
     return 0;
 }

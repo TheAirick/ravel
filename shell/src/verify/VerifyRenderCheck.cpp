@@ -1695,7 +1695,6 @@ struct RenderCheckState final : std::enable_shared_from_this<RenderCheckState> {
                         // Verify live rendered PipWindow keeps all 4 outer corner pixels transparent (alpha == 0)
                         // while proving an interior pixel is opaque (alpha == 255) once card & hover overlays have
                         // fully faded in (non-vacuous pixel check, zero dark square corner bleed, RAV-30).
-                        bool pipCornerCheckRan = false;
                         if (!Ravel::GlassBridge::isOffscreenPlatform()) {
                             auto* pipTopOv = pipWin->findChild<QQuickItem*>(QStringLiteral("pipTopOverlay"));
                             auto* pipBotOv = pipWin->findChild<QQuickItem*>(QStringLiteral("pipBottomOverlay"));
@@ -1738,9 +1737,7 @@ struct RenderCheckState final : std::enable_shared_from_this<RenderCheckState> {
                                 QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
                                 return;
                             }
-                            pipCornerCheckRan = true;
                         }
-                        Q_UNUSED(pipCornerCheckRan);
 
                         // RAV-30 regression check: realistic YouTube-style PiP viewport resize, all-4-corners
                         // non-crop verification, continuous setInterval style-mutation guard, #secondary sidebar

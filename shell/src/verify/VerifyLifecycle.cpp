@@ -512,7 +512,6 @@ bool runVerifyLifecycle(VerifyContext& ctx)
                 int directPids = 0;
                 int scopedPids = 0;
                 QStringList placementProblems;
-                auto pidRssAnonKb = [&](qint64 pid) -> qint64 { return rssAnonKb({ pid }); };
                 auto chargedOutsideKb = [&](QList<int> const& tabs, QStringList& notes, qint64& allowedKb) -> qint64 {
                     QSet<qint64> pids;
                     for (int tid : tabs) {
@@ -549,7 +548,7 @@ bool runVerifyLifecycle(VerifyContext& ctx)
                         qint64 const scopeAnon = static_cast<qint64>(Ravel::CgroupFreezer::parseMemoryStat(stat.readAll()).value(QStringLiteral("anon")) / 1024);
                         qint64 rssSum = 0;
                         for (qint64 pid : members) {
-                            qint64 const rss = pidRssAnonKb(pid);
+                            qint64 const rss = rssAnonKb({ pid });
                             if (rss < 0)
                                 continue; // gone since the scope was listed
                             rssSum += rss;
@@ -588,7 +587,7 @@ bool runVerifyLifecycle(VerifyContext& ctx)
                     return filled ? view : nullptr;
                 };
                 // Freezes and compresses `tabs` (hidden), then fills in the case.
-                auto sleepAndMeasure = [&](MemCase& c, QList<int> const& tabs, bool requireBig) {
+                auto sleepAndMeasure = [&](MemCase& c, QList<int> const& tabs) {
                     auto& freezer = lifecycle->freezer();
                     tabMgr->activateTab(tabB);
                     pumpMs(200);
@@ -653,7 +652,7 @@ bool runVerifyLifecycle(VerifyContext& ctx)
                     qint64 const allowedOutside = startupKb;
                     c.ok = frozen && compressed && c.beforeKb > 0 && c.afterKb >= 0
                         && c.outsideKb >= 0 && c.outsideKb <= allowedOutside && placedSmall
-                        && (!requireBig || c.beforeKb >= 150 * 1024) && drop >= 50.0;
+                        && c.beforeKb >= 150 * 1024 && drop >= 50.0;
                     c.detail = QStringLiteral("%1: RssAnon %2 MB -> %3 MB (-%4%), %5 KB charged outside the renderers' own scopes (allowed %6 KB); frozen=%7 compressed=%8; %9")
                                    .arg(c.name)
                                    .arg(c.beforeKb / 1024)
@@ -663,16 +662,13 @@ bool runVerifyLifecycle(VerifyContext& ctx)
                                    .arg(allowedOutside)
                                    .arg(frozen ? "true" : "false", compressed ? "true" : "false", notes.join(QStringLiteral("; ")));
                 };
-                QString const plainUrlD = lifecyclePlainUrlD;
-                QString const heavyUrlE = lifecycleHeavyUrlE;
-                QString const heavyUrlF = lifecycleHeavyUrlF;
 
                 // heavy
                 {
                     MemCase c { QStringLiteral("heavy") };
-                    int const tid = tabMgr->createTab(heavyUrlE, true, -1, true);
+                    int const tid = tabMgr->createTab(lifecycleHeavyUrlE, true, -1, true);
                     if (waitHeavy(tid))
-                        sleepAndMeasure(c, { tid }, /*requireBig=*/true);
+                        sleepAndMeasure(c, { tid });
                     else
                         c.detail = QStringLiteral("heavy: the page never filled");
                     memCases.append(c);
@@ -682,9 +678,9 @@ bool runVerifyLifecycle(VerifyContext& ctx)
                 // shared
                 {
                     MemCase c { QStringLiteral("shared") };
-                    int const t1 = tabMgr->createTab(heavyUrlF, true, -1, true);
+                    int const t1 = tabMgr->createTab(lifecycleHeavyUrlF, true, -1, true);
                     auto* v1 = waitHeavy(t1);
-                    int const t2 = tabMgr->createTab(heavyUrlF + QStringLiteral("?second"), true, -1, true);
+                    int const t2 = tabMgr->createTab(lifecycleHeavyUrlF + QStringLiteral("?second"), true, -1, true);
                     auto* v2 = waitHeavy(t2);
                     bool const shared = v1 && v2 && v1->webContentPid() == v2->webContentPid();
                     if (v1 && v2) {
@@ -699,7 +695,7 @@ bool runVerifyLifecycle(VerifyContext& ctx)
                         tabMgr->setTabSleepLevel(t2, QStringLiteral("doze"));
                         lifecycle->sleepTabNow(t2);
                         pumpMs(300);
-                        sleepAndMeasure(c, { t1, t2 }, /*requireBig=*/true);
+                        sleepAndMeasure(c, { t1, t2 });
                         c.detail += QStringLiteral("; one renderer for both tabs=%1").arg(shared ? "true" : "false");
                     } else {
                         c.detail = QStringLiteral("shared: a page never filled");
@@ -712,7 +708,7 @@ bool runVerifyLifecycle(VerifyContext& ctx)
                 // cross-site
                 {
                     MemCase c { QStringLiteral("cross-site") };
-                    int const tid = tabMgr->createTab(plainUrlD, true, -1, true);
+                    int const tid = tabMgr->createTab(lifecyclePlainUrlD, true, -1, true);
                     Ravel::RavelWebViewItem* view = nullptr;
                     pumpUntil([&]() {
                         view = tabMgr->webViewForTab(tid);
@@ -720,11 +716,11 @@ bool runVerifyLifecycle(VerifyContext& ctx)
                     }, 8000);
                     qint64 const firstPid = view ? view->webContentPid() : 0;
                     if (view)
-                        view->loadUrl(heavyUrlE + QStringLiteral("?cross-site"));
+                        view->loadUrl(lifecycleHeavyUrlE + QStringLiteral("?cross-site"));
                     bool const filled = view && waitHeavy(tid);
                     qint64 const secondPid = view ? view->webContentPid() : 0;
                     if (filled)
-                        sleepAndMeasure(c, { tid }, /*requireBig=*/true);
+                        sleepAndMeasure(c, { tid });
                     else
                         c.detail = QStringLiteral("cross-site: the page never filled");
                     c.detail += QStringLiteral("; new renderer=%1 (%2 -> %3)").arg(firstPid != secondPid ? "true" : "false").arg(firstPid).arg(secondPid);
@@ -735,7 +731,7 @@ bool runVerifyLifecycle(VerifyContext& ctx)
                 // popup
                 {
                     MemCase c { QStringLiteral("popup") };
-                    int const opener = tabMgr->createTab(plainUrlD + QStringLiteral("?opener"), true, -1, true);
+                    int const opener = tabMgr->createTab(lifecyclePlainUrlD + QStringLiteral("?opener"), true, -1, true);
                     Ravel::RavelWebViewItem* openerView = nullptr;
                     pumpUntil([&]() {
                         openerView = tabMgr->webViewForTab(opener);
@@ -750,7 +746,7 @@ bool runVerifyLifecycle(VerifyContext& ctx)
                     if (openerView) {
                         evalJsSync(openerView, QStringLiteral(
                             "(document.body.innerHTML = '<div id=\"pop\" style=\"position:fixed;inset:0;background:#cde\" "
-                            "onclick=\"window.open(\\'%1?popup\\', \\'lifecycle_popup\\', \\'width=600,height=400\\')\">open</div>', 'ok')").arg(heavyUrlF));
+                            "onclick=\"window.open(\\'%1?popup\\', \\'lifecycle_popup\\', \\'width=600,height=400\\')\">open</div>', 'ok')").arg(lifecycleHeavyUrlF));
                         pumpMs(200);
                         QPointF const c = openerView->mapToScene(QPointF(openerView->width() * 0.5, openerView->height() * 0.5));
                         QMouseEvent press(QEvent::MouseButtonPress, c, c, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
@@ -767,7 +763,7 @@ bool runVerifyLifecycle(VerifyContext& ctx)
                         return popup >= 0;
                     }, 5000);
                     if (popup >= 0 && waitHeavy(popup))
-                        sleepAndMeasure(c, { popup }, /*requireBig=*/true);
+                        sleepAndMeasure(c, { popup });
                     else
                         c.detail = popup >= 0 ? QStringLiteral("popup: the page never filled") : QStringLiteral("popup: window.open opened no tab");
                     memCases.append(c);

@@ -27,8 +27,6 @@
 #include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
-#include <QUrl>
-#include <QUrlQuery>
 #include <QVector>
 
 #include <algorithm>

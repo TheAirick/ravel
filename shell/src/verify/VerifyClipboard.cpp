@@ -1,4 +1,3 @@
-#include "config/RavelConfig.h"
 #include "engine/RavelWebViewItem.h"
 #include "model/TabManager.h"
 #include "verify/LoopbackVerifyHttpServer.h"
@@ -22,7 +21,6 @@
 #include <QMouseEvent>
 #include <QPointF>
 #include <QQmlApplicationEngine>
-#include <QQmlError>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QRgb>
@@ -118,7 +116,7 @@ bool runVerifyClipboard(VerifyContext& ctx)
 
                 // Step 1: Tab 1 Gmail-like verification code -> select & Ctrl+C (with Linux Qt "\x03" control char)
                 clipboard->setText(QStringLiteral("STALE-CLIPBOARD"), QClipboard::Clipboard);
-                int const gmailTabId = tabMgr->createTab(gmailUrl, true);
+                tabMgr->createTab(gmailUrl, true);
                 Ravel::RavelWebViewItem* gmailView = nullptr;
                 bool const gmailReady = waitUntil([&]() {
                     gmailView = tabMgr->activeWebView();
@@ -144,7 +142,7 @@ bool runVerifyClipboard(VerifyContext& ctx)
                 reportStep(QStringLiteral("1.gmail-ctrl-c"), step1Ok, step1Detail);
 
                 // Step 2: Tab 2 Netflix-like OTP input + multi-box onpaste listener -> Ctrl+V (with Linux Qt "\x16")
-                int const netflixTabId = tabMgr->createTab(netflixUrl, true);
+                tabMgr->createTab(netflixUrl, true);
                 Ravel::RavelWebViewItem* netflixView = nullptr;
                 bool const netflixReady = waitUntil([&]() {
                     netflixView = tabMgr->activeWebView();
@@ -457,8 +455,6 @@ bool runVerifyClipboard(VerifyContext& ctx)
                 }
                 reportStep(QStringLiteral("6.mouse-drag-and-dblclick-selection"), step6Ok, step6Detail);
 
-                (void)gmailTabId;
-                (void)netflixTabId;
                 if (clipFailures > 0) {
                     std::cerr << "ravel-shell: verify-clipboard FAILED (" << clipFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
