@@ -286,7 +286,6 @@ set(_ravel_main_components
     AnimatedDownloadIcon.qml
     AnimatedDropArrow.qml
     AnimatedFolderIcon.qml
-    AnimatedGearIcon.qml
     AnimatedMediaPlayIcon.qml
     AnimatedNavArrow.qml
     AnimatedPlusIcon.qml

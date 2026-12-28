@@ -898,11 +898,32 @@ int main(int argc, char* argv[])
     const bool verifyFrostedPeek = parser.isSet(verifyFrostedPeekOption);
     const bool temporaryProfile = parser.isSet(temporaryProfileOption);
     const bool resetSession = parser.isSet(resetSessionOption);
+    // Sandboxed verification gates that fail on any QML warning emitted during the event loop.
+    const bool sandboxedQmlWarningVerify = verifySettings || verifyThemeSync || verifyLifecycle
+        || verifySleepUi || verifyMediaSpaces || verifyPalette || verifyIcons
+        || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead
+        || verifyPrivateSession || verifyScreenShare || verifySessionCookies
+        || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts
+        || verifyZoom || verifyGlass || verifyTileFolders || verifyTabDrag || verifySplitView
+        || verifyWelcome || verifyImport || verifyReader || verifySpaceOrganizer
+        || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect
+        || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload
+        || verifyAddressRetry || verifyMiniRavelMove || verifyMiniRavels || motionHarness;
+    // Sandboxed verification/capture modes that use a throwaway XDG sandbox without the
+    // end-of-loop QML-warning exit gate (live/public pages or SmartResumeVerify self-gating).
+    const bool sandboxedNonQmlGateVerify = verifyResume || verifyMediaWake || verifyResumeLive
+        || readmeShots;
+    // Every mode that runs inside a temporary XDG config/state/data sandbox (verifyConfigSandboxDir).
+    // Intentionally excludes --smoke-test, --render-check (+ sub-flags), and --verify-peek (which
+    // manages its own verifyPeekTempDir with config persistence disabled).
+    const bool needsVerifySandbox = sandboxedQmlWarningVerify || sandboxedNonQmlGateVerify;
     const bool anyVerifyFlag = exerciseHoverOverlay || verifyRoundedCorners || verifyFrostedPeek
-        || verifyHtmlFullscreen || verifyUnload || verifyMediaMpris || verifyPeek || verifyThemeSync
-        || verifySettings || verifyLifecycle || verifyResume || verifyMediaWake || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions
-        || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyScreenShare || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyTabDrag || verifySplitView || verifyWelcome || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || verifyAddressRetry || verifyMiniRavelMove || verifyMiniRavels
-        || readmeShots || motionHarness;
+        || verifyHtmlFullscreen || verifyUnload || verifyMediaMpris || verifyPeek
+        || needsVerifySandbox;
+    // Modes that fail with exit code 1 if any QML warning occurred during the event loop.
+    // Intentionally excludes sandboxedNonQmlGateVerify (--verify-resume, --verify-media-wake,
+    // --verify-resume-live, --readme-shots).
+    const bool failOnQmlWarnings = smokeTest || renderCheck || verifyPeek || sandboxedQmlWarningVerify;
     const bool sessionPersistenceEnabled = !temporaryProfile
         && !smokeTest
         && !renderCheck
@@ -942,7 +963,7 @@ int main(int argc, char* argv[])
     QString verifySandboxThemePath;
     QString verifySandboxSessionPath;
     QString verifySandboxDownloadsDir;
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifyMediaWake || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyScreenShare || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyTabDrag || verifySplitView || verifyWelcome || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || verifyAddressRetry || verifyMiniRavelMove || verifyMiniRavels || readmeShots || motionHarness) {
+    if (needsVerifySandbox) {
         verifyConfigSandboxDir.emplace(QDir::tempPath() + QStringLiteral("/rav-vs-XXXXXX"));
         if (!verifyConfigSandboxDir->isValid()) {
             std::cerr << "ravel-shell: failed to create temporary sandbox dir for verification\n";
@@ -987,7 +1008,7 @@ int main(int argc, char* argv[])
         Ravel::makeMissingBaseFolders();
 
     auto* config = Ravel::RavelConfig::instance();
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifyMediaWake || verifySleepUi || verifyMediaSpaces || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyScreenShare || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyTabDrag || verifySplitView || verifyWelcome || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || verifyAddressRetry || verifyMiniRavelMove || verifyMiniRavels || readmeShots || motionHarness) {
+    if (verifyConfigSandboxDir.has_value()) {
         config->loadFromPaths(verifySandboxConfigPath, verifySandboxThemePath, /*watchFiles=*/true);
         config->setPersistenceEnabled(true);
     } else {
@@ -1157,7 +1178,7 @@ int main(int argc, char* argv[])
     bool const oneLinkFromAnotherApp = !peekFlag && positionalArgs.size() == 1 && !initialUrl.isEmpty()
         && !handoffSocketPath.isEmpty() && !launchWantsOwnStart;
     const bool startInPeekMode = !smokeTest && !renderCheck && !printGraphicsInfo
-        && !verifySettings && !verifyLifecycle && !verifyResume && !verifyMediaWake && !verifySleepUi && !verifyMediaSpaces && !verifyResumeLive && !verifyPalette && !verifyIcons && !verifyPopouts && !verifyZoom && !verifyGlass && !verifyTileFolders && !verifyTabDrag && !verifySplitView && !verifyImport && !verifyReader && !verifySpaceOrganizer && !verifyLinkRouting && !verifyStartPage && !verifyCrash && !verifySelect && !verifyDownloadFlood && !verifyContentBlocker && !verifyBeforeUnload && !verifyScreenShare && !verifyAddressRetry && !verifyMiniRavelMove && !verifyMiniRavels && !verifySessionCookies && !readmeShots && !motionHarness
+        && !needsVerifySandbox
         && ((linkGoesToMiniRavel && (peekFlag || oneLinkFromAnotherApp)) || verifyPeek);
     Ravel::GlassBridge::configureAlphaBuffer(config->glassMode());
     config->setStartupAlphaBuffer(config->glassMode().compare(QStringLiteral("off"), Qt::CaseInsensitive) != 0);
@@ -2339,7 +2360,7 @@ int main(int argc, char* argv[])
         paletteServer.stop();
         shellHandoff.stop();
 
-        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle || verifySleepUi || verifyMediaSpaces || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyPrivateSession || verifyScreenShare || verifySessionCookies || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyZoom || verifyGlass || verifyTileFolders || verifyTabDrag || verifySplitView || verifyWelcome || verifyImport || verifyReader || verifySpaceOrganizer || verifyLinkRouting || verifyStartPage || verifyCrash || verifySelect || verifyDownloadFlood || verifyContentBlocker || verifyBeforeUnload || verifyAddressRetry || verifyMiniRavelMove || verifyMiniRavels || motionHarness) && !qmlWarnings.isEmpty()) {
+        if (failOnQmlWarnings && !qmlWarnings.isEmpty()) {
             std::cerr << "ravel-shell: encountered " << qmlWarnings.size()
                       << " QML warning(s) during event loop\n";
             exitCode = 1;
