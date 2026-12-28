@@ -224,7 +224,6 @@ Window {
             AnimatedReloadIcon { id: animReload; objectName: "vReload" }
             AnimatedNavArrow { id: animNavBack; objectName: "vNavBack"; direction: "back" }
             AnimatedNavArrow { id: animNavFwd; objectName: "vNavFwd"; direction: "forward"; variant: "arrow" }
-            AnimatedGearIcon { id: animGear; objectName: "vGear" }
             AnimatedDownloadIcon { id: animDownload; objectName: "vDownload" }
             AnimatedMediaPlayIcon { id: animPlay; objectName: "vPlay"; opticalSize: 16 }
             AnimatedMediaPlayIcon { id: animPlay20; objectName: "vPlay20"; opticalSize: 20 }
@@ -560,7 +559,6 @@ Window {
                 auto* vSidebar = sheetWin->findChild<QQuickItem*>(QStringLiteral("vSidebar"));
                 auto* vReload = sheetWin->findChild<QQuickItem*>(QStringLiteral("vReload"));
                 auto* vNavBack = sheetWin->findChild<QQuickItem*>(QStringLiteral("vNavBack"));
-                auto* vGear = sheetWin->findChild<QQuickItem*>(QStringLiteral("vGear"));
                 auto* vDownload = sheetWin->findChild<QQuickItem*>(QStringLiteral("vDownload"));
                 auto* vPlay = sheetWin->findChild<QQuickItem*>(QStringLiteral("vPlay"));
                 auto* vCopy = sheetWin->findChild<QQuickItem*>(QStringLiteral("vCopy"));
@@ -570,7 +568,7 @@ Window {
                 auto* vDrop = sheetWin->findChild<QQuickItem*>(QStringLiteral("vDrop"));
                 auto* vSound = sheetWin->findChild<QQuickItem*>(QStringLiteral("vSound"));
 
-                bool const allAnimatedFound = vFolder && vSidebar && vReload && vNavBack && vGear
+                bool const allAnimatedFound = vFolder && vSidebar && vReload && vNavBack
                     && vDownload && vPlay && vCopy && vClose && vPlus && vSparkle && vDrop && vSound;
 
                 // ---- Step 2: Full motion completes to pixel-exact rest poses ----
@@ -586,7 +584,6 @@ Window {
                         vClose->setProperty("mode", QStringLiteral("minus"));
                         vSound->setProperty("muted", true);
                         QMetaObject::invokeMethod(vNavBack, "impulse");
-                        QMetaObject::invokeMethod(vGear, "impulse");
                         QMetaObject::invokeMethod(vDownload, "pulse");
                         QMetaObject::invokeMethod(vPlus, "impulse");
                         QMetaObject::invokeMethod(vSparkle, "impulse");
@@ -598,7 +595,6 @@ Window {
                                 && !vSidebar->property("animating").toBool()
                                 && !vReload->property("animating").toBool()
                                 && !vNavBack->property("animating").toBool()
-                                && !vGear->property("animating").toBool()
                                 && !vDownload->property("animating").toBool()
                                 && !vPlay->property("animating").toBool()
                                 && !vCopy->property("animating").toBool()
@@ -615,7 +611,6 @@ Window {
                             && qFuzzyCompare(vSidebar->property("barX").toReal(), 5.5)
                             && qFuzzyIsNull(vReload->property("angle").toReal())
                             && qFuzzyIsNull(vNavBack->property("offsetX").toReal())
-                            && qFuzzyIsNull(vGear->property("angle").toReal())
                             && qFuzzyIsNull(vDownload->property("arrowOffsetY").toReal())
                             && qFuzzyCompare(vPlay->property("progress").toReal() + 1.0, 2.0)
                             && vCopy->property("visualState").toString() == QLatin1String("check")
@@ -629,11 +624,10 @@ Window {
                         QStringLiteral("2.animated-full-motion"),
                         fullOk,
                         allAnimatedFound
-                            ? QStringLiteral("folder=%1 barX=%2 reloadAngle=%3 gearAngle=%4 play=%5 copy=%6")
+                            ? QStringLiteral("folder=%1 barX=%2 reloadAngle=%3 play=%4 copy=%5")
                                   .arg(vFolder->property("progress").toReal())
                                   .arg(vSidebar->property("barX").toReal())
                                   .arg(vReload->property("angle").toReal())
-                                  .arg(vGear->property("angle").toReal())
                                   .arg(vPlay->property("progress").toReal())
                                   .arg(vCopy->property("visualState").toString())
                             : QStringLiteral("missing animated components"));
@@ -654,7 +648,6 @@ Window {
                         vSound->setProperty("muted", false);
                         vReload->setProperty("loading", true);
                         QMetaObject::invokeMethod(vNavBack, "impulse");
-                        QMetaObject::invokeMethod(vGear, "impulse");
                         QMetaObject::invokeMethod(vDownload, "pulse");
                         QMetaObject::invokeMethod(vPlus, "impulse");
                         QMetaObject::invokeMethod(vSparkle, "impulse");
@@ -665,7 +658,6 @@ Window {
                             && !vSidebar->property("animating").toBool()
                             && !vReload->property("animating").toBool()
                             && !vNavBack->property("animating").toBool()
-                            && !vGear->property("animating").toBool()
                             && !vDownload->property("animating").toBool()
                             && !vPlay->property("animating").toBool()
                             && !vCopy->property("animating").toBool()
