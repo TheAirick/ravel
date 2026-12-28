@@ -202,6 +202,8 @@ mod tests {
     use std::io::{BufReader, BufWriter};
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::{UnixListener, UnixStream};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
     use std::thread;
 
     struct FakeEngine;
@@ -462,6 +464,91 @@ mod tests {
             .expect("read response")
             .expect("non-empty response");
         serde_json::from_str(&line).expect("parse response")
+    }
+
+    struct MockIpcServer {
+        path: PathBuf,
+        hits: Arc<AtomicUsize>,
+        stop: mpsc::Sender<()>,
+        worker: thread::JoinHandle<()>,
+    }
+
+    impl MockIpcServer {
+        fn bind(
+            path: PathBuf,
+            respond: impl Fn(RequestEnvelope) -> ResponseEnvelope + Send + 'static,
+        ) -> Self {
+            let parent = path.parent().expect("mock socket directory");
+            fs::create_dir_all(parent).expect("create mock socket directory");
+            fs::set_permissions(parent, fs::Permissions::from_mode(0o700)).expect("chmod 0700");
+            let listener = UnixListener::bind(&path).expect("bind mock socket");
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("chmod 0600");
+            listener.set_nonblocking(true).expect("nonblocking");
+
+            let hits = Arc::new(AtomicUsize::new(0));
+            let accepted = Arc::clone(&hits);
+            // Dropping the sender also stops the worker if the test panics.
+            let (stop, stopped) = mpsc::channel();
+            let worker = thread::spawn(move || loop {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        accepted.fetch_add(1, Ordering::SeqCst);
+                        stream
+                            .set_read_timeout(Some(Duration::from_secs(2)))
+                            .expect("read timeout");
+                        let line = read_bounded_line(&mut BufReader::new(&stream), MAX_FRAME_BYTES)
+                            .expect("read request")
+                            .expect("non-empty request");
+                        let req = serde_json::from_str(&line).expect("parse request");
+                        write_ndjson_frame(
+                            &mut BufWriter::new(stream),
+                            &respond(req),
+                            MAX_FRAME_BYTES,
+                        )
+                        .expect("write response");
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        if stopped.recv_timeout(Duration::from_millis(5))
+                            != Err(mpsc::RecvTimeoutError::Timeout)
+                        {
+                            break;
+                        }
+                    }
+                    Err(e) => panic!("mock accept error: {e}"),
+                }
+            });
+            Self {
+                path,
+                hits,
+                stop,
+                worker,
+            }
+        }
+
+        fn hits(&self) -> usize {
+            self.hits.load(Ordering::SeqCst)
+        }
+
+        fn finish(self) {
+            drop(self.stop);
+            self.worker.join().expect("join mock server");
+            fs::remove_file(self.path).expect("remove mock socket");
+        }
+    }
+
+    fn leave_for_user_payload(lf: ravel_ipc::LeaveForUserRequest) -> ResponsePayload {
+        use ravel_ipc::AgentResponse;
+        ResponsePayload::Agent(Box::new(AgentResponse {
+            ok: true,
+            status: "ok".to_owned(),
+            tab_id: lf.tab_id.parse::<i64>().ok(),
+            space: Some("Automation".to_owned()),
+            left_for_user: Some(true),
+            left_by: lf.agent_name,
+            lifecycle_state: Some("discarded".to_owned()),
+            is_loaded: Some(false),
+            ..AgentResponse::default()
+        }))
     }
 
     #[test]
@@ -1036,26 +1123,10 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("tempdir");
         let daemon_sock = dir.path().join("ravel").join("socket");
-        let mock_palette_dir = dir.path().join("mock-palette");
-        fs::create_dir_all(&mock_palette_dir).expect("mkdir mock palette");
-        fs::set_permissions(&mock_palette_dir, fs::Permissions::from_mode(0o700))
-            .expect("chmod 0700");
-        let mock_palette_sock = mock_palette_dir.join("palette.sock");
-
-        // Start a mock 0600 temp palette socket returning a sentinel tab item & exec reply.
-        let mock_listener = UnixListener::bind(&mock_palette_sock).expect("bind mock palette.sock");
-        fs::set_permissions(&mock_palette_sock, fs::Permissions::from_mode(0o600))
-            .expect("chmod 0600");
-        let mock_thread = thread::spawn(move || {
-            for _ in 0..2 {
-                let (stream, _) = mock_listener.accept().expect("accept forwarded request");
-                let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
-                let mut writer = BufWriter::new(stream);
-                let line = read_bounded_line(&mut reader, MAX_FRAME_BYTES)
-                    .expect("read req")
-                    .expect("non-empty req");
-                let req: RequestEnvelope = serde_json::from_str(&line).expect("parse req");
-                let resp = match req.command {
+        let mock =
+            MockIpcServer::bind(
+                dir.path().join("mock-palette/palette.sock"),
+                move |req| match req.command {
                     Command::PaletteList(_) => ResponseEnvelope::ok(
                         req.id,
                         ResponsePayload::PaletteItems {
@@ -1089,10 +1160,8 @@ mod tests {
                         ravel_ipc::ErrorCode::InvalidRequest,
                         "unexpected",
                     ),
-                };
-                write_ndjson_frame(&mut writer, &resp, MAX_FRAME_BYTES).expect("write resp");
-            }
-        });
+                },
+            );
 
         let mut cfg = RavelConfig::default();
         cfg.automation.enabled = false;
@@ -1103,7 +1172,7 @@ mod tests {
             cfg,
             None,
             false,
-            PaletteSocketTarget::Custom(mock_palette_sock.clone()),
+            PaletteSocketTarget::Custom(mock.path.clone()),
             Arc::new(FakeEngine),
             false,
         )
@@ -1148,8 +1217,8 @@ mod tests {
             other => panic!("expected forwarded PaletteExecuted, got: {other:?}"),
         }
 
-        mock_thread.join().expect("join mock palette thread");
-        let _ = fs::remove_file(&mock_palette_sock);
+        assert_eq!(mock.hits(), 2);
+        mock.finish();
 
         // 2. Custom temp palette socket removed -> deterministic fallback to daemon state!
         let fallback_resp = send_ipc(
@@ -1212,10 +1281,6 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("tempdir");
         let daemon_sock = dir.path().join("ravel").join("socket");
-        let mock_auto_dir = dir.path().join("mock-auto");
-        fs::create_dir_all(&mock_auto_dir).expect("mkdir mock auto");
-        fs::set_permissions(&mock_auto_dir, fs::Permissions::from_mode(0o700)).expect("chmod 0700");
-        let mock_auto_sock = mock_auto_dir.join("automation.sock");
 
         // 1. Global kill switch off -> denied with automation_disabled (never touches live socket!).
         let disabled_cfg = RavelConfig::from_toml_str(
@@ -1270,72 +1335,57 @@ mod tests {
         h_off.join().expect("join off server");
 
         // 2. Enabled config with isolated mock automation.sock -> tests policy guards + forwarding.
-        let mock_listener = UnixListener::bind(&mock_auto_sock).expect("bind mock automation.sock");
-        fs::set_permissions(&mock_auto_sock, fs::Permissions::from_mode(0o600))
-            .expect("chmod 0600");
-        let mock_thread = thread::spawn(move || {
-            for _ in 0..2 {
-                let (stream, _) = mock_listener
-                    .accept()
-                    .expect("accept forwarded automation req");
-                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
-                let mut writer = BufWriter::new(stream);
-                let line = read_bounded_line(&mut reader, MAX_FRAME_BYTES)
-                    .expect("read req")
-                    .expect("non-empty req");
-                let req: RequestEnvelope = serde_json::from_str(&line).expect("parse req");
-                let resp = match req.command {
-                    Command::Read(r) => ResponseEnvelope::ok(
-                        req.id,
-                        ResponsePayload::AuthRead(Box::new(AuthReadResponse {
-                            ok: true,
-                            status: "ok".to_owned(),
-                            reason: None,
-                            message: None,
-                            space: r.space,
-                            tab_id: None,
-                            source: Some("auth_read".to_owned()),
-                            url: r.url.clone(),
-                            final_url: r.url,
-                            title: Some("Signed-In Dashboard".to_owned()),
-                            fetched_at: Some("2026-12-13T00:00:00Z".to_owned()),
-                            markdown: Some("# Welcome Back\n\nSecret queue".to_owned()),
-                            text: Some("Welcome Back Secret queue".to_owned()),
-                            embedded: if r.include_embedded {
-                                Some(
-                                    serde_json::json!({ "caption_tracks": [{ "language_code": "en" }] }),
-                                )
-                            } else {
-                                None
-                            },
-                            surfaced: None,
-                            attention_requested: None,
-                            truncated: None,
-                            logins: None,
-                            untrusted: None,
-                        })),
-                    ),
-                    Command::OpenVisible(ov) => ResponseEnvelope::ok(
-                        req.id,
-                        ResponsePayload::OpenedVisible(OpenVisibleResponse {
-                            ok: true,
-                            status: "ok".to_owned(),
-                            reason: None,
-                            message: None,
-                            space: ov.space,
-                            space_id: Some("automation".to_owned()),
-                            tab_id: Some(7),
-                            url: Some(ov.url),
-                            attention_requested: None,
-                        }),
-                    ),
-                    _ => ResponseEnvelope::error(
-                        req.id,
-                        ravel_ipc::ErrorCode::InvalidRequest,
-                        "unexpected",
-                    ),
-                };
-                write_ndjson_frame(&mut writer, &resp, MAX_FRAME_BYTES).expect("write resp");
+        let mock = MockIpcServer::bind(dir.path().join("mock-auto/automation.sock"), move |req| {
+            match req.command {
+                Command::Read(r) => ResponseEnvelope::ok(
+                    req.id,
+                    ResponsePayload::AuthRead(Box::new(AuthReadResponse {
+                        ok: true,
+                        status: "ok".to_owned(),
+                        reason: None,
+                        message: None,
+                        space: r.space,
+                        tab_id: None,
+                        source: Some("auth_read".to_owned()),
+                        url: r.url.clone(),
+                        final_url: r.url,
+                        title: Some("Signed-In Dashboard".to_owned()),
+                        fetched_at: Some("2026-12-13T00:00:00Z".to_owned()),
+                        markdown: Some("# Welcome Back\n\nSecret queue".to_owned()),
+                        text: Some("Welcome Back Secret queue".to_owned()),
+                        embedded: if r.include_embedded {
+                            Some(
+                                serde_json::json!({ "caption_tracks": [{ "language_code": "en" }] }),
+                            )
+                        } else {
+                            None
+                        },
+                        surfaced: None,
+                        attention_requested: None,
+                        truncated: None,
+                        logins: None,
+                        untrusted: None,
+                    })),
+                ),
+                Command::OpenVisible(ov) => ResponseEnvelope::ok(
+                    req.id,
+                    ResponsePayload::OpenedVisible(OpenVisibleResponse {
+                        ok: true,
+                        status: "ok".to_owned(),
+                        reason: None,
+                        message: None,
+                        space: ov.space,
+                        space_id: Some("automation".to_owned()),
+                        tab_id: Some(7),
+                        url: Some(ov.url),
+                        attention_requested: None,
+                    }),
+                ),
+                _ => ResponseEnvelope::error(
+                    req.id,
+                    ravel_ipc::ErrorCode::InvalidRequest,
+                    "unexpected",
+                ),
             }
         });
 
@@ -1364,7 +1414,7 @@ mod tests {
             None,
             false,
             PaletteSocketTarget::Disabled,
-            AutomationSocketTarget::Custom(mock_auto_sock.clone()),
+            AutomationSocketTarget::Custom(mock.path.clone()),
             Arc::new(FakeEngine),
             false,
         )
@@ -1551,8 +1601,8 @@ mod tests {
             other => panic!("expected ok OpenedVisible, got {other:?}"),
         }
 
-        mock_thread.join().expect("join mock automation thread");
-        let _ = fs::remove_file(&mock_auto_sock);
+        assert_eq!(mock.hits(), 2);
+        mock.finish();
 
         // 2f. When shell is gone -> clean shell_not_running
         let no_shell = send_ipc(
@@ -1761,9 +1811,6 @@ mod tests {
         use ravel_ipc::{
             AgentResponse, ErrorCode, LeaveForUserRequest, NavigateRequest, OpenTabRequest,
         };
-        use std::os::unix::net::UnixListener;
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::sync::Arc;
 
         let temp = tempfile::tempdir().expect("tempdir");
         let cfg_path = temp.path().join("config.toml");
@@ -1794,84 +1841,43 @@ allowed_domains = ["github.com"]
         .expect("write config");
 
         let daemon_sock = temp.path().join("ravel").join("socket");
-        let mock_auto_dir = temp.path().join("mock-auto");
-        fs::create_dir_all(&mock_auto_dir).expect("mkdir mock auto");
-        fs::set_permissions(&mock_auto_dir, fs::Permissions::from_mode(0o700)).expect("chmod 0700");
-        let mock_auto_sock = mock_auto_dir.join("automation.sock");
-
         // Mock live automation socket with an accept counter so we prove denied calls NEVER forward.
-        let listener = UnixListener::bind(&mock_auto_sock).expect("bind mock auto");
-        fs::set_permissions(&mock_auto_sock, fs::Permissions::from_mode(0o600))
-            .expect("chmod 0600");
-        listener.set_nonblocking(true).expect("nonblocking");
-        let hits = Arc::new(AtomicUsize::new(0));
-        let stop_mock = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let hits_clone = Arc::clone(&hits);
-        let stop_clone = Arc::clone(&stop_mock);
-        let mock_thread = thread::spawn(move || {
-            while !stop_clone.load(Ordering::SeqCst) {
-                match listener.accept() {
-                    Ok((stream, _)) => {
-                        hits_clone.fetch_add(1, Ordering::SeqCst);
-                        let write_stream = stream.try_clone().expect("clone");
-                        let mut reader = BufReader::new(stream);
-                        let mut writer = BufWriter::new(write_stream);
-                        let line = read_bounded_line(&mut reader, MAX_FRAME_BYTES)
-                            .expect("read")
-                            .expect("line");
-                        let req: RequestEnvelope = serde_json::from_str(&line).expect("req");
-                        let resp = match req.command {
-                            Command::CloseTab(ref ct) => {
-                                assert_eq!(ct.tab_id, "17");
-                                ResponseEnvelope::ok(
-                                    req.id,
-                                    ResponsePayload::Agent(Box::new(AgentResponse {
-                                        ok: true,
-                                        status: "ok".to_owned(),
-                                        tab_id: Some(17),
-                                        space: Some("Automation".to_owned()),
-                                        ..AgentResponse::default()
-                                    })),
-                                )
-                            }
-                            Command::OpenTab(ref ot) => ResponseEnvelope::ok(
-                                req.id,
-                                ResponsePayload::Agent(Box::new(AgentResponse {
-                                    ok: true,
-                                    status: "ok".to_owned(),
-                                    tab_id: Some(21),
-                                    space: Some("Automation".to_owned()),
-                                    url: Some(ot.url.clone()),
-                                    left_for_user: ot.leave_for_user.then_some(true),
-                                    left_by: ot.agent_name.clone(),
-                                    ..AgentResponse::default()
-                                })),
-                            ),
-                            Command::LeaveForUser(ref lf) => ResponseEnvelope::ok(
-                                req.id,
-                                ResponsePayload::Agent(Box::new(AgentResponse {
-                                    ok: true,
-                                    status: "ok".to_owned(),
-                                    tab_id: lf.tab_id.parse::<i64>().ok(),
-                                    space: Some("Automation".to_owned()),
-                                    left_for_user: Some(true),
-                                    left_by: lf.agent_name.clone(),
-                                    lifecycle_state: Some("discarded".to_owned()),
-                                    is_loaded: Some(false),
-                                    ..AgentResponse::default()
-                                })),
-                            ),
-                            other => panic!("unexpected forwarded cmd: {other:?}"),
-                        };
-                        write_ndjson_frame(&mut writer, &resp, MAX_FRAME_BYTES).expect("write");
+        let mock =
+            MockIpcServer::bind(
+                temp.path().join("mock-auto/automation.sock"),
+                move |req| match req.command {
+                    Command::CloseTab(ref ct) => {
+                        assert_eq!(ct.tab_id, "17");
+                        ResponseEnvelope::ok(
+                            req.id,
+                            ResponsePayload::Agent(Box::new(AgentResponse {
+                                ok: true,
+                                status: "ok".to_owned(),
+                                tab_id: Some(17),
+                                space: Some("Automation".to_owned()),
+                                ..AgentResponse::default()
+                            })),
+                        )
                     }
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(10));
+                    Command::OpenTab(ref ot) => ResponseEnvelope::ok(
+                        req.id,
+                        ResponsePayload::Agent(Box::new(AgentResponse {
+                            ok: true,
+                            status: "ok".to_owned(),
+                            tab_id: Some(21),
+                            space: Some("Automation".to_owned()),
+                            url: Some(ot.url.clone()),
+                            left_for_user: ot.leave_for_user.then_some(true),
+                            left_by: ot.agent_name.clone(),
+                            ..AgentResponse::default()
+                        })),
+                    ),
+                    Command::LeaveForUser(lf) => {
+                        ResponseEnvelope::ok(req.id, leave_for_user_payload(lf))
                     }
-                    Err(e) => panic!("mock accept error: {e}"),
-                }
-            }
-        });
+                    other => panic!("unexpected forwarded cmd: {other:?}"),
+                },
+            );
 
         let loaded = RavelConfig::load_from_path(&cfg_path).expect("load cfg");
         let server = DaemonServer::bind_with_socket_targets(
@@ -1880,7 +1886,7 @@ allowed_domains = ["github.com"]
             Some(cfg_path),
             false,
             PaletteSocketTarget::Disabled,
-            AutomationSocketTarget::Custom(mock_auto_sock),
+            AutomationSocketTarget::Custom(mock.path.clone()),
             Arc::new(FakeEngine),
             false,
         )
@@ -1956,7 +1962,7 @@ allowed_domains = ["github.com"]
         }
 
         assert_eq!(
-            hits.load(Ordering::SeqCst),
+            mock.hits(),
             0,
             "locally denied open_tab/navigate must never forward to live socket"
         );
@@ -1981,7 +1987,7 @@ allowed_domains = ["github.com"]
             }
             other => panic!("expected live Agent close_tab response, got {other:?}"),
         }
-        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(mock.hits(), 1);
 
         // 4. close_tab "tab_1" (legacy format) hits raveld legacy registry, NOT live socket!
         let legacy_close = send_ipc(
@@ -2002,7 +2008,7 @@ allowed_domains = ["github.com"]
             }
         ));
         assert_eq!(
-            hits.load(Ordering::SeqCst),
+            mock.hits(),
             1,
             "legacy tab_1 close_tab must not forward to live socket"
         );
@@ -2029,7 +2035,7 @@ allowed_domains = ["github.com"]
             }
             other => panic!("expected forwarded open_tab ok, got {other:?}"),
         }
-        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        assert_eq!(mock.hits(), 2);
 
         // 6. Allowed open_tab(leave_for_user: true) and leave_for_user forward to live socket!
         let ro_leave = send_ipc(
@@ -2073,7 +2079,7 @@ allowed_domains = ["github.com"]
             other => panic!("expected space_trust_off for leave_for_user, got {other:?}"),
         }
         assert_eq!(
-            hits.load(Ordering::SeqCst),
+            mock.hits(),
             2,
             "locally denied leave_for_user must never forward to live socket"
         );
@@ -2144,21 +2150,17 @@ allowed_domains = ["github.com"]
             }
             other => panic!("expected forwarded personal_full leave_for_user ok, got {other:?}"),
         }
-        assert_eq!(hits.load(Ordering::SeqCst), 5);
+        assert_eq!(mock.hits(), 5);
 
         sd.trigger();
         handle.join().expect("join daemon");
-        stop_mock.store(true, Ordering::SeqCst);
-        mock_thread.join().expect("join mock");
+        mock.finish();
     }
 
     #[test]
     fn rav176_leave_for_user_in_readonly_automation_space_forwards() {
         use crate::server::{AutomationSocketTarget, PaletteSocketTarget};
-        use ravel_ipc::{AgentResponse, LeaveForUserRequest};
-        use std::os::unix::net::UnixListener;
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::sync::Arc;
+        use ravel_ipc::LeaveForUserRequest;
 
         let temp = tempfile::tempdir().expect("tempdir");
         let cfg_path = temp.path().join("config.toml");
@@ -2177,57 +2179,16 @@ allowed_domains = ["github.com"]
         .expect("write config");
 
         let daemon_sock = temp.path().join("ravel").join("socket");
-        let mock_auto_dir = temp.path().join("mock-auto");
-        fs::create_dir_all(&mock_auto_dir).expect("mkdir mock auto");
-        fs::set_permissions(&mock_auto_dir, fs::Permissions::from_mode(0o700)).expect("chmod 0700");
-        let mock_auto_sock = mock_auto_dir.join("automation.sock");
-
-        let listener = UnixListener::bind(&mock_auto_sock).expect("bind mock auto");
-        fs::set_permissions(&mock_auto_sock, fs::Permissions::from_mode(0o600))
-            .expect("chmod 0600");
-        listener.set_nonblocking(true).expect("nonblocking");
-        let hits = Arc::new(AtomicUsize::new(0));
-        let stop_mock = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let hits_clone = Arc::clone(&hits);
-        let stop_clone = Arc::clone(&stop_mock);
-        let mock_thread = thread::spawn(move || {
-            while !stop_clone.load(Ordering::SeqCst) {
-                match listener.accept() {
-                    Ok((stream, _)) => {
-                        hits_clone.fetch_add(1, Ordering::SeqCst);
-                        let write_stream = stream.try_clone().expect("clone");
-                        let mut reader = BufReader::new(stream);
-                        let mut writer = BufWriter::new(write_stream);
-                        let line = read_bounded_line(&mut reader, MAX_FRAME_BYTES)
-                            .expect("read")
-                            .expect("line");
-                        let req: RequestEnvelope = serde_json::from_str(&line).expect("req");
-                        let resp = match req.command {
-                            Command::LeaveForUser(ref lf) => ResponseEnvelope::ok(
-                                req.id,
-                                ResponsePayload::Agent(Box::new(AgentResponse {
-                                    ok: true,
-                                    status: "ok".to_owned(),
-                                    tab_id: lf.tab_id.parse::<i64>().ok(),
-                                    space: Some("Automation".to_owned()),
-                                    left_for_user: Some(true),
-                                    left_by: lf.agent_name.clone(),
-                                    lifecycle_state: Some("discarded".to_owned()),
-                                    is_loaded: Some(false),
-                                    ..AgentResponse::default()
-                                })),
-                            ),
-                            other => panic!("unexpected forwarded cmd: {other:?}"),
-                        };
-                        write_ndjson_frame(&mut writer, &resp, MAX_FRAME_BYTES).expect("write");
+        let mock =
+            MockIpcServer::bind(
+                temp.path().join("mock-auto/automation.sock"),
+                move |req| match req.command {
+                    Command::LeaveForUser(lf) => {
+                        ResponseEnvelope::ok(req.id, leave_for_user_payload(lf))
                     }
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(10));
-                    }
-                    Err(e) => panic!("mock accept error: {e}"),
-                }
-            }
-        });
+                    other => panic!("unexpected forwarded cmd: {other:?}"),
+                },
+            );
 
         let loaded = RavelConfig::load_from_path(&cfg_path).expect("load cfg");
         let server = DaemonServer::bind_with_socket_targets(
@@ -2236,7 +2197,7 @@ allowed_domains = ["github.com"]
             Some(cfg_path),
             false,
             PaletteSocketTarget::Disabled,
-            AutomationSocketTarget::Custom(mock_auto_sock),
+            AutomationSocketTarget::Custom(mock.path.clone()),
             Arc::new(FakeEngine),
             false,
         )
@@ -2267,12 +2228,11 @@ allowed_domains = ["github.com"]
                 panic!("expected read-only automation leave_for_user to forward, got {other:?}")
             }
         }
-        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(mock.hits(), 1);
 
         sd.trigger();
         handle.join().expect("join daemon");
-        stop_mock.store(true, Ordering::SeqCst);
-        mock_thread.join().expect("join mock");
+        mock.finish();
     }
 
     #[test]
@@ -2401,78 +2361,48 @@ allowed_domains = ["github.com"]
     fn rav42_daemon_routes_live_tab_read_directly_and_refuses_space_read_without_auth() {
         use crate::server::{AutomationSocketTarget, PaletteSocketTarget};
         use ravel_ipc::AuthReadResponse;
-        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
         let dir = tempfile::tempdir().expect("tempdir");
         let daemon_sock = dir.path().join("ravel").join("socket");
-        let auto_dir = dir.path().join("live");
-        fs::create_dir_all(&auto_dir).expect("mkdir live");
-        fs::set_permissions(&auto_dir, fs::Permissions::from_mode(0o700)).expect("chmod 0700");
-        let mock_auto_sock = auto_dir.join("automation.sock");
-
-        let listener = UnixListener::bind(&mock_auto_sock).expect("bind mock automation.sock");
-        fs::set_permissions(&mock_auto_sock, fs::Permissions::from_mode(0o600))
-            .expect("chmod 0600");
-        listener.set_nonblocking(true).expect("nonblocking");
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_bg = Arc::clone(&stop);
         let read_hits = Arc::new(AtomicUsize::new(0));
         let read_hits_bg = Arc::clone(&read_hits);
-
-        let mock_thread = thread::spawn(move || {
-            while !stop_bg.load(Ordering::Acquire) {
-                match listener.accept() {
-                    Ok((stream, _)) => {
-                        let write_stream = stream.try_clone().expect("clone");
-                        let mut r = BufReader::new(stream);
-                        let mut w = BufWriter::new(write_stream);
-                        let line = read_bounded_line(&mut r, MAX_FRAME_BYTES)
-                            .expect("read")
-                            .expect("line");
-                        let req: RequestEnvelope = serde_json::from_str(&line).expect("req");
-                        let resp = match req.command {
-                            Command::Read(r) => {
-                                read_hits_bg.fetch_add(1, Ordering::SeqCst);
-                                assert!(
-                                    r.url.is_none(),
-                                    "live tab read must forward tab_id directly without re-fetching URL"
-                                );
-                                assert_eq!(r.tab_id.as_deref(), Some("5"));
-                                assert_eq!(r.space_id.as_deref(), Some("automation"));
-                                ResponseEnvelope::ok(
-                                    req.id,
-                                    ResponsePayload::AuthRead(Box::new(AuthReadResponse {
-                                        ok: true,
-                                        status: "ok".to_owned(),
-                                        space: Some("Automation".to_owned()),
-                                        tab_id: Some(5),
-                                        source: Some("live_tab".to_owned()),
-                                        url: Some("https://example.com/live".to_owned()),
-                                        final_url: Some("https://example.com/live".to_owned()),
-                                        title: Some("Live Tab".to_owned()),
-                                        fetched_at: Some("2026-12-14T00:00:00Z".to_owned()),
-                                        markdown: Some("# Live Tab Content".to_owned()),
-                                        text: Some("Live Tab Content".to_owned()),
-                                        logins: Some("sandboxed".to_owned()),
-                                        ..AuthReadResponse::default()
-                                    })),
-                                )
-                            }
-                            _ => ResponseEnvelope::error(
-                                req.id,
-                                ravel_ipc::ErrorCode::InvalidRequest,
-                                "unexpected command (tabs must not be called)",
-                            ),
-                        };
-                        write_ndjson_frame(&mut w, &resp, MAX_FRAME_BYTES).expect("write");
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(5));
-                    }
-                    Err(_) => break,
+        let mock = MockIpcServer::bind(
+            dir.path().join("live/automation.sock"),
+            move |req| match req.command {
+                Command::Read(r) => {
+                    read_hits_bg.fetch_add(1, Ordering::SeqCst);
+                    assert!(
+                        r.url.is_none(),
+                        "live tab read must forward tab_id directly without re-fetching URL"
+                    );
+                    assert_eq!(r.tab_id.as_deref(), Some("5"));
+                    assert_eq!(r.space_id.as_deref(), Some("automation"));
+                    ResponseEnvelope::ok(
+                        req.id,
+                        ResponsePayload::AuthRead(Box::new(AuthReadResponse {
+                            ok: true,
+                            status: "ok".to_owned(),
+                            space: Some("Automation".to_owned()),
+                            tab_id: Some(5),
+                            source: Some("live_tab".to_owned()),
+                            url: Some("https://example.com/live".to_owned()),
+                            final_url: Some("https://example.com/live".to_owned()),
+                            title: Some("Live Tab".to_owned()),
+                            fetched_at: Some("2026-12-14T00:00:00Z".to_owned()),
+                            markdown: Some("# Live Tab Content".to_owned()),
+                            text: Some("Live Tab Content".to_owned()),
+                            logins: Some("sandboxed".to_owned()),
+                            ..AuthReadResponse::default()
+                        })),
+                    )
                 }
-            }
-        });
+                _ => ResponseEnvelope::error(
+                    req.id,
+                    ravel_ipc::ErrorCode::InvalidRequest,
+                    "unexpected command (tabs must not be called)",
+                ),
+            },
+        );
 
         let cfg = RavelConfig::from_toml_str(
             r#"
@@ -2495,7 +2425,7 @@ allowed_domains = ["github.com"]
             None,
             false,
             PaletteSocketTarget::Disabled,
-            AutomationSocketTarget::Custom(mock_auto_sock),
+            AutomationSocketTarget::Custom(mock.path.clone()),
             Arc::new(FakeEngine),
             false,
         )
@@ -2558,8 +2488,7 @@ allowed_domains = ["github.com"]
 
         sd.trigger();
         handle.join().expect("join daemon");
-        stop.store(true, Ordering::Release);
-        mock_thread.join().expect("join mock");
+        mock.finish();
     }
 
     #[test]
@@ -2569,69 +2498,38 @@ allowed_domains = ["github.com"]
             AgentResponse, ClickRequest, NavigateRequest, OpenTabRequest, OpenVisibleRequest,
             OpenVisibleResponse, WaitRequest,
         };
-        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-        use std::sync::Arc;
-        use std::time::Duration;
 
         let dir = tempfile::tempdir().expect("tempdir");
         let daemon_sock = dir.path().join("daemon.sock");
-        let mock_auto_sock = dir.path().join("automation.sock");
-        let listener = UnixListener::bind(&mock_auto_sock).expect("bind mock auto sock");
-        fs::set_permissions(&mock_auto_sock, fs::Permissions::from_mode(0o600))
-            .expect("chmod 0600");
-        listener.set_nonblocking(true).expect("nonblocking");
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_bg = Arc::clone(&stop);
-        let hits = Arc::new(AtomicUsize::new(0));
-        let hits_bg = Arc::clone(&hits);
-        let mock_thread = thread::spawn(move || {
-            while !stop_bg.load(Ordering::Acquire) {
-                match listener.accept() {
-                    Ok((stream, _)) => {
-                        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                        let mut reader = BufReader::new(stream.try_clone().expect("clone"));
-                        let mut writer = BufWriter::new(stream);
-                        if let Ok(Some(line)) = read_bounded_line(&mut reader, MAX_FRAME_BYTES) {
-                            let req: RequestEnvelope =
-                                serde_json::from_str(&line).expect("parse req");
-                            hits_bg.fetch_add(1, Ordering::SeqCst);
-                            let resp = match req.command {
-                                Command::OpenVisible(ov) => ResponseEnvelope::ok(
-                                    req.id,
-                                    ResponsePayload::OpenedVisible(OpenVisibleResponse {
-                                        ok: true,
-                                        status: "ok".to_owned(),
-                                        reason: None,
-                                        message: None,
-                                        space: ov.space,
-                                        space_id: Some("automation".to_owned()),
-                                        tab_id: Some(11),
-                                        url: Some(ov.url),
-                                        attention_requested: Some(true),
-                                    }),
-                                ),
-                                _ => ResponseEnvelope::ok(
-                                    req.id,
-                                    ResponsePayload::Agent(Box::new(AgentResponse {
-                                        ok: true,
-                                        status: "ok".to_owned(),
-                                        reason: None,
-                                        message: None,
-                                        space: Some("Automation".to_owned()),
-                                        space_id: Some("automation".to_owned()),
-                                        tab_id: Some(12),
-                                        ..Default::default()
-                                    })),
-                                ),
-                            };
-                            let _ = write_ndjson_frame(&mut writer, &resp, MAX_FRAME_BYTES);
-                        }
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(5));
-                    }
-                    Err(_) => break,
-                }
+        let mock = MockIpcServer::bind(dir.path().join("automation.sock"), move |req| {
+            match req.command {
+                Command::OpenVisible(ov) => ResponseEnvelope::ok(
+                    req.id,
+                    ResponsePayload::OpenedVisible(OpenVisibleResponse {
+                        ok: true,
+                        status: "ok".to_owned(),
+                        reason: None,
+                        message: None,
+                        space: ov.space,
+                        space_id: Some("automation".to_owned()),
+                        tab_id: Some(11),
+                        url: Some(ov.url),
+                        attention_requested: Some(true),
+                    }),
+                ),
+                _ => ResponseEnvelope::ok(
+                    req.id,
+                    ResponsePayload::Agent(Box::new(AgentResponse {
+                        ok: true,
+                        status: "ok".to_owned(),
+                        reason: None,
+                        message: None,
+                        space: Some("Automation".to_owned()),
+                        space_id: Some("automation".to_owned()),
+                        tab_id: Some(12),
+                        ..Default::default()
+                    })),
+                ),
             }
         });
 
@@ -2674,7 +2572,7 @@ allowed_domains = ["github.com"]
             None,
             false,
             PaletteSocketTarget::Disabled,
-            AutomationSocketTarget::Custom(mock_auto_sock),
+            AutomationSocketTarget::Custom(mock.path.clone()),
             Arc::new(FakeEngine),
             false,
         )
@@ -2752,7 +2650,7 @@ allowed_domains = ["github.com"]
             } => assert!(ov.ok, "open_visible public https should succeed: {ov:?}"),
             other => panic!("open_visible unexpected: {other:?}"),
         }
-        assert_eq!(hits.load(Ordering::SeqCst), 6);
+        assert_eq!(mock.hits(), 6);
 
         // 2. Click stays refused with plain Full-control message naming Settings > Automation.
         let click_resp = send_ipc(
@@ -2913,15 +2811,10 @@ allowed_domains = ["github.com"]
             }
             other => panic!("expected work_off_restricted domain_not_allowed, got {other:?}"),
         }
-        assert_eq!(
-            hits.load(Ordering::SeqCst),
-            6,
-            "refused calls must not hit mock socket"
-        );
+        assert_eq!(mock.hits(), 6, "refused calls must not hit mock socket");
 
         sd.trigger();
         handle.join().expect("join daemon");
-        stop.store(true, Ordering::Release);
-        mock_thread.join().expect("join mock");
+        mock.finish();
     }
 }
