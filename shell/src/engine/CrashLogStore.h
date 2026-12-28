@@ -109,7 +109,7 @@ signals:
 private:
     static QStringList sanitizeEngineOutput(QStringList const& lines, bool redactUrls);
     static QByteArray serializeEntriesCapped(QVector<CrashLogEntry>& entries);
-    bool saveNowLocked();
+    void enqueueSave();
     bool quarantineCorruptFile(QString const& path);
 
     QString m_pathOverride;

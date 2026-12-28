@@ -1,8 +1,5 @@
 #include "WheelInput.h"
 
-#include <AK/Math.h>
-#include <AK/Platform.h>
-
 #include <QApplication>
 #include <QGuiApplication>
 #include <QInputDevice>
@@ -42,30 +39,6 @@ ComputedWheelDelta wheel_delta_from_angle_delta(QPoint angle_delta)
     };
 }
 
-#if defined(AK_OS_MACOS)
-constexpr double kQtMacosMouseWheelPixelDeltaPerLine = 20.0;
-
-ComputedWheelDelta mouse_wheel_delta_with_macos_scroll_acceleration(QPoint angle_delta, QPoint qt_pixel_delta)
-{
-    auto const notch = wheel_delta_from_angle_delta(angle_delta);
-    auto accelerated_line_count = [](double notch_step, int qt_pixel_step) -> double {
-        if (notch_step == 0)
-            return 0;
-        auto const line_count = AK::max(AK::abs(qt_pixel_step) / kQtMacosMouseWheelPixelDeltaPerLine, 1.0);
-        return notch_step < 0 ? -line_count : line_count;
-    };
-    QPointF const line_counts {
-        accelerated_line_count(notch.tick_120ths.x(), qt_pixel_delta.x()),
-        accelerated_line_count(notch.tick_120ths.y(), qt_pixel_delta.y()),
-    };
-    return {
-        line_counts * kWheelScrollLineSize,
-        line_counts * kWheelTick120thsPerTick,
-        Web::WheelDeltaPrecision::Discrete,
-    };
-}
-#endif
-
 bool is_running_on_wayland()
 {
     static bool const is_wayland = QGuiApplication::platformName().startsWith(QStringLiteral("wayland"));
@@ -94,19 +67,12 @@ ComputedWheelDelta wheel_delta_along_qt_axes(QWheelEvent const& wheel_event, boo
         return precise_wheel_delta(wayland_touchpad_delta(wheel_event));
 
     auto const pixel_delta = -wheel_event.pixelDelta();
-    // macOS can report a tiny pixel delta for mouse-wheel ticks. Use it only for continuous
-    // scrolling so physical wheels continue through the line-step conversion below.
     if (!pixel_delta.isNull() && wheel_scrolls_continuously(wheel_event, is_wayland))
         return precise_wheel_delta(pixel_delta);
 
     auto const angle_delta = -wheel_event.angleDelta();
-    if (!angle_delta.isNull()) {
-#if defined(AK_OS_MACOS)
-        return mouse_wheel_delta_with_macos_scroll_acceleration(angle_delta, wheel_event.pixelDelta());
-#else
+    if (!angle_delta.isNull())
         return wheel_delta_from_angle_delta(angle_delta);
-#endif
-    }
 
     return precise_wheel_delta(pixel_delta);
 }
@@ -126,39 +92,20 @@ bool wheel_scrolls_continuously(QWheelEvent const& wheel_event, bool is_wayland)
     return pointing_device && pointing_device->type() == QInputDevice::DeviceType::TouchPad;
 }
 
-bool wheel_scrolls_continuously(QWheelEvent const& wheel_event)
-{
-    return wheel_scrolls_continuously(wheel_event, is_running_on_wayland());
-}
-
 ComputedWheelDelta compute_wheel_delta(QWheelEvent const& wheel_event, bool is_wayland)
 {
     auto wheel_delta = wheel_delta_along_qt_axes(wheel_event, is_wayland);
-#if !defined(AK_OS_MACOS)
-#    if defined(AK_OS_WINDOWS)
-    // FIXME: Qt makes a vertical wheel step horizontal while Alt is held, which a horizontal step
-    // of a tilting wheel can't be told apart from without the native message.
-#    else
     // Qt swaps the axes of a wheel step while Alt is held, so swap them back: a page sees the
     // wheel as it turned, along with altKey.
     if (wheel_event.modifiers().testFlag(Qt::AltModifier)) {
         wheel_delta.delta = wheel_delta.delta.transposed();
         wheel_delta.tick_120ths = wheel_delta.tick_120ths.transposed();
     }
-#    endif
-    // macOS turns a vertical wheel sideways while Shift is held, before Qt sees it. Other platforms
-    // leave that to us.
     if (wheel_event.modifiers().testFlag(Qt::ShiftModifier) && wheel_delta.delta.x() == 0) {
         wheel_delta.delta = wheel_delta.delta.transposed();
         wheel_delta.tick_120ths = wheel_delta.tick_120ths.transposed();
     }
-#endif
     return wheel_delta;
-}
-
-ComputedWheelDelta compute_wheel_delta(QWheelEvent const& wheel_event)
-{
-    return compute_wheel_delta(wheel_event, is_running_on_wayland());
 }
 
 Web::ScrollGesturePhase to_scroll_gesture_phase(QWheelEvent const& event)
@@ -197,11 +144,7 @@ ComputedWheelInput compute_wheel_input(
 
     auto precision = computed.precision;
     if (precision == Web::WheelDeltaPrecision::Discrete && !engine_wheel_steps_jump) {
-#if defined(AK_OS_MACOS)
-        bool const platform_ctrl_held = wheel_event.modifiers().testFlag(Qt::MetaModifier);
-#else
         bool const platform_ctrl_held = wheel_event.modifiers().testFlag(Qt::ControlModifier);
-#endif
         // Keep Ctrl+wheel Discrete so Web::wheel_step_zooms_the_browser still zooms; otherwise
         // mark wheel steps Precise so Ladybird's compositor jumps straight to the target offset.
         // Under Reduced/Off motion, engine_wheel_steps_jump is true: Ladybird already jumps

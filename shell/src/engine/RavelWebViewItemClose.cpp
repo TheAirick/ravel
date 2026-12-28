@@ -147,7 +147,6 @@ void RavelWebViewItem::unloadPageViewInternal(OwnPtr<RavelPageView>* handover)
     clearPeekLoadStartSwallow();
     cancelPendingJsEvaluations();
     cancelPendingScreenshots();
-    m_agentFrameDirty = false;
     m_resizeWatchdogTimer.stop();
     m_dragResizeThrottleTimer.stop();
     m_autofillFocusProbeTimer.stop();
@@ -306,7 +305,6 @@ void RavelWebViewItem::shutdownInternal(bool detachForCleanClose, int detachedCl
         VimHintController::instance()->dismiss();
     cancelPendingJsEvaluations();
     cancelPendingScreenshots();
-    m_agentFrameDirty = false;
     m_resizeWatchdogTimer.stop();
     m_dragResizeThrottleTimer.stop();
     m_autofillFocusProbeTimer.stop();
@@ -494,9 +492,8 @@ void RavelWebViewItem::answerBeforeUnload(bool leave)
 {
     auto callback = move(m_pendingBeforeUnloadCallback);
     m_pendingBeforeUnloadCallback = nullptr;
-    bool const wasPending = m_beforeUnloadPending || !m_beforeUnloadSource.isEmpty();
+    bool const wasPending = m_beforeUnloadPending;
     m_beforeUnloadPending = false;
-    m_beforeUnloadSource.clear();
     m_closeBeforeUnloadInFlight = false;
     if (wasPending)
         emit beforeUnloadChanged();
@@ -511,9 +508,8 @@ void RavelWebViewItem::cancelPendingBeforeUnload(bool sendAnswer, bool answerLea
 {
     auto callback = move(m_pendingBeforeUnloadCallback);
     m_pendingBeforeUnloadCallback = nullptr;
-    bool const wasPending = m_beforeUnloadPending || !m_beforeUnloadSource.isEmpty();
+    bool const wasPending = m_beforeUnloadPending;
     m_beforeUnloadPending = false;
-    m_beforeUnloadSource.clear();
     m_closeBeforeUnloadInFlight = false;
     if (wasPending)
         emit beforeUnloadChanged();

@@ -364,7 +364,7 @@ public:
     Q_INVOKABLE void setThemeGlassOpacity(qreal opacity);
     QString themeInclude() const { return m_state.themeInclude; }
     bool darkMode() const { return m_state.darkMode; }
-    QColor osAccent() const { return m_resolvedOsAccent; }
+    QColor osAccent() const { return m_state.resolvedOsAccent; }
     QString glassMode() const { return m_state.glassMode; }
     Q_INVOKABLE void setGlassMode(QString const& mode);
     bool glassAvailable() const { return m_state.glassAvailable; }
@@ -760,6 +760,7 @@ private:
         qreal glassOpacity { 0.78 };
         QColor elevatedColor { QStringLiteral("#2B2A30") };
         QColor popoverColor { QStringLiteral("#262627") };
+        QColor resolvedOsAccent { QStringLiteral("#7AA2F7") };
         QColor accent { QStringLiteral("#7AA2F7") };
         QColor accentText { QStringLiteral("#0B0D12") };
         QColor danger { QStringLiteral("#F26D6D") };
@@ -772,11 +773,8 @@ private:
         std::optional<QColor> themeFileGlassColor;
         std::optional<double> themeFileGlassOpacity;
         std::optional<QColor> themeFileAccent;
-        bool hasCustomGlassColor { false };
-        bool hasCustomGlassOpacity { false };
         bool hasCustomElevatedColor { false };
         bool hasCustomPopoverColor { false };
-        bool hasCustomAccent { false };
         bool hasCustomAccentText { false };
         bool hasCustomDanger { false };
         bool hasCustomWorkspaceTintAlpha { false };
@@ -987,7 +985,6 @@ private:
     std::optional<bool> m_osDarkMode;
     std::optional<bool> m_osAnimationsEnabled;
     QColor m_osAccent;
-    QColor m_resolvedOsAccent { QStringLiteral("#7AA2F7") };
     QString m_topDetectedPaletteLauncher;
     int m_automationRevision { 0 };
 

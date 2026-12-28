@@ -550,19 +550,17 @@ struct ParsedDesktopEntry {
     BrowserCandidate candidate;
 };
 
-ParsedDesktopEntry parseDesktopFile(
+ParsedDesktopEntry parseDesktopEntry(
+    QString const& content,
     QString const& filePath,
     QString const& desktopId,
     DiscoveryEnv const& env)
 {
     ParsedDesktopEntry res;
-    ReadFileResult const read = readRegularFileUtf8(filePath, BrowserDiscovery::kMaxDesktopFileBytes);
-    if (read.status != ReadFileStatus::Ok)
-        return res;
 
     bool inDesktopEntry = false;
     QMap<QString, QString> fields;
-    QStringList const lines = read.content.split(QLatin1Char('\n'));
+    QStringList const lines = content.split(QLatin1Char('\n'));
     for (QString rawLine : lines) {
         if (rawLine.endsWith(QLatin1Char('\r')))
             rawLine.chop(1);
@@ -668,6 +666,14 @@ ParsedDesktopEntry parseDesktopFile(
     res.valid = true;
     res.candidate = std::move(cand);
     return res;
+}
+
+ParsedDesktopEntry parseDesktopFile(QString const& filePath, QString const& desktopId, DiscoveryEnv const& env)
+{
+    ReadFileResult const read = readRegularFileUtf8(filePath, BrowserDiscovery::kMaxDesktopFileBytes);
+    if (read.status != ReadFileStatus::Ok)
+        return {};
+    return parseDesktopEntry(read.content, filePath, desktopId, env);
 }
 
 QStringList readDefaultHttpsHandlers(DiscoveryEnv const& env)
@@ -927,7 +933,7 @@ QVector<BrowserCandidate> BrowserDiscovery::discoverBrowsers(DiscoveryEnv const&
             return;
         seenDesktopIds.insert(desktopId);
 
-        ParsedDesktopEntry parsed = parseDesktopFile(filePath, desktopId, env);
+        ParsedDesktopEntry parsed = parseDesktopEntry(probe.content, filePath, desktopId, env);
         if (parsed.valid)
             desktopCandidates.append(std::move(parsed.candidate));
     };

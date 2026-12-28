@@ -319,7 +319,6 @@ void DownloadFloodFixtureServer::handleClient(int fd)
     } else if (path == "/plain") {
         resp = htmlResponse(pageHead("Plain", "#334155") + "<h1>Nothing to download here</h1><script>window.__probe='plain';</script></body></html>");
     } else if (path == "/dl") {
-        m_downloadRequests.fetch_add(1);
         QByteArray const index = QByteArray::number(query.queryItemValue(QStringLiteral("i")).toInt());
         QByteArray const payload = "file " + tag + "-" + index + "\n";
         resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nCache-Control: no-store\r\n"

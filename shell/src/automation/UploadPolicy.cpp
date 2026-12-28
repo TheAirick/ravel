@@ -587,12 +587,6 @@ UploadValidationResult UploadPolicy::validateFiles(
         int openErr = 0;
         int const fd = openCanonicalNoFollow(canonical, &st, &openErr);
         if (fd < 0) {
-            if (openErr == EISDIR) {
-                out.status = QStringLiteral("denied");
-                out.reason = QStringLiteral("not_regular_file");
-                out.message = QStringLiteral("Only regular files can be uploaded (folders, pipes, devices, and sockets are not allowed).");
-                return out;
-            }
             out.status = QStringLiteral("error");
             out.reason = (openErr == ENOENT || openErr == ENOTDIR) ? QStringLiteral("file_not_found") : QStringLiteral("file_unreadable");
             out.message = (openErr == ENOENT || openErr == ENOTDIR)

@@ -16,7 +16,6 @@ struct ComputedWheelDelta {
     Web::WheelDeltaPrecision precision { Web::WheelDeltaPrecision::Discrete };
 };
 
-bool wheel_scrolls_continuously(QWheelEvent const& event);
 bool wheel_scrolls_continuously(QWheelEvent const& event, bool is_wayland);
 
 struct ComputedWheelInput {
@@ -30,7 +29,6 @@ struct ComputedWheelInput {
 Web::ScrollGesturePhase to_scroll_gesture_phase(QWheelEvent const& event);
 
 // Mirrors upstream Ladybird UI/Qt/WheelInput.cpp::wheel_delta_from_qt_event().
-ComputedWheelDelta compute_wheel_delta(QWheelEvent const& event);
 ComputedWheelDelta compute_wheel_delta(QWheelEvent const& event, bool is_wayland);
 
 // Applies the user's effective smooth scrolling setting without patching Ladybird.

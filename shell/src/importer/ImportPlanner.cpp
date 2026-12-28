@@ -85,26 +85,8 @@ public:
         plan.counts = sourceCounts;
         plan.counts.skippedOverLimit = m_skippedOverLimit;
 
-        // Collect all folder keys referenced by kept items (and their parents).
-        QSet<QString> usedKeys;
-        QHash<QString, QString> parentByKey;
-        for (ImportPlanFolder const& f : m_folders)
-            parentByKey.insert(f.key, f.parentKey);
-
-        for (ImportPlanItem const& item : m_items) {
-            if (!item.folderKey.isEmpty()) {
-                usedKeys.insert(item.folderKey);
-                QString const p = parentByKey.value(item.folderKey);
-                if (!p.isEmpty())
-                    usedKeys.insert(p);
-            }
-        }
-
-        plan.folders.reserve(usedKeys.size());
-        for (ImportPlanFolder const& f : m_folders) {
-            if (usedKeys.contains(f.key))
-                plan.folders.append(f);
-        }
+        // Folders are created only when committing an accepted bookmark.
+        plan.folders = std::move(m_folders);
         plan.items = std::move(m_items);
 
         int regularBookmarks = 0;

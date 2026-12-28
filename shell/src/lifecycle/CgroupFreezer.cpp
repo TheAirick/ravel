@@ -1297,23 +1297,15 @@ bool CgroupFreezer::isPidScopable(pid_t pid) const
     return true;
 }
 
-CgroupFreezer::ScopeMode CgroupFreezer::weakestModeForPid(pid_t pid, int* weakestTab) const
+CgroupFreezer::ScopeMode CgroupFreezer::weakestModeForPid(pid_t pid) const
 {
     QSet<int> const tabs = m_pidTabs.value(pid);
     ScopeMode weakest = ScopeMode::Frozen;
-    int bestTab = -1;
     for (int tabId : tabs) {
         ScopeMode const mode = m_visibleTabs.contains(tabId) ? ScopeMode::None : tabScopeMode(tabId);
-        // Ties: the lowest tab id (deterministic).
-        if (bestTab < 0 || static_cast<int>(mode) < static_cast<int>(weakest)
-            || (mode == weakest && tabId < bestTab)) {
-            weakest = mode;
-            bestTab = tabId;
-        }
+        weakest = std::min(weakest, mode);
     }
-    if (weakestTab)
-        *weakestTab = bestTab;
-    return bestTab < 0 ? ScopeMode::None : weakest;
+    return tabs.isEmpty() ? ScopeMode::None : weakest;
 }
 
 bool CgroupFreezer::thawTab(int tabId)
@@ -1432,21 +1424,6 @@ int CgroupFreezer::scopeIdHolding(pid_t pid) const
             return it.key();
     }
     return -1;
-}
-
-int CgroupFreezer::scopeIdOfPid(pid_t pid) const
-{
-    return scopeIdHolding(pid);
-}
-
-QSet<pid_t> CgroupFreezer::placedPidsForTab(int tabId) const
-{
-    QSet<pid_t> out;
-    for (pid_t pid : m_tabPids.value(tabId)) {
-        if (scopeIdHolding(pid) >= 0)
-            out.insert(pid);
-    }
-    return out;
 }
 
 QString CgroupFreezer::scopeNameForTab(int tabId) const
@@ -1775,7 +1752,7 @@ void CgroupFreezer::startTransientScopeAsync(int scopeId, QSet<pid_t> const& pid
 
     QDBusPendingCall pending = bus.asyncCall(msg, 2000);
     auto* watcher = new QDBusPendingCallWatcher(pending, this);
-    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, scopeId, pids, watcher]() {
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, scopeId, watcher]() {
         watcher->deleteLater();
         auto recIt = m_scopes.find(scopeId);
         if (recIt == m_scopes.end())
@@ -1809,7 +1786,6 @@ void CgroupFreezer::startTransientScopeAsync(int scopeId, QSet<pid_t> const& pid
 
         m_noReplyWaits = 0;
         recIt->created = true;
-        Q_UNUSED(pids);
         pollScopeReady(scopeId);
     });
 #else
@@ -2767,14 +2743,6 @@ void CgroupFreezer::prepareDirectPlacement()
         m_directPlacementListener(true);
     while (m_readyScopes.size() < kReadyScopes && m_directPlacement)
         startReadyScope();
-}
-
-int CgroupFreezer::readyScopeCount() const
-{
-    int n = 0;
-    for (auto const& r : m_readyScopes)
-        n += r.dir.isEmpty() ? 0 : 1;
-    return n;
 }
 
 void CgroupFreezer::disableDirectPlacement(QString const& reason)

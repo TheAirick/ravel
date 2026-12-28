@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <limits>
 #ifdef RAVEL_SCROLL_BENCH
 #include <iomanip>
 #endif
@@ -403,10 +404,9 @@ void RavelWebViewItem::mousePressEvent(QMouseEvent* event)
     bool const monotonic = (event->timestamp() >= m_lastClickTimestamp);
     auto const elapsed = monotonic ? (event->timestamp() - m_lastClickTimestamp) : dbl_ms;
     auto const distance = (event->position() - m_lastClickPosition).manhattanLength();
-    if (m_clickCount > 0 && sameButton && elapsed < dbl_ms && distance < drag_dist) {
+    if (m_clickCount > 0 && m_clickCount < std::numeric_limits<int>::max()
+        && sameButton && elapsed < dbl_ms && distance < drag_dist) {
         ++m_clickCount;
-        if (m_clickCount < 1)
-            m_clickCount = 1;
     } else {
         m_clickCount = 1;
     }
@@ -680,7 +680,6 @@ void RavelWebViewItem::hoverLeaveEvent(QHoverEvent* event)
 {
     m_pointerHovered = false;
     m_hasLastHoverPosition = false;
-    ++m_hoverLeaveCountForTesting;
     resetHiddenCursor();
 
     if (!m_pageView) {

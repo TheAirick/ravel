@@ -183,7 +183,6 @@ bool DiscardBridge::requestDiscard(DiscardReason reason)
 {
     if (!m_view.has_traversable())
         return false;
-    m_reason = reason;
     m_requestPending = true;
     m_upstreamReady = false;
     // Upstream brings a discarded tab back from the history the UI keeps, which it only keeps for

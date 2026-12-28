@@ -823,7 +823,6 @@ struct Checks {
     void changesMeanwhile()
     {
         QString const secure = sites.https(kSecure, QString());
-        QString const www = sites.https(kWww, QString());
         QString const other = sites.https(kOther, QStringLiteral("/page?case=newsletter"));
         QString const name = QStringLiteral("other-host");
         auto refused = [&](QString const& step, QString const& box, bool there, QVariantMap const& found, Fill const& got) {

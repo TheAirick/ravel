@@ -103,11 +103,6 @@ QString ChromeResolver::defaultOverrideDir()
     return QDir(configBase).filePath(QStringLiteral("ravel/chrome"));
 }
 
-QStringList ChromeResolver::supportedSlots()
-{
-    return supported_slot_list();
-}
-
 bool ChromeResolver::isSupportedSlot(QString const& slotName)
 {
     return supported_slot_list().contains(slotName);
@@ -195,7 +190,7 @@ QUrl ChromeResolver::resolveComponent(QString const& slotName)
     QString const overridePath = overridePathForSlot(slotName);
 
     if (overridePath.isEmpty() || !QFileInfo::exists(overridePath)) {
-        m_cache.insert(slotName, { builtinUrl, false, {} });
+        m_cache.insert(slotName, { builtinUrl, false });
         return builtinUrl;
     }
 
@@ -203,7 +198,7 @@ QUrl ChromeResolver::resolveComponent(QString const& slotName)
     if (!m_engine) {
         // Without an attached QQmlEngine we cannot pre-validate safely; fall back to built-in.
         QString const msg = QStringLiteral("Custom chrome: %1.qml — QML engine unavailable for validation. Using default.").arg(slotName);
-        m_cache.insert(slotName, { builtinUrl, false, msg });
+        m_cache.insert(slotName, { builtinUrl, false });
         m_lastError = msg;
         emit errorOccurred(msg);
         return builtinUrl;
@@ -211,13 +206,13 @@ QUrl ChromeResolver::resolveComponent(QString const& slotName)
 
     QQmlComponent component(m_engine, overrideUrl, QQmlComponent::PreferSynchronous);
     if (component.status() == QQmlComponent::Ready && !component.isError()) {
-        m_cache.insert(slotName, { overrideUrl, true, {} });
+        m_cache.insert(slotName, { overrideUrl, true });
         return overrideUrl;
     }
 
     QString const errMsg = format_compile_error(slotName, component);
     std::cerr << "ravel-shell: " << errMsg.toStdString() << '\n';
-    m_cache.insert(slotName, { builtinUrl, false, errMsg });
+    m_cache.insert(slotName, { builtinUrl, false });
     m_lastError = errMsg;
     emit errorOccurred(errMsg);
     return builtinUrl;

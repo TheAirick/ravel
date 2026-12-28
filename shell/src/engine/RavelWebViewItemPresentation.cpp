@@ -699,7 +699,6 @@ QSize RavelWebViewItem::presentCurrentFrame(bool hasNewContent)
     if (!isVisible()) {
         hideWaylandPageSurface();
         if (m_agentLive) {
-            m_agentFrameDirty = true;
             releaseRetiredBackingStoresNoLongerPainted();
             emit agentFrameReady();
         }

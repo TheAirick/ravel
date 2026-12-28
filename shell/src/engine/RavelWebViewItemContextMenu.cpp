@@ -100,8 +100,11 @@ void RavelWebViewItem::handleContextMenuRequest(WebView::ContextMenuRequest cons
         }
         if (request.link_url.has_value())
             linkUrl = qstring_from_ak_string(request.link_url->serialize());
-        else if (request.resource_url.has_value() && request.resource_url->serialize() != ak_string_from_qstring(mediaUrl))
-            linkUrl = qstring_from_ak_string(request.resource_url->serialize());
+        else if (request.resource_url.has_value()) {
+            QString const resourceUrl = qstring_from_ak_string(request.resource_url->serialize());
+            if (resourceUrl != mediaUrl)
+                linkUrl = resourceUrl;
+        }
         break;
     }
 

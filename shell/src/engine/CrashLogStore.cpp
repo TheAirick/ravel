@@ -641,13 +641,11 @@ QByteArray CrashLogStore::serializeEntriesCapped(QVector<CrashLogEntry>& entries
     return payload;
 }
 
-bool CrashLogStore::saveNowLocked()
+void CrashLogStore::enqueueSave()
 {
     QByteArray const payload = serializeEntriesCapped(m_entries);
-    if (!m_persistenceEnabled)
-        return true;
-    writer().enqueue(logPath(), payload);
-    return true;
+    if (m_persistenceEnabled)
+        writer().enqueue(logPath(), payload);
 }
 
 void CrashLogStore::flush()
@@ -807,7 +805,7 @@ QString CrashLogStore::recordCrash(
 
     m_entries.prepend(std::move(entry));
     QString const id = m_entries.first().id;
-    saveNowLocked();
+    enqueueSave();
     emit entriesChanged();
     return id;
 }
@@ -840,7 +838,7 @@ bool CrashLogStore::updateCrashDetails(
         entry.reason = nextReason;
         entry.site = nextSite;
         entry.engineOutput = effectiveLines;
-        saveNowLocked();
+        enqueueSave();
         emit entriesChanged();
         return true;
     }
@@ -922,7 +920,7 @@ bool CrashLogStore::clear()
     m_entries.clear();
     bool ok = true;
     if (m_persistenceEnabled) {
-        saveNowLocked();
+        enqueueSave();
         writer().flush();
         ok = writer().lastWriteSucceeded();
     }

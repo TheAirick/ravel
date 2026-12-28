@@ -1,7 +1,6 @@
 #pragma once
 
 #include <QByteArray>
-#include <QRectF>
 #include <QString>
 #include <QStringList>
 #include <QVariantMap>
@@ -167,18 +166,6 @@ struct DetectedCredentialProvider {
             { QStringLiteral("statusText"), statusText },
         };
     }
-};
-
-struct AutofillFieldContext {
-    bool eligible { false };
-    QString fieldKind;
-    QRectF rect;
-    bool hasUsernameField { false };
-    bool hasPasswordField { false };
-    bool hasOtpField { false };
-    QString origin;
-    int tabId { -1 };
-    bool manualTrigger { false };
 };
 
 // Abstract backend interface used for clean unit tests and --verify-autofill isolation.

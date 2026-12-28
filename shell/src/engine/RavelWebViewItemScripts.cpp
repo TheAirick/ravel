@@ -475,9 +475,4 @@ QJsonArray RavelWebViewItem::consoleMessages() const
     return out;
 }
 
-void RavelWebViewItem::clearConsoleMessages()
-{
-    m_consoleEntries.clear();
-}
-
 } // namespace Ravel

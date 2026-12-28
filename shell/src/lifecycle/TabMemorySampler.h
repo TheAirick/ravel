@@ -50,7 +50,6 @@ public:
         quint64 privateDirty { 0 };
         quint64 swapPss { 0 };
         quint64 rss { 0 };
-        quint64 pss { 0 };
         quint64 privateBytes() const { return privateClean + privateDirty; }
     };
 
@@ -59,7 +58,6 @@ public:
         quint64 privateBytes { 0 };
         quint64 swapBytes { 0 };
         double cpuPercent { -1.0 }; // < 0 = not known yet (needs two samples)
-        int processCount { 0 };
     };
 
     struct Result {
@@ -161,7 +159,6 @@ private:
     bool m_synchronous { false };
     int m_revision { 0 };
     int m_sampleCount { 0 };
-    qint64 m_lastSampleStartMs { 0 };
     QString m_procRootForTesting;
     std::function<QHash<int, QSet<pid_t>>()> m_viewPidsForTesting;
     pid_t m_shellPidForTesting { 0 };

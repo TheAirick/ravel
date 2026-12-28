@@ -130,7 +130,6 @@ class RavelWebViewItem : public QQuickItem {
     Q_PROPERTY(QString findQuery READ findQuery NOTIFY findInPageChanged)
     Q_PROPERTY(bool pasteConfirmationPending READ pasteConfirmationPending NOTIFY pasteConfirmationChanged)
     Q_PROPERTY(bool beforeUnloadPending READ beforeUnloadPending NOTIFY beforeUnloadChanged)
-    Q_PROPERTY(QString beforeUnloadSource READ beforeUnloadSource NOTIFY beforeUnloadChanged)
     // RAV-92: true while the page's focused element accepts text input (<input>, <textarea>, contenteditable).
     Q_PROPERTY(bool editableFieldFocused READ editableFieldFocused NOTIFY editableFieldFocusedChanged)
     // The page asks for the list of a <select> (or the suggestions of an <input list>) that it doesn't
@@ -210,7 +209,6 @@ public:
     void simulatePointerIdleForTesting();
     int hoverEnterCountForTesting() const { return m_hoverEnterCountForTesting; }
     int hoverMoveCountForTesting() const { return m_hoverMoveCountForTesting; }
-    int hoverLeaveCountForTesting() const { return m_hoverLeaveCountForTesting; }
     bool pointerHoveredForTesting() const { return m_pointerHovered; }
     int tabId() const { return m_tabId; }
     void setTabId(int tabId);
@@ -227,7 +225,6 @@ public:
     void setPipHosted(bool hosted);
     bool agentLive() const { return m_agentLive; }
     void setAgentLive(bool live);
-    bool agentFrameDirty() const { return m_agentFrameDirty; }
     bool privateSession() const { return m_privateSession; }
     void setPrivateSession(bool isPrivate);
     bool essentialTab() const { return m_essentialTab; }
@@ -282,7 +279,6 @@ public:
         DiscardReason reason,
         std::function<void(DiscardPreparation preparation, DiscardSnapshot snapshot)> callback,
         int timeoutMs = kDiscardRequestTimeoutMs);
-    bool discardRequestPending() const { return m_discardPhase != DiscardPhase::Idle; }
     // Upstream keeps the tab's sessionStorage, mute state and history (snapshot.kept). False when
     // upstream refuses: the unload must not happen, or happens without them (manual unload).
     bool keepDiscardState(DiscardSnapshot& snapshot);
@@ -290,7 +286,6 @@ public:
     // What the next page view restores before it loads anything: the kept state of this tab, and
     // the time-URL fallback for the current history entry. Dropped when the tab is sent elsewhere.
     void setPendingDiscardRestore(std::shared_ptr<KeptDiscardState> kept, QString const& pageUrl, QString const& resumeUrl);
-    bool hasPendingDiscardRestore() const { return m_pendingRestore != nullptr; }
     // Whether the last page view came back from a kept state (history + sessionStorage).
     bool lastLoadRestoredKeptState() const { return m_lastLoadRestoredKeptState; }
     // Verify modes: make upstream really refuse the next keep_state_for_discarding().
@@ -390,8 +385,6 @@ public:
     bool hangProbeTimerActiveForTesting() const { return m_hangProbeTimer.isActive(); }
     void syncHangProbeFromWindowExpose() { syncHangProbeTimer(); }
     // RAV-69: per-screen display metadata inspection & simulated-screen test hooks.
-    double appliedDisplayRefreshRate() const { return m_appliedRefreshRate; }
-    Optional<u64> appliedDisplayId() const { return m_appliedDisplayId; }
     int displayMetadataSyncCountForTesting() const { return m_displayMetadataSyncCount; }
     void notifyScreenChangedForTesting();
     void notifyRefreshRateChangedForTesting();
@@ -426,7 +419,6 @@ public:
     bool pasteConfirmationPending() const { return m_pasteConfirmationPending; }
     Q_INVOKABLE void answerPasteConfirmation(bool allow);
     bool beforeUnloadPending() const { return m_beforeUnloadPending; }
-    QString beforeUnloadSource() const { return m_beforeUnloadSource; }
     bool editableFieldFocused() const { return m_editableFieldFocused; }
     Q_INVOKABLE bool hasLivePage() const;
     Q_INVOKABLE bool needsBeforeUnloadCheck() const;
@@ -538,7 +530,6 @@ public:
     void setConsoleCaptureAllowed(bool allowed);
     void setConsoleOriginValidator(std::function<bool(QString const& url)> validator);
     QJsonArray consoleMessages() const;
-    void clearConsoleMessages();
     bool dispatchAutomationKey(QString const& keyName);
     void applyColorScheme(bool dark);
     void syncSystemFocus();
@@ -854,7 +845,6 @@ private:
     bool m_deferredLoad { false };
     bool m_pipHosted { false };
     bool m_agentLive { false };
-    bool m_agentFrameDirty { false };
     bool m_privateSession { false };
     bool m_essentialTab { false };
     QString m_workspaceId;
@@ -1000,7 +990,6 @@ private:
     QElapsedTimer m_lastHoverMoveTimer;
     int m_hoverEnterCountForTesting { 0 };
     int m_hoverMoveCountForTesting { 0 };
-    int m_hoverLeaveCountForTesting { 0 };
     QMetaObject::Connection m_screenChangedConnection;
     QMetaObject::Connection m_screenRefreshRateConnection;
     QMetaObject::Connection m_screenDpiConnection;
@@ -1054,7 +1043,6 @@ private:
     bool m_pasteConfirmationPending { false };
     Function<void(bool)> m_pendingBeforeUnloadCallback;
     bool m_beforeUnloadPending { false };
-    QString m_beforeUnloadSource;
     bool m_editableFieldFocused { false };
     bool m_visibilityBoostedForCloseCheck { false };
     bool m_closeBeforeUnloadInFlight { false };

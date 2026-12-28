@@ -58,8 +58,6 @@ public:
         QString const& configuredBrowser,
         QStringList const& searchPathsOverride = {});
 
-    static QString displayNameForProgram(QString const& programPath);
-
     // Normalizes a URL bar input (e.g. "netflix.com" -> "https://netflix.com") for auto-redirect matching.
     static QString candidateHttpUrlFromInput(QString const& rawInput);
 

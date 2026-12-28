@@ -8,6 +8,7 @@
 #include <QFileInfo>
 
 #include <iostream>
+#include <utility>
 
 namespace Ravel {
 
@@ -199,30 +200,28 @@ void RavelConfig::reloadInternal(bool preservePreviousOnError, bool allowDigestS
         ReadFileResult const cfgRead = readRegularFileUtf8(m_configPath, kMaxConfigFileBytes);
         if (cfgRead.status == ReadFileStatus::Ok) {
             // Validate raw disk config first so invalid files keep configEditable == false.
-            ConfigState rawCheck;
             if (!Toml::isValidUtf8(cfgRead.rawBytes)) {
                 // RAV-57 M2: Rust's loader refuses a file that isn't UTF-8; so does the shell.
                 valid = false;
                 configFileValid = false;
                 err = QStringLiteral("config.toml is not valid UTF-8");
-            } else if (!cfgRead.content.isEmpty() && !applyConfigToml(rawCheck, cfgRead.content, err)) {
+            } else if (!cfgRead.content.isEmpty() && !applyConfigToml(candidate, cfgRead.content, err, &fileWarnings)) {
                 valid = false;
                 configFileValid = false;
-            } else {
-                QString const candidateText = overlay.isEmpty()
-                    ? cfgRead.content
-                    : ConfigTomlEditor::apply(cfgRead.content, overlay);
-                if (!candidateText.isEmpty() && !applyConfigToml(candidate, candidateText, err, &fileWarnings)) {
+            } else if (!overlay.isEmpty()) {
+                QString const candidateText = ConfigTomlEditor::apply(cfgRead.content, overlay);
+                ConfigState edited;
+                QStringList editedWarnings;
+                if (candidateText.isEmpty() || applyConfigToml(edited, candidateText, err, &editedWarnings)) {
+                    candidate = std::move(edited);
+                    fileWarnings = std::move(editedWarnings);
+                } else {
                     // Unsaved Settings edits that don't fit this file: the file itself is fine, so
                     // use it as it is (the save then reports the problem) rather than treating
                     // the user's config as broken.
                     std::cerr << "ravel-shell: unsaved settings don't apply to config.toml (" << err.toStdString()
                               << "); using the file as it is\n";
-                    candidate = ConfigState {};
-                    fileWarnings.clear();
                     err.clear();
-                    if (!cfgRead.content.isEmpty())
-                        applyConfigToml(candidate, cfgRead.content, err, &fileWarnings);
                 }
             }
         } else if (cfgRead.status == ReadFileStatus::NotFound) {

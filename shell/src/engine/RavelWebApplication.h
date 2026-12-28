@@ -45,7 +45,6 @@ public:
     ~RavelWebApplication() override;
 
     void set_preferred_color_scheme(Web::CSS::PreferredColorScheme scheme) { m_preferred_color_scheme = scheme; }
-    Web::CSS::PreferredColorScheme preferred_color_scheme() const { return m_preferred_color_scheme; }
     void sync_preferred_motion(bool reduces_motion);
     Web::CSS::PreferredMotion synced_preferred_motion() const { return m_last_synced_preferred_motion; }
 
@@ -55,7 +54,6 @@ public:
         if (m_active_view == view)
             m_active_view = nullptr;
     }
-    void set_open_url_handler(Function<void(URL::URL const&)> handler) { m_on_open_url = move(handler); }
     void set_open_url_in_new_tab_handler(
         Function<void(URL::URL const&, Web::HTML::ActivateTab, WebView::ViewImplementation const*)> handler)
     {
@@ -141,7 +139,6 @@ private:
     bool m_has_synced_preferred_motion { false };
     Web::CSS::PreferredMotion m_last_synced_preferred_motion { Web::CSS::PreferredMotion::Auto };
     WebView::ViewImplementation* m_active_view { nullptr };
-    Function<void(URL::URL const&)> m_on_open_url;
     Function<void(URL::URL const&, Web::HTML::ActivateTab, WebView::ViewImplementation const*)> m_on_open_url_in_new_tab;
     Function<void(WebView::WebContentPage::NavigationFromPage const&, Web::HTML::ActivateTab, WebView::ViewImplementation const*)> m_on_open_navigation_in_new_tab;
     Function<ByteString(ByteString const&)> m_download_path_resolver;

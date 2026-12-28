@@ -35,8 +35,6 @@
 #if defined(RAVEL_HAS_WAYLAND_DMABUF)
 #    include <libdrm/drm_fourcc.h>
 #    include <sys/mman.h>
-#    include <sys/sysmacros.h>
-#    include <unistd.h>
 #    include <vulkan/vulkan.h>
 #    include <wayland-client.h>
 

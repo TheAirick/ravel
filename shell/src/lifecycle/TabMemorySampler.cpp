@@ -5,7 +5,6 @@
 
 #include <QDateTime>
 #include <QDir>
-#include <QElapsedTimer>
 #include <QFile>
 #include <QMetaObject>
 #include <QThreadPool>
@@ -103,8 +102,6 @@ std::optional<TabMemorySampler::ProcMemory> TabMemorySampler::parseSmapsRollup(Q
             out.swapPss = bytes;
         } else if (key == "Rss") {
             out.rss = bytes;
-        } else if (key == "Pss") {
-            out.pss = bytes;
         }
     }
     if (!sawPrivate)
@@ -244,7 +241,6 @@ TabMemorySampler::Result TabMemorySampler::sample(Request const& req)
             ProcMemory const& m = mem.value(p);
             fig.privateBytes += m.privateBytes() / static_cast<quint64>(k);
             fig.swapBytes += m.swapPss / static_cast<quint64>(k);
-            fig.processCount += 1;
             double const c = cpuPercentOf(p);
             if (c < 0.0)
                 cpuKnown = false;
@@ -334,7 +330,6 @@ void TabMemorySampler::startSample()
     if (m_inFlight)
         return;
     m_inFlight = true;
-    m_lastSampleStartMs = QDateTime::currentMSecsSinceEpoch();
     Request req = buildRequest();
     if (m_synchronous) {
         applyResult(sample(req));
@@ -355,9 +350,6 @@ void TabMemorySampler::startSample()
 void TabMemorySampler::applyResult(Result result)
 {
     m_inFlight = false;
-    QHash<int, double> cpuNow;
-    for (auto it = result.tabs.constBegin(); it != result.tabs.constEnd(); ++it)
-        cpuNow.insert(it.key(), it.value().cpuPercent);
     // Keep the previous interval's CPU so "notable" means a few seconds, not one blip.
     QHash<int, double> prev;
     for (auto it = m_result.tabs.constBegin(); it != m_result.tabs.constEnd(); ++it)
@@ -396,8 +388,6 @@ void TabMemorySampler::requestSample()
         return;
     qint64 const now = QDateTime::currentMSecsSinceEpoch();
     if (m_sampleCount > 0 && now - m_result.sampledAtMs < kCacheMs)
-        return;
-    if (now - m_lastSampleStartMs < kCacheMs && m_inFlight)
         return;
     startSample();
 }

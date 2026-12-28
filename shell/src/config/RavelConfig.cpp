@@ -212,7 +212,7 @@ void RavelConfig::recomputeDerivedState(ConfigState& target) const
     QColor const defaultAccent = target.darkMode
         ? QColor(QStringLiteral("#7AA2F7"))
         : QColor(QStringLiteral("#3D6FE0"));
-    const_cast<RavelConfig*>(this)->m_resolvedOsAccent = m_osAccent.isValid() ? m_osAccent : defaultAccent;
+    target.resolvedOsAccent = m_osAccent.isValid() ? m_osAccent : defaultAccent;
 
     // Glass color precedence: [theme] glass_tint > theme.toml [colors] glass > dark/light default.
     if (!target.themeGlassTint.isEmpty()) {
@@ -246,7 +246,7 @@ void RavelConfig::recomputeDerivedState(ConfigState& target) const
     } else if (target.themeFileAccent.has_value()) {
         target.accent = *target.themeFileAccent;
     } else {
-        target.accent = m_resolvedOsAccent;
+        target.accent = target.resolvedOsAccent;
     }
 
     if (!target.hasCustomAccentText)

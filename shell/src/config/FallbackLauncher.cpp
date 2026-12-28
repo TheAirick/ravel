@@ -4,13 +4,9 @@
 #include "config/RavelConfig.h"
 
 #include <QCoreApplication>
-#include <QDir>
-#include <QFileInfo>
 #include <QJSEngine>
 #include <QMetaObject>
 #include <QPointer>
-#include <QProcess>
-#include <QStandardPaths>
 #include <QThreadPool>
 #include <QUrl>
 
@@ -139,11 +135,6 @@ QString FallbackLauncher::resolveBrowserProgram(
         {},
         env);
     return spec.has_value() ? spec->program : QString();
-}
-
-QString FallbackLauncher::displayNameForProgram(QString const& programPath)
-{
-    return BrowserDiscovery::displayNameForProgram(programPath);
 }
 
 QString FallbackLauncher::candidateHttpUrlFromInput(QString const& rawInput)

@@ -121,11 +121,6 @@ inline std::optional<quint32> parseWhatwgIpv4(QString const& host)
     return static_cast<quint32>(value);
 }
 
-inline QString ipv4ToString(quint32 a)
-{
-    return QStringLiteral("%1.%2.%3.%4").arg((a >> 24) & 0xff).arg((a >> 16) & 0xff).arg((a >> 8) & 0xff).arg(a & 0xff);
-}
-
 } // namespace detail
 
 inline QString ipv4ToString(quint32 a)

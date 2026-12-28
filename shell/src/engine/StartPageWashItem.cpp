@@ -195,14 +195,6 @@ void StartPageWashItem::itemChange(ItemChange change, ItemChangeData const& valu
     }
 }
 
-float StartPageWashItem::interleavedGradientNoise(int px, int py)
-{
-    float const v = float(px) * 0.06711056f + float(py) * 0.00583715f;
-    float const fv = v - std::floor(v);
-    float const h = 52.9829189f * fv;
-    return h - std::floor(h);
-}
-
 QImage StartPageWashItem::renderWashImage(
     int pixelW,
     int pixelH,

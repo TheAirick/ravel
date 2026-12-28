@@ -41,7 +41,6 @@ public:
     void geometryChange(QRectF const& newGeometry, QRectF const& oldGeometry) override;
     void itemChange(ItemChange change, ItemChangeData const& value) override;
 
-    static float interleavedGradientNoise(int px, int py);
     static QImage renderWashImage(
         int pixelW,
         int pixelH,

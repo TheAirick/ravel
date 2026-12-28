@@ -437,7 +437,6 @@ void SelectVerify::run(QList<QQmlError> const& qmlWarnings)
         QRectF const expected = sceneRect(QStringLiteral("plain"));
         bool const opened = openByClick(QStringLiteral("plain"));
         QString const problem = opened ? placementProblem(expected) : QStringLiteral("did not open");
-        QVariantMap const req = m_view->selectDropdown();
         bool const rowsOk = rows().size() == 5 && rowIndex(QStringLiteral("Cherry")) == 2
             && m_popup->property("kind").toString() == QStringLiteral("select") && highlighted() == 0;
         h.step(QStringLiteral("2.click-opens-list-at-the-select"), opened && problem.isEmpty() && rowsOk,

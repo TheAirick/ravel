@@ -8,7 +8,6 @@
 
 #include <QClipboard>
 #include <QCoreApplication>
-#include <QDesktopServices>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -16,7 +15,6 @@
 #include <QJSEngine>
 #include <QMetaObject>
 #include <QPointer>
-#include <QProcess>
 #include <QStandardPaths>
 #include <QUrl>
 
@@ -25,7 +23,6 @@
 #include <csignal>
 #include <cstring>
 #include <fcntl.h>
-#include <memory>
 #include <poll.h>
 #include <spawn.h>
 #include <sys/socket.h>

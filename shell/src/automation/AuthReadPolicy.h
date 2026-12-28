@@ -89,9 +89,6 @@ public:
     // On the GUI thread `Resolve` only consults the cache; a miss returns false and sets
     // `*outLookupPending` (the caller should ask the agent to retry).
     static bool spaceAllowsLiveHost(RavelConfig const* config, QString const& spaceId, QString const& spaceName, QString const& host, LiveHostCheck check = LiveHostCheck::Resolve, bool* outLookupPending = nullptr);
-    // True when `host` in this Space is only allowed through public web, so opening it
-    // needs a DNS check (not allowlisted; web = "public"; logins = "sandboxed"; public-looking).
-    static bool liveHostNeedsLookup(RavelConfig const* config, QString const& spaceId, QString const& spaceName, QString const& host);
     static bool validateLiveTabUrl(RavelConfig const* config, QString const& spaceId, QString const& spaceName, QString const& rawUrl, QString& outNormalizedUrl, QString& outHost);
     static bool validateAuthHttpUrl(QString const& rawUrl, QString& outNormalizedUrl, QString& outHost);
     static bool hostMatchesAllowlist(QString const& host, QStringList const& allowedDomains);

@@ -1,9 +1,10 @@
 #pragma once
 
 #include <QObject>
-#include <QPointer>
 #include <QRect>
 #include <QString>
+
+#include <memory>
 
 class QQuickWindow;
 class QWindow;
@@ -57,7 +58,7 @@ public:
 
 private:
     struct WaylandBlurState;
-    WaylandBlurState* m_blurState { nullptr };
+    std::unique_ptr<WaylandBlurState> m_blurState;
 };
 
 }

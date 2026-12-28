@@ -39,7 +39,6 @@ public:
     bool start(uint32_t ipv4HostOrder);
     void stop();
     QString baseUrl() const;
-    int downloadRequests() const { return m_downloadRequests.load(); }
 
 private:
     void runLoop();
@@ -49,7 +48,6 @@ private:
     uint32_t m_address { 0 };
     uint16_t m_port { 0 };
     std::atomic<bool> m_stop { false };
-    std::atomic<int> m_downloadRequests { 0 };
     std::vector<int> m_stalled; // the server thread's own; open until stop()
     std::thread m_thread;
 };

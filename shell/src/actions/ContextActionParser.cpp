@@ -1028,7 +1028,6 @@ QByteArray ContextActionParser::buildJsonPayload(ContextActionPayload const& pay
                 encoded = serialize();
                 if (encoded.size() > cap) {
                     embeddedObj = QJsonObject {};
-                    encoded = baseWithSelTextOnly;
                 }
                 selMd = savedSelMd;
                 encoded = serialize();

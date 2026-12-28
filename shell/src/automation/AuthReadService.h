@@ -66,7 +66,7 @@ private:
         QString normalizedUrl;
     };
 
-    bool resolveSpace(QString const& spaceQuery, QString& outId, QString& outName, QString& outProfileKey) const;
+    bool resolveSpace(QString const& spaceQuery, QString& outId, QString& outName) const;
     bool surfaceUrlInSpace(
         QString const& spaceId,
         QString const& url,

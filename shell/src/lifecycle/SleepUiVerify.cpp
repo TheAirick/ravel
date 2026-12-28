@@ -7,14 +7,12 @@
 #include "rules/RulesManager.h"
 
 #include <QCoreApplication>
-#include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
 #include <QJSValue>
-#include <QPointer>
 #include <QQmlApplicationEngine>
 #include <QQmlComponent>
 #include <QQuickItem>
@@ -281,13 +279,6 @@ void runSleepUiVerify(QQmlApplicationEngine& engine)
             if (QQuickItem* found = findItem(content, QStringLiteral("menuChip_") + p + QStringLiteral("unload|15m")))
                 chip15 = found;
         }
-        {
-            auto* overlay = tabMenu->property("_overlayParent").value<QQuickItem*>();
-            QQuickItem* box = popupBox(tabMenu);
-            std::cout << "INFO tab menu: height " << tabMenu->property("height").toDouble() << " y " << tabMenu->property("y").toDouble()
-                      << " box " << (box ? box->height() : -1) << " overlay " << (overlay ? overlay->height() : -1) << " window " << window->height()
-                      << " items " << tabMenu->property("menuItems").toList().size() << "\n";
-        }
         QString const hint = modelDataOf(def).value(QStringLiteral("shortcut")).toString();
         // Rows must know their menu (heights, checks and clicks all go through it), and the card
         // must be tall enough for every row, so nothing at the bottom is cut off.
@@ -404,7 +395,6 @@ void runSleepUiVerify(QQmlApplicationEngine& engine)
     }
 
     // ---- 7. The hover meter in every state ----
-    QList<QQuickItem*> hoverBoxes;
     auto openHover = [&](int tid) -> bool {
         QMetaObject::invokeMethod(hoverCard, "dismiss", Q_ARG(bool, true));
         pumpMs(60);
@@ -455,11 +445,6 @@ void runSleepUiVerify(QQmlApplicationEngine& engine)
         numbersSeen = numbersSeen || (mc.state != LifecycleState::Discarded && mb.match(meterLeft()).hasMatch());
         QString const left = meterLeft();
         QString const right = meterRight();
-        std::cout << "INFO meter " << mc.name.toStdString() << ": card visible " << hoverCard->property("visible").toBool()
-                  << " viewers [" << sampler->viewers().join(QLatin1Char(',')).toStdString() << "]" << " active " << sampler->active()
-                  << " samples " << sampler->sampleCount() << " inFlight " << sampler->sampleInFlight()
-                  << " known " << sampler->tabMemory(mc.tabId).value(QStringLiteral("known")).toBool()
-                  << " viewPids " << lifecycle->freezer().allViewPids().size() << " tabPids " << lifecycle->freezer().allViewPids().value(mc.tabId).size() << "\n";
         auto* leftItem = findItem(hoverCard->property("contentItem").value<QQuickItem*>(), QStringLiteral("tabHoverMeterLeft"));
         bool const shown = leftItem && leftItem->property("text").toString() == left;
         c.step(QStringLiteral("7.meter-%1").arg(mc.name),
@@ -559,9 +544,6 @@ void runSleepUiVerify(QQmlApplicationEngine& engine)
         QMetaObject::invokeMethod(hoverCard, "dismiss", Q_ARG(bool, true));
         bool const closed = pumpUntil([&]() { return !hoverCard->property("visible").toBool(); }, 800);
         pumpMs(100);
-        std::cout << "INFO after dismiss: closed " << closed << " visible " << hoverCard->property("visible").toBool()
-                  << " opened " << hoverCard->property("opened").toBool() << " state " << hoverCard->property("stateName").toString().toStdString()
-                  << " viewers [" << sampler->viewers().join(QLatin1Char(',')).toStdString() << "]\n";
         int const before = sampler->sampleCount();
         pumpMs(4500);
         // A sample already running when the card closed may still land; nothing new starts.
@@ -647,8 +629,6 @@ void runSleepUiVerify(QQmlApplicationEngine& engine)
         if (page) {
             window->resize(1440, 2300);
             pumpMs(400);
-            auto* flick = findItem(page, QStringLiteral("settingsContentFlick"));
-            Q_UNUSED(flick);
             shooter.shot(QStringLiteral("settings-performance"), { page }, 0);
             window->resize(1440, 980);
             pumpMs(200);
