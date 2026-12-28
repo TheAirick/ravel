@@ -204,22 +204,25 @@ Item {
         }
     }
 
-    Row {
+    Item {
         id: buttons
+        readonly property real spacing: promptBar.spacing
+        width: allowBtn.width + (denyBtn.visible ? buttons.spacing + denyBtn.width : 0)
+        height: promptBar.buttonHeight
         x: promptBar.wrapped
             ? (promptBar.width - width - promptBar.sidePadding)
             : Math.max(textBlock.x + textBlock.width + promptBar.spacing, promptBar.width - width - promptBar.sidePadding)
         y: promptBar.wrapped
             ? ((promptBar.hasRemember ? (rememberToggle.y + rememberToggle.height) : (textBlock.y + textBlock.height)) + Theme.spaceSm)
             : Math.round((promptBar.singleRowHeight - height) / 2)
-        spacing: promptBar.spacing
 
         Rectangle {
             id: allowBtn
             objectName: promptBar.allowObjectName
+            x: 0
+            y: 0
             height: promptBar.buttonHeight
             width: allowLabel.width + (promptBar.emphasizeDeny ? (promptBar.compact ? Theme.spaceMd - 2 : Theme.spaceMd) : (promptBar.compact ? Theme.spaceMd : Theme.spaceMd + 2))
-            onWidthChanged: buttons.forceLayout()
             radius: Theme.radiusButton
             color: promptBar.emphasizeDeny
                 ? (allowMouse.containsMouse ? Theme.fillHover : Theme.fillMuted)
@@ -257,9 +260,10 @@ Item {
             id: denyBtn
             objectName: promptBar.denyObjectName
             visible: promptBar.denyText.length > 0
+            x: allowBtn.width + buttons.spacing
+            y: 0
             height: promptBar.buttonHeight
             width: denyLabel.implicitWidth + (promptBar.emphasizeDeny ? (promptBar.compact ? Theme.spaceMd : Theme.spaceMd + 2) : (promptBar.compact ? Theme.spaceMd - 2 : Theme.spaceMd))
-            onWidthChanged: buttons.forceLayout()
             radius: Theme.radiusButton
             color: promptBar.emphasizeDeny
                 ? (denyMouse.containsMouse
