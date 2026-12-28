@@ -7,6 +7,7 @@
 #include "verify/LoopbackVerifyHttpServer.h"
 #include "verify/VerifyContext.h"
 #include "verify/VerifyGates.h"
+#include "verify/VerifyHelpers.h"
 
 #include <QApplication>
 #include <QClipboard>
@@ -64,34 +65,12 @@ bool runVerifyPopouts(VerifyContext& ctx)
         auto* rootWindow = engine.rootObjects().first();
                 int popFailures = 0;
                 auto reportStep = [&](QString const& name, bool ok, QString const& detail) {
-                    std::cout << "ravel-shell: verify-popouts [" << name.toStdString() << "] "
-                              << (ok ? "PASS" : "FAIL")
-                              << (detail.isEmpty() ? "" : (" — " + detail.toStdString())) << '\n'
-                              << std::flush;
-                    if (!ok)
-                        ++popFailures;
+                    reportVerifyStep("verify-popouts", name, ok, detail, popFailures);
                 };
-                auto waitUntil = [&](auto&& pred, int timeoutMs) -> bool {
-                    QElapsedTimer t;
-                    t.start();
-                    while (t.elapsed() < timeoutMs) {
-                        QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
-                        if (pred())
-                            return true;
-                        QThread::msleep(10);
-                    }
-                    QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
-                    return pred();
+                auto waitUntil = [](auto&& pred, int timeoutMs) -> bool {
+                    return verifyWaitUntil(pred, timeoutMs, 10, 15);
                 };
-                auto waitMs = [&](int ms) {
-                    QElapsedTimer t;
-                    t.start();
-                    while (t.elapsed() < ms) {
-                        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-                        QThread::msleep(8);
-                    }
-                    QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-                };
+                auto waitMs = [](int ms) { verifyWaitMs(ms, 8, 10); };
 
                 auto* quickWin = qobject_cast<QQuickWindow*>(rootWindow);
                 auto* tabMgr = rootWindow->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"));
@@ -168,16 +147,8 @@ bool runVerifyPopouts(VerifyContext& ctx)
                 QString const otherUrl = baseUrl + QStringLiteral("/popouts-other");
 
                 // Helper to find items inside Popup contentItem or window tree
-                std::function<QQuickItem*(QQuickItem*, QString const&)> findVisual = [&](QQuickItem* node, QString const& name) -> QQuickItem* {
-                    if (!node)
-                        return nullptr;
-                    if (node->objectName() == name)
-                        return node;
-                    for (QQuickItem* child : node->childItems()) {
-                        if (auto* f = findVisual(child, name))
-                            return f;
-                    }
-                    return nullptr;
+                auto findVisual = [](QQuickItem* node, QString const& name) -> QQuickItem* {
+                    return findVisualItem(node, name);
                 };
                 auto popupItem = [](QObject* popup) -> QQuickItem* {
                     return qobject_cast<QQuickItem*>(popup->property("contentItem").value<QObject*>());

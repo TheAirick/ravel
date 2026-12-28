@@ -8,6 +8,7 @@
 #include "verify/LoopbackVerifyHttpServer.h"
 #include "verify/VerifyContext.h"
 #include "verify/VerifyGates.h"
+#include "verify/VerifyHelpers.h"
 
 #include <QApplication>
 #include <QByteArray>
@@ -67,12 +68,6 @@ bool runVerifyAutofill(VerifyContext& ctx)
         auto& verifyLifecycleServerB = *ctx.verifyLifecycleServerB;
         auto* verifyConfigSandboxDir = ctx.verifyConfigSandboxDir;
         auto const& verifySandboxSessionPath = ctx.verifySandboxSessionPath;
-        auto const& realUserRavelConfigDir = ctx.snapshots.realUserRavelConfigDir;
-        auto const& realUserRavelExistedBefore = ctx.snapshots.realUserRavelExistedBefore;
-        auto const& realUserRavelMtimeBefore = ctx.snapshots.realUserRavelMtimeBefore;
-        auto const& realUserRavelRuntimeDir = ctx.snapshots.realUserRavelRuntimeDir;
-        auto const& realRuntimeExistedBefore = ctx.snapshots.realRuntimeExistedBefore;
-        auto const& realRuntimeMtimeBefore = ctx.snapshots.realRuntimeMtimeBefore;
         auto* rootObj = engine.rootObjects().first();
                 int afFailures = 0;
                 int afChecks = 0;
@@ -86,15 +81,7 @@ bool runVerifyAutofill(VerifyContext& ctx)
                 };
 
                 auto waitUntil = [](std::function<bool()> const& pred, int timeoutMs) -> bool {
-                    QElapsedTimer deadline;
-                    deadline.start();
-                    while (deadline.elapsed() < timeoutMs) {
-                        if (pred())
-                            return true;
-                        QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
-                        QThread::msleep(5);
-                    }
-                    return pred();
+                    return verifyWaitUntil(pred, timeoutMs, 5, 15);
                 };
 
                 // Capture Qt log messages during --verify-autofill to prove zero secret logging.
@@ -582,38 +569,25 @@ bool runVerifyAutofill(VerifyContext& ctx)
                 QString typedOtpVal;
                 QString filledOtpByClickVal;
                 QString manualFilledUserVal;
+                auto clickElementById = [&](QString const& elId) -> bool {
+                    QJsonObject const r = evalJson(QStringLiteral(
+                        "(() => { const el = document.getElementById('%1'); if (!el) return JSON.stringify({ok:false}); "
+                        "const b = el.getBoundingClientRect(); "
+                        "return JSON.stringify({ok:true, x: b.left + b.width * 0.5, y: b.top + b.height * 0.5}); })()")
+                            .arg(elId));
+                    if (!r.value(QStringLiteral("ok")).toBool(false))
+                        return false;
+                    QPointF const localPt(r.value(QStringLiteral("x")).toDouble(), r.value(QStringLiteral("y")).toDouble());
+                    QPointF const scenePt = webView->mapToScene(localPt);
+                    QPointF const globPt = quickWin->mapToGlobal(scenePt);
+                    QMouseEvent press(QEvent::MouseButtonPress, scenePt, globPt, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                    QMouseEvent release(QEvent::MouseButtonRelease, scenePt, globPt, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                    QCoreApplication::sendEvent(quickWin, &press);
+                    QCoreApplication::sendEvent(quickWin, &release);
+                    return true;
+                };
+
                 if (webView && loadedLogin && quickWin) {
-                    std::function<QQuickItem*(QQuickItem*, QString const&)> findQuickItem =
-                        [&](QQuickItem* root, QString const& name) -> QQuickItem* {
-                        if (!root)
-                            return nullptr;
-                        if (root->objectName() == name)
-                            return root;
-                        for (QQuickItem* child : root->childItems()) {
-                            if (auto* hit = findQuickItem(child, name))
-                                return hit;
-                        }
-                        return nullptr;
-                    };
-
-                    auto clickElementById = [&](QString const& elId) -> bool {
-                        QJsonObject const r = evalJson(QStringLiteral(
-                            "(() => { const el = document.getElementById('%1'); if (!el) return JSON.stringify({ok:false}); "
-                            "const b = el.getBoundingClientRect(); "
-                            "return JSON.stringify({ok:true, x: b.left + b.width * 0.5, y: b.top + b.height * 0.5}); })()")
-                                .arg(elId));
-                        if (!r.value(QStringLiteral("ok")).toBool(false))
-                            return false;
-                        QPointF const localPt(r.value(QStringLiteral("x")).toDouble(), r.value(QStringLiteral("y")).toDouble());
-                        QPointF const scenePt = webView->mapToScene(localPt);
-                        QPointF const globPt = quickWin->mapToGlobal(scenePt);
-                        QMouseEvent press(QEvent::MouseButtonPress, scenePt, globPt, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-                        QMouseEvent release(QEvent::MouseButtonRelease, scenePt, globPt, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
-                        QCoreApplication::sendEvent(quickWin, &press);
-                        QCoreApplication::sendEvent(quickWin, &release);
-                        return true;
-                    };
-
                     auto sendKeyToWin = [&](int key, Qt::KeyboardModifiers mods, QString const& text) {
                         QKeyEvent kp(QEvent::KeyPress, key, mods, text);
                         QKeyEvent kr(QEvent::KeyRelease, key, mods, text);
@@ -750,7 +724,7 @@ bool runVerifyAutofill(VerifyContext& ctx)
                     if (otpPopupNonFocused) {
                         QQuickItem* totpBtn = nullptr;
                         waitUntil([&]() {
-                            totpBtn = findQuickItem(quickWin->contentItem(), QStringLiteral("autofillTotpButton_0"));
+                            totpBtn = findVisualItem(quickWin->contentItem(), QStringLiteral("autofillTotpButton_0"));
                             return totpBtn != nullptr && totpBtn->isVisible() && totpBtn->width() > 4.0 && totpBtn->height() > 4.0;
                         }, 1500);
                         if (totpBtn) {
@@ -854,24 +828,6 @@ bool runVerifyAutofill(VerifyContext& ctx)
                 bool vimEditableShortCircuit = false;
                 int nonInputProbesDelta = -1;
                 if (webView && loadedLogin && quickWin) {
-                    auto clickLoginEl = [&](QString const& elId) -> bool {
-                        QJsonObject const r = evalJson(QStringLiteral(
-                            "(() => { const el = document.getElementById('%1'); if (!el) return JSON.stringify({ok:false}); "
-                            "const b = el.getBoundingClientRect(); "
-                            "return JSON.stringify({ok:true, x: b.left + b.width * 0.5, y: b.top + b.height * 0.5}); })()")
-                                .arg(elId));
-                        if (!r.value(QStringLiteral("ok")).toBool(false))
-                            return false;
-                        QPointF const localPt(r.value(QStringLiteral("x")).toDouble(), r.value(QStringLiteral("y")).toDouble());
-                        QPointF const scenePt = webView->mapToScene(localPt);
-                        QPointF const globPt = quickWin->mapToGlobal(scenePt);
-                        QMouseEvent press(QEvent::MouseButtonPress, scenePt, globPt, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-                        QMouseEvent release(QEvent::MouseButtonRelease, scenePt, globPt, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
-                        QCoreApplication::sendEvent(quickWin, &press);
-                        QCoreApplication::sendEvent(quickWin, &release);
-                        return true;
-                    };
-
                     auto blurAndClosePopup = [&]() {
                         QMetaObject::invokeMethod(autofillPopup, "closeInternally");
                         webView->runJavaScript(QStringLiteral(
@@ -889,7 +845,7 @@ bool runVerifyAutofill(VerifyContext& ctx)
                     // (i) Non-input click triggers zero JS autofill probes and keeps popup closed
                     blurAndClosePopup();
                     int const probesBeforeNonInput = webView->autofillProbeCountForTesting();
-                    bool const clickedNonInput = clickLoginEl(QStringLiteral("non-input"));
+                    bool const clickedNonInput = clickElementById(QStringLiteral("non-input"));
                     QElapsedTimer quietWait;
                     quietWait.start();
                     while (quietWait.elapsed() < 220) {
@@ -905,7 +861,7 @@ bool runVerifyAutofill(VerifyContext& ctx)
                     blurAndClosePopup();
                     webView->runJavaScript(QStringLiteral("window.__slowMouseDownMs = 120;"));
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
-                    bool const clicked120 = clickLoginEl(QStringLiteral("user"));
+                    bool const clicked120 = clickElementById(QStringLiteral("user"));
                     slowMouse120Opened = clicked120 && waitUntil([&]() {
                         return autofillPopup->property("visible").toBool()
                             && autofillPopup->property("entryCount").toInt() == 1
@@ -917,7 +873,7 @@ bool runVerifyAutofill(VerifyContext& ctx)
                     blurAndClosePopup();
                     webView->runJavaScript(QStringLiteral("window.__slowMouseDownMs = 300;"));
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
-                    bool const clicked300 = clickLoginEl(QStringLiteral("user"));
+                    bool const clicked300 = clickElementById(QStringLiteral("user"));
                     slowMouse300Opened = clicked300 && waitUntil([&]() {
                         return autofillPopup->property("visible").toBool()
                             && autofillPopup->property("entryCount").toInt() == 1
@@ -1152,22 +1108,10 @@ bool runVerifyAutofill(VerifyContext& ctx)
                 bool settingsStatusPluralOk = false;
                 QString stSingular, stError, stPlural;
                 if (quickWin && quickWin->contentItem()) {
-                    std::function<QQuickItem*(QQuickItem*, QString const&)> findQuickByName =
-                        [&](QQuickItem* root, QString const& name) -> QQuickItem* {
-                        if (!root)
-                            return nullptr;
-                        if (root->objectName() == name)
-                            return root;
-                        for (QQuickItem* child : root->childItems()) {
-                            if (auto* hit = findQuickByName(child, name))
-                                return hit;
-                        }
-                        return nullptr;
-                    };
                     int const settingsTabId = tabMgr->openSettings(QStringLiteral("passwords"));
                     QQuickItem* statusLabel = nullptr;
                     waitUntil([&]() {
-                        statusLabel = findQuickByName(quickWin->contentItem(), QStringLiteral("settingsText_credentialsStatus"));
+                        statusLabel = findVisualItem(quickWin->contentItem(), QStringLiteral("settingsText_credentialsStatus"));
                         return statusLabel != nullptr;
                     }, 3000);
                     if (statusLabel) {
@@ -1319,15 +1263,8 @@ bool runVerifyAutofill(VerifyContext& ctx)
                 }
                 restoreMsgHandler();
 
-                QFileInfo const cfgAfter(realUserRavelConfigDir);
-                bool const cfgUntouched = (cfgAfter.exists() == realUserRavelExistedBefore)
-                    && ((!cfgAfter.exists()) || cfgAfter.lastModified().toMSecsSinceEpoch() == realUserRavelMtimeBefore);
-                bool runtimeUntouched = true;
-                if (!realUserRavelRuntimeDir.isEmpty()) {
-                    QFileInfo const rtAfter(realUserRavelRuntimeDir);
-                    runtimeUntouched = (rtAfter.exists() == realRuntimeExistedBefore)
-                        && ((!rtAfter.exists()) || rtAfter.lastModified().toMSecsSinceEpoch() == realRuntimeMtimeBefore);
-                }
+                bool const cfgUntouched = ctx.snapshots.ravelConfigDir.isUntouched();
+                bool const runtimeUntouched = ctx.snapshots.ravelRuntimeDir.isUntouched();
                 bool const step9Ok = !secretOnDisk && !secretInLogs && qmlWarnings.isEmpty() && cfgUntouched && runtimeUntouched;
                 reportStep(
                     QStringLiteral("9.zero-secrets-logs-warnings-isolation"),

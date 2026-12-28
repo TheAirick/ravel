@@ -7,6 +7,7 @@
 #include "verify/LoopbackVerifyHttpServer.h"
 #include "verify/VerifyContext.h"
 #include "verify/VerifyGates.h"
+#include "verify/VerifyHelpers.h"
 
 #include <QApplication>
 #include <QColor>
@@ -90,34 +91,12 @@ bool runVerifyReader(VerifyContext& ctx)
 
                 int readerFailures = 0;
                 auto reportStep = [&](QString const& name, bool ok, QString const& detail = QString()) {
-                    std::cout << "ravel-shell: verify-reader [" << name.toStdString() << "] "
-                              << (ok ? "PASS" : "FAIL")
-                              << (detail.isEmpty() ? "" : (" — " + detail.toStdString())) << '\n'
-                              << std::flush;
-                    if (!ok)
-                        ++readerFailures;
+                    reportVerifyStep("verify-reader", name, ok, detail, readerFailures);
                 };
-                auto waitUntil = [&](auto&& pred, int timeoutMs) -> bool {
-                    QElapsedTimer t;
-                    t.start();
-                    while (t.elapsed() < timeoutMs) {
-                        QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
-                        if (pred())
-                            return true;
-                        QThread::msleep(10);
-                    }
-                    QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
-                    return pred();
+                auto waitUntil = [](auto&& pred, int timeoutMs) -> bool {
+                    return verifyWaitUntil(pred, timeoutMs, 10, 15);
                 };
-                auto waitMs = [&](int ms) {
-                    QElapsedTimer t;
-                    t.start();
-                    while (t.elapsed() < ms) {
-                        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-                        QThread::msleep(8);
-                    }
-                    QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
-                };
+                auto waitMs = [](int ms) { verifyWaitMs(ms, 8, 10); };
 
                 auto* quickWin = qobject_cast<QQuickWindow*>(rootWindow);
                 auto* tabMgr = rootWindow->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"));
@@ -164,16 +143,8 @@ bool runVerifyReader(VerifyContext& ctx)
                 QString const appUrl = baseUrl + QStringLiteral("/reader-app");
                 QString const hugeUrl = baseUrl + QStringLiteral("/reader-huge");
 
-                std::function<QQuickItem*(QQuickItem*, QString const&)> findVisual = [&](QQuickItem* node, QString const& name) -> QQuickItem* {
-                    if (!node)
-                        return nullptr;
-                    if (node->objectName() == name)
-                        return node;
-                    for (QQuickItem* child : node->childItems()) {
-                        if (auto* f = findVisual(child, name))
-                            return f;
-                    }
-                    return nullptr;
+                auto findVisual = [](QQuickItem* node, QString const& name) -> QQuickItem* {
+                    return findVisualItem(node, name);
                 };
                 auto popupItem = [](QObject* popup) -> QQuickItem* {
                     return qobject_cast<QQuickItem*>(popup->property("contentItem").value<QObject*>());
@@ -195,17 +166,8 @@ bool runVerifyReader(VerifyContext& ctx)
                     QCoreApplication::sendEvent(quickWin, &release);
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
                 };
-                auto evalJsSync = [&](Ravel::RavelWebViewItem* view, QString const& script, int timeoutMs = 2000) -> QString {
-                    QString result;
-                    bool done = false;
-                    if (!view)
-                        return {};
-                    view->evaluateJavaScript(script, [&](QString const& r) {
-                        result = r;
-                        done = true;
-                    });
-                    waitUntil([&]() { return done; }, timeoutMs);
-                    return result;
+                auto evalJsSync = [](Ravel::RavelWebViewItem* view, QString const& script, int timeoutMs = 2000) -> QString {
+                    return verifyEvalJsSync(view, script, timeoutMs);
                 };
 
                 // Track signals across steps (disconnect all before returning so shutdown never hits stack refs!)

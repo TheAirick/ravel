@@ -30,38 +30,21 @@ struct RealPathSnapshot {
     QString path;
     bool existed { false };
     qint64 mtimeMs { -1 };
+
+    static RealPathSnapshot capture(QString const& targetPath);
+    bool isUntouched() const;
 };
 
 // Snapshot of real user directories taken before any --verify-* XDG sandbox override,
 // so verification gates can assert zero touches to live user state.
 struct VerifyUserSnapshots {
-    QString realUserRavelConfigDir;
-    bool realUserRavelExistedBefore { false };
-    qint64 realUserRavelMtimeBefore { -1 };
-
-    QString realUserRavelStateDir;
-    bool realUserStateExistedBefore { false };
-    qint64 realUserStateMtimeBefore { -1 };
-
-    QString realUserHicolorDir;
-    bool realUserHicolorExistedBefore { false };
-    qint64 realUserHicolorMtimeBefore { -1 };
-
-    QString realUserScalableIcon;
-    bool realUserScalableExistedBefore { false };
-    qint64 realUserScalableMtimeBefore { -1 };
-
-    QString realUserAppIconManifest;
-    bool realUserAppIconManifestExistedBefore { false };
-    qint64 realUserAppIconManifestMtimeBefore { -1 };
-
-    QString realUserDownloadsDir;
-    bool realUserDownloadsExistedBefore { false };
-    qint64 realUserDownloadsMtimeBefore { -1 };
-
-    QString realUserRavelRuntimeDir;
-    bool realRuntimeExistedBefore { false };
-    qint64 realRuntimeMtimeBefore { -1 };
+    RealPathSnapshot ravelConfigDir;
+    RealPathSnapshot ravelStateDir;
+    RealPathSnapshot hicolorDir;
+    RealPathSnapshot scalableIcon;
+    RealPathSnapshot appIconManifest;
+    RealPathSnapshot downloadsDir;
+    RealPathSnapshot ravelRuntimeDir;
 
     QVector<RealPathSnapshot> realBrowserSnapshotsBefore;
 

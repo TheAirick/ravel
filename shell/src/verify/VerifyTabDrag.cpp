@@ -4,6 +4,7 @@
 #include "model/TabManager.h"
 #include "verify/VerifyContext.h"
 #include "verify/VerifyGates.h"
+#include "verify/VerifyHelpers.h"
 
 #include <QApplication>
 #include <QColor>
@@ -68,34 +69,17 @@ struct TabDragVerify {
     void report(QString const& name, bool ok, QString const& detail = {})
     {
         ++checks;
-        if (!ok)
-            ++failures;
-        std::cout << "ravel-shell: verify-tab-drag [" << name.toStdString() << "] " << (ok ? "PASS" : "FAIL")
-                  << (detail.isEmpty() ? "" : (" — " + detail.toStdString())) << '\n'
-                  << std::flush;
+        reportVerifyStep("verify-tab-drag", name, ok, detail, failures);
     }
 
     void pump(int ms = 0)
     {
-        QElapsedTimer t;
-        t.start();
-        do {
-            QCoreApplication::processEvents(QEventLoop::AllEvents, 8);
-            if (ms > 0)
-                QThread::msleep(2);
-        } while (t.elapsed() < ms);
+        verifyWaitMs(ms, 2, 8);
     }
 
     bool waitFor(std::function<bool()> const& pred, int timeoutMs)
     {
-        QElapsedTimer t;
-        t.start();
-        while (!pred()) {
-            if (t.elapsed() > timeoutMs)
-                return false;
-            pump(8);
-        }
-        return true;
+        return verifyWaitUntil(pred, timeoutMs, 2, 8);
     }
 
     // ---- Pages ----
@@ -149,15 +133,7 @@ struct TabDragVerify {
 
     static QQuickItem* findInTree(QQuickItem* root, QString const& name)
     {
-        if (!root)
-            return nullptr;
-        if (root->objectName() == name)
-            return root;
-        for (QQuickItem* c : root->childItems()) {
-            if (QQuickItem* hit = findInTree(c, name))
-                return hit;
-        }
-        return nullptr;
+        return findVisualItem(root, name);
     }
 
     QQuickItem* row(int id) const { return itemFrom(list, "rowItemForTab", id); }

@@ -6,6 +6,7 @@
 #include "verify/LoopbackVerifyHttpServer.h"
 #include "verify/VerifyContext.h"
 #include "verify/VerifyGates.h"
+#include "verify/VerifyHelpers.h"
 
 #include <QApplication>
 #include <QColor>
@@ -72,33 +73,11 @@ bool runVerifySpaceOrganizer(VerifyContext& ctx)
                 });
 
                 auto reportStep = [&](QString const& name, bool ok, QString const& detail) {
-                    std::cout << "ravel-shell: verify-space-organizer [" << name.toStdString() << "] "
-                              << (ok ? "PASS" : "FAIL")
-                              << (detail.isEmpty() ? "" : (" — " + detail.toStdString())) << '\n'
-                              << std::flush;
-                    if (!ok)
-                        ++soFailures;
+                    reportVerifyStep("verify-space-organizer", name, ok, detail, soFailures);
                 };
-                auto waitMs = [](int ms) {
-                    QElapsedTimer t;
-                    t.start();
-                    while (t.elapsed() < ms) {
-                        QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
-                        QThread::msleep(8);
-                    }
-                    QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
-                };
-                auto waitUntil = [&](auto&& pred, int timeoutMs) -> bool {
-                    QElapsedTimer t;
-                    t.start();
-                    while (t.elapsed() < timeoutMs) {
-                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-                        if (pred())
-                            return true;
-                        QThread::msleep(10);
-                    }
-                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-                    return pred();
+                auto waitMs = [](int ms) { verifyWaitMs(ms, 8, 16); };
+                auto waitUntil = [](auto&& pred, int timeoutMs) -> bool {
+                    return verifyWaitUntil(pred, timeoutMs, 10, 20);
                 };
 
                 auto* quickWin = qobject_cast<QQuickWindow*>(rootWindow);
@@ -228,15 +207,20 @@ bool runVerifySpaceOrganizer(VerifyContext& ctx)
                 reportStep(QStringLiteral("C.menu-move-toast-undo"), movedC && toastVisibleC && undoneC,
                     QStringLiteral("moved=%1 toast=%2 undone=%3").arg(movedC).arg(toastVisibleC).arg(undoneC));
 
+                auto startSidebarDrag = [&](int tabId, QString const& label, QPointF const& pt,
+                                            bool pinned = false, QString const& kind = QStringLiteral("row"), int essIndex = -1) {
+                    QMetaObject::invokeMethod(sidebar, "beginDrag",
+                        Q_ARG(QVariant, kind), Q_ARG(QVariant, essIndex), Q_ARG(QVariant, tabId),
+                        Q_ARG(QVariant, pinned), Q_ARG(QVariant, false), Q_ARG(QVariant, QString()),
+                        Q_ARG(QVariant, label), Q_ARG(QVariant, QString()),
+                        Q_ARG(QVariant, pt.x()), Q_ARG(QVariant, pt.y()));
+                    QMetaObject::invokeMethod(sidebar, "updateDragPosition",
+                        Q_ARG(QVariant, pt.x()), Q_ARG(QVariant, pt.y()));
+                };
+
                 // Check D: Dot drag onto Work dot -> accept, activeWorkspace stays Personal after 600ms hover (no spring-load), drop moves tab without switching.
                 QPointF const workDotCenter = dotCenterGlobal(workWs);
-                QMetaObject::invokeMethod(sidebar, "beginDrag",
-                    Q_ARG(QVariant, QStringLiteral("row")), Q_ARG(QVariant, -1), Q_ARG(QVariant, pTabC),
-                    Q_ARG(QVariant, false), Q_ARG(QVariant, false), Q_ARG(QVariant, QString()),
-                    Q_ARG(QVariant, QStringLiteral("Personal C")), Q_ARG(QVariant, QString()),
-                    Q_ARG(QVariant, workDotCenter.x()), Q_ARG(QVariant, workDotCenter.y()));
-                QMetaObject::invokeMethod(sidebar, "updateDragPosition",
-                    Q_ARG(QVariant, workDotCenter.x()), Q_ARG(QVariant, workDotCenter.y()));
+                startSidebarDrag(pTabC, QStringLiteral("Personal C"), workDotCenter);
                 waitMs(620);
                 bool const dotAcceptD = spaceSwitcher->property("dropTargetWorkspaceId").toString() == workWs
                     && spaceSwitcher->property("dropState").toString() == QStringLiteral("accept")
@@ -253,13 +237,7 @@ bool runVerifySpaceOrganizer(VerifyContext& ctx)
                 int const pTabE = tabMgr->createTab(QStringLiteral("https://personal-e.example.com"), false);
                 waitMs(40);
                 QPointF const activeDotCenter = dotCenterGlobal(personalWs);
-                QMetaObject::invokeMethod(sidebar, "beginDrag",
-                    Q_ARG(QVariant, QStringLiteral("row")), Q_ARG(QVariant, -1), Q_ARG(QVariant, pTabE),
-                    Q_ARG(QVariant, false), Q_ARG(QVariant, false), Q_ARG(QVariant, QString()),
-                    Q_ARG(QVariant, QStringLiteral("Personal E")), Q_ARG(QVariant, QString()),
-                    Q_ARG(QVariant, activeDotCenter.x()), Q_ARG(QVariant, activeDotCenter.y()));
-                QMetaObject::invokeMethod(sidebar, "updateDragPosition",
-                    Q_ARG(QVariant, activeDotCenter.x()), Q_ARG(QVariant, activeDotCenter.y()));
+                startSidebarDrag(pTabE, QStringLiteral("Personal E"), activeDotCenter);
                 bool const activeNoTarget = spaceSwitcher->property("dropTargetWorkspaceId").toString().isEmpty();
                 QMetaObject::invokeMethod(sidebar, "finishDrag",
                     Q_ARG(QVariant, activeDotCenter.x()), Q_ARG(QVariant, activeDotCenter.y()));
@@ -306,13 +284,7 @@ bool runVerifySpaceOrganizer(VerifyContext& ctx)
                 bool const hadSharedCookie = setSharedOk && echoSharedOk && sharedCookies.contains(QStringLiteral("ravel42=shared"));
 
                 QPointF const researchDotCenter = dotCenterGlobal(researchWs);
-                QMetaObject::invokeMethod(sidebar, "beginDrag",
-                    Q_ARG(QVariant, QStringLiteral("row")), Q_ARG(QVariant, -1), Q_ARG(QVariant, cookieTab),
-                    Q_ARG(QVariant, false), Q_ARG(QVariant, false), Q_ARG(QVariant, QString()),
-                    Q_ARG(QVariant, QStringLiteral("Echo Cookie")), Q_ARG(QVariant, QString()),
-                    Q_ARG(QVariant, researchDotCenter.x()), Q_ARG(QVariant, researchDotCenter.y()));
-                QMetaObject::invokeMethod(sidebar, "updateDragPosition",
-                    Q_ARG(QVariant, researchDotCenter.x()), Q_ARG(QVariant, researchDotCenter.y()));
+                startSidebarDrag(cookieTab, QStringLiteral("Echo Cookie"), researchDotCenter);
                 bool const dotConfirmState = spaceSwitcher->property("dropState").toString() == QStringLiteral("confirm");
                 QMetaObject::invokeMethod(sidebar, "finishDrag",
                     Q_ARG(QVariant, researchDotCenter.x()), Q_ARG(QVariant, researchDotCenter.y()));
@@ -366,13 +338,7 @@ bool runVerifySpaceOrganizer(VerifyContext& ctx)
                 int const agentTabH = tabMgr->createTab(QStringLiteral("https://agent-h.example.com"), false);
                 tabMgr->setTabAgentActive(agentTabH, true);
                 waitMs(40);
-                QMetaObject::invokeMethod(sidebar, "beginDrag",
-                    Q_ARG(QVariant, QStringLiteral("row")), Q_ARG(QVariant, -1), Q_ARG(QVariant, agentTabH),
-                    Q_ARG(QVariant, false), Q_ARG(QVariant, false), Q_ARG(QVariant, QString()),
-                    Q_ARG(QVariant, QStringLiteral("Agent H")), Q_ARG(QVariant, QString()),
-                    Q_ARG(QVariant, workDotCenter.x()), Q_ARG(QVariant, workDotCenter.y()));
-                QMetaObject::invokeMethod(sidebar, "updateDragPosition",
-                    Q_ARG(QVariant, workDotCenter.x()), Q_ARG(QVariant, workDotCenter.y()));
+                startSidebarDrag(agentTabH, QStringLiteral("Agent H"), workDotCenter);
                 bool const blockedStateH = spaceSwitcher->property("dropState").toString() == QStringLiteral("blocked");
                 QMetaObject::invokeMethod(sidebar, "finishDrag",
                     Q_ARG(QVariant, workDotCenter.x()), Q_ARG(QVariant, workDotCenter.y()));
@@ -473,13 +439,7 @@ bool runVerifySpaceOrganizer(VerifyContext& ctx)
                 QString orgDropKeyL, mainDropKeyL;
                 if (workAnchorRowL && orgList) {
                     QPointF const edgeG = workAnchorRowL->mapToGlobal(QPointF(workAnchorRowL->width() * 0.5, workAnchorRowL->height() * 0.85));
-                    QMetaObject::invokeMethod(sidebar, "beginDrag",
-                        Q_ARG(QVariant, QStringLiteral("row")), Q_ARG(QVariant, -1), Q_ARG(QVariant, mainDragL),
-                        Q_ARG(QVariant, false), Q_ARG(QVariant, false), Q_ARG(QVariant, QString()),
-                        Q_ARG(QVariant, QStringLiteral("Drag L")), Q_ARG(QVariant, QString()),
-                        Q_ARG(QVariant, edgeG.x()), Q_ARG(QVariant, edgeG.y()));
-                    QMetaObject::invokeMethod(sidebar, "updateDragPosition",
-                        Q_ARG(QVariant, edgeG.x()), Q_ARG(QVariant, edgeG.y()));
+                    startSidebarDrag(mainDragL, QStringLiteral("Drag L"), edgeG);
                     QCoreApplication::processEvents();
                     orgDropKeyL = orgList->property("dropTargetRowKey").toString();
                     mainDropKeyL = sidebarList->property("dropTargetRowKey").toString();
@@ -507,13 +467,7 @@ bool runVerifySpaceOrganizer(VerifyContext& ctx)
                 QString haloFolderM;
                 if (orgFolderHdr && orgList) {
                     QPointF const bodyG = orgFolderHdr->mapToGlobal(QPointF(orgFolderHdr->width() * 0.5, orgFolderHdr->height() * 0.65));
-                    QMetaObject::invokeMethod(sidebar, "beginDrag",
-                        Q_ARG(QVariant, QStringLiteral("row")), Q_ARG(QVariant, -1), Q_ARG(QVariant, mainDragM),
-                        Q_ARG(QVariant, false), Q_ARG(QVariant, false), Q_ARG(QVariant, QString()),
-                        Q_ARG(QVariant, QStringLiteral("Drag M")), Q_ARG(QVariant, QString()),
-                        Q_ARG(QVariant, bodyG.x()), Q_ARG(QVariant, bodyG.y()));
-                    QMetaObject::invokeMethod(sidebar, "updateDragPosition",
-                        Q_ARG(QVariant, bodyG.x()), Q_ARG(QVariant, bodyG.y()));
+                    startSidebarDrag(mainDragM, QStringLiteral("Drag M"), bodyG);
                     QCoreApplication::processEvents();
                     haloFolderM = orgList->property("dragTargetFolderId").toString();
                     QMetaObject::invokeMethod(sidebar, "finishDrag",
@@ -584,13 +538,7 @@ bool runVerifySpaceOrganizer(VerifyContext& ctx)
                 QString dwellKindO;
                 if (workPinRowO) {
                     QPointF const centerG = workPinRowO->mapToGlobal(QPointF(workPinRowO->width() * 0.5, workPinRowO->height() * 0.5));
-                    QMetaObject::invokeMethod(sidebar, "beginDrag",
-                        Q_ARG(QVariant, QStringLiteral("row")), Q_ARG(QVariant, -1), Q_ARG(QVariant, pPinO),
-                        Q_ARG(QVariant, true), Q_ARG(QVariant, false), Q_ARG(QVariant, QString()),
-                        Q_ARG(QVariant, QStringLiteral("Pin O")), Q_ARG(QVariant, QString()),
-                        Q_ARG(QVariant, centerG.x()), Q_ARG(QVariant, centerG.y()));
-                    QMetaObject::invokeMethod(sidebar, "updateDragPosition",
-                        Q_ARG(QVariant, centerG.x()), Q_ARG(QVariant, centerG.y()));
+                    startSidebarDrag(pPinO, QStringLiteral("Pin O"), centerG, /*pinned=*/true);
                     waitMs(420);
                     QObject* dmObj = sidebar->property("dragModel").value<QObject*>();
                     dwellKindO = dmObj ? dmObj->property("dwellKind").toString() : QString();
@@ -611,13 +559,7 @@ bool runVerifySpaceOrganizer(VerifyContext& ctx)
                 bool warnVisP = false;
                 if (orgList) {
                     QPointF const orgCenterG = orgList->mapToGlobal(QPointF(orgList->width() * 0.5, orgList->height() * 0.5));
-                    QMetaObject::invokeMethod(sidebar, "beginDrag",
-                        Q_ARG(QVariant, QStringLiteral("row")), Q_ARG(QVariant, -1), Q_ARG(QVariant, pPinO),
-                        Q_ARG(QVariant, true), Q_ARG(QVariant, false), Q_ARG(QVariant, QString()),
-                        Q_ARG(QVariant, QStringLiteral("Pin O")), Q_ARG(QVariant, QString()),
-                        Q_ARG(QVariant, orgCenterG.x()), Q_ARG(QVariant, orgCenterG.y()));
-                    QMetaObject::invokeMethod(sidebar, "updateDragPosition",
-                        Q_ARG(QVariant, orgCenterG.x()), Q_ARG(QVariant, orgCenterG.y()));
+                    startSidebarDrag(pPinO, QStringLiteral("Pin O"), orgCenterG, /*pinned=*/true);
                     waitMs(180);
                     QObject* dmObj = sidebar->property("dragModel").value<QObject*>();
                     crossStateP = dmObj ? dmObj->property("crossState").toString() : QString();
@@ -658,13 +600,7 @@ bool runVerifySpaceOrganizer(VerifyContext& ctx)
                 bool checkR = false;
                 if (orgList) {
                     QPointF const orgCenterG = orgList->mapToGlobal(QPointF(orgList->width() * 0.5, orgList->height() * 0.5));
-                    QMetaObject::invokeMethod(sidebar, "beginDrag",
-                        Q_ARG(QVariant, QStringLiteral("essential")), Q_ARG(QVariant, 0), Q_ARG(QVariant, essTabR),
-                        Q_ARG(QVariant, false), Q_ARG(QVariant, false), Q_ARG(QVariant, QString()),
-                        Q_ARG(QVariant, QStringLiteral("Ess R")), Q_ARG(QVariant, QString()),
-                        Q_ARG(QVariant, orgCenterG.x()), Q_ARG(QVariant, orgCenterG.y()));
-                    QMetaObject::invokeMethod(sidebar, "updateDragPosition",
-                        Q_ARG(QVariant, orgCenterG.x()), Q_ARG(QVariant, orgCenterG.y()));
+                    startSidebarDrag(essTabR, QStringLiteral("Ess R"), orgCenterG, /*pinned=*/false, QStringLiteral("essential"), 0);
                     QMetaObject::invokeMethod(sidebar, "finishDrag",
                         Q_ARG(QVariant, orgCenterG.x()), Q_ARG(QVariant, orgCenterG.y()));
                     waitMs(60);
@@ -1072,10 +1008,7 @@ bool runVerifySpaceOrganizer(VerifyContext& ctx)
                             && moveLeftW->isEnabled()
                             && !moveRightW->isEnabled();
                     }
-                    QKeyEvent escP(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
-                    QKeyEvent escR(QEvent::KeyRelease, Qt::Key_Escape, Qt::NoModifier);
-                    QCoreApplication::sendEvent(quickWin, &escP);
-                    QCoreApplication::sendEvent(quickWin, &escR);
+                    sendKey(quickWin, Qt::Key_Escape);
                     closedByEscW = waitUntil([&]() { return !wsEditorW->property("visible").toBool(); }, 800);
                 }
                 tabMgr->switchWorkspace(personalWs);

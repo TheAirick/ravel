@@ -13,6 +13,7 @@
 #include "verify/LoopbackVerifyHttpServer.h"
 #include "verify/VerifyContext.h"
 #include "verify/VerifyGates.h"
+#include "verify/VerifyHelpers.h"
 
 #include <QAccessible>
 #include <QAccessibleInterface>
@@ -39,7 +40,6 @@
 #include <QProcessEnvironment>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
-#include <QQmlError>
 #include <QQmlExpression>
 #include <QQuickItem>
 #include <QQuickWindow>
@@ -54,12 +54,10 @@
 
 #include <atomic>
 #include <csignal>
-#include <fcntl.h>
 #include <functional>
 #include <iostream>
 #include <memory>
 #include <optional>
-#include <sys/socket.h>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -83,39 +81,14 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
         auto& verifyPeekHttpServer = *ctx.verifyPeekHttpServer;
         auto* verifyConfigSandboxDir = ctx.verifyConfigSandboxDir;
         auto const& activeAutomationSocketPath = ctx.activeAutomationSocketPath;
-        auto const& realUserRavelConfigDir = ctx.snapshots.realUserRavelConfigDir;
-        auto const& realUserRavelExistedBefore = ctx.snapshots.realUserRavelExistedBefore;
-        auto const& realUserRavelMtimeBefore = ctx.snapshots.realUserRavelMtimeBefore;
-        auto const& realUserRavelStateDir = ctx.snapshots.realUserRavelStateDir;
-        auto const& realUserStateExistedBefore = ctx.snapshots.realUserStateExistedBefore;
-        auto const& realUserStateMtimeBefore = ctx.snapshots.realUserStateMtimeBefore;
-        auto const& realUserRavelRuntimeDir = ctx.snapshots.realUserRavelRuntimeDir;
-        auto const& realRuntimeExistedBefore = ctx.snapshots.realRuntimeExistedBefore;
-        auto const& realRuntimeMtimeBefore = ctx.snapshots.realRuntimeMtimeBefore;
         auto* rootWindow = engine.rootObjects().first();
                 int abPassed = 0;
                 int abFailures = 0;
                 auto reportStep = [&](QString const& name, bool ok, QString const& detail) {
-                    std::cout << "ravel-shell: verify-agent-bridge [" << name.toStdString() << "] "
-                              << (ok ? "PASS" : "FAIL")
-                              << (detail.isEmpty() ? "" : (" — " + detail.toStdString())) << '\n'
-                              << std::flush;
-                    if (ok)
-                        ++abPassed;
-                    else
-                        ++abFailures;
+                    reportVerifyStep("verify-agent-bridge", name, ok, detail, abFailures, &abPassed);
                 };
                 auto waitUntil = [](std::function<bool()> const& pred, int maxMs) -> bool {
-                    QElapsedTimer t;
-                    t.start();
-                    while (t.elapsed() < maxMs) {
-                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-                        if (pred())
-                            return true;
-                        ::usleep(10000);
-                    }
-                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
-                    return pred();
+                    return verifyWaitUntil(pred, maxMs, 10, 20);
                 };
                 qint64 nextReqId = 1;
                 auto sendAutomationJson = [&](QJsonObject const& cmdObj, int timeoutMs = 15000) -> QJsonObject {
@@ -167,16 +140,26 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     QCoreApplication::exit(1);
                     return;
                 }
-                std::function<QQuickItem*(QQuickItem*, QString const&)> findVisualItem = [&](QQuickItem* item, QString const& objName) -> QQuickItem* {
+                auto readToolTipText = [](QQuickItem* item) -> QString {
                     if (!item)
-                        return nullptr;
-                    if (item->objectName() == objName)
-                        return item;
-                    for (QQuickItem* child : item->childItems()) {
-                        if (auto* hit = findVisualItem(child, objName))
-                            return hit;
+                        return {};
+                    QQmlExpression expr(qmlContext(item), item, QStringLiteral("ToolTip.text"));
+                    return expr.evaluate().toString();
+                };
+                auto readAccessibleName = [](QQuickItem* item) -> QString {
+                    if (!item)
+                        return {};
+                    if (auto* iface = QAccessible::queryAccessibleInterface(item))
+                        return iface->text(QAccessible::Name);
+                    return {};
+                };
+                auto countAwakeInSpace = [&](QString const& wsId) {
+                    int n = 0;
+                    for (auto const& t : tabMgr->tabs()) {
+                        if (t.agentOpened && t.workspaceId == wsId && tabMgr->isTabAwake(t.id))
+                            ++n;
                     }
-                    return nullptr;
+                    return n;
                 };
                 std::function<bool(QQuickItem*)> anyVisibleAgentChrome = [&](QQuickItem* item) -> bool {
                     if (!item)
@@ -4596,19 +4579,6 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
 
                     // Switch to Automation Space: left tabs stay unclaimed and show QML markers.
                     tabMgr->switchWorkspace(autoId);
-                    auto readToolTipText = [](QQuickItem* item) -> QString {
-                        if (!item)
-                            return {};
-                        QQmlExpression expr(qmlContext(item), item, QStringLiteral("ToolTip.text"));
-                        return expr.evaluate().toString();
-                    };
-                    auto readAccessibleName = [](QQuickItem* item) -> QString {
-                        if (!item)
-                            return {};
-                        if (auto* iface = QAccessible::queryAccessibleInterface(item))
-                            return iface->text(QAccessible::Name);
-                        return {};
-                    };
                     QQuickItem* marker1 = nullptr;
                     QQuickItem* marker2 = nullptr;
                     QQuickItem* icon1 = nullptr;
@@ -5095,15 +5065,6 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     QString const expectedAwakeMsg = QStringLiteral("I have 8 pages open and awake already. Close one or let one go to sleep first.");
                     QString const expectedHardSpaceMsg = QStringLiteral("I have 40 pages open in this Space already. Close one first.");
                     QString const expectedHardTotalMsg = QStringLiteral("I have 60 pages open across Spaces already. Close one first.");
-
-                    auto countAwakeInSpace = [&](QString const& wsId) {
-                        int n = 0;
-                        for (auto const& t : tabMgr->tabs()) {
-                            if (t.agentOpened && t.workspaceId == wsId && tabMgr->isTabAwake(t.id))
-                                ++n;
-                        }
-                        return n;
-                    };
 
                     QVector<int> agent20Ids;
                     bool eightAwakeOk = true;
@@ -5819,14 +5780,6 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     // 22e — Waking a sleeping agent tab (frozen or discarded) when 8 agent tabs are
                     // already awake in that Space puts the least-recently-used awake one to sleep
                     // through wakeTabForAgentOp and the read still succeeds.
-                    auto countAwake22 = [&](QString const& wsId) {
-                        int n = 0;
-                        for (auto const& t : tabMgr->tabs()) {
-                            if (t.agentOpened && t.workspaceId == wsId && tabMgr->isTabAwake(t.id))
-                                ++n;
-                        }
-                        return n;
-                    };
                     QJsonObject const openCapTarget = sendAutomationJson(QJsonObject {
                         { QStringLiteral("type"), QStringLiteral("open_tab") },
                         { QStringLiteral("space"), QStringLiteral("automation") },
@@ -5860,7 +5813,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     }
                     bool const capPreStateOk = capTargetFrozen && capEightOpened
                         && capAwakeIds.size() == 8
-                        && countAwake22(autoId) == 8
+                        && countAwakeInSpace(autoId) == 8
                         && !tabMgr->isTabAwake(capTargetId)
                         && tabMgr->isTabAwake(capAwakeIds.at(0));
 
@@ -5869,7 +5822,7 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         { QStringLiteral("type"), QStringLiteral("read") },
                         { QStringLiteral("tab_id"), capTargetId },
                     });
-                    int const awakeAfterFrozenCap = countAwake22(autoId);
+                    int const awakeAfterFrozenCap = countAwakeInSpace(autoId);
                     bool const capFrozenLruOk = capPreStateOk
                         && capFrozenRead.value(QStringLiteral("ok")).toBool(false)
                         && capFrozenRead.value(QStringLiteral("woke")).toBool(false)
@@ -5891,13 +5844,13 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                     });
                     bool const eightBeforeDiscCap = capTargetDiscarded
                         && rewakeFirst.value(QStringLiteral("ok")).toBool(false)
-                        && countAwake22(autoId) == 8
+                        && countAwakeInSpace(autoId) == 8
                         && tabMgr->isTabAwake(capAwakeIds.at(1));
                     QJsonObject const capDiscRead = sendAutomationJson(QJsonObject {
                         { QStringLiteral("type"), QStringLiteral("read") },
                         { QStringLiteral("tab_id"), capTargetId },
                     });
-                    int const awakeAfterDiscCap = countAwake22(autoId);
+                    int const awakeAfterDiscCap = countAwakeInSpace(autoId);
                     bool const capDiscLruOk = eightBeforeDiscCap
                         && capDiscRead.value(QStringLiteral("ok")).toBool(false)
                         && capDiscRead.value(QStringLiteral("woke")).toBool(false)
@@ -5998,19 +5951,6 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         && pEph > 0;
 
                     // 2. Sidebar marker appears in Personal Space without claiming either left tab.
-                    auto readToolTip176 = [](QQuickItem* item) -> QString {
-                        if (!item)
-                            return {};
-                        QQmlExpression expr(qmlContext(item), item, QStringLiteral("ToolTip.text"));
-                        return expr.evaluate().toString();
-                    };
-                    auto readAccName176 = [](QQuickItem* item) -> QString {
-                        if (!item)
-                            return {};
-                        if (auto* iface = QAccessible::queryAccessibleInterface(item))
-                            return iface->text(QAccessible::Name);
-                        return {};
-                    };
                     QQuickItem* pm1 = nullptr;
                     QQuickItem* pm2 = nullptr;
                     QQuickItem* pi1 = nullptr;
@@ -6026,10 +5966,10 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                         && pi1 && pi1->property("valid").toBool()
                         && !expectedGlyph176.isEmpty()
                         && pi1->property("name").toString() == expectedGlyph176
-                        && readToolTip176(pm1) == QStringLiteral("Left for you by Rune")
-                        && readAccName176(pm1) == QStringLiteral("Left for you by Rune")
-                        && readToolTip176(pm2) == QStringLiteral("Left for you by Bird")
-                        && readAccName176(pm2) == QStringLiteral("Left for you by Bird")
+                        && readToolTipText(pm1) == QStringLiteral("Left for you by Rune")
+                        && readAccessibleName(pm1) == QStringLiteral("Left for you by Rune")
+                        && readToolTipText(pm2) == QStringLiteral("Left for you by Bird")
+                        && readAccessibleName(pm2) == QStringLiteral("Left for you by Bird")
                         && tabMgr->activeTabId() == personalTabId
                         && tabMgr->isTabLeftForUser(pLeft1)
                         && tabMgr->isTabLeftForUser(pLeft2);
@@ -7162,18 +7102,9 @@ bool runVerifyAgentBridge(VerifyContext& ctx)
                 };
                 bool const leftMarkersHiddenAfterDisable = !rootContentItem || !anyVisibleLeftMarker(rootContentItem);
 
-                QFileInfo const cfgAfter(realUserRavelConfigDir);
-                bool const cfgUntouched = (cfgAfter.exists() == realUserRavelExistedBefore)
-                    && ((!cfgAfter.exists()) || cfgAfter.lastModified().toMSecsSinceEpoch() == realUserRavelMtimeBefore);
-                QFileInfo const stateAfter(realUserRavelStateDir);
-                bool const stateUntouched = (stateAfter.exists() == realUserStateExistedBefore)
-                    && ((!stateAfter.exists()) || stateAfter.lastModified().toMSecsSinceEpoch() == realUserStateMtimeBefore);
-                bool runtimeUntouched = true;
-                if (!realUserRavelRuntimeDir.isEmpty()) {
-                    QFileInfo const rtAfter(realUserRavelRuntimeDir);
-                    runtimeUntouched = (rtAfter.exists() == realRuntimeExistedBefore)
-                        && ((!rtAfter.exists()) || rtAfter.lastModified().toMSecsSinceEpoch() == realRuntimeMtimeBefore);
-                }
+                bool const cfgUntouched = ctx.snapshots.ravelConfigDir.isUntouched();
+                bool const stateUntouched = ctx.snapshots.ravelStateDir.isUntouched();
+                bool const runtimeUntouched = ctx.snapshots.ravelRuntimeDir.isUntouched();
                 bool const check7Ok = socketCleanedUp && zeroPendingAndBusy && haloHiddenAfterDisable
                     && leftMarkersHiddenAfterDisable
                     && qmlWarnings.isEmpty() && cfgUntouched && stateUntouched && runtimeUntouched;

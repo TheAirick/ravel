@@ -8,6 +8,7 @@
 #include "model/AgentSessionStore.h"
 #include "verify/VerifyContext.h"
 #include "verify/VerifyGates.h"
+#include "verify/VerifyHelpers.h"
 
 #include <QAccessible>
 #include <QApplication>
@@ -44,14 +45,7 @@ namespace {
 
 bool until(std::function<bool()> const& done, int timeoutMs = 4000)
 {
-    QElapsedTimer timer;
-    timer.start();
-    while (!done()) {
-        if (timer.elapsed() > timeoutMs)
-            return false;
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
-    }
-    return true;
+    return verifyWaitUntil(done, timeoutMs, 0, 5);
 }
 void wait(int ms)
 {
@@ -139,14 +133,7 @@ struct Welcome {
     QString phase() const { return ending() ? ending()->property("phase").toString() : QStringLiteral("gone"); }
     static QQuickItem* find(QQuickItem* in, QString const& name)
     {
-        if (!in)
-            return nullptr;
-        if (in->objectName() == name)
-            return in;
-        for (QQuickItem* child : in->childItems())
-            if (QQuickItem* found = find(child, name))
-                return found;
-        return nullptr;
+        return findVisualItem(in, name);
     }
     QQuickItem* item(char const* name) const
     {
@@ -1204,13 +1191,8 @@ bool runVerifyWelcome(VerifyContext& ctx)
             w.endings();
         }
 
-        auto untouched = [](QString const& path, bool existed, qint64 mtime) {
-            QFileInfo const now(path);
-            return now.exists() == existed && (!existed || now.lastModified().toMSecsSinceEpoch() == mtime);
-        };
         auto const& real = ctx.snapshots;
-        w.check(untouched(real.realUserRavelConfigDir, real.realUserRavelExistedBefore, real.realUserRavelMtimeBefore)
-                && untouched(real.realUserRavelStateDir, real.realUserStateExistedBefore, real.realUserStateMtimeBefore),
+        w.check(real.ravelConfigDir.isUntouched() && real.ravelStateDir.isUntouched(),
             QStringLiteral("your-own-ravel-untouched"));
         QStringList warnings;
         for (auto const& e : *ctx.qmlWarnings)

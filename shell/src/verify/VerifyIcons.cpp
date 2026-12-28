@@ -2,6 +2,7 @@
 
 #include "config/RavelConfig.h"
 #include "verify/VerifyContext.h"
+#include "verify/VerifyHelpers.h"
 
 #include <QApplication>
 #include <QByteArray>
@@ -47,12 +48,6 @@ bool runVerifyIcons(VerifyContext& ctx)
         auto& engine = *ctx.engine;
         auto& qmlWarnings = *ctx.qmlWarnings;
         auto* config = ctx.config;
-        auto const& realUserRavelConfigDir = ctx.snapshots.realUserRavelConfigDir;
-        auto const& realUserRavelExistedBefore = ctx.snapshots.realUserRavelExistedBefore;
-        auto const& realUserRavelMtimeBefore = ctx.snapshots.realUserRavelMtimeBefore;
-        auto const& realUserRavelRuntimeDir = ctx.snapshots.realUserRavelRuntimeDir;
-        auto const& realRuntimeExistedBefore = ctx.snapshots.realRuntimeExistedBefore;
-        auto const& realRuntimeMtimeBefore = ctx.snapshots.realRuntimeMtimeBefore;
                 static QStringList* capturedQtWarnings = nullptr;
                 static QtMessageHandler prevHandler = nullptr;
                 QStringList qtMsgWarnings;
@@ -91,16 +86,7 @@ bool runVerifyIcons(VerifyContext& ctx)
                 };
 
                 auto waitUntil = [](auto&& pred, int timeoutMs) -> bool {
-                    QElapsedTimer timer;
-                    timer.start();
-                    while (timer.elapsed() < timeoutMs) {
-                        QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
-                        if (pred())
-                            return true;
-                        QThread::msleep(8);
-                    }
-                    QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
-                    return pred();
+                    return verifyWaitUntil(pred, timeoutMs, 8, 16);
                 };
 
                 static char const* const kHarnessQml = R"QML(
@@ -751,15 +737,8 @@ Window {
 
                 // ---- Step 5: Zero QML/Shape warnings & zero live user-config/runtime touches ----
                 {
-                    QFileInfo const cfgAfter(realUserRavelConfigDir);
-                    bool const cfgUntouched = (cfgAfter.exists() == realUserRavelExistedBefore)
-                        && ((!cfgAfter.exists()) || cfgAfter.lastModified().toMSecsSinceEpoch() == realUserRavelMtimeBefore);
-                    bool runtimeUntouched = true;
-                    if (!realUserRavelRuntimeDir.isEmpty()) {
-                        QFileInfo const rtAfter(realUserRavelRuntimeDir);
-                        runtimeUntouched = (rtAfter.exists() == realRuntimeExistedBefore)
-                            && ((!rtAfter.exists()) || rtAfter.lastModified().toMSecsSinceEpoch() == realRuntimeMtimeBefore);
-                    }
+                    bool const cfgUntouched = ctx.snapshots.ravelConfigDir.isUntouched();
+                    bool const runtimeUntouched = ctx.snapshots.ravelRuntimeDir.isUntouched();
                     bool const step5Ok = qmlWarnings.isEmpty() && qtMsgWarnings.isEmpty() && cfgUntouched && runtimeUntouched;
                     if (!qtMsgWarnings.isEmpty()) {
                         for (QString const& w : qtMsgWarnings)

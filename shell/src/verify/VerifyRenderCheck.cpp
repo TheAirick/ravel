@@ -13,6 +13,7 @@
 #include "model/SitePrefsStore.h"
 #include "model/TabManager.h"
 #include "verify/VerifyContext.h"
+#include "verify/VerifyHelpers.h"
 
 #include <QApplication>
 #include <QBuffer>
@@ -953,42 +954,25 @@ struct RenderCheckState final : std::enable_shared_from_this<RenderCheckState> {
 
                     auto runDomJsSync = [&](QString const& js) -> bool {
                         bool done = false;
-                        QString result;
-                        webView->evaluateJavaScript(
+                        QString const result = verifyEvalJsSync(
+                            webView,
                             QStringLiteral("(() => { try { %1; return 'OK'; } catch (e) { return 'ERR:' + String(e); } })()").arg(js),
-                            [&, self](QString const& res) {
-                                result = res;
-                                done = true;
-                            });
-                        QElapsedTimer t;
-                        t.start();
-                        while (!done && t.elapsed() < 2000) {
-                            QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
-                            std::this_thread::sleep_for(std::chrono::milliseconds(5));
-                        }
+                            2000,
+                            &done);
                         return done && result == QStringLiteral("OK");
                     };
 
                     auto waitForProbesToSettle = [&]() -> bool {
-                        QElapsedTimer t;
-                        t.start();
-                        while ((mediaCtrl->isProbeInFlightForTesting(videoTabId) || mediaCtrl->hasPendingAutoPipForTesting())
-                            && t.elapsed() < 2500) {
-                            QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
-                            std::this_thread::sleep_for(std::chrono::milliseconds(5));
-                        }
-                        return !mediaCtrl->isProbeInFlightForTesting(videoTabId)
-                            && !mediaCtrl->hasPendingAutoPipForTesting();
+                        return verifyWaitUntil([&]() {
+                            return !mediaCtrl->isProbeInFlightForTesting(videoTabId)
+                                && !mediaCtrl->hasPendingAutoPipForTesting();
+                        }, 2500, 5, 15);
                     };
 
                     auto waitForPipClose = [&]() -> bool {
-                        QElapsedTimer t;
-                        t.start();
-                        while ((mediaCtrl->pipActive() || pipWin->isVisible() || webView->pipHosted()) && t.elapsed() < 800) {
-                            QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
-                            std::this_thread::sleep_for(std::chrono::milliseconds(5));
-                        }
-                        return !mediaCtrl->pipActive() && !pipWin->isVisible() && !webView->pipHosted();
+                        return verifyWaitUntil([&]() {
+                            return !mediaCtrl->pipActive() && !pipWin->isVisible() && !webView->pipHosted();
+                        }, 800, 5, 15);
                     };
 
                     QString const mockHelperJs = QStringLiteral(
@@ -1232,30 +1216,15 @@ struct RenderCheckState final : std::enable_shared_from_this<RenderCheckState> {
                     {
                         auto evalBoolJsSync = [&](QString const& expr) -> bool {
                             bool done = false;
-                            QString result;
-                            webView->evaluateJavaScript(
+                            QString const result = verifyEvalJsSync(
+                                webView,
                                 QStringLiteral("(() => { try { return (%1) ? 'TRUE' : 'FALSE'; } catch (_) { return 'ERR'; } })()").arg(expr),
-                                [&, self](QString const& res) {
-                                    result = res;
-                                    done = true;
-                                });
-                            QElapsedTimer t;
-                            t.start();
-                            while (!done && t.elapsed() < 1500) {
-                                QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
-                                std::this_thread::sleep_for(std::chrono::milliseconds(5));
-                            }
+                                1500,
+                                &done);
                             return done && result == QStringLiteral("TRUE");
                         };
                         auto waitForJsBool = [&](QString const& expr, int timeoutMs = 1500) -> bool {
-                            QElapsedTimer t;
-                            t.start();
-                            while (t.elapsed() < timeoutMs) {
-                                if (evalBoolJsSync(expr))
-                                    return true;
-                                std::this_thread::sleep_for(std::chrono::milliseconds(10));
-                            }
-                            return false;
+                            return verifyWaitUntil([&]() { return evalBoolJsSync(expr); }, timeoutMs, 10, 15);
                         };
                         QString const makePauseableJs = QStringLiteral(
                             "window.__ravMakePauseableVideo = (id) => {"

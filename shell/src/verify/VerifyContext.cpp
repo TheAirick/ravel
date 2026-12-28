@@ -25,71 +25,53 @@
 
 namespace Ravel {
 
+RealPathSnapshot RealPathSnapshot::capture(QString const& targetPath)
+{
+    RealPathSnapshot snap;
+    snap.path = targetPath;
+    if (!targetPath.isEmpty()) {
+        QFileInfo const fi(targetPath);
+        snap.existed = fi.exists();
+        snap.mtimeMs = snap.existed ? fi.lastModified().toMSecsSinceEpoch() : -1;
+    }
+    return snap;
+}
+
+bool RealPathSnapshot::isUntouched() const
+{
+    if (path.isEmpty())
+        return true;
+    QFileInfo const after(path);
+    bool const existsNow = after.exists();
+    return existsNow == existed
+        && (!existsNow || after.lastModified().toMSecsSinceEpoch() == mtimeMs);
+}
+
 VerifyUserSnapshots VerifyUserSnapshots::capture(bool includeBrowserRoots)
 {
     VerifyUserSnapshots snap;
 
-    // Snapshot real user ~/.config/ravel before any sandbox override so --verify-settings
-    // can assert zero touches to the live user configuration (RAV-33 §3.6 & §4.4).
-    snap.realUserRavelConfigDir = QDir::homePath() + QStringLiteral("/.config/ravel");
-    QFileInfo const realUserRavelDirBefore(snap.realUserRavelConfigDir);
-    snap.realUserRavelExistedBefore = realUserRavelDirBefore.exists();
-    snap.realUserRavelMtimeBefore = snap.realUserRavelExistedBefore
-        ? realUserRavelDirBefore.lastModified().toMSecsSinceEpoch()
-        : -1;
-
-    snap.realUserRavelStateDir = QDir::homePath() + QStringLiteral("/.local/state/ravel");
-    QFileInfo const realUserRavelStateBefore(snap.realUserRavelStateDir);
-    snap.realUserStateExistedBefore = realUserRavelStateBefore.exists();
-    snap.realUserStateMtimeBefore = snap.realUserStateExistedBefore
-        ? realUserRavelStateBefore.lastModified().toMSecsSinceEpoch()
-        : -1;
-
-    // Snapshot real user icon & manifest paths before any sandbox override (RAV-13 §3.1, S6).
+    // Snapshot real user directories before any sandbox override so verification gates
+    // can assert zero touches to live user configuration, state, icons, downloads, or runtime.
+    QString const realHome = QDir::homePath();
     QString const realUserDataHome = AppIconOverride::resolveXdgDataHome();
     QString const realUserStateHome = AppIconOverride::resolveXdgStateHome();
-    snap.realUserHicolorDir = QDir(realUserDataHome).filePath(QStringLiteral("icons/hicolor"));
-    QFileInfo const realUserHicolorBefore(snap.realUserHicolorDir);
-    snap.realUserHicolorExistedBefore = realUserHicolorBefore.exists();
-    snap.realUserHicolorMtimeBefore = snap.realUserHicolorExistedBefore
-        ? realUserHicolorBefore.lastModified().toMSecsSinceEpoch()
-        : -1;
-
-    snap.realUserScalableIcon = QDir(realUserDataHome).filePath(QStringLiteral("icons/hicolor/scalable/apps/ravel.svg"));
-    QFileInfo const realUserScalableBefore(snap.realUserScalableIcon);
-    snap.realUserScalableExistedBefore = realUserScalableBefore.exists();
-    snap.realUserScalableMtimeBefore = snap.realUserScalableExistedBefore
-        ? realUserScalableBefore.lastModified().toMSecsSinceEpoch()
-        : -1;
-
-    snap.realUserAppIconManifest = QDir(realUserStateHome).filePath(QStringLiteral("ravel/app-icon.json"));
-    QFileInfo const realUserAppIconManifestBefore(snap.realUserAppIconManifest);
-    snap.realUserAppIconManifestExistedBefore = realUserAppIconManifestBefore.exists();
-    snap.realUserAppIconManifestMtimeBefore = snap.realUserAppIconManifestExistedBefore
-        ? realUserAppIconManifestBefore.lastModified().toMSecsSinceEpoch()
-        : -1;
-
-    snap.realUserDownloadsDir = QDir::homePath() + QStringLiteral("/Downloads");
-    QFileInfo const realUserDownloadsBefore(snap.realUserDownloadsDir);
-    snap.realUserDownloadsExistedBefore = realUserDownloadsBefore.exists();
-    snap.realUserDownloadsMtimeBefore = snap.realUserDownloadsExistedBefore
-        ? realUserDownloadsBefore.lastModified().toMSecsSinceEpoch()
-        : -1;
-
     QString const realRuntimeBase = qEnvironmentVariable("XDG_RUNTIME_DIR").trimmed();
-    snap.realUserRavelRuntimeDir = (!realRuntimeBase.isEmpty() && realRuntimeBase.startsWith(QLatin1Char('/')))
+    QString const realRuntimeDir = (!realRuntimeBase.isEmpty() && realRuntimeBase.startsWith(QLatin1Char('/')))
         ? QDir(realRuntimeBase).filePath(QStringLiteral("ravel"))
         : QString();
-    QFileInfo const realRuntimeDirBefore(snap.realUserRavelRuntimeDir);
-    snap.realRuntimeExistedBefore = !snap.realUserRavelRuntimeDir.isEmpty() && realRuntimeDirBefore.exists();
-    snap.realRuntimeMtimeBefore = snap.realRuntimeExistedBefore
-        ? realRuntimeDirBefore.lastModified().toMSecsSinceEpoch()
-        : -1;
+
+    snap.ravelConfigDir = RealPathSnapshot::capture(realHome + QStringLiteral("/.config/ravel"));
+    snap.ravelStateDir = RealPathSnapshot::capture(realHome + QStringLiteral("/.local/state/ravel"));
+    snap.hicolorDir = RealPathSnapshot::capture(QDir(realUserDataHome).filePath(QStringLiteral("icons/hicolor")));
+    snap.scalableIcon = RealPathSnapshot::capture(QDir(realUserDataHome).filePath(QStringLiteral("icons/hicolor/scalable/apps/ravel.svg")));
+    snap.appIconManifest = RealPathSnapshot::capture(QDir(realUserStateHome).filePath(QStringLiteral("ravel/app-icon.json")));
+    snap.downloadsDir = RealPathSnapshot::capture(realHome + QStringLiteral("/Downloads"));
+    snap.ravelRuntimeDir = RealPathSnapshot::capture(realRuntimeDir);
 
     // Snapshot real user browser profile roots before any sandbox override so --verify-import
     // proves zero touches to live browser profiles (RAV-44 §5 Commit 4).
     if (includeBrowserRoots) {
-        QString const realHome = QDir::homePath();
         QStringList const browserRootsToWatch = {
             realHome + QStringLiteral("/.mozilla"),
             realHome + QStringLiteral("/.config/chromium"),
@@ -99,14 +81,8 @@ VerifyUserSnapshots VerifyUserSnapshots::capture(bool includeBrowserRoots)
             realHome + QStringLiteral("/.config/ardia"),
             realHome + QStringLiteral("/.local/share/ardia-gpui"),
         };
-        for (QString const& p : browserRootsToWatch) {
-            QFileInfo const fi(p);
-            RealPathSnapshot entry;
-            entry.path = p;
-            entry.existed = fi.exists();
-            entry.mtimeMs = entry.existed ? fi.lastModified().toMSecsSinceEpoch() : -1;
-            snap.realBrowserSnapshotsBefore.append(entry);
-        }
+        for (QString const& p : browserRootsToWatch)
+            snap.realBrowserSnapshotsBefore.append(RealPathSnapshot::capture(p));
     }
 
     return snap;

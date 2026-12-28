@@ -6,6 +6,7 @@
 #include "verify/LoopbackVerifyHttpServer.h"
 #include "verify/VerifyContext.h"
 #include "verify/VerifyGates.h"
+#include "verify/VerifyHelpers.h"
 
 #include <QApplication>
 #include <QByteArray>
@@ -55,12 +56,6 @@ bool runVerifyContextActions(VerifyContext& ctx)
         auto* config = ctx.config;
         auto& verifyPeekHttpServer = *ctx.verifyPeekHttpServer;
         auto* verifyConfigSandboxDir = ctx.verifyConfigSandboxDir;
-        auto const& realUserRavelConfigDir = ctx.snapshots.realUserRavelConfigDir;
-        auto const& realUserRavelExistedBefore = ctx.snapshots.realUserRavelExistedBefore;
-        auto const& realUserRavelMtimeBefore = ctx.snapshots.realUserRavelMtimeBefore;
-        auto const& realUserRavelRuntimeDir = ctx.snapshots.realUserRavelRuntimeDir;
-        auto const& realRuntimeExistedBefore = ctx.snapshots.realRuntimeExistedBefore;
-        auto const& realRuntimeMtimeBefore = ctx.snapshots.realRuntimeMtimeBefore;
         auto* rootObj = engine.rootObjects().first();
                 int ctxFailures = 0;
                 auto reportStep = [&](QString const& name, bool ok, QString const& detail) {
@@ -72,15 +67,7 @@ bool runVerifyContextActions(VerifyContext& ctx)
                 };
 
                 auto waitUntil = [](std::function<bool()> const& pred, int timeoutMs) -> bool {
-                    QElapsedTimer deadline;
-                    deadline.start();
-                    while (deadline.elapsed() < timeoutMs) {
-                        if (pred())
-                            return true;
-                        QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
-                        QThread::msleep(5);
-                    }
-                    return pred();
+                    return verifyWaitUntil(pred, timeoutMs, 5, 15);
                 };
 
                 auto* tabMgr = rootObj->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"));
@@ -1164,15 +1151,8 @@ bool runVerifyContextActions(VerifyContext& ctx)
                 QMetaObject::invokeMethod(webContextMenu, "closeInternally");
                 QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
                 actionsMgr->clearTestingOverrides();
-                QFileInfo const cfgAfter(realUserRavelConfigDir);
-                bool const cfgUntouched = (cfgAfter.exists() == realUserRavelExistedBefore)
-                    && ((!cfgAfter.exists()) || cfgAfter.lastModified().toMSecsSinceEpoch() == realUserRavelMtimeBefore);
-                bool runtimeUntouched = true;
-                if (!realUserRavelRuntimeDir.isEmpty()) {
-                    QFileInfo const rtAfter(realUserRavelRuntimeDir);
-                    runtimeUntouched = (rtAfter.exists() == realRuntimeExistedBefore)
-                        && ((!rtAfter.exists()) || rtAfter.lastModified().toMSecsSinceEpoch() == realRuntimeMtimeBefore);
-                }
+                bool const cfgUntouched = ctx.snapshots.ravelConfigDir.isUntouched();
+                bool const runtimeUntouched = ctx.snapshots.ravelRuntimeDir.isUntouched();
                 bool const step8Ok = qmlWarnings.isEmpty() && cfgUntouched && runtimeUntouched;
                 reportStep(
                     QStringLiteral("8.warnings-and-isolation"),

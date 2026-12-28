@@ -5,6 +5,7 @@
 #include "verify/RowHighlightCheck.h"
 #include "verify/VerifyContext.h"
 #include "verify/VerifyGates.h"
+#include "verify/VerifyHelpers.h"
 
 #include <QApplication>
 #include <QByteArray>
@@ -59,58 +60,19 @@ bool runVerifyImport(VerifyContext& ctx)
         auto& qmlWarnings = *ctx.qmlWarnings;
         auto* verifyConfigSandboxDir = ctx.verifyConfigSandboxDir;
         auto const& verifySandboxSessionPath = ctx.verifySandboxSessionPath;
-        auto const& realUserRavelConfigDir = ctx.snapshots.realUserRavelConfigDir;
-        auto const& realUserRavelExistedBefore = ctx.snapshots.realUserRavelExistedBefore;
-        auto const& realUserRavelMtimeBefore = ctx.snapshots.realUserRavelMtimeBefore;
-        auto const& realUserRavelStateDir = ctx.snapshots.realUserRavelStateDir;
-        auto const& realUserStateExistedBefore = ctx.snapshots.realUserStateExistedBefore;
-        auto const& realUserStateMtimeBefore = ctx.snapshots.realUserStateMtimeBefore;
         auto const& realBrowserSnapshotsBefore = ctx.snapshots.realBrowserSnapshotsBefore;
         QObject* rootObj = engine.rootObjects().constFirst();
                 int importFailures = 0;
                 auto reportStep = [&](QString const& name, bool ok, QString const& detail) {
-                    std::cout << "ravel-shell: verify-import [" << name.toStdString() << "] "
-                              << (ok ? "PASS" : "FAIL");
-                    if (!detail.isEmpty())
-                        std::cout << " — " << detail.toStdString();
-                    std::cout << '\n' << std::flush;
-                    if (!ok)
-                        ++importFailures;
+                    reportVerifyStep("verify-import", name, ok, detail, importFailures);
                 };
 
-                auto pumpMs = [&](int ms) {
-                    QElapsedTimer t;
-                    t.start();
-                    while (t.elapsed() < ms) {
-                        QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
-                        QThread::msleep(5);
-                    }
-                };
-                auto pumpUntil = [&](std::function<bool()> pred, int timeoutMs = 4000) -> bool {
-                    QElapsedTimer t;
-                    t.start();
-                    while (t.elapsed() < timeoutMs) {
-                        QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
-                        if (pred())
-                            return true;
-                        QThread::msleep(5);
-                    }
-                    return pred();
+                auto pumpMs = [](int ms) { verifyWaitMs(ms, 5, 15); };
+                auto pumpUntil = [](std::function<bool()> pred, int timeoutMs = 4000) -> bool {
+                    return verifyWaitUntil(pred, timeoutMs, 5, 15);
                 };
                 auto findQuickItem = [](QQuickItem* root, QString const& objectName) -> QQuickItem* {
-                    if (!root)
-                        return nullptr;
-                    QVector<QQuickItem*> stack { root };
-                    while (!stack.isEmpty()) {
-                        QQuickItem* cur = stack.takeLast();
-                        if (cur->objectName() == objectName)
-                            return cur;
-                        for (QQuickItem* ch : cur->childItems()) {
-                            if (ch)
-                                stack.append(ch);
-                        }
-                    }
-                    return nullptr;
+                    return findVisualItem(root, objectName);
                 };
                 auto writeFixtureFile = [](QString const& path, QByteArray const& bytes) -> bool {
                     QDir().mkpath(QFileInfo(path).absolutePath());
@@ -1036,24 +998,11 @@ bool runVerifyImport(VerifyContext& ctx)
                 // Verify real user browser profile roots & ravel dirs are completely untouched
                 bool realHomeUntouched = true;
                 for (RealPathSnapshot const& snap : realBrowserSnapshotsBefore) {
-                    QFileInfo const afterFi(snap.path);
-                    bool const existedAfter = afterFi.exists();
-                    qint64 const mtimeAfter = existedAfter ? afterFi.lastModified().toMSecsSinceEpoch() : -1;
-                    if (existedAfter != snap.existed || mtimeAfter != snap.mtimeMs)
+                    if (!snap.isUntouched())
                         realHomeUntouched = false;
                 }
-                {
-                    QFileInfo const cfgAfter(realUserRavelConfigDir);
-                    if (cfgAfter.exists() != realUserRavelExistedBefore
-                        || (realUserRavelExistedBefore && cfgAfter.lastModified().toMSecsSinceEpoch() != realUserRavelMtimeBefore)) {
-                        realHomeUntouched = false;
-                    }
-                    QFileInfo const stAfter(realUserRavelStateDir);
-                    if (stAfter.exists() != realUserStateExistedBefore
-                        || (realUserStateExistedBefore && stAfter.lastModified().toMSecsSinceEpoch() != realUserStateMtimeBefore)) {
-                        realHomeUntouched = false;
-                    }
-                }
+                if (!ctx.snapshots.ravelConfigDir.isUntouched() || !ctx.snapshots.ravelStateDir.isUntouched())
+                    realHomeUntouched = false;
 
                 bool const uiOk = (importCat != nullptr) && importCat->isVisible()
                     && defaultNewSpaceOk && ardiaUiTogglesOk && ardiaBtnLabelOk
