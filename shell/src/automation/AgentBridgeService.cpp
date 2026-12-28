@@ -1869,11 +1869,7 @@ bool AgentBridgeService::requestSignInAttention(ResolvedTarget const& target)
 
 QJsonObject AgentBridgeService::buildSignInRequiredJson(ResolvedTarget const& target)
 {
-    QJsonObject res = AuthReadPolicy::buildNeedsAttentionJson(
-        QStringLiteral("login_required"), target.spaceName, target.tabUrl, target.tabUrl, false);
-    if (requestSignInAttention(target))
-        res.insert(QStringLiteral("attention_requested"), true);
-    return res;
+    return buildSignInRequiredJson(target.spaceName, target.tabUrl, requestSignInAttention(target));
 }
 
 void AgentBridgeService::addSignInNotice(
@@ -5905,12 +5901,8 @@ void AgentBridgeService::handleKey(QJsonObject const& cmdObj, CompletionCallback
     }
 
     QString const keyName = cmdObj.value(QStringLiteral("key")).toString().trimmed();
-    if (!AuthReadPolicy::isAllowedAutomationKey(keyName)) {
-        callback(AuthReadPolicy::buildDeniedOrErrorJson(
-            QStringLiteral("denied"),
-            QStringLiteral("invalid_key"),
-            QStringLiteral("Key '%1' is not in the safe allow-list (Enter, Tab, Escape, Backspace, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Space).").arg(keyName),
-            target.spaceName));
+    if (auto refusal = keyRefusal(keyName, target.tabUrl, target.spaceName, [&] { return requestSignInAttention(target); })) {
+        callback(*refusal);
         return;
     }
 
@@ -5920,6 +5912,11 @@ void AgentBridgeService::handleKey(QJsonObject const& cmdObj, CompletionCallback
             return;
         if (auto const* liveTab = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(target.tabId) : nullptr; liveTab && liveTab->leftForUser) {
             wrappedCb(buildLeftForUserReadOnlyJson(target.spaceName));
+            return;
+        }
+        // A discarded tab may have redirected to sign-in while waking.
+        if (QString const liveUrl = view->url(); AuthReadPolicy::isLoginOrSsoUrl(liveUrl)) {
+            wrappedCb(buildSignInRequiredJson(target.spaceName, sanitizePublicTabUrl(liveUrl), safeThis->requestSignInAttention(target)));
             return;
         }
         quint64 const navGenBefore = view->navigationGeneration();
@@ -6133,6 +6130,10 @@ void AgentBridgeService::handleKey(QJsonObject const& cmdObj, CompletionCallback
                     bool const attn = safeThis->requestCaptchaAttentionForSpace(target.spaceId, target.tabId);
                     safeThis->finishOpById(opId, buildBlockedCaptchaJson(
                         target.spaceName, target.tabUrl, target.tabUrl, captchaPageMessage(obj), attn));
+                    return;
+                }
+                if (QString const liveUrl = safeView->url(); AuthReadPolicy::isLoginOrSsoUrl(liveUrl)) {
+                    safeThis->finishOpById(opId, buildSignInRequiredJson(target.spaceName, sanitizePublicTabUrl(liveUrl), safeThis->requestSignInAttention(target)));
                     return;
                 }
                 if (!safeView->dispatchAutomationKey(keyName)) {

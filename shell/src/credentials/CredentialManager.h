@@ -113,6 +113,11 @@ public:
     void setIndexTtlMsForTesting(qint64 ttlMs);
     void setFailureBackoffMsForTesting(qint64 backoffMs);
     void clearTestingOverrides();
+    bool workersIdleForTesting()
+    {
+        std::lock_guard lock(m_workerMutex);
+        return m_activeWorkers == 0;
+    }
     int cachedEntryCountForTesting() const { return static_cast<int>(m_cachedEntries.size()); }
 
 signals:
@@ -145,7 +150,9 @@ private:
         QString const& providerId,
         QString const& itemId,
         ParsedAutofillOrigin const& origin) const;
-    void spawnBackgroundWorker(std::function<void()> task);
+    void invalidateIndex(bool cancelPending);
+    void finishIndex(quint64 gen, bool ok, QVector<CredentialEntry> entries, QString error);
+    void spawnBackgroundWorker(std::function<void()> task, std::function<void()> onFailure);
 
     QVector<DetectedCredentialProvider> m_providers;
     QString m_activeProviderId { QStringLiteral("none") };
@@ -170,6 +177,7 @@ private:
 
     quint64 m_providerGen { 0 };
     quint64 m_indexGen { 0 };
+    quint64 m_providerEpoch { 0 }; // Changes on provider replacement, not a routine index refresh.
 
     FillTabCallback m_fillTabCallback;
     std::function<bool(int tabId)> m_isTabSandboxedCallback;
