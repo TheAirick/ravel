@@ -512,140 +512,81 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
         return row;
     };
 
+    auto aggregateMembers = [&](QVector<int> const& ids, int preferredId, SidebarRow& row, auto visit) {
+        TabEntry const* rep = nullptr;
+        TabEntry const* active = nullptr;
+        row.isLoaded = false;
+        row.canUnload = false;
+        bool allMuted = true;
+        for (int id : ids) {
+            auto const* tab = m_tabManager->tabById(id);
+            if (!tab)
+                continue;
+            visit(tab);
+            if (!rep || id == preferredId)
+                rep = tab;
+            if (tab->isActive)
+                active = tab;
+            row.isLoaded |= tab->isLoaded;
+            row.canUnload |= TabManager::canUnloadEntry(*tab);
+            row.isLoading |= tab->isLoading;
+            row.isAudible |= tab->isAudible;
+            row.isInPip |= tab->isInPip;
+            row.agentActive |= tab->agentActive;
+            row.agentPaused |= tab->agentPaused;
+            row.leftForUser |= tab->leftForUser;
+            if (tab->leftForUser && row.leftByAgent.isEmpty())
+                row.leftByAgent = tab->leftByAgent;
+            allMuted &= tab->isMuted;
+        }
+        if (active)
+            rep = active;
+        row.isActive = active != nullptr;
+        row.isMuted = row.isAudible && allMuted;
+        row.lifecycleState = active ? QStringLiteral("active")
+                                    : (rep ? lifecycleStateToString(rep->lifecycleState) : QStringLiteral("awake"));
+        if (rep) {
+            row.tabId = rep->id;
+            row.title = rep->title;
+            row.url = rep->url;
+            row.faviconSource = rep->faviconSource;
+        }
+        return rep;
+    };
+
     // Collapse a Pinned stack into a single row showing up to 3 overlapping favicons,
     // MRU member title, and stackCount chip (§3.5).
     auto makePinnedStackRow = [&](TabStackEntry const& stack, int depth, bool isPeek, QString const& groupId) -> SidebarRow {
-        TabEntry const* rep = nullptr;
-        TabEntry const* activeMember = nullptr;
-        bool anyLoaded = false;
-        bool anyCanUnload = false;
-        bool anyLoading = false;
-        bool anyAudible = false;
-        bool anyInPip = false;
-        bool anyAgentActive = false;
-        bool anyAgentPaused = false;
-        bool anyLeftForUser = false;
-        QString leftByAgent;
-        bool allMuted = true;
-        QStringList favicons;
-        int validCount = 0;
-
-        for (int memberId : stack.memberTabIds) {
-            auto const* m = m_tabManager->tabById(memberId);
-            if (!m)
-                continue;
-            ++validCount;
-            if (favicons.size() < 3)
-                favicons.append(m->faviconSource);
-            if (!rep)
-                rep = m;
-            if (m->id == stack.mruTabId)
-                rep = m;
-            if (m->isActive)
-                activeMember = m;
-            if (m->isLoaded)
-                anyLoaded = true;
-            if (TabManager::canUnloadEntry(*m))
-                anyCanUnload = true;
-            if (m->isLoading)
-                anyLoading = true;
-            if (m->isAudible)
-                anyAudible = true;
-            if (m->isInPip)
-                anyInPip = true;
-            if (m->agentActive)
-                anyAgentActive = true;
-            if (m->agentPaused)
-                anyAgentPaused = true;
-            if (m->leftForUser) {
-                anyLeftForUser = true;
-                if (leftByAgent.isEmpty() && !m->leftByAgent.isEmpty())
-                    leftByAgent = m->leftByAgent;
-            }
-            if (!m->isMuted)
-                allMuted = false;
-        }
-        if (activeMember)
-            rep = activeMember;
-
         SidebarRow row;
         row.kind = QStringLiteral("tab");
         row.rowKey = QStringLiteral("stack:%1").arg(stack.id);
-        row.tabId = rep ? rep->id : -1;
         row.groupId = groupId;
-        row.title = rep ? rep->title : stack.name;
-        row.url = rep ? rep->url : QString();
-        row.faviconSource = rep ? rep->faviconSource : QString();
+        row.title = stack.name;
         row.depth = depth;
-        row.isActive = (activeMember != nullptr);
-        row.isLoaded = anyLoaded;
-        row.canUnload = anyCanUnload;
-        row.isLoading = anyLoading;
-        row.lifecycleState = activeMember
-            ? QStringLiteral("active")
-            : (rep ? lifecycleStateToString(rep->lifecycleState) : QStringLiteral("awake"));
-        row.isAudible = anyAudible;
-        row.isMuted = anyAudible && allMuted;
-        row.isInPip = anyInPip;
-        row.agentActive = anyAgentActive;
-        row.agentPaused = anyAgentPaused;
-        row.leftForUser = anyLeftForUser;
-        row.leftByAgent = leftByAgent;
         row.isPinned = true;
         row.isPeek = isPeek;
         row.isStack = true;
         row.stackId = stack.id;
         row.stackName = stack.name;
-        row.stackCount = validCount;
-        row.stackFavicons = favicons;
+        aggregateMembers(stack.memberTabIds, stack.mruTabId, row, [&](TabEntry const* member) {
+            ++row.stackCount;
+            if (row.stackFavicons.size() < 3)
+                row.stackFavicons.append(member->faviconSource);
+        });
         return row;
     };
 
     auto makeSplitRow = [&](SplitGroupEntry const& sg, int depth, bool isPeek, QString const& groupId) -> SidebarRow {
-        TabEntry const* firstPane = nullptr;
-        TabEntry const* activePane = nullptr;
-        bool anyLoaded = false;
-        bool anyCanUnload = false;
-        bool anyLoading = false;
-        bool anyAudible = false;
-        bool anyInPip = false;
-        bool anyAgentActive = false;
-        bool anyAgentPaused = false;
-        bool anyLeftForUser = false;
-        QString leftByAgent;
-        bool allMuted = true;
-        QVariantList panes;
-
-        for (int paneId : sg.paneTabIds) {
-            auto const* p = m_tabManager->tabById(paneId);
-            if (!p)
-                continue;
-            if (!firstPane)
-                firstPane = p;
-            if (p->isActive)
-                activePane = p;
-            if (p->isLoaded)
-                anyLoaded = true;
-            if (TabManager::canUnloadEntry(*p))
-                anyCanUnload = true;
-            if (p->isLoading)
-                anyLoading = true;
-            if (p->isAudible)
-                anyAudible = true;
-            if (p->isInPip)
-                anyInPip = true;
-            if (p->agentActive)
-                anyAgentActive = true;
-            if (p->agentPaused)
-                anyAgentPaused = true;
-            if (p->leftForUser) {
-                anyLeftForUser = true;
-                if (leftByAgent.isEmpty() && !p->leftByAgent.isEmpty())
-                    leftByAgent = p->leftByAgent;
-            }
-            if (!p->isMuted)
-                allMuted = false;
-
+        SidebarRow row;
+        row.kind = QStringLiteral("split");
+        row.rowKey = QStringLiteral("split:%1").arg(sg.id);
+        row.groupId = groupId;
+        row.title = QStringLiteral("Split View");
+        row.depth = depth;
+        row.isPinned = sg.isPinned;
+        row.isPeek = isPeek;
+        row.splitGroupId = sg.id;
+        auto const* rep = aggregateMembers(sg.paneTabIds, -1, row, [&](TabEntry const* p) {
             QVariantMap m;
             m.insert(QStringLiteral("tabId"), p->id);
             m.insert(QStringLiteral("title"), p->title);
@@ -661,41 +602,11 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
             m.insert(QStringLiteral("isAudible"), p->isAudible);
             m.insert(QStringLiteral("isMuted"), p->isMuted);
             m.insert(QStringLiteral("isInPip"), p->isInPip);
-            m.insert(QStringLiteral("line"), sg.lineOf(paneId));
+            m.insert(QStringLiteral("line"), sg.lineOf(p->id));
             m.insert(QStringLiteral("columns"), sg.columns);
-            panes.append(m);
-        }
-
-        TabEntry const* rep = activePane ? activePane : firstPane;
-
-        SidebarRow row;
-        row.kind = QStringLiteral("split");
-        row.rowKey = QStringLiteral("split:%1").arg(sg.id);
-        row.tabId = rep ? rep->id : -1;
-        row.groupId = groupId;
-        row.title = rep ? rep->title : QStringLiteral("Split View");
-        row.url = rep ? rep->url : QString();
-        row.faviconSource = rep ? rep->faviconSource : QString();
-        row.depth = depth;
-        row.isActive = (activePane != nullptr);
-        row.isLoaded = anyLoaded;
-        row.canUnload = anyCanUnload;
-        row.isLoading = anyLoading;
-        row.lifecycleState = activePane
-            ? QStringLiteral("active")
-            : (rep ? lifecycleStateToString(rep->lifecycleState) : QStringLiteral("awake"));
-        row.isAudible = anyAudible;
-        row.isMuted = anyAudible && allMuted;
-        row.isInPip = anyInPip;
-        row.agentActive = anyAgentActive;
-        row.agentPaused = anyAgentPaused;
-        row.leftForUser = anyLeftForUser;
-        row.leftByAgent = leftByAgent;
-        row.isPinned = sg.isPinned;
-        row.isPeek = isPeek;
-        row.splitGroupId = sg.id;
-        row.splitPanes = panes;
-        row.isDraft = (rep && rep->isDraftTab);
+            row.splitPanes.append(m);
+        });
+        row.isDraft = rep && rep->isDraftTab;
         return row;
     };
 
@@ -835,7 +746,7 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
         }
     };
 
-    auto emitGroupTree = [&](TabGroupEntry const& grp, int depth) {
+    auto emitGroupTree = [&](auto&& self, TabGroupEntry const& grp, int depth) -> void {
         int childCount = 0;
         bool activeInGroup = false;
         computeGroupStats(grp, childCount, activeInGroup);
@@ -865,44 +776,8 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
             }
 
             if (depth == 0) {
-                for (auto const* sub : childGroupsByParent.value(grp.id)) {
-                    int subCount = 0;
-                    bool subActive = false;
-                    computeGroupStats(*sub, subCount, subActive);
-
-                    SidebarRow subRow;
-                    subRow.kind = QStringLiteral("group");
-                    subRow.rowKey = QStringLiteral("group:%1").arg(sub->id);
-                    subRow.groupId = sub->id;
-                    subRow.title = sub->name;
-                    subRow.depth = depth + 1;
-                    subRow.isPinned = sub->isPinned;
-                    subRow.isExpanded = sub->isExpanded;
-                    subRow.groupColor = sub->color;
-                    subRow.childCount = subCount;
-                    subRow.activeInGroup = subActive;
-                    subRow.viewMode = sub->viewMode;
-                    rows.append(subRow);
-
-                    bool const subIsGrid = (sub->viewMode == QLatin1String("grid"));
-                    if (sub->isExpanded) {
-                        if (subIsGrid) {
-                            emitTileGridRow(*sub, depth + 2, /*isPeek=*/false, tabsByGroup.value(sub->id));
-                        } else {
-                            for (auto const* tab : tabsByGroup.value(sub->id))
-                                appendTabOrStack(*tab, depth + 2, /*isPeek=*/false, emittedStacks);
-                        }
-                    } else {
-                        if (subIsGrid) {
-                            emitTileGridRow(*sub, depth + 2, /*isPeek=*/true, tabsByGroup.value(sub->id));
-                        } else {
-                            for (auto const* tab : tabsByGroup.value(sub->id)) {
-                                if (passesCollapsedVisibility(*tab))
-                                    appendTabOrStack(*tab, depth + 2, /*isPeek=*/true, emittedStacks);
-                            }
-                        }
-                    }
-                }
+                for (auto const* sub : childGroupsByParent.value(grp.id))
+                    self(self, *sub, depth + 1);
             }
         } else {
             if (isGrid) {
@@ -950,7 +825,7 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
                 if (topGrp && topGrp->isPinned == pinnedSection) {
                     if (!emittedTopGroups.contains(topGroupId)) {
                         emittedTopGroups.insert(topGroupId);
-                        emitGroupTree(*topGrp, 0);
+                        emitGroupTree(emitGroupTree, *topGrp, 0);
                     }
                     continue;
                 }
@@ -968,7 +843,7 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
                 continue;
             }
             emittedTopGroups.insert(grp.id);
-            emitGroupTree(grp, 0);
+            emitGroupTree(emitGroupTree, grp, 0);
         }
     };
 

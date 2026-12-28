@@ -1,4 +1,5 @@
 #include "model/SitePrefsStore.h"
+#include "model/StatePath.h"
 
 #include "engine/RavelWebViewItem.h"
 #include "model/SessionStore.h"
@@ -21,6 +22,16 @@
 namespace Ravel {
 
 namespace {
+
+double roundedZoom(double zoom)
+{
+    return std::round(std::clamp(zoom, RavelWebViewItem::kMinZoomLevel, RavelWebViewItem::kMaxZoomLevel) * 100.0) / 100.0;
+}
+
+bool usesPrivateZoom(TabManager const& manager, TabEntry const& tab)
+{
+    return tab.webView ? tab.webView->privateSession() : manager.isTabSandboxedSession(tab);
+}
 
 QString build_youtube_theater_sync_script(bool savedTheater)
 {
@@ -199,12 +210,7 @@ SitePrefsStore::~SitePrefsStore()
 
 QString SitePrefsStore::defaultPrefsPath()
 {
-    QString stateHome = qEnvironmentVariable("XDG_STATE_HOME").trimmed();
-    if (stateHome.isEmpty())
-        stateHome = QStandardPaths::writableLocation(QStandardPaths::GenericStateLocation).trimmed();
-    if (stateHome.isEmpty())
-        stateHome = QDir::homePath() + QStringLiteral("/.local/state");
-    return QDir(stateHome).filePath(QStringLiteral("ravel/site-prefs.json"));
+    return stateFilePath(QStringLiteral("ravel/site-prefs.json"));
 }
 
 QString SitePrefsStore::defaultLadybirdProfilePath()
@@ -475,8 +481,7 @@ void SitePrefsStore::propagateZoomToMatchingTabs(
 {
     if (!m_tabManager || hostKey.isEmpty() || m_propagatingZoom)
         return;
-    double const clamped = std::clamp(zoom, RavelWebViewItem::kMinZoomLevel, RavelWebViewItem::kMaxZoomLevel);
-    double const rounded = std::round(clamped * 100.0) / 100.0;
+    double const rounded = roundedZoom(zoom);
 
     m_propagatingZoom = true;
     ScopeGuard clearGuard = [this] { m_propagatingZoom = false; };
@@ -495,9 +500,7 @@ void SitePrefsStore::propagateZoomToMatchingTabs(
         }
         if (canonicalSiteKey(tabUrl) != hostKey)
             continue;
-        bool const tabPrivate = tab.webView
-            ? tab.webView->privateSession()
-            : (!tab.isEssential && m_tabManager->isWorkspaceSandboxed(tab.workspaceId));
+        bool const tabPrivate = usesPrivateZoom(*m_tabManager, tab);
         if (tabPrivate != isPrivate)
             continue;
         if (tab.webView && tab.webView != sourceView) {
@@ -523,9 +526,7 @@ void SitePrefsStore::syncUnloadedTabZoom(int tabId)
         ? tab->webView->url()
         : ((tab->webView && !tab->webView->initialUrl().isEmpty()) ? tab->webView->initialUrl() : tab->url);
     if (tab->internalPage.isEmpty() && !tabUrl.isEmpty()) {
-        bool const isPrivate = tab->webView
-            ? tab->webView->privateSession()
-            : (!tab->isEssential && m_tabManager->isWorkspaceSandboxed(tab->workspaceId));
+        bool const isPrivate = usesPrivateZoom(*m_tabManager, *tab);
         desired = zoomForUrlInSession(tabUrl, isPrivate);
     }
     if (tab->webView) {
@@ -552,9 +553,7 @@ void SitePrefsStore::handlePrivateSessionReset()
         WebView::Application::the().settings().forget_private_host_settings();
     if (m_tabManager) {
         for (auto const& tab : m_tabManager->tabs()) {
-            bool const isPrivate = tab.webView
-                ? tab.webView->privateSession()
-                : (!tab.isEssential && m_tabManager->isWorkspaceSandboxed(tab.workspaceId));
+            bool const isPrivate = usesPrivateZoom(*m_tabManager, tab);
             if (!isPrivate)
                 continue;
             if (tab.webView && tab.webView->hasLivePageView()) {
@@ -718,7 +717,7 @@ double SitePrefsStore::zoomForUrl(QString const& rawUrl) const
     double const parsed = val.toDouble(&ok);
     if (!ok || !std::isfinite(parsed))
         return RavelWebViewItem::kDefaultZoomLevel;
-    return std::round(std::clamp(parsed, RavelWebViewItem::kMinZoomLevel, RavelWebViewItem::kMaxZoomLevel) * 100.0) / 100.0;
+    return roundedZoom(parsed);
 }
 
 void SitePrefsStore::setZoomForUrl(QString const& rawUrl, double zoomLevel)
@@ -726,21 +725,10 @@ void SitePrefsStore::setZoomForUrl(QString const& rawUrl, double zoomLevel)
     QString const hostKey = canonicalSiteKey(rawUrl);
     if (hostKey.isEmpty() || !std::isfinite(zoomLevel))
         return;
-    double const clamped = std::clamp(zoomLevel, RavelWebViewItem::kMinZoomLevel, RavelWebViewItem::kMaxZoomLevel);
-    double const rounded = std::round(clamped * 100.0) / 100.0;
+    double const rounded = roundedZoom(zoomLevel);
 
     if (std::abs(rounded - RavelWebViewItem::kDefaultZoomLevel) < 0.005) {
-        auto it = m_sitePrefs.find(hostKey);
-        if (it == m_sitePrefs.end() || !it->contains(QStringLiteral("zoom")))
-            return;
-        it->remove(QStringLiteral("zoom"));
-        if (it->isEmpty())
-            m_sitePrefs.erase(it);
-        emit prefsChanged();
-        if (m_persistenceEnabled) {
-            m_dirty = true;
-            m_saveTimer.start();
-        }
+        removeSitePref(hostKey, QStringLiteral("zoom"));
         return;
     }
 
@@ -755,7 +743,7 @@ double SitePrefsStore::zoomForUrlInSession(QString const& rawUrl, bool isPrivate
             return RavelWebViewItem::kDefaultZoomLevel;
         auto it = m_privateZoom.constFind(hostKey);
         if (it != m_privateZoom.constEnd())
-            return std::round(std::clamp(it.value(), RavelWebViewItem::kMinZoomLevel, RavelWebViewItem::kMaxZoomLevel) * 100.0) / 100.0;
+            return roundedZoom(it.value());
     }
     return zoomForUrl(rawUrl);
 }
@@ -769,8 +757,7 @@ void SitePrefsStore::setZoomForUrlInSession(QString const& rawUrl, double zoomLe
     QString const hostKey = canonicalSiteKey(rawUrl);
     if (hostKey.isEmpty() || !std::isfinite(zoomLevel))
         return;
-    double const clamped = std::clamp(zoomLevel, RavelWebViewItem::kMinZoomLevel, RavelWebViewItem::kMaxZoomLevel);
-    double const rounded = std::round(clamped * 100.0) / 100.0;
+    double const rounded = roundedZoom(zoomLevel);
     double const normalZoom = zoomForUrl(rawUrl);
     if (std::abs(rounded - normalZoom) < 0.005 && std::abs(rounded - RavelWebViewItem::kDefaultZoomLevel) < 0.005) {
         if (m_privateZoom.remove(hostKey) > 0)

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "model/CoalescingWriter.h"
+
 #include "model/SessionStore.h"
 
 #include <QByteArray>
@@ -13,11 +15,9 @@
 #include <QVector>
 
 #include <atomic>
-#include <condition_variable>
 #include <functional>
 #include <mutex>
 #include <optional>
-#include <thread>
 
 namespace HTTP::Cookie {
 struct Cookie;
@@ -167,7 +167,7 @@ private:
     void attachToWebView(int tabId, RavelWebViewItem* view);
     void handleTabClosed(int tabId);
     void disconnectAll();
-    void workerRun();
+    void writeInBackground(Job job);
     bool writeLocked(
         QString const& path,
         QVector<SessionCookieRecord> const& records,
@@ -186,15 +186,6 @@ private:
     QVector<QMetaObject::Connection> m_tabManagerConns;
     QHash<int, QVector<QMetaObject::Connection>> m_webViewConns;
 
-    mutable std::mutex m_mutex;
-    std::condition_variable m_wake;
-    std::condition_variable m_idle;
-    std::optional<Job> m_pending;
-    bool m_inFlight { false };
-    bool m_stop { false };
-    quint64 m_nextSeq { 1 };
-    std::thread m_thread;
-
     std::mutex m_writeMutex;
     quint64 m_lastCommittedSeq { 0 };
     QString m_lastPath;
@@ -203,6 +194,7 @@ private:
     bool m_lastDirSynced { false };
     std::atomic<quint64> m_writeCount { 0 };
     std::atomic<quint64> m_skippedWriteCount { 0 };
+    CoalescingWriter<Job> m_writer { "ravel-cookies", [this](Job job) { writeInBackground(std::move(job)); } };
 };
 
 } // namespace Ravel

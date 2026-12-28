@@ -168,6 +168,8 @@ private:
     static ParseOutput parseFiles(ParseInput const& in);
     void applyParse(QVector<Source> const& sources, ParseOutput out, QDateTime const& now);
 
+    bool updateTabCounts();
+    int sleepRuleIndexForEntry(TabEntry const& tab);
     int sleepRuleIndexForTab(int tabId); // -1 = no rule; cached in m_cache
     QString configDir() const;
     QVector<Source> collectSources() const;

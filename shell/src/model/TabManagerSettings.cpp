@@ -138,23 +138,10 @@ int TabManager::openSettings(QString const& section, QString const& workspaceId)
         return foundId;
     }
 
-    int insertIdx = -1;
-    auto const* cfg = effectiveConfig();
-    if (cfg && cfg->newTabPosition() == QStringLiteral("top")) {
-        insertIdx = static_cast<int>(m_tabs.size());
-        for (int i = 0; i < m_tabs.size(); ++i) {
-            auto const& t = m_tabs.at(i);
-            if (!t.isEssential && !t.isPinned && t.workspaceId == targetWorkspace) {
-                insertIdx = i;
-                break;
-            }
-        }
-    }
-
     CreateTabOptions opts;
     opts.url = settingsUrlForRoute(cleanSection);
     opts.activate = true;
-    opts.insertIndex = insertIdx;
+    opts.insertIndex = newTabInsertIndexForWorkspace(targetWorkspace);
     opts.skipStartPage = true;
     opts.workspaceId = targetWorkspace;
     int const createdId = createTabInternal(opts);

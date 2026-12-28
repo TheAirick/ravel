@@ -593,23 +593,7 @@ bool TabManager::activeCanGoForward() const
 
 QString TabManager::activeHoveredUrl() const
 {
-    QString const activeSplitId = activeSplitGroupId();
-    if (!activeSplitId.isEmpty()) {
-        if (auto const* sg = splitGroupById(activeSplitId)) {
-            if (m_hoveredPaneTabId >= 0 && sg->paneTabIds.contains(m_hoveredPaneTabId)) {
-                if (auto const* hoveredTab = tabById(m_hoveredPaneTabId); hoveredTab && !hoveredTab->hoveredUrl.isEmpty())
-                    return hoveredTab->hoveredUrl;
-            }
-            if (auto const* active = tabById(m_activeTabId); active && !active->hoveredUrl.isEmpty())
-                return active->hoveredUrl;
-            for (int paneId : sg->paneTabIds) {
-                if (auto const* pane = tabById(paneId); pane && !pane->hoveredUrl.isEmpty())
-                    return pane->hoveredUrl;
-            }
-            return {};
-        }
-    }
-    auto const* tab = tabById(m_activeTabId);
+    auto const* tab = tabById(activeHoveredTabId());
     return tab ? tab->hoveredUrl : QString();
 }
 
@@ -2118,24 +2102,15 @@ QVector<int> TabManager::visibleTabOrderForActiveWorkspace() const
 
 void TabManager::cycleNextTab()
 {
-    QVector<int> const visible = visibleTabOrderForActiveWorkspace();
-    QVector<int> cycleable;
-    cycleable.reserve(visible.size());
-    for (int id : visible) {
-        auto const* tab = tabById(id);
-        if (tab && (id == m_activeTabId || isTabAwake(*tab)))
-            cycleable.append(id);
-    }
-    if (cycleable.isEmpty())
-        return;
-    if (cycleable.size() == 1 && cycleable.first() == m_activeTabId)
-        return;
-    int const idx = cycleable.indexOf(m_activeTabId);
-    int const next = (idx < 0) ? 0 : (idx + 1) % static_cast<int>(cycleable.size());
-    activateTab(cycleable.at(next));
+    cycleTabBy(1);
 }
 
 void TabManager::cyclePreviousTab()
+{
+    cycleTabBy(-1);
+}
+
+void TabManager::cycleTabBy(int delta)
 {
     QVector<int> const visible = visibleTabOrderForActiveWorkspace();
     QVector<int> cycleable;
@@ -2151,8 +2126,8 @@ void TabManager::cyclePreviousTab()
         return;
     int const idx = cycleable.indexOf(m_activeTabId);
     int const n = static_cast<int>(cycleable.size());
-    int const prev = (idx <= 0) ? (n - 1) : (idx - 1);
-    activateTab(cycleable.at(prev));
+    int const next = idx < 0 ? (delta > 0 ? 0 : n - 1) : (idx + delta + n) % n;
+    activateTab(cycleable.at(next));
 }
 
 void TabManager::navigateActive(QString const& rawUrl)

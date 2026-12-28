@@ -1,10 +1,10 @@
 #include "model/PeekGeometryStore.h"
+#include "model/StatePath.h"
 
 #include "model/SessionStore.h"
 
 #include <QDir>
 #include <QJsonObject>
-#include <QStandardPaths>
 
 #include <algorithm>
 #include <cmath>
@@ -30,12 +30,7 @@ PeekGeometryStore::~PeekGeometryStore()
 
 QString PeekGeometryStore::defaultGeometryPath()
 {
-    QString stateHome = qEnvironmentVariable("XDG_STATE_HOME").trimmed();
-    if (stateHome.isEmpty())
-        stateHome = QStandardPaths::writableLocation(QStandardPaths::GenericStateLocation).trimmed();
-    if (stateHome.isEmpty())
-        stateHome = QDir::homePath() + QStringLiteral("/.local/state");
-    return QDir(stateHome).filePath(QStringLiteral("ravel/peek-geometry.json"));
+    return stateFilePath(QStringLiteral("ravel/peek-geometry.json"));
 }
 
 int PeekGeometryStore::maxWidthForScreen(int screenWidth)

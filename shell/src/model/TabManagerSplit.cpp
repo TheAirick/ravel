@@ -298,6 +298,15 @@ QString TabManager::joinSplit(int targetTabId, int draggedTabId,
     return resultSplitId;
 }
 
+void TabManager::moveTabRowsBeside(QVector<int> const& ids, int anchorId, bool after)
+{
+    for (int id : ids) {
+        moveTabRowBeside(id, anchorId, after);
+        anchorId = id;
+        after = true;
+    }
+}
+
 void TabManager::moveTabRowBeside(int tabId, int otherTabId, bool after)
 {
     int const row = findIndexById(tabId);
@@ -685,52 +694,14 @@ bool TabManager::closeSplitGroup(QString const& splitGroupId)
         exitTabHtmlFullscreen(paneId);
 
     QVector<int> memberTabIds;
-    bool closedActive = false;
     for (int i = 0; i < m_tabs.size(); ++i) {
         if (memberSet.contains(m_tabs.at(i).id)) {
             m_tabs[i].splitGroupId.clear();
-            if (m_tabs.at(i).id == m_activeTabId)
-                closedActive = true;
             memberTabIds.append(m_tabs.at(i).id);
         }
     }
 
-    bool anyRemoved = false;
-    for (int idx = static_cast<int>(memberTabIds.size()) - 1; idx >= 0; --idx) {
-        int const tabId = memberTabIds.at(idx);
-        if (teardownAndRemoveClosingTab(tabId)) {
-            anyRemoved = true;
-            emit tabClosed(tabId);
-        }
-    }
-    pruneCollapsedKeptTabs();
-
-    for (auto& ws : m_workspaces) {
-        if (memberSet.contains(ws.lastActiveTabId))
-            ws.lastActiveTabId = -1;
-    }
-    if (memberSet.contains(m_hoveredPaneTabId))
-        m_hoveredPaneTabId = -1;
-    rememberClosedStep(std::move(closedStep));
-
-    if (anyRemoved)
-        emit countChanged();
-    emit workspacesChanged();
-
-    if (m_tabs.isEmpty()) {
-        deactivateActiveTabInternal();
-        emit structureChanged();
-        enterRestingStartPage(/*quiet=*/false);
-        return true;
-    }
-
-    if (closedActive) {
-        showNextAfterLeaving();
-    } else {
-        emit activeTabStateChanged();
-        emit structureChanged();
-    }
-
+    closeGroupMembers(ClosedTabsStep::Kind::Split, memberTabIds, std::move(closedStep), memberSet);
     return true;
 }
 
@@ -857,26 +828,7 @@ bool TabManager::reorderSplitGroupRelative(QString const& draggedSplitGroupId, i
             anchorTabId = insertAfter ? targetStack->memberTabIds.last() : targetStack->memberTabIds.first();
     }
 
-    for (int i = 0; i < paneIds.size(); ++i) {
-        int const paneId = paneIds.at(i);
-        int const fromRow = findIndexById(paneId);
-        int const refRow = findIndexById(i == 0 ? anchorTabId : paneIds.at(i - 1));
-        if (fromRow < 0 || refRow < 0)
-            continue;
-
-        bool const placeAfterRef = (i == 0) ? insertAfter : true;
-        int desiredRow = placeAfterRef ? (refRow + 1) : refRow;
-        if (fromRow < desiredRow)
-            --desiredRow;
-        desiredRow = std::clamp(desiredRow, 0, static_cast<int>(m_tabs.size()) - 1);
-
-        if (fromRow != desiredRow) {
-            int const destRow = (fromRow < desiredRow) ? (desiredRow + 1) : desiredRow;
-            beginMoveRows(QModelIndex(), fromRow, fromRow, QModelIndex(), destRow);
-            m_tabs.move(fromRow, desiredRow);
-            endMoveRows();
-        }
-    }
+    moveTabRowsBeside(paneIds, anchorTabId, insertAfter);
 
     emit workspacesChanged();
     emit structureChanged();
@@ -885,21 +837,15 @@ bool TabManager::reorderSplitGroupRelative(QString const& draggedSplitGroupId, i
 
 void TabManager::focusNextSplitPane()
 {
-    QString const sgId = activeSplitGroupId();
-    if (sgId.isEmpty())
-        return;
-    auto const* sg = splitGroupById(sgId);
-    if (!sg || sg->paneTabIds.size() < 2)
-        return;
-    int const idx = sg->paneTabIds.indexOf(m_activeTabId);
-    if (idx < 0)
-        return;
-    int const nextIdx = (idx + 1) % static_cast<int>(sg->paneTabIds.size());
-    activateTab(sg->paneTabIds.at(nextIdx));
-    focusActiveWebView();
+    focusSplitPaneBy(1);
 }
 
 void TabManager::focusPreviousSplitPane()
+{
+    focusSplitPaneBy(-1);
+}
+
+void TabManager::focusSplitPaneBy(int delta)
 {
     QString const sgId = activeSplitGroupId();
     if (sgId.isEmpty())
@@ -911,8 +857,7 @@ void TabManager::focusPreviousSplitPane()
     if (idx < 0)
         return;
     int const n = static_cast<int>(sg->paneTabIds.size());
-    int const prevIdx = (idx - 1 + n) % n;
-    activateTab(sg->paneTabIds.at(prevIdx));
+    activateTab(sg->paneTabIds.at((idx + delta + n) % n));
     focusActiveWebView();
 }
 

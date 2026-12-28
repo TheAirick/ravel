@@ -25,11 +25,8 @@
 #include <QJsonValue>
 
 #include <algorithm>
-#include <chrono>
 #include <iostream>
 #include <tuple>
-
-#include <pthread.h>
 
 namespace Ravel {
 
@@ -624,15 +621,7 @@ bool SessionCookiesStore::saveNow()
 
     QVector<SessionCookieRecord> const records = captureFromJar(*jar);
 
-    quint64 seq = 0;
-    {
-        std::lock_guard lock(m_mutex);
-        if (m_pending.has_value()) {
-            m_pending.reset();
-            m_idle.notify_all();
-        }
-        seq = m_nextSeq++;
-    }
+    quint64 const seq = m_writer.reserveSyncWrite();
     std::lock_guard writeLock(m_writeMutex);
     return writeLocked(m_snapshotPath, records, seq, /*skipIfSame=*/true, SessionStore::DirSync::Yes);
 }
@@ -647,15 +636,7 @@ void SessionCookiesStore::saveInBackground()
         return;
 
     QVector<SessionCookieRecord> records = captureFromJar(*jar);
-    {
-        std::lock_guard lock(m_mutex);
-        if (m_stop)
-            return;
-        m_pending = Job { m_snapshotPath, std::move(records), m_nextSeq++ };
-        if (!m_thread.joinable())
-            m_thread = std::thread([this]() { workerRun(); });
-    }
-    m_wake.notify_one();
+    m_writer.submit([&](quint64 seq) { return Job { m_snapshotPath, std::move(records), seq }; });
 }
 
 bool SessionCookiesStore::writeLocked(
@@ -691,41 +672,15 @@ bool SessionCookiesStore::writeLocked(
     return ok;
 }
 
-void SessionCookiesStore::workerRun()
+void SessionCookiesStore::writeInBackground(Job job)
 {
-    pthread_setname_np(pthread_self(), "ravel-cookies");
-    for (;;) {
-        Job job;
-        {
-            std::unique_lock lock(m_mutex);
-            m_wake.wait(lock, [this]() { return m_stop || m_pending.has_value(); });
-            if (!m_pending.has_value())
-                return;
-            job = std::move(*m_pending);
-            m_pending.reset();
-            m_inFlight = true;
-        }
-
-        {
-            std::lock_guard writeLock(m_writeMutex);
-            writeLocked(job.path, job.records, job.seq, /*skipIfSame=*/true, SessionStore::DirSync::No);
-        }
-        job.records.clear();
-
-        {
-            std::lock_guard lock(m_mutex);
-            m_inFlight = false;
-        }
-        m_idle.notify_all();
-    }
+    std::lock_guard writeLock(m_writeMutex);
+    writeLocked(job.path, job.records, job.seq, /*skipIfSame=*/true, SessionStore::DirSync::No);
 }
 
 bool SessionCookiesStore::waitForIdle(int timeoutMs)
 {
-    std::unique_lock lock(m_mutex);
-    return m_idle.wait_for(lock, std::chrono::milliseconds(std::max(0, timeoutMs)), [this]() {
-        return !m_inFlight && !m_pending.has_value();
-    });
+    return m_writer.waitForIdle(timeoutMs);
 }
 
 void SessionCookiesStore::shutdown()
@@ -734,14 +689,7 @@ void SessionCookiesStore::shutdown()
     m_debounceTimer.stop();
     m_refreshTimer.stop();
     disconnectAll();
-    {
-        std::lock_guard lock(m_mutex);
-        m_stop = true;
-        m_pending.reset();
-    }
-    m_wake.notify_all();
-    if (m_thread.joinable())
-        m_thread.join();
+    m_writer.shutdown(CoalescingWriter<Job>::Shutdown::Discard);
 }
 
 } // namespace Ravel

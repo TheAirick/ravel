@@ -1,4 +1,5 @@
 #include "model/SessionStore.h"
+#include "model/StatePath.h"
 #include "config/PrivateFolders.h"
 #include "model/OpenFileLimit.h"
 
@@ -9,17 +10,14 @@
 #include <QJsonDocument>
 #include <QJsonParseError>
 #include <QSaveFile>
-#include <QStandardPaths>
 #include <QUrl>
 
 #include <algorithm>
 #include <atomic>
-#include <chrono>
 #include <iostream>
 #include <utility>
 
 #include <fcntl.h>
-#include <pthread.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -238,12 +236,7 @@ QByteArray SessionStore::encodeSession(QJsonObject const& root)
 
 QString SessionStore::defaultSessionPath()
 {
-    QString stateHome = qEnvironmentVariable("XDG_STATE_HOME").trimmed();
-    if (stateHome.isEmpty())
-        stateHome = QStandardPaths::writableLocation(QStandardPaths::GenericStateLocation).trimmed();
-    if (stateHome.isEmpty())
-        stateHome = QDir::homePath() + QStringLiteral("/.local/state");
-    return QDir(stateHome).filePath(QStringLiteral("ravel/session.json"));
+    return stateFilePath(QStringLiteral("ravel/session.json"));
 }
 
 bool SessionStore::isSessionDisabledByEnvironment()
@@ -603,29 +596,18 @@ SessionWriter::SessionWriter() = default;
 
 SessionWriter::~SessionWriter()
 {
-    {
-        std::lock_guard lock(m_mutex);
-        m_stop = true;
-    }
-    m_wake.notify_all();
-    if (m_thread.joinable())
-        m_thread.join();
+    m_writer.shutdown(CoalescingWriter<Job>::Shutdown::Drain);
 }
 
 void SessionWriter::submitPayload(QString const& path, PayloadProducer producer)
 {
-    {
-        std::lock_guard lock(m_mutex);
-        if (m_stop)
-            return;
+    std::lock_guard lock(m_statsMutex);
+    bool replaced = false;
+    if (m_writer.submit([&](quint64 seq) { return Job { path, std::move(producer), seq }; }, &replaced)) {
         ++m_stats.submitted;
-        if (m_pending.has_value())
-            ++m_stats.coalesced; // the older queued save never started; the newer one replaces it
-        m_pending = Job { path, std::move(producer), m_nextSeq++ };
-        if (!m_thread.joinable())
-            m_thread = std::thread([this]() { run(); });
+        if (replaced)
+            ++m_stats.coalesced;
     }
-    m_wake.notify_one();
 }
 
 bool SessionWriter::writeNow(
@@ -634,15 +616,13 @@ bool SessionWriter::writeNow(
     QString* errorOut,
     std::optional<bool> knownMeaningful)
 {
-    quint64 seq = 0;
+    quint64 seq;
     {
-        std::lock_guard lock(m_mutex);
-        if (m_pending.has_value()) {
+        std::lock_guard lock(m_statsMutex);
+        bool replaced = false;
+        seq = m_writer.reserveSyncWrite(&replaced);
+        if (replaced)
             ++m_stats.coalesced;
-            m_pending.reset();
-            m_idle.notify_all();
-        }
-        seq = m_nextSeq++;
         ++m_stats.syncWrites;
     }
     // Waits here while a background write holds the write lock; that write is older than this one.
@@ -660,13 +640,13 @@ bool SessionWriter::writeLocked(
 {
     // A newer save (normally a synchronous one) already reached the disk: this one is stale.
     if (seq < m_lastCommittedSeq) {
-        std::lock_guard lock(m_mutex);
+        std::lock_guard lock(m_statsMutex);
         ++m_stats.coalesced;
         return true;
     }
     if (skipIfSame && path == m_lastPath && bytes == m_lastBytes && QFileInfo::exists(path)) {
         m_lastCommittedSeq = seq;
-        std::lock_guard lock(m_mutex);
+        std::lock_guard lock(m_statsMutex);
         ++m_stats.skippedIdentical;
         return true;
     }
@@ -684,7 +664,7 @@ bool SessionWriter::writeLocked(
         m_lastPath = path;
         m_lastBytes = bytes;
     }
-    std::lock_guard lock(m_mutex);
+    std::lock_guard lock(m_statsMutex);
     if (ok)
         ++m_stats.written;
     else
@@ -692,56 +672,31 @@ bool SessionWriter::writeLocked(
     return ok;
 }
 
-void SessionWriter::run()
+void SessionWriter::writeInBackground(Job job)
 {
-    // Named so per-thread measurements (top -H, /proc/<pid>/task) show where saves run.
-    pthread_setname_np(pthread_self(), "ravel-session");
-    for (;;) {
-        Job job;
-        {
-            std::unique_lock lock(m_mutex);
-            m_wake.wait(lock, [this]() { return m_stop || m_pending.has_value(); });
-            if (!m_pending.has_value())
-                return; // stopping, nothing left to write
-            job = std::move(*m_pending);
-            m_pending.reset();
-            m_inFlight = true;
-        }
-
-        Payload const payload = job.producer ? job.producer() : Payload {};
-        job.producer = nullptr; // release the snapshot before the (slow) disk write
-        if (!payload.bytes.isEmpty()) {
-            QString err;
-            std::lock_guard writeLock(m_writeMutex);
-            if (!writeLocked(job.path, payload.bytes, payload.meaningful, job.seq, /*skipIfSame=*/true, &err) && !err.isEmpty())
-                std::cerr << "ravel-shell: failed to save session (" << err.toStdString() << ")\n";
-        }
-
-        {
-            std::lock_guard lock(m_mutex);
-            m_inFlight = false;
-        }
-        m_idle.notify_all();
+    Payload const payload = job.producer ? job.producer() : Payload {};
+    job.producer = nullptr; // release the snapshot before the (slow) disk write
+    if (!payload.bytes.isEmpty()) {
+        QString err;
+        std::lock_guard writeLock(m_writeMutex);
+        if (!writeLocked(job.path, payload.bytes, payload.meaningful, job.seq, /*skipIfSame=*/true, &err) && !err.isEmpty())
+            std::cerr << "ravel-shell: failed to save session (" << err.toStdString() << ")\n";
     }
 }
 
 bool SessionWriter::waitForIdle(int timeoutMs)
 {
-    std::unique_lock lock(m_mutex);
-    return m_idle.wait_for(lock, std::chrono::milliseconds(std::max(0, timeoutMs)), [this]() {
-        return !m_inFlight && !m_pending.has_value();
-    });
+    return m_writer.waitForIdle(timeoutMs);
 }
 
 bool SessionWriter::busy() const
 {
-    std::lock_guard lock(m_mutex);
-    return m_inFlight || m_pending.has_value();
+    return m_writer.busy();
 }
 
 SessionWriter::Stats SessionWriter::stats() const
 {
-    std::lock_guard lock(m_mutex);
+    std::lock_guard lock(m_statsMutex);
     return m_stats;
 }
 

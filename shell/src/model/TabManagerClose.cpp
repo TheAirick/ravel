@@ -402,6 +402,52 @@ void TabManager::onQuitTimeout()
     }
 }
 
+bool TabManager::handlePendingTabClose(TabEntry const& tab, bool closing)
+{
+    int const tabId = tab.id;
+    auto it = m_pendingTabCloses.find(tabId);
+    if (it == m_pendingTabCloses.end())
+        return false;
+    auto& pending = it.value();
+    if (closing)
+        pending.unloadOnly = false;
+    if (tab.webView ? tab.webView->beforeUnloadPending() : pending.promptShowing) {
+        focusTabForBeforeUnload(tabId);
+        return true;
+    }
+    if (pending.timer && pending.timer->isActive())
+        return true;
+    cancelPendingTabCloseTimer(tabId);
+    return false;
+}
+
+void TabManager::armPendingTabClose(int tabId, PendingTabClose pending, bool preflight)
+{
+    auto* timer = new QTimer(this);
+    timer->setSingleShot(true);
+    pending.timer = timer;
+    m_pendingTabCloses.insert(tabId, std::move(pending));
+    connect(timer, &QTimer::timeout, this, [this, tabId, timer, preflight]() {
+        auto it = m_pendingTabCloses.constFind(tabId);
+        if (it == m_pendingTabCloses.cend() || it->timer != timer)
+            return;
+        if (preflight && !it->smartDiscardAction)
+            return;
+        bool const unloadOnly = it->unloadOnly;
+        if (!preflight)
+            cancelPendingTabCloseTimer(tabId);
+        if (auto const* tab = tabById(tabId); tab && tab->webView)
+            tab->webView->cancelPendingBeforeUnload(false);
+        if (preflight)
+            finishSmartDiscardCheck(tabId, true);
+        else if (unloadOnly)
+            unloadTab(tabId);
+        else
+            closeTab(tabId);
+    });
+    timer->start(m_closeTimeoutMs);
+}
+
 bool TabManager::requestCloseTab(int tabId)
 {
     int const row = findIndexById(tabId);
@@ -412,18 +458,8 @@ bool TabManager::requestCloseTab(int tabId)
     if (!isLiveWebTab(tab))
         return closeTab(tabId);
 
-    if (m_pendingTabCloses.contains(tabId)) {
-        PendingTabClose& pending = m_pendingTabCloses[tabId];
-        pending.unloadOnly = false;
-        bool const promptVisible = tab.webView ? tab.webView->beforeUnloadPending() : pending.promptShowing;
-        if (promptVisible) {
-            focusTabForBeforeUnload(tabId);
-            return true;
-        }
-        if (pending.timer && pending.timer->isActive())
-            return true;
-        cancelPendingTabCloseTimer(tabId);
-    }
+    if (handlePendingTabClose(tab, /*closing=*/true))
+        return true;
 
     if (!needsBeforeUnloadCheckForTab(tab)) {
         notifyBeforeTabWake(tabId);
@@ -436,20 +472,7 @@ bool TabManager::requestCloseTab(int tabId)
 
     notifyBeforeTabWake(tabId);
 
-    auto* timer = new QTimer(this);
-    timer->setSingleShot(true);
-    PendingTabClose pending;
-    pending.timer = timer;
-    m_pendingTabCloses.insert(tabId, std::move(pending));
-    connect(timer, &QTimer::timeout, this, [this, tabId]() {
-        if (!m_pendingTabCloses.contains(tabId))
-            return;
-        cancelPendingTabCloseTimer(tabId);
-        if (auto const* tab = tabById(tabId); tab && tab->webView)
-            tab->webView->cancelPendingBeforeUnload(false);
-        closeTab(tabId);
-    });
-    timer->start(m_closeTimeoutMs);
+    armPendingTabClose(tabId, {});
 
     if (m_closeHooksForTesting.requestClose)
         m_closeHooksForTesting.requestClose(tabId);
@@ -468,39 +491,14 @@ bool TabManager::requestUnloadTab(int tabId)
     if (!isLiveWebTab(tab) || !needsBeforeUnloadCheckForTab(tab))
         return unloadTab(tabId);
 
-    if (m_pendingTabCloses.contains(tabId)) {
-        PendingTabClose const& pending = m_pendingTabCloses.value(tabId);
-        bool const promptVisible = tab.webView ? tab.webView->beforeUnloadPending() : pending.promptShowing;
-        if (promptVisible) {
-            focusTabForBeforeUnload(tabId);
-            return true;
-        }
-        if (pending.timer && pending.timer->isActive())
-            return true;
-        cancelPendingTabCloseTimer(tabId);
-    }
+    if (handlePendingTabClose(tab, /*closing=*/false))
+        return true;
 
     notifyBeforeTabWake(tabId);
 
-    auto* timer = new QTimer(this);
-    timer->setSingleShot(true);
     PendingTabClose pending;
-    pending.timer = timer;
     pending.unloadOnly = true;
-    m_pendingTabCloses.insert(tabId, std::move(pending));
-    connect(timer, &QTimer::timeout, this, [this, tabId]() {
-        if (!m_pendingTabCloses.contains(tabId))
-            return;
-        bool const unloadOnly = m_pendingTabCloses.value(tabId).unloadOnly;
-        cancelPendingTabCloseTimer(tabId);
-        if (auto const* tab = tabById(tabId); tab && tab->webView)
-            tab->webView->cancelPendingBeforeUnload(false);
-        if (unloadOnly)
-            unloadTab(tabId);
-        else
-            closeTab(tabId);
-    });
-    timer->start(m_closeTimeoutMs);
+    armPendingTabClose(tabId, std::move(pending));
 
     if (m_closeHooksForTesting.requestClose)
         m_closeHooksForTesting.requestClose(tabId);
@@ -569,42 +567,19 @@ bool TabManager::requestSleepDiscardCheck(int tabId, std::function<void()> onApp
         return true;
     }
 
-    if (m_pendingTabCloses.contains(tabId)) {
-        PendingTabClose const& pending = m_pendingTabCloses.value(tabId);
-        bool const promptVisible = tab.webView ? tab.webView->beforeUnloadPending() : pending.promptShowing;
-        if (promptVisible) {
-            focusTabForBeforeUnload(tabId);
-            return true;
-        }
-        if (pending.timer && pending.timer->isActive())
-            return true;
-        cancelPendingTabCloseTimer(tabId);
-    }
+    if (handlePendingTabClose(tab, /*closing=*/false))
+        return true;
 
     QString const returnWorkspaceId = m_currentWorkspaceId;
     int const returnTabId = m_activeTabId;
     notifyBeforeTabWake(tabId);
 
-    auto* timer = new QTimer(this);
-    timer->setSingleShot(true);
     PendingTabClose pending;
-    pending.timer = timer;
-    pending.promptShowing = false;
     pending.unloadOnly = true;
     pending.smartDiscardAction = std::move(onApproved);
     pending.returnWorkspaceId = returnWorkspaceId;
     pending.returnTabId = returnTabId;
-    m_pendingTabCloses.insert(tabId, std::move(pending));
-
-    connect(timer, &QTimer::timeout, this, [this, tabId]() {
-        auto it = m_pendingTabCloses.find(tabId);
-        if (it == m_pendingTabCloses.end() || !it.value().smartDiscardAction)
-            return;
-        if (auto const* tab = tabById(tabId); tab && tab->webView)
-            tab->webView->cancelPendingBeforeUnload(false);
-        finishSmartDiscardCheck(tabId, true);
-    });
-    timer->start(m_closeTimeoutMs);
+    armPendingTabClose(tabId, std::move(pending), /*preflight=*/true);
 
     if (m_closeHooksForTesting.requestClosePreflight) {
         m_closeHooksForTesting.requestClosePreflight(tabId);
@@ -962,6 +937,55 @@ bool TabManager::closeTab(int tabId)
 bool TabManager::closeTabFromAgent(int tabId)
 {
     return closeTabInternal(tabId, /*quiet=*/true);
+}
+
+void TabManager::closeGroupMembers(ClosedTabsStep::Kind kind, QVector<int> const& memberTabIds,
+    ClosedTabsStep closedStep, QSet<int> const& memberSet)
+{
+    // The undo step can collapse to a single tab, so use the original kind for cleanup.
+    bool const closedActive = memberTabIds.contains(m_activeTabId);
+    bool anyRemoved = false;
+    for (int idx = static_cast<int>(memberTabIds.size()) - 1; idx >= 0; --idx) {
+        int const tabId = memberTabIds.at(idx);
+        if (kind == ClosedTabsStep::Kind::Folder) {
+            if (auto const* tab = tabById(tabId); tab && !tab->splitGroupId.isEmpty())
+                removeTabFromSplitInternal(tabId);
+            if (auto const* tab = tabById(tabId); tab && !tab->stackId.isEmpty())
+                removeTabFromStackInternal(tabId, /*insertBesideInEssentials=*/false);
+        }
+        if (teardownAndRemoveClosingTab(tabId)) {
+            anyRemoved = true;
+            emit tabClosed(tabId);
+        }
+    }
+    pruneCollapsedKeptTabs();
+
+    for (auto& ws : m_workspaces) {
+        if (memberSet.contains(ws.lastActiveTabId))
+            ws.lastActiveTabId = -1;
+    }
+    if (kind == ClosedTabsStep::Kind::Split && memberSet.contains(m_hoveredPaneTabId))
+        m_hoveredPaneTabId = -1;
+    rememberClosedStep(std::move(closedStep));
+
+    if (anyRemoved)
+        emit countChanged();
+    emit workspacesChanged();
+
+    if (m_tabs.isEmpty()) {
+        deactivateActiveTabInternal();
+        emit structureChanged();
+        enterRestingStartPage(/*quiet=*/false);
+        return;
+    }
+
+    if (closedActive) {
+        showNextAfterLeaving();
+    } else {
+        if (kind == ClosedTabsStep::Kind::Split)
+            emit activeTabStateChanged();
+        emit structureChanged();
+    }
 }
 
 bool TabManager::teardownAndRemoveClosingTab(int tabId)

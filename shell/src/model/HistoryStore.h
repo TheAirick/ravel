@@ -1,5 +1,7 @@
 #pragma once
 
+#include "model/CoalescingWriter.h"
+
 #include <QHash>
 #include <QMetaObject>
 #include <QObject>
@@ -13,10 +15,8 @@
 #include <QVector>
 
 #include <atomic>
-#include <condition_variable>
 #include <mutex>
 #include <optional>
-#include <thread>
 
 Q_MOC_INCLUDE("model/TabManager.h")
 
@@ -146,7 +146,7 @@ private:
     void markDirty();
     SaveSnapshot captureSnapshot(quint64 seq) const;
     bool writeSnapshotLocked(SaveSnapshot const& snap);
-    void workerRun();
+    void writeInBackground(SaveSnapshot snap);
 
     QString m_pathOverride;
     bool m_persistenceEnabled { false };
@@ -165,17 +165,10 @@ private:
     QHash<int, QVector<QMetaObject::Connection>> m_webViewConns;
     QTimer m_saveTimer;
 
-    std::mutex m_mutex;
-    std::condition_variable m_wake;
-    std::condition_variable m_idle;
     std::mutex m_writeMutex;
-    std::thread m_thread;
-    std::optional<SaveSnapshot> m_pending;
-    quint64 m_nextSeq { 1 };
     quint64 m_lastCommittedSeq { 0 };
-    bool m_inFlight { false };
-    bool m_stop { false };
     std::atomic<int> m_writeDelayMsForTesting { 0 };
+    CoalescingWriter<SaveSnapshot> m_writer { "ravel-history", [this](SaveSnapshot snap) { writeInBackground(std::move(snap)); } };
 };
 
 }

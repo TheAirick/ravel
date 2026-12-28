@@ -1,16 +1,16 @@
 #pragma once
 
+#include "model/CoalescingWriter.h"
+
 #include <QByteArray>
 #include <QDate>
 #include <QJsonObject>
 #include <QString>
 #include <QStringList>
 
-#include <condition_variable>
 #include <functional>
 #include <mutex>
 #include <optional>
-#include <thread>
 
 namespace Ravel {
 
@@ -141,7 +141,7 @@ private:
         quint64 seq { 0 };
     };
 
-    void run();
+    void writeInBackground(Job job);
     bool writeLocked(
         QString const& path,
         QByteArray const& bytes,
@@ -150,23 +150,16 @@ private:
         bool skipIfSame,
         QString* errorOut);
 
-    mutable std::mutex m_mutex;
-    std::condition_variable m_wake;
-    std::condition_variable m_idle;
-    std::optional<Job> m_pending;
-    bool m_inFlight { false };
-    bool m_stop { false };
-    quint64 m_nextSeq { 1 };
+    mutable std::mutex m_statsMutex;
     Stats m_stats;
-    std::thread m_thread;
 
-    // Held for the whole disk write; orders background and synchronous writes.
     std::mutex m_writeMutex;
     quint64 m_lastCommittedSeq { 0 };
     QString m_lastPath;
     QByteArray m_lastBytes;
     QString m_verifiedDailyPath;
     QDate m_verifiedDailyDate;
+    CoalescingWriter<Job> m_writer { "ravel-session", [this](Job job) { writeInBackground(std::move(job)); } };
 };
 
 }

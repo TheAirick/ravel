@@ -314,14 +314,14 @@ public:
     Q_INVOKABLE void togglePlayPauseItem(int tabId);
 
     // Transport for one tab, whichever card it is (MPRIS uses these for mprisTabId).
-    Q_INVOKABLE void playTab(int tabId) { playOnTab(tabId); }
+    Q_INVOKABLE void playTab(int tabId);
     Q_INVOKABLE void pauseTab(int tabId) { pauseOnTab(tabId, false); }
     Q_INVOKABLE void togglePlayPauseTab(int tabId) { togglePlayPauseOnTab(tabId, false); }
     Q_INVOKABLE void stopTab(int tabId);
-    Q_INVOKABLE void seekByTab(int tabId, double deltaSec) { seekByOnTab(tabId, deltaSec); }
-    Q_INVOKABLE void seekToTab(int tabId, double positionSec) { seekToOnTab(tabId, positionSec); }
+    Q_INVOKABLE void seekByTab(int tabId, double deltaSec);
+    Q_INVOKABLE void seekToTab(int tabId, double positionSec);
     Q_INVOKABLE void setVolumeTab(int tabId, double vol);
-    Q_INVOKABLE void setMutedTab(int tabId, bool muted) { setMutedOnTab(tabId, muted); }
+    Q_INVOKABLE void setMutedTab(int tabId, bool muted);
     Q_INVOKABLE void previousTrackTab(int tabId);
     Q_INVOKABLE void nextTrackTab(int tabId);
     Q_INVOKABLE void focusTab(int tabId);
@@ -525,6 +525,10 @@ private:
     void connectConfigSignals();
     void connectTabManagerSignals();
     void attachToWebView(int tabId, RavelWebViewItem* view);
+    enum class AudioSource { View, Model };
+    bool applyAudioChange(int tabId, bool audible, bool muted, AudioSource source);
+    void applyModelMute(TabMediaState& state, bool muted);
+    static bool inferredAutoPipEligible(TabMediaState const& state);
     void handleTabAudioPlayingChanged(int tabId, bool audible, bool muted);
     void handleActiveTabChanged();
     void handleTabClosed(int tabId);
@@ -562,13 +566,9 @@ private:
     void applyPipVideoCss(int tabId, bool enable);
     void executeMediaCommandOnTab(int tabId, QString const& jsBody);
     void togglePlayPauseOnTab(int tabId, bool fromPlayer);
-    void playOnTab(int tabId);
     // noHold: the pause isn't a seek or a track change (a Space switch under "Playing media:
     // Pauses"), so the item is paused at once, with no 300 ms hold.
     void pauseOnTab(int tabId, bool fromPlayer, bool noHold = false, bool userInitiated = true);
-    void seekByOnTab(int tabId, double deltaSec);
-    void seekToOnTab(int tabId, double positionSec);
-    void setMutedOnTab(int tabId, bool muted);
     bool tabsShareSplitGroup(int tabA, int tabB) const;
     QString resolvedTitleForState(TabMediaState const& st) const;
     QString resolvedArtistForState(TabMediaState const& st) const;

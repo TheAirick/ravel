@@ -460,8 +460,10 @@ void RulesManager::applyParse(QVector<Source> const& sources, ParseOutput out, Q
 
     bool const firstLoad = !m_loadedOnce;
     m_loadedOnce = true;
+    updateTabCounts();
+    // Reuse matches within the count pass, but leave the cache empty after a reload.
+    m_cache.clear();
     rebuildRows();
-    refreshTabCounts();
     updateWatches();
     journal();
 
@@ -764,9 +766,14 @@ int RulesManager::sleepRuleIndexForTab(int tabId)
     if (!m_tabManager || m_set.rules.isEmpty())
         return -1;
     auto const* tab = m_tabManager->tabById(tabId);
-    if (!tab || !tab->internalPage.isEmpty() || TabManager::isInternalUrl(tab->url))
+    return tab ? sleepRuleIndexForEntry(*tab) : -1;
+}
+
+int RulesManager::sleepRuleIndexForEntry(TabEntry const& tab)
+{
+    if (!tab.internalPage.isEmpty() || TabManager::isInternalUrl(tab.url))
         return -1;
-    Rules::Target const t = targetForTab(*tab);
+    Rules::Target const t = targetForTab(tab);
     QString host;
     QString const nurl = Rules::normalizeUrl(t.url, &host);
     QString const key = (m_usesUrl ? nurl : host) + QChar(0x1f) + t.folders.join(QChar(0x1e)) + QChar(0x1f) + t.spaceId
@@ -827,26 +834,26 @@ QString RulesManager::sleepRuleLabelForTab(int tabId)
                           : QStringLiteral("rule \"%1\" (%2)").arg(name, where);
 }
 
-void RulesManager::refreshTabCounts()
+bool RulesManager::updateTabCounts()
 {
     QHash<int, int> counts;
     if (m_tabManager && !m_set.rules.isEmpty()) {
         for (TabEntry const& tab : m_tabManager->tabs()) {
-            if (!tab.internalPage.isEmpty() || TabManager::isInternalUrl(tab.url))
-                continue;
-            Rules::Target const t = targetForTab(tab);
-            for (qsizetype i = 0; i < m_set.rules.size(); ++i) {
-                Rules::Rule const& r = m_set.rules.at(i);
-                if (!r.sleep.isEmpty() && Rules::ruleMatches(r, t)) {
-                    counts[static_cast<int>(i)] += 1;
-                    break;
-                }
-            }
+            int const index = sleepRuleIndexForEntry(tab);
+            if (index >= 0)
+                ++counts[index];
         }
     }
     if (counts == m_tabCounts)
+        return false;
+    m_tabCounts = std::move(counts);
+    return true;
+}
+
+void RulesManager::refreshTabCounts()
+{
+    if (!updateTabCounts())
         return;
-    m_tabCounts = counts;
     rebuildRows();
     ++m_revision;
     emit viewChanged();
