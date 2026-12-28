@@ -342,7 +342,13 @@ inline void restoreHostLimitsForDetachedAppInChild() noexcept
 
 // QProcess::startDetached(program, args, workDir) with the host environment.
 // The child gets the user's open-file and core-dump limits back (restoreHostLimitsInChild).
-inline bool startDetached(QString const& program, QStringList const& args, QString const& workDir = QString())
+// When detachStdio is true (external desktop app launch), stdio is redirected to /dev/null so
+// launched apps never inherit Ravel's pipes or block headless callers.
+inline bool startDetached(
+    QString const& program,
+    QStringList const& args,
+    QString const& workDir = QString(),
+    bool detachStdio = false)
 {
     QProcess proc;
     proc.setProgram(program);
@@ -351,7 +357,14 @@ inline bool startDetached(QString const& program, QStringList const& args, QStri
         proc.setWorkingDirectory(workDir);
     if (changed())
         proc.setProcessEnvironment(forHostPrograms());
-    proc.setChildProcessModifier(restoreHostLimitsInChild);
+    if (detachStdio) {
+        proc.setStandardInputFile(QProcess::nullDevice());
+        proc.setStandardOutputFile(QProcess::nullDevice());
+        proc.setStandardErrorFile(QProcess::nullDevice());
+        proc.setChildProcessModifier(restoreHostLimitsForDetachedAppInChild);
+    } else {
+        proc.setChildProcessModifier(restoreHostLimitsInChild);
+    }
     return proc.startDetached();
 }
 
@@ -359,18 +372,7 @@ inline bool startDetached(QString const& program, QStringList const& args, QStri
 // terminal signals, and stdio attached to /dev/null so launched apps never inherit Ravel's pipes.
 inline bool startDetachedExternalApp(QString const& program, QStringList const& args, QString const& workDir = QString())
 {
-    QProcess proc;
-    proc.setProgram(program);
-    proc.setArguments(args);
-    if (!workDir.isEmpty())
-        proc.setWorkingDirectory(workDir);
-    if (changed())
-        proc.setProcessEnvironment(forHostPrograms());
-    proc.setStandardInputFile(QProcess::nullDevice());
-    proc.setStandardOutputFile(QProcess::nullDevice());
-    proc.setStandardErrorFile(QProcess::nullDevice());
-    proc.setChildProcessModifier(restoreHostLimitsForDetachedAppInChild);
-    return proc.startDetached();
+    return startDetached(program, args, workDir, /*detachStdio=*/true);
 }
 
 // RAV-270: starts PROGRAM as this Ravel's replacement (a restart after an update). To everyone else it

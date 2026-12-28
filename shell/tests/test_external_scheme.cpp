@@ -320,7 +320,7 @@ void testXdgValidationShellMissingBinaryDefaultsAndBoundLaunch()
               QStringLiteral("[Desktop Entry]\nType=Application\nName=Env Opts Shell\nExec=%1 -i -u HOME -C /tmp FOO=1 -- %2 %u\n").arg(envBin, bashBin)),
         QStringLiteral("wrote shell-env-opts.desktop"));
     check(writeDesktop(QStringLiteral("shell-env-split.desktop"),
-              QStringLiteral("[Desktop Entry]\nType=Application\nName=Env Split\nExec=%1 -S \"fake-unityhub %u\"\n").arg(envBin)),
+              QStringLiteral("[Desktop Entry]\nType=Application\nName=Env Split\nExec=%1 -S \"fake-unityhub --open\" %u\n").arg(envBin)),
         QStringLiteral("wrote shell-env-split.desktop"));
     check(writeDesktop(QStringLiteral("shell-sym.desktop"),
               QStringLiteral("[Desktop Entry]\nType=Application\nName=Sym Shell\nExec=%1 %u\n").arg(symToBash)),
@@ -794,6 +794,9 @@ void testQmlPageQuestionsMainNarrowMiniRavelAndKeyboard()
     qmlRegisterSingletonType(
         QUrl::fromLocalFile(QStringLiteral(RAVEL_SHELL_SOURCE_DIR "/qml/Motion.qml")),
         "Ravel.Shell", 1, 0, "Motion");
+    qmlRegisterSingletonType(
+        QUrl::fromLocalFile(QStringLiteral(RAVEL_SHELL_SOURCE_DIR "/qml/RavelToolTipStyle.qml")),
+        "Ravel.Shell", 1, 0, "RavelToolTipStyle");
     qmlRegisterSingletonType(
         QUrl::fromLocalFile(QStringLiteral(RAVEL_SHELL_SOURCE_DIR "/qml/icons/IconSet.qml")),
         "Ravel.Shell", 1, 0, "IconSet");
