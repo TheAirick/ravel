@@ -1470,37 +1470,30 @@ void RavelWebViewItem::ensurePageView()
         if (adoptedExternalUrl.has_value()) {
             auto pending = std::make_shared<PendingAdoptedExternalUrlRequest>(std::move(*adoptedExternalUrl));
             QPointer<RavelWebViewItem> safeAdopted(this);
-            RavelPageView* const adoptedPagePtr = m_pageView.ptr();
-            QString const adoptedSpaceId = m_workspaceId.trimmed();
-            bool const adoptedPrivate = isPageViewPrivate();
-            quint64 const adoptedNavGen = m_navigationGeneration;
-            QTimer::singleShot(0, this, [safeAdopted, pending, adoptedPagePtr, adoptedSpaceId, adoptedPrivate, adoptedNavGen]() {
-                if (!safeAdopted || !safeAdopted->m_pageView) {
+            scheduleAdoptedExternalUrlDelivery(
+                [safeAdopted, pending]() {
+                    if (!safeAdopted || !safeAdopted->m_pageView) {
+                        if (pending->onComplete)
+                            pending->onComplete(false);
+                        return;
+                    }
+                    safeAdopted->handleExternalUrlConfirmationRequest(
+                        pending->url,
+                        pending->initiatorOrigin,
+                        *pending->handler,
+                        move(pending->onComplete));
+                },
+                [pending]() {
                     if (pending->onComplete)
                         pending->onComplete(false);
-                    return;
-                }
-                // Re-validate adopted page identity, Space, privacy, and navigation generation
-                // BEFORE any permission lookup or automatic approval.
-                QString const curSpaceId = safeAdopted->m_workspaceId.trimmed();
-                bool const curPrivate = safeAdopted->isPageViewPrivate();
-                bool const spaceMatches = (curSpaceId == adoptedSpaceId)
-                    && (pending->sourceSpaceId.isEmpty() || curSpaceId == pending->sourceSpaceId);
-                bool const samePageAndSession = (safeAdopted->m_pageView.ptr() == adoptedPagePtr)
-                    && (curPrivate == adoptedPrivate)
-                    && (curPrivate == pending->isPrivate)
-                    && (safeAdopted->m_navigationGeneration == adoptedNavGen);
-                if (!spaceMatches || !samePageAndSession) {
-                    if (pending->onComplete)
-                        pending->onComplete(false);
-                    return;
-                }
-                safeAdopted->handleExternalUrlConfirmationRequest(
-                    pending->url,
-                    pending->initiatorOrigin,
-                    *pending->handler,
-                    move(pending->onComplete));
-            });
+                },
+                pending->sourceSpaceId,
+                pending->isPrivate,
+                pending->sourceView,
+                pending->hadSourceView,
+                pending->sourceNavigationGeneration,
+                pending->stagingGenTracker,
+                pending->expectedStagingGen);
         }
         return;
     }

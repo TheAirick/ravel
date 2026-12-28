@@ -1416,6 +1416,13 @@ ExternalProtocolHandler::DesktopHandlerInfo ExternalProtocolHandler::parseDeskto
     if (!parseDesktopExecTokens(fields.value(QStringLiteral("Exec")), execTokens))
         return info;
 
+    // Count URL placeholders across the ENTIRE Exec= token list before peeling any wrapper
+    // operands so entries like `env LABEL=%u app %U` are rejected up front.
+    if (countUrlPlaceholders(execTokens) > 1) {
+        info.refusedDuplicateUrlPlaceholder = true;
+        return info;
+    }
+
     QString const rawProgram = execTokens.first();
     QStringList const argTemplate = execTokens.mid(1);
     QString const resolvedProgram = resolveExecutableInPathDirs(rawProgram, env.pathDirs);
@@ -1429,19 +1436,32 @@ ExternalProtocolHandler::DesktopHandlerInfo ExternalProtocolHandler::parseDeskto
         return info;
     }
 
-    QString effectiveProgram = resolvedProgram;
+    QString suppliedProgram = resolvedProgram;
     QString effectiveCanonical = canonicalProgram;
     QStringList effectiveArgs = argTemplate;
     EnvPlan envPlan;
 
     // For `env` wrappers: peel only explicitly supported env options into an explicit child
-    // environment plan, refuse nested wrappers, resolve the wrapped binary ONCE to its canonical
-    // absolute path, and launch that canonical binary directly (zero second PATH lookup).
+    // environment plan, reject URL field codes inside wrapper operands, refuse nested wrappers,
+    // resolve the wrapped binary ONCE to its canonical absolute path, and validate BOTH the
+    // supplied command name (before symlink deref) AND the canonical target against refusal lists!
     if (isEnvBasename(resolvedProgram, canonicalProgram)) {
         QString wrappedToken;
         QStringList remainingArgs;
         if (!parseEnvWrapperPlan(argTemplate, envPlan, wrappedToken, remainingArgs)) {
             info.refusedShell = true;
+            return info;
+        }
+        // Reject URL placeholders anywhere inside env wrapper operands or the command token itself.
+        QStringList wrapperOperands { wrappedToken };
+        for (QString const& u : envPlan.unsetVars)
+            wrapperOperands.append(u);
+        for (auto const& kv : envPlan.setVars) {
+            wrapperOperands.append(kv.first);
+            wrapperOperands.append(kv.second);
+        }
+        if (countUrlPlaceholders(wrapperOperands) > 0) {
+            info.refusedDuplicateUrlPlaceholder = true;
             return info;
         }
         QString const resolvedWrapped = resolveExecutableInPathDirs(wrappedToken, env.pathDirs);
@@ -1459,33 +1479,28 @@ ExternalProtocolHandler::DesktopHandlerInfo ExternalProtocolHandler::parseDeskto
             info.refusedShell = true;
             return info;
         }
-        effectiveProgram = canonicalWrapped;
+        suppliedProgram = resolvedWrapped;
         effectiveCanonical = canonicalWrapped;
         effectiveArgs = remainingArgs;
     }
 
-    if (isShellProgram(effectiveProgram) || isShellProgram(effectiveCanonical)) {
+    if (isShellProgram(suppliedProgram) || isShellProgram(effectiveCanonical)) {
         info.refusedShell = true;
         return info;
     }
 
-    bool const selfRavel = isSelfRavelDesktop(desktopId, filePath, effectiveProgram, effectiveCanonical, env);
+    bool const selfRavel = isSelfRavelDesktop(desktopId, filePath, suppliedProgram, effectiveCanonical, env);
     if (selfRavel
         || isLoopbackDesktopId(desktopId, env.selfDesktopId)
-        || isLoopbackOrDispatcherProgram(effectiveProgram, env.selfExecutable)
+        || isLoopbackOrDispatcherProgram(suppliedProgram, env.selfExecutable)
         || isLoopbackOrDispatcherProgram(effectiveCanonical, env.selfExecutable)) {
         info.refusedLoopback = true;
         info.isSelfRavel = selfRavel;
         return info;
     }
 
-    // Require at most one URL placeholder so a single verbatim URL argument is guaranteed.
-    if (countUrlPlaceholders(effectiveArgs) > 1) {
-        info.refusedDuplicateUrlPlaceholder = true;
-        return info;
-    }
-
-    info.execProgram = effectiveProgram;
+    // Launch directly via canonical absolute path (zero second PATH lookup).
+    info.execProgram = effectiveCanonical;
     info.canonicalExecutable = effectiveCanonical;
     info.argTemplate = effectiveArgs;
     info.envPlan = envPlan;
@@ -1554,11 +1569,18 @@ ExternalProtocolHandler::DesktopHandlerInfo ExternalProtocolHandler::resolveHand
         return parseDesktopContent(read.content, filePath, desktopId, scheme, env);
     };
 
+    bool sawMissingBinary = false;
+    auto noteCandidate = [&](DesktopHandlerInfo const& res) {
+        if (res.refusedMissingBinary)
+            sawMissingBinary = true;
+    };
+
     // 1. Explicit [Default Applications] from mimeapps.list (respecting higher-priority removals).
     for (QString const& id : entries.defaults) {
         if (entries.removed.contains(id))
             continue;
         DesktopHandlerInfo res = tryDesktopId(id);
+        noteCandidate(res);
         if (res.found || res.refusedLoopback || res.refusedShell || res.refusedDuplicateUrlPlaceholder)
             return res;
     }
@@ -1576,6 +1598,7 @@ ExternalProtocolHandler::DesktopHandlerInfo ExternalProtocolHandler::resolveHand
     }
     for (QString const& id : defaultsListIds) {
         DesktopHandlerInfo res = tryDesktopId(id);
+        noteCandidate(res);
         if (res.found || res.refusedLoopback || res.refusedShell || res.refusedDuplicateUrlPlaceholder)
             return res;
     }
@@ -1585,6 +1608,7 @@ ExternalProtocolHandler::DesktopHandlerInfo ExternalProtocolHandler::resolveHand
         if (entries.removed.contains(id))
             continue;
         DesktopHandlerInfo res = tryDesktopId(id);
+        noteCandidate(res);
         if (res.found || res.refusedLoopback || res.refusedShell || res.refusedDuplicateUrlPlaceholder)
             return res;
     }
@@ -1599,6 +1623,7 @@ ExternalProtocolHandler::DesktopHandlerInfo ExternalProtocolHandler::resolveHand
     }
     for (QString const& id : cachedIds) {
         DesktopHandlerInfo res = tryDesktopId(id);
+        noteCandidate(res);
         if (res.found || res.refusedLoopback || res.refusedShell || res.refusedDuplicateUrlPlaceholder)
             return res;
     }
@@ -1629,21 +1654,52 @@ ExternalProtocolHandler::DesktopHandlerInfo ExternalProtocolHandler::resolveHand
             if (!desktopFieldsDeclareMime(fields, targetMime))
                 continue;
             DesktopHandlerInfo res = parseDesktopContent(read.content, fullPath, fileName, scheme, env);
+            noteCandidate(res);
             if (res.found || res.refusedLoopback || res.refusedShell || res.refusedDuplicateUrlPlaceholder)
                 return res;
         }
     }
 
+    if (sawMissingBinary) {
+        DesktopHandlerInfo missing;
+        missing.scheme = scheme;
+        missing.refusedMissingBinary = true;
+        return missing;
+    }
     return {};
 }
 
 ExternalProtocolHandler::DesktopHandlerInfo ExternalProtocolHandler::resolveForUrl(QString const& rawUrl) const
 {
-    if (classifyUrl(rawUrl) != UrlClassification::Allowed)
+    auto observe = [&](QString const& scheme, ResolutionOutcome outcome) {
+        if (m_resolutionObserverForTesting)
+            m_resolutionObserverForTesting(scheme, outcome);
+    };
+    auto observeInfo = [&](QString const& scheme, DesktopHandlerInfo const& info) {
+        if (info.found)
+            observe(scheme, ResolutionOutcome::Resolved);
+        else if (info.refusedLoopback)
+            observe(scheme, ResolutionOutcome::RefusedLoopback);
+        else if (info.refusedShell)
+            observe(scheme, ResolutionOutcome::RefusedShell);
+        else if (info.refusedDuplicateUrlPlaceholder)
+            observe(scheme, ResolutionOutcome::RefusedDuplicatePlaceholder);
+        else if (info.refusedMissingBinary)
+            observe(scheme, ResolutionOutcome::RefusedMissingBinary);
+        else
+            observe(scheme, ResolutionOutcome::NoHandler);
+    };
+
+    UrlClassification const cls = classifyUrl(rawUrl);
+    if (cls != UrlClassification::Allowed) {
+        observe(extractScheme(rawUrl), cls == UrlClassification::Denied ? ResolutionOutcome::Denied : ResolutionOutcome::Invalid);
         return {};
+    }
     QString const scheme = extractScheme(rawUrl);
-    if (scheme.isEmpty())
+    if (scheme.isEmpty()) {
+        observe(QString(), ResolutionOutcome::Invalid);
         return {};
+    }
 
     LookupEnv const env = m_lookupEnvOverrideForTesting.has_value()
         ? *m_lookupEnvOverrideForTesting
@@ -1652,13 +1708,16 @@ ExternalProtocolHandler::DesktopHandlerInfo ExternalProtocolHandler::resolveForU
     if (m_lookupHookForTesting) {
         DesktopHandlerInfo info = m_lookupHookForTesting(scheme);
         info.scheme = scheme;
-        if (!info.found && !info.refusedLoopback && !info.refusedShell)
+        if (!info.found && !info.refusedLoopback && !info.refusedShell) {
+            observeInfo(scheme, info);
             return {};
+        }
         if (info.canonicalExecutable.isEmpty() && !info.execProgram.isEmpty())
             info.canonicalExecutable = canonicalExistingFile(info.execProgram);
         if (isShellProgram(info.execProgram) || isShellProgram(info.canonicalExecutable)) {
             info.found = false;
             info.refusedShell = true;
+            observeInfo(scheme, info);
             return info;
         }
         bool const selfRavel = info.isSelfRavel
@@ -1671,6 +1730,7 @@ ExternalProtocolHandler::DesktopHandlerInfo ExternalProtocolHandler::resolveForU
             info.found = false;
             info.refusedLoopback = true;
             info.isSelfRavel = selfRavel;
+            observeInfo(scheme, info);
             return info;
         }
         if (info.handlerId.isEmpty()) {
@@ -1678,14 +1738,18 @@ ExternalProtocolHandler::DesktopHandlerInfo ExternalProtocolHandler::resolveForU
             info.handlerId = makeHandlerId(info.desktopId, idTarget);
         }
         info.appName = sanitizeDisplayName(info.appName, scheme);
+        observeInfo(scheme, info);
         return info;
     }
 
-    return resolveHandlerInEnv(scheme, env);
+    DesktopHandlerInfo const res = resolveHandlerInEnv(scheme, env);
+    observeInfo(scheme, res);
+    return res;
 }
 
 bool ExternalProtocolHandler::launchBoundHandler(DesktopHandlerInfo const& boundHandler, QString const& rawUrl) const
 {
+    ++m_launchAttemptCountForTesting;
     if (!isAllowedExternalUrl(rawUrl))
         return false;
     if (!boundHandler.found || boundHandler.refusedLoopback || boundHandler.refusedShell
@@ -1697,10 +1761,10 @@ bool ExternalProtocolHandler::launchBoundHandler(DesktopHandlerInfo const& bound
         return false;
     }
 
-    // Bind the launch URL's normalized scheme to the validated handler's scheme.
+    // Bind the launch URL's normalized scheme strictly to the validated non-empty handler scheme.
     QString const urlScheme = extractScheme(rawUrl);
     QString const handlerScheme = normalizeScheme(boundHandler.scheme);
-    if (urlScheme.isEmpty() || (!handlerScheme.isEmpty() && urlScheme != handlerScheme))
+    if (urlScheme.isEmpty() || handlerScheme.isEmpty() || isDeniedScheme(handlerScheme) || urlScheme != handlerScheme)
         return false;
 
     LookupEnv const env = m_lookupEnvOverrideForTesting.has_value()
@@ -1912,6 +1976,7 @@ bool ExternalProtocolHandler::isAlwaysAllowed(
     bool isPrivate,
     QString const& spaceId) const
 {
+    ++m_permissionLookupCountForTesting;
     QString const origin = normalizeOriginKey(originOrUrl);
     QString const cleanScheme = normalizeScheme(scheme.trimmed());
     QString const cleanHandler = handlerId.trimmed();
@@ -2141,6 +2206,11 @@ void ExternalProtocolHandler::setProcessLaunchHookForTesting(ProcessLaunchHook h
     m_launchHookForTesting = std::move(hook);
 }
 
+void ExternalProtocolHandler::setResolutionObserverForTesting(ResolutionObserverHook hook)
+{
+    m_resolutionObserverForTesting = std::move(hook);
+}
+
 void ExternalProtocolHandler::resetForTesting()
 {
     m_privateAllowed.clear();
@@ -2148,6 +2218,9 @@ void ExternalProtocolHandler::resetForTesting()
     m_lookupEnvOverrideForTesting.reset();
     m_lookupHookForTesting = {};
     m_launchHookForTesting = {};
+    m_resolutionObserverForTesting = {};
+    m_launchAttemptCountForTesting = 0;
+    m_permissionLookupCountForTesting = 0;
     ++m_permissionsRevision;
     emit permissionsChanged();
 }

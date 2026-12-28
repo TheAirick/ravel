@@ -175,14 +175,16 @@ void RavelWebViewItem::requestExternalAppConfirmationForTesting(
     handleExternalUrlConfirmationInternal(targetUrl, initiatorOrigin, appName, handlerId, move(cb));
 }
 
-void RavelWebViewItem::scheduleDeferredExternalAppConfirmationForTesting(
-    QString const& targetUrl,
-    QString const& initiatorOrigin,
-    QString const& appName,
-    QString const& handlerId,
+void RavelWebViewItem::scheduleAdoptedExternalUrlDelivery(
+    std::function<void()> deliverRequest,
+    std::function<void()> denyRequest,
     QString const& expectedSpaceId,
     bool expectedPrivate,
-    std::function<void(bool)> onComplete)
+    QPointer<RavelWebViewItem> sourceView,
+    bool hadSourceView,
+    quint64 expectedSourceNavGen,
+    std::shared_ptr<std::atomic<quint64>> stagingGenTracker,
+    quint64 expectedStagingGen)
 {
     QPointer<RavelWebViewItem> safeThis(this);
     RavelPageView* const snapPagePtr = m_pageView.ptr();
@@ -190,36 +192,47 @@ void RavelWebViewItem::scheduleDeferredExternalAppConfirmationForTesting(
     bool const snapPrivate = isPageViewPrivate();
     quint64 const snapNavGen = m_navigationGeneration;
     QString const cleanExpectedSpace = expectedSpaceId.trimmed();
-    auto cbHolder = std::make_shared<std::function<void(bool)>>(std::move(onComplete));
-    QTimer::singleShot(0, this, [safeThis, targetUrl, initiatorOrigin, appName, handlerId, cleanExpectedSpace, expectedPrivate, snapPagePtr, snapSpaceId, snapPrivate, snapNavGen, cbHolder]() {
-        auto deny = [&]() {
-            if (cbHolder && *cbHolder)
-                (*cbHolder)(false);
-        };
-        if (!safeThis) {
-            deny();
-            return;
-        }
-        QString const curSpaceId = safeThis->m_workspaceId.trimmed();
-        bool const curPrivate = safeThis->isPageViewPrivate();
-        bool const spaceMatches = (curSpaceId == snapSpaceId)
-            && (cleanExpectedSpace.isEmpty() || curSpaceId == cleanExpectedSpace);
-        bool const samePageAndSession = (safeThis->m_pageView.ptr() == snapPagePtr)
-            && (curPrivate == snapPrivate)
-            && (curPrivate == expectedPrivate)
-            && (safeThis->m_navigationGeneration == snapNavGen);
-        if (!spaceMatches || !samePageAndSession) {
-            deny();
-            return;
-        }
-        Function<void(bool)> fn;
-        if (cbHolder && *cbHolder) {
-            fn = [cbHolder](bool allow) {
-                (*cbHolder)(allow);
+    auto deliverHolder = std::make_shared<std::function<void()>>(std::move(deliverRequest));
+    auto denyHolder = std::make_shared<std::function<void()>>(std::move(denyRequest));
+
+    QTimer::singleShot(0, this,
+        [safeThis, deliverHolder, denyHolder, cleanExpectedSpace, expectedPrivate,
+            sourceView, hadSourceView, expectedSourceNavGen,
+            stagingGenTracker, expectedStagingGen,
+            snapPagePtr, snapSpaceId, snapPrivate, snapNavGen]() {
+            auto deny = [&]() {
+                if (denyHolder && *denyHolder)
+                    (*denyHolder)();
             };
-        }
-        safeThis->handleExternalUrlConfirmationInternal(targetUrl, initiatorOrigin, appName, handlerId, move(fn));
-    });
+            if (!safeThis) {
+                deny();
+                return;
+            }
+            // Re-validate receiver Space, privacy, page pointer, navigation generation,
+            // staged-document generation, and opener view/generation BEFORE any permission
+            // lookup or automatic approval.
+            QString const curSpaceId = safeThis->m_workspaceId.trimmed();
+            bool const curPrivate = safeThis->isPageViewPrivate();
+            bool const spaceMatches = (curSpaceId == snapSpaceId)
+                && (cleanExpectedSpace.isEmpty() || curSpaceId == cleanExpectedSpace);
+            bool const receiverMatches = (safeThis->m_pageView.ptr() == snapPagePtr)
+                && (curPrivate == snapPrivate)
+                && (curPrivate == expectedPrivate)
+                && (safeThis->m_navigationGeneration == snapNavGen);
+            bool const stagedDocMatches = !stagingGenTracker
+                || (stagingGenTracker->load() == expectedStagingGen);
+            bool const openerMatches = !hadSourceView
+                || (sourceView != nullptr
+                    && sourceView->navigationGeneration() == expectedSourceNavGen
+                    && (cleanExpectedSpace.isEmpty() || sourceView->workspaceId().trimmed() == cleanExpectedSpace)
+                    && sourceView->isPageViewPrivate() == expectedPrivate);
+            if (!spaceMatches || !receiverMatches || !stagedDocMatches || !openerMatches) {
+                deny();
+                return;
+            }
+            if (deliverHolder && *deliverHolder)
+                (*deliverHolder)();
+        });
 }
 
 void RavelWebViewItem::showSelectDropdown(u64 requestId, QVariantMap request)

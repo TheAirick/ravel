@@ -60,6 +60,11 @@ struct PendingAdoptedExternalUrlRequest {
     Function<void(bool)> onComplete;
     QString sourceSpaceId;
     bool isPrivate { false };
+    QPointer<RavelWebViewItem> sourceView;
+    bool hadSourceView { false };
+    quint64 sourceNavigationGeneration { 0 };
+    std::shared_ptr<std::atomic<quint64>> stagingGenTracker;
+    quint64 expectedStagingGen { 0 };
 };
 extern std::optional<PendingAdoptedExternalUrlRequest> s_pendingAdoptedExternalUrl;
 

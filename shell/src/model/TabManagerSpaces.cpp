@@ -195,7 +195,12 @@ bool TabManager::isTabInSandboxedSpace(int tabId) const
     return isTabSandboxedSession(*tab);
 }
 
-bool TabManager::canPromoteStagedNewTab(int sourceTabId, QString const& sourceSpaceId, bool isPrivate) const
+bool TabManager::canPromoteStagedNewTab(
+    int sourceTabId,
+    QString const& sourceSpaceId,
+    bool isPrivate,
+    RavelWebViewItem const* expectedSourceView,
+    std::optional<quint64> expectedSourceNavGen) const
 {
     QString const cleanSpace = sourceSpaceId.trimmed();
     if (!cleanSpace.isEmpty()) {
@@ -210,6 +215,12 @@ bool TabManager::canPromoteStagedNewTab(int sourceTabId, QString const& sourceSp
             return false;
         if (isTabSandboxedSession(*srcTab) != isPrivate)
             return false;
+        if (expectedSourceView != nullptr && srcTab->webView != expectedSourceView)
+            return false;
+        if (expectedSourceNavGen.has_value()
+            && (!srcTab->webView || srcTab->webView->navigationGeneration() != *expectedSourceNavGen)) {
+            return false;
+        }
     }
     return true;
 }

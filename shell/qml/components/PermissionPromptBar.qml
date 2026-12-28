@@ -22,6 +22,8 @@ Item {
     property bool rememberChecked: false
     property bool compact: false
     property bool emphasizeDeny: false
+    property bool autoFocusOnOpen: false
+    property Item _previousFocusItem: null
     property string subjectObjectName: ""
     property string messageObjectName: ""
     property string allowObjectName: ""
@@ -70,6 +72,25 @@ Item {
         ? (promptBar.textHeight + buttons.height + (promptBar.hasRemember ? rememberToggle.height + Theme.spaceSm : 0) + 2 * promptBar.topPadding + Theme.spaceSm)
         : (promptBar.singleRowHeight + (promptBar.hasRemember ? rememberToggle.height + Theme.spaceSm : 0))
     width: Math.min(promptBar.maxWidth, Math.max(promptBar.mainWidth, promptBar.rememberTotalWidth))
+
+    onVisibleChanged: {
+        if (!promptBar.autoFocusOnOpen)
+            return
+        if (visible) {
+            var cur = promptBar.Window.window ? promptBar.Window.window.activeFocusItem : null
+            if (cur && cur !== rememberToggle && cur !== allowBtn && cur !== denyBtn)
+                promptBar._previousFocusItem = cur
+            if (promptBar.hasDeny)
+                denyBtn.forceActiveFocus()
+            else
+                allowBtn.forceActiveFocus()
+        } else {
+            var prev = promptBar._previousFocusItem
+            promptBar._previousFocusItem = null
+            if (prev && prev.visible)
+                prev.forceActiveFocus()
+        }
+    }
 
     // Frost the page under the bar (never the window's popoverBackdropSource, which contains this bar).
     // Keep showShadow off so no child extends past the bar's own bounds over adjacent split panes.
@@ -163,6 +184,13 @@ Item {
             promptBar.rememberChecked = !promptBar.rememberChecked
             event.accepted = true
         }
+        Keys.onEscapePressed: function(event) {
+            if (promptBar.hasDeny)
+                promptBar.denyClicked()
+            event.accepted = true
+        }
+        KeyNavigation.tab: allowBtn
+        KeyNavigation.backtab: promptBar.hasDeny ? denyBtn : allowBtn
 
         Rectangle {
             id: rememberBox
@@ -255,6 +283,13 @@ Item {
                 promptBar.allowClicked()
                 event.accepted = true
             }
+            Keys.onEscapePressed: function(event) {
+                if (promptBar.hasDeny)
+                    promptBar.denyClicked()
+                event.accepted = true
+            }
+            KeyNavigation.tab: promptBar.hasDeny ? denyBtn : (promptBar.hasRemember ? rememberToggle : allowBtn)
+            KeyNavigation.backtab: promptBar.hasRemember ? rememberToggle : (promptBar.hasDeny ? denyBtn : allowBtn)
 
             Text {
                 id: allowLabel
@@ -311,6 +346,12 @@ Item {
                 promptBar.denyClicked()
                 event.accepted = true
             }
+            Keys.onEscapePressed: function(event) {
+                promptBar.denyClicked()
+                event.accepted = true
+            }
+            KeyNavigation.tab: promptBar.hasRemember ? rememberToggle : allowBtn
+            KeyNavigation.backtab: allowBtn
 
             Text {
                 id: denyLabel

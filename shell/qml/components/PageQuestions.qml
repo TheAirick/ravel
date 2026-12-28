@@ -162,6 +162,7 @@ Item {
         visible: questions.asksExternalApp && questions.fits(y, height)
         compact: questions.compact
         wraps: true
+        autoFocusOnOpen: true
         y: questions.third
         anchors.horizontalCenter: parent.horizontalCenter
         iconName: "external-link"

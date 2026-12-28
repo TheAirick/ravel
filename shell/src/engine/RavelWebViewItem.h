@@ -336,6 +336,7 @@ public:
         WebView::CanonicalTraversable& traversable,
         QString const& sourceUrl,
         QString const& sourceSpaceId,
+        RavelWebViewItem* sourceView,
         bool isPrivate,
         bool routeSameSiteToPeek,
         bool forceBoundaryFallbackToPeek,
@@ -444,15 +445,18 @@ public:
         QString const& appName,
         QString const& handlerId,
         std::function<void(bool)> onComplete = {});
-    // Exercises the exact queued-delivery Space/privacy/navigation guard used after staging adoption.
-    void scheduleDeferredExternalAppConfirmationForTesting(
-        QString const& targetUrl,
-        QString const& initiatorOrigin,
-        QString const& appName,
-        QString const& handlerId,
+    // Single production delivery guard shared by adopted staging views (ensurePageView) and unit tests.
+    void scheduleAdoptedExternalUrlDelivery(
+        std::function<void()> deliverRequest,
+        std::function<void()> denyRequest,
         QString const& expectedSpaceId,
         bool expectedPrivate,
-        std::function<void(bool)> onComplete = {});
+        QPointer<RavelWebViewItem> sourceView,
+        bool hadSourceView,
+        quint64 expectedSourceNavGen,
+        std::shared_ptr<std::atomic<quint64>> stagingGenTracker = {},
+        quint64 expectedStagingGen = 0);
+    quint64 navigationGeneration() const { return m_navigationGeneration; }
     void bumpNavigationGenerationForTesting() { ++m_navigationGeneration; }
     bool beforeUnloadPending() const { return m_beforeUnloadPending; }
     bool editableFieldFocused() const { return m_editableFieldFocused; }

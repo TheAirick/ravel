@@ -433,7 +433,12 @@ public:
     QString activeWorkspaceName() const;
     QColor activeWorkspaceAccent() const;
     Q_INVOKABLE bool isWorkspaceSandboxed(QString const& workspaceId) const;
-    bool canPromoteStagedNewTab(int sourceTabId, QString const& sourceSpaceId, bool isPrivate) const;
+    bool canPromoteStagedNewTab(
+        int sourceTabId,
+        QString const& sourceSpaceId,
+        bool isPrivate,
+        RavelWebViewItem const* expectedSourceView = nullptr,
+        std::optional<quint64> expectedSourceNavGen = std::nullopt) const;
     Q_INVOKABLE bool isAutomationWorkspace(QString const& workspaceId) const;
     Q_INVOKABLE bool isTabInSandboxedSpace(int tabId) const;
     Q_INVOKABLE bool isActiveContextSandboxed() const;

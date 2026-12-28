@@ -46,6 +46,17 @@ public:
         Allowed,
     };
 
+    enum class ResolutionOutcome {
+        Invalid,
+        Denied,
+        NoHandler,
+        RefusedLoopback,
+        RefusedShell,
+        RefusedMissingBinary,
+        RefusedDuplicatePlaceholder,
+        Resolved,
+    };
+
     struct EnvPlan {
         bool active { false };
         bool clearEnvironment { false };
@@ -86,6 +97,7 @@ public:
 
     using HandlerLookupHook = std::function<DesktopHandlerInfo(QString const& scheme)>;
     using ProcessLaunchHook = std::function<bool(QString const& program, QStringList const& args)>;
+    using ResolutionObserverHook = std::function<void(QString const& scheme, ResolutionOutcome outcome)>;
 
     ~ExternalProtocolHandler() override;
 
@@ -185,6 +197,11 @@ public:
     void setLookupEnvOverrideForTesting(std::optional<LookupEnv> env);
     void setHandlerLookupHookForTesting(HandlerLookupHook hook);
     void setProcessLaunchHookForTesting(ProcessLaunchHook hook);
+    void setResolutionObserverForTesting(ResolutionObserverHook hook);
+    int launchAttemptCountForTesting() const { return m_launchAttemptCountForTesting; }
+    void resetLaunchAttemptCountForTesting() { m_launchAttemptCountForTesting = 0; }
+    int permissionLookupCountForTesting() const { return m_permissionLookupCountForTesting; }
+    void resetPermissionLookupCountForTesting() { m_permissionLookupCountForTesting = 0; }
     void resetForTesting();
 
 signals:
@@ -218,6 +235,9 @@ private:
     std::optional<LookupEnv> m_lookupEnvOverrideForTesting;
     HandlerLookupHook m_lookupHookForTesting;
     ProcessLaunchHook m_launchHookForTesting;
+    ResolutionObserverHook m_resolutionObserverForTesting;
+    mutable int m_launchAttemptCountForTesting { 0 };
+    mutable int m_permissionLookupCountForTesting { 0 };
 };
 
 } // namespace Ravel

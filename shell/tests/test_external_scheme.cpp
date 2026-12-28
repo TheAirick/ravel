@@ -31,6 +31,7 @@
 #include <QThread>
 #include <QUrl>
 
+#include <atomic>
 #include <cstdio>
 #include <iostream>
 #include <poll.h>
@@ -237,6 +238,7 @@ void testXdgValidationShellMissingBinaryDefaultsAndBoundLaunch()
     QString const symToBash = binDir + QStringLiteral("/innocent-helper");
     QString const symToXdg = binDir + QStringLiteral("/innocent-open");
     QString const symToSelf = binDir + QStringLiteral("/innocent-browser");
+    QString const xWwwBrowserAlias = binDir + QStringLiteral("/x-www-browser");
 
     for (QString const& p : {
              unityBin, unityAltBin, codeBin, obsidianBin, defaultsBin, nonameBin,
@@ -250,6 +252,7 @@ void testXdgValidationShellMissingBinaryDefaultsAndBoundLaunch()
     check(createSymlink(bashBin, symToBash), QStringLiteral("created symlink to bash"));
     check(createSymlink(xdgOpenBin, symToXdg), QStringLiteral("created symlink to xdg-open"));
     check(createSymlink(ravelShellBin, symToSelf), QStringLiteral("created symlink to ravel-shell"));
+    check(createSymlink(unityBin, xWwwBrowserAlias), QStringLiteral("created x-www-browser symlink to regular executable"));
 
     check(writeTextFile(cfgDir + QStringLiteral("/mimeapps.list"),
               QStringLiteral("[Default Applications]\n"
@@ -262,6 +265,9 @@ void testXdgValidationShellMissingBinaryDefaultsAndBoundLaunch()
                              "x-scheme-handler/shellenvsplit=shell-env-split.desktop;\n"
                              "x-scheme-handler/shellenvchdir=shell-env-chdir.desktop;\n"
                              "x-scheme-handler/shellenvnested=shell-env-nested.desktop;\n"
+                             "x-scheme-handler/envdisp=env-dispatcher-alias.desktop;\n"
+                             "x-scheme-handler/envphop=env-placeholder-operand.desktop;\n"
+                             "x-scheme-handler/envphboth=env-placeholder-both.desktop;\n"
                              "x-scheme-handler/dupurl=dup-url.desktop;\n"
                              "x-scheme-handler/shellsym=shell-sym.desktop;\n"
                              "x-scheme-handler/shellbusybox=shell-busybox.desktop;\n"
@@ -343,6 +349,15 @@ void testXdgValidationShellMissingBinaryDefaultsAndBoundLaunch()
     check(writeDesktop(QStringLiteral("dup-url.desktop"),
               QStringLiteral("[Desktop Entry]\nType=Application\nName=Dup Url\nExec=%1 %u %U\n").arg(unityBin)),
         QStringLiteral("wrote dup-url.desktop"));
+    check(writeDesktop(QStringLiteral("env-dispatcher-alias.desktop"),
+              QStringLiteral("[Desktop Entry]\nType=Application\nName=Env Dispatcher Alias\nExec=env FOO=1 x-www-browser %u\n")),
+        QStringLiteral("wrote env-dispatcher-alias.desktop"));
+    check(writeDesktop(QStringLiteral("env-placeholder-operand.desktop"),
+              QStringLiteral("[Desktop Entry]\nType=Application\nName=Env Placeholder Operand\nExec=env LABEL=%u fake-unityhub\n")),
+        QStringLiteral("wrote env-placeholder-operand.desktop"));
+    check(writeDesktop(QStringLiteral("env-placeholder-both.desktop"),
+              QStringLiteral("[Desktop Entry]\nType=Application\nName=Env Placeholder Both\nExec=env LABEL=%u fake-unityhub %U\n")),
+        QStringLiteral("wrote env-placeholder-both.desktop"));
     check(writeDesktop(QStringLiteral("shell-sym.desktop"),
               QStringLiteral("[Desktop Entry]\nType=Application\nName=Sym Shell\nExec=%1 %u\n").arg(symToBash)),
         QStringLiteral("wrote shell-sym.desktop"));
@@ -457,6 +472,15 @@ void testXdgValidationShellMissingBinaryDefaultsAndBoundLaunch()
     auto const dupUrlRes = ExternalProtocolHandler::resolveHandlerInEnv(QStringLiteral("dupurl"), env);
     check(!dupUrlRes.found && dupUrlRes.refusedDuplicateUrlPlaceholder,
         QStringLiteral("duplicate %%u/%%U placeholders in Exec= are rejected"));
+    auto const envDispRes = ExternalProtocolHandler::resolveHandlerInEnv(QStringLiteral("envdisp"), env);
+    check(!envDispRes.found && envDispRes.refusedLoopback,
+        QStringLiteral("env x-www-browser symlink to regular app is refused by supplied dispatcher name"));
+    auto const envPhOpRes = ExternalProtocolHandler::resolveHandlerInEnv(QStringLiteral("envphop"), env);
+    check(!envPhOpRes.found && envPhOpRes.refusedDuplicateUrlPlaceholder,
+        QStringLiteral("env LABEL=%%u app (URL placeholder inside env operand) is rejected"));
+    auto const envPhBothRes = ExternalProtocolHandler::resolveHandlerInEnv(QStringLiteral("envphboth"), env);
+    check(!envPhBothRes.found && envPhBothRes.refusedDuplicateUrlPlaceholder,
+        QStringLiteral("env LABEL=%%u app %%U (full-Exec placeholder count > 1) is rejected"));
 
     // 3. Missing Exec, missing TryExec, Terminal=true, path-traversal desktopId, and CWD-only binary ALL refused!
     check(!ExternalProtocolHandler::resolveHandlerInEnv(QStringLiteral("missingexec"), env).found,
@@ -519,11 +543,17 @@ void testXdgValidationShellMissingBinaryDefaultsAndBoundLaunch()
             && launchedArgs == QStringList({ QStringLiteral("--arg"), exactOAuthUrl }),
         QStringLiteral("bound handler launches canonical executable with exact single-token URL verbatim"));
 
-    // Scheme mismatch refused at launch time (swapapp handler cannot launch a unityhub:// URL)!
+    // Scheme mismatch AND empty/invalid handler scheme refused at launch time!
     bool const wrongSchemeLaunched = handler->launchBoundHandler(
         swapInfo, QStringLiteral("unityhub://login?code=WRONG_SCHEME"));
-    check(!wrongSchemeLaunched && launchCount == 1,
-        QStringLiteral("scheme mismatch between URL and bound handler is refused"));
+    ExternalProtocolHandler::DesktopHandlerInfo emptySchemeInfo = swapInfo;
+    emptySchemeInfo.scheme.clear();
+    bool const emptySchemeLaunched = handler->launchBoundHandler(emptySchemeInfo, exactOAuthUrl);
+    ExternalProtocolHandler::DesktopHandlerInfo badSchemeInfo = swapInfo;
+    badSchemeInfo.scheme = QStringLiteral("javascript");
+    bool const badSchemeLaunched = handler->launchBoundHandler(badSchemeInfo, exactOAuthUrl);
+    check(!wrongSchemeLaunched && !emptySchemeLaunched && !badSchemeLaunched && launchCount == 1,
+        QStringLiteral("scheme mismatch and empty/denied handler scheme are all refused at launch"));
 
     // TOCTOU: swap symlink target to swapTargetB after resolution -> launchBoundHandler MUST refuse!
     check(createSymlink(swapTargetB, swapLink), QStringLiteral("swapped symlink target for TOCTOU test"));
@@ -891,72 +921,96 @@ void testPrivateSpaceIsolationAndScopeRevalidation()
         QStringLiteral("Private Space 3 still prompts (never inherits Private Space 2 grant)"));
     view.answerExternalAppPrompt(false, false);
 
-    // 7. Blocker 1 deferred staging adoption guards: grant exists ONLY in Private Space B!
+    // 7. Blocker 1 real production staging & adopted-delivery guards with saved Always-allow grants:
+    //    assert 1 denial, 0 permission reads/auto-allows, 0 launches, and no grant mutation!
     handler->clearPrivatePermissions();
     handler->setAlwaysAllowed(origin, scheme, hUnity, /*isPrivate=*/true, QStringLiteral("priv-b"), true);
+    QString const hAlt = QStringLiteral("desktop:alt.desktop:/opt/alt/alt");
 
-    // 7a. Queued delivery scheduled in priv-a while view moves to priv-b before delivery -> DENIED (no auto-allow from priv-b)!
-    view.setPrivateSession(true);
-    view.setWorkspaceId(QStringLiteral("priv-a"));
-    int defCalls = 0;
-    bool defAllowed = true;
-    view.scheduleDeferredExternalAppConfirmationForTesting(
-        QStringLiteral("unityhub://login?code=DEF_1"),
-        origin,
-        QStringLiteral("Unity Hub"),
-        hUnity,
-        QStringLiteral("priv-a"),
-        true,
-        [&](bool allow) {
-            ++defCalls;
-            defAllowed = allow;
-        });
-    view.setWorkspaceId(QStringLiteral("priv-b"));
-    QCoreApplication::processEvents();
-    check(defCalls == 1 && !defAllowed && !view.externalAppPromptPending()
-            && !handler->isAlwaysAllowed(origin, scheme, hUnity, true, QStringLiteral("priv-a")),
-        QStringLiteral("deferred delivery denied when view moves from Private Space A to B before delivery"));
+    auto runProductionAdoptedGuardCase = [&](QString const& label,
+                                             QString const& receiverInitialSpace,
+                                             bool receiverInitialPrivate,
+                                             QString const& expectedSpace,
+                                             bool expectedPrivate,
+                                             Ravel::RavelWebViewItem* openerPtr,
+                                             std::shared_ptr<std::atomic<quint64>> stagingTracker,
+                                             std::function<void()> mutateBeforeDelivery) {
+        view.setPrivateSession(receiverInitialPrivate);
+        view.setWorkspaceId(receiverInitialSpace);
+        handler->resetPermissionLookupCountForTesting();
+        handler->resetLaunchAttemptCountForTesting();
+        int deliveries = 0;
+        int denials = 0;
+        quint64 const openerGen = openerPtr ? openerPtr->navigationGeneration() : 0;
+        quint64 const stagedGen = stagingTracker ? stagingTracker->load() : 0;
+        view.scheduleAdoptedExternalUrlDelivery(
+            [&]() {
+                ++deliveries;
+                view.requestExternalAppConfirmationForTesting(
+                    QStringLiteral("unityhub://login?code=STALE_DELIVERY"),
+                    origin, QStringLiteral("Unity Hub"), hUnity,
+                    [&](bool allow) {
+                        if (allow)
+                            handler->launchBoundHandler(ExternalProtocolHandler::DesktopHandlerInfo {}, QStringLiteral("unityhub://x"));
+                    });
+            },
+            [&]() { ++denials; },
+            expectedSpace,
+            expectedPrivate,
+            openerPtr,
+            openerPtr != nullptr,
+            openerGen,
+            stagingTracker,
+            stagedGen);
+        mutateBeforeDelivery();
+        QCoreApplication::processEvents();
+        bool const ok = (denials == 1)
+            && (deliveries == 0)
+            && (handler->permissionLookupCountForTesting() == 0)
+            && (handler->launchAttemptCountForTesting() == 0)
+            && !view.externalAppPromptPending()
+            && handler->isAlwaysAllowed(origin, scheme, hUnity, true, QStringLiteral("priv-b"))
+            && !handler->isAlwaysAllowed(origin, scheme, hUnity, true, QStringLiteral("priv-a"))
+            && !handler->isAlwaysAllowed(origin, scheme, hAlt, true, QStringLiteral("priv-b"));
+        check(ok, label);
+    };
 
-    // 7b. Queued delivery scheduled in priv-b while view navigates before delivery -> DENIED (even though priv-b has Always-allow)!
-    view.setWorkspaceId(QStringLiteral("priv-b"));
-    defCalls = 0;
-    defAllowed = true;
-    view.scheduleDeferredExternalAppConfirmationForTesting(
-        QStringLiteral("unityhub://login?code=DEF_2"),
-        origin,
-        QStringLiteral("Unity Hub"),
-        hUnity,
-        QStringLiteral("priv-b"),
-        true,
-        [&](bool allow) {
-            ++defCalls;
-            defAllowed = allow;
-        });
-    view.bumpNavigationGenerationForTesting();
-    QCoreApplication::processEvents();
-    check(defCalls == 1 && !defAllowed && !view.externalAppPromptPending(),
-        QStringLiteral("deferred delivery denied when receiver navigates before queued delivery"));
+    // 7a. Receiver moves from priv-a to priv-b before queued delivery -> denied with 0 permission reads!
+    runProductionAdoptedGuardCase(
+        QStringLiteral("real adopted delivery denied when receiver moves from Private Space A to B (0 perm reads)"),
+        QStringLiteral("priv-a"), true, QStringLiteral("priv-a"), true, nullptr, {},
+        [&]() { view.setWorkspaceId(QStringLiteral("priv-b")); });
 
-    // 7c. Queued delivery denied if receiver switches privacy session before delivery!
-    defCalls = 0;
-    defAllowed = true;
-    view.scheduleDeferredExternalAppConfirmationForTesting(
-        QStringLiteral("unityhub://login?code=DEF_3"),
-        origin,
-        QStringLiteral("Unity Hub"),
-        hUnity,
-        QStringLiteral("priv-b"),
-        true,
-        [&](bool allow) {
-            ++defCalls;
-            defAllowed = allow;
-        });
-    view.setPrivateSession(false);
-    QCoreApplication::processEvents();
-    check(defCalls == 1 && !defAllowed && !view.externalAppPromptPending(),
-        QStringLiteral("deferred delivery denied when receiver changes privacy mode before delivery"));
+    // 7b. Staged document navigates/closes (bumps stagingGenTracker) before delivery -> denied even with priv-b grant!
+    auto stagingGen = std::make_shared<std::atomic<quint64>>(1);
+    runProductionAdoptedGuardCase(
+        QStringLiteral("real adopted delivery denied when staged document generation changes (0 perm reads)"),
+        QStringLiteral("priv-b"), true, QStringLiteral("priv-b"), true, nullptr, stagingGen,
+        [&]() { stagingGen->fetch_add(1); });
 
-    // 7d. TabManager staged-promotion guard: opener in Private Space A moved to Private Space B or closed!
+    // 7c. Opener view navigates in the same tab & same Private Space B before delivery -> denied!
+    Ravel::RavelWebViewItem openerView;
+    openerView.setDeferredLoad(true);
+    openerView.setPrivateSession(true);
+    openerView.setWorkspaceId(QStringLiteral("priv-b"));
+    runProductionAdoptedGuardCase(
+        QStringLiteral("real adopted delivery denied when opener navigates within same Space (0 perm reads)"),
+        QStringLiteral("priv-b"), true, QStringLiteral("priv-b"), true, &openerView, {},
+        [&]() { openerView.bumpNavigationGenerationForTesting(); });
+
+    // 7d. Receiver navigates before queued delivery -> denied even with priv-b grant!
+    runProductionAdoptedGuardCase(
+        QStringLiteral("real adopted delivery denied when receiver navigates before delivery (0 perm reads)"),
+        QStringLiteral("priv-b"), true, QStringLiteral("priv-b"), true, nullptr, {},
+        [&]() { view.bumpNavigationGenerationForTesting(); });
+
+    // 7e. Receiver switches privacy mode before queued delivery -> denied!
+    runProductionAdoptedGuardCase(
+        QStringLiteral("real adopted delivery denied when receiver switches privacy mode (0 perm reads)"),
+        QStringLiteral("priv-b"), true, QStringLiteral("priv-b"), true, nullptr, {},
+        [&]() { view.setPrivateSession(false); });
+
+    // 7f. TabManager staged-promotion guard: opener navigation, page replacement, A->B move, and close!
     Ravel::TabManager tm;
     auto* cfg = Ravel::RavelConfig::instance();
     QString const wsA = tm.createWorkspace(QStringLiteral("StagedPrivA"));
@@ -964,12 +1018,26 @@ void testPrivateSpaceIsolationAndScopeRevalidation()
     cfg->setSpaceLoginsMode(wsA, QStringLiteral("sandboxed"));
     cfg->setSpaceLoginsMode(wsB, QStringLiteral("sandboxed"));
     int const openerTab = tm.createTabInWorkspace(wsA, QStringLiteral("https://api.unity.com"), true);
-    check(openerTab >= 0 && tm.canPromoteStagedNewTab(openerTab, wsA, true),
-        QStringLiteral("staged promotion allowed while opener remains in initiating Private Space A"));
-    check(!tm.canPromoteStagedNewTab(openerTab, wsB, true),
-        QStringLiteral("staged promotion refused when initiating Space disagrees with opener Space"));
+    Ravel::RavelWebViewItem attachedOpener;
+    attachedOpener.setDeferredLoad(true);
+    attachedOpener.setPrivateSession(true);
+    attachedOpener.setWorkspaceId(wsA);
+    tm.attachWebView(openerTab, &attachedOpener);
+    quint64 const initOpenerGen = attachedOpener.navigationGeneration();
+    check(openerTab >= 0 && tm.canPromoteStagedNewTab(openerTab, wsA, true, &attachedOpener, initOpenerGen),
+        QStringLiteral("staged promotion allowed while opener view & generation remain unchanged in Private Space A"));
+    attachedOpener.bumpNavigationGenerationForTesting();
+    check(!tm.canPromoteStagedNewTab(openerTab, wsA, true, &attachedOpener, initOpenerGen),
+        QStringLiteral("staged promotion refused when opener navigates in the same tab and Space"));
+    quint64 const postNavGen = attachedOpener.navigationGeneration();
+    Ravel::RavelWebViewItem replacementView;
+    replacementView.setDeferredLoad(true);
+    tm.attachWebView(openerTab, &replacementView);
+    check(!tm.canPromoteStagedNewTab(openerTab, wsA, true, &attachedOpener, postNavGen),
+        QStringLiteral("staged promotion refused when opener page view is replaced"));
+    tm.attachWebView(openerTab, &attachedOpener);
     tm.moveTabToWorkspace(openerTab, wsB);
-    check(!tm.canPromoteStagedNewTab(openerTab, wsA, true),
+    check(!tm.canPromoteStagedNewTab(openerTab, wsA, true, &attachedOpener, postNavGen),
         QStringLiteral("staged promotion refused after opener tab moved from Private Space A to Private Space B"));
     int const closingOpener = tm.createTabInWorkspace(wsA, QStringLiteral("https://api.unity.com"), true);
     check(closingOpener >= 0 && tm.canPromoteStagedNewTab(closingOpener, wsA, true),
@@ -1029,6 +1097,13 @@ void testQmlPageQuestionsMainNarrowMiniRavelAndKeyboard()
             "import Ravel.Shell\n"
             "Window {\n"
             "    width: %1; height: %2; visible: true\n"
+            "    Item {\n"
+            "        id: pageFocusTarget\n"
+            "        objectName: 'pageFocusTarget'\n"
+            "        anchors.fill: parent\n"
+            "        focus: true\n"
+            "        activeFocusOnTab: true\n"
+            "    }\n"
             "    RavelWebViewItem {\n"
             "        id: view\n"
             "        objectName: 'testWebView'\n"
@@ -1059,6 +1134,7 @@ void testQmlPageQuestionsMainNarrowMiniRavelAndKeyboard()
         if (!win)
             return;
 
+        auto* pageFocusTarget = win->findChild<QQuickItem*>(QStringLiteral("pageFocusTarget"));
         auto* view = win->findChild<Ravel::RavelWebViewItem*>(QStringLiteral("testWebView"));
         auto const named = [&](QString const& base) {
             if (prefix.isEmpty())
@@ -1073,12 +1149,19 @@ void testQmlPageQuestionsMainNarrowMiniRavelAndKeyboard()
         auto* cancelBtn = win->findChild<QQuickItem*>(named(QStringLiteral("externalAppPromptCancelButton")));
         auto* rememberItem = win->findChild<QQuickItem*>(named(QStringLiteral("externalAppPromptAlwaysAllowCheck")));
 
-        check(view && bar && glass && siteText && msgText && allowBtn && cancelBtn && rememberItem,
+        check(pageFocusTarget && view && bar && glass && siteText && msgText && allowBtn && cancelBtn && rememberItem,
             QStringLiteral("%1: all prompt bar items & frosted GlassBackground exist").arg(label));
-        if (!view || !bar || !glass || !siteText || !msgText || !allowBtn || !cancelBtn || !rememberItem)
+        if (!pageFocusTarget || !view || !bar || !glass || !siteText || !msgText || !allowBtn || !cancelBtn || !rememberItem)
             return;
 
         check(!bar->isVisible(), QStringLiteral("%1: bar hidden when idle").arg(label));
+
+        // Start with keyboard focus on the sibling page focus item (NOT on any prompt control)!
+        win->requestActivate();
+        pageFocusTarget->forceActiveFocus();
+        QCoreApplication::processEvents();
+        check(win->activeFocusItem() == pageFocusTarget,
+            QStringLiteral("%1: initial focus starts on page item before prompt opens").arg(label));
 
         int callbackCount = 0;
         bool lastAccepted = false;
@@ -1117,42 +1200,43 @@ void testQmlPageQuestionsMainNarrowMiniRavelAndKeyboard()
                 && !shownRemember.contains(QStringLiteral("SECRET_")),
             QStringLiteral("%1: OAuth token & fragment never exposed in QML prompt bindings").arg(label));
 
-        // Keyboard accessibility on Always-allow toggle AND Open/Cancel buttons (Tab focus + Space/Return activation)!
+        // Window-level keyboard entry from focused page (ZERO forceActiveFocus on prompt controls!):
+        // Prompt open moves focus automatically to the safe default (Cancel), Tab -> checkbox -> Open,
+        // Space toggles checkbox, Escape cancels and restores focus to pageFocusTarget!
         check(rememberItem->activeFocusOnTab() && allowBtn->activeFocusOnTab() && cancelBtn->activeFocusOnTab(),
             QStringLiteral("%1: Always-allow toggle, Open button, and Cancel button all support keyboard Tab focus").arg(label));
-        rememberItem->forceActiveFocus();
-        QKeyEvent spacePress(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier, QStringLiteral(" "));
-        QCoreApplication::sendEvent(rememberItem, &spacePress);
+        check(win->activeFocusItem() == cancelBtn,
+            QStringLiteral("%1: opening prompt transfers focus from page to safe default Cancel button").arg(label));
+
+        QKeyEvent tabToRemember(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier);
+        QCoreApplication::sendEvent(win, &tabToRemember);
+        QCoreApplication::processEvents();
+        check(win->activeFocusItem() == rememberItem,
+            QStringLiteral("%1: window-level Tab moves from Cancel to Always-allow checkbox").arg(label));
+
+        QKeyEvent spaceOnRemember(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier, QStringLiteral(" "));
+        QCoreApplication::sendEvent(win, &spaceOnRemember);
         QCoreApplication::processEvents();
         check(bar->property("rememberChecked").toBool(),
-            QStringLiteral("%1: Space key toggles Always-allow checkbox").arg(label));
-        QKeyEvent spacePress2(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier, QStringLiteral(" "));
-        QCoreApplication::sendEvent(rememberItem, &spacePress2);
+            QStringLiteral("%1: window-level Space toggles Always-allow checkbox on").arg(label));
+
+        QKeyEvent spaceOffRemember(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier, QStringLiteral(" "));
+        QCoreApplication::sendEvent(win, &spaceOffRemember);
         QCoreApplication::processEvents();
         check(!bar->property("rememberChecked").toBool(),
-            QStringLiteral("%1: second Space key unchecks Always-allow checkbox").arg(label));
+            QStringLiteral("%1: second window-level Space toggles Always-allow checkbox off").arg(label));
 
-        // Keyboard Tab traversal from Always-allow toggle -> Open button -> Cancel button!
-        win->requestActivate();
-        rememberItem->forceActiveFocus();
+        QKeyEvent tabToOpen(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier);
+        QCoreApplication::sendEvent(win, &tabToOpen);
         QCoreApplication::processEvents();
-        QKeyEvent tab1(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier);
-        QCoreApplication::sendEvent(win, &tab1);
-        QCoreApplication::processEvents();
-        QQuickItem* focusAfterTab1 = win->activeFocusItem();
-        QKeyEvent tab2(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier);
-        QCoreApplication::sendEvent(win, &tab2);
-        QCoreApplication::processEvents();
-        QQuickItem* focusAfterTab2 = win->activeFocusItem();
-        check(focusAfterTab1 == allowBtn && focusAfterTab2 == cancelBtn,
-            QStringLiteral("%1: real Tab traversal reaches Open then Cancel button").arg(label));
+        check(win->activeFocusItem() == allowBtn,
+            QStringLiteral("%1: window-level Tab moves from checkbox to Open button").arg(label));
 
-        // Keyboard Return on Cancel button (focused via Tab!) dismisses without launching
-        QKeyEvent cancelReturn(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
-        QCoreApplication::sendEvent(cancelBtn, &cancelReturn);
+        QKeyEvent escKey(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+        QCoreApplication::sendEvent(win, &escKey);
         QCoreApplication::processEvents();
-        check(!bar->isVisible() && callbackCount == 1 && !lastAccepted,
-            QStringLiteral("%1: keyboard Return on Cancel button hides bar and calls callback(false)").arg(label));
+        check(!bar->isVisible() && callbackCount == 1 && !lastAccepted && win->activeFocusItem() == pageFocusTarget,
+            QStringLiteral("%1: window-level Escape cancels prompt and restores focus to page").arg(label));
 
         // Long origin + very long app name: complete origin stays visible without truncation,
         // and buttons stay inside bar bounds without overlap!
@@ -1188,14 +1272,25 @@ void testQmlPageQuestionsMainNarrowMiniRavelAndKeyboard()
                 .arg(cancelRight.x(), 0, 'f', 1)
                 .arg(bar->width(), 0, 'f', 1));
 
-        // Keyboard Return on Open button + Always allow -> remembers exact handlerId; different handlerId STILL prompts!
-        bar->setProperty("rememberChecked", true);
-        allowBtn->forceActiveFocus();
-        QKeyEvent allowReturn(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
-        QCoreApplication::sendEvent(allowBtn, &allowReturn);
+        // Window-level keyboard-only approval (Cancel -> Tab -> Space on Remember -> Tab -> Return on Open)!
+        check(win->activeFocusItem() == cancelBtn,
+            QStringLiteral("%1: second prompt also enters safely on Cancel button").arg(label));
+        QKeyEvent tabA(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier);
+        QCoreApplication::sendEvent(win, &tabA);
+        QKeyEvent spaceCheck(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier, QStringLiteral(" "));
+        QCoreApplication::sendEvent(win, &spaceCheck);
+        QKeyEvent tabB(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier);
+        QCoreApplication::sendEvent(win, &tabB);
         QCoreApplication::processEvents();
-        check(!bar->isVisible() && callbackCount == 2 && lastAccepted && !bar->property("rememberChecked").toBool(),
-            QStringLiteral("%1: keyboard Return on Open + Always allow accepts and resets checkbox").arg(label));
+        check(bar->property("rememberChecked").toBool() && win->activeFocusItem() == allowBtn,
+            QStringLiteral("%1: keyboard-only Tab+Space+Tab reaches Open button with Always-allow checked").arg(label));
+        QKeyEvent returnOpen(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+        QCoreApplication::sendEvent(win, &returnOpen);
+        QCoreApplication::processEvents();
+        check(!bar->isVisible() && callbackCount == 2 && lastAccepted
+                && !bar->property("rememberChecked").toBool()
+                && win->activeFocusItem() == pageFocusTarget,
+            QStringLiteral("%1: window-level Return on Open + Always allow accepts, resets checkbox, and restores page focus").arg(label));
 
         // Same handlerId auto-allows
         view->requestExternalAppConfirmationForTesting(

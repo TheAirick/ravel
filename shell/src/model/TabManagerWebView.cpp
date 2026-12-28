@@ -712,10 +712,16 @@ void TabManager::bindToWebApplication()
                     sourceTabView->consumeRecentUserGestureForLinkRouting();
                 bool const routeSameSiteToPeek = linkWindow || newTabPeekEnabled;
                 bool const forceBoundaryFallbackToPeek = stageOpenerBoundaryFallback || essentialHasNoSharedSpace;
+                RavelWebViewItem* const stagingOpenerView = sourceTabView ? sourceTabView : sourceView;
+                QPointer<RavelWebViewItem> const safeOpenerView(stagingOpenerView);
+                std::optional<quint64> const openerNavGen = stagingOpenerView
+                    ? std::optional<quint64>(stagingOpenerView->navigationGeneration())
+                    : std::nullopt;
                 return RavelWebViewItem::createStagingPageViewForNewTab(
                     traversable,
                     sourceUrl,
                     sourceSpaceId,
+                    stagingOpenerView,
                     isPrivate,
                     routeSameSiteToPeek,
                     forceBoundaryFallbackToPeek,
@@ -757,11 +763,15 @@ void TabManager::bindToWebApplication()
                         }
                         selfForPeek->openLinkInPeek(targetUrl, std::move(navigation), sourceSpaceId, isPrivate, sourceIsEssential);
                     },
-                    [selfForPeek, sourceTabId, activate, linkWindow, sourceSpaceId, isPrivate]() {
+                    [selfForPeek, sourceTabId, activate, linkWindow, sourceSpaceId, isPrivate, safeOpenerView, openerNavGen]() {
                         if (!selfForPeek)
                             return;
-                        if (!selfForPeek->canPromoteStagedNewTab(sourceTabId, sourceSpaceId, isPrivate))
+                        if (openerNavGen.has_value() && !safeOpenerView)
                             return;
+                        if (!selfForPeek->canPromoteStagedNewTab(
+                                sourceTabId, sourceSpaceId, isPrivate, safeOpenerView.data(), openerNavGen)) {
+                            return;
+                        }
                         // Adopt forms and sign-ins intact, including their original opener.
                         if (linkWindow) {
                             int const id = selfForPeek->createPopupTabInWorkspace(sourceSpaceId, activate);
