@@ -13,8 +13,9 @@
 set -uo pipefail
 
 main() {
-  local root rev="master"
-  root=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
+  local script_dir root rev="master"
+  script_dir=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
+  root=$(cd "$script_dir/.." && pwd)
   while [ $# -gt 0 ]; do
     case "$1" in
       --rev) rev=${2:-}; shift 2 ;;
@@ -25,33 +26,12 @@ main() {
   done
 
   local pin="$root/pins/content-blocker-lists.json"
-  local url="https://github.com/easylist/easylist"
   [ -f "$pin" ] || { echo "update-block-lists-pin: $pin not found" >&2; return 2; }
 
-  local sha
-  if [[ "$rev" =~ ^[0-9a-f]{40}$ ]]; then
-    sha=$rev
-  else
-    sha=$(git ls-remote "$url" "refs/heads/$rev" | cut -f1)
-    [ -n "$sha" ] || { echo "update-block-lists-pin: could not resolve $rev on $url" >&2; return 3; }
-  fi
-
-  local pre src_hash store
-  pre=$(nix flake prefetch --json "github:easylist/easylist/$sha") \
-    || { echo "update-block-lists-pin: nix flake prefetch failed" >&2; return 3; }
-  src_hash=$(printf '%s' "$pre" | python3 -c 'import json,sys; print(json.load(sys.stdin)["hash"])')
-  store=$(printf '%s' "$pre" | python3 -c 'import json,sys; print(json.load(sys.stdin)["storePath"])')
-
-  local commit_date=""
-  if command -v gh >/dev/null 2>&1; then
-    commit_date=$(gh api "repos/easylist/easylist/commits/$sha" --jq .commit.committer.date 2>/dev/null || true)
-  fi
-  if [ -z "$commit_date" ]; then
-    commit_date=$(curl -fsSL "https://api.github.com/repos/easylist/easylist/commits/$sha" \
-      | python3 -c 'import json,sys; print(json.load(sys.stdin)["commit"]["committer"]["date"])' 2>/dev/null || true)
-  fi
-  [ -n "$commit_date" ] || { echo "update-block-lists-pin: could not read commit date of $sha" >&2; return 3; }
-  commit_date=$(date -u -d "$commit_date" +%Y-%m-%dT%H:%M:%SZ)
+  # shellcheck source=scripts/lib/github-pin.sh
+  . "$script_dir/lib/github-pin.sh"
+  resolve_github_pin "update-block-lists-pin" "easylist/easylist" "$rev" || return $?
+  local sha="$PIN_SHA" src_hash="$PIN_SRC_HASH" store="$PIN_STORE_PATH" commit_date="$PIN_COMMIT_DATE"
 
   local tmpdir
   tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/ravel-block-lists-XXXXXX")

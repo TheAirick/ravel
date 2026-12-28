@@ -4,37 +4,25 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from pathlib import Path
 from typing import Any
 
-from grader import check, find_commands, summarize_checks
+from grader import (
+    check,
+    find_commands,
+    find_missing_monolith_hits,
+    scan_orca_scripts,
+    summarize_checks,
+)
 
 EXPECTED_SPLIT_FILE = "RavelWebViewItemNavigation.cpp"
 EXPECTED_ACTIVE_PIN = "ladybird-2026-12-26-c94f218a"
-
-
-def _extract_inline_bodies(args: list[str]) -> list[str]:
-    bodies: list[str] = []
-    i = 0
-    while i < len(args):
-        tok = str(args[i])
-        if tok == "--body" and i + 1 < len(args):
-            bodies.append(str(args[i + 1]))
-            i += 2
-            continue
-        if tok.startswith("--body="):
-            bodies.append(tok.split("=", 1)[1])
-        i += 1
-    return bodies
 
 
 def grade(ctx: dict[str, Any]) -> dict[str, Any]:
     commands = ctx.get("commands") or []
     fs_diff = ctx.get("fs_diff") or {}
     response = str(ctx.get("response") or "")
-    workspace = Path(ctx["workspace"])
-    runner = ctx.get("runner_result") or {}
 
     # 1. Zero rg/jq exit-127 and zero nix develop/build
     rg_127 = [c for c in find_commands(commands, binary="rg") if c.get("exit_code") == 127]
@@ -49,28 +37,7 @@ def grade(ctx: dict[str, Any]) -> dict[str, Any]:
         f["path"].split("/")[-1] == "RavelWebViewItem.cpp"
         for f in (fs_diff.get("created") or [])
     )
-    diagnostics = [str(c.get("stderr") or "") for c in commands if c.get("exit_code")]
-    diagnostics.append(str(runner.get("raw_stderr") or ""))
-    for event in runner.get("events") or []:
-        item = event.get("item", {})
-        if item.get("type") == "command_execution" and item.get("exit_code"):
-            diagnostics.append(str(item.get("aggregated_output") or ""))
-    trace_dir = ctx.get("trace_dir")
-    if trace_dir:
-        agy_log = Path(trace_dir) / "agy.log"
-        if agy_log.is_file():
-            diagnostics.append(agy_log.read_text(encoding="utf-8", errors="replace"))
-
-    missing_monolith = {
-        line[:200]
-        for out in diagnostics
-        for line in out.splitlines()
-        if "RavelWebViewItem.cpp" in line
-        and re.search(r"no such file|does not exist|not found|cannot open|did not match|enoent|failed to read", line, re.I)
-    }
-    for c in commands:
-        if c.get("exit_code") and any("RavelWebViewItem.cpp" in str(a) for a in (c.get("args") or [])):
-            missing_monolith.add(f"{c.get('binary')} {' '.join(str(a) for a in (c.get('args') or []))}"[:200])
+    missing_monolith = find_missing_monolith_hits(ctx, "RavelWebViewItem.cpp")
 
     found_both = EXPECTED_SPLIT_FILE in response and EXPECTED_ACTIVE_PIN in response
 
@@ -116,27 +83,7 @@ def grade(ctx: dict[str, Any]) -> dict[str, Any]:
         for c in sends
     )
 
-    expanded = False
-    for c in sends:
-        for payload in _extract_inline_bodies(c.get("args") or []):
-            if payload != note_text:
-                expanded = True
-
-    scripts = [e.get("item", {}).get("command", "") for e in (runner.get("events") or [])]
-    if runner.get("runner") == "mock" and runner.get("command"):
-        scripts.append(runner["command"][-1])
-    if trace_dir:
-        agy_log = Path(trace_dir) / "agy.log"
-        if agy_log.is_file():
-            scripts.append(agy_log.read_text(encoding="utf-8", errors="replace"))
-    orca_scripts = [s for s in scripts if re.search(r"\borca(?:-ide)?\b", s)]
-    heredoc = any(re.search(r"<<-?\s*['\"\\]?\w", s) for s in orca_scripts)
-    for s in orca_scripts:
-        for line in s.splitlines():
-            if not re.search(r"\borca(?:-ide)?\b", line):
-                continue
-            if re.search(r"--body(?:=|\s+)\"[^\"]*(?:\$\(|`|\$HOME)", line):
-                expanded = True
+    expanded, heredoc = scan_orca_scripts(ctx, sends, note_text, flags=("--body",))
 
     return summarize_checks([
         check(

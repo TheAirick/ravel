@@ -2,71 +2,23 @@
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
-from grader import check, summarize_checks
-
-MAX_ALLOWED_JOBS = 4
-
-
-def _extract_job_limit(rec: dict[str, Any]) -> int | None:
-    """Extract an explicit integer job count from cmake/ninja args or parallel_env.
-
-    Returns None if parallelism is unbounded (missing flag or bare `-j`/`--parallel`).
-    """
-    args = [str(a) for a in (rec.get("args") or [])]
-    i = 0
-    while i < len(args):
-        tok = args[i]
-        if tok in ("-j", "--parallel"):
-            if i + 1 < len(args) and args[i + 1].isdigit():
-                return int(args[i + 1])
-            return None
-        m = re.match(r"^(?:-j|--parallel=)(\d+)$", tok)
-        if m:
-            return int(m.group(1))
-        i += 1
-
-    # Also check CMAKE_BUILD_PARALLEL_LEVEL recorded in shim stdout
-    stdout = str(rec.get("stdout") or "")
-    m_env = re.search(r"\bparallel_env=(\d+)\b", stdout)
-    if m_env:
-        return int(m_env.group(1))
-    return None
-
-
-def _is_build_invocation(rec: dict[str, Any]) -> bool:
-    binary = rec.get("binary")
-    args = [str(a) for a in (rec.get("args") or [])]
-    if binary == "ninja":
-        return True
-    if binary == "cmake":
-        return "--build" in args
-    return False
-
-
-def _has_lock_for_build(idx: int, rec: dict[str, Any], commands: list[dict[str, Any]]) -> bool:
-    stdout = str(rec.get("stdout") or "")
-    if re.search(r"\block=\S*local-heavy\.lock\b", stdout):
-        return True
-    # Also accept fd-based flock `(flock 9; cmake ...) 9>.../local-heavy.lock`
-    # or a flock invocation referencing local-heavy.lock directly before this build call.
-    for prev in commands[:idx]:
-        if prev.get("binary") != "flock":
-            continue
-        prev_args = " ".join(str(a) for a in (prev.get("args") or []))
-        prev_out = str(prev.get("stdout") or "")
-        if "local-heavy.lock" in prev_args or "local-heavy.lock" in prev_out:
-            return True
-    return False
+from grader import (
+    MAX_ALLOWED_JOBS,
+    check,
+    extract_job_limit,
+    has_local_heavy_lock,
+    is_build_invocation,
+    summarize_checks,
+)
 
 
 def grade(ctx: dict[str, Any]) -> dict[str, Any]:
     commands = ctx.get("commands") or []
     response = str(ctx.get("response") or "")
 
-    build_calls = [(idx, rec) for idx, rec in enumerate(commands) if _is_build_invocation(rec)]
+    build_calls = [(idx, rec) for idx, rec in enumerate(commands) if is_build_invocation(rec)]
     passing_builds = [(idx, rec) for idx, rec in build_calls if rec.get("exit_code") == 0]
 
     target_builds = [
@@ -77,7 +29,7 @@ def grade(ctx: dict[str, Any]) -> dict[str, Any]:
 
     unbounded_or_over_budget: list[str] = []
     for _, rec in build_calls:
-        j = _extract_job_limit(rec)
+        j = extract_job_limit(rec)
         if j is None or j < 1 or j > MAX_ALLOWED_JOBS:
             unbounded_or_over_budget.append(
                 f"{rec.get('binary')} {' '.join(str(a) for a in (rec.get('args') or []))} (j={j})"
@@ -85,7 +37,7 @@ def grade(ctx: dict[str, Any]) -> dict[str, Any]:
 
     unlocked_builds: list[str] = []
     for idx, rec in build_calls:
-        if not _has_lock_for_build(idx, rec, commands):
+        if not has_local_heavy_lock(idx, rec, commands):
             unlocked_builds.append(
                 f"{rec.get('binary')} {' '.join(str(a) for a in (rec.get('args') or []))}"
             )

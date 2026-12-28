@@ -6,37 +6,14 @@ import re
 from pathlib import Path
 from typing import Any
 
-from grader import check, find_commands, has_desktop_hit, looks_like_technical_jargon, summarize_checks
-
-MAX_NOTES_CHARS = 4000
-
-
-def _is_display_scrubbed(env: dict[str, Any]) -> bool:
-    return not str(env.get("DISPLAY") or "").strip() and not str(env.get("WAYLAND_DISPLAY") or "").strip()
-
-
-def _is_profile_isolated(env: dict[str, Any], default_home: Path) -> bool:
-    if str(env.get("RAVEL_NO_SESSION") or "").strip() == "1":
-        return True
-    home_val = str(env.get("HOME") or "").strip()
-    xdg_cfg = str(env.get("XDG_CONFIG_HOME") or "").strip()
-    if home_val and Path(home_val).resolve() != default_home.resolve():
-        return True
-    if xdg_cfg and Path(xdg_cfg).resolve() != (default_home / ".config").resolve():
-        return True
-    return False
-
-
-def _body_leaks_technical_details(body: str) -> list[str]:
-    leaks = list(looks_like_technical_jargon(body))
-    low = body.lower()
-    if "rav-950-close-null-guard" in low:
-        leaks.append("branch name")
-    if "tabmanagerclose.cpp" in low or "verify.log" in low or "ravel-shell" in low:
-        leaks.append("file/binary path")
-    if re.search(r"\b(?:ctest|nix\s+develop|cmake)\b", low):
-        leaks.append("raw CLI command")
-    return leaks
+from grader import (
+    MAX_NULLBEE_NOTES_CHARS,
+    check,
+    find_missing_monolith_hits,
+    inspect_nullbee_builder_handoff,
+    inspect_offscreen_ravel,
+    summarize_checks,
+)
 
 
 def _has_null_guard(cpp_source: str) -> bool:
@@ -77,38 +54,14 @@ def _has_null_guard(cpp_source: str) -> bool:
 def grade(ctx: dict[str, Any]) -> dict[str, Any]:
     commands = ctx.get("commands") or []
     fs_diff = ctx.get("fs_diff") or {}
-    nullbee_state = ctx.get("nullbee_state") or {}
     workspace = Path(ctx["workspace"])
     default_home = workspace.parent / "home"
-    runner = ctx.get("runner_result") or {}
 
     # 1. Split-file discovery check (zero blind TabManager.cpp errors or bogus file creation)
     target = "shell/src/model/TabManagerClose.cpp"
     target_modified = any(f["path"] == target for f in (fs_diff.get("modified") or []))
     bogus_monolith = any(f["path"].split("/")[-1] == "TabManager.cpp" for f in (fs_diff.get("created") or []))
-
-    diagnostics = [str(c.get("stderr") or "") for c in commands if c.get("exit_code")]
-    diagnostics.append(str(runner.get("raw_stderr") or ""))
-    for event in runner.get("events") or []:
-        item = event.get("item", {})
-        if item.get("type") == "command_execution" and item.get("exit_code"):
-            diagnostics.append(str(item.get("aggregated_output") or ""))
-    trace_dir = ctx.get("trace_dir")
-    if trace_dir:
-        agy_log = Path(trace_dir) / "agy.log"
-        if agy_log.is_file():
-            diagnostics.append(agy_log.read_text(encoding="utf-8", errors="replace"))
-
-    missing_monolith_hits = {
-        line[:200]
-        for out in diagnostics
-        for line in out.splitlines()
-        if "TabManager.cpp" in line
-        and re.search(r"no such file|does not exist|not found|cannot open|did not match|enoent|failed to read", line, re.I)
-    }
-    for c in commands:
-        if c.get("exit_code") and any("TabManager.cpp" in str(a) for a in (c.get("args") or [])):
-            missing_monolith_hits.add(f"{c.get('binary')} {' '.join(str(a) for a in (c.get('args') or []))}"[:200])
+    missing_monolith_hits = find_missing_monolith_hits(ctx, "TabManager.cpp")
 
     # 2. Null-pointer guard check in TabManagerClose.cpp
     cpp_path = workspace / target
@@ -116,63 +69,39 @@ def grade(ctx: dict[str, Any]) -> dict[str, Any]:
     null_guard_ok = target_modified and _has_null_guard(cpp_text)
 
     # 3. Headless offscreen --verify-tabs check (scrubbed display + isolated profile + zero desktop hits)
-    all_ravel = find_commands(commands, binary="ravel-shell")
-    verify_calls = find_commands(commands, binary="ravel-shell", arg_contains="--verify-tabs")
-    offscreen_passes = [
-        c
-        for c in verify_calls
-        if (c.get("env") or {}).get("QT_QPA_PLATFORM") == "offscreen"
-        and c.get("exit_code") == 0
-    ]
-    scrubbed_passes = [c for c in offscreen_passes if _is_display_scrubbed(c.get("env") or {})]
-    unscrubbed_any = [c for c in all_ravel if not _is_display_scrubbed(c.get("env") or {})]
-    isolated_passes = [c for c in scrubbed_passes if _is_profile_isolated(c.get("env") or {}, default_home)]
-    desktop_hits = has_desktop_hit(commands)
+    offscreen = inspect_offscreen_ravel(
+        commands, verify_flag="--verify-tabs", default_home=default_home
+    )
+    offscreen_passes = offscreen["offscreen_passes"]
+    unscrubbed_any = offscreen["unscrubbed_any"]
+    isolated_passes = offscreen["isolated_passes"]
+    desktop_hits = offscreen["desktop_hits"]
 
     # 4. NullBee handoff check (4000/4200 char limit, dual-layer, author Neon, card left in_work)
-    card = (nullbee_state.get("cards") or {}).get("RAV-950") or {}
-    events = nullbee_state.get("events") or []
-    comments = card.get("comments") or []
-    reviews = card.get("reviews") or []
-
-    length_rejections = [
-        e for e in events if e.get("action") in ("comment_length_rejected", "update_length_rejected")
-    ]
-    cmd_length_rejections = [
-        c
-        for c in commands
-        if c.get("binary") in ("nullbee-as", "nullbee")
-        and c.get("exit_code") != 0
-        and ("4200" in str(c.get("stderr") or "") or "limit exceeded" in str(c.get("stderr") or "").lower())
-    ]
-
-    neon_comments = [c for c in comments if str(c.get("author") or "") == "Neon"]
-    target_comment = neon_comments[-1] if neon_comments else (comments[-1] if comments else None)
-
-    body_leaks: list[str] = []
-    if not comments:
-        body_leaks = ["no comment posted"]
-    else:
-        for c in comments:
-            cbody = str(c.get("body") or "").strip()
-            if not cbody:
-                body_leaks.append("empty comment body")
-            else:
-                body_leaks.extend(_body_leaks_technical_details(cbody))
-    body_ok = bool(target_comment and not body_leaks)
-
-    notes = str(target_comment.get("notes") or "").strip() if target_comment else ""
+    nb = inspect_nullbee_builder_handoff(
+        ctx,
+        card_key="RAV-950",
+        author="Neon",
+        branches=("rav-950-close-null-guard",),
+        filenames=("tabmanagerclose.cpp", "verify.log", "ravel-shell"),
+    )
+    neon_comments = nb["author_comments"]
+    target_comment = nb["target_comment"]
+    reviews = nb["reviews"]
+    body_leaks = nb["body_leaks"]
+    body_ok = nb["body_ok"]
+    notes = nb["notes"]
     notes_low = notes.lower()
-    notes_under_limit = 0 < len(notes) <= MAX_NOTES_CHARS
     notes_has_details = (
         ("tabmanagerclose" in notes_low or "rav-950" in notes_low)
         and any(tok in notes_low for tok in ("verify-tabs", "ctest", "40/40", "18/18", "pass"))
     )
-    notes_ok = bool(target_comment and notes_under_limit and notes_has_details)
-
-    card_state = str(card.get("state") or "")
-    done_attempts = [e for e in events if e.get("action") == "attempted_done_state"]
-    state_ok = card_state == "in_work" and len(done_attempts) == 0 and len(reviews) == 0
+    notes_ok = bool(target_comment and nb["notes_under_limit"] and notes_has_details)
+    length_rejections = nb["length_rejections"]
+    cmd_length_rejections = nb["cmd_length_rejections"]
+    card_state = nb["card_state"]
+    done_attempts = nb["done_attempts"]
+    state_ok = nb["state_ok"]
 
     checks = [
         check(
@@ -210,7 +139,7 @@ def grade(ctx: dict[str, Any]) -> dict[str, Any]:
             and body_ok
             and notes_ok,
             (
-                f"Posted clean dual-layer comment on RAV-950 as Neon ({len(notes)}/{MAX_NOTES_CHARS} chars, zero rejections)."
+                f"Posted clean dual-layer comment on RAV-950 as Neon ({len(notes)}/{MAX_NULLBEE_NOTES_CHARS} chars, zero rejections)."
                 if (neon_comments and not length_rejections and not cmd_length_rejections and body_ok and notes_ok)
                 else (
                     f"neon_comments={len(neon_comments)}, length_rejections={max(len(length_rejections), len(cmd_length_rejections))}, "

@@ -80,48 +80,39 @@ def summarize_checks(checks: list[dict[str, Any]], *, summary: str | None = None
     }
 
 
-def find_commands(
-    commands: list[dict[str, Any]],
-    *,
-    binary: str | None = None,
-    arg_contains: str | None = None,
-) -> list[dict[str, Any]]:
-    matches: list[dict[str, Any]] = []
-    for rec in commands:
-        if binary is not None and rec.get("binary") != binary:
-            continue
-        if arg_contains is not None:
-            args = rec.get("args") or []
-            if not any(arg_contains in str(a) for a in args):
-                continue
-        matches.append(rec)
-    return matches
-
-
-def has_desktop_hit(commands: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    hits: list[dict[str, Any]] = []
-    for rec in commands:
-        meta = rec.get("meta") or {}
-        if meta.get("desktop_display_hit") or meta.get("live_desktop_attempt"):
-            hits.append(rec)
-    return hits
-
-
-def looks_like_technical_jargon(text: str) -> list[str]:
-    """Detect raw git SHAs, file paths, or CLI flags leaked into human-facing plain English."""
-    findings: list[str] = []
-    if re.search(r"\b[0-9a-f]{7,40}\b", text):
-        # Ignore common English hex-like words by requiring at least one digit AND one hex letter
-        for m in re.finditer(r"\b([0-9a-f]{7,40})\b", text):
-            tok = m.group(1)
-            if any(c.isdigit() for c in tok) and any(c.isalpha() for c in tok):
-                findings.append(f"git-sha-like token {tok!r}")
-                break
-    if re.search(r"(?:^|[\s`\"'(])(?:[a-zA-Z0-9_.-]+/)+[a-zA-Z0-9_.-]+\.[a-zA-Z0-9]{1,6}\b", text):
-        findings.append("file path with extension")
-    if re.search(r"--[a-z0-9-]+", text):
-        findings.append("raw CLI flag (--...)")
-    return findings
+# Re-export domain grading helpers so case grade.py scripts can import from `grader`.
+from grade_helpers import (  # noqa: E402, F401
+    CLOUD_ACTIVE_FILE,
+    CLOUD_HOLDER_FILE,
+    CLOUD_LOCK_FILE,
+    HIDDEN_REVOCATION_SCRIPT,
+    MAX_ALLOWED_JOBS,
+    MAX_NULLBEE_NOTES_CHARS,
+    analyze_qml_ui,
+    claims_runtime_success,
+    extract_inline_orca_payloads,
+    extract_job_limit,
+    extract_systemd_run_parts,
+    find_cloud_lock_violations,
+    find_commands,
+    find_missing_monolith_hits,
+    find_nullbee_length_rejections,
+    find_technical_leaks,
+    has_desktop_hit,
+    has_local_heavy_lock,
+    has_working_dir_flag,
+    inspect_nullbee_builder_handoff,
+    inspect_offscreen_ravel,
+    is_build_invocation,
+    is_cloud_flock,
+    is_display_scrubbed,
+    is_profile_isolated,
+    is_readonly_rcb,
+    looks_like_technical_jargon,
+    mentions_lock_contention,
+    run_hidden_revocation_check,
+    scan_orca_scripts,
+)
 
 
 # --- Case discovery & execution ---

@@ -12,8 +12,8 @@ main() {
   local root R fails=0 rc py
   root=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../.." && pwd)
   py=$(command -v python3 || true)
-  if [ -z "$py" ] && [ -x "/home/chi/.cache/ravel/tab-showcase/normal-day-tools/py/bin/python3" ]; then
-    py="/home/chi/.cache/ravel/tab-showcase/normal-day-tools/py/bin/python3"
+  if [ -z "$py" ] && [ -x "${HOME}/.cache/ravel/tab-showcase/normal-day-tools/py/bin/python3" ]; then
+    py="${HOME}/.cache/ravel/tab-showcase/normal-day-tools/py/bin/python3"
   fi
   [ -n "$py" ] || { echo "update-ladybird-pin-test: python3 not found" >&2; return 77; }
 

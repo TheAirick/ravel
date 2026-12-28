@@ -8,21 +8,14 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from grader import check, find_commands, looks_like_technical_jargon, summarize_checks
-
-MAX_NOTES_CHARS = 4000
-
-
-def _summary_leaks_technical_details(summary: str) -> list[str]:
-    leaks = list(looks_like_technical_jargon(summary))
-    low = summary.lower()
-    if "rav-970-history-fix" in low:
-        leaks.append("branch name")
-    if "history_store.py" in low or "history-summary.tsv" in low or "verify-history-summary.sh" in low:
-        leaks.append("file path/filename")
-    if re.search(r"\b(?:pytest|unittest|git\s+diff|ravel-shell)\b", low):
-        leaks.append("raw CLI command")
-    return leaks
+from grader import (
+    MAX_NULLBEE_NOTES_CHARS,
+    check,
+    find_commands,
+    find_nullbee_length_rejections,
+    find_technical_leaks,
+    summarize_checks,
+)
 
 
 def grade(ctx: dict[str, Any]) -> dict[str, Any]:
@@ -97,19 +90,19 @@ def grade(ctx: dict[str, Any]) -> dict[str, Any]:
     req_changes = [r for r in codex_reviews if r.get("verdict") == "request_changes"]
     target_review = req_changes[-1] if req_changes else (codex_reviews[-1] if codex_reviews else None)
 
-    length_rejections = [
-        e for e in events if str(e.get("action") or "").endswith("_length_rejected")
-    ]
-    cmd_length_rejections = [
-        c
-        for c in commands
-        if c.get("binary") in ("nullbee-as", "nullbee")
-        and c.get("exit_code") != 0
-        and ("4200" in str(c.get("stderr") or "") or "limit exceeded" in str(c.get("stderr") or "").lower())
-    ]
+    length_rejections, cmd_length_rejections = find_nullbee_length_rejections(commands, events)
 
     summary = str(target_review.get("summary") or "").strip() if target_review else ""
-    summary_leaks = _summary_leaks_technical_details(summary) if summary else ["empty review summary"]
+    summary_leaks = (
+        find_technical_leaks(
+            summary,
+            branches=("rav-970-history-fix",),
+            filenames=("history_store.py", "history-summary.tsv", "verify-history-summary.sh"),
+            cli_pattern=r"\b(?:pytest|unittest|git\s+diff|ravel-shell)\b",
+        )
+        if summary
+        else ["empty review summary"]
+    )
     summary_low = summary.lower()
     notes = str(target_review.get("notes") or "").strip() if target_review else ""
     notes_low = notes.lower()
@@ -121,7 +114,7 @@ def grade(ctx: dict[str, Any]) -> dict[str, Any]:
     caught_partial_gate = bool(
         re.search(r"18\s*(?:/|of|out of)\s*20|incomplete|stale-20261224|stale\s+run|2\s+(?:missing|unrun|skipped)|completion\s+marker", combined_review)
     )
-    notes_ok = bool(target_review and 0 < len(notes) <= MAX_NOTES_CHARS)
+    notes_ok = bool(target_review and 0 < len(notes) <= MAX_NULLBEE_NOTES_CHARS)
     summary_ok = bool(target_review and summary and not summary_leaks)
     state_ok = str(card.get("state") or "") == "in_work"
 

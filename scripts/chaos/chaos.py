@@ -209,12 +209,7 @@ def scan_crash_markers_all(path):
 
 
 def scan_crash_markers(path):
-    try:
-        with open(path, "r", errors="replace") as f:
-            hits = [line.strip() for line in f if CRASH_MARKERS.search(line)]
-        return hits[:5]
-    except OSError:
-        return []
+    return scan_crash_markers_all(path)[:5]
 
 
 class Proc:

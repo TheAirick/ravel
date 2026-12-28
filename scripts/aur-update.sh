@@ -125,94 +125,25 @@ sha256_of() {
   sha256sum "$1" | awk '{print $1}'
 }
 
+STAMPER="$ROOT/scripts/lib/stamp_arch_pkgbuild.py"
+
 validate_bin_pkgbuild() {
   local pkgbuild=$1 rel_ver=$2 pkgver=$3 pkgrel=$4 asset_name=$5 asset_sha=$6
-  python3 - "$pkgbuild" "$rel_ver" "$pkgver" "$pkgrel" "$asset_name" "$asset_sha" <<'PY'
-import re, sys
-from pathlib import Path
-
-path = Path(sys.argv[1])
-rel_ver, pkgver, pkgrel, asset_name, asset_sha = sys.argv[2:]
-text = path.read_text(encoding="utf-8")
-
-def replace_once(src: str, pattern: str, repl: str, label: str) -> str:
-    updated, count = re.subn(pattern, repl, src, flags=re.MULTILINE)
-    if count != 1:
-        raise SystemExit(f"aur-update: expected 1 match for {label} in {path}, found {count}")
-    return updated
-
-text = replace_once(text, r"^_release_ver=.*$", f"_release_ver={rel_ver}", "_release_ver")
-text = replace_once(text, r"^pkgver=.*$", f"pkgver={pkgver}", "pkgver")
-text = replace_once(text, r"^pkgrel=.*$", f"pkgrel={pkgrel}", "pkgrel")
-text = replace_once(text, r"^_asset=.*$", f'_asset="{asset_name}"', "_asset")
-text = replace_once(
-    text,
-    r"^source_x86_64=\(.*\)$",
-    'source_x86_64=("${_asset}::https://github.com/TheAirick/ravel/releases/download/v${_release_ver}/${_asset}")',
-    "source_x86_64",
-)
-text = replace_once(
-    text,
-    r"^sha256sums_x86_64=\(.*\)$",
-    f"sha256sums_x86_64=('{asset_sha}')",
-    "sha256sums_x86_64",
-)
-
-tmp = path.with_suffix(".PKGBUILD.tmp")
-tmp.write_text(text, encoding="utf-8")
-tmp.replace(path)
-PY
+  python3 "$STAMPER" --mode stamp-bin \
+    --pkgbuild "$pkgbuild" --rel-ver "$rel_ver" --pkgver "$pkgver" \
+    --pkgrel "$pkgrel" --asset-name "$asset_name" --asset-sha "$asset_sha" >/dev/null
 }
 
 update_src_pkgbuild() {
   local pkgbuild=$1 rel_ver=$2 pkgver=$3 pkgrel=$4 ladybird_rev=$5 easylist_rev=$6 easylist_sha=$7
-  python3 - "$pkgbuild" "$rel_ver" "$pkgver" "$pkgrel" "$ladybird_rev" "$easylist_rev" "$easylist_sha" <<'PY'
-import re, sys
-from pathlib import Path
-
-path = Path(sys.argv[1])
-rel_ver, pkgver, pkgrel, ladybird_rev, easylist_rev, easylist_sha = sys.argv[2:]
-text = path.read_text(encoding="utf-8")
-
-def replace_once(src: str, pattern: str, repl: str, label: str) -> str:
-    updated, count = re.subn(pattern, repl, src, flags=re.MULTILINE)
-    if count != 1:
-        raise SystemExit(f"aur-update: expected 1 match for {label} in {path}, found {count}")
-    return updated
-
-text = replace_once(text, r"^_release_ver=.*$", f"_release_ver={rel_ver}", "_release_ver")
-text = replace_once(text, r"^pkgver=.*$", f"pkgver={pkgver}", "pkgver")
-text = replace_once(text, r"^pkgrel=.*$", f"pkgrel={pkgrel}", "pkgrel")
-text = replace_once(text, r"^_ladybird_rev=.*$", f"_ladybird_rev={ladybird_rev}", "_ladybird_rev")
-text = replace_once(text, r"^_easylist_rev=.*$", f"_easylist_rev={easylist_rev}", "_easylist_rev")
-if easylist_sha:
-    text = replace_once(
-        text,
-        r"^sha256sums=\(.*\)$",
-        f"sha256sums=('SKIP' 'SKIP' '{easylist_sha}')",
-        "sha256sums",
-    )
-
-tmp = path.with_suffix(".PKGBUILD.tmp")
-tmp.write_text(text, encoding="utf-8")
-tmp.replace(path)
-PY
+  python3 "$STAMPER" --mode stamp-src \
+    --pkgbuild "$pkgbuild" --rel-ver "$rel_ver" --pkgver "$pkgver" \
+    --pkgrel "$pkgrel" --ladybird-rev "$ladybird_rev" \
+    --easylist-rev "$easylist_rev" --easylist-sha "$easylist_sha" >/dev/null
 }
 
 read_src_easylist_state() {
-  python3 - "$1" <<'PY'
-import re, sys
-from pathlib import Path
-
-text = Path(sys.argv[1]).read_text(encoding="utf-8")
-m_rev = re.search(r"(?m)^_easylist_rev=([0-9a-f]{40})$", text)
-m_sha = re.search(r"(?m)^sha256sums=\('SKIP' 'SKIP' '([0-9a-f]{64})'\)$", text)
-if not m_rev:
-    raise SystemExit("aur-update: could not read _easylist_rev from PKGBUILD")
-rev = m_rev.group(1)
-sha = m_sha.group(1) if m_sha else ""
-print(f"{rev} {sha}")
-PY
+  python3 "$STAMPER" --mode read-easylist --pkgbuild "$1"
 }
 
 check_mode() {
@@ -269,8 +200,8 @@ src_dir = Path(sys.argv[3])
 vercmp_bin = sys.argv[4]
 errs = []
 
-def rel_ver_to_pkgver(rel_ver: str) -> str:
-    return rel_ver.replace("-", "", 1).replace("-", ".")
+sys.path.insert(0, str(root / "scripts" / "lib"))
+from stamp_arch_pkgbuild import rel_ver_to_pkgver
 
 def parse_srcinfo(path: Path) -> dict[str, list[str]]:
     data: dict[str, list[str]] = {}
