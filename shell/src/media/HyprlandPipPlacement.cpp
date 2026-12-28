@@ -574,8 +574,11 @@ void HyprlandPipPlacement::onPipShown(
     int desiredHeight,
     bool hasSavedGlobalPos,
     int savedX,
-    int savedY)
+    int savedY,
+    bool externallyDocked,
+    QRect const& externalRect)
 {
+    m_externallyDocked = externallyDocked;
     ++m_showGeneration;
     m_pollTimer.stop();
     m_captureDebounceTimer.stop();
@@ -592,10 +595,12 @@ void HyprlandPipPlacement::onPipShown(
     if (prevApplied || !prevAddr.isEmpty())
         emit placementAppliedChanged();
 
-    QSize const screenSize = currentScreenSize();
-    m_pendingDesiredSize = clampSizeForScreen(QSize(desiredWidth, desiredHeight), screenSize);
+    if (externallyDocked && !externalRect.isValid())
+        return; // The external manager owns both size and position.
+    m_pendingDesiredSize = externallyDocked ? externalRect.size()
+                                           : clampSizeForScreen(QSize(desiredWidth, desiredHeight), currentScreenSize());
     m_pendingHasSavedGlobal = hasSavedGlobalPos;
-    m_pendingSavedPos = QPoint(savedX, savedY);
+    m_pendingSavedPos = externallyDocked ? externalRect.topLeft() : QPoint(savedX, savedY);
 
     if (!hyprlandActive())
         return;
@@ -631,7 +636,7 @@ void HyprlandPipPlacement::notifyUserInteractionStarted()
 
 void HyprlandPipPlacement::scheduleGeometryCapture()
 {
-    if (!hyprlandActive() || !m_targetWindow || !m_targetWindow->isVisible())
+    if (m_externallyDocked || !hyprlandActive() || !m_targetWindow || !m_targetWindow->isVisible())
         return;
     m_captureDebounceTimer.start();
 }
@@ -688,7 +693,7 @@ void HyprlandPipPlacement::handlePollResponse(
 
     QVector<HyprMonitor> const monitors = parseMonitorsJson(monitorsJson);
     QSize targetSize = m_pendingDesiredSize;
-    if (!monitors.isEmpty()) {
+    if (!m_externallyDocked && !monitors.isEmpty()) {
         HyprMonitor const* refMon = &monitors.first();
         for (HyprMonitor const& mon : monitors) {
             if (mon.focused) {
@@ -699,11 +704,8 @@ void HyprlandPipPlacement::handlePollResponse(
         targetSize = clampSizeForScreen(m_pendingDesiredSize, QSize(refMon->width, refMon->height));
     }
 
-    QPoint const targetPos = resolveTargetPosition(
-        monitors,
-        targetSize,
-        m_pendingHasSavedGlobal,
-        m_pendingSavedPos);
+    QPoint const targetPos = m_externallyDocked ? m_pendingSavedPos
+        : resolveTargetPosition(monitors, targetSize, m_pendingHasSavedGlobal, m_pendingSavedPos);
 
     QByteArray const batchCmd = buildPlacementBatchCommand(*clientOpt, targetPos, targetSize);
     QByteArray const luaCmd = buildPlacementLuaEvalCommand(*clientOpt, targetPos, targetSize);
@@ -740,19 +742,20 @@ void HyprlandPipPlacement::handlePollResponse(
 
 void HyprlandPipPlacement::captureGeometryAsync()
 {
-    if (m_captureInFlight || !m_targetWindow || !m_targetWindow->isVisible())
+    if (m_externallyDocked || m_captureInFlight || !m_targetWindow || !m_targetWindow->isVisible())
         return;
     QString const sock = effectiveSocketPath();
     if (sock.isEmpty())
         return;
 
     m_captureInFlight = true;
+    quint64 const generation = m_showGeneration;
     qint64 const pid = expectedPid();
     QString const title = expectedWindowTitle();
     auto alive = m_alive;
     QPointer<HyprlandPipPlacement> safeSelf(this);
 
-    QThreadPool::globalInstance()->start(QRunnable::create([sock, pid, title, alive, safeSelf]() {
+    QThreadPool::globalInstance()->start(QRunnable::create([sock, pid, title, alive, safeSelf, generation]() {
         if (!alive || !alive->load(std::memory_order_acquire))
             return;
         QByteArray const clientsJson = sendIpcCommand(sock, QByteArrayLiteral("j/clients"), kSocketTimeoutMs);
@@ -762,11 +765,12 @@ void HyprlandPipPlacement::captureGeometryAsync()
         if (auto* app = QCoreApplication::instance()) {
             QMetaObject::invokeMethod(
                 app,
-                [safeSelf, clientOpt]() {
+                [safeSelf, clientOpt, generation]() {
                     if (!safeSelf)
                         return;
                     safeSelf->m_captureInFlight = false;
-                    if (clientOpt.has_value() && safeSelf->m_targetWindow && safeSelf->m_targetWindow->isVisible())
+                    if (generation == safeSelf->m_showGeneration && clientOpt.has_value()
+                        && safeSelf->m_targetWindow && safeSelf->m_targetWindow->isVisible())
                         safeSelf->applyCapturedClient(*clientOpt, false);
                 },
                 Qt::QueuedConnection);
@@ -777,7 +781,7 @@ void HyprlandPipPlacement::captureGeometryAsync()
 bool HyprlandPipPlacement::captureGeometryBeforeHide(bool saveImmediately)
 {
     m_captureDebounceTimer.stop();
-    if (!m_targetWindow || !m_targetWindow->isVisible())
+    if (m_externallyDocked || !m_targetWindow || !m_targetWindow->isVisible())
         return false;
     QString const sock = effectiveSocketPath();
     if (sock.isEmpty())

@@ -7007,6 +7007,39 @@ void test_hover_overlay_and_qml_policy()
                                                     check(capturedOnHide && restoredOnDp2,
                                                         "RAV-30 HyprlandIPC QML: closing PiP captures compositor global (x,y,w,h) and reopening restores exact multi-monitor position & pin");
 
+                                                    // Switch the already mapped window to an external dock larger than
+                                                    // the normal cap, then yield placement without touching saved geometry.
+                                                    auto const dockAt = [&](QRect const& rect) {
+                                                        mediaCtrl->handlePipRequest(QStringLiteral("pip_enter"), { true, true, rect });
+                                                        return wait_until([&]() {
+                                                            std::lock_guard<std::mutex> lock(mockMtx);
+                                                            return mockFloating && mockPinned
+                                                                && QRect(mockClientX, mockClientY, mockClientW, mockClientH) == rect;
+                                                        });
+                                                    };
+                                                    check(dockAt(QRect(-1900, -100, 1800, 1000))
+                                                            && !pipWin->transientParent() && pipWin->flags().testFlag(Qt::WindowDoesNotAcceptFocus)
+                                                            && pipWin->width() == 1800 && pipWin->height() == 1000
+                                                            && dockAt(QRect(-900, 80, 800, 450)),
+                                                        "RAV-470: detached non-focusable PiP honors exact external rectangles and updates while open");
+                                                    mediaCtrl->handlePipRequest(QStringLiteral("pip_enter"), { true, false, {} });
+                                                    check(!hyprPlacement->pollActiveForTesting() && !hyprPlacement->placementApplied()
+                                                            && !hyprPlacement->captureGeometryBeforeHide(true)
+                                                            && pipWin->flags().testFlag(Qt::WindowDoesNotAcceptFocus) && !pipWin->transientParent(),
+                                                        "RAV-470: external dock without a rectangle yields to the desktop and never captures its geometry");
+                                                    mediaCtrl->handlePipRequest(QStringLiteral("pip_exit"));
+                                                    waitUntilHidden(pipWin);
+                                                    check(pipGeomStore->hasHyprlandGlobalPosition() && pipGeomStore->x() == 900 && pipGeomStore->y() == 140
+                                                            && pipGeomStore->width() == 560 && pipGeomStore->height() == 316,
+                                                        "RAV-470: closing a dock leaves normal geometry intact");
+                                                    mediaCtrl->enterPip(vidTab);
+                                                    check(pipWin->transientParent() == rootWindow && !pipWin->flags().testFlag(Qt::WindowDoesNotAcceptFocus)
+                                                            && wait_until([&]() {
+                                                                std::lock_guard<std::mutex> lock(mockMtx);
+                                                                return QRect(mockClientX, mockClientY, mockClientW, mockClientH) == QRect(900, 140, 560, 316);
+                                                            }),
+                                                        "RAV-470: normal PiP restores its parent, focus policy and remembered placement");
+
                                                     // RAVEL_DISABLE_HYPRLAND_PIP_IPC=1 cleanly falls back to pure xdg_toplevel with zero fake coords
                                                     mediaCtrl->exitPip(false);
                                                     QCoreApplication::processEvents();
@@ -13934,6 +13967,41 @@ void test_shell_handoff_and_peek_geometry_store()
             "RAV-56: ShellHandoff rejects `raise` with a URL");
     }
 
+    {
+        Ravel::ShellHandoff::ParsedRequest parsed;
+        QString error;
+        auto parse = [&](QByteArray const& line) {
+            error.clear();
+            return Ravel::ShellHandoff::parseRequestLine(line, parsed, &error);
+        };
+        check(parse(R"({"action":"pip_status"})") && parse(R"({"action":"pip_exit"})")
+                && parse(R"({"action":"pip_enter"})") && !parsed.pip.externallyDocked && !parsed.pip.noFocus
+                && parse(R"({"action":"pip_toggle","rect":{"x":-32768,"y":32768,"w":7680,"h":4320}})")
+                && parsed.pip.externallyDocked && parsed.pip.noFocus && parsed.pip.rect == QRect(-32768, 32768, 7680, 4320)
+                && parse(R"({"action":"pip_enter","external_dock":true,"no_focus":false})")
+                && parsed.pip.externallyDocked && !parsed.pip.noFocus && !parsed.pip.rect.isValid(),
+            "RAV-470: all PiP actions, defaults, implied docking and explicit no_focus false");
+        for (auto const* bad : {
+                 R"({"action":"pip_enter","url":""})",
+                 R"({"action":"pip_exit","external_dock":false})",
+                 R"({"action":"pip_status","no_focus":true})",
+                 R"({"action":"pip_enter","external_dock":1})",
+                 R"({"action":"pip_toggle","no_focus":"true"})",
+                 R"({"action":"pip_enter","rect":null})",
+                 R"({"action":"pip_enter","external_dock":false,"rect":{"x":0,"y":0,"w":280,"h":158}})",
+                 R"({"action":"pip_enter","rect":{"x":0,"w":280,"h":158}})",
+                 R"({"action":"pip_enter","rect":{"x":false,"y":0,"w":280,"h":158}})",
+                 R"({"action":"pip_enter","rect":{"x":0.1,"y":0,"w":280,"h":158}})",
+                 R"({"action":"pip_toggle","rect":{"x":-32769,"y":0,"w":280,"h":158}})",
+                 R"({"action":"pip_enter","rect":{"x":0,"y":32769,"w":280,"h":158}})",
+                 R"({"action":"pip_enter","rect":{"x":0,"y":0,"w":279,"h":158}})",
+                 R"({"action":"pip_enter","rect":{"x":0,"y":0,"w":280,"h":157}})",
+                 R"({"action":"pip_enter","rect":{"x":0,"y":0,"w":7681,"h":158}})",
+                 R"({"action":"pip_enter","rect":{"x":0,"y":0,"w":280,"h":4321}})",
+             })
+            check(!parse(bad) && !error.isEmpty(), "RAV-470: invalid PiP request rejected with a reason");
+    }
+
     // 2. Live Unix socket round-trip, 0700/0600 perms, live-peer protection, stale-socket recovery, and non-socket safety
     {
         // Use a short temp dir template so the Unix socket path always stays well under sockaddr_un::sun_path (108 bytes).
@@ -14012,6 +14080,59 @@ void test_shell_handoff_and_peek_geometry_store()
                 && received.at(2).first == QStringLiteral("open")
                 && received.at(2).second == longUrl,
             "RAV-31: live ShellHandoff emits only validated normalized requests");
+
+        auto exchange = [&](QByteArray request) {
+            QByteArray reply;
+            int const fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+            sockaddr_un addr {};
+            addr.sun_family = AF_UNIX;
+            if (fd < 0)
+                return reply;
+            std::memcpy(addr.sun_path, sockUtf8.constData(), static_cast<size_t>(sockUtf8.size()) + 1);
+            request.append('\n');
+            if (::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0
+                && ::send(fd, request.constData(), static_cast<size_t>(request.size()), MSG_NOSIGNAL) == request.size()) {
+                wait_until([&]() {
+                    char bytes[1024];
+                    auto const n = ::recv(fd, bytes, sizeof(bytes), MSG_DONTWAIT);
+                    if (n > 0)
+                        reply.append(bytes, n);
+                    return reply.endsWith('\n') || n == 0;
+                });
+            }
+            ::close(fd);
+            return reply;
+        };
+        Ravel::MediaController idle;
+        auto expected = idle.pipStateJson();
+        expected.insert(QStringLiteral("ok"), true);
+        expected.insert(QStringLiteral("active"), true);
+        expected.insert(QStringLiteral("tab_id"), 42);
+        expected.insert(QStringLiteral("title"), QStringLiteral("Video"));
+        expected.insert(QStringLiteral("has_video_candidate"), true);
+        expected.insert(QStringLiteral("is_playing"), true);
+        expected.insert(QStringLiteral("action"), QStringLiteral("pip_enter"));
+        expected.insert(QStringLiteral("externally_docked"), true);
+        expected.insert(QStringLiteral("no_focus"), true);
+        int calls = 0;
+        server.setPipRequestHandler([&](QString const& action, Ravel::PipOptions const& options) {
+            ++calls;
+            check(QThread::currentThread() == server.thread() && action == QStringLiteral("pip_enter")
+                    && options.externallyDocked && options.noFocus && options.rect == QRect(-400, 0, 400, 240),
+                "RAV-470: validated PiP request runs synchronously on the shell thread");
+            return expected;
+        });
+        auto const answer = exchange(R"({"action":"pip_enter","rect":{"x":-400,"y":0,"w":400,"h":240}})");
+        auto const invalid = QJsonDocument::fromJson(exchange(R"({"action":"pip_toggle","rect":{}})")).object();
+        check(answer == QJsonDocument(expected).toJson(QJsonDocument::Compact) + '\n'
+                && invalid.value(QStringLiteral("ok")) == QJsonValue(false)
+                && !invalid.value(QStringLiteral("error")).toString().isEmpty() && calls == 1 && received.size() == 3,
+            "RAV-470: one full JSON reply, invalid geometry never dispatched, no PiP launch signals");
+        for (auto const* action : { "open", "peek", "raise" })
+            check(exchange(Ravel::ShellHandoff::serializeRequestLine(QString::fromLatin1(action), {}).trimmed()) == "{\"ok\":true}\n",
+                "RAV-470: original launch reply stays unchanged");
+        check(received.size() == 6 && received.last().first == QStringLiteral("raise") && calls == 1,
+            "RAV-470: launches bypass the PiP handler");
 
         server.stop();
         check(!QFileInfo::exists(sockPath),

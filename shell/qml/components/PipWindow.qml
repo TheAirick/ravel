@@ -48,6 +48,11 @@ Window {
     property bool _waitingForEnterFrame: false
     property string _pendingExitAction: ""
     property Item _hostedWebView: null
+    // Keep the shown window's policy through the exit fade. The controller
+    // resets immediately, while this surface can still receive resize events.
+    property bool externallyDocked: false
+    property bool noFocus: false
+    property rect externalRect: Qt.rect(0, 0, 0, 0)
     property bool _geometryInitialized: false
     property bool _userInteracted: false
 
@@ -66,14 +71,15 @@ Window {
 
     title: qsTr("Picture-in-Picture \u2014 Ravel")
     flags: Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
-    transientParent: pipWin.mainWindow
+           | ((noFocus || externallyDocked) ? Qt.WindowDoesNotAcceptFocus : 0)
+    transientParent: externallyDocked ? null : pipWin.mainWindow
     color: "transparent"
     visible: false
 
     minimumWidth: 280
     minimumHeight: 158
-    maximumWidth: hyprlandPlacement.maxWidth
-    maximumHeight: hyprlandPlacement.maxHeight
+    maximumWidth: externallyDocked ? 7680 : hyprlandPlacement.maxWidth
+    maximumHeight: externallyDocked ? 4320 : hyprlandPlacement.maxHeight
     width: 420
     height: 236
 
@@ -93,6 +99,17 @@ Window {
     }
 
     function applyInitialGeometry() {
+        if (externallyDocked) {
+            if (externalRect.width > 0) {
+                pipWin.width = externalRect.width
+                pipWin.height = externalRect.height
+                if (!hyprlandPlacement.waylandPlatform) {
+                    pipWin.x = externalRect.x
+                    pipWin.y = externalRect.y
+                }
+            }
+            return
+        }
         if (mainWindow && mainWindow.screen && pipWin.screen !== mainWindow.screen)
             pipWin.screen = mainWindow.screen
         var rawW = geometryStore ? geometryStore.width : 420
@@ -119,7 +136,7 @@ Window {
     }
 
     function persistCurrentGeometry(saveImmediately) {
-        if (!_geometryInitialized || !geometryStore)
+        if (externallyDocked || !_geometryInitialized || !geometryStore)
             return
         if (hyprlandPlacement.hyprlandActive && pipWin.visible) {
             if (hyprlandPlacement.captureGeometryBeforeHide(Boolean(saveImmediately)))
@@ -232,10 +249,35 @@ Window {
         beginExitTransition()
     }
 
+    function startPlacement() {
+        _geometryInitialized = true
+        hyprlandPlacement.onPipShown(
+            pipWin.width, pipWin.height,
+            Boolean(!externallyDocked && geometryStore && geometryStore.hasHyprlandGlobalPosition),
+            geometryStore ? geometryStore.x : 0,
+            geometryStore ? geometryStore.y : 0,
+            externallyDocked, externalRect)
+    }
+
     function syncPipVisibility() {
         var wantVisible = (mediaController !== null && mediaController.pipActive)
         if (wantVisible) {
             transitionPipTabId = mediaController.pipTabId
+            var rect = mediaController.pipExternalRect
+            var reposition = externallyDocked !== mediaController.pipExternallyDocked
+                || externalRect.x !== rect.x || externalRect.y !== rect.y
+                || externalRect.width !== rect.width || externalRect.height !== rect.height
+            if (reposition || !pipWin.visible) {
+                geometrySaveDebounce.stop()
+                _geometryInitialized = false
+                _userInteracted = false
+                externallyDocked = mediaController.pipExternallyDocked
+                externalRect = rect
+                applyInitialGeometry()
+                if (pipWin.visible)
+                    startPlacement()
+            }
+            noFocus = mediaController.pipNoFocus
             if (pipTransitionExiting) {
                 exitTransitionAnim.stop()
                 _pendingExitAction = ""
@@ -244,10 +286,7 @@ Window {
                 return
             }
             if (!pipWin.visible) {
-                _geometryInitialized = false
-                _userInteracted = false
                 _pendingExitAction = ""
-                applyInitialGeometry()
                 if (Motion.reducedMotion) {
                     _waitingForEnterFrame = false
                     cardOpacity = 1.0
@@ -259,13 +298,7 @@ Window {
                     enterFallbackTimer.restart()
                 }
                 pipWin.visible = true
-                _geometryInitialized = true
-                hyprlandPlacement.onPipShown(
-                    pipWin.width,
-                    pipWin.height,
-                    Boolean(geometryStore && geometryStore.hasHyprlandGlobalPosition),
-                    geometryStore ? geometryStore.x : 0,
-                    geometryStore ? geometryStore.y : 0)
+                startPlacement()
                 syncHostedWebViewRef()
             }
         } else if (pipWin.visible) {
@@ -426,6 +459,9 @@ Window {
                 _geometryInitialized = false
             }
             hyprlandPlacement.onPipHidden()
+            externallyDocked = false
+            noFocus = false
+            externalRect = Qt.rect(0, 0, 0, 0)
             hoverHideTimer.stop()
             pipHovered = false
             scrubDragging = false

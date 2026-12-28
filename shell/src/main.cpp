@@ -1835,6 +1835,12 @@ int main(int argc, char* argv[])
             bool alreadyRunning = false;
             if (shellHandoff.startListening(activeHandoffSocketPath, &listenErr, &alreadyRunning)) {
                 QPointer<QObject> safeRootObj(engine.rootObjects().first());
+                QPointer<Ravel::MediaController> media(safeRootObj->findChild<Ravel::MediaController*>(QStringLiteral("mediaController")));
+                shellHandoff.setPipRequestHandler([media](QString const& action, Ravel::PipOptions const& options) {
+                    if (media)
+                        return media->handlePipRequest(action, options);
+                    return QJsonObject { { QStringLiteral("ok"), false }, { QStringLiteral("error"), QStringLiteral("Picture-in-Picture is unavailable") } };
+                });
                 QObject::connect(&shellHandoff, &Ravel::ShellHandoff::requestReceived, &app, [safeRootObj, config](QString const& action, QString const& url) {
                     if (!safeRootObj)
                         return;

@@ -1100,3 +1100,67 @@ fn rav291_a_snapshot_without_a_tab_says_to_name_one() {
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(stderr.contains("--tab <number>"), "{stderr}");
 }
+
+#[test]
+fn pip_handoff_round_trip() {
+    use std::io::BufRead;
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("ravel")).unwrap();
+    let path = dir.path().join("ravel/shell-handoff.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    let active = r#"{"ok":true,"action":"pip_enter","active":true,"tab_id":42,"title":"Video","is_playing":true,"has_video_candidate":true,"externally_docked":true,"no_focus":true,"window_class":"com.ravelbrowser.ravel","window_title":"Picture-in-Picture \u2014 Ravel"}"#;
+    let failed = r#"{"ok":false,"action":"pip_toggle","error":"no_video_candidate","active":false,"tab_id":-1,"title":"","is_playing":false,"has_video_candidate":false,"externally_docked":false,"no_focus":false,"window_class":"com.ravelbrowser.ravel","window_title":"Picture-in-Picture \u2014 Ravel"}"#;
+    let server = thread::spawn(move || {
+        for (request, reply) in [
+            (
+                r#"{"action":"pip_enter","rect":{"x":-20,"y":0,"w":280,"h":158}}"#,
+                active,
+            ),
+            (
+                r#"{"action":"pip_exit"}"#,
+                r#"{"ok":true,"action":"pip_exit","active":false,"has_video_candidate":true}"#,
+            ),
+            (r#"{"action":"pip_toggle"}"#, failed),
+        ] {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            assert_eq!(line, format!("{request}\n"));
+            writeln!(stream, "{reply}").unwrap();
+        }
+    });
+    let enter = ProcessCommand::new(ravel_bin())
+        .env_remove("RAVEL_HANDOFF_SOCKET")
+        .env("XDG_RUNTIME_DIR", dir.path())
+        .args(["pip", "enter", "--dock-rect", "-20,0,280,158", "--json"])
+        .output()
+        .unwrap();
+    assert!(enter.status.success());
+    assert_eq!(enter.stdout, format!("{active}\n").as_bytes());
+    let exit = ProcessCommand::new(ravel_bin())
+        .env("RAVEL_HANDOFF_SOCKET", &path)
+        .args(["pip", "exit"])
+        .output()
+        .unwrap();
+    assert!(exit.status.success());
+    assert!(String::from_utf8_lossy(&exit.stdout).contains("Picture-in-Picture is off"));
+    let toggle = ProcessCommand::new(ravel_bin())
+        .env("RAVEL_HANDOFF_SOCKET", dir.path().join("wrong"))
+        .args(["pip", "toggle", "--json", "--socket"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert_eq!(toggle.status.code(), Some(1));
+    assert_eq!(toggle.stdout, format!("{failed}\n").as_bytes());
+    server.join().unwrap();
+    let missing = ProcessCommand::new(ravel_bin())
+        .args(["pip", "status", "--json", "--socket"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert_eq!(missing.status.code(), Some(1));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&missing.stdout).unwrap(),
+        serde_json::json!({"ok":false,"error":"shell_not_running"})
+    );
+}

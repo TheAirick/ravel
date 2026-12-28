@@ -1,6 +1,9 @@
 #pragma once
 
+#include "media/PipOptions.h"
+
 #include <QByteArray>
+#include <QJsonObject>
 #include <QObject>
 #include <QSocketNotifier>
 #include <QString>
@@ -9,6 +12,7 @@
 #include <cstddef>
 #include <functional>
 #include <sys/types.h>
+#include <utility>
 #include <vector>
 
 namespace Ravel {
@@ -65,7 +69,12 @@ public:
     struct ParsedRequest {
         QString action;
         QString normalizedUrl;
+        PipOptions pip;
     };
+
+    // Unlike a launch, PiP acts before answering and must never be retried automatically.
+    using PipRequestHandler = std::function<QJsonObject(QString const&, PipOptions const&)>;
+    void setPipRequestHandler(PipRequestHandler handler) { m_pipHandler = std::move(handler); }
 
     explicit ShellHandoff(QObject* parent = nullptr);
     ~ShellHandoff() override;
@@ -136,6 +145,8 @@ private:
     bool handleClientReadable(PendingClient* client);
     // Answers and closes. False: the answer couldn't be delivered, the client no longer waits for it.
     bool finishClient(PendingClient* client, bool ok, QString const& errorMessage);
+    bool finishClient(PendingClient* client, QJsonObject const& reply);
+    PipRequestHandler m_pipHandler;
     void destroyClient(PendingClient* client);
 
     int m_listenFd { -1 };

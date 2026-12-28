@@ -159,7 +159,9 @@ public:
         int desiredHeight,
         bool hasSavedGlobalPos,
         int savedX,
-        int savedY);
+        int savedY,
+        bool externallyDocked,
+        QRect const& externalRect);
     Q_INVOKABLE void onPipHidden();
     Q_INVOKABLE void notifyUserInteractionStarted();
     Q_INVOKABLE void scheduleGeometryCapture();
@@ -210,6 +212,7 @@ private:
     bool m_captureInFlight { false };
     int m_pollElapsedMs { 0 };
 
+    bool m_externallyDocked { false };
     QSize m_pendingDesiredSize { PipGeometryStore::kDefaultWidth, PipGeometryStore::kDefaultHeight };
     bool m_pendingHasSavedGlobal { false };
     QPoint m_pendingSavedPos;

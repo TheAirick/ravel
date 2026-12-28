@@ -13025,6 +13025,48 @@ void test_rav74_ctrl_tab_visible_and_awake()
     }
 }
 
+void test_pip_handoff()
+{
+    Ravel::TabManager tabs;
+    Ravel::MediaController media;
+    media.setTabManager(&tabs);
+    int raises = 0;
+    QObject::connect(&media, &Ravel::MediaController::raiseWindowRequested, [&]() { ++raises; });
+    int const video = tabs.createTab(QStringLiteral("https://video.example/watch"), true);
+    Ravel::PipOptions const dock { true, true, QRect(-960, 50, 960, 540) };
+    auto const missing = media.handlePipRequest(QStringLiteral("pip_toggle"), dock);
+    check(!missing.value("ok").toBool() && missing.value("error").toString() == QStringLiteral("no_video_candidate")
+            && !missing.value("active").toBool() && !missing.value("has_video_candidate").toBool()
+            && !media.pipExternallyDocked() && !media.pipNoFocus(),
+        "RAV-470: no video gives an immediate failure without leaving pending dock settings");
+    media.setMediaStateForTesting(video, {
+        { QStringLiteral("title"), QStringLiteral("Lecture") },
+        { QStringLiteral("hasVideo"), true },
+        { QStringLiteral("isPlaying"), true },
+    });
+    auto const status = media.handlePipRequest(QStringLiteral("pip_status"));
+    check(status.value("ok").toBool() && status.value("has_video_candidate").toBool() && !media.pipActive(),
+        "RAV-470: status sees the active video without opening PiP");
+    auto const entered = media.handlePipRequest(QStringLiteral("pip_enter"), dock);
+    check(entered.value("ok").toBool() && entered.value("active").toBool() && entered.value("tab_id").toInt() == video
+            && entered.value("title").toString() == QStringLiteral("Lecture") && entered.value("is_playing").toBool()
+            && entered.value("externally_docked").toBool() && entered.value("no_focus").toBool()
+            && media.pipHasExternalRect() && media.pipExternalRect() == dock.rect,
+        "RAV-470: enter returns the docked video's real state");
+    media.handlePipRequest(QStringLiteral("pip_enter"), { true, false, {} });
+    check(media.pipTabId() == video && media.pipExternallyDocked() && !media.pipNoFocus() && !media.pipHasExternalRect(),
+        "RAV-470: entering again updates placement and honors explicit no_focus false");
+    auto const closed = media.handlePipRequest(QStringLiteral("pip_toggle"), dock);
+    check(closed.value("ok").toBool() && !closed.value("active").toBool() && !media.pipExternallyDocked()
+            && !media.pipHasExternalRect() && !media.pipNoFocus() && media.handlePipRequest(QStringLiteral("pip_exit")).value("ok").toBool(),
+        "RAV-470: toggle exits and another exit succeeds");
+    media.handlePipRequest(QStringLiteral("pip_toggle"), dock);
+    media.handlePipRequest(QStringLiteral("pip_exit"));
+    check(media.togglePip() && !media.pipExternallyDocked() && !media.pipNoFocus() && !media.pipHasExternalRect() && raises == 0,
+        "RAV-470: handoff never raises Ravel and the shortcut opens normal PiP after exit");
+    media.exitPip(false);
+}
+
 void test_rav74_manual_vs_auto_pip_return()
 {
     Ravel::RavelConfig cfg(false);
@@ -15336,6 +15378,7 @@ int main(int argc, char* argv[])
     test_session_backup_and_recovery();
     test_before_unload_close_and_quit();
     test_rav74_ctrl_tab_visible_and_awake();
+    test_pip_handoff();
     test_rav74_manual_vs_auto_pip_return();
     test_rav74_auto_pip_just_paused_video();
     test_rav74_cross_site_favicon_clearing();

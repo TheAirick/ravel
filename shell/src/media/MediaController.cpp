@@ -1012,6 +1012,7 @@ void MediaController::setTabManager(TabManager* manager)
     m_tabStates.clear();
     m_lastEssentialActiveSpace.clear();
     m_previousActiveTabId = -1;
+    m_pipOptions = {};
     m_pipActive = false;
     m_pipTabId = -1;
     m_autoPipSuppressedTabId = -1;
@@ -3874,12 +3875,65 @@ void MediaController::applyPipVideoCss(int tabId, bool enable)
     tab->webView->runJavaScript(build_pip_css_script(enable));
 }
 
+// A handoff can only act on a known video. The shortcut also probes untracked
+// pages asynchronously, which could open PiP after a negative socket reply.
+int MediaController::pipCandidate() const
+{
+    if (!m_tabManager)
+        return -1;
+    auto eligible = [this](int id) {
+        auto const* tab = m_tabManager->tabById(id);
+        auto const it = m_tabStates.constFind(id);
+        return tab && !tab->inMiniRavel && !isPrivateMediaTab(id)
+            && it != m_tabStates.constEnd() && it->hasVideo;
+    };
+    if (m_pipActive)
+        return eligible(m_pipTabId) ? m_pipTabId : -1;
+    int const active = m_tabManager->activeTabId();
+    if (eligible(active))
+        return active;
+    return eligible(m_mediaTabId) ? m_mediaTabId : -1;
+}
+
+QJsonObject MediaController::pipStateJson() const
+{
+    bool const publicPip = m_pipActive && !isPrivateMediaTab(m_pipTabId);
+    return {
+        { QStringLiteral("active"), m_pipActive },
+        { QStringLiteral("tab_id"), publicPip ? m_pipTabId : -1 },
+        { QStringLiteral("title"), publicPip ? pipTitle() : QString() },
+        { QStringLiteral("is_playing"), publicPip && pipIsPlaying() },
+        { QStringLiteral("has_video_candidate"), hasPipCandidate() },
+        { QStringLiteral("externally_docked"), pipExternallyDocked() },
+        { QStringLiteral("no_focus"), pipNoFocus() },
+        { QStringLiteral("window_class"), QStringLiteral("com.ravelbrowser.ravel") },
+        { QStringLiteral("window_title"), QStringLiteral("Picture-in-Picture \u2014 Ravel") },
+    };
+}
+
+QJsonObject MediaController::handlePipRequest(QString const& action, PipOptions const& options)
+{
+    bool ok = true;
+    if (action == QStringLiteral("pip_exit") || (action == QStringLiteral("pip_toggle") && m_pipActive)) {
+        exitPip(false);
+    } else if (action == QStringLiteral("pip_enter") || action == QStringLiteral("pip_toggle")) {
+        int const id = m_pipActive ? m_pipTabId : pipCandidate();
+        ok = id >= 0 && enterPipInternal(id, false, options);
+    }
+    auto reply = pipStateJson();
+    reply.insert(QStringLiteral("action"), action);
+    reply.insert(QStringLiteral("ok"), ok);
+    if (!ok)
+        reply.insert(QStringLiteral("error"), QStringLiteral("no_video_candidate"));
+    return reply;
+}
+
 bool MediaController::enterPip(int tabId)
 {
     return enterPipInternal(tabId, /*openedByAuto=*/false);
 }
 
-bool MediaController::enterPipInternal(int tabId, bool openedByAuto)
+bool MediaController::enterPipInternal(int tabId, bool openedByAuto, PipOptions const& options)
 {
     if (!m_tabManager)
         return false;
@@ -3919,6 +3973,17 @@ bool MediaController::enterPipInternal(int tabId, bool openedByAuto)
         return false;
     }
 
+    if (m_pipActive && m_pipTabId == targetTabId) {
+        if (!openedByAuto) {
+            m_pipOpenedByAuto = false;
+            if (m_pipOptions != options) {
+                m_pipOptions = options;
+                emit pipStateChanged();
+            }
+        }
+        return true;
+    }
+
     auto const* tab = m_tabManager->tabById(targetTabId);
     // A page in Mini Ravel already floats in a window of its own (RAV-192).
     if (!tab || tab->inMiniRavel)
@@ -3939,12 +4004,6 @@ bool MediaController::enterPipInternal(int tabId, bool openedByAuto)
     if (!tab || !tab->isLoaded)
         return false;
 
-    if (m_pipActive && m_pipTabId == targetTabId) {
-        if (!openedByAuto)
-            m_pipOpenedByAuto = false;
-        return true;
-    }
-
     if (m_pipActive && m_pipTabId >= 0 && m_pipTabId != targetTabId) {
         applyPipVideoCss(m_pipTabId, false);
         m_tabManager->setTabInPip(m_pipTabId, false);
@@ -3959,6 +4018,7 @@ bool MediaController::enterPipInternal(int tabId, bool openedByAuto)
     }
 
     m_pipTabId = targetTabId;
+    m_pipOptions = options;
     m_pipActive = true;
     m_pipOpenedByAuto = openedByAuto;
     auto& pipSt = m_tabStates[targetTabId];
@@ -4026,6 +4086,7 @@ void MediaController::exitPip(bool focusSourceTab)
     if (!m_pipActive)
         return;
     int const prevTabId = m_pipTabId;
+    m_pipOptions = {};
     m_pipActive = false;
     m_pipTabId = -1;
     m_pipOpenedByAuto = false;
@@ -4094,7 +4155,7 @@ void MediaController::returnToPipTab()
     if (!m_pipActive)
         return;
     m_autoPipSuppressedTabId = -1;
-    exitPip(true);
+    exitPip(!pipNoFocus() && !pipExternallyDocked());
 }
 
 void MediaController::pipTogglePlayPause()

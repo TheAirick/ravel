@@ -1,6 +1,7 @@
 pub mod launchers;
 pub mod mcp;
 pub mod memory;
+pub mod pip;
 mod public_read;
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -60,6 +61,12 @@ pub struct CliArgs {
 /// Supported `ravel` subcommands.
 #[derive(Debug, Clone, Subcommand, PartialEq, Eq)]
 pub enum CliCommand {
+    /// Control Picture-in-Picture in the running browser through shell-handoff.sock.
+    Pip {
+        #[command(subcommand)]
+        command: pip::PipCommand,
+    },
+
     /// Inspect local configuration, automation kill switch, live `raveld` daemon status, and the
     /// memory Ravel really uses (private memory counted once, the same numbers as Settings →
     /// Performance).
@@ -989,6 +996,11 @@ fn fill_target_and_text(
 /// Builds a versioned [`RequestEnvelope`] for any [`CliCommand`].
 pub fn build_request_envelope(command: &CliCommand) -> Result<RequestEnvelope, CliError> {
     let ipc_command = match command {
+        CliCommand::Pip { .. } => {
+            return Err(CliError::InvalidArgument(
+                "Picture-in-Picture uses the running browser's handoff socket".to_owned(),
+            ))
+        }
         CliCommand::Status { .. } => Command::Status,
         CliCommand::Open {
             url,
@@ -1367,6 +1379,9 @@ pub(crate) fn run_with_socket_overrides(
     daemon_socket_override: Option<PathBuf>,
     automation_socket_override: Option<PathBuf>,
 ) -> Result<String, CliError> {
+    if let CliCommand::Pip { command } = args.command {
+        return pip::run(command, args.socket, args.json);
+    }
     // Needs no config (a broken config.toml must not stop someone disconnecting a launcher).
     if let CliCommand::Launchers { command } = &args.command {
         return run_launchers(command, args.json);
