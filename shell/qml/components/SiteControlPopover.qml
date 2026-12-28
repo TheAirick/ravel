@@ -46,6 +46,7 @@ GlassPopup {
     property bool _scrollToThisSiteOnOpen: false
     property string _openWorkspaceId: ""
 
+    readonly property int radius: Theme.glassRadius
     readonly property bool hasSubmenuOpen: siteControls.hasOpenHostedFlyout
     readonly property int contentW: Math.max(180, Theme.siteControlsW - 2 * Theme.popoutPad)
     readonly property int tileGap: 6
