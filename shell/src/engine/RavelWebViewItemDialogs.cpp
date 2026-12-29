@@ -69,7 +69,9 @@ void RavelWebViewItem::handleExternalUrlConfirmationInternal(
     QString const& handlerId,
     Function<void(bool)> onComplete)
 {
-    if (!ExternalProtocolHandler::isAllowedExternalUrl(targetUrl)) {
+    // FIX-04 (L4-51): Reject background/inactive-Space external app launch requests before
+    // checking Always Allow so hidden tabs can never silently launch desktop apps.
+    if (!isVisible() || m_crashed || !ExternalProtocolHandler::isAllowedExternalUrl(targetUrl)) {
         if (onComplete)
             onComplete(false);
         return;
@@ -80,8 +82,10 @@ void RavelWebViewItem::handleExternalUrlConfirmationInternal(
     QString const cleanHandlerId = handlerId.trimmed();
     bool const isPrivate = isPageViewPrivate();
     QString const spaceId = m_workspaceId.trimmed();
+    bool const isMailto = (scheme == QStringLiteral("mailto"));
 
-    if (!originKey.isEmpty() && !cleanHandlerId.isEmpty()
+    // FIX-04 (L4-01): mailto: ALWAYS requires explicit user confirmation (never auto-launched).
+    if (!isMailto && !originKey.isEmpty() && !cleanHandlerId.isEmpty()
         && ExternalProtocolHandler::instance()->isAlwaysAllowed(originKey, scheme, cleanHandlerId, isPrivate, spaceId)) {
         if (onComplete)
             onComplete(true);
@@ -97,8 +101,9 @@ void RavelWebViewItem::handleExternalUrlConfirmationInternal(
     m_externalAppPromptHandlerId = cleanHandlerId;
     m_externalAppPromptSpaceId = spaceId;
     m_externalAppPromptIsPrivate = isPrivate;
-    // Private Spaces fail closed when Space ID is unknown; opaque origins cannot be remembered.
-    m_externalAppPromptCanAlwaysAllow = !originKey.isEmpty()
+    // Private Spaces fail closed when Space ID is unknown; opaque origins and mailto: cannot be remembered.
+    m_externalAppPromptCanAlwaysAllow = !isMailto
+        && !originKey.isEmpty()
         && !cleanHandlerId.isEmpty()
         && (!isPrivate || !spaceId.isEmpty());
     m_externalAppPromptNavGen = m_navigationGeneration;
@@ -159,8 +164,7 @@ void RavelWebViewItem::cancelPendingExternalAppPrompt(bool answerDeny)
         callback(false);
 }
 
-#ifdef RAVEL_UNIT_TESTS
-void RavelWebViewItem::requestExternalAppConfirmationForTesting(
+void RavelWebViewItem::requestExternalAppConfirmation(
     QString const& targetUrl,
     QString const& initiatorOrigin,
     QString const& appName,
@@ -169,11 +173,24 @@ void RavelWebViewItem::requestExternalAppConfirmationForTesting(
 {
     Function<void(bool)> cb;
     if (onComplete) {
-        cb = [fn = std::move(onComplete)](bool allow) {
-            fn(allow);
+        auto holder = std::make_shared<std::function<void(bool)>>(std::move(onComplete));
+        cb = [holder = std::move(holder)](bool allow) {
+            if (holder && *holder)
+                (*holder)(allow);
         };
     }
     handleExternalUrlConfirmationInternal(targetUrl, initiatorOrigin, appName, handlerId, move(cb));
+}
+
+#ifdef RAVEL_UNIT_TESTS
+void RavelWebViewItem::requestExternalAppConfirmationForTesting(
+    QString const& targetUrl,
+    QString const& initiatorOrigin,
+    QString const& appName,
+    QString const& handlerId,
+    std::function<void(bool)> onComplete)
+{
+    requestExternalAppConfirmation(targetUrl, initiatorOrigin, appName, handlerId, std::move(onComplete));
 }
 #endif
 

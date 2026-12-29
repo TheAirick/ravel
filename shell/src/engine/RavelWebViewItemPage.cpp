@@ -367,6 +367,7 @@ bool RavelWebViewItem::applyUrlChange(QString const& serialized)
     m_hasRecentCtrlWheel = false;
     m_url = serialized;
     clearFaviconIfCrossSite(prevUrl, serialized);
+    updateConnectionSecure();
     emit urlChanged();
     return true;
 }
@@ -634,6 +635,7 @@ void RavelWebViewItem::ensurePageView()
         resetHiddenCursor();
         resetFindState();
         setLoadProgress(0.0);
+        updateConnectionSecure();
         emit navigationStarted();
     };
 
@@ -671,8 +673,10 @@ void RavelWebViewItem::ensurePageView()
             return;
         if (m_pageView)
             m_pageView->has_committed_document = true;
-        if (!applyUrlChange(serialized))
+        if (!applyUrlChange(serialized)) {
             clearFaviconIfCrossSite(m_url, serialized);
+            updateConnectionSecure();
+        }
         m_autoAcceptAgentNavigationBeforeUnload = false;
         m_agentNavBeforeUnloadTimer.stop();
         updateWebContentPid();
@@ -716,6 +720,7 @@ void RavelWebViewItem::ensurePageView()
         safeCommitThis->m_hasRecentCtrlWheel = false;
         safeCommitThis->m_pageView->has_committed_document = true;
         safeCommitThis->m_zoomCameWithPage = false;
+        safeCommitThis->updateConnectionSecure();
         if (!committed.isEmpty())
             emit safeCommitThis->navigationCommitted(committed);
     };

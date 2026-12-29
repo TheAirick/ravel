@@ -110,7 +110,10 @@ Window {
     readonly property string hoveredUrl: isSettingsMode ? "" : (activeWebView && activeWebView.hoveredUrl ? activeWebView.hoveredUrl : "")
     readonly property string presentationMode: activeWebView && activeWebView.presentationMode ? activeWebView.presentationMode : "none"
     readonly property bool urlBarFocused: peekUrlInput.activeFocus
-    readonly property string hostLabel: isSettingsMode ? qsTr("Settings") : extractDisplayHost(currentUrl)
+    readonly property var peekParts: isSettingsMode
+        ? ({ host: qsTr("Settings"), path: "", kind: "internal", secure: true, showMore: false })
+        : RavelConfig.urlDisplayParts(currentUrl)
+    readonly property string hostLabel: isSettingsMode ? qsTr("Settings") : String(peekParts.host || "")
     readonly property string editableUrl: {
         var s = currentUrl ? currentUrl.trim() : ""
         if (s.length === 0 || s.toLowerCase() === "about:blank")
@@ -118,7 +121,18 @@ Window {
         return s
     }
     readonly property string searchPlaceholder: qsTr("Search with %1 or enter URL").arg(RavelConfig.searchEngineDisplayName)
-    readonly property bool isInsecure: !isSettingsMode && currentUrl.toLowerCase().startsWith("http://")
+    readonly property bool isInsecure: {
+        if (isSettingsMode || !currentUrl || currentUrl.length === 0)
+            return false
+        var kind = String(peekParts.kind || "blank")
+        if (kind === "file" || kind === "blank" || kind === "internal")
+            return false
+        if (!Boolean(peekParts.secure))
+            return true
+        if (kind === "web" && activeWebView && !Boolean(activeWebView.connectionSecure))
+            return true
+        return false
+    }
     readonly property string resolvedSpaceId: sourceWorkspaceId.length > 0
         ? sourceWorkspaceId
         : (tabManager ? tabManager.activeWorkspaceId : "default")
@@ -266,30 +280,6 @@ Window {
         }
         var hashIdx = raw ? raw.indexOf("#") : -1
         return hashIdx >= 0 ? raw.slice(hashIdx + 1).trim().toLowerCase() : ""
-    }
-
-    function extractDisplayHost(raw) {
-        if (!raw)
-            return ""
-        var s = raw.trim()
-        if (s.length === 0 || s === "about:blank")
-            return ""
-        if (isInternalSettingsUrl(s))
-            return qsTr("Settings")
-        if (s.toLowerCase().indexOf("data:") === 0)
-            return "data"
-        var schemeEnd = s.indexOf("://")
-        var rest = schemeEnd >= 0 ? s.slice(schemeEnd + 3) : s
-        var slashIdx = rest.indexOf("/")
-        var hostPort = slashIdx >= 0 ? rest.slice(0, slashIdx) : rest
-        var atIdx = hostPort.lastIndexOf("@")
-        if (atIdx >= 0)
-            hostPort = hostPort.slice(atIdx + 1)
-        var colonIdx = hostPort.indexOf(":")
-        var host = colonIdx >= 0 ? hostPort.slice(0, colonIdx) : hostPort
-        if (host.toLowerCase().indexOf("www.") === 0 && host.length > 4)
-            host = host.slice(4)
-        return host.length > 0 ? host : s
     }
 
     function applyInitialGeometry() {
@@ -1618,7 +1608,8 @@ Window {
                             font.pixelSize: 12
                             font.weight: peekWin.hostLabel.length > 0 ? Theme.fontWeightSemiBold : Theme.fontWeightRegular
                             font.hintingPreference: Font.PreferNoHinting
-                            elide: Text.ElideRight
+                            textFormat: Text.PlainText
+                            elide: Text.ElideLeft
                             Layout.maximumWidth: peekUrlPill.width * 0.48
                         }
 
@@ -1642,6 +1633,7 @@ Window {
                             font.pixelSize: 12
                             font.weight: Theme.fontWeightRegular
                             font.hintingPreference: Font.PreferNoHinting
+                            textFormat: Text.PlainText
                             elide: Text.ElideRight
                         }
 
@@ -1691,8 +1683,10 @@ Window {
                         font.hintingPreference: Font.PreferNoHinting
                         clip: true
                         selectByMouse: true
+                        maximumLength: 4096
                         opacity: peekWin.urlBarFocused ? 1.0 : 0.0
                         text: peekWin.editableUrl
+                        property int _prevEditLen: 0
 
                         Behavior on opacity {
                             enabled: Motion.scale > 0.0
@@ -1706,9 +1700,35 @@ Window {
                         onActiveFocusChanged: {
                             if (activeFocus) {
                                 text = peekWin.editableUrl
+                                _prevEditLen = text.length
                                 selectAll()
                             } else {
                                 text = peekWin.editableUrl
+                                _prevEditLen = text.length
+                            }
+                        }
+
+                        onTextEdited: {
+                            if (text.length - _prevEditLen > 2) {
+                                var clean = RavelConfig.sanitizePastedAddress(text)
+                                if (clean !== text) {
+                                    var pos = Math.min(cursorPosition, clean.length)
+                                    text = clean
+                                    cursorPosition = pos
+                                }
+                            }
+                            _prevEditLen = text.length
+                        }
+
+                        Keys.onPressed: function(event) {
+                            if (event.matches(StandardKey.Paste) && peekWin.tabManager && peekWin.tabManager.sanitizedClipboardAddress) {
+                                var clean = peekWin.tabManager.sanitizedClipboardAddress()
+                                if (selectionStart !== selectionEnd)
+                                    remove(selectionStart, selectionEnd)
+                                if (clean.length > 0)
+                                    insert(cursorPosition, clean)
+                                _prevEditLen = text.length
+                                event.accepted = true
                             }
                         }
 

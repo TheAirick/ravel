@@ -3,7 +3,9 @@
 #include "config/HostEnvironment.h"
 #include "config/SafeFileRead.h"
 #include "engine/RavelWebApplication.h"
+#include "engine/RavelWebViewItem.h"
 #include "engine/StringUtils.h"
+#include "model/UrlDisplayParts.h"
 
 #include <LibURL/URL.h>
 #include <LibWebView/Application.h>
@@ -53,6 +55,46 @@ public:
     void launch(URL::URL const& url, LaunchCallback callback) const override
     {
         QString const serialized = qstring_from_ak_string(url.serialize());
+        // FIX-04 (L4-01 / L4-51): Upstream Ladybird uses ExternalURLAction::Launch for mailto:,
+        // bypassing on_request_external_url_confirmation. Intercept mailto: here and ALWAYS require
+        // an explicit user confirmation prompt on a visible, non-crashed foreground view.
+        if (ExternalProtocolHandler::extractScheme(serialized) == QStringLiteral("mailto")) {
+            RavelWebViewItem* targetView = nullptr;
+            if (QObject* tm = ExternalProtocolHandler::instance()->tabManager()) {
+                if (auto* active = qobject_cast<RavelWebViewItem*>(tm->property("activeWebView").value<QObject*>());
+                    active && active->isVisible() && !active->crashed()) {
+                    targetView = active;
+                }
+            }
+            if (!targetView) {
+                for (RavelWebViewItem* v : RavelWebViewRegistry::instance()->views()) {
+                    if (!v || !v->isVisible() || v->crashed())
+                        continue;
+                    if (v->hasActiveFocus() || !targetView)
+                        targetView = v;
+                }
+            }
+            if (!targetView) {
+                if (callback)
+                    callback(false);
+                return;
+            }
+            auto cbPtr = std::make_shared<LaunchCallback>(move(callback));
+            auto infoCopy = m_info;
+            targetView->requestExternalAppConfirmation(
+                serialized,
+                targetView->url(),
+                infoCopy.appName,
+                infoCopy.handlerId,
+                [infoCopy = std::move(infoCopy), serialized, cbPtr = std::move(cbPtr)](bool allowed) mutable {
+                    bool ok = false;
+                    if (allowed)
+                        ok = ExternalProtocolHandler::instance()->launchBoundHandler(infoCopy, serialized);
+                    if (cbPtr && *cbPtr)
+                        (*cbPtr)(ok);
+                });
+            return;
+        }
         bool const ok = ExternalProtocolHandler::instance()->launchBoundHandler(m_info, serialized);
         if (callback)
             callback(ok);
@@ -104,6 +146,7 @@ QSet<QString> const& dispatcherBasenames()
 {
     static QSet<QString> const kDispatchers = {
         QStringLiteral("xdg-open"),
+        QStringLiteral("xdg-email"),
         QStringLiteral("gio"),
         QStringLiteral("gtk-launch"),
         QStringLiteral("exo-open"),
@@ -641,6 +684,20 @@ void scanMimeInfoCacheFile(
     }
 }
 
+bool isRavelDesktopNormId(QString const& normId)
+{
+    if (normId == QStringLiteral("ravel")
+        || normId == QStringLiteral("ravel-shell")
+        || normId.startsWith(QStringLiteral("ravel-"))) {
+        return true;
+    }
+    for (QString const& seg : normId.split(QLatin1Char('.'), Qt::SkipEmptyParts)) {
+        if (seg == QStringLiteral("ravel") || seg == QStringLiteral("ravel-shell"))
+            return true;
+    }
+    return false;
+}
+
 bool isSelfRavelDesktop(
     QString const& desktopId,
     QString const& filePath,
@@ -651,12 +708,8 @@ bool isSelfRavelDesktop(
     QString const normId = normalizeDesktopId(desktopId);
     if (!env.selfDesktopId.isEmpty() && normId == normalizeDesktopId(env.selfDesktopId))
         return true;
-    if (normId.startsWith(QStringLiteral("ravel")))
+    if (isRavelDesktopNormId(normId))
         return true;
-    for (QString const& seg : normId.split(QLatin1Char('.'), Qt::SkipEmptyParts)) {
-        if (seg == QStringLiteral("ravel") || seg == QStringLiteral("ravel-shell"))
-            return true;
-    }
     if (!env.selfDesktopFile.isEmpty() && !filePath.isEmpty()) {
         QString const a = canonicalExistingFile(filePath);
         QString const b = canonicalExistingFile(env.selfDesktopFile);
@@ -1161,12 +1214,8 @@ bool ExternalProtocolHandler::isLoopbackDesktopId(QString const& desktopId, QStr
         return false;
     if (!selfDesktopId.isEmpty() && norm == normalizeDesktopId(selfDesktopId))
         return true;
-    if (norm.startsWith(QStringLiteral("ravel")))
+    if (isRavelDesktopNormId(norm))
         return true;
-    for (QString const& seg : norm.split(QLatin1Char('.'), Qt::SkipEmptyParts)) {
-        if (seg == QStringLiteral("ravel") || seg == QStringLiteral("ravel-shell"))
-            return true;
-    }
     if (dispatcherBasenames().contains(norm))
         return true;
     qsizetype const lastDot = norm.lastIndexOf(QLatin1Char('.'));
@@ -1208,8 +1257,9 @@ QString ExternalProtocolHandler::sanitizeDisplayName(QString const& rawName, QSt
         ushort const u = ch.unicode();
         if (u < 0x20 || (u >= 0x7F && u <= 0x9F))
             continue;
-        // Strip bidi control overrides so an adversarial .desktop Name= cannot spoof UI text.
-        if ((u >= 0x202A && u <= 0x202E) || (u >= 0x2066 && u <= 0x2069) || u == 0x200E || u == 0x200F)
+        // Strip bidi control overrides (including U+061C ALM) so an adversarial .desktop Name= cannot spoof UI text.
+        if ((u >= 0x202A && u <= 0x202E) || (u >= 0x2066 && u <= 0x2069)
+            || u == 0x200E || u == 0x200F || u == 0x061C)
             continue;
         if (ch.isSpace()) {
             if (!out.isEmpty())
@@ -1981,8 +2031,10 @@ bool ExternalProtocolHandler::isAlwaysAllowed(
     QString const origin = normalizeOriginKey(originOrUrl);
     QString const cleanScheme = normalizeScheme(scheme.trimmed());
     QString const cleanHandler = handlerId.trimmed();
-    if (origin.isEmpty() || cleanScheme.isEmpty() || isDeniedScheme(cleanScheme) || cleanHandler.isEmpty())
+    if (origin.isEmpty() || cleanScheme.isEmpty() || isDeniedScheme(cleanScheme)
+        || cleanScheme == QStringLiteral("mailto") || cleanHandler.isEmpty()) {
         return false;
+    }
 
     if (isPrivate) {
         QString const cleanSpace = spaceId.trimmed();
@@ -2017,8 +2069,10 @@ void ExternalProtocolHandler::setAlwaysAllowed(
     QString const origin = normalizeOriginKey(originOrUrl);
     QString const cleanScheme = normalizeScheme(scheme.trimmed());
     QString const cleanHandler = handlerId.trimmed();
-    if (origin.isEmpty() || cleanScheme.isEmpty() || isDeniedScheme(cleanScheme))
+    if (origin.isEmpty() || cleanScheme.isEmpty() || isDeniedScheme(cleanScheme)
+        || cleanScheme == QStringLiteral("mailto")) {
         return;
+    }
     if (allowed && cleanHandler.isEmpty())
         return;
 

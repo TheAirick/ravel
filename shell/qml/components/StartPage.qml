@@ -588,7 +588,7 @@ Item {
                             font.pixelSize: Theme.fontSmall
                             font.weight: Theme.fontWeightRegular
                             font.hintingPreference: Font.PreferNoHinting
-                            elide: Text.ElideRight
+                            elide: (!shortcutTile.modelData.title && shortcutTile.modelData.host) ? Text.ElideLeft : Text.ElideRight
                             textFormat: Text.PlainText
                         }
 
@@ -825,7 +825,7 @@ Item {
                                         font.pixelSize: Theme.fontBody
                                         font.weight: Theme.fontWeightRegular
                                         font.hintingPreference: Font.PreferNoHinting
-                                        elide: Text.ElideRight
+                                        elide: (!recentRow.modelData.title && recentRow.modelData.host) ? Text.ElideLeft : Text.ElideRight
                                         textFormat: Text.PlainText
                                     }
 
@@ -838,7 +838,7 @@ Item {
                                         font.family: Theme.fontFamily
                                         font.pixelSize: Theme.fontSmall
                                         font.hintingPreference: Font.PreferNoHinting
-                                        elide: Text.ElideRight
+                                        elide: Text.ElideLeft
                                         textFormat: Text.PlainText
                                     }
 
@@ -1007,6 +1007,32 @@ Item {
                             font.weight: Theme.fontWeightRegular
                             font.hintingPreference: Font.PreferNoHinting
                             clip: true
+                            maximumLength: 4096
+                            property int _prevEditLen: 0
+
+                            onTextEdited: {
+                                if (text.length - _prevEditLen > 2) {
+                                    var clean = RavelConfig.sanitizePastedAddress(text)
+                                    if (clean !== text) {
+                                        var pos = Math.min(cursorPosition, clean.length)
+                                        text = clean
+                                        cursorPosition = pos
+                                    }
+                                }
+                                _prevEditLen = text.length
+                            }
+
+                            Keys.onPressed: function(event) {
+                                if (event.matches(StandardKey.Paste) && startPage.tabManager && startPage.tabManager.sanitizedClipboardAddress) {
+                                    var clean = startPage.tabManager.sanitizedClipboardAddress()
+                                    if (selectionStart !== selectionEnd)
+                                        remove(selectionStart, selectionEnd)
+                                    if (clean.length > 0)
+                                        insert(cursorPosition, clean)
+                                    _prevEditLen = text.length
+                                    event.accepted = true
+                                }
+                            }
 
                             onTextChanged: {
                                 startPage.searchQuery = text

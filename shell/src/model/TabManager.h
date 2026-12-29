@@ -699,6 +699,7 @@ public:
     Q_INVOKABLE void endFindInActivePage();
     Q_INVOKABLE void endFindInTab(int tabId);
     Q_INVOKABLE bool copyActiveUrl() const;
+    Q_INVOKABLE QString sanitizedClipboardAddress() const;
 
     Q_INVOKABLE void setTabPinned(int tabId, bool pinned);
     Q_INVOKABLE void setTabGroup(int tabId, QString const& groupId);

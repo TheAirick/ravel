@@ -263,6 +263,7 @@ void RavelWebViewItem::unloadPageViewInternal(OwnPtr<RavelPageView>* handover)
 
     clearCrashAndHangState();
     updateWebContentPid();
+    updateConnectionSecure();
     setPresentationMode(QStringLiteral("none"));
     update();
 }

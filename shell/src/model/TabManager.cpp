@@ -1361,10 +1361,14 @@ int TabManager::openUrlFromSource(QString const& url, bool activate, int sourceT
         }
     }
 
+    auto const* sourceTab = (sourceTabId > 0) ? tabById(sourceTabId) : nullptr;
+    bool const sourceIsPrivate = sourceTab
+        ? isTabSandboxedSession(*sourceTab)
+        : isWorkspaceSandboxed(m_currentWorkspaceId);
     if (backgroundAgentSpawn) {
         activate = false;
     } else if (!url.trimmed().isEmpty()
-        && FallbackLauncher::instance()->tryAutoRedirect(url, /*fromNewTab=*/true, sourceTabId, activate)) {
+        && FallbackLauncher::instance()->tryAutoRedirect(url, /*fromNewTab=*/true, sourceTabId, activate, sourceIsPrivate)) {
         return -1;
     }
 
@@ -2236,8 +2240,12 @@ void TabManager::navigateActive(QString const& rawUrl)
         return;
 
     QString const fallbackCandidate = FallbackLauncher::candidateHttpUrlFromInput(resolvedUrl);
+    auto const* activeTabForFallback = (m_activeTabId >= 0) ? tabById(m_activeTabId) : nullptr;
+    bool const activeIsPrivate = activeTabForFallback
+        ? isTabSandboxedSession(*activeTabForFallback)
+        : isWorkspaceSandboxed(m_currentWorkspaceId);
     if (!fallbackCandidate.isEmpty()
-        && FallbackLauncher::instance()->tryAutoRedirect(fallbackCandidate, /*fromNewTab=*/false, m_activeTabId, /*activateNewTab=*/true)) {
+        && FallbackLauncher::instance()->tryAutoRedirect(fallbackCandidate, /*fromNewTab=*/false, m_activeTabId, /*activateNewTab=*/true, activeIsPrivate)) {
         return;
     }
     if (m_activeTabId < 0) {
@@ -2472,6 +2480,14 @@ bool TabManager::copyActiveUrl() const
     if (u.isEmpty() || u == QStringLiteral("about:blank"))
         return false;
     return copyTextToClipboard(u);
+}
+
+QString TabManager::sanitizedClipboardAddress() const
+{
+    auto const* clipboard = QGuiApplication::clipboard();
+    if (!clipboard)
+        return {};
+    return RavelConfig::sanitizePastedAddress(clipboard->text(QClipboard::Clipboard));
 }
 
 void TabManager::emitRowDataChanged(int row, QList<int> const& roles)

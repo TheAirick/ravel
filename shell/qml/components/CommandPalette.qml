@@ -923,6 +923,20 @@ Popup {
                             font.hintingPreference: Font.PreferNoHinting
                             clip: true
                             focus: true
+                            maximumLength: 4096
+                            property int _prevEditLen: 0
+
+                            onTextEdited: {
+                                if (text.length - _prevEditLen > 2) {
+                                    var clean = RavelConfig.sanitizePastedAddress(text)
+                                    if (clean !== text) {
+                                        var pos = Math.min(cursorPosition, clean.length)
+                                        text = clean
+                                        cursorPosition = pos
+                                    }
+                                }
+                                _prevEditLen = text.length
+                            }
 
                             onTextChanged: {
                                 if (!palettePopup._applyingPrefill)
@@ -975,7 +989,15 @@ Popup {
                                 event.accepted = true
                             }
                             Keys.onPressed: function(event) {
-                                if (event.key === Qt.Key_Backspace && searchInput.text.length === 0 && palettePopup.activeScope !== "all") {
+                                if (event.matches(StandardKey.Paste) && palettePopup.tabManager && palettePopup.tabManager.sanitizedClipboardAddress) {
+                                    var clean = palettePopup.tabManager.sanitizedClipboardAddress()
+                                    if (selectionStart !== selectionEnd)
+                                        remove(selectionStart, selectionEnd)
+                                    if (clean.length > 0)
+                                        insert(cursorPosition, clean)
+                                    _prevEditLen = text.length
+                                    event.accepted = true
+                                } else if (event.key === Qt.Key_Backspace && searchInput.text.length === 0 && palettePopup.activeScope !== "all") {
                                     palettePopup.clearScope()
                                     event.accepted = true
                                 } else if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_N) {

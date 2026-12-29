@@ -3,6 +3,8 @@
 
 #include "config/RavelConfig.h"
 #include "config/TomlLite.h"
+#include "config/WebAuthority.h"
+#include "model/UrlDisplayParts.h"
 
 #include <QCoreApplication>
 #include <QJSEngine>
@@ -47,15 +49,33 @@ bool FallbackLauncher::isLaunchableHttpUrl(QString const& rawUrl, QString& outNo
     if (trimmed.isEmpty() || trimmed.startsWith(QLatin1Char('-')) || TomlLite::hasAsciiControlChars(trimmed))
         return false;
 
+    // FIX-04 (DIFF-04 / FALLBACK-02): Reject backslashes in authority before parsing so
+    // QUrl::StrictMode cannot diverge from WHATWG on `https://evil.com\@bank.com/`.
+    qsizetype const schemeLen = WebAuthority::schemeLength(trimmed);
+    if (schemeLen == 0)
+        return false;
+    QString const rawAuthority = WebAuthority::extract(trimmed, schemeLen);
+    if (rawAuthority.isEmpty() || rawAuthority.contains(QLatin1Char('\\')) || rawAuthority.contains(QLatin1Char('@')))
+        return false;
+
     QUrl const url(trimmed, QUrl::StrictMode);
     if (!url.isValid() || url.isRelative())
+        return false;
+
+    // Never forward embedded credentials (user:pass@) to an external browser.
+    if (!url.userInfo().isEmpty() || !url.userName().isEmpty() || !url.password().isEmpty())
         return false;
 
     QString const scheme = url.scheme().toLower();
     if (scheme != QStringLiteral("http") && scheme != QStringLiteral("https"))
         return false;
 
-    QString const host = url.host().trimmed();
+    int const port = url.port(-1);
+    if (port != -1 && (port < 1 || port > 65535))
+        return false;
+
+    // Always use ASCII ACE / punycode host so IDN matching and emitted URLs stay canonical.
+    QString const host = url.host(QUrl::EncodeUnicode).trimmed();
     if (host.isEmpty() || host.startsWith(QLatin1Char('-')) || TomlLite::hasAsciiControlChars(host))
         return false;
 
@@ -73,7 +93,7 @@ QString FallbackLauncher::extractHttpHost(QString const& rawUrl)
     if (!isLaunchableHttpUrl(rawUrl, normalized))
         return {};
     QUrl const url(normalized, QUrl::StrictMode);
-    QString host = url.host().trimmed().toLower();
+    QString host = url.host(QUrl::EncodeUnicode).trimmed().toLower();
     while (host.endsWith(QLatin1Char('.')))
         host.chop(1);
     return host;
@@ -342,8 +362,14 @@ bool FallbackLauncher::tryAutoRedirect(
     QString const& rawUrl,
     bool fromNewTab,
     int sourceTabId,
-    bool activateNewTab)
+    bool activateNewTab,
+    bool isPrivate)
 {
+    // FIX-04 (L3-04 / L4-64): Never auto-redirect a Private/Sandboxed Space URL out into an
+    // external non-sandboxed fallback browser.
+    if (isPrivate)
+        return false;
+
     auto const* cfg = RavelConfig::instance();
     if (!cfg || !cfg->fallbackAutoRedirect() || cfg->fallbackDomains().isEmpty())
         return false;

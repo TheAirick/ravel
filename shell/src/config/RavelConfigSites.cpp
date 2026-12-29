@@ -2,6 +2,7 @@
 
 #include "config/PublicWebUrl.h"
 #include "config/WebAuthority.h"
+#include "model/UrlDisplayParts.h"
 
 #include <AK/String.h>
 #include <AK/StringView.h>
@@ -412,13 +413,13 @@ QString RavelConfig::extractPrivacySiteFromUserInput(QString const& raw, bool* o
 
 QString RavelConfig::siteHostForPrivacyUrl(QString const& urlStr)
 {
-    QUrl const url(urlStr.trimmed(), QUrl::StrictMode);
+    QUrl const url(normalize_special_scheme_url(urlStr), QUrl::StrictMode);
     if (!url.isValid() || url.isRelative())
         return {};
     QString const scheme = url.scheme().toLower();
     if (scheme != QStringLiteral("http") && scheme != QStringLiteral("https"))
         return {};
-    QString host = url.host(QUrl::FullyEncoded).trimmed().toLower();
+    QString host = url.host(QUrl::EncodeUnicode).trimmed().toLower();
     while (host.endsWith(QLatin1Char('.')))
         host.chop(1);
     bool ok = false;
@@ -433,13 +434,13 @@ QString RavelConfig::normalizePeekSiteKey(QString const& raw, bool* ok)
 
 QString RavelConfig::registrableDomainForUrl(QString const& urlStr)
 {
-    QUrl const url(urlStr.trimmed(), QUrl::StrictMode);
+    QUrl const url(normalize_special_scheme_url(urlStr), QUrl::StrictMode);
     if (!url.isValid() || url.isRelative())
         return {};
     QString const scheme = url.scheme().toLower();
     if (scheme != QStringLiteral("http") && scheme != QStringLiteral("https"))
         return {};
-    QString host = url.host(QUrl::FullyEncoded).trimmed().toLower();
+    QString host = url.host(QUrl::EncodeUnicode).trimmed().toLower();
     while (host.endsWith(QLatin1Char('.')))
         host.chop(1);
     if (host.isEmpty())
@@ -513,14 +514,22 @@ static bool matchesAuthSegment(QString const& seg, bool redirectWrapper)
 
 bool RavelConfig::isLikelyAuthOrOAuthUrl(QString const& urlStr)
 {
-    QUrl const url(urlStr.trimmed(), QUrl::StrictMode);
+    QUrl const url(normalize_special_scheme_url(urlStr), QUrl::StrictMode);
     if (!url.isValid() || url.isRelative())
         return false;
+    if (!url.userInfo().isEmpty())
+        return false;
     QString const scheme = url.scheme().toLower();
-    if (scheme != QStringLiteral("http") && scheme != QStringLiteral("https"))
+    QString const host = url.host(QUrl::EncodeUnicode).trimmed().toLower();
+    if (host.isEmpty())
+        return false;
+    // FIX-04 (L4-58): Real OAuth/SSO flows require https:// (or local dev http://localhost / 127.0.0.1);
+    // never let a cleartext remote http:// URL with `?client_id=` bypass Mini Ravel link routing.
+    bool const isLocalDevHttp = (scheme == QStringLiteral("http"))
+        && (host == QStringLiteral("localhost") || host == QStringLiteral("127.0.0.1"));
+    if (scheme != QStringLiteral("https") && !isLocalDevHttp)
         return false;
 
-    QString const host = url.host(QUrl::FullyEncoded).trimmed().toLower();
     if (host.startsWith(QStringLiteral("accounts."))
         || host.startsWith(QStringLiteral("auth."))
         || host.startsWith(QStringLiteral("login."))
@@ -540,16 +549,21 @@ bool RavelConfig::isLikelyAuthOrOAuthUrl(QString const& urlStr)
     if (url.hasQuery()) {
         QUrlQuery const query(url);
         auto const items = query.queryItems(QUrl::FullyEncoded);
+        bool hasClientId = false;
+        bool hasRedirectOrResponse = false;
         for (auto const& item : items) {
             QString const key = item.first.trimmed().toLower();
-            if (key == QStringLiteral("client_id")
-                || key == QStringLiteral("redirect_uri")
-                || key == QStringLiteral("response_type")
-                || key == QStringLiteral("oauth_token")
-                || key == QStringLiteral("samlrequest")) {
+            if (key == QStringLiteral("client_id"))
+                hasClientId = true;
+            else if (key == QStringLiteral("redirect_uri") || key == QStringLiteral("response_type"))
+                hasRedirectOrResponse = true;
+            else if (key == QStringLiteral("oauth_token") || key == QStringLiteral("samlrequest"))
                 return true;
-            }
         }
+        // Require at least two OAuth parameters (e.g. client_id + redirect_uri/response_type)
+        // so an arbitrary link with a single `?client_id=1` cannot spoof OAuth routing.
+        if (hasClientId && hasRedirectOrResponse)
+            return true;
     }
     return false;
 }

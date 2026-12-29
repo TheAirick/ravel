@@ -77,6 +77,7 @@ Rectangle {
     RavelToolTipHost {}
 
     property var tabManager: null
+    property var activeWebView: tabManager ? tabManager.activeWebView : null
     property string url: ""
     property int activeTabId: -1
     property bool isLoading: false
@@ -115,7 +116,13 @@ Rectangle {
     readonly property string urlKind: String(pill.parts.kind || "blank")
     readonly property bool isSettingsUrl: pill.urlKind === "internal" && pill.hostLabel === "Settings"
     readonly property bool isUnknownSchemeUrl: pill.urlKind === "unknown"
-    readonly property bool isSecure: Boolean(pill.parts.secure !== undefined ? pill.parts.secure : true)
+    readonly property bool isSecure: Boolean(pill.parts.secure)
+        && (pill.urlKind !== "web" || !pill.activeWebView || Boolean(pill.activeWebView.connectionSecure))
+    readonly property bool showWarningIcon: !pill.isSettingsUrl
+        && pill.urlKind !== "file"
+        && pill.urlKind !== "blank"
+        && !pill.isSecure
+        && pill.url.length > 0
     readonly property string hostLabel: String(pill.parts.host || "")
     readonly property string pathLabel: String(pill.parts.path || "")
     readonly property bool showMore: Boolean(pill.parts.showMore)
@@ -179,7 +186,7 @@ Rectangle {
         return pill.restRightInset
     }
 
-    readonly property real leadingIconReserve: (pill.isSettingsUrl || (!pill.isSecure && pill.url.length > 0))
+    readonly property real leadingIconReserve: (pill.isSettingsUrl || pill.showWarningIcon)
         ? (16 + Theme.iconTextGap)
         : 0
     // Account for the 24px right-edge fade zone and keep the overflow decision bound to restRightInset
@@ -365,7 +372,7 @@ Rectangle {
         }
 
         WonderIcon {
-            visible: !pill.isSettingsUrl && !pill.isSecure && pill.url.length > 0
+            visible: pill.showWarningIcon
             anchors.verticalCenter: parent.verticalCenter
             name: "warning"
             opticalSize: 16
@@ -803,8 +810,10 @@ Rectangle {
         font.hintingPreference: Font.PreferNoHinting
         clip: true
         selectByMouse: true
+        maximumLength: 4096
         opacity: pill.editing ? 1.0 : 0.0
         text: pill.editableUrl
+        property int _prevEditLen: 0
 
         Behavior on opacity {
             enabled: !Motion.reducedMotion
@@ -818,9 +827,36 @@ Rectangle {
         onActiveFocusChanged: {
             if (activeFocus) {
                 text = pill.editableUrl
+                _prevEditLen = text.length
                 selectAll()
             } else {
                 text = pill.editableUrl
+                _prevEditLen = text.length
+            }
+        }
+
+        onTextEdited: {
+            // Defense-in-depth for middle-click paste or drag-and-drop self-XSS (L4-79).
+            if (text.length - _prevEditLen > 2) {
+                const clean = RavelConfig.sanitizePastedAddress(text)
+                if (clean !== text) {
+                    const pos = Math.min(cursorPosition, clean.length)
+                    text = clean
+                    cursorPosition = pos
+                }
+            }
+            _prevEditLen = text.length
+        }
+
+        Keys.onPressed: function(event) {
+            if (event.matches(StandardKey.Paste) && pill.tabManager && pill.tabManager.sanitizedClipboardAddress) {
+                const clean = pill.tabManager.sanitizedClipboardAddress()
+                if (selectionStart !== selectionEnd)
+                    remove(selectionStart, selectionEnd)
+                if (clean.length > 0)
+                    insert(cursorPosition, clean)
+                _prevEditLen = text.length
+                event.accepted = true
             }
         }
 

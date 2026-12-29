@@ -2,6 +2,7 @@
 
 #include "AgentSessionGate.h"
 #include "ContentBlockerBridge.h"
+#include "ErrorPage.h"
 #include "RavelPageView.h"
 #include "RavelWebViewItemInternal.h"
 #include "StringUtils.h"
@@ -288,6 +289,31 @@ bool RavelWebViewItem::blockIfDisallowedAboutWebUi(QString const& serializedUrl)
     return true;
 }
 
+void RavelWebViewItem::updateConnectionSecure()
+{
+    QVariantMap const parts = url_display_parts(m_url);
+    bool const urlIsHttps = parts.value(QStringLiteral("kind")).toString() == QStringLiteral("web")
+        && parts.value(QStringLiteral("secure")).toBool();
+
+    bool nextHasError = m_crashed;
+    bool nextSecure = false;
+    if (m_pageView && m_pageView->has_traversable()) {
+        bool const errorPage = showsErrorPage(this);
+        bool const certWarning = m_pageView->certificate_warning().has_value();
+        nextHasError = nextHasError || errorPage || certWarning;
+        bool const engineIsHttps = (m_pageView->url().scheme() == "https"sv);
+        nextSecure = !nextHasError && urlIsHttps && engineIsHttps;
+    } else {
+        nextSecure = !nextHasError && urlIsHttps;
+    }
+
+    if (m_connectionSecure != nextSecure || m_hasTlsOrLoadError != nextHasError) {
+        m_connectionSecure = nextSecure;
+        m_hasTlsOrLoadError = nextHasError;
+        emit connectionSecureChanged();
+    }
+}
+
 void RavelWebViewItem::loadUrlInternal(QString const& url, bool fromAgent)
 {
     clearPeekLoadStartSwallow();
@@ -301,7 +327,9 @@ void RavelWebViewItem::loadUrlInternal(QString const& url, bool fromAgent)
     bool const askedByPerson = s_loadsAskedByPerson.remove(m_tabId);
 
     bool const hasCertWarning = m_pageView && m_pageView->certificate_warning().has_value();
-    if (is_blocked_about_webui_url(trimmed, hasCertWarning)) {
+    if (is_blocked_about_webui_url(trimmed, hasCertWarning)
+        || (parsed.has_value()
+            && is_blocked_about_webui_url(qstring_from_ak_string(parsed->serialize()), hasCertWarning))) {
         setStartupNavigationHeld(false);
         return;
     }
