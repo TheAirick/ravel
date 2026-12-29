@@ -84,7 +84,18 @@ class ParseFragmentTests(RepoCase):
             self.assertTrue(changelog.check_changelog(GOOD_HEADER + "\n" + bad))
         changelog.parse_fragment(self.add("RAV-1-test.md", fragment_text(detail="Write `<script>` here.")))
         self.assertFalse(changelog.markup_problems("[link](https://example.com)"))
+        self.assertFalse(changelog.markup_problems('[link](https://example.com "title") and `<script>`'))
+        self.assertFalse(changelog.markup_problems("[link]: https://example.com"))
 
+    def test_link_backticks_cannot_hide_markup(self):
+        for bad in ('[x](https://example.com "a `") <script>alert(1)</script> `',
+                    '[x](https://example.com/`) <img src=x onerror=alert(1)> `',
+                    '[x](https://example.com/`)[y](javascript:alert(1))`'):
+            with self.subTest(bad=bad):
+                self.assertTrue(changelog.markup_problems(bad))
+                self.assertTrue(changelog.check_changelog(GOOD_HEADER + "\n" + bad))
+                with self.assertRaises(changelog.FragmentError):
+                    changelog.parse_fragment(self.add("RAV-1-test.md", fragment_text(detail=bad)))
 
     def test_good_fragment(self):
         frag = changelog.parse_fragment(self.add("RAV-48-sleep-levels.md", fragment_text()))
