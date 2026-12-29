@@ -753,7 +753,9 @@ EOF
 
             src = pkgs.lib.fileset.toSource {
               root = ./shell;
-              fileset = ./shell;
+              # RAV-483: the shipped shell has tests off. Editing only a C++
+              # test or its fixtures must not invalidate the release shell.
+              fileset = pkgs.lib.fileset.difference ./shell ./shell/tests;
             };
 
             nativeBuildInputs = buildTools ++ [
@@ -924,6 +926,10 @@ EOF
 
           ravelTests = ravelShell.overrideAttrs (prev: {
             pname = "ravel-tests";
+            src = pkgs.lib.fileset.toSource {
+              root = ./shell;
+              fileset = ./shell;
+            };
             # RAV-58: ravel-actions-tests runs a private dbus-daemon for its stub desktop portal.
             nativeBuildInputs = prev.nativeBuildInputs ++ [ pkgs.dbus ];
             postPatch = (prev.postPatch or "") + ''
