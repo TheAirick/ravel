@@ -26,6 +26,7 @@
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QQmlApplicationEngine>
+#include <QQmlComponent>
 #include <QQmlError>
 #include <QQuickItem>
 #include <QQuickWindow>
@@ -36,6 +37,7 @@
 #include <csignal>
 #include <functional>
 #include <iostream>
+#include <memory>
 #include <netinet/in.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
@@ -335,6 +337,42 @@ void runPageProblemVerify(QQmlApplicationEngine& engine, PageProblemFixtureServe
             QStringLiteral("pressed=%1 feedback=%2 build=%3 reason=%4 originOnly=%5 noBanner=%6 pid=%7 output=%8 len=%9")
                 .arg(copiedPressed).arg(feedbackOn).arg(hasBuild).arg(hasReason).arg(hasOriginOnly)
                 .arg(noBannerLeak).arg(hasPid).arg(hasEngineOutput).arg(copiedText.size()));
+    }
+
+    // A narrow pane stacks its actions without overlap. Use the same QML
+    // component as Mini Ravel and Split View, with no live page underneath.
+    {
+        QQmlComponent probe(&engine);
+        probe.setData(R"(
+            import QtQuick
+            import Ravel.Shell
+            PageProblemCard {
+                width: 210; height: 360
+                webView: Item {
+                    visible: false
+                    property bool crashed: true
+                    property bool crashedForMemory: false
+                    property bool unresponsive: false
+                }
+            }
+        )", QUrl(QStringLiteral("qrc:/verify-report-card.qml")));
+        std::unique_ptr<QObject> made(probe.create());
+        auto* pane = qobject_cast<QQuickItem*>(made.get());
+        if (pane)
+            pane->setParentItem(window->contentItem());
+        Harness::pumpMs(100);
+        auto bounds = [&](QString const& name) {
+            auto* item = pane ? findItem(pane, name) : nullptr;
+            return item && item->isVisible() ? item->mapRectToItem(pane, item->boundingRect()) : QRectF();
+        };
+        QRectF const copy = bounds(QStringLiteral("pageProblemCopyDetailsButton"));
+        QRectF const reload = bounds(QStringLiteral("pageProblemReloadButton"));
+        QRectF const report = bounds(QStringLiteral("pageProblemReportButton"));
+        h.step(QStringLiteral("2d.narrow-report-card"),
+            pane && pane->boundingRect().contains(copy) && pane->boundingRect().contains(reload)
+                && pane->boundingRect().contains(report) && !copy.intersects(reload)
+                && !report.intersects(copy) && !report.intersects(reload),
+            probe.errorString());
     }
 
     // The memory-limit card (upstream's ExceededMemoryLimit; can't be triggered on demand).
@@ -676,6 +714,7 @@ void runPageProblemVerify(QQmlApplicationEngine& engine, PageProblemFixtureServe
         }, 10000);
         bool const peekKindOk = peekCard
             && peekCard->property("kind").toString() == QStringLiteral("crash")
+            && findItem(peekCard, QStringLiteral("pageProblemReportButton"))
             && peekCard->property("titleText").toString() == QStringLiteral("This page crashed");
 
         bool peekFrostSafe = false;
@@ -734,10 +773,10 @@ void runPageProblemVerify(QQmlApplicationEngine& engine, PageProblemFixtureServe
         pid_t const vPid = vView ? static_cast<pid_t>(vView->webContentPid()) : 0;
         char selfBuf[256] = {};
         char rendBuf[256] = {};
-        ::readlink("/proc/self/fd/2", selfBuf, sizeof(selfBuf) - 1);
-        if (vPid > 1)
-            ::readlink(QStringLiteral("/proc/%1/fd/2").arg(vPid).toLocal8Bit().constData(), rendBuf, sizeof(rendBuf) - 1);
-        bool const samePipe = vPid > 1 && QByteArray(selfBuf).startsWith("pipe:") && QByteArray(selfBuf) == QByteArray(rendBuf);
+        bool const samePipe = vPid > 1
+            && ::readlink("/proc/self/fd/2", selfBuf, sizeof(selfBuf) - 1) > 0
+            && ::readlink(QStringLiteral("/proc/%1/fd/2").arg(vPid).toLocal8Bit().constData(), rendBuf, sizeof(rendBuf) - 1) > 0
+            && QByteArray(selfBuf).startsWith("pipe:") && QByteArray(selfBuf) == QByteArray(rendBuf);
         bool wrote = false;
         if (vPid > 1) {
             int const fd = ::open(QStringLiteral("/proc/%1/fd/2").arg(vPid).toLocal8Bit().constData(), O_WRONLY | O_CLOEXEC);
@@ -829,6 +868,36 @@ void runPageProblemVerify(QQmlApplicationEngine& engine, PageProblemFixtureServe
             && !sbClip.contains(QStringLiteral("/private/999"))
             && !sbClip.contains(QStringLiteral("tok=xyz"))
             && sbClip.contains(QStringLiteral("Session: sandboxed"));
+
+        // Click the real private card into a model with no web views. This
+        // exercises Space switching and tab creation without loading GitHub.
+        {
+            RavelConfig reportConfig(false);
+            reportConfig.setPersistenceEnabled(false);
+            TabManager linkTabs;
+            linkTabs.setConfigForTesting(&reportConfig);
+            QString const privateId = linkTabs.createWorkspace(QStringLiteral("Sandbox"));
+            reportConfig.setSpaceLoginsMode(privateId, QStringLiteral("sandboxed"));
+            linkTabs.switchWorkspace(privateId);
+            bool const startedPrivate = linkTabs.isWorkspaceSandboxed(linkTabs.activeWorkspaceId());
+            auto* report = sbCard ? findItem(sbCard, QStringLiteral("pageProblemReportButton")) : nullptr;
+            bool clicked = false;
+            if (report && report->isVisible() && report->activeFocusOnTab()) {
+                QVariant const realTabs = sbCard->property("tabManager");
+                clicked = sbCard->setProperty("tabManager", QVariant::fromValue<QObject*>(&linkTabs))
+                    && QMetaObject::invokeMethod(report, "click");
+                sbCard->setProperty("tabManager", realTabs);
+            }
+            auto const* opened = linkTabs.tabById(linkTabs.activeTabId());
+            QString const url = linkTabs.activeUrl();
+            h.step(QStringLiteral("sandboxed-crash-report"),
+                clicked && startedPrivate && opened && !opened->isEssential && !opened->isPinned
+                    && !linkTabs.isWorkspaceSandboxed(opened->workspaceId) && opened->spawnedFromTabId < 0
+                    && url.startsWith(QStringLiteral("https://github.com/TheAirick/ravel/issues/new?title="))
+                    && url.endsWith(QStringLiteral("Page%20crashed")) && !url.contains(QStringLiteral("sandbox"))
+                    && !url.contains(QStringLiteral("localhost")) && !url.contains(QStringLiteral("sb%3D")),
+                QStringLiteral("clicked=%1 startedPrivate=%2").arg(clicked).arg(startedPrivate));
+        }
 
         // Now switch back to Shared Space and crash a Shared tab while the Sandboxed tab is still open.
         tabs->switchWorkspace(prevWs);

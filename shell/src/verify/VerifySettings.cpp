@@ -5117,6 +5117,30 @@ bool runVerifySettings(VerifyContext& ctx)
                         }
                     }
 
+                    // Like the release-notes test, use real tabs without any web views.
+                    auto checkDraft = [&](QString const& name, bool withCrash) {
+                        Ravel::TabManager linkTabs;
+                        linkTabs.setConfigForTesting(config);
+                        linkTabs.setSessionPathForTesting(verifySandboxSessionPath + QStringLiteral(".rav149-links"));
+                        auto* row = findQuickItem(rootWindow->contentItem(), name);
+                        auto* about = row;
+                        while (about && !about->property("copiedRowId").isValid())
+                            about = about->parentItem();
+                        if (about && row->isVisible()) {
+                            QVariant const realTabs = about->property("tabManager");
+                            if (about->setProperty("tabManager", QVariant::fromValue<QObject*>(&linkTabs)))
+                                QMetaObject::invokeMethod(row, "rowClicked");
+                            about->setProperty("tabManager", realTabs);
+                        }
+                        QString const draft = linkTabs.activeUrl();
+                        if (!draft.startsWith(QStringLiteral("https://github.com/TheAirick/ravel/issues/new?title="))
+                            || draft.contains(QStringLiteral("Crash%20details")) != withCrash
+                            || draft.contains(QStringLiteral("private.example")) || draft.contains(QStringLiteral("private-crash")))
+                            step25Fail << QStringLiteral("bad GitHub draft from ") + name;
+                    };
+                    checkDraft(QStringLiteral("settingsRow_about_report_problem"), false);
+                    checkDraft(QStringLiteral("crashLogEntryReport_0"), true);
+
                     // Copy copies all entries in plain text.
                     if (copyBtn) {
                         if (auto* cb = QGuiApplication::clipboard())
@@ -5175,7 +5199,7 @@ bool runVerifySettings(VerifyContext& ctx)
 
                     crashLog->clear();
                     reportStep(QStringLiteral("25.rav148-crash-log"), step25Fail.isEmpty(),
-                        step25Fail.isEmpty() ? QStringLiteral("card+empty+NeverSend+expand+copy+clearConfirm+search OK")
+                        step25Fail.isEmpty() ? QStringLiteral("card+empty+NeverSend+expand+report+copy+clearConfirm+search OK")
                                              : step25Fail.join(QStringLiteral("; ")));
                 }
 

@@ -283,10 +283,10 @@ Column {
         SettingsRow {
             objectName: "settingsRow_about_report_problem"
             title: qsTr("Report a problem")
-            subtitle: qsTr("Opens GitHub with your version filled in. You review it before posting.")
+            subtitle: qsTr("Review your version and system details on GitHub before posting.")
             kind: "link"
             clickableRow: true
-            onRowClicked: aboutRoot.openLink(BuildInfo.reportProblemUrl())
+            onRowClicked: if (aboutRoot.tabManager) aboutRoot.tabManager.openProblemReport(BuildInfo.reportProblemUrl())
         }
 
         SettingsRow {
@@ -609,7 +609,17 @@ Column {
                     }
                 }
 
-                Item { width: 1; height: crashEntry.expanded ? 12 : 0 }
+                SettingsRow {
+                    objectName: "crashLogEntryReport_" + crashEntry.index
+                    width: parent.width
+                    rowExpanded: crashEntry.expanded
+                    title: qsTr("Report a problem")
+                    subtitle: qsTr("Review a short summary on GitHub. Site names and log text stay here.")
+                    kind: "link"
+                    clickableRow: true
+                    onRowClicked: if (aboutRoot.tabManager)
+                        aboutRoot.tabManager.openProblemReport(BuildInfo.reportProblemUrl(crashEntry.modelData.id, true))
+                }
             }
         }
     }

@@ -69,7 +69,8 @@ bool testAbortDrainsStderr(int rounds, int& passedOut, int& sigabrtOut)
             if ((i % 3) == 1)
                 ::usleep(100);
             char const msg[] = "FATAL-SHELL-ABORT-MARKER-144\n";
-            (void)::write(STDERR_FILENO, msg, sizeof(msg) - 1);
+            if (::write(STDERR_FILENO, msg, sizeof(msg) - 1) != static_cast<ssize_t>(sizeof(msg) - 1))
+                ::_exit(98);
             std::abort();
         }
 
@@ -234,6 +235,24 @@ int main(int argc, char* argv[])
     testCrashDuringExitKeepsLastLine();
 
     QCoreApplication app(argc, argv);
+
+    {
+        Ravel::CrashLogStore store(true);
+        QString const site = QStringLiteral("https://private.example/secret?code=abc#access_token=xyz");
+        QStringList const lines { QStringLiteral("ASSERTION FAILED: /home/alice/doc alice ") + site,
+            QStringLiteral("Cookie: password"), QString(1024, QChar(0x2603)) };
+        QString const id = store.recordCrash(QStringLiteral("ProcessCrash"), site, lines, false);
+        QString const summary = store.reportSummary(id);
+        check("report-only-known-descriptions-and-shortening-notice",
+            summary.startsWith(QStringLiteral("Page crashed\nAn internal check failed.\nSummary shortened."))
+                && summary.contains(QStringLiteral("use Copy")) && !summary.contains(QStringLiteral("alice"))
+                && !summary.contains(QStringLiteral("private.example")) && !summary.contains(QStringLiteral("code="))
+                && !summary.contains(QStringLiteral("access_token")) && !summary.contains(QStringLiteral("password")));
+        QString const hidden = store.recordCrash(QStringLiteral("ExceededMemoryLimit"), site, lines, true);
+        check("report-private-crash-generic", store.reportSummary(hidden) == QStringLiteral("Page crashed"));
+        store.clear();
+        check("report-cleared-crash-generic", store.reportSummary(id) == QStringLiteral("Page crashed"));
+    }
 
     check("fatal-abort-drains-stderr-50-of-50", abortOk,
         QStringLiteral("delivered=%1/50 sigabrt=%2/50").arg(abortPassed).arg(abortSig));

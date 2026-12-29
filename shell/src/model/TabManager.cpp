@@ -2,6 +2,7 @@
 #include "model/TabManagerInternal.h"
 
 #include "config/FallbackLauncher.h"
+#include "config/ProblemReport.h"
 #include "config/RavelConfig.h"
 #include "credentials/CredentialManager.h"
 #include "engine/RavelWebApplication.h"
@@ -1014,6 +1015,22 @@ int TabManager::createTab(QString const& url, bool activate, int insertIndex, bo
     opts.skipStartPage = skipStartPage;
     opts.workspaceId = m_currentWorkspaceId;
     return createTabInternal(opts);
+}
+
+int TabManager::openProblemReport(QString const& url)
+{
+    // No source tab, opener, routing rule, or inherited private session.
+    if (!ProblemReport::isDraft(url))
+        return -1;
+    QString const space = defaultSharedWorkspaceId();
+    if (space.isEmpty()) {
+        emit internalPageErrorToast(tr("To report a problem, open a Space that shares your logins."));
+        return -1;
+    }
+    int const id = createTabInWorkspace(space, url, true);
+    if (id >= 0)
+        emit problemReportOpened();
+    return id;
 }
 
 int TabManager::createTabInWorkspace(QString const& workspaceId, QString const& url, bool activate)

@@ -1,13 +1,9 @@
 //! Picture-in-Picture uses the single-instance shell socket, independently of raveld.
 use super::CliError;
 use clap::{Args, Subcommand};
-use ravel_ipc::{read_bounded_line, write_ndjson_frame, FrameError, MAX_FRAME_BYTES};
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::io::{BufReader, ErrorKind};
-use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::time::Duration;
 
 #[derive(Debug, Clone, Subcommand, PartialEq, Eq, Serialize)]
 #[serde(tag = "action")]
@@ -66,40 +62,11 @@ fn parse_rect(value: &str) -> Result<Rect, &'static str> {
     Ok(Rect { x, y, w, h })
 }
 
-fn default_socket() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("RAVEL_HANDOFF_SOCKET").filter(|p| !p.is_empty()) {
-        return Some(path.into());
-    }
-    let dir = PathBuf::from(std::env::var("XDG_RUNTIME_DIR").ok()?.trim());
-    dir.is_absolute()
-        .then(|| dir.join("ravel/shell-handoff.sock"))
-}
-
 pub(super) fn run(
     command: PipCommand,
     socket: Option<PathBuf>,
     json: bool,
 ) -> Result<String, CliError> {
-    let missing = || CliError::NotDone {
-        report: if json {
-            json!({"ok": false, "error": "shell_not_running"}).to_string()
-        } else {
-            "Ravel is not running. Open the browser first (shell_not_running).".into()
-        },
-        json,
-    };
-    let path = socket.or_else(default_socket).ok_or_else(missing)?;
-    let mut stream = UnixStream::connect(&path).map_err(|source| match source.kind() {
-        ErrorKind::NotFound | ErrorKind::ConnectionRefused => missing(),
-        _ => CliError::SocketConnect {
-            socket_path: path,
-            source,
-        },
-    })?;
-    let timeout = Some(Duration::from_secs(3));
-    stream.set_write_timeout(timeout).map_err(FrameError::Io)?;
-    stream.set_read_timeout(timeout).map_err(FrameError::Io)?;
-    write_ndjson_frame(&mut stream, &command, MAX_FRAME_BYTES)?;
     let invalid_reply = || CliError::NotDone {
         report: if json {
             json!({"ok": false, "error": "invalid_shell_reply"}).to_string()
@@ -108,8 +75,7 @@ pub(super) fn run(
         },
         json,
     };
-    let line = read_bounded_line(&mut BufReader::new(stream), MAX_FRAME_BYTES)?
-        .ok_or_else(invalid_reply)?;
+    let line = super::handoff::request(&command, socket, json)?.ok_or_else(invalid_reply)?;
     let reply: Value = serde_json::from_str(&line).map_err(|_| invalid_reply())?;
     if !reply["ok"].as_bool().ok_or_else(invalid_reply)? {
         let report = if json {

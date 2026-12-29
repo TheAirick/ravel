@@ -1,4 +1,6 @@
 #include "config/BuildInfo.h"
+#include "config/ProblemReport.h"
+#include "engine/CrashLogStore.h"
 
 #include <QCoreApplication>
 #include <QDate>
@@ -255,6 +257,25 @@ int main(int argc, char* argv[])
                 && Ravel::BuildInfo::cliVersion().startsWith(QStringLiteral("0.1.0-nightly.12+dev")),
             "initFromEnvironment: About shows (test build) while copy/report/CLI keep +dev");
         check(Ravel::BuildInfo::releaseNotesUrl() == notesPage, "releaseNotesUrl: a developer build opens at the top");
+
+        qputenv("XDG_SESSION_DESKTOP", "/home/alice/?code=secret");
+        qputenv("XDG_CURRENT_DESKTOP", "alice#access_token=secret");
+        Ravel::BuildInfo::instance()->setPresentationGpu(0x1002, 0x744c);
+        QString const crashId = Ravel::CrashLogStore::instance()->recordCrash(QStringLiteral("ExceededMemoryLimit"),
+            QStringLiteral("https://private.example/?code=secret"), { QString(1024, QChar(0x2603)), QStringLiteral("alice") }, false);
+        QString const draft = Ravel::BuildInfo::reportProblemUrl(crashId);
+        QUrlQuery const query { QUrl(draft) };
+        QString const body = query.queryItemValue(QStringLiteral("body"), QUrl::FullyDecoded);
+        check(Ravel::ProblemReport::isDraft(draft) && draft.toUtf8().size() <= 6000 && draft.contains(QStringLiteral("%2Bdev"))
+                && query.queryItems().size() == 2 && body.contains(QStringLiteral("### What happened"))
+                && body.contains(QStringLiteral("### Steps to reproduce")) && body.contains(QStringLiteral("### Ravel & system details"))
+                && body.contains(QStringLiteral("Linux:")) && body.contains(QStringLiteral("Graphics:"))
+                && body.contains(QStringLiteral("Graphics card: 1002:744c"))
+                && body.contains(QStringLiteral("### Crash details\n\nPage ran out of memory"))
+                && body.contains(QStringLiteral("use Copy")) && !devReportBody.contains(QStringLiteral("Crash details"))
+                && !body.contains(QStringLiteral("alice")) && !body.contains(QStringLiteral("secret"))
+                && !body.contains(QStringLiteral("private.example")),
+            "GitHub draft encodes a structured, bounded report without raw log or desktop data");
 
         // Explicit invalid runtime values must fall back to plain version rather than leaking compiled-in stamp.
         qputenv("RAVEL_BUILD_VERSION", "bad\nver");

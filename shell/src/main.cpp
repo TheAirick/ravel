@@ -1422,6 +1422,8 @@ int main(int argc, char* argv[])
             Ravel::ContentBlockerBridge::applyPolicy(*webApp, nextPrivacy);
         }, Qt::DirectConnection);
         // The engine has already waited for the GPU probe while launching its helpers.
+        if (auto const& gpu = Ravel::presentation_gpu_info(); gpu.has_value())
+            Ravel::BuildInfo::instance()->setPresentationGpu(gpu->vendor_id, gpu->device_id);
         if (Ravel::debug_graphics_enabled() && !printGraphicsInfo)
             printPresentationGpuDebug();
         // RAV-48 soak fix: every renderer gets its own cgroup scope the moment it is started (a
@@ -1865,6 +1867,10 @@ int main(int argc, char* argv[])
             if (shellHandoff.startListening(activeHandoffSocketPath, &listenErr, &alreadyRunning)) {
                 QPointer<QObject> safeRootObj(engine.rootObjects().first());
                 QPointer<Ravel::MediaController> media(safeRootObj->findChild<Ravel::MediaController*>(QStringLiteral("mediaController")));
+                QPointer<Ravel::TabManager> reportTabs(safeRootObj->findChild<Ravel::TabManager*>(QStringLiteral("tabManager")));
+                shellHandoff.setReportRequestHandler([reportTabs](QString const& url) {
+                    return reportTabs && reportTabs->openProblemReport(url) >= 0;
+                });
                 shellHandoff.setPipRequestHandler([media](QString const& action, Ravel::PipOptions const& options) {
                     if (media)
                         return media->handlePipRequest(action, options);

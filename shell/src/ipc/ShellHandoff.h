@@ -24,6 +24,7 @@ struct Client;
 // for instant Little Arc Peek and external URL delivery (xdg-open / `ravel-shell --peek`).
 // Actions: `open` (URL into the main window), `peek` (URL into Peek) and `raise` (no URL: a
 // second plain launch such as the dock icon brings the running window forward and exits).
+// report_problem accepts only an encoded new-issue draft and always targets a shared Space.
 // Enforces 0700 parent dir, 0600 socket perms, stale-socket connect-test safety, bounded
 // <= 160 KiB single-line JSON (room for any URL that fits in one command-line argument), and
 // strict HTTP(S)/normalized-search URL validation.
@@ -75,7 +76,9 @@ public:
         PipOptions pip;
     };
 
-    // Unlike a launch, PiP acts before answering and must never be retried automatically.
+    // Unlike a launch, these act before answering and must never be retried automatically.
+    using ReportRequestHandler = std::function<bool(QString const&)>;
+    void setReportRequestHandler(ReportRequestHandler handler) { m_reportHandler = std::move(handler); }
     using PipRequestHandler = std::function<QJsonObject(QString const&, PipOptions const&)>;
     void setPipRequestHandler(PipRequestHandler handler) { m_pipHandler = std::move(handler); }
 
@@ -144,6 +147,7 @@ private:
     // Answers and closes. False: the answer couldn't be delivered, the client no longer waits for it.
     bool finishClient(PendingClient* client, bool ok, QString const& errorMessage);
     bool finishClient(PendingClient* client, QJsonObject const& reply);
+    ReportRequestHandler m_reportHandler;
     PipRequestHandler m_pipHandler;
     void destroyClient(PendingClient* client);
 

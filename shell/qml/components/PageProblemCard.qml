@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Controls
 import Ravel.Shell
 
 // RAV-56: calm per-pane notice for a page whose renderer crashed, was ended for its memory use,
@@ -8,6 +9,7 @@ import Ravel.Shell
 Item {
     id: problemRoot
 
+    property var tabManager: null
     property Item webView: null
     property real cornerRadius: Theme.radiusControl
     property bool interactive: true
@@ -78,8 +80,8 @@ Item {
         readonly property string kind: problemRoot.kind
         readonly property alias glassBackground: problemGlassBg
         anchors.centerIn: parent
-        width: Math.min(320, Math.max(220, problemRoot.width - 48))
-        height: contentCol.implicitHeight + 28
+        width: Math.min(320, Math.max(0, problemRoot.width - Theme.popoutGap * 2))
+        height: Math.min(problemRoot.height, contentCol.implicitHeight + Theme.settingsRowPadX * 2)
         scale: problemRoot.showing ? 1.0 : Motion.glassFromScale
 
         Behavior on scale {
@@ -107,213 +109,248 @@ Item {
             sourceOffsetY: problemRoot.webView ? problemRoot.mapToItem(problemRoot.webView, card.x, card.y).y : 0
         }
 
-        ColumnLayout {
-            id: contentCol
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.top: parent.top
-            anchors.margins: 14
-            spacing: 8
+        Flickable {
+            id: viewport
+            anchors.fill: parent
+            anchors.margins: Theme.settingsRowPadX
+            contentWidth: width
+            contentHeight: contentCol.implicitHeight
+            boundsBehavior: Flickable.StopAtBounds
+            clip: true
 
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 8
+            function showAction(button) {
+                const top = button.mapToItem(contentItem, 0, 0).y
+                contentY = Math.max(0, Math.min(top, Math.max(contentY, top + button.height - height)))
+            }
 
-                WonderIcon {
-                    name: problemRoot.kind === "memory" ? "gauge" : (problemRoot.kind === "hang" ? "hourglass" : "warning")
-                    opticalSize: 16
-                    color: Theme.textSecondary
-                    Layout.alignment: Qt.AlignVCenter
+            ColumnLayout {
+                id: contentCol
+                width: viewport.width
+                spacing: Theme.popoutGap
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    WonderIcon {
+                        name: problemRoot.kind === "memory" ? "gauge" : (problemRoot.kind === "hang" ? "hourglass" : "warning")
+                        opticalSize: 16
+                        color: Theme.textSecondary
+                        Layout.alignment: Qt.AlignVCenter
+                    }
+
+                    Text {
+                        objectName: "pageProblemTitle"
+                        Layout.fillWidth: true
+                        text: problemRoot.titleText
+                        textFormat: Text.PlainText
+                        color: Theme.textPrimary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontBody
+                        font.weight: Theme.fontWeightSemiBold
+                        font.hintingPreference: Font.PreferNoHinting
+                        elide: Text.ElideRight
+                    }
                 }
 
                 Text {
-                    objectName: "pageProblemTitle"
                     Layout.fillWidth: true
-                    text: problemRoot.titleText
+                    text: problemRoot.bodyText
                     textFormat: Text.PlainText
-                    color: Theme.textPrimary
+                    color: Theme.textSecondary
                     font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontBody
-                    font.weight: Theme.fontWeightSemiBold
+                    font.pixelSize: Theme.fontSmall + 1
                     font.hintingPreference: Font.PreferNoHinting
-                    elide: Text.ElideRight
+                    wrapMode: Text.WordWrap
+                    lineHeight: 1.32
                 }
-            }
 
-            Text {
-                Layout.fillWidth: true
-                text: problemRoot.bodyText
-                textFormat: Text.PlainText
-                color: Theme.textSecondary
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontSmall + 1
-                font.hintingPreference: Font.PreferNoHinting
-                wrapMode: Text.WordWrap
-                lineHeight: 1.32
-            }
+                GridLayout {
+                    id: actions
+                    Layout.fillWidth: true
+                    Layout.topMargin: Theme.rowGap
+                    columns: viewport.width >= copyDetailsBtn.Layout.preferredWidth + reloadBtn.Layout.preferredWidth + columnSpacing * 2 ? 3 : 1
+                    columnSpacing: Theme.stackGap
+                    rowSpacing: Theme.stackGap
 
-            RowLayout {
-                Layout.fillWidth: true
-                Layout.topMargin: 4
-                spacing: 6
+                    Rectangle {
+                        id: copyDetailsBtn
+                        objectName: "pageProblemCopyDetailsButton"
+                        visible: problemRoot.crashed
+                        activeFocusOnTab: true
+                        onActiveFocusChanged: if (activeFocus) viewport.showAction(this)
+                        Layout.preferredWidth: copyDetailsRow.implicitWidth + 16
+                        Layout.preferredHeight: 26
+                        radius: Theme.radiusButton
+                        color: copyDetailsMouse.pressed
+                            ? Theme.fillPressed
+                            : (copyDetailsMouse.containsMouse ? Theme.fillButtonHover : Theme.fillHover)
+                        border.width: activeFocus ? 1.5 : 1
+                        border.color: activeFocus ? Theme.focusRing : Theme.stroke
 
-                Rectangle {
-                    id: copyDetailsBtn
-                    objectName: "pageProblemCopyDetailsButton"
-                    visible: problemRoot.crashed
-                    activeFocusOnTab: true
-                    Layout.preferredWidth: copyDetailsRow.implicitWidth + 16
-                    Layout.preferredHeight: 26
-                    radius: Theme.radiusButton
-                    color: copyDetailsMouse.pressed
-                        ? Theme.fillPressed
-                        : (copyDetailsMouse.containsMouse ? Theme.fillButtonHover : Theme.fillHover)
-                    border.width: activeFocus ? 1.5 : 1
-                    border.color: activeFocus ? Theme.focusRing : Theme.stroke
+                        function trigger() {
+                            if (problemRoot.interactive && problemRoot.webView && problemRoot.webView.copyCrashDetails()) {
+                                problemRoot.copiedFeedback = true
+                                copiedFeedbackTimer.restart()
+                            }
+                        }
 
-                    function trigger() {
-                        if (problemRoot.interactive && problemRoot.webView && problemRoot.webView.copyCrashDetails()) {
-                            problemRoot.copiedFeedback = true
-                            copiedFeedbackTimer.restart()
+                        Keys.onReturnPressed: trigger()
+                        Keys.onEnterPressed: trigger()
+
+                        Row {
+                            id: copyDetailsRow
+                            anchors.centerIn: parent
+                            spacing: 5
+
+                            AnimatedCopyIcon {
+                                copied: problemRoot.copiedFeedback
+                                opticalSize: 13
+                                color: Theme.textSecondary
+                                copiedColor: Theme.workspaceAccent
+                                hovered: copyDetailsMouse.containsMouse
+                                pressed: copyDetailsMouse.pressed
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
+
+                            Text {
+                                id: copyDetailsLabel
+                                text: problemRoot.copiedFeedback ? qsTr("Copied") : qsTr("Copy details")
+                                textFormat: Text.PlainText
+                                color: Theme.textSecondary
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.fontSmall + 1
+                                font.weight: Theme.fontWeightMedium
+                                font.hintingPreference: Font.PreferNoHinting
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
+                        }
+
+                        MouseArea {
+                            id: copyDetailsMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: copyDetailsBtn.trigger()
                         }
                     }
 
-                    Keys.onReturnPressed: trigger()
-                    Keys.onEnterPressed: trigger()
+                    Rectangle {
+                        id: waitBtn
+                        objectName: "pageProblemWaitButton"
+                        visible: problemRoot.kind === "hang"
+                        activeFocusOnTab: true
+                        onActiveFocusChanged: if (activeFocus) viewport.showAction(this)
+                        Layout.preferredWidth: waitLabel.implicitWidth + 18
+                        Layout.preferredHeight: 26
+                        radius: Theme.radiusButton
+                        color: waitMouse.pressed
+                            ? Theme.fillPressed
+                            : (waitMouse.containsMouse ? Theme.fillButtonHover : Theme.fillHover)
+                        border.width: activeFocus ? 1.5 : 1
+                        border.color: activeFocus ? Theme.focusRing : Theme.stroke
 
-                    Row {
-                        id: copyDetailsRow
-                        anchors.centerIn: parent
-                        spacing: 5
-
-                        AnimatedCopyIcon {
-                            copied: problemRoot.copiedFeedback
-                            opticalSize: 13
-                            color: Theme.textSecondary
-                            copiedColor: Theme.workspaceAccent
-                            hovered: copyDetailsMouse.containsMouse
-                            pressed: copyDetailsMouse.pressed
-                            anchors.verticalCenter: parent.verticalCenter
+                        function trigger() {
+                            if (problemRoot.interactive && problemRoot.webView)
+                                problemRoot.webView.waitForUnresponsivePage()
                         }
 
+                        Keys.onReturnPressed: trigger()
+                        Keys.onEnterPressed: trigger()
+
                         Text {
-                            id: copyDetailsLabel
-                            text: problemRoot.copiedFeedback ? qsTr("Copied") : qsTr("Copy details")
+                            id: waitLabel
+                            anchors.centerIn: parent
+                            text: qsTr("Wait")
                             textFormat: Text.PlainText
-                            color: Theme.textSecondary
+                            color: Theme.textPrimary
                             font.family: Theme.fontFamily
                             font.pixelSize: Theme.fontSmall + 1
                             font.weight: Theme.fontWeightMedium
                             font.hintingPreference: Font.PreferNoHinting
-                            anchors.verticalCenter: parent.verticalCenter
+                        }
+
+                        MouseArea {
+                            id: waitMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: waitBtn.trigger()
                         }
                     }
 
-                    MouseArea {
-                        id: copyDetailsMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: copyDetailsBtn.trigger()
+                    Item { visible: actions.columns > 1; Layout.fillWidth: true }
+
+                    Rectangle {
+                        id: reloadBtn
+                        objectName: "pageProblemReloadButton"
+                        activeFocusOnTab: true
+                        onActiveFocusChanged: if (activeFocus) viewport.showAction(this)
+                        Layout.preferredWidth: reloadRow.implicitWidth + 20
+                        Layout.preferredHeight: 26
+                        radius: Theme.radiusButton
+                        color: reloadMouse.pressed
+                            ? Theme.withA(Theme.workspaceAccent, 0.30)
+                            : (reloadMouse.containsMouse ? Theme.withA(Theme.workspaceAccent, 0.24) : Theme.withA(Theme.workspaceAccent, 0.16))
+                        border.width: activeFocus ? 1.5 : 1
+                        border.color: activeFocus ? Theme.focusRing : Theme.withA(Theme.workspaceAccent, 0.45)
+
+                        function trigger() {
+                            if (problemRoot.interactive && problemRoot.webView)
+                                problemRoot.webView.reloadAfterProblem()
+                        }
+
+                        Keys.onReturnPressed: trigger()
+                        Keys.onEnterPressed: trigger()
+
+                        Row {
+                            id: reloadRow
+                            anchors.centerIn: parent
+                            spacing: 5
+
+                            WonderIcon {
+                                name: "refresh"
+                                opticalSize: 13
+                                color: Theme.textPrimary
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
+
+                            Text {
+                                text: qsTr("Reload")
+                                textFormat: Text.PlainText
+                                color: Theme.textPrimary
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.fontSmall + 1
+                                font.weight: Theme.fontWeightSemiBold
+                                font.hintingPreference: Font.PreferNoHinting
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
+                        }
+
+                        MouseArea {
+                            id: reloadMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: reloadBtn.trigger()
+                        }
                     }
                 }
 
-                Item { Layout.fillWidth: true }
-
-                Rectangle {
-                    id: waitBtn
-                    objectName: "pageProblemWaitButton"
-                    visible: problemRoot.kind === "hang"
-                    activeFocusOnTab: true
-                    Layout.preferredWidth: waitLabel.implicitWidth + 18
-                    Layout.preferredHeight: 26
-                    radius: Theme.radiusButton
-                    color: waitMouse.pressed
-                        ? Theme.fillPressed
-                        : (waitMouse.containsMouse ? Theme.fillButtonHover : Theme.fillHover)
-                    border.width: activeFocus ? 1.5 : 1
-                    border.color: activeFocus ? Theme.focusRing : Theme.stroke
-
-                    function trigger() {
-                        if (problemRoot.interactive && problemRoot.webView)
-                            problemRoot.webView.waitForUnresponsivePage()
-                    }
-
-                    Keys.onReturnPressed: trigger()
-                    Keys.onEnterPressed: trigger()
-
-                    Text {
-                        id: waitLabel
-                        anchors.centerIn: parent
-                        text: qsTr("Wait")
-                        textFormat: Text.PlainText
-                        color: Theme.textPrimary
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.fontSmall + 1
-                        font.weight: Theme.fontWeightMedium
-                        font.hintingPreference: Font.PreferNoHinting
-                    }
-
-                    MouseArea {
-                        id: waitMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: waitBtn.trigger()
-                    }
-                }
-
-                Rectangle {
-                    id: reloadBtn
-                    objectName: "pageProblemReloadButton"
-                    activeFocusOnTab: true
-                    Layout.preferredWidth: reloadRow.implicitWidth + 20
-                    Layout.preferredHeight: 26
-                    radius: Theme.radiusButton
-                    color: reloadMouse.pressed
-                        ? Theme.withA(Theme.workspaceAccent, 0.30)
-                        : (reloadMouse.containsMouse ? Theme.withA(Theme.workspaceAccent, 0.24) : Theme.withA(Theme.workspaceAccent, 0.16))
-                    border.width: activeFocus ? 1.5 : 1
-                    border.color: activeFocus ? Theme.focusRing : Theme.withA(Theme.workspaceAccent, 0.45)
-
-                    function trigger() {
-                        if (problemRoot.interactive && problemRoot.webView)
-                            problemRoot.webView.reloadAfterProblem()
-                    }
-
-                    Keys.onReturnPressed: trigger()
-                    Keys.onEnterPressed: trigger()
-
-                    Row {
-                        id: reloadRow
-                        anchors.centerIn: parent
-                        spacing: 5
-
-                        WonderIcon {
-                            name: "refresh"
-                            opticalSize: 13
-                            color: Theme.textPrimary
-                            anchors.verticalCenter: parent.verticalCenter
-                        }
-
-                        Text {
-                            text: qsTr("Reload")
-                            textFormat: Text.PlainText
-                            color: Theme.textPrimary
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontSmall + 1
-                            font.weight: Theme.fontWeightSemiBold
-                            font.hintingPreference: Font.PreferNoHinting
-                            anchors.verticalCenter: parent.verticalCenter
-                        }
-                    }
-
-                    MouseArea {
-                        id: reloadMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: reloadBtn.trigger()
+                WelcomeButton {
+                    objectName: "pageProblemReportButton"
+                    Layout.fillWidth: true
+                    visible: problemRoot.crashed
+                    enabled: problemRoot.interactive && problemRoot.showing
+                    text: qsTr("Report a problem")
+                    Accessible.description: ToolTip.text
+                    ToolTip.text: qsTr("Review a short summary on GitHub before posting.")
+                    ToolTip.delay: Motion.tabHoverOpenDelay
+                    ToolTip.visible: hovered && visible
+                    onActiveFocusChanged: if (activeFocus) viewport.showAction(this)
+                    onClicked: {
+                        if (problemRoot.tabManager && problemRoot.crashed)
+                            problemRoot.tabManager.openProblemReport(BuildInfo.reportProblemUrl(problemRoot.webView.crashLogId(), true))
                     }
                 }
             }

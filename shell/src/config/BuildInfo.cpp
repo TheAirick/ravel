@@ -1,11 +1,12 @@
 #include "config/BuildInfo.h"
 #include "config/HostEnvironment.h"
+#include "config/ProblemReport.h"
+#include "engine/CrashLogStore.h"
 #include "RavelBuildStamp.h"
 
 #include <QDate>
 #include <QFile>
 #include <QGuiApplication>
-#include <QProcessEnvironment>
 #include <QQuickWindow>
 #include <QRegularExpression>
 #include <QSGRendererInterface>
@@ -14,7 +15,6 @@
 #include <QSysInfo>
 #include <QTimeZone>
 #include <QUrl>
-#include <QUrlQuery>
 #include <QtGlobal>
 
 #ifndef RAVEL_SHELL_VERSION
@@ -470,46 +470,96 @@ QString BuildInfo::repositoryUrl() { return QStringLiteral("https://github.com/T
 
 QString BuildInfo::websiteUrl() { return QStringLiteral("https://ravelbrowser.com"); }
 
+void BuildInfo::setPresentationGpu(quint32 vendor, quint32 device)
+{
+    // Model numbers only. A device name from a driver or a cache can contain arbitrary text.
+    m_gpuModel = QStringLiteral("%1:%2").arg(vendor, 4, 16, QLatin1Char('0')).arg(device, 4, 16, QLatin1Char('0'));
+}
+
 QString BuildInfo::versionInfoText()
 {
-    QProcessEnvironment const env = QProcessEnvironment::systemEnvironment();
-    auto envOr = [&](QString const& key) {
-        QString const v = env.value(key).trimmed();
-        return v.isEmpty() ? QStringLiteral("unknown") : v;
-    };
-    QString compositor = QStringLiteral("unknown");
-    if (!env.value(QStringLiteral("HYPRLAND_INSTANCE_SIGNATURE")).isEmpty())
-        compositor = QStringLiteral("Hyprland");
-    else if (!env.value(QStringLiteral("SWAYSOCK")).isEmpty())
-        compositor = QStringLiteral("Sway");
-    else if (!env.value(QStringLiteral("NIRI_SOCKET")).isEmpty())
-        compositor = QStringLiteral("niri");
-    else if (!env.value(QStringLiteral("XDG_SESSION_DESKTOP")).trimmed().isEmpty())
-        compositor = env.value(QStringLiteral("XDG_SESSION_DESKTOP")).trimmed();
-    QString const platform = QGuiApplication::platformName();
+    return systemDetails(false);
+}
 
+QString BuildInfo::systemDetails(bool forReport)
+{
+    // Environment variables can contain account names, socket paths, or even
+    // arbitrary shell text. Only use their presence or known desktop names.
+    auto desktopName = [](char const* key) {
+        QString const value = qEnvironmentVariable(key);
+        auto const names = value.split(QLatin1Char(':'));
+        for (auto const* name : { "GNOME", "KDE", "Plasma", "Hyprland", "Sway", "niri", "Xfce", "Cinnamon",
+                 "MATE", "LXQt", "COSMIC", "Weston", "Unity", "Budgie", "labwc" }) {
+            if (names.contains(QString::fromLatin1(name), Qt::CaseInsensitive))
+                return QString::fromLatin1(name);
+        }
+        return QStringLiteral("unknown");
+    };
+    QString compositor = desktopName("XDG_SESSION_DESKTOP");
+    if (!qEnvironmentVariableIsEmpty("HYPRLAND_INSTANCE_SIGNATURE"))
+        compositor = QStringLiteral("Hyprland");
+    else if (!qEnvironmentVariableIsEmpty("SWAYSOCK"))
+        compositor = QStringLiteral("Sway");
+    else if (!qEnvironmentVariableIsEmpty("NIRI_SOCKET"))
+        compositor = QStringLiteral("niri");
+    QString const platform = QGuiApplication::platformName();
+    QString const display = platform.startsWith(QStringLiteral("wayland")) ? QStringLiteral("Wayland")
+        : platform == QStringLiteral("xcb") ? QStringLiteral("X11") : QStringLiteral("unknown");
+
+    QString rev = buildRev();
+    QString release = version();
+    if (forReport) {
+        // Wrapper overrides are less constrained than the stamps Ravel publishes.
+        static QRegularExpression const hash(QStringLiteral(R"(\A[0-9a-fA-F]{7,40}(-dirty)?\z)"));
+        static QRegularExpression const published(QStringLiteral(R"(\A\d+\.\d+\.\d+(-nightly\.\d+)?(\+dev)?\z)"));
+        if (!hash.match(rev).hasMatch())
+            rev.clear();
+        if (!published.match(release).hasMatch())
+            release = QStringLiteral(RAVEL_SHELL_VERSION);
+    }
     QStringList lines;
-    lines << formatVersionInfoHeader(version(), channel(), buildTimestamp(), buildRev());
+    lines << formatVersionInfoHeader(release, channel(), buildTimestamp(), rev);
     lines << QStringLiteral("Web engine: Ladybird %1%2")
                  .arg(engineRev().isEmpty() ? QStringLiteral("unknown") : engineRev(),
                      engineDate().isEmpty() ? QString() : (QStringLiteral(" · ") + engineDate()));
     lines << QStringLiteral("Qt: %1").arg(qtVersion());
     lines << QStringLiteral("Built with: %1").arg(builtWith());
-    lines << QStringLiteral("Compositor: %1 (%2)").arg(compositor, platform.isEmpty() ? QStringLiteral("unknown") : platform);
-    lines << QStringLiteral("Desktop: %1").arg(envOr(QStringLiteral("XDG_CURRENT_DESKTOP")));
+    // A custom kernel's local suffix may contain a user or host name.
+    static QRegularExpression const kernel(QStringLiteral(R"(^\d+\.\d+(\.\d+)?)"));
+    auto distroField = [](QString const& value) {
+        static QRegularExpression const field(QStringLiteral(R"(\A[A-Za-z0-9._-]{1,40}\z)"));
+        return field.match(value).hasMatch() ? value : QStringLiteral("unknown");
+    };
+    lines << QStringLiteral("Linux: %1 %2 (kernel %3)").arg(distroField(QSysInfo::productType()), distroField(QSysInfo::productVersion()),
+        kernel.match(QSysInfo::kernelVersion()).captured());
+    lines << QStringLiteral("Compositor: %1 (%2)").arg(compositor, display);
+    lines << QStringLiteral("Desktop: %1").arg(desktopName("XDG_CURRENT_DESKTOP"));
     lines << QStringLiteral("Graphics: %1").arg(graphics_api_name());
+    if (!instance()->m_gpuModel.isEmpty())
+        lines << QStringLiteral("Graphics card: %1").arg(instance()->m_gpuModel);
     return lines.join(QLatin1Char('\n'));
 }
 
-QString BuildInfo::reportProblemUrl()
+QString BuildInfo::reportProblemUrl(QString const& crashId, bool crashed)
 {
-    QUrl url(repositoryUrl() + QStringLiteral("/issues/new"));
-    QUrlQuery q;
-    q.addQueryItem(QStringLiteral("body"),
-        QStringLiteral("**What happened?**\n\n\n**What did you expect?**\n\n\n**Version**\n```\n%1\n```\n")
-            .arg(versionInfoText()));
-    url.setQuery(q);
-    return url.toString(QUrl::FullyEncoded);
+    bool const includeCrash = crashed || !crashId.isEmpty();
+    QString const title = includeCrash ? QStringLiteral("A page crashed") : QStringLiteral("Problem with Ravel");
+    QString body = QStringLiteral("### What happened\n\nDescribe what went wrong and what you expected.\n\n"
+                                  "### Steps to reproduce\n\n1. \n\n### Ravel & system details\n\n- ")
+        + systemDetails(true).replace(QLatin1Char('\n'), QStringLiteral("\n- "));
+    if (includeCrash)
+        body += QStringLiteral("\n\n### Crash details\n\n") + CrashLogStore::instance()->reportSummary(crashId);
+
+    // Encode values individually. QUrlQuery leaves e.g. '+' literal, which
+    // GitHub would decode as a space in a development build's version.
+    QByteArray const prefix = repositoryUrl().toLatin1() + "/issues/new?title=" + QUrl::toPercentEncoding(title) + "&body=";
+    QByteArray const encoded = prefix + QUrl::toPercentEncoding(body);
+    if (encoded.size() <= ProblemReport::maxUrlBytes)
+        return QString::fromLatin1(encoded);
+    // Defensive fallback for unusual build metadata. Never split encoded bytes.
+    return QString::fromLatin1(prefix + QUrl::toPercentEncoding(QStringLiteral(
+        "### What happened\n\n### Steps to reproduce\n\n### Ravel & system details\n\n"
+        "Details shortened. Use Copy version info in Settings > About and check it before sharing.")));
 }
 
 QString BuildInfo::licenseText(QString const& key)

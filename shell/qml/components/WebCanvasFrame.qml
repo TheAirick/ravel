@@ -1043,6 +1043,7 @@ Item {
                     sourceComponent: Component {
                         PageProblemCard {
                             objectName: "pageProblemCard_" + (paneBody.tabSlot ? paneBody.tabSlot.tabId : -1)
+                            tabManager: canvasFrame.tabManager
                             webView: paneBody.webViewItem
                             cornerRadius: canvasFrame.cornerRadius
                             visible: (showing || opacity > 0.01) && paneBody.borrowedBy === null

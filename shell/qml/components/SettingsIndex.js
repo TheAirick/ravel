@@ -470,7 +470,7 @@ var entries = [
       desc: "", keywords: ["changelog", "what's new"],
       key: "", kind: "link" },
     { id: "about_report_problem", page: "about", card: "Links", title: "Report a problem",
-      desc: "Opens a new GitHub issue with your version filled in.", keywords: ["bug", "issue", "feedback"],
+      desc: "Review your version and system details on GitHub before posting.", keywords: ["report", "problem", "bug", "issue", "feedback"],
       key: "", kind: "link" },
     { id: "about_star", page: "about", card: "Links", title: "Star Ravel on GitHub",
       desc: "", keywords: ["github", "source code"],

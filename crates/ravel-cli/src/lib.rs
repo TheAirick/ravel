@@ -1,8 +1,10 @@
+mod handoff;
 pub mod launchers;
 pub mod mcp;
 pub mod memory;
 pub mod pip;
 mod public_read;
+mod report;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use ravel_ipc::auth_read::{
@@ -65,6 +67,10 @@ pub struct CliArgs {
 /// Supported `ravel` subcommands.
 #[derive(Debug, Clone, Subcommand, PartialEq, Eq)]
 pub enum CliCommand {
+    /// Prepare a GitHub issue for review. Nothing is posted.
+    #[command(visible_alias = "bug-report")]
+    ReportProblem(report::Options),
+
     /// Control Picture-in-Picture in the running browser through shell-handoff.sock.
     Pip {
         #[command(subcommand)]
@@ -994,6 +1000,11 @@ fn fill_target_and_text(
 /// Builds a versioned [`RequestEnvelope`] for any [`CliCommand`].
 pub fn build_request_envelope(command: &CliCommand) -> Result<RequestEnvelope, CliError> {
     let ipc_command = match command {
+        CliCommand::ReportProblem(_) => {
+            return Err(CliError::InvalidArgument(
+                "Reports are prepared locally.".into(),
+            ))
+        }
         CliCommand::Pip { .. } => {
             return Err(CliError::InvalidArgument(
                 "Picture-in-Picture uses the running browser's handoff socket".to_owned(),
@@ -1410,6 +1421,9 @@ pub(crate) fn run_with_socket_overrides(
     daemon_socket_override: Option<PathBuf>,
     automation_socket_override: Option<PathBuf>,
 ) -> Result<String, CliError> {
+    if let CliCommand::ReportProblem(options) = args.command {
+        return report::run(options, args.socket, args.json);
+    }
     if let CliCommand::Pip { command } = args.command {
         return pip::run(command, args.socket, args.json);
     }

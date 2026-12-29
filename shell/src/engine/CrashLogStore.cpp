@@ -514,6 +514,38 @@ QString CrashLogStore::reasonSummaryFor(QString const& reason)
     return tr("Page crashed");
 }
 
+// The local Copy action can include origins and arbitrary engine text. A GitHub
+// draft must never contain either. Project onto fixed descriptions only, even
+// for a hand-edited crash log. Missing/cleared entries get no extra details.
+QString CrashLogStore::reportSummary(QString const& id) const
+{
+    for (auto const& entry : m_entries) {
+        if (id.isEmpty() || entry.id != id)
+            continue;
+        if (entry.sandboxedSession || entry.essentialTab || entry.site.isEmpty())
+            break;
+
+        QStringList summary { reasonSummaryFor(entry.reason) };
+        qsizetype size = 0;
+        for (auto const& line : entry.engineOutput) {
+            size += line.size();
+            if (size > kMaxLineChars) {
+                summary << tr("Summary shortened. For more, use Copy in Settings > About > Crash log and remove private details before sharing.");
+                break;
+            }
+            if (line.contains(QStringLiteral("VERIFICATION FAILED:")) || line.contains(QStringLiteral("ASSERTION FAILED:")))
+                summary << tr("An internal check failed.");
+            else if (line.contains(QStringLiteral("SIGSEGV")) || line.contains(QStringLiteral("Segmentation fault")))
+                summary << tr("The page tried to use unavailable memory.");
+            else if (line.contains(QStringLiteral("panicked at ")) || line.contains(QStringLiteral("UNEXPECTED ERROR:")))
+                summary << tr("The web engine stopped after an unexpected error.");
+            summary.removeDuplicates();
+        }
+        return summary.join(QLatin1Char('\n'));
+    }
+    return reasonSummaryFor(QString());
+}
+
 QString CrashLogStore::formatWhenText(qint64 timestampMs, qint64 nowMs)
 {
     if (timestampMs <= 0)

@@ -58,6 +58,7 @@ public:
     static QString defaultLogPath();
     static QString genericReasonFor(QString const& reason);
     static QString reasonSummaryFor(QString const& reason);
+    QString reportSummary(QString const& id) const;
     static QString formatWhenText(qint64 timestampMs, qint64 nowMs = -1);
     static QString formatEntryAsPlainText(CrashLogEntry const& entry);
     static QJsonObject toAgentJsonObject(CrashLogEntry const& entry, bool visibleToAgent);

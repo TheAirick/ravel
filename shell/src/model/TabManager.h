@@ -481,6 +481,7 @@ public:
         int insertIndex = -1,
         bool skipStartPage = false,
         bool askedByPerson = false);
+    Q_INVOKABLE int openProblemReport(QString const& url);
     Q_INVOKABLE int createTabInWorkspace(
         QString const& workspaceId,
         QString const& url = QString(),
@@ -1130,6 +1131,7 @@ signals:
     void peekSupportsPrivateChanged();
     void onlyMiniRavelChanged();
     void internalPageFocusRequested(int tabId);
+    void problemReportOpened();
     void internalPageErrorToast(QString const& message);
     // Emitted right before a Settings tab's history moves so the page can save its scroll/search.
     void settingsHistoryAboutToMove(int tabId);

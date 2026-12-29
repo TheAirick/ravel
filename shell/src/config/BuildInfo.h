@@ -46,6 +46,7 @@ public:
     static QString versionLine();
     static QString cliVersion();
     static void initFromEnvironment();
+    void setPresentationGpu(quint32 vendor, quint32 device);
     static void resetRuntimeBuildInfoForTesting();
     static QString sanitizeBuildVersion(QString const& raw);
     static QString sanitizeBuildRev(QString const& raw);
@@ -71,9 +72,13 @@ public:
 
     // Plain-text block for "Copy version info" and the bug report body. No paths, user or host names.
     Q_INVOKABLE static QString versionInfoText();
-    Q_INVOKABLE static QString reportProblemUrl();
+    Q_INVOKABLE static QString reportProblemUrl(QString const& crashId = QString(), bool crashed = false);
     // Sub-page text for each bundled open-source license (key: "ladybird", "qt", "inter", "lucide").
     Q_INVOKABLE static QString licenseText(QString const& key);
+
+private:
+    static QString systemDetails(bool forReport);
+    QString m_gpuModel;
 };
 
 } // namespace Ravel

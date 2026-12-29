@@ -1,5 +1,6 @@
 #include "ipc/ShellHandoff.h"
 
+#include "config/ProblemReport.h"
 #include "config/RavelConfig.h"
 #include "engine/StringUtils.h"
 #include "ipc/UnixSocketHelpers.h"
@@ -149,6 +150,7 @@ QString ShellHandoff::defaultSocketPath()
 bool ShellHandoff::isSafeAction(QString const& action)
 {
     return action == QStringLiteral("peek") || action == QStringLiteral("open")
+        || action == QStringLiteral("report_problem")
         || action == QStringLiteral("raise") || action == QStringLiteral("pip_status")
         || action == QStringLiteral("pip_enter") || action == QStringLiteral("pip_exit")
         || action == QStringLiteral("pip_toggle");
@@ -331,6 +333,17 @@ bool ShellHandoff::parseRequestLine(QByteArray const& line, ParsedRequest& outRe
             return false;
         }
         rawUrl = urlVal.toString();
+    }
+
+    if (action == QStringLiteral("report_problem")) {
+        if (obj.size() != 2 || !ProblemReport::isDraft(rawUrl)) {
+            if (outError)
+                *outError = QStringLiteral("Invalid GitHub report address");
+            return false;
+        }
+        outRequest.action = action;
+        outRequest.normalizedUrl = rawUrl;
+        return true;
     }
 
     // `raise` (a second launch with no URL, RAV-56) only brings the running window forward.
@@ -612,6 +625,14 @@ bool ShellHandoff::handleClientReadable(PendingClient* client)
     QString err;
     if (!parseRequestLine(line, req, &err)) {
         finishClient(client, false, err);
+        return true;
+    }
+
+    if (req.action == QStringLiteral("report_problem")) {
+        client->timeoutTimer->stop();
+        client->notifier->setEnabled(false);
+        bool const opened = m_reportHandler && m_reportHandler(req.normalizedUrl);
+        finishClient(client, opened, QStringLiteral("Ravel could not open the report"));
         return true;
     }
 

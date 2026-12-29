@@ -2145,6 +2145,7 @@ Window {
                 sourceComponent: Component {
                     PageProblemCard {
                         objectName: "peekPageProblemCard"
+                        tabManager: peekWin.tabManager
                         webView: peekWin.activeWebView
                         cornerRadius: Theme.canvasRadius
                         visible: (showing || opacity > 0.01) && peekWin.peekActive && peekWin.internalPage === ""

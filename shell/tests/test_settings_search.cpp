@@ -655,6 +655,12 @@ int main(int argc, char** argv)
     test_every_entry_value_plain();
     test_peek_link_routing_search();
     test_space_logins_search();
+    QJSEngine engine;
+    auto const report = loadSettingsIndex(engine, QStringLiteral(R"JS(
+        return ["report", "bug", "problem"].every(q =>
+            search(q, emptyCtx).flat.some(e => e.id === "about_report_problem" && e.page === "about"));
+    )JS"));
+    check(report.isBool() && report.toBool(), "about-report-a-problem-search");
     if (g_failed > 0) {
         std::cerr << "ravel-settings-search-tests: FAILED (" << g_failed << ")\n";
         return 1;

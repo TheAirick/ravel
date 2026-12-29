@@ -25,7 +25,7 @@
 > [!IMPORTANT]
 > **Ravel is a very early preview.** It is made by one person with AI helpers and updated often. Things will break. Please keep another browser installed, and don't rely on Ravel for anything critical yet.
 >
-> **Found a problem?** [Open a GitHub issue](https://github.com/TheAirick/ravel/issues/new/choose) and tell us what happened. If a page crashed, go to **Settings > About > Crash log**, press **Copy**, and paste it into the issue. (No crash log there? Your version is older than that feature. Please report the problem anyway.) Ravel keeps the log on your computer and never sends it anywhere. It can name sites you visited, so read it before you share it and remove anything private.
+> **Found a problem?** Choose **Report a problem** on a crashed page or in **Settings > About**. Expand a crash log entry to report that crash. GitHub receives the draft when you open it. Check the details and edit the issue before you post it. Site names, page titles and raw crash logs stay out of the draft.
 >
 > **Found a security problem?** Please don't open a public issue. See [SECURITY.md](SECURITY.md).
 >
@@ -347,6 +347,8 @@ ravel close-tab --tab 5
 - **Your tabs stay yours:** with Full access an assistant can click, type and fill in a tab you opened, also in the Space you are using. It can't send that tab to another address: `navigate` is refused there (`user_visible_tab`), and the message gives the command that opens the address in a tab of its own in the background (`ravel open-tab <url> --space <space>`). `navigate` works in tabs it opened, and with Full access in your tabs in other Spaces, unless one holds text you typed and didn't send (`unsaved_changes`). None of the commands and tools for assistants switches the tab in front, the Space or the keyboard focus (`ravel palette`, for your app launcher, does what you pick there).
 - **Empty pages:** a read waits a few seconds for a page that draws itself late. If there is still nothing, it fails with `page_empty`.
 - **CAPTCHAs:** `status: "needs_attention"`, `reason: "captcha"` with `ok: true` is a page you can use that also shows a CAPTCHA; with `ok: false` the CAPTCHA is the whole page or covers it. An assistant can never act on the CAPTCHA itself. When Ravel can tell there is one but not where, the page can be read and its links and fields work, and nothing that sends a form does.
+
+`ravel report-problem` (also `ravel bug-report`) prints a local draft and a GitHub link. Use `--title`, `--summary` and `--steps` for your own words. Leave out private details. Add `--include-latest-crash` for a short summary if a crash is saved, or `--json` for structured output. Only `--open` asks a running Ravel to open the draft on GitHub. You choose whether to post it. No automation setup is needed.
 
 `ravel --version`, `raveld --version`, and `ravel-shell --version` print the source commit's short hash and UTC date (`0.1.0 (<hash>, <YYYY-MM-DD>)`) when known. `ravel status --json` includes the same `build_rev` (ending in `-dirty` for Nix builds of an uncommitted tree) and `build_date` (UTC `YYYY-MM-DD`) fields, omitting either when unknown.
 

@@ -1164,3 +1164,126 @@ fn pip_handoff_round_trip() {
         serde_json::json!({"ok":false,"error":"shell_not_running"})
     );
 }
+
+#[test]
+fn report_draft_is_local_bounded_and_never_copies_raw_crashes() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("handoff");
+    let server = UnixListener::bind(&socket).unwrap();
+    server.set_nonblocking(true).unwrap();
+    fs::create_dir(dir.path().join("ravel")).unwrap();
+    let log = dir.path().join("ravel/crash-log.json");
+    let record = |private| {
+        fs::write(&log, serde_json::json!({"version":1,"crashes":[{
+            "site":"https://hidden.example/private", "workspace_id":"hidden-work", "sandboxed":private,
+            "reason":"ExceededMemoryLimit", "engine_output":["ASSERTION FAILED: hidden-title", "m".repeat(9000)]
+        }]}).to_string()).unwrap();
+    };
+    record(false);
+    let run = |args: &[&str]| {
+        let out = ProcessCommand::new(ravel_bin())
+            .env("XDG_DATA_HOME", dir.path())
+            .env("USER", "alice")
+            .env("XDG_SESSION_DESKTOP", "hidden-login")
+            .env("RAVEL_BUILD_REV", "hidden-build")
+            .env("RAVEL_HANDOFF_SOCKET", &socket)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        for marker in [
+            "alice",
+            "seconduser",
+            "hidden",
+            "/home/",
+            "123xyz",
+            "456xyz",
+            "abcxyz",
+        ] {
+            assert!(!text.contains(marker), "{marker}");
+        }
+        text
+    };
+    let text = run(&[
+        "report-problem",
+        "--summary",
+        "Failed /home/alice/file alice /home/seconduser/log https://hidden.example",
+        "--steps",
+        "seconduser\n?code=123xyz\n#access_token=456xyz\nAuthorization: Bearer abcxyz",
+    ]);
+    assert!(
+        text.contains("### What happened")
+            && text.contains("### Steps to reproduce")
+            && !text.contains("### Crash details")
+    );
+    let long = "🪲".repeat(6000);
+    let args = [
+        "bug-report",
+        "--title",
+        "A + B & C",
+        "--summary",
+        &long,
+        "--steps",
+        &long,
+        "--include-latest-crash",
+        "--json",
+    ];
+    let draft: serde_json::Value = serde_json::from_str(&run(&args)).unwrap();
+    let url = draft["url"].as_str().unwrap();
+    assert!(url.starts_with(
+        "https://github.com/TheAirick/ravel/issues/new?title=A%20%2B%20B%20%26%20C&body="
+    ));
+    assert!(url.len() <= 6000 && url.is_ascii() && url.matches('&').count() == 1);
+    let body = draft["body"].as_str().unwrap();
+    assert!(
+        body.contains("### Ravel & system details")
+            && body.contains("Page ran out of memory")
+            && body.contains("internal check")
+            && body.contains("use Copy")
+            && body.contains('…')
+    );
+    assert_eq!(draft["opened"], false);
+    record(true);
+    let private = run(&args);
+    assert!(
+        private.contains("Page crashed")
+            && !private.contains("out of memory")
+            && !private.contains("internal check")
+    );
+    fs::write(&log, "broken").unwrap();
+    assert!(!run(&args).contains("Crash details"));
+    assert_eq!(
+        server.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
+fn report_open_hands_only_the_review_url_to_ravel() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("handoff");
+    let server = UnixListener::bind(&socket).unwrap();
+    let peer = thread::spawn(move || {
+        let (mut client, _) = server.accept().unwrap();
+        let line = read_bounded_line(&mut BufReader::new(&client), MAX_FRAME_BYTES)
+            .unwrap()
+            .unwrap();
+        let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+        client.write_all(b"{\"ok\":true}\n").unwrap();
+        request
+    });
+    let output = ProcessCommand::new(ravel_bin())
+        .arg("--socket")
+        .arg(&socket)
+        .args(["report-problem", "--json", "--open"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["opened"], true);
+    assert_eq!(
+        peer.join().unwrap(),
+        serde_json::json!({"action":"report_problem","url":result["url"]})
+    );
+}

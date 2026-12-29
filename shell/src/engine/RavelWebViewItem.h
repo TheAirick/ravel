@@ -393,6 +393,7 @@ public:
     bool unresponsive() const { return m_unresponsive; }
     Q_INVOKABLE void reloadAfterProblem();
     Q_INVOKABLE void waitForUnresponsivePage();
+    Q_INVOKABLE QString crashLogId() const { return m_lastCrashLogId; }
     Q_INVOKABLE bool copyCrashDetails();
     // --verify-crash: show the memory-limit card, which can't be triggered on demand.
     void setCrashStateForTesting(bool crashed, bool forMemory);

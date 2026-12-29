@@ -13696,6 +13696,17 @@ void test_shell_handoff_and_peek_geometry_store()
             + QByteArrayLiteral("\"}");
         Ravel::ShellHandoff::ParsedRequest parsed;
         QString parseErr;
+        auto acceptsReport = [&](QString const& url) {
+            return Ravel::ShellHandoff::parseRequestLine(
+                Ravel::ShellHandoff::serializeRequestLine(QStringLiteral("report_problem"), url), parsed, &parseErr)
+                && parsed.normalizedUrl == url;
+        };
+        QString const draft = QStringLiteral("https://github.com/TheAirick/ravel/issues/new?title=A%20B&body=%23%20C");
+        check(acceptsReport(draft) && !acceptsReport(QString(draft).replace(QStringLiteral("github.com"), QStringLiteral("github.com@evil.example")))
+                && !acceptsReport(QString(draft).replace(QStringLiteral("https:"), QStringLiteral("http:")))
+                && !acceptsReport(draft + QStringLiteral("&body=bad")) && !acceptsReport(draft + QStringLiteral("#fragment"))
+                && !acceptsReport(draft + QStringLiteral("%0X")) && !acceptsReport(draft + QString(6000, QLatin1Char('a'))),
+            "RAV-149: handoff only accepts a bounded, encoded GitHub draft");
         check(!Ravel::ShellHandoff::parseRequestLine(hugePayload, parsed, &parseErr),
             "RAV-31: ShellHandoff rejects payloads larger than 160 KiB");
         {
@@ -14370,7 +14381,7 @@ void test_presentation_gpu_cache_hardening()
         "RAV-55 gpu cache hardening: control characters in a cached device name are replaced");
 
     QFile cached_file(cache);
-    cached_file.open(QIODevice::ReadOnly);
+    check(cached_file.open(QIODevice::ReadOnly), "RAV-55: can open the saved graphics cache for size checks");
     auto const valid = cached_file.readAll();
     cached_file.close();
     auto padded = [&](qsizetype total) {

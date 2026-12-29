@@ -909,6 +909,7 @@ Window {
             else
                 actionToast.showToast(qsTr("Couldn't open Reader Mode on this page"), true, "", "", "")
         }
+        onProblemReportOpened: root.openExternalUrlInMainWindow("")
         onInternalPageErrorToast: function(message) {
             chromeToast.showMessage(message)
         }
