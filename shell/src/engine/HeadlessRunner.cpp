@@ -130,15 +130,15 @@ AK::StringView network_error_code(Requests::NetworkError error)
     return "unknown"sv;
 }
 
-// RAV-57 M4: the page itself didn't load. `network_error` is set for a failed connection (the
-// browser would show its own "Can't reach" page, which must never be read as the site);
-// `http_status` is the last top-level HTTP status when one arrived.
 AK::String safe_headless_url(AK::String const& url)
 {
     auto const sanitized = AuthReadPolicy::sanitizePublicUrl(qstring_from_ak_string(url));
     return ak_string_from_qstring(sanitized.section(QLatin1Char('#'), 0, 0));
 }
 
+// RAV-57 M4: the page itself didn't load. `network_error` is set for a failed connection (the
+// browser would show its own "Can't reach" page, which must never be read as the site);
+// `http_status` is the last top-level HTTP status when one arrived.
 void print_load_error_json(
     AK::StringView reason,
     AK::String const& message,
