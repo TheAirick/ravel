@@ -743,11 +743,11 @@ GlassPopup {
     }
 
     Connections {
-        target: (hoverCard.visible && hoverCard.pointerTracker) ? hoverCard.pointerTracker : null
+        target: ((hoverCard.visible || hoverCard.stateName === "arming") && hoverCard.pointerTracker) ? hoverCard.pointerTracker : null
         ignoreUnknownSignals: true
         function onKeyPressed(key, modifiers) {
             // Only an explicit Tab over the card moves focus away from the page.
-            if (key === Qt.Key_Tab && !modifiers && miniButton.enabled
+            if (hoverCard.visible && key === Qt.Key_Tab && !modifiers && miniButton.enabled
                     && cardHover.hovered && !miniButton.activeFocus) {
                 miniButton.forceActiveFocus(Qt.TabFocusReason)
                 return

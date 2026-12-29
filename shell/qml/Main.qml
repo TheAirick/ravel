@@ -678,6 +678,8 @@ Window {
         if (webCanvas.findBarOpen || webCanvas.webContextMenuOpen
                 || webCanvas.autofillPopupOpen || webCanvas.selectPopupOpen)
             return true
+        if (webCanvas.startPageItem && webCanvas.startPageItem.hasOpenOverlay)
+            return true
         if (chromeHost) {
             if (chromeHost.zeroChromeBarOpen || chromeHost.sidebarSiteControlsOpen
                     || chromeHost.sidebarInteractiveOverlay || chromeHost.organizerOpen
@@ -687,10 +689,28 @@ Window {
         return false
     }
 
+    function focusActivePageOrStartPage() {
+        if (!tabManager)
+            return
+        if (tabManager.activeTabId >= 0) {
+            tabManager.focusActiveWebView()
+            return
+        }
+        if (tabManager.startPageState !== "none"
+                && tabManager.startPageState !== "handoff"
+                && RavelConfig.newTabPage !== "search-box"
+                && webCanvas && webCanvas.focusStartPageSearch) {
+            webCanvas.focusStartPageSearch(false)
+        }
+    }
+
     function restorePageFocusIfIdle(includeSidebar) {
         if (!root || !tabManager || root.mainWindowClosing || !root.visible || !root.active)
             return
-        if (tabManager.activeTabId < 0)
+        if (tabManager.activeTabId < 0
+                && (tabManager.startPageState === "none"
+                    || tabManager.startPageState === "handoff"
+                    || RavelConfig.newTabPage === "search-box"))
             return
         if (root.hasBlockingOverlayForPageFocus())
             return
@@ -701,7 +721,7 @@ Window {
         if (!focused || !focused.visible || !focused.enabled
                 || focused === root.contentItem
                 || (checkSidebar && root.isFocusInSidebar())) {
-            tabManager.focusActiveWebView()
+            root.focusActivePageOrStartPage()
         }
     }
 
@@ -784,7 +804,7 @@ Window {
             && !chromeHost.sidebarInteractiveOverlay
             && !root.isTextInputFocused()
             && root.isFocusInSidebar()
-            && tabManager.activeTabId >= 0
+            && (tabManager.activeTabId >= 0 || tabManager.startPageState !== "none")
     }
 
     function handleEscapeAction() {
@@ -869,11 +889,12 @@ Window {
         }
         if (root.sidebarCollapsed && root.sidebarPeeking) {
             root.dismissSidebarPeek()
-            tabManager.focusActiveWebView()
+            root.focusActivePageOrStartPage()
             return
         }
-        if (root.isFocusInSidebar() && !root.isTextInputFocused() && tabManager.activeTabId >= 0) {
-            tabManager.focusActiveWebView()
+        if (root.isFocusInSidebar() && !root.isTextInputFocused()
+                && (tabManager.activeTabId >= 0 || tabManager.startPageState !== "none")) {
+            root.focusActivePageOrStartPage()
         }
     }
 
@@ -944,6 +965,10 @@ Window {
         onActiveTabChanged: Qt.callLater(root.restorePageFocusIfIdle)
         onActiveWorkspaceChanged: Qt.callLater(root.restorePageFocusIfIdle)
         onTabClosed: Qt.callLater(root.restorePageFocusIfIdle)
+        onStartPageStateChanged: {
+            if (tabManager.startPageState === "resting" || tabManager.startPageState === "draft")
+                Qt.callLater(root.restorePageFocusIfIdle)
+        }
     }
 
     // Ensure keyboard focus never stays stranded after navigation/load finishes or overlay dismissal.
@@ -1778,8 +1803,8 @@ Window {
         onClosed: {
             var skipFocus = commandPalette.openedPeekThisRun
             commandPalette.openedPeekThisRun = false
-            if (!skipFocus && tabManager.activeTabId >= 0)
-                tabManager.focusActiveWebView()
+            if (!skipFocus)
+                root.focusActivePageOrStartPage()
         }
     }
 
@@ -1790,7 +1815,7 @@ Window {
         parent: root.contentItem
         tabManager: tabManager
         backdropSourceItem: windowContentLayer
-        onClosed: tabManager.focusActiveWebView()
+        onClosed: root.focusActivePageOrStartPage()
     }
 
     // The welcome (RAV-182): over everything on a first run, and from Settings.
@@ -1803,7 +1828,7 @@ Window {
                 setSource("components/Welcome.qml", { tabManager: tabManager, targetWindow: root, startPage: webCanvas.startPageItem })
             } else {
                 source = ""
-                tabManager.focusActiveWebView()
+                root.focusActivePageOrStartPage()
             }
         }
     }

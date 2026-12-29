@@ -91,6 +91,7 @@ Item {
         && (shortcutTiles.length > 0 || showsCustomShortcuts)
     readonly property bool showsCustomShortcuts: shortcutsMode === "custom" || shortcutsMode === "both"
     readonly property bool showsRecentlyClosed: !compact && !searchBoxHintOnly && !isPrivate && layoutMode === "full" && recentClosed.length > 0
+    readonly property bool hasOpenOverlay: addShortcutPopup.visible || shortcutContextMenu.visible
     readonly property real _searchColWidth: Math.min(startPage.compact ? 440 : 560, Math.max(260, startPage.width - 48))
     readonly property real _searchColX: Math.round((startPage.width - _searchColWidth) * 0.5)
     readonly property real _centerFrameY: showsSetupDone

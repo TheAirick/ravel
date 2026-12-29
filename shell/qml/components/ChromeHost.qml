@@ -688,6 +688,10 @@ Item {
     function openNewTabAndFocusUrl() {
         if (!host.tabManager)
             return
+        if (host.sidebarItem && host.sidebarItem.closeTransientPopovers)
+            host.sidebarItem.closeTransientPopovers()
+        if (host.sidebarPeeking)
+            host.dismissSidebarPeek()
         host.tabManager.beginDraft()
         if (RavelConfig.newTabPage === "search-box") {
             if (host.targetWindow && host.targetWindow.openAddressSearchBox)
@@ -904,7 +908,9 @@ Item {
         acceptedButtons: Qt.AllButtons
         onPressed: {
             host.dismissSidebarPeek()
-            if (host.tabManager)
+            if (host.targetWindow && host.targetWindow.focusActivePageOrStartPage)
+                host.targetWindow.focusActivePageOrStartPage()
+            else if (host.tabManager)
                 host.tabManager.focusActiveWebView()
         }
     }
@@ -1571,6 +1577,10 @@ Item {
         target: host.tabManager
         ignoreUnknownSignals: true
         function onDraftFocusRequested() {
+            if (host.sidebarItem && host.sidebarItem.closeTransientPopovers)
+                host.sidebarItem.closeTransientPopovers()
+            if (host.sidebarPeeking)
+                host.dismissSidebarPeek()
             if (RavelConfig.newTabPage === "search-box") {
                 if (host.targetWindow && host.targetWindow.openAddressSearchBox)
                     host.targetWindow.openAddressSearchBox()
