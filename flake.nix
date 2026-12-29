@@ -156,6 +156,14 @@
       packages = forAllSystems (
         { pkgs, ... }:
         let
+          # makeBinaryWrapper clears the unqualified NIX_CFLAGS_COMPILE.
+          # Use the compiler wrapper's target-specific flags, including canaries
+          # for the tiny putenv/execv wrappers without local arrays.
+          wrapperHardening = ''
+            export NIX_CFLAGS_COMPILE_${builtins.replaceStrings [ "-" ] [ "_" ] pkgs.stdenv.hostPlatform.config}="''${NIX_CFLAGS_COMPILE:-} -fstack-protector-all -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3 -fPIE -pie"
+            export NIX_LDFLAGS="''${NIX_LDFLAGS:-} -z relro -z now -z noexecstack"
+          '';
+
           ladybirdEngine =
             if ladybirdPin.strategy == "nixpkgs-cached" then
               assert pkgs.lib.assertMsg (pkgs.ladybird.src.rev == ladybirdPin.rev)
@@ -331,7 +339,7 @@
                       done
                     '';
                 });
-                ladybirdEngineUnwrapped =
+                fullEngine =
                   (pkgs.ladybird.override {
                     curlFull = ladybirdCurl;
                     skia = ladybirdSkia;
@@ -508,6 +516,22 @@
                     fi
                   '';
                 });
+                # Dropping just the wrappers still ships every tool through
+                # lib/ and the helpers' RPATHs. Filter the cached engine, then
+                # relocate self-references (including those in ELF strings)
+                # with an equal-length store hash. Fail on any leftover edge.
+                ladybirdEngineUnwrapped = pkgs.runCommand fullEngine.name {
+                  disallowedReferences = [ fullEngine ];
+                } ''
+                  cp -a "${fullEngine}" "$out"
+                  chmod -R u+w "$out"
+                  rm -f "$out/bin/"{js,wasm,ladybird,ladybird-driver,headless-browser,test262-runner}
+                  old=$(basename "${fullEngine}")
+                  new=$(basename "$out")
+                  export LC_ALL=C
+                  find "$out" -type f -exec grep -alZF "''${old:0:32}" {} + \
+                    | xargs -0 -r sed -i "s/''${old:0:32}/''${new:0:32}/g"
+                '';
                 # Upstream Linux helpers dlopen() FFmpeg (libavcodec/libswresample) and libva at
                 # runtime instead of linking DT_NEEDED, so Nix's patchelf --shrink-rpath strips
                 # their store paths and Process::helper_process_environment() strips parent
@@ -521,7 +545,7 @@
                 {
                   nativeBuildInputs = [ pkgs.makeBinaryWrapper ];
                   passthru = {
-                    inherit (ladybirdEngineUnwrapped)
+                    inherit (fullEngine)
                       pname
                       version
                       src
@@ -535,6 +559,7 @@
                 }
                 ''
                   set -eo pipefail
+                  ${wrapperHardening}
                   mkdir -p "$out/bin" "$out/libexec"
                   for dir in include lib share; do
                     if [ -e "${ladybirdEngineUnwrapped}/$dir" ]; then
@@ -851,6 +876,7 @@ EOF
             # shell/src/main.cpp with existence checks so unset XDG_DATA_DIRS keeps
             # its standard /usr/local/share:/usr/share fallback.
             NIX_CFLAGS_COMPILE = "-ffile-prefix-map=/build/source=. -fmacro-prefix-map=/build/source=.";
+            preFixup = wrapperHardening;
             qtWrapperArgs = [
               "--unset"
               "QT_QPA_GENERIC_PLUGINS"
@@ -916,6 +942,7 @@ EOF
             };
 
             cargoLock.lockFile = ./Cargo.lock;
+            RUSTFLAGS = "--remap-path-prefix=/build/source=. -C link-arg=-Wl,-z,relro,-z,now";
 
             meta = {
               description = "Ravel CLI and opt-in local automation daemon";
@@ -1076,6 +1103,7 @@ EOF
             nativeBuildInputs = [ pkgs.makeBinaryWrapper ];
             postBuild =
               pkgs.lib.optionalString (buildInfoArgs != [ ]) ''
+                ${wrapperHardening}
                 rm "$out/bin/ravel-shell"
                 # --inherit-argv0 + RAVEL_LAUNCH_WRAPPER: keep UpdateWatcher matching the profile
                 # symlink to this package while reusing the cached ravelShell derivation across commits.
@@ -1140,6 +1168,7 @@ EOF
             paths = [ ravel ];
             nativeBuildInputs = [ pkgs.makeBinaryWrapper ];
             postBuild = ''
+              ${wrapperHardening}
               rm "$out/bin/ravel-shell"
               # --inherit-argv0: UpdateWatcher finds the profile link (and so updates) through argv[0].
               # Wrap the shell directly so the normal wrapper cannot reset the restart path.

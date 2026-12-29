@@ -1141,6 +1141,21 @@ target_compile_options(ravel-shell PRIVATE
     -Wextra
 )
 
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_compile_options(ravel-shell PRIVATE
+        "-ffile-prefix-map=${CMAKE_SOURCE_DIR}=."
+        -fstack-protector-strong -fstack-clash-protection
+        $<$<CONFIG:Release,RelWithDebInfo>:-D_GLIBCXX_ASSERTIONS>)
+    target_link_options(ravel-shell PRIVATE -Wl,-z,relro,-z,now -Wl,-z,noexecstack)
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+        target_compile_options(ravel-shell PRIVATE -fcf-protection=full)
+        # Keep the properties when linking with unmarked startup objects.
+        target_link_options(ravel-shell PRIVATE -Wl,-z,ibt,-z,shstk)
+    elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+        target_compile_options(ravel-shell PRIVATE -mbranch-protection=standard)
+    endif()
+endif()
+
 set(_ravel_shell_libraries
     OpenSSL::Crypto
     OpenSSL::SSL
