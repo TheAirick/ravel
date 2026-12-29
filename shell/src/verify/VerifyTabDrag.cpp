@@ -56,6 +56,7 @@ struct TabDragVerify {
 
     int home { -1 };           // the tab being looked at
     QColor homeColor;
+    QColor boardColor;
     QPointF pagePoint;         // where the page's colour is read
     QList<QPair<int, QColor>> pages;
     int activeChanges { 0 };
@@ -226,7 +227,10 @@ struct TabDragVerify {
         QCoreApplication::processEvents(QEventLoop::AllEvents, 4);
         QImage const img = win->grabWindow();
         ++seen.frames;
-        if (!near(colorAt(img, pagePoint), homeColor))
+        // While organizing, the board covers the page. Watch a fixed patch of
+        // glass and the underlying view throughout each drag, then check the page again.
+        if (boardColor.isValid() ? (!onScreen(home) || !near(colorAt(img, pagePoint), boardColor))
+                                 : !near(colorAt(img, pagePoint), homeColor))
             ++seen.notHome;
         if (tabs->activeTabId() != home)
             ++seen.otherActive;
@@ -1118,22 +1122,26 @@ void TabDragVerify::run()
     }
     goHome();
     {
-        // The second sidebar, showing the other Space: into it and back out.
+        // The Space board, showing the other Space: into it and back out.
         QObject* host = chromeHost();
         QMetaObject::invokeMethod(host, "openOrganizer");
-        host->setProperty("organizerWorkspaceId", otherSpace);
         pump(700);
         pagePoint = QPointF(win->width() * 0.85, win->height() * 0.5);
-        goHome();
-        QQuickItem* org = win->findChild<QQuickItem*>(QStringLiteral("organizerSidebarList"));
+        boardColor = colorAt(win->grabWindow(), pagePoint);
+        QQuickItem* org = findInTree(win->contentItem(), QStringLiteral("organizerList_") + otherSpace);
+        report(QStringLiteral("board covers the page without switching tabs"),
+            org && boardColor.isValid() && !near(boardColor, homeColor) && tabs->activeTabId() == home && onScreen(home));
         auto orgRow = [&](int id) { return itemFrom(org, "rowItemForTab", id); };
-        checkMove(QStringLiteral("into the second sidebar"), pin1, at(row(pin1)), [&]() { return at(orgRow(other), 0.5, 0.9); },
+        checkMove(QStringLiteral("into the Space board"), pin1, at(row(pin1)), [&]() { return at(orgRow(other), 0.5, 0.9); },
             [&]() { return tabs->tabById(pin1)->workspaceId == otherSpace; });
-        checkMove(QStringLiteral("back out of the second sidebar"), pin1, at(orgRow(pin1)), [&]() { return at(row(today1), 0.5, 0.1); },
+        checkMove(QStringLiteral("back out of the Space board"), pin1, at(orgRow(pin1)), [&]() { return at(row(today1), 0.5, 0.1); },
             [&]() { return tabs->tabById(pin1)->workspaceId == homeSpace; });
         QMetaObject::invokeMethod(host, "closeOrganizer", Q_ARG(QVariant, true));
         pump(500);
         pagePoint = QPointF(win->width() * 0.62, win->height() * 0.5);
+        boardColor = QColor();
+        report(QStringLiteral("board closes on the same page"), tabs->activeTabId() == home
+            && near(colorAt(win->grabWindow(), pagePoint), homeColor));
     }
 
     // 2. Split View.

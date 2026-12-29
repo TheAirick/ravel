@@ -5,6 +5,7 @@ import Ravel.Shell
 // Essential tile supporting plain Essentials and 3-state Stacked Essentials (S1/S2/S3, §2.5 & §3.1–§3.4).
 Item {
     id: tile
+    property bool filterMatch: false
 
     property int slotIndex: 0
     property string slotId: ""
@@ -175,7 +176,7 @@ Item {
         color: Theme.withA(Theme.workspaceAccent, 0.14)
         border.width: 2
         border.color: Theme.workspaceAccent
-        opacity: tile.dropTargetActive ? 1.0 : 0.0
+        opacity: tile.dropTargetActive || tile.filterMatch ? 1.0 : 0.0
         visible: opacity > 0.001
 
         Behavior on opacity {

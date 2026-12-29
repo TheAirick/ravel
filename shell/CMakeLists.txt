@@ -420,6 +420,8 @@ set(_ravel_palette_and_settings
 )
 set(_ravel_space_and_tab_components
     SpaceMoveConfirmCard.qml
+    SpaceOrganizerBoard.qml
+    SpaceOrganizerHeader.qml
     SpaceOrganizerColumn.qml
     SpacePagerPage.qml
     SpaceStrip.qml

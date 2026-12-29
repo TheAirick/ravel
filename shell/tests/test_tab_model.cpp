@@ -6774,6 +6774,21 @@ void test_workspace_moves_and_session_boundary()
             && tm.tabById(gsp2)->workspaceId == workWs,
         "RAV-47(6): folder move carries subfolder, stack, split and preserves grid/collapsed/color/name/ids");
 
+    {
+        Ravel::SidebarListModel card;
+        card.setWorkspaceId(workWs);
+        card.setTabManager(&tm);
+        card.setTabFilter(QStringLiteral(" GF2.EXAMPLE "));
+        check(card.rowIndexForStack(grpStack) >= 0 && card.rowCount() == 2 && card.rowIndexForGroup(parentGrp) < 0,
+            "RAV-492: searching a collapsed grid finds the stack by a member URL");
+        card.setTabFilter(QStringLiteral("gsp1.example"));
+        check(card.rowIndexForSplitGroup(grpSplit) >= 0 && card.rowCount() == 2,
+            "RAV-492: the same search includes split tabs in a subfolder");
+        card.setTabFilter({});
+        check(card.rowIndexForGroup(parentGrp) >= 0 && !tm.groupById(parentGrp)->isExpanded,
+            "RAV-492: clearing the filter restores the collapsed folder");
+    }
+
     // 17 cont: move Reading folder and verify archived entry follows it to workWs
     QVariantMap const r17 = tm.moveGroupToWorkspace(todayGrp, workWs);
     bool archivedFollowed = false;
@@ -6902,12 +6917,28 @@ void test_workspace_moves_and_session_boundary()
         "RAV-47(13b): B6 demote Essential into Sandboxed Space unloads tab");
     tm.switchWorkspace(personalWs);
 
-    // 14. automation-destination refused; moving OUT of Automation allowed.
+    // 14. A hidden Automation Space remains unavailable. A visible one uses its actual logins.
     int const pAutoTest = tm.createTab(QStringLiteral("https://auto-guard.example.com"), false);
-    QVariantMap const r14In = tm.moveTabToWorkspace(pAutoTest, autoWs);
-    check(!r14In.value(QStringLiteral("ok")).toBool()
-            && r14In.value(QStringLiteral("code")).toString() == QStringLiteral("automation-destination"),
-        "RAV-47(14a): moving into Automation Space is refused");
+    QVariantMap const approved { { QStringLiteral("confirmBoundary"), true } };
+    check(!tm.moveTabToWorkspace(pAutoTest, autoWs, approved).value(QStringLiteral("ok")).toBool(),
+        "RAV-492: approval cannot move a tab into a hidden Automation Space");
+    cfg.setAutomationEnabled(true);
+    auto const pre = tm.checkMoveToWorkspace(QStringLiteral("tab"), QString::number(pAutoTest), autoWs);
+    check(pre.value(QStringLiteral("needsConfirm")).toBool() && pre.value(QStringLiteral("destOwnLogins")).toBool()
+            && !tm.moveTabToWorkspace(pAutoTest, autoWs).value(QStringLiteral("ok")).toBool()
+            && tm.tabById(pAutoTest)->workspaceId == personalWs,
+        "RAV-492: moving to own logins asks first and leaves the tab in place");
+    tm.setTabAgentActive(pAutoTest, true);
+    check(tm.moveTabToWorkspace(pAutoTest, autoWs, approved).value(QStringLiteral("code")) == QStringLiteral("assistant-active"),
+        "RAV-492: an assistant starting after preflight blocks this tab");
+    tm.pauseAgentOnTab(pAutoTest);
+    check(tm.moveTabToWorkspace(pAutoTest, autoWs, approved).value(QStringLiteral("ok")).toBool()
+            && !tm.tabById(pAutoTest)->isLoaded && tm.tabById(pAutoTest)->workspaceId == autoWs
+            && tm.tabById(pAutoTest)->agentTakenOver && !tm.tabById(pAutoTest)->agentActive,
+        "RAV-492: pausing lets the owner move the tab without reloading or retaining assistant control");
+    check(tm.moveTabToWorkspace(pAutoTest, personalWs).value(QStringLiteral("needsConfirm")).toBool()
+            && tm.moveTabToWorkspace(pAutoTest, personalWs, approved).value(QStringLiteral("ok")).toBool(),
+        "RAV-492: leaving own logins requires approval too");
     int const fromAutoTab = tm.createTabInWorkspace(autoWs, QStringLiteral("https://rescue.example.com"), false);
     QVariantMap const r14Out = tm.moveTabToWorkspace(fromAutoTab, workWs, { { QStringLiteral("confirmBoundary"), true } });
     check(r14Out.value(QStringLiteral("ok")).toBool()
@@ -13431,12 +13462,12 @@ void test_workspace_reordering()
     check(activeChangedCount == 0 && mgr.activeWorkspaceId() == work && mgr.activeTabId() == wTab,
         "RAV-87: reordering never emits activeWorkspaceChanged and keeps active Space intact");
 
-    // moveDestinationsFor follows new non-Automation order (work, personal, research -> from work: personal, research).
+    // Move destinations follow the visible dots, including Automation.
     QVariantList const dests = mgr.moveDestinationsFor(QStringLiteral("tab"), QString::number(wTab));
     QStringList destIds;
     for (QVariant const& dv : dests)
         destIds.append(dv.toMap().value(QStringLiteral("workspaceId")).toString());
-    check(destIds == QStringList({ personal, research }),
+    check(destIds == QStringList({ automation, personal, research }),
         "RAV-87: moveDestinationsFor follows reordered Spaces");
 
     // switchWorkspaceByIndex, nextWorkspace, previousWorkspace follow new order [automation, work, personal, research].

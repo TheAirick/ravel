@@ -1645,6 +1645,8 @@ void test_hover_overlay_and_qml_policy()
                  "SiteControlRow",
                  "SoftShadow",
                  "SpaceMoveConfirmCard",
+                 "SpaceOrganizerBoard",
+                 "SpaceOrganizerHeader",
                  "SpaceOrganizerColumn",
                  "PageDropZone",
                  "PageQuestions",
@@ -12522,7 +12524,7 @@ void test_hover_overlay_and_qml_policy()
                     "RAV-43 Commit 3: zero QML warnings, zero binding loops, zero TypeErrors");
             }
 
-            // ---- RAV-47 §6.2: Side-by-Side Space Organizer ChromeHost presentation tests ----
+            // ---- RAV-492: Space board ChromeHost presentation tests ----
             if (!engine.rootObjects().isEmpty()) {
                 auto* root = engine.rootObjects().first();
                 auto* tabMgr = root->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"));
@@ -12551,7 +12553,7 @@ void test_hover_overlay_and_qml_policy()
                     double const hostW = curChromeHost->width();
                     bool const closedLeftOk = std::abs(curChromeHost->property("canvasTargetX").toDouble() - sbW) < 0.5
                         && std::abs(curChromeHost->property("canvasTargetWidth").toDouble() - (hostW - sbW - inset)) < 0.5
-                        && root->findChild<QQuickItem*>(QStringLiteral("spaceOrganizerColumn")) == nullptr;
+                        && root->findChild<QQuickItem*>(QStringLiteral("spaceOrganizerBoard")) == nullptr;
 
                     ravelCfg->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"off\"\n[chrome]\nmode = \"sidebar\"\n[sidebar]\nside = \"right\"\n"));
                     QCoreApplication::processEvents();
@@ -12566,10 +12568,9 @@ void test_hover_overlay_and_qml_policy()
                     check(closedLeftOk && closedRightOk && closedZeroOk,
                         "RAV-47 §6.2 #1: closed organizer preserves exact pre-RAV-47 canvasTargetX/Width across left, right, and Zero-Chrome");
 
-                    // 2 & 3. Open animation (full motion): left & right canvas geometry, constant sidebarContainer.x, viewportLocked & single resize
+                    // The board tracks the live canvas and never requests a page resize.
                     ravelCfg->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"full\"\n[chrome]\nmode = \"sidebar\"\n[sidebar]\nside = \"left\"\n"));
                     QCoreApplication::processEvents();
-                    int const orgW = 248; // Theme.organizerWidth at default density
                     double const sbXBefore = curSidebarContainer->x();
 
                     int viewportLockReleases = 0;
@@ -12600,27 +12601,26 @@ void test_hover_overlay_and_qml_policy()
                         QThread::msleep(35);
                     }
                     bool const openSettled = wait_until([&]() {
-                        return !curChromeHost->property("organizerAnimating").toBool()
-                            && !curChromeHost->property("canvasAnimating").toBool();
+                        return !curChromeHost->property("canvasAnimating").toBool();
                     }, 1200, PollMode::Animation);
                     if (wvConn)
                         QObject::disconnect(wvConn);
 
                     double const openLeftX = curChromeHost->property("canvasTargetX").toDouble();
                     double const openLeftW = curChromeHost->property("canvasTargetWidth").toDouble();
-                    bool const leftOpenGeomOk = std::abs(openLeftX - (sbW + orgW)) < 0.5
-                        && std::abs(openLeftW - (hostW - sbW - orgW - inset)) < 0.5;
+                    bool const leftOpenGeomOk = std::abs(openLeftX - sbW) < 0.5
+                        && std::abs(openLeftW - (hostW - sbW - inset)) < 0.5;
 
                     check(openSettled && leftOpenGeomOk && sbXConstant,
-                        "RAV-47 §6.2 #2a: left organizer open grows canvasTargetX by organizerWidth and keeps sidebarContainer.x constant");
-                    check(sawViewportLocked && sawWebViewViewportLocked
+                        "RAV-492: opening the board keeps the live sidebar and page still");
+                    check(!sawViewportLocked && !sawWebViewViewportLocked
                             && !curWebCanvas->property("viewportLocked").toBool()
                             && (!curWebView || !curWebView->viewportLocked())
-                            && viewportLockReleases == 1,
-                        "RAV-47 §6.2 #3: webCanvas/webView viewportLocked during open animation and releases exactly once on settle");
+                            && viewportLockReleases == 0,
+                        "RAV-492: opening the board never locks or resizes the page");
 
-                    // 4. Overlay policy: qt-dmabuf steady-state overlayCovered == false; wayland-dmabuf picker popover -> true -> false
-                    auto* orgCol = root->findChild<QQuickItem*>(QStringLiteral("spaceOrganizerColumn"));
+                    // Wayland subsurfaces must yield to the overlay for its entire lifetime.
+                    auto* orgCol = root->findChild<QQuickItem*>(QStringLiteral("spaceOrganizerBoard"));
                     bool overlayOk = false;
                     if (curWebView && orgCol) {
                         // RAV-58 bug 4: each step used to be read after a single processEvents(),
@@ -12647,32 +12647,38 @@ void test_hover_overlay_and_qml_policy()
 
                         curWebView->setUsesWaylandSubsurfaceForTesting(true);
                         curWebView->setPresentationModeForTesting(QStringLiteral("wayland-dmabuf"));
-                        bool const steadyWaylandFalse = settlesTo(false);
-                        QMetaObject::invokeMethod(orgCol, "openSpacePicker");
-                        bool const pickerTrue = settlesTo(true);
-                        QMetaObject::invokeMethod(orgCol, "closePopovers");
-                        bool const pickerClosedFalse = settlesTo(false);
-                        if (!(steadyFalse && steadyWaylandFalse && pickerTrue && pickerClosedFalse)) {
-                            std::cerr << "RAV-47 §6.2 #4 detail: steadyFalse=" << steadyFalse
-                                      << " steadyWaylandFalse=" << steadyWaylandFalse
-                                      << " pickerTrue=" << pickerTrue
-                                      << " pickerClosedFalse=" << pickerClosedFalse << '\n';
-                        }
-                        overlayOk = steadyFalse && steadyWaylandFalse && pickerTrue && pickerClosedFalse;
+                        bool const covered = settlesTo(true);
+                        QMetaObject::invokeMethod(curChromeHost, "closeOrganizer", Q_ARG(QVariant, true));
+                        bool const clear = settlesTo(false);
+                        // Drain the old Loader item before looking up the replacement by name.
+                        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+                        QMetaObject::invokeMethod(curChromeHost, "openOrganizer");
+                        overlayOk = steadyFalse && covered && clear && settlesTo(true);
                         curWebView->setUsesWaylandSubsurfaceForTesting(false);
                         curWebView->setPresentationModeForTesting(QStringLiteral("qt-dmabuf"));
                         QCoreApplication::processEvents();
                     }
                     check(overlayOk,
-                        "RAV-47 §6.2 #4: qt-dmabuf organizer steady-state keeps overlayCovered=false; wayland-dmabuf picker toggles overlayCovered cleanly");
+                        "RAV-492: only the Wayland subsurface yields while the board is open");
 
                     // Right-side organizer geometry check
                     ravelCfg->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"off\"\n[chrome]\nmode = \"sidebar\"\n[sidebar]\nside = \"right\"\n"));
                     QCoreApplication::processEvents();
                     bool const rightOpenGeomOk = std::abs(curChromeHost->property("canvasTargetX").toDouble() - inset) < 0.5
-                        && std::abs(curChromeHost->property("canvasTargetWidth").toDouble() - (hostW - sbW - orgW - inset)) < 0.5;
-                    check(rightOpenGeomOk,
-                        "RAV-47 §6.2 #2b: right-side organizer keeps canvasTargetX==inset and reduces width by organizerWidth");
+                        && std::abs(curChromeHost->property("canvasTargetWidth").toDouble() - (hostW - sbW - inset)) < 0.5;
+                    auto matchesCanvas = [&]() {
+                        auto* board = root->findChild<QQuickItem*>(QStringLiteral("spaceOrganizerBoard"));
+                        return board && board->mapRectToScene(board->boundingRect()) == curWebCanvas->mapRectToScene(curWebCanvas->boundingRect());
+                    };
+                    check(rightOpenGeomOk && matchesCanvas(),
+                        "RAV-492: board stops at the right sidebar and matches the inset content");
+                    QMetaObject::invokeMethod(curChromeHost, "setSidebarCollapsedTransient", Q_ARG(QVariant, true));
+                    QCoreApplication::processEvents();
+                    auto* board = root->findChild<QQuickItem*>(QStringLiteral("spaceOrganizerBoard"));
+                    check(matchesCanvas() && board && board->property("cardCount").toInt() == tabMgr->visibleWorkspaceCount(),
+                        "RAV-492: hiding the sidebar keeps all Spaces on the board");
+                    QMetaObject::invokeMethod(curChromeHost, "setSidebarCollapsedTransient", Q_ARG(QVariant, false));
+                    QCoreApplication::processEvents();
 
                     // 5. Reduced motion: close & reopen settle in the same event-loop turn with no running animations
                     auto* orgLoaderObj = root->findChild<QObject*>(QStringLiteral("organizerLoader"));
@@ -12682,14 +12688,12 @@ void test_hover_overlay_and_qml_policy()
                     QCoreApplication::processEvents();
                     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
                     bool const reducedCloseOk = !curChromeHost->property("organizerOpen").toBool()
-                        && !curChromeHost->property("organizerAnimating").toBool()
                         && (!orgLoaderObj || orgLoaderObj->property("item").value<QObject*>() == nullptr)
-                        && root->findChild<QQuickItem*>(QStringLiteral("spaceOrganizerColumn")) == nullptr;
+                        && root->findChild<QQuickItem*>(QStringLiteral("spaceOrganizerBoard")) == nullptr;
                     QMetaObject::invokeMethod(curChromeHost, "openOrganizer");
                     QCoreApplication::processEvents();
                     bool const reducedOpenOk = curChromeHost->property("organizerOpen").toBool()
-                        && !curChromeHost->property("organizerAnimating").toBool()
-                        && root->findChild<QQuickItem*>(QStringLiteral("spaceOrganizerColumn")) != nullptr;
+                        && root->findChild<QQuickItem*>(QStringLiteral("spaceOrganizerBoard")) != nullptr;
                     QMetaObject::invokeMethod(curChromeHost, "closeOrganizer", Q_ARG(QVariant, true));
                     QCoreApplication::processEvents();
                     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
