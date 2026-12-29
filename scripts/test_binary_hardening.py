@@ -53,9 +53,10 @@ def main():
         if not re.match(r"^[a-z0-9]{32}-ladybird-", path.name):
             continue
         for name in ("js", "wasm", "ladybird", "ladybird-driver", "test262-runner", "headless-browser"):
-            if (path / "bin" / name).exists():
-                print("FAIL unused tool", path / "bin" / name)
-                ok = False
+            for leaf in (name, f".{name}-wrapped"):
+                if (path / "bin" / leaf).exists():
+                    print("FAIL unused tool", path / "bin" / leaf)
+                    ok = False
         if "-ladybird-wrapped-" in path.name:
             helpers.update((path / "libexec").glob("*"))
     if not helpers:

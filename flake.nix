@@ -525,7 +525,9 @@
                 } ''
                   cp -a "${fullEngine}" "$out"
                   chmod -R u+w "$out"
-                  rm -f "$out/bin/"{js,wasm,ladybird,ladybird-driver,headless-browser,test262-runner}
+                  for tool in js wasm ladybird ladybird-driver headless-browser test262-runner; do
+                    rm -f "$out/bin/$tool" "$out/bin/.$tool-wrapped"
+                  done
                   old=$(basename "${fullEngine}")
                   new=$(basename "$out")
                   export LC_ALL=C
