@@ -1,6 +1,8 @@
 abi <abi/4.0>,
 #include <tunables/global>
 
-profile ravel-portable {/opt/ravel*,/usr/local/lib/ravel*,@{HOME}/.local/opt/ravel*,@{HOME}/.local/share/ravel*}/libexec/nix-user-chroot flags=(unconfined) {
+@{RAVEL_BUNDLES} = /opt/ravel* /usr/local/lib/ravel* @{HOME}/.local/opt/ravel* @{HOME}/.local/share/ravel*
+
+profile ravel-portable @{RAVEL_BUNDLES}/libexec/nix-user-chroot flags=(unconfined) {
   userns,
 }

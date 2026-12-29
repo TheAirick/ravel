@@ -18,14 +18,16 @@ def receive(kind, dest, stream):
     with tempfile.TemporaryFile() as tmp:
         shutil.copyfileobj(stream, tmp)
         tmp.seek(0)
-        with tarfile.open(fileobj=tmp) as archive:
+        with tarfile.open(fileobj=tmp, mode="r:") as archive:
             files = {}
             for entry in archive:
                 path = Path(entry.name)
+                if ".." in path.parts or path.is_absolute():
+                    raise ValueError("unsafe archive path")
                 if entry.isdir() and str(path) == {"arch": "out", "fast": "logs", "release": "."}[kind]:
                     continue
                 if (not entry.isfile() or not re.fullmatch(LAYOUT[kind], str(path))
-                        or ".." in path.parts or path in files or path.is_absolute()):
+                        or path in files):
                     raise ValueError("unsafe or unexpected archive member")
                 files[path] = entry
             for path, entry in files.items():

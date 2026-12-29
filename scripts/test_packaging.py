@@ -3,11 +3,13 @@
 import io
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tarfile
 import tempfile
 import unittest
 
+from lib import ladybird_nightly
 from lib.receive_artifacts import receive
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -59,6 +61,8 @@ class Packaging(unittest.TestCase):
         desktop = (self.d / ".local/share/applications/com.ravelbrowser.ravel.desktop").read_text()
         self.assertIn('ravel-shell" -- %u', desktop)
         self.assertIn('ravel-shell" --peek -- %u', desktop)
+        if shutil.which("desktop-file-validate"):
+            self.shell('desktop-file-validate "$HOME/.local/share/applications/com.ravelbrowser.ravel.desktop"')
         self.assertIn(r'my & \\"bin\\"', desktop)
         self.env.update(QT_QPA_GENERIC_PLUGINS="bad", LADYBIRD_SANDBOX_DEBUG="1",
                         SSL_CERT_FILE="/tmp/rogue.pem", RAVEL_BIN="/tmp/evil", LD_LIBRARY_PATH="/tmp")
@@ -77,6 +81,7 @@ class Packaging(unittest.TestCase):
         self.assertTrue(profile.startswith("abi <abi/4.0>,\n#include <tunables/global>"))
         self.assertNotIn("Downloads", profile)
         self.assertIn("/libexec/nix-user-chroot flags=(unconfined) {\n  userns,", profile)
+        self.assertIn("profile ravel-portable @{RAVEL_BUNDLES}/libexec/", profile)
 
     def test_signatures(self):
         self.shell("ssh-keygen -q -t ed25519 -N '' -f key")
@@ -124,6 +129,33 @@ class Packaging(unittest.TestCase):
         self.shell('parse() { ROOT=$PWD SHA=none WORKTREE=1\n' + version + '}\nparse', False)
         self.assertFalse((self.d / "marker").exists())
 
+    def test_verified_downloads(self):
+        helper = 'source "$SRC/scripts/lib/arch-container.sh"\nverify_bootstrap image sums'
+        self.shell("echo image > image; sha256sum image > sums")
+        self.shell(helper)
+        self.shell("echo changed > image")
+        self.shell(helper, False)
+        self.shell("sha256sum --tag image > sums")
+        self.shell(helper)
+        self.shell("sha256sum --tag image >> sums")
+        self.shell(helper, False)
+        for url, name in (("file:///tmp/x", "x"), ("https://example.org/x", "../x"),
+                          ("https://example.org/x", "/x")):
+            cmake = 'download_file("%s" "${LADYBIRD_CACHE_DIR}/%s" SHA256 "%s")' % (url, name, "a" * 64)
+            with self.assertRaises(ValueError):
+                ladybird_nightly.cache_files({"x.cmake": cmake})
+
+    def test_clean_summary(self):
+        data = io.BytesIO()
+        contents = b"\x1b[31merror\x1b[0m\n"
+        with tarfile.open(fileobj=data, mode="w") as archive:
+            member = tarfile.TarInfo("summary.md")
+            member.size = len(contents)
+            archive.addfile(member, io.BytesIO(contents))
+        data.seek(0)
+        receive("fast", self.d, data)
+        self.assertEqual((self.d / "summary.md").read_text(), "error\n")
+
     def test_rofi(self):
         stub = self.d / "cli"
         stub.write_text('#!/bin/sh\ncase "$2" in list) echo "ravel error: <b>&" >&2; exit 2;; '
@@ -140,8 +172,10 @@ class Packaging(unittest.TestCase):
             self.shell(cmd)
             self.assertFalse((self.d / "args").exists())
         self.env["ROFI_INFO"] = "tab:123"
-        self.shell(cmd + '; for i in {1..10000}; do [ ! -s args ] || break; done')
-        self.assertEqual((self.d / "args").read_text().strip(), "palette exec -- tab:123")
+        # Wait for the detached selection using its output pipe, without a timing race.
+        os.mkfifo(self.d / "args")
+        self.shell(cmd)
+        self.assertEqual(self.shell("timeout 5 cat args").strip(), "palette exec -- tab:123")
 
 
 if __name__ == "__main__":

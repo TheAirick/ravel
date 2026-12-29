@@ -797,7 +797,7 @@ if [ "$ONLY" = "all" ] || [ "$ONLY" = "portable" ]; then
   build_portable_asset
 fi
 
-(cd "$OUT" && LC_ALL=C sha256sum -- *.tar.zst > SHA256SUMS)
+(cd "$OUT" && export LC_ALL=C && sha256sum -- *.tar.zst > SHA256SUMS)
 log ""
 log "=== Finished assets ==="
 ls -lh "$OUT" | tee -a "$REPORT"
@@ -825,8 +825,12 @@ REMOTE
     return 70
   fi
 
-  # Compare to locally computed lines, never read filenames from an untrusted manifest.
-  (cd "$OUT" && sha256sum -- *.tar.zst | cmp -s - SHA256SUMS) || {
+  # Only sign the requested version and formats. Compare locally computed lines,
+  # never read filenames from an untrusted manifest.
+  local assets=()
+  if [ "$ONLY" != arch ]; then assets+=("ravel-$REL_VER-linux-x86_64.tar.zst"); fi
+  if [ "$ONLY" != portable ]; then assets+=("ravel-browser-bin-$REL_VER-x86_64.pkg.tar.zst"); fi
+  (cd "$OUT" && sha256sum -- "${assets[@]}" | cmp -s - SHA256SUMS) || {
     echo "build-release-assets: missing assets or inconsistent checksums" >&2; return 70;
   }
   sign_release "$OUT" "$ROOT/packaging/allowed_signers" || {
