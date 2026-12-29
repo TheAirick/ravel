@@ -277,8 +277,8 @@ QStringList checkTypedAddresses(QObject* root, TabManager* tabs, QObject* palett
             auto* text = findShown(row, QString::fromLatin1(name));
             QString const shown = text ? text->property("text").toString() : QString();
             bool const plain = QLatin1StringView(name) == QLatin1StringView("paletteRowSubtitleBase");
-            if (plain && !shown.contains(QStringLiteral("evil")) && typed.startsWith(QStringLiteral("mmm")))
-                continue; // only a name in another alphabet has its plain spelling there
+            if (plain && !shown.contains(QStringLiteral("evil")))
+                continue; // RAV-497 (L4-85): title itself now renders ASCII punycode directly
             // What follows the site may be cut off at the row's end; the site may not.
             qsizetype const siteEnd = shown.indexOf(QStringLiteral(".evil.com")) + QStringLiteral(".evil.com").size();
             expect(shown.contains(QStringLiteral(".evil.com")) && text
@@ -342,20 +342,28 @@ QStringList checkTypedAddresses(QObject* root, TabManager* tabs, QObject* palett
         pump(60);
     };
     openBox();
-    // Browser, file and script text keeps its one plain row, handed on as it was typed.
-    for (auto const& [text, kind] : QList<std::pair<QString, QString>> {
-             { QStringLiteral("file:///ravel223"), QStringLiteral("navigate") },
-             { QStringLiteral("ravel://settings"), QStringLiteral("navigate") },
-             { QStringLiteral("data:text/html,ravel223"), QStringLiteral("search") },
-             { QStringLiteral("about:blank"), QStringLiteral("search") },
-             { QStringLiteral("javascript:alert(223)"), QStringLiteral("search") } }) {
+    // RAV-497 (ROUTE-01): Browser and file addresses navigate cleanly as written (never searching),
+    // while script inputs (javascript:) produce no navigate or external search row.
+    for (QString const& text : {
+             QStringLiteral("file:///ravel223"),
+             QStringLiteral("ravel://settings"),
+             QStringLiteral("data:text/html,ravel223"),
+             QStringLiteral("about:blank") }) {
         type(text);
         QVariantList const written = rows(palette, "results");
         bool goTo = false;
         for (int i = 0; i < written.size(); ++i)
             goTo = goTo || field(written, i, "title").startsWith(QStringLiteral("Go to"));
-        expect(!goTo && field(written, 0, "title") == text && field(written, 0, "commitTarget") == text && field(written, 0, "kind") == kind,
+        expect(!goTo && field(written, 0, "title") == text && field(written, 0, "commitTarget") == text
+                && field(written, 0, "kind") == QStringLiteral("navigate"),
             QStringLiteral("box-written[%1 -> %2 %3]").arg(text, field(written, 0, "kind"), field(written, 0, "title")));
+    }
+    {
+        QString const jsText = QStringLiteral("javascript:alert(223)");
+        type(jsText);
+        QVariantList const jsRows = rows(palette, "results");
+        expect(jsRows.isEmpty(),
+            QStringLiteral("box-written[%1 -> count=%2]").arg(jsText).arg(jsRows.size()));
     }
     type(QStringLiteral("ravel223.txt"));
     QVariantList const boxUnclear = rows(palette, "results");
@@ -743,11 +751,15 @@ bool runVerifyPalette(VerifyContext& ctx)
                 {
                     QString cliBin = qEnvironmentVariable("RAVEL_CLI_BIN").trimmed();
                     if (cliBin.isEmpty()) {
-                        QStringList const candidates = {
+                        QStringList candidates = {
                             QDir::current().filePath(QStringLiteral("target/debug/ravel")),
+                            QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("cargo/debug/ravel")),
                             QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("../../target/debug/ravel")),
                             QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("../target/debug/ravel")),
                         };
+                        QString const cargoTargetDir = qEnvironmentVariable("CARGO_TARGET_DIR").trimmed();
+                        if (!cargoTargetDir.isEmpty())
+                            candidates.prepend(QDir(cargoTargetDir).filePath(QStringLiteral("debug/ravel")));
                         for (QString const& cand : candidates) {
                             QFileInfo const fi(cand);
                             if (fi.exists() && fi.isExecutable()) {

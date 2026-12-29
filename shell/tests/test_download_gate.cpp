@@ -85,10 +85,18 @@ struct Gate {
 
 void test_site_keys()
 {
-    check(DownloadGate::siteKeyForUrl(QStringLiteral("https://www.Example.com/x")) == QStringLiteral("example.com"),
-        "siteKeyForUrl: lower-case host without www.");
-    check(DownloadGate::siteKeyForUrl(QStringLiteral("blob:https://app.example.org/1234")) == QStringLiteral("app.example.org"),
-        "siteKeyForUrl: a blob: URL belongs to its origin's host");
+    check(DownloadGate::siteKeyForUrl(QStringLiteral("https://www.Example.com/x")) == QStringLiteral("https://www.example.com"),
+        "siteKeyForUrl: canonical origin preserves scheme and www.");
+    check(DownloadGate::siteKeyForUrl(QStringLiteral("http://www.Example.com/x")) == QStringLiteral("http://www.example.com"),
+        "siteKeyForUrl: http and https are distinct origins (DIFF-03)");
+    check(DownloadGate::siteKeyForUrl(QStringLiteral("https://Example.com:8443/x")) == QStringLiteral("https://example.com:8443"),
+        "siteKeyForUrl: non-default port is preserved in origin key (DIFF-03)");
+    check(DownloadGate::siteKeyForUrl(QStringLiteral("blob:https://app.example.org/1234")) == QStringLiteral("https://app.example.org"),
+        "siteKeyForUrl: a blob:http(s) URL belongs to its inner origin");
+    check(DownloadGate::siteKeyForUrl(QStringLiteral("blob:ftp://trusted.com/1234")).isEmpty(),
+        "siteKeyForUrl: blob:ftp:// is rejected (DIFF-03)");
+    check(DownloadGate::siteKeyForUrl(QStringLiteral("https://evil.com\\@trusted.com/")) == QStringLiteral("https://evil.com"),
+        "siteKeyForUrl: backslash authority resolves to evil.com (DIFF-03)");
     check(DownloadGate::siteKeyForUrl(QStringLiteral("about:blank")).isEmpty(),
         "siteKeyForUrl: about:blank has no site");
     check(Ravel::autoDownloadPermissionFromString(QStringLiteral(" Allow ")) == AutoDownloadPermission::Allow
@@ -111,7 +119,7 @@ void test_first_download_and_burst()
     }
     check(allHeld, "burst: every later download is held on the view whose page started it");
     auto const prompt = g.gate.prompt(1);
-    check(prompt.pending && prompt.count == 12 && prompt.site == QStringLiteral("files.example.com") && !prompt.more,
+    check(prompt.pending && prompt.count == 12 && prompt.site == QStringLiteral("https://files.example.com") && !prompt.more,
         "burst: one prompt for the whole burst, naming the page's site, with a count of 12 files");
     // However much later: a download while the prompt is up joins it (one answer for all).
     auto const late = g.gate.decide(req(1, dl(99)), 1000 + 10 * 60 * 1000);
@@ -129,7 +137,7 @@ void test_allow_block_and_split()
     g.gate.decide(req(1, blob(3)), 30);
     g.gate.decide(req(1, QStringLiteral("data:text/plain,hello")), 40);
     auto const answer = g.gate.answerPrompt(1, true, 100);
-    check(answer.ok && answer.site == QStringLiteral("files.example.com") && answer.remembered == AutoDownloadPermission::Allow,
+    check(answer.ok && answer.site == QStringLiteral("https://files.example.com") && answer.remembered == AutoDownloadPermission::Allow,
         "allow: the answer names the page's site and is remembered as Allow");
     check(answer.released.size() == 1 && answer.released.first().url == dl(1),
         "allow: only the plain http(s) GET is fetched again");
@@ -152,7 +160,7 @@ void test_allow_block_and_split()
 void test_remembered_answers()
 {
     Gate g;
-    g.permissions.insert(QStringLiteral("files.example.com"), AutoDownloadPermission::Allow);
+    g.permissions.insert(QStringLiteral("https://files.example.com"), AutoDownloadPermission::Allow);
     g.view(1, kPage);
     int allowed = 0;
     for (int i = 0; i < 20; ++i)
@@ -171,7 +179,7 @@ void test_remembered_answers()
 void test_block_site_blob_drip()
 {
     Gate g;
-    g.permissions.insert(QStringLiteral("files.example.com"), AutoDownloadPermission::Block);
+    g.permissions.insert(QStringLiteral("https://files.example.com"), AutoDownloadPermission::Block);
     g.view(1, kPage);
     int written = 0;
     // The page's own first download (Erik's rule: a page's first download is allowed).
@@ -267,7 +275,7 @@ void test_pending_clicks()
     check(g.gate.pendingClicks(1, 3100) == DownloadGate::kMaxPendingClicks, "clicks: at most 5 are kept");
     check(g.gate.pendingClicks(1, 3010 + DownloadGate::kGestureWindowMs) == 0, "clicks: a click is good for 10 seconds");
     // A click still lets the user's own file through on a Block site.
-    g.permissions.insert(QStringLiteral("files.example.com"), AutoDownloadPermission::Block);
+    g.permissions.insert(QStringLiteral("https://files.example.com"), AutoDownloadPermission::Block);
     g.gate.noteUserGesture(1, 50000);
     check(g.gate.decide(req(1, dl(5)), 50100).verdict == Verdict::Allow, "clicks: a clicked file is saved on a Block site");
     check(g.gate.decide(req(1, dl(6)), 50200).verdict == Verdict::Block, "clicks: the page's next own file is blocked again");
@@ -305,7 +313,7 @@ void test_cdn_click_other_tab_on_cdn()
     check(saved == 3 && g.gate.downloadCount(2) == 1 && !g.gate.prompt(2).pending,
         "CDN click: three clicked files from the CDN are saved on the clicked tab; the CDN tab is untouched");
     auto const unclicked = g.gate.decide(req(1, QStringLiteral("https://objects.githubusercontent.com/f9")), 30000);
-    check(unclicked.verdict == Verdict::Hold && unclicked.viewKey == 1 && g.gate.prompt(1).site == QStringLiteral("github.com")
+    check(unclicked.verdict == Verdict::Hold && unclicked.viewKey == 1 && g.gate.prompt(1).site == QStringLiteral("https://github.com")
             && !g.gate.prompt(2).pending,
         "CDN click: a CDN file the page starts without a click is held on the clicked tab, named for its page");
 }
@@ -389,7 +397,7 @@ void test_agent_and_closing()
 void test_cap_and_limit()
 {
     Gate g;
-    g.permissions.insert(QStringLiteral("files.example.com"), AutoDownloadPermission::Allow);
+    g.permissions.insert(QStringLiteral("https://files.example.com"), AutoDownloadPermission::Allow);
     g.view(1, kPage);
     int allowed = 0;
     for (int i = 0; i < 150; ++i)
@@ -503,7 +511,7 @@ void test_failing_downloads_are_limited()
 
     // A site the user allowed keeps its own cap.
     Gate w;
-    w.permissions.insert(QStringLiteral("files.example.com"), AutoDownloadPermission::Allow);
+    w.permissions.insert(QStringLiteral("https://files.example.com"), AutoDownloadPermission::Allow);
     w.view(1, kPage);
     int started = 0;
     for (int i = 0; i < limit + 5; ++i) {
@@ -758,8 +766,8 @@ void test_guard_flood_allow_and_remember()
 
     guard->answerPrompt(view.get(), true);
     check(fx.fetched.size() == 12 && !guard->promptPending(view.get()), "guard: Allow fetches the 12 held files again");
-    check(guard->sitePermission(QStringLiteral("files.example.com")) == QStringLiteral("allow")
-            && prefs.sitePref(QStringLiteral("files.example.com"), QString::fromLatin1(DownloadGuard::kPermissionKey)).toString()
+    check(guard->sitePermission(QStringLiteral("https://files.example.com")) == QStringLiteral("allow")
+            && prefs.sitePref(QStringLiteral("https://files.example.com"), QString::fromLatin1(DownloadGuard::kPermissionKey)).toString()
                 == QStringLiteral("allow"),
         "guard: Allow is remembered in Site Preferences");
 
@@ -785,7 +793,7 @@ void test_guard_block_drip_and_site_controls()
     fx.engine.download(guard, 3, blob(1));
     check(guard->promptPending(view.get()), "guard: a second blob: file asks");
     // Site Controls set to Block while the prompt is up answers it.
-    guard->setSitePermission(QStringLiteral("files.example.com"), QStringLiteral("block"));
+    guard->setSitePermission(QStringLiteral("https://files.example.com"), QStringLiteral("block"));
     check(!guard->promptPending(view.get()) && fx.fetched.isEmpty() && guard->noticeCount(view.get()) == 0,
         "guard: Block in Site Controls answers the prompt; nothing is saved");
 
@@ -845,6 +853,16 @@ void test_guard_blob_notice_and_idn()
     allowMixedPrompt(fx, b.get(), 6, QStringLiteral("https://two.example"));
     b->userNavigates(QStringLiteral("https://elsewhere.example/"));
     check(guard->noticeCount(b.get()) == 0, "guard: leaving the page clears its notice");
+
+    // RAV-497 (L4-80): BiDi RLO and leading dots are sanitized in noticeFiles before QML sees them.
+    auto c = fx.view(7, 5, QStringLiteral("https://bidi.example/page"));
+    guard->decideDownload(QStringLiteral("blob:https://bidi.example/0"), QStringLiteral("first.bin"), false, 7, true);
+    guard->decideDownload(QStringLiteral("blob:https://bidi.example/1"), QStringLiteral("invoice_\u202Efdp.sh"), false, 7, true);
+    guard->decideDownload(QStringLiteral("blob:https://bidi.example/2"), QStringLiteral(". .bashrc"), false, 7, true);
+    guard->answerPrompt(c.get(), true);
+    QStringList const bidiNotice = guard->noticeFiles(c.get());
+    check(bidiNotice == QStringList({ QStringLiteral("invoice_fdp.sh"), QStringLiteral("bashrc") }),
+        "guard (L4-80): noticeFiles strips BiDi RLO and leading dot+space before display");
 }
 
 void test_guard_two_tabs_and_unknown_view()
@@ -898,7 +916,7 @@ void test_guard_explicit_private_agent()
 
     // "Download Link" on a Block site is the user's own choice.
     auto view = fx.view(20, 1, kPage);
-    guard->setSitePermission(QStringLiteral("files.example.com"), QStringLiteral("block"));
+    guard->setSitePermission(QStringLiteral("https://files.example.com"), QStringLiteral("block"));
     fx.engine.download(guard, 20, dl(0));
     check(!fx.engine.download(guard, 20, dl(1)), "guard: a Block site's second file is refused");
     {
@@ -910,7 +928,7 @@ void test_guard_explicit_private_agent()
         check(fx.engine.download(guard, -1, dl(3)), "guard: Download Link with no engine view id is still the user's");
     }
     check(!fx.engine.download(guard, 20, dl(4)), "guard: after Download Link the page's own files are refused again");
-    guard->setSitePermission(QStringLiteral("files.example.com"), QStringLiteral("ask"));
+    guard->setSitePermission(QStringLiteral("https://files.example.com"), QStringLiteral("ask"));
 
     // Private: remembered in memory only, apart from the normal answer.
     auto priv = fx.view(21, 2, kPage);
@@ -918,8 +936,8 @@ void test_guard_explicit_private_agent()
     fx.engine.download(guard, 21, dl(10), true);
     fx.engine.download(guard, 21, dl(11), true);
     guard->answerPrompt(priv.get(), true);
-    check(guard->sitePermission(QStringLiteral("files.example.com"), true) == QStringLiteral("allow")
-            && guard->sitePermission(QStringLiteral("files.example.com"), false) == QStringLiteral("ask"),
+    check(guard->sitePermission(QStringLiteral("https://files.example.com"), true) == QStringLiteral("allow")
+            && guard->sitePermission(QStringLiteral("https://files.example.com"), false) == QStringLiteral("ask"),
         "guard: a private window's Allow stays in that private session");
     check(fx.fetched.size() == 1 && fx.fetched.first().isPrivate, "guard: and its file is fetched again in the private session");
 

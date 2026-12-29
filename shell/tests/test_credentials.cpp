@@ -235,10 +235,22 @@ void testOriginAndTransportBoundaries()
                QStringLiteral("http://127.0.0.1:8001/login"),
                QStringLiteral("http://127.0.0.1:8002/login")),
         QStringLiteral("port change fails exact origin check"));
-    expect(!CredentialMatcher::originsMatchExactly(
+    expect(CredentialMatcher::originsMatchExactly(
                QStringLiteral("http://example.com/a"),
-               QStringLiteral("http://example.com/b")),
+               QStringLiteral("http://example.com/b")) == false,
         QStringLiteral("ineligible http internet origins never match"));
+
+    // RAV-497 (DIFF-07): WHATWG backslash authority & octal/hex IPv4 canonicalization.
+    auto const backslashOrigin = CredentialMatcher::parseEligibleOrigin(QStringLiteral("https://evil.com\\@github.com/login"));
+    expect(backslashOrigin.eligible && backslashOrigin.host == QStringLiteral("evil.com"),
+        QStringLiteral("DIFF-07: backslash authority resolves to evil.com, never github.com"));
+    auto const octalLoopback = CredentialMatcher::parseEligibleOrigin(QStringLiteral("http://0177.0.0.1:8080/login"));
+    expect(octalLoopback.eligible && octalLoopback.host == QStringLiteral("127.0.0.1")
+            && octalLoopback.origin == QStringLiteral("http://127.0.0.1:8080"),
+        QStringLiteral("DIFF-07: octal IPv4 loopback canonicalizes via WHATWG parser to 127.0.0.1"));
+    auto const hexLoopback = CredentialMatcher::parseEligibleOrigin(QStringLiteral("http://0x7f000001:3000/login"));
+    expect(hexLoopback.eligible && hexLoopback.host == QStringLiteral("127.0.0.1"),
+        QStringLiteral("DIFF-07: hex IPv4 loopback canonicalizes via WHATWG parser to 127.0.0.1"));
 }
 
 void testFailClosedHostMatching()
@@ -282,6 +294,11 @@ void testFailClosedHostMatching()
              { QStringLiteral("github.com"), QStringLiteral("com") },
              { QStringLiteral("alice.github.io"), QStringLiteral("github.io") },
              { QStringLiteral("victim.blogspot.com"), QStringLiteral("blogspot.com") },
+             // RAV-497 (L4-86): Public Suffix List multi-tenant platforms via pinned Ladybird PSL.
+             { QStringLiteral("evil.vercel.app"), QStringLiteral("vercel.app") },
+             { QStringLiteral("evil.pages.dev"), QStringLiteral("pages.dev") },
+             { QStringLiteral("evil.netlify.app"), QStringLiteral("netlify.app") },
+             { QStringLiteral("evil.fly.dev"), QStringLiteral("fly.dev") },
              { QStringLiteral("127.0.0.1"), QStringLiteral("example.com") },
              { QStringLiteral("127.0.0.1"), QStringLiteral("127.0.0.2") },
              { QStringLiteral("localhost.evil.com"), QStringLiteral("localhost") },

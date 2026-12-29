@@ -729,6 +729,12 @@ void testOriginKeysIdnResetDurableRevocationAndDiagnostics()
             && !handler->isAlwaysAllowed(idnOrigin, QStringLiteral("unityhub"), hAlt, false, QString()),
         QStringLiteral("Always allow binds to exact handlerId (handler swap invalidates auto-allow)"));
 
+    // RAV-497 (L4-01): mailto: must NEVER be stored or honored as always-allowed.
+    QString const hMail = QStringLiteral("desktop:thunderbird.desktop:/usr/bin/thunderbird");
+    handler->setAlwaysAllowed(idnOrigin, QStringLiteral("mailto"), hMail, false, QString(), true);
+    check(!handler->isAlwaysAllowed(idnOrigin, QStringLiteral("mailto"), hMail, false, QString()),
+        QStringLiteral("L4-01: mailto: is never stored or matched as always-allowed"));
+
     // Distinct trailing-dot origin is NOT matched by non-trailing-dot grant!
     check(!handler->isAlwaysAllowed(QStringLiteral("https://xn--bcher-kva.example."), QStringLiteral("unityhub"), hUnity, false, QString()),
         QStringLiteral("trailing-dot origin does not match non-trailing-dot grant"));
@@ -1341,6 +1347,45 @@ void testQmlPageQuestionsMainNarrowMiniRavelAndKeyboard()
         win->close();
         handler->resetForTesting();
     };
+
+    // RAV-497 (L4-01 / PREFIX-09): xdg-email dispatcher refused; ravelry.desktop not falsely blocked; U+061C ALM stripped.
+    {
+        QTemporaryDir fix04Tmp;
+        QString const fCfg = fix04Tmp.filePath(QStringLiteral("config"));
+        QString const fApps = fix04Tmp.filePath(QStringLiteral("share/applications"));
+        QString const fBin = fix04Tmp.filePath(QStringLiteral("bin"));
+        QString const xdgEmailBin = fBin + QStringLiteral("/xdg-email");
+        QString const ravelryBin = fBin + QStringLiteral("/ravelry-app");
+        check(writeTextFile(xdgEmailBin, QStringLiteral("#!/bin/sh\nexit 0\n"), true)
+                && writeTextFile(ravelryBin, QStringLiteral("#!/bin/sh\nexit 0\n"), true),
+            QStringLiteral("L4-01/PREFIX-09: created xdg-email and ravelry-app fixtures"));
+        check(writeTextFile(fCfg + QStringLiteral("/mimeapps.list"),
+                  QStringLiteral("[Default Applications]\n"
+                                 "x-scheme-handler/mailto=xdg-email-wrap.desktop;\n"
+                                 "x-scheme-handler/ravelry=ravelry.desktop;\n")),
+            QStringLiteral("L4-01/PREFIX-09: wrote mimeapps.list"));
+        check(writeTextFile(fApps + QStringLiteral("/xdg-email-wrap.desktop"),
+                  QStringLiteral("[Desktop Entry]\nType=Application\nName=MailWrap\nExec=%1 %u\n"
+                                 "MimeType=x-scheme-handler/mailto;\n")
+                      .arg(xdgEmailBin)),
+            QStringLiteral("L4-01: wrote xdg-email-wrap.desktop"));
+        check(writeTextFile(fApps + QStringLiteral("/ravelry.desktop"),
+                  QStringLiteral("[Desktop Entry]\nType=Application\nName=Ravelry\u061CApp\nExec=%1 %u\n"
+                                 "MimeType=x-scheme-handler/ravelry;\n")
+                      .arg(ravelryBin)),
+            QStringLiteral("PREFIX-09: wrote ravelry.desktop with U+061C ALM in Name"));
+        ExternalProtocolHandler::LookupEnv fixEnv;
+        fixEnv.configDirs = { fCfg };
+        fixEnv.dataDirs = { fix04Tmp.filePath(QStringLiteral("share")) };
+        fixEnv.pathDirs = { fBin };
+        fixEnv.locale = QStringLiteral("en_US");
+        fixEnv.selfDesktopId = QStringLiteral("com.ravelbrowser.ravel.desktop");
+        auto const mailRes = ExternalProtocolHandler::resolveHandlerInEnv(QStringLiteral("mailto"), fixEnv);
+        check(!mailRes.found && mailRes.refusedLoopback, QStringLiteral("L4-01: xdg-email dispatcher refused for mailto:"));
+        auto const ravRes = ExternalProtocolHandler::resolveHandlerInEnv(QStringLiteral("ravelry"), fixEnv);
+        check(ravRes.found && !ravRes.appName.contains(QChar(0x061C)) && ravRes.appName == QStringLiteral("RavelryApp"),
+            QStringLiteral("PREFIX-09: ravelry.desktop not falsely blocked as self-loop and U+061C stripped (got '%1')").arg(ravRes.appName));
+    }
 
     verifyHost(1024, 720, /*compact=*/false, QString(), QStringLiteral("main-window"));
     verifyHost(380, 480, /*compact=*/true, QStringLiteral("peek"), QStringLiteral("mini-ravel-narrow"));

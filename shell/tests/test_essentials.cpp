@@ -646,6 +646,106 @@ void test_downloads_manager()
     check(!mgr.openDownload(evilId) && !mgr.revealDownload(evilId),
         "DownloadsManager: refuses to open or reveal files outside downloads directory");
 
+    // RAV-497 (L4-06 / L4-80 / PREFIX-08 / L4-113): filename edge-cases, collision cap,
+    // symlink reveal containment, and dangerous-file 1-click open guard.
+    check(Ravel::DownloadsManager::sanitizeFilename(QStringLiteral(". .bashrc")) == QStringLiteral("bashrc"),
+        "DownloadsManager: fixed-point leading dot+space stripping prevents hidden dotfiles");
+    check(Ravel::DownloadsManager::sanitizeFilename(QStringLiteral(".\u2000.bashrc")) == QStringLiteral("bashrc"),
+        "DownloadsManager: fixed-point leading dot+Unicode space stripping prevents hidden dotfiles");
+    check(Ravel::DownloadsManager::sanitizeFilename(QStringLiteral("payload.sh.")) == QStringLiteral("payload.sh"),
+        "DownloadsManager: strips trailing dots to prevent extension confusion");
+    check(Ravel::DownloadsManager::sanitizeFilename(QStringLiteral("invoice_\u202Efdp.sh")) == QStringLiteral("invoice_fdp.sh"),
+        "DownloadsManager: strips BiDi RLO from filenames");
+    {
+        QTemporaryDir collDir;
+        QString const pctName = QStringLiteral("%3").repeated(9) + QStringLiteral(".txt");
+        QString const first = Ravel::DownloadsManager::resolveUniqueDestinationPath(collDir.path(), pctName);
+        {
+            QFile f(first);
+            check(f.open(QIODevice::WriteOnly), "DownloadsManager: created %3 collision seed");
+            f.write("a");
+        }
+        QString const second = Ravel::DownloadsManager::resolveUniqueDestinationPath(collDir.path(), pctName);
+        QString const secondName = QFileInfo(second).fileName();
+        check(secondName.contains(QStringLiteral(" (1).txt")) && QFile::encodeName(secondName).size() <= 255
+                && secondName.startsWith(QStringLiteral("%3%3%3%3%3%3%3%3%3")),
+            "DownloadsManager: single-pass collision naming never expands %3 placeholders and caps <= 255 bytes");
+    }
+    {
+        QString const symPath = QDir(dlDir).filePath(QStringLiteral("escape-link.txt"));
+        QFile::link(outsideFile, symPath);
+        QString const symId = mgr.upsertDownloadForTesting(
+            QStringLiteral("dl-sym"),
+            QStringLiteral("escape-link.txt"),
+            QStringLiteral("https://evil.example/escape-link.txt"),
+            symPath,
+            4,
+            4,
+            QStringLiteral("completed"));
+        check(!mgr.openDownload(symId) && !mgr.revealDownload(symId),
+            "DownloadsManager: refuses open and reveal on symlink escaping downloads directory");
+    }
+    {
+        // L4-113: Dangerous extensions + extensionless ELF / #! / [Desktop Entry] / MZ magic bytes
+        // must NEVER be directly passed to HostEnvironment::openUrl() via openDownload().
+        struct DangerCase {
+            QString filename;
+            QByteArray content;
+        };
+        QVector<DangerCase> const cases = {
+            { QStringLiteral("evil.desktop"), QByteArrayLiteral("[Desktop Entry]\nType=Application\nExec=id\n") },
+            { QStringLiteral("run.sh"), QByteArrayLiteral("#!/bin/sh\nid\n") },
+            { QStringLiteral("app.AppImage"), QByteArrayLiteral("plain") },
+            { QStringLiteral("phish.html"), QByteArrayLiteral("<h1>hi</h1>") },
+            { QStringLiteral("xss.svg"), QByteArrayLiteral("<svg/>") },
+            { QStringLiteral("dropper.exe"), QByteArrayLiteral("plain") },
+            { QStringLiteral("tool.jar"), QByteArrayLiteral("plain") },
+            { QStringLiteral("extensionless_elf"), QByteArray("\x7f""ELF\x02\x01\x01\x00", 8) },
+            { QStringLiteral("extensionless_script"), QByteArrayLiteral("#!/usr/bin/env bash\necho pwn\n") },
+            { QStringLiteral("disguised.txt"), QByteArray("\x7f""ELF\x02\x01\x01\x00", 8) },
+            { QStringLiteral("desktop_no_ext"), QByteArrayLiteral("  [Desktop Entry]\nType=Application\n") },
+        };
+        for (int i = 0; i < cases.size(); ++i) {
+            QString const path = QDir(dlDir).filePath(cases.at(i).filename);
+            QFile f(path);
+            check(f.open(QIODevice::WriteOnly), "DownloadsManager: created L4-113 dangerous fixture");
+            f.write(cases.at(i).content);
+            f.close();
+            check(Ravel::DownloadsManager::isDangerousDownloadFile(path),
+                "DownloadsManager: isDangerousDownloadFile detects dangerous extension or magic bytes");
+            QString const dId = mgr.upsertDownloadForTesting(
+                QStringLiteral("dl-danger-%1").arg(i),
+                cases.at(i).filename,
+                QStringLiteral("https://evil.example/") + cases.at(i).filename,
+                path,
+                cases.at(i).content.size(),
+                cases.at(i).content.size(),
+                QStringLiteral("completed"));
+            QStringList beforeOpened = openedPaths;
+            bool const opened = mgr.openDownload(dId);
+            bool launchedFileDirectly = false;
+            for (qsizetype j = beforeOpened.size(); j < openedPaths.size(); ++j) {
+                if (QFileInfo(openedPaths.at(j)).canonicalFilePath() == QFileInfo(path).canonicalFilePath())
+                    launchedFileDirectly = true;
+            }
+            check(!opened && !launchedFileDirectly,
+                "DownloadsManager (L4-113): openDownload refuses 1-click launch of dangerous file and never passes file to openUrl");
+        }
+        check(!Ravel::DownloadsManager::isDangerousDownloadFile(p0),
+            "DownloadsManager (L4-113): benign report.pdf is not flagged dangerous");
+        bool sawDangerousTrue = false;
+        bool sawBenignFalse = false;
+        for (QVariant const& v : mgr.items()) {
+            QVariantMap const m = v.toMap();
+            if (m.value(QStringLiteral("id")).toString() == QStringLiteral("dl-danger-0"))
+                sawDangerousTrue = m.value(QStringLiteral("isDangerous")).toBool();
+            if (m.value(QStringLiteral("id")).toString() == id1)
+                sawBenignFalse = !m.value(QStringLiteral("isDangerous")).toBool();
+        }
+        check(sawDangerousTrue && sawBenignFalse,
+            "DownloadsManager (L4-113): toVariantMap exposes isDangerous accurately");
+    }
+
     QString const idActive = mgr.upsertDownloadForTesting(
         QStringLiteral("dl-2"),
         QStringLiteral("iso.img"),

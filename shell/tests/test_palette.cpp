@@ -1384,9 +1384,9 @@ void testTypedAddressIsFirstRow()
              Typed { QStringLiteral("[2001:db8::1]:8080/x"), QStringLiteral("Go to [2001:db8::1]:8080/x"), QStringLiteral("https://[2001:db8::1]:8080/x") },
              Typed { QStringLiteral("2001:db8::1"), QStringLiteral("Go to [2001:db8::1]"), QStringLiteral("https://[2001:db8::1]") },
              Typed { QStringLiteral("https://www.theverge.com/?a=1"), QStringLiteral("Go to theverge.com?a=1"), QStringLiteral("https://www.theverge.com/?a=1") },
-             Typed { QStringLiteral("m\u00FCnchen.de"), QStringLiteral("Go to m\u00FCnchen.de"), QStringLiteral("https://m\u00FCnchen.de") },
+             Typed { QStringLiteral("m\u00FCnchen.de"), QStringLiteral("Go to xn--mnchen-3ya.de"), QStringLiteral("https://m\u00FCnchen.de") },
              Typed { QStringLiteral("\u043F\u0440\u0438\u043C\u0435\u0440.\u0440\u0444"),
-                 QStringLiteral("Go to \u043F\u0440\u0438\u043C\u0435\u0440.\u0440\u0444"),
+                 QStringLiteral("Go to xn--e1afmkfd.xn--p1ai"),
                  QStringLiteral("https://\u043F\u0440\u0438\u043C\u0435\u0440.\u0440\u0444") },
          }) {
         for (QString const& scope : { QStringLiteral("all"), QStringLiteral("tab"), QStringLiteral("history") }) {
@@ -1405,8 +1405,8 @@ void testTypedAddressIsFirstRow()
         QStringLiteral("RAV-223: Go to names the real site, not a user name in front of it"));
     expect(rowText(rowsFor(QStringLiteral("https://evil.com\\@bank.com/")), 0, "title").startsWith(QStringLiteral("Go to evil.com")),
         QStringLiteral("RAV-223: Go to reads a backslash as the engine does"));
-    expect(rowText(rowsFor(QStringLiteral("\u0430\u0440\u0440\u04CF\u0435.com")), 0, "subtitle").contains(QStringLiteral("xn--")),
-        QStringLiteral("RAV-223: a name in another alphabet also shows its plain spelling"));
+    expect(rowText(rowsFor(QStringLiteral("\u0430\u0440\u0440\u04CF\u0435.com")), 0, "title").contains(QStringLiteral("xn--")),
+        QStringLiteral("RAV-497 (L4-85): an IDN homograph shows ASCII punycode directly in Go to title"));
 
     // 2. Not an address: search comes first and there is no Go to, as before.
     for (QString const& text : {
@@ -1420,15 +1420,27 @@ void testTypedAddressIsFirstRow()
         expect(!hasGoTo && rowIds(rows).contains(QStringLiteral("search:web")),
             QStringLiteral("RAV-223: '%1' is a search, with no Go to row (got %2)").arg(text, rowIds(rows).join(QLatin1Char(' '))));
     }
-    // Written-out browser and file addresses, and scripts, are never offered: the palette searches.
+    // RAV-497 (ROUTE-01): Written-out browser, file, local-path, credential, and script inputs
+    // MUST NEVER leak to an external web search engine (`search:web`).
     for (QString const& text : {
              QStringLiteral("file:///etc/passwd"), QStringLiteral("data:text/html,<b>hi</b>"), QStringLiteral("ravel://settings"),
-             QStringLiteral("about:blank"), QStringLiteral("about:settings"), QStringLiteral("javascript:alert(1)"),
-             QStringLiteral("FILE:///etc/passwd"), QStringLiteral("chrome://settings") }) {
+             QStringLiteral("about:blank"), QStringLiteral("about:settings"), QStringLiteral("FILE:///etc/passwd"),
+             QStringLiteral("chrome://settings") }) {
         QVariantList const rows = rowsFor(text);
-        expect(rows.size() == 1 && rowText(rows, 0, "id") == QStringLiteral("search:web")
+        expect(!rowIds(rows).contains(QStringLiteral("search:web"))
+                && !provider.buildGoToItem(text).isEmpty(),
+            QStringLiteral("RAV-497 (ROUTE-01): '%1' navigates locally and never leaks to search:web (got %2)")
+                .arg(text, rowIds(rows).join(QLatin1Char(' '))));
+    }
+    for (QString const& text : {
+             QStringLiteral("javascript:alert(1)"), QStringLiteral("/etc/passwd"),
+             QStringLiteral("~/taxes.pdf"), QStringLiteral("./secret.txt"),
+             QStringLiteral("admin:hunter2@192.168.1.1/login") }) {
+        QVariantList const rows = rowsFor(text);
+        expect(!rowIds(rows).contains(QStringLiteral("search:web"))
                 && provider.buildGoToItem(text).isEmpty() && provider.openTabItemForAddress(text).isEmpty(),
-            QStringLiteral("RAV-223: '%1' gets the search row only (got %2)").arg(text, rowIds(rows).join(QLatin1Char(' '))));
+            QStringLiteral("RAV-497 (ROUTE-01): '%1' never leaks to search:web or navigate (got %2)")
+                .arg(text, rowIds(rows).join(QLatin1Char(' '))));
     }
     // RAV-255: the label itself also copes with an address that has no site: it shows all of it and names none.
     for (QString const& url : { QStringLiteral("mailto:someone@example.com"), QStringLiteral("about:blank"), QStringLiteral("data:text/html,hi"),
@@ -1472,9 +1484,27 @@ void testTypedAddressIsFirstRow()
     QString const longPage = rowText(rowsFor(QStringLiteral("theverge.com") + longPath), 0, "title");
     expect(longPage.startsWith(QStringLiteral("Go to theverge.com/a-very")) && longPage.endsWith(QChar(0x2026)) && longPage.size() <= 66,
         QStringLiteral("RAV-223: a long page is cut at its end (got '%1')").arg(longPage));
-    QString const longForeign = rowText(rowsFor(QStringLiteral("\u043F\u0440\u0438\u043C\u0435\u0440.").repeated(9) + QStringLiteral("evil.com")), 0, "subtitle");
-    expect(longForeign.contains(QStringLiteral(".evil.com \u00B7 ")) && longForeign.startsWith(QChar(0x2026)),
-        QStringLiteral("RAV-223: so does its plain spelling (got '%1')").arg(longForeign));
+    QString const longForeign = rowText(rowsFor(QStringLiteral("\u043F\u0440\u0438\u043C\u0435\u0440.").repeated(9) + QStringLiteral("evil.com")), 0, "title");
+    expect(longForeign.contains(QStringLiteral(".evil.com")) && longForeign.startsWith(QStringLiteral("Go to \u2026")),
+        QStringLiteral("RAV-497 (L4-85): long IDN punycode title keeps its ending (got '%1')").arg(longForeign));
+    // RAV-497 (L4-68 / L4-85): BiDi override/ALM/control characters stripped from palette titles,
+    // and HistoryStore::displayHostForUrl uses canonical punycode and backslash normalization.
+    {
+        QString const bidiUrl = QStringLiteral("https://bidi-test.example/");
+        QString const bidiId = QStringLiteral("history:") + Ravel::HistoryStore::stableIdForUrl(bidiUrl);
+        history.recordVisit(bidiUrl, QStringLiteral("Invoice \u202Efdp.exe\u061C\x1b[31m"));
+        auto const bidiRows = provider.searchItems(QStringLiteral("bidi-test.example"), QStringLiteral("all"), 20);
+        bool sawCleanTitle = false;
+        for (auto const& row : bidiRows) {
+            if (row.id == bidiId) {
+                sawCleanTitle = !row.title.contains(QChar(0x202E)) && !row.title.contains(QChar(0x061C)) && !row.title.contains(QChar(0x1b));
+            }
+        }
+        expect(sawCleanTitle, QStringLiteral("RAV-497 (L4-68): BiDi/control chars stripped from palette titles"));
+        expect(Ravel::HistoryStore::displayHostForUrl(QStringLiteral("https://\u0430pple.com/")) == QStringLiteral("xn--pple-43d.com")
+                && Ravel::HistoryStore::displayHostForUrl(QStringLiteral("https://evil.com\\@bank.com/")) == QStringLiteral("evil.com"),
+            QStringLiteral("RAV-497 (L4-85): HistoryStore::displayHostForUrl uses canonical punycode and backslash normalization"));
+    }
     // Unclear: search first, Go to second.
     for (QString const& text : { QStringLiteral("file.txt"), QStringLiteral("node.js"), QStringLiteral("main.cpp") }) {
         QVariantList const rows = rowsFor(text);

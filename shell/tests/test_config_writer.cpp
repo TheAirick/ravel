@@ -1112,7 +1112,7 @@ void testSearchConfigAndAddressResolution()
              { QStringLiteral("ravel://settings"), QStringLiteral("ravel://settings") },
              { QStringLiteral("about:blank"), QStringLiteral("about:blank") },
              { QStringLiteral("about:settings"), QStringLiteral("ravel://settings") },
-             { QStringLiteral("javascript:alert(1)"), QStringLiteral("https://kagi.com/search?q=javascript%3Aalert%281%29") },
+             { QStringLiteral("javascript:alert(1)"), QString() },
          }) {
         expect(RavelConfig::resolveAddressInput(typed, kagi) == want,
             QStringLiteral("RAV-223: '%1' opens %2 (got %3)").arg(typed, want, RavelConfig::resolveAddressInput(typed, kagi)));
@@ -2320,6 +2320,58 @@ void testUiFontFamilyTellsASettingFromTheDefault()
         QStringLiteral("RAV-195: a font in theme.toml is passed on: %1").arg(cfg.uiFontFamily()));
 }
 
+void testFix04AddressRoutingAndPasteGuard()
+{
+    RavelConfig cfg(false);
+    // ROUTE-01: Sensitive local paths, credentials, and non-web schemes NEVER leak to external search.
+    for (QString const& sensitive : {
+             QStringLiteral("/etc/passwd"),
+             QStringLiteral("/home/user/secret.txt"),
+             QStringLiteral("~/taxes.pdf"),
+             QStringLiteral("~"),
+             QStringLiteral("./local.sh"),
+             QStringLiteral("../parent.env"),
+             QStringLiteral("admin:hunter2@192.168.1.1/login"),
+             QStringLiteral("ftp://internal.corp/dump"),
+         }) {
+        expect(RavelConfig::isSensitiveNonSearchInput(sensitive),
+            QStringLiteral("ROUTE-01: isSensitiveNonSearchInput flags '%1'").arg(sensitive));
+        expect(cfg.resolveAddressInput(sensitive).isEmpty(),
+            QStringLiteral("ROUTE-01: resolveAddressInput never sends '%1' to search engine").arg(sensitive));
+    }
+    // file:// with spaces & LAN host:port/path route locally instead of searching.
+    auto const fileJudge = RavelConfig::judgeTypedText(QStringLiteral("file:///home/u/My File.pdf"));
+    expect(fileJudge.kind == RavelConfig::TypedTextKind::InternalAddress
+            && fileJudge.url == QStringLiteral("file:///home/u/My%20File.pdf"),
+        QStringLiteral("ROUTE-01: file:// URL with spaces stays InternalAddress (got '%1')").arg(fileJudge.url));
+    auto const lanJudge = RavelConfig::judgeTypedText(QStringLiteral("nas:8080/status"));
+    expect(lanJudge.kind == RavelConfig::TypedTextKind::Address
+            && lanJudge.url == QStringLiteral("http://nas:8080/status"),
+        QStringLiteral("ROUTE-01: single-label host:port/path routes to http:// (got '%1')").arg(lanJudge.url));
+    // ROUTE-02: custom search URL bounds (<= 1024 chars, exactly one %s).
+    expect(!RavelConfig::isValidSearchCustomUrl(QStringLiteral("https://search.example/?q=%s&b=%s")),
+        QStringLiteral("ROUTE-02: rejects custom search URL with multiple %s placeholders"));
+    expect(!RavelConfig::isValidSearchCustomUrl(QStringLiteral("https://search.example/") + QString(1020, QLatin1Char('a')) + QStringLiteral("?q=%s")),
+        QStringLiteral("ROUTE-02: rejects custom search URL exceeding 1024 chars"));
+    expect(RavelConfig::isValidSearchCustomUrl(QStringLiteral("https://search.example/?q=%s")),
+        QStringLiteral("ROUTE-02: accepts valid bounded custom search URL"));
+    // L4-79: paste sanitization strips C0/DEL, javascript:/vbscript:, and blocks pasted file:/executable data:.
+    expect(RavelConfig::sanitizePastedAddress(QStringLiteral("javascript:alert(1)")) == QStringLiteral("alert(1)"),
+        QStringLiteral("L4-79: strips javascript: on paste"));
+    expect(RavelConfig::sanitizePastedAddress(QStringLiteral("java\tscript:javascript:alert(1)")) == QStringLiteral("alert(1)"),
+        QStringLiteral("L4-79: strips nested/tab-obfuscated javascript: on paste"));
+    expect(RavelConfig::sanitizePastedAddress(QStringLiteral("vbscript:msgbox(1)")) == QStringLiteral("msgbox(1)"),
+        QStringLiteral("L4-79: strips vbscript: on paste"));
+    expect(RavelConfig::sanitizePastedAddress(QStringLiteral("file:///etc/passwd")).isEmpty(),
+        QStringLiteral("L4-79: blocks pasted file:// URL"));
+    expect(RavelConfig::sanitizePastedAddress(QStringLiteral("data:text/html;base64,PHNjcmlwdD4=")).isEmpty(),
+        QStringLiteral("L4-79: blocks pasted data:text/html URL"));
+    expect(RavelConfig::sanitizePastedAddress(QStringLiteral("https://example.com/a?b=1")) == QStringLiteral("https://example.com/a?b=1"),
+        QStringLiteral("L4-79: preserves normal pasted HTTPS URL"));
+    expect(RavelConfig::sanitizePastedAddress(QString(5000, QLatin1Char('a'))).size() == 4096,
+        QStringLiteral("L4-79: caps pasted address at 4096 chars"));
+}
+
 int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
@@ -2350,6 +2402,7 @@ int main(int argc, char** argv)
     testPeekLinkRoutingConfig();
     testSelectionSearchAndWebAddressHelpers();
     testUiFontFamilyTellsASettingFromTheDefault();
+    testFix04AddressRoutingAndPasteGuard();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " config writer test(s) failed\n";

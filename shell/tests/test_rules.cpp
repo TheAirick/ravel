@@ -180,6 +180,46 @@ void testHelpers()
     expect(Rules::normalizeUrl(QStringLiteral("http://x.org:8080?q")) == QStringLiteral("http://x.org:8080/?q"), QStringLiteral("normalizeUrl keeps other ports"));
     expect(Rules::globMatch(QStringLiteral("https://*.reddit.com/*"), QStringLiteral("https://old.reddit.com/r/x")), QStringLiteral("glob * matches across dots"));
     expect(!Rules::globMatch(QStringLiteral("https://reddit.com/*"), QStringLiteral("https://old.reddit.com/")), QStringLiteral("glob is anchored"));
+    // RAV-497 (DIFF-01 / PREFIX-03 / PREFIX-06): WHATWG backslash normalization, host-glob boundary, download_to confinement.
+    expect(Rules::normalizeUrl(QStringLiteral("https://evil.com\\@bank.com/"), &host) == QStringLiteral("https://evil.com/@bank.com/")
+            && host == QStringLiteral("evil.com"),
+        QStringLiteral("DIFF-01: normalizeUrl converts special-scheme backslashes before ?/#"));
+    expect(Rules::normalizeUrl(QStringLiteral("ht\ttps://bank.com...:0443/app"), &host) == QStringLiteral("https://bank.com/app")
+            && host == QStringLiteral("bank.com"),
+        QStringLiteral("DIFF-01: normalizeUrl strips tabs, multiple trailing dots, and leading-zero default ports"));
+    expect(Rules::globMatch(QStringLiteral("https://*.bank.test/*"), QStringLiteral("https://sub.bank.test/app")),
+        QStringLiteral("PREFIX-03: subdomain glob matches real subdomain"));
+    expect(!Rules::globMatch(QStringLiteral("https://*.bank.test/*"), QStringLiteral("https://evil.test/.bank.test/")),
+        QStringLiteral("PREFIX-03: host glob * never crosses / into path"));
+    expect(!Rules::globMatch(QStringLiteral("https://*.bank.test/*"), QStringLiteral("https://evil.test/?bank.test/")),
+        QStringLiteral("PREFIX-03: host glob * never crosses ? into query"));
+    expect(!Rules::globMatch(QStringLiteral("https://*.bank.test/*"), QStringLiteral("https://bank.test.evil.test/")),
+        QStringLiteral("PREFIX-03: host glob rejects attacker suffix TLD"));
+    expect(!Rules::globMatch(QStringLiteral("https://*.bank.test/*"), QStringLiteral("https://bank.test@evil.test/")),
+        QStringLiteral("PREFIX-03: host glob * never crosses @ userinfo"));
+    expect(!Rules::globMatch(QStringLiteral("https://bank.test*"), QStringLiteral("https://bank.test.evil.test/")),
+        QStringLiteral("PREFIX-03: trailing host * rejects suffix-extended domain"));
+    expect(Rules::globMatch(QStringLiteral("https://bank.test*"), QStringLiteral("https://bank.test/login")),
+        QStringLiteral("PREFIX-03: trailing host * matches exact host with path"));
+    {
+        QByteArray const badDl = "[[rule]]\nhost = \"a.example\"\ndownload_to = \"/etc/cron.d\"\n"
+                                 "[[rule]]\nhost = \"b.example\"\ndownload_to = \"/tmp\"\n"
+                                 "[[rule]]\nhost = \"c.example\"\ndownload_to = \"~/bin\"\n"
+                                 "[[rule]]\nhost = \"d.example\"\ndownload_to = \"~\"\n"
+                                 "[[rule]]\nhost = \"e.example\"\ndownload_to = \"~/Downloads/../.ssh\"\n"
+                                 "[[rule]]\nhost = \"f.example\"\ndownload_to = \"~/Downloads/Invoices\"\n"
+                                 "[[rule]]\nhost = \"g.example\"\ndownload_to = \"~/Documents/Papers\"\n";
+        Rules::FileResult const dlRes = Rules::parseFile(badDl, QStringLiteral("dl.toml"));
+        expect(dlRes.ok && dlRes.rules.size() == 7
+                && dlRes.rules.at(0).downloadTo.isEmpty()
+                && dlRes.rules.at(1).downloadTo.isEmpty()
+                && dlRes.rules.at(2).downloadTo.isEmpty()
+                && dlRes.rules.at(3).downloadTo.isEmpty()
+                && dlRes.rules.at(4).downloadTo.isEmpty()
+                && dlRes.rules.at(5).downloadTo == QStringLiteral("~/Downloads/Invoices")
+                && dlRes.rules.at(6).downloadTo == QStringLiteral("~/Documents/Papers"),
+            QStringLiteral("PREFIX-06: download_to confined strictly to ~/Downloads and ~/Documents"));
+    }
     expect(Rules::hostMatches(QStringLiteral("slack.com"), QStringLiteral("app.slack.com")), QStringLiteral("a bare host covers its subdomains"));
     expect(Rules::hostMatches(QStringLiteral("*.slack.com"), QStringLiteral("slack.com")), QStringLiteral("*.host covers the host itself"));
     expect(!Rules::hostMatches(QStringLiteral("slack.com"), QStringLiteral("notslack.com")), QStringLiteral("host match respects the dot boundary"));

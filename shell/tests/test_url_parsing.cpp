@@ -99,11 +99,22 @@ int main()
     expect_parts(QString(),
         QString(), QString(), QStringLiteral("blank"), true, false);
     expect_parts(QStringLiteral("data:text/html,<h1>Hi</h1>"),
-        QStringLiteral("data"), QString(), QStringLiteral("data"), true, true);
+        QStringLiteral("data"), QString(), QStringLiteral("data"), false, true);
     expect_parts(QStringLiteral("file:///home/u/a.html"),
-        QStringLiteral("a.html"), QString(), QStringLiteral("file"), true, true);
+        QStringLiteral("a.html"), QString(), QStringLiteral("file"), false, true);
+    expect_parts(QStringLiteral("blob:https://evil.test/1234-5678"),
+        QStringLiteral("blob:evil.test"), QString(), QStringLiteral("blob"), false, true);
+    expect_parts(QStringLiteral("resource://ladybird/about-pages/settings.html"),
+        QStringLiteral("resource://"), QString(), QStringLiteral("unknown"), false, false);
+    expect_parts(QStringLiteral("ftp://files.example.com/archive.zip"),
+        QStringLiteral("files.example.com"), QString(), QStringLiteral("unknown"), false, false);
     expect_parts(QStringLiteral("https://example.com/caf%C3%A9"),
         QStringLiteral("example.com"), QStringLiteral("/caf\u00E9"), QStringLiteral("web"), true, true);
+    // L4-111: BiDi overrides / ALM / control chars stripped from decoded path and local fileName.
+    expect_parts(QStringLiteral("https://example.com/a%E2%80%AEb%D8%9Cc"),
+        QStringLiteral("example.com"), QStringLiteral("/abc"), QStringLiteral("web"), true, true);
+    expect_parts(QStringLiteral("file:///tmp/invoice_%E2%80%AEfdp.exe"),
+        QStringLiteral("invoice_fdp.exe"), QString(), QStringLiteral("file"), false, true);
 
     // Security Must-Fix: IDN homographs must render as ASCII punycode (never decoded Cyrillic/Unicode)
     expect_parts(QStringLiteral("https://xn--80ak6aa92e.com/"),
@@ -198,6 +209,10 @@ int main()
         || !Ravel::is_blocked_about_webui_url(QStringLiteral("about:%73ettings"))
         || !Ravel::is_blocked_about_webui_url(QStringLiteral("about:%2573ettings"))
         || !Ravel::is_blocked_about_webui_url(QStringLiteral("about:set\ttings"))
+        || !Ravel::is_blocked_about_webui_url(QStringLiteral("a\tbout:settings"))
+        || !Ravel::is_blocked_about_webui_url(QStringLiteral("a\nbout:crashes"))
+        || !Ravel::is_blocked_about_webui_url(QStringLiteral("resource://ladybird/about-pages/settings.html"))
+        || !Ravel::is_blocked_about_webui_url(QStringLiteral("res\tource://ladybird/"))
         || !Ravel::is_blocked_about_webui_url(QStringLiteral("about:crashes"))
         || !Ravel::is_blocked_about_webui_url(QStringLiteral("about:%63rashes"))
         || !Ravel::is_blocked_about_webui_url(QStringLiteral("about:welcome"))
@@ -220,6 +235,20 @@ int main()
         ++failures;
     } else {
         std::cout << "PASS: is_blocked_about_webui_url WebUI host allowlist & percent-decode guard\n";
+    }
+
+    // FIX-04 (DIFF-01 / DIFF-03): WHATWG tab/newline stripping + canonical_origin_key
+    if (Ravel::normalize_special_scheme_url(QStringLiteral("ht\ttps://evil.com\\@bank.com/")) != QStringLiteral("https://evil.com/@bank.com/")
+        || Ravel::canonical_origin_key(QStringLiteral("https://www.Example.com:443/p")) != QStringLiteral("https://www.example.com")
+        || Ravel::canonical_origin_key(QStringLiteral("http://www.Example.com:80/p")) != QStringLiteral("http://www.example.com")
+        || Ravel::canonical_origin_key(QStringLiteral("https://example.com:8443/p")) != QStringLiteral("https://example.com:8443")
+        || Ravel::canonical_origin_key(QStringLiteral("blob:https://app.example.org/uuid")) != QStringLiteral("https://app.example.org")
+        || !Ravel::canonical_origin_key(QStringLiteral("blob:ftp://trusted.com/uuid")).isEmpty()
+        || Ravel::canonical_origin_key(QStringLiteral("https://evil.com\\@trusted.com/")) != QStringLiteral("https://evil.com")) {
+        std::cerr << "FAIL: canonical_origin_key / normalize_special_scheme_url checks failed\n";
+        ++failures;
+    } else {
+        std::cout << "PASS: canonical_origin_key & WHATWG backslash/tab normalization\n";
     }
 
     if (failures > 0) {

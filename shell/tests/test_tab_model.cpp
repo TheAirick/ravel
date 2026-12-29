@@ -4704,12 +4704,17 @@ auto_redirect = false
              QStringLiteral("data:text/html,<h1>x</h1>"),
              QStringLiteral("--new-window"),
              QStringLiteral("https://example.com\n--evil"),
+             QStringLiteral("https://user:pass@netflix.com/watch"),
+             QStringLiteral("https://evil.com\\@netflix.com/"),
+             QStringLiteral("https://netflix.com:0/watch"),
              QStringLiteral("about:blank"),
              QString(),
          }) {
         check(!Ravel::FallbackLauncher::isLaunchableHttpUrl(unsafe, normUrl),
-            "RAV-6: FallbackLauncher rejects non-http(s) / flag / control URL");
+            "RAV-6 / RAV-497: FallbackLauncher rejects non-http(s) / userinfo / backslash / :0 / flag / control URL");
     }
+    check(Ravel::FallbackLauncher::instance()->hostForUrl(QStringLiteral("https://\u0430pple.com/")) == QStringLiteral("xn--pple-43d.com"),
+        "RAV-497 (DIFF-04): FallbackLauncher::hostForUrl returns ASCII punycode");
 
     check(Ravel::FallbackLauncher::isSelfExecutable(QStringLiteral("/usr/bin/ravel"))
             && Ravel::FallbackLauncher::isSelfExecutable(QStringLiteral("/tmp/ravel-shell"))
