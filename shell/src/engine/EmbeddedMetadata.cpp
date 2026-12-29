@@ -1,5 +1,7 @@
 #include "engine/EmbeddedMetadata.h"
 
+#include "automation/AuthReadPolicy.h"
+
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonValue>
@@ -30,7 +32,7 @@ QString sanitizeSingleLine(QString const& raw, int maxChars)
     QString out;
     out.reserve(std::min<qsizetype>(raw.size(), maxChars));
     bool prevSpace = false;
-    for (QChar const ch : raw) {
+    for (QChar const ch : AuthReadPolicy::stripControlChars(raw, true)) {
         ushort const u = ch.unicode();
         if (u == 0 || (u >= 0x7f && u <= 0x9f))
             continue;
@@ -361,10 +363,7 @@ inline constexpr char kExtractFunctionTemplate[] = R"RAVEL_JS(
     const MAX_OG = 32;
 
     function stripCtrl(str) {
-        return String(str == null ? '' : str)
-            .replace(/[\r\n\t]+/g, ' ')
-            .replace(/[\u0000-\u001F\u007F-\u009F]/g, '')
-            .trim();
+        return ravelStripInvisible(String(str == null ? '' : str), false);
     }
 
     function hasDangerousScheme(s) {
@@ -518,10 +517,10 @@ inline constexpr char kExtractFunctionTemplate[] = R"RAVEL_JS(
     }
 
     try {
-        for (const link of Array.from(document.querySelectorAll('link[rel][href]'))) {
-            const rels = stripCtrl(link.getAttribute('rel') || '').toLowerCase().split(/\s+/);
+        for (const link of Array.from(__S.call(document,'querySelectorAll','link[rel][href]'))) {
+            const rels = stripCtrl(__S.call(link,'getAttribute','rel') || '').toLowerCase().split(/\s+/);
             if (!rels.includes('canonical')) continue;
-            const href = safeHttpUrl(link.getAttribute('href') || '');
+            const href = safeHttpUrl(__S.call(link,'getAttribute','href') || '');
             if (href) {
                 embedded.canonical = href;
                 break;
@@ -532,14 +531,14 @@ inline constexpr char kExtractFunctionTemplate[] = R"RAVEL_JS(
     try {
         const og = {};
         let ogCount = 0;
-        for (const m of Array.from(document.querySelectorAll('meta[property], meta[name]'))) {
+        for (const m of Array.from(__S.call(document,'querySelectorAll','meta[property], meta[name]'))) {
             if (ogCount >= MAX_OG) break;
-            const rawProp = stripCtrl(m.getAttribute('property') || m.getAttribute('name') || '');
+            const rawProp = stripCtrl(__S.call(m,'getAttribute','property') || __S.call(m,'getAttribute','name') || '');
             if (!rawProp) continue;
             const prop = rawProp.toLowerCase();
             if (!prop.startsWith('og:') || prop.length > MAX_KEY) continue;
             if (Object.prototype.hasOwnProperty.call(og, prop)) continue;
-            const rawContent = m.getAttribute('content') || '';
+            const rawContent = __S.call(m,'getAttribute','content') || '';
             let val = '';
             if (OG_URL_KEYS.has(prop)) {
                 val = safeHttpUrl(rawContent);
@@ -557,10 +556,10 @@ inline constexpr char kExtractFunctionTemplate[] = R"RAVEL_JS(
 
     try {
         const meta = {};
-        for (const m of Array.from(document.querySelectorAll('meta[name], meta[property]'))) {
-            const name = stripCtrl(m.getAttribute('name') || m.getAttribute('property') || '').toLowerCase();
+        for (const m of Array.from(__S.call(document,'querySelectorAll','meta[name], meta[property]'))) {
+            const name = stripCtrl(__S.call(m,'getAttribute','name') || __S.call(m,'getAttribute','property') || '').toLowerCase();
             if (!META_KEEP.has(name) || Object.prototype.hasOwnProperty.call(meta, name)) continue;
-            const rawContent = m.getAttribute('content') || '';
+            const rawContent = __S.call(m,'getAttribute','content') || '';
             let val = '';
             if (META_URL_KEYS.has(name)) {
                 val = safeHttpUrl(rawContent);
@@ -576,12 +575,12 @@ inline constexpr char kExtractFunctionTemplate[] = R"RAVEL_JS(
     try {
         const ldItems = [];
         let scanned = 0;
-        for (const node of Array.from(document.querySelectorAll('script[type]'))) {
+        for (const node of Array.from(__S.call(document,'querySelectorAll','script[type]'))) {
             if (ldItems.length >= MAX_LD_BLOCKS || scanned >= MAX_LD_NODES) break;
-            const mime = stripCtrl(node.getAttribute('type') || '').toLowerCase().split(';')[0].trim();
+            const mime = stripCtrl(__S.call(node,'getAttribute','type') || '').toLowerCase().split(';')[0].trim();
             if (mime !== 'application/ld+json') continue;
             scanned++;
-            const raw = (node.textContent || '').trim();
+            const raw = (__S.get(node,'textContent') || '').trim();
             if (!raw || raw.length > MAX_RAW_LD) continue;
             try {
                 const parsed = JSON.parse(raw);
@@ -595,10 +594,25 @@ inline constexpr char kExtractFunctionTemplate[] = R"RAVEL_JS(
 
     if (INCLUDE_CAPTION_TRACKS) {
         try {
-            const tracks = window.ytInitialPlayerResponse
-                && window.ytInitialPlayerResponse.captions
-                && window.ytInitialPlayerResponse.captions.playerCaptionsTracklistRenderer
-                && window.ytInitialPlayerResponse.captions.playerCaptionsTracklistRenderer.captionTracks;
+            // An isolated script cannot see page variables. Read the initial player
+            // data as a bounded literal only. Never evaluate any inline script.
+            let tracks;
+            let budget = 2097152;
+            for (const script of __S.call(document,'querySelectorAll','script:not([src])')) {
+                if (budget <= 0) break;
+                const source = __S.get(script,'textContent') || '';
+                budget -= source.length + 1;
+                if (budget < 0) break;
+                const assignment = /(?:^|\s)(?:window\.)?ytInitialPlayerResponse\s*=\s*(\{[\s\S]*\})\s*;?\s*$/.exec(source);
+                if (!assignment) continue;
+                try {
+                    // Some players omit quotes on identifier keys. Skip strings verbatim.
+                    const literal = assignment[1].replace(/"(?:[^"\\]|\\.)*"|([{,])\s*([a-zA-Z_$][\w$]*)\s*:/g,
+                        (token, delimiter, key) => key ? delimiter + JSON.stringify(key) + ':' : token);
+                    tracks = JSON.parse(literal)?.captions?.playerCaptionsTracklistRenderer?.captionTracks;
+                    if (Array.isArray(tracks)) break;
+                } catch (_) {}
+            }
             if (Array.isArray(tracks) && tracks.length > 0) {
                 const outTracks = [];
                 for (const t of tracks.slice(0, 24)) {

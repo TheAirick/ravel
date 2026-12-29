@@ -142,7 +142,7 @@ void RavelWebViewItem::extractReadabilityPayload(
     QString const script = QStringLiteral(
         "(() => {"
         "  try {"
-        RAVEL_SAFE_DOM_JS
+        RAVEL_TEXT_VISIBILITY_HELPER_JS
         "    const SKIP = new Set(['SCRIPT','STYLE','NOSCRIPT','SVG','TEMPLATE','IFRAME','OBJECT','EMBED','NAV','FOOTER','ASIDE']);"
         "    const MAX = 65536;"
         "    const toMd = (node, budget) => {"
@@ -192,7 +192,7 @@ void RavelWebViewItem::extractReadabilityPayload(
         "      selText = String(sel.toString() || '').trim();"
         "      if (selText.length > 0) {"
         "        const box = __S.call(document,'createElement','div');"
-        "        box.appendChild(sel.getRangeAt(0).cloneContents());"
+        "        __S.call(box,'appendChild',sel.getRangeAt(0).cloneContents());"
         "        selMd = normMd(toMd(box, { len: 0 })) || selText;"
         "      }"
         "    }"

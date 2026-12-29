@@ -2331,7 +2331,12 @@ inline constexpr AK::StringView kMarkdownExtractScript =
             if (u.hash && u.origin === location.origin && u.pathname === location.pathname && u.search === location.search) {
                 return '';
             }
-            const clean = ravelSanitizeHref(u.href);
+            // Reader links remain navigable, but must not carry credentials.
+            const secret = /^(token|access_token|id_token|code|session|sessionid|sid|auth|key|api_key|sig|signature|password|pass|secret)$/i;
+            for (const key of Array.from(u.searchParams.keys())) {
+                if (secret.test(key)) u.searchParams.delete(key);
+            }
+            const clean = ravelStripInvisible(u.href, false);
             return /^https?:/i.test(clean) ? clean : '';
         } catch (_) {
             return '';
