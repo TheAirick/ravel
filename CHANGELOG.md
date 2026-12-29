@@ -4,6 +4,38 @@ Every Ravel build, newest first, in plain words. Each build names the Ladybird
 engine it was built with, and a build with a newer engine also has highlights
 from the Ladybird team's work on it.
 
+## 0.1.0-nightly.15 · December 29, 2026 · Ladybird engine of December 24, 2026
+
+### New
+
+- **Report a problem from a crashed page, Settings > About, or the command line.** Ravel fills in your version and system details and can add a short crash summary. Review and edit the draft on GitHub before you post it.
+- **Each link sent to Mini Ravel gets its own window, with one list for up to 12 pages.** Open the list from the sidebar or a Mini Ravel, or type “mini” in the palette to bring a page back without reloading. Close all keeps busy pages open, and you have 10 seconds to undo it and reload the closed pages.
+- **Split View holds up to four pages, and pages can stand one above another.** Drag a tab onto an edge of a page, or a page by the handle above it, and tinted glass shows where it will land. Drag the gap between two pages to resize them, and see the split as a small map in its sidebar row.
+- **You can open a tab in Mini Ravel from its hover card.** Hover over a sidebar tab and select the small window beside its title. The page moves with your edits and scroll position intact.
+- **You can change settings right in the search results.** Flip a switch, pick an option or edit a field without losing your place. Use the arrow beside a result to see it in its section, then go Back to return to your search.
+- **You can now control Picture-in-Picture from a shortcut or a desktop tool.** You can place the video on another screen and keep typing in your current app. Ravel remembers your usual window size and position for next time.
+- **Links to desktop apps now ask before opening them.** When a page links or redirects to a registered app like Unity Hub, VS Code, Discord, Slack, Steam, or Obsidian, Ravel shows a frosted prompt with the site, app, and scheme, omits link tokens from prompts, logs, and saved permissions, and lets you remember that choice.
+- **Organize Spaces shows your Spaces side by side.** Press Ctrl+Shift+O to find tabs, drag tabs and folders between Spaces, or drag Space headers to reorder them. Ravel asks before moving a tab to a Space that uses different logins.
+
+### Fixed
+
+- **Opening a second tab in Mini Ravel no longer sends the first one back to the sidebar.** Each tab you open there gets its own window and keeps its page and anything you typed. The list of open Mini Ravels shows them all, and you can bring back or close each one on its own.
+- **In Split View, a page's question shows over the page that asks.** Leaving with unsaved changes, reading the clipboard and saving several files were always asked in the middle at the top, often over another page. Now two pages can ask at the same time, each over itself.
+- **Closing or unloading a page in Split View brings the nearest awake page forward.** If all the other pages in the split are asleep, closing the current page wakes the nearest one. Unloading it leaves those pages asleep.
+- **Dividers in Recently closed now extend under the icons.** The lines between rows have matching margins on both sides, and are equally thick at every display scale.
+- **Middle-clicking a link keeps you on the page you’re reading.** Links that a site opens in its own way now stay in the background too, even if you click again or type before they open. To follow the link right away, turn on “Switch to the new tab on middle-click” under Settings → Tabs → Opening.
+- **Returning to a tab just as Ravel prepares to unload it lets the page keep loading.** If you came back while Ravel was saving the tab, it could cancel a script the site needed and leave the page only partly working.
+- **Each half of a Split View in the sidebar shows only its own page's name.** After you dropped a tab on the edge of a page, that page's old name could stay behind and cover the names on both halves.
+- **You can choose which tab to load when every tab in an Essential stack is unloaded.** Click the tile with several icons to see the tabs. Only the tab you choose loads.
+- **You can now type into the new-tab search bar right away while your pointer stays on the sidebar.** Opening a new tab from the auto-hidden sidebar now slides the sidebar back out of the way and dismisses tab hover cards, and closing your last tab or dismissing an overlay returns keyboard focus straight to the Start Page search box.
+- **Switching back to a Space returns you to the page you left if it’s still loaded.** That includes pages in collapsed folders and the pane you were using in Split View. If you closed or unloaded that page, Ravel looks for another loaded tab in the same Space.
+- **Moving a video into Picture-in-Picture and back to its tab now transitions more smoothly.** Picture-in-Picture briefly waits for the resized video and window placement before fading in. It can keep the previous frame visible during resizing and briefly cover the tab while the page redraws.
+
+### Smaller
+
+- **A pinned tab you put beside another page goes back to its place in Pinned.** While you hold it over a page that isn't pinned, a small label says that it will be unpinned. When it leaves the split, it is pinned again where it was.
+- **The command palette finds and reopens archived tabs faster.** The difference is most noticeable when you have thousands of archived tabs. Searches from your desktop launcher get the same speedup.
+
 ## 0.1.0-nightly.14 · December 24, 2026 · Ladybird engine of December 24, 2026
 
 ### New
