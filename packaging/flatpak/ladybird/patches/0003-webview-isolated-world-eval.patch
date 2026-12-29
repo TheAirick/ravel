@@ -6,7 +6,7 @@
      void js_console_input(String const&, DevTools::DevToolsDelegate::OnScriptEvaluationComplete);
 --- a/Libraries/LibWebView/ViewImplementation.cpp
 +++ b/Libraries/LibWebView/ViewImplementation.cpp
-@@ -3697,1 +3697,32 @@
+@@ -3697,1 +3697,33 @@
 +// Evaluate in a named wrapper world, bound to the current top-level document.
 +// Only return a string result. A navigation, exception or lost reply fails closed.
 +void ViewImplementation::run_javascript_isolated(String const& source, StringView world_name, Function<void(Optional<String>)> complete)
@@ -18,8 +18,9 @@
 +    }
 +    ContentInjection injection {
 +        .extension_uuid = MUST(String::from_utf8(world_name)),
-+        .extension_load_serial = 1,
-+        .api_bootstrap_json = "{}"_string,
++        // Installed extensions have positive load serials. No permissions or storage.
++        .extension_load_serial = 0,
++        .api_bootstrap_json = R"({"messages":{},"manifest":{"manifest_version":3},"permissions":{"api":[],"hosts":[]},"storage":null,"action":null})"_string,
 +        // A root URL denotes dynamic code and must not reuse cached file bytecode.
 +        .files = { { MUST(String::formatted("moz-extension://{}/", world_name)), source, ContentScriptWorld::Isolated } },
 +        .run_at = ContentInjectionTime::DocumentStart,
