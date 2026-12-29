@@ -2,7 +2,7 @@
 # the Ladybird engine nor Qt. They don't build the browser. That full test runs on our own machines.
 #
 # This runs code from strangers, so it may only read the repository, and it uses no secrets. Keep
-# `pull_request` (never `pull_request_target`) and pin every action to a full commit.
+# `pull_request` and pin every action to a full commit.
 name: Checks
 
 on:
@@ -61,6 +61,14 @@ jobs:
           python3 scripts/test_ladybird_sdk_scripts.py
           python3 scripts/test_ladybird_cargo_replay.py
           python3 scripts/test_licenses.py
+          python3 scripts/test_cloud_fast.py
+          python3 scripts/test_python_checks.py
+          python3 scripts/bench/test_speedometer.py
+          python3 scripts/bench/test_build_figures.py
+          python3 packaging/flatpak/generate-cargo-sources.py --check
+          python3 scripts/test_flatpak_manifests.py
+          python3 scripts/test_public_hygiene.py
+          python3 scripts/test_packaging.py
           python3 scripts/chaos/test_chaos_scoring.py
           python3 scripts/tests/test_stamp_arch_pkgbuild.py
           python3 tests/ladybird-nightly/test_ladybird_nightly.py

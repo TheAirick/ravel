@@ -14,7 +14,7 @@ manifest, and AppStream metadata.
 | Nix on other distros | `nix profile install github:TheAirick/ravel#ravel-portable` (ships Mesa; plain `ravel` only finds drivers on NixOS) | yes, or from a binary cache | supported |
 | Home-Manager | `imports = [ ravel.homeModules.default ]; programs.ravel.enable = true;` | same | supported |
 | Arch / Omarchy (from source) | `yay -S ravel-browser`, `packaging/omarchy/install.sh`, or `cd packaging/aur/ravel-browser && makepkg -si` | yes (needs network for upstream vcpkg) | supported |
-| Flatpak | `flatpak-builder --user --install --force-clean build-flatpak packaging/flatpak/com.ravelbrowser.ravel.yml` | yes (offline, pinned) | needs update (RAV-145) |
+| Flatpak | `flatpak-builder --user --install --force-clean build-flatpak packaging/flatpak/com.ravelbrowser.ravel.yml` | yes (offline, pinned) | preview, build unverified |
 
 ---
 
@@ -90,7 +90,7 @@ Ravel exports its Home-Manager module under both `homeModules.{default,ravel}` (
 - **Package names:** The AUR packages are named `ravel-browser-bin` and `ravel-browser` because `ravel-bin` on the AUR is an unrelated GNOME viewer app. Both packages conflict with each other and with `ravel` (with no `replaces`, and neither provides `ravel` or `ravel-bin`), because both Ravel and the unrelated GNOME viewer (`ravel-bin` / `ravel-git`, which provide `ravel`) install `/usr/bin/ravel` — as did Ravel's own earlier manual and source builds named `ravel`. `pacman` therefore asks cleanly to remove the conflicting package instead of failing with a file clash, and user data under `~/.config/ravel` and `~/.local/share/ravel` stays untouched.
 - **Network access during `build()`:** Upstream Ladybird's Linux build flow (`Meta/ladybird.py` + `vcpkg`) downloads pinned third-party sources during `build()`. This is expected for AUR source builds and not intended for Arch official repositories.
 - **Building release assets in the cloud:** `scripts/build-release-assets.sh --rev <sha> --out <dir>` builds and verifies both the native Arch `ravel-browser-bin-<ver>-x86_64.pkg.tar.zst` (plus `ravel-browser-bin.PKGBUILD` and `ravel-browser-bin.SRCINFO`) and the cross-distro portable `.tar.zst` bundle from one command. It stops if the browser, `ravel` or `raveld` in any of them doesn't show that commit's version, hash and date; a commit that isn't a clean release must show `+dev`.
-- **Source pinning:** In `ravel-browser`, `sha256sums=('SKIP' 'SKIP' '<easylist sha256>')` is used because both Git sources are pinned via tag (`#tag=v${_release_ver}` by default) and commit (`_ladybird_rev`), and `prepare()` fails if `_ladybird_rev` or `_easylist_rev` differs from `pins/ladybird.json` or `pins/content-blocker-lists.json`.
+- **Source pinning:** In `ravel-browser`, `sha256sums=('SKIP' 'SKIP' '<easylist sha256>')` is used because both Git sources are pinned by commit (`_ravel_rev` and `_ladybird_rev`), and `prepare()` fails if `_ladybird_rev` or `_easylist_rev` differs from `pins/ladybird.json` or `pins/content-blocker-lists.json`.
 - **Omarchy helper:** `packaging/omarchy/install.sh` is an optional convenience wrapper around `makepkg --syncdeps --install --needed` (and `xdg-settings` when `--default-browser` is passed). It builds the latest tagged release recorded in `packaging/aur/ravel-browser/PKGBUILD` (`v<_release_ver>`), not the working copy. Ravel itself never depends on Omarchy and the script never edits Hyprland or Omarchy config files.
 
 ### Publishing to the AUR
@@ -117,6 +117,20 @@ The script drops the hyphen from pre-release versions (for example `0.1.0-nightl
 
 `packaging/flatpak/com.ravelbrowser.ravel.yml` builds offline from pinned upstream Ladybird modules vendored under `packaging/flatpak/ladybird/` and Rust crate archives in `packaging/flatpak/ravel-cargo-sources.json`.
 
+The sandbox has no standing grant to read other browsers’ profiles. Choose files
+through the desktop file chooser when available. Automatic profile discovery
+may miss files outside the sandbox. Secret Service access covers the whole bus
+service, including items from other apps that the keyring makes available.
+
+Only if you enable `[automation] enabled = true` and need the host CLI, grant
+access to the runtime folder. This also exposes other Ravel sockets there.
+Remove the override when you finish.
+
+```sh
+flatpak override --user --filesystem=xdg-run/ravel:create com.ravelbrowser.ravel
+flatpak override --user --nofilesystem=xdg-run/ravel com.ravelbrowser.ravel
+```
+
 ### Known Flatpak Limits
 
 - **Tab freezing:** Because `/sys/fs/cgroup` is read-only inside the Flatpak sandbox, cgroup tab freezing falls back to Ladybird's own process lifecycle.
@@ -130,7 +144,7 @@ The script drops the hyphen from pre-release versions (for example `0.1.0-nightl
 
 Ravel ships four icon variants selectable in **Settings → Appearance → App Icon** or via `[appearance] app_icon`: **Carbon** (Default), **Vapor** (Cut-out), **Slate** (Aero), and **Indigo** (Platinum).
 
-When **Use in Dock and App Launcher** (`app_icon_desktop = true`) is enabled and a non-Carbon variant is selected, Ravel writes user-local overrides under `$XDG_DATA_HOME/icons/hicolor/{64x64,128x128,256x256,512x512,scalable}/apps/ravel.*`, records their SHA-256 hashes in `$XDG_STATE_HOME/ravel/app-icon.json`, and bumps the `hicolor` directory mtime to invalidate icon caches without spawning external cache tools. Ravel never overwrites foreign files or follows symlinks at target paths. Switching back to **Carbon** or turning the toggle off removes all Ravel-owned override files and empty directories it created.
+When **Use in Dock and App Launcher** (`app_icon_desktop = true`) is enabled and a non-Carbon variant is selected, Ravel writes user-local overrides under `$XDG_DATA_HOME/icons/hicolor/{64x64,128x128,256x256,512x512,scalable}/apps/ravel.*`, records their SHA-256 hashes in `$XDG_STATE_HOME/ravel/app-icon.json`, and bumps the `hicolor` directory mtime to invalidate icon caches without spawning external cache tools. Check existing overrides and symlinks before enabling this setting. Switching back to **Carbon** or turning the toggle off removes all Ravel-owned override files and empty directories it created.
 
 ### Platform Behavior
 
@@ -168,11 +182,35 @@ Whenever `pins/ladybird.json` changes:
    python3 -I packaging/flatpak/sync-ladybird-modules.py \
      "$(nix build --no-link --print-out-paths .#ladybird-engine.src)" .
    ```
-3. Update the `ladybird-src` commit in `packaging/flatpak/com.ravelbrowser.ravel.yml` to match `pins/ladybird.json`. (`packaging/aur/ravel-browser/PKGBUILD` tracks the latest tagged release and is updated per release by `scripts/aur-update.sh` from that tag's pins.)
+3. Review the synced `ladybird-src` commit, patches and `git-pins.json`. Resolve new upstream refs with `git ls-remote` and use the peeled commit for annotated tags. (`packaging/aur/ravel-browser/PKGBUILD` tracks the latest tagged release and is updated per release by `scripts/aur-update.sh` from that tag's pins.)
 4. Whenever `Cargo.lock` changes, regenerate Flatpak Rust crate sources:
    ```sh
    python3 -I packaging/flatpak/generate-cargo-sources.py
    ```
+
+## Release verification
+
+Use a reviewed checkout and an empty output folder. Provision the builder with
+trusted Arch, Ubuntu image signing and Fedora release keyrings for `gpgv`.
+The defaults are `/usr/share/pacman/keyrings/archlinux.gpg`,
+`/usr/share/keyrings/ubuntu-archive-keyring.gpg` and `/usr/share/keyrings/fedora.gpg`.
+Pin the builder’s SSH host key before connecting. For nightly cache seeding set
+`RAVEL_NIGHTLY_SIGNING_KEY` to a dedicated Nix signing key whose public key
+the shared builder already trusts.
+
+To enable release signing, the maintainer adds the verified OpenSSH **public**
+key to `packaging/allowed_signers` following the comments there, then sets
+`RAVEL_RELEASE_SIGNING_KEY` to a local key path outside the checkout. The builder
+receives no release key. Requested signing fails if verification fails. Without
+that variable the build produces unsigned checksums. Get the trusted
+`allowed_signers` independently and verify signed releases in order.
+
+```sh
+ssh-keygen -Y verify -f allowed_signers -I release@ravelbrowser.com -n ravel-release -s SHA256SUMS.sig < SHA256SUMS
+sha256sum -c SHA256SUMS
+```
+
+Stop if either command fails. The checksums cover the downloaded archives.
 
 ## Maintainer Checks
 

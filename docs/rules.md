@@ -10,6 +10,10 @@ You write rules in a plain text file. Ravel reads it again every time you save, 
 it. There is no per-site rules editor on purpose: the file is the one place rules live, so it's
 easy to keep in your dotfiles, share, or generate.
 
+Review shared dotfiles like programs. Rules in `rules.d/*.toml`, `[actions]`, custom QML and
+the `[rules]` editor can run code with your account's permissions. Check each host glob
+carefully. A wildcard may include subdomains run by someone else.
+
 ## Where the file lives
 
 - `~/.config/ravel/rules.toml` (to be exact, `$XDG_CONFIG_HOME/ravel/rules.toml`).
@@ -81,7 +85,7 @@ International domains: write them the way the address bar sends them, in their `
 | `open_in_space` | Later | a Space name or id | Links to the site opened from other apps open in that Space. |
 | `rewrite` | Later | an address with `{scheme}`, `{host}`, `{path}`, `{query}`, `{fragment}` or `{url}` | Changes the address before the page loads, e.g. `"https://old.reddit.com{path}{query}"`. |
 | `download_to` | Later | a folder, `~` allowed | Where matching downloads are saved. |
-| `run` | Later | a command as a list, like `["notify-send", "Saved", "{file}"]` | Runs a command when the event in `on` happens. See [Commands](#commands-run). |
+| `run` | Later | a command as a list, like `["notify-send", "--", "Saved", "{file}"]` | Runs a command when the event in `on` happens. See [Commands](#commands-run). |
 | `on` | Later | `"page-loaded"`, `"tab-opened"`, `"tab-slept"`, `"tab-woke"` or `"download-finished"` | The event for `run`. Needed with `run`. |
 
 **Later** actions are read and checked now: mistakes in them are reported, and Settings → Rules
@@ -202,9 +206,9 @@ the exact line in your editor, set the command in `config.toml`:
 
 ```toml
 [rules]
-editor = ["code", "--goto", "{file}:{line}"]
-# editor = ["kitty", "-e", "nvim", "+{line}", "{file}"]
-# editor = ["gnome-text-editor", "+{line}", "{file}"]
+editor = ["code", "--goto", "--", "{file}:{line}"]
+# editor = ["kitty", "-e", "nvim", "+{line}", "--", "{file}"]
+# editor = ["gnome-text-editor", "+{line}", "--", "{file}"]
 ```
 
 `{file}` and `{line}` are filled in. The command runs directly, never through a shell.
@@ -223,7 +227,7 @@ These live in `config.toml`, never in the rules file, so a rules file can't turn
 Write them as a `[rules]` table, as above. The browser's `config.toml` reader doesn't yet understand
 the other TOML spellings (`rules = { enabled = false }` or a top-level `rules.enabled = false`),
 while `ravel rules` does, so with those spellings the command line says rules are off while the
-browser still applies them. The new config reader (RAV-56) fixes this for every section.
+browser still applies them. The new config reader fixes this for every section.
 
 ## The command line
 
@@ -270,12 +274,14 @@ command will only run when all of these hold:
    Ravel asks: “rules.toml wants to run `notify-send` when downloads finish. Allow?” Your answer is
    stored in `~/.local/state/ravel/rule-approvals.json`, never in the rules file, so a file dropped
    into `rules.d/` can't approve itself. Changing even one character of the command asks again,
-   and so does the same command in another file.
+   and so does the same command in another file. Review the event and all matching
+   conditions before approving. A change to the host or another condition alone may
+   reuse an existing approval.
 
 Settings → Rules shows what is still missing for each `run` rule (for example “needs [rules]
 allow_run”).
 
-Commands are given as a list (`["notify-send", "Saved", "{file}"]`) and never go through a shell.
+Commands are given as a list (`["notify-send", "--", "Saved", "{file}"]`) and never go through a shell.
 
 ## A full example
 
@@ -337,7 +343,7 @@ name = "Paper notification"
 host = "*"
 download = ["pdf"]
 on = "download-finished"
-run = ["notify-send", "Saved paper", "{file}"]
+run = ["notify-send", "--", "Saved paper", "{file}"]
 ```
 
 ### More ideas

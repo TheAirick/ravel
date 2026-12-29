@@ -48,6 +48,9 @@ Not an "AI browser" with forced chat sidebars. Ravel is a **customizable, Linux-
 - **Onboarding auto-detects installed Linux launchers** (Walker/Omarchy, Vicinae, Fuzzel, Rofi, Wofi, KRunner, Runic Palette).
 - Choosing your OS palette automatically installs/enables its provider and disables the built-in browser palette so you never memorize two palettes.
 
+Review shared dotfiles before installing them. Custom QML in `~/.config/ravel/chrome/`,
+`[actions]`, rules and editor commands can run code with your account's permissions.
+
 ### B. True Ricing & Swappable Chrome (Including Zero-Chrome Mode)
 Because the UI shell is decoupled from the core daemon and `LibWebView`:
 1. **Tier 1 — Dotfiles Config (`~/.config/ravel/config.toml` + `theme.toml`):** Move bar to left/right/top/bottom, auto-hide, density, radii, fonts, and live desktop theme sync (Omarchy themes, Matugen/Pywal, GTK/Wayland accent, RunicOS tokens).
@@ -74,7 +77,7 @@ Rather than blocking v1 on a heavy JS extension runtime:
 - **Web Clippers:** Declarative Context Actions (below).
 
 ### E. Declarative Context Menu — "Send To Anything"
-- Plain config files in `~/.config/ravel/actions/` define right-click items scoped to `page`, `link`, `selection`, `image`, or `video`.
+- Only install actions from trusted authors. Plain config files in `~/.config/ravel/actions/` define right-click items scoped to `page`, `link`, `selection`, `image`, or `video`.
 - On click, Ravel pipes structured JSON (`url`, `title`, `selection_text`, `selection_markdown`, readability-extracted `page_markdown`, local `image_path`, `workspace`) to any local CLI, Unix socket, or webhook (Obsidian, Raindrop, Readwise, Notion, `mpv`, `yt-dlp`, KDE Connect, Runic Library, etc.).
 
 ### F. Linux Plumbing Extras

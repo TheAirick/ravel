@@ -97,6 +97,9 @@ nix develop --command python3 scripts/bench/test_build_figures.py
 nix develop --command python3 scripts/test_python_checks.py
 # RAV-483: disposable checkout, fake VM, no cloud access
 nix develop --command python3 scripts/test_cloud_fast.py
+nix develop --command python3 scripts/test_flatpak_manifests.py
+nix develop --command python3 scripts/test_public_hygiene.py
+nix develop --command python3 scripts/test_packaging.py
 
 # 2. Rust formatting, linting, and tests
 nix develop --command cargo fmt --all -- --check
@@ -210,6 +213,7 @@ nix develop --command ./scripts/verify-ladybird-pin.sh
 # 6. Standalone NixOS flake package build & outside-devShell verification
 nix build .#ladybird-sdk --no-link
 nix build .#ravel -o /tmp/ravel-pkg-verify
+nix build .#ravel-tests -o /tmp/ravel-tests-verify
 env -i HOME=/tmp/ravel-pkg-sandbox XDG_CONFIG_HOME=/tmp/ravel-pkg-sandbox/config \
   XDG_DATA_HOME=/tmp/ravel-pkg-sandbox/data XDG_STATE_HOME=/tmp/ravel-pkg-sandbox/state \
   XDG_RUNTIME_DIR=/tmp/ravel-pkg-sandbox/run PATH=/run/wrappers/bin:/run/current-system/sw/bin \
@@ -219,11 +223,20 @@ env -i HOME=/tmp/ravel-pkg-sandbox XDG_CONFIG_HOME=/tmp/ravel-pkg-sandbox/config
   XDG_DATA_HOME=/tmp/ravel-pkg-sandbox/data XDG_STATE_HOME=/tmp/ravel-pkg-sandbox/state \
   XDG_RUNTIME_DIR=/tmp/ravel-pkg-sandbox/run PATH=/run/wrappers/bin:/run/current-system/sw/bin \
   QT_QPA_PLATFORM=offscreen RAVEL_NO_SESSION=1 \
-  /tmp/ravel-pkg-verify/bin/ravel-shell --verify-import
-rm -rf /tmp/ravel-pkg-verify /tmp/ravel-pkg-sandbox
+  /tmp/ravel-tests-verify/bin/ravel-shell --verify-import
+rm -rf /tmp/ravel-pkg-verify /tmp/ravel-tests-verify /tmp/ravel-pkg-sandbox
 ```
 
 ## 5. Cloud verification
+
+### External contributions
+
+Treat external pull requests as untrusted code. Inspect diffs and use read-only PR CI or a disposable,
+credential-free machine with no shared caches. Never run unreviewed code on a workstation or shared
+builder. This includes Nix evaluation, package builds, patch tests and `scripts/aur-update.sh --check`,
+which runs `makepkg --printsrcinfo` and sources the package recipe. After review, use the trusted
+checkout's `scripts/cloud-fast.sh --rev REV --auto main` with a separate key. This still runs the
+revision's build and test code. Never sign or install unreviewed output.
 
 ### Tier 1 — feature iteration and review rounds
 

@@ -142,6 +142,7 @@ default_workspace = "Default"
 [rules]
 enabled = true
 allow_run = false
+# The editor runs as you. Review commands in shared settings and rules first.
 editor = []
 
 # Bundled offline ad, tracker, and cookie-banner blocking.
@@ -158,9 +159,9 @@ enabled = false
 automation_space_enabled = true
 default_trust = "off"
 allow_agent_auth = false
-# Folders agents are allowed to upload files from (only regular files inside these folders;
-# hidden files, keys/credentials, browser profiles, and system paths are always blocked).
-upload_folders = ["~/Pictures", "~/Downloads"]
+# Only include private folders you control. Files can change between a check and an upload.
+# Keep secrets, downloaded files and browser profiles out of these folders.
+upload_folders = ["~/Pictures"]
 
 # Which logins agents have in the Automation Space:
 #   "own"       their own, apart from your normal Spaces, and kept after Ravel closes (default; needs a system keyring)

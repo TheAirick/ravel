@@ -54,7 +54,7 @@ Ravel is a standalone, open-source web browser made to work across Linux distros
 - **Not based on Chromium** — Runs on the independent [Ladybird](https://ladybird.org) engine (`LibWebView` / `LibWeb` / `LibJS`), with as few changes of our own as we can. The exact version is pinned in `pins/ladybird.json` and `flake.nix`.
 - **Smooth, calm design on Wayland** — Native Qt 6 Quick / QML shell framing a rounded inset web canvas with translucent glass, Spaces, Stacked Essentials, Tile-Grid Folders, Split View, and Native Reader Mode.
 - **Linux-first superpowers** — Two-stage `cgroup.freeze` + PSI tab resting, auto-detected external launchers, native password managers (zero browser extensions), hot-reloading `config.toml` + custom QML ricing, and 1-click browser import.
-- **Unix-scriptable first, AI strictly opt-in** — Zero telemetry, zero required cloud accounts, and zero forced AI UI. Local Unix socket control, `ravel` CLI, `ravel mcp`, and background agent tabs sit behind a hard kill switch (`automation.enabled = false` by default).
+- **Unix-scriptable first, AI strictly opt-in** — Zero telemetry, zero required cloud accounts, and zero forced AI UI. Automation commands in the `ravel` CLI, `ravel mcp`, and background agent tabs sit behind a hard kill switch (`automation.enabled = false` by default).
 
 ---
 
@@ -145,18 +145,18 @@ Ravel is a standalone, open-source web browser made to work across Linux distros
 - **Declarative "Send To Anything" Right-Click Actions** — Define custom context-menu actions (e.g., *Play in mpv*, *Save to notes*) in TOML.
 - **Per-Site Boosts & Vim Hint Navigation** — Custom per-domain CSS (plus opt-in scripts) and keyboard link hints for mouse-free browsing.
 - **Per-Domain Fallback Escape Hatch** — Hand off DRM or alpha edge-case domains to a chosen secondary browser manually or automatically.
-- **Zero-Chrome & Dotfiles Ricing** — Hide all browser chrome on demand, edit hot-reloading `config.toml` / `theme.toml` / custom QML overrides, and manage everything declaratively in dotfiles or Home-Manager.
+- **Zero-Chrome & Dotfiles Ricing** — Hide all browser chrome on demand, edit hot-reloading `config.toml` / `theme.toml` / custom QML overrides, and manage everything declaratively in dotfiles or Home-Manager. Review shared files first. QML, actions, rule commands and editor settings can run code as you.
 - **Symlink-Aware Native Updates** — Detects both in-place binary updates and atomic `/nix/store` symlink switches cleanly.
 
 ### Unix-Scriptable First, AI Opt-In
-- **Off by Default (`automation.enabled = false`)** — Zero background daemons, zero listeners, and zero forced AI UI unless you explicitly opt in.
-- **Local Unix Socket, CLI & MCP** — Talk to Ravel over `$XDG_RUNTIME_DIR/ravel/socket` (`0700` dir / `0600` socket) via the `ravel` CLI or `ravel mcp` (15 MCP tools for reading, snapshotting, interacting, and managing tabs).
+- **Off by Default (`automation.enabled = false`)** — The automation socket stays off. A running browser still listens locally on `shell-handoff.sock` for links and window requests, and on `palette.sock` for launcher search by default.
+- **Local Unix Socket, CLI & MCP** — Talk to Ravel over `$XDG_RUNTIME_DIR/ravel/socket` (`0700` dir / `0600` socket) via the `ravel` CLI or `ravel mcp` (18 MCP tools for reading, snapshotting, interacting, and managing tabs).
 - **Simultaneous Background Agent Space** — Run offscreen live agent tabs with zero focus or Space theft:
   - Toggleable **Dedicated Automation Space** (ON/OFF)
   - **Agents have their own logins** in the Automation Space, apart from yours, and stay signed in after Ravel closes (encrypted, key in your system keyring); *Sign out agents* wipes them
   - Per-Space **Sandboxed vs. Shared** login controls and strict **domain allowlists**
-    - Media in a Sandboxed Space stays in that Space: it never appears in another Space's player or in your desktop's media controls.
-  - Per-Space **public web** switch (`web = "public"`): agents may read any public website, always signed out in a fresh private session, behind a network filter that keeps every page request away from your computer and home network
+    - Sandboxed Spaces separate logins. Treat media titles and desktop controls (MPRIS) as potentially visible outside the Space. Private browsing cannot guarantee erasure of all site data, including files stored through OPFS.
+  - Per-Space **public web** switch (`web = "public"`): agents may read any public website, always signed out in a fresh private session, with network filtering as described below
   - **Live Peek** with instant **Pause** and **Take Over** controls
   - True live-tab DOM reads with **prompt-injection guardrails** (hidden-text filtering and random-nonce content fencing)
 
@@ -180,6 +180,19 @@ Ravel ships four folded-ribbon **"R"** icon variants — switchable live in **Se
 ## Install
 
 The fastest way to try Ravel without waiting for a 30–90 minute engine build is a ready-made download from the [GitHub Releases](https://github.com/TheAirick/ravel/releases) page. The newest one is at the top. In the file names below, `<version>` stands for its version number.
+
+### Verify a download
+
+For signed releases, get `SHA256SUMS`, `SHA256SUMS.sig` and the archives.
+Save a trusted copy of `packaging/allowed_signers` as `allowed_signers` and
+confirm the release key independently. Run the second command only if the
+signature verifies. An empty key list cannot verify a release. A checksum
+alone can detect damage but cannot establish who published the file.
+
+```sh
+ssh-keygen -Y verify -f allowed_signers -I release@ravelbrowser.com -n ravel-release -s SHA256SUMS.sig < SHA256SUMS
+sha256sum -c SHA256SUMS
+```
 
 ### Arch Linux (recommended — AUR)
 
@@ -213,15 +226,21 @@ cd ravel-<version>-linux-x86_64
 ```
 
 - **Graphics:** Intel and AMD GPUs get hardware drawing automatically through the bundled Mesa drivers. On **NVIDIA proprietary drivers**, the portable download cannot load the host driver, so Ravel tells you and falls back to software (CPU) drawing.
-- **Ubuntu 24.04 and newer:** Ubuntu restricts unprivileged user namespaces by default, which the portable download uses to run. If `./ravel` reports that user namespaces are blocked, allow them until reboot:
+- **Ubuntu 24.04 and newer** may restrict user namespaces. Move the verified bundle
+  to a folder such as `~/.local/opt/ravel-1` before installing shortcuts. If Ravel
+  reports a restriction, review the bundled AppArmor profile, then run these
+  commands from that folder. The profile covers helpers in specific installation
+  folders. Keep those folders under your control.
+
   ```sh
-  sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+  HERE=$(pwd -P)
+  sudo install -Dm644 "$HERE/share/apparmor/ravel-portable" /etc/apparmor.d/ravel-portable
+  sudo apparmor_parser -r /etc/apparmor.d/ravel-portable
   ```
-  To keep that setting across reboots:
-  ```sh
-  echo 'kernel.apparmor_restrict_unprivileged_userns=0' | sudo tee /etc/sysctl.d/60-ravel-userns.conf
-  sudo sysctl --system
-  ```
+
+The portable launcher supplies its own `/nix` through `nix-user-chroot`. Like a
+native app, Ravel can read and write your home folder. The optional desktop
+installer needs Python 3.
 
 ### NixOS (Flake)
 
@@ -289,9 +308,9 @@ cd ravel
 cd packaging/aur/ravel-browser && makepkg -si
 ```
 
-### Flatpak *(preview — currently out of date)*
+### Flatpak (preview)
 
-Offline, pinned build using vendored Ladybird and Rust crate sources (currently needs an upstream runtime update before it builds cleanly):
+The preview recipe uses pinned Ladybird and Rust sources. See the packaging notes for runtime and permission limits.
 
 ```sh
 flatpak-builder --user --install --force-clean build-flatpak \
@@ -321,6 +340,11 @@ allowed_sites = []
 enabled = false # flip to true to enable $XDG_RUNTIME_DIR/ravel/socket
 ```
 
+Turning automation off leaves link handoff and desktop launcher search available.
+Disable launcher search separately under **Settings → General → Command Palette**.
+Nix sets the bundled filter list directory at launch. Keep upload folders small
+and private. A file in a writable shared folder can change after it is checked.
+
 When opted in (or started for one session with `raveld --enable-automation`), drive Ravel from any shell or script:
 
 ```sh
@@ -346,7 +370,7 @@ ravel close-tab --tab 5
 - **Failures:** a command that didn't do what was asked says why and exits with 1, so `a && b` stops there. An unknown option or an extra word prints the usage and exits with 2. (`fill` and `type` don't repeat the words you gave.) With `--json` the reason is on stdout as `{"ok": false, "reason": …, "message": …}`.
 - **Your tabs stay yours:** with Full access an assistant can click, type and fill in a tab you opened, also in the Space you are using. It can't send that tab to another address: `navigate` is refused there (`user_visible_tab`), and the message gives the command that opens the address in a tab of its own in the background (`ravel open-tab <url> --space <space>`). `navigate` works in tabs it opened, and with Full access in your tabs in other Spaces, unless one holds text you typed and didn't send (`unsaved_changes`). None of the commands and tools for assistants switches the tab in front, the Space or the keyboard focus (`ravel palette`, for your app launcher, does what you pick there).
 - **Empty pages:** a read waits a few seconds for a page that draws itself late. If there is still nothing, it fails with `page_empty`.
-- **CAPTCHAs:** `status: "needs_attention"`, `reason: "captcha"` with `ok: true` is a page you can use that also shows a CAPTCHA; with `ok: false` the CAPTCHA is the whole page or covers it. An assistant can never act on the CAPTCHA itself. When Ravel can tell there is one but not where, the page can be read and its links and fields work, and nothing that sends a form does.
+- **CAPTCHAs:** `status: "needs_attention"`, `reason: "captcha"` with `ok: true` is a page you can use that also shows a CAPTCHA; with `ok: false` the CAPTCHA is the whole page or covers it. Detection can miss a challenge or its boundaries. Pause automation and complete challenges yourself.
 
 `ravel report-problem` (also `ravel bug-report`) prints a local draft and a GitHub link. Use `--title`, `--summary` and `--steps` for your own words. Leave out private details. Add `--include-latest-crash` for a short summary if a crash is saved, or `--json` for structured output. Only `--open` asks a running Ravel to open the draft on GitHub. You choose whether to post it. No automation setup is needed.
 
@@ -358,9 +382,9 @@ Each Space has its own rules for scripts and assistants under `[automation.space
 
 ```toml
 [automation.spaces.automation]
-trust = "full-control"           # off | read-only | full-control
-allowed_domains = ["netflix.com"] # sites agents may use with your saved logins
-web = "public"                   # allowed-only (default) | public
+trust = "read-only"           # off | read-only | full-control
+allowed_domains = ["example.com"] # sites agents may use with your saved logins
+web = "allowed-only"             # allowed-only (default) | public
 logins = "own"                   # Automation Space only: own (default) | sandboxed | shared
 ```
 
@@ -372,9 +396,8 @@ logins = "own"                   # Automation Space only: own (default) | sandbo
 - For every other Space, `logins` is `"shared"` or `"sandboxed"`.
 - **`web = "allowed-only"`** (default) — agents only reach the sites in `allowed_domains`.
 - **`web = "public"`** — Settings → Automation → *Let agents browse public websites*. Agents can also read **any public `http(s)` site**: `ravel read <url> --space automation` or MCP `ravel_read` (omit `auth`, or pass `auth: false`). Each read runs in a fresh, signed-out, throwaway headless profile — never your sessions, never your open windows.
-  - Always blocked, even in public mode: `localhost`, loopback, private and link-local addresses (`10/8`, `172.16/12`, `192.168/16`, `169.254/16`, `100.64/10`, `fc00::/7`, `fe80::/10`, …), single-label and local-only names (`.local`, `.internal`, `.lan`, `.home.arpa`, …), hostnames that resolve to any of those, `file:`, `ravel:` and every other non-`http(s)` scheme.
-  - Every signed-out headless read (Space public reads and reads without a Space) runs behind a per-read network filter in `raveld` (an HTTP proxy on `127.0.0.1`). It resolves each host once, refuses any request to a non-public address — the page, every redirect hop, and everything the page loads (images, scripts, `fetch`/XHR, WebSockets) — and connects only to the address it checked, so DNS rebinding cannot slip a private address in. If the filter cannot start, nothing is loaded. Refused page requests are reported as `untrusted.blocked_requests`.
-  - **Signed-in reads are unchanged:** `auth: true` / `--auth` still require the site in `allowed_domains`.
+  - Signed-out headless reads use a local proxy to check destinations, including redirects and page resources. It rejects local names and many private or reserved addresses. Do not rely on this as a firewall, especially for unusual address ranges such as `0.0.0.0` or `3fff::/20`.
+  - Signed-in reads (`auth: true` or `--auth`) require the site in `allowed_domains`. This check does not restrict every resource that page can load. Use trusted sites and isolate sensitive networks separately.
   - Live agent tabs (`ravel_open_tab`, `ravel_navigate`) only open public sites when the Space has logins apart from yours (`logins = "sandboxed"`, or `"own"` in the Automation Space); Spaces that share your saved logins stay limited to `allowed_domains`. Live tabs run in the normal browser with that Space's sandboxed cookie jar: Ravel checks the address they open (including what the name resolves to), but not what the page itself loads, so prefer `ravel_read` for just reading a page. Those address lookups run off the browser's UI thread and are cached for a minute. A command that needs an address Ravel hasn't checked yet (a new site, a redirect, an expired answer) waits for the lookup within its own timeout and then carries on; if the lookup is too slow it fails with `timeout` before doing anything, and it never runs later. Closing or sleeping a tab and listing tabs never wait on DNS.
   - The kill switch (`automation.enabled`), Space trust `off`, and the untrusted-content guardrails still apply.
 
@@ -429,16 +452,15 @@ isn't AI, so this is not local automation:
 - it never lists or opens anything from a Sandboxed Space (`logins = "sandboxed"`, Ravel's private
   session) or the Automation Space while it has its own logins, including tabs archived from one; while a Sandboxed Space is active it won't open
   history or archived pages into it, and *Open Current Page in Fallback Browser* is refused;
-- page titles reach the launcher without control or text-direction characters and capped at 300
-  characters, so a page can't fake another entry.
+- launcher titles are shortened and filtered. A page still controls its title, so check
+  the site name before selecting a result.
 
 ### When `config.toml` breaks while Ravel runs
 
 If `config.toml` stops being valid TOML (or readable) while Ravel is running, the shell keeps your
 last good looks, tabs and Space settings — including Sandboxed logins — but **local automation turns
 off** (fail closed) until the file reads again; Ravel shows a warning, and Settings can't switch automation back on
-meanwhile. Fix the file and automation comes back as it was. A broken `theme.toml` alone only keeps
-the last good looks. `ravel status`, `raveld` and the shell read the file with the same TOML rules
+meanwhile. Fix the file and automation comes back as it was. Check Settings for warnings after changing `theme.toml`. `ravel status`, `raveld` and the shell read the file with the same TOML rules
 (the shell uses [toml++](https://marzer.github.io/tomlplusplus/), header-only, from nixpkgs; a
 shared fixture set and fuzz corpus in `tests/fixtures/config-parity/` keep the Rust and C++
 readers agreeing).
