@@ -772,6 +772,7 @@ EOF
               echo "shell isolation: $marker present=$present"
               test "$present" = ${if tests then "yes" else "no"}
             done
+            isolationFailed=0
             for marker in --verify- --verify-agent-bridge --record-motion --readme-shots MotionHarness ForTesting; do
               needle="$marker"
               case "$marker" in
@@ -787,9 +788,10 @@ EOF
               echo "shell isolation: $marker present=$present"
               if [ "$present" != ${if tests then "yes" else "no"} ]; then
                 grep -Fm 10 -- "$needle" shell-symbols shell-strings shell-wide-strings | cut -c1-180 >&2 || true
-                exit 1
+                isolationFailed=1
               fi
             done
+            test "$isolationFailed" = 0
           '';
 
           ravelShell = pkgs.stdenv.mkDerivation {

@@ -14,7 +14,7 @@ QtObject {
     readonly property string mode: RavelConfig.effectiveMotionMode    // "full" | "reduced" | "off"
     readonly property bool reducedMotion: mode !== "full"             // unchanged meaning: no movement
     readonly property bool fadesAllowed: mode !== "off"
-    // Set only by --verify-motion / --record-motion. Animators (the press springs) write the item's
+    // Set only by the motion tests and recorder. Animators (the press springs) write the item's
     // property back only when they finish, so a trace can't see them move; with this set, the
     // components that use Animators run the same move (same duration, same curve) on a NumberAnimation
     // twin that updates the item every frame. The product never sets it.
@@ -160,7 +160,7 @@ QtObject {
     // Reduced/Off ignore it: ms() is 0 there, so no spring ever runs.
     readonly property string bounce: RavelConfig.motionBounce
     // The springs' physical parameters (response s, damping ratio) for each level; the curve checks
-    // in --verify-motion compare the BezierSpline shapes against these.
+    // in the motion tests compare the BezierSpline shapes against these.
     readonly property var bounceSets: ({
         none:    { release: 297, releaseCurve: criticalCurve, releaseSpring: [0.22, 1.0],
                    pop: 378, popShape: criticalCurve, popSpring: [0.28, 1.0],

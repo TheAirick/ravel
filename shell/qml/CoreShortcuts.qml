@@ -262,7 +262,7 @@ Item {
         enabled: true
     }
 
-    // Runs on Qt Quick's animation driver (120 ms real time on desktop, 120 ms virtual time in --verify-motion).
+    // Runs on Qt Quick's animation driver (120 ms real time on desktop, 120 ms virtual time in the motion tests).
     PauseAnimation {
         id: spaceRepeatThrottle
         duration: 120

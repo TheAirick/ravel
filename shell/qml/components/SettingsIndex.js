@@ -6,7 +6,7 @@
 //   1. add its slug to settings_page_slugs() in shell/src/model/SettingsRoutes.h,
 //   2. add one entry to `pages` below (slug, title, glyph, group, optional intro / isNew),
 //   3. add a Loader for it in SettingsPage.qml's `pageComponents` map,
-//   4. add one index entry per row (`entries`); --verify-settings fails until every
+//   4. add one index entry per row (`entries`). The settings test fails until every
 //      settingsRow_* on the page has exactly one entry.
 // A page only goes in the rail when it has real, working content.
 

@@ -6,7 +6,7 @@ import Ravel.Shell
 // and creates lightweight snapshots ONLY for pages on screen during a switch (leaving, intermediate
 // on a jump, or live neighbour during a swipe).
 //
-// Invariants enforced here and checked per-frame by --verify-motion / --record-motion:
+// Invariants enforced here and checked per-frame by the motion tests and recorder.
 //  1. At rest: active page sits at x === 0 inside the content column, layer is OFF, clip is OFF
 //     (so ActiveRowPill's halo is never cut at the sides; SidebarList's tabListClip clips top/bottom).
 //  2. While moving: viewport clips to the content column and runs shaders/spaceviewport.frag
@@ -764,7 +764,7 @@ Item {
         velSettleAnim.start()
     }
 
-    // ---- Swipe API (called by Sidebar's WheelHandler and MotionHarness) ----
+    // ---- Swipe API (called by Sidebar's WheelHandler and the motion tests) ----
     function beginSwipe() {
         if (!tabManager || pagerSpaces.count <= 1)
             return false
@@ -1205,7 +1205,7 @@ Item {
         }
     }
 
-    // Introspection for --verify-motion / --record-motion trace checks (item 4 #7).
+    // Introspection for motion trace checks (item 4 #7).
     function traceSnapshot() {
         var pages = []
         var activeSrc = (strip._usingArrivingProxy && strip._arrivingProxyItem)

@@ -531,7 +531,7 @@ Rectangle {
         return null
     }
 
-    // ---- Index parity helpers for --verify-settings (§5.1) ----
+    // ---- Index parity helpers for the settings tests (§5.1) ----
     function indexCovers(rowId) {
         return SettingsIndex.entryById(rowId) !== null || SettingsIndex.templateForId(rowId) !== null
     }

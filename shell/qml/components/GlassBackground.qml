@@ -34,7 +34,7 @@ Item {
     property real guardLo: Theme.glassGuardLo
     property real guardHi: Theme.glassGuardHi
 
-    // Introspection helpers (used by --verify-glass).
+    // Introspection helpers for the glass tests.
     readonly property bool isGlassBackground: true
     readonly property bool isMedia: variant === "media"
     readonly property string effectiveShadowTier: shadowTier.length > 0 ? shadowTier : size

@@ -9,7 +9,7 @@ import Ravel.Shell
 //
 // It runs on a ScaleAnimator (render thread), so a busy GUI thread right after the release (the tab
 // switches on the release, RAV-263) can't stall the spring. Animators write the item's scale back only when
-// they stop or finish, so --verify-motion and --record-motion set Motion.traceAnimators, which
+// they stop or finish, so the motion tests and recorder set Motion.traceAnimators, which
 // plays the same move (same duration, same curve) on a NumberAnimation twin that updates the item
 // every frame and can be traced against the spring.
 //

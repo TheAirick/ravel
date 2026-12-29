@@ -7,8 +7,8 @@ import Ravel.Shell
 // toast's own opacity does the fade (Motion.toastFadeIn / toastLeave). Reduced and Off never
 // move or scale: the card rests at y 0, scale 1, and only the fade runs.
 // These are NumberAnimations rather than Animators on purpose: they move one small card with no
-// dependents (two properties, no relayout), which --verify-motion shows costs far under the 2 ms
-// budget, and unlike Animators they update the item every frame, so --record-motion can trace
+// dependents (two properties, no relayout), which the motion tests show costs far under the 2 ms
+// budget, and unlike Animators they update the item every frame, so the recorder can trace
 // them and check them against the spring curve.
 Item {
     id: spring
