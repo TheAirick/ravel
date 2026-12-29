@@ -98,6 +98,25 @@ bool hasRoom(TabManager const& manager, int limit, int staged)
 }
 
 struct Budget {
+    bool allowPopup(int id, RavelWebViewItem* view)
+    {
+        if (!owner)
+            return false;
+        qint64 const now = clock.elapsed();
+        if (PopupLimits::admit(openings[id], now)
+            && PopupLimits::hasRoom(*owner, limit, staged))
+            return true;
+        if (now - lastToast >= PopupLimits::windowMs) {
+            lastToast = now;
+            QString const host = view && !view->isPageViewPrivate() ? QUrl(view->url()).host() : QString();
+            emit owner->internalPageErrorToast(host.isEmpty()
+                    ? QStringLiteral("Blocked multiple popups")
+                    : QStringLiteral("Blocked multiple popups from %1").arg(host));
+        }
+        return false;
+    }
+
+    QPointer<TabManager> owner;
     QHash<int, QList<qint64>> openings;
     QElapsedTimer clock;
     qint64 lastToast { -windowMs };
@@ -710,29 +729,15 @@ void TabManager::bindToWebApplication()
 
     QPointer<TabManager> selfForPeek(this);
     auto budget = std::make_shared<PopupLimits::Budget>();
+    budget->owner = this;
     budget->clock.start();
     if (auto* config = effectiveConfig())
         budget->limit = PopupLimits::awakeLimit(config->configFilePath());
     connect(this, &TabManager::tabClosed, this, [budget](int id) { budget->openings.remove(id); });
-    auto allowPopup = [selfForPeek, budget](int id, RavelWebViewItem* view) {
-        if (!selfForPeek)
-            return false;
-        qint64 const now = budget->clock.elapsed();
-        if (PopupLimits::admit(budget->openings[id], now)
-            && PopupLimits::hasRoom(*selfForPeek, budget->limit, budget->staged))
-            return true;
-        if (now - budget->lastToast >= PopupLimits::windowMs) {
-            budget->lastToast = now;
-            QString const host = view && !view->isPageViewPrivate() ? QUrl(view->url()).host() : QString();
-            emit selfForPeek->internalPageErrorToast(host.isEmpty()
-                    ? QStringLiteral("Blocked multiple popups")
-                    : QStringLiteral("Blocked multiple popups from %1").arg(host));
-        }
-        return false;
-    };
     RavelWebViewItem::setNewWebViewCallback(
-        [this, selfForPeek, budget, allowPopup](RavelWebViewItem* sourceView, int sourceTabId, bool activate, Web::HTML::WebViewHints const& hints, WebView::CanonicalTraversable& traversable) -> String {
-            if (!allowPopup(sourceTabId, sourceView))
+        [this, budget](RavelWebViewItem* sourceView, int sourceTabId, bool activate, Web::HTML::WebViewHints const& hints, WebView::CanonicalTraversable& traversable) -> String {
+            auto const selfForPeek = budget->owner;
+            if (!budget->allowPopup(sourceTabId, sourceView))
                 return {};
             std::optional<bool> parentIsPrivate;
             QString sourceUrl;
@@ -928,13 +933,15 @@ void TabManager::bindToWebApplication()
         return;
 
     RavelWebApplication::the().set_open_url_in_new_tab_handler(
-        [this, allowPopup, budget](URL::URL const& url, Web::HTML::ActivateTab activate_tab, WebView::ViewImplementation const* source_view) {
+        [this, budget](URL::URL const& url, Web::HTML::ActivateTab activate_tab, WebView::ViewImplementation const* source_view) {
+            if (!budget->owner)
+                return;
             QString const serialized = qstring_from_ak_string(url.serialize());
             int const sourceId = tabIdForPageView(source_view);
             bool const fromMiniRavelTab = isTabInMiniRavel(sourceId);
             bool const fromPeek = fromMiniRavelTab || ((sourceId < 0) && isPeekPageView(source_view));
             auto* source = webViewForTab(sourceId);
-            if (!allowPopup(sourceId, source))
+            if (!budget->allowPopup(sourceId, source))
                 return;
             bool const activate = !fromPeek && source && source->takeClickForLink() == RavelWebViewItem::LinkClick::PlainMiddle
                 ? switchOnMiddleClick(sourceId) : activate_tab == Web::HTML::ActivateTab::Yes;
@@ -958,10 +965,11 @@ void TabManager::bindToWebApplication()
         });
 
     RavelWebApplication::the().set_open_navigation_in_new_tab_handler(
-        [selfForPeek, allowPopup, budget](
+        [budget](
             WebView::WebContentPage::NavigationFromPage const& fromPage,
             Web::HTML::ActivateTab activate_tab,
             WebView::ViewImplementation const* source_view) {
+            auto const selfForPeek = budget->owner;
             if (!selfForPeek)
                 return;
             auto const& navigation = fromPage.descriptor;
@@ -978,7 +986,7 @@ void TabManager::bindToWebApplication()
             bool const isFormSubmission = (navigation.csp_navigation_type == Web::ContentSecurityPolicy::Directives::NavigationType::FormSubmission);
             bool const hasDocumentResource = !navigation.document_resource.has<Empty>();
             auto* sourceViewItem = selfForPeek->webViewForTab(sourceId);
-            if (!isUserActivation && !allowPopup(sourceId, sourceViewItem))
+            if (!isUserActivation && !budget->allowPopup(sourceId, sourceViewItem))
                 return;
             auto const click = !fromPeek && !isFormSubmission && !hasDocumentResource && sourceViewItem
                 ? sourceViewItem->takeClickForLink()
