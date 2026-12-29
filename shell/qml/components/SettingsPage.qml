@@ -645,38 +645,56 @@ Rectangle {
         settingsPage.scheduleSettle(nextAnchor, restoreY)
     }
 
-    // Positioners lay the newly shown page out at polish time, so scroll restores and anchor
+    // Positioners lay a newly loaded page out at polish time, so scroll restores and anchor
     // jumps wait until the content height has stopped changing (a few 16 ms ticks at most).
+    // Once a page has already settled at the current width and height, land via Qt.callLater
+    // right after bindings flush instead of waiting two 16 ms timer ticks (RAV-477).
     property string _settleAnchor: ""
     property real _settleRestoreY: -1
     property var _settleAction: null
     property int _settleTicks: 0
     property real _settleLastH: -1
+    property bool _settleImmediatePending: false
 
-    function scheduleSettle(anchor, restoreY, action) {
-        settingsPage._settleAnchor = anchor || ""
-        settingsPage._settleRestoreY = restoreY > 0 ? restoreY : -1
-        settingsPage._settleAction = action || null
-        settingsPage._settleTicks = 0
-        settingsPage._settleLastH = -1
-        if (settingsPage._settleAnchor.length === 0 && settingsPage._settleRestoreY < 0 && !settingsPage._settleAction
-                && !settingsPage._pendingJump)
-            settleTimer.stop()
-        else
-            settleTimer.restart()
+    function isActivePageSettledForWidth() {
+        if (settingsPage.showingResults || settingsPage.showingNarrowList)
+            return false
+        var loader = settingsPage.activePageLoader()
+        var pageItem = loader ? loader.item : null
+        return loader !== null && pageItem !== null
+            && pageHostItem.width > 0
+            && Math.abs(loader.settledWidth - pageHostItem.width) < 0.5
+            && loader.settledHeight > 0
     }
 
-    function settleTick() {
-        centerColumn.forceLayout()
-        settingsPage._settleTicks += 1
-        if (!settingsPage.activePageItem() && settingsPage._settleTicks < 12)
+    function isActivePageSettled() {
+        if (!settingsPage.isActivePageSettledForWidth())
+            return false
+        var loader = settingsPage.activePageLoader()
+        var pageItem = loader ? loader.item : null
+        // Allow up to 8 px for pre-polish RowLayout rounding when a cached Loader
+        // flips visible again; any real row/banner/density change shifts height by >= 44 px.
+        return pageItem !== null
+            && pageItem.implicitHeight > 0
+            && Math.abs(loader.settledHeight - pageItem.implicitHeight) <= 8
+    }
+
+    function markActivePageSettled() {
+        if (settingsPage.showingResults || settingsPage.showingNarrowList || !pageColumn.visible)
             return
-        var h = contentFlick.contentHeight
-        var stable = Math.abs(h - settingsPage._settleLastH) < 0.5
-        settingsPage._settleLastH = h
-        if (!stable && settingsPage._settleTicks < 12)
-            return
+        var loader = settingsPage.activePageLoader()
+        var pageItem = loader ? loader.item : null
+        if (loader && loader.visible && pageItem && pageHostItem.width > 0 && pageItem.implicitHeight > 0) {
+            loader.settledWidth = pageHostItem.width
+            loader.settledHeight = pageItem.implicitHeight
+        }
+    }
+
+    function finishSettle(recordSettled) {
         settleTimer.stop()
+        settingsPage._settleImmediatePending = false
+        if (recordSettled)
+            settingsPage.markActivePageSettled()
         var anchor = settingsPage._settleAnchor
         var restoreY = settingsPage._settleRestoreY
         var action = settingsPage._settleAction
@@ -694,6 +712,66 @@ Rectangle {
                 settingsPage.heldRoom = settingsPage._leftRoom
             contentFlick.contentY = Math.max(0, Math.min(restoreY, contentFlick.contentHeight - contentFlick.height))
         }
+    }
+
+    function _runImmediateSettle() {
+        if (!settingsPage._settleImmediatePending)
+            return
+        settingsPage._settleImmediatePending = false
+        var pageItem = settingsPage.activePageItem()
+        if (pageItem && pageItem.forceLayout !== undefined && typeof pageItem.forceLayout === "function")
+            pageItem.forceLayout()
+        pageColumn.forceLayout()
+        centerColumn.forceLayout()
+        if (settingsPage.isActivePageSettled()) {
+            settingsPage.finishSettle(false)
+        } else {
+            settingsPage._settleTicks = 0
+            settingsPage._settleLastH = -1
+            settleTimer.restart()
+        }
+    }
+
+    function scheduleSettle(anchor, restoreY, action) {
+        settingsPage._settleAnchor = anchor || ""
+        settingsPage._settleRestoreY = restoreY > 0 ? restoreY : -1
+        settingsPage._settleAction = action || null
+        settingsPage._settleTicks = 0
+        settingsPage._settleLastH = -1
+        settingsPage._settleImmediatePending = false
+        var hasWork = settingsPage._settleAnchor.length > 0 || settingsPage._settleRestoreY >= 0
+            || settingsPage._settleAction || settingsPage._pendingJump
+        if (!hasWork) {
+            // Plain page visit: still record settled dimensions once layout stabilizes
+            // so a subsequent jump or Back to this page can land without waiting.
+            if (settingsPage.isActivePageSettled() || settingsPage.showingResults || settingsPage.showingNarrowList)
+                settleTimer.stop()
+            else
+                settleTimer.restart()
+            return
+        }
+        if (settingsPage.isActivePageSettledForWidth()) {
+            settleTimer.stop()
+            settingsPage._settleImmediatePending = true
+            Qt.callLater(settingsPage._runImmediateSettle)
+            return
+        }
+        settleTimer.restart()
+    }
+
+    function settleTick() {
+        var pageItem = settingsPage.activePageItem()
+        pageColumn.forceLayout()
+        centerColumn.forceLayout()
+        settingsPage._settleTicks += 1
+        if (!pageItem && settingsPage._settleTicks < 12)
+            return
+        var h = contentFlick.contentHeight
+        var stable = Math.abs(h - settingsPage._settleLastH) < 0.5
+        settingsPage._settleLastH = h
+        if (!stable && settingsPage._settleTicks < 12)
+            return
+        settingsPage.finishSettle(true)
     }
 
     Timer {
@@ -735,13 +813,18 @@ Rectangle {
             settingsPage.findRows(kids[i], out)
     }
 
-    function activePageItem() {
+    function activePageLoader() {
         for (var i = 0; i < pageRepeater.count; ++i) {
             var loader = pageRepeater.itemAt(i)
             if (loader && loader.routePath === settingsPage.currentPath)
-                return loader.item
+                return loader
         }
         return null
+    }
+
+    function activePageItem() {
+        var loader = settingsPage.activePageLoader()
+        return loader ? loader.item : null
     }
 
     function isSettingsTargetItem(item) {
@@ -1656,6 +1739,8 @@ Rectangle {
                                         readonly property string routePath: modelData
                                         readonly property bool current: settingsPage.currentPath === routePath
                                         property bool visited: false
+                                        property real settledWidth: -1
+                                        property real settledHeight: -1
                                         objectName: "settingsPageLoader_" + routePath.replace("/", "_")
                                         width: pageHostItem.width
                                         active: visited || current

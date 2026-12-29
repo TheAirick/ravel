@@ -1166,6 +1166,7 @@ EOF
               ]
               ++ buildTools
               ++ [
+                pkgs.git # scripts/test_cloud_fast.py & scripts/test_changelog.py (RAV-495)
                 pkgs.jq
                 pkgs.python3 # scripts/changelog.py --check (AGENTS.md §4)
               ];
