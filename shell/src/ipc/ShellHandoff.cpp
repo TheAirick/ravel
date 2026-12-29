@@ -149,7 +149,9 @@ QString ShellHandoff::defaultSocketPath()
 bool ShellHandoff::isSafeAction(QString const& action)
 {
     return action == QStringLiteral("peek") || action == QStringLiteral("open")
-        || action == QStringLiteral("raise");
+        || action == QStringLiteral("raise") || action == QStringLiteral("pip_status")
+        || action == QStringLiteral("pip_enter") || action == QStringLiteral("pip_exit")
+        || action == QStringLiteral("pip_toggle");
 }
 
 bool ShellHandoff::validateHandoffUrl(QString const& rawUrl, QString& outNormalizedUrl, QString* outError)
@@ -280,6 +282,46 @@ bool ShellHandoff::parseRequestLine(QByteArray const& line, ParsedRequest& outRe
         return false;
     }
 
+    if (action.startsWith(QStringLiteral("pip_"))) {
+        auto reject = [outError](QString const& reason) {
+            if (outError)
+                *outError = reason;
+            return false;
+        };
+        bool const canEnter = action == QStringLiteral("pip_enter") || action == QStringLiteral("pip_toggle");
+        for (auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
+            if (it.key() == QStringLiteral("action"))
+                continue;
+            if (canEnter && it.key() == QStringLiteral("rect"))
+                continue;
+            if (!canEnter || (it.key() != QStringLiteral("external_dock") && it.key() != QStringLiteral("no_focus")))
+                return reject(QStringLiteral("Unexpected field for %1").arg(action));
+            if (!it.value().isBool())
+                return reject(QStringLiteral("%1 must be true or false").arg(it.key()));
+        }
+        PipOptions options;
+        auto const rect = obj.value(QStringLiteral("rect"));
+        options.externallyDocked = obj.value(QStringLiteral("external_dock")).toBool(!rect.isUndefined());
+        options.noFocus = obj.value(QStringLiteral("no_focus")).toBool(options.externallyDocked);
+        if (!rect.isUndefined()) {
+            if (!options.externallyDocked)
+                return reject(QStringLiteral("A rectangle requires external docking"));
+            auto const fields = rect.toObject();
+            // toInt returns the sentinel for non-numbers, fractions and overflow.
+            int const x = fields.value(QStringLiteral("x")).toInt(32769);
+            int const y = fields.value(QStringLiteral("y")).toInt(32769);
+            int const w = fields.value(QStringLiteral("w")).toInt();
+            int const h = fields.value(QStringLiteral("h")).toInt();
+            if (fields.size() != 4 || x < -32768 || x > 32768 || y < -32768 || y > 32768
+                || w < 280 || w > 7680 || h < 158 || h > 4320)
+                return reject(QStringLiteral("rect needs integer x and y from -32768 to 32768, w from 280 to 7680 and h from 158 to 4320"));
+            options.rect = QRect(x, y, w, h);
+        }
+        outRequest.action = action;
+        outRequest.pip = options;
+        return true;
+    }
+
     QString rawUrl;
     if (obj.contains(QStringLiteral("url"))) {
         QJsonValue const urlVal = obj.value(QStringLiteral("url"));
@@ -315,7 +357,8 @@ QByteArray ShellHandoff::serializeRequestLine(QString const& action, QString con
 {
     QJsonObject obj;
     obj.insert(QStringLiteral("action"), action);
-    obj.insert(QStringLiteral("url"), url);
+    if (!action.startsWith(QStringLiteral("pip_")) || !url.isEmpty())
+        obj.insert(QStringLiteral("url"), url);
     QByteArray bytes = QJsonDocument(obj).toJson(QJsonDocument::Compact);
     bytes.append('\n');
     return bytes;
@@ -572,6 +615,17 @@ bool ShellHandoff::handleClientReadable(PendingClient* client)
         return true;
     }
 
+    if (req.action.startsWith(QStringLiteral("pip_"))) {
+        if (!m_pipHandler) {
+            finishClient(client, false, QStringLiteral("Picture-in-Picture is unavailable"));
+            return true;
+        }
+        client->timeoutTimer->stop();
+        client->notifier->setEnabled(false);
+        finishClient(client, m_pipHandler(req.action, req.pip));
+        return true;
+    }
+
     // Answer first, act second, and don't act for a launch that has given up: it told its user that
     // nothing was opened, and they may already have tried again (RAV-252).
     if (finishClient(client, true, QString()))
@@ -581,14 +635,19 @@ bool ShellHandoff::handleClientReadable(PendingClient* client)
 
 bool ShellHandoff::finishClient(PendingClient* client, bool ok, QString const& errorMessage)
 {
+    QJsonObject reply;
+    reply.insert(QStringLiteral("ok"), ok);
+    if (!ok && !errorMessage.isEmpty())
+        reply.insert(QStringLiteral("error"), errorMessage);
+    return finishClient(client, reply);
+}
+
+bool ShellHandoff::finishClient(PendingClient* client, QJsonObject const& reply)
+{
     if (!client)
         return false;
     bool sent = false;
     if (client->fd >= 0) {
-        QJsonObject reply;
-        reply.insert(QStringLiteral("ok"), ok);
-        if (!ok && !errorMessage.isEmpty())
-            reply.insert(QStringLiteral("error"), errorMessage);
         QByteArray const bytes = QJsonDocument(reply).toJson(QJsonDocument::Compact) + '\n';
         sent = UnixSocket::sendNow(client->fd, bytes);
     }

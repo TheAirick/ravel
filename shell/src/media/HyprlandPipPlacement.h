@@ -157,7 +157,9 @@ public:
         int desiredHeight,
         bool hasSavedGlobalPos,
         int savedX,
-        int savedY);
+        int savedY,
+        bool externallyDocked,
+        QRect const& externalRect);
     Q_INVOKABLE void onPipHidden();
     Q_INVOKABLE void notifyUserInteractionStarted();
     Q_INVOKABLE void scheduleGeometryCapture();
@@ -167,6 +169,7 @@ public:
     Q_INVOKABLE void setSocketPathOverrideForTesting(QString const& socketPath);
     Q_INVOKABLE void setSimulateWaylandForTesting(bool simulated);
     Q_INVOKABLE void setExpectedPidForTesting(qint64 pid);
+    bool pollActiveForTesting() const { return m_pollTimer.isActive() || m_pollQueryInFlight; }
 
 signals:
     void targetWindowChanged();
@@ -203,6 +206,7 @@ private:
     bool m_captureInFlight { false };
     int m_pollElapsedMs { 0 };
 
+    bool m_externallyDocked { false };
     QSize m_pendingDesiredSize { PipGeometryStore::kDefaultWidth, PipGeometryStore::kDefaultHeight };
     bool m_pendingHasSavedGlobal { false };
     QPoint m_pendingSavedPos;

@@ -1,6 +1,9 @@
 #pragma once
 
+#include "media/PipOptions.h"
+
 #include <QAbstractListModel>
+#include <QJsonObject>
 #include <QColor>
 #include <QElapsedTimer>
 #include <QHash>
@@ -161,6 +164,10 @@ class MediaController : public QObject {
     Q_PROPERTY(bool orderFrozen READ orderFrozen WRITE setOrderFrozen NOTIFY orderFrozenChanged)
 
     // Picture-in-Picture & Auto-PiP state
+    Q_PROPERTY(bool pipExternallyDocked READ pipExternallyDocked NOTIFY pipStateChanged)
+    Q_PROPERTY(bool pipNoFocus READ pipNoFocus NOTIFY pipStateChanged)
+    Q_PROPERTY(bool pipHasExternalRect READ pipHasExternalRect NOTIFY pipStateChanged)
+    Q_PROPERTY(QRect pipExternalRect READ pipExternalRect NOTIFY pipStateChanged)
     Q_PROPERTY(bool pipActive READ pipActive NOTIFY pipStateChanged)
     Q_PROPERTY(int pipTabId READ pipTabId NOTIFY pipStateChanged)
     Q_PROPERTY(QString pipTitle READ pipTitle NOTIFY pipStateChanged)
@@ -274,6 +281,13 @@ public:
     // Media in this tab never leaves Ravel's window (see primaryIsPrivate).
     Q_INVOKABLE bool isPrivateMediaTab(int tabId) const;
 
+    bool pipExternallyDocked() const { return m_pipOptions.externallyDocked; }
+    bool pipNoFocus() const { return m_pipOptions.noFocus; }
+    bool pipHasExternalRect() const { return m_pipOptions.rect.isValid(); }
+    QRect pipExternalRect() const { return m_pipOptions.rect; }
+    bool hasPipCandidate() const { return pipCandidate() >= 0; }
+    QJsonObject pipStateJson() const;
+    QJsonObject handlePipRequest(QString const& action, PipOptions const& options = {});
     bool pipActive() const { return m_pipActive; }
     int pipTabId() const { return m_pipTabId; }
     QString pipTitle() const;
@@ -558,7 +572,8 @@ private:
     bool isPollable(int tabId, TabMediaState const& st, qint64 now, bool* playingOut = nullptr) const;
     void cancelPendingAutoPip(int onlyForTabId = -1);
     void requestDeferredAutoPipProbe(int tabId, bool requireFreshProbe = false);
-    bool enterPipInternal(int tabId, bool openedByAuto);
+    int pipCandidate() const;
+    bool enterPipInternal(int tabId, bool openedByAuto, PipOptions const& options = {});
     void probeTab(int tabId, bool openPipIfVideoFound = false, bool urgent = false);
     void applyProbeResult(int tabId, QString const& jsonStr, quint64 probeSeq, bool openPipIfVideoFound);
     void removeTabState(int tabId);
@@ -655,6 +670,7 @@ private:
     QTimer m_holdTimer;
 
     // Picture-in-Picture state
+    PipOptions m_pipOptions;
     bool m_pipActive { false };
     int m_pipTabId { -1 };
     bool m_pipOpenedByAuto { false };

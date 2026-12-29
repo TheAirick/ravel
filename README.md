@@ -376,6 +376,41 @@ logins = "own"                   # Automation Space only: own (default) | sandbo
   - Live agent tabs (`ravel_open_tab`, `ravel_navigate`) only open public sites when the Space has logins apart from yours (`logins = "sandboxed"`, or `"own"` in the Automation Space); Spaces that share your saved logins stay limited to `allowed_domains`. Live tabs run in the normal browser with that Space's sandboxed cookie jar: Ravel checks the address they open (including what the name resolves to), but not what the page itself loads, so prefer `ravel_read` for just reading a page. Those address lookups run off the browser's UI thread and are cached for a minute. A command that needs an address Ravel hasn't checked yet (a new site, a redirect, an expired answer) waits for the lookup within its own timeout and then carries on; if the lookup is too slow it fails with `timeout` before doing anything, and it never runs later. Closing or sleeping a tab and listing tabs never wait on DNS.
   - The kill switch (`automation.enabled`), Space trust `off`, and the untrusted-content guardrails still apply.
 
+### Picture-in-Picture from a desktop shortcut
+
+```sh
+ravel pip status [--json] [--socket PATH]
+ravel pip enter  [--external-dock] [--no-focus] [--dock-rect X,Y,W,H] [--json] [--socket PATH]
+ravel pip toggle [--external-dock] [--no-focus] [--dock-rect X,Y,W,H] [--json] [--socket PATH]
+ravel pip exit   [--json] [--socket PATH]
+```
+
+These commands talk directly to the running browser. They never bring the main window forward.
+Use `--external-dock` to detach the video, keep keyboard focus in your current app and let your
+desktop place the window. A rectangle implies docking. Hyprland can place it exactly through
+its local IPC. Other Wayland compositors decide where the window goes. Docking preserves your
+usual Picture-in-Picture position and size. Run `enter` again to change placement.
+
+The client uses `--socket`, then `RAVEL_HANDOFF_SOCKET`, then `$XDG_RUNTIME_DIR/ravel/shell-handoff.sock`.
+Each connection carries one JSON request and one reply, each on a single line ending in a newline.
+Set `action` to `pip_status`, `pip_exit`, `pip_enter` or `pip_toggle`. Only the last two accept
+`external_dock` and `no_focus` (booleans) and `rect` (integer fields `x` and `y` from −32768 to 32768,
+`w` from 280 to 7680 and `h` from 158 to 4320). A rectangle conflicts with `external_dock:false`.
+Both flags default to false, except docking defaults `no_focus` to true. An explicit false is
+reported as requested. Detached windows always decline keyboard focus.
+
+```json
+{"action":"pip_toggle","external_dock":true}
+{"ok":true,"action":"pip_toggle","active":true,"tab_id":42,"title":"Video","is_playing":true,"has_video_candidate":true,"externally_docked":true,"no_focus":true,"window_class":"com.ravelbrowser.ravel","window_title":"Picture-in-Picture — Ravel"}
+```
+
+The reply describes the state immediately after the action. Window placement can finish later.
+Status and exit succeed even when closed. Entering needs a known video in the active tab or
+front media card. Private media is excluded from selection and its details are hidden.
+With no candidate, the reply includes the state, `"ok":false` and `"error":"no_video_candidate"`.
+Invalid requests return `ok:false` and an explanation in `error`. The CLI exits nonzero on
+failure and reports `shell_not_running` if it cannot find a running browser.
+
 ### Desktop launchers (`palette.sock`)
 
 External launchers (Walker, Rofi, Fuzzel, Runic Palette, …) search Ravel over
