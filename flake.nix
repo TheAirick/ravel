@@ -747,9 +747,38 @@ EOF
           inherit (shellInputs { inherit pkgs ladybirdEngine ladybirdSdk; })
             qtQmlPath fontsConf buildTools buildInputs;
 
+          # Check compile flags and the ELF before stripping and wrapping. The test package
+          # is a positive control for every marker checked in the public build.
+          checkShellIsolation = tests: ''
+            ${pkgs.binutils}/bin/nm -C --defined-only ravel-shell > shell-symbols
+            ${pkgs.binutils}/bin/strings ravel-shell > shell-strings
+            test -s compile_commands.json
+            test -s shell-symbols
+            test -s shell-strings
+            for marker in -DRAVEL_TIMING_FAULT_INJECTION -DRAVEL_MEDIA_WAKE_TEST_HOOK \
+                          qrc_ravel_verify_fixtures.cpp RAVEL_TEST_MOTION_WORK_MS RAVEL_TEST_MOTION_WORK_EVERY_N \
+                          RAVEL_TEST_SPACE_SWITCH_WORK_MS RAVEL_TEST_PALETTE_DELAY_MS \
+                          setExtraYouTubeHostForTesting qInitResources_ravel_verify_fixtures; do
+              if grep -Fq -- "$marker" compile_commands.json shell-symbols shell-strings; then
+                present=yes
+              else
+                test "$?" = 1
+                present=no
+              fi
+              echo "shell isolation: $marker present=$present"
+              test "$present" = ${if tests then "yes" else "no"}
+            done
+          '';
+
           ravelShell = pkgs.stdenv.mkDerivation {
             pname = "ravel-shell";
             version = ravelVersion;
+            # Only the test derivation consumes the second output. The public
+            # package and its wrapper retain just the installed shell.
+            outputs = [
+              "out"
+              "objects"
+            ];
 
             src = pkgs.lib.fileset.toSource {
               root = ./shell;
@@ -766,8 +795,10 @@ EOF
             inherit buildInputs;
 
             cmakeFlags = [
+              (pkgs.lib.cmakeBool "CMAKE_EXPORT_COMPILE_COMMANDS" true)
               (pkgs.lib.cmakeFeature "RAVEL_LADYBIRD_SDK_DIR" "${ladybirdSdk}")
               (pkgs.lib.cmakeBool "RAVEL_BUILD_TESTS" false)
+              (pkgs.lib.cmakeBool "RAVEL_EXPORT_SHELL_OBJECTS" true)
               (pkgs.lib.cmakeBool "RAVEL_EMBED_DEV_QT_PATHS" false)
               # RAV-51 Settings > About: the package source is shell/ only, so pass the pin facts in.
               (pkgs.lib.cmakeFeature "RAVEL_CHANNEL" "Nightly")
@@ -778,6 +809,10 @@ EOF
 
             preConfigure = ''
               export PKG_CONFIG_PATH="${pkgs.angle}/lib/pkgconfig''${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+            '';
+
+            postBuild = checkShellIsolation false + ''
+              install -Dm644 libravel-shell-common.a "$objects/libravel-shell-common.a"
             '';
 
             # wrapQtAppsHook compiles a real ELF binary wrapper via makeBinaryWrapper
@@ -926,6 +961,8 @@ EOF
 
           ravelTests = ravelShell.overrideAttrs (prev: {
             pname = "ravel-tests";
+            outputs = [ "out" ];
+            postBuild = checkShellIsolation true;
             src = pkgs.lib.fileset.toSource {
               root = ./shell;
               fileset = ./shell;
@@ -943,6 +980,8 @@ EOF
               flag:
               if flag == pkgs.lib.cmakeBool "RAVEL_BUILD_TESTS" false then
                 pkgs.lib.cmakeBool "RAVEL_BUILD_TESTS" true
+              else if flag == pkgs.lib.cmakeBool "RAVEL_EXPORT_SHELL_OBJECTS" true then
+                pkgs.lib.cmakeFeature "RAVEL_SHELL_ARCHIVE" "${ravelShell.objects}/libravel-shell-common.a"
               else
                 flag
             ) prev.cmakeFlags;

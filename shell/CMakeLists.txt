@@ -635,6 +635,26 @@ set(RAVEL_CONFIG_SOURCES
     src/config/RavelConfigTabs.cpp
 )
 
+# RAV-484: Nix can give the tests the production shell's objects. Keep the
+# sources that get per-file test definitions in one place. VerifyGlass also
+# reads a source path, which can differ between packaging environments.
+set(_ravel_timing_sources src/main.cpp src/palette/PaletteServer.cpp)
+set(_ravel_media_wake_sources src/lifecycle/DiscardSnapshot.cpp src/lifecycle/SmartResumeVerify.cpp)
+set(_ravel_variant_sources ${_ravel_timing_sources} ${_ravel_media_wake_sources} src/verify/VerifyGlass.cpp)
+
+option(RAVEL_EXPORT_SHELL_OBJECTS "Archive production objects for a separate test build" OFF)
+set(RAVEL_SHELL_ARCHIVE "" CACHE FILEPATH "Production shell archive for the matching Nix test build")
+if(RAVEL_SHELL_ARCHIVE)
+    if(NOT RAVEL_BUILD_TESTS OR NOT EXISTS "${RAVEL_SHELL_ARCHIVE}")
+        message(FATAL_ERROR "Only a test build can import an existing production shell archive")
+    endif()
+    qt_add_executable(ravel-shell ${_ravel_variant_sources})
+    # The archive owns AUTOMOC, QML registration, compiled QML and resources.
+    # Keep even the objects whose only job is a static initializer.
+    set_target_properties(ravel-shell PROPERTIES AUTOMOC OFF)
+    target_include_directories(ravel-shell PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(ravel-shell PRIVATE Qt6::Qml "$<LINK_LIBRARY:WHOLE_ARCHIVE,${RAVEL_SHELL_ARCHIVE}>")
+else()
 qt_add_executable(ravel-shell
     src/main.cpp
     ${RAVEL_VERIFY_SOURCES}
@@ -907,6 +927,7 @@ qt_add_qml_module(ravel-shell
         qml/licenses/tomlplusplus.txt
         qml/licenses/easylist.txt
 )
+endif()
 
 # RAV-195: Inter, the font of Ravel's own text, inside the program so that every install has it
 # (src/config/UiFont.cpp, fonts/README.md). Uncompressed: it is then used straight from the program
@@ -921,8 +942,10 @@ function(ravel_add_ui_font target)
         FILES ${_faces}
     )
 endfunction()
-ravel_add_ui_font(ravel-shell)
 install(FILES fonts/Inter-LICENSE.txt DESTINATION "${CMAKE_INSTALL_DATADIR}/ravel/licenses")
+
+if(NOT RAVEL_SHELL_ARCHIVE)
+ravel_add_ui_font(ravel-shell)
 
 # RAV-48 step 5: the commented starter rules.toml ("Create rules.toml" in Settings → Rules).
 qt_add_resources(ravel-shell "ravel_rules_starter"
@@ -931,6 +954,21 @@ qt_add_resources(ravel-shell "ravel_rules_starter"
     FILES
         src/rules/rules-starter.toml
 )
+endif()
+
+if(RAVEL_EXPORT_SHELL_OBJECTS)
+    if(RAVEL_BUILD_TESTS)
+        message(FATAL_ERROR "Cannot export objects from a test build")
+    endif()
+    # Parse common Qt headers once, including for the generated QML cache.
+    # The precompiled header stays in the build directory.
+    target_precompile_headers(ravel-shell PRIVATE <QJsonObject> <QQmlEngine> <QQuickItem>)
+    string(JOIN "|" _variants ${_ravel_variant_sources})
+    string(REPLACE "." "[.]" _variants "${_variants}")
+    set(_objects "$<FILTER:$<TARGET_OBJECTS:ravel-shell>,INCLUDE,[.]o$>")
+    add_library(ravel-shell-common STATIC "$<FILTER:${_objects},EXCLUDE,/(${_variants})[.]o$>")
+    set_target_properties(ravel-shell-common PROPERTIES AUTOMOC OFF LINKER_LANGUAGE CXX)
+endif()
 
 target_include_directories(ravel-shell PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
@@ -1115,15 +1153,13 @@ enable_testing()
 # slowdowns still fail their budgets. Compiled only into test builds (off in shipped .#ravel) and
 # inactive unless the corresponding RAVEL_TEST_* env var is set.
 set_source_files_properties(
-    src/main.cpp
-    src/palette/PaletteServer.cpp
+    ${_ravel_timing_sources}
     PROPERTIES COMPILE_DEFINITIONS RAVEL_TIMING_FAULT_INJECTION=1
 )
 
 # RAV-161: test-only loopback YouTube host hook for --verify-media-wake (omitted in release .#ravel).
 set_source_files_properties(
-    src/lifecycle/DiscardSnapshot.cpp
-    src/lifecycle/SmartResumeVerify.cpp
+    ${_ravel_media_wake_sources}
     PROPERTIES COMPILE_DEFINITIONS RAVEL_MEDIA_WAKE_TEST_HOOK=1
 )
 
