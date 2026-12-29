@@ -69,11 +69,42 @@ fn socket_stopped(path: &Path) -> bool {
     }
 }
 
-fn is_peer_shutdown_io(err: &io::Error, path: &Path) -> bool {
+fn is_reset_or_pipe(err: &io::Error) -> bool {
     matches!(
         err.kind(),
         ErrorKind::ConnectionReset | ErrorKind::BrokenPipe
-    ) && socket_stopped(path)
+    )
+}
+
+/// Returns `true` only when a non-blocking peek confirms no response bytes are queued
+/// on `stream`. If any reply byte is present or the peek is inconclusive, returns `false`
+/// so real I/O errors (including partial replies before a failed write) are never masked
+/// as `shell_not_running`.
+fn no_queued_reply(stream: &UnixStream) -> bool {
+    let mut byte = 0u8;
+    loop {
+        let n = unsafe {
+            libc::recv(
+                stream.as_raw_fd(),
+                (&raw mut byte).cast::<libc::c_void>(),
+                1,
+                libc::MSG_PEEK | libc::MSG_DONTWAIT,
+            )
+        };
+        if n > 0 {
+            return false;
+        }
+        if n == 0 {
+            return true;
+        }
+        match io::Error::last_os_error().kind() {
+            ErrorKind::Interrupted => continue,
+            ErrorKind::WouldBlock | ErrorKind::ConnectionReset | ErrorKind::NotConnected => {
+                return true;
+            }
+            _ => return false,
+        }
+    }
 }
 
 fn shell_not_running(json: bool) -> CliError {
@@ -115,7 +146,9 @@ fn exchange(
     stream.set_read_timeout(timeout).map_err(FrameError::Io)?;
     if let Err(err) = write_ndjson_frame(&mut stream, command, MAX_FRAME_BYTES) {
         return Err(match err {
-            FrameError::Io(ref io_err) if is_peer_shutdown_io(io_err, path) => {
+            FrameError::Io(ref io_err)
+                if is_reset_or_pipe(io_err) && no_queued_reply(&stream) && socket_stopped(path) =>
+            {
                 shell_not_running(json)
             }
             other => other.into(),
@@ -131,7 +164,7 @@ fn exchange(
         match reader.fill_buf() {
             Ok(_) => break,
             Err(ref io_err) if io_err.kind() == ErrorKind::Interrupted => continue,
-            Err(ref io_err) if is_peer_shutdown_io(io_err, path) => {
+            Err(ref io_err) if is_reset_or_pipe(io_err) && socket_stopped(path) => {
                 return Err(shell_not_running(json));
             }
             Err(io_err) => return Err(FrameError::Io(io_err).into()),
@@ -146,6 +179,7 @@ mod tests {
     use std::io::Write;
     use std::os::unix::net::UnixListener;
     use std::thread;
+    use std::time::Instant;
 
     fn wait_readable(fd: &impl AsRawFd) {
         let mut pfd = libc::pollfd {
@@ -162,6 +196,41 @@ mod tests {
                 rc < 0 && io::Error::last_os_error().kind() == ErrorKind::Interrupted,
                 "poll timed out or failed: rc={rc}"
             );
+        }
+    }
+
+    /// Waits until a full `\n`-terminated request is queued on `fd` without consuming any
+    /// bytes, so closing `fd` afterwards deterministically triggers `ECONNRESET` during the
+    /// client's read phase regardless of scheduling between separate payload/newline writes.
+    fn wait_full_request_unread(fd: &impl AsRawFd) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut buf = [0u8; 256];
+        loop {
+            wait_readable(fd);
+            let n = unsafe {
+                libc::recv(
+                    fd.as_raw_fd(),
+                    buf.as_mut_ptr().cast::<libc::c_void>(),
+                    buf.len(),
+                    libc::MSG_PEEK | libc::MSG_DONTWAIT,
+                )
+            };
+            if n > 0 && buf[..n as usize].contains(&b'\n') {
+                return;
+            }
+            assert!(n != 0, "client closed before sending full request");
+            if n < 0 {
+                let kind = io::Error::last_os_error().kind();
+                assert!(
+                    matches!(kind, ErrorKind::Interrupted | ErrorKind::WouldBlock),
+                    "peek failed: {kind:?}"
+                );
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for full request newline"
+            );
+            thread::sleep(Duration::from_millis(1));
         }
     }
 
@@ -183,9 +252,64 @@ mod tests {
         let path = dir.path().join("shell-handoff.sock");
         let listener = UnixListener::bind(&path).unwrap();
         let stream = UnixStream::connect(&path).unwrap();
+        unsafe {
+            libc::shutdown(listener.as_raw_fd(), libc::SHUT_RDWR);
+        }
         drop(listener);
         let err = exchange(stream, &path, &json!({"action": "pip_status"}), true).unwrap_err();
         assert_shell_not_running_json(err);
+    }
+
+    #[test]
+    fn partial_response_before_failed_write_is_never_masked_as_shell_not_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shell-handoff.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let client = UnixStream::connect(&path).unwrap();
+        let (mut server, _) = listener.accept().unwrap();
+        server.write_all(b"{\"ok\":true").unwrap();
+        unsafe {
+            libc::shutdown(listener.as_raw_fd(), libc::SHUT_RDWR);
+        }
+        drop(listener);
+        drop(server);
+        let err = exchange(client, &path, &json!({"action": "pip_status"}), true).unwrap_err();
+        match err {
+            CliError::Frame(FrameError::Io(io_err)) => {
+                assert!(
+                    matches!(
+                        io_err.kind(),
+                        ErrorKind::BrokenPipe | ErrorKind::ConnectionReset
+                    ),
+                    "unexpected I/O error: {io_err:?}"
+                );
+            }
+            other => panic!("expected write I/O FrameError, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn live_server_failed_write_is_never_masked_as_shell_not_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shell-handoff.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let client = UnixStream::connect(&path).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        drop(server);
+        let err = exchange(client, &path, &json!({"action": "pip_status"}), true).unwrap_err();
+        drop(listener);
+        match err {
+            CliError::Frame(FrameError::Io(io_err)) => {
+                assert!(
+                    matches!(
+                        io_err.kind(),
+                        ErrorKind::BrokenPipe | ErrorKind::ConnectionReset
+                    ),
+                    "unexpected I/O error: {io_err:?}"
+                );
+            }
+            other => panic!("expected write I/O FrameError, got {other:?}"),
+        }
     }
 
     #[test]
@@ -197,7 +321,7 @@ mod tests {
             let server_path = path.clone();
             let server = thread::spawn(move || {
                 let (client, _) = listener.accept().unwrap();
-                wait_readable(&client);
+                wait_full_request_unread(&client);
                 // Shut down the listener before closing so a sibling thread's in-flight
                 // fork/exec cannot keep it listening past drop(listener).
                 unsafe {
@@ -223,7 +347,7 @@ mod tests {
         let listener = UnixListener::bind(&path).unwrap();
         let server = thread::spawn(move || {
             let (client, _) = listener.accept().unwrap();
-            wait_readable(&client);
+            wait_full_request_unread(&client);
             // Drop the client without reading while keeping the listener alive.
             drop(client);
             listener
@@ -248,6 +372,9 @@ mod tests {
             let mut line = String::new();
             BufReader::new(&client).read_line(&mut line).unwrap();
             assert_eq!(line, "{\"action\":\"pip_status\"}\n");
+            unsafe {
+                libc::shutdown(listener.as_raw_fd(), libc::SHUT_RDWR);
+            }
             drop(client);
             drop(listener);
         });
@@ -263,8 +390,11 @@ mod tests {
         let listener = UnixListener::bind(&path).unwrap();
         let server = thread::spawn(move || {
             let (mut client, _) = listener.accept().unwrap();
-            wait_readable(&client);
+            wait_full_request_unread(&client);
             client.write_all(b"{\"ok\":true").unwrap();
+            unsafe {
+                libc::shutdown(listener.as_raw_fd(), libc::SHUT_RDWR);
+            }
             drop(listener);
             // Unread request bytes still trigger ECONNRESET after the partial reply is read.
             drop(client);
