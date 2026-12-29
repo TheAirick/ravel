@@ -281,7 +281,7 @@ MESA=$(nix build --no-link --print-out-paths --inputs-from . nixpkgs#mesa 2>/dev
 if [ -n "$WESTON" ] && [ -n "$MESA" ]; then
   EXTRA_ENV="$SHELL_ENV WESTON=$WESTON MESA=$MESA" STEP_TIMEOUT=300 \
     step "ribbon-drawing-check.sh (software OpenGL)" "$LOGS/ribbon-drawing.log" \
-    sandbox_run "$LOGS/ribbon-drawing.log" scripts/ribbon-drawing-check.sh "$RAVEL/bin/ravel-shell"
+    sandbox_run "$LOGS/ribbon-drawing.log" scripts/ribbon-drawing-check.sh "$TESTS/bin/ravel-shell"
 else
   record "ribbon-drawing-check.sh (software OpenGL)" FAIL 0 "no nixpkgs#weston or nixpkgs#mesa"
 fi
@@ -292,7 +292,7 @@ NIRI=$(nix build --no-link --print-out-paths --inputs-from . nixpkgs#niri 2>/dev
 if [ -n "$SWAY" ] && [ -n "$NIRI" ] && [ -n "$MESA" ]; then
   EXTRA_ENV="$SHELL_ENV SWAY=$SWAY NIRI=$NIRI MESA=$MESA" STEP_TIMEOUT=600 \
     step "mini-ravel-desktop-check.sh (Sway, Niri)" "$LOGS/mini-ravel-desktop.log" \
-    sandbox_run "$LOGS/mini-ravel-desktop.log" scripts/mini-ravel-desktop-check.sh "$RAVEL/bin/ravel-shell"
+    sandbox_run "$LOGS/mini-ravel-desktop.log" scripts/mini-ravel-desktop-check.sh "$TESTS/bin/ravel-shell"
 else
   record "mini-ravel-desktop-check.sh (Sway, Niri)" FAIL 0 "no nixpkgs#sway-unwrapped, nixpkgs#niri or nixpkgs#mesa"
 fi
